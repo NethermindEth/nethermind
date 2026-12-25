@@ -15,6 +15,7 @@
     <ProjectReference Include="..\Nethermind.JsonRpc.Benchmark\Nethermind.JsonRpc.Benchmark.csproj" />
     <ProjectReference Include="..\Nethermind.Merge.Plugin.Benchmark\Nethermind.Merge.Plugin.Benchmark.csproj" />
     <ProjectReference Include="..\Nethermind.Network.Benchmark\Nethermind.Network.Benchmark.csproj" />
+    <ProjectReference Include="..\Nethermind.PQ.Benchmark\Nethermind.PQ.Benchmark.csproj" />
     <ProjectReference Include="..\Nethermind.Precompiles.Benchmark\Nethermind.Precompiles.Benchmark.csproj" />
     <ProjectReference Include="..\Nethermind.Serialization.FluentRlp.Benchmark\Nethermind.Serialization.FluentRlp.Benchmark.csproj" />
   </ItemGroup>

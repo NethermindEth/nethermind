@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 using NUnit.Framework;
@@ -23,7 +22,7 @@ public static class VectorIsaExpectations
     public static void AssertPinnedInstructionSet()
     {
         TestContext.Progress.WriteLine($"AVX2={Avx2.IsSupported}; AVX512F={Avx512F.IsSupported}; AVX512VBMI={Avx512Vbmi.IsSupported}");
-        if (Environment.GetEnvironmentVariable("NETHERMIND_TEST_REQUIRE_AVX512") == "1")
+        if (System.Environment.GetEnvironmentVariable("NETHERMIND_TEST_REQUIRE_AVX512") == "1")
         {
             using (Assert.EnterMultipleScope())
             {
@@ -32,13 +31,13 @@ public static class VectorIsaExpectations
             }
         }
 
-        if (Environment.GetEnvironmentVariable("NETHERMIND_TEST_REQUIRE_AVX512VBMI") == "1")
+        if (System.Environment.GetEnvironmentVariable("NETHERMIND_TEST_REQUIRE_AVX512VBMI") == "1")
         {
             Assert.That(Avx512Vbmi.IsSupported && Vector512.IsHardwareAccelerated, Is.True,
                 "The AVX-512 job requires AVX-512 VBMI with 512-bit vectors enabled.");
         }
 
-        if (Environment.GetEnvironmentVariable("NETHERMIND_TEST_REQUIRE_NO_AVX2") == "1")
+        if (System.Environment.GetEnvironmentVariable("NETHERMIND_TEST_REQUIRE_NO_AVX2") == "1")
         {
             using (Assert.EnterMultipleScope())
             {
@@ -47,7 +46,7 @@ public static class VectorIsaExpectations
             }
         }
 
-        if (Environment.GetEnvironmentVariable("NETHERMIND_TEST_REQUIRE_AVX2") == "1")
+        if (System.Environment.GetEnvironmentVariable("NETHERMIND_TEST_REQUIRE_AVX2") == "1")
         {
             using (Assert.EnterMultipleScope())
             {

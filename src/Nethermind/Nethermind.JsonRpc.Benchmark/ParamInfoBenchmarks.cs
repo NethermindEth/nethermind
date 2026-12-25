@@ -13,7 +13,7 @@ namespace Nethermind.JsonRpc.Benchmark
     {
         // ReSharper disable once UnassignedField.Global
         // ReSharper disable once MemberCanBePrivate.Global
-        [ParamsSource(nameof(Scenarios))] public MethodInfo MethodInfo;
+        [ParamsSource(nameof(Scenarios))] public MethodInfo MethodInfo = null!;
 
         // ReSharper disable once MemberCanBePrivate.Global
         public MethodInfo[] Scenarios { get; } = new MethodInfo[2];
@@ -22,8 +22,8 @@ namespace Nethermind.JsonRpc.Benchmark
 
         public ParamInfoBenchmarks()
         {
-            Scenarios[0] = typeof(EthRpcModule).GetMethod("eth_getStorageAt", BindingFlags.Public | BindingFlags.Instance);
-            Scenarios[1] = typeof(EthRpcModule).GetMethod("eth_blockNumber", BindingFlags.Public | BindingFlags.Instance);
+            Scenarios[0] = typeof(EthRpcModule).GetMethod("eth_getStorageAt", BindingFlags.Public | BindingFlags.Instance)!;
+            Scenarios[1] = typeof(EthRpcModule).GetMethod("eth_blockNumber", BindingFlags.Public | BindingFlags.Instance)!;
         }
 
         [Benchmark(Baseline = true)]

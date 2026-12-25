@@ -10,6 +10,7 @@ using Nethermind.BeaconChain.P2P.ReqResp.Protocols;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Types;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Logging;
 using ILogger = Nethermind.Logging.ILogger;
@@ -414,7 +415,7 @@ public class RangeSync(IBeaconPeerManager peerPool, ILogManager logManager, Data
         long startedAt = Stopwatch.GetTimestamp();
         for (int round = 0; round < MaxColumnRounds; round++)
         {
-            List<ulong> missing = MissingBatchColumns(custody, blobBlocksByRoot, out ulong firstMissingSlot, out ulong lastMissingSlot);
+            using ArrayPoolList<ulong> missing = MissingBatchColumns(custody, blobBlocksByRoot, out ulong firstMissingSlot, out ulong lastMissingSlot);
             if (missing.Count == 0 || (round > 0 && Stopwatch.GetElapsedTime(startedAt) >= ColumnBatchBudget))
             {
                 return;
@@ -457,11 +458,11 @@ public class RangeSync(IBeaconPeerManager peerPool, ILogManager logManager, Data
         }
     }
 
-    private List<ulong> MissingBatchColumns(NodeColumnCustody custody, Dictionary<Hash256, SignedBeaconBlock> blobBlocksByRoot, out ulong firstSlot, out ulong lastSlot)
+    private ArrayPoolList<ulong> MissingBatchColumns(NodeColumnCustody custody, Dictionary<Hash256, SignedBeaconBlock> blobBlocksByRoot, out ulong firstSlot, out ulong lastSlot)
     {
         firstSlot = ulong.MaxValue;
         lastSlot = 0;
-        List<ulong> missing = [];
+        ArrayPoolList<ulong> missing = [with(custody.SampledColumns.Count)];
         foreach (ulong column in custody.SampledColumns)
         {
             bool lacking = false;
@@ -502,7 +503,7 @@ public class RangeSync(IBeaconPeerManager peerPool, ILogManager logManager, Data
     /// Status may predate a served block (phase0/p2p-interface.md).</param>
     /// <param name="boundPerPeer">An even share of <paramref name="missing"/>, at least <see cref="MinColumnsPerPeer"/>.
     /// Overflow waits for later rounds, so only retrying callers enable this cap.</param>
-    private List<(IBeaconSyncPeer Peer, ulong[] Columns)> AssignBatchColumns(List<ulong> missing, ulong batchStartSlot, ulong startSlot, ulong lastSlot, HashSet<string>? excluded, bool boundPerPeer)
+    private List<(IBeaconSyncPeer Peer, ulong[] Columns)> AssignBatchColumns(IReadOnlyList<ulong> missing, ulong batchStartSlot, ulong startSlot, ulong lastSlot, HashSet<string>? excluded, bool boundPerPeer)
     {
         IReadOnlyList<IBeaconSyncPeer> reaching = peerPool.GetBestPeers(startSlot);
         List<IBeaconSyncPeer> custodians = [];
@@ -552,9 +553,9 @@ public class RangeSync(IBeaconPeerManager peerPool, ILogManager logManager, Data
 
         return requests;
 
-        bool IsCandidate(IBeaconSyncPeer peer, List<ulong> columns) => excluded?.Contains(peer.Id) is not true && peer.Custody.CountCustodied(columns) > 0;
+        bool IsCandidate(IBeaconSyncPeer peer, IReadOnlyList<ulong> columns) => excluded?.Contains(peer.Id) is not true && peer.Custody.CountCustodied(columns) > 0;
 
-        List<(IBeaconSyncPeer Peer, ulong[] Columns)> Assign(List<ulong> columns, IReadOnlyList<IBeaconSyncPeer> peers, int maxPeers)
+        List<(IBeaconSyncPeer Peer, ulong[] Columns)> Assign(IReadOnlyList<ulong> columns, IReadOnlyList<IBeaconSyncPeer> peers, int maxPeers)
         {
             if (!boundPerPeer || peers.Count == 0)
             {
@@ -622,7 +623,7 @@ public class RangeSync(IBeaconPeerManager peerPool, ILogManager logManager, Data
         return [.. columns];
     }
 
-    private void LogNoCustodian(List<ulong> missing, int connectedPeers)
+    private void LogNoCustodian(IReadOnlyList<ulong> missing, int connectedPeers)
     {
         if (_logger.IsDebug) _logger.Debug($"No connected sync peer custodies the missing sampled columns [{string.Join(", ", missing)}]: 0 custodians among {connectedPeers} peers");
     }
@@ -794,7 +795,7 @@ public class RangeSync(IBeaconPeerManager peerPool, ILogManager logManager, Data
             return false;
         }
 
-        List<ulong> missing = MissingColumns(blockRoot, custody);
+        using ArrayPoolList<ulong> missing = MissingColumns(blockRoot, custody);
         // A by-root request names the block, so a custodian whose last status head is behind it may still serve it (fulu/p2p-interface.md DataColumnSidecarsByRoot).
         // OrderBy is stable, so the pool's own order breaks ties.
         IReadOnlyList<IBeaconSyncPeer> connected = peerPool.GetBestPeers(0);
@@ -822,7 +823,8 @@ public class RangeSync(IBeaconPeerManager peerPool, ILogManager logManager, Data
             }
         }
 
-        return MissingColumns(blockRoot, custody).Count == 0;
+        using ArrayPoolList<ulong> stillMissing = MissingColumns(blockRoot, custody);
+        return stillMissing.Count == 0;
     }
 
     private static async Task<IReadOnlyList<TSidecar>?> RequestColumnsByRootAsync<TSidecar>(
@@ -843,9 +845,9 @@ public class RangeSync(IBeaconPeerManager peerPool, ILogManager logManager, Data
         }
     }
 
-    private List<ulong> MissingColumns(Hash256 blockRoot, NodeColumnCustody custody)
+    private ArrayPoolList<ulong> MissingColumns(Hash256 blockRoot, NodeColumnCustody custody)
     {
-        List<ulong> missing = [];
+        ArrayPoolList<ulong> missing = [with(custody.SampledColumns.Count)];
         foreach (ulong column in custody.SampledColumns)
         {
             if (!sidecarPool.TryGet(blockRoot, column, out _))
@@ -977,7 +979,7 @@ public class RangeSync(IBeaconPeerManager peerPool, ILogManager logManager, Data
         long startedAt = Stopwatch.GetTimestamp();
         for (int round = 0; round < MaxColumnRounds; round++)
         {
-            List<ulong> missing = MissingGloasBatchColumns(custody, bidsByRoot, out ulong firstMissingSlot, out ulong lastMissingSlot);
+            using ArrayPoolList<ulong> missing = MissingGloasBatchColumns(custody, bidsByRoot, out ulong firstMissingSlot, out ulong lastMissingSlot);
             if (missing.Count == 0 || (round > 0 && Stopwatch.GetElapsedTime(startedAt) >= ColumnBatchBudget))
             {
                 return;
@@ -1030,11 +1032,11 @@ public class RangeSync(IBeaconPeerManager peerPool, ILogManager logManager, Data
         }
     }
 
-    private List<ulong> MissingGloasBatchColumns(NodeColumnCustody custody, Dictionary<Hash256, (ulong Slot, ExecutionPayloadBid Bid)> bidsByRoot, out ulong firstSlot, out ulong lastSlot)
+    private ArrayPoolList<ulong> MissingGloasBatchColumns(NodeColumnCustody custody, Dictionary<Hash256, (ulong Slot, ExecutionPayloadBid Bid)> bidsByRoot, out ulong firstSlot, out ulong lastSlot)
     {
         firstSlot = ulong.MaxValue;
         lastSlot = 0;
-        List<ulong> missing = [];
+        ArrayPoolList<ulong> missing = [with(custody.SampledColumns.Count)];
         foreach (ulong column in custody.SampledColumns)
         {
             bool lacking = false;

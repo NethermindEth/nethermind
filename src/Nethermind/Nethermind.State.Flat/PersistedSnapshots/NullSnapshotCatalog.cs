@@ -22,5 +22,7 @@ public sealed class NullSnapshotCatalog : ISnapshotCatalog
 
     public int Clear() => 0;
 
+    public void Sync() { }
+
     public IEnumerable<CatalogEntry> Load() => [];
 }

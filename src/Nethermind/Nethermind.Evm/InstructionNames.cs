@@ -27,6 +27,17 @@ internal static class InstructionNames
         0xf8 => "EXTCALL",
         0xf9 => "EXTDELEGATECALL",
         0xfb => "EXTSTATICCALL",
-        byte value => Enum.GetName(opcode) ?? string.Create(CultureInfo.InvariantCulture, $"opcode 0x{value:x} not defined"),
+        byte value => Enum.GetName(opcode) ?? GetUndefinedByteName(value),
     };
+
+    /// <summary>Gets the name Geth gives <paramref name="opcode"/> on a fork that does not define it.</summary>
+    /// <remarks>
+    /// Geth names the opcodes it knows on every fork, such as PUSH0 before Shanghai, but has no name for the draft
+    /// EIP-8565 VOUCH, so its byte reads as undefined until a fork enables it.
+    /// </remarks>
+    internal static string GetNameWhenUndefined(Instruction opcode) =>
+        opcode == Instruction.VOUCH ? GetUndefinedByteName((byte)opcode) : GetName(opcode);
+
+    private static string GetUndefinedByteName(byte value) =>
+        string.Create(CultureInfo.InvariantCulture, $"opcode 0x{value:x} not defined");
 }

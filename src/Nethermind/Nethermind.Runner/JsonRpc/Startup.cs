@@ -361,7 +361,7 @@ public class Startup : IStartup
         app.UseWebSockets(new WebSocketOptions());
         app.UseWhen(ctx =>
             ctx.WebSockets.IsWebSocketRequest &&
-            jsonRpcUrlCollection.TryGetValue(ctx.Connection.LocalPort, out JsonRpcUrl jsonRpcUrl) &&
+            jsonRpcUrlCollection.TryGetValue(ctx.Connection.LocalPort, out JsonRpcUrl? jsonRpcUrl) &&
             jsonRpcUrl.RpcEndpoint.HasFlag(RpcEndpoint.Ws),
         builder =>
         {
@@ -380,7 +380,7 @@ public class Startup : IStartup
     /// </summary>
     internal static bool ShouldCompressResponse(HttpContext ctx, IJsonRpcUrlCollection jsonRpcUrlCollection, bool compressTrustedResponses) =>
         (compressTrustedResponses || !IsLocalhost(ctx.Connection.RemoteIpAddress!)) &&
-        !(jsonRpcUrlCollection.TryGetValue(ctx.Connection.LocalPort, out JsonRpcUrl url) && url.IsAuthenticated);
+        !(jsonRpcUrlCollection.TryGetValue(ctx.Connection.LocalPort, out JsonRpcUrl? url) && url.IsAuthenticated);
 
     internal static bool TryGetTrustedHttpJsonRpcUrl(
         HttpContext ctx,
@@ -454,7 +454,7 @@ public class Startup : IStartup
             return Task.CompletedTask;
         }
 
-        if (!jsonRpcUrlCollection.TryGetValue(ctx.Connection.LocalPort, out JsonRpcUrl jsonRpcUrl) || !jsonRpcUrl.RpcEndpoint.HasFlag(RpcEndpoint.Http))
+        if (!jsonRpcUrlCollection.TryGetValue(ctx.Connection.LocalPort, out JsonRpcUrl? jsonRpcUrl) || !jsonRpcUrl.RpcEndpoint.HasFlag(RpcEndpoint.Http))
         {
             ctx.Response.StatusCode = StatusCodes.Status404NotFound;
             return Task.CompletedTask;

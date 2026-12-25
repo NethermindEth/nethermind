@@ -30,7 +30,7 @@ namespace Nethermind.AuRa.Test.Contract
                 ChainSpecLoader loader = new(new EthereumJsonSerializer(), LimboLogs.Instance);
                 string name = string.IsNullOrEmpty(testSuffix) ? $"{typeof(TTestClass).FullName}.json" : $"{typeof(TTestClass).FullName}.{testSuffix}.json";
                 using Stream? stream = typeof(TTestClass).Assembly.GetManifestResourceStream(name);
-                ChainSpec chainSpec = loader.Load(stream);
+                ChainSpec chainSpec = loader.Load(stream!);
                 ChainSpecBasedSpecProvider chainSpecBasedSpecProvider = new(chainSpec);
                 return (chainSpec, chainSpecBasedSpecProvider);
             }

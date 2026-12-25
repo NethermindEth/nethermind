@@ -148,17 +148,19 @@ namespace Nethermind.Synchronization.SnapSync
                 throw new ArgumentException("Cannot be empty without a proof.", nameof(accounts));
             ValueHash256 effectiveHashLimit = hashLimit ?? ValueKeccak.MaxValue;
 
-            (AddRangeResult result, bool moreChildrenToRight, List<PathWithAccount>? accountsWithStorage, List<ValueHash256>? codeHashes, Hash256 actualRootHash) =
+            (AddRangeResult result, bool moreChildrenToRight, ArrayPoolList<PathWithAccount>? accountsWithStorage, ArrayPoolList<ValueHash256>? codeHashes, Hash256 actualRootHash) =
                 SnapProviderHelper.AddAccountRange(_trieFactory, blockNumber, expectedRootHash, startingHash, effectiveHashLimit, accounts, proofs,
                     _progressTracker.GetAccountPartitionStart(effectiveHashLimit));
+            using ArrayPoolList<PathWithAccount>? ownedAccounts = accountsWithStorage;
+            using ArrayPoolList<ValueHash256>? ownedCodeHashes = codeHashes;
 
             if (result == AddRangeResult.OK)
             {
-                ReadOnlySpan<PathWithAccount> withStorage = CollectionsMarshal.AsSpan(accountsWithStorage);
+                ReadOnlySpan<PathWithAccount> withStorage = accountsWithStorage is null ? [] : accountsWithStorage.AsSpan();
                 foreach (PathWithAccount item in withStorage) SetAccountEvidence(item, item.Account, expectedRootHash);
                 _progressTracker.EnqueueAccountStorages(withStorage);
 
-                foreach (ValueHash256 code in CollectionsMarshal.AsSpan(codeHashes))
+                foreach (ValueHash256 code in codeHashes is null ? [] : codeHashes.AsSpan())
                 {
                     if (_codeExistKeyCache.Get(code)) continue;
 

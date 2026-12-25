@@ -9,12 +9,12 @@ namespace Ethereum.Abi.Test
     public class AbiTest
     {
         [JsonPropertyName("args")]
-        public JsonElement[] Args { get; set; }
+        public JsonElement[] Args { get; set; } = null!;
 
         [JsonPropertyName("result")]
-        public string Result { get; set; }
+        public string Result { get; set; } = null!;
 
         [JsonPropertyName("types")]
-        public string[] Types { get; set; }
+        public string[] Types { get; set; } = null!;
     }
 }

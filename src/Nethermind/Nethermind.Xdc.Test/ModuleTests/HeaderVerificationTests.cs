@@ -24,10 +24,10 @@ namespace Nethermind.Xdc.Test.ModuleTests;
 
 internal class HeaderVerificationTests
 {
-    private XdcTestBlockchain xdcTestBlockchain;
-    private IHeaderValidator xdcHeaderValidator;
-    private ISigner xdcSigner;
-    private ExtraConsensusDataDecoder extraConsensusDataDecoder;
+    private XdcTestBlockchain xdcTestBlockchain = null!;
+    private IHeaderValidator xdcHeaderValidator = null!;
+    private ISigner xdcSigner = null!;
+    private ExtraConsensusDataDecoder extraConsensusDataDecoder = null!;
 
     [SetUp]
     public async Task Setup()

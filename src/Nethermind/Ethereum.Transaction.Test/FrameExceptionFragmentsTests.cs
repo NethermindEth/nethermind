@@ -104,6 +104,22 @@ public class FrameExceptionFragmentsTests
     public void FeeOverflow_CoversBothWordingsOfTheLengthGuard(string message) =>
         Assert.That(Covers(FrameExceptionFragments.FeeOverflow, message), Is.True);
 
+    [TestCase("TransactionException.GASPRICE_OVERFLOW")]
+    [TestCase("TransactionException.PRIORITY_OVERFLOW")]
+    [TestCase("TransactionException.TYPE_6_INVALID_FRAME_FORMAT")]
+    public void EngineMapping_LabelsTheFeeCapRejection(string label) =>
+        Assert.That(BlockchainTestBase.MapValidationErrorsToEestExceptions(FrameTxValidation.FeeTooHigh), Does.Contain(label));
+
+    [Test]
+    public void Format_CoversTheFeeCapRejection()
+    {
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Covers(FrameExceptionFragments.Format, FrameTxValidation.FeeTooHigh), Is.True);
+            Assert.That(Covers(FrameExceptionFragments.Execution, FrameTxValidation.FeeTooHigh), Is.False);
+        }
+    }
+
     // A proof frame's claim is verified as the transaction executes, so the fixtures file one that does
     // not hold under the execution label (EIP-8141).
     [TestCase(FrameTxValidation.ProofClaimDoesNotHold)]
@@ -179,7 +195,7 @@ public class FrameExceptionFragmentsTests
     }
 
     /// <summary>One frame, <c>[mode, flags, target, limits, value, data]</c>, with the encoded items the caller supplies.</summary>
-    private static byte[] OneFrame(byte[] mode = null, byte[] limits = null, byte[] data = null) =>
+    private static byte[] OneFrame(byte[]? mode = null, byte[]? limits = null, byte[]? data = null) =>
         RlpTestHelper.EncodeSequence(new byte[][]
         {
             RlpTestHelper.EncodeSequence(

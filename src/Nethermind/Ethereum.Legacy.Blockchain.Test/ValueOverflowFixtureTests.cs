@@ -56,7 +56,7 @@ public class ValueOverflowFixtureTests
 
     private static GeneralStateTest[] LoadUnchunked(string file)
     {
-        string chunk = Environment.GetEnvironmentVariable(ChunkVariable);
+        string chunk = Environment.GetEnvironmentVariable(ChunkVariable)!;
         Environment.SetEnvironmentVariable(ChunkVariable, null);
         try
         {
@@ -76,7 +76,7 @@ public class ValueOverflowFixtureTests
         {
             foreach (JsonElement post in fork.Value.EnumerateArray())
             {
-                posts.Add((fork.Name, post.GetProperty("expectException").GetString(), Bytes.FromHexString(post.GetProperty("txbytes").GetString())));
+                posts.Add((fork.Name, post.GetProperty("expectException").GetString()!, Bytes.FromHexString(post.GetProperty("txbytes").GetString()!)));
             }
         }
 

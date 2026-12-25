@@ -39,14 +39,14 @@ namespace Nethermind.Evm.Test;
 
 /// <summary>
 /// EIP-8151: ecRecover returns the recovered address only when its raw code is empty or an EIP-7702 delegation
-/// designator, or the account vouches for the exact input under EIP-8565, and otherwise returns empty output
-/// as for a failed recovery. A recovered address is charged an account access plus a warm code read, whatever its code.
+/// designator, and otherwise returns empty output as for a failed recovery. A recovered address is charged an account
+/// access plus a warm code read, whatever its code.
 /// </summary>
 /// <remarks>
 /// Runs through a <see cref="PrecompileCachedCodeInfoRepository"/>, as block processing does. Each measurement stores
 /// gas before, result, gas after, return data size and output word in consecutive storage slots.
 /// </remarks>
-public class Eip8151Tests : VirtualMachineTestsBase
+public partial class Eip8151Tests : VirtualMachineTestsBase
 {
     /// <remarks>Covers the EIP-8037 state gas of every measurement slot the transaction creates.</remarks>
     private const ulong TxGasLimit = 4_000_000;
@@ -154,37 +154,23 @@ public class Eip8151Tests : VirtualMachineTestsBase
         }
     }
 
-    [Test]
-    public void Transient_storage_at_the_old_vouch_slot_does_not_authorize_recovery()
-    {
-        DeploySigner(Prepare.EvmCode.PushData(UInt256.One).PushData(LegacyVouchSlot(ValidInput)).Op(Instruction.TSTORE).Op(Instruction.STOP).Done);
-        Prepare code = Prepare.EvmCode.Call(Signer, 100_000).Op(Instruction.POP);
-
-        Run(MeasureEcRecover(code, 0, Instruction.STATICCALL, PrecompileGasLimit, ValidInput).Done);
-
-        Measurement call = Read(0);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(call.Result, Is.EqualTo(UInt256.One));
-            Assert.That(call.Output, Is.EqualTo(SentinelWord));
-            Assert.That(call.ReturnDataSize, Is.EqualTo(UInt256.Zero));
-        }
-    }
-
-    internal static (byte[] Input, byte[] Padded, Address Recovered) CreateInputOfLength(int length)
+    internal static byte[] CreateInputOfLength(int length)
     {
         byte[] input = new byte[length];
         ValidInput.AsSpan(0, Math.Min(length, ValidInput.Length)).CopyTo(input);
         if (length > ValidInput.Length) input.AsSpan(ValidInput.Length).Fill(0xAA);
-        byte[] padded = new byte[ValidInput.Length];
-        input.AsSpan(0, Math.Min(input.Length, padded.Length)).CopyTo(padded);
-        Address recovered = new Ecdsa().RecoverPublicKey(new Signature(padded.AsSpan(64), padded[63] - 27), new ValueHash256(padded.AsSpan(0, 32)))?.Address
-            ?? throw new InvalidOperationException("Expected a recoverable signature");
-        return (input, padded, recovered);
+        return input;
     }
 
-    private static byte[] LegacyVouchSlot(byte[] input) =>
-        Keccak.Compute(Bytes.Concat(Keccak.Compute("EIP-8151 vouch"u8).BytesToArray(), input)).BytesToArray();
+    internal static byte[] CreatePaddedInput(byte[] input)
+    {
+        byte[] padded = new byte[ValidInput.Length];
+        input.AsSpan(0, Math.Min(input.Length, padded.Length)).CopyTo(padded);
+        return padded;
+    }
+
+    internal static Address RecoveredAddress(byte[] paddedInput) =>
+        new Ecdsa().RecoverPublicKey(new Signature(paddedInput.AsSpan(64), paddedInput[63] - 27), new ValueHash256(paddedInput.AsSpan(0, 32)))!.Address;
 
     [Test]
     public void Failed_recovery_reads_no_account_and_charges_the_base_cost_only(

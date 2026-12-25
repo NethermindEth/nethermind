@@ -15,6 +15,7 @@ public class ConfigSpecEndpointTests
 {
     private static readonly Regex ScalarLine = new(@"^(?<key>[A-Z][A-Z0-9_]*):[ \t]*(?<value>[^#\r\n]*?)[ \t]*(#.*)?$", RegexOptions.Multiline);
     private static readonly Regex ScheduleEntry = new(@"^  - EPOCH: (?<epoch>\d+).*\r?\n    MAX_BLOBS_PER_BLOCK: (?<blobs>\d+)", RegexOptions.Multiline);
+    private static readonly Regex GasLimitEntry = new(@"^  - EPOCH: (?<epoch>\d+).*\r?\n    GAS_LIMIT: (?<gas>\d+)", RegexOptions.Multiline);
 
     /// <summary>The keys this endpoint serves beyond the pinned files: the slot time in seconds that the pinned config replaced by <c>SLOT_DURATION_MS</c>.</summary>
     private static readonly string[] ServedBeyondPinnedFiles = ["SECONDS_PER_SLOT"];
@@ -55,16 +56,27 @@ public class ConfigSpecEndpointTests
         Assert.That(schedule, Is.Not.Empty);
         Assert.That(data["BLOB_SCHEDULE"].EnumerateArray().Select(e => (e.GetProperty("EPOCH").GetString(), e.GetProperty("MAX_BLOBS_PER_BLOCK").GetString())),
             Is.EqualTo(schedule.Select(m => (m.Groups["epoch"].Value, m.Groups["blobs"].Value))));
-        Assert.That(data["GAS_LIMIT_SCHEDULE"].GetArrayLength(), Is.Zero);
+        MatchCollection gasLimits = GasLimitEntry.Matches(PinnedMainnetSpec.Yaml);
+        Assert.That(gasLimits, Is.Not.Empty);
+        Assert.That(data["GAS_LIMIT_SCHEDULE"].EnumerateArray().Select(e => (e.GetProperty("EPOCH").GetString(), e.GetProperty("GAS_LIMIT").GetString())),
+            Is.EqualTo(gasLimits.Select(m => (m.Groups["epoch"].Value, m.Groups["gas"].Value))));
     }
 
+    [TestCase("mainnet", null, "505600")]
+    [TestCase("mainnet", 505601ul, "505601")]
+    [TestCase("mainnet", Presets.FarFutureEpoch, null)]
     [TestCase("sepolia", null, "353024")]
     [TestCase("hoodi", null, "143616")]
     [TestCase("hoodi", 143617ul, "143617")]
     [TestCase("hoodi", Presets.FarFutureEpoch, null)]
     public async Task Serves_the_gas_limit_schedule_at_the_gloas_epoch_of_the_network(string network, ulong? gloasEpoch, string? epoch)
     {
-        BeaconChainSpec spec = network == "hoodi" ? BeaconChainSpec.Hoodi : BeaconChainSpec.Sepolia;
+        BeaconChainSpec spec = network switch
+        {
+            "mainnet" => BeaconChainSpec.Mainnet,
+            "hoodi" => BeaconChainSpec.Hoodi,
+            _ => BeaconChainSpec.Sepolia,
+        };
         JsonElement served = await ServedSpecAsync(gloasEpoch is { } overridden ? spec with { GloasForkEpoch = overridden } : spec);
         JsonElement schedule = served.GetProperty("GAS_LIMIT_SCHEDULE");
         Assert.That(schedule.GetArrayLength(), Is.EqualTo(epoch is null ? 0 : 1));
@@ -163,7 +175,7 @@ public class ConfigSpecEndpointTests
     public async Task A_network_config_file_serves_its_own_value_for_every_key_this_node_does_not_run_with_another()
     {
         // The node runs with these whatever the file says, and ThrowIfContradicts does not check them.
-        (string Key, string Value)[] runByThisNode = [("INCLUSION_LIST_DUE_BPS", "6667"), ("SUBNETS_PER_NODE", "2"), ("AGGREGATE_DUE_BPS", "6667"), ("SYNC_COMMITTEE_SIZE", "512")];
+        (string Key, string Value)[] runByThisNode = [("INCLUSION_LIST_DUE_BPS", "7500"), ("SUBNETS_PER_NODE", "2"), ("AGGREGATE_DUE_BPS", "6667"), ("SYNC_COMMITTEE_SIZE", "512")];
         string config = BeaconChainSpecTests.DevnetConfig.Replace("  - EPOCH: 0\n    MAX_BLOBS_PER_BLOCK: 21", "  - EPOCH: 5\n    MAX_BLOBS_PER_BLOCK: 21\n  - EPOCH: 0\n    MAX_BLOBS_PER_BLOCK: 15")
             + "\nSUBNETS_PER_NODE: 4\nAGGREGATE_DUE_BPS: 5555\nSYNC_COMMITTEE_SIZE: 256";
         (BeaconChainSpec spec, ConfigSpecOverrides overrides) = BeaconChainSpecTests.ForDevnetWithOverrides(config, writeGenesisState: true, chainspecGenesisTime: null, bpo2Epoch: 5);

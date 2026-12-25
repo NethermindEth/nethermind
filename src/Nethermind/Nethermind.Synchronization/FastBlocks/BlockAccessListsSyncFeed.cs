@@ -29,7 +29,7 @@ using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.Synchronization.FastBlocks;
 
-public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatch?>
+public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatch>
 {
     protected override ulong? LowestInsertedNumber => _syncPointers.LowestInsertedBlockAccessListBlockNumber;
     protected override int BarrierWhenStartedMetadataDbKey => MetadataDbKeys.BlockAccessListsBarrierWhenStarted;
@@ -71,7 +71,7 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
     private bool _barrierFallbackLogged;
     private ulong _unavailableCutoff;
 
-    private bool ShouldFinish => !_syncConfig.DownloadBlockAccessListsInFastSync || !_blockAccessListsEverEnabled || AllDownloaded;
+    protected override bool ShouldFinish => !_syncConfig.DownloadBlockAccessListsInFastSync || !_blockAccessListsEverEnabled || AllDownloaded;
     private bool AllDownloaded => (_syncPointers.LowestInsertedBlockAccessListBlockNumber ?? ulong.MaxValue) <= _barrier;
     private bool PivotHasNoBlockAccessLists => FindPivotHeader(out _) is { BlockAccessListHash: null };
     private ulong SkippedBelow => GetPruningCutoff(_historyPruner, _blockTree.SyncPivot.BlockNumber);
@@ -82,7 +82,6 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
     internal int UnavailableHeightsCount => _unavailable.Count;
 
     public override bool IsFinished => !_syncConfig.DownloadBlockAccessListsInFastSync || !_blockAccessListsEverEnabled || AllDownloaded || PivotHasNoBlockAccessLists;
-    public override string FeedName => nameof(BlockAccessListsSyncFeed);
 
     public BlockAccessListsSyncFeed(
         ISpecProvider specProvider,
@@ -96,7 +95,7 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
         BlockAccessListServingWindow servingWindow,
         [KeyFilter(DbNames.Metadata)] IDb metadataDb,
         ILogManager logManager)
-        : base(metadataDb, specProvider, logManager?.GetClassLogger<BlockAccessListsSyncFeed>() ?? default)
+        : base(syncConfig, metadataDb, specProvider, logManager?.GetClassLogger<BlockAccessListsSyncFeed>() ?? default)
     {
         _blockAccessListStore = blockAccessListStore;
         _syncPointers = syncPointers;
@@ -122,6 +121,9 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
 
     public override void InitializeFeed()
     {
+        // Until the pivot has block access lists there is nothing to set up; `TryPrepareBatch` initializes the feed then.
+        if (IsFinished) return;
+
         ulong barrier = ResolveBarrier(logFallback: true);
         if (!_feedInitialized || _pivotNumber != _blockTree.SyncPivot.BlockNumber || _barrier != barrier)
         {
@@ -132,7 +134,6 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
             ResetSyncStatusList();
             InitializeMetadataDb();
         }
-        base.InitializeFeed();
         _syncReport.FastBlockAccessLists.Reset(0, _pivotNumber - _barrier);
     }
 
@@ -200,34 +201,11 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
             _syncPointers.LowestInsertedBlockAccessListBlockNumber,
             _barrier);
 
-    protected override SyncMode ActivationSyncModes { get; }
-        = SyncMode.FastBlockAccessLists & ~SyncMode.FastBlocks;
-
-    public override bool IsMultiFeed => true;
-
-    public override AllocationContexts Contexts => AllocationContexts.BlockAccessLists;
-
-    private bool ShouldBuildANewBatch()
+    protected override void OnFinished()
     {
-        if (ShouldFinish)
-        {
-            ResetSyncStatusList();
-            Finish();
-            PostFinishCleanUp();
-            return false;
-        }
+        if (!_feedInitialized) return;
 
-        if (PivotHasNoBlockAccessLists)
-        {
-            FallAsleep();
-            return false;
-        }
-
-        return true;
-    }
-
-    private void PostFinishCleanUp()
-    {
+        ResetSyncStatusList();
         _syncReport.FastBlockAccessLists.Update(_pivotNumber - _barrier);
         _syncReport.FastBlockAccessLists.MarkEnd();
     }
@@ -238,14 +216,13 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
         return pivotHash is null ? null : _blockTree.FindHeader(pivotHash, blockNumber: pivotNumber);
     }
 
-    public override async Task<BlockAccessListsSyncBatch?> PrepareRequest(CancellationToken token = default)
+    protected override async Task<BlockAccessListsSyncBatch?> TryPrepareBatch(CancellationToken token)
     {
-        BlockAccessListsSyncBatch? batch = null;
-        if (!ShouldBuildANewBatch())
-        {
-            return null;
-        }
+        // There is nothing to download until the sync pivot passes the EIP-7928 activation, which can be long after state sync.
+        while (PivotHasNoBlockAccessLists) await Task.Delay(_syncConfig.MultiSyncModeSelectorLoopTimerMs, token);
+        if (!_feedInitialized) InitializeFeed();
 
+        BlockAccessListsSyncBatch? batch = null;
         int requestSize =
             (await _syncPeerPool.EstimateRequestLimit(RequestType.BlockAccessLists, _approximateAllocationStrategy, AllocationContexts.BlockAccessLists, token))
             ?? GethSyncLimits.MaxBodyFetch;

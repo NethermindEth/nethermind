@@ -27,9 +27,9 @@ public partial class ExecutionPayload
     public byte[]? ExtraData { get; set; }
     public UInt256 BaseFeePerGas { get; set; }
     public Hash256? BlockHash { get; set; }
-    [SszList(1_048_576)]
+    [SszList(Presets.MaxTransactionsPerPayload)]
     public SszTransaction[]? Transactions { get; set; }
-    [SszList((ulong)Presets.DefaultMaxWithdrawalsPerPayload, AlternateLimit = 8)]
+    [SszList((ulong)Presets.DefaultMaxWithdrawalsPerPayload, AlternateLimit = Presets.GnosisMaxWithdrawalsPerPayload)]
     public SszWithdrawal[]? Withdrawals { get; set; }
     public ulong BlobGasUsed { get; set; }
     public ulong ExcessBlobGas { get; set; }

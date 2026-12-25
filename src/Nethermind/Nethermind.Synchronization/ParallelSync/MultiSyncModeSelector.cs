@@ -157,9 +157,10 @@ namespace Nethermind.Synchronization.ParallelSync
                     {
                         best.IsInStateSync = ShouldBeInStateSyncMode(best);
                         best.IsInFastHeaders = ShouldBeInFastHeadersMode(best);
-                        best.IsInFastBodies = ShouldBeInFastBodiesMode(best);
-                        best.IsInFastReceipts = ShouldBeInFastReceiptsMode(best);
-                        best.IsInFastBlockAccessLists = ShouldBeInFastBlockAccessListsMode(best);
+                        // Only reported: FastSyncRunner runs these downloads.
+                        best.IsInFastBodies = best.StateDownloaded && FastBlocksHeadersFinished && !FastBlocksBodiesFinished;
+                        best.IsInFastReceipts = best.StateDownloaded && FastBlocksBodiesFinished && !FastBlocksReceiptsFinished;
+                        best.IsInFastBlockAccessLists = best.StateDownloaded && FastBlocksHeadersFinished && !FastBlockAccessListsFinished;
                         best.IsInFullSync = ShouldBeInFullSyncMode(best);
                         best.IsInDisconnected = ShouldBeInDisconnectedMode(best);
                         best.IsInWaitingForBlock = ShouldBeInWaitingForBlockMode(best);
@@ -363,77 +364,6 @@ namespace Nethermind.Synchronization.ParallelSync
             // this is really the only condition - fast blocks headers can always run if there are peers until it is done
             // also fast blocks headers can run in parallel with all other sync modes
             return fastBlocksHeadersNotFinished;
-        }
-
-        private bool ShouldBeInFastBodiesMode(Snapshot best)
-        {
-            bool fastBodiesNotFinished = !FastBlocksBodiesFinished;
-            bool fastHeadersFinished = FastBlocksHeadersFinished;
-            bool notInStateSync = !best.IsInStateSync;
-            bool stateSyncFinished = best.StateDownloaded;
-
-            // fast blocks bodies can run if there are peers until it is done
-            // fast blocks bodies can run in parallel with full sync when headers are finished
-            bool result = fastBodiesNotFinished && fastHeadersFinished && notInStateSync && stateSyncFinished;
-
-            if (_logger.IsTrace)
-            {
-                LogDetailedSyncModeChecks("BODIES",
-                    (nameof(fastBodiesNotFinished), fastBodiesNotFinished),
-                    (nameof(fastHeadersFinished), fastHeadersFinished),
-                    (nameof(notInStateSync), notInStateSync),
-                    (nameof(stateSyncFinished), stateSyncFinished));
-            }
-
-            return result;
-        }
-
-        private bool ShouldBeInFastReceiptsMode(Snapshot best)
-        {
-            bool fastReceiptsNotFinished = !FastBlocksReceiptsFinished;
-            bool fastBodiesFinished = FastBlocksBodiesFinished;
-            bool notInStateSync = !best.IsInStateSync;
-            bool stateSyncFinished = best.StateDownloaded;
-
-            // fast blocks receipts can run if there are peers until it is done
-            // fast blocks receipts can run in parallel with full sync when bodies are finished
-            bool result = fastReceiptsNotFinished && fastBodiesFinished && notInStateSync && stateSyncFinished;
-
-            if (_logger.IsTrace)
-            {
-                LogDetailedSyncModeChecks("RECEIPTS",
-                    (nameof(fastReceiptsNotFinished), fastReceiptsNotFinished),
-                    (nameof(fastBodiesFinished), fastBodiesFinished),
-                    (nameof(notInStateSync), notInStateSync),
-                    (nameof(stateSyncFinished), stateSyncFinished));
-            }
-
-            // fast blocks receipts can run if there are peers until it is done
-            // fast blocks receipts can run in parallel with full sync when bodies are finished
-            return result;
-        }
-
-        private bool ShouldBeInFastBlockAccessListsMode(Snapshot best)
-        {
-            bool fastBlockAccessListsNotFinished = !FastBlockAccessListsFinished;
-            bool fastHeadersFinished = FastBlocksHeadersFinished;
-            bool notInStateSync = !best.IsInStateSync;
-            bool stateSyncFinished = best.StateDownloaded;
-
-            // fast blocks access lists can run if there are peers until it is done
-            // fast blocks access lists can run in parallel with full sync when headers and state are finished
-            bool result = fastBlockAccessListsNotFinished && fastHeadersFinished && notInStateSync && stateSyncFinished;
-
-            if (_logger.IsTrace)
-            {
-                LogDetailedSyncModeChecks("BLOCK_ACCESS_LISTS",
-                    (nameof(fastBlockAccessListsNotFinished), fastBlockAccessListsNotFinished),
-                    (nameof(fastHeadersFinished), fastHeadersFinished),
-                    (nameof(notInStateSync), notInStateSync),
-                    (nameof(stateSyncFinished), stateSyncFinished));
-            }
-
-            return result;
         }
 
         private static bool ShouldBeInDisconnectedMode(Snapshot best) =>
@@ -704,6 +634,7 @@ namespace Nethermind.Synchronization.ParallelSync
             public bool IsInBeaconHeaders { get; set; }
             public bool IsInBeaconControl { get; }
             public readonly bool IsInAnyBeaconMode => IsInBeaconHeaders || IsInBeaconControl;
+            // State below the pivot does not count: XDC syncs the state of the gap blocks below its pivot before the pivot itself.
             public readonly bool StateDownloaded => State >= PivotNumber;
             public readonly bool AnyPostPivotPeerKnown => AvailablePeerHead > PivotNumber;
             public ulong AvailablePeerHead { get; }

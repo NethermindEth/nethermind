@@ -18,11 +18,11 @@ public static class Eip8141Constants
     public const ulong FloorGasPerByte = 64;
     public const ulong ProofFloorGasPerByte = 48;
     public const ulong Secp256k1VerifierGasCost = 3_000;
-    public const ulong LeanSphincsVerifierGasCost = 21_200;
+    public const ulong LeanSphincsVerifierGasCost = 23_500;
     public const int Secp256k1ProofLength = 65;
-    public const int LeanSphincsPublicKeySize = 36;
-    public const int LeanSphincsMessageSize = 36;
-    public const int LeanSphincsSignatureSize = 5_646;
+    public const int LeanSphincsPublicKeySize = 40;
+    public const int LeanSphincsMessageSize = 40;
+    public const int LeanSphincsSignatureSize = 6_772;
     public const int ExpiryDataLength = 8;
 
     /// <summary><c>SET_DELEGATE_SELECTOR</c>: the first byte of the data of a <c>SENDER</c> frame to the sender itself that the
@@ -60,7 +60,7 @@ public static class Eip8141Constants
     public const byte KeystoreRowsSlot = 2;
 
     // Shared validation-work floor, not the node's configurable headroom or a block-validity limit.
-    public const ulong MaxVerifyGas = 300_000;
+    public const ulong MaxVerifyGas = 100_000;
 
     /// <summary>
     /// <c>MAX_PENDING_TXS_USING_NON_CANONICAL_PAYMASTER</c>: the public-mempool cap on the pending frame

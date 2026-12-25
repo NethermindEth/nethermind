@@ -28,6 +28,7 @@ using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Int256;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
+using Nethermind.Specs.Test;
 using Nethermind.State;
 using Nethermind.State.OverridableEnv;
 using NUnit.Framework;
@@ -38,6 +39,12 @@ namespace Nethermind.Evm.Test.Tracing;
 
 public class GethLikeBlockFileTracerTests : VirtualMachineTestsBase
 {
+    /// <summary>Mainnet with EIP-8565 on at Bogota, so the draft VOUCH opcode can be traced.</summary>
+    private static readonly OverridableReleaseSpec BogotaWithVouch = new(Bogota.Instance) { IsEip8565Enabled = true };
+
+    protected override ISpecProvider SpecProvider { get; } = new Nethermind.Specs.Test.OverridableSpecProvider(MainnetSpecProvider.Instance,
+        static spec => spec == Bogota.Instance ? BogotaWithVouch : spec);
+
     [TestCase(0)]
     [TestCase(1)]
     public async Task Bad_file_trace_validates_the_bad_store_body_signed_nonce(int nonceDelta)
@@ -135,6 +142,27 @@ public class GethLikeBlockFileTracerTests : VirtualMachineTestsBase
         {
             Assert.That(records[^1], Is.EqualTo($"{{\"output\":\"\",\"gasUsed\":\"{gasUsed}\"{errorField}}}"));
             Assert.That(records[^2], Does.Not.Contain("\\u003C").And.Not.Contain("\\u003E"), "Geth escapes HTML characters with lowercase hex");
+        }
+    }
+
+    /// <remarks>
+    /// Geth names the opcodes it knows on every fork, such as PUSH0 before Shanghai, but has no name for the draft
+    /// EIP-8565 VOUCH, so before the fork that enables VOUCH its byte reads as undefined.
+    /// </remarks>
+    [TestCase(Instruction.VOUCH, false, "opcode 0xa5 not defined", "invalid opcode: opcode 0xa5 not defined")]
+    [TestCase(Instruction.VOUCH, true, "VOUCH", "stack underflow (0 <=> 2)")]
+    [TestCase(Instruction.PUSH0, false, "PUSH0", "invalid opcode: PUSH0")]
+    public void Opcode_is_named_as_geth_names_it_on_the_traced_fork(Instruction opcode, bool vouchEnabled, string expectedName, string expectedError)
+    {
+        string[] records = TraceFile([(byte)opcode], activation: vouchEnabled ? MainnetSpecProvider.BogotaActivation : null)
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        using JsonDocument step = JsonDocument.Parse(records[0]);
+        using JsonDocument summary = JsonDocument.Parse(records[^1]);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(step.RootElement.GetProperty("opName").GetString(), Is.EqualTo(expectedName), "step name");
+            Assert.That(step.RootElement.GetProperty("error").GetString(), Is.EqualTo(expectedError), "step error");
+            Assert.That(summary.RootElement.GetProperty("error").GetString(), Is.EqualTo(expectedError), "summary error");
         }
     }
 
@@ -619,7 +647,7 @@ public class GethLikeBlockFileTracerTests : VirtualMachineTestsBase
 
             string fileName = tracer.FileNames.Last();
 
-            Assert.That(fileName, Does.Contain($"block_{block.Hash.Bytes[..4].ToHexString(true)}-{i}-{tx.Hash.Bytes[..4].ToHexString(true)}-"));
+            Assert.That(fileName, Does.Contain($"block_{block.Hash!.Bytes[..4].ToHexString(true)}-{i}-{tx.Hash!.Bytes[..4].ToHexString(true)}-"));
             Assert.That(fileName, Does.EndWith(".jsonl"));
         }
 
@@ -655,7 +683,7 @@ public class GethLikeBlockFileTracerTests : VirtualMachineTestsBase
                 continue;
 
             anyMemory = true;
-            string value = memory.GetString();
+            string value = memory.GetString()!;
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(value, Does.StartWith("0x"));
@@ -767,12 +795,13 @@ public class GethLikeBlockFileTracerTests : VirtualMachineTestsBase
             .Op(Instruction.POP).Call(TestItem.AddressE, 50_000).Op(Instruction.STOP).Done;
     }
 
-    private string TraceFile(byte[] code, long limit = 0, bool disableStack = false, bool enableReturnData = false, bool enableMemory = false)
+    private string TraceFile(byte[] code, long limit = 0, bool disableStack = false, bool enableReturnData = false, bool enableMemory = false,
+        ForkActivation? activation = null)
     {
         MockFileSystem fileSystem = new();
         fileSystem.Initialize();
-        using GethLikeBlockFileTracer tracer = new(Build.A.Block.TestObject, GethTraceOptions.Default with { Limit = limit, DisableStack = disableStack, EnableReturnData = enableReturnData, EnableMemory = enableMemory }, fileSystem, Spec);
-        ExecuteBlock(tracer, code);
+        using GethLikeBlockFileTracer tracer = new(Build.A.Block.TestObject, GethTraceOptions.Default with { Limit = limit, DisableStack = disableStack, EnableReturnData = enableReturnData, EnableMemory = enableMemory }, fileSystem, SpecProvider.GetSpec(activation ?? Activation));
+        ExecuteBlock(tracer, code, activation);
         return fileSystem.File.ReadAllText(tracer.FileNames.Single());
     }
 }

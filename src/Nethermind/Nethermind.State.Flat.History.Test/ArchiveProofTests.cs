@@ -922,7 +922,7 @@ public class ArchiveProofTests
             new CommitmentStore(columns.GetColumnDb(FlatHistoryColumns.AccountCommitments), TestPolicy, 0),
             TestPolicy);
 
-        List<TrieLeaf> leaves = [];
+        using ArrayPoolList<TrieLeaf> leaves = new(0);
         scope.EnumerateLeaves(TreePath.Empty, block: 150, new ResolutionBudget(accounts.Length * 4), leaves);
 
         using (Assert.EnterMultipleScope())
@@ -1882,7 +1882,7 @@ public class ArchiveProofTests
             Keccak.Compute(contract.Bytes).ValueHash256,
             rlpWrapSlots: true);
 
-        List<TrieLeaf> leaves = [];
+        using ArrayPoolList<TrieLeaf> leaves = new(0);
         scope.EnumerateLeaves(TreePath.Empty, block: 5, new ResolutionBudget(64), leaves);
 
         Assert.That(leaves, Has.Count.EqualTo(1),
