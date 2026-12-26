@@ -85,6 +85,19 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
         }
 
         bool canConvert = config.ConvertTrieLayout && !config.TrieNodeLogEnabled && BasePersistence.ReadMigrationCursor(metadata) is null;
+        if (config.ConvertTrieLayout && config.ElideTrieLeaves is false)
+        {
+            // Experiment: compact the columns a state leaf conversion compacts, without changing the layout.
+            foreach (FlatDbColumns column in (FlatDbColumns[])[FlatDbColumns.StateTopNodes, FlatDbColumns.StateNodes, FlatDbColumns.FallbackNodes])
+            {
+                IDb columnDb = db.GetColumnDb(column);
+                columnDb.FlushOrThrow();
+                columnDb.Compact();
+            }
+
+            if (logger.IsInfo) logger.Info("Experiment: compacted the state trie columns");
+        }
+
         if (existing is not null && BasePersistence.ReadTrieLayoutConversion(metadata) is { } pendingFrom)
         {
             if (canConvert)
