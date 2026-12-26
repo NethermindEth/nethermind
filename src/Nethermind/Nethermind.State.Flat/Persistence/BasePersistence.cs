@@ -567,6 +567,10 @@ public static class BasePersistence
         public bool TryGetStorage(in ValueHash256 address, in ValueHash256 slot, ref UInt256 outValue);
         public IPersistence.IFlatIterator CreateAccountIterator(in ValueHash256 startKey, in ValueHash256 endKey);
         public IPersistence.IFlatIterator CreateStorageIterator(in ValueHash256 accountKey, in ValueHash256 startSlotKey, in ValueHash256 endSlotKey);
+
+        /// <summary>Creates a storage iterator that may reuse <paramref name="reusable"/>, which the caller keeps and disposes.</summary>
+        public IPersistence.IFlatIterator CreateStorageIterator(in ValueHash256 accountKey, in ValueHash256 startSlotKey, in ValueHash256 endSlotKey, ref ISortedView? reusable) =>
+            CreateStorageIterator(accountKey, startSlotKey, endSlotKey);
         public bool IsPreimageMode { get; }
 
         /// <summary>Starts reading the hashed keys that <paramref name="keys"/> produces ahead of use; does nothing by default.</summary>
@@ -641,6 +645,10 @@ public static class BasePersistence
         public bool TryGetSlotRaw(in ValueHash256 address, in ValueHash256 slotHash, ref UInt256 outValue);
         public IPersistence.IFlatIterator CreateAccountIterator(in ValueHash256 startKey, in ValueHash256 endKey);
         public IPersistence.IFlatIterator CreateStorageIterator(in ValueHash256 accountKey, in ValueHash256 startSlotKey, in ValueHash256 endSlotKey);
+
+        /// <summary>Creates a storage iterator that may reuse <paramref name="reusable"/>, which the caller keeps and disposes.</summary>
+        public IPersistence.IFlatIterator CreateStorageIterator(in ValueHash256 accountKey, in ValueHash256 startSlotKey, in ValueHash256 endSlotKey, ref ISortedView? reusable) =>
+            CreateStorageIterator(accountKey, startSlotKey, endSlotKey);
         public bool IsPreimageMode { get; }
 
         /// <summary>Prefetches no column by default; see <see cref="IPersistence.IPrefetchingReader.PlanPrefetch"/>.</summary>
@@ -843,6 +851,9 @@ public static class BasePersistence
 
         public IPersistence.IFlatIterator CreateStorageIterator(in ValueHash256 accountKey, in ValueHash256 startSlotKey, in ValueHash256 endSlotKey) =>
             _flatReader.CreateStorageIterator(accountKey, startSlotKey, endSlotKey);
+
+        public IPersistence.IFlatIterator CreateStorageIterator(in ValueHash256 accountKey, in ValueHash256 startSlotKey, in ValueHash256 endSlotKey, ref ISortedView? reusable) =>
+            _flatReader.CreateStorageIterator(accountKey, startSlotKey, endSlotKey, ref reusable);
 
         public bool IsPreimageMode => _flatReader.IsPreimageMode;
 
@@ -1068,7 +1079,27 @@ public static class BasePersistence
 
         public StateId CurrentState { get; } = currentState;
 
-        public void Dispose() => disposer.Dispose();
+        // Experiment: one storage view per thread, rebound for each leaf rebuild instead of created.
+        private readonly ThreadLocal<ISortedView?>? _rebuildViews = trieLayout?.ElideStorageLeaves == true ? new(trackAllValues: true) : null;
+
+        public void Dispose()
+        {
+            if (_rebuildViews is not null)
+            {
+                foreach (ISortedView? view in _rebuildViews.Values) view?.Dispose();
+                _rebuildViews.Dispose();
+            }
+
+            disposer.Dispose();
+        }
+
+        private IPersistence.IFlatIterator CreateRebuildIterator(in ValueHash256 address, in TreePath path)
+        {
+            ISortedView? view = _rebuildViews!.Value;
+            IPersistence.IFlatIterator iterator = _flatReader.CreateStorageIterator(address, path.ToLowerBoundPath(), path.ToUpperBoundPath(), ref view);
+            _rebuildViews.Value = view;
+            return iterator;
+        }
 
         public Account? GetAccount(Address address) =>
             _flatReader.GetAccount(address);
@@ -1127,7 +1158,7 @@ public static class BasePersistence
         /// </remarks>
         private bool LoadStorage<TArg>(in ValueHash256 address, in TreePath path, ValueHash256? hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
             _trieReader.TryLoadStorageRlp(address, path, flags, action, arg)
-            || (_elideStorageLeaves && StorageLeafElision.TryRebuild(this, address, path, hash, action, arg));
+            || (_elideStorageLeaves && StorageLeafElision.TryRebuild(CreateRebuildIterator(address, path), path, hash, action, arg));
 
         public int CopyStoredStateNode(in TreePath path, Span<byte> buffer)
         {

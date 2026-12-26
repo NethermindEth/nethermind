@@ -266,6 +266,29 @@ public static class BaseFlatPersistence
                 StoragePrefixLength(fullAddressStorageKey),
                 rlpWrapSlots);
         }
+
+        [SkipLocalsInit]
+        public IPersistence.IFlatIterator CreateStorageIterator(in ValueHash256 accountKey, in ValueHash256 startSlotKey, in ValueHash256 endSlotKey, ref ISortedView? reusable)
+        {
+            Span<byte> firstKey = stackalloc byte[StorageKeyLength];
+            Span<byte> lastKey = stackalloc byte[StorageKeyLength + 1];
+            EncodeStorageKey(firstKey, accountKey, startSlotKey, fullAddressStorageKey);
+            EncodeStorageKey(lastKey[..StorageKeyLength], accountKey, endSlotKey, fullAddressStorageKey);
+            lastKey[StorageKeyLength] = 0; // Exclusive upper bound
+
+            if (reusable is not IRebindableSortedView rebindable || !rebindable.TryResetBounds(firstKey, lastKey))
+            {
+                reusable?.Dispose();
+                reusable = storage.GetViewBetween(firstKey, lastKey, ReadFlags.HintRepeatedReads);
+            }
+
+            return new StorageIterator(
+                reusable,
+                StorageAddressSuffix(accountKey, fullAddressStorageKey).ToArray(),
+                StoragePrefixLength(fullAddressStorageKey),
+                rlpWrapSlots,
+                ownsView: false);
+        }
     }
 
     public struct AccountIterator(ISortedView view) : IPersistence.IFlatIterator
@@ -293,7 +316,7 @@ public static class BaseFlatPersistence
         public void Dispose() => view.Dispose();
     }
 
-    public struct StorageIterator(ISortedView view, byte[] addressSuffix, int slotOffset, bool rlpWrapSlots) : IPersistence.IFlatIterator
+    public struct StorageIterator(ISortedView view, byte[] addressSuffix, int slotOffset, bool rlpWrapSlots, bool ownsView = true) : IPersistence.IFlatIterator
     {
         // 16-byte suffix to match
         private ValueHash256 _currentKey = default;
@@ -332,7 +355,10 @@ public static class BaseFlatPersistence
                 ? new RlpReader(view.CurrentValue).ReadBytes<OffFlag>()
                 : view.CurrentValue;
 
-        public void Dispose() => view.Dispose();
+        public void Dispose()
+        {
+            if (ownsView) view.Dispose();
+        }
     }
 
     public struct WriteBatch(

@@ -24,14 +24,14 @@ internal static class StorageLeafElision
     /// <param name="hash">The expected hash, or null when the caller does not know it.</param>
     /// <returns>Whether exactly one non-zero slot is under the path and, when <paramref name="hash"/> is given, the rebuilt leaf hashes to it.</returns>
     [SkipLocalsInit]
-    public static bool TryRebuild<TArg>(IPersistence.IPersistenceReader reader, in ValueHash256 address, in TreePath path, ValueHash256? hash,
+    public static bool TryRebuild<TArg>(IPersistence.IFlatIterator iterator, in TreePath path, ValueHash256? hash,
         ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
     {
         int count = 0;
         ValueHash256 key = default;
         Span<byte> value = stackalloc byte[ValueHash256.MemorySize];
         int valueLength = 0;
-        using (IPersistence.IFlatIterator iterator = reader.CreateStorageIterator(address, path.ToLowerBoundPath(), path.ToUpperBoundPath()))
+        using (iterator)
         {
             while (iterator.MoveNext())
             {
