@@ -16,6 +16,7 @@ namespace Nethermind.Runner;
 /// <remarks>
 /// The report runs on its own thread, and the crashing thread waits for it for a bounded time. Logging takes locks that may
 /// never be released: the console's is held for as long as whatever reads the standard output has stopped reading.
+/// The crashing thread keeps its own locks meanwhile, so a crash inside a lock that logging needs may miss the log.
 /// Create it at the start of the process, as a thread cannot be started once no file descriptor is left.
 /// </remarks>
 internal sealed class CrashReporter
@@ -60,7 +61,7 @@ internal sealed class CrashReporter
             // Written directly, as the log can need a new thread or file, which takes file descriptors
             if (reason is not null) WriteLine(reason);
 
-            _log!(reason);
+            _log?.Invoke(reason);
             NLogManager.Flush(_timeout);
         }
         catch (Exception e)
