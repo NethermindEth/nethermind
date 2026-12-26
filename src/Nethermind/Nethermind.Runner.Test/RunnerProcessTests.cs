@@ -257,6 +257,71 @@ public partial class RunnerProcessTests
         }
     }
 
+    [Test]
+    public async Task Unhandled_exception_reaches_the_console_and_the_log_file()
+    {
+        using TempPath dataDirectory = TempPath.GetTempDirectory();
+
+        string output = await Crash(dataDirectory.Path, string.Empty);
+
+        string log = File.ReadAllText(Path.Combine(dataDirectory.Path, "logs", "hoodi.log"));
+        using (Assert.EnterMultipleScope())
+        {
+            AssertReportedOnce(output);
+            AssertReportedOnce(log);
+            Assert.That(output, Does.Not.Contain("Too many open files"));
+        }
+
+        static void AssertReportedOnce(string text)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(CriticalError().Count(text), Is.EqualTo(1), text);
+                Assert.That(text, Does.Contain(CrashHook.ExceptionMessage));
+            }
+        }
+    }
+
+    [Test]
+    [Platform(Exclude = "Win")]
+    public async Task Unhandled_exception_with_no_file_descriptor_left_names_the_limit([Values] bool consoleBlocked)
+    {
+        const int maxOpenFiles = 2048;
+        using TempPath dataDirectory = TempPath.GetTempDirectory();
+
+        string request = consoleBlocked ? $"{CrashHook.BlockConsole}, {CrashHook.UseAllDescriptors}" : CrashHook.UseAllDescriptors;
+        string output = await Crash(dataDirectory.Path, request, maxOpenFiles);
+
+        Assert.That(output, Does.Contain("Too many open files: "));
+        if (OperatingSystem.IsLinux()) Assert.That(output, Does.Contain($"limit of {maxOpenFiles} open files"));
+    }
+
+    /// <summary>Starts a node, makes it crash with an exception that nothing handles and returns its output.</summary>
+    private static async Task<string> Crash(string dataDirectory, string request, int? maxOpenFiles = null)
+    {
+        string requestFile = Path.Combine(dataDirectory, "crash-request");
+        string startupHook = Path.Combine(dataDirectory, "CrashStartupHook.dll");
+        Directory.CreateDirectory(dataDirectory);
+        CrashHook.SaveStartupHook(startupHook);
+        using RunnerProcess runner = StartIsolatedNodeWith(new Dictionary<string, string>
+        {
+            ["DOTNET_STARTUP_HOOKS"] = startupHook,
+            [CrashHook.RequestFileVariable] = requestFile
+        }, ["--data-dir", dataDirectory], maxOpenFiles: maxOpenFiles);
+
+        await runner.WaitForOutputAsync("Initialization Completed");
+        // Moved into place, so that the node cannot read it half written
+        File.WriteAllText($"{requestFile}.tmp", request);
+        File.Move($"{requestFile}.tmp", requestFile);
+
+        Assert.That(await runner.WaitForExitAsync(), Is.Not.EqualTo(ExitCodes.Ok), runner.Output);
+
+        return runner.Output;
+    }
+
+    [GeneratedRegex("A critical error has occurred")]
+    private static partial Regex CriticalError();
+
     /// <summary>Saves a plugin assembly whose plugin type lacks the members of <see cref="INethermindPlugin"/>, as if built against another version.</summary>
     private static void SaveIncompatiblePlugin(string directory, string name)
     {
@@ -272,7 +337,7 @@ public partial class RunnerProcessTests
         StartIsolatedNodeWith([], ["--data-dir", dataDirectory, .. additionalArguments]);
 
     /// <summary>Starts a node with no peers, no discovery and every listener on the loopback interface.</summary>
-    private static RunnerProcess StartIsolatedNodeWith(Dictionary<string, string> environment, string[] arguments, string? workingDirectory = null)
+    private static RunnerProcess StartIsolatedNodeWith(Dictionary<string, string> environment, string[] arguments, string? workingDirectory = null, int? maxOpenFiles = null)
     {
         string[] ports = FreePorts(3);
         string p2pPort = ports[0];
@@ -284,7 +349,7 @@ public partial class RunnerProcessTests
             "--Network.P2PPort", p2pPort, "--Network.DiscoveryPort", p2pPort,
             "--JsonRpc.Enabled", "false", "--JsonRpc.Port", ports[1], "--JsonRpc.EnginePort", ports[2],
             "--HealthChecks.Enabled", "false",
-            .. arguments], workingDirectory);
+            .. arguments], workingDirectory, maxOpenFiles);
     }
 
     private static async Task AssertStoppedWith(RunnerProcess runner, int expectedExitCode)
@@ -334,10 +399,16 @@ public partial class RunnerProcessTests
         {
         }
 
-        public RunnerProcess(Dictionary<string, string> environment, string[] args, string? workingDirectory = null)
+        public RunnerProcess(Dictionary<string, string> environment, string[] args, string? workingDirectory = null, int? maxOpenFiles = null)
         {
             string executable = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "nethermind.exe" : "nethermind");
             Assert.That(File.Exists(executable), $"The runner was not built next to the tests at {executable}");
+
+            if (maxOpenFiles is not null)
+            {
+                args = ["-c", $"ulimit -n {maxOpenFiles} && exec \"$0\" \"$@\"", executable, .. args];
+                executable = "/bin/sh";
+            }
 
             ProcessStartInfo startInfo = new(executable, args) { RedirectStandardOutput = true, RedirectStandardError = true };
             if (workingDirectory is not null) startInfo.WorkingDirectory = workingDirectory;
