@@ -268,6 +268,42 @@ public class EvmExecutorTests
     }
 
     [Test]
+    public async Task Frame_submission_with_a_verify_frame_after_the_validation_prefix_is_refused_before_relay(
+        [Values(FrameMode.Sender, FrameMode.Verify)] FrameMode trailingMode)
+    {
+        byte[] approve = [0x60, 0x03, 0x60, 0x00, 0x60, 0x00, 0xaa, 0x00];
+        FakeSource source = new(approve, contractBalance: 1_000_000_000) { BaseFee = 1 };
+        SingleReleaseSpecProvider spec = new(new KeyedFrameSpec(), 1, 1);
+        using EvmExecutor calls = new(source, spec, NullLogManager.Instance);
+        using RpcBackend rpc = new(source, () => source.Head, 1, calls, spec, () => source.Head, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
+        Transaction transaction = CreateFrameSubmission();
+        transaction.Frames = [.. transaction.Frames!, new TxFrame(trailingMode, FrameFlags.None, Contract, 50_000, 0, UInt256.Zero, default)];
+        transaction.GasLimit = FrameTxValidation.TotalGasLimit(transaction.Frames);
+        transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(transaction);
+        byte[] encoded = MempoolTxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
+        JsonElement parameters = JsonSerializer.SerializeToElement(new object[] { "0x" + Convert.ToHexString(encoded).ToLowerInvariant() });
+
+        if (trailingMode == FrameMode.Verify)
+        {
+            RpcException? error = await Assert.ThrowsAsync<RpcException>(async () => await rpc.InvokeAsync("eth_sendRawTransaction", parameters, CancellationToken.None));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(error!.Code, Is.EqualTo(-32003));
+                Assert.That(source.Broadcasts, Is.Zero);
+            }
+        }
+        else
+        {
+            object? result = await rpc.InvokeAsync("eth_sendRawTransaction", parameters, CancellationToken.None);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result, Is.EqualTo(transaction.CalculateHash().ToString()));
+                Assert.That(source.Broadcasts, Is.EqualTo(1));
+            }
+        }
+    }
+
+    [Test]
     public void Reannounced_frame_transaction_refreshes_the_validated_payer([Values] bool sponsoredFirst)
     {
         using BoundedTransactionRelay relay = new();
