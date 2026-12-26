@@ -15,8 +15,11 @@ using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test;
+using Nethermind.Core.Test.IO;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Db;
+using Nethermind.Db.Rocks;
+using Nethermind.Db.Rocks.Config;
 using Nethermind.History;
 using Nethermind.Init.Steps.Migrations;
 using Nethermind.Logging;
@@ -24,6 +27,7 @@ using Nethermind.Serialization.Rlp;
 using Nethermind.Synchronization.ParallelSync;
 using NSubstitute;
 using NUnit.Framework;
+using Testably.Abstractions;
 
 namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations;
 
@@ -90,7 +94,8 @@ public class ReceiptTxHashesMigrationTests
 
         await chain.RunMigration();
 
-        chain.ProcessingQueue.Received(3).IsProcessingBlocks(Arg.Any<ulong?>());
+        // Three checks before the block and one before the last compaction.
+        chain.ProcessingQueue.Received(4).IsProcessingBlocks(Arg.Any<ulong?>());
         Assert.That(chain.Read(1), Is.Not.EqualTo(withoutHashes));
     }
 
@@ -104,7 +109,8 @@ public class ReceiptTxHashesMigrationTests
 
         await chain.RunMigration();
 
-        _ = chain.ProcessingQueue.Received(3).IsEmpty;
+        // Three checks before the block and one before the last compaction.
+        _ = chain.ProcessingQueue.Received(4).IsEmpty;
         Assert.That(chain.Read(1), Is.Not.EqualTo(withoutHashes));
     }
 
@@ -329,6 +335,78 @@ public class ReceiptTxHashesMigrationTests
         Assert.That(chain.Read(1), Is.EqualTo(withoutHashes));
     }
 
+    [Test]
+    public async Task Keeps_replaced_values_from_piling_up_on_disk([Values] bool restarted)
+    {
+        const int length = 64;
+        const int receiptsSize = 64 * 1024;
+        using TempPath directory = TempPath.GetTempDirectory();
+        // Stands for upper levels with room for all new values: RocksDB alone does not merge them into the old ones.
+        DbConfig dbConfig = new() { ReceiptsBlocksDbAdditionalRocksDbOptions = "disable_auto_compactions=true;compression=kNoCompression;write_buffer_size=65536;target_file_size_base=65536;" };
+        RocksDbConfigFactory configFactory = new(dbConfig, new PruningConfig(), new TestHardwareInfo(), LimboLogs.Instance, validateConfig: false);
+        using HyperClockCacheWrapper cache = new();
+        using IColumnsDb<ReceiptsColumns> receiptsDb = new RocksDbFactory(configFactory, dbConfig, cache, new RealFileSystem(), LimboLogs.Instance, directory.Path)
+            .CreateColumnsDb<ReceiptsColumns>(new DbSettings(DbNames.Receipts, DbNames.Receipts));
+        using Chain chain = new(length, receiptsDb);
+        byte[] receipts = new byte[receiptsSize];
+        new Random(1).NextBytes(receipts);
+        receipts[0] = ReceiptArrayStorageDecoder.CompactEncoding;
+        for (ulong number = 1; number <= length; number++) chain.Store(number, receipts);
+        IDb blocks = receiptsDb.GetColumnDb(ReceiptsColumns.Blocks);
+        blocks.Compact();
+
+        long before = SstBytes();
+        long peak = before;
+        int blocksSeen = 0;
+        using CancellationTokenSource stop = new();
+        chain.ProcessingQueue.IsEmpty.Returns(_ =>
+        {
+            peak = Math.Max(peak, SstBytes());
+            if (restarted && ++blocksSeen == length / 2) stop.Cancel();
+            return true;
+        });
+
+        await chain.RunMigration(compactionBatchSize: 8 * receiptsSize, cancellationToken: stop.Token);
+        if (restarted)
+        {
+            Assert.That(chain.ReadPosition(), Is.InRange(1UL, (ulong)length - 1));
+            await chain.RunMigration(compactionBatchSize: 8 * receiptsSize);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(peak, Is.LessThan(before * 3 / 2));
+            Assert.That(SstBytes(), Is.LessThan(before * 5 / 4));
+            Assert.That(blocks.GetAllValues().All(static value => value[0] == ReceiptArrayStorageDecoder.CompactEncodingWithTxHashes));
+        }
+
+        long SstBytes() => new System.IO.DirectoryInfo(directory.Path).EnumerateFiles("*.sst", System.IO.SearchOption.AllDirectories).Sum(static file => file.Exists ? file.Length : 0);
+    }
+
+    [Test]
+    public async Task Stops_without_waiting_for_a_running_compaction()
+    {
+        using Chain chain = new(3);
+        for (ulong number = 1; number <= 3; number++)
+        {
+            chain.Store(number, CompactDecoder.Encode(chain.ReceiptsWithoutTxHashes(number), RlpBehaviors.Storage));
+        }
+
+        IColumnsDb<ReceiptsColumns> columns = chain.ReceiptsDb;
+        SpanCountingDb blocks = new(columns.GetColumnDb(ReceiptsColumns.Blocks)) { BlocksCompactions = true };
+        IColumnsDb<ReceiptsColumns> observed = Substitute.For<IColumnsDb<ReceiptsColumns>>();
+        observed.GetColumnDb(ReceiptsColumns.Blocks).Returns(blocks);
+        observed.GetColumnDb(ReceiptsColumns.Default).Returns(columns.GetColumnDb(ReceiptsColumns.Default));
+        using CancellationTokenSource stop = new();
+
+        Task migration = chain.RunMigration(receiptsDb: observed, compactionBatchSize: 1, cancellationToken: stop.Token);
+        await blocks.CompactionStarted.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        stop.Cancel();
+        await migration.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.That(chain.ReadPosition(), Is.EqualTo(2UL));
+    }
+
     private sealed class Chain : System.IDisposable
     {
         public readonly Block[] Blocks;
@@ -338,16 +416,17 @@ public class ReceiptTxHashesMigrationTests
         private readonly IContainer _container;
         private readonly IDb _receipts;
 
-        public Chain(int length)
+        public Chain(int length, IColumnsDb<ReceiptsColumns>? receiptsDb = null)
         {
             _syncModeSelector.Current.Returns(SyncMode.WaitingForBlock);
             ProcessingQueue.IsEmpty.Returns(true);
-            _container = new ContainerBuilder()
+            ContainerBuilder builder = new ContainerBuilder()
                 .AddModule(new TestNethermindModule(new ReceiptConfig()))
                 .AddSingleton(_syncModeSelector)
                 .AddSingleton(ProcessingQueue)
-                .AddSingleton(HistoryPruner)
-                .Build();
+                .AddSingleton(HistoryPruner);
+            if (receiptsDb is not null) builder.AddSingleton(receiptsDb);
+            _container = builder.Build();
             _receipts = _container.Resolve<IColumnsDb<ReceiptsColumns>>().GetColumnDb(ReceiptsColumns.Blocks);
 
             IBlockTree blockTree = _container.Resolve<IBlockTree>();
@@ -394,28 +473,31 @@ public class ReceiptTxHashesMigrationTests
 
         public IEnumerable<IDatabaseMigration> RegisteredMigrations() => _container.Resolve<IEnumerable<IDatabaseMigration>>();
 
-        public Task RunMigration() => RunMigration(new ReceiptConfig());
-
-        public Task RunMigration(ReceiptConfig config) => RunMigration(config, LimboLogs.Instance);
-
         /// <summary>
         /// Runs a new instance over the same databases, as a node restart does. Unless a clock is given, each clock read
         /// is one progress interval later than the previous one, so every block is a point at which progress is due.
         /// </summary>
-        public async Task RunMigration(ReceiptConfig config, ILogManager logManager, ITimestamper? timestamper = null, IColumnsDb<ReceiptsColumns>? receiptsDb = null)
+        public async Task RunMigration(
+            ReceiptConfig? config = null,
+            ILogManager? logManager = null,
+            ITimestamper? timestamper = null,
+            IColumnsDb<ReceiptsColumns>? receiptsDb = null,
+            long? compactionBatchSize = null,
+            CancellationToken cancellationToken = default)
         {
             await using ILifetimeScope scope = _container.BeginLifetimeScope(builder =>
             {
                 builder
-                    .AddSingleton<IReceiptConfig>(config)
-                    .AddSingleton<ILogManager>(logManager)
+                    .AddSingleton<IReceiptConfig>(config ?? new ReceiptConfig())
+                    .AddSingleton<ILogManager>(logManager ?? LimboLogs.Instance)
                     .AddSingleton<ITimestamper>(timestamper ?? new SteppingTimestamper())
                     .AddSingleton<ReceiptTxHashesMigration>();
                 if (receiptsDb is not null) builder.AddSingleton(receiptsDb);
             });
             ReceiptTxHashesMigration migration = scope.Resolve<ReceiptTxHashesMigration>();
+            if (compactionBatchSize is { } size) migration.CompactionBatchSize = size;
 
-            await migration.Run(CancellationToken.None);
+            await migration.Run(cancellationToken);
             await migration.Completion;
         }
 
@@ -450,6 +532,17 @@ public class ReceiptTxHashesMigrationTests
         public int ArrayReads { get; private set; }
         public int SpanWrites { get; private set; }
         public int ArrayWrites { get; private set; }
+        public bool BlocksCompactions { get; init; }
+        public TaskCompletionSource CompactionStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly ManualResetEventSlim _interrupted = new();
+
+        public void CompactRange(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive)
+        {
+            CompactionStarted.TrySetResult();
+            if (BlocksCompactions) _interrupted.Wait();
+        }
+
+        public void InterruptCompactions() => _interrupted.Set();
 
         bool IReadOnlyKeyValueStore.TryGet<TArg>(scoped ReadOnlySpan<byte> key, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg)
         {

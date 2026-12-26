@@ -123,7 +123,11 @@ public class DbConfig : IDbConfig
     public string ReceiptsBlocksDbRocksDbOptions { get; set; } =
         "compaction_pri=kOldestLargestSeqFirst;" +
         "write_buffer_size=16000000;" +
-        "max_write_buffer_number=4;";
+        "max_write_buffer_number=4;" +
+        // After one day, files move down to the last level, where a rewritten receipt replaces its old copy. RocksDB's
+        // default of 30 days keeps old copies that long. Much less than a day is costly with history pruning: a file then
+        // holds new receipts and removals of the oldest ones, so it overlaps, and rewrites, much of the last level.
+        "ttl=86400;";
     public string? ReceiptsBlocksDbAdditionalRocksDbOptions { get; set; }
 
     public string BlocksDbRocksDbOptions { get; set; } =

@@ -32,6 +32,8 @@ namespace Nethermind.Init.Steps.Migrations;
 /// concurrent write of the same block stores the same content.
 /// The lowest block is read again before each block and stays <see cref="PruningMargin"/> blocks above the history
 /// pruning cutoff, so the pass does not write back receipts that the pruner removes.
+/// A replaced value takes disk space until a compaction merges the new one into its level, and RocksDB alone does that
+/// only once the levels above are full. The pass therefore compacts each finished range of blocks before it continues.
 /// </remarks>
 public sealed class ReceiptTxHashesMigration(
     IReceiptConfig receiptConfig,
@@ -49,6 +51,7 @@ public sealed class ReceiptTxHashesMigration(
     internal const ulong PruningMargin = 1024;
     internal static readonly TimeSpan ProgressInterval = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ProcessingPause = TimeSpan.FromMilliseconds(200);
+    private static readonly long DefaultCompactionBatchSize = 512.MB;
     internal static readonly Hash256 NextBlockKey = Keccak.Compute("ReceiptTxHashesMigrationNextBlock");
 
     private readonly ILogger _logger = logManager.GetClassLogger<ReceiptTxHashesMigration>();
@@ -59,6 +62,10 @@ public sealed class ReceiptTxHashesMigration(
     private CancellationTokenSource? _linked;
     private Task _migration = Task.CompletedTask;
     private int _disposed;
+    private long _uncompactedBytes;
+
+    /// <summary>Bytes of rewritten values, before compression, after which the pass compacts their range.</summary>
+    internal long CompactionBatchSize { get; set; } = DefaultCompactionBatchSize;
 
     internal Task Completion => _migration;
 
@@ -124,6 +131,7 @@ public sealed class ReceiptTxHashesMigration(
         long rewritten = 0;
         long bytesAdded = 0;
         int sinceSaved = 0;
+        ulong uncompactedTop = next;
         // After a restart the pass resumes below the head; blocks above its position already carry the hashes.
         ulong head = Math.Max(blockTree.Head?.Number ?? next, next);
         _progress.Reset(head - next, head - lowest + 1);
@@ -154,6 +162,12 @@ public sealed class ReceiptTxHashesMigration(
                 WriteNextBlock(next);
                 sinceSaved = 0;
             }
+
+            if (_uncompactedBytes >= CompactionBatchSize)
+            {
+                await CompactRewritten(next + 1, uncompactedTop, cancellationToken);
+                uncompactedTop = next;
+            }
         }
 
         if (next < lowest) _progress.TargetValue = _progress.CurrentValue;
@@ -162,7 +176,27 @@ public sealed class ReceiptTxHashesMigration(
         // A position below the lowest block reads as done. It is kept rather than a fixed marker: until the pruner loads its
         // pointers the lowest block can still be the barrier, and a later start continues from here once it drops.
         WriteNextBlock(next);
+        if (_uncompactedBytes > 0) await CompactRewritten(next + 1, uncompactedTop, cancellationToken);
         if (next < lowest && _logger.IsInfo) _logger.Info($"Transaction hashes added to stored receipts of {rewritten} blocks, {bytesAdded} bytes added.");
+    }
+
+    /// <summary>Compacts the receipts of blocks <paramref name="from"/> to <paramref name="to"/>, which drops the values the pass replaced.</summary>
+    /// <remarks>Cancellation interrupts the compaction, so a shutdown does not wait for it. The interruption lasts for the life of the database.</remarks>
+    private async Task CompactRewritten(ulong from, ulong to, CancellationToken cancellationToken)
+    {
+        await WaitWhileProcessing(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        using (cancellationToken.Register(static db => ((IDb)db!).InterruptCompactions(), _receipts))
+        {
+            Span<byte> first = stackalloc byte[40];
+            Span<byte> last = stackalloc byte[40];
+            KeyValueStoreExtensions.GetBlockNumPrefixedKey(from, default, first);
+            KeyValueStoreExtensions.GetBlockNumPrefixedKey(to + 1, default, last);
+            _receipts.CompactRange(first, last);
+        }
+
+        _uncompactedBytes = 0;
     }
 
     private ulong GetLowestBlock()
@@ -231,6 +265,7 @@ public sealed class ReceiptTxHashesMigration(
 
             _receipts.PutSpan(rewrite.Key, migrated);
             rewrite.Added = migratedLength - receipts.Length;
+            _uncompactedBytes += migratedLength;
         }
         finally
         {

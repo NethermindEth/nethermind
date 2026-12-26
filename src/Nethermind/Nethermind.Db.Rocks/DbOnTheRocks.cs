@@ -1399,6 +1399,14 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
     /// key, and an [empty, empty) range compacts nothing at all.</summary>
     public void Compact() => CompactOpenRange(_columnFamily, forceBottommost: false);
 
+    /// <inheritdoc/>
+    public void CompactRange(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive)
+    {
+        ThrowIfDisposing();
+        // The native range includes its end; compacting that one key as well is harmless.
+        _db.CompactRange(firstKeyInclusive.ToArray(), lastKeyExclusive.ToArray(), false, _columnFamily);
+    }
+
     /// <summary>Forcing the bottommost level is what makes a dead-weight compaction return space - the default
     /// moves tombstones down and leaves them there - and is exactly wrong for routine compactions, which would
     /// rewrite every already-settled file on every call.</summary>

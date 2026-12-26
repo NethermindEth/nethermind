@@ -512,6 +512,17 @@ namespace Nethermind.Db.Test
             Assert.That(ReadOptionsFile(DbPath), Does.Contain(option));
         }
 
+        [TestCase(null, "ttl=86400")]
+        [TestCase("ttl=0;", "ttl=0", TestName = "The user can turn the receipts ttl off")]
+        public void ReceiptsBlocksColumn_applies_ttl(string? additionalOptions, string expected)
+        {
+            using IContainer container = CreateRocksDbContainer(new DbConfig { ReceiptsBlocksDbAdditionalRocksDbOptions = additionalOptions });
+            using IColumnsDb<ReceiptsColumns> db = container.Resolve<IDbFactory>().CreateColumnsDb<ReceiptsColumns>(new DbSettings(DbNames.Receipts, DbPath));
+
+            string blocksColumn = ReadOptionsFile(DbPath).Split("[CFOptions\"Blocks\"]")[1].Split('[')[0];
+            Assert.That(blocksColumn.Split('\n'), Does.Contain(expected));
+        }
+
         [Test]
         public async Task Dispose_while_writing_does_not_cause_access_violation_exception()
         {
@@ -1879,6 +1890,36 @@ namespace Nethermind.Db.Test
                     "the first retained height must survive: the upper bound is exclusive for the unlink too");
                 Assert.That(GetValue(db, BlockKey(8, 31)), Is.Not.Null);
                 Assert.That(GetValue(db, BlockKey(1, 0x00)), Is.Null);
+            }
+        }
+
+        [Test]
+        public void CompactRange_DropsReplacedValuesOfTheRangeUnlessInterrupted([Values] bool interrupted)
+        {
+            IDbConfig config = new DbConfig { AdditionalRocksDbOptions = "disable_auto_compactions=true;compression=kNoCompression;target_file_size_base=65536;" };
+            using DbOnTheRocks db = TestRocksDbFactory.OpenDb(DbPath, GetRocksDbSettings(DbPath, "Blocks"), config, _rocksdbConfigFactory, LimboLogs.Instance);
+
+            WriteAll(0x01);
+            db.Compact();
+            long before = SstBytes(DbPath);
+            WriteAll(0x02);
+
+            if (interrupted) db.InterruptCompactions();
+            db.CompactRange(BlockKey(33, 0x00), BlockKey(65, 0x00));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(SstBytes(DbPath), interrupted ? Is.GreaterThan(before * 7 / 4) : Is.LessThan(before * 7 / 4));
+                Assert.That(GetValue(db, BlockKey(1, 0xAA))?[0], Is.EqualTo(0x02));
+                Assert.That(GetValue(db, BlockKey(64, 0xAA))?[0], Is.EqualTo(0x02));
+            }
+
+            void WriteAll(byte fill)
+            {
+                byte[] value = new byte[16384];
+                value.AsSpan().Fill(fill);
+                for (ulong number = 1; number <= 64; number++) db.PutSpan(BlockKey(number, 0xAA), value, WriteFlags.None);
+                db.Flush();
             }
         }
 
