@@ -406,7 +406,7 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
                     EnrRequestMsg sent = (EnrRequestMsg)ci[0]!;
                     ValueHash256 requestHash = TestItem.KeccakA.ValueHash256;
                     sent.Hash = requestHash;
-                    EnrResponseMsg response = AddReceiverFarAddress(new EnrResponseMsg(responseEndpoint ?? _receiver.Address, remoteRecord, new Hash256(requestHash)));
+                    EnrResponseMsg response = AddReceiverFarAddress(new EnrResponseMsg(responseEndpoint ?? sent.FarAddress!, remoteRecord, new Hash256(requestHash)));
                     return SentAfter(_adapter.OnIncomingMsg(response));
                 });
 
@@ -1103,6 +1103,89 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
             EnrResponseMsg? result = await _adapter.SendEnrRequest(_receiver, token);
 
             Assert.That(result, Is.Null);
+        }
+
+        [Test]
+        [CancelAfter(10000)]
+        public async Task SendEnrRequest_matches_response_source_to_requested_endpoint(CancellationToken token)
+        {
+            IPAddress address = IPAddress.Parse("192.168.1.2");
+            Node receiverA = new(TestItem.PublicKeyB, new IPEndPoint(address, 30304), 30304);
+            Node receiverB = new(TestItem.PublicKeyB, new IPEndPoint(address, 30306), 30306);
+            _adapter.GetSession(receiverA).OnPingReceived(receiverA.DiscoveryAddress);
+            _adapter.GetSession(receiverB).OnPingReceived(receiverB.DiscoveryAddress);
+
+            ValueHash256 requestHash = TestItem.KeccakA.ValueHash256;
+            TaskCompletionSource sentA = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource sentB = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _msgSender
+                .When(x => x.SendMsg(Arg.Any<EnrRequestMsg>()))
+                .Do(ci =>
+                {
+                    EnrRequestMsg sent = (EnrRequestMsg)ci[0]!;
+                    sent.Hash = requestHash;
+                    if (sent.FarAddress!.Equals(receiverA.DiscoveryAddress))
+                    {
+                        sentA.TrySetResult();
+                    }
+                    else if (sent.FarAddress!.Equals(receiverB.DiscoveryAddress))
+                    {
+                        sentB.TrySetResult();
+                    }
+                });
+
+            Task<EnrResponseMsg?> requestA = _adapter.SendEnrRequest(receiverA, token);
+            await sentA.Task.WaitAsync(token);
+            Task<EnrResponseMsg?> requestB = _adapter.SendEnrRequest(receiverB, token);
+            await sentB.Task.WaitAsync(token);
+
+            NodeRecord recordA = TestEnrBuilder.BuildSigned(
+                TestItem.PrivateKeyB,
+                address,
+                tcpPort: 30303,
+                udpPort: 30304,
+                enrSequence: 2);
+            NodeRecord recordB = TestEnrBuilder.BuildSigned(
+                TestItem.PrivateKeyB,
+                address,
+                tcpPort: 30303,
+                udpPort: 30306,
+                enrSequence: 3);
+
+            EnrResponseMsg responseB = AddReceiverFarAddress(new EnrResponseMsg(
+                receiverB.Address,
+                recordB,
+                new Hash256(requestHash)));
+            responseB.FarAddress = receiverB.DiscoveryAddress;
+            await _adapter.OnIncomingMsg(responseB);
+
+            // Both waiters share one request hash (same identity, same IP, different UDP ports);
+            // a reply from port B must not complete the waiter targeting port A.
+            Task<EnrResponseMsg?> first = await Task.WhenAny(requestA, requestB)
+                .WaitAsync(TimeSpan.FromSeconds(3), token);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(first, Is.SameAs(requestB), "reply from port B completed the request to port A");
+                Assert.That(requestA.IsCompleted, Is.False);
+            }
+
+            EnrResponseMsg? resultB = await requestB.WaitAsync(token);
+            Assert.That(resultB?.NodeRecord.GetHex(), Is.EqualTo(recordB.GetHex()));
+
+            EnrResponseMsg responseA = AddReceiverFarAddress(new EnrResponseMsg(
+                receiverA.Address,
+                recordA,
+                new Hash256(requestHash)));
+            responseA.FarAddress = receiverA.DiscoveryAddress;
+            await _adapter.OnIncomingMsg(responseA);
+            EnrResponseMsg? resultA = await requestA.WaitAsync(token);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(resultA?.NodeRecord.GetHex(), Is.EqualTo(recordA.GetHex()));
+                Assert.That(resultB?.NodeRecord.GetHex(), Is.EqualTo(recordB.GetHex()));
+            }
         }
 
         private static IEnumerable<TestCaseData> RemoteEnrRefreshCases()
