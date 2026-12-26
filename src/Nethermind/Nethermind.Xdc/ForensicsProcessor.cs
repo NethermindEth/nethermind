@@ -396,9 +396,9 @@ internal class ForensicsProcessor(IBlockTree blockTree, IEpochSwitchManager epoc
         }
 
         ValueHash256 signHash = VoteHash(new Vote(vote.ProposedBlockInfo, vote.GapNumber));
-        signer = _ethereumEcdsa.RecoverAddress(vote.Signature, in signHash)!;
+        signer = _ethereumEcdsa.RecoverAddress(vote.Signature, in signHash);
         vote.Signer = signer;
-        return true;
+        return signer is not null;
     }
 
     private ValueHash256 VoteHash(Vote vote) =>

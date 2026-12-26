@@ -576,6 +576,25 @@ internal class XdcTransactionProcessorTests
         }
     }
 
+    [Test]
+    public void Execute_ContractCreationWithBlackListingEnabled_IsExecuted()
+    {
+        UseRealSpec(new XdcReleaseSpec { IsBlackListingEnabled = true, BlackListedAddresses = [TestItem.AddressB] });
+        _transactionProcessor!.SetBlockExecutionContext(Build.A.XdcBlockHeader().WithNumber(1).WithGasLimit(30_000_000).TestObject);
+        Transaction creation = Build.A.Transaction
+            .WithCode([0])
+            .WithValue(0)
+            .WithGasPrice(0)
+            .WithGasLimit(200_000)
+            .WithNonce(0)
+            .WithSenderAddress(TestItem.AddressA)
+            .TestObject;
+
+        TransactionResult result = _transactionProcessor.Execute(creation, NullTxTracer.Instance);
+
+        Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+    }
+
     private XdcReleaseSpec UseRealSpec(XdcReleaseSpec spec)
     {
         spec.V2Configs = [new V2ConfigParams()];
