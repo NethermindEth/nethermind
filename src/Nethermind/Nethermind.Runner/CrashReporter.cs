@@ -108,8 +108,8 @@ internal sealed class CrashReporter
             // Any other error says nothing about the crash. The limit is read again, as it can change while the process runs
             return e.HResult switch
             {
-                TooManyOpenFiles => $"Too many open files: the process has reached its {DescribeLimit()} and cannot open files or sockets or start threads. Raise the limit (nofile).",
-                TooManyOpenFilesInSystem => "Too many open files in system: the system has reached its limit of open files, so the process cannot open files or sockets or start threads.",
+                TooManyOpenFiles => $"Too many open files: the process could not open two file descriptors under its {DescribeLimit()}. Starting a thread can fail. Raise the limit (nofile).",
+                TooManyOpenFilesInSystem => "Too many open files in system: the system limit prevented opening two file descriptors. Starting a thread can fail.",
                 _ => null
             };
         }
