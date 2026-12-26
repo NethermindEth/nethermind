@@ -237,6 +237,7 @@ public class EvmExecutorTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(error!.Code, Is.EqualTo(-32003));
+                Assert.That(error.Message, Does.Contain("VERIFY frame after its validation prefix"));
                 Assert.That(source.Broadcasts, Is.Zero);
             }
         }
