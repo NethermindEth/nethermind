@@ -23,7 +23,7 @@ foreach (var entry in new[] { "nethermind+--a;;--b", "nethermind+", "nethermind+
         catch (ArgumentException) { return; }
         throw new InvalidOperationException("malformed entry accepted");
     });
-foreach (var (name, value) in new[] { ("ROUNDS", "0"), ("JB_SEED", "-1"), ("CORPUS_TIMINGS_RPS", "-1"), ("CORPUS_WARMUP_DURATION", "1.5s"), ("CORPUS_WARMUP_RPS_MAX", "x"), ("RPS_LIST", "10 0"), ("CORPUS_BASELINE", "other"), ("STATE_LAYOUT", "full"), ("JB_ETH_CALL_CORPUS", "yes"), ("CORPUS_METHOD", "other"), ("DB_ISOLATION_ALL", "direct") })
+foreach (var (name, value) in new[] { ("ROUNDS", "0"), ("JB_SEED", "-1"), ("CORPUS_TIMINGS_RPS", "-1"), ("CORPUS_WARMUP_DURATION", "1.5s"), ("CORPUS_WARMUP_RPS_MAX", "x"), ("RPS_LIST", "10 0"), ("CORPUS_BASELINE", "other"), ("STATE_LAYOUT", "full"), ("JB_ETH_CALL_CORPUS", "yes"), ("CORPUS_METHOD", "other"), ("CPU_COUNTERS", "yes"), ("DB_ISOLATION_ALL", "direct") })
     tests.Case("reject invalid " + name, () =>
     {
         var values = EnvironmentValues(); values[name] = value;
@@ -59,6 +59,20 @@ tests.Case("nethermind receipt tx hash default yields to environment and CLI ove
     var arguments = NodeConfiguration.Arguments((name, fallback) => values.GetValueOrDefault(name, fallback));
     RpcScriptTests.Assert(arguments[^1] == "--Receipt.StoreTxHashes=true", "explicit CLI receipt setting was not kept last");
 });
+tests.Case("counter diagnostics retain Nethermind production defaults", () =>
+{
+    var values = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["CLIENT"] = "nethermind", ["CPU_COUNTERS"] = "true", ["RPC_GAS_CAP"] = "1000000000000"
+    };
+    var arguments = NodeConfiguration.Arguments((name, fallback) => values.GetValueOrDefault(name, fallback));
+    RpcScriptTests.Assert(arguments.All(argument => !argument.StartsWith("--JsonRpc.Timeout=", StringComparison.Ordinal) &&
+        !argument.StartsWith("--JsonRpc.GasCap=", StringComparison.Ordinal) &&
+        argument is not "--Pruning.Mode=None" and not "--HealthChecks.Enabled=false" and not "--Metrics.Enabled=false"),
+        "counter diagnostics changed production defaults");
+    RpcScriptTests.Assert(NodeConfiguration.EnvironmentVariables("nethermind", "NETHERMIND_EXPERIMENTAL_X=1", passiveCounters: true)
+        .SequenceEqual(["NETHERMIND_EXPERIMENTAL_X=1"]), "counter diagnostics changed receipt configuration");
+});
 tests.Case("explicit empty rates and tracer survive defaults", () =>
 {
     var values = EnvironmentValues(); values["CORPUS_TRACER"] = "";
@@ -75,6 +89,51 @@ foreach (var (client, contents, expected) in new[] { ("nethermind", "Nethermind 
         var log = tests.Write("private.log", contents);
         RpcScriptTests.Assert(SweepRunner.ScanNodeLog(log, client, "arm", true) == expected && !File.Exists(log), "health gate or private cleanup changed");
     });
+tests.Case("private node log warning aggregates without leaking content", () =>
+{
+    const string secret = "secret calldata";
+    var log = tests.Write("private-diagnostics.log", $"Exception: {secret}\nERROR io_uring_queue_init_params: {secret}\nERROR other: {secret}\nFatal ERROR io_uring_queue_init_params: {secret}\nUnhandled {secret}\nio_uring_queue_init_params mention only: {secret}\nNethermind is shut down\n");
+    using var output = new StringWriter();
+    var original = Console.Out;
+    bool unhealthy;
+    try
+    {
+        Console.SetOut(output);
+        unhealthy = SweepRunner.ScanNodeLog(log, "nethermind", "arm", true);
+    }
+    finally { Console.SetOut(original); }
+    var warning = output.ToString();
+    RpcScriptTests.Assert(unhealthy, "exception health gate changed");
+    RpcScriptTests.Assert(warning.Contains("::warning::arm: 4 severe log line(s) io_uring_queue_init_params=1 other_errors=1 fatal=1 unhandled=1 unknown_error_minus_one=0 error_word=1 error_embedded=0", StringComparison.Ordinal), "diagnostic breakdown missing");
+    RpcScriptTests.Assert(!warning.Contains(secret, StringComparison.Ordinal) && !File.Exists(log), "private log content leaked or cleanup changed");
+});
+tests.Case("private node log classifies fixed error fragments without exposing text", () =>
+{
+    var log = tests.Write("fixed-diagnostics.log", "E ERROR io_uring_queue_init_params(512,512) failed\nE ERROR Unknown error -1\nE ERROR Unknown error -10\nE SOMEERROR embedded\nNethermind is shut down\n");
+    using var output = new StringWriter();
+    var original = Console.Out;
+    try { Console.SetOut(output); RpcScriptTests.Assert(!SweepRunner.ScanNodeLog(log, "geth", "arm", true), "warning-only log became unhealthy"); }
+    finally { Console.SetOut(original); }
+    var warning = output.ToString();
+    RpcScriptTests.Assert(warning.Contains("io_uring_queue_init_params=1 other_errors=3 fatal=0 unhandled=0 unknown_error_minus_one=1 error_word=2 error_embedded=1", StringComparison.Ordinal), "fixed categories missing");
+    RpcScriptTests.Assert(!warning.Contains("Unknown error -1", StringComparison.Ordinal) && !warning.Contains("SOMEERROR", StringComparison.Ordinal), "log text leaked");
+});
+tests.Case("docker pull digest accepts only one canonical lowercase digest", () =>
+{
+    const string digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    RpcScriptTests.Assert(SweepRunner.DockerManifestDigest("Status: Downloaded\nDigest: " + digest + "\n") == digest, "canonical digest was rejected");
+    RpcScriptTests.Assert(SweepRunner.DockerManifestDigest("Status: Downloaded\r\nDigest: " + digest + "\r\n") == digest, "CRLF canonical digest was rejected");
+    foreach (var output in new[] { "Digest:  " + digest, "Digest: sha256:ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "Digest: sha256:0123", "Digest: " + digest + "\nDigest: " + digest })
+        RpcScriptTests.Assert(SweepRunner.DockerManifestDigest(output) is null, "invalid digest output was accepted");
+});
+tests.Case("severe log categories remain warning-only", () =>
+{
+    foreach (var line in new[] { "ERROR io_uring_queue_init_params", "ERROR other", "Fatal error", "Unhandled operation" })
+    {
+        var log = tests.Write("warning-only.log", line + "\nNethermind is shut down\n");
+        RpcScriptTests.Assert(!SweepRunner.ScanNodeLog(log, "nethermind", "arm", true), "severe warning changed health gate");
+    }
+});
 if (!OperatingSystem.IsLinux()) { Console.WriteLine("SKIP Linux sweep process harness"); tests.Complete(); return; }
 
 var scriptRoot = Path.Combine(tests.DirectoryPath, "scripts"); Directory.CreateDirectory(scriptRoot);

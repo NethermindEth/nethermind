@@ -110,6 +110,7 @@ internal sealed partial class SweepConfiguration
         Set("CORPUS_TRACER", "callTracer", true); Set("CORPUS_TRACE_TYPES", "trace", true); Set("CORPUS_REQUESTS"); Set("CORPUS_PASSES"); Set("CORPUS_TIMINGS_PASSES");
         Set("CORPUS_TIMINGS_RPS", "0"); Set("CORPUS_TIMINGS_CONCURRENCY", "16"); Set("CORPUS_WARMUP_RPS_MAX", "0"); Set("CORPUS_PARITY_DIFFS", "false");
         Set("CORPUS_RESOURCE_SAMPLING", "true"); Set("CORPUS_WARMUP_DURATION", "60s"); Set("CORPUS_WARMUP_RPS", "400");
+        Set("CPU_COUNTERS", "false");
         Set("CORPUS_BASELINE", "none"); Set("CORPUS_BASELINE_DIR", Path.Combine(this["CORPUS_DIR"], "baselines"));
         Set("DB_ISOLATION_ALL"); Set("DB_ISOLATION_ALLOW_SNAPSHOT_MUTATION", "false"); Set("SNAPSHOT_ROOT", "/data/nethermind");
         foreach (var name in new[] { "ROUNDS", "CORPUS_REQUESTS", "CORPUS_PASSES", "CORPUS_TIMINGS_PASSES", "CORPUS_TIMINGS_CONCURRENCY", "CORPUS_WARMUP_RPS" })
@@ -122,6 +123,7 @@ internal sealed partial class SweepConfiguration
         if (this["STATE_LAYOUT"] is not ("flat" or "halfpath")) throw new ArgumentException("state_layout must be flat or halfpath");
         if (this["JB_ETH_CALL_CORPUS"] is not ("true" or "false")) throw new ArgumentException("JB_ETH_CALL_CORPUS must be true or false");
         if (this["CORPUS_BASELINE"] is not ("none" or "save" or "use")) throw new ArgumentException("CORPUS_BASELINE must be none, save or use");
+        if (this["CPU_COUNTERS"] is not ("true" or "false")) throw new ArgumentException("CPU_COUNTERS must be true or false");
         if (this["CORPUS_METHOD"] is not ("eth_call" or "debug_traceCall" or "trace_call")) throw new ArgumentException("invalid CORPUS_METHOD");
         if (this["CORPUS_METHOD"] != "eth_call" && (!Corpus || this["CORPUS_PARITY_DIFFS"] == "true")) throw new ArgumentException("trace replay requires a corpus and cannot use parity_diffs");
         if (this["DB_ISOLATION_ALL"] == "direct" && this["DB_ISOLATION_ALLOW_SNAPSHOT_MUTATION"] != "true") throw new ArgumentException("DB_ISOLATION_ALL=direct mutates the shared snapshot; explicit consent is required");
@@ -233,6 +235,13 @@ internal sealed partial class SweepRunner(SweepConfiguration configuration)
         }
         var pull = await BenchmarkProcess.RunAsync("docker", ["pull", arm.Image], cancellationToken);
         if (pull.Code != 0) Console.WriteLine($"pull failed — assuming {arm.Image} is local");
+        else if (Get("CPU_COUNTERS") == "true")
+        {
+            var digest = DockerManifestDigest(pull.Output + "\n" + pull.Error);
+            Console.WriteLine(digest is null
+                ? $"::warning::{label}: image manifest digest unavailable or malformed"
+                : $"{label}: image manifest digest {digest}");
+        }
         var state = Path.Combine(Get("STATE_ROOT"), label);
         Directory.CreateDirectory(state);
         var container = $"rpcbench-sweep-{label}-{BenchmarkProcess.EnvironmentValue("GITHUB_RUN_ID", "local")}";
@@ -244,7 +253,7 @@ internal sealed partial class SweepRunner(SweepConfiguration configuration)
             ["NETWORK"] = Get("NETWORK"), ["JSONRPC_MODULES"] = Get("JSONRPC_MODULES"), ["LAYOUT_FLAGS"] = Get("STATE_LAYOUT") == "flat" ? "--FlatDb.Enabled=true" : "",
             ["ADDITIONAL_FLAGS"] = flags, ["ARM_SCRATCH_DIR"] = armScratch, ["HEALTH_TIMEOUT"] = Get("HEALTH_TIMEOUT"), ["DOTTRACE"] = "false",
             ["RPC_GAS_CAP"] = configuration.Corpus ? "1000000000000" : "", ["NODE_ENV_VARS"] = BenchmarkProcess.EnvironmentValue("NODE_ENV_VARS") + (arm.Environment.Length > 0 ? " " + arm.Environment : ""),
-            ["DIAG_DIR"] = Get("DIAG_DIR"), ["CONTAINER_NAME"] = container, ["RPC_PORT"] = "8545"
+            ["CPU_COUNTERS"] = Get("CPU_COUNTERS"), ["DIAG_DIR"] = Get("DIAG_DIR"), ["CONTAINER_NAME"] = container, ["RPC_PORT"] = "8545"
         };
         var started = await Script("start-node.cs", [], environment, cancellationToken);
         if (started.Code != 0)
@@ -269,10 +278,10 @@ internal sealed partial class SweepRunner(SweepConfiguration configuration)
                     {
                         var scenario = Path.GetFileNameWithoutExtension(config);
                         var cell = Path.Combine(Get("OUT_DIR"), "iso", label, rate.ToString(CultureInfo.InvariantCulture), scenario);
-                        await MeasuredCell(config, rate, Get("ISO_DURATION"), cell, arm.Client, label, "", "", $"iso|{scenario}|{label}|{rate}", cancellationToken);
+                        await MeasuredCell(config, rate, Get("ISO_DURATION"), cell, arm.Client, label, "", container, $"iso|{scenario}|{label}|{rate}", cancellationToken);
                     }
                     var mixed = Path.Combine(Get("OUT_DIR"), "mix", label, rate.ToString(CultureInfo.InvariantCulture));
-                    await MeasuredCell(Get("JB_BENCHMARK_CONFIG"), rate, Get("JB_DURATION"), mixed, arm.Client, label, "", "", $"mix|{label}|{rate}", cancellationToken);
+                    await MeasuredCell(Get("JB_BENCHMARK_CONFIG"), rate, Get("JB_DURATION"), mixed, arm.Client, label, "", container, $"mix|{label}|{rate}", cancellationToken);
                 }
             }
         }
@@ -297,7 +306,8 @@ internal sealed partial class SweepRunner(SweepConfiguration configuration)
     private async Task<int> Cell(string config, long rate, string duration, string cell, string client, string label, string corpus, string container, bool warmup, CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(cell);
-        var sample = container.Length > 0 && Get("CORPUS_RESOURCE_SAMPLING") == "true";
+        var sample = corpus.Length > 0 && container.Length > 0 && Get("CORPUS_RESOURCE_SAMPLING") == "true";
+        var counters = !warmup && container.Length > 0 && Get("CPU_COUNTERS") == "true";
         var environment = new Dictionary<string, string>
         {
             ["OUT_DIR"] = cell, ["RPC_URL"] = Rpc, ["CLIENT_TYPE"] = client, ["LABEL"] = label, ["SCRATCH_ROOT"] = Get("SCRATCH_ROOT"),
@@ -305,7 +315,8 @@ internal sealed partial class SweepRunner(SweepConfiguration configuration)
             ["JB_DURATION"] = duration, ["JB_SEED"] = (configuration.Number("JB_SEED") + (warmup ? 1000 : 0)).ToString(CultureInfo.InvariantCulture),
             ["JB_HTML_REPORT"] = "false", ["JB_DEEP_CHECK"] = corpus.Length == 0 ? "true" : "false", ["JB_ETH_CALL_CORPUS"] = corpus.Length > 0 ? "true" : "false",
             ["JB_ETH_CALL_CORPUS_FILE"] = corpus, ["CORPUS_METHOD"] = Get("CORPUS_METHOD"), ["CORPUS_TRACER"] = Get("CORPUS_TRACER"), ["CORPUS_TRACE_TYPES"] = Get("CORPUS_TRACE_TYPES"),
-            ["RESOURCE_SAMPLER_CONTAINER"] = sample ? container : "", ["RESOURCE_SAMPLER_OUT"] = sample ? Path.Combine(cell, "resources.json") : ""
+            ["RESOURCE_SAMPLER_CONTAINER"] = sample ? container : "", ["RESOURCE_SAMPLER_OUT"] = sample ? Path.Combine(cell, "resources.json") : "",
+            ["CPU_COUNTERS_CONTAINER"] = counters ? container : "", ["CPU_COUNTERS_OUT"] = counters ? Path.Combine(cell, "cpu-counters.json") : ""
         };
         if (warmup) environment["JB_MAX_FAIL_RATE_PCT"] = "100";
         return (await Script("run-json-bench.cs", [], environment, cancellationToken)).Code;
@@ -460,7 +471,8 @@ internal sealed partial class SweepRunner(SweepConfiguration configuration)
     internal static bool ScanNodeLog(string path, string client, string label, bool privateCorpus)
     {
         if (!File.Exists(path)) return false;
-        var exceptions = 0; var invalid = false; var shutdown = false; var severe = 0;
+        var exceptions = 0; var invalid = false; var shutdown = false;
+        var ioUringStartupErrors = 0; var unknownErrorMinusOne = 0; var otherErrors = 0; var errorWords = 0; var errorEmbedded = 0; var fatal = 0; var unhandled = 0;
         foreach (var raw in File.ReadLines(path))
         {
             var line = AnsiRegex().Replace(raw, "");
@@ -468,12 +480,27 @@ internal sealed partial class SweepRunner(SweepConfiguration configuration)
             { exceptions++; if (!privateCorpus && exceptions <= 20) Console.WriteLine(line); }
             invalid |= InvalidBlockRegex().IsMatch(line);
             shutdown |= line.Contains("Nethermind is shut down", StringComparison.Ordinal);
-            if (SevereRegex().IsMatch(line)) severe++;
+            if (line.Contains("Fatal", StringComparison.OrdinalIgnoreCase)) fatal++;
+            else if (line.Contains("Unhandled", StringComparison.OrdinalIgnoreCase)) unhandled++;
+            else if (line.Contains("io_uring_queue_init_params", StringComparison.OrdinalIgnoreCase) && line.Contains("ERROR", StringComparison.OrdinalIgnoreCase)) ioUringStartupErrors++;
+            else if (line.Contains("ERROR", StringComparison.OrdinalIgnoreCase))
+            {
+                otherErrors++;
+                if (UnknownErrorMinusOneRegex().IsMatch(line)) unknownErrorMinusOne++;
+                if (ErrorWordRegex().IsMatch(line)) errorWords++; else errorEmbedded++;
+            }
         }
         if (exceptions > 0) Console.WriteLine($"::warning::{label}: {exceptions} Exception line(s) in node log");
-        if (severe > 0) Console.WriteLine($"::warning::{label}: {severe} severe log line(s)");
+        var severe = ioUringStartupErrors + otherErrors + fatal + unhandled;
+        if (severe > 0) Console.WriteLine($"::warning::{label}: {severe} severe log line(s) io_uring_queue_init_params={ioUringStartupErrors} other_errors={otherErrors} fatal={fatal} unhandled={unhandled} unknown_error_minus_one={unknownErrorMinusOne} error_word={errorWords} error_embedded={errorEmbedded}");
         if (privateCorpus) File.Delete(path);
         return client == "nethermind" && (exceptions > 0 || invalid || !shutdown);
+    }
+
+    internal static string? DockerManifestDigest(string output)
+    {
+        var matches = DockerDigestRegex().Matches(output);
+        return matches.Count == 1 ? matches[0].Groups[1].Value : null;
     }
 
     private static double Number(string path, string[] keys, double fallback)
@@ -563,6 +590,10 @@ internal sealed partial class SweepRunner(SweepConfiguration configuration)
     private static partial Regex AnsiRegex();
     [GeneratedRegex(@"invalid[\s_-]*block", RegexOptions.IgnoreCase)]
     private static partial Regex InvalidBlockRegex();
-    [GeneratedRegex("Unhandled|Fatal|ERROR", RegexOptions.IgnoreCase)]
-    private static partial Regex SevereRegex();
+    [GeneratedRegex(@"\bERROR\b", RegexOptions.IgnoreCase)]
+    private static partial Regex ErrorWordRegex();
+    [GeneratedRegex(@"Unknown error -1(?![0-9])", RegexOptions.IgnoreCase)]
+    private static partial Regex UnknownErrorMinusOneRegex();
+    [GeneratedRegex(@"(?m)^Digest: (sha256:[0-9a-f]{64})\r?$", RegexOptions.CultureInvariant)]
+    private static partial Regex DockerDigestRegex();
 }
