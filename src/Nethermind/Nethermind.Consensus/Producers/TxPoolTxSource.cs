@@ -216,6 +216,7 @@ namespace Nethermind.Consensus.Producers
                     }
 
                     // The max_gas admission recorded prices required_max_fee without the body, so a short budget costs no rejected read.
+                    // It is exact only within the admission fork: a fork that lowers intrinsic gas can decline a record the full check accepts.
                     if (blobTx.SupportsFrames && blobTx.Frames is null && lightBlobTx.FrameMaxGas is { } maxGas
                         && (UInt256.MultiplyOverflow((UInt256)blobTx.GetBlobGas(), feePerBlobGas, out UInt256 blobFee)
                             || !FrameTxFeeBudget.TryCalculate(blobTx.MaxFee, blobTx.MaxPriorityFeePerGas, maxGas, baseFee, blobFee, out UInt256 requiredMaxFee, out _)
