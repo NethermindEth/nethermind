@@ -306,6 +306,8 @@ public partial class RunnerProcessTests
         using RunnerProcess runner = StartIsolatedNodeWith(new Dictionary<string, string>
         {
             ["DOTNET_STARTUP_HOOKS"] = startupHook,
+            // Test runs with --crashdump pass this on to child processes; this crash is wanted and needs no dump
+            ["DOTNET_DbgEnableMiniDump"] = "0",
             [CrashHook.RequestFileVariable] = requestFile
         }, ["--data-dir", dataDirectory], maxOpenFiles: maxOpenFiles);
 
