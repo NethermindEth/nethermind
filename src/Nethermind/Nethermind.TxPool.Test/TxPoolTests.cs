@@ -6502,6 +6502,61 @@ namespace Nethermind.TxPool.Test
             }
         }
 
+        // A pay-frame recovery that revalidation finds is judged against the signer's one pending limit: the
+        // transaction is evicted when another pending transaction already holds the slot, and takes it otherwise.
+        [Test]
+        public async Task Revalidation_evicts_a_transaction_whose_new_pay_frame_recovery_is_over_the_cap([Values] bool slotTaken)
+        {
+            PrivateKey signer = TestItem.PrivateKeys[9];
+            Address paymaster = TestItem.AddressE;
+            ISpecProvider specProvider = Eip8151And8298SpecProvider();
+            IReleaseSpec spec = specProvider.GenesisSpec;
+            IWorldState state = TestWorldStateFactory.CreateForTest();
+            List<(Address Address, byte[] Code)> accounts =
+            [
+                (TestItem.AddressA, ApproveCode(FrameFlags.ApproveExecution)),
+                (TestItem.AddressB, OwnerCheckCode(signer)),
+                (paymaster, ApproveCode(FrameFlags.ApprovePayment)),
+            ];
+            BlockHeader stateHead = IWorldState.PreGenesis;
+            foreach ((Address address, byte[] code) in accounts)
+            {
+                stateHead = WithCode(state, spec, stateHead, address, code, 1.Ether);
+                EnsureSenderBalance(address, UInt256.MaxValue);
+                _stateProvider.InsertCode(code, address);
+            }
+
+            using FrameTxPrefixSimulator simulator = EvmFrameTxPrefixSimulator(state, specProvider, () => stateHead);
+            _txPool = CreatePool(new TxPoolConfig { FrameTxMaxVerifyGas = 0, FrameTxMaxPendingPerDelegatingCode = 1 }, specProvider, frameTxPrefixSimulator: simulator);
+
+            Transaction sponsored = OpaqueFrameTx(TestItem.AddressA, paymaster);
+            Transaction holder = OpaqueFrameTx(TestItem.AddressB);
+            // The paymaster recovers no signer yet, so the sponsored transaction takes no slot.
+            AcceptTxResult[] admitted = slotTaken
+                ? [_txPool.SubmitTx(sponsored, TxHandlingOptions.None), _txPool.SubmitTx(holder, TxHandlingOptions.None)]
+                : [_txPool.SubmitTx(sponsored, TxHandlingOptions.None)];
+            Assert.That(admitted, Is.All.EqualTo(AcceptTxResult.Accepted));
+
+            // A baseline head first, so the following change list is trusted as complete.
+            Block first = Build.A.Block.WithNumber(1).TestObject;
+            await RaiseBlockAddedToMainAndWaitForNewHead(first);
+
+            // The paymaster's pay frame now recovers the signer, so its sponsored transaction relies on that signer.
+            byte[] ownerCheck = OwnerCheckCode(signer, FrameFlags.ApprovePayment);
+            stateHead = WithCode(state, spec, stateHead, paymaster, ownerCheck);
+            _stateProvider.InsertCode(ownerCheck, paymaster);
+            Block second = Build.A.Block.WithNumber(2).WithParent(first).TestObject;
+            second.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { paymaster };
+            await RaiseBlockAddedToMainAndWaitForNewHead(second);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_txPool.TryGetPendingTransaction(sponsored.Hash!, out _), Is.EqualTo(!slotTaken));
+                if (slotTaken) Assert.That(_txPool.TryGetPendingTransaction(holder.Hash!, out _), Is.True, "the slot holder stays");
+                else Assert.That(_txPool.SubmitTx(holder, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.FrameTxCodeDependencyLimitReached), "the sponsored transaction holds the slot");
+            }
+        }
+
         // A signer ecRecover withheld takes no slot: its regular code can't become empty code or a delegation.
         [Test]
         public void Prefix_recovering_a_withheld_signer_takes_no_code_dependency_slot([Values] bool withheld)
