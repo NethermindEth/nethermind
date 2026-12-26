@@ -42,6 +42,9 @@ internal static class StorageLeafElision
                 key = iterator.CurrentKey;
                 current.CopyTo(value);
                 valueLength = current.Length;
+                // A leaf that hashes to the expected hash proves that its slot is the only one under the path,
+                // so the rest of the range need not be read.
+                if (hash is not null) break;
             }
         }
 
