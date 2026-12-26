@@ -35,7 +35,7 @@ internal class RocksdbSortedView(Iterator iterator, ReadOptions readOptions) : I
     public bool SeekBefore(ReadOnlySpan<byte> key)
     {
         _iterator.SeekForPrev(key);
-        return _started = IsValidOrThrow();
+        return _started = _iterator.IsValidOrThrow();
     }
 
     public bool MoveNext()
@@ -49,28 +49,21 @@ internal class RocksdbSortedView(Iterator iterator, ReadOptions readOptions) : I
         {
             _iterator.Next();
         }
-        return _iterator.Valid();
+        return _iterator.IsValidOrThrow();
     }
 
     public bool MovePrevious()
     {
-        if (!_started || !IsValidOrThrow()) return false;
+        if (!_started || !_iterator.IsValidOrThrow()) return false;
         _iterator.Prev();
-        return IsValidOrThrow();
-    }
-
-    private bool IsValidOrThrow()
-    {
-        if (_iterator.Valid()) return true;
-        _iterator.ThrowIfError();
-        return false;
+        return _iterator.IsValidOrThrow();
     }
 
     public bool SeekTo(ReadOnlySpan<byte> key)
     {
         _iterator.Seek(key);
         _started = true;
-        return _iterator.Valid();
+        return _iterator.IsValidOrThrow();
     }
 
     public ReadOnlySpan<byte> CurrentKey => _iterator.GetKeySpan();

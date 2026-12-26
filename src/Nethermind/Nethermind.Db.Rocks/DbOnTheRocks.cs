@@ -433,7 +433,7 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         Iterator iterator = wrapper.Iterator;
 
         iterator.Seek(lowerBoundIncl);
-        if (!iterator.Valid()) return false;
+        if (!iterator.IsValidOrThrow()) return false;
 
         // pooled iterator's read options are fixed at creation, so upper bound is a span compare instead of a native iterator bound
         ReadOnlySpan<byte> key = iterator.GetKeySpan();
@@ -2128,7 +2128,7 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         using Iterator iterator = CreateIterator(readOptions, cf);
         if (first) iterator.SeekToFirst();
         else iterator.SeekToLast();
-        return iterator.Valid() ? iterator.GetKeySpan().ToArray() : null;
+        return iterator.IsValidOrThrow() ? iterator.GetKeySpan().ToArray() : null;
     }
 
     public ISortedView GetViewBetween(ReadOnlySpan<byte> firstKey, ReadOnlySpan<byte> lastKey, ReadFlags flags = ReadFlags.None) => GetViewBetween(firstKey, lastKey, _columnFamily, flags);
