@@ -9,8 +9,10 @@ using System.Text.Json;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Call;
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Prestate;
 using Nethermind.Consensus.Tracing;
 using Nethermind.Core;
+using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
@@ -1352,7 +1354,7 @@ public partial class FrameTxProcessorTests
         AssertPermitRecovered(vouched: true);
     }
 
-    public enum TransferRecipient { KeyedAccount, CodelessAccount, DelegationToAContract }
+    public enum TransferRecipient { KeyedAccount, CodelessAccount, DelegationToAContract, EcdsaDisabledDelegationToAContract }
 
     private static readonly Address TransferTarget = new("0x00000000000000000000000000000000000c2780");
     private static readonly Address TransferDelegate = new("0x00000000000000000000000000000000000c2781");
@@ -1373,8 +1375,10 @@ public partial class FrameTxProcessorTests
                 DeployContract(TransferTarget, [], 1);
                 break;
             case TransferRecipient.DelegationToAContract:
+            case TransferRecipient.EcdsaDisabledDelegationToAContract:
                 DeployContract(TransferDelegate, Prepare.EvmCode.Op(Instruction.STOP).Done);
-                DeployContract(TransferTarget, [.. Eip7702Constants.DelegationHeader, .. TransferDelegate.Bytes], 1);
+                ReadOnlySpan<byte> header = recipient == TransferRecipient.DelegationToAContract ? Eip7702Constants.DelegationHeader : Eip7851Constants.DelegationHeader;
+                DeployContract(TransferTarget, [.. header, .. TransferDelegate.Bytes], 1);
                 break;
         }
     }
@@ -1402,18 +1406,21 @@ public partial class FrameTxProcessorTests
         }
     }
 
+    private Transaction TransferFromSender(Address to, ulong gasLimit, int value) =>
+        Build.A.Transaction.WithTo(to).WithValue(value).WithData([]).WithGasLimit(gasLimit).WithNonce(_stateProvider.GetNonce(TransferSender.Address))
+            .WithMaxFeePerGas(1).WithMaxPriorityFeePerGas(1).WithType(TxType.EIP1559).WithChainId(TestBlockchainIds.ChainId).SignedAndResolved(TransferSender).TestObject;
+
     private (TransactionResult Result, CallOutputTracer Tracer) SendFromTransferSender(ITransactionProcessor processor, Address to, ulong gasLimit, int value)
     {
-        Transaction tx = Build.A.Transaction.WithTo(to).WithValue(value).WithData([]).WithGasLimit(gasLimit).WithNonce(_stateProvider.GetNonce(TransferSender.Address))
-            .WithMaxFeePerGas(1).WithMaxPriorityFeePerGas(1).WithType(TxType.EIP1559).WithChainId(TestBlockchainIds.ChainId).SignedAndResolved(TransferSender).TestObject;
         CallOutputTracer tracer = new();
-        return (Process(processor, tx, tracer: tracer), tracer);
+        return (Process(processor, TransferFromSender(to, gasLimit, value), tracer: tracer), tracer);
     }
 
-    [TestCase(TransferRecipient.KeyedAccount, 24_000UL)]
+    [TestCase(TransferRecipient.KeyedAccount, 21_000UL)]
     [TestCase(TransferRecipient.CodelessAccount, 21_000UL)]
     [TestCase(TransferRecipient.DelegationToAContract, 24_000UL)]
-    public void Execute_PlainTransferOfOneWei_NeedsTheDelegateAccessAbove21000GasWhenTheRecipientIsDelegated(TransferRecipient recipient, ulong leastGas)
+    [TestCase(TransferRecipient.EcdsaDisabledDelegationToAContract, 24_000UL)]
+    public void Execute_PlainTransferOfOneWei_ToAKeyedAccountCosts21000GasWithoutAccessingDefaultAccount(TransferRecipient recipient, ulong leastGas)
     {
         SetUpTransferRecipient(recipient);
         AssertTheSpecOfEip8141IsActive();
@@ -1424,22 +1431,41 @@ public partial class FrameTxProcessorTests
         (EthereumTransactionProcessor tracedProcessor, TracedAccessWorldState tracedState) = TracedProcessor();
         (TransactionResult atLeast, CallOutputTracer atLeastTracer) = SendFromTransferSender(tracedProcessor, TransferTarget, leastGas, 1);
 
-        bool delegated = recipient != TransferRecipient.CodelessAccount;
+        bool chargesDelegate = recipient is TransferRecipient.DelegationToAContract or TransferRecipient.EcdsaDisabledDelegationToAContract;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(belowIntrinsic.TransactionExecuted, Is.False, "20,999 is below the intrinsic gas");
             Assert.That(at21000.TransactionExecuted, Is.True, at21000.ErrorDescription);
-            Assert.That(at21000Tracer.StatusCode, Is.EqualTo(delegated ? StatusCode.Failure : StatusCode.Success), "status at 21,000");
+            Assert.That(at21000Tracer.StatusCode, Is.EqualTo(chargesDelegate ? StatusCode.Failure : StatusCode.Success), "status at 21,000");
             Assert.That(at21000Tracer.GasSpent, Is.EqualTo(21_000UL));
-            Assert.That(oneBelow.TransactionExecuted, Is.EqualTo(delegated), "one unit below the least gas");
-            if (delegated) Assert.That(oneBelowTracer.StatusCode, Is.EqualTo(StatusCode.Failure), "status one unit below the least gas");
+            Assert.That(oneBelow.TransactionExecuted, Is.EqualTo(chargesDelegate), "one unit below the least gas");
+            if (chargesDelegate) Assert.That(oneBelowTracer.StatusCode, Is.EqualTo(StatusCode.Failure), "status one unit below the least gas");
             Assert.That(atLeast.TransactionExecuted, Is.True, atLeast.ErrorDescription);
             Assert.That(atLeastTracer.StatusCode, Is.EqualTo(StatusCode.Success), "status at the least gas");
             Assert.That(atLeastTracer.GasSpent, Is.EqualTo(leastGas));
-            Assert.That(leastGas - 21_000UL, Is.EqualTo(delegated ? Eip8038Constants.ColdAccountAccess : 0UL));
-            Assert.That(tracedState.GetGeneratingBlockAccessList()!.HasAccount(Eip8141Constants.DefaultAccountAddress), Is.EqualTo(recipient == TransferRecipient.KeyedAccount), "DEFAULT_ACCOUNT in the block access list");
-            Assert.That(tracedState.GetGeneratingBlockAccessList()!.HasAccount(TransferDelegate), Is.EqualTo(recipient == TransferRecipient.DelegationToAContract), "the contract delegate in the block access list");
-            Assert.That(_stateProvider.GetBalance(TransferTarget), Is.EqualTo((UInt256)(delegated ? 2 : 3)), "balance of the recipient");
+            Assert.That(leastGas - 21_000UL, Is.EqualTo(chargesDelegate ? Eip8038Constants.ColdAccountAccess : 0UL));
+            Assert.That(tracedState.GetGeneratingBlockAccessList()!.HasAccount(Eip8141Constants.DefaultAccountAddress), Is.False, "DEFAULT_ACCOUNT in the block access list");
+            Assert.That(tracedState.GetGeneratingBlockAccessList()!.HasAccount(TransferDelegate), Is.EqualTo(chargesDelegate), "the contract delegate in the block access list");
+            Assert.That(_stateProvider.GetBalance(TransferTarget), Is.EqualTo((UInt256)(chargesDelegate ? 2 : 3)), "balance of the recipient");
+        }
+    }
+
+    [Test]
+    public void Execute_TransferBeforeEip8037_OnlyEip7702WarmsDefaultAccount([Values] bool ecdsaDisabled)
+    {
+        UseBogotaWithFrames(eip7851: true);
+        _spec.IsEip8037Enabled = false;
+        DeployContract(TransferSender.Address, [], 1.Ether);
+        DeployContract(TransferTarget, DefaultAccountDelegation(ecdsaDisabled), 1);
+        AccessTxTracer tracer = new();
+
+        TransactionResult result = ProcessTraced(TransferFromSender(TransferTarget, 21_000, 1), tracer, out BlockAccessListAtIndex slice, parallel: false);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.AccessList!.Any(entry => entry.Address == Eip8141Constants.DefaultAccountAddress), Is.EqualTo(!ecdsaDisabled));
+            Assert.That(slice.HasAccount(Eip8141Constants.DefaultAccountAddress), Is.EqualTo(!ecdsaDisabled));
         }
     }
 
@@ -1460,10 +1486,11 @@ public partial class FrameTxProcessorTests
     private const ulong GasReadingOverheadAroundTheCall = 7 * GasCostOf.VeryLow + GasCostOf.Base;
     private const ulong GasReadingOverheadAroundTheBalance = GasCostOf.VeryLow + 2 * GasCostOf.Base;
 
-    [TestCase(TransferRecipient.KeyedAccount, 15_000UL)]
+    [TestCase(TransferRecipient.KeyedAccount, 12_000UL)]
     [TestCase(TransferRecipient.CodelessAccount, 12_000UL)]
     [TestCase(TransferRecipient.DelegationToAContract, 15_000UL)]
-    public void Execute_ValueCallWithOnlyTheStipendToAKeyedAccount_SucceedsAndPaysForDefaultAccountAsADelegate(TransferRecipient recipient, ulong callCharge)
+    [TestCase(TransferRecipient.EcdsaDisabledDelegationToAContract, 15_000UL)]
+    public void Execute_ValueCallWithOnlyTheStipendToAKeyedAccount_SucceedsAndLeavesDefaultAccountCold(TransferRecipient recipient, ulong callCharge)
     {
         SetUpTransferRecipient(recipient);
         DeployContract(ValueCaller, StipendValueCallCode(readDefaultAccountBalance: false), 10);
@@ -1487,11 +1514,45 @@ public partial class FrameTxProcessorTests
             Assert.That(callSucceeded, Is.EqualTo(UInt256.One), "the call with gas 0 and value 1 succeeds on the stipend");
             Assert.That(balanceAfterTheCall, Is.EqualTo((UInt256)2), "the recipient received the wei");
             Assert.That(gasAroundTheCall, Is.EqualTo((UInt256)(callCharge + GasReadingOverheadAroundTheCall)), "net charge of the CALL to the caller");
-            Assert.That(callCharge - 12_000UL, Is.EqualTo(recipient == TransferRecipient.CodelessAccount ? 0UL : Eip8038Constants.ColdAccountAccess), "delegate access paid by the caller");
-            Assert.That(inBlockAccessList, Is.EqualTo(recipient == TransferRecipient.KeyedAccount), "DEFAULT_ACCOUNT in the block access list");
+            Assert.That(callCharge - 12_000UL, Is.EqualTo(recipient is TransferRecipient.KeyedAccount or TransferRecipient.CodelessAccount ? 0UL : Eip8038Constants.ColdAccountAccess), "delegate access paid by the caller");
+            Assert.That(inBlockAccessList, Is.False, "DEFAULT_ACCOUNT in the block access list");
             Assert.That(probeResult.TransactionExecuted && probeTracer.StatusCode == StatusCode.Success, Is.True, probeResult.ErrorDescription);
-            Assert.That(gasAroundTheBalance, Is.EqualTo((UInt256)((recipient == TransferRecipient.KeyedAccount ? Eip8038Constants.WarmAccess : Eip8038Constants.ColdAccountAccess) + GasReadingOverheadAroundTheBalance)),
-                "BALANCE of DEFAULT_ACCOUNT after the call: warm only when the call made it an accessed address");
+            Assert.That(gasAroundTheBalance, Is.EqualTo((UInt256)(Eip8038Constants.ColdAccountAccess + GasReadingOverheadAroundTheBalance)),
+                "BALANCE of DEFAULT_ACCOUNT after the call is cold");
+        }
+    }
+
+    [TestCase(Instruction.CALL, true, 32)]
+    [TestCase(Instruction.STATICCALL, true, 32)]
+    [TestCase(Instruction.DELEGATECALL, true, 0)]
+    [TestCase(Instruction.CALLCODE, true, 0)]
+    [TestCase(Instruction.CALL, false, 0)]
+    public void Execute_MessageCallToDefaultAccountDelegation_OnlyEip7702AccessesTheDelegate(Instruction callType, bool ecdsaDisabled, int outputSize)
+    {
+        UseBogotaWithFrames(eip7851: true);
+        DeployContract(TransferSender.Address, [], 1.Ether);
+        DeployContract(KeyedAccount, DefaultAccountDelegation(ecdsaDisabled));
+        byte[] selector = Padded(Eip8141Constants.Erc721ReceivedSelector);
+        DeploySignatureChecker(KeyedAccount, selector, callType: callType, gas: 0);
+        Transaction tx = TransferFromSender(SignatureChecker, 3_000_000, 0);
+        GethLikeTxMemoryTracer opcodeTracer = new(tx, GethTraceOptions.Default);
+        NativePrestateTracer prestateTracer = new(_stateProvider, PrestateOptions(diffMode: false), tx.Hash, tx.SenderAddress, tx.To, releaseSpec: Spec);
+        AccessTxTracer accessTracer = new();
+        using CompositeTxTracer tracer = new(opcodeTracer, prestateTracer, accessTracer);
+
+        Assert.That(ProcessTraced(tx, tracer, out BlockAccessListAtIndex slice, parallel: false).TransactionExecuted, Is.True);
+
+        using GethLikeTxTrace opcodeTrace = opcodeTracer.BuildResult();
+        using GethLikeTxTrace prestateTrace = prestateTracer.BuildResult();
+        GethTxTraceEntry call = opcodeTrace.Entries.Single(entry => entry.Opcode == callType.ToString());
+        Dictionary<AddressAsKey, NativePrestateTracerAccount> prestate = (Dictionary<AddressAsKey, NativePrestateTracerAccount>)prestateTrace.CustomTracerResult!.Value!;
+        using (Assert.EnterMultipleScope())
+        {
+            AssertCallResult(succeeded: true, outputSize == 0 ? UInt256.Zero : Word(selector), outputSize);
+            Assert.That(call.GasCost, Is.EqualTo((ecdsaDisabled ? 1UL : 2UL) * Eip8038Constants.ColdAccountAccess + GasCostOf.Memory));
+            Assert.That(slice.HasAccount(Eip8141Constants.DefaultAccountAddress), Is.EqualTo(!ecdsaDisabled));
+            Assert.That(accessTracer.AccessList!.Any(entry => entry.Address == Eip8141Constants.DefaultAccountAddress), Is.EqualTo(!ecdsaDisabled));
+            Assert.That(prestate.ContainsKey(Eip8141Constants.DefaultAccountAddress), Is.EqualTo(!ecdsaDisabled));
         }
     }
 

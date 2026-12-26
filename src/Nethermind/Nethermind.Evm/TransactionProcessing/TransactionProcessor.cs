@@ -427,7 +427,7 @@ namespace Nethermind.Evm.TransactionProcessing
         private CodeInfo GetRecipientCodeInfo(ICodeInfoRepository codeInfoRepository, Address recipient, IReleaseSpec spec, out Address? delegationAddress) =>
             ProtocolVerifiers.IsActive(recipient, spec)
                 ? ProtocolVerifiers.GetHaltingCode(recipient, WorldState, out delegationAddress)
-                : ResolveTopLevelCodeInfo(codeInfoRepository, recipient, followDelegation: !spec.IsEip8037Enabled, spec, out delegationAddress);
+                : ResolveTopLevelCodeInfo(codeInfoRepository, recipient, followDelegation: !spec.IsEip8037Enabled && !spec.IsEip8141Enabled, spec, out delegationAddress);
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private TransactionResult ExecuteEvmTransaction(
@@ -1504,7 +1504,11 @@ namespace Nethermind.Evm.TransactionProcessing
 
                 if (delegationAddress is not null)
                 {
-                    if (spec.IsEip8037Enabled)
+                    if (Eip8141DefaultCode.RunsDefaultCode(codeInfoRepository, recipient, delegationAddress, spec))
+                    {
+                        codeInfo = CodeInfo.DefaultCode;
+                    }
+                    else if (spec.IsEip8037Enabled)
                     {
                         // EIP-8037: load delegated-recipient target code only after the
                         // target's normal EIP-2929 warm/cold account-access charge succeeds.
@@ -1529,12 +1533,8 @@ namespace Nethermind.Evm.TransactionProcessing
                     else
                     {
                         accessTracker.WarmUp(delegationAddress);
+                        if (spec.IsEip8141Enabled) codeInfo = codeInfoRepository.GetDelegatedCodeInfo(delegationAddress, spec);
                     }
-                }
-
-                if (!topFrameOutOfGas && Eip8141DefaultCode.RunsDefaultCode(codeInfoRepository, recipient, delegationAddress, spec))
-                {
-                    codeInfo = CodeInfo.DefaultCode;
                 }
             }
 

@@ -216,9 +216,7 @@ public static partial class EvmInstructions
         // EIP-8279: the account enters the block access list on the transaction's first touch.
         if (TSpec.IsEip8279Enabled && !vm.TryMeterBalAddress(codeSource)) goto OutOfGas;
 
-        CodeInfo codeInfo = ProtocolVerifiers.IsActive(codeSource, spec)
-            ? ProtocolVerifiers.GetHaltingCode(codeSource, state, out Address? delegated)
-            : vm.CodeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation: false, spec, out delegated);
+        CodeInfo codeInfo = ResolveCallCode<TGasPolicy, TOpCall>(vm, codeSource, out Address? delegated);
 
         if (TSpec.UseHotAndColdStorage && delegated is not null)
         {
@@ -317,11 +315,8 @@ public static partial class EvmInstructions
             return pushResult;
         }
 
-        bool callsDefaultCode = delegated is not null && CallsDefaultCode<TGasPolicy, TOpCall>(vm, codeSource, delegated);
-        if (callsDefaultCode) codeInfo = CodeInfo.DefaultCode;
-
         // Fast-path for calls to externally owned accounts (non-contracts); EIP-8360 transfers need a frame to charge in.
-        if (codeInfo.IsEmpty && !callsDefaultCode && !TTracingInst.IsActive && !vm.IsTracingActions
+        if (codeInfo.IsEmpty && !ReferenceEquals(codeInfo, CodeInfo.DefaultCode) && !TTracingInst.IsActive && !vm.IsTracingActions
             && (!TOpCall.HasOpcodeHooks || !vm.ShouldSkipEoaCallFastPath(TOpCall.ExecutionType, caller, target, codeSource, in callValue))
             && (!TSpec.IsEip8360Enabled || !hasValueTransfer || vm.VmState.AccessTracker.TransientCreates is null))
         {
