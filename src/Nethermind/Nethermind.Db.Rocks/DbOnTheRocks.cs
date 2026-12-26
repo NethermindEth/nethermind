@@ -116,6 +116,8 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         _writeBufferSize = config.WriteBufferSize > 0 ? config.WriteBufferSize.Value : ulong.Parse(optionsAsDict["write_buffer_size"]);
         _maxWriteBufferNumber = config.WriteBufferNumber is not null ? (int)config.WriteBufferNumber.Value : int.Parse(optionsAsDict["max_write_buffer_number"]);
         _prefixExtractorLength = ParsePrefixExtractorLength(optionsAsDict);
+        if (columnFamily is not null && _logger.IsInfo)
+            _logger.Info($"Experiment {name}: table readers {_db.GetProperty("rocksdb.estimate-table-readers-mem", columnFamily)}, files {_db.GetProperty("rocksdb.num-live-versions", columnFamily)}\n{_db.GetProperty("rocksdb.levelstats", columnFamily)}");
 
         WriteOptions = CreateWriteOptions(config);
 
