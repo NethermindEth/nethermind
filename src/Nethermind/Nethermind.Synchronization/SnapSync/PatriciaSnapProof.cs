@@ -17,11 +17,11 @@ internal static class PatriciaSnapProof
 
     /// <summary>Sets the root of <paramref name="tree"/> to the proof's <paramref name="nodes"/>, as boundary proof <see cref="TrieNode"/>s.</summary>
     /// <remarks>A leaf below the root is not a boundary proof node: it is committed as the entries are, so it is not stitched.</remarks>
-    /// <returns>The nodes to stitch with their paths, the root first, for <see cref="StitchBoundaries"/>.</returns>
-    public static List<(TrieNode, TreePath)> SetRoot(PatriciaTree tree, IByteArrayList proofs, IReadOnlyList<SnapProofNode> nodes)
+    /// <returns>The nodes to stitch with their paths, the root first, for <see cref="StitchBoundaries"/>; the caller disposes them.</returns>
+    public static ArrayPoolList<(TrieNode, TreePath)> SetRoot(PatriciaTree tree, IByteArrayList proofs, IReadOnlyList<SnapProofNode> nodes)
     {
         TrieNode[] trieNodes = new TrieNode[nodes.Count];
-        List<(TrieNode, TreePath)> sortedBoundaryList = [with(capacity: nodes.Count)];
+        ArrayPoolList<(TrieNode, TreePath)> sortedBoundaryList = [with(nodes.Count)];
         for (int i = 0; i < nodes.Count; i++)
         {
             SnapProofNode proofNode = nodes[i];
@@ -48,7 +48,7 @@ internal static class PatriciaSnapProof
         return sortedBoundaryList;
     }
 
-    public static void StitchBoundaries<TEntry>(List<(TrieNode, TreePath)>? sortedBoundaryList, ISnapTree<TEntry> tree) where TEntry : ISnapEntry
+    public static void StitchBoundaries<TEntry>(IReadOnlyList<(TrieNode, TreePath)>? sortedBoundaryList, ISnapTree<TEntry> tree) where TEntry : ISnapEntry
     {
         if (sortedBoundaryList is null || sortedBoundaryList.Count == 0)
         {

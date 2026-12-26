@@ -2249,6 +2249,34 @@ public class PersistenceManagerTests
         Substitute.For<IProcessExitSource>());
 
     [Test]
+    public void Block_data_is_flushed_before_either_tier_is_persisted([Values] bool persistedTier)
+    {
+        IStatePersistenceBarrier barrier = Substitute.For<IStatePersistenceBarrier>();
+        using Snapshot snapshot = _resourcePool.CreateSnapshot(Block0, CreateStateId(1), ResourcePool.Usage.MainBlockProcessing);
+        using PersistedSnapshot persisted = _tier.ConvertToPersistedBase(snapshot);
+        using PersistenceManager persistenceManager = new(
+            _config,
+            _tier.Resolve<ICompactionSchedule>(),
+            _finalizedStateProvider,
+            _persistence,
+            _snapshotRepository,
+            barrier,
+            LimboLogs.Instance,
+            _persistedSnapshotCompactor,
+            _tier.Loader,
+            Substitute.For<IProcessExitSource>());
+
+        if (persistedTier) persistenceManager.PersistPersistedSnapshot(persisted);
+        else persistenceManager.PersistSnapshot(snapshot);
+
+        Received.InOrder(() =>
+        {
+            barrier.FlushDeferred();
+            _persistence.CreateWriteBatch(Block0, CreateStateId(1));
+        });
+    }
+
+    [Test]
     public void PersistSnapshot_WithSelfDestructedAddresses_CallsSelfDestruct()
     {
         // Arrange
@@ -3011,6 +3039,42 @@ public class PersistenceManagerTests
             "TryFindSnapshotToConvert",
             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
         return (PersistenceManager.ConversionCandidate?)method.Invoke(_persistenceManager, [currentPersistedState]);
+    }
+
+    [TestCase("ConvertCompactedRange", SnapshotTier.InMemoryCompacted)]
+    [TestCase("ConvertSingleBase", SnapshotTier.InMemoryBase)]
+    public async Task Conversion_flushes_block_data_before_the_snapshot_is_persisted(string conversion, SnapshotTier tier)
+    {
+        StateId target = CreateStateId(_config.CompactSize);
+        CreateSnapshot(Block0, target, compacted: false);
+        CreateSnapshot(Block0, target, compacted: true);
+        bool? persistedAtFlush = null;
+        IStatePersistenceBarrier barrier = Substitute.For<IStatePersistenceBarrier>();
+        barrier.When(static b => b.FlushDeferred())
+            .Do(_ => persistedAtFlush ??= _snapshotRepository.HasBasePersistedSnapshot(target));
+        using PersistenceManager manager = new(
+            _config,
+            _tier.Resolve<ICompactionSchedule>(),
+            _finalizedStateProvider,
+            _persistence,
+            _snapshotRepository,
+            barrier,
+            LimboLogs.Instance,
+            _persistedSnapshotCompactor,
+            _tier.Loader,
+            Substitute.For<IProcessExitSource>());
+        Assert.That(_snapshotRepository.TryLeaseInMemoryState(target, tier, out Snapshot? snapshot), Is.True);
+
+        System.Reflection.MethodInfo method = typeof(PersistenceManager).GetMethod(
+            conversion,
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        await (Task)method.Invoke(manager, [snapshot])!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(persistedAtFlush, Is.False);
+            Assert.That(_snapshotRepository.HasBasePersistedSnapshot(target), Is.True);
+        }
     }
 
     private void InvokeConvertCompactedRange(Snapshot compacted)

@@ -55,8 +55,10 @@ namespace Nethermind.Api
         public bool UseMemDb
         {
             get => DiagnosticMode == DiagnosticMode.MemDb;
-            // ReSharper disable once ValueParameterNotUsed
-            set => DiagnosticMode = DiagnosticMode.MemDb;
+            set
+            {
+                if (value) DiagnosticMode = DiagnosticMode.MemDb;
+            }
         }
     }
 }

@@ -1064,6 +1064,7 @@ public abstract partial class BlockchainTestBase
         ("TransactionException.GAS_ALLOWANCE_EXCEEDED", "BlockAccessListGasLimitExceeded:"),
         // EIP-7825's per-transaction gas cap, which a frame transaction reports against its own budget.
         ("TransactionException.GAS_LIMIT_EXCEEDS_MAXIMUM", "exceeds the transaction gas cap of"),
+        ("TransactionException.GAS_LIMIT_EXCEEDS_MAXIMUM", FrameTxValidation.FrameGasOverflow),
         // Reached only when gasLimit * price (+ value) overflows, never on a plain balance shortfall.
         ("TransactionException.GASLIMIT_PRICE_PRODUCT_OVERFLOW", "required balance exceeds 256 bits"),
         .. Eip8141Mappings(),

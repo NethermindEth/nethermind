@@ -387,8 +387,7 @@ public class FastHeadersSyncTests
                 AllocationContexts.Headers,
                 syncPeerPool,
                 syncConfig,
-                LimboLogs.Instance),
-            new StaticSelector(SyncMode.FastHeaders));
+                LimboLogs.Instance));
 
         await runner.Run(cancellation.Token).WaitAsync(TimeSpan.FromSeconds(10));
 

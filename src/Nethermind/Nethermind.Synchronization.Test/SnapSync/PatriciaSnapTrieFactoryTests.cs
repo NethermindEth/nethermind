@@ -44,7 +44,7 @@ public class PatriciaSnapTrieFactoryTests
         ThrowingNodeStorage nodes = new(new NodeStorage(db, INodeStorage.KeyScheme.Hash));
         ILogManager logs = Substitute.For<ILogManager>();
         logs.GetClassLogger<PatriciaTree>().Returns(_ => throw new IOException("Tree logger acquisition failed."));
-        PatriciaSnapTrieFactory factory = new(nodes, db, logs);
+        PatriciaSnapTrieFactory factory = new(nodes, db, NullDb.Instance, logs);
         Assert.Throws<IOException>(() => factory.CreateStorageTree(ValueKeccak.Zero));
         IPruningContext? context;
         using (Assert.EnterMultipleScope())
@@ -115,7 +115,7 @@ public class PatriciaSnapTrieFactoryTests
             .Select(i => new PathWithStorageSlot(Keccak.Compute(BitConverter.GetBytes(i)).ValueHash256, new byte[] { 1 }))
             .OrderBy(slot => slot.Path).ToArray();
         ThrowingNodeStorage faultyNodes = new(nodes);
-        PatriciaSnapTrieFactory faulty = new(faultyNodes, db, LimboLogs.Instance);
+        PatriciaSnapTrieFactory faulty = new(faultyNodes, db, NullDb.Instance, LimboLogs.Instance);
         Hash256 expectedRoot;
         using (ISnapTree<PathWithStorageSlot> tree = faulty.CreateStorageTree(address.ValueHash256))
         {
@@ -130,7 +130,7 @@ public class PatriciaSnapTrieFactoryTests
             Assert.That(db.Get([255]), Is.EqualTo(new byte[] { 42 }));
         }
 
-        PatriciaSnapTrieFactory factory = new(nodes, db, LimboLogs.Instance);
+        PatriciaSnapTrieFactory factory = new(nodes, db, NullDb.Instance, LimboLogs.Instance);
         using (ISnapTree<PathWithStorageSlot> retry = factory.CreateStorageTree(address.ValueHash256))
         {
             retry.BulkSetAndUpdateRootHash(slots);
@@ -314,7 +314,7 @@ public class PatriciaSnapTrieFactoryTests
     public void Records_finished_range_phase_in_the_state_db()
     {
         TestMemDb stateDb = new();
-        PatriciaSnapTrieFactory factory = new(new NodeStorage(stateDb), stateDb, LimboLogs.Instance);
+        PatriciaSnapTrieFactory factory = new(new NodeStorage(stateDb), stateDb, new MemDb(), LimboLogs.Instance);
         Assert.That(factory.IsRangePhaseFinished(), Is.False);
 
         factory.MarkRangePhaseFinished();
@@ -326,15 +326,29 @@ public class PatriciaSnapTrieFactoryTests
         }
     }
 
+    [Test]
+    public void Code_is_durable_before_the_range_phase_is_finished()
+    {
+        TestMemDb stateDb = new();
+        IDb codeDb = Substitute.For<IDb>();
+        PatriciaSnapTrieFactory factory = new(new NodeStorage(stateDb), stateDb, codeDb, LimboLogs.Instance);
+        bool? finishedAtSync = null;
+        codeDb.When(static db => db.SyncWal()).Do(_ => finishedAtSync = factory.IsRangePhaseFinished());
+
+        factory.MarkRangePhaseFinished();
+
+        Assert.That(finishedAtSync, Is.False);
+    }
+
     // The flag shares the state DB with the trie nodes it describes, so neither outlives the other.
     [Test]
     public void Reads_back_a_range_phase_finished_by_an_earlier_run()
     {
         TestMemDb stateDb = new();
-        PatriciaSnapTrieFactory before = new(new NodeStorage(stateDb), stateDb, LimboLogs.Instance);
+        PatriciaSnapTrieFactory before = new(new NodeStorage(stateDb), stateDb, new MemDb(), LimboLogs.Instance);
         before.MarkRangePhaseFinished();
 
-        PatriciaSnapTrieFactory afterRestart = new(new NodeStorage(stateDb), stateDb, LimboLogs.Instance);
+        PatriciaSnapTrieFactory afterRestart = new(new NodeStorage(stateDb), stateDb, new MemDb(), LimboLogs.Instance);
 
         Assert.That(afterRestart.IsRangePhaseFinished(), Is.True);
     }

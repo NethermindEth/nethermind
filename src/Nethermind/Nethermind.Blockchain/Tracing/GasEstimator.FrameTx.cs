@@ -6,6 +6,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Evm;
 using Nethermind.Evm.Tracing;
@@ -155,9 +156,9 @@ public partial class GasEstimator
             _token = token;
             _maxFeeAt = maxFeeAt;
             _searchTip = tx.MaxPriorityFeePerGas;
-            _gasCap = gasCap;
-            _executionCap = Math.Min(gasCap, Math.Min(context.Header.GasLimit, Eip7825Constants.DefaultTxGasLimitCap));
-            _stateCap = Math.Min(gasCap, context.Header.GasLimit);
+            _gasCap = Math.Min(gasCap, Eip8037Constants.TxMaxTotalGasLimit);
+            _executionCap = Math.Min(_gasCap, Math.Min(context.Header.GasLimit, Eip7825Constants.DefaultTxGasLimitCap));
+            _stateCap = Math.Min(_gasCap, context.Header.GasLimit);
             _errorMargin = errorMargin;
             for (int i = 0; i < _frames.Length; i++)
             {
@@ -175,7 +176,9 @@ public partial class GasEstimator
             if (!FrameTxValidation.TryCalculateGasBudget(_tx, _spec, out ulong intrinsicGas, out _, out ulong totalGas)) return false;
             if (totalGas > _gasCap)
             {
-                error = $"{GasExceedsAllowanceMsgPrefix} ({_gasCap})";
+                error = _gasCap == Eip8037Constants.TxMaxTotalGasLimit
+                    ? TxErrorMessages.TxGasLimitCapExceeded(totalGas, _gasCap)
+                    : $"{GasExceedsAllowanceMsgPrefix} ({_gasCap})";
                 return false;
             }
             if (_maxFeeAt is not null) _searchTip = TipBoughtAt(totalGas);

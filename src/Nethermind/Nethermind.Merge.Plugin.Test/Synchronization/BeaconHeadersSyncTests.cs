@@ -671,6 +671,37 @@ public class BeaconHeadersSyncTests
         }
     }
 
+    /// <summary>The local head is on a branch the pivot does not descend from, so the sync must reach the split.</summary>
+    [TestCase(1999, 2099, 1990)]
+    [TestCase(1999, 2099, 1900)]
+    [TestCase(1999, 2099, 10)]
+    [TestCase(1999, 1899, 1800)]
+    public async Task Feed_reaches_the_split_from_the_local_branch(int localHead, int pivotNumber, int split)
+    {
+        BlockTree local = Build.A.BlockTree().OfChainLength(localHead + 1).TestObject;
+        BlockTree remote = Build.A.BlockTree().OfChainLength(pivotNumber + 1, splitVariant: 1, splitFrom: split).TestObject;
+        Context ctx = new() { BlockTree = local, SyncConfig = new SyncConfig { FastSync = true } };
+        BlockHeader pivot = remote.FindHeader((ulong)pivotNumber, BlockTreeLookupOptions.None)!;
+        ctx.BeaconPivot = PreparePivot((ulong)pivotNumber, ctx.SyncConfig, local, pivot);
+        ctx.BeaconPivot.ProcessDestination = pivot;
+        ctx.Feed.InitializeFeed();
+
+        while (await ctx.Feed.TryPrepareRequest() is { } batch)
+        {
+            BuildHeadersSyncBatchResponse(batch, remote);
+            ctx.Feed.HandleResponse(batch);
+        }
+
+        BlockHeader lowest = local.LowestInsertedBeaconHeader!;
+        BlockHeader[]? forward = new ChainLevelHelper(local, ctx.BeaconPivot, ctx.SyncConfig, LimboLogs.Instance).GetNextHeaders(1);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ctx.BeaconSync.IsBeaconSyncHeadersFinished(), Is.True);
+            Assert.That(local.IsMainChain(lowest.ParentHash!, throwOnMissingHash: false), Is.True, $"block {lowest.Number} does not connect to the local branch");
+            Assert.That(forward?.FirstOrDefault()?.Hash, Is.EqualTo(lowest.ParentHash), "the forward download must start at the split");
+        }
+    }
+
     /// <summary>The same join through a downloaded batch: the joining header became known after the request was sent.</summary>
     [Test]
     public async Task Feed_merges_when_a_downloaded_batch_ends_on_a_known_header([Values] bool trace)

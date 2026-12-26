@@ -292,9 +292,9 @@ public sealed partial class RetryCache<TMessage, TResourceId> : IAsyncDisposable
             }
         }
 
-        public List<KeyValuePair<TResourceId, RetryRequestEntry>> GetSnapshot()
+        public ArrayPoolList<KeyValuePair<TResourceId, RetryRequestEntry>> GetSnapshot()
         {
-            List<KeyValuePair<TResourceId, RetryRequestEntry>> entries = [];
+            ArrayPoolList<KeyValuePair<TResourceId, RetryRequestEntry>> entries = new(0);
             foreach (Stripe stripe in _stripes)
             {
                 lock (stripe.Sync)
@@ -1073,7 +1073,8 @@ public sealed partial class RetryCache<TMessage, TResourceId> : IAsyncDisposable
         _requestingResources.Clear();
         ClearOverflowRequests();
 
-        foreach (KeyValuePair<TResourceId, RetryRequestEntry> kvp in _retryRequests.GetSnapshot())
+        using ArrayPoolList<KeyValuePair<TResourceId, RetryRequestEntry>> retryRequests = _retryRequests.GetSnapshot();
+        foreach (KeyValuePair<TResourceId, RetryRequestEntry> kvp in retryRequests)
         {
             if (_retryRequests.TryRemove(kvp))
             {
