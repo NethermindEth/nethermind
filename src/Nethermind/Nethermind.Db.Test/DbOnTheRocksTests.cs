@@ -999,6 +999,70 @@ namespace Nethermind.Db.Test
             }
         }
 
+        public enum IteratorRead { MoveNext, SeekTo, FirstKey, LastKey, TryGetCeiling, SnapshotFirstKey, SnapshotLastKey }
+
+        [TestCase(IteratorRead.MoveNext, 1)]
+        [TestCase(IteratorRead.SeekTo, 1)]
+        [TestCase(IteratorRead.FirstKey, 0)]
+        [TestCase(IteratorRead.LastKey, 2)]
+        [TestCase(IteratorRead.TryGetCeiling, 1)]
+        [TestCase(IteratorRead.SnapshotFirstKey, 0)]
+        [TestCase(IteratorRead.SnapshotLastKey, 2)]
+        public void Iterator_read_throws_on_a_corrupted_block_instead_of_reporting_no_more_keys(IteratorRead read, int corruptedBlock)
+        {
+            // Larger than the block size, so every entry gets a data block of its own.
+            const int valueLength = 32768;
+            DbSettings settings = GetRocksDbSettings(DbPath, "Blocks");
+            Random random = new(42);
+
+            using (DbOnTheRocks writable = TestRocksDbFactory.OpenDb(DbPath, settings, new DbConfig(), _rocksdbConfigFactory, LimboLogs.Instance))
+            {
+                for (byte i = 0; i < 3; i++)
+                {
+                    byte[] value = new byte[valueLength];
+                    random.NextBytes(value);
+                    writable.PutSpan([i], value, WriteFlags.None);
+                }
+
+                writable.Flush();
+            }
+
+            string[] sstFiles = Directory.GetFiles(DbPath, "*.sst", SearchOption.AllDirectories);
+            Assert.That(sstFiles, Has.Length.EqualTo(1));
+            byte[] sst = File.ReadAllBytes(sstFiles[0]);
+            sst[corruptedBlock * valueLength + valueLength / 2] ^= byte.MaxValue;
+            File.WriteAllBytes(sstFiles[0], sst);
+
+            using DbOnTheRocks corruptedDb = TestRocksDbFactory.OpenDb(DbPath, settings, new DbConfig(), _rocksdbConfigFactory, LimboLogs.Instance);
+            using IKeyValueStoreSnapshot snapshot = corruptedDb.CreateSnapshot();
+            ISortedKeyValueStore db = corruptedDb;
+            ISortedKeyValueStore sortedSnapshot = (ISortedKeyValueStore)snapshot;
+
+            Assert.That(Read, Throws.InstanceOf<RocksDbException>().With.Message.Contains("Corruption"));
+
+            void Read()
+            {
+                switch (read)
+                {
+                    case IteratorRead.MoveNext:
+                        using (ISortedView view = db.GetViewBetween([0], [3]))
+                            while (view.MoveNext()) { }
+                        break;
+                    case IteratorRead.SeekTo:
+                        using (ISortedView view = db.GetViewBetween([0], [3]))
+                            ((ISeekableSortedView)view).SeekTo([1]);
+                        break;
+                    case IteratorRead.TryGetCeiling:
+                        db.TryGetCeiling([1], [3], [], out _, [], out _);
+                        break;
+                    case IteratorRead.FirstKey: _ = db.FirstKey; break;
+                    case IteratorRead.LastKey: _ = db.LastKey; break;
+                    case IteratorRead.SnapshotFirstKey: _ = sortedSnapshot.FirstKey; break;
+                    case IteratorRead.SnapshotLastKey: _ = sortedSnapshot.LastKey; break;
+                }
+            }
+        }
+
         [Test]
         public void Open_with_delete_on_start_fails_when_the_old_files_remain()
         {
