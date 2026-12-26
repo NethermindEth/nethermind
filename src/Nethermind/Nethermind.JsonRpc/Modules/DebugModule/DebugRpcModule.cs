@@ -1191,12 +1191,6 @@ public class DebugRpcModule(
         return ResultWrapper<StorageRangeResult>.Success(new StorageRangeResult(range));
     }
 
-    public ResultWrapper<byte[]> debug_getBlockRlp(ulong blockNumber) =>
-        GetBlockRlpOrFail(new BlockParameter(blockNumber));
-
-    public ResultWrapper<byte[]> debug_getBlockRlpByHash(Hash256 hash) =>
-        GetBlockRlpOrFail(new BlockParameter(hash));
-
     public ResultWrapper<bool> debug_setHead(BlockParameter blockParameter) =>
         ResultWrapper<bool>.Success(debugBridge.UpdateHeadBlock(blockParameter));
 
@@ -1759,14 +1753,6 @@ public class DebugRpcModule(
                 call.Gas = defaultGas;
             }
         }
-    }
-
-    private ResultWrapper<byte[]> GetBlockRlpOrFail(BlockParameter blockParameter)
-    {
-        byte[]? rlp = debugBridge.GetBlockRlp(blockParameter);
-        return rlp is null
-            ? ResultWrapper<byte[]>.Fail($"Block {blockParameter} was not found", ErrorCodes.ResourceNotFound)
-            : ResultWrapper<byte[]>.Success(rlp);
     }
 
     private static ResultWrapper<TResult> GetFailureResult<TResult, TSearch>(SearchResult<TSearch> searchResult, bool isTemporary)
