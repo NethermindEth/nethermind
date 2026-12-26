@@ -108,7 +108,7 @@ public class ArkivStartupTests
         InvalidConfigurationException refused = Assert.Throws<InvalidConfigurationException>(() =>
         {
             using IContainer node = Compose(config, plugin);
-            _ = node.Resolve<ISyncFeed<BodiesSyncBatch>>();
+            _ = node.Resolve<IBarrierSyncFeed<BodiesSyncBatch>>();
         })!;
         using (Assert.EnterMultipleScope())
         {
@@ -170,7 +170,7 @@ public class ArkivStartupTests
             Assert.That(config.GetConfig<IPruningConfig>().Mode, Is.EqualTo(mode));
             Assert.That(config.GetConfig<IBlocksConfig>().BuildBlocksOnMainState, Is.False);
             Assert.That(config.GetConfig<IMergeConfig>().SimulateBlockProduction, Is.False);
-            Assert.That(node.Resolve<ISyncFeed<BodiesSyncBatch>>(), Is.InstanceOf<NoopSyncFeed<BodiesSyncBatch>>());
+            Assert.That(node.Resolve<IBarrierSyncFeed<BodiesSyncBatch>>(), Is.InstanceOf<NoopBarrierSyncFeed<BodiesSyncBatch>>());
             Assert.That(pruner, Is.Null, "no full pruner");
             Assert.That(manual, Is.EqualTo(PruningStatus.Disabled), "admin_prune");
             Assert.That(timers.ReceivedCalls(), Is.Empty, "no automatic trigger");
@@ -189,7 +189,7 @@ public class ArkivStartupTests
         INethermindPlugin plugin = await ArkivPluginOf(config);
 
         using IContainer node = Compose(config, plugin);
-        Assert.That(node.Resolve<ISyncFeed<BodiesSyncBatch>>(), Is.InstanceOf<BodiesSyncFeed>());
+        Assert.That(node.Resolve<IBarrierSyncFeed<BodiesSyncBatch>>(), Is.InstanceOf<BodiesSyncFeed>());
     }
 
     /// <summary>
