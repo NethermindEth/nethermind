@@ -13,12 +13,13 @@ public class XdcRocksDbConfigFactory(IRocksDbConfigFactory baseFactory, IDbConfi
 {
     public const string XdcSnapshotDbName = "XdcSnapshots";
     public const string XdcRewardsDbName = "XdcRewards";
+    public const string XdcVotesDbName = "XdcVotes";
 
     public IRocksDbConfig GetForDatabase(string? databaseName, string? columnName)
     {
         // For XdcSnapshots, create PerTableDbConfig with validate=false since it doesn't have
         // XdcSnapshotsDbRocksDbOptions configured in IDbConfig
-        if (databaseName is XdcSnapshotDbName or XdcRewardsDbName)
+        if (databaseName is XdcSnapshotDbName or XdcRewardsDbName or XdcVotesDbName)
         {
             return new PerTableDbConfig(dbConfig, databaseName, columnName, validate: false);
         }

@@ -83,6 +83,18 @@ public class FlatBalHealingTests
     }
 
     [Test]
+    public void Code_is_durable_before_the_sync_is_finalized()
+    {
+        BlockHeader pivot = Pivot(10, TestItem.KeccakA);
+        int flushesBefore = 0;
+        _syncStore.When(store => store.FinalizeSync(pivot)).Do(_ => flushesBefore = _codeDb.FlushCount);
+
+        _healing.FinalizeSync(pivot);
+
+        Assert.That(flushesBefore, Is.EqualTo(1));
+    }
+
+    [Test]
     public async Task Heals_across_multiple_chunks()
     {
         // 260 blocks span several BalsChunkSize chunks: each chunk must see the previous one's committed state.

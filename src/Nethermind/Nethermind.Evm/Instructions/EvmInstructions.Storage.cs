@@ -127,6 +127,42 @@ public static partial class EvmInstructions
     }
 
     /// <summary>
+    /// Executes the EIP-8565 VOUCH instruction: pops a key and a value, as TSTORE does, and writes them to the vouch
+    /// storage of the executing account, which only ecRecover reads.
+    /// </summary>
+    /// <remarks>
+    /// The executing account is the one TSTORE writes to, so code run through DELEGATECALL or CALLCODE vouches for the
+    /// calling context's account. Halts in a static call after charging, as the EIP orders it; every halt burns the
+    /// frame's gas, so the order cannot be observed. Accesses no state: no access list entry and no BAL record.
+    /// </remarks>
+    [SkipLocalsInit]
+    public static EvmExceptionType InstructionVouch<TGasPolicy, TTracingInst>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+        where TTracingInst : struct, IFlag
+    {
+        VmState<TGasPolicy> vmState = vm.VmState;
+
+        if (!TGasPolicy.UpdateGas(ref gas, Eip8565Constants.VouchGasCost)) goto OutOfGas;
+
+        if (TTracingInst.IsActive && stack.EnsureDepth(2))
+            vm.TraceOperationReady(Eip8565Constants.VouchGasCost);
+
+        if (!stack.PopUInt256(out UInt256 key, out UInt256 value)) goto StackUnderflow;
+        if (vmState.IsStatic) goto StaticCallViolation;
+
+        vmState.AccessTracker.Vouch(vmState.Env.ExecutingAccount, in key, !value.IsZero);
+
+        return EvmExceptionType.None;
+        // Jump forward to be unpredicted by the branch predictor.
+    OutOfGas:
+        return EvmExceptionType.OutOfGas;
+    StackUnderflow:
+        return EvmExceptionType.StackUnderflow;
+    StaticCallViolation:
+        return EvmExceptionType.StaticCallViolation;
+    }
+
+    /// <summary>
     /// Executes the memory store (MSTORE) instruction.
     /// <para>
     /// Pops an offset and a 32-byte word from the stack, updates the memory cost if needed,

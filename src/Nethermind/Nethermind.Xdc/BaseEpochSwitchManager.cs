@@ -73,8 +73,8 @@ internal abstract class BaseEpochSwitchManager(ISpecProvider xdcSpecProvider, IB
 
     public EpochSwitchInfo? GetEpochSwitchInfo(XdcBlockHeader header)
     {
-        Hash256 headerHash = header.Hash;
-        if (EpochSwitches.TryGet(headerHash, out EpochSwitchInfo epochSwitchInfo))
+        Hash256 headerHash = header.Hash!;
+        if (EpochSwitches.TryGet(headerHash, out EpochSwitchInfo? epochSwitchInfo))
         {
             return epochSwitchInfo;
         }
@@ -110,7 +110,7 @@ internal abstract class BaseEpochSwitchManager(ISpecProvider xdcSpecProvider, IB
                 : [.. header.ValidatorsAddress.Value];
         }
 
-        Snapshot snap = SnapshotManager.GetSnapshotByBlockNumber(header.Number, xdcSpec);
+        Snapshot? snap = SnapshotManager.GetSnapshotByBlockNumber(header.Number, xdcSpec);
         if (snap is null)
         {
             return null;
@@ -135,7 +135,7 @@ internal abstract class BaseEpochSwitchManager(ISpecProvider xdcSpecProvider, IB
             standbyNodes = result.ToArray();
         }
 
-        epochSwitchInfo = new EpochSwitchInfo(masterNodes, standbyNodes, penalties, new BlockRoundInfo(header.Hash, header.ExtraConsensusData?.BlockRound ?? 0, header.Number));
+        epochSwitchInfo = new EpochSwitchInfo(masterNodes, standbyNodes, penalties, new BlockRoundInfo(header.Hash!, header.ExtraConsensusData?.BlockRound ?? 0, header.Number));
 
         if (header.ExtraConsensusData?.QuorumCert is not null)
         {
@@ -168,7 +168,7 @@ internal abstract class BaseEpochSwitchManager(ISpecProvider xdcSpecProvider, IB
         XdcBlockHeader? headOfChainHeader = (XdcBlockHeader?)Tree.Head?.Header;
         if (headOfChainHeader is null) return null;
 
-        EpochSwitchInfo epochSwitchInfo = GetEpochSwitchInfo(headOfChainHeader);
+        EpochSwitchInfo? epochSwitchInfo = GetEpochSwitchInfo(headOfChainHeader);
         if (epochSwitchInfo is null)
         {
             return null;
@@ -179,7 +179,7 @@ internal abstract class BaseEpochSwitchManager(ISpecProvider xdcSpecProvider, IB
         ulong epochRound = epochSwitchInfo.EpochSwitchBlockInfo.Round;
         ulong tempTCEpoch = GetCurrentEpochNumber(epochSwitchInfo, xdcSpec);
 
-        BlockRoundInfo epochBlockInfo = new(epochSwitchInfo.EpochSwitchBlockInfo.Hash, epochRound, epochSwitchInfo.EpochSwitchBlockInfo.BlockNumber);
+        BlockRoundInfo? epochBlockInfo = new(epochSwitchInfo.EpochSwitchBlockInfo.Hash, epochRound, epochSwitchInfo.EpochSwitchBlockInfo.BlockNumber);
 
         while (epochBlockInfo.Round > round)
         {

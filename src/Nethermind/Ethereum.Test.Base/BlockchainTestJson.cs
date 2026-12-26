@@ -11,7 +11,7 @@ namespace Ethereum.Test.Base
 {
     public class HalfBlockchainTestJson : BlockchainTestJson
     {
-        public new Hash256 PostState { get; set; }
+        public new Hash256 PostState { get; set; } = null!;
     }
 
     public class BlockchainTestJson

@@ -125,4 +125,26 @@ public class BeaconPivotTests
             Assert.That(pivot.ShouldForceStartNewSync, Is.False);
         }
     }
+
+    /// <summary>The destination stays close to the head until the lowest beacon header is there, then it stays below that header, at most down to the sync pivot.</summary>
+    [TestCase(5000UL, 1000UL, false, 5100UL, 4937UL)]
+    [TestCase(5000UL, 1000UL, false, 4938UL, 4937UL)]
+    [TestCase(5000UL, 1000UL, false, 4937UL, 3913UL)]
+    [TestCase(5000UL, 1000UL, false, 3913UL, 2889UL)]
+    [TestCase(5000UL, 1000UL, false, 1500UL, 1001UL)]
+    [TestCase(5000UL, 1000UL, false, 1001UL, 1001UL)]
+    [TestCase(5000UL, 1000UL, true, 4937UL, 4937UL)]
+    [TestCase(500UL, 1000UL, false, 437UL, 437UL)]
+    public void Beacon_pivot_destination_goes_below_the_reorg_depth_in_steps(ulong head, ulong syncPivot, bool strictMode, ulong lowestInserted, ulong expected)
+    {
+        _syncConfig.StrictMode = strictMode;
+        Block headBlock = Build.A.Block.WithNumber(head).TestObject;
+        _blockTree.Head.Returns(headBlock);
+        _blockTree.SyncPivot.Returns((syncPivot, Keccak.Zero));
+        IBeaconPivot pivot = new BeaconPivot(_syncConfig, new MemDb(), _blockTree, AlwaysPoS.Instance, LimboLogs.Instance);
+        pivot.EnsurePivot(Build.A.BlockHeader.WithNumber(head + 100).TestObject);
+        _blockTree.LowestInsertedBeaconHeader = Build.A.BlockHeader.WithNumber(lowestInserted).TestObject;
+
+        Assert.That(pivot.PivotDestinationNumber, Is.EqualTo(expected));
+    }
 }

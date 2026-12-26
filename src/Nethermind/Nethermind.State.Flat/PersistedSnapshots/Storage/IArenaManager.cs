@@ -23,6 +23,12 @@ public unsafe interface IArenaManager : IDisposable
     ArenaReservation Open(in SnapshotLocation location);
 
     /// <summary>
+    /// Mark every arena file for shutdown-survival, also those no loaded snapshot references. For a failed load, after
+    /// which the next start needs all of them.
+    /// </summary>
+    void PersistOnShutdown();
+
+    /// <summary>
     /// Drop <paramref name="deadSize"/> bytes of <paramref name="file"/> as dead. The caller
     /// (typically <see cref="ArenaReservation.CleanUp"/>) handles file-side <c>madvise</c> /
     /// <c>posix_fadvise</c> and tracker-forget itself, so this method only does the atomic

@@ -39,12 +39,12 @@ public class XdcExtendedRpcModuleTests
     private static IEnumerable<TestCaseData> ConfigCases()
     {
         yield return new TestCaseData("xdc-testnet.json", XdcForkIdConformanceTests.TestnetGenesisHash, 90_000_000UL,
-            84_733_000UL, "0x74a32537", null, null,
+            87_065_000UL, "0x0d55210b", null, null,
             new[]
             {
                 "Berlin", "Byzantium", "Cancun", "Constantinople", "Denylist", "DynamicGasLimit", "EIP1559", "EIP158", "Gas2500x",
                 "Gas50x", "Homestead", "Istanbul", "London", "Merge", "Petersburg", "Prague", "Shanghai", "SpuriousDragon",
-                "TIP2019", "TIPFixedReward", "TIPIncreaseMasternodes", "TIPNoHalvingMNReward", "TIPProportionalReward",
+                "TIP2019", "TIPBaseFeeBurn", "TIPFixedReward", "TIPIncreaseMasternodes", "TIPNoHalvingMNReward", "TIPProportionalReward",
                 "TIPRandomize", "TIPSigning", "TIPTRC21Fee", "TIPUpgradePenalty", "TIPXDCX", "TIPXDCXCancellationFee",
                 "TIPXDCXLending", "TangerineWhistle", "XDCxDisable", "XDPoSV2",
             },

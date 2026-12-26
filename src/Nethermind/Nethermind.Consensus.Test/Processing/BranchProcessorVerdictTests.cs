@@ -43,7 +43,7 @@ public class BranchProcessorVerdictTests
     [Test]
     public void Inclusion_list_without_bal_uses_state_before_post_execution_credits([Values] bool fundedBeforeTransactions, [Values] bool withdrawal, [Values(0UL, 1UL)] ulong nonce)
     {
-        IReleaseSpec spec = new OverridableReleaseSpec(Bogota.Instance) { IsEip7928Enabled = false };
+        IReleaseSpec spec = new OverridableReleaseSpec(TestReleaseSpecs.FocilBogota) { IsEip7928Enabled = false };
         Transaction tx = Build.A.Transaction.WithNonce(nonce).WithGasLimit(100_000).WithGasPrice(1).WithValue(0)
             .WithTo(TestItem.AddressB).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
         Block block = Build.A.Block.WithNumber(0).WithGasLimit(30_000_000).WithBaseFeePerGas(0)
@@ -57,7 +57,7 @@ public class BranchProcessorVerdictTests
                 if (!withdrawal) call.Arg<IWorldState>().AddToBalanceAndCreateIfNotExists(TestItem.AddressA, 1.GWei, spec);
             });
         IBlockValidator validator = Substitute.For<IBlockValidator>();
-        validator.ValidateProcessedBlock(Arg.Any<Block>(), Arg.Any<TxReceipt[]>(), Arg.Any<Block>(), out Arg.Any<string>()).Returns(true);
+        validator.ValidateProcessedBlock(Arg.Any<Block>(), Arg.Any<TxReceipt[]>(), Arg.Any<Block>(), out Arg.Any<string?>()).Returns(true);
         using IContainer container = new ContainerBuilder()
             .AddModule(new TestNethermindModule(spec))
             .AddSingleton(validator)
@@ -116,7 +116,7 @@ public class BranchProcessorVerdictTests
                 return (block, Array.Empty<TxReceipt>());
             });
         using IContainer container = new ContainerBuilder()
-            .AddModule(new TestNethermindModule(Bogota.Instance))
+            .AddModule(new TestNethermindModule(TestReleaseSpecs.FocilBogota))
             .AddSingleton(processor)
             .Build();
 
@@ -139,7 +139,7 @@ public class BranchProcessorVerdictTests
                 return (block, Array.Empty<TxReceipt>());
             });
         using IContainer container = new ContainerBuilder()
-            .AddModule(new TestNethermindModule(Bogota.Instance))
+            .AddModule(new TestNethermindModule(TestReleaseSpecs.FocilBogota))
             .AddSingleton(processor)
             .AddDecorator<IWorldState>((_, state) => new CountingWorldState(state))
             .Build();
@@ -161,7 +161,7 @@ public class BranchProcessorVerdictTests
         if (hasSuggestedList) block.BlockAccessList = BlockAccessListDecoder.Instance.Decode(block.EncodedBlockAccessList);
         IInclusionListSatisfactionChecker checker = Substitute.For<IInclusionListSatisfactionChecker>();
 
-        CreateBranchProcessor(new TestSpecProvider(Bogota.Instance), checker: checker)
+        CreateBranchProcessor(new TestSpecProvider(TestReleaseSpecs.FocilBogota), checker: checker)
             .Process(parent, [block], ProcessingOptions.None, NullBlockTracer.Instance);
 
         checker.Received(1).IsSatisfied(block, block, Arg.Is<InclusionListCommittedState>(
@@ -188,7 +188,7 @@ public class BranchProcessorVerdictTests
                 processor.TransactionsExecuted += Raise.Event<Action<Block>>(block);
                 return (block, Array.Empty<TxReceipt>());
             });
-        using IContainer container = new ContainerBuilder().AddModule(new TestNethermindModule(Bogota.Instance))
+        using IContainer container = new ContainerBuilder().AddModule(new TestNethermindModule(TestReleaseSpecs.FocilBogota))
             .AddSingleton(processor).AddSingleton(checker).Build();
 
         container.Resolve<IMainProcessingContext>().BranchProcessor.Process(null, [block], ProcessingOptions.None, NullBlockTracer.Instance);
@@ -215,13 +215,13 @@ public class BranchProcessorVerdictTests
         ConcurrentBag<ParallelUnbalancedWork.WorkerGroup> groups = [];
         Task Process() => Task.Run(() =>
         {
-            ParallelUnbalancedWork.WorkerGroup original = ambient ? new(2) : null;
-            using ParallelUnbalancedWork.WorkerScope workers = original?.Enter();
+            ParallelUnbalancedWork.WorkerGroup? original = ambient ? new(2) : null;
+            using ParallelUnbalancedWork.WorkerScope? workers = original?.Enter();
             IBlockProcessor blockProcessor = Substitute.For<IBlockProcessor>();
             blockProcessor.ProcessOne(Arg.Any<Block>(), Arg.Any<ProcessingOptions>(), Arg.Any<IBlockTracer>(), Arg.Any<IReleaseSpec>(), Arg.Any<CancellationToken>())
                 .Returns(_ =>
                 {
-                    ParallelUnbalancedWork.WorkerGroup current = ParallelUnbalancedWork.GetCurrentGroup();
+                    ParallelUnbalancedWork.WorkerGroup current = ParallelUnbalancedWork.GetCurrentGroup()!;
                     Assert.That(current, ambient && !readOnly ? Is.SameAs(original) : Is.Not.SameAs(original));
                     groups.Add(current);
                     entered.Signal();
@@ -261,12 +261,12 @@ public class BranchProcessorVerdictTests
         ConcurrentBag<ParallelUnbalancedWork.WorkerGroup> execution = [];
         IBlockPreprocessorStep preprocessor = Substitute.For<IBlockPreprocessorStep>();
         preprocessor.When(step => step.RecoverDataForQueuedProcessing(Arg.Any<Block>()))
-            .Do(_ => preprocessing.Add(ParallelUnbalancedWork.GetCurrentGroup()));
+            .Do(_ => preprocessing.Add(ParallelUnbalancedWork.GetCurrentGroup()!));
         IBranchProcessor branchProcessor = Substitute.For<IBranchProcessor>();
         branchProcessor.Process(Arg.Any<BlockHeader>(), Arg.Any<IReadOnlyList<Block>>(), Arg.Any<ProcessingOptions>(),
             Arg.Any<IBlockTracer>(), Arg.Any<CancellationToken>()).Returns(_ =>
             {
-                execution.Add(ParallelUnbalancedWork.GetCurrentGroup());
+                execution.Add(ParallelUnbalancedWork.GetCurrentGroup()!);
                 return new[] { block };
             });
         using IContainer container = new ContainerBuilder()
@@ -320,17 +320,17 @@ public class BranchProcessorVerdictTests
             if (Interlocked.Increment(ref preprocessingCalls) == 3) recovered.Set();
         });
         List<(ParallelUnbalancedWork.WorkerGroup Group, int Thread)> execution = [];
-        BlockchainProcessor queue = null;
+        BlockchainProcessor? queue = null;
         IBranchProcessor branchProcessor = Substitute.For<IBranchProcessor>();
         branchProcessor.Process(Arg.Any<BlockHeader>(), Arg.Any<IReadOnlyList<Block>>(), Arg.Any<ProcessingOptions>(),
             Arg.Any<IBlockTracer>(), Arg.Any<CancellationToken>()).Returns(_ =>
             {
-                execution.Add((ParallelUnbalancedWork.GetCurrentGroup(), Environment.CurrentManagedThreadId));
+                execution.Add((ParallelUnbalancedWork.GetCurrentGroup()!, Environment.CurrentManagedThreadId));
                 if (execution.Count == 1)
                 {
                     Task.Run(async () =>
                     {
-                        await queue.Enqueue(block, ProcessingOptions.ForceProcessing | ProcessingOptions.ReadOnlyChain);
+                        await queue!.Enqueue(block, ProcessingOptions.ForceProcessing | ProcessingOptions.ReadOnlyChain);
                         await queue.Enqueue(block, ProcessingOptions.ForceProcessing | ProcessingOptions.ReadOnlyChain);
                     }).GetAwaiter().GetResult();
                     if (!recovered.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Queued recovery did not finish");
@@ -391,7 +391,7 @@ public class BranchProcessorVerdictTests
         branchProcessor.BlockExecuted += (_, e) => e.Answered = answered;
         branchProcessor.BlockProcessed += (_, _) => throw new InvalidBlockException(block, "failed after the verdict");
 
-        Exception thrown = Assert.Catch(() => branchProcessor.Process(parent, [block], ProcessingOptions.NoValidation, NullBlockTracer.Instance));
+        Exception thrown = Assert.Catch(() => branchProcessor.Process(parent, [block], ProcessingOptions.NoValidation, NullBlockTracer.Instance))!;
 
         Assert.That(thrown, Is.TypeOf(expected));
     }
@@ -417,14 +417,14 @@ public class BranchProcessorVerdictTests
         blockhashProvider.Received(2 - expectedSkipped).Prefetch(Arg.Any<BlockHeader>(), Arg.Any<CancellationToken>());
     }
 
-    private static BranchProcessor CreateBranchProcessor(ISpecProvider specProvider = null, IBlockhashProvider blockhashProvider = null,
-        IInclusionListSatisfactionChecker checker = null)
+    private static BranchProcessor CreateBranchProcessor(ISpecProvider? specProvider = null, IBlockhashProvider? blockhashProvider = null,
+        IInclusionListSatisfactionChecker? checker = null)
     {
         IBlockProcessor blockProcessor = Substitute.For<IBlockProcessor>();
         blockProcessor.ProcessOne(Arg.Any<Block>(), Arg.Any<ProcessingOptions>(), Arg.Any<IBlockTracer>(), Arg.Any<IReleaseSpec>(), Arg.Any<CancellationToken>())
             .Returns(call => (call.ArgAt<Block>(0), Array.Empty<TxReceipt>()));
         IWorldState worldState = Substitute.For<IWorldState>();
-        worldState.TryBeginScopeAtTarget(Arg.Any<BlockHeader>(), out Arg.Any<IDisposable>())
+        worldState.TryBeginScopeAtTarget(Arg.Any<BlockHeader>(), out Arg.Any<IDisposable?>())
             .Returns(call => call.Succeed(1, Substitute.For<IDisposable>()));
 
         return new BranchProcessor(blockProcessor, specProvider ?? Substitute.For<ISpecProvider>(), worldState, blockhashProvider ?? Substitute.For<IBlockhashProvider>(),

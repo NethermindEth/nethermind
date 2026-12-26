@@ -682,7 +682,7 @@ public class Eip7851Tests : VirtualMachineTestsBase
         using GethLikeTxTrace trace = tracer.BuildResult();
         if (diffMode)
         {
-            Dictionary<AddressAsKey, NativePrestateTracerAccount> post = ((NativePrestateTracerDiffMode)trace.CustomTracerResult!.Value).post;
+            Dictionary<AddressAsKey, NativePrestateTracerAccount> post = ((NativePrestateTracerDiffMode)trace.CustomTracerResult!.Value).post!;
             Assert.That(post[Recipient].Code.ToArray(), Is.EqualTo(Delegation(EcdsaDisabled, NewDelegate)), "written delegation in post state");
             return;
         }

@@ -1475,7 +1475,7 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
                 {
                     Assert.That(backingMemory.AsSpan(prefixLength, offset - prefixLength).IndexOfAnyExcept((byte)0), Is.EqualTo(-1));
                 }
-                Assert.That(backingMemory[offset + length], Is.EqualTo(0xa7), "logical zeroes after the overwrite should remain unmaterialized");
+                Assert.That(backingMemory![offset + length], Is.EqualTo(0xa7), "logical zeroes after the overwrite should remain unmaterialized");
             }
 
             Assert.That(ReadVisibleMemory(ref memory), Is.EqualTo(expected));
@@ -1894,7 +1894,7 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
             codeInfoRepository,
             LimboLogs.Instance);
 
-        Hash256 stateRoot = null;
+        Hash256? stateRoot = null;
         using IDisposable _ = stateProvider.BeginScope(IWorldState.PreGenesis);
         stateProvider.CreateAccount(to, 123);
         stateProvider.InsertCode(to, input, specProvider.GenesisSpec);
@@ -1962,7 +1962,7 @@ public class MyTracer : ITxTracer, IDisposable
                              || IsTracingFees
                              || IsTracingLogs;
 
-    public string lastmemline;
+    public string lastmemline = null!;
 
     public void MarkAsSuccess(Address recipient, in GasConsumed gasSpent, byte[] output, LogEntry[] logs, Hash256? stateRoot = null)
     {

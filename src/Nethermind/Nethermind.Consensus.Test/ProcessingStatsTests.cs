@@ -182,7 +182,7 @@ public class ProcessingStatsTests
         }
     }
 
-    private sealed class TestProcessingStats(IStateReader stateReader, LogLevel logLevel = LogLevel.Warn, InterfaceLogger logger = null)
+    private sealed class TestProcessingStats(IStateReader stateReader, LogLevel logLevel = LogLevel.Warn, InterfaceLogger? logger = null)
         : ProcessingStats(stateReader, logger is null ? new TestLogManager(logLevel) : new OneLoggerLogManager(new ILogger(logger)))
     {
         private long _reportMs;

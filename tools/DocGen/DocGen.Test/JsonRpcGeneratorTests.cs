@@ -480,6 +480,13 @@ public class JsonRpcGeneratorTests
                 string note = JsonRpcGenerator.GetVersionNote(method)!;
                 Match bounds = Regex.Match(note, "[Ff]or a block (?:from (?<from>[A-Z][a-z]+))?(?: and )?(?:before (?<before>[A-Z][a-z]+))?");
                 List<string> checkedForks = [];
+                bool eip7805 = note.Contains("EIP-7805 enabled", StringComparison.Ordinal);
+
+                if (method.Name == "engine_newPayloadV6")
+                {
+                    Assert.That(note, Does.Contain("from Amsterdam with EIP-7805 enabled"));
+                    Assert.That(bounds.Groups["from"].Value, Is.EqualTo(nameof(Amsterdam)));
+                }
 
                 Assert.That(bounds.Groups["from"].Success || bounds.Groups["before"].Success, Is.True, $"{method.Name} names no fork");
 
@@ -487,9 +494,18 @@ public class JsonRpcGeneratorTests
                 foreach ((Group bound, bool isFrom) in new[] { (bounds.Groups["from"], true), (bounds.Groups["before"], false) }.Where(b => b.Item1.Success))
                 {
                     NamedReleaseSpec fork = GetFork(bound.Value);
-                    Assert.That(Takes(method.Method, version, fork, fork.WithdrawalsEnabled), Is.EqualTo(isFrom), $"{method.Name} at {bound.Value}");
-                    Assert.That(Takes(method.Method, version, fork.Parent!, fork.Parent!.WithdrawalsEnabled), Is.EqualTo(!isFrom), $"{method.Name} before {bound.Value}");
+                    IReleaseSpec checkedFork = eip7805 ? GetFork("Eip7805Prototype") : fork;
+                    IReleaseSpec checkedParent = eip7805 ? Amsterdam.Instance : fork.Parent!;
+                    Assert.That(Takes(method.Method, version, checkedFork, checkedFork.WithdrawalsEnabled), Is.EqualTo(isFrom), $"{method.Name} at {bound.Value}");
+                    Assert.That(Takes(method.Method, version, checkedParent, checkedParent.WithdrawalsEnabled), Is.EqualTo(!isFrom), $"{method.Name} before {bound.Value}");
                     checkedForks.Add(bound.Value);
+                }
+
+                foreach (Match included in Regex.Matches(note, "including (?<fork>[A-Z][a-z]+)"))
+                {
+                    NamedReleaseSpec fork = GetFork(included.Groups["fork"].Value);
+                    Assert.That(Takes(method.Method, version, fork, fork.WithdrawalsEnabled), Is.True, $"{method.Name} including {fork.Name}");
+                    checkedForks.Add(included.Groups["fork"].Value);
                 }
 
                 // `withdrawals` must be absent before the fork that brings them and present from it

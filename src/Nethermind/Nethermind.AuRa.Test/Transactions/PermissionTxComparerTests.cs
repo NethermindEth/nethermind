@@ -39,8 +39,8 @@ namespace Nethermind.AuRa.Test.Transactions
 
 
                 yield return new TestCaseData(null).SetName("All");
-                yield return new TestCaseData(Select(static t => t.Where(static tx => !WhitelistedSenders.Contains(tx.SenderAddress)))).SetName("Not whitelisted");
-                yield return new TestCaseData(Select(static t => t.Where(static tx => WhitelistedSenders.Contains(tx.SenderAddress)))).SetName("Only whitelisted");
+                yield return new TestCaseData(Select(static t => t.Where(static tx => !WhitelistedSenders.Contains(tx.SenderAddress!)))).SetName("Not whitelisted");
+                yield return new TestCaseData(Select(static t => t.Where(static tx => WhitelistedSenders.Contains(tx.SenderAddress!)))).SetName("Only whitelisted");
                 yield return new TestCaseData(Select(static t => t.Where(static tx => tx.To != TestItem.AddressB))).SetName("No priority");
                 yield return new TestCaseData(Select(static t => t.Where(static tx => tx.To == TestItem.AddressB))).SetName("Only priority");
             }
@@ -271,7 +271,7 @@ namespace Nethermind.AuRa.Test.Transactions
 
             Dictionary<AddressAsKey, MempoolTransaction[]> txBySender = transactions.GroupBy(t => t.SenderAddress)
                 .ToDictionary(
-                    g => (AddressAsKey)g.Key,
+                    g => (AddressAsKey)g.Key!,
                     g => g.Select(static t => (MempoolTransaction)t).OrderBy(t => t,
                         // to simulate order coming from TxPool
                         comparer.GetPoolUniqueTxComparerByNonce()).ToArray());

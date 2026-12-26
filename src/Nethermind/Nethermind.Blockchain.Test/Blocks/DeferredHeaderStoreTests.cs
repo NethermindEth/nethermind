@@ -117,6 +117,20 @@ public class DeferredHeaderStoreTests
         }
     }
 
+    [Test]
+    public void Persistence_barrier_makes_blocks_durable_without_deferred_writes()
+    {
+        TestMemDb headerDb = new(), blockNumberDb = new(), blockDb = new();
+        DeferredBlockDataWriter disabled = DeferredWriteTestHelpers.DisabledWriter();
+        StatePersistenceBarrier barrier = new();
+        _ = new HeaderStore(headerDb, blockNumberDb, null, disabled, barrier);
+        _ = new BlockStore(blockDb, null, disabled, barrier);
+
+        barrier.FlushDeferred();
+
+        Assert.That(new[] { headerDb.FlushCount, blockNumberDb.FlushCount, blockDb.FlushCount }, Is.All.EqualTo(1));
+    }
+
     /// <summary>
     /// The deferred writer runs its queue in order, and the startup check reads a body without its header as a broken
     /// block tree, so a suggested block's header must be written no later than its body.

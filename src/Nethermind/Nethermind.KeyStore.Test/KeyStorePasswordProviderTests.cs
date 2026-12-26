@@ -113,7 +113,7 @@ public class KeyStorePasswordProviderTests
 
         for (int index = 0; index < test.PasswordFiles.Count; ++index)
         {
-            SecureString actualPassword = passwordProvider.GetPassword(test.UnlockAccounts[index]);
+            SecureString actualPassword = passwordProvider.GetPassword(test.UnlockAccounts[index])!;
             string expectedPassword = test.ExpectedPasswords[index];
             using (Assert.EnterMultipleScope())
             {
@@ -132,7 +132,7 @@ public class KeyStorePasswordProviderTests
         keyStoreConfig.BlockAuthorAccount.Returns(test.BlockAuthorAccount.ToString());
         keyStoreConfig.UnlockAccounts.Returns(test.UnlockAccounts.Select(a => a.ToString()).ToArray());
         KeyStorePasswordProvider passwordProvider = new(keyStoreConfig);
-        SecureString blockAuthorPassword = passwordProvider.GetPassword(new Address(Bytes.FromHexString(keyStoreConfig.BlockAuthorAccount)));
+        SecureString blockAuthorPassword = passwordProvider.GetPassword(new Address(Bytes.FromHexString(keyStoreConfig.BlockAuthorAccount!)))!;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(blockAuthorPassword.IsReadOnly(), Is.True);
@@ -157,8 +157,8 @@ public class KeyStorePasswordProviderTest
     public List<string> PasswordFiles { get; set; } = [];
     public string[] ExpectedPasswords { get; set; } = [];
     public Address[] UnlockAccounts { get; set; } = [];
-    public Address BlockAuthorAccount { get; set; }
-    public string ExpectedBlockAuthorAccountPassword { get; set; }
+    public Address BlockAuthorAccount { get; set; } = null!;
+    public string ExpectedBlockAuthorAccountPassword { get; set; } = null!;
 
     public override string ToString() => TestName + " " + string.Join("; ", ExpectedPasswords);
 }

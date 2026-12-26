@@ -314,13 +314,14 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
         out byte[][]? cells,
         out byte[][]? proofs)
     {
-        List<BlobCellsCandidate>? candidates;
+        ArrayPoolList<BlobCellsCandidate>? candidates;
 
         using (McsLock.Disposable lockRelease = Lock.Acquire())
         {
             candidates = FindBlobCellsCandidatesNonLocked(requestedBlobVersionedHash, requestedMask);
         }
 
+        using ArrayPoolList<BlobCellsCandidate>? ownedCandidates = candidates;
         return TryBuildBlobCellsAndProofsResponse(
             candidates,
             requestedBlobVersionedHash,
@@ -351,13 +352,13 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
                 : 0;
         }
 
-        List<BlobCellsCandidate>?[] allCandidates = new List<BlobCellsCandidate>?[count];
+        ArrayPoolList<BlobCellsCandidate>?[] allCandidates = new ArrayPoolList<BlobCellsCandidate>?[count];
         int matched = 0;
         using (McsLock.Disposable lockRelease = Lock.Acquire())
         {
             for (int i = 0; i < count; i++)
             {
-                List<BlobCellsCandidate>? candidates = FindBlobCellsCandidatesNonLocked(requestedBlobVersionedHashes[i], requestedMask);
+                ArrayPoolList<BlobCellsCandidate>? candidates = FindBlobCellsCandidatesNonLocked(requestedBlobVersionedHashes[i], requestedMask);
                 if (candidates is { Count: > 0 })
                 {
                     allCandidates[i] = candidates;
@@ -365,6 +366,7 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
                 }
                 else
                 {
+                    candidates?.Dispose();
                     availableMasks[i] = default;
                     cells[i] = default;
                     proofs[i] = default;
@@ -377,11 +379,23 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
             return 0;
         }
 
-        return BuildBlobCellsAndProofsResponses(allCandidates, requestedBlobVersionedHashes, requestedMask, availableMasks, cells, proofs, matched);
+        try
+        {
+            return BuildBlobCellsAndProofsResponses(allCandidates, requestedBlobVersionedHashes, requestedMask, availableMasks, cells, proofs, matched);
+        }
+        finally
+        {
+            DisposeCandidates(allCandidates);
+        }
+    }
+
+    protected static void DisposeCandidates(ArrayPoolList<BlobCellsCandidate>?[] allCandidates)
+    {
+        foreach (ArrayPoolList<BlobCellsCandidate>? candidates in allCandidates) candidates?.Dispose();
     }
 
     protected int BuildBlobCellsAndProofsResponses(
-        List<BlobCellsCandidate>?[] allCandidates,
+        ArrayPoolList<BlobCellsCandidate>?[] allCandidates,
         byte[][] requestedBlobVersionedHashes,
         BlobCellMask requestedMask,
         BlobCellMask[] availableMasks,
@@ -432,14 +446,14 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
         return parallelFound;
     }
 
-    private List<BlobCellsCandidate>? FindBlobCellsCandidatesNonLocked(byte[] requestedBlobVersionedHash, BlobCellMask requestedMask)
+    private ArrayPoolList<BlobCellsCandidate>? FindBlobCellsCandidatesNonLocked(byte[] requestedBlobVersionedHash, BlobCellMask requestedMask)
     {
         if (!BlobIndex.TryGetValue(requestedBlobVersionedHash, out List<Hash256>? txHashes))
         {
             return null;
         }
 
-        List<BlobCellsCandidate> candidates = [with(Math.Min(txHashes.Count, requestedMask.Count + 1))];
+        ArrayPoolList<BlobCellsCandidate> candidates = [with(Math.Min(txHashes.Count, requestedMask.Count + 1))];
         BlobCellMask capturedMask = BlobCellMask.Empty;
         foreach (Hash256 hash in CollectionsMarshal.AsSpan(txHashes))
         {
@@ -707,7 +721,7 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
     }
 
     internal static bool TryBuildBlobCellsAndProofsResponse(
-        List<BlobCellsCandidate>? candidates,
+        IReadOnlyList<BlobCellsCandidate>? candidates,
         byte[]? blobVersionedHash,
         BlobCellMask requestedMask,
         LruCache<ValueHash256, ExtendedBlobCells>? extendedCellsCache,

@@ -13,7 +13,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V63
         [Test]
         public void Accepts_nulls_inside()
         {
-            ArrayPoolList<byte[]> data = new(2) { new byte[] { 1, 2, 3 }, null };
+            ArrayPoolList<byte[]> data = new(2) { new byte[] { 1, 2, 3 }, null! };
             using NodeDataMessage message = new(new ByteArrayListAdapter(data));
             Assert.That(message.Data.Count, Is.EqualTo(2));
         }

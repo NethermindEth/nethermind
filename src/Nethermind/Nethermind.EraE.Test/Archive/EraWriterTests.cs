@@ -6,6 +6,8 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.IO;
 using Nethermind.Era1.Exceptions;
+using Nethermind.EraE.Proofs;
+using Nethermind.Specs;
 using NSubstitute;
 using NUnit.Framework;
 using E2StoreReader = Nethermind.EraE.E2Store.E2StoreReader;
@@ -65,6 +67,22 @@ internal class EraWriterTests
         Block block = Build.A.Block.WithNumber(0).WithPostMergeRules().TestObject;
         Assert.That(async () => await sut.Add(block, null, []), Throws.Nothing);
         return Task.CompletedTask;
+    }
+
+    [Test]
+    public async Task Add_PostMergeBlock_RequestsBeaconRootsOnlyFromBeaconGenesis()
+    {
+        const ulong beaconGenesis = HoodiSpecProvider.BeaconChainGenesisTimestampConst;
+        IBeaconRootsProvider beaconRoots = Substitute.For<IBeaconRootsProvider>();
+        using EraWriter sut = new(new MemoryStream(), HoodiSpecProvider.Instance, beaconRoots);
+
+        // Hoodi's genesis block is ten minutes older than its beacon chain.
+        await sut.Add(Build.A.Block.WithNumber(0).WithTimestamp(beaconGenesis - 600).WithPostMergeRules().TestObject, null, []);
+        await sut.Add(Build.A.Block.WithNumber(1).WithTimestamp(beaconGenesis + 12).WithPostMergeRules().TestObject, null, []);
+        await sut.Finalize();
+
+        await beaconRoots.ReceivedWithAnyArgs(1).GetBeaconRoots(default, default);
+        await beaconRoots.Received(1).GetBeaconRoots(1, Arg.Any<CancellationToken>());
     }
 
     [Test]

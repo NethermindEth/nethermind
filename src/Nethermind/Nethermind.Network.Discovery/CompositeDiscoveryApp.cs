@@ -21,6 +21,7 @@ namespace Nethermind.Network.Discovery;
 public sealed class CompositeDiscoveryApp : IDiscoveryApp
 {
     private readonly INetworkConfig _networkConfig;
+    private readonly IDiscoveryConfig _discoveryConfig;
     private readonly DiscoveryConnectionsPool _connections;
     private readonly IChannelFactory? _channelFactory;
     private readonly KademliaDiscoveryApp[] _discoveryApps;
@@ -56,6 +57,7 @@ public sealed class CompositeDiscoveryApp : IDiscoveryApp
         IChannelFactory? channelFactory = null)
     {
         _networkConfig = networkConfig;
+        _discoveryConfig = discoveryConfig;
         _connections = new DiscoveryConnectionsPool(logManager.GetClassLogger<DiscoveryConnectionsPool>(), discoveryConfig, listenerState);
         _channelFactory = channelFactory;
         _logger = logManager.GetClassLogger<CompositeDiscoveryApp>();
@@ -198,7 +200,12 @@ public sealed class CompositeDiscoveryApp : IDiscoveryApp
     {
         try
         {
-            await Task.WhenAll(_connections.StopAsync(), WhenAllDiscoveryApps(static discoveryApp => discoveryApp.StopAsync()));
+            // The apps send through the socket until they stop, so it closes after them. The wait is bounded because
+            // a send that does not observe cancellation can end only when the socket closes.
+            Task appsStopped = WhenAllDiscoveryApps(static discoveryApp => discoveryApp.StopAsync());
+            await appsStopped.WaitAsync(TimeSpan.FromMilliseconds(_discoveryConfig.UdpChannelCloseTimeout))
+                .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            await Task.WhenAll(_connections.StopAsync(), appsStopped);
         }
         finally
         {

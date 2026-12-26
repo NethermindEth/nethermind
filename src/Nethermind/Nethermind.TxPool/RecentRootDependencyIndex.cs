@@ -9,6 +9,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Int256;
+using Nethermind.Core.Collections;
 
 namespace Nethermind.TxPool;
 
@@ -64,7 +65,7 @@ internal sealed class RecentRootDependencyIndex
     }
 
     /// <summary>Adds every indexed transaction to <paramref name="into"/>.</summary>
-    public void CollectAll(List<Hash256> into)
+    public void CollectAll(ArrayPoolList<Hash256> into)
     {
         lock (_lock)
         {
@@ -73,7 +74,7 @@ internal sealed class RecentRootDependencyIndex
     }
 
     /// <summary>Adds to <paramref name="into"/> the transactions with a tuple out of the window at <paramref name="currentSlot"/>.</summary>
-    public void CollectExpired(ulong currentSlot, List<Hash256> into)
+    public void CollectExpired(ulong currentSlot, ArrayPoolList<Hash256> into)
     {
         lock (_lock)
         {
@@ -89,7 +90,7 @@ internal sealed class RecentRootDependencyIndex
     /// <summary>Adds to <paramref name="into"/> the transactions whose tuples fail the age or storage predicate at
     /// <paramref name="currentSlot"/> against <paramref name="state"/>.</summary>
     /// <remarks>Storage is read outside the lock, so pool inserts and removals do not wait on cold trie reads.</remarks>
-    public void CollectInvalid(IReadOnlyStateProvider state, ulong currentSlot, List<Hash256> into)
+    public void CollectInvalid(IReadOnlyStateProvider state, ulong currentSlot, ArrayPoolList<Hash256> into)
     {
         Dependencies[] snapshot;
         lock (_lock) snapshot = [.. _byTx.Values];

@@ -33,8 +33,8 @@ public class AttesterDutyRunnerTests
     /// <summary>The last slot of <see cref="Epoch"/>.</summary>
     private static readonly ulong LastSlot = (Epoch + 1) * Spec.SlotsPerEpoch - 1;
     private static readonly ulong FailingSlot = LastSlot - 5;
-    private static readonly long AttestationDueMs = (long)(Spec.SecondsPerSlot * 1000 * GloasTiming.AttestationDueBps / Presets.BasisPoints);
-    private static readonly long AggregateDueMs = (long)(Spec.SecondsPerSlot * 1000 * GloasTiming.AggregateDueBps / Presets.BasisPoints);
+    private static readonly long AttestationDueMs = (long)Spec.GetSlotComponentMilliseconds(GloasTiming.AttestationDueBps);
+    private static readonly long AggregateDueMs = (long)Spec.GetSlotComponentMilliseconds(GloasTiming.AggregateDueBps);
 
     /// <summary>The length of every committee the harness serves, of which <c>is_aggregator</c> selects one member in eight.</summary>
     private const int CommitteeLength = 128;

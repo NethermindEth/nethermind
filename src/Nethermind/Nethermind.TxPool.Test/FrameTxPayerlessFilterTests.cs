@@ -5,8 +5,10 @@
 
 using System.Collections.Generic;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Specs.Forks;
 using Nethermind.TxPool.Filters;
@@ -90,8 +92,22 @@ public class FrameTxPayerlessFilterTests
         }
         frames.Add(Execution());
 
-        Assert.That(Accept(FrameTx(frames.ToArray())), Is.EqualTo(AcceptTxResult.Accepted));
+        Assert.That(Accept(FrameTx(deploy ? DeployedSender : TestItem.AddressA, frames.ToArray())),
+            Is.EqualTo(deploy && paymaster ? AcceptTxResult.FrameTxUnrecognizedPrefix : AcceptTxResult.Accepted));
     }
+
+    private static IEnumerable<TestCaseData> UnrecognizedDeployPrefixes()
+    {
+        TxFrame shortData = new(FrameMode.Default, FrameFlags.None, Eip8141Constants.Eip7997FactoryAddress, 1_000, UInt256.Zero, new byte[Hash256.Size - 1]);
+        yield return new TestCaseData(DeployedSender, new[] { shortData, SelfVerify() })
+            .SetName("Accept_DeployFrameWithDataShorterThanASalt_Rejected");
+        yield return new TestCaseData(DeployedSender, new[] { Deploy(), OnlyVerify(), Pay() })
+            .SetName("Accept_DeployFrameAheadOfAPaymasterPrefix_Rejected");
+    }
+
+    [TestCaseSource(nameof(UnrecognizedDeployPrefixes))]
+    public void Accept_UnrecognizedDeployPrefix_Rejected(Address sender, TxFrame[] frames) =>
+        Assert.That(Accept(FrameTx(sender, [.. frames, Execution()])), Is.EqualTo(AcceptTxResult.FrameTxUnrecognizedPrefix));
 
     [Test]
     public void Accept_NonFrameTx_Accepted()

@@ -915,7 +915,7 @@ public class SnapRangeProofBoundaryTests
 
     // Patricia snap commits storage tries through atomic node batches, which a plain MemDb does not support.
     private static PatriciaSnapTrieFactory CreatePatriciaFactory() =>
-        new(new NodeStorage(new SnapshotableMemDb()), new MemDb(), LimboLogs.Instance);
+        new(new NodeStorage(new SnapshotableMemDb()), new MemDb(), NullDb.Instance, LimboLogs.Instance);
 
     private static IByteArrayList Proofs(byte[][] nodes) => new ByteArrayListAdapter(nodes.ToPooledList());
 
@@ -1218,7 +1218,7 @@ public class SnapRangeProofBoundaryTests
     private sealed class TrieNodeTree<TEntry>(PatriciaTree tree, SnapUpperBoundAdapter adapter, IPersistence.IPersistenceReader reader, IPersistence.IWriteBatch writeBatch, Hash256? address)
         : ISnapTree<TEntry> where TEntry : ISnapEntry
     {
-        private List<(TrieNode, TreePath)>? _proofNodes;
+        private ArrayPoolList<(TrieNode, TreePath)>? _proofNodes;
 
         public Hash256 RootHash => tree.RootHash;
 
@@ -1248,6 +1248,7 @@ public class SnapRangeProofBoundaryTests
 
         public void Dispose()
         {
+            _proofNodes?.Dispose();
             writeBatch.Dispose();
             reader.Dispose();
         }
