@@ -45,6 +45,7 @@ internal class VotesManager : IVotesManager, IDisposable
     private readonly ILogger _logger;
 
     private readonly XdcPool<Vote> _votePool = new();
+    private readonly RelayFilter _relayFilter = new();
     private static readonly VoteDecoder _voteDecoder = new();
     private static readonly EthereumEcdsa _ethereumEcdsa = new(0);
     private readonly ConcurrentDictionary<ulong, byte> _qcBuildStartedByRound = new();
@@ -203,14 +204,14 @@ internal class VotesManager : IVotesManager, IDisposable
     {
         if (vote.ProposedBlockInfo.Round < _ctx.CurrentRound)
         {
-            if (relay) BroadcastVote(vote);
+            if (relay) RelayVote(vote);
             if (_logger.IsDebug) _logger.Debug($"Discarded stale vote for round {vote.ProposedBlockInfo.Round}, current round is {_ctx.CurrentRound}.");
             return Task.CompletedTask;
         }
 
         // Collect votes
         if (!_votePool.TryAdd(vote)) return Task.CompletedTask;
-        if (relay) BroadcastVote(vote);
+        if (relay) RelayVote(vote);
         _ = _forensicsProcessor.ProcessVoteEquivocation(vote);
 
         if (_blockTree.FindHeader(vote.ProposedBlockInfo.Hash, vote.ProposedBlockInfo.BlockNumber) is not XdcBlockHeader proposedHeader)
@@ -430,6 +431,12 @@ internal class VotesManager : IVotesManager, IDisposable
         bool isKnownSigner = snapshot.NextEpochCandidates.Any(x => x == vote.Signer);
         if (!isKnownSigner && _logger.IsDebug) _logger.Debug($"Rejected vote for round {vote.ProposedBlockInfo.Round}: signer {vote.Signer} not in candidate set.");
         return isKnownSigner;
+    }
+
+    private void RelayVote(Vote vote)
+    {
+        if (vote.IsMyVote || _relayFilter.TryAdmit(_ctx.CurrentRound, vote.ProposedBlockInfo.Round, vote.Signer!, scope: 0, vote.Hash.ValueHash256))
+            BroadcastVote(vote);
     }
 
     private void BroadcastVote(Vote vote)
