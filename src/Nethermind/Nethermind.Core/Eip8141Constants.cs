@@ -25,12 +25,39 @@ public static class Eip8141Constants
     public const int LeanSphincsSignatureSize = 6_772;
     public const int ExpiryDataLength = 8;
 
-    /// <summary><c>SET_DELEGATE_SELECTOR</c>: the selector of <c>setDelegate(address)</c>, which the default code of a
-    /// <c>SENDER</c> frame to the sender itself answers with the EIP-7851 set-delegate operation.</summary>
-    public const uint SetDelegateSelector = 0xca5eb5e1;
+    /// <summary><c>SET_DELEGATE_SELECTOR</c>: the first byte of the data of a <c>SENDER</c> frame to the sender itself that the
+    /// default code answers with the set-delegate operation.</summary>
+    public const byte SetDelegateSelector = 0x00;
 
-    /// <summary><c>SET_DELEGATE_DATA_LENGTH</c>: the selector followed by the raw 20-byte delegate, not ABI-encoded.</summary>
-    public const int SetDelegateDataLength = 4 + 20;
+    /// <summary><c>SET_DELEGATE_DATA_LENGTH</c>: the selector followed by the raw 20-byte delegate, before the key name.</summary>
+    public const int SetDelegateDataLength = 1 + 20;
+
+    /// <summary><c>VOUCH_SELECTOR</c>: the first byte of the data that the default code answers with the vouch operation.</summary>
+    public const byte VouchSelector = 0x02;
+
+    /// <summary><c>VOUCH_DATA_LENGTH</c>: the selector followed by the 32-byte vouch key and value, before the key name.</summary>
+    public const int VouchDataLength = 1 + 32 + 32;
+
+    /// <summary><c>ERC1271_SELECTOR</c>: <c>isValidSignature(bytes32,bytes)</c>, which the default code answers for an account delegated to it.</summary>
+    public const uint Erc1271Selector = 0x1626ba7e;
+
+    /// <summary>What the default code returns for an <c>isValidSignature</c> call it does not prove.</summary>
+    public const uint Erc1271InvalidValue = 0xffffffff;
+
+    /// <summary><c>CALL_CLAIM_GAS</c>: charged by the default code before it tests a call message against the proof frames.</summary>
+    public const ulong CallClaimGas = 100;
+
+    /// <summary><c>VOUCH_GAS</c> of EIP-8565, charged by the vouch operation for its write.</summary>
+    public const ulong VouchGas = 100;
+
+    public const int MinAccountKeyLength = 32;
+    public const int MaxAccountKeyLength = 64;
+
+    /// <summary>The length of the <c>config</c> prefix of a Keystore row, before its 20-byte verifier.</summary>
+    public const int KeystoreRowConfigLength = 12;
+
+    /// <summary>The storage slot of <c>keccak256(id ++ uint256(2))</c> that <c>row_slot</c> hashes under the account.</summary>
+    public const byte KeystoreRowsSlot = 2;
 
     // Shared validation-work floor, not the node's configurable headroom or a block-validity limit.
     public const ulong MaxVerifyGas = 100_000;
@@ -80,6 +107,17 @@ public static class Eip8141Constants
         frame.IsProof && (frame.Target == Secp256k1VerifierAddress || frame.Target == LeanSphincsVerifierAddress);
 
     public static readonly Address ExpiryVerifierAddress = new("0x81413f0cF12e9b6a49B1D0439E081c577D57FfFf");
+
+    // EIP8141-ISSUE: the spec leaves KEYSTORE unassigned until the Keystore's deterministic deployment address is fixed.
+    /// <summary><c>KEYSTORE</c>: the contract whose storage holds the key rows of the accounts delegated to the default code.</summary>
+    public static readonly Address KeystoreAddress = new("0x81410000000000000000000000000000000081ce");
+
+    /// <summary><c>DEFAULT_ACCOUNT</c>: the codeless target of ECDSA-disabled delegations to the default code.</summary>
+    public static readonly Address DefaultAccountAddress = new("0x0000000000000000000000000000000000008141");
+
+    /// <summary>Whether <paramref name="code"/> is the ECDSA-disabled delegation <c>0xef0101 || DEFAULT_ACCOUNT</c>.</summary>
+    public static bool IsDelegatedToDefaultAccount(ReadOnlySpan<byte> code) =>
+        Eip7851Constants.IsEcdsaDisabledDelegationTo(code, DefaultAccountAddress.Bytes);
 
     /// <summary>The expiry-verifier runtime code that the EIP-8141 deployment transaction creates at <see cref="ExpiryVerifierAddress"/>.</summary>
     public static readonly byte[] ExpiryVerifierCode = Bytes.FromHexString("0x60083614600a575f5ffd5b5f3560c01c4211601657005b5f5ffd");

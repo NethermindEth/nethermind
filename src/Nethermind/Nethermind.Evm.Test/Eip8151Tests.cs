@@ -154,7 +154,7 @@ public partial class Eip8151Tests : VirtualMachineTestsBase
         }
     }
 
-    private static byte[] CreateInputOfLength(int length)
+    internal static byte[] CreateInputOfLength(int length)
     {
         byte[] input = new byte[length];
         ValidInput.AsSpan(0, Math.Min(length, ValidInput.Length)).CopyTo(input);
@@ -162,14 +162,14 @@ public partial class Eip8151Tests : VirtualMachineTestsBase
         return input;
     }
 
-    private static byte[] CreatePaddedInput(byte[] input)
+    internal static byte[] CreatePaddedInput(byte[] input)
     {
         byte[] padded = new byte[ValidInput.Length];
         input.AsSpan(0, Math.Min(input.Length, padded.Length)).CopyTo(padded);
         return padded;
     }
 
-    private static Address RecoveredAddress(byte[] paddedInput) =>
+    internal static Address RecoveredAddress(byte[] paddedInput) =>
         new Ecdsa().RecoverPublicKey(new Signature(paddedInput.AsSpan(64), paddedInput[63] - 27), new ValueHash256(paddedInput.AsSpan(0, 32)))!.Address;
 
     [Test]

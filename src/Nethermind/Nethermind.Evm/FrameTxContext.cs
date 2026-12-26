@@ -208,6 +208,30 @@ public sealed class FrameTxContext(
         TxFrame.ResolveClaim(claim, TxFrame.IsSigHashMsg(claim[^msgLength..]) ? SigHashOfLength(msgLength) : default, destination);
     }
 
+    /// <summary><c>proves_key</c>: whether some proof frame at <paramref name="verifier"/> proves <paramref name="key"/> over the
+    /// signature hash of 32 or of 40 bytes.</summary>
+    public bool ProvesKey(Address verifier, ReadOnlySpan<byte> key) => Proves(verifier, key, SigHashOfLength(FrameTxSigHash.WideLength));
+
+    /// <summary><c>proves</c>: whether some proof frame at <paramref name="verifier"/> proves <paramref name="key"/> over
+    /// <paramref name="msg40"/> or its first 32 bytes, the claim <c>len(key) || m || key || msg40[:m]</c> for either <c>m</c>.</summary>
+    [SkipLocalsInit]
+    public bool Proves(Address verifier, ReadOnlySpan<byte> key, ReadOnlySpan<byte> msg40)
+    {
+        ValueHash256 verifierWord = AddressWord(verifier);
+        Span<byte> claim = stackalloc byte[TxFrame.ClaimHeaderLength + key.Length + FrameTxSigHash.WideLength];
+        claim[0] = (byte)key.Length;
+        key.CopyTo(claim[TxFrame.ClaimHeaderLength..]);
+        int msgOffset = TxFrame.ClaimHeaderLength + key.Length;
+        foreach (int msgLength in (ReadOnlySpan<int>)[ValueHash256.MemorySize, FrameTxSigHash.WideLength])
+        {
+            claim[1] = (byte)msgLength;
+            msg40[..msgLength].CopyTo(claim[msgOffset..]);
+            if (HasClaim(in verifierWord, claim[..(msgOffset + msgLength)])) return true;
+        }
+
+        return false;
+    }
+
     private HashSet<FrameClaim> ResolveClaims()
     {
         HashSet<FrameClaim> claims = [with(FrameClaimComparer.Instance)];

@@ -766,6 +766,7 @@ public class FrameTxValidationPrefixSimulationTests
     public enum ForbiddenPaymasterDelegate
     {
         Codeless,
+        DefaultAccount,
         ChainedDelegation,
         SelfDelegation,
         Precompile,
@@ -780,6 +781,9 @@ public class FrameTxValidationPrefixSimulationTests
         {
             case ForbiddenPaymasterDelegate.Codeless:
                 delegateAddress = TestItem.AddressC;
+                break;
+            case ForbiddenPaymasterDelegate.DefaultAccount:
+                delegateAddress = Eip8141Constants.DefaultAccountAddress;
                 break;
             case ForbiddenPaymasterDelegate.ChainedDelegation:
                 DeployContract(TestItem.AddressE, ApproveCode(FrameFlags.ApprovePayment));
@@ -899,6 +903,38 @@ public class FrameTxValidationPrefixSimulationTests
             new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, Sponsor, gasLimit: 200_000, UInt256.Zero, default));
         FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA);
         FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyD, proofIndex: 1);
+
+        (TransactionResult result, FrameTxValidationTracer tracer) = Simulate(tx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.ViolationReason, Is.Null);
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.Payer, Is.EqualTo(Sponsor));
+            Assert.That(tracer.CodeDependencies, Is.Empty);
+        }
+    }
+
+    [Test]
+    public void Simulate_KeyedSponsorOnTheDefaultCode_AllowedWithItsKeyRead()
+    {
+        UseSpec(new OverridableReleaseSpec(Bogota.Instance) { IsEip8141Enabled = true, IsEip8298Enabled = true, IsEip7851Enabled = true });
+        Address keyVerifier = TestItem.AddressE;
+        byte[] key = new byte[44];
+        key.AsSpan().Fill(0x5a);
+        DeployContract(keyVerifier, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecution), 1.Ether);
+        DeployContract(Sponsor, Eip7851Constants.CreateEcdsaDisabledDelegation(Eip8141Constants.DefaultAccountAddress.Bytes), 1.Ether);
+        byte[] row = new byte[32];
+        keyVerifier.Bytes.CopyTo(row.AsSpan(Eip8141Constants.KeystoreRowConfigLength));
+        DeployContract(Eip8141Constants.KeystoreAddress, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        _stateProvider.Set(new StorageCell(Eip8141Constants.KeystoreAddress, Eip8141DefaultCode.KeystoreRowSlot(Sponsor, key)), new UInt256(row, isBigEndian: true));
+        _stateProvider.Commit(Spec);
+        _stateProvider.CommitTree(0);
+        Transaction tx = FrameTx(nonce: 0,
+            FrameTxTestFrames.Proof(keyVerifier, key, new byte[40], [1], 50_000),
+            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, target: null, gasLimit: 200_000, UInt256.Zero, default),
+            new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, Sponsor, gasLimit: 200_000, UInt256.Zero, key));
 
         (TransactionResult result, FrameTxValidationTracer tracer) = Simulate(tx);
 
