@@ -370,6 +370,9 @@ internal static class StartupPipelineWarmer
     internal sealed class WarmProcessingStats(IStateReader stateReader, ILogManager logManager, IBlocksConfig blocksConfig, WarmMetrics warmMetrics)
         : ProcessingStats(stateReader, logManager, blocksConfig), IProcessingStats
     {
+        // Its LimboLogs reports every level on, so the live SlowBlocks logger decides whether the trie counters count.
+        protected override bool OwnsTrieCommitSwitch => false;
+
         void IProcessingStats.UpdateStats(IReadOnlyList<Block> blocks, BlockHeader? baseBlock, long blockProcessingTimeInMicros)
         {
             // The base queues one report for each non-empty update.
