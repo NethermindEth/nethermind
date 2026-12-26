@@ -297,8 +297,14 @@ public class ForkBlobRejectionTests
         MempoolTransaction blob = MempoolBlobTransaction(chainId);
         Transaction frame = new()
         {
-            Type = TxType.FrameTx, ChainId = chainId, BlobVersionedHashes = [new byte[32]], SenderAddress = TestItem.AddressD,
-            GasLimit = 21_000, DecodedMaxFeePerGas = 10.GWei, GasPrice = 1.GWei, Hash = Keccak.Compute("frame"),
+            Type = TxType.FrameTx,
+            ChainId = chainId,
+            BlobVersionedHashes = [new byte[32]],
+            SenderAddress = TestItem.AddressD,
+            GasLimit = 21_000,
+            DecodedMaxFeePerGas = 10.GWei,
+            GasPrice = 1.GWei,
+            Hash = Keccak.Compute("frame"),
         };
         Transaction transfer = Build.A.Transaction.WithType(TxType.EIP1559).WithChainId(chainId).WithTo(TestItem.AddressC).WithMaxFeePerGas(10.GWei)
             .WithMaxPriorityFeePerGas(1.GWei).WithGasLimit(21_000).SignedAndResolved(new EthereumEcdsa(chainId), TestItem.PrivateKeyC).TestObject;
