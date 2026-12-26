@@ -271,6 +271,7 @@ jobs:
           case "${SUITE}" in
             cost)
               mempool_markers=('shape=groth16-250k' 'shape=groth16-300k' 'shape=groth16-soispoke-v2' 'case=signature_reject')
+              mempool_markers+=('case=signature_reject scheme=secp256k1 ceiling=100000 ' 'case=signature_reject scheme=secp256k1 ceiling=235800 ' 'case=signature_reject scheme=secp256k1 ceiling=250000 ')
               mempool_markers+=('verify_gas=400000' 'shape=groth16-400k')
               mempool_markers+=('verify_gas=500000' 'shape=groth16-500k')
               run_harness Nethermind.TxPool.Test FrameTxMempoolDosMeasurement "FullyQualifiedName~FrameTxMempoolDosMeasurement" nopin "${mempool_markers[@]}" || status=1

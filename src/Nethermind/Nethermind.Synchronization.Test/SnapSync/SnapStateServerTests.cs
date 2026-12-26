@@ -76,7 +76,7 @@ public class SnapStateServerTests
 
             _clientStateDb = new SnapshotableMemDb();
             INodeStorage nodeStorage = new NodeStorage(_clientStateDb);
-            PatriciaSnapTrieFactory snapTrieFactory = new(nodeStorage, _clientStateDb, LimboLogs.Instance);
+            PatriciaSnapTrieFactory snapTrieFactory = new(nodeStorage, _clientStateDb, NullDb.Instance, LimboLogs.Instance);
             using ProgressTracker progressTracker = new(snapTrieFactory, new TestSyncConfig(), new StateSyncPivot(null!, new TestSyncConfig(), LimboLogs.Instance), LimboLogs.Instance);
             SnapProvider = new SnapProvider(progressTracker, new MemDb(), snapTrieFactory, LimboLogs.Instance);
         }

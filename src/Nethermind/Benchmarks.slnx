@@ -39,6 +39,8 @@
     <Project Path="Nethermind.Network.Stats/Nethermind.Network.Stats.csproj" />
     <Project Path="Nethermind.Network.Test/Nethermind.Network.Test.csproj" />
     <Project Path="Nethermind.Network/Nethermind.Network.csproj" />
+    <Project Path="Nethermind.PQ/Nethermind.PQ.csproj" />
+    <Project Path="Nethermind.PQ.Ethereum/Nethermind.PQ.Ethereum.csproj" />
     <Project Path="Nethermind.Serialization.FluentRlp/Nethermind.Serialization.FluentRlp.csproj" />
     <Project Path="Nethermind.Serialization.FluentRlp.Generator/Nethermind.Serialization.FluentRlp.Generator.csproj" />
     <Project Path="Nethermind.Serialization.Json/Nethermind.Serialization.Json.csproj" />
@@ -65,6 +67,7 @@
   <Project Path="Nethermind.JsonRpc.Benchmark/Nethermind.JsonRpc.Benchmark.csproj" />
   <Project Path="Nethermind.Merge.Plugin.Benchmark/Nethermind.Merge.Plugin.Benchmark.csproj" />
   <Project Path="Nethermind.Network.Benchmark/Nethermind.Network.Benchmark.csproj" />
+  <Project Path="Nethermind.PQ.Benchmark/Nethermind.PQ.Benchmark.csproj" />
   <Project Path="Nethermind.Precompiles.Benchmark/Nethermind.Precompiles.Benchmark.csproj" />
   <Project Path="Nethermind.Precompiles.Benchmark.Test/Nethermind.Precompiles.Benchmark.Test.csproj" />
   <Project Path="Nethermind.Serialization.FluentRlp.Benchmark/Nethermind.Serialization.FluentRlp.Benchmark.csproj" />

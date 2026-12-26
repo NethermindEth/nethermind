@@ -8,6 +8,7 @@ using Nethermind.Core.Threading;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
+using Nethermind.Core.Collections;
 
 namespace Nethermind.Xdc;
 
@@ -108,10 +109,10 @@ public class XdcPool<T> where T : IXdcPoolItem
         }
     }
 
-    public IReadOnlyList<IReadOnlyCollection<T>> GetGroupsByRound(ulong round)
+    public ArrayPoolList<IReadOnlyCollection<T>> GetGroupsByRound(ulong round)
     {
         using McsLock.Disposable lockRelease = _lock.Acquire();
-        List<IReadOnlyCollection<T>> result = [];
+        ArrayPoolList<IReadOnlyCollection<T>> result = new(0);
         foreach (KeyValuePair<(ulong Round, Hash256 Hash), Dictionary<Address, T>> pair in _items)
         {
             if (pair.Key.Round == round)

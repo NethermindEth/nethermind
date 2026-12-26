@@ -1030,13 +1030,17 @@ internal sealed class SocketRlpxConnection(
 
     public int Enqueue<T>(T message) where T : P2PMessage
     {
-        if (!_outboundBytes.IsWritable)
+        if (_outboundBytes.IsWritable)
         {
-            return 0;
+            (byte[] buffer, int length) = Serialize(_serializationService, message, _pool);
+            if (TryAdmit(buffer, length, raw: false))
+            {
+                return length;
+            }
         }
 
-        (byte[] buffer, int length) = Serialize(_serializationService, message, _pool);
-        return TryAdmit(buffer, length, raw: false) ? length : 0;
+        Interlocked.Increment(ref Metrics.P2PMessagesDropped);
+        return 0;
     }
 
     private void QueueRaw(byte[] data)

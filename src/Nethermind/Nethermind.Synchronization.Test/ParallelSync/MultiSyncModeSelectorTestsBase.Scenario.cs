@@ -490,6 +490,23 @@ namespace Nethermind.Synchronization.Test.ParallelSync
                     return this;
                 }
 
+                public ScenarioBuilder IfThisNodeHasSyncedStateBelowThePivot()
+                {
+                    _syncProgressSetups.Add(
+                        () =>
+                        {
+                            SyncProgressResolver.FindBestHeader().Returns(ChainHead.Number - (ulong)FastSyncLag);
+                            SyncProgressResolver.FindBestFullBlock().Returns(0UL);
+                            SyncProgressResolver.FindBestFullState().Returns(MidWayToPivot.Number);
+                            SyncProgressResolver.FindBestProcessedBlock().Returns(0UL);
+                            SyncProgressResolver.IsFastBlocksFinished().Returns(FastBlocksState.FinishedBlockAccessLists);
+                            SyncProgressResolver.ChainDifficulty.Returns(UInt256.Zero);
+                            return "synced state below the pivot";
+                        }
+                    );
+                    return this;
+                }
+
                 public ScenarioBuilder IfThisNodeJustStartedFullSyncProcessing(FastBlocksState fastBlocksState = FastBlocksState.FinishedBlockAccessLists)
                 {
                     ulong currentBlock = ChainHead.Number - FastSyncLag + 1;

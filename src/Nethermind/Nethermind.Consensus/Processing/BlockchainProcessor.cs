@@ -18,6 +18,7 @@ using Nethermind.Evm;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
+using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -91,10 +92,11 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
     // and preparing the branch is not charged to its first block.
     private CancellationTokenSource? _blockDeadline;
     private Hash256? _deadlineBlockHash;
-    // The block that last ran out of time, and how many times in a row: each retry of it gets twice the time, so a
-    // valid block that is just slow on this node is still reached instead of being abandoned at the same point forever.
-    private Hash256? _timedOutBlockHash;
-    private int _timedOutCount;
+    // How many times each block ran out of time: each retry gets twice the time, so a valid block that is just slow on
+    // this node is still reached instead of being abandoned at the same point forever. Kept per block, as retries of
+    // slow siblings can alternate.
+    private readonly LruCache<Hash256AsKey, int> _timeouts = new(TimeoutCacheSize, nameof(BlockchainProcessor));
+    private const int TimeoutCacheSize = 64;
     private const int MaxTimeoutDoublings = 4;
     private Task? _recoveryTask;
     private Task? _processorTask;
@@ -163,7 +165,7 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
 
     private int BlockProcessingTimeout(Hash256? blockHash)
     {
-        int doublings = blockHash is not null && blockHash == _timedOutBlockHash ? Math.Min(_timedOutCount, MaxTimeoutDoublings) : 0;
+        int doublings = blockHash is not null && _timeouts.TryGet(blockHash, out int timeouts) ? Math.Min(timeouts, MaxTimeoutDoublings) : 0;
         return (int)Math.Min((long)_options.BlockProcessingTimeoutMs << doublings, int.MaxValue);
     }
 
@@ -792,12 +794,12 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
         void NotifyTimedOut(BlockRef blockRef, VerdictSource? verdict, OperationCanceledException exception)
         {
             // The block that ran out of time can be an ancestor the queued block's branch had to process first.
-            Hash256? slowBlockHash = _deadlineBlockHash ?? blockRef.BlockHash;
+            Hash256 slowBlockHash = _deadlineBlockHash ?? blockRef.BlockHash;
             int timeoutMs = BlockProcessingTimeout(slowBlockHash);
-            _timedOutCount = slowBlockHash == _timedOutBlockHash ? _timedOutCount + 1 : 1;
-            _timedOutBlockHash = slowBlockHash;
+            int timeouts = _timeouts.Get(slowBlockHash) + 1;
+            _timeouts.Set(slowBlockHash, timeouts);
 
-            string retry = _timedOutCount <= MaxTimeoutDoublings ? "a retry of it gets twice the time" : "a retry of it gets no more time";
+            string retry = timeouts <= MaxTimeoutDoublings ? "a retry of it gets twice the time" : "a retry of it gets no more time";
             if (_logger.IsError) _logger.Error($"Processing block {slowBlockHash} took longer than {timeoutMs} ms; abandoned without a verdict, and {retry}. If this node is just slow, raise Blocks.BlockProcessingTimeoutMs or set it to 0 to disable.");
             OnBlockRemoved(new BlockRemovedEventArgs(blockRef.BlockHash, ProcessingResult.Exception, exception), verdict, processed: true);
         }

@@ -28,6 +28,7 @@ namespace Nethermind.AuRa.Test
         private AuRaChainSpecEngineParameters _auRaParameters = null!;
         private IAuRaStepCalculator _auRaStepCalculator = null!;
         private ILogManager _logManager = null!;
+        private TestErrorLogManager _errorLogManager = null!;
         private IWallet _wallet = null!;
         private Address _address = null!;
         private IEthereumEcdsa _ethereumEcdsa = null!;
@@ -46,6 +47,7 @@ namespace Nethermind.AuRa.Test
             _auRaParameters = new AuRaChainSpecEngineParameters();
             _auRaStepCalculator = Substitute.For<IAuRaStepCalculator>();
             _logManager = LimboLogs.Instance;
+            _errorLogManager = new TestErrorLogManager();
             _wallet = new DevWallet(new WalletConfig(), _logManager);
             _address = _wallet.NewAccount(new NetworkCredential(string.Empty, "AAA").SecurePassword);
 
@@ -67,7 +69,7 @@ namespace Nethermind.AuRa.Test
                 _ethereumEcdsa,
                 new Lazy<IReportingValidator>(_reportingValidator),
                 new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(NowSeconds)),
-                _logManager);
+                _errorLogManager);
         }
 
         [Test]
@@ -79,10 +81,10 @@ namespace Nethermind.AuRa.Test
             Assert.That(_sealValidator.ShouldDefer(header), Is.False);
         }
 
-        [TestCase(11UL, NowSeconds + 36)]
-        [TestCase(12UL, NowSeconds)]
-        [TestCase(16UL, NowSeconds)]
-        public void Future_step_or_timestamp_is_retryable(ulong step, ulong timestamp)
+        [TestCase(11UL, NowSeconds + 36, 1)]
+        [TestCase(12UL, NowSeconds, 0)]
+        [TestCase(16UL, NowSeconds, 1)]
+        public void Future_step_or_timestamp_is_retryable_and_logs_at_most_one_error(ulong step, ulong timestamp, int expectedErrors)
         {
             BlockHeader parent = Build.A.BlockHeader.WithAura(10, new byte[Signature.Size]).TestObject;
             BlockHeader header = Build.A.BlockHeader.WithAura(step, new byte[Signature.Size])
@@ -96,6 +98,8 @@ namespace Nethermind.AuRa.Test
             {
                 Assert.That(valid, Is.False);
                 Assert.That(retryable, Is.True);
+                Assert.That(_sealValidator.ValidateParams(parent, header), Is.False, "retry");
+                Assert.That(_errorLogManager.Errors, Has.Count.EqualTo(expectedErrors));
             }
         }
 

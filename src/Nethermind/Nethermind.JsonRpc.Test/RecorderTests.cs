@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections.Generic;
+using System.IO;
 using System.IO.Abstractions;
+using Nethermind.Core.Test.IO;
 using Nethermind.Logging;
 using NSubstitute;
 using NUnit.Framework;
+using Testably.Abstractions;
 
 namespace Nethermind.JsonRpc.Test;
 
@@ -42,6 +45,17 @@ public class RecorderTests
             Assert.That(paths, Is.EqualTo(new[] { "rpc.0.txt", "rpc.1.txt" }));
             Assert.That(created, Is.EqualTo(new[] { "rpc.0.txt", "rpc.1.txt" }));
         }
+    }
+
+    [Test]
+    public void Creates_the_directory_of_the_file()
+    {
+        // The default path is under the data directory, whose logs directory may not exist
+        using TempPath directory = TempPath.GetTempDirectory();
+
+        _ = new Recorder(Path.Combine(directory.Path, "logs", "rpc.{counter}.txt"), new RealFileSystem(), LimboLogs.Instance.GetClassLogger<RecorderTests>());
+
+        Assert.That(File.Exists(Path.Combine(directory.Path, "logs", "rpc.0.txt")), Is.True);
     }
 
     private static Recorder CreateRecorder(out List<string> created, out List<string> paths)

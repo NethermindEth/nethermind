@@ -17,6 +17,7 @@ namespace Nethermind.Synchronization.SnapSync;
 public class PatriciaSnapTrieFactory(
     INodeStorage nodeStorage,
     [KeyFilter(DbNames.State)] IDb stateDb,
+    [KeyFilter(DbNames.Code)] IDb codeDb,
     ILogManager logManager) : ISnapTrieFactory
 {
     private static readonly byte[] RangePhaseKey = "AccountProgressKey"u8.ToArray();
@@ -31,6 +32,8 @@ public class PatriciaSnapTrieFactory(
 
     public void MarkRangePhaseFinished()
     {
+        // The ranges are not requested again after this, so nothing would ask for a lost code.
+        codeDb.SyncWal();
         stateDb.PutSpan(RangePhaseKey, ValueKeccak.MaxValue.Bytes, WriteFlags.DisableWAL);
         stateDb.Flush();
     }
