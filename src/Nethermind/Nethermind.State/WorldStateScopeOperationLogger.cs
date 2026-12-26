@@ -57,6 +57,7 @@ public class WorldStateScopeOperationLogger(IWorldStateScopeProvider baseScopePr
         public void HintWarmAccount(Address address) => innerScope.HintWarmAccount(address);
 
         public void HintWarmSlot(Address address, in UInt256 index) => innerScope.HintWarmSlot(address, in index);
+        public void HintWarmSlot(Address address, in UInt256 index, bool isDelete) => innerScope.HintWarmSlot(address, in index, isDelete);
 
         public void Prefetch(Span<Address> accounts, Span<StorageCell> slots, CancellationToken cancellationToken) => innerScope.Prefetch(accounts, slots, cancellationToken);
 

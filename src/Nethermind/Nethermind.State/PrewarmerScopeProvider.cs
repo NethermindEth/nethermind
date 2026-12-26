@@ -359,6 +359,12 @@ public class PrewarmerScopeProvider(
             (isPrewarmer ? mainScope : baseScope)?.HintWarmSlot(address, in index);
         }
 
+        public void HintWarmSlot(Address address, in UInt256 index, bool isDelete)
+        {
+            if (storageReadCapture is not null) return;
+            (isPrewarmer ? mainScope : baseScope)?.HintWarmSlot(address, in index, isDelete);
+        }
+
         public Task HintBal(ReadOnlyBlockAccessList bal, IWorldStateScopeProvider.IAsyncBalReaderSink? sink = null)
         {
             bool writesOnly = sink is IBalHintOptions { WritesOnly: true };

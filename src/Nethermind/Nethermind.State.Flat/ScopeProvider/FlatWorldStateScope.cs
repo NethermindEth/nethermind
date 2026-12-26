@@ -709,17 +709,20 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
             QueueStateTrieWarmup(address, _hintSequenceId);
     }
 
-    public void HintWarmSlot(Address address, in UInt256 index)
+    public void HintWarmSlot(Address address, in UInt256 index) => HintWarmSlot(address, index, isDelete: false);
+
+    public void HintWarmSlot(Address address, in UInt256 index, bool isDelete)
     {
         if (!_warmsTries || IsDisposed || _pausePrewarmer) return;
-        if (_snapshotBundle.IsPrewarmQueued(address, index)) return;
+        // A delete also loads the sibling its leaf collapses into, which an earlier job for the slot did not.
+        if (!isDelete && _snapshotBundle.IsPrewarmQueued(address, index)) return;
 
         FlatStorageTree? tree = GetOrCreateHintWarmStorageTree(address);
         if (tree is not null)
         {
             Interlocked.Increment(ref _outstandingWarmups);
             // Not marked when the shared queue is full, so the block's own write of the slot can still queue it.
-            if (!_warmer.PushSlotJobMpmc(tree, index, _hintSequenceId, isDelete: false))
+            if (!_warmer.PushSlotJobMpmc(tree, index, _hintSequenceId, isDelete))
             {
                 CompleteWarmup();
                 return;

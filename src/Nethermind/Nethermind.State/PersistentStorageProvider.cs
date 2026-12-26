@@ -141,7 +141,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
             Debug.Assert(state.MayHaveJournalled(_originalsRound, in storageCell.Index),
                 "ClearStorage protects unmarked journal entries from coalescing.");
         }
-        HintStorageWrite(in storageCell, currentScope, state);
+        HintStorageWrite(in storageCell, currentScope, state, newValue.IsZero);
     }
 
     protected override void ClearSlot(in StorageCell storageCell, ref nint head, bool exists)
@@ -150,22 +150,22 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         _metrics.IncrementStorageWrites();
         PerContractState state = GetOrCreateStorage(storageCell.Address);
         PushUpdate(in storageCell, UInt256.Zero, ref head, exists);
-        HintStorageWrite(in storageCell, currentScope, state);
+        HintStorageWrite(in storageCell, currentScope, state, isDelete: true);
     }
 
-    private static void HintStorageWrite(in StorageCell storageCell, IWorldStateScopeProvider.IScope currentScope, PerContractState state)
+    private static void HintStorageWrite(in StorageCell storageCell, IWorldStateScopeProvider.IScope currentScope, PerContractState state, bool isDelete)
     {
         // Write-time warm-up hint: the commit-time HintSet fires too late for speculative
         // (populator) executions, which never commit. No-op for backends without trie warm-up.
         bool hintSlot = state.TakeSlotWarmHint(in storageCell.Index);
         bool hintAccount = state.TakeAccountWarmHint();
-        if (hintSlot || hintAccount) EmitStorageWarmHints(in storageCell, currentScope, hintSlot, hintAccount);
+        if (hintSlot || hintAccount) EmitStorageWarmHints(in storageCell, currentScope, hintSlot, hintAccount, isDelete);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void EmitStorageWarmHints(in StorageCell storageCell, IWorldStateScopeProvider.IScope currentScope, bool hintSlot, bool hintAccount)
+    private static void EmitStorageWarmHints(in StorageCell storageCell, IWorldStateScopeProvider.IScope currentScope, bool hintSlot, bool hintAccount, bool isDelete)
     {
-        if (hintSlot) currentScope.HintWarmSlot(storageCell.Address, storageCell.Index);
+        if (hintSlot) currentScope.HintWarmSlot(storageCell.Address, storageCell.Index, isDelete);
         // The storage root lives in the account, so anything that moves it rewrites the account's leaf as well,
         // and the account write path never sees a contract the block only stores to. The same holds for
         // ResetContractState and ClearStorage, which move the root without writing a slot.

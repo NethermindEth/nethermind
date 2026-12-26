@@ -170,6 +170,7 @@ internal sealed class PayloadFinalizationScopeProvider(Func<IWorldStateScopeProv
         public void HintGet(Address address, Account? account) => Current.HintGet(address, account);
         public void HintWarmAccount(Address address) => parent.HintWarmAccount(address);
         public void HintWarmSlot(Address address, in UInt256 index) => parent.HintWarmSlot(address, in index);
+        public void HintWarmSlot(Address address, in UInt256 index, bool isDelete) => parent.HintWarmSlot(address, in index, isDelete);
         public bool SupportsPrefetch => parent.SupportsPrefetch;
         public void Prefetch(Span<Address> accounts, Span<StorageCell> slots, CancellationToken token) => parent.Prefetch(accounts, slots, token);
         public IStorageTree CreateStorageTree(Address address) => Current.CreateStorageTree(address);

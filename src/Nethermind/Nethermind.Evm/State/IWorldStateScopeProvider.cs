@@ -67,6 +67,9 @@ public interface IWorldStateScopeProvider
         /// <inheritdoc cref="HintWarmAccount(Address)"/>
         void HintWarmSlot(Address address, in UInt256 index) { }
 
+        /// <summary>Like <see cref="HintWarmSlot(Address, in UInt256)"/>; <paramref name="isDelete"/> tells that the write clears the slot.</summary>
+        void HintWarmSlot(Address address, in UInt256 index, bool isDelete) => HintWarmSlot(address, in index);
+
         /// <summary>
         /// Starts reading accounts and slots that will be read soon from persisted state, without returning them,
         /// so that cold disk reads overlap. No-op for backends without asynchronous reads.

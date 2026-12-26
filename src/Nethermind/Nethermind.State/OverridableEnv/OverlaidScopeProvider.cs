@@ -49,6 +49,7 @@ public sealed class OverlaidScopeProvider(IWorldStateScopeProvider inner, StateR
         public void HintWarmAccount(Address address) => inner.HintWarmAccount(address);
 
         public void HintWarmSlot(Address address, in UInt256 index) => inner.HintWarmSlot(address, in index);
+        public void HintWarmSlot(Address address, in UInt256 index, bool isDelete) => inner.HintWarmSlot(address, in index, isDelete);
 
         public void Prefetch(Span<Address> accounts, Span<StorageCell> slots, CancellationToken cancellationToken) => inner.Prefetch(accounts, slots, cancellationToken);
 
