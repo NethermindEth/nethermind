@@ -327,7 +327,7 @@ namespace Nethermind.Synchronization.SnapSync
                         if (proofs is { Count: > 0 })
                         {
                             using MemDb proofDb = new();
-                            ISnapTrieFactory isolated = new PatriciaSnapTrieFactory(new NodeStorage(proofDb), NullDb.Instance, _logManager);
+                            ISnapTrieFactory isolated = new PatriciaSnapTrieFactory(new NodeStorage(proofDb), NullDb.Instance, NullDb.Instance, _logManager);
                             AddRangeResult coherent = SnapProviderHelper.VerifyAlternateStorageRange(isolated, captured.Paths[accountIndex], slots,
                                 accountIndex == 0 ? captured.Start : null, accountIndex == 0 ? captured.Limit : null, proofs);
                             if (coherent != AddRangeResult.OK && Severity(coherent) > Severity(result)) result = coherent;
@@ -351,7 +351,7 @@ namespace Nethermind.Synchronization.SnapSync
                             if (alternate)
                             {
                                 using MemDb proofDb = new();
-                                ISnapTrieFactory isolated = new PatriciaSnapTrieFactory(new NodeStorage(proofDb), NullDb.Instance, _logManager);
+                                ISnapTrieFactory isolated = new PatriciaSnapTrieFactory(new NodeStorage(proofDb), NullDb.Instance, NullDb.Instance, _logManager);
                                 tailResult = SnapProviderHelper.VerifyAlternateStorageRange(isolated, identity.Path, responses[tail], null, null,
                                     tail == responses.Length - 1 ? response.Proofs : null);
                             }
@@ -367,7 +367,7 @@ namespace Nethermind.Synchronization.SnapSync
                     if (drift && (accountResult == AddRangeResult.MissingRootHashInProofs || proofs is { Count: > 0 }))
                     {
                         using MemDb proofDb = new();
-                        ISnapTrieFactory isolated = new PatriciaSnapTrieFactory(new NodeStorage(proofDb), NullDb.Instance, _logManager);
+                        ISnapTrieFactory isolated = new PatriciaSnapTrieFactory(new NodeStorage(proofDb), NullDb.Instance, NullDb.Instance, _logManager);
                         AddRangeResult coherent = SnapProviderHelper.VerifyAlternateStorageRange(isolated, captured.Paths[accountIndex], slots,
                             accountIndex == 0 ? captured.Start : null, accountIndex == 0 ? captured.Limit : null, proofs);
                         if (coherent != AddRangeResult.OK) { accountResult = coherent; drift = false; }
@@ -712,7 +712,7 @@ namespace Nethermind.Synchronization.SnapSync
             {
                 // Empty-backed isolated factory: a proof node that cannot be resolved from the proof itself fails
                 // verification instead of being completed from (or racing) the live client state DB.
-                ISnapTrieFactory factory = new PatriciaSnapTrieFactory(new NodeStorage(new MemDb()), NullDb.Instance, _logManager);
+                ISnapTrieFactory factory = new PatriciaSnapTrieFactory(new NodeStorage(new MemDb()), NullDb.Instance, NullDb.Instance, _logManager);
                 result = SnapProviderHelper.VerifyAccountRange(factory, stateRoot, path, path.IncrementPath(), accounts, response.Proofs);
             }
             catch (Exception)
