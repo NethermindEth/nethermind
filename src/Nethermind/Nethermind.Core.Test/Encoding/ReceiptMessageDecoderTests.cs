@@ -67,6 +67,15 @@ public class ReceiptMessageDecoderTests
         Assert.That(DecodeReceipt(encoded).PostTransactionState, Is.EqualTo(length == 0 ? null : Keccak.Zero));
     }
 
+    // Status 0 is the empty byte string; the receipts root re-encodes it, so it cannot catch the raw zero byte.
+    [Test]
+    public void Decode_rejects_zero_byte_status()
+    {
+        byte[] encoded = ReceiptRlpBuilder.EncodeReceiptWithFirstItem([0x00]);
+
+        Assert.That(() => DecodeReceipt(encoded), Throws.TypeOf<RlpReaderException>());
+    }
+
     internal static TxReceipt DecodeReceipt(byte[] bytes)
     {
         RlpReader ctx = new(bytes);
