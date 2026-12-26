@@ -175,10 +175,11 @@ internal class EraReaderTests
         Assert.That(result, Is.EqualTo(default(ValueHash256)), "post-merge epochs have no accumulator");
     }
 
-    [Test]
-    public async Task VerifyContent_InTransitionEpoch_AccumulatorCoversOnlyPreMergeBlocks()
+    [TestCase(2, TestName = "Transition epoch whose stored total difficulty reaches the terminal one")]
+    [TestCase(3, TestName = "Transition epoch whose stored total difficulty is below the terminal one")]
+    public async Task VerifyContent_InTransitionEpoch_AccumulatorCoversOnlyPreMergeBlocks(int terminalBlocks)
     {
-        TestSpecProvider specProvider = new(Frontier.Instance) { TerminalTotalDifficulty = 2 * BlockHeaderBuilder.DefaultDifficulty };
+        TestSpecProvider specProvider = new(Frontier.Instance) { TerminalTotalDifficulty = (ulong)terminalBlocks * BlockHeaderBuilder.DefaultDifficulty };
         using TestEraFile file = await TestEraFile.Create(preMergeCount: 2, postMergeCount: 2, specProvider);
 
         ValueHash256 expectedRoot = ComputeAccumulatorRoot(file.Contents.Where(c => !c.Block.Header.IsPostMerge));
@@ -200,7 +201,6 @@ internal class EraReaderTests
             Throws.TypeOf<EraVerificationException>().With.Message.Contains("follows a post-merge block"));
     }
 
-    [TestCase(false, 3, TestName = "Zero-difficulty blocks after a block below the terminal total difficulty")]
     [TestCase(false, null, TestName = "Zero-difficulty blocks without a terminal total difficulty")]
     [TestCase(true, 2, TestName = "Zero-difficulty blocks in front of the pre-merge blocks")]
     public async Task VerifyContent_rejects_zero_difficulty_blocks_outside_the_post_merge_tail(bool postMergeFirst, int? terminalBlocks)
