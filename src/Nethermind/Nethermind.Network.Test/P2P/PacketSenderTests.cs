@@ -4,6 +4,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
 using DotNetty.Buffers;
@@ -199,6 +200,133 @@ namespace Nethermind.Network.Test.P2P
             await Task.Delay(delay * 3);
 
             await context.Received(1).WriteAndFlushAsync(Arg.Any<IByteBuffer>());
+        }
+
+        [Test]
+        public async Task Delayed_sends_keep_enqueue_order()
+        {
+            (IChannelHandlerContext context, IMessageSerializationService serializer, _) = SetupChannel(isActive: true);
+            const int packetCount = 10;
+            List<IByteBuffer> writes = [];
+            TaskCompletionSource allWritten = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            context.WriteAndFlushAsync(Arg.Do<object>(message =>
+            {
+                writes.Add((IByteBuffer)message);
+                if (writes.Count == packetCount)
+                {
+                    allWritten.TrySetResult();
+                }
+            })).Returns(Task.CompletedTask);
+
+            // Controllable delay: every enqueue starts a wait on the same gate. Count factory
+            // calls before opening it so enqueue-time latency is pinned independently of FIFO
+            // (a pacing sender would only call the factory after each prior submission).
+            TaskCompletionSource delayGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            int delayStarts = 0;
+            PacketSender packetSender = new(
+                serializer,
+                LimboLogs.Instance,
+                TimeSpan.FromMilliseconds(1),
+                (_, _) =>
+                {
+                    Interlocked.Increment(ref delayStarts);
+                    return delayGate.Task;
+                });
+            packetSender.HandlerAdded(context);
+
+            try
+            {
+                for (int i = 1; i <= packetCount; i++)
+                {
+                    packetSender.Enqueue(new TestMessage { AdaptivePacketType = i });
+                }
+
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(writes, Is.Empty, "no writes before the shared enqueue-time delay completes");
+                    Assert.That(delayStarts, Is.EqualTo(packetCount),
+                        "each packet must start its delay at enqueue, before any write completes");
+                }
+                delayGate.SetResult();
+                await allWritten.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(writes, Has.Count.EqualTo(packetCount));
+                    for (int i = 0; i < packetCount; i++)
+                    {
+                        Assert.That(writes[i].GetByte(writes[i].ReaderIndex), Is.EqualTo(i + 1));
+                    }
+                }
+            }
+            finally
+            {
+                foreach (IByteBuffer buffer in writes)
+                {
+                    buffer.SafeRelease();
+                }
+            }
+        }
+
+        [Test]
+        public async Task Canceled_delay_still_waits_for_the_prior_send()
+        {
+            (IChannelHandlerContext context, IMessageSerializationService serializer, _) = SetupChannel(isActive: true);
+            List<IByteBuffer> writes = [];
+            TaskCompletionSource bothWritten = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            context.WriteAndFlushAsync(Arg.Do<object>(message =>
+            {
+                writes.Add((IByteBuffer)message);
+                if (writes.Count == 2)
+                {
+                    bothWritten.TrySetResult();
+                }
+            })).Returns(Task.CompletedTask);
+
+            TaskCompletionSource firstDelay = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            int delayStarts = 0;
+            PacketSender packetSender = new(
+                serializer,
+                LimboLogs.Instance,
+                TimeSpan.FromMilliseconds(1),
+                (_, _) =>
+                {
+                    int start = Interlocked.Increment(ref delayStarts);
+                    return start switch
+                    {
+                        1 => firstDelay.Task,
+                        2 => Task.FromCanceled(new CancellationToken(canceled: true)),
+                        _ => Task.CompletedTask
+                    };
+                });
+            packetSender.HandlerAdded(context);
+
+            try
+            {
+                packetSender.Enqueue(new TestMessage { AdaptivePacketType = 1 });
+                packetSender.Enqueue(new TestMessage { AdaptivePacketType = 2 });
+                packetSender.Enqueue(new TestMessage { AdaptivePacketType = 3 });
+
+                await Task.Delay(200);
+                Assert.That(writes, Is.Empty, "the later packet must not write before the first delay completes");
+
+                firstDelay.SetResult();
+                await bothWritten.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(writes, Has.Count.EqualTo(2));
+                    Assert.That(writes[0].GetByte(writes[0].ReaderIndex), Is.EqualTo(1));
+                    Assert.That(writes[1].GetByte(writes[1].ReaderIndex), Is.EqualTo(3));
+                }
+            }
+            finally
+            {
+                foreach (IByteBuffer buffer in writes)
+                {
+                    buffer.SafeRelease();
+                }
+            }
         }
 
         [Test]
