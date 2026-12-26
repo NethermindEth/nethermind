@@ -88,14 +88,14 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
         if (config.ConvertTrieLayout && config.ElideTrieLeaves is false)
         {
             // Experiment: compact the columns a state leaf conversion compacts, without changing the layout.
-            foreach (FlatDbColumns column in (FlatDbColumns[])[FlatDbColumns.StateTopNodes, FlatDbColumns.StateNodes, FlatDbColumns.FallbackNodes])
+            foreach (FlatDbColumns column in (FlatDbColumns[])[FlatDbColumns.StateTopNodes, FlatDbColumns.StateNodes, FlatDbColumns.FallbackNodes, FlatDbColumns.StorageNodes, FlatDbColumns.Storage])
             {
                 IDb columnDb = db.GetColumnDb(column);
                 columnDb.FlushOrThrow();
                 columnDb.Compact();
             }
 
-            if (logger.IsInfo) logger.Info("Experiment: compacted the state trie columns");
+            if (logger.IsInfo) logger.Info("Experiment: compacted the trie and storage columns");
         }
 
         if (existing is not null && BasePersistence.ReadTrieLayoutConversion(metadata) is { } pendingFrom)
