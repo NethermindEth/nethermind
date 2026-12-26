@@ -8,12 +8,12 @@ using Nethermind.RocksDbBindings;
 namespace Nethermind.Db.Rocks;
 
 internal sealed class RebindableRocksdbSortedView(Iterator iterator, ReadOptions readOptions, DbOnTheRocks database,
-    int lowerCapacity, int upperCapacity, bool totalOrder) : RocksdbSortedView(iterator, readOptions), IRebindableSortedView
+    int lowerCapacity, int upperCapacity, bool totalOrder) : RocksdbSortedView(iterator, readOptions, database), IRebindableSortedView
 {
     public bool TryResetBounds(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive)
     {
         if (firstKeyInclusive.Length > lowerCapacity || lastKeyExclusive.Length > upperCapacity
-            || (!totalOrder && database.CrossesPrefixBucket(firstKeyInclusive, lastKeyExclusive))) return false;
+            || (!totalOrder && Database.CrossesPrefixBucket(firstKeyInclusive, lastKeyExclusive))) return false;
 
         ReadOptions.UpdateIterateBounds(firstKeyInclusive, lastKeyExclusive);
         Restart();
