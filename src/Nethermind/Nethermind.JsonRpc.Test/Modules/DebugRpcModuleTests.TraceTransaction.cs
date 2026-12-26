@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipelines;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
@@ -28,6 +30,7 @@ using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.FourByte;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Noop;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Prestate;
 using Nethermind.JsonRpc.Modules.Proof;
+using Nethermind.JsonRpc.Modules.DebugModule;
 using Nethermind.Serialization.Json;
 using Nethermind.Serialization.Rlp;
 using NUnit.Framework;
@@ -412,6 +415,8 @@ public partial class DebugRpcModuleTests
     {
         using Context context = await Context.Create();
         Transaction transaction = await AddBlockWithTransfer(context);
+        // Check wire input handling before the asynchronous deadline watcher has delivered expiry.
+        IDebugRpcModule module = WithDeadlineClock(context.DebugRpcModule, new DeadlineExecution());
         object timeout = duration switch
         {
             "type" => 7,
@@ -425,7 +430,7 @@ public partial class DebugRpcModuleTests
                 foreach (string? tracer in new[] { null, "noopTracer" })
                     foreach (bool known in new[] { false, true })
                     {
-                        string response = await RpcTest.TestSerializedRequest(context.DebugRpcModule, "debug_traceTransaction",
+                        string response = await RpcTest.TestSerializedRequest(module, "debug_traceTransaction",
                             known ? transaction.Hash! : TestItem.KeccakD, new { timeout, streamMode, tracer });
                         string expected = duration is "type" or "oversized"
                             ? """{"jsonrpc":"2.0","error":{"code":-32602,"message":"invalid argument 1"},"id":67}"""
@@ -440,6 +445,79 @@ public partial class DebugRpcModuleTests
                         Assert.That(JToken.Parse(response), Is.EqualTo(JToken.Parse(expected)).Using(JToken.EqualityComparer),
                             $"streamMode={streamMode}, tracer={tracer}, known={known}");
                     }
+        }
+    }
+
+    [Test]
+    public async Task Debug_traceTransaction_streamed_deadline_excludes_reader_wait_and_aborts_if_execution_expires([Values] bool expires)
+    {
+        DeadlineExecution clock = new() { Expiry = expires ? "after" : "reset" };
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .Build(builder => builder.AddDecorator<ITransactionProcessorAdapter>((_, inner) => new DeadlineAdapter(inner, clock)));
+        ulong nonce = chain.ReadOnlyState.GetNonce(TestItem.AddressB);
+        byte[] code = new byte[24_001];
+        for (int i = 0; i < code.Length - 1; i += 3)
+        {
+            code[i] = (byte)Instruction.PUSH1;
+            code[i + 2] = (byte)Instruction.POP;
+        }
+        Transaction tx = Build.A.Transaction.WithCode(code).WithNonce(nonce).WithGasLimit(1_000_000).SignedAndResolved(TestItem.PrivateKeyB).TestObject;
+        await chain.AddBlock(tx);
+        clock.Target = nonce;
+        clock.Enabled = true;
+        Pipe pipe = new(new PipeOptions(pauseWriterThreshold: 1, resumeWriterThreshold: 1));
+        using CancellationTokenSource testWait = new(TimeSpan.FromSeconds(10));
+        ArrayBufferWriter<byte> bytes = new();
+        Task write = Task.Run(async () =>
+        {
+            try
+            {
+                await RpcTest.TestStreamedRequest(WithDeadlineClock(chain.DebugRpcModule, clock), pipe.Writer, "debug_traceTransaction",
+                    tx.Hash!, new { timeout = "1s", streamMode = true });
+            }
+            finally { await pipe.Writer.CompleteAsync(); }
+        });
+        try
+        {
+            ReadResult first = await pipe.Reader.ReadAsync(testWait.Token);
+            try
+            {
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(first.Buffer.Length, Is.GreaterThan(16 * 1024));
+                    Assert.That(write.IsCompleted, Is.False);
+                }
+                if (!expires)
+                {
+                    clock.Advance(nonce);
+                    clock.Advance(nonce);
+                }
+                foreach (ReadOnlyMemory<byte> segment in first.Buffer) bytes.Write(segment.Span);
+            }
+            finally { pipe.Reader.AdvanceTo(first.Buffer.End); }
+            while (true)
+            {
+                ReadResult read = await pipe.Reader.ReadAsync(testWait.Token);
+                foreach (ReadOnlyMemory<byte> segment in read.Buffer) bytes.Write(segment.Span);
+                pipe.Reader.AdvanceTo(read.Buffer.End);
+                if (read.IsCompleted) break;
+            }
+            if (expires)
+            {
+                GethTraceDeadlineException failure = (await Assert.ThrowsAsync<GethTraceDeadlineException>(() => write))!;
+                Assert.That(failure.Message, Is.EqualTo("execution timeout"));
+                Assert.Throws<Newtonsoft.Json.JsonReaderException>(() => JToken.Parse(Encoding.UTF8.GetString(bytes.WrittenSpan)));
+            }
+            else
+            {
+                await write;
+                Assert.That((bool?)JToken.Parse(Encoding.UTF8.GetString(bytes.WrittenSpan))["result"]?["failed"], Is.False);
+            }
+        }
+        finally
+        {
+            await pipe.Reader.CompleteAsync();
+            await write.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
     }
 

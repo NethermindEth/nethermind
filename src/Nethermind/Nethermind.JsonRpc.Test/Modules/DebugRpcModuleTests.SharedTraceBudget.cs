@@ -17,6 +17,7 @@ using Nethermind.Blockchain.Receipts;
 using Nethermind.Consensus.Processing;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native;
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Call;
 using Nethermind.Consensus.Tracing;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -322,8 +323,13 @@ public partial class DebugRpcModuleTests
     private sealed class ExecutionTimer(TimerCallback callback, object? state, bool failChange = false) : ITimer
     {
         internal bool Disposed { get; private set; }
-        public bool Change(TimeSpan dueTime, TimeSpan period) => failChange
-            ? throw new InvalidOperationException("timer change failure") : !Disposed;
+        internal TimeSpan? InitialDueTime { get; private set; }
+        public bool Change(TimeSpan dueTime, TimeSpan period)
+        {
+            if (failChange) throw new InvalidOperationException("timer change failure");
+            InitialDueTime ??= dueTime;
+            return !Disposed;
+        }
         internal void Fire() { if (!Disposed) callback(state); }
         public void Dispose() => Disposed = true;
         public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
@@ -495,6 +501,43 @@ public partial class DebugRpcModuleTests
                 : """{"jsonrpc":"2.0","error":{"code":-32602,"message":"invalid argument 2"},"id":67}""";
             Assert.That(response, Is.EqualTo(expected));
             Assert.That(counter.Calls, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task Debug_traceTransaction_deadline_applies_only_to_the_target(
+        [Values("buffered-opcode", "streamed-opcode", NativeCallTracer.CallTracer, "noopTracer")] string mode, [Values] bool explicitTimeout)
+    {
+        bool streamMode = mode == "streamed-opcode";
+        string tracer = mode is "buffered-opcode" or "streamed-opcode" ? "" : mode;
+        DeadlineExecution clock = new() { Expiry = "before", Prefix = true };
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .Build(builder => builder.AddDecorator<ITransactionProcessorAdapter>((_, inner) => new DeadlineAdapter(inner, clock)));
+        ulong nonce = chain.WorldStateManager.GlobalStateReader.GetNonce(chain.BlockTree.Head!.Header, TestItem.AddressB);
+        Block block = await chain.AddBlock(CreateDeadlineTransactions(nonce));
+        clock.Target = nonce + 2;
+        clock.Enabled = true;
+        string response = await RpcTest.TestSerializedRequest(WithDeadlineClock(chain.DebugRpcModule, clock), "debug_traceTransaction",
+            block.Transactions[2].Hash!, new { tracer, streamMode, timeout = explicitTimeout ? "1s" : null });
+        JToken json = JToken.Parse(response);
+        bool noop = tracer == "noopTracer";
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(clock.Calls, Is.EqualTo(3), "a slow replay prefix must not time out the target");
+            Assert.That(clock.Timers.Select(timer => timer.InitialDueTime), Is.EqualTo(noop
+                ? Array.Empty<TimeSpan?>() : new TimeSpan?[] { TimeSpan.FromSeconds(explicitTimeout ? 1 : 5) }));
+            Assert.That(clock.Timers.TrueForAll(timer => timer.Disposed), Is.True);
+            if (explicitTimeout && !noop)
+            {
+                Assert.That(json["result"], Is.Null, response);
+                Assert.That((int?)json["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidInput), response);
+                Assert.That((string?)json["error"]?["message"], Is.EqualTo("execution timeout"), response);
+            }
+            else
+            {
+                Assert.That(json["error"], Is.Null, response);
+                Assert.That(json["result"], Is.Not.Null, response);
+            }
         }
     }
 
