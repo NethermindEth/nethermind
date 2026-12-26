@@ -586,6 +586,13 @@ public sealed partial class KeccakHash
 
     private static partial void KeccakF(Span<ulong> st);
 
+    /// <summary>Applies the Keccak-f[1600] permutation in place to a 25-lane state.</summary>
+    public static void KeccakF1600(Span<ulong> state)
+    {
+        ArgumentOutOfRangeException.ThrowIfNotEqual(state.Length, STATE_LANES);
+        KeccakF(state);
+    }
+
     // Callers bound hashSize to [1, MAX_HASH_SIZE], so the rate is always at least hashSize bytes, and
     // never below 68 — which is what lets ComputeHash write its 20- and 32-byte inputs, and their
     // terminator, without comparing against it.
