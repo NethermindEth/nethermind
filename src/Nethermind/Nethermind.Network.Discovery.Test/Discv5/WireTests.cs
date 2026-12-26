@@ -220,7 +220,7 @@ public class WireTests
     }
 
     [Test]
-    public async Task InvalidHandshake_ShouldNotConsumeChallenge()
+    public async Task InvalidHandshake_ShouldConsumeChallenge()
     {
         await using TestPeer initiator = CreatePeer(TestItem.PrivateKeyA, IPEndPoint.Parse("127.0.0.1:10000"));
         await using TestPeer recipient = CreatePeer(TestItem.PrivateKeyB, IPEndPoint.Parse("127.0.0.1:10001"));
@@ -229,13 +229,47 @@ public class WireTests
         byte[] handshake = EncodeHandshake(initiator, request, challenge, out Session session);
         using (session)
         {
-            byte[] invalidHandshake = (byte[])handshake.Clone();
-            invalidHandshake[^1] ^= 1;
-            await DeliverPacket(recipient, initiator.Endpoint, invalidHandshake);
-            Assert.That(recipient.Outbound.Sent, Is.Empty);
+            await DeliverPacket(recipient, initiator.Endpoint, CorruptHandshake(handshake));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(recipient.Outbound.Sent, Is.Empty);
+                Assert.That(recipient.Adapter.RetainedChallengeCount, Is.Zero);
+            }
 
             await DeliverPacket(recipient, initiator.Endpoint, handshake);
-            AssertTalkResponse(initiator, recipient, session, request.RequestId);
+            Assert.That(recipient.Outbound.Sent, Is.Empty);
+        }
+    }
+
+    [Test]
+    public async Task InvalidHandshakes_ShouldNotExhaustHandshakeBudget()
+    {
+        const int handshakeBudget = 256;
+        const int sources = 8;
+        DiscoveryV5Transport transport = new(LimboLogs.Instance)
+        {
+            ChallengeLimiter = new(int.MaxValue, TimeSpan.FromMinutes(1)),
+            HandshakeLimiter = new(handshakeBudget, TimeSpan.FromMinutes(1))
+        };
+        await using TestPeer recipient = CreatePeer(TestItem.PrivateKeyB, IPEndPoint.Parse("127.0.0.1:10001"), inboundTransport: transport);
+        using TalkReqMsg request = new(new RequestId(1, 1), ReadOnlyMemory<byte>.Empty, ReadOnlyMemory<byte>.Empty);
+        for (int source = 0; source < sources; source++)
+        {
+            await using TestPeer attacker = CreatePeer(TestItem.PrivateKeys[source], new IPEndPoint(new IPAddress(new byte[] { 198, 51, 100, (byte)(source + 1) }), 30303));
+            byte[] challenge = await RequestChallenge(attacker, recipient, request, 1);
+            byte[] invalidHandshake = CorruptHandshake(EncodeHandshake(attacker, request, challenge, out Session attackerSession));
+            attackerSession.Dispose();
+            for (int attempt = 0; attempt < handshakeBudget / sources; attempt++)
+                await DeliverPacket(recipient, attacker.Endpoint, invalidHandshake);
+        }
+
+        await using TestPeer honest = CreatePeer(TestItem.PrivateKeyA, IPEndPoint.Parse("127.0.0.1:10000"));
+        byte[] honestChallenge = await RequestChallenge(honest, recipient, request, 1);
+        byte[] honestHandshake = EncodeHandshake(honest, request, honestChallenge, out Session session);
+        using (session)
+        {
+            await DeliverPacket(recipient, honest.Endpoint, honestHandshake);
+            AssertTalkResponse(honest, recipient, session, request.RequestId);
         }
     }
 
@@ -405,6 +439,13 @@ public class WireTests
         {
             return initiator.PacketCodec.EncodeHandshake(TestItem.PublicKeyB, challenge, request, initiator.NodeRecordProvider.Current, out session);
         }
+    }
+
+    private static byte[] CorruptHandshake(byte[] handshake)
+    {
+        byte[] corrupted = (byte[])handshake.Clone();
+        corrupted[^1] ^= 1;
+        return corrupted;
     }
 
     private static async Task DeliverPacket(TestPeer recipient, IPEndPoint sender, byte[] data, CancellationToken token = default)
