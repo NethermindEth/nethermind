@@ -94,9 +94,6 @@ public sealed class FrameTxValidationTracer(
     /// <summary>Whether the open action is a precompile, which runs no code, so a revert of it is its failure.</summary>
     private bool _precompileActionOpen;
 
-    private bool _frameMadeKeystoreCall;
-    private bool _frameHadHalt;
-
     /// <summary>The distinct accounts other than precompiles that the Keystore calls of the executing frame called.</summary>
     private List<Address>? _keystoreCallees;
 
@@ -192,8 +189,6 @@ public sealed class FrameTxValidationTracer(
         _actionDepth = 0;
         _keystoreCallPending = false;
         _precompileActionOpen = false;
-        _frameMadeKeystoreCall = false;
-        _frameHadHalt = false;
         _keystoreCallees = null;
         _inSenderVerifyFrame = frame.Mode == FrameMode.Verify && target == sender;
         _inSenderDefaultCodeFrame = _inSenderVerifyFrame && spec.IsEip8141Enabled
@@ -640,20 +635,14 @@ public sealed class FrameTxValidationTracer(
 
         _inKeystoreCall = true;
         _keystoreCallActionDepth = _actionDepth;
-        _frameMadeKeystoreCall = true;
         MadeKeystoreCall = true;
-        if (_frameHadHalt) Violate("a call halted exceptionally in a VERIFY frame that makes a Keystore call");
         return true;
     }
 
-    /// <summary>EIP-8141 public-mempool rules: a deploy frame may not hold an exceptional halt of any call, handled or not,
-    /// and a <c>VERIFY</c> frame that makes a Keystore call may not hold one before, in or after that call.</summary>
-    private void RecordHalt(EvmExceptionType evmExceptionType)
-    {
-        _frameHadHalt = true;
-        if (_inDeployFrame) Violate($"a call halted exceptionally with {evmExceptionType} in a deploy frame");
-        else if (_frameMadeKeystoreCall) Violate($"a call halted exceptionally with {evmExceptionType} in a VERIFY frame that makes a Keystore call");
-    }
+    /// <summary>EIP-8141 public-mempool rules: reject any exceptional halt in the validation prefix,
+    /// including a failed precompile call, even if the caller handles the failure.</summary>
+    private void RecordHalt(EvmExceptionType evmExceptionType) =>
+        Violate($"a call halted exceptionally with {evmExceptionType} in the validation prefix");
 
     private void EndAction()
     {

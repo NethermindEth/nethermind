@@ -42,6 +42,9 @@ public class FrameTxValidationPrefixSimulationTests
     private IDisposable _worldStateCloser;
     private IReleaseSpec Spec => _specProvider.GenesisSpec;
 
+    private const string OutOfGasHalt = "a call halted exceptionally with OutOfGas in the validation prefix";
+    private const string StackUnderflowHalt = "a call halted exceptionally with StackUnderflow in the validation prefix";
+    private const string BadInstructionHalt = "a call halted exceptionally with BadInstruction in the validation prefix";
     private static readonly Address Sender = TestItem.AddressA;
     private static readonly Address Sponsor = TestItem.AddressD;
     private static readonly Address Factory = Eip7997Constants.FactoryAddress;
@@ -204,7 +207,7 @@ public class FrameTxValidationPrefixSimulationTests
             FrameTxTestFrames.SelfVerify(Eip8038Constants.WarmAccess));
         FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA);
 
-        AssertPrefixVerdictParity(tx, expectedValid);
+        AssertPrefixVerdictParity(tx, expectedValid, expectedValid ? null : OutOfGasHalt);
     }
 
     // The prefix leaves no payer either way: one halts without approving, the other reverts.
@@ -263,7 +266,8 @@ public class FrameTxValidationPrefixSimulationTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.TransactionExecuted, Is.EqualTo(eip7979));
-            Assert.That(tracer.Violated, Is.False);
+            Assert.That(tracer.Violated, Is.EqualTo(!eip7979));
+            Assert.That(tracer.ViolationReason, Is.EqualTo(eip7979 ? null : BadInstructionHalt));
             Assert.That(tracer.Payer, Is.EqualTo(eip7979 ? Sender : null));
         }
     }
@@ -320,7 +324,8 @@ public class FrameTxValidationPrefixSimulationTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.TransactionExecuted, Is.EqualTo(resolves));
-            Assert.That(tracer.Violated, Is.False);
+            Assert.That(tracer.Violated, Is.EqualTo(!resolves));
+            Assert.That(tracer.ViolationReason, Is.EqualTo(resolves ? null : OutOfGasHalt));
             Assert.That(tracer.Payer, Is.EqualTo(resolves ? Sender : null));
             Assert.That(result.ErrorDescription ?? string.Empty, resolves ? Is.Empty : Does.Contain("MAX_VERIFY_GAS"));
         }
@@ -356,11 +361,11 @@ public class FrameTxValidationPrefixSimulationTests
 
     // The target is a contract, but its EIP-7702 authority can repoint the designation, and under EIP-7851 so can
     // an ECDSA-disabled one by SETSELFDELEGATE, so the code the prefix runs is third-party mutable.
-    [TestCase(false, false, true)]
-    [TestCase(false, true, true)]
-    [TestCase(true, false, false)]
-    [TestCase(true, true, true)]
-    public void Simulate_PrefixCallsDelegatedTarget_RecordsViolation(bool ecdsaDisabled, bool eip7851, bool violates)
+    [TestCase(false, false, "disallowed target")]
+    [TestCase(false, true, "disallowed target")]
+    [TestCase(true, false, BadInstructionHalt)]
+    [TestCase(true, true, "disallowed target")]
+    public void Simulate_PrefixCallsDelegatedTarget_RecordsViolation(bool ecdsaDisabled, bool eip7851, string reason)
     {
         UseSpec(new OverridableReleaseSpec(Bogota.Instance) { IsEip8141Enabled = true, IsEip7851Enabled = eip7851 });
         DeployContract(TestItem.AddressE, Prepare.EvmCode.Op(Instruction.STOP).Done);
@@ -368,7 +373,7 @@ public class FrameTxValidationPrefixSimulationTests
             ? Eip7851Constants.CreateEcdsaDisabledDelegation(TestItem.AddressE)
             : [.. Eip7702Constants.DelegationHeader, .. TestItem.AddressE.Bytes]);
 
-        AssertPrefixCallTarget(TestItem.AddressC, violates);
+        AssertPrefixCallTarget(TestItem.AddressC, violates: true, reason);
     }
 
     // EXTCODECOPY's operands are all zero, which reads as a forbidden target itself, so only its allowed
@@ -587,7 +592,7 @@ public class FrameTxValidationPrefixSimulationTests
     }
 
     [Test]
-    public void Simulate_PrefixUsesPay_RecordsViolationOnlyWhenEip5920Enabled([Values] bool enabled)
+    public void Simulate_PrefixUsesPay_BannedWhenEnabledAndHaltsOtherwise([Values] bool enabled)
     {
         UseSpec(new Bogota { IsEip8141Enabled = true, IsEip5920Enabled = enabled });
         byte[] deployed = Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.PAY)
@@ -596,7 +601,7 @@ public class FrameTxValidationPrefixSimulationTests
 
         (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(FrameTx(nonce: 0, SelfVerifyFrame()));
 
-        Assert.That(tracer.ViolationReason, enabled ? Is.EqualTo("banned opcode PAY in validation prefix") : Is.Null);
+        Assert.That(tracer.ViolationReason, Is.EqualTo(enabled ? "banned opcode PAY in validation prefix" : BadInstructionHalt));
     }
 
 #if EIP8298_SETCODEFROM // EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
@@ -1444,7 +1449,7 @@ public class FrameTxValidationPrefixSimulationTests
     }
 
     [Test]
-    public void Simulate_HaltInTheVerifyFrameOfAWalletThatCallsTheKeystore_IsRejectedEvenIfHandled([Values] HaltPosition position, [Values] bool precompile)
+    public void Simulate_HaltInTheWalletVerifyFrame_IsRejectedEvenIfHandled([Values] HaltPosition position, [Values] bool precompile)
     {
         UseWalletSpec();
         DeployContract(Halter, [(byte)Instruction.ADD]);
@@ -1463,15 +1468,27 @@ public class FrameTxValidationPrefixSimulationTests
             {
                 Assert.That(tracer.ViolationReason, Is.EqualTo($"STATICCALL in the VERIFY frame of tx.sender to {Halter}, which is not a precompile permitted in the pure context"));
             }
-            else if (position == HaltPosition.WithoutAKeystoreCall)
-            {
-                Assert.That(tracer.ViolationReason, Is.Null);
-                Assert.That(tracer.Payer, Is.EqualTo(Sender));
-            }
             else
             {
-                Assert.That(tracer.ViolationReason, Does.Contain("halted exceptionally"));
+                Assert.That(tracer.ViolationReason, Is.EqualTo(precompile ? OutOfGasHalt : StackUnderflowHalt));
+                Assert.That(tracer.Payer, Is.Null);
             }
+        }
+    }
+
+    [Test]
+    public void Simulate_PayerVerifyFrameHandlesFailedContractCall_AdmitsOnlyRevert([Values] bool reverts)
+    {
+        DeployContract(Callee, reverts ? Prepare.EvmCode.Revert(0, 0).Done : [(byte)Instruction.ADD]);
+        Transaction tx = SponsoredTx(Prepare.EvmCode.StaticCall(Callee, 10_000).Op(Instruction.POP).Done);
+
+        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(tx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.Violated, Is.EqualTo(!reverts));
+            Assert.That(tracer.ViolationReason, reverts ? Is.Null : Is.EqualTo(StackUnderflowHalt));
+            Assert.That(tracer.Payer, reverts ? Is.EqualTo(Sponsor) : Is.Null);
         }
     }
 
@@ -1500,7 +1517,7 @@ public class FrameTxValidationPrefixSimulationTests
 
         (_, FrameTxValidationTracer tracer) = SimulateWallet();
 
-        Assert.That(tracer.ViolationReason, Is.EqualTo("a call halted exceptionally with OutOfGas in a VERIFY frame that makes a Keystore call"));
+        Assert.That(tracer.ViolationReason, Is.EqualTo(OutOfGasHalt));
     }
 
     [Test]
@@ -1514,7 +1531,7 @@ public class FrameTxValidationPrefixSimulationTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(tracer.ViolationReason, Is.Null);
+            Assert.That(tracer.ViolationReason, Is.EqualTo(OutOfGasHalt));
             Assert.That(result.TransactionExecuted, Is.False);
             Assert.That(tracer.MadeKeystoreCall, Is.False);
         }
@@ -1829,20 +1846,21 @@ public class FrameTxValidationPrefixSimulationTests
     }
 
     [Test]
-    public void Simulate_EcRecoverOutOfGasInTheSignerCodeCheck_RecordsNothing()
+    public void Simulate_EcRecoverOutOfGasInTheSignerCodeCheck_IsRejectedWithoutRecordingTheSigner()
     {
         UseSpec(new OverridableReleaseSpec(Eip8141Prototype.Instance) { IsEip8151Enabled = true, IsEip8298Enabled = true });
-        // 3000 gas pays for the recovery but not for EIP-8151's cold access to the recovered account, so the precompile
-        // runs out of gas before it reads the account and the VM reports nothing. The prefix ignores the call result.
+        // EIP-8151: 3000 gas pays for recovery but not the cold access to the recovered account.
         byte[] call = Prepare.EvmCode.DynamicCallWithInput(Instruction.STATICCALL, PrecompiledAddresses.ECRecover, 3_000, Eip8151Tests.CreateInput(OwnerKey)).Op(Instruction.POP).Done;
         Transaction tx = SponsoredTx(call);
 
-        (TransactionResult result, FrameTxValidationTracer tracer) = Simulate(tx);
+        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(tx);
+        TransactionResult executed = Execute(tx);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(tracer.ViolationReason, Is.Null);
-            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.ViolationReason, Is.EqualTo(OutOfGasHalt));
+            Assert.That(tracer.Payer, Is.Null);
+            Assert.That(executed.TransactionExecuted, Is.True, executed.ErrorDescription);
             Assert.That(tracer.CodeDependencies, Is.Empty);
         }
     }
@@ -2779,7 +2797,7 @@ public class FrameTxValidationPrefixSimulationTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(tracer.ViolationReason, Does.StartWith("a call halted exceptionally").And.EndWith("in a deploy frame"));
+            Assert.That(tracer.ViolationReason, Does.StartWith("a call halted exceptionally").And.EndWith("in the validation prefix"));
             Assert.That(tracer.Payer, Is.Null);
         }
     }
@@ -2799,7 +2817,7 @@ public class FrameTxValidationPrefixSimulationTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(tracer.ViolationReason, Is.EqualTo("a call halted exceptionally with OutOfGas in a deploy frame"));
+            Assert.That(tracer.ViolationReason, Is.EqualTo(OutOfGasHalt));
             Assert.That(tracer.Payer, Is.Null);
         }
     }
@@ -2815,7 +2833,7 @@ public class FrameTxValidationPrefixSimulationTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(tracer.ViolationReason, Is.EqualTo("a call halted exceptionally with InvalidCode in a deploy frame"));
+            Assert.That(tracer.ViolationReason, Is.EqualTo("a call halted exceptionally with InvalidCode in the validation prefix"));
             Assert.That(tracer.Payer, Is.Null);
         }
     }
@@ -2871,7 +2889,7 @@ public class FrameTxValidationPrefixSimulationTests
         {
             Assert.That(executedWithTheFactoryCold.TransactionExecuted, Is.True, executedWithTheFactoryCold.ErrorDescription);
             Assert.That(executedWithTheFactoryWarm.TransactionExecuted, Is.False);
-            Assert.That(tracer.ViolationReason, Is.EqualTo("a call halted exceptionally with OutOfGas in a deploy frame"));
+            Assert.That(tracer.ViolationReason, Is.EqualTo(OutOfGasHalt));
             Assert.That(tracer.Payer, Is.Null);
         }
     }
@@ -3240,14 +3258,15 @@ public class FrameTxValidationPrefixSimulationTests
     /// <remarks>Simulation runs first because it rolls its state back; execution then runs against the
     /// state the pool judged. A divergence either admits a transaction execution rejects, or drops one
     /// it would have accepted.</remarks>
-    private void AssertPrefixVerdictParity(Transaction tx, bool expectedValid)
+    private void AssertPrefixVerdictParity(Transaction tx, bool expectedValid, string? expectedViolation = null)
     {
         (TransactionResult simulated, FrameTxValidationTracer tracer) = Simulate(tx);
         TransactionResult executed = Execute(tx);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(tracer.Violated, Is.False, tracer.ViolationReason);
+            Assert.That(tracer.Violated, Is.EqualTo(expectedViolation is not null), tracer.ViolationReason);
+            Assert.That(tracer.ViolationReason, Is.EqualTo(expectedViolation));
             Assert.That(executed.TransactionExecuted, Is.EqualTo(expectedValid), executed.ErrorDescription);
             Assert.That(simulated.TransactionExecuted, Is.EqualTo(executed.TransactionExecuted),
                 $"simulation said '{simulated.ErrorDescription ?? "valid"}', execution said '{executed.ErrorDescription ?? "valid"}'");
@@ -3391,9 +3410,13 @@ public class FrameTxValidationPrefixSimulationTests
     private static readonly Address BeneficiaryDelegate = new("0x000000000000000000000000000000000000c0d1");
     private static readonly Address BeneficiaryCallee = new("0x000000000000000000000000000000000000b0d1");
 
-    private static byte[] ApprovesOnlyIfAStaticCallWithAllGasFails(Address target, int inputLength) => Prepare.EvmCode
-        .PushData(0).PushData(0).PushData(inputLength).PushData(0).PushData(target).Op(Instruction.GAS).Op(Instruction.STATICCALL)
-        .Op(Instruction.ISZERO).PushData((byte)FrameFlags.ApproveExecutionAndPayment).Op(Instruction.MUL).PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
+    private static byte[] ApprovesOnlyIfAStaticCallWithAllGasFails(Address target, int inputLength)
+    {
+        Prepare call = Prepare.EvmCode.PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0)
+            .PushData(0).PushData(0).PushData(inputLength).PushData(0).PushData(target).Op(Instruction.GAS).Op(Instruction.STATICCALL);
+        int skipApproval = call.Done.Length + 4;
+        return call.PushData(skipApproval).Op(Instruction.JUMPI).Op(Instruction.APPROVE).Op(Instruction.JUMPDEST).Done;
+    }
 
     private static Transaction SelfVerifyTx(ulong verifyGas) =>
         FrameTx(nonce: 0, new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, verifyGas, UInt256.Zero, default));
@@ -3412,19 +3435,22 @@ public class FrameTxValidationPrefixSimulationTests
         return (tracer, ExecuteWith(tx, beneficiary).TransactionExecuted, ExecuteWith(tx, Beneficiary).TransactionExecuted);
     }
 
-    [Test]
-    public void Simulate_VerifyFrameWhoseDelegateIsTheBeneficiaryAndHandlesAnOutOfGasPrecompileCall_IsAdmittedThoughInvalidInThatProposersBlock()
+    [TestCase(0x02, 19_000UL)]
+    [TestCase(0x04, 10_000UL)]
+    public void Simulate_DelegatedSenderApprovesOnlyIfAPrecompileRunsOutOfGasWithTheDelegateCold_IsRejected(byte precompile, ulong verifyGas)
     {
         UseWalletSpec();
-        DeployContract(BeneficiaryDelegate, ApprovesOnlyIfAStaticCallWithAllGasFails(IdentityPrecompile, 32 * 1024));
+        DeployContract(BeneficiaryDelegate, ApprovesOnlyIfAStaticCallWithAllGasFails(Address.FromNumber(precompile), 32 * 1024));
         DeployContract(Sender, [.. Eip7702Constants.DelegationHeader, .. BeneficiaryDelegate.Bytes], 1.Ether);
 
-        (FrameTxValidationTracer tracer, bool executesInThatBlock, bool executesElsewhere) = SimulateAndExecuteWithBeneficiary(SelfVerifyTx(10_000), BeneficiaryDelegate);
+        (FrameTxValidationTracer tracer, bool executesInThatBlock, bool executesElsewhere) = SimulateAndExecuteWithBeneficiary(SelfVerifyTx(verifyGas), BeneficiaryDelegate);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(tracer.Violated, Is.False, tracer.ViolationReason);
-            Assert.That(tracer.Payer, Is.EqualTo(Sender), "the simulation, with the delegate cold, approves");
+            Assert.That(tracer.Violated, Is.True);
+            Assert.That(tracer.ViolationReason, Is.EqualTo(OutOfGasHalt));
+            Assert.That(tracer.MadeKeystoreCall, Is.False);
+            Assert.That(tracer.Payer, Is.Null);
             Assert.That(executesInThatBlock, Is.False, "with the delegate warm as the beneficiary, the precompile call succeeds and the frame does not approve");
             Assert.That(executesElsewhere, Is.True, "under another beneficiary the delegate is cold and the frame approves");
         }
