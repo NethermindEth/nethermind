@@ -394,6 +394,16 @@ public class LightTxDecoderTests
         }
     }
 
+    // The record has no frames, so the max_gas its pool rank is capped by must be persisted with it.
+    [Test]
+    public void Round_trip_carries_the_frame_max_gas([Values(null, 21_000UL)] ulong? maxGas)
+    {
+        MempoolTransaction tx = BlobCarryingTx(TxType.FrameTx);
+        tx.FrameMaxGas = maxGas;
+
+        Assert.That(LightTxDecoder.Decode(LightTxDecoder.Encode(tx)).FrameMaxGas, Is.EqualTo(maxGas));
+    }
+
     // A frame record written before max_fee was the fee field carries none. Read as a zero max_fee it would restore a
     // transaction the pool prices at nothing, so it is skipped with the other unreadable records instead.
     [Test]
@@ -456,8 +466,8 @@ public class LightTxDecoderTests
     public void A_group_carrying_a_slot_this_build_does_not_know_still_decodes()
     {
         byte[] bare = FrameRecordWithoutGroup();
-        // [keys: [], payer: absent, exposure: 0, paymaster: AddressC, max_fee: 5, key set: yes, full hash, one slot this build has no name for]
-        byte[] group = [0xF8, 0x3C, 0xC0, 0x80, 0x80, 0x94, .. TestItem.AddressC.Bytes, 0x05, 0x01, 0xA0, .. TestItem.KeccakB.Bytes, 0x02];
+        // [keys: [], payer: absent, exposure: 0, paymaster: AddressC, max_fee: 5, key set: yes, full hash, max_gas: 2, one slot this build has no name for]
+        byte[] group = [0xF8, 0x3D, 0xC0, 0x80, 0x80, 0x94, .. TestItem.AddressC.Bytes, 0x05, 0x01, 0xA0, .. TestItem.KeccakB.Bytes, 0x02, 0x03];
 
         MempoolTransaction decodedRecord = LightTxDecoder.Decode([.. bare, .. group]);
         LightTransaction decoded = (LightTransaction)decodedRecord.Transaction;
@@ -469,6 +479,7 @@ public class LightTxDecoderTests
             Assert.That(decodedRecord.PayerAddress, Is.Null);
             Assert.That(decoded.MaxFee, Is.EqualTo((UInt256)5));
             Assert.That(FrameTxHash.GetFullHash(decoded), Is.EqualTo(TestItem.KeccakB));
+            Assert.That(decodedRecord.FrameMaxGas, Is.EqualTo(2UL));
         }
     }
 

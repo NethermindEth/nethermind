@@ -435,7 +435,7 @@ public class FrameTxProducerRetryMeasurement
         int modelledAttempts = (kRetry - 1) * mPerHead + 1;
 
         await BuildChain(NeverApproves());
-        Transaction tx = FrameTx(verifyGas);
+        Transaction tx = FrameTx(verifyGas, 1.Ether);
         CreatePool(kRetry);
         Assert.That(_pool!.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted),
             "the sample never entered the pool, so nothing below measures the pool's budget");
@@ -493,7 +493,7 @@ public class FrameTxProducerRetryMeasurement
         int perResidency = (kRetry - 1) * mPerHead + 1;
 
         await BuildChain(NeverApproves());
-        Transaction tx = FrameTx(verifyGas);
+        Transaction tx = FrameTx(verifyGas, 1.Ether);
         CreatePool(kRetry);
 
         int totalAttempts = 0;

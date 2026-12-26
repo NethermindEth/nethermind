@@ -569,7 +569,7 @@ namespace Nethermind.TxPool
                 Transaction tx = mempoolTx.Transaction;
                 bool keyed = KeyedNonceManager.UsesKeyedNonce(tx);
                 if (!keyed && accountNonceBlocked) continue;
-                if (tx.CanPayBaseFee(baseFee, spec) && IsNonceReady(tx, accountNonce, state)) return true;
+                if (mempoolTx.CanPayBaseFee(baseFee, spec) && IsNonceReady(tx, accountNonce, state)) return true;
 
                 // An entry under the account nonce is stale rather than blocking: it awaits a head change the
                 // pool has not processed yet, and the next entry may sit exactly at the nonce.
@@ -598,7 +598,7 @@ namespace Nethermind.TxPool
                 if (bucket.Length == 1)
                 {
                     Transaction tx = bucket[0].Transaction;
-                    if (tx.CanPayBaseFee(baseFee, spec) && (KeyedNonceManager.UsesKeyedNonce(tx)
+                    if (bucket[0].CanPayBaseFee(baseFee, spec) && (KeyedNonceManager.UsesKeyedNonce(tx)
                             ? IsKeyedNonceCurrent(tx, state)
                             : tx.Nonce == accounts.GetNonce(sender)))
                     {
@@ -2268,12 +2268,17 @@ namespace Nethermind.TxPool
             try
             {
                 bool eip1559Enabled = headSpec.IsEip1559Enabled;
-                UInt256 effectiveGasPrice = tx.Transaction.CalculateEffectiveGasPrice(eip1559Enabled, _headInfo.CurrentBaseFee);
+                UInt256 effectiveGasPrice = tx.CalculateEffectiveGasPrice(eip1559Enabled, _headInfo.CurrentBaseFee, _headInfo.CurrentFeePerBlobGas, headSpec);
 
                 relevantPool.TryGetBucketsWorstValue(tx.SenderAddress!, out MempoolTransaction? worstTx);
                 tx.GasBottleneck = (worstTx is null || effectiveGasPrice <= worstTx.GasBottleneck)
                     ? effectiveGasPrice
                     : worstTx.GasBottleneck;
+
+                if (tx.CarriesBlobs && tx.SupportsFrames && FrameTxValidation.TryCalculateGasBudget(tx.Transaction, headSpec, out _, out _, out ulong maxGas))
+                {
+                    tx.FrameMaxGas = maxGas;
+                }
 
                 // The blob pool holds the light record; the full transaction rides along for it to store.
                 MempoolTransaction? fullBlobTx = tx.CarriesBlobs ? tx with { NetworkWrapper = state.NetworkWrapper } : null;
@@ -2488,6 +2493,7 @@ namespace Nethermind.TxPool
             UInt256 cumulativeCost = 0;
             IReleaseSpec headSpec = _specProvider.GetCurrentHeadSpec();
             bool isEip1559 = headSpec.IsEip1559Enabled;
+            UInt256 feePerBlobGas = _headInfo.CurrentFeePerBlobGas;
             bool evictNextTxs = false;
             int invalidatedByFork = 0;
 
@@ -2524,7 +2530,7 @@ namespace Nethermind.TxPool
                         {
                             // Only what is retained stays a liability for the sender's other transactions.
                             cumulativeCost = keyedCumulativeCost;
-                            UInt256 keyedBottleneck = tx.Transaction.CalculateEffectiveGasPrice(isEip1559, _headInfo.CurrentBaseFee);
+                            UInt256 keyedBottleneck = tx.CalculateEffectiveGasPrice(isEip1559, _headInfo.CurrentBaseFee, feePerBlobGas, headSpec);
                             if (tx.GasBottleneck != keyedBottleneck)
                             {
                                 updateTx(transactions, tx, keyedBottleneck, lastElement);
@@ -2568,15 +2574,15 @@ namespace Nethermind.TxPool
                     }
 
                     // it is not affecting non-blob txs - for them MaxFeePerBlobGas is null, so check is skipped
-                    if (tx.Transaction.IsBelowBlobBaseFee(_headInfo.CurrentFeePerBlobGas))
+                    if (tx.Transaction.IsBelowBlobBaseFee(feePerBlobGas))
                     {
                         gasBottleneck = UInt256.Zero;
                     }
                     else if (tx.Nonce == currentNonce + (ulong)i)
                     {
                         UInt256 effectiveGasPrice =
-                            tx.Transaction.CalculateEffectiveGasPrice(isEip1559,
-                                _headInfo.CurrentBaseFee);
+                            tx.CalculateEffectiveGasPrice(isEip1559,
+                                _headInfo.CurrentBaseFee, feePerBlobGas, headSpec);
 
                         // Short-circuits for a frame tx, so its payer-funded cost is left out of the running
                         // total the sender's other transactions are measured against.

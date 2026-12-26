@@ -141,6 +141,7 @@ public class InclusionListPoolSeamTests
         tx.GasLimit = 1_000_000;
         tx.GasPrice = 1.GWei;
         tx.DecodedMaxFeePerGas = 1.GWei;
+        tx.MaxFee = 1_000_000 * 1.GWei;
         tx.Hash = tx.CalculateHash();
         return tx;
     }

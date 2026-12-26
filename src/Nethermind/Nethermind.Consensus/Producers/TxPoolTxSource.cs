@@ -67,7 +67,7 @@ namespace Nethermind.Consensus.Producers
             comparer = comparer is ProducerComparer producer ? producer with { IncludeHash = true } : comparer.ThenBy(ByHashTxComparer.Instance.ForMempool());
 
             TxFilterContext filterContext = new(parent, spec, baseFee);
-            // EIP-8141: the pool ranks a max_fee by a per-gas view that leaves out intrinsic gas, so the budget the
+            // EIP-8141: the producer orders by the per-gas view of max_fee, which leaves out intrinsic gas, so the budget the
             // processor checks is checked here too, rather than failing at execution in every block built.
             Func<Transaction, bool> filter = tx => _txFilterPipeline.Execute(tx, in filterContext)
                 && FrameTxValidation.CoversRequiredMaxFee(tx, spec, baseFee, UInt256.Zero);
@@ -210,6 +210,17 @@ namespace Nethermind.Consensus.Producers
 
                     if (checkBlobFeeAfterOrdering && (feePerBlobGas > blobTx.MaxFeePerBlobGas
                         || !FrameTxValidation.CoversRequiredMaxFee(blobTx, spec, baseFee, feePerBlobGas)))
+                    {
+                        Decline(blobTx);
+                        continue;
+                    }
+
+                    // The max_gas admission recorded prices required_max_fee without the body, so a short budget costs no rejected read.
+                    // It is exact only within the admission fork: a fork that lowers intrinsic gas can decline a record the full check accepts.
+                    if (blobTx.SupportsFrames && blobTx.Frames is null && lightBlobTx.FrameMaxGas is { } maxGas
+                        && (UInt256.MultiplyOverflow((UInt256)blobTx.GetBlobGas(), feePerBlobGas, out UInt256 blobFee)
+                            || !FrameTxFeeBudget.TryCalculate(blobTx.MaxFee, blobTx.MaxPriorityFeePerGas, maxGas, baseFee, blobFee, out UInt256 requiredMaxFee, out _)
+                            || blobTx.MaxFee < requiredMaxFee))
                     {
                         Decline(blobTx);
                         continue;
