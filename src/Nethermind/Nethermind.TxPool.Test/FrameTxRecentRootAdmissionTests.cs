@@ -31,6 +31,7 @@ public class FrameTxRecentRootAdmissionTests
 {
     private const ulong HeadSlot = 10_000;
     private static readonly Address Sender = TestItem.PrivateKeyA.Address;
+    private static readonly Address Paymaster = TestItem.AddressD;
     private static readonly Address Factory = FrameTxTestFrames.Eip7997Factory;
     private static readonly byte[] Salt = new byte[32];
     private static readonly byte[] DeployedCode = Prepare.EvmCode
@@ -102,17 +103,23 @@ public class FrameTxRecentRootAdmissionTests
     }
 
     [Test]
-    public async Task SubmitTx_SenderReadingRecentRootStorageThroughACall_IsRejected()
+    public async Task SubmitTx_PaymasterReadingRecentRootStorageThroughACall_IsRejected()
     {
-        byte[] senderCode = Prepare.EvmCode
+        byte[] paymasterCode = Prepare.EvmCode
             .PushData(Eip8272Constants.RecentRootTupleLength).PushData(0).PushData(0).Op(Instruction.CALLDATACOPY)
             .PushData(0).PushData(0).PushData(Eip8272Constants.RecentRootTupleLength).PushData(0)
             .PushData(Eip8272Constants.RecentRootAddress).Op(Instruction.GAS).Op(Instruction.STATICCALL).Op(Instruction.POP)
-            .PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
-        await BuildHarness(Eip8272Constants.RecentRootCode.ToArray(), committedSlot: HeadSlot, senderCode);
-        TxFrame selfVerify = new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 200_000, UInt256.Zero, RecentRootFrame(HeadSlot).Data.ToArray());
+            .PushData((byte)FrameFlags.ApprovePayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
+        await BuildHarness(Eip8272Constants.RecentRootCode.ToArray(), committedSlot: HeadSlot, paymasterCode);
+        TxFrame pay = new(FrameMode.Verify, FrameFlags.ApprovePayment, Paymaster, gasLimit: 150_000, UInt256.Zero, RecentRootFrame(HeadSlot).Data.ToArray());
 
-        Assert.That(Submit([RecentRootFrame(HeadSlot), selfVerify]), Is.EqualTo(AcceptTxResult.FrameSimulationFailed));
+        AcceptTxResult result = Submit([RecentRootFrame(HeadSlot), FrameTxTestFrames.OnlyVerify(gasLimit: 60_000), pay]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(AcceptTxResult.FrameSimulationFailed));
+            Assert.That(result.ToString(), Does.Contain("banned opcode SLOTNUM in validation prefix"));
+        }
     }
 
     private static TxFrame RecentRootFrame(ulong slot) => FrameTxTestFrames.RecentRootVerify(60_000, (SourceId, slot, Root));
@@ -154,7 +161,7 @@ public class FrameTxRecentRootAdmissionTests
 
     /// <summary>The test node's pool and simulator over a genesis head at <see cref="HeadSlot"/>, its state
     /// carrying <paramref name="recentRootCode"/> and one committed entry at <paramref name="committedSlot"/>.</summary>
-    private async Task BuildHarness(byte[] recentRootCode, ulong committedSlot, byte[]? senderCode = null) =>
+    private async Task BuildHarness(byte[] recentRootCode, ulong committedSlot, byte[]? paymasterCode = null) =>
         _chain = await BasicTestBlockchain.Create(builder =>
         {
             builder.AddSingleton(_specProvider);
@@ -165,7 +172,11 @@ public class FrameTxRecentRootAdmissionTests
                 genesis.Header.SlotNumber = HeadSlot;
                 IReleaseSpec spec = specProvider.GenesisSpec;
                 worldState.CreateAccount(Sender, SenderBalance);
-                if (senderCode is not null) worldState.InsertCode(Sender, senderCode, spec);
+                if (paymasterCode is not null)
+                {
+                    worldState.CreateAccount(Paymaster, SenderBalance);
+                    worldState.InsertCode(Paymaster, paymasterCode, spec);
+                }
                 worldState.CreateAccount(Factory, UInt256.Zero);
                 worldState.InsertCode(Factory, Eip8141Constants.Eip7997FactoryCode, spec);
                 worldState.CreateAccount(Deployed, SenderBalance);
