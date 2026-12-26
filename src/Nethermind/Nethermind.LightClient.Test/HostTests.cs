@@ -377,6 +377,11 @@ public class HostTests
                 Assert.That(progress.RootElement.GetProperty("rpcInitialized").GetBoolean(), Is.False);
                 Assert.That(progress.RootElement.GetProperty("latest").ValueKind, Is.EqualTo(JsonValueKind.Null));
             }
+            using HttpResponseMessage versionResponse = await rpc.PostAsync("", new StringContent(
+                """{"jsonrpc":"2.0","id":1,"method":"web3_clientVersion"}""", Encoding.UTF8, "application/json"), token);
+            using JsonDocument version = JsonDocument.Parse(await versionResponse.Content.ReadAsStringAsync(token));
+            Assert.That(version.RootElement.GetProperty("result").GetString(), Does.StartWith("Nethermind-LC/v"),
+                "The client id, which peers also receive, must not read as the full node's.");
             using HttpRequestMessage statusRequest = new(HttpMethod.Get, "status");
             statusRequest.Headers.Host = "unconfigured.example";
             using HttpResponseMessage statusResponse = await rpc.SendAsync(statusRequest, token);

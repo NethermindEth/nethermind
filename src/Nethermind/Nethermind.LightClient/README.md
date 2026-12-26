@@ -227,6 +227,10 @@ ports to run multiple clients on the same host. The beacon port selects both
 TCP and discv5 UDP; the execution port selects both TCP and discovery UDP.
 Set `--beacon-quic-port 0` to disable QUIC.
 
+Beacon and execution peers see the client as `Nethermind-LC/v<version>/<os>/<runtime>`,
+which network crawlers list apart from the full node's `Nethermind`.
+`web3_clientVersion` returns the same string.
+
 QUIC uses mutually authenticated TLS 1.3 and its own stream multiplexing. Signed beacon
 ENRs advertise the separate QUIC port; discovered QUIC addresses are tried
 before TCP, with TCP fallback when QUIC cannot connect. All libp2p components
