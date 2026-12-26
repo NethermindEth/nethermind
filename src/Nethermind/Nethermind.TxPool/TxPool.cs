@@ -2493,6 +2493,7 @@ namespace Nethermind.TxPool
             UInt256 cumulativeCost = 0;
             IReleaseSpec headSpec = _specProvider.GetCurrentHeadSpec();
             bool isEip1559 = headSpec.IsEip1559Enabled;
+            UInt256 feePerBlobGas = _headInfo.CurrentFeePerBlobGas;
             bool evictNextTxs = false;
             int invalidatedByFork = 0;
 
@@ -2529,7 +2530,7 @@ namespace Nethermind.TxPool
                         {
                             // Only what is retained stays a liability for the sender's other transactions.
                             cumulativeCost = keyedCumulativeCost;
-                            UInt256 keyedBottleneck = tx.CalculateEffectiveGasPrice(isEip1559, _headInfo.CurrentBaseFee, _headInfo.CurrentFeePerBlobGas, headSpec);
+                            UInt256 keyedBottleneck = tx.CalculateEffectiveGasPrice(isEip1559, _headInfo.CurrentBaseFee, feePerBlobGas, headSpec);
                             if (tx.GasBottleneck != keyedBottleneck)
                             {
                                 updateTx(transactions, tx, keyedBottleneck, lastElement);
@@ -2573,7 +2574,7 @@ namespace Nethermind.TxPool
                     }
 
                     // it is not affecting non-blob txs - for them MaxFeePerBlobGas is null, so check is skipped
-                    if (tx.Transaction.IsBelowBlobBaseFee(_headInfo.CurrentFeePerBlobGas))
+                    if (tx.Transaction.IsBelowBlobBaseFee(feePerBlobGas))
                     {
                         gasBottleneck = UInt256.Zero;
                     }
@@ -2581,7 +2582,7 @@ namespace Nethermind.TxPool
                     {
                         UInt256 effectiveGasPrice =
                             tx.CalculateEffectiveGasPrice(isEip1559,
-                                _headInfo.CurrentBaseFee, _headInfo.CurrentFeePerBlobGas, headSpec);
+                                _headInfo.CurrentBaseFee, feePerBlobGas, headSpec);
 
                         // Short-circuits for a frame tx, so its payer-funded cost is left out of the running
                         // total the sender's other transactions are measured against.
