@@ -1102,7 +1102,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
                 _blockCacheService.TryRemoveBlock(child.Hash!);
             }
 
-            _beaconPivot.ProcessDestination = block.Header;
+            _beaconPivot.MoveProcessDestination(_blockTree, block.Header);
         }
 
         return true;

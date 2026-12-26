@@ -301,8 +301,9 @@ namespace Nethermind.Synchronization.Blocks
         {
             foreach (KeyValuePair<Hash256, BlockEntry> kv in _downloadRequests)
             {
-                // Withholding required data drops the peer, which can put the feed to sleep before the block gets its verdict.
-                if (kv.Value is not { IsRequiredDataUnserved: true, Block: not null }) _downloadRequests.TryRemove(kv);
+                // Withholding required data or serving an invalid body drops the peer, which can put the feed to sleep before
+                // the block gets its verdict.
+                if (kv.Value is not ({ HasInvalidBody: true } or { IsRequiredDataUnserved: true, Block: not null })) _downloadRequests.TryRemove(kv);
             }
         }
 

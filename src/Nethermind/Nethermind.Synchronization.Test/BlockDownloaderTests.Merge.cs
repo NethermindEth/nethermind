@@ -744,6 +744,28 @@ public partial class BlockDownloaderTests
         ctx.PeerPool.Received(1).ReportBreachOfProtocol(peerInfo, DisconnectReason.ForwardSyncFailed, "invalid block bodies received");
     }
 
+    /// <remarks>Reporting the only peer puts the feed to sleep, which prunes the buffer before the next request records the verdict.</remarks>
+    [Test]
+    public async Task Records_block_whose_committed_body_does_not_decode_after_the_feed_slept()
+    {
+        byte[] leaf = [0xd2, 0x89, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01];
+        (BlockDownloader downloader, IInvalidChainTracker tracker, _, IContainer node, BlockHeader invalidChild) =
+            CreateMergeDownloaderWithChild(TxTrie.CalculateRoot([leaf]));
+        await using IContainer container = node;
+
+        BlocksRequest request = (await downloader.PrepareRequest(CancellationToken.None))!;
+        request.OwnedBodies = EncodedBodies(ListOf([.. ListOf(leaf), Rlp.EmptyListByte]));
+        downloader.HandleResponse(request, new PeerInfo(Substitute.For<ISyncPeer>()));
+        downloader.PruneDownloadBuffer();
+        using BlocksRequest? retry = await downloader.PrepareRequest(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracker.IsOnKnownInvalidChain(invalidChild.Hash!, out _), Is.True);
+            Assert.That(retry, Is.Null);
+        }
+    }
+
     [Test]
     public async Task Undecodable_body_with_a_trailing_item_leaves_its_block_unmarked()
     {
