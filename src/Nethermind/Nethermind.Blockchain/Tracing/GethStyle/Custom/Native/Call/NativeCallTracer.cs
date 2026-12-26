@@ -30,7 +30,7 @@ namespace Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Call;
 // `calls`. Two deliberate divergences follow: onlyTopCall still returns that root with its frames as
 // children, and a frame that never entered the VM is rendered from the transaction's frame list. Every
 // frame's gas and gasUsed are its declared limit and its receipt's spend, so siblings read alike.
-public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTracer
+public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTracer, ITraceActionStateGas
 {
     public const string CallTracer = "callTracer";
     internal const int CallFrameRetainedBytes = 256;
@@ -61,6 +61,7 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
 
     private EvmExceptionType? _error;
     private NativeCallTracerCallFrame? _pendingSelfDestruct;
+    private ulong _nextStateGasReservoir;
     private ulong _logIndexStart;
     private ulong _logIndex;
     private bool _framesCollapsed = false;
@@ -143,11 +144,22 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
         _buffer.Release();
     }
 
+    /// <inheritdoc/>
+    public void ReportActionStateGasReservoir(ulong reservoir) => _nextStateGasReservoir = reservoir;
+
+    /// <inheritdoc/>
+    public void ReportActionStateGasUsed(long stateGasUsed)
+    {
+        if (!_config.OnlyTopCall) _callStack[^1].StateGasUsed = stateGasUsed;
+    }
+
     public override void ReportAction(ulong gas, UInt256 value, Address from, Address to, ReadOnlyMemory<byte> input, ExecutionType callType, bool isPrecompileCall = false)
     {
         base.ReportAction(gas, value, from, to, input, callType, isPrecompileCall);
 
         _logIndexAtEntry?.Add(_logIndex);
+        ulong stateGasReservoir = _nextStateGasReservoir;
+        _nextStateGasReservoir = 0;
 
         if (_config.OnlyTopCall && Depth > 0)
             return;
@@ -162,6 +174,7 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
             // A frame transaction's top-level invocations each carry their own limit; the whole
             // transaction's belongs to the synthetic root CollapseFrameRoots builds.
             Gas = Depth == 0 && !_isFrameTx ? _gasLimit : gas,
+            StateGasReservoir = stateGasReservoir,
             Value = callOpcode == Instruction.STATICCALL ? null : value
         };
         // A top-level input is the transaction's own data; a nested one is a view into the caller's pooled memory.
@@ -302,6 +315,7 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
                 Type = Instruction.CREATE,
                 From = _sender,
                 Gas = _gasLimit,
+                StateGasReservoir = _nextStateGasReservoir,
                 Value = _creationTx.Value,
                 Input = _creationTx.Data
             });
@@ -462,6 +476,9 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
                 // execution dimension net of the pre-dispatch charges.
                 frameCallFrame.Gas = _frames[i].ExecutionGasLimit;
                 frameCallFrame.GasUsed = frameReceipt.ExecutionGasUsed;
+                // Each frame is a top-level invocation, so only its receipt has its state gas.
+                frameCallFrame.StateGasUsed = (long)frameReceipt.StateGasUsed;
+                frameCallFrame.GasUsedIsRegular = true;
 
                 if (_config.WithLog && frameReceipt.Logs.Length == 0)
                 {
@@ -496,6 +513,8 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
             To = frame.Target ?? _sender,
             Value = isStatic ? null : frame.Value,
             Input = frame.Data,
+            // A default-code VERIFY frame runs outside the VM, from its whole state gas limit.
+            StateGasReservoir = frameReceipt.Status == TxFrameReceipt.StatusSuccess ? frame.StateGasLimit : 0,
             Error = UndispatchedFrameError(frameIndex, frameReceipt)
         };
     }

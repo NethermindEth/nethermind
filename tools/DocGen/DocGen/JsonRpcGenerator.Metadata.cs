@@ -144,10 +144,11 @@ internal static partial class JsonRpcGenerator
         [
             ("error", typeof(string), null), ("result", typeof(GethLikeTxTrace), null), ("txHash", typeof(Hash256), null),
         ],
-        // Forced raw number conversion writes gas as a JSON number
+        // Forced raw number conversion writes gas as a JSON number, and the EIP-8037 totals are written as numbers too
         [typeof(GethLikeTxTraceConverter)] =
         [
-            ("failed", typeof(bool), null), ("gas", typeof(int), null), ("returnValue", typeof(byte[]), null),
+            ("failed", typeof(bool), null), ("gas", typeof(int), null), ("gasRefund", typeof(int), null),
+            ("regularGasUsed", typeof(int), null), ("returnValue", typeof(byte[]), null), ("stateGasUsed", typeof(int), null),
             ("structLogs", typeof(List<GethTxTraceEntry>), null),
         ],
         // A call or create action; a reward writes author, rewardType and value instead,
@@ -240,6 +241,8 @@ internal static partial class JsonRpcGenerator
     {
         // A failed trace writes error in place of result, or beside a null result when the collection includes error results
         [typeof(GethLikeTxTraceCollectionConverter)] = ["error", "result"],
+        // A trace has the EIP-8037 totals from Amsterdam
+        [typeof(GethLikeTxTraceConverter)] = ["gasRefund", "regularGasUsed", "stateGasUsed"],
         [typeof(ParityTraceActionFromReplayJsonConverter)] = ["error"],
         [typeof(ParityTraceResultConverter)] = ["address", "code", "output"],
         // trace_call and trace_callMany build the trace without the hash
