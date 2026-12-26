@@ -14,7 +14,7 @@ string Body(string name) => CiWorkflow.Bodies(workflow, name).Single();
 var resolver = Body("Resolve branch and configuration");
 var analyzer = Body("Analyze benchmark output");
 var text = File.ReadAllText(Path.Combine(workflow.Root, ".github/workflows/run-expb-reproducible-benchmarks.yml"));
-const string automated = """[{"id":"fusaka","payload_set":"fusaka","amount":"1000","delay_seconds":"0"},{"id":"fusaka-delay1s","payload_set":"fusaka","amount":"100","delay_seconds":"1"}]""";
+const string automated = """[{"id":"fusaka","payload_set":"fusaka","amount":"1000","delay_seconds":"0","mode":"timing"},{"id":"fusaka-delay1s","payload_set":"fusaka","amount":"100","delay_seconds":"1","mode":"timing"},{"id":"fusaka-instructions","payload_set":"fusaka","amount":"1000","delay_seconds":"0","mode":"instructions"}]""";
 void Require(bool condition, string message) => RpcScriptTests.Assert(condition, message);
 void Contains(string value, params string[] fragments) { foreach (var fragment in fragments) Require(value.Contains(fragment, StringComparison.Ordinal), "missing " + fragment + " in " + value); }
 (int Code, Dictionary<string, string> Values, string Log) Run(string body, Dictionary<string, string> environment, string? directory = null)
@@ -261,12 +261,22 @@ else foreach (var (cpu, cpuset, infra, expectedCpuSet, expectedInfra) in new[] {
 {
     var directory = Directory.CreateDirectory(Path.Combine(tests.DirectoryPath, Guid.NewGuid().ToString("N"))).FullName;
     var logPath = Path.Combine(directory, "run.log");
+    var payloads = Path.Combine(directory, "payloads.jsonl");
     File.WriteAllText(logPath, contents);
+    File.WriteAllText(payloads, """
+{"jsonrpc":"2.0","method":"engine_newPayloadV3","params":[{"blockNumber":"0x63"}]}
+{"jsonrpc":"2.0","method":"engine_newPayloadV3","params":[{"blockNumber":"0x64"}]}
+{"jsonrpc":"2.0","method":"engine_newPayloadV3","params":[{"blockNumber":"0x65"}]}
+{"jsonrpc":"2.0","method":"engine_newPayloadV3","params":[{"blockNumber":"0x66"}]}
+""");
     var environment = new Dictionary<string, string>()
     {
         ["RAW_RUN_LOG"] = logPath, ["RUNNER_TEMP"] = directory, ["TAG"] = "latest-0", ["RUN"] = "1",
         ["RUN_OUTCOME"] = "success", ["MEASUREMENT_SOURCE"] = "engine-api", ["MEASUREMENT_MODE"] = "standard",
-        ["EXPECTED_AMOUNT"] = "3", ["GITHUB_STEP_SUMMARY"] = Path.Combine(directory, "summary"), ["LC_ALL"] = "C.UTF-8"
+        ["EXPECTED_AMOUNT"] = "3", ["PAYLOADS_FILE"] = payloads,
+        ["EXPB_DATA_DIR"] = directory,
+        ["INSTRUCTION_COUNTS_SCRIPT"] = Path.Combine(workflow.Root, "scripts/expb/instruction_counts.py"),
+        ["GITHUB_STEP_SUMMARY"] = Path.Combine(directory, "summary"), ["LC_ALL"] = "C.UTF-8"
     };
     foreach (var (key, value) in overrides) environment[key] = value;
     var (code, values, log) = Run("set +e\n" + analyzer, environment);
