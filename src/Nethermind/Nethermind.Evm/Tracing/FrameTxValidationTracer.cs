@@ -72,6 +72,10 @@ public sealed class FrameTxValidationTracer(
     private bool _inExpiryFrame;
     private bool _inProofFrame;
 
+    /// <summary>Whether the executing frame is a VERIFY frame targeting tx.sender, which may make no call other than a
+    /// STATICCALL to a precompile permitted in the pure context.</summary>
+    private bool _inSenderVerifyFrame;
+
     /// <summary>The number of prefix frames other than proof frames started so far.</summary>
     private int _prefixFrameIndex;
 
@@ -149,6 +153,7 @@ public sealed class FrameTxValidationTracer(
         }
 
         _inProofFrame = frame.IsProof;
+        _inSenderVerifyFrame = frame.Mode == FrameMode.Verify && target == sender;
         _inExpiryFrame = !frame.IsProof && _prefixFrameIndex++ == 0 && !isDeployFrame && target == expiryVerifier;
 
         // The processor dispatches a verifier rather than an opcode, so it never meets the CALL* rule below,
@@ -280,7 +285,10 @@ public sealed class FrameTxValidationTracer(
             case Instruction.CALL or Instruction.CALLCODE or Instruction.DELEGATECALL or Instruction.EXTCODESIZE or Instruction.EXTCODECOPY or Instruction.EXTCODEHASH or Instruction.CREATE2 when IsDeployedSenderCode(env):
                 Violate($"{opcode} in the code of a tx.sender the prefix deploys");
                 break;
-            case Instruction.STATICCALL when IsDeployedSenderCode(env):
+            case Instruction.CALL or Instruction.CALLCODE or Instruction.DELEGATECALL when _inSenderVerifyFrame:
+                Violate($"{opcode} in the VERIFY frame of tx.sender");
+                break;
+            case Instruction.STATICCALL when IsDeployedSenderCode(env) || _inSenderVerifyFrame:
                 _targetStackIndex = 1;
                 _requiresPureContextTarget = true;
                 break;
@@ -376,7 +384,7 @@ public sealed class FrameTxValidationTracer(
             Address target = stack.PeekAddress(index);
             if (requiresPureContextTarget)
             {
-                if (!IsPureContextPrecompile(target)) Violate($"STATICCALL in the code of a tx.sender the prefix deploys to {target}, which is not a precompile permitted in the pure context");
+                if (!IsPureContextPrecompile(target)) Violate($"STATICCALL in the {(_prefixDeploysSender ? "code of a tx.sender the prefix deploys" : "VERIFY frame of tx.sender")} to {target}, which is not a precompile permitted in the pure context");
                 return;
             }
 
