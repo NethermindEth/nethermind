@@ -16,15 +16,18 @@ using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
+using Nethermind.BeaconChain.Test.Engine;
 using Nethermind.BeaconChain.Test.P2P;
 using Nethermind.BeaconChain.Test.P2P.Gossip;
 using Nethermind.BeaconChain.Test.Types;
+using Nethermind.BeaconChain.ValidatorApi;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Db;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Logging;
+using Nethermind.Merge.Plugin;
 using NSubstitute;
 
 namespace Nethermind.BeaconChain.Test;
@@ -145,6 +148,9 @@ internal static class BeaconTestServices
         columnPool ??= CreateDataColumnSidecarPool();
         headSnapshots ??= new HeadSnapshotHolder();
         LocalMetadataSource metadata = new();
+        SyncCommitteePool syncCommittees = new(slotClock);
+        ProposerPreparations preparations = new(slotClock);
+        BlockAttestationPool blockAttestations = new(spec, slotClock, preparations);
         return new(config, spec, store, importerFactory, engine, peerManager, rangeSync, slotClock, gossipRouter, gossipRouter.Seen(), statusHolder, logManager,
             p2p ?? Substitute.For<IBeaconP2P>(),
             discovery,
@@ -155,7 +161,9 @@ internal static class BeaconTestServices
             columnBackfill ?? new ColumnBackfill(store, columnPool, rangeSync, peerManager, slotClock, spec, statusHolder, new DiscoveryNodeCustodySource(discovery), logManager),
             new ForkChoiceSnapshotHolder(),
             new AttestationSubnets(spec, gossipRouter, metadata, discovery, headSnapshots, new CommitteeCacheLru(), logManager),
-            new SyncCommitteeSubnets(gossipRouter, new SyncCommitteeValidator(spec, slotClock, headSnapshots, new SyncCommitteePool(slotClock)), metadata, discovery, logManager));
+            new SyncCommitteeSubnets(gossipRouter, new SyncCommitteeValidator(spec, slotClock, headSnapshots, syncCommittees), metadata, discovery, preparations, logManager),
+            new BeaconBlockProducer(spec, TestEngineDriver.Create(new ExternalClDetector(config, new Lazy<IEngineRpcModule>(Substitute.For<IEngineRpcModule>()), logManager)), new PubkeyCache(), preparations, new ProposerLookaheadHolder(), blockAttestations, syncCommittees, logManager),
+            blockAttestations);
     }
 }
 

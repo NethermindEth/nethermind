@@ -19,6 +19,8 @@ using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.StateTransition.Hashing;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Types;
+using Nethermind.BeaconChain.ValidatorApi;
+using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
 using Nethermind.Core.Attributes;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
@@ -58,7 +60,9 @@ public sealed class BeaconSyncOrchestrator(
     ColumnBackfill columnBackfill,
     ForkChoiceSnapshotHolder forkChoiceSnapshots,
     AttestationSubnets attestationSubnets,
-    SyncCommitteeSubnets syncCommitteeSubnets) : IGossipConsumer
+    SyncCommitteeSubnets syncCommitteeSubnets,
+    BeaconBlockProducer beaconBlockProducer,
+    BlockAttestationPool blockAttestations) : IGossipConsumer
 {
     private const int MaxBackfillDepth = 32;
 
@@ -313,6 +317,12 @@ public sealed class BeaconSyncOrchestrator(
     internal sealed record GossipAttestationItem(Attestation Attestation) : WorkItem;
     internal sealed record SlotTickItem(ulong Slot) : WorkItem;
     internal sealed record PrepareSlotItem(ulong Slot) : WorkItem;
+
+    /// <summary>Asks for the unsigned block of <paramref name="Slot"/> on the head (<see cref="BeaconBlockProducer"/>), answered through <paramref name="Produced"/>.</summary>
+    private sealed record ProduceBlockItem(ulong Slot, BlsSignature RandaoReveal, Hash256 Graffiti, TaskCompletionSource<ProducedBlock> Produced) : WorkItem;
+
+    /// <summary>A block this node published for a validator, with its data column sidecars: all of them in column order, or none for a block without blobs.</summary>
+    private sealed record LocalBlockItem(SignedBeaconBlock Block, Hash256 Root, DataColumnSidecar[] Columns) : WorkItem;
 
     /// <summary>The sidecar pool holds every sampled column awaited for <paramref name="BlockRoot"/>; queued at most once per watch.</summary>
     internal sealed record ColumnsHeldItem(Hash256 BlockRoot) : WorkItem;
@@ -861,6 +871,7 @@ public sealed class BeaconSyncOrchestrator(
                 if (aggregateAccepted == true)
                 {
                     gossipSeen.MarkAggregateSeen(vote.Data!, vote.CommitteeBits!, vote.AggregationBits!, message.AggregatorIndex);
+                    blockAttestations.Add(vote);
                 }
 
                 Settle(aggregateItem.Verdict, aggregateAccepted);
@@ -931,7 +942,17 @@ public sealed class BeaconSyncOrchestrator(
                 break;
             case PrepareSlotItem prepare when prepare.Slot == slotClock.CurrentSlot + 1:
                 if (_importer is BlockImporter importer && _lastHead is { } currentHead)
+                {
                     importer.PrepareNextSlot(currentHead.HeadRoot, prepare.Slot);
+                    if (ValidForkchoice(currentHead) is { } sent)
+                        await beaconBlockProducer.PreparePayloadAsync(importer, currentHead.HeadRoot, sent.Head, sent.Safe, sent.Finalized, prepare.Slot);
+                }
+                break;
+            case ProduceBlockItem produce:
+                await ProduceBlockAsync(produce, token);
+                break;
+            case LocalBlockItem local:
+                await ImportLocalBlockAsync(local, token);
                 break;
             case ColumnsHeldItem held:
                 // The pool dropped the fired watch; one a re-arm set since is dropped too, so none is orphaned.
@@ -2984,6 +3005,44 @@ public sealed class BeaconSyncOrchestrator(
 
     private readonly record struct ForkchoiceHashes(Hash256 Head, Hash256 Safe, Hash256 Finalized);
 
+    /// <summary>The forkchoice state last sent when the execution layer answered it VALID for the payload of <paramref name="head"/>: the only state a block is built on.</summary>
+    private ForkchoiceHashes? ValidForkchoice(HeadView head) =>
+        _lastForkchoice is { Status.Status: PayloadStatus.Valid } last && last.Hashes.Head == head.HeadExecutionHash ? last.Hashes : null;
+
+    /// <summary>Builds the asked block on the head, after a head step when imports or a tick moved it, and answers the item with the block or the refusal.</summary>
+    private async Task ProduceBlockAsync(ProduceBlockItem item, CancellationToken token)
+    {
+        try
+        {
+            if (_importedSinceHeadStep || _importer!.IsHeadStale) await RunHeadStepAsync(token);
+            if (_importer is not BlockImporter importer || _lastHead is not { } head)
+                throw new BeaconNodeApiException(BeaconNodeApiError.NotReady, "The node has no head to build a block on.");
+            if (head.HeadSlot >= item.Slot)
+                throw new BeaconNodeApiException(BeaconNodeApiError.InvalidRequest, $"Slot {item.Slot} is not after the head at slot {head.HeadSlot}.");
+            if (ValidForkchoice(head) is not { } sent)
+                throw new BeaconNodeApiException(BeaconNodeApiError.NotReady, $"The execution layer has not confirmed the head {head.HeadRoot} VALID.");
+            item.Produced.TrySetResult(await beaconBlockProducer.ProduceAsync(importer, head.HeadRoot, sent.Head, sent.Safe, sent.Finalized, item.Slot, item.RandaoReveal, item.Graffiti));
+        }
+        catch (Exception e)
+        {
+            item.Produced.TrySetException(e);
+            if (e is OperationCanceledException && token.IsCancellationRequested) throw;
+        }
+    }
+
+    /// <summary>Gives the pool the sampled columns of a block this node published and imports the block as one from gossip.</summary>
+    private async Task ImportLocalBlockAsync(LocalBlockItem item, CancellationToken token)
+    {
+        ulong slot = item.Block.Message!.Slot;
+        if (item.Columns.Length > 0 && _custody.Current is { } custody)
+        {
+            foreach (ulong column in custody.SampledColumns) columnPool.Add(item.Root, slot, item.Columns[column]);
+        }
+
+        BlockImportResult result = await ImportBlockAsync(new ForkedSignedBeaconBlock.OfFulu(item.Block), token, knownRoot: item.Root);
+        if (result is not (BlockImportResult.Imported or BlockImportResult.FutureSlot) && _logger.IsWarn) _logger.Warn($"The block {item.Root} this node published for slot {slot} was not imported: {result}");
+    }
+
     private void TrackExecutionSyncTransition(PayloadStatusV1 status)
     {
         if (!_elInSync && status.Status == PayloadStatus.Valid)
@@ -3070,6 +3129,15 @@ public sealed class BeaconSyncOrchestrator(
             _logger.Info($"Beacon chain: head slot {head.HeadSlot} ({head.HeadRoot}), finalized epoch {head.Finalized.Epoch}, peers {peerManager.PeerCount}/{config.TargetPeerCount}, EL {(!engine.IsAvailable ? "unavailable" : _elInSync ? "in sync" : "syncing")}");
         }
     }
+
+    /// <summary>Queues the building of the unsigned block of <paramref name="slot"/> on the head, answered through <paramref name="produced"/>.</summary>
+    /// <returns><see langword="false"/> when the import worker's queue is full.</returns>
+    public bool TryQueueBlockProduction(ulong slot, BlsSignature randaoReveal, Hash256 graffiti, TaskCompletionSource<ProducedBlock> produced) =>
+        _work.Writer.TryWrite(new ProduceBlockItem(slot, randaoReveal, graffiti, produced));
+
+    /// <summary>Queues the import of a block this node published, with its data column sidecars: all of them in column order, or none for a block without blobs.</summary>
+    public ValueTask QueueLocalBlockAsync(SignedBeaconBlock block, Hash256 root, DataColumnSidecar[] columns, CancellationToken token) =>
+        _work.Writer.WriteAsync(new LocalBlockItem(block, root, columns), token);
 
     /// <inheritdoc/>
     public bool TryQueueBeaconBlock(ForkedSignedBeaconBlock block, GossipVerdict verdict) => _work.Writer.TryWrite(new GossipBlockItem(block, verdict));

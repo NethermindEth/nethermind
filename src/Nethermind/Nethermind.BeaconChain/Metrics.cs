@@ -164,6 +164,12 @@ public class Metrics
     [KeyIsLabel("reason")]
     [Description("Sync committee aggregation duties of the configured validators that published no contribution, by closed-cardinality reason.")]
     public static ConcurrentDictionary<StringLabel, long> BeaconChainValidatorSyncCommitteeContributionsSkipped { get; } = new();
+    [CounterMetric]
+    [Description("Blocks of the configured validators that the node accepted and published.")]
+    public static ulong BeaconChainValidatorBlocksProposed { get; set; }
+    [KeyIsLabel("reason")]
+    [Description("Block proposal duties of the configured validators that published no block, by closed-cardinality reason.")]
+    public static ConcurrentDictionary<StringLabel, long> BeaconChainValidatorProposalsSkipped { get; } = new();
 
     [DetailedMetric]
     [ExponentialPowerHistogramMetric(LabelNames = ["topic"], Start = 10, Factor = 1.5, Count = 35)]

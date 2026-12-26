@@ -24,8 +24,8 @@ namespace Nethermind.BeaconChain.ValidatorClient;
 /// <remarks>
 /// The request carries the object, its <c>fork_info</c> and the signing root computed here, which the signer checks against its own.
 /// A slashing-protection refusal (412) or an unknown key (404) is a refused <see cref="ValidatorSignerException"/>; any other
-/// failure, including a request still running at its deadline, is not. An attestation or a sync committee message is due at
-/// <see cref="SigningDueBps"/> of its slot, a selection proof at the aggregation deadline of the slot it is asked for in, as the slot loop
+/// failure, including a request still running at its deadline, is not. An attestation, a sync committee message, a block or a randao reveal is due at
+/// <see cref="SigningDueBps"/> of its slot (a randao reveal of the slot it is asked for in), a selection proof at the aggregation deadline of the slot it is asked for in, as the slot loop
 /// waits on it, a sync committee selection proof at the contribution deadline of its slot, as the contributions wait on it, and an
 /// aggregate or a contribution by the end of its slot.
 /// </remarks>
@@ -102,6 +102,26 @@ public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainS
             with
         { ContributionAndProof = data },
             $"the contribution of {publicKey} for slot {contribution.Slot} and subcommittee {contribution.SubcommitteeIndex}", slotClock.SlotStartMilliseconds(contribution.Slot + 1), cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public ValueTask<BlsSignature> SignRandaoReveal(BlsPublicKey publicKey, ulong epoch, CancellationToken cancellationToken)
+    {
+        Span<byte> epochRoot = stackalloc byte[Hash256.Size];
+        BinaryPrimitives.WriteUInt64LittleEndian(epochRoot, epoch);
+        return Sign(publicKey, Request("RANDAO_REVEAL", DomainType.Randao, epoch, new Hash256(epochRoot)) with { RandaoReveal = new RandaoRevealDto(epoch.ToString()) },
+            $"the randao reveal of {publicKey} for epoch {epoch}", slotClock.SlotStartMilliseconds(slotClock.CurrentSlot) + _signingDueMilliseconds, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>Sent as <c>BLOCK_V2</c> with the <c>block_header</c> Web3Signer takes from Bellatrix on, versioned by the fork of the block's slot.</remarks>
+    public ValueTask<BlsSignature> SignBlock(BlsPublicKey publicKey, BeaconBlockHeader blockHeader, CancellationToken cancellationToken)
+    {
+        ulong epoch = spec.GetEpoch(blockHeader.Slot);
+        BlockHeaderDto header = new(blockHeader.Slot.ToString(), blockHeader.ProposerIndex.ToString(), blockHeader.ParentRoot!.ToString(), blockHeader.StateRoot!.ToString(), blockHeader.BodyRoot!.ToString());
+        BlockRequestDto block = new(spec.ForkAtEpoch(epoch).Name.ToUpperInvariant(), header);
+        SigningRequest request = Request("BLOCK_V2", DomainType.BeaconProposer, epoch, SszRoots.HashTreeRoot(blockHeader)) with { BeaconBlock = block };
+        return Sign(publicKey, request, $"the block of {publicKey} for slot {blockHeader.Slot}", slotClock.SlotStartMilliseconds(blockHeader.Slot) + _signingDueMilliseconds, cancellationToken);
     }
 
     public void Dispose() => Http.Dispose();
@@ -184,6 +204,12 @@ public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainS
 
         [JsonPropertyName("contribution_and_proof"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public ContributionAndProofDto? ContributionAndProof { get; init; }
+
+        [JsonPropertyName("randao_reveal"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public RandaoRevealDto? RandaoReveal { get; init; }
+
+        [JsonPropertyName("beacon_block"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public BlockRequestDto? BeaconBlock { get; init; }
     }
 
     private sealed record ForkInfoDto(
@@ -242,6 +268,19 @@ public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainS
         [property: JsonPropertyName("subcommittee_index")] string SubcommitteeIndex,
         [property: JsonPropertyName("aggregation_bits")] string AggregationBits,
         [property: JsonPropertyName("signature")] string Signature);
+
+    private sealed record RandaoRevealDto([property: JsonPropertyName("epoch")] string Epoch);
+
+    private sealed record BlockRequestDto(
+        [property: JsonPropertyName("version")] string Version,
+        [property: JsonPropertyName("block_header")] BlockHeaderDto BlockHeader);
+
+    private sealed record BlockHeaderDto(
+        [property: JsonPropertyName("slot")] string Slot,
+        [property: JsonPropertyName("proposer_index")] string ProposerIndex,
+        [property: JsonPropertyName("parent_root")] string ParentRoot,
+        [property: JsonPropertyName("state_root")] string StateRoot,
+        [property: JsonPropertyName("body_root")] string BodyRoot);
 
     private sealed record SigningResponse([property: JsonPropertyName("signature")] string? Signature);
 }

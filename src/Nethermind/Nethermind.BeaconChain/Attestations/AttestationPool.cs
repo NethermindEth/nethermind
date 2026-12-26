@@ -6,6 +6,7 @@ using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
 
@@ -95,6 +96,25 @@ public sealed class AttestationPool(SlotClock slotClock)
         }
 
         return ToAttestation(aggregate.Data, rebuilt, committeeIndex);
+    }
+
+    /// <summary>The aggregate of every vote held, one for each data root and committee.</summary>
+    public List<Attestation> GetAggregates()
+    {
+        using ArrayPoolList<(ulong Slot, Hash256 DataRoot, ulong CommitteeIndex)> votes = new(0);
+        lock (_lock)
+        {
+            Prune(slotClock.CurrentSlot);
+            foreach ((ulong Slot, Hash256 DataRoot, ulong CommitteeIndex) vote in _aggregates.Keys) votes.Add(vote);
+        }
+
+        List<Attestation> aggregates = [with(votes.Count)];
+        foreach ((ulong slot, Hash256 dataRoot, ulong committeeIndex) in votes)
+        {
+            if (GetAggregate(slot, dataRoot, committeeIndex) is { } aggregate) aggregates.Add(aggregate);
+        }
+
+        return aggregates;
     }
 
     // The bits are copied, so a reader cannot change the aggregate kept.
