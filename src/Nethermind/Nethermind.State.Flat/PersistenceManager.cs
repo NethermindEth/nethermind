@@ -484,6 +484,8 @@ public class PersistenceManager(
                 }
             }
 
+            if (allStateIds.Count > 0) FlushBlockDataBefore(compacted.To);
+
             using (ParallelUnbalancedWork.BeginWorkerScope(Environment.ProcessorCount))
             {
                 ParallelUnbalancedWork.For(
@@ -531,6 +533,7 @@ public class PersistenceManager(
     {
         try
         {
+            FlushBlockDataBefore(baseSnap.To);
             long sw = Stopwatch.GetTimestamp();
             loader.ConvertAndRegister(baseSnap);
             Metrics.PersistedSnapshotConvertTime.Observe(Stopwatch.GetTimestamp() - sw);

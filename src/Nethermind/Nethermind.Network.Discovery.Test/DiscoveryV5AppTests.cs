@@ -68,8 +68,11 @@ public class DiscoveryV5AppTests
         Action<ContainerBuilder>? configureDiscv5Services = null,
         IPAddress? localIp = null,
         IPAddress? boundDiscoveryIp = null,
-        NetworkNode[]? bootnodes = null)
+        NetworkNode[]? bootnodes = null,
+        ILogManager? logManager = null,
+        IProcessExitSource? processExitSource = null)
     {
+        logManager ??= LimboLogs.Instance;
         NetworkConfig networkConfig = new()
         {
             Bootnodes = bootnodes ?? [],
@@ -89,7 +92,7 @@ public class DiscoveryV5AppTests
         IForkInfo forkInfo = Substitute.For<IForkInfo>();
         forkInfo.GetForkId(head.Header.Number, head.Header.Timestamp).Returns(new Nethermind.Network.ForkId(0, 0));
         ContainerBuilder builder = new();
-        builder.RegisterInstance(LimboLogs.Instance).As<ILogManager>();
+        builder.RegisterInstance(logManager).As<ILogManager>();
         builder.RegisterInstance(networkConfig).As<INetworkConfig>();
         builder.RegisterInstance(enode).As<IEnode>();
         builder.RegisterInstance(ipResolver).As<IIPResolver>();
@@ -115,8 +118,8 @@ public class DiscoveryV5AppTests
             ipResolver,
             networkConfig,
             new DiscoveryConfig { },
-            new ProcessExitSource(CancellationToken.None),
-            LimboLogs.Instance,
+            processExitSource ?? new ProcessExitSource(CancellationToken.None),
+            logManager,
             listenerState,
             configureDiscv5Services
         );
@@ -755,6 +758,111 @@ public class DiscoveryV5AppTests
         await app.StopAsync();
 
         Assert.That(active, Is.Zero);
+    }
+
+    /// <remarks>
+    /// Services stop in parallel, so the consumer of the discovered nodes can still be reading when discovery stops.
+    /// </remarks>
+    [Test]
+    [CancelAfter(30000)]
+    public async Task Stop_ends_a_running_lookup_before_closing_the_socket([Values] bool processExits, CancellationToken token)
+    {
+        TestLogger logger = new() { IsInfo = false, IsDebug = false, IsTrace = false };
+        ILogManager logManager = new OneLoggerLogManager(new ILogger(logger));
+        ProcessExitSource exitSource = new(CancellationToken.None);
+        DiscoveryV5App discoveryV5App = CreateDiscoveryV5App(
+            IPAddress.Parse("8.8.8.8"), localIp: IPAddress.Any, boundDiscoveryIp: IPAddress.Any, logManager: logManager, processExitSource: exitSource);
+        discoveryV5App.AddNodeToDiscovery(new Node(TestItem.PublicKeyA, "8.8.4.4", 30303)
+        {
+            Enr = CreateTestEnr(TestItem.PrivateKeyA, IPAddress.Parse("8.8.4.4"))
+        });
+        StalledSocket socket = new();
+        IChannelFactory channelFactory = Substitute.For<IChannelFactory>();
+        channelFactory.CreateDatagramSocket().Returns(socket);
+        CompositeDiscoveryApp app = new(
+            new NetworkConfig(),
+            new DiscoveryConfig(),
+            logManager,
+            new NetworkListenerState(IPAddress.Any, IPAddress.Any, logManager),
+            [discoveryV5App],
+            channelFactory);
+        using CancellationTokenSource consumer = CancellationTokenSource.CreateLinkedTokenSource(token);
+        Task consumed = Task.CompletedTask;
+        try
+        {
+            await app.StartAsync();
+            consumed = ConsumeAsync();
+            await socket.ConsumerLookupSending.WaitAsync(token);
+
+            if (processExits) exitSource.Exit(ExitCodes.Ok);
+            await app.StopAsync().WaitAsync(token);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(socket.LookupStoppedBeforeClose, Is.True);
+                Assert.That(async () => await consumed.WaitAsync(TimeSpan.FromSeconds(5), token), Throws.Nothing);
+                Assert.That(logger.GetSnapshot(), Is.Empty);
+            }
+        }
+        finally
+        {
+            await consumer.CancelAsync();
+            await consumed.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            await app.StopAsync();
+        }
+
+        async Task ConsumeAsync()
+        {
+            // Flows into the lookups this enumeration starts, and not into those of the table bootstrap.
+            StalledSocket.IsConsumerLookup.Value = true;
+            await foreach (Node _ in app.DiscoverNodes(consumer.Token)) { }
+        }
+    }
+
+    /// <summary>
+    /// Keeps every send pending until it is cancelled, or fails it as a disposed UDP socket does.
+    /// </summary>
+    private sealed class StalledSocket : IDatagramSocket
+    {
+        public static readonly AsyncLocal<bool> IsConsumerLookup = new();
+
+        private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _consumerLookupSending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private CancellationToken _consumerLookupToken;
+
+        public Task ConsumerLookupSending => _consumerLookupSending.Task;
+
+        public bool LookupStoppedBeforeClose { get; private set; }
+
+        public IPEndPoint? LocalEndpoint { get; private set; }
+
+        public void Bind(IPEndPoint localEndpoint) => LocalEndpoint = localEndpoint;
+
+        public async ValueTask SendToAsync(ReadOnlyMemory<byte> datagram, IPEndPoint remoteEndpoint, CancellationToken cancellationToken = default)
+        {
+            if (IsConsumerLookup.Value && !_consumerLookupSending.Task.IsCompleted)
+            {
+                _consumerLookupToken = cancellationToken;
+                _consumerLookupSending.TrySetResult();
+            }
+
+            await _closed.Task.WaitAsync(cancellationToken);
+            throw new ObjectDisposedException(nameof(StalledSocket));
+        }
+
+        public async ValueTask<int> ReceiveFromAsync(Memory<byte> buffer, SocketAddress receivedAddress, CancellationToken cancellationToken = default)
+        {
+            await _closed.Task.WaitAsync(cancellationToken);
+            throw new ObjectDisposedException(nameof(StalledSocket));
+        }
+
+        public void Dispose()
+        {
+            // The receive loop disposes the socket again when it ends.
+            if (_closed.Task.IsCompleted) return;
+            LookupStoppedBeforeClose = _consumerLookupToken.IsCancellationRequested;
+            _closed.TrySetResult();
+        }
     }
 
     [Test]
