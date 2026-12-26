@@ -3,6 +3,7 @@
 
 using System;
 using Nethermind.Consensus;
+using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Logging;
 
@@ -20,6 +21,7 @@ public class InvalidHeaderSealInterceptor(ISealValidator baseValidator, IInvalid
     public bool ValidateParams(BlockHeader parent, BlockHeader header, bool isUncle, out bool retryable)
     {
         bool result = _baseValidator.ValidateParams(parent, header, isUncle, out retryable);
+        if (UntrackedValidation.IsActive) return result;
         if (!result && !retryable)
         {
             if (_logger.IsDebug) _logger.Debug($"Intercepted a header with bad seal param {header}");
@@ -31,6 +33,7 @@ public class InvalidHeaderSealInterceptor(ISealValidator baseValidator, IInvalid
     public bool ValidateSeal(BlockHeader header, bool force)
     {
         bool result = _baseValidator.ValidateSeal(header, force);
+        if (UntrackedValidation.IsActive) return result;
         if (!result)
         {
             if (_logger.IsDebug) _logger.Debug($"Intercepted a header with bad seal {header}");
