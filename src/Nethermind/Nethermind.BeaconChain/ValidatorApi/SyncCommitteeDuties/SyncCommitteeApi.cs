@@ -206,18 +206,14 @@ public sealed class SyncCommitteeApi(
         byte[] compressed = Snappy.CompressToArray(SignedContributionAndProof.Encode(signed));
         if (unpublished is not null)
         {
-            if (!unpublished.AsSpan().SequenceEqual(compressed)) return null;
+            // Claimed, so that an overlapping retry of the same contribution does not publish it too.
+            if (!unpublished.AsSpan().SequenceEqual(compressed) || !_unpublished.TryRemove(new(held, unpublished))) return null;
             // The gossip checks of a retry stop at the duplicate, before the slot, which peers still check.
-            if (GossipRules.CurrentSlotRefusal(slotClock, contribution.Slot) is not null)
-            {
-                _unpublished.TryRemove(held, out _);
-                return $"Slot {contribution.Slot} has passed.";
-            }
+            if (GossipRules.CurrentSlotRefusal(slotClock, contribution.Slot) is not null) return $"Slot {contribution.Slot} has passed.";
         }
 
         string? refusal = apiHead.Publish(GossipTopics.Topic(ForkDigest.Compute(spec, spec.GetEpoch(contribution.Slot)), GossipTopics.SyncCommitteeContributionAndProof), compressed, "contribution");
-        if (refusal is null) _unpublished.TryRemove(held, out _);
-        else _unpublished[held] = compressed;
+        if (refusal is not null) _unpublished[held] = compressed;
         return refusal;
     }
 

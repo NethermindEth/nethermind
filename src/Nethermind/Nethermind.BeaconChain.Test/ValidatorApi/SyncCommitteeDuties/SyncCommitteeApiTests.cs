@@ -338,6 +338,8 @@ public class SyncCommitteeApiTests
         IReadOnlyList<SubmissionFailure> failedAgain = await node.SyncCommittee.SubmitContributionAndProofs([contribution], CancellationToken.None);
         node.PublishFails = false;
         if (slotPassed) node.Clock.Add(TimeSpan.FromSeconds(node.Spec.SecondsPerSlot));
+        IReadOnlyList<SubmissionFailure>? overlapping = null;
+        node.BeforeNextPublish = () => overlapping = node.SyncCommittee.SubmitContributionAndProofs([contribution], CancellationToken.None).Result;
         IReadOnlyList<SubmissionFailure> retried = await node.SyncCommittee.SubmitContributionAndProofs([otherOfTheAggregator, contribution], CancellationToken.None);
         IReadOnlyList<SubmissionFailure> again = await node.SyncCommittee.SubmitContributionAndProofs([contribution], CancellationToken.None);
 
@@ -345,9 +347,10 @@ public class SyncCommitteeApiTests
         SubmissionFailure notPublished = new(0, "The contribution was not published: no peers on the topic");
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That((failed, failedAgain), Is.EqualTo((new[] { notPublished }, new[] { notPublished })));
+        Assert.That(overlapping, Is.EqualTo(slotPassed ? null : Array.Empty<SubmissionFailure>()), "a retry overlapping the publication of another is no failure");
         Assert.That((retried, again), Is.EqualTo((slotPassed ? [new(1, $"Slot {HeadSlot} has passed.")] : Array.Empty<SubmissionFailure>(), Array.Empty<SubmissionFailure>())));
         Assert.That(node.Published, Is.EqualTo(slotPassed ? [] : new[] { (topic, Snappy.CompressToArray(SignedContributionAndProof.Encode(contribution))) }),
-            "only the contribution accepted is published, once and within its slot; another of its aggregator is seen");
+            "only the contribution accepted is published, once and within its slot, even by overlapping retries; another of its aggregator is seen");
     }
 
     [Test]
