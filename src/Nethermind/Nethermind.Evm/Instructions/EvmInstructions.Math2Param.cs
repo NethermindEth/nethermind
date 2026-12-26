@@ -59,6 +59,35 @@ public static partial class EvmInstructions
         return Math2ParamCore<TOpMath, TTracingInst, OnFlag>(ref stack);
     }
 
+    /// <summary>Executes MUL and adds the product directly to the accumulator of a following ADD.</summary>
+    /// <remarks>
+    /// Dispatch must charge MUL, check for two operands and confirm that ADD follows. If ADD has no
+    /// accumulator or not enough gas, the product is stored and ordinary dispatch executes ADD.
+    /// </remarks>
+    [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void MultiplyAndAdd(ref EvmStack stack, ref ulong gas, ref nint pc, ref nint opCodeCount)
+    {
+        ref byte slot = ref stack.Pop1Peek32BytesUnchecked();
+        ref UInt256 factor = ref As<byte, UInt256>(ref slot);
+        ref UInt256 source = ref Add(ref factor, 1);
+        UInt256.Multiply(in source, in factor, out UInt256 product);
+        if (stack.Head >= 2 && gas >= GasCost<OpAdd>())
+        {
+            ref UInt256 accumulator = ref As<byte, UInt256>(ref stack.Pop1Peek32BytesUnchecked());
+            UInt256.Add(in accumulator, in product, out accumulator);
+            gas -= GasCost<OpAdd>();
+            pc++;
+            opCodeCount++;
+        }
+        else
+        {
+            EvmStack.WriteUInt256ToSlot(ref slot, in product);
+        }
+
+        static ulong GasCost<TOp>() where TOp : struct, IGasCost => TOp.GasCost;
+    }
+
     /// <summary>Gas-free body of <see cref="InstructionMath2Param{TGasPolicy, TOpMath, TTracingInst}"/>.</summary>
     /// <remarks>When <typeparamref name="TCheckDepth"/> is inactive, the caller must have verified at least 2 stack items.</remarks>
     [SkipLocalsInit]
