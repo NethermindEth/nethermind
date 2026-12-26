@@ -131,7 +131,9 @@ public sealed class ReceiptTxHashesMigration(
         long rewritten = 0;
         long bytesAdded = 0;
         int sinceSaved = 0;
-        ulong uncompactedTop = next;
+        // The highest and lowest rewritten block since the last compaction; the blocks the pass skips need none.
+        ulong? uncompactedTop = null;
+        ulong uncompactedBottom = next;
         // After a restart the pass resumes below the head; blocks above its position already carry the hashes.
         ulong head = Math.Max(blockTree.Head?.Number ?? next, next);
         _progress.Reset(head - next, head - lowest + 1);
@@ -146,6 +148,12 @@ public sealed class ReceiptTxHashesMigration(
             (int blocks, long bytes) = MigrateLevel(next);
             rewritten += blocks;
             bytesAdded += bytes;
+            if (blocks > 0)
+            {
+                uncompactedTop ??= next;
+                uncompactedBottom = next;
+            }
+
             next--;
 
             _progress.TargetValue = head - lowest + 1;
@@ -163,10 +171,10 @@ public sealed class ReceiptTxHashesMigration(
                 sinceSaved = 0;
             }
 
-            if (_uncompactedBytes >= CompactionBatchSize)
+            if (uncompactedTop is { } batchTop && _uncompactedBytes >= CompactionBatchSize)
             {
-                await CompactRewritten(next + 1, uncompactedTop, cancellationToken);
-                uncompactedTop = next;
+                await CompactRewritten(uncompactedBottom, batchTop, cancellationToken);
+                uncompactedTop = null;
             }
         }
 
@@ -176,12 +184,16 @@ public sealed class ReceiptTxHashesMigration(
         // A position below the lowest block reads as done. It is kept rather than a fixed marker: until the pruner loads its
         // pointers the lowest block can still be the barrier, and a later start continues from here once it drops.
         WriteNextBlock(next);
-        if (_uncompactedBytes > 0) await CompactRewritten(next + 1, uncompactedTop, cancellationToken);
+        if (uncompactedTop is { } lastTop) await CompactRewritten(uncompactedBottom, lastTop, cancellationToken);
         if (next < lowest && _logger.IsInfo) _logger.Info($"Transaction hashes added to stored receipts of {rewritten} blocks, {bytesAdded} bytes added.");
     }
 
     /// <summary>Compacts the receipts of blocks <paramref name="from"/> to <paramref name="to"/>, which drops the values the pass replaced.</summary>
-    /// <remarks>Cancellation interrupts the compaction, so a shutdown does not wait for it. The interruption lasts for the life of the database.</remarks>
+    /// <remarks>
+    /// Only the start waits for block processing: a running compaction can overlap the next block. It is not exclusive, so
+    /// automatic compactions can run beside it.
+    /// Cancellation interrupts the compaction, so a shutdown does not wait for it. The interruption lasts for the life of the database.
+    /// </remarks>
     private async Task CompactRewritten(ulong from, ulong to, CancellationToken cancellationToken)
     {
         await WaitWhileProcessing(cancellationToken);

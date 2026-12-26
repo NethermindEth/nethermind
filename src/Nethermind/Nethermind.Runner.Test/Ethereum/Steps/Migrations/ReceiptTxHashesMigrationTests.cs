@@ -3,6 +3,7 @@
 
 using System;
 using System.Buffers;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -303,9 +304,7 @@ public class ReceiptTxHashesMigrationTests
 
         IColumnsDb<ReceiptsColumns> columns = chain.ReceiptsDb;
         SpanCountingDb blocks = new(columns.GetColumnDb(ReceiptsColumns.Blocks));
-        IColumnsDb<ReceiptsColumns> observed = Substitute.For<IColumnsDb<ReceiptsColumns>>();
-        observed.GetColumnDb(ReceiptsColumns.Blocks).Returns(blocks);
-        observed.GetColumnDb(ReceiptsColumns.Default).Returns(columns.GetColumnDb(ReceiptsColumns.Default));
+        IColumnsDb<ReceiptsColumns> observed = WithBlocksColumn(columns, blocks);
 
         TestLogger logger = new();
         await chain.RunMigration(new ReceiptConfig(), new OneLoggerLogManager(new(logger)), receiptsDb: observed);
@@ -394,9 +393,7 @@ public class ReceiptTxHashesMigrationTests
 
         IColumnsDb<ReceiptsColumns> columns = chain.ReceiptsDb;
         SpanCountingDb blocks = new(columns.GetColumnDb(ReceiptsColumns.Blocks)) { BlocksCompactions = true };
-        IColumnsDb<ReceiptsColumns> observed = Substitute.For<IColumnsDb<ReceiptsColumns>>();
-        observed.GetColumnDb(ReceiptsColumns.Blocks).Returns(blocks);
-        observed.GetColumnDb(ReceiptsColumns.Default).Returns(columns.GetColumnDb(ReceiptsColumns.Default));
+        IColumnsDb<ReceiptsColumns> observed = WithBlocksColumn(columns, blocks);
         using CancellationTokenSource stop = new();
 
         Task migration = chain.RunMigration(receiptsDb: observed, compactionBatchSize: 1, cancellationToken: stop.Token);
@@ -405,6 +402,34 @@ public class ReceiptTxHashesMigrationTests
         await migration.WaitAsync(TimeSpan.FromSeconds(30));
 
         Assert.That(chain.ReadPosition(), Is.EqualTo(2UL));
+    }
+
+    [TestCase(new ulong[] { 6 }, long.MaxValue, ExpectedResult = "[6, 7)")]
+    [TestCase(new ulong[] { 3, 9 }, long.MaxValue, ExpectedResult = "[3, 10)")]
+    [TestCase(new ulong[] { 3, 9 }, 1L, ExpectedResult = "[9, 10) [3, 4)")]
+    public async Task<string> Compacts_only_the_range_of_the_blocks_it_rewrote(ulong[] withoutTxHashes, long compactionBatchSize)
+    {
+        using Chain chain = new(12);
+        for (ulong number = 1; number <= 12; number++)
+        {
+            TxReceipt[] receipts = withoutTxHashes.Contains(number) ? chain.ReceiptsWithoutTxHashes(number) : chain.ReceiptsWithTxHashes(number);
+            chain.Store(number, CompactDecoder.Encode(receipts, RlpBehaviors.Storage));
+        }
+
+        IColumnsDb<ReceiptsColumns> columns = chain.ReceiptsDb;
+        SpanCountingDb blocks = new(columns.GetColumnDb(ReceiptsColumns.Blocks));
+
+        await chain.RunMigration(receiptsDb: WithBlocksColumn(columns, blocks), compactionBatchSize: compactionBatchSize);
+
+        return string.Join(' ', blocks.CompactedRanges);
+    }
+
+    private static IColumnsDb<ReceiptsColumns> WithBlocksColumn(IColumnsDb<ReceiptsColumns> columns, IDb blocks)
+    {
+        IColumnsDb<ReceiptsColumns> observed = Substitute.For<IColumnsDb<ReceiptsColumns>>();
+        observed.GetColumnDb(ReceiptsColumns.Blocks).Returns(blocks);
+        observed.GetColumnDb(ReceiptsColumns.Default).Returns(columns.GetColumnDb(ReceiptsColumns.Default));
+        return observed;
     }
 
     private sealed class Chain : System.IDisposable
@@ -532,17 +557,19 @@ public class ReceiptTxHashesMigrationTests
         public int ArrayReads { get; private set; }
         public int SpanWrites { get; private set; }
         public int ArrayWrites { get; private set; }
+        public List<string> CompactedRanges { get; } = [];
         public bool BlocksCompactions { get; init; }
         public TaskCompletionSource CompactionStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly ManualResetEventSlim _interrupted = new();
+        private readonly TaskCompletionSource _interrupted = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public void CompactRange(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive)
         {
+            CompactedRanges.Add($"[{BinaryPrimitives.ReadUInt64BigEndian(firstKeyInclusive)}, {BinaryPrimitives.ReadUInt64BigEndian(lastKeyExclusive)})");
             CompactionStarted.TrySetResult();
-            if (BlocksCompactions) _interrupted.Wait();
+            if (BlocksCompactions) _interrupted.Task.Wait();
         }
 
-        public void InterruptCompactions() => _interrupted.Set();
+        public void InterruptCompactions() => _interrupted.TrySetResult();
 
         bool IReadOnlyKeyValueStore.TryGet<TArg>(scoped ReadOnlySpan<byte> key, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg)
         {
