@@ -49,8 +49,8 @@ public class Filter : IJsonRpcParam
             }
 
             bool hasBlockHash = filter.TryGetProperty("blockHash"u8, out JsonElement blockHashElement);
-            bool hasFromBlock = filter.TryGetProperty("fromBlock"u8, out JsonElement fromBlockElement);
-            bool hasToBlock = filter.TryGetProperty("toBlock"u8, out JsonElement toBlockElement);
+            bool hasFromBlock = filter.TryGetProperty("fromBlock"u8, out JsonElement fromBlockElement) && fromBlockElement.ValueKind != JsonValueKind.Null;
+            bool hasToBlock = filter.TryGetProperty("toBlock"u8, out JsonElement toBlockElement) && toBlockElement.ValueKind != JsonValueKind.Null;
 
             if (hasBlockHash && blockHashElement.ValueKind != JsonValueKind.Null)
             {
@@ -64,10 +64,10 @@ public class Filter : IJsonRpcParam
             }
             else
             {
-                FromBlock = hasFromBlock && fromBlockElement.ValueKind != JsonValueKind.Null
+                FromBlock = hasFromBlock
                     ? BlockParameterConverter.GetBlockParameter(fromBlockElement.ToString())
                     : BlockParameter.Latest;
-                ToBlock = hasToBlock && toBlockElement.ValueKind != JsonValueKind.Null
+                ToBlock = hasToBlock
                     ? BlockParameterConverter.GetBlockParameter(toBlockElement.ToString())
                     : BlockParameter.Latest;
             }
@@ -77,9 +77,11 @@ public class Filter : IJsonRpcParam
                 Address = GetAddress(addressElement, options);
             }
 
-            if (filter.TryGetProperty("topics"u8, out JsonElement topicsElement) && topicsElement.ValueKind == JsonValueKind.Array)
+            if (filter.TryGetProperty("topics"u8, out JsonElement topicsElement) && topicsElement.ValueKind != JsonValueKind.Null)
             {
-                Topics = GetTopics(topicsElement, options);
+                Topics = topicsElement.ValueKind == JsonValueKind.Array
+                    ? GetTopics(topicsElement, options)
+                    : throw new SafePublicMessageFormatException("expected an array of topics");
             }
 
             if (filter.TryGetProperty("useIndex"u8, out JsonElement useIndex))

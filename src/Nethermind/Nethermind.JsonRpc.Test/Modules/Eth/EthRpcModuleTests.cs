@@ -1330,6 +1330,10 @@ public partial class EthRpcModuleTests
             """{"jsonrpc":"2.0","error":{"code":-32602,"message":"requested block range is in the future"},"id":67}""");
         yield return ("NumberFilter", "0", """{"jsonrpc":"2.0","error":{"code":-32602,"message":"invalid argument 0: expected a filter object"},"id":67}""");
         yield return ("ArrayFilter", "[]", """{"jsonrpc":"2.0","error":{"code":-32602,"message":"invalid argument 0: expected a filter object"},"id":67}""");
+        yield return (
+            "StringTopics",
+            """{"topics":"0x0000000000000000000000000000000000000000000000000000000000000001"}""",
+            """{"jsonrpc":"2.0","error":{"code":-32602,"message":"invalid argument 0: expected an array of topics"},"id":67}""");
     }
 
     [TestCaseSource(nameof(EthGetLogsCases))]
