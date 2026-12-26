@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.BeaconChain.P2P.SyncCommittee;
 using System.Net;
 using Autofac;
 using Autofac.Core;
@@ -13,6 +14,7 @@ using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
 using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
+using Nethermind.BeaconChain.ValidatorApi.SyncCommitteeDuties;
 using Nethermind.Config;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Storage;
@@ -204,22 +206,27 @@ public class BeaconChainPluginTests
     }
 
     [Test]
-    public void Plugin_wiring_shares_one_attestation_validator_and_subnet_set_between_gossip_the_orchestrator_and_the_validator_api()
+    public void Plugin_wiring_shares_one_validator_and_subnet_set_of_attestations_and_of_sync_committees_between_gossip_the_orchestrator_and_the_validator_api()
     {
+        Type[] shared = [typeof(SingleAttestationValidator), typeof(AttestationSubnets), typeof(SyncCommitteeValidator), typeof(SyncCommitteeSubnets)];
         List<(Type Consumer, Type Dependency, object? Instance)> resolved = [];
-        using IContainer container = BeaconChainTestContainer.BuildTrackingDependencies(BeaconChainTestContainer.Builder(), resolved, typeof(SingleAttestationValidator), typeof(AttestationSubnets));
+        using IContainer container = BeaconChainTestContainer.BuildTrackingDependencies(BeaconChainTestContainer.Builder(), resolved, shared);
 
         container.Resolve<IAttesterApi>();
         container.Resolve<IAggregatorApi>();
-        object validator = container.Resolve<SingleAttestationValidator>();
-        object subnets = container.Resolve<AttestationSubnets>();
+        container.Resolve<ISyncCommitteeApi>();
+        Dictionary<Type, object> instances = shared.ToDictionary(static type => type, container.Resolve);
 
-        Assert.That(resolved.Select(r => (r.Consumer, r.Dependency, ReferenceEquals(r.Instance, r.Dependency == typeof(AttestationSubnets) ? subnets : validator))), Is.EquivalentTo(new[]
+        Assert.That(resolved.Select(r => (r.Consumer, r.Dependency, ReferenceEquals(r.Instance, instances[r.Dependency]))), Is.EquivalentTo(new[]
         {
             (typeof(AttestationGossipHandler), typeof(SingleAttestationValidator), true),
+            (typeof(SyncCommitteeSubnets), typeof(SyncCommitteeValidator), true),
             (typeof(BeaconSyncOrchestrator), typeof(AttestationSubnets), true),
+            (typeof(BeaconSyncOrchestrator), typeof(SyncCommitteeSubnets), true),
             (typeof(AttesterApi), typeof(SingleAttestationValidator), true),
             (typeof(AggregatorApi), typeof(AttestationSubnets), true),
+            (typeof(SyncCommitteeApi), typeof(SyncCommitteeValidator), true),
+            (typeof(SyncCommitteeApi), typeof(SyncCommitteeSubnets), true),
         }));
     }
 
@@ -256,7 +263,9 @@ public class BeaconChainPluginTests
         }
 
         await step.Execute(CancellationToken.None);
-        if (enabled) await container.Resolve<AttesterDutyRunner>().StopAsync();
+        if (!enabled) return;
+        await container.Resolve<AttesterDutyRunner>().StopAsync();
+        await container.Resolve<SyncCommitteeDutyRunner>().StopAsync();
     }
 
     [Test]

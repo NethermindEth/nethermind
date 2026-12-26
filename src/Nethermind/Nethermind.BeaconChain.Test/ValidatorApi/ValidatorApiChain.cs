@@ -30,6 +30,7 @@ public static class ValidatorApiChain
     public static readonly Hash256 HeadRoot = Keccak.Compute("head");
     public static readonly Hash256 SiblingRoot = Keccak.Compute("sibling of the boundary block");
     public static readonly Hash256 OrphanRoot = Keccak.Compute("block off the finalized chain");
+    public static readonly Hash256 OptimisticRoot = Keccak.Compute("block whose payload is not verified yet");
     /// <summary>A block at the last slot before the epoch preceding the head epoch, off the head's chain, so the head epoch's shuffling differs on its chain.</summary>
     public static readonly Hash256 OtherShufflingRoot = Keccak.Compute("block of another shuffling");
 
@@ -42,13 +43,17 @@ public static class ValidatorApiChain
         Node(HeadSlot, HeadRoot, BoundaryRoot),
         Node(EpochStart - 5, OrphanRoot, null),
         Node(EpochStart - Presets.SlotsPerEpoch - 1, OtherShufflingRoot, Finalized.Root),
+        Node(HeadSlot, OptimisticRoot, BoundaryRoot) with { ExecutionStatus = ExecutionStatus.Optimistic },
     ];
 
-    public static async Task<MessageValidity> Deliver(ValidatorNode node, ulong subnet, SingleAttestation attestation)
+    public static Task<MessageValidity> Deliver(ValidatorNode node, ulong subnet, SingleAttestation attestation) =>
+        Deliver(node, GossipTopics.BeaconAttestationTopicNames[subnet], SingleAttestation.Encode(attestation));
+
+    public static async Task<MessageValidity> Deliver(ValidatorNode node, string topicName, byte[] message)
     {
         TaskCompletionSource<MessageValidity> given = new(TaskCreationOptions.RunContinuationsAsynchronously);
         GossipVerdict verdict = new(given.TrySetResult, null);
-        MessageValidity checkedNow = node.Gossip.Handle(GossipTopics.BeaconAttestationTopicNames[subnet], gloasTopic: false, Snappy.CompressToArray(SingleAttestation.Encode(attestation)), verdict);
+        MessageValidity checkedNow = node.Gossip.Handle(topicName, gloasTopic: false, Snappy.CompressToArray(message), verdict);
         if (!verdict.IsHandedOff) verdict.Complete(checkedNow);
         return await given.Task;
     }
@@ -64,16 +69,17 @@ public static class ValidatorApiChain
             state.BlockRoots![(int)(past % Presets.SlotsPerHistoricalRoot)] = BlockRootAt(past);
         state.ProposerLookahead = [.. Enumerable.Range(0, (int)Presets.ProposerLookaheadSlots).Select(static slotOffset => (ulong)(ValidatorCount - 1 - slotOffset))];
         state.CurrentJustifiedCheckpoint = new Checkpoint { Epoch = Finalized.Epoch, Root = Finalized.Root };
-        state.CurrentSyncCommittee = Committee(static position => position % 3);
-        state.NextSyncCommittee = Committee(static position => 3 + position % 2);
+        state.CurrentSyncCommittee = Committee(validators, static position => position % 3);
+        state.NextSyncCommittee = Committee(validators, static position => 3 + position % 2);
         return state;
-
-        SyncCommittee Committee(Func<int, int> member) => new()
-        {
-            Pubkeys = [.. Enumerable.Range(0, Presets.SyncCommitteeSize).Select(position => validators[member(position)].Pubkey)],
-            AggregatePubkey = GloasTestFixtures.Pubkey(0x60),
-        };
     }
+
+    /// <summary>A sync committee whose position <c>p</c> is held by <c>validators[member(p)]</c>.</summary>
+    public static SyncCommittee Committee(Validator[] validators, Func<int, int> member) => new()
+    {
+        Pubkeys = [.. Enumerable.Range(0, Presets.SyncCommitteeSize).Select(position => validators[member(position)].Pubkey)],
+        AggregatePubkey = GloasTestFixtures.Pubkey(0x60),
+    };
 
     public static Hash256 BlockRootAt(ulong slot) => slot >= EpochStart ? BoundaryRoot : slot == EpochStart - 1 ? ParentRoot : Keccak.Compute(slot.ToString());
 

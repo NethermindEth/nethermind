@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.BeaconChain.P2P.SyncCommittee;
 using System.Net;
 using System.Runtime.CompilerServices;
 using Nethermind.BeaconChain.Attestations;
@@ -143,6 +144,7 @@ internal static class BeaconTestServices
         discovery ??= new BeaconDiscovery(config, spec, store, new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), Timestamper.Default, logManager);
         columnPool ??= CreateDataColumnSidecarPool();
         headSnapshots ??= new HeadSnapshotHolder();
+        LocalMetadataSource metadata = new();
         return new(config, spec, store, importerFactory, engine, peerManager, rangeSync, slotClock, gossipRouter, gossipRouter.Seen(), statusHolder, logManager,
             p2p ?? Substitute.For<IBeaconP2P>(),
             discovery,
@@ -152,7 +154,8 @@ internal static class BeaconTestServices
             headSnapshots,
             columnBackfill ?? new ColumnBackfill(store, columnPool, rangeSync, peerManager, slotClock, spec, statusHolder, new DiscoveryNodeCustodySource(discovery), logManager),
             new ForkChoiceSnapshotHolder(),
-            new AttestationSubnets(spec, gossipRouter, new LocalMetadataSource(), discovery, headSnapshots, new CommitteeCacheLru(), logManager));
+            new AttestationSubnets(spec, gossipRouter, metadata, discovery, headSnapshots, new CommitteeCacheLru(), logManager),
+            new SyncCommitteeSubnets(gossipRouter, new SyncCommitteeValidator(spec, slotClock, headSnapshots, new SyncCommitteePool(slotClock)), metadata, discovery, logManager));
     }
 }
 

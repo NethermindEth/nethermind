@@ -60,13 +60,13 @@ public enum GossipDropReason
     /// <summary>A payload attestation from a peer that sent a vote for its slot that fork choice rejected.</summary>
     PayloadAttestationPeerRejected,
 
-    /// <summary>An attestation whose signature does not verify.</summary>
+    /// <summary>A vote whose signature does not verify.</summary>
     InvalidSignature,
 
     /// <summary>A vote the published head cannot check, as before its state is captured or for an epoch outside its shuffling lookahead.</summary>
     Unverifiable,
 
-    /// <summary>An attestation on a subnet this node has not joined.</summary>
+    /// <summary>A message on a topic joined on demand that this node has not joined.</summary>
     UnjoinedSubnet,
 
     /// <summary>An attester slashing, or a block that contains one, while EIP-8560 disables them.</summary>
@@ -81,7 +81,8 @@ public enum GossipDropReason
 /// Each message is bounded and snappy-decompressed within its type's size, suppressed as a duplicate by its message id, then decoded
 /// and checked by its topic's <see cref="IGossipMessageHandler{T}"/>. A block or aggregate for the next slot that arrives early is ignored at once and raised for the consumer to hold until its slot starts.
 /// An attestation on a joined <c>beacon_attestation_{subnet_id}</c> subnet is the exception: <see cref="AttestationGossipHandler"/>
-/// checks every rule against the published head here, so it is accepted or refused before <see cref="IGossipConsumer.OnAcceptedAttestation"/>.
+/// checks every rule against the published head here, so it is accepted or refused before <see cref="IGossipConsumer.OnAcceptedAttestation"/>. So is a
+/// message on a topic joined with its own <see cref="IGossipMessageHandler{T}"/>, which consumes it.
 /// </remarks>
 /// <param name="attestations">Checks every <c>beacon_attestation_{subnet_id}</c> rule of an attestation on a joined subnet, so it is accepted or refused here.</param>
 /// <param name="seen">The messages the import pipeline verified, which later copies are ignored against.</param>
@@ -120,6 +121,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
     // Apart from _seenMessages, so a flood of cheap distinct votes cannot evict the message ids of the other topics.
     private readonly LruKeyCache<ValueHash256> _seenPayloadAttestationMessages = new(SeenCacheSize, "beacon gossip seen payload attestation messages");
     private readonly LruKeyCache<ValueHash256> _seenAttestationMessages = new(SeenCacheSize, "beacon gossip seen attestation messages");
+    private readonly LruKeyCache<ValueHash256> _seenHandledMessages = new(SeenCacheSize, "beacon gossip seen messages of topics with a handler");
     private readonly long[] _dropCounts = new long[Enum.GetValues<GossipDropReason>().Length];
     private readonly Lock _subscriptionLock = new();
     private readonly Dictionary<ForkDigest, List<ITopic>> _subscriptions = [];
@@ -129,6 +131,11 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
 
     // The names of the topics to join on demand; written under _subscriptionLock, read on the network thread.
     private readonly ConcurrentDictionary<string, byte> _joinedNames = new();
+
+    // What handles each topic joined with a handler, by name; written under _subscriptionLock, read on the network thread.
+    private readonly ConcurrentDictionary<string, TopicHandler> _topicHandlers = new();
+
+    private delegate MessageValidity TopicHandler(ReadOnlySpan<byte> message, GossipVerdict verdict, PeerId? source);
 
     private readonly ByteBudget _unseenBlockEnvelopes = new(UnseenBlockEnvelopeBytes, UnseenBlockEnvelopeCount);
     private readonly ByteBudget _earlyMessages = new(MaxEarlyBytes, MaxEarlyMessages);
@@ -141,6 +148,8 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
         {
             if (_subscriptions.ContainsKey(forkDigest))
             {
+                // Completes the joins of an earlier call that threw.
+                JoinKnownTopics(forkDigest);
                 return;
             }
 
@@ -157,12 +166,8 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
             _subscriptions[forkDigest] = subscriptions;
             if (fork != BeaconFork.Gloas)
             {
-                Dictionary<string, ITopic> joinedTopics = [];
-                _joinedTopics[forkDigest] = joinedTopics;
-                foreach ((string name, _) in _joinedNames)
-                {
-                    JoinTopic(forkDigest, joinedTopics, name);
-                }
+                _joinedTopics[forkDigest] = [];
+                JoinKnownTopics(forkDigest);
             }
 
             if (_logger.IsInfo) _logger.Info($"Subscribed beacon gossip topics for fork digest 0x{forkDigest}");
@@ -213,10 +218,22 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
     }
 
     /// <inheritdoc/>
+    public void JoinTopic<T>(string name, IGossipMessageHandler<T> handler) where T : class
+    {
+        lock (_subscriptionLock)
+        {
+            // Before the topic is subscribed, so its first message finds the handler.
+            _topicHandlers[name] = (message, verdict, source) => Handle(name, message, verdict, handler, source, _seenHandledMessages);
+            JoinTopic(name);
+        }
+    }
+
+    /// <inheritdoc/>
     public void LeaveTopic(string name)
     {
         lock (_subscriptionLock)
         {
+            _topicHandlers.TryRemove(name, out _);
             _joinedNames.TryRemove(name, out _);
             foreach (Dictionary<string, ITopic> topics in _joinedTopics.Values)
             {
@@ -225,6 +242,16 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
                 // After the unsubscribe, so the next call tries again when it threw.
                 topics.Remove(name);
             }
+        }
+    }
+
+    // Callers hold _subscriptionLock.
+    private void JoinKnownTopics(ForkDigest forkDigest)
+    {
+        if (!_joinedTopics.TryGetValue(forkDigest, out Dictionary<string, ITopic>? topics)) return;
+        foreach ((string name, _) in _joinedNames)
+        {
+            JoinTopic(forkDigest, topics, name);
         }
     }
 
@@ -260,7 +287,8 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
         GossipTopics.ExecutionPayload => Handle(name, message, verdict, envelopes, source),
         GossipTopics.PayloadAttestationMessage => HandlePayloadAttestationMessage(message, verdict, source),
         _ when GossipTopics.TryParseBeaconAttestationTopicName(name, out ulong subnet) && subnet < GossipTopics.AttestationSubnetCount => HandleAttestation(subnet, gloasTopic, message, verdict),
-        _ => throw new ArgumentOutOfRangeException(nameof(name), name, "Unknown gossip topic name"),
+        _ when !gloasTopic && _topicHandlers.TryGetValue(name, out TopicHandler? handler) => handler(message, verdict, source),
+        _ => Drop(name, GossipDropReason.UnjoinedSubnet, MessageValidity.Ignored),
     };
 
     /// <inheritdoc cref="ExecutionPayloadEnvelopeGossipHandler"/>

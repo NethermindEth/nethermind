@@ -312,18 +312,10 @@ public partial class GossipValidationTests
 
     private static bool Routes(GossipRouter router, string topicName)
     {
-        // Attestations are routed, but their vectors are not driven.
-        if (GossipTopics.TryParseBeaconAttestationTopicName(topicName, out _)) return false;
-
-        try
-        {
-            router.Handle(topicName, gloasTopic: false, []);
-            return true;
-        }
-        catch (ArgumentOutOfRangeException)
-        {
-            return false;
-        }
+        // A topic the router has no arm for is one nobody joined, as are the attestation and sync committee topics, whose vectors are not driven.
+        long unjoined = router.GetDropCount(GossipDropReason.UnjoinedSubnet);
+        router.Handle(topicName, gloasTopic: false, []);
+        return router.GetDropCount(GossipDropReason.UnjoinedSubnet) == unjoined;
     }
 
     // The handler for the Gloas envelope topic is named after the envelope, not the topic.

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.BeaconChain.P2P.SyncCommittee;
 using System.Buffers.Binary;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
@@ -78,6 +79,7 @@ public sealed class BeaconDiscovery(
 
     private BeaconNodeRecordProvider? _localEnr;
     private Attnets _localAttnets = Attnets.None;
+    private Syncnets _localSyncnets = Syncnets.None;
     private CryptoRandom? _cryptoRandom;
     private PrivateKey? _nodeKey;
     private IContainer? _discv5Services;
@@ -327,6 +329,27 @@ public sealed class BeaconDiscovery(
         // EIP-778: persist before publication so a restart cannot reuse a sequence peers may already hold.
         PersistEnrSequence(LocalNodeRecord.EnrSequence + 1);
         if (_localEnr!.UpdateAttnets(_localAttnets) && _logger.IsDebug) _logger.Debug($"Updated beacon chain ENR attnets, sequence {LocalNodeRecord.EnrSequence}");
+    }
+
+    /// <summary>Republishes the ENR with <paramref name="syncnets"/> under its <c>syncnets</c> entry, with a bumped sequence number when it changed.</summary>
+    /// <remarks>
+    /// altair/p2p-interface.md: the entry mirrors <c>MetaData.syncnets</c>. Before <see cref="Start"/> there is no record to update; the record
+    /// carries the latest <paramref name="syncnets"/> once it is built.
+    /// </remarks>
+    public void UpdateLocalSyncnets(Syncnets syncnets)
+    {
+        lock (_enrLock)
+        {
+            _localSyncnets = syncnets;
+            if (_localEnr is not null) PublishLocalSyncnets();
+        }
+    }
+
+    private void PublishLocalSyncnets()
+    {
+        // EIP-778: persist before publication so a restart cannot reuse a sequence peers may already hold.
+        PersistEnrSequence(LocalNodeRecord.EnrSequence + 1);
+        if (_localEnr!.UpdateSyncnets(_localSyncnets) && _logger.IsDebug) _logger.Debug($"Updated beacon chain ENR syncnets, sequence {LocalNodeRecord.EnrSequence}");
     }
 
     public async Task Stop()
@@ -786,6 +809,7 @@ public sealed class BeaconDiscovery(
         {
             _localEnr = localEnr;
             if (!_localAttnets.IsEmpty) PublishLocalAttnets();
+            if (!_localSyncnets.IsEmpty) PublishLocalSyncnets();
         }
 
         _adapter = discv5Services.Resolve<IKademliaAdapter>();

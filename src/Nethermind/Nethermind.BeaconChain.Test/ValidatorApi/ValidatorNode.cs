@@ -5,6 +5,7 @@ using Autofac;
 using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.ForkChoice;
+using Nethermind.BeaconChain.P2P.SyncCommittee;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.P2P.Gossip;
@@ -49,6 +50,10 @@ public sealed class ValidatorNode : IDisposable, IBeaconP2P
     public List<(string Topic, byte[] Message)> Published { get; } = [];
     /// <summary>Whether a publication fails as one with no peers on its topic does.</summary>
     public bool PublishFails { get; set; }
+    /// <summary>Run once by the next publication before it is made, as a call overlapping it would.</summary>
+    public Action? BeforeNextPublish { get; set; }
+    /// <summary>The topic string whose topic cannot be got, if any.</summary>
+    public string? FailingTopic { get; set; }
     /// <summary>The gossip topics asked for so far, by topic string.</summary>
     internal Dictionary<string, GossipDigestWindowTests.RecordingTopic> Topics { get; } = [];
     public BeaconChainSpec Spec => _container.Resolve<BeaconChainSpec>();
@@ -60,6 +65,8 @@ public sealed class ValidatorNode : IDisposable, IBeaconP2P
     public GossipConsumerStub GossipConsumer { get; } = new();
     public AttestationPool Pool => _container.Resolve<AttestationPool>();
     public AttestationSubnets Subnets => _container.Resolve<AttestationSubnets>();
+    public SyncCommitteePool SyncPool => _container.Resolve<SyncCommitteePool>();
+    public SyncCommitteeSubnets SyncSubnets => _container.Resolve<SyncCommitteeSubnets>();
     public LocalMetadataSource Metadata => _container.Resolve<LocalMetadataSource>();
     public BeaconDiscovery Discovery => _container.Resolve<BeaconDiscovery>();
     public BeaconChainStore Store => _container.Resolve<BeaconChainStore>();
@@ -71,12 +78,18 @@ public sealed class ValidatorNode : IDisposable, IBeaconP2P
 
     void IBeaconP2P.Publish(string topicId, byte[] data)
     {
+        Action? beforePublish = BeforeNextPublish;
+        BeforeNextPublish = null;
+        beforePublish?.Invoke();
         if (PublishFails) throw new InvalidOperationException("no peers on the topic");
         Published.Add((topicId, data));
     }
 
-    ITopic IBeaconP2P.GetTopic(string topicId) =>
-        Topics.TryGetValue(topicId, out GossipDigestWindowTests.RecordingTopic? topic) ? topic : Topics[topicId] = new GossipDigestWindowTests.RecordingTopic();
+    ITopic IBeaconP2P.GetTopic(string topicId)
+    {
+        if (topicId == FailingTopic) throw new InvalidOperationException("the topic cannot be got");
+        return Topics.TryGetValue(topicId, out GossipDigestWindowTests.RecordingTopic? topic) ? topic : Topics[topicId] = new GossipDigestWindowTests.RecordingTopic();
+    }
 
     public void Dispose() => _container.Dispose();
 }

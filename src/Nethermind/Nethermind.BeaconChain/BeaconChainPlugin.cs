@@ -11,6 +11,7 @@ using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.Diagnostics;
 using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;
+using Nethermind.BeaconChain.P2P.SyncCommittee;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.P2P.Gossip;
@@ -126,6 +127,9 @@ public class BeaconChainModule : Module
             .AddSingleton<AttestationPool>()
             .AddSingleton<SingleAttestationValidator>()
             .AddSingleton<AttestationSubnets>()
+            .AddSingleton<SyncCommitteePool>()
+            .AddSingleton<SyncCommitteeValidator>()
+            .AddSingleton<SyncCommitteeSubnets>()
             .AddSingleton<GossipMessageValidator>()
             .AddSingleton<ColumnGossipRouter>()
             .AddSingleton<BeaconPeerManager>()
@@ -146,6 +150,7 @@ public class BeaconChainModule : Module
             .AddSingleton<Attester>()
             .AddSingleton<Aggregator>()
             .AddSingleton<AttesterDutyRunner>()
+            .AddSingleton<SyncCommitteeDutyRunner>()
             .AddStep(typeof(StartValidatorClient))
             .AddSingleton<FailedBlockRoots>()
             .AddSingleton<IBlockImporterFactory, BlockImporterFactory>()
