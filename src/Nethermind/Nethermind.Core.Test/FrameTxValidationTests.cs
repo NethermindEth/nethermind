@@ -318,29 +318,36 @@ public class FrameTxValidationTests
         static TxFrame At(FrameMode mode, FrameFlags flags, Address? target, ulong gas) =>
             new(mode, flags, target, gas, UInt256.Zero, default);
 
+        static TxFrame DeployAt(ulong gas) =>
+            new(FrameMode.Default, FrameFlags.None, Eip7997Constants.FactoryAddress, gas, UInt256.Zero, FrameTxTestFrames.DeployData);
+
         Address sponsor = TestItem.AddressC;
 
         // All three agree: a recognized prefix, its approving frame, and its priced length.
         yield return Walk("SelfRelay_AllThreeAgree",
             [At(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 1), At(FrameMode.Sender, FrameFlags.None, TestItem.AddressB, 2)],
             true, null, 1);
-        yield return Walk("CanonicalPaymasterBehindADeploy_AllThreeAgree",
-            [ExpiryFrame(1), At(FrameMode.Default, FrameFlags.None, TestItem.AddressD, 2), At(FrameMode.Verify, FrameFlags.ApproveExecution, null, 4),
-             At(FrameMode.Verify, FrameFlags.ApprovePayment, sponsor, 8), At(FrameMode.Sender, FrameFlags.None, TestItem.AddressB, 16)],
-            true, sponsor, 15);
+        yield return Walk("CanonicalPaymasterBehindAnExpiry_AllThreeAgree",
+            [ExpiryFrame(1), At(FrameMode.Verify, FrameFlags.ApproveExecution, null, 2),
+             At(FrameMode.Verify, FrameFlags.ApprovePayment, sponsor, 4), At(FrameMode.Sender, FrameFlags.None, TestItem.AddressB, 8)],
+            true, sponsor, 7);
 
         // No frame may approve payment at all, so there is no boundary for a trailing VERIFY frame to sit behind.
         yield return Walk("NoApprovingFrame_NoBoundaryToSitBehind",
             [At(FrameMode.Verify, FrameFlags.ApproveExecution, null, 1), At(FrameMode.Sender, FrameFlags.None, TestItem.AddressB, 2)],
             false, null, 3);
         yield return Walk("LoneDeployFrame_NoBoundaryToSitBehind",
-            [At(FrameMode.Default, FrameFlags.None, TestItem.AddressD, 1)],
+            [DeployAt(1)],
             false, null, 1);
 
         // An extra leading VERIFY frame: the boundary and the payer still agree, the grammar no longer matches.
         yield return Walk("ExtraLeadingVerifyFrame_GrammarAloneDiverges",
             [At(FrameMode.Verify, FrameFlags.None, TestItem.AddressD, 1), At(FrameMode.Verify, FrameFlags.ApprovePayment, sponsor, 2), At(FrameMode.Sender, FrameFlags.None, TestItem.AddressB, 4)],
             true, sponsor, 7);
+        yield return Walk("PaymasterBehindADeploy_GrammarAloneDiverges",
+            [ExpiryFrame(1), DeployAt(2), At(FrameMode.Verify, FrameFlags.ApproveExecution, null, 4),
+             At(FrameMode.Verify, FrameFlags.ApprovePayment, sponsor, 8), At(FrameMode.Sender, FrameFlags.None, TestItem.AddressB, 16)],
+            true, sponsor, 31);
         yield return Walk("CheckBetweenOnlyVerifyAndPay_GrammarAloneDiverges",
             [At(FrameMode.Verify, FrameFlags.ApproveExecution, null, 1), At(FrameMode.Verify, FrameFlags.None, TestItem.AddressD, 2),
              At(FrameMode.Verify, FrameFlags.ApprovePayment, sponsor, 4), At(FrameMode.Sender, FrameFlags.None, TestItem.AddressB, 8)],
@@ -354,7 +361,7 @@ public class FrameTxValidationTests
             [At(FrameMode.Sender, FrameFlags.None, TestItem.AddressB, 1), At(FrameMode.Verify, FrameFlags.ApprovePayment, sponsor, 2)],
             true, null, 3);
         yield return Walk("ApprovingDefaultBehindADeploy_OnlyTheBoundaryWalkFindsIt",
-            [At(FrameMode.Default, FrameFlags.None, TestItem.AddressD, 1), At(FrameMode.Default, FrameFlags.ApproveExecutionAndPayment, null, 2),
+            [DeployAt(1), At(FrameMode.Default, FrameFlags.ApproveExecutionAndPayment, null, 2),
              At(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 4)],
             true, null, 7);
     }
@@ -396,6 +403,8 @@ public class FrameTxValidationTests
         new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 100_000, UInt256.Zero, default);
 
     private static TxFrame DefaultModeFrame() => Frame();
+
+    private static TxFrame DeployFrame() => Frame(target: Eip7997Constants.FactoryAddress, data: FrameTxTestFrames.DeployData);
 
     private static TxFrame[] DefaultModeFrames(int count)
     {
@@ -451,14 +460,14 @@ public class FrameTxValidationTests
             [ExpiryFrame(), SelfVerifyFrame()], 130_000);
 
         yield return Work("DeployThenSelfVerify_CountsBoth",
-            [DefaultModeFrame(), SelfVerifyFrame()], 150_000);
+            [DeployFrame(), SelfVerifyFrame(), Frame(FrameMode.Sender, gasLimit: 900_000)], 150_000);
 
         yield return Work("OnlyVerifyThenPay_CountsBothPrefixFrames",
             [OnlyVerifyFrame(), PayFrame(), Frame(FrameMode.Sender, target: TestItem.AddressC, gasLimit: 900_000)],
             70_000);
 
-        yield return Work("DeployThenOnlyVerifyThenPay_CountsAllThree",
-            [DefaultModeFrame(), OnlyVerifyFrame(), PayFrame()], 120_000);
+        yield return Work("DeployThenOnlyVerifyThenPay_ChargesTheWholeList",
+            [DeployFrame(), OnlyVerifyFrame(), PayFrame(), Frame(FrameMode.Sender, gasLimit: 900_000)], 1_020_000);
 
         yield return Work("ProofFramesCountAgainstTheBudget",
             [ProofFrame(gasLimit: 3_100), ProofFrame(gasLimit: 7_000), SelfVerifyFrame()],
@@ -504,7 +513,7 @@ public class FrameTxValidationTests
             [ExpiryFrame(), RecentRootFrame(), OnlyVerifyFrame(), PayFrame(), Frame(FrameMode.Sender, gasLimit: 900_000)], 120_000);
 
         yield return Work("RecentRootThenDeployThenSelfVerify_CountsAllThree",
-            [RecentRootFrame(), DefaultModeFrame(), SelfVerifyFrame()], 170_000);
+            [RecentRootFrame(), DeployFrame(), SelfVerifyFrame(), Frame(FrameMode.Sender, gasLimit: 900_000)], 170_000);
 
         yield return Work("RecentRootAheadOfTheExpiryFrame_ChargesTheWholeList",
             [RecentRootFrame(), ExpiryFrame(), SelfVerifyFrame(), Frame(gasLimit: 900_000)], 1_050_000);

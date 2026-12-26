@@ -6502,6 +6502,103 @@ namespace Nethermind.TxPool.Test
             Assert.That(_txPool.GetPendingTransactionsCount(), Is.Zero);
         }
 
+        [Test]
+        public void Keyed_account_deploying_itself_within_the_verify_limits_is_admitted()
+        {
+            using FrameTxPrefixSimulator simulator = CreatePoolWithKeyedSelfDeploy(new byte[Eip7997Constants.SaltLength], Eip7997Constants.FactoryCode.ToArray(), out Transaction tx);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(FrameTxValidation.ValidationWorkGas(tx), Is.EqualTo(Eip8141Constants.MaxVerifyGas));
+                Assert.That(FrameTxValidation.ValidationWorkStateGas(tx), Is.EqualTo(500_000));
+                Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            }
+        }
+
+        [Test]
+        public void Keyed_account_deploying_itself_with_a_salt_deriving_another_address_is_rejected()
+        {
+            byte[] otherSalt = new byte[Eip7997Constants.SaltLength];
+            otherSalt[^1] = 1;
+            using FrameTxPrefixSimulator simulator = CreatePoolWithKeyedSelfDeploy(otherSalt, Eip7997Constants.FactoryCode.ToArray(), out Transaction tx);
+
+            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.FrameTxUnrecognizedPrefix));
+        }
+
+        [Test]
+        public void Keyed_account_deploying_itself_through_a_factory_address_holding_other_code_is_rejected()
+        {
+            byte[] otherFactoryCode = [.. Eip7997Constants.FactoryCode.Span, (byte)Instruction.STOP];
+            using FrameTxPrefixSimulator simulator = CreatePoolWithKeyedSelfDeploy(new byte[Eip7997Constants.SaltLength], otherFactoryCode, out Transaction tx);
+
+            AcceptTxResult result = _txPool.SubmitTx(tx, TxHandlingOptions.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result, Is.EqualTo(AcceptTxResult.FrameSimulationFailed));
+                Assert.That(result.ToString(), Does.Contain("does not hold the EIP-7997 factory code"));
+            }
+        }
+
+        /// <summary>Creates a pool whose head state holds <paramref name="factoryCode"/> at the EIP-7997 factory address and
+        /// signs <paramref name="tx"/> from the keyed account the factory deploys under a zero salt, with a deploy frame
+        /// carrying <paramref name="deploySalt"/>.</summary>
+        private FrameTxPrefixSimulator CreatePoolWithKeyedSelfDeploy(byte[] deploySalt, byte[] factoryCode, out Transaction tx)
+        {
+            ISpecProvider specProvider = new TestSpecProvider(new OverridableReleaseSpec(Eip8141Prototype.Instance) { IsEip7851Enabled = true });
+            IReleaseSpec spec = specProvider.GenesisSpec;
+            PrivateKey owner = TestItem.PrivateKeys[12];
+            byte[] key = new byte[Eip8141Constants.MinAccountKeyLength];
+            owner.Address.Bytes.CopyTo(key.AsSpan(key.Length - Address.Size));
+            byte[] record = new byte[2 * Hash256.Size];
+            Eip8141Constants.Secp256k1VerifierAddress.Bytes.CopyTo(record.AsSpan());
+            record[Address.Size] = (byte)key.Length;
+            key.CopyTo(record, Address.Size + 1);
+            byte[] initCode = Prepare.EvmCode
+                .PushData(record[..Hash256.Size]).PushData(Eip8141Constants.KeySlot.ToBigEndian()).Op(Instruction.SSTORE)
+                .PushData(record[Hash256.Size..]).PushData((Eip8141Constants.KeySlot + 1).ToBigEndian()).Op(Instruction.SSTORE)
+                .SETSELFDELEGATE(Eip8141Constants.DefaultAccountAddress).Done;
+            Address sender = ContractAddress.From(Eip7997Constants.FactoryAddress, new byte[Eip7997Constants.SaltLength], initCode);
+
+            IWorldState state = TestWorldStateFactory.CreateForTest();
+            BlockHeader stateHead = WithCode(state, spec, IWorldState.PreGenesis, Eip7997Constants.FactoryAddress, factoryCode);
+            using (state.BeginScope(stateHead))
+            {
+                state.CreateAccount(sender, 1.Ether);
+                state.Commit(spec);
+                state.CommitTree(1);
+                stateHead = Build.A.BlockHeader.WithNumber(1).WithStateRoot(state.StateRoot).TestObject;
+            }
+
+            FrameTxPrefixSimulator simulator = EvmFrameTxPrefixSimulator(state, specProvider, () => stateHead);
+            _txPool = CreatePool(new TxPoolConfig(), specProvider, frameTxPrefixSimulator: simulator);
+            EnsureSenderBalance(sender, 1.Ether);
+            _stateProvider.InsertCode(factoryCode, Eip7997Constants.FactoryAddress);
+
+            const ulong deployGas = 60_000;
+            tx = new()
+            {
+                Type = TxType.FrameTx,
+                ChainId = _specProvider.ChainId,
+                SenderAddress = sender,
+                Frames =
+                [
+                    FrameTxTestFrames.Secp256k1Proof(owner.Address),
+                    new TxFrame(FrameMode.Default, FrameFlags.None, Eip7997Constants.FactoryAddress, executionGasLimit: deployGas,
+                        stateGasLimit: 500_000, UInt256.Zero, deploySalt.Concat(initCode).ToArray()),
+                    new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null,
+                        gasLimit: Eip8141Constants.MaxVerifyGas - deployGas - FrameTxTestFrames.Secp256k1ProofGas, UInt256.Zero, Array.Empty<byte>()),
+                ],
+                GasLimit = 1_000_000,
+                GasPrice = 1.GWei,
+                DecodedMaxFeePerGas = 1.GWei,
+                MaxFee = 1_000_000 * 1.GWei,
+            };
+            FrameTxTestFrames.SignSecp256k1(tx, owner);
+            tx.Hash = tx.CalculateHash();
+            return simulator;
+        }
+
         private static ISpecProvider Eip8151And8298SpecProvider() =>
             new TestSpecProvider(new OverridableReleaseSpec(Eip8141Prototype.Instance) { IsEip8151Enabled = true, IsEip8298Enabled = true });
 

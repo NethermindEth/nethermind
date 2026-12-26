@@ -740,6 +740,8 @@ namespace Nethermind.TxPool
         /// it and would collect the whole expiring population — the sweep this index exists to avoid. Its
         /// predeployed code never changes, so the entry has no true positives, and the deadline it stands for
         /// is swept by <see cref="RemoveExpiredFrameTransactions"/> instead.
+        /// The EIP-7997 factory is left out for the same reason: its code never changes, and the simulation checks its
+        /// code hash on every revalidation.
         /// The prefix paymaster is indexed as well, so a head that changes its code reapplies the non-canonical
         /// paymaster cap even when no payer was resolved.
         /// Two kinds of dependency sit outside the set (EIP8141-GAP): helper contracts an opaque prefix reaches
