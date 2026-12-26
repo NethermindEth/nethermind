@@ -16,8 +16,8 @@ consensus and execution data come from P2P peers, never an upstream JSON-RPC end
 For a VPS, use the [Docker Compose deployment](Deployment/README.md).
 It includes a persistent light client, Prometheus and provisioned Grafana
 dashboards. RPC and dashboards bind to the host's loopback interface; only
-P2P ports are public. The image has its own release version:
-`nethermindeth/nethermind:light-client-1.0.1`.
+P2P ports are public. The image is released with Nethermind and shares its
+version: `nethermind/light-client:<version>`, or `latest` for the newest release.
 
 Install the SDK selected by the repository's `global.json`, then run from the
 repository root:
