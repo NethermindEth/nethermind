@@ -111,9 +111,9 @@ public sealed class EraImporter(
         await KnownHeaders.EnsureHeaderlessHeightsLinkToKnownHeaders(blockTree, from, to,
             async number =>
             {
-                (Block? block, ArrayPoolList<byte>? body, TxReceipt[]? _, UInt256? totalDifficulty) = await eraStore.FindEncodedBlockAndReceipts(number, cancellation: cancellation);
+                (Block? block, ArrayPoolList<byte>? body, TxReceipt[]? _, UInt256? _) = await eraStore.FindEncodedBlockAndReceipts(number, cancellation: cancellation);
                 body?.Dispose();
-                return (block, totalDifficulty);
+                return block;
             },
             cancellation);
 
@@ -154,6 +154,7 @@ public sealed class EraImporter(
             }
 
             await Task.WhenAll(workers);
+            RecordMissingTotalDifficulties(firstPartitionStart, blockNumber, cancellation);
         }
 
         // Sequential near-head import
@@ -167,7 +168,7 @@ public sealed class EraImporter(
             if (_logger.IsTrace) _logger.Trace($"Importing EraE block {number}");
             cancellation.ThrowIfCancellationRequested();
 
-            (Block? block, ArrayPoolList<byte>? body, TxReceipt[]? receipts, UInt256? totalDifficulty) = await eraStore.FindEncodedBlockAndReceipts(number, cancellation: cancellation);
+            (Block? block, ArrayPoolList<byte>? body, TxReceipt[]? receipts, UInt256? _) = await eraStore.FindEncodedBlockAndReceipts(number, cancellation: cancellation);
             using ArrayPoolList<byte>? _ = body;
 
             if (block is null)
@@ -181,7 +182,7 @@ public sealed class EraImporter(
             if (block.IsBodyMissing)
                 throw new EraImportException($"Block {number} body is missing — archive may be corrupted.");
 
-            KnownHeaders.EnsureMatch(blockTree, block, totalDifficulty);
+            KnownHeaders.EnsureMatch(blockTree, block);
 
             if (suggestFromBlock <= block.Number)
             {
@@ -191,7 +192,7 @@ public sealed class EraImporter(
             }
             else
             {
-                InsertBlockAndReceipts(block, body!.AsSpan(), receipts, totalDifficulty, to);
+                InsertBlockAndReceipts(block, body!.AsSpan(), receipts, to);
             }
 
             progress.Update(Interlocked.Increment(ref blocksProcessed));
@@ -199,38 +200,55 @@ public sealed class EraImporter(
     }
 
     /// <param name="body">The encoded body of <paramref name="block"/>, stored as it is.</param>
-    /// <param name="totalDifficulty">The total difficulty the archive records for <paramref name="block"/>, if any.</param>
-    private void InsertBlockAndReceipts(Block block, ReadOnlySpan<byte> body, TxReceipt[] receipts, UInt256? totalDifficulty, ulong lastBlockNumber)
+    /// <remarks>
+    /// The total difficulty comes from the known headers and stays unrecorded when they do not give it. The archive's own value
+    /// is not used: the public mainnet archive stores wrong ones from epoch 591 to the merge.
+    /// </remarks>
+    private void InsertBlockAndReceipts(Block block, ReadOnlySpan<byte> body, TxReceipt[] receipts, ulong lastBlockNumber)
     {
-        Block? existing = blockTree.FindBlock(block.Number);
-        if (existing is null)
+        if (blockTree.FindBlock(block.Number) is null)
         {
-            BlockTreeInsertHeaderOptions headerOptions = block.Header.IsPostMerge
-                ? BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded
-                : BlockTreeInsertHeaderOptions.None;
-            AddBlockResult result = InsertBlock(block.Header, body, totalDifficulty, headerOptions);
-            if (result is not AddBlockResult.Added and not AddBlockResult.AlreadyKnown)
+            AddBlockResult result = blockTree.Insert(block.Header, body, BlockTreeInsertBlockOptions.SkipCanAcceptNewBlocks, bodiesWriteFlags: WriteFlags.DisableWAL);
+            if (result == AddBlockResult.Added)
+                blockTree.Insert(block.Header, blockTree.GetTotalDifficulty(block.Header), BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+            else if (result != AddBlockResult.AlreadyKnown)
                 if (_logger.IsWarn) _logger.Warn($"Unexpected block tree insert result {result} for block {block.Number}.");
         }
-        else if (!block.Header.IsPostMerge && blockTree.GetInfo(existing.Number, existing.Hash!).Info?.TotalDifficulty is not { IsZero: false })
+        else if (!block.Header.IsPostMerge)
         {
-            // Block body already exists (e.g. downloaded during snap sync ancient-bodies phase) but
-            // TotalDifficulty was not stored at that time. Re-insert so the block tree stores the
-            // correct TD — either from the era file (if available) or computed from the parent.
-            AddBlockResult result = InsertBlock(block.Header, body, totalDifficulty, BlockTreeInsertHeaderOptions.None);
-            if (result is not AddBlockResult.Added and not AddBlockResult.AlreadyKnown)
-                if (_logger.IsWarn) _logger.Warn($"Unexpected block tree insert result {result} for block {block.Number} (TD re-insert).");
+            // The body can be known without a total difficulty, e.g. when snap sync downloaded it.
+            RecordTotalDifficultyIfMissing(block.Header);
         }
         if (!receiptStorage.HasBlock(block.Number, block.Hash!))
             receiptStorage.Insert(block, receipts, true, writeFlags: WriteFlags.DisableWAL, lastBlockNumber: lastBlockNumber);
     }
 
-    private AddBlockResult InsertBlock(BlockHeader header, ReadOnlySpan<byte> body, UInt256? totalDifficulty, BlockTreeInsertHeaderOptions headerOptions)
+    /// <summary>
+    /// Records the total difficulty of the pre-merge blocks that the parallel import inserted before their parent.
+    /// </summary>
+    private void RecordMissingTotalDifficulties(ulong from, ulong end, CancellationToken cancellation)
     {
-        AddBlockResult result = blockTree.Insert(header, body, BlockTreeInsertBlockOptions.SkipCanAcceptNewBlocks, bodiesWriteFlags: WriteFlags.DisableWAL);
-        if (result == AddBlockResult.Added)
-            blockTree.Insert(header, totalDifficulty, headerOptions);
-        return result;
+        if (_logger.IsInfo) _logger.Info($"Recording missing total difficulties of blocks {from} to {end - 1}");
+
+        for (ulong number = Math.Max(from, 1UL); number < end; number++)
+        {
+            cancellation.ThrowIfCancellationRequested();
+
+            if (blockTree.FindHeader(number, BlockTreeLookupOptions.TotalDifficultyNotNeeded) is not { Difficulty.IsZero: false } header)
+                return;
+            RecordTotalDifficultyIfMissing(header);
+        }
+    }
+
+    private void RecordTotalDifficultyIfMissing(BlockHeader header)
+    {
+        if (blockTree.GetInfo(header.Number, header.Hash!).Info?.TotalDifficulty is not { IsZero: false }
+            && blockTree.GetTotalDifficulty(header) is { } totalDifficulty)
+        {
+            AddBlockResult result = blockTree.Insert(header, totalDifficulty);
+            if (result != AddBlockResult.Added)
+                if (_logger.IsWarn) _logger.Warn($"Unexpected block tree insert result {result} for the total difficulty of block {header.Number}.");
+        }
     }
 
     private async Task SuggestAndProcessBlock(Block block)

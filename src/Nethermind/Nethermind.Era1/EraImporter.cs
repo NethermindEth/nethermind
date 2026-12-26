@@ -114,6 +114,7 @@ public class EraImporter(
 
         using ProgressReporter progress = new("Era import", logManager, to - from + 1);
         ulong blocksProcessed = 0;
+        bool totalDifficultyMismatchReported = false;
 
         ulong resumeBatchSize = eraConfig.ImportBlocksBufferSize > 1024UL
             ? eraConfig.ImportBlocksBufferSize - 1024UL
@@ -132,9 +133,9 @@ public class EraImporter(
         await KnownHeaders.EnsureHeaderlessHeightsLinkToKnownHeaders(blockTree, from, to,
             async number =>
             {
-                (Block? block, ArrayPoolList<byte>? body, TxReceipt[]? _, UInt256? totalDifficulty) = await eraStore.FindEncodedBlockAndReceipts(number, cancellation: cancellation);
+                (Block? block, ArrayPoolList<byte>? body, TxReceipt[]? _, UInt256? _) = await eraStore.FindEncodedBlockAndReceipts(number, cancellation: cancellation);
                 body?.Dispose();
-                return (block, totalDifficulty);
+                return block;
             },
             cancellation);
 
@@ -217,7 +218,15 @@ public class EraImporter(
                 throw new EraImportException($"Unexpected block without a body found for block number {blockNumber}. Archive might be corrupted.");
             }
 
-            KnownHeaders.EnsureMatch(blockTree, block, totalDifficulty);
+            KnownHeaders.EnsureMatch(blockTree, block);
+
+            if (totalDifficulty is not null
+                && blockTree.GetTotalDifficulty(block.Header) is { } knownTotalDifficulty
+                && knownTotalDifficulty != totalDifficulty
+                && !Interlocked.Exchange(ref totalDifficultyMismatchReported, true))
+            {
+                if (_logger.IsWarn) _logger.Warn($"The total difficulty {totalDifficulty} of block {block.Number} in archive differs from the known one {knownTotalDifficulty}, which is kept. Further differences are not reported.");
+            }
 
             if (suggestFromBlock <= block.Number)
             {
@@ -233,12 +242,12 @@ public class EraImporter(
     }
 
     /// <param name="body">The encoded body of <paramref name="b"/>, stored as it is.</param>
-    /// <param name="totalDifficulty">The total difficulty the archive records for <paramref name="b"/>, which its verified accumulator covers.</param>
+    /// <param name="totalDifficulty">The total difficulty the archive records for <paramref name="b"/>, used only when the node cannot tell it from its own headers.</param>
     private void InsertBlockAndReceipts(Block b, ReadOnlySpan<byte> body, TxReceipt[] r, UInt256? totalDifficulty, ulong lastBlockNumber)
     {
         if (blockTree.FindBlock(b.Number) is null
             && blockTree.Insert(b.Header, body, BlockTreeInsertBlockOptions.SkipCanAcceptNewBlocks, bodiesWriteFlags: WriteFlags.DisableWAL) == AddBlockResult.Added)
-            blockTree.Insert(b.Header, totalDifficulty, BlockTreeInsertHeaderOptions.None);
+            blockTree.Insert(b.Header, blockTree.GetTotalDifficulty(b.Header) ?? totalDifficulty, BlockTreeInsertHeaderOptions.None);
         if (!receiptStorage.HasBlock(b.Number, b.Hash!))
             receiptStorage.Insert(b, r, true, writeFlags: WriteFlags.DisableWAL, lastBlockNumber: lastBlockNumber);
     }

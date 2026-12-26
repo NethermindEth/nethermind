@@ -279,8 +279,7 @@ public class EraImporterTests
     public async Task Import_WhenBlocksPrePopulatedWithoutTotalDifficulty_SetsCorrectTotalDifficulty()
     {
         // Simulate the snap sync ancient-bodies phase: block bodies exist in the tree but were
-        // inserted without TotalDifficulty (blockInfo.TD=0). Era import must re-insert the header
-        // with the correct TD — either from the era file or computed via SetTotalDifficulty.
+        // inserted without TotalDifficulty (blockInfo.TD=0). Era import must record the correct TD.
         const int chainLength = 32;
         await using IContainer sourceCtx = await EraETestModule.CreateExportedEraEnv(chainLength, from: 0, to: 0);
         string exportPath = sourceCtx.ResolveTempDirPath();
@@ -310,7 +309,76 @@ public class EraImporterTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(targetTree.FindBlock(i, BlockTreeLookupOptions.None), Is.Not.Null, $"block {i} should exist");
-                Assert.That(targetTree.FindLevel(i)?.MainChainBlock?.TotalDifficulty, Is.Not.Null.And.Not.EqualTo(UInt256.Zero), $"block {i} should have TotalDifficulty after import");
+                Assert.That(targetTree.FindLevel(i)?.MainChainBlock?.TotalDifficulty, Is.EqualTo(sourceTree.FindLevel(i)!.MainChainBlock!.TotalDifficulty), $"block {i} should have TotalDifficulty after import");
+            }
+        }
+    }
+
+    [Test]
+    public async Task Import_ArchiveWithWrongTotalDifficulties_RecordsThoseOfTheChain([Values] bool knownHeaders)
+    {
+        const ulong chainLength = 80;
+        await using IContainer sourceCtx = await EraETestModule.CreateExportedEraEnv((int)chainLength);
+        IBlockTree sourceTree = sourceCtx.Resolve<IBlockTree>();
+        await using IContainer targetCtx = CreateWrongTotalDifficultyTarget(sourceTree);
+        IBlockTree targetTree = targetCtx.Resolve<IBlockTree>();
+        if (knownHeaders)
+        {
+            for (ulong i = 1; i < chainLength; i++)
+                targetTree.Insert(sourceTree.FindHeader(i, BlockTreeLookupOptions.None)!.Clone(), sourceTree.FindLevel(i)!.MainChainBlock!.TotalDifficulty);
+        }
+
+        await targetCtx.Resolve<IEraImporter>().Import(sourceCtx.ResolveTempDirPath(), 0, ulong.MaxValue, null);
+
+        using (Assert.EnterMultipleScope())
+        {
+            for (ulong i = 1; i < chainLength; i++)
+            {
+                Assert.That(targetTree.FindBlock(i, BlockTreeLookupOptions.None)?.Hash, Is.EqualTo(sourceTree.FindLevel(i)!.MainChainBlock!.BlockHash), $"body {i}");
+                Assert.That(targetTree.FindLevel(i)!.MainChainBlock!.TotalDifficulty, Is.EqualTo(sourceTree.FindLevel(i)!.MainChainBlock!.TotalDifficulty), $"total difficulty {i}");
+            }
+        }
+    }
+
+    [Test]
+    public async Task Import_RangeWithoutKnownParent_LeavesTotalDifficultyUnrecorded()
+    {
+        const ulong chainLength = 64;
+        const ulong from = 16;
+        await using IContainer sourceCtx = await EraETestModule.CreateExportedEraEnv((int)chainLength);
+        IBlockTree sourceTree = sourceCtx.Resolve<IBlockTree>();
+        await using IContainer targetCtx = CreateWrongTotalDifficultyTarget(sourceTree);
+        IBlockTree targetTree = targetCtx.Resolve<IBlockTree>();
+
+        await targetCtx.Resolve<IEraImporter>().Import(sourceCtx.ResolveTempDirPath(), from, ulong.MaxValue, null);
+
+        using (Assert.EnterMultipleScope())
+        {
+            for (ulong i = from; i < chainLength; i++)
+                Assert.That(targetTree.FindLevel(i)?.MainChainBlock?.TotalDifficulty, Is.EqualTo(UInt256.Zero), $"total difficulty {i}");
+        }
+    }
+
+    [Test]
+    public async Task Import_RangeWithoutKnownParentAroundKnownHeaders_RecordsTotalDifficultiesFromKnownHeadersOn()
+    {
+        const ulong chainLength = 96;
+        const ulong firstKnown = 40;
+        await using IContainer sourceCtx = await EraETestModule.CreateExportedEraEnv((int)chainLength);
+        IBlockTree sourceTree = sourceCtx.Resolve<IBlockTree>();
+        await using IContainer targetCtx = CreateWrongTotalDifficultyTarget(sourceTree);
+        IBlockTree targetTree = targetCtx.Resolve<IBlockTree>();
+        for (ulong i = firstKnown; i < firstKnown + 4; i++)
+            targetTree.Insert(sourceTree.FindHeader(i, BlockTreeLookupOptions.None)!.Clone(), sourceTree.FindLevel(i)!.MainChainBlock!.TotalDifficulty);
+
+        await targetCtx.Resolve<IEraImporter>().Import(sourceCtx.ResolveTempDirPath(), 16, ulong.MaxValue, null);
+
+        using (Assert.EnterMultipleScope())
+        {
+            for (ulong i = 16; i < chainLength; i++)
+            {
+                UInt256 expected = i < firstKnown ? UInt256.Zero : sourceTree.FindLevel(i)!.MainChainBlock!.TotalDifficulty;
+                Assert.That(targetTree.FindLevel(i)?.MainChainBlock?.TotalDifficulty, Is.EqualTo(expected), $"total difficulty {i}");
             }
         }
     }
@@ -623,7 +691,7 @@ public class EraImporterTests
                     {
                         archiveReads++;
                         cts.Cancel();
-                        return Task.FromResult<(Block?, UInt256?)>((sourceTree.FindBlock(number, BlockTreeLookupOptions.TotalDifficultyNotNeeded), null));
+                        return Task.FromResult<Block?>(sourceTree.FindBlock(number, BlockTreeLookupOptions.TotalDifficultyNotNeeded));
                     },
                     cts.Token),
                 Throws.InstanceOf<OperationCanceledException>());
@@ -739,6 +807,10 @@ public class EraImporterTests
         return targetCtx;
     }
 
+    private static IContainer CreateWrongTotalDifficultyTarget(IBlockTree sourceTree) =>
+        CreateHeaderSyncTarget(sourceTree, configure: static builder => builder.AddDecorator<IEraStoreFactory>(
+            static (_, factory) => new RewritingStoreFactory(factory, static (_, block) => block, static totalDifficulty => totalDifficulty + 1)));
+
     private static void InsertArchiveHeaders(IBlockTree targetTree, IBlockTree sourceTree, ulong from, ulong to, BlockTreeInsertHeaderOptions options)
     {
         BlockTreeLookupOptions lookup = (options & BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded) != 0
@@ -787,12 +859,12 @@ public class EraImporterTests
         }
     }
 
-    private sealed class RewritingStoreFactory(IEraStoreFactory inner, Func<ulong, Block, Block> rewrite) : IEraStoreFactory
+    private sealed class RewritingStoreFactory(IEraStoreFactory inner, Func<ulong, Block, Block> rewrite, Func<UInt256?, UInt256?>? rewriteTotalDifficulty = null) : IEraStoreFactory
     {
-        public IEraStore Create(string src, IReadOnlyDictionary<long, ValueHash256>? trustedAccumulators) => new RewritingStore(inner.Create(src, trustedAccumulators), rewrite);
+        public IEraStore Create(string src, IReadOnlyDictionary<long, ValueHash256>? trustedAccumulators) => new RewritingStore(inner.Create(src, trustedAccumulators), rewrite, rewriteTotalDifficulty);
     }
 
-    private sealed class RewritingStore(IEraStore inner, Func<ulong, Block, Block> rewrite) : IEraStore
+    private sealed class RewritingStore(IEraStore inner, Func<ulong, Block, Block> rewrite, Func<UInt256?, UInt256?>? rewriteTotalDifficulty) : IEraStore
     {
         public (ulong First, ulong Last) BlockRange => inner.BlockRange;
         public bool HasEpoch(ulong blockNumber) => inner.HasEpoch(blockNumber);
@@ -808,7 +880,7 @@ public class EraImporterTests
         public async Task<(Block?, ArrayPoolList<byte>?, TxReceipt[]?, UInt256?)> FindEncodedBlockAndReceipts(ulong number, bool ensureValidated = true, CancellationToken cancellation = default)
         {
             (Block? block, ArrayPoolList<byte>? body, TxReceipt[]? receipts, UInt256? totalDifficulty) = await inner.FindEncodedBlockAndReceipts(number, ensureValidated, cancellation);
-            return (block is null ? null : rewrite(number, block), body, receipts, totalDifficulty);
+            return (block is null ? null : rewrite(number, block), body, receipts, rewriteTotalDifficulty is null ? totalDifficulty : rewriteTotalDifficulty(totalDifficulty));
         }
     }
 
