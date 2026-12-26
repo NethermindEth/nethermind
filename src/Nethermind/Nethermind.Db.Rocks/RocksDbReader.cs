@@ -181,7 +181,7 @@ public class RocksDbReader(DbOnTheRocks mainDb,
             {
                 using Iterator iterator = _mainDb.CreateIterator(_options, _columnFamily);
                 iterator.SeekToFirst();
-                return iterator.Valid() ? iterator.GetKeySpan().ToArray() : null;
+                return iterator.IsValidOrThrow() ? iterator.GetKeySpan().ToArray() : null;
             }
             finally
             {
@@ -199,7 +199,7 @@ public class RocksDbReader(DbOnTheRocks mainDb,
             {
                 using Iterator iterator = _mainDb.CreateIterator(_options, _columnFamily);
                 iterator.SeekToLast();
-                return iterator.Valid() ? iterator.GetKeySpan().ToArray() : null;
+                return iterator.IsValidOrThrow() ? iterator.GetKeySpan().ToArray() : null;
             }
             finally
             {
@@ -222,11 +222,7 @@ public class RocksDbReader(DbOnTheRocks mainDb,
             readOptions.SetIterateBounds(lowerBoundInclusive, upperBoundExclusive);
             using Iterator iterator = _mainDb.CreateIterator(readOptions, _columnFamily);
             iterator.SeekToFirst();
-            if (!iterator.Valid())
-            {
-                iterator.ThrowIfError();
-                return false;
-            }
+            if (!iterator.IsValidOrThrow()) return false;
 
             ReadOnlySpan<byte> key = iterator.GetKeySpan();
             ReadOnlySpan<byte> value = iterator.GetValueSpan();
