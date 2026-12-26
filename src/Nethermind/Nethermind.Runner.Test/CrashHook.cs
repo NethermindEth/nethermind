@@ -89,7 +89,8 @@ internal static class CrashHook
                 held.Set();
                 Thread.Sleep(Timeout.Infinite);
             }
-        }) { IsBackground = true }.Start();
+        })
+        { IsBackground = true }.Start();
         held.Wait();
     }
 }
