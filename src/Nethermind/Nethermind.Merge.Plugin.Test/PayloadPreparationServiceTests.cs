@@ -949,9 +949,23 @@ public class PayloadPreparationServiceTests
         Assert.That(first.TryClaimPreparation(), Is.False);
     }
 
-    private static PayloadBlockAccessList StoreLargeAccessList(TestPayloadPreparationService service, string payloadId, Hash256 blockHash, Address address)
+    [TestCase(24 * 1024, false)]
+    [TestCase(64 * 1024, true)]
+    public void Retrieval_prepares_only_lists_from_the_background_cutoff(int codeLength, bool prepared)
     {
-        ReadOnlyAccountChanges account = new(address, [], [], [], [], [new CodeChange(1, new byte[65536])]);
+        if (Environment.ProcessorCount == 1) Assert.Ignore("Background preparation requires a second processor.");
+        using TestPayloadPreparationService service = CreateService(Substitute.For<IBlockImprovementContextFactory>());
+        PayloadBlockAccessList list = StoreLargeAccessList(service, "payload", TestItem.KeccakA, TestItem.AddressA, codeLength);
+
+        Retrieve(service, "payload");
+
+        // The list is claimed before its decode is queued, so no wait is needed.
+        Assert.That(list.TryClaimPreparation(), Is.EqualTo(!prepared));
+    }
+
+    private static PayloadBlockAccessList StoreLargeAccessList(TestPayloadPreparationService service, string payloadId, Hash256 blockHash, Address address, int codeLength = 64 * 1024)
+    {
+        ReadOnlyAccountChanges account = new(address, [], [], [], [], [new CodeChange(1, new byte[codeLength])]);
         byte[] bytes = BlockAccessListDecoder.EncodeToBytes(new ReadOnlyBlockAccessList([account], 1));
         PayloadBlockAccessList commitment = new(bytes, Keccak.Compute(bytes), 1);
         BlockToProduce winner = new(ParentHeader.Clone()) { CommittedTransactions = new([]) { AccessList = commitment } };
