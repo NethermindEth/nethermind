@@ -4,6 +4,7 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -20,6 +21,10 @@ internal static class BufferWarmUp
     private const int BranchChildCount = BulkSetWorkingState.BranchChildCount;
     // Fits a full-depth path of branches with sixteen hashed children, about 46 KiB.
     private const int RecordsLength = 64 * 1024;
+    // The RLP of an account, the longest leaf value: nonce, balance and two hashes.
+    internal const int MaxLeafValueLength = 128;
+    // A leaf of a full 64-nibble remainder and the longest value: list header, hex prefix and value, each with its string header.
+    private const int MaxLeafLength = 2 + (1 + 33) + (2 + MaxLeafValueLength);
 
     private static readonly ReadOnlySpanAction<byte, ArrayPoolList<byte>> CopyRlp = static (rlp, scratch) => scratch.AddRange(rlp);
 
@@ -32,14 +37,15 @@ internal static class BufferWarmUp
     /// <param name="buffer">The buffer holding the pre-block trie. Transient pointers resolve in <paramref name="warmed"/> instead.</param>
     /// <param name="reader">Reads the nodes neither <paramref name="buffer"/> nor <paramref name="warmed"/> holds.</param>
     /// <param name="forDelete">Also loads the sibling a two-child branch collapses into when its matching leaf is deleted.</param>
+    /// <param name="leafValue">The pre-block leaf value of <paramref name="key"/>, or empty when unknown or the slot was empty.</param>
     public static void WarmUp(INodeRecordBuffer buffer, WarmedNodeBuffer warmed, ReadOnlySnapshotBundle reader, Hash256? address,
-        (ValueHash256 Hash, ulong Pointer) root, in ValueHash256 key, bool forDelete)
+        (ValueHash256 Hash, ulong Pointer) root, in ValueHash256 key, bool forDelete, ReadOnlySpan<byte> leafValue = default)
     {
         if (root.Hash == ValueKeccak.EmptyTreeHash) return;
         byte[]? records = null;
         try
         {
-            WarmPath(buffer, warmed, reader, address, root, key, forDelete, ref records);
+            WarmPath(buffer, warmed, reader, address, root, key, forDelete, leafValue, ref records);
         }
         finally
         {
@@ -49,7 +55,7 @@ internal static class BufferWarmUp
 
     /// <summary>Reads and publishes the path, renting <paramref name="records"/> on the first node read from <paramref name="reader"/>.</summary>
     private static void WarmPath(INodeRecordBuffer buffer, WarmedNodeBuffer warmed, ReadOnlySnapshotBundle reader, Hash256? address,
-        (ValueHash256 Hash, ulong Pointer) root, in ValueHash256 key, bool forDelete, ref byte[]? records)
+        (ValueHash256 Hash, ulong Pointer) root, in ValueHash256 key, bool forDelete, ReadOnlySpan<byte> leafValue, ref byte[]? records)
     {
         TreePath keyPath = new(key, MaxKeyNibbles);
         Span<byte> nodeKey = stackalloc byte[MaxKeyNibbles];
@@ -76,7 +82,7 @@ internal static class BufferWarmUp
                 break;
             }
 
-            if (!TryRead(buffer, warmed, reader, address, path, child, scratch, ref records, ref recordsLength, out Frame frame)) break;
+            if (!TryRead(buffer, warmed, reader, address, path, child, scratch, ref records, ref recordsLength, out Frame frame, key, leafValue)) break;
 
             ReadOnlySpan<byte> rlp = frame.Record.Rlp;
             TreePath childPath = path;
@@ -141,7 +147,8 @@ internal static class BufferWarmUp
     /// <param name="recordsLength">The bytes of <paramref name="records"/> in use, advanced past a written record and its alignment padding.</param>
     /// <returns>False when the reader misses, or its record does not fit <paramref name="records"/>.</returns>
     private static bool TryRead(INodeRecordBuffer buffer, WarmedNodeBuffer warmed, ReadOnlySnapshotBundle reader, Hash256? address,
-        in TreePath path, in ChildRef child, ArrayPoolList<byte> scratch, ref byte[]? records, ref int recordsLength, out Frame frame)
+        in TreePath path, in ChildRef child, ArrayPoolList<byte> scratch, ref byte[]? records, ref int recordsLength, out Frame frame,
+        in ValueHash256 key = default, ReadOnlySpan<byte> leafValue = default)
     {
         frame = new Frame { Path = path, RecordOffset = -1, ChildSlot = -1, SiblingSlot = -1, SiblingRecordOffset = -1 };
         ulong pointer = child.Pointer;
@@ -153,7 +160,7 @@ internal static class BufferWarmUp
         }
 
         scratch.Clear();
-        if (!reader.TryLoadPersistedRlp(address, path, child.Data, ReadFlags.None, CopyRlp, scratch)) return false;
+        if (!TryRebuildLeaf(path, child, key, leafValue, scratch) && !reader.TryLoadPersistedRlp(address, path, child.Data, ReadFlags.None, CopyRlp, scratch)) return false;
 
         NodeRecordCodec.Decode(scratch.AsSpan(), out NodeRecordKind kind, out ushort hashMask);
         int length = NodeRecordCodec.AlignedLength(NodeRecordCodec.Length(BitOperations.PopCount(hashMask), scratch.Count));
@@ -163,6 +170,24 @@ internal static class BufferWarmUp
         frame.Record = new NodeRecord(records.AsMemory(0, RecordsLength), recordsLength);
         frame.RecordOffset = recordsLength;
         recordsLength += length;
+        return true;
+    }
+
+    /// <summary>Rebuilds the leaf of <paramref name="key"/> at <paramref name="path"/> from its pre-block value, when it is the node <paramref name="child"/> refers to.</summary>
+    /// <remarks>
+    /// An updated or deleted slot's leaf holds only its key and its pre-block value, so it need not be read. The rebuilt node is
+    /// accepted only when its hash is the one the parent holds, which also rejects a branch or extension at <paramref name="path"/>.
+    /// </remarks>
+    [SkipLocalsInit]
+    private static bool TryRebuildLeaf(in TreePath path, in ChildRef child, in ValueHash256 key, ReadOnlySpan<byte> leafValue, ArrayPoolList<byte> scratch)
+    {
+        if (leafValue.IsEmpty || child.Kind != ChildRefKind.Hash) return false;
+
+        Span<byte> rlp = stackalloc byte[MaxLeafLength];
+        int length = LeafRlp.Write(key, path.Length, leafValue, rlp);
+        if (ValueKeccak.Compute(rlp[..length]) != child.Data) return false;
+
+        scratch.AddRange(rlp[..length]);
         return true;
     }
 

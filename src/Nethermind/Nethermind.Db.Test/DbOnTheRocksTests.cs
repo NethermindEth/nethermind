@@ -133,6 +133,21 @@ namespace Nethermind.Db.Test
             }
         }
 
+        // A cache-only read of a flushed key fails with Incomplete, so the view must throw rather than report the end of the range.
+        [Test]
+        public void Sorted_view_throws_on_an_iterator_error([Values] bool seek)
+        {
+            using DbOnTheRocks db = CreateFreshDb("Blocks");
+            db.PutSpan([1], [1], WriteFlags.None);
+            db.Flush();
+
+            ReadOptions readOptions = db.CreateReadOptions();
+            readOptions.SetReadTier(1);
+            using RocksdbSortedView view = new(db.CreateIterator(readOptions), readOptions);
+
+            Assert.That(() => seek ? view.SeekTo([1]) : view.MoveNext(), Throws.InstanceOf<RocksDbException>());
+        }
+
         [Test]
         public void GetMany_WithCacheMissHint_DoesNotFillBlockCache([Values(ReadFlags.None, ReadFlags.HintCacheMiss)] ReadFlags flags)
         {

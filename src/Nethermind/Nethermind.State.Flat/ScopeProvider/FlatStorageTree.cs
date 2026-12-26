@@ -307,7 +307,7 @@ public sealed class FlatStorageTree(
                 ValueHash256 key = ValueKeccak.Zero;
                 StorageTree.ComputeKeyWithLookup(index, ref key);
 
-                _bundle.WarmUp(AddressHash, PreBlockRoot, key, forDelete: isDelete);
+                _bundle.WarmUp(AddressHash, PreBlockRoot, key, forDelete: isDelete, _address, index);
                 return true;
             }
             finally

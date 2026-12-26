@@ -168,8 +168,8 @@ internal sealed class SnapNodeRecordStore(IPersistence.IPersistenceReader reader
 
     public bool TryLoad<TArg>(in TreePath path, in ValueHash256 hash, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
         address is null
-            ? reader.TryLoadStateRlp(path, ReadFlags.None, action, arg)
-            : reader.TryLoadStorageRlp(address, path, ReadFlags.None, action, arg);
+            ? reader.TryLoadStateRlp(path, hash, ReadFlags.None, action, arg)
+            : reader.TryLoadStorageRlp(address.ValueHash256, path, hash, ReadFlags.None, action, arg);
 
     /// <summary>Rents the buffer of a range of <paramref name="entryCount"/> entries from the pool of its <see cref="SizeCategory"/>.</summary>
     /// <remarks>

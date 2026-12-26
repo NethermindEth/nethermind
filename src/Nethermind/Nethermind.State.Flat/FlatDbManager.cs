@@ -53,6 +53,7 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
     private readonly CancellationTokenSource _cancelTokenSource;
     private int _isDisposed = 0;
     private readonly bool _enableDetailedMetrics;
+    private readonly FlatTrieLayout? _trieLayout;
     private readonly double _inMemorySlotFilterBitsPerKey;
     private readonly SlotFilterSeed? _slotFilterSeed;
 
@@ -67,8 +68,10 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
         IFlatDbConfig config,
         IBlocksConfig blocksConfig,
         ILogManager logManager,
-        bool enableDetailedMetrics)
+        bool enableDetailedMetrics,
+        FlatTrieLayout? trieLayout = null)
     {
+        _trieLayout = trieLayout;
         _nodeRecordBuffer = nodeRecordBuffer;
         _snapshotCompactor = snapshotCompactor;
         _snapshotRepository = snapshotRepository;
@@ -277,7 +280,10 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
             _resourcePool,
             usage: usage,
             filterInMemorySlotReads: filterInMemorySlotReads,
-            privateNodeRecords: usage == ResourcePool.Usage.ReadOnlyProcessingEnv);
+            privateNodeRecords: usage == ResourcePool.Usage.ReadOnlyProcessingEnv)
+        {
+            TrieLayout = _trieLayout,
+        };
     }
 
     private static readonly StableStringLabel _depthInMemoryLabel = StableStringLabel.Get("in_memory");

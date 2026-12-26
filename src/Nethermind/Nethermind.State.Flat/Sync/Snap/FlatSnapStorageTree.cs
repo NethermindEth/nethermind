@@ -22,11 +22,12 @@ public class FlatSnapStorageTree(
     IPersistence.IAtomicPersistenceBatch writeBatch,
     Hash256 addressHash,
     bool enableDoubleWriteCheck,
+    bool enableNodeDoubleWriteCheck,
     ILogManager logManager)
     : ISnapTree<PathWithStorageSlot>, SnapNodeRecordStore.IBoundaryCleanup, SnapBoundaryCleaner.IRangeDeleter
 {
     private readonly ILogger _logger = logManager.GetClassLogger<FlatSnapStorageTree>();
-    private readonly SnapNodeRecordStore _store = new(reader, writeBatch, addressHash, enableDoubleWriteCheck);
+    private readonly SnapNodeRecordStore _store = new(reader, writeBatch, addressHash, enableNodeDoubleWriteCheck);
     private bool _disposed;
     private IReadOnlyList<PathWithStorageSlot>? _pendingEntries;
     private (ValueHash256 Start, ValueHash256 End, bool Empty)? _cleanupRangeProbe;

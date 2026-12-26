@@ -1194,6 +1194,7 @@ public class ReadOnlySnapshotBundleFilterTests
 
         return new ContainerBuilder()
             .AddModule(new FlatWorldStateModule(config))
+            .AddSingleton(FlatTrieLayout.Full)
             .AddSingleton<IFlatDbConfig>(config)
             .AddSingleton<IProcessExitSource>(processExitSource)
             .AddSingleton<ILogManager>(LimboLogs.Instance)

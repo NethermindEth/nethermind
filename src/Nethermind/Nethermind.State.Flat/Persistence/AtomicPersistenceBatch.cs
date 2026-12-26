@@ -13,6 +13,7 @@ internal sealed class AtomicPersistenceBatch(
     StateId from,
     StateId to,
     FlatLayout layout,
+    bool elidedLayout,
     bool recordLayout,
     Action recordLayoutCommitted,
     IDbMeta db,
@@ -32,7 +33,7 @@ internal sealed class AtomicPersistenceBatch(
             if (from != StateId.Sync && to != StateId.Sync)
                 BasePersistence.SetCurrentState(batch.GetColumnBatch(FlatDbColumns.Metadata), to, flags);
             if (recordLayout)
-                BasePersistence.SetLayout(batch.GetColumnBatch(FlatDbColumns.Metadata), layout, flags);
+                BasePersistence.SetLayout(batch.GetColumnBatch(FlatDbColumns.Metadata), layout, elidedLayout, flags);
             batch.Commit();
             if (!flags.HasFlag(WriteFlags.DisableWAL)) db.SyncWal();
             if (recordLayout) recordLayoutCommitted();

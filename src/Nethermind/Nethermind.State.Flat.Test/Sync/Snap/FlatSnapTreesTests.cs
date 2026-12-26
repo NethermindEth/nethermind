@@ -32,7 +32,7 @@ public class FlatSnapTreesTests
         new(reader, writer ?? WriteBatch(), enableDoubleWriteCheck);
 
     private static FlatSnapStorageTree NewStorageTree(IPersistence.IPersistenceReader reader, Hash256 addressHash, IPersistence.IAtomicPersistenceBatch? writer = null) =>
-        new(reader, writer ?? WriteBatch(), addressHash, enableDoubleWriteCheck: false, LimboLogs.Instance);
+        new(reader, writer ?? WriteBatch(), addressHash, enableDoubleWriteCheck: false, enableNodeDoubleWriteCheck: false, LimboLogs.Instance);
 
     private static ValueHash256 PathHash(string prefix) => new(Bytes.FromHexString(prefix + new string('0', 64 - prefix.Length)));
 
@@ -77,7 +77,7 @@ public class FlatSnapTreesTests
         yield return new TestCaseData((Func<IPersistence.IPersistenceReader, IPersistence.IAtomicPersistenceBatch, IDisposable>)
             ((r, w) => new FlatSnapStateTree(r, w, enableDoubleWriteCheck: false))).SetName("state tree");
         yield return new TestCaseData((Func<IPersistence.IPersistenceReader, IPersistence.IAtomicPersistenceBatch, IDisposable>)
-            ((r, w) => new FlatSnapStorageTree(r, w, Keccak.Zero, enableDoubleWriteCheck: false, LimboLogs.Instance))).SetName("storage tree");
+            ((r, w) => new FlatSnapStorageTree(r, w, Keccak.Zero, enableDoubleWriteCheck: false, enableNodeDoubleWriteCheck: false, LimboLogs.Instance))).SetName("storage tree");
     }
 
     [TestCaseSource(nameof(DisposeCases))]

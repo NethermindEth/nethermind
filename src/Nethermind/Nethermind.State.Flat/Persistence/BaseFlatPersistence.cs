@@ -25,7 +25,8 @@ namespace Nethermind.State.Flat.Persistence;
 ///
 /// The <c>fullAddressStorageKey</c> flag switches to the unsplit shape, where the whole address leads the key.
 /// That is required whenever the address is not a hash — see <see cref="Nethermind.Db.FlatLayout.PreimageFlat"/>,
-/// where a split prefix is attacker-chosen and collapses per-account scans into whole-range scans.
+/// where a split prefix is attacker-chosen and collapses per-account scans into whole-range scans — and whenever
+/// storage trie leaves are rebuilt from per-account scans; see <see cref="FlatTrieLayout.FullAddressStorageKeys"/>.
 ///
 /// <code>
 /// ┌─────────────────────────────────────────────────────────────────────────────────────────────────────────────┐

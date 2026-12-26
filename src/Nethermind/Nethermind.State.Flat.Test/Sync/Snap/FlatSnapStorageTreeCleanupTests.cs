@@ -171,7 +171,7 @@ public class FlatSnapStorageTreeCleanupTests
     // Commit publishes the cleanup; disposing an atomic batch without it would drop the deletes.
     private FlatSnapStorageTree NewTree() =>
         new(_persistence.CreateReader(), _persistence.CreateAtomicWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL),
-            AccountA.ToCommitment(), enableDoubleWriteCheck: false, LimboLogs.Instance);
+            AccountA.ToCommitment(), enableDoubleWriteCheck: false, enableNodeDoubleWriteCheck: false, LimboLogs.Instance);
 
     private void Write(Action<IPersistence.IWriteBatch> write)
     {

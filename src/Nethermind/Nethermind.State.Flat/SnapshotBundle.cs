@@ -4,9 +4,11 @@
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Int256;
 using Nethermind.State.Flat.NodeBuffer;
 using Nethermind.State.Flat.Persistence;
@@ -65,6 +67,9 @@ public sealed class SnapshotBundle : IDisposable
     // Slot reads that reach the wrapped bundle go through its negative filter. Only read-only execution opts in;
     // block processing keeps the plain loop, so its reads do not depend on the filter.
     private readonly bool _filterInMemorySlotReads;
+
+    /// <summary>The persisted trie layout, whose elided leaves warm-up rebuilds from values already read instead of reading them.</summary>
+    internal FlatTrieLayout? TrieLayout { get; init; }
 
     /// <param name="filterInMemorySlotReads">Serve slot reads with
     /// <see cref="ReadOnlySnapshotBundle.GetSlotFiltered"/>; for read-only execution only.</param>
@@ -319,19 +324,52 @@ public sealed class SnapshotBundle : IDisposable
     /// <param name="address">The storage trie's address hash, or null for the state trie.</param>
     /// <param name="root">The trie's root before the block, as <see cref="NodeRecordBufferExtensions.ResolveRoot"/> returns it.</param>
     /// <param name="forDelete">Also warms the sibling needed when deleting the leaf collapses its branch.</param>
-    internal void WarmUp(Hash256? address, (ValueHash256 Hash, ulong Pointer) root, in ValueHash256 key, bool forDelete)
+    /// <param name="slotAddress">The account of the storage slot <paramref name="key"/> hashes, when known, so the leaf of an existing
+    /// slot can be rebuilt from its pre-block value instead of read.</param>
+    /// <param name="account">The account <paramref name="key"/> hashes, when known, so its leaf can be rebuilt from its pre-block value instead of read.</param>
+    [SkipLocalsInit]
+    internal void WarmUp(Hash256? address, (ValueHash256 Hash, ulong Pointer) root, in ValueHash256 key, bool forDelete,
+        Address? slotAddress = null, in UInt256 slotIndex = default, Address? account = null)
     {
         TransientResource? transientResource = TryLeaseTransientResource();
         if (transientResource is null) return;
 
         try
         {
-            BufferWarmUp.WarmUp(_nodeRecordBuffer!, transientResource.WarmedNodeBuffer, _readOnlySnapshotBundle, address, root, key, forDelete);
+            Span<byte> leafValue = stackalloc byte[BufferWarmUp.MaxLeafValueLength];
+            int leafValueLength = account is not null ? TrieLayout is { ElideStateLeaves: true } ? PreBlockAccountLeafValue(account, leafValue) : 0
+                : slotAddress is not null && TrieLayout is { ElideStorageLeaves: true } ? PreBlockLeafValue(slotAddress, slotIndex, leafValue) : 0;
+            BufferWarmUp.WarmUp(_nodeRecordBuffer!, transientResource.WarmedNodeBuffer, _readOnlySnapshotBundle, address, root, key, forDelete,
+                leafValue[..leafValueLength]);
         }
         finally
         {
             transientResource.ReleaseLease();
         }
+    }
+
+    /// <summary>Writes the leaf value, the account's RLP, that <paramref name="address"/> held before this block.</summary>
+    /// <returns>Its length, or 0 when the account did not exist.</returns>
+    private int PreBlockAccountLeafValue(Address address, Span<byte> destination)
+    {
+        if (_readOnlySnapshotBundle.GetAccount(address) is not { } account) return 0;
+        int contentLength = Serialization.Rlp.AccountDecoder.Instance.GetContentLength(account);
+        int length = Serialization.Rlp.Rlp.LengthOfSequence(contentLength);
+        if (length > destination.Length) return 0;
+        Serialization.FluentRlp.RlpWriter writer = Serialization.FluentRlp.RlpWriter.ContentWriter(destination[..length]);
+        Serialization.Rlp.AccountDecoder.Instance.Encode(account, ref writer, contentLength);
+        return length;
+    }
+
+    /// <summary>Writes the leaf value, the RLP of the slot's minimal big-endian bytes, the slot held before this block.</summary>
+    /// <returns>Its length, or 0 when the slot was empty, so no leaf of it can exist.</returns>
+    private int PreBlockLeafValue(Address address, in UInt256 index, Span<byte> destination)
+    {
+        _readOnlySnapshotBundle.GetSlot(address, index, _readOnlySnapshotBundle.DetermineSelfDestructSnapshotIdx(address), out UInt256? value);
+        if (value is not { IsZero: false } slotValue) return 0;
+        EvmWord word = default;
+        ReadOnlySpan<byte> bytes = slotValue.ToMinimalBigEndian(ref word);
+        return Serialization.Rlp.Rlp.Encode(bytes, destination);
     }
 
     /// <summary>Captures a source for private trie updates that may outlive this bundle.</summary>

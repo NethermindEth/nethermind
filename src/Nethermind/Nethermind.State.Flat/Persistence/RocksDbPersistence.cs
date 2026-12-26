@@ -8,12 +8,16 @@ using Nethermind.State.Flat.Persistence.TrieNodeLog;
 
 namespace Nethermind.State.Flat.Persistence;
 
-public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logManager, ITrieNodeLog trieNodeLog, IFlatDbConfig? config = null) : IPersistence
+/// <param name="trieLayout">The trie nodes this DB leaves out of its trie columns, and its storage key shape; every node is stored, with split storage keys, when null.</param>
+public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logManager, ITrieNodeLog trieNodeLog, IFlatDbConfig? config = null, FlatTrieLayout? trieLayout = null) : IPersistence
 {
     private readonly WriteBufferAdjuster _adjuster = new(db, config?.PersistenceWriteBufferFloor ?? WriteBufferAdjuster.DefaultWriteBufferFloor);
     private int _layoutPersisted = BasePersistence.ValidateLayoutReturnFlag(db, FlatLayout.Flat);
     private readonly bool _rlpWrapSlots = BasePersistence.ResolveSlotEncoding(db, (ISortedKeyValueStore)db.GetColumnDb(FlatDbColumns.Storage), logManager.GetClassLogger<RocksDbPersistence>());
     private readonly PrefetchSampling _prefetchSampling = new();
+    private readonly bool _fullAddressStorageKey = trieLayout?.FullAddressStorageKeys ?? false;
+
+    private bool ElidesNodes => trieLayout is not null && trieLayout != FlatTrieLayout.Full;
 
     public void Flush()
     {
@@ -49,13 +53,15 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
                         (ISortedKeyValueStore)view.Snapshot.GetColumn(FlatDbColumns.Account),
                         (ISortedKeyValueStore)view.Snapshot.GetColumn(FlatDbColumns.Storage),
                         isPreimageMode: false,
-                        rlpWrapSlots: _rlpWrapSlots
+                        rlpWrapSlots: _rlpWrapSlots,
+                        fullAddressStorageKey: _fullAddressStorageKey
                     ),
                     sampling: _prefetchSampling
                 ),
                 trieReader,
                 currentState,
-                view
+                view,
+                trieLayout
             );
         }
         catch
@@ -81,6 +87,9 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
         if (bypass) trieNodeLog.Drain();
 
         IColumnDbSnapshot<FlatDbColumns> dbSnap = BasePersistence.CreateWriteSnapshot(db, from, to);
+        // During a migration a moved leaf may not be in flat yet, so it is stored as it is; reads use a stored leaf as it is.
+        FlatTrieLayout? activeLayout = trieLayout != FlatTrieLayout.Full && trieLayout is not null &&
+            BasePersistence.ReadMigrationCursor(dbSnap.GetColumn(FlatDbColumns.Metadata)) is null ? trieLayout : null;
         IColumnsWriteBatch<FlatDbColumns> batch;
         try
         {
@@ -123,7 +132,10 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
                 stateNodesBatch,
                 storageNodesBatch,
                 fallbackNodesBatch,
-                flags);
+                flags,
+                activeLayout?.ElideStorageLeaves == true,
+                activeLayout?.ElideStateLeaves == true,
+                nodesOutsideSnapshot: from == StateId.Sync || to == StateId.Sync || trieNodeLog is not NullTrieNodeLog);
 
             StateId fromCopy = from;
             StateId toCopy = to;
@@ -135,13 +147,14 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
                     accountBatch,
                     storageBatch,
                     flags,
-                    rlpWrapSlots: _rlpWrapSlots
+                    rlpWrapSlots: _rlpWrapSlots,
+                    fullAddressStorageKey: _fullAddressStorageKey
                 )
             );
             IWriteOnlyKeyValueStore metadata = batch.GetColumnBatch(FlatDbColumns.Metadata);
             if (atomic)
             {
-                AtomicPersistenceBatch transaction = new((IAtomicColumnsWriteBatch<FlatDbColumns>)batch, dbSnap, from, to, FlatLayout.Flat, _rlpWrapSlots && Volatile.Read(ref _layoutPersisted) == 0, MarkLayoutCommitted, db, flags, _adjuster, logManager.GetClassLogger<RocksDbPersistence>());
+                AtomicPersistenceBatch transaction = new((IAtomicColumnsWriteBatch<FlatDbColumns>)batch, dbSnap, from, to, FlatLayout.Flat, ElidesNodes, _rlpWrapSlots && Volatile.Read(ref _layoutPersisted) == 0, MarkLayoutCommitted, db, flags, _adjuster, logManager.GetClassLogger<RocksDbPersistence>());
                 return new BasePersistence.AtomicWriteBatch<BasePersistence.ToHashedWriteBatch<BaseFlatPersistence.WriteBatch>, BaseTriePersistence.WriteBatch>(flatWriteBatch, trieWriteBatch, metadata, transaction);
             }
 
@@ -166,7 +179,7 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
                         if (fromCopy != StateId.Sync && toCopy != StateId.Sync)
                             BasePersistence.SetCurrentState(batch.GetColumnBatch(FlatDbColumns.Metadata), toCopy);
                         if (_rlpWrapSlots)
-                            BasePersistence.RecordLayoutOnFirstBatch(batch.GetColumnBatch(FlatDbColumns.Metadata), ref _layoutPersisted, FlatLayout.Flat);
+                            BasePersistence.RecordLayoutOnFirstBatch(batch.GetColumnBatch(FlatDbColumns.Metadata), ref _layoutPersisted, FlatLayout.Flat, ElidesNodes);
                         batchWritten = true;
                         batch.Dispose();
                         if (!flags.HasFlag(WriteFlags.DisableWAL))

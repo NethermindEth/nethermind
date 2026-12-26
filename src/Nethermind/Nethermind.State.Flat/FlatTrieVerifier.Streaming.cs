@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Buffers;
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
@@ -12,6 +11,7 @@ using Nethermind.Core.Extensions;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State.Flat.Persistence;
+using Nethermind.State.Flat.Sync.Snap;
 using Nethermind.Trie;
 using Nethermind.Trie.NodeBuffer;
 using Nethermind.Trie.Pruning;
@@ -25,6 +25,16 @@ public partial class FlatTrieVerifier
     private const int StoredNodeBufferLength = 1024;
 
     /// <summary>
+    /// The most leaves of an absent storage node the reader was seen to rebuild with the build's hash, 0 for none. An absent
+    /// node with no more leaves is taken as rebuilt: the reader would rebuild it from the flat slots the build just hashed.
+    /// Stored nodes are always read and compared.
+    /// </summary>
+    private int _elidedStorageLeaves;
+
+    /// <summary>Whether the reader was seen to rebuild a state leaf from its stub; until then a stub is checked through the reader.</summary>
+    private int _stateStubsRebuilt;
+
+    /// <summary>
     /// Verifies the state by rebuilding the tries from the flat columns in key order and comparing every node with the one
     /// stored at its path, so the trie is never walked node by node.
     /// </summary>
@@ -33,7 +43,8 @@ public partial class FlatTrieVerifier
     /// <para>
     /// The account key space is cut into <see cref="StreamPartitionCount"/> ranges built in parallel and joined into the
     /// root. Each flat account's storage is rebuilt from its flat slots and must hash to the account's storage root. A node
-    /// the build references by hash must be stored with that hash at its path in <paramref name="nodeReader"/>.
+    /// the build references by hash must be stored with that hash at its path, or be served with it by
+    /// <paramref name="nodeReader"/>, which rebuilds a node its layout does not store.
     /// </para>
     /// <para>
     /// Rebuilt tries that agree with the stores prove what the trie walk would: every flat entry is in the trie, every leaf
@@ -47,9 +58,15 @@ public partial class FlatTrieVerifier
     /// </remarks>
     private bool TryVerifyStreaming(IPersistence.IPersistenceReader reader, IPersistence.IPersistenceReader nodeReader, Hash256 stateRoot, CancellationToken cancellationToken)
     {
-        if (reader.IsPreimageMode || reader.GetMigrationCursor() is not null) return false;
+        if (reader.IsPreimageMode || reader.GetMigrationCursor() is not null ||
+            PersistenceTrieStoreAdapter.UnwrapOwnedReader(nodeReader) is not IStoredTrieNodeReader stored)
+        {
+            return false;
+        }
 
-        StreamContext context = new(reader, nodeReader,
+        Volatile.Write(ref _elidedStorageLeaves, 0);
+        Volatile.Write(ref _stateStubsRebuilt, 0);
+        StreamContext context = new(this, reader, nodeReader, stored,
             new HashVerifyingTrieStore(new PersistenceReaderTrieStore(nodeReader, null), null, this), cancellationToken);
 
         StreamPartition[] partitions = new StreamPartition[StreamPartitionCount];
@@ -204,8 +221,8 @@ public partial class FlatTrieVerifier
         else
         {
             Hash256 address = new(accountKey);
-            int rootLength = CopyStoredNode(context.NodeReader, address, TreePath.Empty, storage.StoredRoot);
-            StorageBuild build = IsLargeStorage(context.NodeReader, address, storage.StoredRoot.AsSpan(0, Math.Max(rootLength, 0)), storage.Buffer)
+            int rootLength = CopyStoredNode(context.Stored, address, TreePath.Empty, storage.StoredRoot);
+            StorageBuild build = IsLargeStorage(context.Stored, address, storage.StoredRoot.AsSpan(0, Math.Max(rootLength, 0)), storage.Buffer)
                 ? BuildStorageSplit(storage, address, rootLength)
                 : storage.Build(address, rootLength);
             if (build.Completed && build.Root == storageRoot) return build.Slots;
@@ -237,13 +254,13 @@ public partial class FlatTrieVerifier
     /// with all sixteen children.
     /// </summary>
     /// <remarks>Like <see cref="ShouldSplitStorage"/>, but also counts inline grandchildren.</remarks>
-    private static bool IsLargeStorage(IPersistence.IPersistenceReader nodeReader, Hash256 address, ReadOnlySpan<byte> storedRoot, Span<byte> buffer)
+    private static bool IsLargeStorage(IStoredTrieNodeReader stored, Hash256 address, ReadOnlySpan<byte> storedRoot, Span<byte> buffer)
     {
         if (!IsFullBranch(storedRoot, hashedChildrenOnly: true)) return false;
 
         for (int i = 0; i < 16; i++)
         {
-            int length = CopyStoredNode(nodeReader, address, TreePath.Empty.Append(i), buffer);
+            int length = CopyStoredNode(stored, address, TreePath.Empty.Append(i), buffer);
             if (length <= 0 || !IsFullBranch(buffer[..length], hashedChildrenOnly: false)) return false;
         }
 
@@ -323,58 +340,34 @@ public partial class FlatTrieVerifier
     }
 
     /// <summary>Copies the node stored at <paramref name="path"/> of the storage trie of <paramref name="address"/>, or of the state trie when null.</summary>
-    /// <returns>The node length; zero or less when no node is stored there or it is longer than <paramref name="buffer"/>.</returns>
-    private static int CopyStoredNode(IPersistence.IPersistenceReader reader, Hash256? address, in TreePath path, Span<byte> buffer)
-    {
-        int length = 0;
-        _ = address is null
-            ? reader.TryLoadStateRlp(path, ReadFlags.None, CopyStored.Action, new CopyStored(buffer, ref length))
-            : reader.TryLoadStorageRlp(address, path, ReadFlags.None, CopyStored.Action, new CopyStored(buffer, ref length));
-        return length;
-    }
+    /// <returns>The node length, <see cref="IStoredTrieNodeReader.NotStored"/> or <see cref="IStoredTrieNodeReader.TooLong"/>.</returns>
+    private static int CopyStoredNode(IStoredTrieNodeReader stored, Hash256? address, in TreePath path, Span<byte> buffer) =>
+        address is null ? stored.CopyStoredStateNode(path, buffer) : stored.CopyStoredStorageNode(address.ValueHash256, path, buffer);
 
-    private ref struct CopyStored(Span<byte> buffer, ref int length)
+    /// <summary>Records that the reader rebuilt an absent storage node with <paramref name="leaves"/> leaves.</summary>
+    private void RecordElidedStorageNode(long leaves)
     {
-        public static readonly ReadOnlySpanAction<byte, CopyStored> Action = static (rlp, copy) =>
+        int current = Volatile.Read(ref _elidedStorageLeaves);
+        while (leaves > current)
         {
-            if (rlp.Length > copy._buffer.Length) return;
-
-            rlp.CopyTo(copy._buffer);
-            copy._length = rlp.Length;
-        };
-
-        private readonly Span<byte> _buffer = buffer;
-        private ref int _length = ref length;
-    }
-
-    /// <summary>Whether the node stored at <paramref name="path"/> of the storage trie of <paramref name="address"/>, or of the state trie when null, is <paramref name="expected"/>.</summary>
-    /// <remarks>Compares in the read callback, so the stored node is not copied.</remarks>
-    private static bool StoredNodeEquals(IPersistence.IPersistenceReader reader, Hash256? address, in TreePath path, ReadOnlySpan<byte> expected)
-    {
-        bool equal = false;
-        _ = address is null
-            ? reader.TryLoadStateRlp(path, ReadFlags.None, CompareStored.Action, new CompareStored(expected, ref equal))
-            : reader.TryLoadStorageRlp(address, path, ReadFlags.None, CompareStored.Action, new CompareStored(expected, ref equal));
-        return equal;
-    }
-
-    private ref struct CompareStored(ReadOnlySpan<byte> expected, ref bool equal)
-    {
-        public static readonly ReadOnlySpanAction<byte, CompareStored> Action = static (rlp, compare) =>
-            compare._equal = rlp.SequenceEqual(compare._expected);
-
-        private readonly ReadOnlySpan<byte> _expected = expected;
-        private ref bool _equal = ref equal;
+            int seen = Interlocked.CompareExchange(ref _elidedStorageLeaves, (int)Math.Min(leaves, int.MaxValue), current);
+            if (seen == current) return;
+            current = seen;
+        }
     }
 
     private sealed class StreamContext(
+        FlatTrieVerifier owner,
         IPersistence.IPersistenceReader reader,
         IPersistence.IPersistenceReader nodeReader,
+        IStoredTrieNodeReader stored,
         IScopedTrieStore fallbackStore,
         CancellationToken cancellationToken)
     {
+        public FlatTrieVerifier Owner { get; } = owner;
         public IPersistence.IPersistenceReader Reader { get; } = reader;
         public IPersistence.IPersistenceReader NodeReader { get; } = nodeReader;
+        public IStoredTrieNodeReader Stored { get; } = stored;
         public IScopedTrieStore FallbackStore { get; } = fallbackStore;
         public CancellationToken CancellationToken { get; } = cancellationToken;
         public int PartitionsDone;
@@ -486,37 +479,75 @@ public partial class FlatTrieVerifier
 
         public bool OnNode(in TreePath path, ReadOnlySpan<byte> rlp, in ValueHash256 hash, bool isLeaf, long leaves)
         {
-            if (path.Length == 0 && StoredRootLength != RootNotRead)
-                return StoredRootLength > 0 && StoredRoot.AsSpan(0, StoredRootLength).SequenceEqual(rlp);
+            StoredNodeMatch match = MatchStored(path, rlp);
+            if (match == StoredNodeMatch.NotStored && leaves <= Volatile.Read(ref context.Owner._elidedStorageLeaves)) return true;
+            if (match == StoredNodeMatch.Equal) return true;
+            if (!ReaderServes(context.NodeReader, Address.ValueHash256, path, hash)) return false;
 
-            return StoredNodeEquals(context.NodeReader, Address, path, rlp);
+            if (match == StoredNodeMatch.NotStored) context.Owner.RecordElidedStorageNode(leaves);
+            return true;
+        }
+
+        private StoredNodeMatch MatchStored(in TreePath path, ReadOnlySpan<byte> rlp)
+        {
+            if (path.Length != 0 || StoredRootLength == RootNotRead) return context.Stored.MatchStoredStorageNode(Address.ValueHash256, path, rlp);
+
+            return StoredRootLength == IStoredTrieNodeReader.NotStored ? StoredNodeMatch.NotStored
+                : StoredRootLength > 0 && StoredRoot.AsSpan(0, StoredRootLength).SequenceEqual(rlp) ? StoredNodeMatch.Equal
+                : StoredNodeMatch.Different;
+        }
+
+        private static bool ReaderServes(IPersistence.IPersistenceReader reader, in ValueHash256 account, in TreePath path, in ValueHash256 hash)
+        {
+            ValueHash256 served = default;
+            bool found = reader.TryLoadStorageRlp(account, path, hash, ReadFlags.None,
+                static (rlp, result) => result[0] = ValueKeccak.Compute(rlp), new Span<ValueHash256>(ref served));
+            return found && served == hash;
         }
     }
 
     /// <summary>
-    /// Completes state trie leaves with the key bytes the flat account key lacks, read from the leaf stored at the leaf's
+    /// Completes state trie leaves with the key bytes the flat account key lacks, read from the node stored at the leaf's
     /// path, and compares the state trie nodes a build hashes with the stored ones.
     /// </summary>
-    /// <remarks>A flat account key keeps the first 20 bytes of the account hash; the stored leaf holds the rest.</remarks>
+    /// <remarks>
+    /// A flat account key keeps the first 20 bytes of the account hash. The stored leaf, or the stub a layout keeps in its
+    /// place, holds the whole hash. A stub carries no hash: once the reader has rebuilt one leaf from its stub, which only a layout
+    /// with state stubs does, every stub is taken as rebuilt from its flat account, as the build does. The stub's key bytes
+    /// are still checked, through the hash of the leaf's parent.
+    /// </remarks>
     private sealed class StateNodeSink(StreamContext context) : StreamingTrieBuilder.ISink
     {
         private const int FlatKeyLength = 20;
+        private const int StubLeaf = -1;
 
         private readonly byte[] _buffer = new byte[StoredNodeBufferLength];
 
-        /// <summary>The length of the stored leaf the last <see cref="WriteLeaf"/> read.</summary>
+        /// <summary>The length of the stored leaf the last <see cref="WriteLeaf"/> read, or <see cref="StubLeaf"/>.</summary>
         private int _leafLength;
 
         [SkipLocalsInit]
         public int WriteLeaf(in StreamingTrieBuilder.Entry leaf, in TreePath path, Span<byte> destination)
         {
-            int length = CopyStoredNode(context.NodeReader, null, path, _buffer);
-            ReadOnlySpan<byte> stored = _buffer.AsSpan(0, length);
-            if (!LeafRlp.IsLeaf(stored)) return -1;
+            int length = CopyStoredNode(context.Stored, null, path, _buffer);
+            ReadOnlySpan<byte> stored = length > 0 ? _buffer.AsSpan(0, length) : default;
+            ValueHash256 key = leaf.Key;
+            if (StateLeafElision.IsStub(stored))
+            {
+                key = StateLeafElision.Key(stored);
+                _leafLength = StubLeaf;
+            }
+            else if (LeafRlp.IsLeaf(stored))
+            {
+                key = LeafRlp.FullKey(path, stored);
+                _leafLength = length;
+            }
+            else
+            {
+                return -1;
+            }
 
-            ValueHash256 key = LeafRlp.FullKey(path, stored);
             if (!key.Bytes[..FlatKeyLength].SequenceEqual(leaf.Key.Bytes[..FlatKeyLength])) return -1;
-            _leafLength = length;
 
             Span<byte> nibbles = stackalloc byte[64];
             int count = 64 - path.Length;
@@ -526,9 +557,28 @@ public partial class FlatTrieVerifier
 
         public bool OnNode(in TreePath path, ReadOnlySpan<byte> rlp, in ValueHash256 hash, bool isLeaf, long leaves)
         {
-            if (isLeaf) return _buffer.AsSpan(0, _leafLength).SequenceEqual(rlp);
+            if (isLeaf)
+            {
+                if (_leafLength == StubLeaf)
+                {
+                    if (Volatile.Read(ref context.Owner._stateStubsRebuilt) != 0) return true;
+                    if (!ReaderServes(context.NodeReader, path, hash)) return false;
+                    Volatile.Write(ref context.Owner._stateStubsRebuilt, 1);
+                    return true;
+                }
 
-            return StoredNodeEquals(context.NodeReader, null, path, rlp);
+                return _buffer.AsSpan(0, _leafLength).SequenceEqual(rlp) || ReaderServes(context.NodeReader, path, hash);
+            }
+
+            return context.Stored.MatchStoredStateNode(path, rlp) == StoredNodeMatch.Equal || ReaderServes(context.NodeReader, path, hash);
+        }
+
+        private static bool ReaderServes(IPersistence.IPersistenceReader reader, in TreePath path, in ValueHash256 hash)
+        {
+            ValueHash256 served = default;
+            bool found = reader.TryLoadStateRlp(path, hash, ReadFlags.None,
+                static (rlp, result) => result[0] = ValueKeccak.Compute(rlp), new Span<ValueHash256>(ref served));
+            return found && served == hash;
         }
     }
 }

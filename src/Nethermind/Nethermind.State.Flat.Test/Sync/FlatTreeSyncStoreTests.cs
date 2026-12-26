@@ -50,7 +50,7 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
     public void SetUp()
     {
         _columnsDb = new SnapshotableMemColumnsDb<FlatDbColumns>();
-        _persistenceContainer = new FlatTestContainer(new FlatDbConfig { Layout = layout, EnableCarryForwardCache = carryForwardCache }, loadPersistedTier: false, configure: builder => builder
+        _persistenceContainer = new FlatTestContainer(new FlatDbConfig { Layout = layout, EnableCarryForwardCache = carryForwardCache, ElideTrieLeaves = false }, loadPersistedTier: false, configure: builder => builder
             .AddSingleton<IColumnsDb<FlatDbColumns>>(_columnsDb)
             .AddSingleton<ITrieNodeLog>(NullTrieNodeLog.Instance)
             .AddSingleton<IPersistenceManager>(Substitute.For<IPersistenceManager>()));

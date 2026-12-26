@@ -95,6 +95,10 @@ public static class BasePersistence
     private static readonly byte[] CurrentStateKey = Keccak.Compute("CurrentState").BytesToArray();
     private static readonly byte[] LayoutKey = Keccak.Compute("Layout").BytesToArray();
     private static readonly byte[] SlotEncodingKey = Keccak.Compute("SlotEncoding").BytesToArray();
+    // Older clients reject unknown layout bytes before they can interpret stubs as RLP.
+    private const byte ElidedFlatLayout = 0x80;
+    private static readonly byte[] TrieLayoutKey = Keccak.Compute("TrieLayout").BytesToArray();
+    private static readonly byte[] TrieLayoutConversionKey = Keccak.Compute("TrieLayoutConversion").BytesToArray();
     private static readonly byte[] WipedForSyncKey = Keccak.Compute("WipedForSync").BytesToArray();
     private static readonly byte[] SnapCheckpointKey = Keccak.Compute("SnapCheckpoint").BytesToArray();
     private static readonly byte[] MigrationCursorKey = Keccak.Compute("HalfPathMigrationCursor").BytesToArray();
@@ -139,6 +143,7 @@ public static class BasePersistence
     {
         byte[]? bytes = kv.Get(LayoutKey);
         if (bytes is null || bytes.Length == 0) return null;
+        if (bytes[0] == ElidedFlatLayout) return FlatLayout.Flat;
         if (!Enum.IsDefined((FlatLayout)bytes[0]))
             throw new InvalidConfigurationException(
                 $"Flat DB metadata contains an unrecognized layout byte '{bytes[0]}'. The DB may be corrupt or was written by a newer version.",
@@ -150,10 +155,10 @@ public static class BasePersistence
     /// Records the flat DB's on-disk format markers: the <see cref="FlatLayout"/> and the RLP slot encoding.
     /// Only for DBs on the current (RLP-wrapped) format; legacy raw DBs are never re-stamped.
     /// </summary>
-    internal static void SetLayout(IWriteOnlyKeyValueStore kv, FlatLayout layout, WriteFlags flags = WriteFlags.None)
+    internal static void SetLayout(IWriteOnlyKeyValueStore kv, FlatLayout layout, bool elided = false, WriteFlags flags = WriteFlags.None)
     {
         Span<byte> bytes = stackalloc byte[1];
-        bytes[0] = (byte)layout;
+        bytes[0] = elided ? ElidedFlatLayout : (byte)layout;
         kv.PutSpan(LayoutKey, bytes, flags);
         SetSlotEncoding(kv, SlotEncodingRlp, flags);
     }
@@ -192,12 +197,34 @@ public static class BasePersistence
     /// batch's metadata column via <see cref="SetLayout"/>. Subsequent calls are no-ops. The write goes through
     /// the batch, so it is committed atomically with the rest of the batch's contents.
     /// </summary>
-    internal static void RecordLayoutOnFirstBatch(IWriteOnlyKeyValueStore metadataBatch, ref int flag, FlatLayout layout)
+    internal static void RecordLayoutOnFirstBatch(IWriteOnlyKeyValueStore metadataBatch, ref int flag, FlatLayout layout, bool elided = false)
     {
         if (Interlocked.CompareExchange(ref flag, 1, 0) == 0)
         {
-            SetLayout(metadataBatch, layout);
+            SetLayout(metadataBatch, layout, elided);
         }
+    }
+
+    /// <summary>Reads the <see cref="FlatTrieLayout"/> recorded by <see cref="WriteTrieLayout"/>, or <c>null</c> when the DB has none.</summary>
+    internal static FlatTrieLayout? ReadTrieLayout(IReadOnlyKeyValueStore kv) =>
+        kv.Get(TrieLayoutKey) is { } record ? FlatTrieLayout.Decode(record) : null;
+
+    /// <summary>Records the <see cref="FlatTrieLayout"/> of the DB; a wipe keeps it, like the other format markers.</summary>
+    internal static void WriteTrieLayout(IWriteOnlyKeyValueStore kv, FlatTrieLayout layout)
+    {
+        if (layout != FlatTrieLayout.Full) kv.PutSpan(LayoutKey, [ElidedFlatLayout]);
+        kv.PutSpan(TrieLayoutKey, layout.Encode());
+    }
+
+    /// <summary>Reads the layout a conversion that did not finish started from, or <c>null</c> when no conversion is pending.</summary>
+    internal static FlatTrieLayout? ReadTrieLayoutConversion(IReadOnlyKeyValueStore kv) =>
+        kv.Get(TrieLayoutConversionKey) is { } record ? FlatTrieLayout.Decode(record) : null;
+
+    /// <summary>Records the layout a conversion starts from, or clears the record when <paramref name="from"/> is <c>null</c>.</summary>
+    internal static void WriteTrieLayoutConversion(IWriteOnlyKeyValueStore kv, FlatTrieLayout? from)
+    {
+        if (from is null) kv.Remove(TrieLayoutConversionKey);
+        else kv.PutSpan(TrieLayoutConversionKey, from.Encode());
     }
 
     internal static byte? ReadSlotEncoding(IReadOnlyKeyValueStore kv)
@@ -599,6 +626,7 @@ public static class BasePersistence
         public Account? GetAccount(Address address);
         public bool TryGetSlot(Address address, in UInt256 slot, ref UInt256 outValue);
         public byte[]? GetAccountRaw(in ValueHash256 addrHash);
+        public bool TryGetAccountStruct(in ValueHash256 addrHash, out AccountStruct account);
         public bool TryGetSlotRaw(in ValueHash256 address, in ValueHash256 slotHash, ref UInt256 outValue);
         public IPersistence.IFlatIterator CreateAccountIterator(in ValueHash256 startKey, in ValueHash256 endKey);
         public IPersistence.IFlatIterator CreateStorageIterator(in ValueHash256 accountKey, in ValueHash256 startSlotKey, in ValueHash256 endSlotKey);
@@ -783,6 +811,17 @@ public static class BasePersistence
             Span<byte> valueBuffer = stackalloc byte[AccountSpanBufferSize];
             int responseSize = _flatReader.GetAccount(addrHash, valueBuffer);
             return responseSize == 0 ? null : valueBuffer[..responseSize].ToArray();
+        }
+
+        [SkipLocalsInit]
+        public bool TryGetAccountStruct(in ValueHash256 addrHash, out AccountStruct account)
+        {
+            Span<byte> valueBuffer = stackalloc byte[AccountSpanBufferSize];
+            int responseSize = _flatReader.GetAccount(addrHash, valueBuffer);
+            if (responseSize != 0) return AccountDecoder.Slim.TryDecodeStruct(valueBuffer[..responseSize], out account);
+
+            account = default;
+            return false;
         }
 
         public bool TryGetSlotRaw(in ValueHash256 address, in ValueHash256 slotHash, ref UInt256 outValue) =>
@@ -996,21 +1035,25 @@ public static class BasePersistence
     internal interface IOwnedTrieRlpReader
     {
         IOwnedTrieRlpReader UnwrapOwnedTrieReader();
-        byte[]? TryLoadStateRlpOwned(in TreePath path, ReadFlags flags);
-        byte[]? TryLoadStorageRlpOwned(in ValueHash256 address, in TreePath path, ReadFlags flags);
+        byte[]? TryLoadStateRlpOwned(in TreePath path, in ValueHash256 hash, ReadFlags flags);
+        byte[]? TryLoadStorageRlpOwned(in ValueHash256 address, in TreePath path, in ValueHash256 hash, ReadFlags flags);
     }
 
+    /// <param name="trieLayout">The trie nodes the DB leaves out of its trie columns, rebuilt here from flat; every node is stored when null.</param>
     public class Reader<TFlatReader, TTrieReader>(
         TFlatReader flatReader,
         TTrieReader trieReader,
         StateId currentState,
-        IDisposable disposer)
-        : IPersistence.IPersistenceReader, IPersistence.IPrefetchingReader, BasePersistence.IOwnedTrieRlpReader
+        IDisposable disposer,
+        FlatTrieLayout? trieLayout = null)
+        : IPersistence.IPersistenceReader, IPersistence.IPrefetchingReader, BasePersistence.IOwnedTrieRlpReader, IStoredTrieNodeReader
         where TFlatReader : struct, IFlatReader
         where TTrieReader : struct, ITrieReader
     {
         private TTrieReader _trieReader = trieReader;
         private TFlatReader _flatReader = flatReader;
+        private readonly bool _elideStorageLeaves = trieLayout?.ElideStorageLeaves ?? false;
+        private readonly bool _elideStateLeaves = trieLayout?.ElideStateLeaves ?? false;
 
         public StateId CurrentState { get; } = currentState;
 
@@ -1027,32 +1070,126 @@ public static class BasePersistence
         BasePersistence.IOwnedTrieRlpReader BasePersistence.IOwnedTrieRlpReader.UnwrapOwnedTrieReader() => this;
 
         [SkipLocalsInit]
-        public byte[]? TryLoadStateRlpOwned(in TreePath path, ReadFlags flags)
+        public byte[]? TryLoadStateRlpOwned(in TreePath path, in ValueHash256 hash, ReadFlags flags)
         {
             byte[]? rlp = null;
-            _trieReader.TryLoadStateRlp(path, flags, static (value, result) => result[0] = value.ToArray(), new Span<byte[]?>(ref rlp));
+            LoadState(path, hash, flags, static (value, result) => result[0] = value.ToArray(), new Span<byte[]?>(ref rlp));
             return rlp;
         }
 
         [SkipLocalsInit]
-        public byte[]? TryLoadStorageRlpOwned(in ValueHash256 address, in TreePath path, ReadFlags flags)
+        public byte[]? TryLoadStorageRlpOwned(in ValueHash256 address, in TreePath path, in ValueHash256 hash, ReadFlags flags)
         {
             byte[]? rlp = null;
-            _trieReader.TryLoadStorageRlp(address, path, flags, static (value, result) => result[0] = value.ToArray(), new Span<byte[]?>(ref rlp));
+            LoadStorage(address, path, hash, flags, static (value, result) => result[0] = value.ToArray(), new Span<byte[]?>(ref rlp));
             return rlp;
         }
 
         public bool TryLoadStateRlp<TArg>(in TreePath path, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
-            _trieReader.TryLoadStateRlp(path, flags, action, arg);
+            LoadState(path, null, flags, action, arg);
 
         public bool TryLoadStorageRlp<TArg>(Hash256 address, in TreePath path, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
-            _trieReader.TryLoadStorageRlp(address.ValueHash256, path, flags, action, arg);
+            LoadStorage(address.ValueHash256, path, null, flags, action, arg);
 
         public bool TryLoadStateRlp<TArg>(in TreePath path, in ValueHash256 hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
-            _trieReader.TryLoadStateRlp(path, flags, action, arg);
+            LoadState(path, hash, flags, action, arg);
 
         public bool TryLoadStorageRlp<TArg>(in ValueHash256 address, in TreePath path, in ValueHash256 hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
-            _trieReader.TryLoadStorageRlp(address, path, flags, action, arg);
+            LoadStorage(address, path, hash, flags, action, arg);
+
+        /// <summary>Loads a state node, rebuilding a leaf stored as a stub from its flat account.</summary>
+        /// <remarks>Without an expected hash, as in sync, the rebuilt leaf is returned unchecked, so a caller that knows the hash compares it.</remarks>
+        private bool LoadState<TArg>(in TreePath path, ValueHash256? hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
+        {
+            if (!_elideStateLeaves) return _trieReader.TryLoadStateRlp(path, flags, action, arg);
+
+            bool isStub = false;
+            ValueHash256 key = default;
+            return _trieReader.TryLoadStateRlp(path, flags, ForwardNonStub<TArg>.Action, new ForwardNonStub<TArg>(action, arg, ref isStub, ref key))
+                && (!isStub || (_flatReader.TryGetAccountStruct(key, out AccountStruct account) && StateLeafElision.TryRebuild(account, path, key, hash, action, arg)));
+        }
+
+        /// <summary>Loads a storage node, rebuilding a leaf the layout does not store from the flat slot under its path.</summary>
+        /// <remarks>
+        /// A stored node is used as it is. Without an expected hash, as in sync, the rebuilt leaf is returned unchecked, so a
+        /// caller that knows the hash compares it.
+        /// </remarks>
+        private bool LoadStorage<TArg>(in ValueHash256 address, in TreePath path, ValueHash256? hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
+            _trieReader.TryLoadStorageRlp(address, path, flags, action, arg)
+            || (_elideStorageLeaves && StorageLeafElision.TryRebuild(this, address, path, hash, action, arg));
+
+        public int CopyStoredStateNode(in TreePath path, Span<byte> buffer)
+        {
+            int length = 0;
+            bool found = _trieReader.TryLoadStateRlp(path, ReadFlags.None, CopyStored.Action, new CopyStored(buffer, ref length));
+            return !found ? IStoredTrieNodeReader.NotStored : length < 0 ? IStoredTrieNodeReader.TooLong : length;
+        }
+
+        public int CopyStoredStorageNode(in ValueHash256 address, in TreePath path, Span<byte> buffer)
+        {
+            int length = 0;
+            bool found = _trieReader.TryLoadStorageRlp(address, path, ReadFlags.None, CopyStored.Action, new CopyStored(buffer, ref length));
+            return !found ? IStoredTrieNodeReader.NotStored : length < 0 ? IStoredTrieNodeReader.TooLong : length;
+        }
+
+        private ref struct CopyStored(Span<byte> buffer, ref int length)
+        {
+            public static readonly ReadOnlySpanAction<byte, CopyStored> Action = static (rlp, copy) =>
+            {
+                if (rlp.Length > copy._buffer.Length)
+                {
+                    copy._length = -1;
+                    return;
+                }
+
+                rlp.CopyTo(copy._buffer);
+                copy._length = rlp.Length;
+            };
+
+            private readonly Span<byte> _buffer = buffer;
+            private ref int _length = ref length;
+        }
+
+        StoredNodeMatch IStoredTrieNodeReader.MatchStoredStateNode(in TreePath path, ReadOnlySpan<byte> expected)
+        {
+            bool equal = false;
+            bool found = _trieReader.TryLoadStateRlp(path, ReadFlags.None, CompareStored.Action, new CompareStored(expected, ref equal));
+            return !found ? StoredNodeMatch.NotStored : equal ? StoredNodeMatch.Equal : StoredNodeMatch.Different;
+        }
+
+        StoredNodeMatch IStoredTrieNodeReader.MatchStoredStorageNode(in ValueHash256 address, in TreePath path, ReadOnlySpan<byte> expected)
+        {
+            bool equal = false;
+            bool found = _trieReader.TryLoadStorageRlp(address, path, ReadFlags.None, CompareStored.Action, new CompareStored(expected, ref equal));
+            return !found ? StoredNodeMatch.NotStored : equal ? StoredNodeMatch.Equal : StoredNodeMatch.Different;
+        }
+
+        private ref struct CompareStored(ReadOnlySpan<byte> expected, ref bool equal)
+        {
+            public static readonly ReadOnlySpanAction<byte, CompareStored> Action = static (rlp, compare) =>
+                compare._equal = rlp.SequenceEqual(compare._expected);
+
+            private readonly ReadOnlySpan<byte> _expected = expected;
+            private ref bool _equal = ref equal;
+        }
+
+        private ref struct ForwardNonStub<TArg>(ReadOnlySpanAction<byte, TArg> action, TArg arg, ref bool isStub, ref ValueHash256 key) where TArg : allows ref struct
+        {
+            public static readonly ReadOnlySpanAction<byte, ForwardNonStub<TArg>> Action = static (rlp, forward) =>
+            {
+                if (StateLeafElision.IsStub(rlp))
+                {
+                    forward._isStub = true;
+                    forward._key = StateLeafElision.Key(rlp);
+                }
+                else forward._action(rlp, forward._arg);
+            };
+
+            private readonly ReadOnlySpanAction<byte, TArg> _action = action;
+            private readonly TArg _arg = arg;
+            private ref bool _isStub = ref isStub;
+            private ref ValueHash256 _key = ref key;
+        }
 
         public byte[]? GetAccountRaw(in ValueHash256 addrHash) =>
             _flatReader.GetAccountRaw(addrHash);
