@@ -280,7 +280,7 @@ jobs:
           chmod +x bin/nethermind-no-memory
           dotnet run --file "$GITHUB_WORKSPACE/scripts/ci/zisk-witness-cases.cs" -- "bin/${{ matrix.block.input }}" > "$RUNNER_TEMP/cases.txt"
           zeros=$(printf '0%.0s' {1..86}) failed=0
-          result() { make --no-print-directory run GUEST_NAME="$1" INPUT="$2" > "$RUNNER_TEMP/case.log" 2>&1 || true; grep -E '^[0-9a-f]{86}$' "$RUNNER_TEMP/case.log" | tail -1 || true; }
+          result() { make --no-print-directory run GUEST_NAME="$1" INPUT="$2" ZISK_ROM_OPT=none > "$RUNNER_TEMP/case.log" 2>&1 || true; grep -E '^[0-9a-f]{86}$' "$RUNNER_TEMP/case.log" | tail -1 || true; }
           while read -r input expected; do
             native=$(result nethermind "$input") managed=$(result nethermind-no-memory "$input")
             case $expected in
