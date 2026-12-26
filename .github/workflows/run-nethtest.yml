@@ -170,7 +170,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.branch || github.ref }}
+          ref: ${{ inputs.branch || github.sha }}
 
       - name: Set up .NET
         uses: actions/setup-dotnet@v6
@@ -443,7 +443,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.branch || github.ref }}
+          ref: ${{ inputs.branch || github.sha }}
 
       - name: Set up .NET
         uses: actions/setup-dotnet@v6

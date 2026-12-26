@@ -7,6 +7,10 @@ on:
         description: Commit to run the test on before and after the patch in the flaky-fix artifact.
         required: true
         type: string
+      master_red:
+        description: Verify the touched and originally failing projects instead of repeating one test.
+        type: boolean
+        default: false
       baseline:
         description: Also run the test before the patch.
         required: false
@@ -28,6 +32,7 @@ permissions:
 
 env:
   RUNS: 20
+  NETHERMIND_CONSENSUS_SPEC_MAINNET: '1'
 
 defaults:
   run:
@@ -46,21 +51,61 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ inputs.master_red && github.sha || inputs.ref }}
           persist-credentials: false
-
-      - uses: ./.github/actions/fetch-submodules
-        with:
-          submodules: recursive
-
-      - uses: ./.github/actions/setup-dotnet
 
       - uses: ./.github/actions/download-artifact
         with:
           name: flaky-fix
           path: ${{ runner.temp }}/fix
 
+      - uses: ./.github/actions/setup-dotnet
+
+      - name: Check the patch and identify touched projects
+        if: inputs.master_red
+        env:
+          SHA: ${{ inputs.ref }}
+        run: dotnet run --file scripts/master-red/master-red.cs -- apply "$SHA"
+
+      - uses: ./.github/actions/fetch-submodules
+        with:
+          submodules: recursive
+
+      - name: Build and test touched projects and rerun the failing tests
+        id: projects
+        if: inputs.master_red
+        working-directory: src/Nethermind
+        run: |
+          declare -A tests
+          fail() { echo "Failed to $1. No fix will be published." >> "$GITHUB_STEP_SUMMARY"; exit 1; }
+          while IFS= read -r project; do
+            [[ "$project" =~ ^(Nethermind|Ethereum)\.[[:alnum:]_.]+\.Test$ && -f "$project/$project.csproj" ]] || fail "validate original test project"
+            tests["$project"]=1
+          done < "$RUNNER_TEMP/fix/failed-projects.txt"
+          while IFS= read -r project; do
+            [[ "$project" =~ ^[[:alnum:]_.]+$ && -f "$project/$project.csproj" ]] || fail "validate original build project"
+            dotnet build "$project/$project.csproj" -c release || fail "build $project"
+          done < "$RUNNER_TEMP/fix/failed-builds.txt"
+          while read -r project; do
+            dotnet build "$project/$project.csproj" -c release || fail "build $project"
+            if [[ "$project" == *.Test ]]; then
+              tests["$project"]=1
+            elif [ -f "$project.Test/$project.Test.csproj" ]; then
+              tests["$project.Test"]=1
+            else
+              echo "No $project.Test; relying on the originally failing test projects" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done < "$RUNNER_TEMP/projects"
+          [ "${#tests[@]}" -gt 0 ] || fail "find a test project"
+          for test in "${!tests[@]}"; do
+            dotnet test --project "$test/$test.csproj" -c release || fail "test $test"
+          done
+
+      - if: failure() && inputs.master_red && steps.projects.outcome == 'skipped'
+        run: echo "Patch checks or setup failed. No fix will be published." >> "$GITHUB_STEP_SUMMARY"
+
       - name: Run the test before and after the fix
+        if: ${{ !inputs.master_red }}
         id: run
         env:
           BASELINE: ${{ inputs.baseline }}

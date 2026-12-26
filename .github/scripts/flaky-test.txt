@@ -1,0 +1,3 @@
+For each failed test, decide if it is flaky: it fails only sometimes on the same code. The best evidence is
+the same test passing on the same commit, in another attempt of this run or in another run on the same SHA.
+A pass on a neighbouring commit is weaker evidence, because a code change may explain it.
