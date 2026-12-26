@@ -34,13 +34,13 @@ public partial class ParityLikeTxTracerTests
         ParityLikeTxTrace trace = TraceAmsterdam(code, reservoir);
 
         ParityTraceAction action = trace.Action!;
-        ParityVmOperationTrace store = trace.VmTrace!.Operations.Single(static op => op.Pc == 4);
+        ParityVmOperationTrace store = trace.VmTrace!.Operations!.Single(static op => op!.Pc == 4)!;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(action.StateGasReservoir, Is.EqualTo(reservoir));
             Assert.That(action.Result!.StateGasUsed, Is.EqualTo(reverts ? 0 : GasCostOf.SSetState));
             // Gas used is the execution gas alone, also when the state gas spilled into the execution budget.
-            Assert.That(action.Result.GasUsed, Is.EqualTo(trace.VmTrace.Operations.Aggregate(0UL, static (sum, op) => sum + op.Cost)));
+            Assert.That(action.Result!.GasUsed, Is.EqualTo(trace.VmTrace.Operations!.Aggregate(0UL, static (sum, op) => sum + op!.Cost)));
             Assert.That(store.StateGasCost, Is.EqualTo(GasCostOf.SSetState));
             Assert.That(store.StateUsed, Is.EqualTo(fromReservoir ? reservoir - GasCostOf.SSetState : 0UL));
         }
@@ -59,15 +59,15 @@ public partial class ParityLikeTxTracerTests
         ParityLikeTxTrace trace = TraceAmsterdam(code, reservoir);
 
         ParityTraceAction child = trace.Action!.Subtraces.Single();
-        ParityVmTrace childVmTrace = trace.VmTrace!.Operations.Single(static op => op.Sub is not null).Sub;
+        ParityVmTrace childVmTrace = trace.VmTrace!.Operations!.Single(static op => op!.Sub is not null)!.Sub!;
         long expected = childReverts ? 0 : GasCostOf.SSetState;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(child.StateGasReservoir, Is.EqualTo(reservoir));
             Assert.That(child.Result!.StateGasUsed, Is.EqualTo(expected));
-            Assert.That(child.Result.GasUsed, Is.EqualTo(childVmTrace.Operations.Aggregate(0UL, static (sum, op) => sum + op.Cost)));
+            Assert.That(child.Result!.GasUsed, Is.EqualTo(childVmTrace.Operations!.Aggregate(0UL, static (sum, op) => sum + op!.Cost)));
             Assert.That(trace.Action.Result!.StateGasUsed, Is.EqualTo(expected));
-            Assert.That(trace.Action.Result.GasUsed, Is.EqualTo(SumOfCosts(trace.VmTrace) - child.Gas + child.Result.GasUsed));
+            Assert.That(trace.Action.Result!.GasUsed, Is.EqualTo(SumOfCosts(trace.VmTrace) - child.Gas + child.Result!.GasUsed));
         }
     }
 
@@ -82,12 +82,12 @@ public partial class ParityLikeTxTracerTests
         IReleaseSpec spec = SpecProvider.GetSpec(MainnetSpecProvider.AmsterdamActivation);
         CodeDepositHandler.CalculateCost(spec, deployedCode.Length, out _, out long depositStateGas);
         ParityTraceAction create = trace.Action!.Subtraces.Single();
-        ParityVmOperationTrace createOperation = trace.VmTrace!.Operations.Single(static op => op.Sub is not null);
+        ParityVmOperationTrace createOperation = trace.VmTrace!.Operations!.Single(static op => op!.Sub is not null)!;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(create.Result!.Code, Is.EqualTo(deployedCode));
             // The creation charge is the creating operation's, made before the frame is entered.
-            Assert.That(create.Result.StateGasUsed, Is.EqualTo(depositStateGas));
+            Assert.That(create.Result!.StateGasUsed, Is.EqualTo(depositStateGas));
             Assert.That(createOperation.StateGasCost, Is.EqualTo(GasCostOf.CreateState));
             Assert.That(trace.Action.Result!.StateGasUsed, Is.EqualTo(GasCostOf.CreateState + depositStateGas));
         }
@@ -112,8 +112,8 @@ public partial class ParityLikeTxTracerTests
             Assert.That(action.Result!.Code, Is.EqualTo(deployedCode));
             // The transaction charged the creation before entering the frame, out of the reservoir the frame reports.
             Assert.That(action.StateGasReservoir, Is.EqualTo(AmsterdamReservoir - (ulong)GasCostOf.CreateState));
-            Assert.That(action.Result.StateGasUsed, Is.EqualTo(depositStateGas));
-            Assert.That(action.Result.GasUsed, Is.EqualTo(SumOfCosts(trace.VmTrace!) + depositExecutionGas));
+            Assert.That(action.Result!.StateGasUsed, Is.EqualTo(depositStateGas));
+            Assert.That(action.Result!.GasUsed, Is.EqualTo(SumOfCosts(trace.VmTrace!) + depositExecutionGas));
         }
     }
 
@@ -124,13 +124,13 @@ public partial class ParityLikeTxTracerTests
         byte[] code = [.. StoreToFreshSlotCode, .. Prepare.EvmCode.PushData(0).PushData(1).Op(Instruction.SSTORE).Done];
 
         ParityLikeTxTrace buffered = TraceAmsterdam(code, 0);
-        ParityVmOperationTrace refill = buffered.VmTrace!.Operations[^1];
+        ParityVmOperationTrace refill = buffered.VmTrace!.Operations![^1]!;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(refill.StateGasCost, Is.EqualTo(-GasCostOf.SSetState));
             Assert.That(refill.Cost, Is.LessThan((ulong)GasCostOf.SSetState));
             Assert.That(buffered.Action!.Result!.StateGasUsed, Is.Zero);
-            Assert.That(buffered.Action.Result.GasUsed, Is.EqualTo(SumOfCosts(buffered.VmTrace)));
+            Assert.That(buffered.Action.Result!.GasUsed, Is.EqualTo(SumOfCosts(buffered.VmTrace)));
             if (streaming)
             {
                 // Storage ends as it began, so a second run sees the same fresh slot.
@@ -154,11 +154,11 @@ public partial class ParityLikeTxTracerTests
         ParityLikeTxTrace trace = TraceAmsterdam(code, AmsterdamReservoir);
 
         ParityTraceAction child = trace.Action!.Subtraces.Single();
-        ParityVmTrace childVmTrace = trace.VmTrace!.Operations.Single(static op => op.Sub is not null).Sub!;
+        ParityVmTrace childVmTrace = trace.VmTrace!.Operations!.Single(static op => op!.Sub is not null)!.Sub!;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(child.Result!.StateGasUsed, Is.EqualTo(-GasCostOf.SSetState));
-            Assert.That(child.Result.GasUsed, Is.EqualTo(SumOfCosts(childVmTrace)));
+            Assert.That(child.Result!.GasUsed, Is.EqualTo(SumOfCosts(childVmTrace)));
             Assert.That(trace.Action.Result!.StateGasUsed, Is.Zero);
             Assert.That(new EthereumJsonSerializer().Serialize(child.Result), Does.Contain($"\"stateGasUsed\":\"-0x{GasCostOf.SSetState:x}\""));
         }
@@ -179,7 +179,7 @@ public partial class ParityLikeTxTracerTests
             .Op(Instruction.STOP)
             .Done;
 
-        ParityVmOperationTrace buffered = TraceAmsterdam(code, AmsterdamReservoir).VmTrace!.Operations[^2];
+        ParityVmOperationTrace buffered = TraceAmsterdam(code, AmsterdamReservoir).VmTrace!.Operations![^2]!;
         // The call created its target, which the second run must find empty again.
         TearDown();
         Setup();
@@ -212,7 +212,7 @@ public partial class ParityLikeTxTracerTests
         }
         else
         {
-            cost = TraceAmsterdam(code, reservoir).VmTrace!.Operations[^2].Cost;
+            cost = TraceAmsterdam(code, reservoir).VmTrace!.Operations![^2]!.Cost;
         }
 
         Assert.That(cost, Is.EqualTo(forwardedGas + Eip8038Constants.ColdAccountAccess + Eip8038Constants.CallValue));
@@ -271,7 +271,7 @@ public partial class ParityLikeTxTracerTests
         {
             Assert.That(action.StateGasReservoir, Is.Zero);
             Assert.That(action.Result!.StateGasUsed, Is.Zero);
-            Assert.That(action.Result.GasUsed, Is.Zero);
+            Assert.That(action.Result!.GasUsed, Is.Zero);
         }
     }
 
@@ -286,7 +286,7 @@ public partial class ParityLikeTxTracerTests
         {
             Assert.That(trace.Action!.StateGasReservoir, Is.Null);
             Assert.That(trace.Action.Result!.StateGasUsed, Is.Null);
-            Assert.That((trace.VmTrace?.Operations ?? []).Select(static op => op.StateGasCost), Is.All.Zero);
+            Assert.That((trace.VmTrace?.Operations ?? []).Select(static op => op!.StateGasCost), Is.All.Zero);
             Assert.That(json, Does.Not.Contain("stateGas").And.Not.Contain("stateUsed"));
         }
     }
@@ -335,7 +335,7 @@ public partial class ParityLikeTxTracerTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(json, Is.EqualTo($$"""{"gasUsed":"0x1","stateGasUsed":"{{quantity}}","output":"0x"}"""));
-            Assert.That(serializer.Deserialize<ParityTraceResult>(json).StateGasUsed, Is.EqualTo(stateGasUsed));
+            Assert.That(serializer.Deserialize<ParityTraceResult>(json)!.StateGasUsed, Is.EqualTo(stateGasUsed));
         }
     }
 
@@ -354,8 +354,8 @@ public partial class ParityLikeTxTracerTests
         ParityTraceAction action = new() { CallType = "call", Gas = 2, StateGasReservoir = 3 };
         ParityVmOperationTrace operation = new() { Cost = 4, StateGasCost = -5, StateUsed = 6, Push = [] };
 
-        ParityTraceAction readAction = serializer.Deserialize<ParityTraceAction>(serializer.Serialize(action));
-        ParityVmOperationTrace readOperation = serializer.Deserialize<ParityVmOperationTrace>(serializer.Serialize(operation));
+        ParityTraceAction readAction = serializer.Deserialize<ParityTraceAction>(serializer.Serialize(action))!;
+        ParityVmOperationTrace readOperation = serializer.Deserialize<ParityVmOperationTrace>(serializer.Serialize(operation))!;
 
         using (Assert.EnterMultipleScope())
         {
@@ -365,7 +365,7 @@ public partial class ParityLikeTxTracerTests
         }
     }
 
-    private static ulong SumOfCosts(ParityVmTrace vmTrace) => vmTrace.Operations.Aggregate(0UL, static (sum, op) => sum + op.Cost);
+    private static ulong SumOfCosts(ParityVmTrace vmTrace) => vmTrace.Operations!.Aggregate(0UL, static (sum, op) => sum + op!.Cost);
 
     /// <param name="reservoir">The state gas the transaction carries above the EIP-7825 cap, which fills its reservoir.</param>
     private (Block Block, Transaction Tx) PrepareAmsterdamTx(byte[] code, ulong reservoir)

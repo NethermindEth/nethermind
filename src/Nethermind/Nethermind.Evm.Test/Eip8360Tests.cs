@@ -560,8 +560,8 @@ public class Eip8360Tests : VirtualMachineTestsBase
         ExecuteFactoryCall(block, tx, tracer, PaySpec);
 
         ParityVmTrace vmTrace = tracer.BuildResult().VmTrace!;
-        if (fromTransientCreate) vmTrace = vmTrace.Operations.Single(static op => op.Sub is not null).Sub!;
-        ParityVmOperationTrace step = vmTrace.Operations.Single(op => (Instruction)vmTrace.Code![op.Pc] == Instruction.PAY);
+        if (fromTransientCreate) vmTrace = vmTrace.Operations!.Single(static op => op!.Sub is not null)!.Sub!;
+        ParityVmOperationTrace step = vmTrace.Operations!.Single(op => (Instruction)vmTrace.Code![op!.Pc] == Instruction.PAY)!;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(step.StateGasCost, Is.EqualTo(fromTransientCreate ? -GasCostOf.NewAccountState : GasCostOf.NewAccountState));

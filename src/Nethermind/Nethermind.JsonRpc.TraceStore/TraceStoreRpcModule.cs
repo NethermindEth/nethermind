@@ -704,7 +704,7 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
     /// <summary>Traces a block again when it has no stored traces or they are outdated.</summary>
     /// <returns>The new traces, or null when <paramref name="storedTraces"/> are to be served.</returns>
     /// <remarks>
-    /// The state of the block can be pruned after it was found available, so outdated traces are given up only once the
+    /// The state or body of the block can be pruned after it was found available, so outdated traces are given up only once the
     /// block is traced in full.
     /// </remarks>
     private IEnumerable<ParityTxTraceFromStore>? GetLiveTraces(Hash256 blockHash, List<ParityLikeTxTrace>? storedTraces, CancellationToken cancellationToken)
@@ -716,9 +716,9 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
         {
             return [.. TraceBlockLive(blockHash, cancellationToken)];
         }
-        catch (Exception e) when (e is RpcErrorException { Code: ErrorCodes.ResourceUnavailable } or StateNotRetainedException or MissingTrieNodeException)
+        catch (Exception e) when (e is RpcErrorException { Code: ErrorCodes.ResourceUnavailable or ErrorCodes.PrunedHistoryUnavailable or ErrorCodes.ResourceNotFound } or StateNotRetainedException or MissingTrieNodeException)
         {
-            if (_logger.IsDebug) _logger.Debug($"Serving the stored traces of block {blockHash}, whose state became unavailable: {e.Message}");
+            if (_logger.IsDebug) _logger.Debug($"Serving the stored traces of block {blockHash}, which can no longer be traced: {e.Message}");
             return null;
         }
     }
@@ -870,8 +870,8 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
     /// can be traced again.
     /// </summary>
     /// <remarks>
-    /// Such traces count state gas in <c>gasUsed</c>. Once the state of the block is pruned they are all there is, so they
-    /// are served as stored; the state gas fields they lack tell them apart. They hold no state-gas reservoir, but
+    /// Such traces count state gas in <c>gasUsed</c>. Once the state or body of the block is pruned they are all there is,
+    /// so they are served as stored; the state gas fields they lack tell them apart. They hold no state-gas reservoir, but
     /// neither does an EIP-8141 frame transaction, whose root calls the entry point. A block of such transactions alone
     /// and a store without call traces have nothing to tell them by.
     /// </remarks>
@@ -880,15 +880,24 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
         if ((traceTypes & (ParityTraceTypes.Trace | ParityTraceTypes.VmTrace)) == ParityTraceTypes.None) return false;
 
         bool lacksReservoir = false;
+        bool callsOnlyEntryPoint = true;
         foreach (ParityLikeTxTrace trace in traces)
         {
             if (trace.Action is not { Type: "call" or "create" } root) continue;
             if (root.StateGasReservoir is not null) return false;
-            lacksReservoir |= root.To != Eip8141Constants.EntryPointAddress;
+            lacksReservoir = true;
+            callsOnlyEntryPoint &= root.To == Eip8141Constants.EntryPointAddress;
         }
 
         if (!lacksReservoir || _blockFinder.FindHeader(blockHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded) is not { } header
-            || !specProvider.GetSpec(header).IsEip8037Enabled)
+            || !specProvider.GetSpec(header).IsEip8037Enabled || !_blockFinder.HasBlock(header.Number, blockHash))
+        {
+            return false;
+        }
+
+        // An ordinary transaction can call the entry point too, which only the block's transactions tell.
+        if (callsOnlyEntryPoint
+            && _blockFinder.FindBlock(blockHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded, header.Number)?.Transactions.All(static tx => tx.Type == TxType.FrameTx) != false)
         {
             return false;
         }

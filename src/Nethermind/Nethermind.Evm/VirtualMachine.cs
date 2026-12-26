@@ -1215,6 +1215,8 @@ public partial class VirtualMachine<TGasPolicy>(
 
     /// <inheritdoc cref="HandleRevert(VmState{TGasPolicy}, in CallResult, ref nuint)"/>
     /// <param name="returnedGas">The gas the frame returns to its caller, after its EIP-8037 state-gas rollback; read only when tracing actions.</param>
+    // Inlined, it grows the frame loop from 3 KB to 44 KB in the zkVM guest, and every frame pays for it.
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private void HandleRevert(VmState<TGasPolicy> previousState, in CallResult callResult, ref nuint previousCallOutputLength, ulong returnedGas)
     {
         // Restore the world state to the snapshot taken before the execution of the call.

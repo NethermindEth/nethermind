@@ -300,7 +300,7 @@ public class GethLikeTxMemoryTracerTests : GethLikeTracerTestsBase
             Assert.That(gas.RegularGasUsed, Is.EqualTo(failed ? 1_000_000UL : trace.Gas - (ulong)GasCostOf.SSetState));
             Assert.That(gas.GasRefund, Is.Zero);
             Assert.That(json, Does.Contain($"\"gas\":{trace.Gas},\"regularGasUsed\":{gas.RegularGasUsed},\"stateGasUsed\":{gas.StateGasUsed},\"gasRefund\":0,"));
-            Assert.That(new EthereumJsonSerializer().Deserialize<GethLikeTxTrace>(json).Eip8037Gas, Is.EqualTo(gas));
+            Assert.That(new EthereumJsonSerializer().Deserialize<GethLikeTxTrace>(json)!.Eip8037Gas, Is.EqualTo(gas));
         }
     }
 

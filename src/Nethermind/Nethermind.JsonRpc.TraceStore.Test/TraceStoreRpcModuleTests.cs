@@ -398,17 +398,19 @@ public class TraceStoreRpcModuleTests
         Assert.That(JToken.Parse(Serializer.Serialize(test.Module.trace_replayTransaction(test.DbTrace.TransactionHash!, new[] { ParityTraceTypes.Trace.ToString() }))), Is.EqualTo(JToken.Parse(Serializer.Serialize(ResultWrapper<ParityTxTraceFromReplay>.Success(new ParityTxTraceFromReplay(test.DbTrace))))).Using(JToken.EqualityComparer));
     }
 
-    [TestCase(true, null, false, true, false, TestName = "Amsterdam traces stored before state gas was reported are traced again")]
-    [TestCase(true, null, false, false, true, TestName = "Amsterdam traces stored before state gas was reported come from the store once state is pruned")]
-    [TestCase(true, 0UL, false, true, true, TestName = "Amsterdam traces with a reservoir come from the store")]
-    [TestCase(true, null, true, true, true, TestName = "Amsterdam frame transactions, which never have a reservoir, come from the store")]
-    [TestCase(false, null, false, true, true, TestName = "Traces from before Amsterdam come from the store")]
-    public void Stored_traces_with_combined_gas_are_traced_again(bool isAmsterdam, ulong? reservoir, bool isFrameTransaction, bool hasState, bool fromStore)
+    [TestCase(true, null, null, true, false, TestName = "Amsterdam traces stored before state gas was reported are traced again")]
+    [TestCase(true, null, null, false, true, TestName = "Amsterdam traces stored before state gas was reported come from the store once state is pruned")]
+    [TestCase(true, 0UL, null, true, true, TestName = "Amsterdam traces with a reservoir come from the store")]
+    [TestCase(true, null, TxType.FrameTx, true, true, TestName = "Amsterdam frame transactions, which never have a reservoir, come from the store")]
+    [TestCase(true, null, TxType.Legacy, true, false, TestName = "Amsterdam traces of an ordinary call to the frame transaction entry point are traced again")]
+    [TestCase(false, null, null, true, true, TestName = "Traces from before Amsterdam come from the store")]
+    public void Stored_traces_with_combined_gas_are_traced_again(bool isAmsterdam, ulong? reservoir, TxType? entryPointCaller, bool hasState, bool fromStore)
     {
         IStateReader stateReader = Substitute.For<IStateReader>();
         stateReader.HasStateForBlock(Arg.Any<BlockHeader?>()).Returns(hasState);
-        using TestContext test = new(specProvider: new TestSpecProvider(isAmsterdam ? Amsterdam.Instance : Osaka.Instance), stateReader: stateReader);
-        test.DbTrace.Action = CallWithReservoir(isFrameTransaction ? Eip8141Constants.EntryPointAddress : TestItem.AddressB, reservoir);
+        using TestContext test = new(specProvider: new TestSpecProvider(isAmsterdam ? Amsterdam.Instance : Osaka.Instance), stateReader: stateReader,
+            headTransaction: entryPointCaller is { } type ? new Transaction { Type = type, To = Eip8141Constants.EntryPointAddress, SenderAddress = TestItem.AddressA, Frames = [], Hash = TestItem.KeccakC } : null);
+        test.DbTrace.Action = CallWithReservoir(entryPointCaller is not null ? Eip8141Constants.EntryPointAddress : TestItem.AddressB, reservoir);
         test.Store.Set(test.DbTrace.BlockHash!, new ParityLikeTraceSerializer(LimboLogs.Instance).Serialize(test.DbTraces));
 
         using ResultWrapper<IEnumerable<ParityTxTraceFromStore>?>? transaction = test.Module.trace_transaction(test.DbTrace.TransactionHash!);
@@ -426,6 +428,28 @@ public class TraceStoreRpcModuleTests
         }
     }
 
+    [Test]
+    public void Outdated_traces_of_a_block_whose_body_is_pruned_come_from_the_store()
+    {
+        IStateReader stateReader = Substitute.For<IStateReader>();
+        stateReader.HasStateForBlock(Arg.Any<BlockHeader?>()).Returns(true);
+        using TestContext test = new(specProvider: new TestSpecProvider(Amsterdam.Instance), stateReader: stateReader);
+        test.DbTrace.Action = CallWithReservoir(TestItem.AddressB, null);
+        test.Store.Set(test.DbTrace.BlockHash!, new ParityLikeTraceSerializer(LimboLogs.Instance).Serialize(test.DbTraces));
+        test.BlockFinder.DeleteOldBlock(test.BlockFinder.Head!.Number, test.DbTrace.BlockHash!);
+
+        using ResultWrapper<IEnumerable<ParityTxTraceFromStore>> block = test.Module.trace_block(BlockParameter.Latest);
+        using ResultWrapper<IEnumerable<ParityTxTraceFromReplay>> replay = test.Module.trace_replayBlockTransactions(BlockParameter.Latest, ["trace"]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(block.Data!.Single().Result!.GasUsed, Is.EqualTo(test.DbTrace.Action.Result!.GasUsed));
+            Assert.That(replay.Data!.Single().Action!.Result!.GasUsed, Is.EqualTo(test.DbTrace.Action.Result.GasUsed));
+            test.InnerModule.DidNotReceive().trace_block(Arg.Any<BlockParameter>(), Arg.Any<string?>());
+            test.InnerModule.DidNotReceive().trace_replayBlockTransactions(Arg.Any<BlockParameter>(), Arg.Any<string[]>());
+        }
+    }
+
     private static ParityTraceAction CallWithReservoir(Address to, ulong? reservoir) => new()
     {
         Type = "call",
@@ -437,10 +461,10 @@ public class TraceStoreRpcModuleTests
         Result = new ParityTraceResult { GasUsed = 110_026, Output = [] }
     };
 
-    /// <summary>State can be pruned between the availability check and the replay, when part of the response may be sent.</summary>
+    /// <summary>State or history can be pruned between the availability check and the replay, when part of the response may be sent.</summary>
     [Test]
     public async Task trace_filter_serves_outdated_traces_whose_state_is_pruned_during_the_request(
-        [Values] bool streaming, [Values("none", "error", "stateNotRetained", "missingNode")] string failure)
+        [Values] bool streaming, [Values("none", "error", "bodyPruned", "stateNotRetained", "missingNode")] string failure)
     {
         IStateReader stateReader = Substitute.For<IStateReader>();
         stateReader.HasStateForBlock(Arg.Any<BlockHeader?>()).Returns(true);
@@ -452,6 +476,7 @@ public class TraceStoreRpcModuleTests
         {
             "none" => ResultWrapper<IEnumerable<ParityTxTraceFromStore>>.Success(ParityTxTraceFromStore.FromTxTrace(live)),
             "error" => ResultWrapper<IEnumerable<ParityTxTraceFromStore>>.Fail("No state available", ErrorCodes.ResourceUnavailable),
+            "bodyPruned" => ResultWrapper<IEnumerable<ParityTxTraceFromStore>>.Fail("Pruned history unavailable", ErrorCodes.PrunedHistoryUnavailable),
             // A replay runs when its result is read.
             "stateNotRetained" => ResultWrapper<IEnumerable<ParityTxTraceFromStore>>.Success(Throw(new StateNotRetainedException("pruned"))),
             _ => ResultWrapper<IEnumerable<ParityTxTraceFromStore>>.Success(Throw(new MissingTrieNodeException("pruned", null, TreePath.Empty, Keccak.Zero)))
@@ -1842,7 +1867,7 @@ public class TraceStoreRpcModuleTests
 
         public TestContext(int parallelization = 0, bool streaming = true, ParityTraceTypes storedTraceTypes = ParityTraceTypes.All,
             ulong chainLength = 3, ITraceSerializer<ParityLikeTxTrace>? serializer = null, ITraceRpcModule? innerModule = null, ISpecProvider? specProvider = null,
-            IStateReader? stateReader = null)
+            IStateReader? stateReader = null, Transaction? headTransaction = null)
         {
             InnerModule = innerModule ?? Substitute.For<ITraceRpcModule>();
             Store = new MemDb();
@@ -1862,6 +1887,12 @@ public class TraceStoreRpcModuleTests
             _container = builder.Build();
             BlockFinder = _container.Resolve<IBlockTree>();
             AddChain(BlockFinder, chainLength);
+            if (headTransaction is not null)
+            {
+                Block head = Build.A.Block.WithParent(BlockFinder.Head!).WithTransactions(headTransaction).TestObject;
+                BlockFinder.SuggestBlock(head);
+                BlockFinder.TryUpdateMainChain(head.Header, wereProcessed: true, preloadedBlocks: [head]);
+            }
             Module = _container.Resolve<ITraceRpcModule>();
             Hash256 dbTransaction = Build.A.Transaction.TestObject.Hash!;
             Hash256 dbBlock = BlockFinder.Head!.Hash!;
