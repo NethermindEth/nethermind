@@ -14,7 +14,7 @@ using Nethermind.Int256;
 
 namespace Nethermind.Blockchain.Tracing.GethStyle;
 
-public class GethLikeTxFileTracer : GethLikeTxTracer<GethTxFileTraceEntry>
+public class GethLikeTxFileTracer : GethLikeTxTracer<GethTxFileTraceEntry>, ITxTracer
 {
     private const int MinStackBufferSize = 16 * EvmStack.WordSize;
     private const int MinMemoryBufferSize = 1024;
@@ -29,6 +29,7 @@ public class GethLikeTxFileTracer : GethLikeTxTracer<GethTxFileTraceEntry>
     private bool _captureStopped;
     private string? _errorDetails;
     private Instruction _lastOpcode;
+    private bool _undefinedOpcodeReported;
     private string? _codeDepositError;
     private bool _hasPendingActionEnd;
     private ulong _pendingActionEndGas;
@@ -85,6 +86,7 @@ public class GethLikeTxFileTracer : GethLikeTxTracer<GethTxFileTraceEntry>
     public override void StartOperation(int pc, Instruction opcode, ulong gas, in ExecutionEnvironment env)
     {
         _lastOpcode = opcode;
+        _undefinedOpcodeReported = false;
         if (_captureStopped) return;
         base.StartOperation(pc, opcode, gas, in env);
         if (_captureStopped) CurrentTraceEntry = null;
@@ -199,9 +201,28 @@ public class GethLikeTxFileTracer : GethLikeTxTracer<GethTxFileTraceEntry>
         // Only opcodes that push one item more than they pop can overflow, which happens on a full stack, and Geth's
         // limit for them is one below the stack size.
         EvmExceptionType.StackOverflow => StackLimitReachedError,
-        EvmExceptionType.BadInstruction => $"invalid opcode: {OpcodeJsonNames.GetName(_lastOpcode)}",
+        EvmExceptionType.BadInstruction => $"invalid opcode: {GetBadInstructionName(_lastOpcode)}",
         _ => error.GetEvmExceptionDescription()
     };
+
+    /// <summary>Returns the name Geth gives an opcode that failed as a bad instruction.</summary>
+    /// <remarks>Geth's JSON logger names the opcodes it knows on every fork, so only a byte it has no name for reads as
+    /// undefined when the fork does not define it.</remarks>
+    private string GetBadInstructionName(Instruction opcode) => _undefinedOpcodeReported
+        ? InstructionNames.GetNameWhenUndefined(opcode)
+        : OpcodeJsonNames.GetName(opcode);
+
+    /// <remarks>
+    /// Only the handler for opcodes the active fork does not define sends an action-only detail on a step that fails as a
+    /// bad instruction; this tracer takes code deposit errors through <see cref="ReportCodeDepositError"/>.
+    /// </remarks>
+    void ITxTracer.ReportActionErrorDetails(string error, bool actionOnly)
+    {
+        if (actionOnly)
+            _undefinedOpcodeReported = true;
+        else
+            ReportActionErrorDetails(error);
+    }
 
     public override void ReportActionErrorDetails(string error)
     {
@@ -238,6 +259,11 @@ public class GethLikeTxFileTracer : GethLikeTxTracer<GethTxFileTraceEntry>
     {
         if (error != EvmExceptionType.BadInstruction || CurrentTraceEntry?.OpcodeRaw != Instruction.INVALID)
         {
+            if (error == EvmExceptionType.BadInstruction && _undefinedOpcodeReported && CurrentTraceEntry is not null)
+            {
+                CurrentTraceEntry.Opcode = GetBadInstructionName(_lastOpcode);
+                CurrentTraceEntry.Error ??= $"invalid opcode: {CurrentTraceEntry.Opcode}";
+            }
             base.ReportOperationError(error);
             return;
         }

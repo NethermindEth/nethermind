@@ -322,7 +322,7 @@ namespace Nethermind.Synchronization.SnapSync
             }
         }
 
-        public static (AddRangeResult result, bool moreChildrenToRight, List<PathWithAccount>? storageRoots, List<ValueHash256>? codeHashes, Hash256 actualRootHash) AddAccountRange(
+        public static (AddRangeResult result, bool moreChildrenToRight, ArrayPoolList<PathWithAccount>? storageRoots, ArrayPoolList<ValueHash256>? codeHashes, Hash256 actualRootHash) AddAccountRange(
             ISnapTrieFactory factory,
             ulong blockNumber,
             in ValueHash256 expectedRootHash,
@@ -336,7 +336,7 @@ namespace Nethermind.Synchronization.SnapSync
         /// The start of the account partition the range belongs to, which bounds what the range may clean up; the start
         /// of the key space when <c>null</c>.
         /// </param>
-        public static (AddRangeResult result, bool moreChildrenToRight, List<PathWithAccount>? storageRoots, List<ValueHash256>? codeHashes, Hash256 actualRootHash) AddAccountRange(
+        public static (AddRangeResult result, bool moreChildrenToRight, ArrayPoolList<PathWithAccount>? storageRoots, ArrayPoolList<ValueHash256>? codeHashes, Hash256 actualRootHash) AddAccountRange(
             ISnapTrieFactory factory,
             ulong blockNumber,
             in ValueHash256 expectedRootHash,
@@ -354,17 +354,17 @@ namespace Nethermind.Synchronization.SnapSync
             if (result != AddRangeResult.OK)
                 return (result, true, null, null, tree.RootHash);
 
-            List<PathWithAccount>? accountsWithStorage = null;
-            List<ValueHash256>? codeHashes = null;
+            ArrayPoolList<PathWithAccount>? accountsWithStorage = null;
+            ArrayPoolList<ValueHash256>? codeHashes = null;
             for (int index = 0; index < accounts.Count; index++)
             {
                 PathWithAccount account = accounts[index];
 
                 if (account.Account.HasStorage && account.Path <= limitHash)
-                    (accountsWithStorage ??= []).Add(account);
+                    (accountsWithStorage ??= new(0)).Add(account);
 
                 if (account.Account.HasCode)
-                    (codeHashes ??= []).Add(account.Account.CodeHash);
+                    (codeHashes ??= new(0)).Add(account.Account.CodeHash);
             }
 
             return (AddRangeResult.OK, moreChildrenToRight, accountsWithStorage, codeHashes, tree.RootHash);
@@ -625,7 +625,7 @@ namespace Nethermind.Synchronization.SnapSync
             ArgumentNullException.ThrowIfNull(tree);
 
             ValueHash256 effectiveStartingHash = startingHash ?? ValueKeccak.Zero;
-            List<SnapProofNode> sortedBoundaryList = [];
+            using ArrayPoolList<SnapProofNode> sortedBoundaryList = new(0);
 
             Dictionary<ValueHash256, int> dict = CreateProofDict(proofs);
 

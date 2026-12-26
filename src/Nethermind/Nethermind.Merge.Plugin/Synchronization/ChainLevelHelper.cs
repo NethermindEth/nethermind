@@ -2,10 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Collections.Generic;
-using System.Runtime.InteropServices;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Core.Collections;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Logging;
@@ -67,7 +66,7 @@ public class ChainLevelHelper(
         if (_logger.IsTrace) _logger.Trace($"ChainLevelHelper.GetNextHeaders - starting point is {startingPoint}");
 
         int effectiveMax = maxCount + skipLastBlockCount;
-        List<BlockHeader> headers = [with(effectiveMax)];
+        using ArrayPoolListRef<BlockHeader> headers = new(effectiveMax);
         int i = 0;
 
         while (i < effectiveMax)
@@ -129,7 +128,7 @@ public class ChainLevelHelper(
         }
         else
         {
-            CollectionsMarshal.SetCount(headers, toTake);
+            headers.Truncate(toTake);
         }
 
         return headers.ToArray();

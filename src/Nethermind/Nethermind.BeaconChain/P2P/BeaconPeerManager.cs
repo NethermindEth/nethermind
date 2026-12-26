@@ -358,7 +358,7 @@ public class BeaconPeerManager : IBeaconPeerManager
         while (true)
         {
             Task shortfall = Volatile.Read(ref _custodyShortfall).Task;
-            if (_peers.Count + InFlightCount < _config.TargetPeerCount || OutboundCount < OutboundFloor || UncustodiedSampledColumns().Count > 0)
+            if (_peers.Count + InFlightCount < _config.TargetPeerCount || OutboundCount < OutboundFloor || HasUncustodiedSampledColumn())
             {
                 return;
             }
@@ -370,15 +370,21 @@ public class BeaconPeerManager : IBeaconPeerManager
         }
     }
 
+    private bool HasUncustodiedSampledColumn()
+    {
+        using ArrayPoolList<ulong> uncustodied = UncustodiedSampledColumns();
+        return uncustodied.Count > 0;
+    }
+
     /// <summary>The columns this node samples (fulu/das-core.md) that no connected peer below the failure limit custodies; empty while this node's custody is unknown.</summary>
-    internal IReadOnlyList<ulong> UncustodiedSampledColumns()
+    internal ArrayPoolList<ulong> UncustodiedSampledColumns()
     {
         if (_localCustody.Current is not { } local)
         {
-            return [];
+            return ArrayPoolList<ulong>.Empty();
         }
 
-        List<ulong> uncustodied = [];
+        ArrayPoolList<ulong> uncustodied = new(0);
         foreach (ulong column in local.SampledColumns)
         {
             if (CustodianCount(column, usableOnly: true) == 0)
@@ -407,7 +413,7 @@ public class BeaconPeerManager : IBeaconPeerManager
 
     private void PublishCustodyShortfall()
     {
-        IReadOnlyList<ulong> uncustodied = UncustodiedSampledColumns();
+        using ArrayPoolList<ulong> uncustodied = UncustodiedSampledColumns();
         _discovery?.RequestColumnCustodians(uncustodied);
         if (uncustodied.Count > 0)
         {
@@ -459,7 +465,7 @@ public class BeaconPeerManager : IBeaconPeerManager
             return;
         }
 
-        List<ManagedPeer> trimmable = TrimmableWorstFirst();
+        using ArrayPoolList<ManagedPeer> trimmable = TrimmableWorstFirst();
         IReadOnlyList<ulong> sampled = _localCustody.Current?.SampledColumns ?? [];
         int[] custodians = CustodianCounts(sampled);
         int toDrop = Math.Min(trimmable.Count, _peers.Count - _config.MaxPeerCount);
@@ -485,10 +491,10 @@ public class BeaconPeerManager : IBeaconPeerManager
         }
     }
 
-    private List<ManagedPeer> TrimmableWorstFirst()
+    private ArrayPoolList<ManagedPeer> TrimmableWorstFirst()
     {
         HashSet<string> exempt = GetStaticPeers().PeerIds;
-        List<ManagedPeer> trimmable = [];
+        ArrayPoolList<ManagedPeer> trimmable = new(0);
         foreach (KeyValuePair<string, ManagedPeer> peer in _peers)
         {
             // By peer id, not pool key: a static peer that connected to us first is keyed by the address it
@@ -543,7 +549,8 @@ public class BeaconPeerManager : IBeaconPeerManager
             }
         }
 
-        foreach (ManagedPeer peer in TrimmableWorstFirst())
+        using ArrayPoolList<ManagedPeer> trimmable = TrimmableWorstFirst();
+        foreach (ManagedPeer peer in trimmable)
         {
             if (peer.Direction == PeerDirection.Outbound && OutboundCount <= OutboundFloor) continue;
             if (!IsLastCustodian(peer.Custody, sampled, custodians))
@@ -859,7 +866,7 @@ public class BeaconPeerManager : IBeaconPeerManager
             return true;
         }
 
-        IReadOnlyList<ulong> uncustodied = UncustodiedSampledColumns();
+        using ArrayPoolList<ulong> uncustodied = UncustodiedSampledColumns();
         if (uncustodied.Count > 0 && PeerColumnCustody.ForEnr(enr) is { } custody && custody.CountCustodied(uncustodied) > 0)
         {
             covering = custody;

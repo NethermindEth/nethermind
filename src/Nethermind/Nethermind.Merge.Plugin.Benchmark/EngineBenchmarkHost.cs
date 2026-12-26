@@ -14,17 +14,20 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Authentication;
 using Nethermind.Core.Memory;
+using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
+using Nethermind.Specs;
 using NSubstitute;
 
 namespace Nethermind.Merge.Plugin.Benchmark;
@@ -72,6 +75,8 @@ internal static class EngineBenchmarkHost
                     services.AddSingleton<IRpcAuthentication>(new StubRpcAuthentication());
                     services.AddSingleton<ILogManager>(NullLogManager.Instance);
                     services.AddSingleton<IProcessExitSource>(new StubProcessExitSource());
+                    services.TryAddSingleton<ISpecProvider>(MainnetSpecProvider.Instance);
+                    services.AddSingleton<IJsonRpcLocalStats>(new NullJsonRpcLocalStats());
                     configureServices(services);
                 });
                 web.Configure(app =>

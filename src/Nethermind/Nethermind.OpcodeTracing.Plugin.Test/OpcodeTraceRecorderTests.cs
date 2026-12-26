@@ -1,13 +1,13 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.Api;
 using Nethermind.Blockchain;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Logging;
 using Nethermind.OpcodeTracing.Plugin.Tracing;
-using Nethermind.Synchronization.ParallelSync;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -96,10 +96,10 @@ public class OpcodeTraceRecorderTests
 
     private static OpcodeTraceRecorder CreateRecorder(IOpcodeTracingConfig config) =>
         new(config,
+            new InitConfig(),
             Substitute.For<IReadOnlyTxProcessingEnvFactory>(),
             Substitute.For<IBlockTree>(),
             Substitute.For<ISpecProvider>(),
             Substitute.For<IEthereumEcdsa>(),
-            Substitute.For<ISyncModeSelector>(),
             LimboLogs.Instance);
 }

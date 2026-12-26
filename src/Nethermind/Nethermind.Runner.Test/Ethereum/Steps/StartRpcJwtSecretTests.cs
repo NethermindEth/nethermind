@@ -15,32 +15,24 @@ namespace Nethermind.Runner.Test.Ethereum.Steps;
 
 public class StartRpcJwtSecretTests
 {
+    private const UnixFileMode OwnerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+    private const UnixFileMode GroupWritable = OwnerOnly | UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute;
+    private const UnixFileMode OthersWritable = OwnerOnly | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+
     [Test, NonParallelizable, Platform(Exclude = "Win")]
     [UnsupportedOSPlatform("windows")]
     public void ConfigureJwtSecret_keeps_the_working_directory_secret_when_only_the_owner_can_write()
     {
         string keyStoreDirectory = $"keystore-{Guid.NewGuid():N}";
-        string previousWorkingDirectory = Directory.GetCurrentDirectory();
-        DirectoryInfo workingDirectory = Directory.CreateTempSubdirectory();
-        try
+        InWorkingDirectory(OwnerOnly, workingDirectory =>
         {
-            string workingDirectorySecret = Path.Join(workingDirectory.FullName, keyStoreDirectory, "jwt-secret");
-            Directory.CreateDirectory(Path.GetDirectoryName(workingDirectorySecret)!);
-            File.WriteAllText(workingDirectorySecret, "secret");
-
-            File.SetUnixFileMode(workingDirectory.FullName, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            Directory.SetCurrentDirectory(workingDirectory.FullName);
+            WriteSecret(Path.Join(workingDirectory, keyStoreDirectory));
             JsonRpcConfig jsonRpcConfig = new();
 
             StartRpc.ConfigureJwtSecret(new KeyStoreConfig { KeyStoreDirectory = keyStoreDirectory }, jsonRpcConfig, LimboLogs.Instance.GetClassLogger<StartRpcJwtSecretTests>());
 
             Assert.That(jsonRpcConfig.JwtSecretFile, Is.EqualTo(Path.Join(Directory.GetCurrentDirectory(), keyStoreDirectory, "jwt-secret")));
-        }
-        finally
-        {
-            Directory.SetCurrentDirectory(previousWorkingDirectory);
-            workingDirectory.Delete(recursive: true);
-        }
+        });
     }
 
     [Test, NonParallelizable, Platform(Exclude = "Win")]
@@ -50,22 +42,10 @@ public class StartRpcJwtSecretTests
         string keyStoreName = $"keystore-{Guid.NewGuid():N}";
         string keyStoreDirectory = prefix + keyStoreName;
         string appSecretPath = Path.GetFullPath(Path.Join(PathUtils.ExecutingDirectory, keyStoreName, "jwt-secret"));
-        string previousWorkingDirectory = Directory.GetCurrentDirectory();
-        DirectoryInfo workingDirectory = Directory.CreateTempSubdirectory();
-        try
+        InWorkingDirectory(groupWritable ? GroupWritable : OthersWritable, workingDirectory =>
         {
-            string workingDirectorySecret = Path.Join(workingDirectory.FullName, keyStoreName, "jwt-secret");
-            string legacySecret = Path.Join(workingDirectory.FullName, "keystore", "jwt-secret");
-            foreach (string secret in new[] { workingDirectorySecret, legacySecret })
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(secret)!);
-                File.WriteAllText(secret, "secret");
-            }
-
-            File.SetUnixFileMode(workingDirectory.FullName, groupWritable
-                ? UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
-                : UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute);
-            Directory.SetCurrentDirectory(workingDirectory.FullName);
+            WriteSecret(Path.Join(workingDirectory, keyStoreName));
+            string legacySecret = WriteSecret(Path.Join(workingDirectory, "keystore"));
             JsonRpcConfig jsonRpcConfig = new();
             TestLogger logger = new();
 
@@ -77,6 +57,56 @@ public class StartRpcJwtSecretTests
                 Assert.That(File.Exists(legacySecret), Is.True);
                 Assert.That(logger.LogList, Has.One.Contains("Set JsonRpc.JwtSecretFile to keep the previous path."));
             }
+        });
+    }
+
+    [Test, NonParallelizable, Platform(Exclude = "Win")]
+    [UnsupportedOSPlatform("windows")]
+    public void KeepWorkingDirectorySecret_keeps_the_secret_in_place_unless_others_can_write([Values] bool othersCanWrite)
+    {
+        // Without --data-dir, earlier versions read the secret from the working directory, so consensus clients may point there
+        string keyStoreDirectory = $"keystore-{Guid.NewGuid():N}";
+        InWorkingDirectory(othersCanWrite ? OthersWritable : OwnerOnly, workingDirectory =>
+        {
+            string workingDirectorySecret = WriteSecret(Path.Join(workingDirectory, keyStoreDirectory));
+            JsonRpcConfig jsonRpcConfig = new();
+
+            StartRpc.KeepWorkingDirectorySecret(new KeyStoreConfig { KeyStoreDirectory = keyStoreDirectory }, jsonRpcConfig);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(jsonRpcConfig.JwtSecretFile, othersCanWrite ? Is.Null : Is.EqualTo(Path.Join(Directory.GetCurrentDirectory(), keyStoreDirectory, "jwt-secret")));
+                Assert.That(File.Exists(workingDirectorySecret), Is.True);
+            }
+        });
+    }
+
+    [Test, NonParallelizable, Platform(Exclude = "Win")]
+    [UnsupportedOSPlatform("windows")]
+    public void ConfigureJwtSecret_does_not_warn_when_no_secret_is_moved_away_from_a_shared_working_directory()
+    {
+        string keyStoreDirectory = $"keystore-{Guid.NewGuid():N}";
+        InWorkingDirectory(GroupWritable, _ =>
+        {
+            TestLogger logger = new();
+
+            StartRpc.ConfigureJwtSecret(new KeyStoreConfig { KeyStoreDirectory = keyStoreDirectory }, new JsonRpcConfig(), new ILogger(logger));
+
+            Assert.That(logger.LogList, Is.Empty);
+        });
+    }
+
+    /// <summary>Runs <paramref name="test"/> with a new temporary directory, given <paramref name="mode"/>, as the working directory.</summary>
+    [UnsupportedOSPlatform("windows")]
+    private static void InWorkingDirectory(UnixFileMode mode, Action<string> test)
+    {
+        string previousWorkingDirectory = Directory.GetCurrentDirectory();
+        DirectoryInfo workingDirectory = Directory.CreateTempSubdirectory();
+        try
+        {
+            File.SetUnixFileMode(workingDirectory.FullName, mode);
+            Directory.SetCurrentDirectory(workingDirectory.FullName);
+            test(workingDirectory.FullName);
         }
         finally
         {
@@ -85,27 +115,12 @@ public class StartRpcJwtSecretTests
         }
     }
 
-    [Test, NonParallelizable, Platform(Exclude = "Win")]
-    [UnsupportedOSPlatform("windows")]
-    public void ConfigureJwtSecret_does_not_warn_when_no_secret_is_moved_away_from_a_shared_working_directory()
+    /// <summary>Writes a <c>jwt-secret</c> file to <paramref name="keyStoreDirectory"/> and returns its path.</summary>
+    private static string WriteSecret(string keyStoreDirectory)
     {
-        string keyStoreDirectory = $"keystore-{Guid.NewGuid():N}";
-        string previousWorkingDirectory = Directory.GetCurrentDirectory();
-        DirectoryInfo workingDirectory = Directory.CreateTempSubdirectory();
-        try
-        {
-            File.SetUnixFileMode(workingDirectory.FullName, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute);
-            Directory.SetCurrentDirectory(workingDirectory.FullName);
-            TestLogger logger = new();
-
-            StartRpc.ConfigureJwtSecret(new KeyStoreConfig { KeyStoreDirectory = keyStoreDirectory }, new JsonRpcConfig(), new ILogger(logger));
-
-            Assert.That(logger.LogList, Is.Empty);
-        }
-        finally
-        {
-            Directory.SetCurrentDirectory(previousWorkingDirectory);
-            workingDirectory.Delete(recursive: true);
-        }
+        Directory.CreateDirectory(keyStoreDirectory);
+        string path = Path.Join(keyStoreDirectory, "jwt-secret");
+        File.WriteAllText(path, "secret");
+        return path;
     }
 }

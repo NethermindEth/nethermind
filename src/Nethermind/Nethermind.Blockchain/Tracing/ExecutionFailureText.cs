@@ -169,6 +169,8 @@ public static class ExecutionFailureText
         new(0xa2, "LOG2", 4, 0),
         new(0xa3, "LOG3", 5, 0),
         new(0xa4, "LOG4", 6, 0),
+        // EIP-8565: Geth has no name for VOUCH, so a fork without it reports the byte as undefined.
+        new(0xa5, null, 2, 0),
         new(0xd0, "DATALOAD", -1, -1),
         new(0xd1, "DATALOADN", -1, -1),
         new(0xd2, "DATASIZE", -1, -1),
@@ -284,7 +286,7 @@ public static class ExecutionFailureText
             case EvmExceptionType.BadInstruction when opcode != (byte)Instruction.INVALID && VirtualMachine<EthereumGasPolicy>.IsDefined((Instruction)opcode, blockContext.Spec):
                 return false;
             case EvmExceptionType.BadInstruction:
-                text = operation is null ? $"invalid opcode: opcode 0x{opcode:x} not defined" : $"invalid opcode: {operation.Value.Name}";
+                text = operation is { Name: { } name } ? $"invalid opcode: {name}" : $"invalid opcode: opcode 0x{opcode:x} not defined";
                 return true;
             case EvmExceptionType.StackUnderflow when operation is { Pops: not NotOnTheStackTable } known:
                 text = $"stack underflow ({tracer.StackLength} <=> {known.Pops})";
@@ -309,7 +311,7 @@ public static class ExecutionFailureText
         return table;
     }
 
-    private readonly record struct Operation(byte Code, string Name, int Pops, int Pushes);
+    private readonly record struct Operation(byte Code, string? Name, int Pops, int Pushes);
 
     /// <summary>Records the last operation the outermost frame started and the stack depth it started with.</summary>
     private sealed class FailingOperationTracer : TxTracer

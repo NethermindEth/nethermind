@@ -9,6 +9,7 @@ using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Attributes;
 using Nethermind.Logging;
+using Nethermind.Network.P2P.Subprotocols;
 using Nethermind.Synchronization.FastBlocks;
 using Nethermind.Synchronization.Peers;
 
@@ -19,8 +20,8 @@ namespace Nethermind.Synchronization.ParallelSync;
 /// the feed to completion: repeatedly calls <see cref="ISimpleSyncFeed{T}.PrepareRequest"/>,
 /// dispatches each batch through the supplied downloader on a peer allocated from the pool,
 /// and hands the response back to the feed. Returns when the feed signals completion by
-/// returning null. Replaces <c>SyncDispatcher</c> for snap+state sync where the feeds run
-/// as sequential phases (snap, then state) driven by their runners.
+/// returning null. Replaces <c>SyncDispatcher</c> for headers, snap, state and old blocks sync
+/// where the feeds are driven by their runners.
 /// </summary>
 /// <remarks>
 /// Concurrency model: <see cref="ISimpleSyncFeed{T}.PrepareRequest"/> is called only from the
@@ -208,6 +209,11 @@ public class SimpleDispatcher<T>(
                 if (!token.IsCancellationRequested && request is FastBlocksBatch { TimeoutRequestOrdinal: not null } timedOut)
                     timedOut.RequestTimedOut = true;
                 if (_logger.IsTrace) _logger.Trace($"{request} - cancelled");
+            }
+            catch (SubprotocolException e)
+            {
+                // A peer fault, not a node fault: the feed handles the missing response below and re-requests the data.
+                if (_logger.IsDebug) _logger.Debug($"{request} - invalid response: {e.Message:hide}. Peer: {peer:hide}");
             }
             catch (Exception e)
             {

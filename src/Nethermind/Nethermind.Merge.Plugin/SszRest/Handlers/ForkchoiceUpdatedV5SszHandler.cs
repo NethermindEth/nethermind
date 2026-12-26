@@ -22,6 +22,7 @@ public sealed class ForkchoiceUpdatedV5SszHandler(IEngineRpcModule engineModule,
     public override string HttpMethod => "POST";
     public override string Resource => SszRestPaths.Forkchoice;
     public override int? Version => EngineApiVersions.Fcu.V5;
+    public override string ReportName => nameof(IEngineRpcModule.engine_forkchoiceUpdatedV5);
 
     public override async Task HandleAsync(HttpContext ctx, int version, ReadOnlyMemory<char> extra, ReadOnlySequence<byte> body)
     {

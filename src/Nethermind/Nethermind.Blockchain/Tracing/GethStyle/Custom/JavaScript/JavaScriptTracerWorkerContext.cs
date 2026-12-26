@@ -136,6 +136,7 @@ internal static class JavaScriptTracerWorkerContext
     internal static void WriteLog(BinaryWriter writer, Log log, bool writeContract)
     {
         writer.Write(log.op is { } opcode ? (int)opcode.Value : -1);
+        writer.Write(log.op?.IsUndefinedOnFork == true);
         writer.Write(log.pc);
         writer.Write(log.gas);
         writer.Write(log.gasCost.HasValue);
@@ -166,7 +167,8 @@ internal static class JavaScriptTracerWorkerContext
     {
         using BinaryReader reader = new(new MemoryStream(payload, writable: false));
         int opcode = reader.ReadInt32();
-        log.op = opcode < 0 ? null : Log.Opcode.Of((Instruction)opcode);
+        bool undefinedOnFork = reader.ReadBoolean();
+        log.op = opcode < 0 ? null : Log.Opcode.Of((Instruction)opcode, eip8565Enabled: !undefinedOnFork);
         log.pc = reader.ReadInt64();
         log.gas = reader.ReadUInt64();
         log.gasCost = reader.ReadBoolean() ? reader.ReadUInt64() : null;
