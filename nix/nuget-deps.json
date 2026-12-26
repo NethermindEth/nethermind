@@ -115,6 +115,31 @@
     "hash": "sha256-PdmYiOu1MTX38ZfHbG2fpInXAE/vRQ9rSo1NNRhk08U="
   },
   {
+    "pname": "Grpc.AspNetCore.Server",
+    "version": "2.84.0",
+    "hash": "sha256-S7cmtS2evfkoAcQvHzEF74lpAE0aGK7wmFS1Pxtyb3E="
+  },
+  {
+    "pname": "Grpc.Core.Api",
+    "version": "2.84.0",
+    "hash": "sha256-pu7dnmgy//5GhIRS1zJ0hi+zGbjmwUHsetOYFa8VUGM="
+  },
+  {
+    "pname": "Grpc.Net.Client",
+    "version": "2.84.0",
+    "hash": "sha256-4BUeTdERjZzOKOEqCwt4GrGYJvMPPIOPnlPGKYmX4D4="
+  },
+  {
+    "pname": "Grpc.Net.Common",
+    "version": "2.84.0",
+    "hash": "sha256-8Cgqrq0+gHAjINdLJBK7dsuZvbOYfRrnri7RC0gsrN4="
+  },
+  {
+    "pname": "Grpc.Tools",
+    "version": "2.84.0",
+    "hash": "sha256-G/yB5qIY1xqdmwVp7FC44naXxfqJp775JkJENLCALZY="
+  },
+  {
     "pname": "Humanizer.Core",
     "version": "2.14.1",
     "hash": "sha256-EXvojddPu+9JKgOG9NSQgUTfWq1RpOYw7adxDPKDJ6o="

@@ -1,0 +1,12 @@
+<Project>
+  <Import Project="../Directory.Build.props" />
+
+  <PropertyGroup Condition="'$(ArtifactsPath)' == ''">
+    <ArtifactsPath>$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '..', 'artifacts'))</ArtifactsPath>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(EezRole)' == 'Composer' Or '$(EezRole)' == 'Sequencer'">
+    <EezExecutableName>nethermind-eez-$(EezRole.ToLowerInvariant())</EezExecutableName>
+    <ArtifactsProjectName>$(EezExecutableName)</ArtifactsProjectName>
+  </PropertyGroup>
+</Project>
