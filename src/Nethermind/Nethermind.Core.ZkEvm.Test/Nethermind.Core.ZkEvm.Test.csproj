@@ -25,6 +25,8 @@
     <None Include="..\Nethermind.Stateless.Guest\substitutions.xml" Link="Guest.substitutions.xml" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\Nethermind.Stateless.ZiskGuest\substitutions.xml" Link="ZiskGuest.substitutions.xml" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\Nethermind.Stateless.Sp1Guest\substitutions.xml" Link="Sp1Guest.substitutions.xml" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Nethermind.Stateless.AirbenderGuest\substitutions.xml" Link="AirbenderGuest.substitutions.xml" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Nethermind.Stateless.AirbenderGuest\sha256-tree.xml" Link="AirbenderSha256Tree.substitutions.xml" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\Nethermind.Stateless.OpenVMGuest\substitutions.xml" Link="OpenVMGuest.substitutions.xml" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

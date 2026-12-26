@@ -25,6 +25,11 @@ public static partial class Accelerators
 
     [LibraryImport("__Internal")]
     [SuppressGCTransition]
+    private static unsafe partial void airbender_sha256_tree(
+        byte* leaves, uint pairs, byte* odd, uint* nodes, uint count, uint depth, byte* zeroHashes, byte* root);
+
+    [LibraryImport("__Internal")]
+    [SuppressGCTransition]
     private static unsafe partial void airbender_secp256k1_ecrecover_batch(
         byte* msgs, byte* sigs, byte* recids, byte* outputs, byte* ok, uint count);
 

@@ -25,9 +25,12 @@ public static partial class StatelessExecutor
         byte[] output = StatelessValidationResult.Encode(_defaultFailureResult);
         FailureOutput = output;
         StatelessPayload payload;
+        ReadOnlySpan<byte> senderHints;
+        ReadOnlySpan<byte> recoveryHints;
 
         try
         {
+            HintedStatelessInput.TrySplit(data, out data, out senderHints, out recoveryHints);
             // Also installs the run's hash seed, which every hash-keyed container below depends on.
             payload = InputDecoder.Decode(data);
             // Nothing reads the input again but the state nodes kept at its front and the witness codes, which move to
@@ -66,7 +69,8 @@ public static partial class StatelessExecutor
                 ISpecProvider specProvider = payload.SpecProvider;
                 IReleaseSpec spec = specProvider.GetSpec(block.Header);
                 if (!SupportsExecution(specProvider, spec)) return output;
-                if (TryRecoverSenders(transactions, payload.EncodedTransactions, specProvider, spec))
+                if (TrySetHintedSenders(transactions, payload.EncodedTransactions, block.Header.Hash!, senderHints, recoveryHints,
+                        specProvider, spec))
                 {
                     using Witness witness = payload.Witness.ToWitness();
 
@@ -216,6 +220,25 @@ public static partial class StatelessExecutor
 
         return true;
     }
+
+    /// <summary>Sets every sender, from the sender hints where the guest can check them all at once.</summary>
+    /// <remarks>A failed check says nothing about the block, as the hints may be what is wrong, so recovery then decides.</remarks>
+    private static bool TrySetHintedSenders(Transaction[] transactions, byte[][] encodedTransactions, Hash256 blockHash,
+        ReadOnlySpan<byte> senderHints, ReadOnlySpan<byte> recoveryHints, ISpecProvider specProvider, IReleaseSpec spec)
+    {
+        bool verified = false;
+        if (!senderHints.IsEmpty)
+            TryVerifySendersInBatch(transactions, encodedTransactions, blockHash, senderHints, recoveryHints, specProvider, spec,
+                ref verified);
+
+        return verified || TryRecoverSenders(transactions, encodedTransactions, specProvider, spec);
+    }
+
+    /// <summary>Checks every signature against its sender hint in one call where the guest can, setting the senders and
+    /// <paramref name="verified"/> when all match.</summary>
+    static partial void TryVerifySendersInBatch(Transaction[] transactions, byte[][] encodedTransactions, Hash256 blockHash,
+        ReadOnlySpan<byte> senderHints, ReadOnlySpan<byte> recoveryHints, ISpecProvider specProvider, IReleaseSpec spec,
+        ref bool verified);
 
     /// <summary>Recovers every sender in one call where the guest can, setting <paramref name="recovered"/> to the outcome.</summary>
     static partial void TryRecoverSendersInBatch(

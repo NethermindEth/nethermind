@@ -3,11 +3,16 @@
 
 using System;
 using Nethermind.Stateless.Execution;
+using Nethermind.Zkvm.Abstractions;
 
 namespace Nethermind.Stateless.Guest;
 
 partial class Program
 {
+    /// <inheritdoc cref="AirbenderRuntime.ReadPrehashedInput"/>
+    private static partial ReadOnlySpan<byte> ReadInput() =>
+        Nethermind.Core.AirbenderFlag.IsActive ? AirbenderRuntime.ReadPrehashedInput() : IO.ReadInput();
+
     /// <inheritdoc cref="StatelessExecutor.ExecuteTrusted(ReadOnlySpan{byte})"/>
     private static partial ReadOnlySpan<byte> Execute(ReadOnlySpan<byte> input) => StatelessExecutor.ExecuteTrusted(input);
 }

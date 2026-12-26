@@ -1,0 +1,11 @@
+<!--
+  SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+  SPDX-License-Identifier: LGPL-3.0-only
+-->
+<linker>
+  <assembly fullname="Nethermind.Serialization.Ssz">
+    <type fullname="Nethermind.Serialization.Ssz.Merkleization.AirbenderSha256TreeFlag">
+      <method signature="System.Boolean get_IsActive()" body="stub" value="true" />
+    </type>
+  </assembly>
+</linker>

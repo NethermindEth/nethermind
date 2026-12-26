@@ -28,21 +28,20 @@ public static partial class StatelessExecutor
                 transactions, encodedTransactions, new EthereumEcdsa(specProvider.ChainId), !spec.ValidateChainId);
     }
 
-    static partial void TryVerifySendersInBatch(
-        Transaction[] transactions, in TrustedPayload payload, ISpecProvider specProvider, IReleaseSpec spec, ref bool verified)
+    static partial void TryVerifySendersInBatch(Transaction[] transactions, byte[][] encodedTransactions, Hash256 blockHash,
+        ReadOnlySpan<byte> senderHints, ReadOnlySpan<byte> recoveryHints, ISpecProvider specProvider, IReleaseSpec spec,
+        ref bool verified)
     {
         if (!AirbenderFlag.IsActive) return;
 
-        ReadOnlySpan<byte> recoveries = payload.RecoveryHints;
         EthereumEcdsa.RecoveryHints others = new(
-            TrustedInput.RecoveryHintColumn(recoveries, RecoveryHintField.Message),
-            TrustedInput.RecoveryHintColumn(recoveries, RecoveryHintField.Signature),
-            TrustedInput.RecoveryHintColumn(recoveries, RecoveryHintField.RecoveryId),
-            TrustedInput.RecoveryHintColumn(recoveries, RecoveryHintField.Key),
-            TrustedInput.RecoveryHintColumn(recoveries, RecoveryHintField.Y));
-        verified = EthereumEcdsa.TryVerifyInBatch(transactions, payload.EncodedTransactions,
-            new EthereumEcdsa(specProvider.ChainId), !spec.ValidateChainId, TrustedInput.SenderKeys(payload.SenderHints),
-            TrustedInput.SignatureYs(payload.SenderHints), others,
-            TrustedInput.HintWeights(payload.BlockHash, payload.SenderHints, recoveries));
+            TrustedInput.RecoveryHintColumn(recoveryHints, RecoveryHintField.Message),
+            TrustedInput.RecoveryHintColumn(recoveryHints, RecoveryHintField.Signature),
+            TrustedInput.RecoveryHintColumn(recoveryHints, RecoveryHintField.RecoveryId),
+            TrustedInput.RecoveryHintColumn(recoveryHints, RecoveryHintField.Key),
+            TrustedInput.RecoveryHintColumn(recoveryHints, RecoveryHintField.Y));
+        verified = EthereumEcdsa.TryVerifyInBatch(transactions, encodedTransactions,
+            new EthereumEcdsa(specProvider.ChainId), !spec.ValidateChainId, TrustedInput.SenderKeys(senderHints),
+            TrustedInput.SignatureYs(senderHints), others, TrustedInput.HintWeights(blockHash, senderHints, recoveryHints));
     }
 }
