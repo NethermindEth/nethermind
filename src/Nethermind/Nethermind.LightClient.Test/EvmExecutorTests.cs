@@ -236,11 +236,11 @@ public class EvmExecutorTests
         transaction.Nonce = 0;
         transaction.NonceKeys = null;
         transaction.MaxFee = 100_000_000;
-        TxFrame deploy = new(FrameMode.Default, FrameFlags.None, Eip8141Constants.Eip7997FactoryAddress, 100_000, 100_000, UInt256.Zero, deployData);
+        TxFrame deploy = new(FrameMode.Default, FrameFlags.None, Eip8141Constants.Eip7997FactoryAddress, 40_000, 40_000, UInt256.Zero, deployData);
         transaction.Frames = sponsored
-            ? [deploy, new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, null, 50_000, 50_000, UInt256.Zero, default),
-                new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, Contract, 50_000, 50_000, UInt256.Zero, default)]
-            : [deploy, new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 50_000, 50_000, UInt256.Zero, default)];
+            ? [deploy, new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, null, 20_000, 20_000, UInt256.Zero, default),
+                new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, Contract, 20_000, 20_000, UInt256.Zero, default)]
+            : [deploy, new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 20_000, 20_000, UInt256.Zero, default)];
         transaction.GasLimit = FrameTxValidation.TotalGasLimit(transaction.Frames);
         transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(transaction);
         byte[] encoded = MempoolTxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
