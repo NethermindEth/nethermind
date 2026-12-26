@@ -134,8 +134,7 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
                 fallbackNodesBatch,
                 flags,
                 activeLayout?.ElideStorageLeaves == true,
-                activeLayout?.ElideStateLeaves == true,
-                nodesOutsideSnapshot: from == StateId.Sync || to == StateId.Sync || trieNodeLog is not NullTrieNodeLog);
+                activeLayout?.ElideStateLeaves == true);
 
             StateId fromCopy = from;
             StateId toCopy = to;

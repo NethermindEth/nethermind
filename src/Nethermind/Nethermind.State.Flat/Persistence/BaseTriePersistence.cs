@@ -137,8 +137,6 @@ public static class BaseTriePersistence
 
     /// <param name="elideStorageLeaves">Storage leaves are not written; a node stored at a leaf's path is deleted.</param>
     /// <param name="elideStateLeaves">State leaves are written as their <see cref="StateLeafElision"/> stubs.</param>
-    /// <param name="nodesOutsideSnapshot">Nodes may be stored where the snapshots do not show them, as in the trie node log, so a
-    /// node at an elided leaf's path is deleted without checking that it is stored.</param>
     public readonly struct WriteBatch(
         ISortedKeyValueStore stateTopNodesSnap,
         ISortedKeyValueStore stateNodesSnap,
@@ -150,8 +148,7 @@ public static class BaseTriePersistence
         IWriteBatch fallbackNodes,
         WriteFlags flags,
         bool elideStorageLeaves = false,
-        bool elideStateLeaves = false,
-        bool nodesOutsideSnapshot = false
+        bool elideStateLeaves = false
     ) : BasePersistence.ITrieWriteBatch
     {
         [SkipLocalsInit]
@@ -233,7 +230,6 @@ public static class BaseTriePersistence
         [SkipLocalsInit]
         public void SetStorageTrieNode(in ValueHash256 address, in TreePath path, scoped ReadOnlySpan<byte> rlp)
         {
-            // Ordered block batches can skip absent keys. Concurrent sync batches can write after the snapshot.
             if (elideStorageLeaves && LeafRlp.IsRebuildableStorageLeaf(rlp))
             {
                 DeleteStorageTrieNodeIfStored(address, path);
