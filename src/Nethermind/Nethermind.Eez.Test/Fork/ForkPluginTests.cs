@@ -53,6 +53,19 @@ public class ForkPluginTests
             "the Rollup0 sequencer builds native system transactions on the era grid");
     }
 
+    [TestCase(true, TestName = "ComposerProcessOnFork")]
+    [TestCase(false, TestName = "ComposeListenerOnFork")]
+    public void EnsureForkConfig_SeparateComposer_Refuses(bool isComposer)
+    {
+        EezConfig config = ValidConfig();
+        config.ComposerEnabled = isComposer;
+        if (!isComposer) config.ComposeListen = "127.0.0.1:5000";
+
+        Assert.That(() => EezPlugin.EnsureForkConfig(config, new SyncConfig(), ForkChainFixture.Rules()),
+            Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains("in-process sequencer and composer"),
+            "compose.v1 checks the genesis profile, which does not identify a Gnosis fork");
+    }
+
     [Test]
     public void EnsureForkConfig_BlockTimeOffEraGrid_Refuses()
     {

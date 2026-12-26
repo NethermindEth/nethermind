@@ -11,6 +11,7 @@ using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.ServiceStopper;
 using Nethermind.Logging;
 using Nethermind.Network.Config;
@@ -64,6 +65,7 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
     private Task _acceptLoop = Task.CompletedTask;
     private bool _isInitialized;
 
+    /// <summary>Creates the transport host using the peer address policy shared for <paramref name="ipResolver"/>.</summary>
     public SocketRlpxHost(
         IMessageSerializationService serializationService,
         IHandshakeService handshakeService,
@@ -74,7 +76,24 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
         IPrivilegedIpProvider privilegedIpProvider,
         ILogManager logManager,
         NetworkListenerState listenerState)
+        : this(PeerAddressPolicy.GetShared(ipResolver, logManager), serializationService, handshakeService, sessionMonitor,
+            disconnectsAnalyzer, networkConfig, ipResolver, privilegedIpProvider, logManager, listenerState)
     {
+    }
+
+    public SocketRlpxHost(
+        PeerAddressPolicy addressPolicy,
+        IMessageSerializationService serializationService,
+        IHandshakeService handshakeService,
+        ISessionMonitor sessionMonitor,
+        IDisconnectsAnalyzer disconnectsAnalyzer,
+        INetworkConfig networkConfig,
+        IIPResolver ipResolver,
+        IPrivilegedIpProvider privilegedIpProvider,
+        ILogManager logManager,
+        NetworkListenerState listenerState)
+    {
+        ArgumentNullException.ThrowIfNull(addressPolicy);
         ArgumentNullException.ThrowIfNull(serializationService);
         ArgumentNullException.ThrowIfNull(handshakeService);
         ArgumentNullException.ThrowIfNull(sessionMonitor);
@@ -91,15 +110,14 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
         SessionMonitor = sessionMonitor;
         LocalPort = networkConfig.P2PPort;
         // The peer filter needs the resolved external address before it can accept connections.
-        IIPResolver.NethermindIp ips = ipResolver.Resolve().GetAwaiter().GetResult();
+        IIPResolver.NethermindIp ips = ipResolver.Resolve().SafeGetResult();
         _sendLatency = TimeSpan.FromMilliseconds(networkConfig.SimulateSendLatencyMs);
         _connectTimeout = networkConfig.ConnectTimeoutMs > 0 ? TimeSpan.FromMilliseconds(networkConfig.ConnectTimeoutMs) : ZeroConnectTimeoutDeadline;
         _shutdownCloseTimeout = TimeSpan.FromMilliseconds(networkConfig.RlpxHostShutdownCloseTimeoutMs);
         _processingThreadCount = networkConfig.ProcessingThreadCount;
         _tryConnect = TryConnect;
         _shutdownTask = new Lazy<Task>(ShutdownAsync);
-        NodeFilter nodeFilter = NodeFilter.Create(networkConfig.MaxActivePeers, networkConfig.FilterPeersByRecentIp, networkConfig.FilterPeersBySameSubnet, ips.ExternalIp);
-        _dialPolicy = new RlpxDialPolicy(nodeFilter, privilegedIpProvider, _logger);
+        _dialPolicy = new RlpxDialPolicy(networkConfig, ips, privilegedIpProvider, addressPolicy, listenerState, _logger);
         _sessions = new RlpxSessionTracker(this, sessionMonitor, _dialPolicy, _logger, () => _shutdown.Token);
     }
 
@@ -136,7 +154,13 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
         }
     }
 
-    public bool ShouldContact(IPAddress ip, bool exactOnly = false) => _dialPolicy.ShouldContact(ip, exactOnly);
+    /// <summary>Gets the number of inbound connections holding a pending slot until their peer authenticates.</summary>
+    internal int PendingInboundConnections => _dialPolicy.PendingInboundConnections;
+
+    public bool ShouldContact(IPAddress ip, bool exactOnly = false) => _dialPolicy.ShouldContact(ip, exactOnly, _sessions);
+
+    /// <inheritdoc/>
+    public bool IsEndpointRejected(Node node) => _dialPolicy.IsEndpointRejected(node);
 
     public async Task Init()
     {
@@ -281,6 +305,7 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
         }
 
         SocketRlpxConnection? connection = null;
+        PendingInboundAdmission? admission = null;
         try
         {
             connection = CreateConnection(socket, HandshakeRole.Recipient);
@@ -299,14 +324,15 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
             Metrics.IncomingConnections++;
             if (_logger.IsTrace) _logger.Trace($"|NetworkTrace| Initializing {session:hide} channel");
 
-            if (!_dialPolicy.AcceptsInbound(remoteIp))
+            admission = _dialPolicy.TryAdmitInbound(session, connection.Closed, remoteIp, _sessions);
+            if (admission is null)
             {
-                if (_logger.IsTrace) _logger.Trace($"|NetworkTrace| Rejecting inbound connection from filtered IP {remoteIp:hide}");
                 Untrack(connection);
                 _ = connection.DisconnectAsync();
                 return;
             }
 
+            connection.InboundAdmission = () => _dialPolicy.AcceptsAuthenticatedInbound(session, remoteIp, _sessions);
             StartSession(socket, connection, session);
         }
         catch (Exception e)
@@ -319,78 +345,84 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
                 return;
             }
 
+            admission?.Release();
             Untrack(connection);
             _ = connection.DisconnectAsync();
         }
     }
 
     public Task<bool> ConnectAsync(Node node, CancellationToken cancellationToken = default)
-        => _dialPolicy.ConnectAsync(node, _tryConnect, cancellationToken);
+    {
+        // Registered before the dial starts and completed only after the returned task has, so a shutdown that waits
+        // for the pending dials returns after the caller can see their results.
+        TaskCompletionSource pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_lock)
+        {
+            _pendingDials.Add(pending.Task);
+        }
+
+        Task<bool> dial = _dialPolicy.ConnectAsync(node, _tryConnect, cancellationToken);
+        _ = dial.ContinueWith(_ =>
+        {
+            lock (_lock)
+            {
+                _pendingDials.Remove(pending.Task);
+            }
+
+            pending.TrySetResult();
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        return dial;
+    }
 
     private async Task<bool> TryConnect(Node node, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        TaskCompletionSource dial = new(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (_lock)
         {
             if (_shuttingDown || _processingThreads is null)
             {
                 return false;
             }
-
-            _pendingDials.Add(dial.Task);
         }
 
+        Socket socket = new(node.Address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+        SocketRlpxConnection connection = CreateConnection(socket, HandshakeRole.Initiator);
+        // Constructed before connecting, as RlpxHost constructs it at channel initialization; this starts its pong window.
+        Session session = new(LocalPort, node, connection, _disconnectsAnalyzer, _logManager);
+
+        using CancellationTokenSource connectCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdown.Token);
+        connectCancellation.CancelAfter(_connectTimeout);
         try
         {
-            Socket socket = new(node.Address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
-            SocketRlpxConnection connection = CreateConnection(socket, HandshakeRole.Initiator);
-            // Constructed before connecting, as RlpxHost constructs it at channel initialization; this starts its pong window.
-            Session session = new(LocalPort, node, connection, _disconnectsAnalyzer, _logManager);
-
-            using CancellationTokenSource connectCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdown.Token);
-            connectCancellation.CancelAfter(_connectTimeout);
-            try
-            {
-                await socket.ConnectAsync(node.Address, connectCancellation.Token);
-            }
-            catch (Exception e)
-            {
-                _ = connection.DisconnectAsync();
-                cancellationToken.ThrowIfCancellationRequested();
-                if (e is OperationCanceledException)
-                {
-                    if (_logger.IsTrace) TraceConnectionTimedOut(node);
-                }
-                else
-                {
-                    if (_logger.IsTrace) TraceConnectionFailure(node, e);
-                }
-
-                return false;
-            }
-
-            // A connection that completes after its deadline was canceled above, so activation has no race to lose.
-            if (!TryTrack(connection))
-            {
-                return false;
-            }
-
-            Metrics.OutgoingConnections++;
-            if (_logger.IsTrace) _logger.Trace($"|NetworkTrace| Initializing {session:hide} channel");
-            StartSession(socket, connection, session);
-            if (_logger.IsTrace) _logger.Trace($"|NetworkTrace| {node.ToString("s"):hide} OUT connected");
-            return true;
+            await socket.ConnectAsync(node.Address, connectCancellation.Token);
         }
-        finally
+        catch (Exception e)
         {
-            lock (_lock)
+            _ = connection.DisconnectAsync();
+            cancellationToken.ThrowIfCancellationRequested();
+            if (e is OperationCanceledException)
             {
-                _pendingDials.Remove(dial.Task);
+                if (_logger.IsTrace) TraceConnectionTimedOut(node);
+            }
+            else
+            {
+                if (_logger.IsTrace) TraceConnectionFailure(node, e);
             }
 
-            dial.TrySetResult();
+            return false;
         }
+
+        // A connection that completes after its deadline was canceled above, so activation has no race to lose.
+        if (!TryTrack(connection))
+        {
+            return false;
+        }
+
+        Metrics.OutgoingConnections++;
+        if (_logger.IsTrace) _logger.Trace($"|NetworkTrace| Initializing {session:hide} channel");
+        StartSession(socket, connection, session);
+        if (_logger.IsTrace) _logger.Trace($"|NetworkTrace| {node.ToString("s"):hide} OUT connected");
+        return true;
     }
 
     private SocketRlpxConnection CreateConnection(Socket socket, HandshakeRole role)

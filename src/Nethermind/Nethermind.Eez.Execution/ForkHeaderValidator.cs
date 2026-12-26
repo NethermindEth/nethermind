@@ -15,7 +15,7 @@ namespace Nethermind.Eez.Execution;
 /// <summary>
 /// Validates the headers of a chain that continues another chain at a fork block. A header at or below the fork block goes to the
 /// legacy validator unchanged. An era header must have every field <see cref="ForkHeaderRules"/> gives it, the rules derivation and
-/// settlement check too; the checks bound to the parent's gas limit and total difficulty and, for the first era block, its blob gas, do
+/// settlement check too; the checks bound to the parent's gas limit and, for the first era block, its blob gas, do
 /// not apply. Every other Ethereum header check still runs.
 /// </summary>
 /// <param name="legacy">The chain's validator for headers at or below the fork block; <see langword="null"/> validates them as Ethereum headers.</param>
@@ -48,9 +48,6 @@ public sealed class ForkHeaderValidator(IBlockTree blockTree, ISealValidator sea
     protected override bool ValidateGasLimitRange(BlockHeader header, BlockHeader parent, IReleaseSpec spec, ref string? error) =>
         _fork.IsEraBlock(header.Number) || base.ValidateGasLimitRange(header, parent, spec, ref error);
 
-    protected override bool ValidateTotalDifficulty(BlockHeader header, BlockHeader parent, ref string? error) =>
-        _fork.IsEraBlock(header.Number) || base.ValidateTotalDifficulty(header, parent, ref error);
-
-    protected override bool ValidateExcessBlobGas(BlockHeader header, BlockHeader parent, IReleaseSpec spec, ref string? error) =>
+    protected override bool ValidateExcessBlobGas(BlockHeader header, BlockHeader? parent, IReleaseSpec spec, ref string? error) =>
         header.Number == _fork.FirstEraNumber || base.ValidateExcessBlobGas(header, parent, spec, ref error);
 }

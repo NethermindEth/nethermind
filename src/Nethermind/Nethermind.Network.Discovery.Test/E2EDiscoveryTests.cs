@@ -133,7 +133,7 @@ public class E2EDiscoveryTests(DiscoveryVersion discoveryVersion)
     private static ConcurrentDictionary<PublicKey, byte> TrackDiscoveredPeers(IPeerPool pool)
     {
         ConcurrentDictionary<PublicKey, byte> discovered = new();
-        pool.PeerAdded += (_, e) => discovered.TryAdd(e.Peer.Node.Id, 0);
+        pool.PeerAdded += (_, e) => discovered.TryAdd(e.Peer!.Node.Id, 0);
         return discovered;
     }
 

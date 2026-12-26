@@ -40,13 +40,13 @@ namespace Nethermind.Blockchain.Test.Consensus
             txSource.GetTransactions(_anyParent, _anyTargetBlock, 1000000).ReturnsForAnyArgs(new MempoolTransaction[]
             {
                 Build.A.Transaction.WithNonce(6).TestObject,
-                Build.A.Transaction.WithNonce(1).WithTimestamp(7).TestObject,
+                new(Build.A.Transaction.WithNonce(1).TestObject, null) { Timestamp = 7 },
                 Build.A.Transaction.WithNonce(9).TestObject,
-                Build.A.Transaction.WithNonce(1).WithTimestamp(8).TestObject,
+                new(Build.A.Transaction.WithNonce(1).TestObject, null) { Timestamp = 8 },
             });
 
             SinglePendingTxSelector selector = new(txSource);
-            Transaction[] result = selector.GetTransactions(_anyParent, _anyTargetBlock, 1000000).Select(static tx => tx.Transaction).ToArray();
+            MempoolTransaction[] result = selector.GetTransactions(_anyParent, _anyTargetBlock, 1000000).ToArray();
             Assert.That(result.Length, Is.EqualTo(1));
             using (Assert.EnterMultipleScope())
             {

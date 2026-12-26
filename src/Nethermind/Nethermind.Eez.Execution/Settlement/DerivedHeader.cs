@@ -19,7 +19,6 @@ namespace Nethermind.Eez.Execution.Settlement;
 public static class DerivedHeader
 {
     /// <summary>The header derivation builds on <paramref name="parent"/>, before execution fills in its roots and gas.</summary>
-    /// <remarks>Carries the parent's total difficulty, which a zero difficulty leaves unchanged, so a block built on it can be processed.</remarks>
     public static BlockHeader Build(BlockHeader parent, IReleaseSpec spec, EezSettlementContext context, Address beneficiary, byte[] extraData) =>
         Build(parent, spec, context.GasLimit, context.BlockTimeSeconds, beneficiary, extraData);
 
@@ -32,7 +31,6 @@ public static class DerivedHeader
         Address beneficiary, byte[] extraData) =>
         new(parent.Hash!, Keccak.OfAnEmptySequenceRlp, beneficiary, UInt256.Zero, parent.Number + 1, gasLimit, timestamp, extraData)
         {
-            TotalDifficulty = parent.TotalDifficulty,
             MixHash = prevRandao,
             Nonce = 0,
             ParentBeaconBlockRoot = spec.IsBeaconBlockRootAvailable ? Keccak.Zero : null,

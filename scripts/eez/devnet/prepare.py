@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import shutil
 
-from partitions import adapt_driver
+from partitions import WAVE_GROUPS, adapt_driver, adapt_waves
 from verify import EXECUTION_PROFILES, equal, replace_once
 
 
@@ -15,7 +15,24 @@ def image(value, prefix):
         raise ValueError("invalid isolated candidate image")
     return value
 
+def candidate_args(text, args, **values):
+    values = {
+        "enable_explorers": "false",
+        "eez_node_image": image(args.node_image, "eez-composer"),
+        "proof_signer_image": image(args.signer_image, "eez-proof-signer"),
+        "deploy_image": image(args.deploy_image, "eez-deploy"),
+        **values,
+    }
+    for name, value in values.items():
+        text, count = re.subn(r"(?m)^  " + re.escape(name) + r":.*$", "  " + name + ": " + value, text)
+        if count != 1:
+            raise ValueError("upstream argument is missing or duplicated: " + name)
+    return text + "\n  nethermind_image: " + image(args.follower_image, "eez-nethermind") + "\n"
+
+
 def prepare(args):
+    if os.environ["EEZ_SUITE"] in ("r0-split", "r0-split-mixed"):
+        return prepare_split(args)
     upstream = args.upstream.resolve()
     profile = os.environ["EEZ_PROFILE"]
     native = profile == "rollupx"
@@ -39,22 +56,11 @@ def prepare(args):
         prepare_native_evidence(package)
         if os.environ["EEZ_SUITE"] == "protocol":
             prepare_protocol_evidence(package, source)
-    main.write_text('nethermind = import_module("./nethermind.star")\n' + original +
-        '\n    nethermind.add_initial(plan, eez, l1_el.rpc_http_url, chain_id, deploy.files_artifacts[0]' + beacon + ')\n')
+    marker = "\n    if enable_explorers:\n"
+    add_initial = "\n    nethermind.add_initial(plan, eez, l1_el.rpc_http_url, chain_id, deploy.files_artifacts[0]" + beacon + ")\n"
+    main.write_text('nethermind = import_module("./nethermind.star")\n' + replace_once(original, marker, add_initial + marker))
     shutil.copyfile(source / "nethermind.star", package / "nethermind.star")
-    values = {
-        "enable_explorers": "false",
-        "eez_node_image": image(args.node_image, "eez-composer"),
-        "proof_signer_image": image(args.signer_image, "eez-proof-signer"),
-        "deploy_image": image(args.deploy_image, "eez-deploy"),
-    }
-    text = (package / "ci-args.yaml").read_text()
-    for name, value in values.items():
-        text, count = re.subn(r"(?m)^  " + re.escape(name) + r":.*$", "  " + name + ": " + value, text)
-        if count != 1:
-            raise ValueError("upstream argument is missing or duplicated: " + name)
-    text += "\n  nethermind_image: " + image(args.follower_image, "eez-nethermind") + "\n"
-    args.output.write_text(text)
+    args.output.write_text(candidate_args((package / "ci-args.yaml").read_text(), args))
     driver = package / "run-ci.sh"
     commands = driver.read_text()
     names = []
@@ -99,6 +105,55 @@ def partition_observations(commands, names):
     commands = replace_once(commands, initial, 'bash "$NETHERMIND_OBSERVE_SCRIPT" genesis')
     selected = 'bash "$NETHERMIND_OBSERVE_SCRIPT" ' + names[1]
     return replace_once(commands, selected, initial + "\n" + selected)
+
+def prepare_split(args):
+    package = args.upstream.resolve() / "testing/kurtosis"
+    mixed = os.environ["EEZ_SUITE"] == "r0-split-mixed"
+    main = package / "main.star"
+    main.write_text('nethermind = import_module("./nethermind.star")\n' + replace_once(main.read_text(),
+        "def run(plan, args):\n", "def run(plan, args):\n    plan = nethermind.split_plan(plan, args)\n"))
+    shutil.copyfile(Path(__file__).resolve().parent / "nethermind.star", package / "nethermind.star")
+    lane = package / "composers-args.yaml"
+    text = lane.read_text()
+    if not re.search(r"(?m)^  composers: 2$", text):
+        raise ValueError("upstream composers lane changed")
+    # A Nethermind Rollup0 follower derives calldata DA only, and the upstream sequencer of the mixed lane would post blobs.
+    text = candidate_args(text, args, **({"settlement_profile": "calldata"} if mixed else {}))
+    text += "  nethermind_sequencer: " + ("false" if mixed else "true") + "\n"
+    text += "  nethermind_composers: " + ("[2]" if mixed else "[1, 2]") + "\n"
+    lane.write_text(text)
+    args.output.write_text(text)
+    if mixed:
+        prepare_mixed(package)
+
+
+def remove_between(text, start, end):
+    if text.count(start) != 1 or text.count(end) != 1 or text.index(start) > text.index(end):
+        raise ValueError("upstream boundary changed: " + start[:100])
+    return text[:text.index(start)] + text[text.index(end):]
+
+
+def prepare_mixed(package):
+    adapt_waves(package / "scripts/verify-cross-chain-waves.sh", WAVE_GROUPS["wave-mixed"])
+    driver = package / "run-composers.sh"
+    text = remove_between(driver.read_text(), "# Every other composer: every kind of tx in one wave.\n",
+                          'run_check composers bash "$HERE/scripts/verify-composers.sh"\n')
+    text = replace_once(text, """    jq -e '.type == "0x3" and (.blobVersionedHashes | length > 0)' \\
+        <<<"$(cast tx "$tx" --json --rpc-url "$EEZ_DEVNET_L1_RPC")" >/dev/null \\
+        || { echo "settlement $tx is not a blob transaction" >&2; exit 1; }
+""", "")
+    text = replace_once(text, "settlement posts are type-3 blob transactions", "settlement posts succeeded")
+    marker = 'run_check composers bash "$HERE/scripts/verify-composers.sh"\n'
+    driver.write_text(replace_once(text, marker,
+        marker + 'run_check nethermind-composer-2 bash "$NETHERMIND_COMPOSER_CHECK" 2\n'))
+    follower = package / "scripts/verify-follower.sh"
+    follower.write_text(replace_once(follower.read_text(), ' eez-l2-follower l2-rpc)', ' eez-composer-2 l2-rpc)'))
+    checks = package / "scripts/verify-composers.sh"
+    text = remove_between(checks.read_text(), 'echo "==> devp2p peering"\n', 'echo "==> setup: ')
+    text = remove_between(text, "if (( COMPOSERS >= 2 )); then\n", 'echo "==> composer restart: eez-composer-1"\n')
+    checks.write_text(replace_once(text, 'for n in $(seq 1 "$COMPOSERS"); do rich_slot "$n" "after the sequencer\'s restart"; done',
+                                   'rich_slot 1 "after the sequencer\'s restart"'))
+
 
 def prepare_native_prover_tls(source):
     command = '&& chmod -R a+rX /tls".format(\n'

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Linq;
 using CkzgLib;
 using Nethermind.Blockchain;
 using Nethermind.Consensus.Comparers;
@@ -24,6 +25,7 @@ using Nethermind.Logging;
 using Nethermind.Network.Contract.Messages;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Serialization.Rlp.TxDecoders;
 using Nethermind.Specs;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.Specs.ChainSpecStyle.Json;
@@ -303,7 +305,7 @@ namespace Nethermind.TxPool.Test
                 Assert.That(metadataWrapper.Proofs, Is.SameAs(fullWrapper.Proofs));
             }
 
-            Assert.That(blobTxStorage.TryGet(blobTx.Hash, blobTx.SenderAddress!, blobTx.Timestamp, out MempoolTransaction blobTxFromDb), Is.EqualTo(isPersistentStorage)); // additional check for persistent db
+            Assert.That(blobTxStorage.TryGet(blobTx.Hash, blobTx.SenderAddress!, blobTxAdded.Timestamp, out MempoolTransaction blobTxFromDb), Is.EqualTo(isPersistentStorage)); // additional check for persistent db
             if (isPersistentStorage)
             {
                 Assert.That(blobTxFromDb, Is.EqualTo(blobTxAdded).UsingMempoolTransactionComparer());
@@ -327,7 +329,8 @@ namespace Nethermind.TxPool.Test
                 BlobsSupport = BlobsSupportMode.Storage,
                 PersistentBlobStorageSize = 1
             };
-            _txPool = CreatePool(txPoolConfig, provider);
+            CountingBlobTxStorage storage = new();
+            _txPool = CreatePool(txPoolConfig, provider, txStorage: storage);
             EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
 
             MempoolTransaction transaction = Build.A.Transaction
@@ -338,16 +341,23 @@ namespace Nethermind.TxPool.Test
                 .WithMaxPriorityFeePerGas(1.GWei)
                 .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA)
                 .MempoolTestObject;
+            transaction.Timestamp = 42;
 
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
             Assert.That(_txPool.SubmitTx(transaction, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 #pragma warning restore NUnit2045
             Assert.That(_txPool.GetPendingBlobTransactionsCount(), Is.EqualTo(1));
 
+            storage.ResetTryGetCount();
             await AddEmptyBlock();
             Assert.That(() => _txPool.IsRevalidatedFor(_blockTree.BestSuggestedHeader), Is.True.After(Timeout, 10));
 
-            Assert.That(_txPool.GetPendingBlobTransactionsCount(), Is.Zero);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(storage.LastTryGetManyFound, Is.EqualTo(1));
+                Assert.That(storage.TryGetCount, Is.Zero);
+                Assert.That(_txPool.GetPendingBlobTransactionsCount(), Is.Zero);
+            }
         }
 
         [Test]
@@ -385,7 +395,7 @@ namespace Nethermind.TxPool.Test
 
             MempoolTransaction cacheEvictor = CreateBlobTx(TestItem.PrivateKeyB, releaseSpec: Osaka.Instance);
             Assert.That(_txPool.SubmitTx(cacheEvictor, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
-            storage.DeletePersistedTransaction(transaction.Transaction);
+            storage.DeletePersistedTransaction(transaction);
 
             await AddEmptyBlock();
             Assert.That(() => _txPool.IsRevalidatedFor(_blockTree.BestSuggestedHeader), Is.True.After(Timeout, 10));
@@ -1240,6 +1250,45 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
+        public async Task Disposing_tx_pool_waits_for_blob_warm_up_to_finish()
+        {
+            using BlockingReadBlobTxStorage storage = new();
+            TxPoolConfig config = new()
+            {
+                BlobsSupport = BlobsSupportMode.Storage,
+                BlobCacheSize = 2,
+                PersistentBlobStorageSize = 4
+            };
+            _txPool = CreatePool(config, GetOsakaSpecProvider(), txStorage: storage);
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            EnsureSenderBalance(TestItem.AddressB, UInt256.MaxValue);
+            EnsureSenderBalance(TestItem.AddressC, UInt256.MaxValue);
+
+            foreach (PrivateKey sender in new[] { TestItem.PrivateKeyA, TestItem.PrivateKeyB, TestItem.PrivateKeyC })
+            {
+#pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state fail-fast.
+                Assert.That(_txPool.SubmitTx(CreateBlobTx(sender, releaseSpec: Osaka.Instance), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+#pragma warning restore NUnit2045
+            }
+
+            storage.BlockNextRead();
+            await AddEmptyBlock();
+            Assert.That(storage.WaitForBlockedRead(TimeSpan.FromSeconds(5)), Is.True);
+
+            Task disposal = _txPool.DisposeAsync().AsTask();
+            try
+            {
+                await Task.Yield();
+                Assert.That(disposal.IsCompleted, Is.False);
+            }
+            finally
+            {
+                storage.ReleaseBlockedRead();
+                await disposal;
+            }
+        }
+
+        [Test]
         public void should_avoid_repeated_full_sidecar_reads_when_getting_blob_tx_without_blobs([Values] bool legacyRecord)
         {
             (CountingBlobTxStorage blobTxStorage, PersistentBlobTxDistinctSortedPool blobPool, MempoolTransaction target) =
@@ -1472,7 +1521,7 @@ namespace Nethermind.TxPool.Test
             Assert.That(_txPool.GetPendingBlobTransactionsCount(), Is.EqualTo(1));
             Assert.That(_txPool.TryGetPendingTransaction(oldTx.Hash!, out MempoolTransaction blobTxReturned), Is.True);
             Assert.That(blobTxReturned, Is.EqualTo(oldTx).UsingMempoolTransactionComparer());
-            Assert.That(blobTxStorage.TryGet(oldTx.Hash, oldTx.Transaction.SenderAddress!, oldTx.Transaction.Timestamp, out MempoolTransaction blobTxFromDb), Is.True);
+            Assert.That(blobTxStorage.TryGet(oldTx.Hash, oldTx.Transaction.SenderAddress!, oldTx.Timestamp, out MempoolTransaction blobTxFromDb), Is.True);
             Assert.That(blobTxFromDb, Is.EqualTo(oldTx).UsingMempoolTransactionComparer());
 
             Assert.That(_txPool.SubmitTx(newTx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
@@ -2754,7 +2803,7 @@ namespace Nethermind.TxPool.Test
                     Assert.That(wrapper.ProofCount, Is.EqualTo(isOsakaActivated ? Ckzg.CellsPerExtBlob : 1));
                     Assert.That(wrapper.Version, Is.EqualTo(hasTxCellProofs ? ProofVersion.V1 : ProofVersion.V0));
 
-                    Assert.That(blobTxStorage.TryGet(blobTxAdded.Hash, blobTxAdded.Transaction.SenderAddress!, blobTxAdded.Transaction.Timestamp, out MempoolTransaction blobTxFromDb), Is.EqualTo(isPersistentStorage)); // additional check for persistent db
+                    Assert.That(blobTxStorage.TryGet(blobTxAdded.Hash, blobTxAdded.Transaction.SenderAddress!, blobTxAdded.Timestamp, out MempoolTransaction blobTxFromDb), Is.EqualTo(isPersistentStorage)); // additional check for persistent db
                     if (isPersistentStorage)
                     {
                         Assert.That(blobTxFromDb, Is.EqualTo(blobTxAdded).UsingMempoolTransactionComparer());
@@ -2764,6 +2813,28 @@ namespace Nethermind.TxPool.Test
             else
             {
                 Assert.That(blobTxReturned, Is.Null);
+            }
+        }
+
+        [Test]
+        public void Disabled_blob_pool_rejects_before_translating_proofs()
+        {
+            TxPoolConfig config = new() { BlobsSupport = BlobsSupportMode.Disabled, ProofsTranslationEnabled = true };
+            _txPool = CreatePool(config, GetOsakaSpecProvider());
+            _blockTree.RaiseBlockAddedToMain(new BlockReplacementEventArgs(Build.A.Block.TestObject));
+
+            MempoolTransaction tx = Build.A.Transaction
+                .WithShardBlobTxTypeAndFields()
+                .WithMaxFeePerGas(1.GWei)
+                .WithMaxPriorityFeePerGas(1.GWei)
+                .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
+            ShardBlobNetworkWrapper originalWrapper = tx.NetworkWrapper!;
+
+            AcceptTxResult result = _txPool.SubmitTx(tx, TxHandlingOptions.None);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result, Is.EqualTo(AcceptTxResult.NotSupportedTxType));
+                Assert.That(tx.NetworkWrapper, Is.SameAs(originalWrapper));
             }
         }
 
@@ -2817,7 +2888,7 @@ namespace Nethermind.TxPool.Test
                         Assert.That(blobTxReturned.GetLength(), Is.GreaterThan(lengthBeforeTranslation));
                     }
 
-                    Assert.That(blobTxStorage.TryGet(blobTxAdded.Hash, blobTxAdded.Transaction.SenderAddress!, blobTxAdded.Transaction.Timestamp, out MempoolTransaction blobTxFromDb), Is.EqualTo(isPersistentStorage)); // additional check for persistent db
+                    Assert.That(blobTxStorage.TryGet(blobTxAdded.Hash, blobTxAdded.Transaction.SenderAddress!, blobTxAdded.Timestamp, out MempoolTransaction blobTxFromDb), Is.EqualTo(isPersistentStorage)); // additional check for persistent db
                     if (isPersistentStorage)
                     {
                         Assert.That(blobTxFromDb, Is.EqualTo(blobTxReturned).UsingMempoolTransactionComparer());
@@ -2873,7 +2944,7 @@ namespace Nethermind.TxPool.Test
                     Assert.That(IBlobProofsManager.For(ProofVersion.V0).ValidateProofs(wrapper), Is.True);
                     Assert.That(blobTxReturned.GetLength(), Is.LessThan(lengthBeforeTranslation));
 
-                    Assert.That(blobTxStorage.TryGet(blobTxAdded.Hash, blobTxAdded.Transaction.SenderAddress!, blobTxAdded.Transaction.Timestamp, out MempoolTransaction blobTxFromDb), Is.EqualTo(isPersistentStorage)); // additional check for persistent db
+                    Assert.That(blobTxStorage.TryGet(blobTxAdded.Hash, blobTxAdded.Transaction.SenderAddress!, blobTxAdded.Timestamp, out MempoolTransaction blobTxFromDb), Is.EqualTo(isPersistentStorage)); // additional check for persistent db
                     if (isPersistentStorage)
                     {
                         Assert.That(blobTxFromDb, Is.EqualTo(blobTxReturned).UsingMempoolTransactionComparer());
@@ -2884,6 +2955,47 @@ namespace Nethermind.TxPool.Test
             {
                 Assert.That(blobTxReturned, Is.Null);
             }
+        }
+
+        private sealed class UnavailableVerifier : IBlobProofsManager
+        {
+            public bool ValidateLengths(ShardBlobNetworkWrapper wrapper) => IBlobProofsManager.For(wrapper.Version).ValidateLengths(wrapper);
+            public bool ValidateProofs(ShardBlobNetworkWrapper wrapper) => throw new NotSupportedException();
+            public bool ValidateProofs(ShardBlobNetworkWrapper wrapper, out bool unavailable)
+            {
+                unavailable = true;
+                return false;
+            }
+
+            public ShardBlobNetworkWrapper AllocateWrapper(params ReadOnlySpan<byte[]> blobs) => throw new NotSupportedException();
+            public void ComputeProofsAndCommitments(ShardBlobNetworkWrapper wrapper) => throw new NotSupportedException();
+        }
+
+        [Test]
+        public void Translation_preserves_local_verifier_failure()
+        {
+            TxPoolConfig txPoolConfig = new()
+            {
+                BlobsSupport = BlobsSupportMode.InMemory,
+                Size = 10,
+                ProofsTranslationEnabled = true
+            };
+
+            _txPool = CreatePool(txPoolConfig, GetOsakaSpecProvider(), proofsManager: static _ => new UnavailableVerifier());
+
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+
+            _blockTree.RaiseBlockAddedToMain(new BlockReplacementEventArgs(Build.A.Block.TestObject));
+
+            MempoolTransaction blobTxAdded = Build.A.Transaction
+                .WithShardBlobTxTypeAndFields()
+                .WithMaxFeePerGas(1.GWei)
+                .WithMaxPriorityFeePerGas(1.GWei)
+                .WithNonce(0)
+                .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
+            using IDisposable assertions = Assert.EnterMultipleScope();
+            Assert.That(blobTxAdded.NetworkWrapper!.Version, Is.EqualTo(ProofVersion.V0));
+            Assert.That(_txPool.SubmitTx(blobTxAdded, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.BlobVerificationUnavailable));
         }
 
         [Test]
@@ -3274,7 +3386,8 @@ namespace Nethermind.TxPool.Test
                 .WithNonce(nonce)
                 .SignedAndResolved(_ethereumEcdsa, sender).MempoolTestObject;
 
-        private static LightTransaction ForBlobPool(MempoolTransaction blobTx) => new(blobTx) { PendingInsert = blobTx };
+        private static MempoolTransaction ForBlobPool(MempoolTransaction blobTx) =>
+            blobTx with { Transaction = new LightTransaction(blobTx) { PendingInsert = blobTx }, NetworkWrapper = null };
 
         private static Transaction[] Canonical(MempoolTransaction[] txs) => Array.ConvertAll(txs, static tx => tx.Transaction);
 
@@ -3716,7 +3829,7 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
-        public void should_keep_invalid_blob_proofs_known_until_explicitly_forgotten()
+        public void should_accept_valid_copy_after_invalid_blob_proofs()
         {
             _txPool = CreatePool(
                 new TxPoolConfig { BlobsSupport = BlobsSupportMode.InMemory, InMemoryBlobPoolSize = 4 },
@@ -3741,10 +3854,6 @@ namespace Nethermind.TxPool.Test
             Assert.That(_txPool.NotifyAboutTx(invalid.Hash!, alternatePeer), Is.EqualTo(AnnounceResult.Delayed));
             Assert.That(_txPool.SubmitTx(invalid, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.InvalidBlobProofs));
             Assert.That(_txPool.NotifyAboutTx(invalid.Hash!, latePeer), Is.EqualTo(AnnounceResult.Delayed));
-            Assert.That(_txPool.SubmitTx(valid, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.AlreadyKnown));
-
-            _txPool.ForgetRejectedBlobTransaction(valid.Hash!);
-
             Assert.That(_txPool.SubmitTx(valid, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
         }
 
@@ -3781,10 +3890,15 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
-        public void should_forget_full_blob_hash_rejected_for_its_sidecar([Values] SidecarCorruption corruption)
+        public void should_forget_full_blob_hash_rejected_for_its_sidecar([Values] SidecarCorruption corruption, [Values] bool translateProofs)
         {
             _txPool = CreatePool(
-                new TxPoolConfig { BlobsSupport = BlobsSupportMode.InMemory, InMemoryBlobPoolSize = 4 },
+                new TxPoolConfig
+                {
+                    BlobsSupport = BlobsSupportMode.InMemory,
+                    InMemoryBlobPoolSize = 4,
+                    ProofsTranslationEnabled = translateProofs,
+                },
                 GetOsakaSpecProvider());
             EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
             MempoolTransaction valid = Build.A.Transaction
@@ -3809,15 +3923,14 @@ namespace Nethermind.TxPool.Test
 
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
             Assert.That(invalid.Hash, Is.EqualTo(valid.Hash));
-#pragma warning restore NUnit2045
             Assert.That(_txPool.SubmitTx(invalid, TxHandlingOptions.None), Is.EqualTo(expected));
-            Assert.That(_txPool.SubmitTx(valid, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.AlreadyKnown));
+            Assert.That(_txPool.IsKnown(valid.Hash), Is.False);
 
-            Assert.That(_txPool.ForgetInvalidBlobProofs(valid.Hash!), Is.True);
             Assert.That(_txPool.SubmitTx(valid, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
             Assert.That(_txPool.TryGetPendingBlobTransaction(valid.Hash!, out MempoolTransaction pending), Is.True);
             Assert.That(pending.NetworkWrapper, Is.InstanceOf<ShardBlobNetworkWrapper>());
-            Assert.That(_txPool.ForgetInvalidBlobProofs(valid.Hash!), Is.False, "a pooled transaction stays known");
+            Assert.That(_txPool.SubmitTx(valid, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.AlreadyKnown), "a pooled transaction stays known");
+#pragma warning restore NUnit2045
         }
 
         [Test]
@@ -3909,7 +4022,6 @@ namespace Nethermind.TxPool.Test
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
             Assert.That(_txPool.SubmitTx(rejected, TxHandlingOptions.None), Is.EqualTo(expected));
 #pragma warning restore NUnit2045
-            Assert.That(_txPool.ForgetInvalidBlobProofs(rejected.Hash!), Is.False);
             Assert.That(_txPool.SubmitTx(rejected, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.AlreadyKnown));
         }
 
@@ -4017,6 +4129,201 @@ namespace Nethermind.TxPool.Test
                 Assert.That(early, Is.EqualTo(AcceptTxResult.NonceGap));
                 Assert.That(filled, Is.EqualTo(AcceptTxResult.Accepted));
                 Assert.That(again, Is.EqualTo(AcceptTxResult.Accepted));
+            }
+        }
+
+        private MempoolTransaction FrameTxWithProof(byte proofFill)
+        {
+            Transaction tx = BuildBlobFrameTx(nonce: 0, blobCount: 0).Transaction;
+            tx.Frames = [FrameTxTestFrames.Proof(TestItem.AddressB, [0x01], [0xab], new byte[65].Select(_ => proofFill).ToArray(), gasLimit: 40_000), .. tx.Frames!];
+            tx.Hash = tx.CalculateHash();
+            return new MempoolTransaction(tx, null);
+        }
+
+        [Test]
+        public void should_reject_a_proof_swapped_twin_as_already_known_and_serve_the_first_by_full_hash()
+        {
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = BlobsSupportMode.InMemory }, GetBogotaSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            MempoolTransaction first = FrameTxWithProof(0x11);
+            MempoolTransaction twin = FrameTxWithProof(0x22);
+            Hash256 firstFullHash = FrameTxHash.GetFullHash(first.Transaction);
+            Hash256 twinFullHash = FrameTxHash.GetFullHash(twin.Transaction);
+
+            AcceptTxResult accepted = _txPool.SubmitTx(first, TxHandlingOptions.None);
+            AcceptTxResult twinResult = _txPool.SubmitTx(twin, TxHandlingOptions.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(twin.Hash, Is.EqualTo(first.Hash));
+                Assert.That(twinFullHash, Is.Not.EqualTo(firstFullHash));
+                Assert.That(accepted, Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(twinResult, Is.EqualTo(AcceptTxResult.AlreadyKnown));
+                Assert.That(_txPool.IsKnown(firstFullHash), Is.True);
+                Assert.That(_txPool.TryGetPendingTransactionByFullHash(firstFullHash.ValueHash256, out MempoolTransaction served), Is.True);
+                Assert.That(served.Hash, Is.EqualTo(first.Hash));
+                Assert.That(_txPool.TryGetPendingTransactionByFullHash(twinFullHash.ValueHash256, out _), Is.False);
+                Assert.That(_txPool.TryGetPendingTransaction(firstFullHash.ValueHash256, out _), Is.False, "the transaction hash alone resolves for RPC");
+            }
+        }
+
+        private MempoolTransaction FrameTxWithSecp256k1Proof(bool signed)
+        {
+            Transaction tx = BuildBlobFrameTx(nonce: 0, blobCount: 0).Transaction;
+            tx.Frames = [FrameTxTestFrames.Secp256k1Proof(TestItem.AddressB), .. tx.Frames!];
+            tx.Hash = tx.CalculateHash();
+            if (signed) FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyB);
+            return new MempoolTransaction(tx, null);
+        }
+
+        [Test]
+        public void should_accept_the_valid_copy_after_an_invalid_proof_twin_is_rejected()
+        {
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = BlobsSupportMode.InMemory }, GetBogotaSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            MempoolTransaction invalidTwin = FrameTxWithSecp256k1Proof(signed: false);
+            MempoolTransaction valid = FrameTxWithSecp256k1Proof(signed: true);
+            Hash256 invalidFullHash = FrameTxHash.GetFullHash(invalidTwin.Transaction);
+            Hash256 validFullHash = FrameTxHash.GetFullHash(valid.Transaction);
+
+            AcceptTxResult invalidResult = _txPool.SubmitTx(invalidTwin, TxHandlingOptions.None);
+            AcceptTxResult validResult = _txPool.SubmitTx(valid, TxHandlingOptions.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(invalidTwin.Hash, Is.EqualTo(valid.Hash));
+                Assert.That(invalidFullHash, Is.Not.EqualTo(validFullHash));
+                Assert.That(invalidResult, Is.EqualTo(AcceptTxResult.Invalid));
+                Assert.That(validResult, Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(_txPool.TryGetPendingTransactionByFullHash(validFullHash.ValueHash256, out _), Is.True);
+                Assert.That(_txPool.TryGetPendingTransactionByFullHash(invalidFullHash.ValueHash256, out _), Is.False, "a rejected copy is not mapped");
+            }
+        }
+
+        [Test]
+        public void should_not_request_an_announced_full_hash_of_a_pooled_frame_tx_but_request_its_proof_swapped_twin()
+        {
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = BlobsSupportMode.InMemory }, GetBogotaSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            MempoolTransaction pooled = FrameTxWithProof(0x11);
+            MempoolTransaction twin = FrameTxWithProof(0x22);
+            IMessageHandler<PooledTransactionRequestMessage> peer = Substitute.For<IMessageHandler<PooledTransactionRequestMessage>>();
+
+            AcceptTxResult added = _txPool.SubmitTx(pooled, TxHandlingOptions.None);
+            AnnounceResult pooledAnnounced = _txPool.NotifyAboutTx(FrameTxHash.GetFullHash(pooled.Transaction).ValueHash256, peer);
+            AnnounceResult twinAnnounced = _txPool.NotifyAboutTx(FrameTxHash.GetFullHash(twin.Transaction).ValueHash256, peer);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(added, Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(pooledAnnounced, Is.EqualTo(AnnounceResult.Delayed));
+                Assert.That(twinAnnounced, Is.EqualTo(AnnounceResult.RequestRequired));
+            }
+        }
+
+        [Test]
+        public void should_map_the_full_hash_of_a_pooled_frame_tx_only_while_it_is_pooled()
+        {
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = BlobsSupportMode.InMemory }, GetBogotaSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            MempoolTransaction tx = FrameTxWithProof(0x11);
+            ValueHash256 fullHash = FrameTxHash.GetFullHash(tx.Transaction).ValueHash256;
+
+            AcceptTxResult added = _txPool.SubmitTx(tx, TxHandlingOptions.None);
+            bool servedWhilePooled = _txPool.TryGetPendingTransactionByFullHash(fullHash, out _);
+            _txPool.EvictTransaction(tx);
+            bool servedAfterRemoval = _txPool.TryGetPendingTransactionByFullHash(fullHash, out _);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(added, Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(servedWhilePooled, Is.True);
+                Assert.That(servedAfterRemoval, Is.False);
+                Assert.That(_txPool.PooledFullHashMappingCount, Is.Zero);
+            }
+        }
+
+        [Test]
+        public void should_serve_a_frame_tx_kept_only_by_the_broadcaster_by_full_hash()
+        {
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = BlobsSupportMode.InMemory, Size = 1 }, GetBogotaSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            EnsureSenderBalance(TestItem.AddressB, UInt256.MaxValue);
+            MempoolTransaction better = BuildBlobFrameTx(nonce: 0, blobCount: 0, maxFee: UInt256.MaxValue, sender: TestItem.PrivateKeyB);
+            better.DecodedMaxFeePerGas = 100.GWei;
+            better.GasPrice = 100.GWei;
+            better.Hash = better.Transaction.CalculateHash();
+            MempoolTransaction local = FrameTxWithProof(0x11);
+            ValueHash256 fullHash = FrameTxHash.GetFullHash(local.Transaction).ValueHash256;
+
+            AcceptTxResult localResult = _txPool.SubmitTx(local, TxHandlingOptions.PersistentBroadcast);
+            AcceptTxResult betterResult = _txPool.SubmitTx(better, TxHandlingOptions.None);
+            bool pooled = _txPool.GetPendingTransactions().Any(tx => tx.Hash == local.Hash);
+            bool served = _txPool.TryGetPendingTransactionByFullHash(fullHash, out MempoolTransaction found);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(betterResult, Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(localResult, Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(pooled, Is.False);
+                Assert.That(served, Is.True);
+                Assert.That(found.Hash, Is.EqualTo(local.Hash));
+            }
+        }
+
+        [Test]
+        public void should_keep_a_frame_tx_rejected_before_proof_verification_known()
+        {
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = BlobsSupportMode.InMemory }, GetBogotaSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            MempoolTransaction tx = FrameTxWithProof(0x11);
+            tx.Transaction.ChainId = 999;
+            tx.Transaction.Hash = tx.Transaction.CalculateHash();
+
+            AcceptTxResult first = _txPool.SubmitTx(tx, TxHandlingOptions.None);
+            AcceptTxResult second = _txPool.SubmitTx(tx, TxHandlingOptions.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(first, Is.EqualTo(AcceptTxResult.Invalid));
+                Assert.That(second, Is.EqualTo(AcceptTxResult.AlreadyKnown));
+                Assert.That(_txPool.IsKnown(FrameTxHash.GetFullHash(tx.Transaction).ValueHash256), Is.True);
+            }
+        }
+
+        [Test]
+        public void should_serve_a_restored_frame_blob_tx_by_its_full_hash()
+        {
+            MempoolTransaction restored = RestorableFrameBlobTx(nonce: 0, payer: TestItem.AddressC);
+            ValueHash256 fullHash = FrameTxHash.GetFullHash(restored.Transaction).ValueHash256;
+
+            IReadOnlyStateProvider state = Substitute.For<IReadOnlyStateProvider>();
+            state.TryGetAccount(Arg.Any<Address>(), out Arg.Any<AccountStruct>()).Returns(callInfo =>
+            {
+                callInfo[1] = new AccountStruct(0, UInt256.MaxValue);
+                return true;
+            });
+            state.GetCode(Arg.Any<Address>()).Returns(Array.Empty<byte>());
+            ChainHeadInfoProvider headInfo = new(new ChainHeadSpecProvider(GetBogotaSpecProvider(), _blockTree), _blockTree, state, _blockProcessing);
+            IBlobTxStorage storage = StorageServing(restored);
+            storage.TryGet(Arg.Any<ValueHash256>(), Arg.Any<Address>(), Arg.Any<UInt256>(), out Arg.Any<MempoolTransaction>())
+                .Returns(callInfo =>
+                {
+                    callInfo[3] = restored;
+                    return true;
+                });
+
+            _txPool = CreatePool(
+                new TxPoolConfig { BlobsSupport = BlobsSupportMode.Storage, PersistentBlobStorageSize = 10 },
+                GetBogotaSpecProvider(),
+                chainHeadInfoProvider: headInfo,
+                txStorage: storage);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_txPool.IsKnown(fullHash), Is.True);
+                Assert.That(_txPool.TryGetPendingTransactionByFullHash(fullHash, out MempoolTransaction served), Is.True);
+                Assert.That(served.Hash, Is.EqualTo(restored.Hash));
             }
         }
 
@@ -4610,8 +4917,16 @@ namespace Nethermind.TxPool.Test
             Assert.That(storedWrapper.CellMask, Is.EqualTo(initialMask));
             Assert.That(storedWrapper.Cells, Is.EquivalentTo(initialCells));
 
-            Assert.That(_txPool.MergeBlobCells(sparseBlobTx.Hash!, additionalMask, additionalCells), Is.EqualTo(BlobCellMergeResult.Accepted));
-            Assert.That(_txPool.TryGetPendingBlobTransaction(sparseBlobTx.Hash!, out MempoolTransaction mergedSparseBlobTx), Is.True);
+            Assert.That(_txPool.MergeBlobCells(sparseBlobTx.Hash!, additionalMask, additionalCells, out BlobCellMask addedMask), Is.EqualTo(BlobCellMergeResult.Accepted));
+            Assert.That(addedMask, Is.EqualTo(additionalMask));
+            byte[][] duplicateCells = Array.ConvertAll(additionalCells, static cell => new byte[cell.Length]);
+            MempoolTransaction mergedSparseBlobTx;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_txPool.MergeBlobCells(sparseBlobTx.Hash!, additionalMask, duplicateCells, out BlobCellMask duplicateMask), Is.EqualTo(BlobCellMergeResult.Accepted));
+                Assert.That(duplicateMask, Is.EqualTo(BlobCellMask.Empty));
+                Assert.That(_txPool.TryGetPendingBlobTransaction(sparseBlobTx.Hash!, out mergedSparseBlobTx), Is.True);
+            }
 
             ShardBlobNetworkWrapper mergedWrapper = mergedSparseBlobTx!.NetworkWrapper!;
             using (Assert.EnterMultipleScope())
@@ -4673,6 +4988,43 @@ namespace Nethermind.TxPool.Test
             tx = tx with { NetworkWrapper = wrapper with { Proofs = invalidProofs } };
 
             Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.InsufficientFunds));
+        }
+
+        [Test]
+        public void should_distinguish_recovery_failure_from_invalid_incoming_cells()
+        {
+            _txPool = CreatePool(
+                new TxPoolConfig() { BlobsSupport = BlobsSupportMode.InMemory, Size = 10 },
+                GetOsakaSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+
+            MempoolTransaction fullBlobTx = Build.A.Transaction
+                .WithShardBlobTxTypeAndFields(spec: Osaka.Instance)
+                .WithMaxFeePerGas(1.GWei)
+                .WithMaxPriorityFeePerGas(1.GWei)
+                .WithNonce(0UL)
+                .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
+            ShardBlobNetworkWrapper fullWrapper = fullBlobTx.NetworkWrapper ?? throw new AssertionException("Missing wrapper.");
+            BlobCellMask initialMask = BlobCellMask.FromIndices([0]);
+            BlobCellMask mergeMask = BlobCellMask.FromIndices(Enumerable.Range(1, 63).ToArray());
+            if (!BlobCellsHelper.TryGetFlattenedCells(fullWrapper, initialMask, out byte[][] initialCells) ||
+                !BlobCellsHelper.TryGetFlattenedCells(fullWrapper, mergeMask, out byte[][] mergeCells))
+                throw new AssertionException("Expected cells for both masks.");
+
+            byte[] proofs = [.. fullWrapper.Proofs];
+            proofs[^1] ^= 1;
+            MempoolTransaction sparse = fullBlobTx with
+            {
+                NetworkWrapper = fullWrapper with { Blobs = [[]], CellMask = initialMask, Cells = initialCells, Proofs = proofs }
+            };
+
+            AcceptTxResult submitted = _txPool.SubmitTx(sparse, TxHandlingOptions.None);
+            BlobCellMergeResult merged = _txPool.MergeBlobCells(sparse.Hash ?? throw new AssertionException("Missing hash."), mergeMask, mergeCells);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(submitted, Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(merged, Is.EqualTo(BlobCellMergeResult.RecoveryFailed));
+            }
         }
 
         [Test]
@@ -4921,6 +5273,99 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
+        public void should_reconstruct_blob_when_new_columns_need_regenerated_proofs([Values] bool matchingCommitment)
+        {
+            IComparer<MempoolTransaction> comparer = new TransactionComparerProvider(_specProvider, _blockTree).GetDefaultComparer();
+            BlobTxDistinctSortedPool blobPool = new(10, comparer, LimboLogs.Instance);
+            MempoolTransaction transaction = Build.A.Transaction
+                .WithShardBlobTxTypeAndFields(spec: Osaka.Instance)
+                .WithMaxFeePerGas(1.GWei)
+                .WithMaxPriorityFeePerGas(1.GWei)
+                .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
+            ShardBlobNetworkWrapper fullWrapper = transaction.NetworkWrapper!;
+            BlobCellMask initialMask = BlobCellMask.FromIndices(Enumerable.Range(0, 32).ToArray());
+            BlobCellMask updateMask = BlobCellMask.FromIndices(Enumerable.Range(32, 32).ToArray());
+            Assert.That(BlobCellsHelper.TryGetFlattenedCells(fullWrapper, updateMask, out byte[][] updateCells), Is.True);
+
+            transaction = ConvertToSparseBlobTransaction(transaction, initialMask);
+            ShardBlobNetworkWrapper sparseWrapper = transaction.NetworkWrapper!;
+            byte[] cachedProofs = sparseWrapper.Proofs.ToArray();
+            for (int blob = 0; blob < sparseWrapper.Commitments.Length; blob++)
+            {
+                int offset = (blob * Ckzg.CellsPerExtBlob + 32) * Ckzg.BytesPerProof;
+                cachedProofs.AsSpan(offset, 32 * Ckzg.BytesPerProof).Clear();
+            }
+            ShardBlobNetworkWrapper retainedWrapper = sparseWrapper with { Proofs = cachedProofs };
+            transaction = transaction with { NetworkWrapper = retainedWrapper };
+#pragma warning disable NUnit2045 // The merge requires an inserted transaction.
+            Assert.That(blobPool.TryInsert(transaction.Hash!, ForBlobPool(transaction), out _), Is.True);
+#pragma warning restore NUnit2045
+
+            if (!matchingCommitment)
+            {
+                byte[] differentCell = updateCells[0].ToArray();
+                differentCell[^1] ^= 1;
+                updateCells[0] = differentCell;
+            }
+
+            BlobCellMergeResult result = blobPool.MergeCells(transaction.Hash!.ValueHash256, updateMask, updateCells);
+            Assert.That(blobPool.TryGetMempoolTransaction(transaction.Hash!.ValueHash256, out MempoolTransaction recovered), Is.True);
+            ShardBlobNetworkWrapper recoveredWrapper = recovered!.NetworkWrapper!;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result, Is.EqualTo(matchingCommitment ? BlobCellMergeResult.Accepted : BlobCellMergeResult.InvalidCells));
+                if (matchingCommitment)
+                {
+                    Assert.That(recoveredWrapper.Blobs, Is.EqualTo(fullWrapper.Blobs));
+                    Assert.That(recoveredWrapper.Proofs, Is.EqualTo(fullWrapper.Proofs));
+                }
+                else
+                {
+                    Assert.That(recoveredWrapper, Is.SameAs(retainedWrapper));
+                    Assert.That(recoveredWrapper.Proofs, Is.SameAs(cachedProofs));
+                }
+            }
+        }
+
+        [Test]
+        public void should_merge_cells_with_independent_proofs_below_recovery_threshold()
+        {
+            IComparer<MempoolTransaction> comparer = new TransactionComparerProvider(_specProvider, _blockTree).GetDefaultComparer();
+            BlobTxDistinctSortedPool blobPool = new(10, comparer, LimboLogs.Instance);
+            MempoolTransaction transaction = Build.A.Transaction
+                .WithShardBlobTxTypeAndFields(spec: Osaka.Instance)
+                .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
+            ShardBlobNetworkWrapper fullWrapper = transaction.NetworkWrapper!;
+            BlobCellMask initialMask = BlobCellMask.FromIndices([1]);
+            BlobCellMask updateMask = BlobCellMask.FromIndices([7]);
+            Assert.That(BlobCellsHelper.TryGetFlattenedCells(fullWrapper, updateMask, out byte[][] updateCells), Is.True);
+            transaction = ConvertToSparseBlobTransaction(transaction, initialMask);
+            ShardBlobNetworkWrapper sparseWrapper = transaction.NetworkWrapper!;
+            byte[] cachedProofs = sparseWrapper.Proofs.ToArray();
+            for (int blobIndex = 0; blobIndex < sparseWrapper.Commitments.Length; blobIndex++)
+            {
+                int offset = (blobIndex * Ckzg.CellsPerExtBlob + 7) * Ckzg.BytesPerProof;
+                cachedProofs.AsSpan(offset, Ckzg.BytesPerProof).Clear();
+            }
+
+            transaction = transaction with { NetworkWrapper = sparseWrapper with { Proofs = cachedProofs } };
+#pragma warning disable NUnit2045 // The merge requires an inserted transaction.
+            Assert.That(blobPool.TryInsert(transaction.Hash!, ForBlobPool(transaction), out _), Is.True);
+#pragma warning restore NUnit2045
+            BlobCellMergeResult result = blobPool.MergeCells(transaction.Hash!.ValueHash256, updateMask, updateCells, out BlobCellMask addedMask, out _, fullWrapper.Proofs);
+            Assert.That(blobPool.TryGetMempoolTransaction(transaction.Hash!.ValueHash256, out MempoolTransaction pooled), Is.True);
+            ShardBlobNetworkWrapper retained = pooled!.NetworkWrapper!;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result, Is.EqualTo(BlobCellMergeResult.Accepted));
+                Assert.That(addedMask, Is.EqualTo(updateMask));
+                Assert.That(retained.CellMask, Is.EqualTo(initialMask | updateMask));
+                Assert.That(retained.Proofs, Is.EqualTo(fullWrapper.Proofs));
+                Assert.That(BlobCellsHelper.ValidateCells(retained), Is.True);
+            }
+        }
+
+        [Test]
         public async Task should_persist_latest_sparse_blob_update_when_writes_complete_out_of_order(
             [Values(true, false)] bool firstWriteFails)
         {
@@ -4968,7 +5413,7 @@ namespace Nethermind.TxPool.Test
 #pragma warning disable NUnit2045 // Keep output variables in the enclosing scope for subsequent checks and actions.
             Assert.That(await firstUpdate, Is.EqualTo(BlobCellMergeResult.Accepted));
 #pragma warning restore NUnit2045
-            Assert.That(storage.TryGet(fullBlobTx.Hash!.ValueHash256, fullBlobTx.Transaction.SenderAddress!, fullBlobTx.Transaction.Timestamp, out MempoolTransaction storedTx), Is.True);
+            Assert.That(storage.TryGet(fullBlobTx.Hash!.ValueHash256, fullBlobTx.Transaction.SenderAddress!, fullBlobTx.Timestamp, out MempoolTransaction storedTx), Is.True);
             ShardBlobNetworkWrapper storedWrapper = storedTx.NetworkWrapper!;
             Assert.That(storedWrapper.CellMask, Is.EqualTo(initialMask | firstUpdateMask | secondUpdateMask));
         }
@@ -5071,7 +5516,7 @@ namespace Nethermind.TxPool.Test
             Assert.That(storage.WaitForSuccessfulUpdate(TimeSpan.FromSeconds(1)), Is.True);
 #pragma warning restore NUnit2045
 
-            Assert.That(storage.TryGet(fullBlobTx.Hash!.ValueHash256, fullBlobTx.Transaction.SenderAddress!, fullBlobTx.Transaction.Timestamp, out MempoolTransaction storedTx), Is.True);
+            Assert.That(storage.TryGet(fullBlobTx.Hash!.ValueHash256, fullBlobTx.Transaction.SenderAddress!, fullBlobTx.Timestamp, out MempoolTransaction storedTx), Is.True);
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(
@@ -5776,7 +6221,7 @@ namespace Nethermind.TxPool.Test
 #pragma warning disable NUnit2045 // Submission must succeed before the invalid-cell merge is attempted.
             Assert.That(_txPool.SubmitTx(sparseBlobTx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 #pragma warning restore NUnit2045
-            Assert.That(_txPool.MergeBlobCells(sparseBlobTx.Hash!, additionalMask, invalidCells), Is.EqualTo(BlobCellMergeResult.InvalidCells));
+            Assert.That(_txPool.MergeBlobCells(sparseBlobTx.Hash!, additionalMask, invalidCells), Is.EqualTo(BlobCellMergeResult.UnverifiedProofs));
             Assert.That(_txPool.TryGetPendingBlobTransaction(sparseBlobTx.Hash!, out MempoolTransaction storedSparseBlobTx), Is.True);
 
             ShardBlobNetworkWrapper storedWrapper = storedSparseBlobTx!.NetworkWrapper!;
@@ -5928,6 +6373,7 @@ namespace Nethermind.TxPool.Test
             public CountingBlobTxStorage() => _inner = new BlobTxStorage(_columnsDb);
 
             public int LastTryGetManyCount { get; private set; }
+            public int LastTryGetManyFound { get; private set; }
             public int TryGetCount { get; private set; }
 
             public void ResetTryGetCount() => TryGetCount = 0;
@@ -5968,7 +6414,7 @@ namespace Nethermind.TxPool.Test
             public int TryGetMany(TxLookupKey[] keys, int count, MempoolTransaction[] results)
             {
                 LastTryGetManyCount = count;
-                return _inner.TryGetMany(keys, count, results);
+                return LastTryGetManyFound = _inner.TryGetMany(keys, count, results);
             }
 
             public IEnumerable<MempoolTransaction> GetAll() => _inner.GetAll();
@@ -6108,7 +6554,7 @@ namespace Nethermind.TxPool.Test
                 _inner.Add(transaction);
             }
 
-            public void DeletePersistedTransaction(Transaction transaction) =>
+            public void DeletePersistedTransaction(MempoolTransaction transaction) =>
                 _inner.Delete(transaction.Hash!, transaction.Timestamp);
 
             public void Delete(in ValueHash256 hash, in UInt256 timestamp)
@@ -6692,6 +7138,72 @@ namespace Nethermind.TxPool.Test
                 "an expired blob-carrying frame tx must be evicted from the blob pool on a new head");
         }
 
+        [Test]
+        public async Task Local_blob_carrying_frame_tx_is_rebroadcast_only_when_payable([Values] bool budgetShort,
+            [Values(BlobsSupportMode.InMemory, BlobsSupportMode.StorageWithReorgs)] BlobsSupportMode blobsSupport)
+        {
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = blobsSupport }, GetBogotaSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            RecordingTxPoolPeer peer = new(TestItem.PublicKeyA);
+            _txPool.AddPeer(peer);
+
+            MempoolTransaction tx = BuildBlobFrameTx(nonce: 0, blobCount: 1, withSidecar: true);
+            tx.Transaction.GasLimit = FrameTxValidation.TotalGasLimit(tx.Transaction.Frames);
+            tx.Transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(tx.Transaction);
+            FrameTxValidation.TryCalculateGasBudget(tx.Transaction, GetBogotaSpecProvider().GenesisSpec, out _, out _, out ulong maxGas);
+            tx.Transaction.MaxFee = (UInt256)(budgetShort ? (ulong)tx.GasLimit + 1_000 : maxGas) * 1.GWei + tx.Transaction.GetBlobGas();
+            tx.Transaction.Hash = tx.Transaction.CalculateHash();
+            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast), Is.EqualTo(AcceptTxResult.Accepted));
+
+            await RaiseBlockAddedToMainAndWaitForNewHead(Build.A.Block.WithNumber(1).WithTimestamp(FixtureHeadTimestamp + 12).WithBaseFeePerGas(1.GWei).TestObject);
+
+            Assert.That(peer.Sent, Has.Exactly(budgetShort ? 1 : 2).Matches<Transaction>(sent => sent.Hash == tx.Transaction.Hash));
+        }
+
+        [Test]
+        public async Task Local_blob_rebroadcast_priority_follows_pool_repricing([Values] bool frame,
+            [Values(BlobsSupportMode.InMemory, BlobsSupportMode.StorageWithReorgs)] BlobsSupportMode blobsSupport)
+        {
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = blobsSupport, PeerNotificationThreshold = 5 }, GetBogotaSpecProvider());
+            RecordingTxPoolPeer peer = new(TestItem.PublicKeyA);
+            _txPool.AddPeer(peer);
+
+            MempoolTransaction BuildLocalBlob(PrivateKey sender, UInt256 cap, UInt256 tip)
+            {
+                EnsureSenderBalance(sender.Address, UInt256.MaxValue);
+                if (!frame)
+                {
+                    return Build.A.Transaction.WithShardBlobTxTypeAndFields(spec: Eip8141Prototype.Instance)
+                        .WithMaxFeePerGas(cap).WithMaxPriorityFeePerGas(tip)
+                        .SignedAndResolved(_ethereumEcdsa, sender).MempoolTestObject;
+                }
+
+                MempoolTransaction tx = BuildBlobFrameTx(nonce: 0, blobCount: 1, withSidecar: true, sender: sender);
+                tx.Transaction.GasLimit = FrameTxValidation.TotalGasLimit(tx.Transaction.Frames);
+                tx.Transaction.GasPrice = tip;
+                tx.Transaction.DecodedMaxFeePerGas = cap;
+                tx.Transaction.MaxFee = (UInt256)(1_000_000 + Eip4844Constants.GasPerBlob) * cap;
+                tx.Transaction.Hash = tx.Transaction.CalculateHash();
+                return tx;
+            }
+
+            MempoolTransaction first = BuildLocalBlob(TestItem.PrivateKeyA, 4.GWei, 4.GWei);
+            MempoolTransaction second = BuildLocalBlob(TestItem.PrivateKeyB, 10.GWei, 2.GWei);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_txPool.SubmitTx(first, TxHandlingOptions.PersistentBroadcast), Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(_txPool.SubmitTx(second, TxHandlingOptions.PersistentBroadcast), Is.EqualTo(AcceptTxResult.Accepted));
+            }
+
+            await RaiseBlockAddedToMainAndWaitForNewHead(Build.A.Block.WithNumber(1).WithTimestamp(FixtureHeadTimestamp + 12).WithBaseFeePerGas(3.GWei).TestObject);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(peer.Sent, Has.Exactly(1).Matches<Transaction>(sent => sent.Hash == first.Hash));
+                Assert.That(peer.Sent, Has.Exactly(2).Matches<Transaction>(sent => sent.Hash == second.Hash));
+            }
+        }
+
         /// <summary>Head timestamp the expiry cases below are stated against, so each deadline names its own
         /// side of the boundary rather than repeating a literal the head could drift away from.</summary>
         private const ulong ExpiryHeadTimestamp = FixtureHeadTimestamp + 1_500;
@@ -7164,15 +7676,14 @@ namespace Nethermind.TxPool.Test
         [NonParallelizable]
         public void Blob_carrying_frame_tx_releases_its_payer_exposure_when_it_leaves_the_persistent_pool()
         {
-            // The prefix ceiling has to clear the verify frame plus its signature, or no payer resolves natively.
+            // The prefix ceiling has to clear the verify frame plus its proof frame, or no payer resolves natively.
             TxPoolConfig txPoolConfig = new() { BlobsSupport = BlobsSupportMode.StorageWithReorgs, FrameTxMaxVerifyGas = 200_000 };
             _txPool = CreatePool(txPoolConfig, GetBogotaSpecProvider());
 
             MempoolTransaction SignedBlobFrameTx(ulong? deadline)
             {
                 MempoolTransaction tx = BuildBlobFrameTx(nonce: 0, blobCount: 1, deadline: deadline, withSidecar: true);
-                tx.Transaction.FrameSignatures = [FrameSignature(tx.Transaction, FrameSignatureDefect.None)];
-                tx.Transaction.Hash = tx.Transaction.CalculateHash();
+                SignFrameTx(tx.Transaction);
                 return tx;
             }
 
@@ -7292,8 +7803,7 @@ namespace Nethermind.TxPool.Test
             MempoolTransaction SignedBlobFrameTx(ulong deadline)
             {
                 MempoolTransaction tx = BuildBlobFrameTx(nonce: 0, blobCount: 1, deadline: deadline, withSidecar: true);
-                tx.Transaction.FrameSignatures = [FrameSignature(tx.Transaction, FrameSignatureDefect.None)];
-                tx.Transaction.Hash = tx.Transaction.CalculateHash();
+                SignFrameTx(tx.Transaction);
                 return tx;
             }
 
@@ -7341,6 +7851,64 @@ namespace Nethermind.TxPool.Test
                 Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted),
                     "a blob-carrying frame tx dropped on reorg must not stay AlreadyKnown");
             }
+        }
+
+        [Test]
+        public async Task Frame_tx_first_seen_after_its_block_is_readded_when_that_block_is_reorged_out()
+        {
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = BlobsSupportMode.InMemory }, GetBogotaSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            MempoolTransaction tx = FrameTxWithProof(0x11);
+            Block blockA = Build.A.Block.WithNumber(1).WithTransactions(tx.Transaction).TestObject;
+            await RaiseBlockAddedToMainAndWaitForNewHead(blockA);
+            _stateProvider.IncrementNonce(TestItem.AddressA);
+
+            AcceptTxResult afterInclusion = _txPool.SubmitTx(tx, TxHandlingOptions.None);
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            await RaiseBlockAddedToMainAndWaitForNewHead(Build.A.Block.WithNumber(1).TestObject, blockA);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(afterInclusion, Is.EqualTo(AcceptTxResult.OldNonce));
+                Assert.That(_txPool.TryGetPendingTransaction(tx.Hash!, out _), Is.True);
+            }
+        }
+
+        [Test]
+        public async Task Reorg_readds_the_stored_frame_tx_variant_resubmitted_after_its_block()
+        {
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = BlobsSupportMode.StorageWithReorgs, HashCacheSize = 0 }, GetBogotaSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            MempoolTransaction pooled = BlobFrameTxWithProof(0x11);
+            MempoolTransaction included = BlobFrameTxWithProof(0x22);
+            Hash256 pooledFullHash = FrameTxHash.GetFullHash(pooled.Transaction);
+
+            AcceptTxResult added = _txPool.SubmitTx(pooled, TxHandlingOptions.None);
+            Block blockA = Build.A.Block.WithNumber(1).WithTransactions(included.Transaction).TestObject;
+            await RaiseBlockAddedToMainAndWaitForNewHead(blockA);
+            _stateProvider.IncrementNonce(TestItem.AddressA);
+
+            AcceptTxResult afterInclusion = _txPool.SubmitTx(BlobFrameTxWithProof(0x11), TxHandlingOptions.None);
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            await RaiseBlockAddedToMainAndWaitForNewHead(Build.A.Block.WithNumber(1).TestObject, blockA);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(included.Hash, Is.EqualTo(pooled.Hash));
+                Assert.That(FrameTxHash.GetFullHash(included.Transaction), Is.Not.EqualTo(pooledFullHash));
+                Assert.That(added, Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(afterInclusion, Is.EqualTo(AcceptTxResult.OldNonce));
+                Assert.That(_txPool.TryGetPendingTransactionByFullHash(pooledFullHash.ValueHash256, out _), Is.True);
+            }
+        }
+
+        private MempoolTransaction BlobFrameTxWithProof(byte proofFill)
+        {
+            MempoolTransaction built = BuildBlobFrameTx(nonce: 0, blobCount: 1, withSidecar: true);
+            Transaction tx = built.Transaction;
+            tx.Frames = [FrameTxTestFrames.Proof(TestItem.AddressB, [0x01], [0xab], new byte[65].Select(_ => proofFill).ToArray(), gasLimit: 40_000), .. tx.Frames!];
+            tx.Hash = tx.CalculateHash();
+            return new MempoolTransaction(tx, built.NetworkWrapper);
         }
 
         // Without the sidecar surviving the reload the transaction is neither producible nor servable.
@@ -7634,7 +8202,6 @@ namespace Nethermind.TxPool.Test
                 MaxFee = maxFee ?? (UInt256)(1_000_000 + Eip4844Constants.GasPerBlob * (ulong)blobCount) * 1.GWei,
                 DecodedMaxFeePerGas = 1.GWei,
                 Frames = [.. frames],
-                FrameSignatures = [],
                 BlobVersionedHashes = versionedHashes,
                 NonceKeys = nonceKeys,
             };
@@ -7791,20 +8358,20 @@ namespace Nethermind.TxPool.Test
                 .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
 
             ShardBlobNetworkWrapper wrapper = tx.NetworkWrapper;
-            bool toV1 = BlobProofsTranslator.TryTranslateToCurrentProofVersion(tx.Transaction, ref wrapper, ProofVersion.V1);
+            AcceptTxResult toV1 = BlobProofsTranslator.TranslateToCurrentProofVersion(tx.Transaction, ref wrapper, ProofVersion.V1, IBlobProofsManager.For);
             ShardBlobNetworkWrapper v1Wrapper = wrapper!;
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(toV1, Is.True);
+                Assert.That(toV1, Is.EqualTo(AcceptTxResult.Accepted));
                 Assert.That(v1Wrapper.Version, Is.EqualTo(ProofVersion.V1));
                 Assert.That(IBlobProofsManager.For(ProofVersion.V1).ValidateProofs(v1Wrapper), Is.True);
             }
 
-            bool toV0 = BlobProofsTranslator.TryTranslateToCurrentProofVersion(tx.Transaction, ref wrapper, ProofVersion.V0);
+            AcceptTxResult toV0 = BlobProofsTranslator.TranslateToCurrentProofVersion(tx.Transaction, ref wrapper, ProofVersion.V0, IBlobProofsManager.For);
             ShardBlobNetworkWrapper v0Wrapper = wrapper!;
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(toV0, Is.True);
+                Assert.That(toV0, Is.EqualTo(AcceptTxResult.Accepted));
                 Assert.That(v0Wrapper.Version, Is.EqualTo(ProofVersion.V0));
                 Assert.That(IBlobProofsManager.For(ProofVersion.V0).ValidateProofs(v0Wrapper), Is.True);
             }

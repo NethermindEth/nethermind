@@ -39,7 +39,7 @@ internal abstract class BaseEpochSwitchManager(ISpecProvider xdcSpecProvider, IB
     /// The epoch switch header, or <c>null</c> when an ancestor is missing from the block tree or the epoch predates
     /// V2 consensus and so carries no round to report.
     /// </returns>
-    protected XdcBlockHeader? FindEpochSwitchHeader(XdcBlockHeader header)
+    public XdcBlockHeader? FindEpochSwitchHeader(XdcBlockHeader header)
     {
         Hash256 headerHash = header.Hash!;
         if (EpochSwitchHeaders.TryGet(headerHash, out Hash256 cachedHash))

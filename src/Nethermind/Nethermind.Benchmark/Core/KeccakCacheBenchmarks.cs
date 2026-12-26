@@ -14,7 +14,8 @@ public class KeccakCacheBenchmarks
     private byte[] _first = null!;
     private byte[] _second = null!;
 
-    [Params(20, 32, 64)]
+    // 88 is the longest cached input; 89 is hashed directly.
+    [Params(20, 32, 64, 88, 89)]
     public int Length { get; set; }
 
     [GlobalSetup]
@@ -41,6 +42,13 @@ public class KeccakCacheBenchmarks
 
             inputs.Add(bucket, input);
         }
+    }
+
+    [Benchmark(Baseline = true)]
+    public byte Uncached()
+    {
+        ValueHash256 digest = ValueKeccak.Compute(_second);
+        return digest.BytesAsSpan[0];
     }
 
     [Benchmark]

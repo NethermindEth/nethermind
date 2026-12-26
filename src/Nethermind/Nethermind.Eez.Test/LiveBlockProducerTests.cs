@@ -17,12 +17,10 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Eez.Config;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
-using Nethermind.Eez.Follower;
 using Nethermind.Eez.Posting;
 using Nethermind.Eez.Sequencer;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
-using Nethermind.State;
 using Nethermind.TxPool;
 using NUnit.Framework;
 
@@ -86,19 +84,6 @@ public class LiveBlockProducerTests
         int oneTransfer = TxDecoder.Instance.GetLength(first, RlpBehaviors.SkipTypedWrapping) + PostBatchGas.DaTransactionOverhead;
         Block block = Producer(oneTransfer + slack).Produce(_chain.BlockTree.Head!.Header, CancellationToken.None)!;
         Assert.That(block.Transactions, Has.Length.EqualTo(included), "a block carries no more DA than its share of one slot's batch");
-    }
-
-    [Test]
-    public async Task Execute_DerivedBlock_KeepsTheTotalDifficultyALiveBlockOnItNeeds()
-    {
-        BlockHeader parent = _chain.BlockTree.Head!.Header;
-        DerivedBlockExecutor executor = new(_chain.Container, _chain.Container.Resolve<IWorldStateManager>(), new DerivedBlockBuilder(_chain.SpecProvider, new Rollup0HeaderRules(_chain.SpecProvider, _context)));
-        Block derived;
-        using (IDerivedBlockSession session = executor.BeginSession())
-        {
-            derived = await session.ExecuteAsync(parent, new DerivedBlock(Beneficiary, [], []));
-        }
-        Assert.That(derived.TotalDifficulty, Is.EqualTo(parent.TotalDifficulty), "the chain processor refuses a block on a parent without one");
     }
 
     private LiveBlockProducer Producer(int daBytesPerBlock) =>

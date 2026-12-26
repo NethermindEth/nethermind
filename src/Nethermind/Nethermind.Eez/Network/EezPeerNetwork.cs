@@ -38,7 +38,7 @@ using EnrForkId = Nethermind.Network.Enr.ForkId;
 
 namespace Nethermind.Eez.Network;
 
-public sealed class EezPeerNetwork : IStoppableService, IAsyncDisposable
+public sealed class EezPeerNetwork : IStoppableService, IAsyncDisposable, ISequencerHeadSink, ISequencerHeadFeed
 {
     private const int MaxDiscoveredPeers = 256;
     private readonly IEezConfig _config;
@@ -87,6 +87,7 @@ public sealed class EezPeerNetwork : IStoppableService, IAsyncDisposable
         _validator.HeadAccepted += OnHead;
         _services = new ServiceCollection()
             .AddSingleton(_store)
+            .AddSingleton<IPeerStore>(_store)
             .AddSingleton(Codec)
             .AddSingleton<IProtocolStackSettings, ProtocolStackSettings>()
             .AddSingleton<MultiplexerSettings>()
@@ -227,11 +228,11 @@ public sealed class EezPeerNetwork : IStoppableService, IAsyncDisposable
 
     internal MessageValidity Validate(Message message) => _validator.Validate(message);
 
-    internal void Publish(byte[] message) => (_topic ?? throw new InvalidOperationException("The EEZ overlay has not started.")).Publish(message);
+    public void Publish(byte[] message) => (_topic ?? throw new InvalidOperationException("The EEZ overlay has not started.")).Publish(message);
 
     private void OnHead() => _heads.Writer.TryWrite(0);
 
-    internal async Task WaitForHead(TimeSpan delay, CancellationToken token)
+    public async Task WaitForHead(TimeSpan delay, CancellationToken token)
     {
         using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(delay);

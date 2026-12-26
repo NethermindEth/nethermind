@@ -12,6 +12,7 @@ using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Evm;
+using Nethermind.Facade.Eth;
 using Nethermind.JsonRpc.Data;
 using Nethermind.JsonRpc.Modules.Eth;
 using Nethermind.Logging;
@@ -28,18 +29,16 @@ public class TransactionReceiptsSubscription : Subscription
     public TransactionReceiptsSubscription(
         IJsonRpcDuplexClient jsonRpcDuplexClient,
         IReceiptMonitor receiptCanonicalityMonitor,
-        IBlockTree blockTree,
         ISpecProvider specProvider,
         ILogManager logManager,
         TransactionHashesFilter? filter)
-        : this(jsonRpcDuplexClient, receiptCanonicalityMonitor, blockTree, specProvider, logManager, CreatePayloadCache(), filter)
+        : this(jsonRpcDuplexClient, receiptCanonicalityMonitor, specProvider, logManager, CreatePayloadCache(), filter)
     {
     }
 
     internal TransactionReceiptsSubscription(
         IJsonRpcDuplexClient jsonRpcDuplexClient,
         IReceiptMonitor receiptCanonicalityMonitor,
-        IBlockTree blockTree,
         ISpecProvider specProvider,
         ILogManager logManager,
         ReceiptsEventPayloadCache<HashSet<ValueHash256>> payloads,
@@ -48,11 +47,10 @@ public class TransactionReceiptsSubscription : Subscription
         : base(jsonRpcDuplexClient, MaxQueuedBlocks)
     {
         ArgumentNullException.ThrowIfNull(receiptCanonicalityMonitor);
-        ArgumentNullException.ThrowIfNull(blockTree);
         ArgumentNullException.ThrowIfNull(specProvider);
         ArgumentNullException.ThrowIfNull(logManager);
 
-        _hub = hub ?? new(receiptCanonicalityMonitor, specProvider);
+        _hub = hub ?? new(receiptCanonicalityMonitor, specProvider, NullBlockTimestampMsProvider.Instance);
         _logger = logManager.GetClassLogger<TransactionReceiptsSubscription>();
 
         // Validate max 200 hashes
@@ -73,9 +71,10 @@ public class TransactionReceiptsSubscription : Subscription
     internal static ReceiptsEventPayloadCache<HashSet<ValueHash256>> CreatePayloadCache() =>
         new(static e => e.TxReceipts.Length, HashSet<ValueHash256>.CreateSetComparer());
 
-    private sealed record Batch(ReceiptsEventArgs Event, IReleaseSpec Spec, List<(int Receipt, int FirstLog)>? Matches = null);
+    private sealed record Batch(ReceiptsEventArgs Event, IReleaseSpec Spec, ulong? BlockTimestampMs, List<(int Receipt, int FirstLog)>? Matches = null);
 
-    internal sealed class Hub(IReceiptMonitor monitor, ISpecProvider specProvider) : SubscriptionHub<TransactionReceiptsSubscription, Hub.Index>
+    internal sealed class Hub(IReceiptMonitor monitor, ISpecProvider specProvider, IBlockTimestampMsProvider blockTimestampMsProvider)
+        : SubscriptionHub<TransactionReceiptsSubscription, Hub.Index>
     {
         private readonly SubscriptionGroups<HashSet<ValueHash256>, TransactionReceiptsSubscription> _groups = new(HashSet<ValueHash256>.CreateSetComparer());
         private readonly ImmutableHashSet<TransactionReceiptsSubscription>.Builder _all = ImmutableHashSet.CreateBuilder<TransactionReceiptsSubscription>();
@@ -111,10 +110,11 @@ public class TransactionReceiptsSubscription : Subscription
         {
             if (e.WasRemoved || e.TxReceipts is not { Length: > 0 }) return;
             Index index = Snapshot();
+            ulong? blockTimestampMs = blockTimestampMsProvider.GetTimestampMs(e.BlockHeader);
             IReleaseSpec? spec = null;
             if (index.AllReceipts.Count > 0)
             {
-                Batch all = new(e, spec = specProvider.GetSpec(e.BlockHeader));
+                Batch all = new(e, spec = specProvider.GetSpec(e.BlockHeader), blockTimestampMs);
                 foreach (TransactionReceiptsSubscription sub in index.AllReceipts) sub.ScheduleAction(sub._send, all);
             }
 
@@ -130,7 +130,7 @@ public class TransactionReceiptsSubscription : Subscription
                     {
                         matched ??= [];
                         if (!matched.TryGetValue(group, out Batch? batch))
-                            matched.Add(group, batch = new(e, spec ??= specProvider.GetSpec(e.BlockHeader), []));
+                            matched.Add(group, batch = new(e, spec ??= specProvider.GetSpec(e.BlockHeader), blockTimestampMs, []));
                         batch.Matches!.Add((i, e.LogIndexPerReceipt ? 0 : firstLog));
                     }
                 }
@@ -151,14 +151,14 @@ public class TransactionReceiptsSubscription : Subscription
         if (batch.Matches is { } matches)
         {
             foreach ((int receipt, int firstLog) in matches)
-                receipts.Add(CreateReceiptPayload(payloads, receipt, e, batch.Spec, firstLog));
+                receipts.Add(CreateReceiptPayload(payloads, receipt, e, batch.Spec, batch.BlockTimestampMs, firstLog));
         }
         else
         {
             int firstLog = 0;
             for (int i = 0; i < e.TxReceipts.Length; i++)
             {
-                receipts.Add(CreateReceiptPayload(payloads, i, e, batch.Spec, e.LogIndexPerReceipt ? 0 : firstLog));
+                receipts.Add(CreateReceiptPayload(payloads, i, e, batch.Spec, batch.BlockTimestampMs, e.LogIndexPerReceipt ? 0 : firstLog));
                 firstLog += e.TxReceipts[i].Logs?.Length ?? 0;
             }
         }
@@ -169,7 +169,7 @@ public class TransactionReceiptsSubscription : Subscription
         if (_logger.IsTrace) _logger.Trace($"TransactionReceipts subscription {Id} sent {receipts.Count} receipts of block {e.BlockHeader.Number}.");
     }
 
-    private static object CreateReceiptPayload(EventPayloads payloads, int position, ReceiptsEventArgs e, IReleaseSpec spec, int cumulativeLogIndex)
+    private static object CreateReceiptPayload(EventPayloads payloads, int position, ReceiptsEventArgs e, IReleaseSpec spec, ulong? blockTimestampMs, int cumulativeLogIndex)
     {
         if (payloads.TryGet(position, out SerializedJson payload)) return payload;
 
@@ -179,7 +179,8 @@ public class TransactionReceiptsSubscription : Subscription
             receipt,
             e.BlockHeader.Timestamp,
             e.Transactions?[position].GetGasInfo(spec, e.BlockHeader) ?? default,
-            cumulativeLogIndex
+            cumulativeLogIndex,
+            blockTimestampMs
         );
 
         return payloads.Stores ? payloads.Store(position, receiptForRpc) : receiptForRpc;

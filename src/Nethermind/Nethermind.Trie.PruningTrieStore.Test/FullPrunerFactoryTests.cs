@@ -14,6 +14,7 @@ using Nethermind.Core.Timers;
 using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Specs.ChainSpecStyle;
+using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Trie.Pruning;
 using NSubstitute;
 using NUnit.Framework;
@@ -81,7 +82,8 @@ public class FullPrunerFactoryTests
             new Testably.Abstractions.RealFileSystem(),
             timerFactory,
             new CompositePruningTrigger(),
-            new OneLoggerLogManager(new(logger)));
+            new OneLoggerLogManager(new(logger)),
+            new Lazy<ISyncModeSelector>(() => Substitute.For<ISyncModeSelector>()));
 
         using FullPruner? pruner = factory.Create(Substitute.For<IWorldStateManager>(), Substitute.For<IPruningTrieStore>());
 

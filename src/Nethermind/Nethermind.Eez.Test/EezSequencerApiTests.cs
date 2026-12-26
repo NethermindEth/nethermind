@@ -154,7 +154,7 @@ public class EezSequencerApiTests
     private static IJsonRpcClient Client(Block block, out SequencerRpcBlock wire)
     {
         EthereumJsonSerializer serializer = new();
-        BlockForRpc value = new(block, false, new TestSpecProvider(Osaka.Instance)) { SlotNumber = block.Header.SlotNumber };
+        BlockForRpc value = new(block, null, false, new TestSpecProvider(Osaka.Instance)) { SlotNumber = block.Header.SlotNumber };
         wire = serializer.Deserialize<SequencerRpcBlock>(serializer.Serialize(value))!;
         IJsonRpcClient rpc = Substitute.For<IJsonRpcClient>();
         rpc.Post<byte[]?>("debug_getRawBlock", block.Hash!.ToString()).Returns((byte[]?)null);

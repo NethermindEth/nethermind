@@ -107,6 +107,33 @@ namespace Nethermind.Db.Test
         }
 
         [Test]
+        public void TryGet_borrowed_value_stays_intact_while_its_key_is_rewritten_in_the_callback([Values] bool flush)
+        {
+            using DbOnTheRocks db = CreateFreshDb("Blocks");
+            byte[] key = [1];
+            byte[] original = new byte[200_000];
+            byte[] rewritten = new byte[210_000];
+            new Random(42).NextBytes(original);
+            new Random(43).NextBytes(rewritten);
+            db.PutSpan(key, original, WriteFlags.None);
+            if (flush) db.Flush();
+
+            bool borrowedIntactAfterWrite = false;
+            bool found = ((IReadOnlyKeyValueStore)db).TryGet(key, ReadFlags.HintCacheMiss, (borrowed, _) =>
+            {
+                db.PutSpan(key, rewritten, WriteFlags.None);
+                borrowedIntactAfterWrite = borrowed.SequenceEqual(original);
+            }, 0);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(found, Is.True);
+                Assert.That(borrowedIntactAfterWrite, Is.True);
+                Assert.That(((IReadOnlyKeyValueStore)db).Get(key), Is.EqualTo(rewritten));
+            }
+        }
+
+        [Test]
         public void GetMany_WithCacheMissHint_DoesNotFillBlockCache([Values(ReadFlags.None, ReadFlags.HintCacheMiss)] ReadFlags flags)
         {
             const int keyCount = 4096;
@@ -251,6 +278,32 @@ namespace Nethermind.Db.Test
         }
 
         [Test]
+        public void Atomic_native_write_failure_is_terminal_and_never_publishes_pending_records()
+        {
+            DbSettings settings = GetRocksDbSettings(DbPath, "Blocks");
+            using (DbOnTheRocks writable = TestRocksDbFactory.OpenDb(DbPath, settings, _dbConfig, _rocksdbConfigFactory, LimboLogs.Instance))
+            {
+                writable.Set([255], [42]);
+                writable.Flush();
+            }
+            using DbOnTheRocks db = (DbOnTheRocks)new ReadOnlyRocksDbFactory(_rocksdbConfigFactory, _dbConfig, DbPath).CreateDb(settings);
+            using IAtomicWriteBatch batch = db.StartAtomicWriteBatch();
+            batch.Set([255], [43], WriteFlags.DisableWAL);
+            for (int i = 0; i < 300; i++) batch.Set(BitConverter.GetBytes(i), [1], WriteFlags.DisableWAL);
+            Assert.Throws<RocksDbNativeException>(() => batch.Commit());
+            batch.Dispose();
+            batch.Dispose();
+            Assert.Throws<ObjectDisposedException>(() => batch.Commit());
+            Assert.Throws<ObjectDisposedException>(batch.Clear);
+            Assert.Throws<ObjectDisposedException>(() => batch.Set([1], [2]));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(((IDb)db).Get([255]), Is.EqualTo(new byte[] { 42 }));
+                for (int i = 0; i < 300; i++) Assert.That(((IDb)db).Get(BitConverter.GetBytes(i)), Is.Null);
+            }
+        }
+
+        [Test]
         public void WriteOptions_is_correct()
         {
             IDbConfig config = new DbConfig();
@@ -382,6 +435,70 @@ namespace Nethermind.Db.Test
                 Assert.That(GetValue(reopened, key), Is.EqualTo(value));
                 Assert.That(ReadOptionsFile(DbPath), Does.Contain("avoid_unnecessary_blocking_io=false"));
             }
+        }
+
+        [Test]
+        public void Factory_DatabaseDirectoryHoldsSnapshotExtractionMarker_OpensNoDatabaseUntilItIsRemoved()
+        {
+            DbConfig config = new();
+            InitConfig initConfig = new() { BaseDbPath = DbPath };
+            ReceiptConfig receiptConfig = new();
+            SyncConfig syncConfig = new();
+            using IContainer container = new ContainerBuilder()
+                .AddModule(new DbModule(initConfig, receiptConfig, syncConfig))
+                .AddSingleton<IDbConfig>(config)
+                .AddSingleton<IInitConfig>(initConfig)
+                .AddSingleton<IReceiptConfig>(receiptConfig)
+                .AddSingleton<ISyncConfig>(syncConfig)
+                .AddSingleton<IPruningConfig>(new PruningConfig())
+                .AddSingleton<IHardwareInfo>(new TestHardwareInfo(1.GiB))
+                .AddSingleton<IFileSystem>(new RealFileSystem())
+                .AddSingleton<ILogManager>(LimboLogs.Instance)
+                .Build();
+            IDbFactory dbFactory = container.Resolve<IDbFactory>();
+            string marker = Path.Combine(DbPath, SnapshotExtractionMarker.FileName);
+            File.WriteAllBytes(marker, []);
+
+            IOException single = Assert.Throws<IOException>(() => dbFactory.CreateDb(new DbSettings(DbNames.State, DbNames.State)))!;
+            IOException columns = Assert.Throws<IOException>(() => dbFactory.CreateColumnsDb<ReceiptsColumns>(new DbSettings(DbNames.Receipts, DbNames.Receipts)))!;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(single.Message, Does.Contain(SnapshotExtractionMarker.FileName).And.Contain("empty the directory by hand"));
+                Assert.That(columns.Message, Does.Contain(SnapshotExtractionMarker.FileName));
+                Assert.That(Directory.GetFileSystemEntries(DbPath), Is.EqualTo(new[] { marker }), "a refused open must create nothing");
+            }
+
+            File.Delete(marker);
+            using IDb db = dbFactory.CreateDb(new DbSettings(DbNames.State, DbNames.State));
+            Assert.That(Directory.Exists(Path.Combine(DbPath, DbNames.State)), Is.True);
+        }
+
+        [Test]
+        [NonParallelizable] // Changes the process's current directory.
+        public void Factory_RelativeBasePathAndAnotherCurrentDirectory_FindsTheMarkerWhereTheDatabasesOpen()
+        {
+            string resolvedBasePath = DbPath.GetApplicationResourcePath();
+            Directory.CreateDirectory(resolvedBasePath);
+            File.WriteAllBytes(Path.Combine(resolvedBasePath, SnapshotExtractionMarker.FileName), []);
+            RocksDbFactory factory = new(_rocksdbConfigFactory, _dbConfig, new HyperClockCacheWrapper(), new RealFileSystem(), LimboLogs.Instance, DbPath);
+            string currentDirectory = Environment.CurrentDirectory;
+            DirectoryInfo elsewhere = Directory.CreateTempSubdirectory();
+            try
+            {
+                Environment.CurrentDirectory = elsewhere.FullName;
+                Assert.That(() => factory.CreateDb(new DbSettings(DbNames.State, DbNames.State)),
+                    Throws.TypeOf<IOException>().With.Message.Contain(SnapshotExtractionMarker.FileName),
+                    "a plain relative base path is resolved against the executable's directory, where the databases open");
+            }
+            finally
+            {
+                Environment.CurrentDirectory = currentDirectory;
+                elsewhere.Delete(recursive: true);
+            }
+
+            bool created = Directory.Exists(Path.Combine(resolvedBasePath, DbNames.State));
+            Directory.Delete(resolvedBasePath, recursive: true);
+            Assert.That(created, Is.False, "the refused open must create nothing");
         }
 
         [TestCase("compression=kLZ4Compression")]
@@ -791,11 +908,15 @@ namespace Nethermind.Db.Test
             IFileSystem fileSystem = Substitute.For<IFileSystem>();
             fileSystem.File.Returns(file);
 
+            InterfaceLogger logger = Substitute.For<InterfaceLogger>();
+            logger.IsWarn.Returns(true);
+            logger.IsError.Returns(true);
+
             bool exceptionThrown = false;
             bool didShutDown = false;
             try
             {
-                _ = new TestRocksDbFactory(_rocksdbConfigFactory, config, LimboLogs.Instance, "test", fileSystem)
+                _ = new TestRocksDbFactory(_rocksdbConfigFactory, config, new OneLoggerLogManager(new ILogger(logger)), "test", fileSystem)
                 {
                     OpenExceptionMessage = "Corruption: test corruption",
                     OnFatalShutdown = () => didShutDown = true
@@ -1214,11 +1335,15 @@ namespace Nethermind.Db.Test
             IFileSystem fileSystem = Substitute.For<IFileSystem>();
             fileSystem.File.Returns(file);
 
+            InterfaceLogger logger = Substitute.For<InterfaceLogger>();
+            logger.IsWarn.Returns(true);
+            logger.IsError.Returns(true);
+
             bool exceptionThrown = false;
             bool didShutDown = false;
             try
             {
-                _ = new TestRocksDbFactory(_rocksdbConfigFactory, config, LimboLogs.Instance, "test", fileSystem)
+                _ = new TestRocksDbFactory(_rocksdbConfigFactory, config, new OneLoggerLogManager(new ILogger(logger)), "test", fileSystem)
                 {
                     OpenExceptionMessage = exceptionMessage,
                     OnFatalShutdown = () => didShutDown = true
@@ -1229,9 +1354,15 @@ namespace Nethermind.Db.Test
                 exceptionThrown = true;
             }
 
-            Assert.That(exceptionThrown, Is.True);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(exceptionThrown, Is.True);
+                Assert.That(didShutDown, Is.True);
+            }
             file.DidNotReceive().WriteAllText(Arg.Any<string>(), Arg.Any<string>());
-            Assert.That(didShutDown, Is.True);
+            logger.Received(1).Warn(Arg.Is<string>(s => s.StartsWith("IO error on DB path ", StringComparison.Ordinal)
+                && s.EndsWith($": {exceptionMessage}. Shutting down without repair; fix the cause (for example, free disk space) and restart Nethermind.", StringComparison.Ordinal)));
+            logger.Received(1).Error($"Fast shutdown due to test DB IO error: {exceptionMessage}. Fix the cause (for example, free disk space) and restart Nethermind.", null);
         }
 
         [TestCase(false, TestName = "Repair_does_not_write_repaired_marker_unless_it_persists_until_acknowledge")]
@@ -2753,18 +2884,43 @@ namespace Nethermind.Db.Test
         }
 
         [Test]
-        public void Smoke_test_large_writes_with_nowal()
+        public void Smoke_test_large_writes_with_nowal([Values] bool bulk)
         {
+            WriteFlags flags = bulk ? WriteFlags.DisableWAL | WriteFlags.Bulk : WriteFlags.DisableWAL;
+            // A plain no-WAL batch is written every 256 writes, a bulk one every 65536.
+            int split = bulk ? 65536 : 256;
+            int count = split + 1000;
             IWriteBatch writeBatch = _db.StartWriteBatch();
 
-            for (int i = 0; i < 1000; i++)
+            void SetRange(int from, int to)
             {
-                writeBatch.Set(i.ToBigEndianByteArray(), i.ToBigEndianByteArray(), WriteFlags.DisableWAL);
+                for (int i = from; i < to; i++)
+                {
+                    writeBatch.Set(i.ToBigEndianByteArray(), i.ToBigEndianByteArray(), flags);
+                }
+            }
+
+            SetRange(0, split - 1);
+            Assert.That(_db.Get(0.ToBigEndianByteArray()), Is.Null, "no write before the split");
+
+            SetRange(split - 1, split);
+            Assert.That(_db.Get(0.ToBigEndianByteArray()), Is.EqualTo(0.ToBigEndianByteArray()), "the split write is written");
+
+            SetRange(split, count);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_db.Get((split - 1).ToBigEndianByteArray()), Is.EqualTo((split - 1).ToBigEndianByteArray()), "the first split is written");
+                Assert.That(_db.Get((count - 1).ToBigEndianByteArray()), Is.Null, "the rest waits for disposal");
             }
 
             writeBatch.Dispose();
 
-            for (int i = 0; i < 1000; i++)
+            for (int i = 0; i < count; i++)
+            {
+                Assert.That(_db.Get(i.ToBigEndianByteArray()), Is.EqualTo(i.ToBigEndianByteArray()));
+            }
+
+            foreach (int i in (int[])[0, split - 1, split, count - 1])
             {
                 AssertCanGetViaAllMethod(_db, i.ToBigEndianByteArray(), i.ToBigEndianByteArray());
             }
@@ -3211,6 +3367,13 @@ namespace Nethermind.Db.Test
         [TestCase("# entries=6250000000; # deletions=3050000000;", null, 0.5, false, TestName = "DeadWeight_NoTotalSize_Declines")]
         public void ExceedsDeadWeight_DecidesFromTheAggregatedTombstoneCounts(string? aggregated, string? total, double ratio, bool expected) =>
             Assert.That(DbOnTheRocks.ExceedsDeadWeight(aggregated, total, ratio), Is.EqualTo(expected));
+    }
+
+    file sealed class ReadOnlyRocksDbFactory(IRocksDbConfigFactory rocksDbConfigFactory, IDbConfig config, string basePath)
+        : TestRocksDbFactory(rocksDbConfigFactory, config, LimboLogs.Instance, basePath, new RealFileSystem())
+    {
+        protected override RocksDb DoOpen(string path, DbOptions options, ColumnFamilies? families) =>
+            RocksDb.OpenReadOnly(options, path, errorIfLogFileExists: false);
     }
 
     class NativeCloseTrackingDbOnTheRocks(

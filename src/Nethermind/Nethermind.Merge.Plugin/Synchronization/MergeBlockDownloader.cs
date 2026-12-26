@@ -6,13 +6,17 @@ using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
+using Nethermind.Consensus;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.History;
 using Nethermind.Logging;
+using Nethermind.Merge.Plugin.InvalidChainTracker;
 using Nethermind.Synchronization;
 using Nethermind.Synchronization.Blocks;
 using Nethermind.Synchronization.ParallelSync;
@@ -38,6 +42,8 @@ namespace Nethermind.Merge.Plugin.Synchronization
         IBlocksConfig blocksConfig,
         BlockAccessListServingWindow balServingWindow,
         IBlockAccessListStore balStore,
+        IInvalidChainTracker invalidChainTracker,
+        IBlockAdmissionDelay admissionDelay,
         ILogManager logManager,
         FinalizedBlockAccessListPolicy? finalizedBalPolicy = null)
         : BlockDownloader(
@@ -54,9 +60,11 @@ namespace Nethermind.Merge.Plugin.Synchronization
             blockProcessingQueue,
             syncConfig,
             balServingWindow,
+            admissionDelay,
             logManager)
     {
         private readonly IBlockTree _blockTree = blockTree;
+        private readonly IBlockProcessingQueue _blockProcessingQueue = blockProcessingQueue;
         private readonly ILogger _logger = logManager.GetClassLogger<MergeBlockDownloader>();
         private readonly bool _executionUsesAccessLists = BlockAccessListRecoveryStep.ExecutionUsesAccessLists(blocksConfig);
         private readonly BlockAccessListServingWindow _balServingWindow = balServingWindow;
@@ -75,6 +83,29 @@ namespace Nethermind.Merge.Plugin.Synchronization
                 : null;
 
         /// <inheritdoc/>
+        protected override bool RecordsInvalidBlockBodies => true;
+
+        /// <inheritdoc/>
+        /// <remarks>
+        /// Recorded as <c>engine_newPayload</c> records an invalid block, so forkchoice updates to it or its descendants are
+        /// answered invalid, and linked to its parent as a suggested block is, so that a parent that fails later moves the
+        /// last valid hash back. The parent is the last valid hash only once it is executed or queued for execution; a
+        /// parent that sync only inserts leaves the last valid hash unknown until a later pass finds it executed. A block
+        /// the tracker already knows as invalid is otherwise left as it is.
+        /// </remarks>
+        protected override void OnInvalidBlockBody(BlockHeader header)
+        {
+            Hash256 parent = header.ParentHash!;
+            bool parentExecuted = !_blockProcessingQueue.WaitUntilRemovedAsync(parent).ConsumeIsCompleted()
+                                  || _blockTree.WasProcessed(header.Number - 1, parent);
+            if (invalidChainTracker.IsOnKnownInvalidChain(header.Hash!, out Hash256? lastValidHash)
+                && (lastValidHash is not null || !parentExecuted)) return;
+
+            invalidChainTracker.OnInvalidBlock(header.Hash!, parent, parentExecuted);
+            invalidChainTracker.SetChildParent(header.Hash!, parent);
+        }
+
+        /// <inheritdoc/>
         /// <remarks>
         /// A block that executes also takes its list when parallel execution or read warming uses it, as a block from
         /// <c>engine_newPayload</c> does. Such a block executes without the list when peers do not serve it. Below the serving
@@ -90,8 +121,8 @@ namespace Nethermind.Merge.Plugin.Synchronization
         protected override bool IsAccessListStored(BlockHeader header) =>
             header.BlockAccessListHash is not null && balStore.Exists(header.Number, header.Hash!);
 
-        protected override bool ShouldDownloadReceipts(BlockHeader header, bool shouldProcess, bool requested) =>
-            base.ShouldDownloadReceipts(header, shouldProcess, requested)
+        protected override bool ShouldDownloadReceipts(BlockHeader header, bool shouldProcess) =>
+            base.ShouldDownloadReceipts(header, shouldProcess)
             || (shouldProcess && header.HasTransactions && finalizedBalPolicy?.CanReconstruct(header) == true);
 
         protected override BlockTreeSuggestOptions GetSuggestOption(bool shouldProcess, Block currentBlock)

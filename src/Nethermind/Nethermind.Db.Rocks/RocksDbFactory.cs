@@ -31,6 +31,10 @@ public class RocksDbFactory : IDbFactory
 
     private readonly string _basePath;
 
+    // The base path as the databases below it are resolved (see GetFullDbPath): a plain relative path is under the
+    // executable's directory, not the current directory.
+    private readonly string _resolvedBasePath;
+
     private readonly HyperClockCacheWrapper _sharedCache;
     private readonly IRocksDbConfigFactory _rocksDbConfigFactory;
     private readonly IFileSystem _fileSystem;
@@ -50,6 +54,7 @@ public class RocksDbFactory : IDbFactory
         _fileSystem = fileSystem;
         _logManager = logManager;
         _basePath = basePath;
+        _resolvedBasePath = basePath.GetApplicationResourcePath();
 
         _logger = _logManager.GetClassLogger<RocksDbFactory>();
         if (_logger.IsDebug) _logger.Debug($"Shared memory size is {dbConfig.SharedBlockCacheSize}");
@@ -103,6 +108,10 @@ public class RocksDbFactory : IDbFactory
     /// <returns>The open database, holding one lease the caller must release.</returns>
     internal RocksDbInstance Open(DbSettings settings, IRocksDbConfig tableConfig, IReadOnlyList<(string Name, IRocksDbConfig Config)>? columns)
     {
+        // Checked here rather than by the snapshot step, which runs only when snapshot initialization is configured: a
+        // later start without it must not open what an unfinished or unverified extraction left in the directory.
+        SnapshotExtractionMarker.ThrowIfExists(_resolvedBasePath);
+
         string name = settings.DbName;
         string fullPath = GetFullDbPath(settings);
         if (!Directory.Exists(fullPath))

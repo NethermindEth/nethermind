@@ -36,9 +36,30 @@ public sealed class XdcKademliaAdapter(
     IProcessExitSource processExitSource,
     IEcdsa ecdsa,
     ILogManager logManager,
-    NetworkListenerState listenerState)
-    : KademliaAdapter(kademlia, routingTable, nodeHealthTracker, discoveryConfig, kademliaConfig, nodeRecordProvider, ipResolver, nodeStatsManager, timestamper, processExitSource, ecdsa, logManager, listenerState)
+    NetworkListenerState listenerState,
+    PeerAddressPolicy addressPolicy)
+    : KademliaAdapter(kademlia, routingTable, nodeHealthTracker, discoveryConfig, kademliaConfig, nodeRecordProvider, ipResolver, nodeStatsManager, timestamper, processExitSource, ecdsa, logManager, listenerState, addressPolicy)
 {
+    /// <summary>Creates an adapter using the peer address policy shared for <paramref name="ipResolver"/>.</summary>
+    public XdcKademliaAdapter(
+        Lazy<IKademlia<PublicKey, Node>> kademlia,
+        IRoutingTable<Node, ValueHash256> routingTable,
+        Lazy<INodeHealthTracker<Node>> nodeHealthTracker,
+        IDiscoveryConfig discoveryConfig,
+        KademliaConfig<Node> kademliaConfig,
+        INodeRecordProvider nodeRecordProvider,
+        IIPResolver ipResolver,
+        INodeStatsManager nodeStatsManager,
+        ITimestamper timestamper,
+        IProcessExitSource processExitSource,
+        IEcdsa ecdsa,
+        ILogManager logManager,
+        NetworkListenerState listenerState)
+        : this(kademlia, routingTable, nodeHealthTracker, discoveryConfig, kademliaConfig, nodeRecordProvider, ipResolver, nodeStatsManager,
+            timestamper, processExitSource, ecdsa, logManager, listenerState, PeerAddressPolicy.GetShared(ipResolver, logManager))
+    {
+    }
+
     protected override Task RefreshRemoteRecordIfNewer(Node node, ulong? advertisedSequence, CancellationToken token)
         => Task.CompletedTask;
 }

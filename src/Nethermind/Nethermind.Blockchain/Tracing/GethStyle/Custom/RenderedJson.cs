@@ -11,7 +11,7 @@ namespace Nethermind.Blockchain.Tracing.GethStyle.Custom;
 /// A tracer result already rendered to UTF-8 JSON, written to the response verbatim.
 /// </summary>
 [JsonConverter(typeof(RenderedJsonConverter))]
-internal sealed class RenderedJson(byte[] utf8)
+internal sealed class RenderedJson(ReadOnlyMemory<byte> utf8)
 {
     public ReadOnlyMemory<byte> Utf8 => utf8;
 }

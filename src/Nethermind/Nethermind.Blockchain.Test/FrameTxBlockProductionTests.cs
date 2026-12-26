@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using Autofac;
+using Ethereum.PostQuantum;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Producers;
@@ -17,6 +19,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Crypto;
 using Nethermind.Evm;
+using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
@@ -41,6 +44,8 @@ public class FrameTxBlockProductionTests
     private static readonly Address Observer = TestItem.AddressB;
     private static readonly Address SecondObserver = TestItem.AddressC;
     private static readonly Address NeverApproves = TestItem.AddressD;
+    /// <summary>A funded account without code, so its VERIFY frames run the default code.</summary>
+    private static readonly PrivateKey DefaultCodeSigner = TestItem.PrivateKeyE;
 
     private static readonly Hash256 FirstTopic = TestItem.KeccakA;
     private static readonly Hash256 SecondTopic = TestItem.KeccakB;
@@ -107,6 +112,28 @@ public class FrameTxBlockProductionTests
             Assert.That(replayedHeader.GasUsed, Is.EqualTo(produced.Block.Header.GasUsed));
             // The header must commit to what survived selection, not to what was offered.
             Assert.That(produced.Block.Header.TxRoot, Is.EqualTo(TxTrie.CalculateRoot(produced.Block.Transactions)));
+        }
+    }
+
+    [Test]
+    public void Produced_state_and_receipts_match_validation_after_skipping_a_candidate()
+    {
+        Transaction first = FrameTx(SelfApprove(),
+            new TxFrame(FrameMode.Sender, 0, Observer, executionGasLimit: 200_000, stateGasLimit: 200_000, UInt256.Zero, default));
+        Transaction skipped = FrameTx(NeverApproves, SelfApprove());
+        Transaction last = WithNonce(FrameTx(SelfApprove()), 1);
+
+        Produced produced = Produce([first, skipped, last], (Observer, WriteFreshSlot));
+        (TxReceipt[] receipts, BlockHeader header) = Validate(produced);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(produced.Block.Transactions.Select(static tx => tx.Hash), Is.EqualTo(new[] { first.Hash, last.Hash }));
+            Assert.That(produced.AcceptedStateSnapshots, Is.EqualTo(new[] { Snapshot.EmptyPosition, Snapshot.EmptyPosition }));
+            Assert.That(produced.Block.Header.StateRoot, Is.Not.Null);
+            Assert.That(header.StateRoot, Is.EqualTo(produced.Block.Header.StateRoot));
+            Assert.That(receipts, Has.Length.EqualTo(2));
+            Assert.That(ReceiptsRoot(receipts), Is.EqualTo(ReceiptsRoot(produced.Receipts)));
         }
     }
 
@@ -208,6 +235,66 @@ public class FrameTxBlockProductionTests
         }
     }
 
+    /// <summary>A default-code frame transaction approved on a leading secp256k1 proof frame is sealed by the producer
+    /// and replays under validation; one whose proof does not prove its claim is dropped, and a block carrying it is
+    /// invalid.</summary>
+    [Test]
+    public void A_default_code_frame_transaction_proven_by_a_secp256k1_proof_frame_is_produced_and_replays([Values] bool tampered)
+    {
+        Address signer = DefaultCodeSigner.Address;
+        Transaction frameTx = FrameTx(signer,
+            FrameTxTestFrames.Secp256k1Proof(signer),
+            FrameTxTestFrames.SelfVerify(),
+            new TxFrame(FrameMode.Sender, 0, Observer, executionGasLimit: 200_000, stateGasLimit: 200_000, UInt256.Zero, default));
+        FrameTxTestFrames.SignSecp256k1(frameTx, DefaultCodeSigner);
+        if (tampered)
+        {
+            TxFrame proof = frameTx.Frames![0];
+            byte[] data = proof.Data.ToArray();
+            data[^1] ^= 1;
+            frameTx.Frames[0] = new TxFrame(proof.Mode, proof.Flags, proof.Target, proof.ExecutionGasLimit, proof.StateGasLimit, proof.Value, data);
+        }
+        frameTx.Hash = frameTx.CalculateHash();
+
+        Produced produced = Produce([frameTx], (Observer, EmitFirstTopic));
+
+        if (tampered)
+        {
+            Assert.That(produced.Block.Transactions, Is.Empty, "the producer sealed a transaction whose proof does not hold");
+            Produced offered = produced with { Block = new Block(ProductionHeader(), [frameTx], []) };
+            Assert.That(() => Validate(offered), Throws.InstanceOf<InvalidTransactionException>()
+                .With.Message.Contains(FrameTxValidation.ProofClaimDoesNotHold));
+            return;
+        }
+
+        Assert.That(produced.Block.Transactions, Has.Length.EqualTo(1), "the producer skipped the proven frame transaction");
+        (TxReceipt[] validated, _) = Validate(produced);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(produced.Receipts[0].StatusCode, Is.EqualTo(TxFrameReceipt.StatusSuccess));
+            Assert.That(produced.Receipts[0].Payer, Is.EqualTo(signer));
+            Assert.That(produced.Receipts[0].FrameReceipts, Has.Length.EqualTo(3));
+            Assert.That(produced.Receipts[0].FrameReceipts!.All(static r => r.Status == TxFrameReceipt.StatusSuccess), Is.True);
+            Assert.That(ReceiptsRoot(validated), Is.EqualTo(ReceiptsRoot(produced.Receipts)));
+        }
+    }
+
+    /// <summary>The node's leanSPHINCS protocol verifier accepts a real witness and rejects a tampered one.</summary>
+    [Test]
+    public void LeanSphincs_claim_is_verified_by_the_native_verifier([Values] bool tampered)
+    {
+        using SphincsSecretKey key = SphincsSecretKey.FromSeed(TestItem.KeccakA.BytesToArray());
+        byte[] message = TestItem.KeccakB.BytesToArray();
+        byte[] publicKey = key.GetPublicKey();
+        byte[] signature = key.Sign([.. message, 0, 0, 0, 0]);
+        if (tampered) signature[^1] ^= 1;
+
+        Result<byte[]> result = LeanSphincsProtocolVerifier.Instance.Run(
+            FrameTxTestFrames.ProofData(publicKey, message, signature), Eip8141Prototype.Instance);
+
+        Assert.That(result.IsError, Is.EqualTo(tampered), result.Error);
+    }
+
     private static TxReceipt[] ProcessBlock(Chain chain, ulong slot, params Transaction[] transactions)
     {
         IBlockProcessor.IBlockTransactionsExecutor executor = chain.ValidationExecutor;
@@ -240,7 +327,19 @@ public class FrameTxBlockProductionTests
         TxReceipt[] Receipts,
         ulong ExecutionGas,
         ulong StateGas,
+        IReadOnlyList<int> AcceptedStateSnapshots,
         (Address Address, byte[] Code)[] Contracts);
+
+    private sealed class RecordingProductionExecutor(Chain chain)
+        : BlockProcessor.BlockProductionTransactionsExecutor(new BuildUpTransactionProcessorAdapter(chain.Processor),
+            chain.State, new BlockProcessor.BlockProductionTransactionPicker(chain.SpecProvider), LimboLogs.Instance,
+            NullBlockAccessListManager.Instance, NullTxPool.Instance)
+    {
+        public List<int> AcceptedStateSnapshots { get; } = [];
+
+        public void RecordAcceptedStateSnapshots() =>
+            _transactionProcessed += (_, _) => AcceptedStateSnapshots.Add(chain.State.TakeSnapshot().StateSnapshot);
+    }
 
     /// <summary>The header both runs build on, so a replay cannot silently diverge from production.</summary>
     private static BlockHeader ProductionHeader() =>
@@ -254,13 +353,8 @@ public class FrameTxBlockProductionTests
 
         BlockToProduce blockToProduce = new(ProductionHeader(), Array.ConvertAll(candidates, static tx => (MempoolTransaction)tx), []);
 
-        BlockProcessor.BlockProductionTransactionsExecutor executor = new(
-            new BuildUpTransactionProcessorAdapter(chain.Processor),
-            chain.State,
-            new BlockProcessor.BlockProductionTransactionPicker(chain.SpecProvider),
-            LimboLogs.Instance,
-            NullBlockAccessListManager.Instance,
-            NullTxPool.Instance);
+        RecordingProductionExecutor executor = new(chain);
+        executor.RecordAcceptedStateSnapshots();
 
         BlockReceiptsTracer receiptsTracer = new();
         receiptsTracer.StartNewBlockTrace(blockToProduce);
@@ -271,7 +365,10 @@ public class FrameTxBlockProductionTests
         receiptsTracer.EndBlockTrace();
 
         Block producedBlock = new(blockToProduce.Header, blockToProduce.Transactions.Select(static tx => tx.Transaction).ToArray(), []);
-        return new Produced(producedBlock, receipts, executionGas, stateGas, contracts);
+        chain.State.Commit(chain.Spec);
+        chain.State.RecalculateStateRoot();
+        producedBlock.Header.StateRoot = chain.State.StateRoot;
+        return new Produced(producedBlock, receipts, executionGas, stateGas, executor.AcceptedStateSnapshots, contracts);
     }
 
     /// <summary>Replays <paramref name="produced"/> through the real validation executor over a
@@ -292,6 +389,9 @@ public class FrameTxBlockProductionTests
         executor.SetBlockExecutionContext(new BlockExecutionContext(replayed.Header, chain.Spec));
         TxReceipt[] receipts = executor.ProcessTransactions(replayed, ProcessingOptions.None, receiptsTracer, CancellationToken.None);
         receiptsTracer.EndBlockTrace();
+        chain.State.Commit(chain.Spec);
+        chain.State.RecalculateStateRoot();
+        replayed.Header.StateRoot = chain.State.StateRoot;
         return (receipts, replayed.Header);
     }
 
@@ -317,6 +417,7 @@ public class FrameTxBlockProductionTests
             Deploy(Sender, Prepare.EvmCode
                 .PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done, 100.Ether);
             Deploy(NeverApproves, SpinForever, 100.Ether);
+            State.CreateAccount(DefaultCodeSigner.Address, 100.Ether);
             foreach ((Address address, byte[] code) in contracts) Deploy(address, code);
             State.Commit(Spec);
             State.CommitTree(0);
@@ -356,7 +457,6 @@ public class FrameTxBlockProductionTests
             Nonce = 0,
             SenderAddress = sender,
             Frames = frames,
-            FrameSignatures = [],
             GasPrice = 1,
             DecodedMaxFeePerGas = 1,
         };

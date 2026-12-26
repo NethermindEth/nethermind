@@ -562,7 +562,7 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
             await client.Resolve<SyncTestContext>().SyncFromServer(server, cancellationToken);
 
             IBlockTree serverBlockTree = server.Resolve<IBlockTree>();
-            Hash256 processedHash = serverBlockTree.HeadHash;
+            Hash256 processedHash = serverBlockTree.HeadHash!;
             SyncTestContext serverContext = server.Resolve<SyncTestContext>();
             await serverContext.BuildBlockWithStorage(UnprocessedParentChainLength, cancellationToken);
             await serverContext.BuildBlockWithStorage(UnprocessedParentChainLength + 1, cancellationToken);
@@ -644,7 +644,7 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
         BlockHeader pivot = serverBlockTree.FindHeader(serverHeadNumber - headPivotDistance)!;
         syncConfig.PivotHash = pivot.Hash!.ToString();
         syncConfig.PivotNumber = pivot.Number;
-        syncConfig.PivotTotalDifficulty = pivot.TotalDifficulty!.Value.ToString();
+        syncConfig.PivotTotalDifficulty = serverBlockTree.GetTotalDifficulty(pivot)!.Value.ToString();
     }
 
     [Test]
@@ -1384,7 +1384,7 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
         private byte[] EncodeReceipts(TxReceipt[] receipts)
         {
             TxReceipt[][] wrappedReceipts = [receipts];
-            using ReceiptsMessage asReceiptsMessage = new(wrappedReceipts.ToPooledList());
+            using ReceiptsMessage asReceiptsMessage = new(wrappedReceipts.ToPooledList<TxReceipt[]?>());
 
             byte[] encoded = new byte[_receiptsMessageSerializer.GetLength(asReceiptsMessage)];
             _receiptsMessageSerializer.Serialize(encoded, asReceiptsMessage);

@@ -187,15 +187,35 @@ internal class QuorumCertificateManager : IQuorumCertificateManager, IDisposable
         if (qc.Signatures is null)
             throw new ArgumentException("QC must contain vote signatures.", nameof(qc));
 
-        EpochSwitchInfo epochSwitchInfo = _epochSwitchManager.GetEpochSwitchInfo(certificateTarget) ?? _epochSwitchManager.GetEpochSwitchInfo(qc.ProposedBlockInfo.Hash);
+        ulong qcRound = qc.ProposedBlockInfo.Round;
+        IXdcReleaseSpec spec = _specProvider.GetXdcSpec(certificateTarget, qcRound);
+        if (certificateTarget.Number == spec.SwitchBlock)
+        {
+            if (qc.ProposedBlockInfo.BlockNumber != certificateTarget.Number || qc.ProposedBlockInfo.Hash != certificateTarget.Hash)
+            {
+                error = "QC genesis block data does not match header data.";
+                return false;
+            }
+        }
+        else if (!qc.ProposedBlockInfo.ValidateBlockInfo(certificateTarget))
+        {
+            error = "QC block data does not match header data.";
+            return false;
+        }
+
+        if (qcRound > 0 && qc.Signatures.Length == 0)
+        {
+            error = "Quorum certificate must have a signature.";
+            return false;
+        }
+
+        EpochSwitchInfo epochSwitchInfo = _epochSwitchManager.GetEpochSwitchInfo(certificateTarget);
         if (epochSwitchInfo is null)
         {
             error = $"Epoch switch info not found for header {certificateTarget?.ToString(BlockHeader.Format.FullHashAndNumber)}";
             return false;
         }
 
-        ulong qcRound = qc.ProposedBlockInfo.Round;
-        IXdcReleaseSpec spec = _specProvider.GetXdcSpec(certificateTarget, qcRound);
         double certificateThreshold = spec.CertificateThreshold;
         double required = Math.Ceiling(epochSwitchInfo.Masternodes.Length * certificateThreshold);
 
@@ -228,21 +248,6 @@ internal class QuorumCertificateManager : IQuorumCertificateManager, IDisposable
         if (gapNumber != qc.GapNumber)
         {
             error = $"Gap number mismatch between QC Gap {qc.GapNumber} and {gapNumber}";
-            return false;
-        }
-
-        if (certificateTarget.Number == spec.SwitchBlock)
-        {
-            //Do not check round info on genesis block
-            if (qc.ProposedBlockInfo.BlockNumber != certificateTarget.Number || qc.ProposedBlockInfo.Hash != certificateTarget.Hash)
-            {
-                error = "QC genesis block data does not match header data.";
-                return false;
-            }
-        }
-        else if (!qc.ProposedBlockInfo.ValidateBlockInfo(certificateTarget))
-        {
-            error = "QC block data does not match header data.";
             return false;
         }
 

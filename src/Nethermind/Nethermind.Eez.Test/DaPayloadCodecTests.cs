@@ -59,12 +59,12 @@ public class DaPayloadCodecTests
             string name = vector.GetProperty("name").GetString()!;
             byte[] container = Bytes.FromHexString(vector.GetProperty("container").GetString()!);
             DaPayload decoded = DaPayloadCodec.Decode(container);
-            DaAction[] actions = vector.GetProperty("actions").EnumerateArray().Select(static a => new DaAction(
+            DaAction[][] actions = vector.GetProperty("actions").EnumerateArray().Select(static a => new[] { new DaAction(
                 a.GetProperty("sourceRollupId").GetUInt64(), a.GetProperty("targetRollupId").GetUInt64(),
                 new Address(a.GetProperty("sourceAddress").GetString()!), new Address(a.GetProperty("targetAddress").GetString()!),
                 new UInt256(Bytes.FromHexString(a.GetProperty("value").GetString()!), isBigEndian: true), a.GetProperty("gas").GetUInt64(),
                 Bytes.FromHexString(a.GetProperty("data").GetString()!), a.GetProperty("success").GetBoolean(),
-                Bytes.FromHexString(a.GetProperty("returnData").GetString()!))).ToArray();
+                Bytes.FromHexString(a.GetProperty("returnData").GetString()!)) }).ToArray();
             using IDisposable scope = Assert.EnterMultipleScope();
             Assert.That(decoded.RollupId, Is.EqualTo(vector.GetProperty("rollupId").GetUInt64()), name);
             Assert.That(decoded.Span.TransactionCounts, Is.EqualTo(vector.GetProperty("blockTxCounts").EnumerateArray().Select(static c => c.GetInt32())), name);
@@ -72,6 +72,32 @@ public class DaPayloadCodecTests
             Assert.That(DaPayloadCodec.Encode(decoded.RollupId, Blocks(decoded.Span), actions), Is.EqualTo(container), name + ": the codec writes the upstream bytes");
         }
         AssertRejected(vectors, static container => container);
+    }
+
+    [Test]
+    public void A_static_wire_call_has_no_value_field()
+    {
+        byte[] emptyBlock = [0x00, 0x01, 0x00, 0x01, .. new byte[20], 0x01, 0x00];
+        byte[] addressA = new byte[20], addressB = new byte[20];
+        addressA[^1] = 0xaa;
+        addressB[^1] = 0xbb;
+        byte[] wire = Stream(emptyBlock,
+        [
+            0x03, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+            0x05, .. new byte[8], .. addressA, .. addressB, .. new byte[8], 1, 0xcc,
+            0x06, 1, 0xdd, 0x0a,
+        ]);
+        DaPayload decoded = DaPayloadCodec.Decode(wire);
+        DaAction action = decoded.Actions.Single().Single();
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(action.IsStatic, Is.True);
+        Assert.That(action.SourceRollupId, Is.EqualTo(RollupId));
+        Assert.That(action.TargetRollupId, Is.Zero);
+        Assert.That(action.Value, Is.EqualTo(UInt256.Zero));
+        Assert.That(action.Data, Is.EqualTo(new byte[] { 0xcc }));
+        Assert.That(action.ReturnData, Is.EqualTo(new byte[] { 0xdd }));
+        Assert.That(action.ToEntry(RollupId).Calls[0].IsStatic, Is.True);
+        Assert.That(DaPayloadCodec.Encode(RollupId, Blocks(decoded.Span), decoded.Actions), Is.EqualTo(wire));
     }
 
     [Test]
@@ -83,7 +109,7 @@ public class DaPayloadCodecTests
             new DaBlock(Beneficiary, [], []),
             new DaBlock(Address.Zero, Enumerable.Repeat((byte)0xff, DaPayloadCodec.MaxExtraData).ToArray(), [new byte[200], [0x01]]),
         ];
-        DaAction[] actions = [Action(true), Action(false)];
+        DaAction[][] actions = [[Action(true)], [Action(true), Action(false)], [Action(false)]];
         DaPayload decoded = DaPayloadCodec.Decode(DaPayloadCodec.Encode(RollupId, blocks, actions));
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(decoded.Span.TransactionCounts, Is.EqualTo(new[] { 1, 0, 2 }), "a zero count keeps an empty block in place");
@@ -101,6 +127,21 @@ public class DaPayloadCodecTests
 
         const int span = 1 + 1 + 64 + (1 + Address.Size) + (1 + 1 + 3);
         Assert.That(encoded, Has.Length.EqualTo(1 + 1 + sizeof(ulong) + 1 + span), "one beneficiary run and one extra data run");
+    }
+
+    [Test]
+    public void Encode_SiblingCalls_ShareOneBracket()
+    {
+        DaBlock[] blocks = [new DaBlock(Beneficiary, [], [])];
+        byte[] siblings = DaPayloadCodec.Encode(RollupId, blocks, [[Action(true), Action(false)]]);
+        byte[] single = DaPayloadCodec.Encode(RollupId, blocks, [[Action(true)]]);
+        byte[] singletons = DaPayloadCodec.Encode(RollupId, blocks, [[Action(true)], [Action(false)]]);
+        // The second bracket's Call follows its Initiate: the message type, the chain id and the empty tx data length.
+        const int initiate = 1 + sizeof(ulong) + 1;
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(siblings, Is.EqualTo((byte[])[.. single[..^1], .. singletons[(single.Length + initiate)..]]),
+            "sibling calls drop the inner Finish and Initiate, and a one-call bracket keeps its bytes");
+        Assert.That(DaPayloadCodec.Decode(siblings).Actions.Select(Describe), Is.EqualTo(new[] { Describe([Action(true), Action(false)]) }));
     }
 
     [Test]
@@ -151,8 +192,16 @@ public class DaPayloadCodecTests
         Named("Encode_EmptySpan_Throws", (Func<object>)(static () => DaPayloadCodec.Encode(RollupId, [], []))),
         Named("Encode_ExtraDataTooLong_Throws", (Func<object>)(static () =>
             DaPayloadCodec.Encode(RollupId, [new DaBlock(Beneficiary, new byte[DaPayloadCodec.MaxExtraData + 1], [])], []))),
+        Named("Encode_EmptyBracket_Throws", (Func<object>)(static () => DaPayloadCodec.Encode(RollupId, [new DaBlock(Beneficiary, [], [])], [[]]))),
+        Named("Encode_BracketFromTwoRollups_Throws", (Func<object>)(static () => DaPayloadCodec.Encode(RollupId, [new DaBlock(Beneficiary, [], [])],
+            [[Action(true), Action(true) with { SourceRollupId = RollupId, TargetRollupId = 0 }]]))),
         Named("ToEntry_ActionOfAnotherRollup_Throws", (Func<object>)(static () => (Action(true) with { SourceRollupId = 2, TargetRollupId = 3 }).ToEntry(RollupId))),
         Named("ToEntry_OutboundToAnotherRollup_Throws", (Func<object>)(static () => (Action(true) with { SourceRollupId = RollupId, TargetRollupId = 3 }).ToEntry(RollupId))),
+        Named("ToEntry_StaticInbound_Throws", (Func<object>)(static () => (Action(true) with { IsStatic = true, Value = UInt256.Zero }).ToEntry(RollupId))),
+        Named("ToEntry_FailedStaticOutbound_Throws", (Func<object>)(static () => (Action(false) with
+            { IsStatic = true, SourceRollupId = RollupId, TargetRollupId = 0, Value = UInt256.Zero }).ToEntry(RollupId))),
+        Named("Encode_StaticWithValue_Throws", (Func<object>)(static () => DaPayloadCodec.Encode(RollupId, [new DaBlock(Beneficiary, [], [])],
+            [[Action(true) with { IsStatic = true, SourceRollupId = RollupId, TargetRollupId = 0, Value = UInt256.One }]]))),
     ];
 
     private static TestCaseData Mutation(string name, Func<ExecutionEntry, ExecutionEntry> mutate) => Named(name, mutate);
@@ -169,7 +218,7 @@ public class DaPayloadCodecTests
 
     private static TestCaseData[] MalformedPayloads()
     {
-        byte[] valid = DaPayloadCodec.Encode(RollupId, [new DaBlock(Beneficiary, [1], [[0x01, 0x02]])], [Action(true)]);
+        byte[] valid = DaPayloadCodec.Encode(RollupId, [new DaBlock(Beneficiary, [1], [[0x01, 0x02]])], [[Action(true)]]);
         return
         [
             new(Array.Empty<byte>(), "the payload is empty") { TestName = "Empty" },
@@ -188,9 +237,10 @@ public class DaPayloadCodecTests
             new(Stream([0x00, 0xff, 0xff, 0xff, 0xff, 0x07]), "remaining bytes can encode") { TestName = "ImplausibleBlockCount" },
             new(Stream([0x00, 0xff, 0xff, 0xff, 0xff, 0x0f]), "out of range") { TestName = "VarintBeyondInt" },
             new(Stream([0x00, 0x01, 0xff, 0xff, 0xff, 0xff, 0x07, 0x01, .. new byte[20], 0x01, 0x00]), "transaction count") { TestName = "ImplausibleTransactionCount" },
-            new(Set(valid, valid.Length - 1 - 2 - 1 - 5 - 8 - 32 - 20 - 20 - 8 - 1, 0x05), "expected message type 4") { TestName = "NoCallMessage" },
+            new(Set(valid, valid.Length - 1 - 2 - 1 - 5 - 8 - 32 - 20 - 20 - 8 - 1, 0x08), "expected message type 4") { TestName = "NoCallMessage" },
             new(Set(valid, valid.Length - 1 - 2 - 1 - 5 - 8 - 32 - 20 - 20 - 8 - 1 - 1, 0x01), "initiating tx data is not empty") { TestName = "NonEmptyInitiatingTxData" },
             new(Stream([0x00, 0x01, 0x00, 0x01, .. new byte[20], 0x01, 0x00], [0x05]), "expected message type 3") { TestName = "UnknownActionMessage" },
+            new(Stream([0x00, 0x01, 0x00, 0x01, .. new byte[20], 0x01, 0x00], [0x03, .. new byte[8], 0x00, 0x0a]), "expected message type 4") { TestName = "EmptyBracket" },
             new(Set(valid, valid.Length - 1, 0x09), "expected message type 10") { TestName = "UnfinishedAction" },
             new(valid[..^1], "truncated") { TestName = "TruncatedAction" },
             new(Set(valid, valid.Length - 4, 0x08), "unknown message type 8") { TestName = "UnknownReturnMessage" },
@@ -239,6 +289,8 @@ public class DaPayloadCodecTests
 
     private static DaAction Action(bool success) => new(0, RollupId, new Address("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
         new Address("0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"), new UInt256(42, 0, 0, 1), 21_000, [0x51, 0xdd, 0x0a, 0xf6], success, [0x01]);
+
+    private static string Describe(DaAction[] bracket) => string.Join(";", bracket.Select(Describe));
 
     private static string Describe(DaAction action) =>
         $"{action.SourceRollupId}|{action.TargetRollupId}|{action.SourceAddress}|{action.TargetAddress}|{action.Value}|{action.Gas}|{action.Data.ToHexString()}|{action.Success}|{action.ReturnData.ToHexString()}";

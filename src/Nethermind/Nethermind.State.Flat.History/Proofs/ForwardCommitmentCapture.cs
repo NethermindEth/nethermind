@@ -1,117 +1,48 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Db;
 using Nethermind.Logging;
-using Nethermind.State.Flat.History.Walk;
+using Nethermind.State.Flat.PersistedSnapshots;
+using Nethermind.State.Flat.PersistedSnapshots.Storage;
 using Nethermind.Trie;
 using Nethermind.Trie.NodeBuffer;
 
 namespace Nethermind.State.Flat.History.Proofs;
 
-public sealed class ForwardCommitmentCapture : IDisposable
+public sealed class ForwardCommitmentCapture(
+    IColumnsDb<FlatHistoryColumns> history,
+    CommitmentDepthPolicy policy,
+    CommitmentMetadata metadata,
+    ArchiveProofSettings settings,
+    CommitmentReclaimer reclaimer,
+    ILogManager logManager) : IDisposable
 {
-    public const int MaxBufferedBlocks = 4096;
-    public const long DefaultMaxBufferedBytes = 256L * 1024 * 1024;
-    private const int MaxSpareBlocks = 128;
-
-    private readonly IColumnsDb<FlatHistoryColumns> _history;
-    private readonly CommitmentDepthPolicy _policy;
-    private readonly CommitmentMetadata _metadata;
-    private readonly ArchiveProofSettings _settings;
-    private readonly long _maxBufferedBytes;
-    private readonly ILogger _logger;
-    private readonly CommitmentReclaimer _reclaimer;
-    private readonly SortedDictionary<ulong, CapturedBlock> _buffered = [];
-    private readonly Stack<CapturedBlock> _spare = new();
-    private long _bufferedBytes;
-    private ulong _firstBuffered;
-    private ulong _lastBuffered;
+    private readonly ILogger _logger = logManager.GetClassLogger<ForwardCommitmentCapture>();
+    private readonly SortedDictionary<ulong, CapturedBlock> _captured = [];
+    private ulong _firstCaptured;
+    private ulong _lastCaptured;
     private bool _stopped;
-    private bool _roundOverflowed;
     private CommitmentEmitter? _emitter;
 
-    public ForwardCommitmentCapture(
-        IColumnsDb<FlatHistoryColumns> history,
-        CommitmentDepthPolicy policy,
-        CommitmentMetadata metadata,
-        ArchiveProofSettings settings,
-        CommitmentReclaimer reclaimer,
-        ILogManager logManager)
-        : this(history, policy, metadata, settings, reclaimer, logManager, DefaultMaxBufferedBytes)
-    {
-    }
-
-    internal ForwardCommitmentCapture(
-        IColumnsDb<FlatHistoryColumns> history,
-        CommitmentDepthPolicy policy,
-        CommitmentMetadata metadata,
-        ArchiveProofSettings settings,
-        CommitmentReclaimer reclaimer,
-        ILogManager logManager,
-        long maxBufferedBytes)
-    {
-        _history = history;
-        _policy = policy;
-        _metadata = metadata;
-        _settings = settings;
-        _maxBufferedBytes = maxBufferedBytes;
-        _logger = logManager.GetClassLogger<ForwardCommitmentCapture>();
-        _reclaimer = reclaimer;
-    }
-
-    public bool Enabled => _settings.BuildEnabled;
+    public bool Enabled => settings.BuildEnabled;
+    public bool IsCapturing => Enabled && !_stopped;
 
     public void Capture(ulong block, Snapshot snapshot)
     {
-        if (!Enabled || _stopped || _roundOverflowed) return;
+        if (!IsCapturing) return;
 
-        try
-        {
-            CapturedBlock captured = Take();
-            foreach ((TreePath path, _, NodeRecord record) in snapshot.StateNodes)
-            {
-                AddAccount(captured, path, record.Rlp);
-            }
-
-            foreach ((Hash256 accountPath, TreePath path, _, NodeRecord record) in snapshot.StorageNodes)
-            {
-                AddStorage(captured, new ValueHash256(accountPath.Bytes), path, record.Rlp);
-            }
-
-            Buffer(block, captured);
-        }
-        catch (Exception e)
-        {
-            Stop(e);
-        }
+        if (snapshot.TryAcquire()) Hold(block, new CapturedBlock(snapshot, null));
+        else Stop(new InvalidOperationException($"The snapshot of block {block} was released while it was being captured."));
     }
 
-    public void Capture(ulong block, WholeReadScanner scanner)
+    public void Capture(ulong block, PersistedSnapshot snapshot)
     {
-        if (!Enabled || _stopped || _roundOverflowed) return;
+        if (!IsCapturing) return;
 
-        try
-        {
-            CapturedBlock captured = Take();
-            foreach (WholeReadScanner.StateNodeEntry entry in scanner.StateNodes)
-            {
-                AddAccount(captured, entry.Path, entry.Rlp);
-            }
-
-            foreach (WholeReadScanner.StorageNodeEntry entry in scanner.StorageNodes)
-            {
-                AddStorage(captured, entry.AddressHash, entry.Path, entry.Rlp);
-            }
-
-            Buffer(block, captured);
-        }
-        catch (Exception e)
-        {
-            Stop(e);
-        }
+        if (snapshot.TryAcquire()) Hold(block, new CapturedBlock(null, snapshot));
+        else Stop(new InvalidOperationException($"The persisted snapshot of block {block} was released while it was being captured."));
     }
 
     /// <summary>Drops everything captured so far, rows and series included, for a history restarting at a snap pivot.</summary>
@@ -120,31 +51,25 @@ public sealed class ForwardCommitmentCapture : IDisposable
         _emitter?.Dispose();
         _emitter = null;
         Discard();
-        _metadata.DiscardForPivot();
+        metadata.DiscardForPivot();
     }
 
     public void Discard()
     {
-        _roundOverflowed = false;
-        foreach (CapturedBlock captured in _buffered.Values) Recycle(captured);
-        _buffered.Clear();
-        _bufferedBytes = 0;
+        foreach (CapturedBlock captured in _captured.Values) captured.Release();
+        _captured.Clear();
     }
 
     public void Dispose()
     {
         _emitter?.Dispose();
         _emitter = null;
-        foreach (CapturedBlock captured in _buffered.Values) captured.Dispose();
-        _buffered.Clear();
-        _bufferedBytes = 0;
-        while (_spare.TryPop(out CapturedBlock? spare)) spare.Dispose();
+        Discard();
     }
 
     public void Complete()
     {
-        _roundOverflowed = false;
-        if (_buffered.Count == 0) return;
+        if (_captured.Count == 0) return;
 
         try
         {
@@ -160,64 +85,13 @@ public sealed class ForwardCommitmentCapture : IDisposable
         }
     }
 
-    private CapturedBlock Take() => _spare.TryPop(out CapturedBlock? spare) ? spare : new CapturedBlock();
-
-    private void Recycle(CapturedBlock captured)
+    private void Hold(ulong block, CapturedBlock captured)
     {
-        if (_spare.Count >= MaxSpareBlocks)
-        {
-            captured.Dispose();
-            return;
-        }
+        if (_captured.Remove(block, out CapturedBlock replaced)) replaced.Release();
 
-        captured.Reset();
-        _spare.Push(captured);
-    }
-
-    private void AddAccount(CapturedBlock captured, in TreePath path, ReadOnlySpan<byte> rlp)
-    {
-        if (rlp.Length < Hash256.Size || path.Length > _policy.AccountCheckpointDepth + 1) return;
-
-        captured.Accounts.Add(new NodeChange(default, path, captured.Arena.Append(rlp), rlp.Length));
-        captured.Bytes += rlp.Length;
-    }
-
-    private void AddStorage(CapturedBlock captured, in ValueHash256 accountPath, in TreePath path, ReadOnlySpan<byte> rlp)
-    {
-        if (path.Length >= _policy.StorageRowsSignalDepth)
-        {
-            Dictionary<ValueHash256, int> depths = captured.StorageDepths ??= [];
-            depths[accountPath] = Math.Max(depths.GetValueOrDefault(accountPath), path.Length);
-        }
-
-        if (rlp.Length < Hash256.Size || path.Length > _policy.StorageCheckpointDepth + 1) return;
-
-        captured.Storages.Add(new NodeChange(accountPath, path, captured.Arena.Append(rlp), rlp.Length));
-        captured.Bytes += rlp.Length;
-    }
-
-    private void Buffer(ulong block, CapturedBlock captured)
-    {
-        if (_buffered.Remove(block, out CapturedBlock? replaced))
-        {
-            _bufferedBytes -= replaced.Bytes;
-            Recycle(replaced);
-        }
-
-        if (_buffered.Count >= MaxBufferedBlocks || _bufferedBytes + captured.Bytes > _maxBufferedBytes)
-        {
-            Recycle(captured);
-            Discard();
-            _roundOverflowed = true;
-            if (_logger.IsWarn) _logger.Warn(
-                $"Archive proof commitment capture skipped a round spanning more than {MaxBufferedBlocks} blocks or {_maxBufferedBytes} bytes of trie nodes; the tip series restarts at the next round and the gap is left to the retrofit walk.");
-            return;
-        }
-
-        if (_buffered.Count == 0 || block < _firstBuffered) _firstBuffered = block;
-        if (_buffered.Count == 0 || block > _lastBuffered) _lastBuffered = block;
-        _buffered[block] = captured;
-        _bufferedBytes += captured.Bytes;
+        if (_captured.Count == 0 || block < _firstCaptured) _firstCaptured = block;
+        if (_captured.Count == 0 || block > _lastCaptured) _lastCaptured = block;
+        _captured[block] = captured;
     }
 
     private void Stop(Exception e)
@@ -231,58 +105,63 @@ public sealed class ForwardCommitmentCapture : IDisposable
 
     private void Replay()
     {
-        ulong first = _firstBuffered;
-        ulong last = _lastBuffered;
+        ulong first = _firstCaptured;
+        ulong last = _lastCaptured;
 
         EnsureStamp();
-        CommitmentEmitter emitter = _emitter ??= CommitmentEmitter.ForTip(_history, _policy, _metadata);
-        foreach ((ulong block, CapturedBlock captured) in _buffered)
+        CommitmentEmitter emitter = _emitter ??= CommitmentEmitter.ForTip(history, policy, metadata);
+        foreach ((ulong block, CapturedBlock captured) in _captured)
         {
             emitter.BeginBlock(block);
-            if (captured.StorageDepths is { } depths)
-            {
-                foreach ((ValueHash256 account, int depth) in depths) emitter.RecordStorageDepthReached(account, depth);
-            }
-
-            foreach (NodeChange change in captured.Accounts) emitter.RecordAccountNode(change.Path, captured.Arena.Slice(change.Offset, change.Length));
-            foreach (NodeChange change in captured.Storages) emitter.RecordStorageNode(change.Scope, change.Path, captured.Arena.Slice(change.Offset, change.Length));
+            if (captured.InMemory is { } snapshot) Record(emitter, snapshot);
+            else Record(emitter, captured.Persisted!);
             emitter.CompleteBlock();
         }
 
         emitter.FlushOpenWindows();
 
-        _metadata.AdvanceTipSeries(first, last, out bool restarted);
+        metadata.AdvanceTipSeries(first, last, out bool restarted);
         if (restarted && _logger.IsWarn) _logger.Warn(
             $"Archive proof commitments at the tip resume at block {first} after a gap; the series restarts there and the gap is left to the retrofit walk.");
-        _reclaimer.PruneBelow(last);
+        reclaimer.PruneBelow(last);
     }
 
-    private void EnsureStamp() => _metadata.EnsureLayout(_policy, _settings.DiscardMismatchedLayout, _logger);
+    private void EnsureStamp() => metadata.EnsureLayout(policy, settings.DiscardMismatchedLayout, _logger);
 
-    private sealed class CapturedBlock
+    private static void Record(CommitmentEmitter emitter, Snapshot snapshot)
     {
-        public readonly RowArena Arena = new();
-        public readonly ArrayPoolList<NodeChange> Accounts = [with(64)];
-        public readonly ArrayPoolList<NodeChange> Storages = [with(64)];
-        public Dictionary<ValueHash256, int>? StorageDepths;
-        public long Bytes;
-
-        public void Reset()
+        foreach ((TreePath path, _, NodeRecord record) in snapshot.StateNodes)
         {
-            Arena.Clear();
-            Accounts.Clear();
-            Storages.Clear();
-            StorageDepths?.Clear();
-            Bytes = 0;
+            emitter.RecordAccountNode(path, record.Rlp);
         }
 
-        public void Dispose()
+        foreach ((Hash256 accountPath, TreePath path, _, NodeRecord record) in snapshot.StorageNodes)
         {
-            Arena.Dispose();
-            Accounts.Dispose();
-            Storages.Dispose();
+            emitter.RecordStorageNode(new ValueHash256(accountPath.Bytes), path, record.Rlp);
         }
     }
 
-    private readonly record struct NodeChange(ValueHash256 Scope, TreePath Path, int Offset, int Length);
+    private static void Record(CommitmentEmitter emitter, PersistedSnapshot snapshot)
+    {
+        using WholeReadSession session = snapshot.BeginWholeReadSession();
+        WholeReadScanner scanner = PersistedSnapshotScanner.ForWholeRead(session, snapshot);
+        foreach (WholeReadScanner.StateNodeEntry entry in scanner.StateNodes)
+        {
+            emitter.RecordAccountNode(entry.Path, entry.Rlp);
+        }
+
+        foreach (WholeReadScanner.StorageNodeEntry entry in scanner.StorageNodes)
+        {
+            emitter.RecordStorageNode(entry.AddressHash, entry.Path, entry.Rlp);
+        }
+    }
+
+    private readonly record struct CapturedBlock(Snapshot? InMemory, PersistedSnapshot? Persisted)
+    {
+        public void Release()
+        {
+            InMemory?.Dispose();
+            Persisted?.Dispose();
+        }
+    }
 }

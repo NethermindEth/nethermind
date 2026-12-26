@@ -4,6 +4,7 @@
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Multiformats.Address;
 using Multiformats.Base;
 using Multiformats.Hash;
 using Nethermind.BeaconChain.Api.Common;
@@ -18,11 +19,8 @@ using Nethermind.Libp2p.Core;
 namespace Nethermind.BeaconChain.Api.Endpoints;
 
 /// <summary><c>/eth/v1/node/*</c>: health, identity, version, syncing, and peer accounting.</summary>
-internal sealed class NodeEndpoints(BeaconApiHead view, SlotClock slotClock, IEngineDriver engine, LocalMetadataSource metadataSource, BeaconP2P? p2p = null, PeerManager? peerManager = null, BeaconDiscovery? discovery = null)
+internal sealed class NodeEndpoints(BeaconApiHead view, SlotClock slotClock, IEngineDriver engine, LocalMetadataSource metadataSource, BeaconP2P? p2p = null, BeaconPeerManager? peerManager = null, BeaconDiscovery? discovery = null)
 {
-    /// <summary>Slots the head may lag the wall clock by and still count as caught up (health 200, is_syncing=false).</summary>
-    private const long ReadySyncDistance = 1;
-
     [HttpGet("/eth/v1/node/health")]
     public IResult Health([FromQuery(Name = "syncing_status")] int? syncingStatus)
     {
@@ -38,8 +36,7 @@ internal sealed class NodeEndpoints(BeaconApiHead view, SlotClock slotClock, IEn
             return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
         }
 
-        long distance = (long)slotClock.CurrentSlot - (long)status.HeadSlot;
-        return Results.StatusCode(distance > ReadySyncDistance || !view.StatusSource.ExecutionInSync || !engine.IsAvailable
+        return Results.StatusCode(slotClock.IsSyncing(slotClock.SyncDistance(status.HeadSlot)) || !view.StatusSource.ExecutionInSync || !engine.IsAvailable
             ? syncingStatus ?? StatusCodes.Status206PartialContent : StatusCodes.Status200OK);
     }
 
@@ -56,10 +53,11 @@ internal sealed class NodeEndpoints(BeaconApiHead view, SlotClock slotClock, IEn
         }
 
         string peerIdString = peerId.ToString()!;
-        string[] p2pAddresses = new string[p2p.ListenAddresses.Count];
+        IReadOnlyList<Multiaddress> listenAddresses = p2p.ListenAddresses;
+        string[] p2pAddresses = new string[listenAddresses.Count];
         for (int i = 0; i < p2pAddresses.Length; i++)
         {
-            p2pAddresses[i] = $"{p2p.ListenAddresses[i]}/p2p/{peerIdString}";
+            p2pAddresses[i] = $"{listenAddresses[i]}/p2p/{peerIdString}";
         }
 
         MetadataDto metadata = new(
@@ -85,14 +83,12 @@ internal sealed class NodeEndpoints(BeaconApiHead view, SlotClock slotClock, IEn
     public IResult Syncing()
     {
         StatusMessageV2 status = view.StatusSource.CurrentStatus;
-        ulong wallSlot = slotClock.CurrentSlot;
-        long distance = (long)wallSlot - (long)status.HeadSlot;
-        if (distance < 0) distance = 0;
+        ulong distance = slotClock.SyncDistance(status.HeadSlot);
 
         SyncingDto dto = new(
             status.HeadSlot.ToString(),
             distance.ToString(),
-            distance > ReadySyncDistance,
+            status.HeadRoot == Hash256.Zero || slotClock.IsSyncing(distance),
             ResponseEnvelope.ExecutionOptimistic(view.StatusSource),
             !engine.IsAvailable);
 

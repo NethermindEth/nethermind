@@ -10,6 +10,7 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Facade.Eth;
 using Nethermind.JsonRpc.Modules.Eth;
 
 namespace Nethermind.JsonRpc.Modules.Subscribe;
@@ -18,16 +19,17 @@ public partial class LogsSubscription
 {
     private readonly record struct Location(int Receipt, int Log, int Position);
 
-    private sealed class MatchedLogs(ReceiptsEventArgs e, Location first)
+    private sealed class MatchedLogs(ReceiptsEventArgs e, Location first, ulong? blockTimestampMs)
     {
         public readonly ReceiptsEventArgs Event = e;
         public readonly Location First = first;
+        public readonly ulong? BlockTimestampMs = blockTimestampMs;
         public List<Location>? Locations;
     }
 
     /// <summary>Dispatches a block's matching logs to each subscriber.</summary>
     /// <remarks>Each subscriber queues one entry per matching block, regardless of log count. Blocks without matches use no queue capacity.</remarks>
-    internal sealed class Hub(IReceiptMonitor monitor) : SubscriptionHub<LogsSubscription, Hub.Index>
+    internal sealed class Hub(IReceiptMonitor monitor, IBlockTimestampMsProvider blockTimestampMsProvider) : SubscriptionHub<LogsSubscription, Hub.Index>
     {
         private const int MaxIndexKeysPerGroup = 64;
         // Bound queued match metadata when many overlapping filters accept every log in a block.
@@ -96,6 +98,7 @@ public partial class LogsSubscription
         {
             if (e.TxReceipts.Length == 0) return;
             Index index = Snapshot();
+            ulong? blockTimestampMs = blockTimestampMsProvider.GetTimestampMs(e.BlockHeader);
             if (index.Single is { } single)
             {
                 LogsSubscription sub = single.First;
@@ -105,7 +108,7 @@ public partial class LogsSubscription
                     // The send loop can finish a lone subscriber's scan without holding up canonical receipt dispatch.
                     foreach (Location first in sub.StreamMatches(e, default))
                     {
-                        Dispatch(single, new(e, first));
+                        Dispatch(single, new(e, first, blockTimestampMs));
                         break;
                     }
                     return;
@@ -119,7 +122,7 @@ public partial class LogsSubscription
                 for (int r = 0; r < e.TxReceipts.Length; r++)
                 {
                     if (e.TxReceipts[r].Logs is not { Length: > 0 }) continue;
-                    Dispatch(index.Members[all], new(e, new(r, 0, 0)));
+                    Dispatch(index.Members[all], new(e, new(r, 0, 0), blockTimestampMs));
                     break;
                 }
             }
@@ -183,7 +186,7 @@ public partial class LogsSubscription
             {
                 matched ??= [];
                 if (!matched.TryGetValue(group, out MatchedLogs? matches))
-                    matched.Add(group, matches = new(e, location));
+                    matched.Add(group, matches = new(e, location, blockTimestampMs));
                 if (remaining == 0)
                 {
                     matches.Locations = null;

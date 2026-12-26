@@ -6,7 +6,7 @@ using Nethermind.Core;
 
 namespace Nethermind.Eez.Execution.Settlement;
 
-/// <summary>rollup0's DA: the EEZ stream in calldata, one flat action per effect, rebuilt by <see cref="BatchDerivation"/>.</summary>
+/// <summary>rollup0's DA: the EEZ stream in calldata, one bracket of flat actions per effect, rebuilt by <see cref="BatchDerivation"/>.</summary>
 public sealed class Rollup0BatchDerivation(EezSettlementContext context, EezChainRules rules) : IBatchDerivation
 {
     public DecodedBatch Decode(ReadOnlyMemory<byte> daStream)

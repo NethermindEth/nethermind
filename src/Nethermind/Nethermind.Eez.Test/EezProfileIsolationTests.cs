@@ -30,6 +30,7 @@ using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.ChainSpecStyle;
+using Nethermind.Specs.Forks;
 using Nethermind.State.Proofs;
 using Nethermind.TxPool;
 using NSubstitute;
@@ -198,7 +199,11 @@ public class EezProfileIsolationTests
     }
 
     private static ChainSpec Eezl2Genesis() =>
-        new() { Allocations = new Dictionary<Address, ChainSpecAllocation> { [EezConstants.Eezl2Address] = new() { Code = [0x00] } } };
+        new()
+        {
+            Genesis = Build.A.Block.WithGasLimit(29_000_000).TestObject,
+            Allocations = new Dictionary<Address, ChainSpecAllocation> { [EezConstants.Eezl2Address] = new() { Code = [0x00] } },
+        };
 
     private static string Genesis(string content)
     {
@@ -263,7 +268,7 @@ public class EezProfileIsolationTests
             new RollupXModule(new EezConfig { Enabled = true }, rules).RegisterTransactionTypes(api);
             byte[] encoded = new BlockDecoder().Encode(new Block(Build.A.BlockHeader.TestObject, new BlockBody([system, history], [], null)));
 
-            Assert.That(BlockBodyDecoder.ReadTransactionGasLimits(encoded), Is.EqualTo(new[] { system.GasLimit, history.GasLimit }));
+            Assert.That(BlockBodyDecoder.ReadTransactionGasLimits(encoded, Osaka.Instance), Is.EqualTo(new[] { system.GasLimit, history.GasLimit }));
         }
         finally { EezTestSetup.RegisterRollupXDecoders(); }
     }

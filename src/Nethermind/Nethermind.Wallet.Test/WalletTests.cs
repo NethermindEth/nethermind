@@ -64,7 +64,6 @@ public class WalletTests
                                 LimboLogs.Instance, new PrivateKeyStoreIOSettingsProvider(config)),
                             new ProtectedPrivateKeyFactory(new CryptoRandom(),
                                 Timestamper.Default, config.KeyStoreDirectory),
-                            Timestamper.Default,
                             LimboLogs.Instance);
                         wallet.SetupTestAccounts(3);
 
@@ -229,6 +228,10 @@ public class WalletTests
         Assert.Throws<OverflowException>(() => ctx.Wallet.TrySignTransaction(tx, ulong.MaxValue));
     }
 
+    [Test]
+    public void TrySignTransaction_WhenSenderIsMissing_ReturnsFalse([Values] WalletType walletType) =>
+        Assert.That(_cachedWallets[walletType].Wallet.TrySignTransaction(new Transaction(), 1), Is.False);
+
     [TestCase(WalletType.KeyStore, false, TestName = "KeyStore, locked")]
     [TestCase(WalletType.KeyStore, true, TestName = "KeyStore, unlocked")]
     [TestCase(WalletType.ProtectedKeyStore, false, TestName = "ProtectedKeyStore, locked")]
@@ -311,5 +314,5 @@ public class WalletTests
 
     private static ProtectedKeyStoreWallet CreateProtectedKeyStoreWallet(IKeyStore keyStore, string directory) =>
         new(keyStore, new ProtectedPrivateKeyFactory(new CryptoRandom(), Timestamper.Default, directory),
-            Timestamper.Default, LimboLogs.Instance);
+            LimboLogs.Instance);
 }

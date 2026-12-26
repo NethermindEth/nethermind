@@ -31,9 +31,9 @@ public static class Program
         root.SetAction(async (result, cancellation) =>
         {
             string chainConfig = AttesterCommandLine.Required(result, AttesterCommandLine.ChainConfig);
-            (ISpecProvider specs, EezChainRules rules, NativeGenesisSnapshot? genesis) =
+            (ISpecProvider specs, EezChainRules rules, NativeGenesisSnapshot? genesis, ulong gasLimit) =
                 ChainConfigLoader.LoadProfile(chainConfig, result.GetValue(AttesterCommandLine.ForkConfig));
-            await Serve(AttesterCommandLine.Parse(result, rules), specs, rules, genesis);
+            await Serve(AttesterCommandLine.Parse(result, rules), specs, rules, genesis, gasLimit);
         });
 
         Command import = new("keystore-import", "Encrypts a raw private key read from standard input into the keystore");
@@ -80,14 +80,14 @@ public static class Program
         return app;
     }
 
-    private static async Task Serve(AttesterOptions options, ISpecProvider specProvider, EezChainRules rules, NativeGenesisSnapshot? genesis)
+    private static async Task Serve(AttesterOptions options, ISpecProvider specProvider, EezChainRules rules, NativeGenesisSnapshot? genesis, ulong gasLimit)
     {
         ILogManager logManager = SimpleConsoleLogManager.Instance;
         PrivateKey key = AttestationKeyStore.Unlock(options.KeyStoreDirectory, options.PasswordFile, options.AttesterAddress, logManager);
         rules = ConfigureRules(rules, options.SkipConsensusLayerCalls);
         EezTxType.RegisterDecoders(rules, TxDecoder.Instance);
         await StreamingProfile.Select(rules).InitializeAsync();
-        EezSettlementContext context = SettlementContext(options, specProvider.ChainId, rules);
+        EezSettlementContext context = SettlementContext(options, specProvider.ChainId, rules, gasLimit);
 
         EezAttestationSigner signer = new(key);
         AttestationPipeline pipeline = new(specProvider, context, logManager, rules);
@@ -113,10 +113,10 @@ public static class Program
 
     /// <summary>The deployment the attester signs for; a fork chain's blocks are on the era grid.</summary>
     /// <exception cref="FormatException">The command line block time is not the era grid's on a fork chain.</exception>
-    internal static EezSettlementContext SettlementContext(AttesterOptions options, ulong chainId, EezChainRules rules) =>
+    internal static EezSettlementContext SettlementContext(AttesterOptions options, ulong chainId, EezChainRules rules, ulong gasLimit) =>
         rules.Fork is not null && options.BlockTimeSeconds != ForkAnchor.BlockIntervalSeconds
             ? throw new FormatException($"{AttesterCommandLine.BlockTime.Name} must be {ForkAnchor.BlockIntervalSeconds}, the block interval of the era grid")
-            : new(options.RollupId, chainId, options.ProofSystem, options.VerificationKey, options.BlockTimeSeconds);
+            : new(options.RollupId, chainId, options.ProofSystem, options.VerificationKey, options.BlockTimeSeconds, gasLimit);
 
     internal static async Task StopAndDrain(WebApplication app, BackendAdmission admission)
     {

@@ -63,6 +63,21 @@ public class VotesManagerTests
         Vote malleableVote = new(info, 450) { Signature = malleableSig, Signer = legitimateVotes[0].Signer };
         yield return new TestCaseData(masternodes, header, currentRound, (Vote[])[.. legitimateVotes, malleableVote], info, 0)
             .SetName("MalleableDuplicateSigner");
+
+        // Votes for a competing block in the same round neither count towards nor block the quorum
+        BlockRoundInfo competingInfo = new(Keccak.Compute("competing"), currentRound, header.Number);
+        Vote[] quorumVotes = [.. keysForMasternodes.Take(quorumCount).Select(k => XdcTestHelper.BuildSignedVote(info, 450, k))];
+        Vote[] competingVotes = [.. keysForMasternodes.Skip(quorumCount).Select(k => XdcTestHelper.BuildSignedVote(competingInfo, 450, k))];
+        yield return new TestCaseData(masternodes, header, currentRound, (Vote[])[.. competingVotes, .. quorumVotes], info, 1)
+            .SetName("QuorumWithCompetingBlockVotesInSameRound");
+
+        Vote[] belowQuorumVotes = [.. keysForMasternodes.Take(quorumCount - 1).Select(k => XdcTestHelper.BuildSignedVote(info, 450, k))];
+        Vote[] remainingCompetingVotes = [.. keysForMasternodes.Skip(quorumCount - 1).Select(k => XdcTestHelper.BuildSignedVote(competingInfo, 450, k))];
+        yield return new TestCaseData(masternodes, header, currentRound, (Vote[])[.. remainingCompetingVotes, .. belowQuorumVotes], info, 0)
+            .SetName("CompetingBlockVotesInSameRoundDoNotCount");
+
+        yield return new TestCaseData(masternodes, header, currentRound, (Vote[])[.. belowQuorumVotes, .. remainingCompetingVotes], info, 0)
+            .SetName("CompetingBlockVotesInSameRoundDoNotCountMatchingFirst");
     }
 
     [TestCaseSource(nameof(HandleVoteCases))]
@@ -96,6 +111,8 @@ public class VotesManagerTests
             await voteManager.HandleVote(v);
 
         quorumCertificateManager.Received(expectedCalls).CommitCertificate(Arg.Any<QuorumCertificate>());
+        quorumCertificateManager.Received(expectedCalls).CommitCertificate(Arg.Is<QuorumCertificate>(qc =>
+            qc.ProposedBlockInfo.Hash == info.Hash && qc.Signatures.Length == (int)Math.Ceiling(masternodes.Length * 0.667)));
         if (expectedCalls > 0)
             Assert.That(voteManager.GetReceivedVotes(), Is.Not.Empty);
     }
@@ -182,6 +199,10 @@ public class VotesManagerTests
         Vote malleableVote = new(blockInfo, 450) { Signature = malleableSig, Signer = validVote.Signer };
         yield return new TestCaseData(14UL, masternodes, malleableVote, false)
             .SetName("MalleableHighS");
+
+        Vote foldedRecoveryIdVote = new(blockInfo, 450) { Signature = XdcTestHelper.CreateFoldedRecoveryIdSignature(validVote.Signature!) };
+        yield return new TestCaseData(14UL, masternodes, foldedRecoveryIdVote, false)
+            .SetName("RecoveryIdAboveOne");
 
         // If snapshot missing should return false
         yield return new TestCaseData(14UL, masternodes, XdcTestHelper.BuildSignedVote(blockInfo, 1350, keys.First()), false)
@@ -727,12 +748,29 @@ public class VotesManagerTests
         // r = 0 is never a point on the curve, yet it has a low s, so it reaches address recovery.
         Signature unrecoverable = new(new byte[32], valid.SAsSpan, valid.V);
 
-        int? count = VotesManager.CountValidSignatures([TestItem.AddressA], [valid, unrecoverable], message, out string? error);
+        int? count = VotesManager.CountValidSignatures([TestItem.AddressA, TestItem.AddressB], [valid, unrecoverable], message, out string? error);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(count, Is.Null);
             Assert.That(error, Is.EqualTo("Certificate contains an invalid signature"));
+        }
+    }
+
+    [Test]
+    public void CountValidSignatures_RejectsMoreSignaturesThanEligibleSigners()
+    {
+        ValueHash256 message = TestItem.KeccakA.ValueHash256;
+        EthereumEcdsa ecdsa = new(0);
+        Signature first = ecdsa.Sign(TestItem.PrivateKeyA, message);
+        Signature second = ecdsa.Sign(TestItem.PrivateKeyB, message);
+
+        int? count = VotesManager.CountValidSignatures([TestItem.AddressA], [first, second], message, out string? error);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(count, Is.Null);
+            Assert.That(error, Is.EqualTo("Certificate contains more signatures than eligible signers"));
         }
     }
 }

@@ -25,6 +25,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Hosting.Internal;
@@ -100,6 +101,8 @@ public class Startup : IStartup
 
     public void ConfigureServices(IServiceCollection services)
     {
+        services.TryAddSingleton(DataFeedFactory.Create);
+
         ServiceProvider sp = Build(services);
         IConfigProvider? configProvider = sp.GetService<IConfigProvider>() ?? throw new ApplicationException($"{nameof(IConfigProvider)} could not be resolved");
         IJsonRpcConfig jsonRpcConfig = configProvider.GetConfig<IJsonRpcConfig>();
@@ -273,16 +276,40 @@ public class Startup : IStartup
                         Predicate = _ => true,
                         ResponseWriter = UIResponseWriter.WriteHealthCheckUIResponse
                     }).RequireLocalPort(healthPorts);
-                    if (healthChecksConfig.UIEnabled)
-                    {
-                        endpoints.MapHealthChecksUI(setup => setup.AddCustomStylesheet(Path.Combine(AppDomain.CurrentDomain.BaseDirectory!, "nethermind.css")))
-                            .RequireLocalPort(healthPorts);
-                    }
-                    endpoints.MapDataFeeds(lifetime).RequireLocalPort(healthPorts);
                 }
                 catch (Exception e)
                 {
                     if (logger.IsError) logger.Error("Unable to initialize health checks. Check if you have Nethermind.HealthChecks.dll in your plugins folder.", e);
+                }
+
+                if (healthChecksConfig.UIEnabled)
+                {
+                    try
+                    {
+                        endpoints.MapHealthChecksUI(setup => setup.AddCustomStylesheet(Path.Combine(AppDomain.CurrentDomain.BaseDirectory!, "nethermind.css")))
+                            .RequireLocalPort(healthPorts);
+                    }
+                    catch (Exception e)
+                    {
+                        if (logger.IsError) logger.Error("Unable to initialize health checks UI. Check if you have Nethermind.HealthChecks.dll in your plugins folder.", e);
+                    }
+                }
+
+                // The dashboard event feed stays off authenticated ports.
+                IReadOnlySet<int> dashboardPorts = jsonRpcUrlCollection.Values
+                    .Where(url => !url.IsAuthenticated && url.IsModuleEnabled(ModuleType.Health))
+                    .Select(url => url.Port)
+                    .ToHashSet();
+                if (dashboardPorts.Count > 0)
+                {
+                    try
+                    {
+                        endpoints.MapDataFeeds(lifetime, healthChecksConfig.LocalLogFeedEnabled).RequireLocalPort(dashboardPorts);
+                    }
+                    catch (Exception e)
+                    {
+                        if (logger.IsError) logger.Error("Unable to initialize health check data feeds. Check if you have Nethermind.HealthChecks.dll in your plugins folder.", e);
+                    }
                 }
             }
         });
@@ -593,7 +620,7 @@ public class Startup : IStartup
         {
             try
             {
-                await collectedBody.ReadAsync(ctx, contentLength, effectiveMaxRequestBodySize, ctx.RequestAborted);
+                await collectedBody.ReadAsync(ctx, contentLength, effectiveMaxRequestBodySize, reserveDeclaredLength: jsonRpcUrl.IsAuthenticated, ctx.RequestAborted);
             }
             catch (Exception e) when (isDecompressed &&
                                       (e is InvalidDataException ||

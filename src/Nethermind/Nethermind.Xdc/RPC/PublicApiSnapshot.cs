@@ -20,8 +20,16 @@ public class PublicApiSnapshot
     public Hash256 Hash { get; set; }
 
     /// <summary>
-    /// Set of authorized signers at this moment
+    /// Set of authorized signers at this moment, keyed by address with an empty object as each value
     /// </summary>
-    public HashSet<Address> Signers { get; set; }
+    /// <remarks>Mirrors the reference client's <c>map[common.Address]struct{}</c>, which serializes as a JSON object.</remarks>
+    public Dictionary<Address, Empty> Signers { get; set; }
+
+    public sealed class Empty
+    {
+        public static readonly Empty Instance = new();
+
+        private Empty() { }
+    }
 
 }

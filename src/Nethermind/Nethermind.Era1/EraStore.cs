@@ -10,6 +10,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Era1.Exceptions;
 using NonBlocking;
+using Nethermind.Int256;
 
 namespace Nethermind.Era1;
 
@@ -52,7 +53,10 @@ public class EraStore : IEraStore
             if (_firstBlock == null)
             {
                 using EraRenter _ = RentReader(FirstEpoch, out EraReader smallestEraReader);
-                _firstBlock = smallestEraReader.FirstBlock;
+                ulong first = smallestEraReader.FirstBlock;
+                if (first / _maxEraFile != (ulong)FirstEpoch)
+                    throw new EraVerificationException($"First block {first} does not belong to epoch {FirstEpoch}.");
+                _firstBlock = first;
             }
             return _firstBlock.Value;
         }
@@ -149,6 +153,8 @@ public class EraStore : IEraStore
 
     private bool HasEpoch(long epoch) => _epochs.ContainsKey(epoch);
 
+    private bool IsInEpoch(ulong blockNumber, long epoch) => blockNumber >= FirstBlock && GetEpochNumber(blockNumber) == epoch;
+
     private EraReader GetReader(long epoch)
     {
         GuardMissingEpoch(epoch);
@@ -189,6 +195,8 @@ public class EraStore : IEraStore
 
             Task accumulatorTask = Task.Run(async () =>
             {
+                if (!IsInEpoch(reader.FirstBlock, epoch) || !IsInEpoch(reader.LastBlock, epoch))
+                    throw new EraVerificationException($"Blocks {reader.FirstBlock} to {reader.LastBlock} are not in epoch {epoch}.");
                 ValueHash256 eraAccumulator = await reader.VerifyContent(_specProvider, _blockValidator, _verifyConcurrency, validateTransactions: _trustedAccumulators is null, cancellation);
                 if (_trustedAccumulators != null && !_trustedAccumulators.Contains(eraAccumulator))
                 {
@@ -222,11 +230,11 @@ public class EraStore : IEraStore
     }
 
     /// <inheritdoc/>
-    public async Task<(Block?, ArrayPoolList<byte>?, TxReceipt[]?)> FindEncodedBlockAndReceipts(ulong number, bool ensureValidated = true, CancellationToken cancellation = default)
+    public async Task<(Block?, ArrayPoolList<byte>?, TxReceipt[]?, UInt256?)> FindEncodedBlockAndReceipts(ulong number, bool ensureValidated = true, CancellationToken cancellation = default)
     {
         long partOfEpoch = GetEpochNumber(number);
         if (!_epochs.ContainsKey(partOfEpoch))
-            return (null, null, null);
+            return (null, null, null, null);
 
         using EraRenter _ = RentReader(partOfEpoch, out EraReader reader);
         if (ensureValidated) await EnsureEpochVerified(partOfEpoch, reader, cancellation);

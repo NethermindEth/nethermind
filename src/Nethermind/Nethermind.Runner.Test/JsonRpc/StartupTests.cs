@@ -15,6 +15,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
 using System.Net.WebSockets;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -377,6 +378,26 @@ public class StartupTests
         // message this repo authored, which is why the expectation is a literal per status rather than a passthrough.
         AssertJsonResponse(body, root =>
             Assert.That(root.GetProperty("error").GetProperty("message").GetString(), Is.EqualTo(expectedMessage)));
+    }
+
+    [Test]
+    [CancelAfter(10_000)]
+    public async Task ProcessJsonRpcRequest_ReservesDeclaredBodyLengthOnlyForAuthenticatedUrls([Values] bool isAuthenticated, CancellationToken cancellationToken)
+    {
+        const int declaredLength = 1024 * 1024;
+        IJsonRpcProcessor processor = Substitute.For<IJsonRpcProcessor>();
+        int bufferLength = -1;
+        void CaptureBufferLength(ReadOnlyMemory<byte> request) =>
+            bufferLength = MemoryMarshal.TryGetArray(request, out ArraySegment<byte> segment) ? segment.Array!.Length : -1;
+        processor.ProcessAsync(Arg.Do<ReadOnlyMemory<byte>>(CaptureBufferLength), Arg.Any<JsonRpcContext>(), Arg.Any<IJsonRpcResponseSink>(),
+            Arg.Any<JsonRpcProcessingOptions>(), Arg.Any<CancellationToken>()).Returns(ValueTask.CompletedTask);
+        Startup startup = new(processor, Substitute.For<IJsonRpcService>(), Substitute.For<IJsonRpcLocalStats>(),
+            new EthereumJsonSerializer(), new JsonRpcConfig { EnabledModules = [ModuleType.Engine] }, NoAuthentication.Instance);
+
+        await ProcessJsonRpcRequestWithStatus(new MemoryStream(Encoding.UTF8.GetBytes(CreateJsonRpcRequest())), declaredLength,
+            startup: startup, isAuthenticated: isAuthenticated).WaitAsync(cancellationToken);
+
+        Assert.That(bufferLength, isAuthenticated ? Is.GreaterThanOrEqualTo(declaredLength) : Is.InRange(1, 4096));
     }
 
     [Test]

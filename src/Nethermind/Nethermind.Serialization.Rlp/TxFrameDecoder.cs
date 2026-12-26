@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
@@ -21,7 +22,7 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
 
     // EIP8141-DEVIATION: the spec bounds frame data only through gas, which is charged after
     // decoding; this mirrors the base tx data cap to guard the allocation.
-    private static readonly RlpLimit _dataRlpLimit = RlpLimit.For<TxFrame>((int)30.MiB, nameof(TxFrame.Data));
+    private static readonly RlpLimit _dataRlpLimit = RlpLimit.ForLocal<TxFrame>((int)30.MiB, nameof(TxFrame.Data));
 
     protected override TxFrame DecodeInternal(ref RlpReader reader, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
         => rlpBehaviors.IsTrustedInput()
@@ -54,24 +55,45 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
         return new TxFrame((FrameMode)mode, (FrameFlags)flags, target, executionGasLimit, stateGasLimit, value, data);
     }
 
+    public override void Encode(ref RlpWriter writer, TxFrame item, RlpBehaviors rlpBehaviors = RlpBehaviors.None) =>
+        Encode(ref writer, item, elideProof: false);
+
+    /// <param name="elideProof">Writes a proof frame in the form EIP-8141 <c>elide</c> hashes: <c>flags | ELIDED_FLAG</c>
+    /// and the byte string <c>claim ++ uint32be(len(proof))</c> as data. A proof frame that already has
+    /// <see cref="FrameFlags.ElidedProof"/> is written unchanged.</param>
     // A root of its own, so that the writes of each frame keep their inline budget.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    public override void Encode(ref RlpWriter writer, TxFrame item, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+    public void Encode(ref RlpWriter writer, TxFrame item, bool elideProof)
     {
-        RlpSequence sequence = writer.StartSequence(GetContentLength(item));
+        bool elide = elideProof && IsElidable(item);
+        RlpSequence sequence = writer.StartSequence(GetContentLength(item, elide));
         writer.Encode((ulong)item.Mode);
-        writer.Encode((ulong)item.Flags);
+        writer.Encode((ulong)(elide ? item.Flags | FrameFlags.ElidedProof : item.Flags));
         writer.Encode(item.Target);
         RlpSequence limits = writer.StartSequence(GetLimitsContentLength(item));
         writer.Encode(item.ExecutionGasLimit);
         writer.Encode(item.StateGasLimit);
         writer.EndSequence(limits);
         writer.Encode(item.Value);
-        writer.Encode(item.Data);
+        if (elide)
+        {
+            int claimLength = item.ClaimLength;
+            int elidedLength = claimLength + sizeof(uint);
+            writer.StartByteArray(elidedLength, firstByteLessThan128: false);
+            Span<byte> elided = writer.ReserveEncoded(elidedLength);
+            item.Data.Span[..claimLength].CopyTo(elided);
+            BinaryPrimitives.WriteUInt32BigEndian(elided[claimLength..], (uint)(item.Data.Length - claimLength));
+        }
+        else
+        {
+            writer.Encode(item.Data);
+        }
+
         writer.EndSequence(sequence);
     }
 
-    public void EncodeArray(ref RlpWriter writer, TxFrame[]? items)
+    /// <param name="elideProof">See <see cref="Encode(ref RlpWriter, TxFrame, bool)"/>.</param>
+    public void EncodeArray(ref RlpWriter writer, TxFrame[]? items, bool elideProof = false)
     {
         if (items is null)
         {
@@ -79,37 +101,40 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
             return;
         }
 
-        RlpSequence sequence = writer.StartSequence(GetArrayContentLength(items));
+        RlpSequence sequence = writer.StartSequence(GetArrayContentLength(items, elideProof));
         for (int i = 0; i < items.Length; i++)
         {
-            Encode(ref writer, items[i]);
+            Encode(ref writer, items[i], elideProof);
         }
 
         writer.EndSequence(sequence);
     }
 
-    public override int GetLength(TxFrame item, RlpBehaviors rlpBehaviors) => Rlp.LengthOfSequence(GetContentLength(item));
+    public override int GetLength(TxFrame item, RlpBehaviors rlpBehaviors) => item.EncodedLength;
 
-    public int GetArrayLength(TxFrame[]? items) => items is null ? 1 : Rlp.LengthOfSequence(GetArrayContentLength(items));
+    /// <param name="elideProof">See <see cref="Encode(ref RlpWriter, TxFrame, bool)"/>.</param>
+    public int GetArrayLength(TxFrame[]? items, bool elideProof = false) => items is null ? 1 : Rlp.LengthOfSequence(GetArrayContentLength(items, elideProof));
 
-    private int GetArrayContentLength(TxFrame[] items)
+    private static int GetArrayContentLength(TxFrame[] items, bool elideProof)
     {
         int length = 0;
         for (int i = 0; i < items.Length; i++)
         {
-            length += GetLength(items[i], RlpBehaviors.None);
+            length += Rlp.LengthOfSequence(GetContentLength(items[i], elideProof && IsElidable(items[i])));
         }
 
         return length;
     }
 
-    private static int GetContentLength(TxFrame item) =>
+    private static bool IsElidable(TxFrame item) => item.IsProof && (item.Flags & FrameFlags.ElidedProof) == 0;
+
+    private static int GetContentLength(TxFrame item, bool elideProof) =>
         Rlp.LengthOf((ulong)item.Mode)
-        + Rlp.LengthOf((ulong)item.Flags)
+        + Rlp.LengthOf((ulong)(elideProof ? item.Flags | FrameFlags.ElidedProof : item.Flags))
         + Rlp.LengthOf(item.Target)
         + Rlp.LengthOfSequence(GetLimitsContentLength(item))
         + Rlp.LengthOf(item.Value)
-        + Rlp.LengthOf(item.Data);
+        + (elideProof ? Rlp.LengthOfByteString(item.ClaimLength + sizeof(uint), 0) : Rlp.LengthOf(item.Data));
 
     private static int GetLimitsContentLength(TxFrame item) =>
         Rlp.LengthOf(item.ExecutionGasLimit) + Rlp.LengthOf(item.StateGasLimit);

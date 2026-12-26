@@ -862,7 +862,7 @@ variables). Arrays are comma-separated on the command line. All numeric limits m
 | `MaxLogBlockRange` | `1000` | Blocks one `get_logs` page scans when the log index doesn't cover it. Larger ranges are paged. |
 | `MaxIndexedLogBlockRange` | `1000000` | Blocks one `get_logs` page may scan when the filter has an address or topic and the log index covers the range. |
 | `MaxLogs` | `10000` | Maximum logs per `get_logs` page: the upper bound of `limit` (whose default is 100). |
-| `MaxCallGas` | `50000000` | Gas cap for `call`, `call_function`, `estimate_gas` and the aggregate gas of a `simulate_transaction` sequence. Must not exceed `JsonRpc.GasCap` (default 100000000); the effective cap is the smaller of the two. |
+| `MaxCallGas` | `50000000` | Gas cap for `call`, `call_function`, `estimate_gas` and the aggregate gas of a `simulate_transaction` sequence. Must not exceed `JsonRpc.GasCap` (default 200000000); the effective cap is the smaller of the two. |
 | `MaxCallDataSize` | `131072` | Maximum call data, in bytes, for the call-style tools. |
 | `MaxTraceCalls` | `2000` | Maximum call frames returned by `trace_transaction`: the upper bound of `maxFrames` (whose default is 300). Larger trees are truncated and flagged. |
 | `EnableTracing` | `true` | Allows `trace_transaction` and the call-trace parts of `explain_transaction`, which use the debug module in-process and are offered only when `JsonRpc.Enabled` is true and `debug` or `trace` is also in `JsonRpc.EnabledModules`. When `false`, `trace_transaction` fails with `unavailable` and `explain_transaction` skips the trace with a note. |

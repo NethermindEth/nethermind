@@ -26,6 +26,26 @@ public class OutboundBytesTests
     }
 
     [Test]
+    public void Counts_each_return_to_the_low_watermark()
+    {
+        OutboundBytes bytes = new();
+
+        for (int drained = 1; drained <= 2; drained++)
+        {
+            bytes.Add(OutboundBytes.HighWaterMark);
+            bytes.Add(-(OutboundBytes.HighWaterMark - OutboundBytes.LowWaterMark - 1));
+            Assert.That(bytes.WritableTransitions, Is.EqualTo(drained - 1), "above the low watermark");
+            bytes.Add(-(OutboundBytes.LowWaterMark + 1));
+            Assert.That(bytes.WritableTransitions, Is.EqualTo(drained), "drained");
+        }
+
+        bytes.Add(OutboundBytes.HighWaterMark);
+        bytes.Close();
+        bytes.Add(-OutboundBytes.HighWaterMark);
+        Assert.That(bytes.WritableTransitions, Is.EqualTo(2), "closed");
+    }
+
+    [Test]
     public void Stays_unwritable_once_closed()
     {
         OutboundBytes bytes = new();

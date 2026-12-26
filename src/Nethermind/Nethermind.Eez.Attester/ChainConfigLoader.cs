@@ -19,7 +19,7 @@ namespace Nethermind.Eez.Attester;
 internal static class ChainConfigLoader
 {
     /// <param name="forkPath">The fork file of a chain that continues a Gnosis database; the node loads the same file.</param>
-    internal static (ISpecProvider Specs, EezChainRules Rules, NativeGenesisSnapshot? Native) LoadProfile(string path, string? forkPath = null)
+    internal static (ISpecProvider Specs, EezChainRules Rules, NativeGenesisSnapshot? Native, ulong GasLimit) LoadProfile(string path, string? forkPath = null)
     {
         if (forkPath is not null) return LoadFork(path, forkPath);
 
@@ -30,15 +30,16 @@ internal static class ChainConfigLoader
             (rollup.ContainsKey("feeCollector") || rollup.ContainsKey("historyUpdateOffset")))
         {
             NativeGenesisSnapshot native = NativeGenesisSnapshot.Load(File.ReadAllBytes(path));
-            return (native.Specs, native.Rules, native);
+            return (native.Specs, native.Rules, native, native.GasLimit);
         }
         EezChainRules rules = EezChainRules.FromGenesis(JsonSerializer.SerializeToElement(document));
         ChainSpec spec = new GethGenesisLoader(new EthereumJsonSerializer()).Load(new MemoryStream(Encoding.UTF8.GetBytes(document.ToJsonString())));
-        return (new EezSpecProvider(new ChainSpecBasedSpecProvider(spec), rules), rules, null);
+        ulong gasLimit = spec.Genesis?.GasLimit ?? throw new InvalidDataException("EEZ requires a genesis block.");
+        return (new EezSpecProvider(new ChainSpecBasedSpecProvider(spec), rules), rules, null, gasLimit);
     }
 
     /// <summary>The Gnosis chain spec, loaded as the node loads it, and the rules of the fork file, their only source.</summary>
-    private static (ISpecProvider Specs, EezChainRules Rules, NativeGenesisSnapshot? Native) LoadFork(string path, string forkPath)
+    private static (ISpecProvider Specs, EezChainRules Rules, NativeGenesisSnapshot? Native, ulong GasLimit) LoadFork(string path, string forkPath)
     {
         LoadAuRaEngineParameters();
         EezChainRules rules = ForkAnchorFile.LoadRules(forkPath);
@@ -46,7 +47,7 @@ internal static class ChainConfigLoader
         ChainSpecBasedSpecProvider legacy = new(chainSpec);
         if (rules.Fork!.SharesLegacyForkTimestamp(legacy))
             throw new InvalidDataException($"{forkPath}: {rules.Fork.LegacyForkTimestampError}");
-        return (new EezSpecProvider(legacy, rules), rules, null);
+        return (new EezSpecProvider(legacy, rules), rules, null, EezChainRules.Rollup0BlockGasLimit);
     }
 
     private static void LoadAuRaEngineParameters() => RuntimeHelpers.RunClassConstructor(typeof(AuRaChainSpecEngineParameters).TypeHandle);

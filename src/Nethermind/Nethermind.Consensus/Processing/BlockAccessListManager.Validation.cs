@@ -24,9 +24,9 @@ namespace Nethermind.Consensus.Processing;
 /// <summary>
 /// Incremental + per-tx validation paths. Hot during block processing:
 ///   * <see cref="IncrementalValidation"/> awaits each worker's gas result, runs the
-///     EIP-8037 2D inclusion check on the cumulative gas, then merges the per-tx BAL slice
+///     transaction inclusion check on the cumulative gas, then merges the per-tx BAL slice
 ///     and calls <see cref="ValidateBlockAccessList"/>.
-///   * <see cref="CheckPerTxInclusion"/> is the EIP-8037 worst-case 2D inclusion check.
+///   * <see cref="CheckPerTxInclusion"/> checks the available gas for the active fork.
 ///   * <see cref="ValidateBlockAccessList"/> tries the column-index fast path first and
 ///     falls through to a precise streaming comparison on mismatch.
 /// </summary>
@@ -117,11 +117,18 @@ public partial class BlockAccessListManager
         }
     }
 
-    // EIP-8037 worst-case 2D inclusion check. Only fires when EIP-8037 is active; legacy and
-    // pre-EIP-8037 blocks rely solely on the post-execution running max(R,S) check.
     internal static void CheckPerTxInclusion(Block block, int index, Transaction tx, IReleaseSpec spec, ulong cumulativeExecution, ulong cumulativeState)
     {
-        if (!spec.IsEip8037Enabled) return;
+        if (!spec.IsEip8037Enabled)
+        {
+            if (tx.GasLimit > block.Header.GasLimit.SaturatingSub(cumulativeExecution))
+            {
+                BlockValidationTransactionsExecutor.ThrowInvalidTransactionException(
+                    TransactionResult.BlockGasLimitExceeded, block.Header, tx, index);
+            }
+
+            return;
+        }
 
         Eip8037BlockGasInclusionCheck.Outcome outcome;
         if (Eip8037BlockGasInclusionCheck.TryGetBlockGasReservations(tx, spec, out ulong executionReservation, out ulong stateReservation))
@@ -388,6 +395,8 @@ public partial class BlockAccessListManager
         Eip7251Constants.ConsolidationRequestPredeployAddress,
         Eip8282Constants.BuilderDepositRequestPredeployAddress,
         Eip8282Constants.BuilderExitRequestPredeployAddress,
+        Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress,
+        Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress,
     ];
 
     private static bool IsSystemContract(Address address)
@@ -434,6 +443,12 @@ public partial class BlockAccessListManager
             // EIP-8282 predeploy addresses are fixed; the spec has no override for them.
             if (!HasCanonicalCode(Eip8282Constants.BuilderDepositRequestPredeployAddress, Eip8282Constants.BuilderDepositCodeHash)) calls++;
             if (!HasCanonicalCode(Eip8282Constants.BuilderExitRequestPredeployAddress, Eip8282Constants.BuilderExitCodeHash)) calls++;
+        }
+
+        if (spec.PqRegistrationRequestsEnabled)
+        {
+            if (!IsCanonicalPredeploy(spec.Eip8483ValidatorContractAddress, Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, Eip8483Constants.PqValidatorRegistrationCodeHash)) calls++;
+            if (!IsCanonicalPredeploy(spec.Eip8483BuilderContractAddress, Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress, Eip8483Constants.PqBuilderRegistrationCodeHash)) calls++;
         }
 
         return calls * (Eip8037Constants.SystemCallBaseGasLimit / GasCostOf.ColdSLoad);

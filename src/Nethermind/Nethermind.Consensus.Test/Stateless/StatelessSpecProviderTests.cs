@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.IO;
+using System.Linq;
+using System.Text.Json;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
@@ -84,6 +87,61 @@ public class StatelessSpecProviderTests
         IReleaseSpec scheduled = ChainSpecBasedSpecProvider.KnownProvidersByChainId[chainId].GetSpec(activation);
 
         Assert.That(StatelessSpecProvider.Create(chainId, ProtocolFork.Current, activation).GetSpec(activation), Is.SameAs(scheduled));
+    }
+
+    [Test]
+    public void Pins_amsterdam_with_the_chain_fee_collector_and_deposit_contract(
+        [Values(BlockchainIds.Gnosis, BlockchainIds.Chiado)] ulong chainId)
+    {
+        bool chiado = chainId == BlockchainIds.Chiado;
+        ForkActivation activation = chiado
+            ? new ForkActivation(ChiadoSpecProvider.GenesisBlockNumber, ChiadoSpecProvider.OsakaTimestamp)
+            : _gnosisOsakaActivation;
+        IReleaseSpec spec = StatelessSpecProvider.Create(chainId, ProtocolFork.Amsterdam, activation).GetSpec(activation);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(spec.FeeCollector, Is.EqualTo(chiado ? ChiadoSpecProvider.FeeCollector : GnosisSpecProvider.FeeCollector));
+            Assert.That(spec.DepositContractAddress, Is.EqualTo(chiado ? Eip6110Constants.ChiadoDepositContractAddress : Eip6110Constants.GnosisDepositContractAddress));
+        }
+    }
+
+    /// <summary>
+    /// Gnosis and Chiado set a 1 gwei minimum blob gas price in their chain specs. The guest loads no chain spec, so it
+    /// would price their blob gas from the 1 wei default. Every fork of theirs with blobs also has withdrawals, which
+    /// stateless execution does not support on AuRa chains, so none of their blocks is executed at the default minimum.
+    /// </summary>
+    [Test]
+    public void Gnosis_chains_execute_no_block_with_blobs_at_the_default_minimum_blob_price(
+        [Values(BlockchainIds.Gnosis, BlockchainIds.Chiado)] ulong chainId,
+        [Values(ProtocolFork.Current, ProtocolFork.Amsterdam)] ProtocolFork fork)
+    {
+        bool chiado = chainId == BlockchainIds.Chiado;
+        ForkActivation activation = chiado
+            ? new ForkActivation(ChiadoSpecProvider.GenesisBlockNumber, ChiadoSpecProvider.OsakaTimestamp)
+            : _gnosisOsakaActivation;
+        StatelessSpecProvider provider = StatelessSpecProvider.Create(chainId, fork, activation);
+        IReleaseSpec[] blobForks = provider.TransitionActivations.Append(activation)
+            .Select(transition => provider.GetSpec(transition))
+            .Where(static spec => spec.IsEip4844Enabled)
+            .ToArray();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ReadMinBlobGasPrice(chiado ? "chiado" : "gnosis"), Is.EqualTo(1_000_000_000UL));
+            Assert.That(blobForks, Is.Not.Empty);
+            foreach (IReleaseSpec spec in blobForks)
+            {
+                Assert.That(StatelessExecutor.SupportsExecution(provider, spec), Is.False, spec.Name);
+            }
+        }
+    }
+
+    private static ulong ReadMinBlobGasPrice(string chain)
+    {
+        using Stream stream = typeof(ChainSpecFileLoader).Assembly.GetManifestResourceStream($"Nethermind.Specs.chainspec.{chain}.json")!;
+        using JsonDocument chainSpec = JsonDocument.Parse(stream);
+        return Convert.ToUInt64(chainSpec.RootElement.GetProperty("params").GetProperty("eip4844MinBlobGasPrice").GetString(), 16);
     }
 
     [Test]

@@ -147,7 +147,7 @@ internal sealed class RollupXObservationCall(
             (UInt256.One << (int)Instruction.CALL) | (UInt256.One << (int)Instruction.STATICCALL) |
             (UInt256.One << (int)Instruction.DELEGATECALL) | (UInt256.One << (int)Instruction.CALLCODE) |
             (UInt256.One << (int)Instruction.EXTCODESIZE) | (UInt256.One << (int)Instruction.EXTCODECOPY) |
-            (UInt256.One << (int)Instruction.EXTCODEHASH) | (UInt256.One << (int)Instruction.SETCODEFROM);
+            (UInt256.One << (int)Instruction.EXTCODEHASH) | (UInt256.One << (int)Instruction.SETSELFDELEGATE);
 
         public override void StartOperation(int pc, Instruction opcode, ulong gas, in ExecutionEnvironment env) =>
             dispatch!.StartOperation(opcode);

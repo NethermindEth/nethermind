@@ -12,7 +12,7 @@ namespace Nethermind.Synchronization.StateSync
     public class StateSyncAllocationStrategyFactory : StaticPeerAllocationStrategyFactory<StateSyncBatch>
     {
         private static readonly IPeerAllocationStrategy DefaultStrategy =
-            new AllocationStrategy(new BySpeedStrategy(TransferSpeedType.NodeData, true));
+            new AllocationStrategy(new BySpeedStrategy(TransferSpeedType.NodeData, true, rotateUnmeasured: true));
 
         public StateSyncAllocationStrategyFactory() : base(DefaultStrategy)
         {

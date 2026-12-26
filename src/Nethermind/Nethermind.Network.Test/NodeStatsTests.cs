@@ -108,6 +108,9 @@ public class NodeStatsTests
     }
 
     [TestCase(null, DisconnectReason.Other, 0)]
+    [TestCase(DisconnectType.Local, DisconnectReason.TooManyPeers, 0)]
+    [TestCase(DisconnectType.Local, DisconnectReason.HardLimitTooManyPeers, 0)]
+    [TestCase(DisconnectType.Remote, DisconnectReason.TooManyPeers, -300)]
     [TestCase(DisconnectType.Local, DisconnectReason.UselessPeer, -10000)]
     [TestCase(DisconnectType.Local, DisconnectReason.TxFlooding, -10000)]
     [TestCase(DisconnectType.Local, DisconnectReason.PeerRefreshFailed, -500)]
@@ -123,6 +126,15 @@ public class NodeStatsTests
         }
 
         Assert.That(_nodeStats.CurrentNodeReputation(), Is.EqualTo(reputation));
+    }
+
+    [Test]
+    public void Legacy_client_uses_the_default_header_request_limit()
+    {
+        _node.ClientId = nameof(NodeClientType.Parity);
+        _nodeStats = new NodeStatsLight(_node);
+
+        Assert.That(_nodeStats.GetCurrentRequestLimit(RequestType.Headers), Is.EqualTo(GethSyncLimits.MaxHeaderFetch));
     }
 
     [Test]

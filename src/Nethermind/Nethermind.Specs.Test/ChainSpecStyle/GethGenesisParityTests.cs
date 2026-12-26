@@ -56,6 +56,7 @@ public class GethGenesisParityTests
         nameof(Eip8272Prototype),
         nameof(Eip7906Prototype),
         nameof(Eip4758Prototype),
+        nameof(Eip8483Prototype),
         nameof(BogotaDevnet2),
     ];
 
@@ -73,6 +74,7 @@ public class GethGenesisParityTests
         [nameof(ChainSpecParamsJson.Eip5920TransitionTimestamp)] = StandaloneEip,
         [nameof(ChainSpecParamsJson.Eip7668TransitionTimestamp)] = StandaloneEip,
         [nameof(ChainSpecParamsJson.Eip7709TransitionTimestamp)] = StandaloneEip,
+        [nameof(ChainSpecParamsJson.Eip7851TransitionTimestamp)] = StandaloneEip,
         [nameof(ChainSpecParamsJson.Eip7979TransitionTimestamp)] = StandaloneEip,
         [nameof(ChainSpecParamsJson.Eip8116TransitionTimestamp)] = StandaloneEip,
         [nameof(ChainSpecParamsJson.Eip8131TransitionTimestamp)] = StandaloneEip,

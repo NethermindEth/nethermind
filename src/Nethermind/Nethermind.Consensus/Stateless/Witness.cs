@@ -80,7 +80,7 @@ public static class WitnessExtensions
                         ?? throw new WitnessValidationException($"No header decoded at index {i}");
                     reader.CheckEnd();
 
-                    if (i > 0 && (decodedHeaders[i].ParentHash is null || decodedHeaders[i].ParentHash.ValueHash256 != previousHeaderHash))
+                    if (i > 0 && decodedHeaders[i].ParentHash?.ValueHash256 != previousHeaderHash)
                         throw new WitnessValidationException("Witness headers are not contiguous");
 
                     if (i + 1 < headersSpan.Length)

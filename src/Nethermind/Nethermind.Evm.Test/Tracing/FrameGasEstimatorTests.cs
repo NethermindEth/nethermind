@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Linq;
 using System.Threading;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Core;
@@ -48,6 +49,153 @@ public class FrameGasEstimatorTests
     [TestCase(0UL, 900_000UL)]
     public void EstimateFrameGas_MovesCapacityBetweenDimensionsUnderTheGasCap(ulong execution, ulong state) =>
         AssertFills(i => i == 0 ? (execution, state) : (20_000UL, 0UL), errorMargin: 150, frameCount: 2, gasCap: 1_000_000);
+
+    [Test]
+    public void EstimateFrameGas_FrameNeedingTheRoomBetweenTheCapMinusIntrinsicAndTheCapMinusFloor_Fills() =>
+        AssertFills(static _ => (16_763_741UL, 0UL), errorMargin: 150, frameCount: 1);
+
+    [Test]
+    public void EstimateFrameGas_CapFittingTheNeedButNotTheNextEncodingLength_Fills([Values(127UL, 255UL)] ulong need, [Values] bool capInHeader)
+    {
+        Result<TxFrame[]> result = EstimateSingleExecutionFrame(need, capFittingExecution: need, errorMargin: 150, capInHeader, out _);
+
+        Assert.That(result.IsError, Is.False, result.Error);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Data![0].ExecutionGasLimit, Is.EqualTo(need));
+            Assert.That(result.Data[0].StateGasLimit, Is.Zero);
+        }
+    }
+
+    [Test]
+    public void EstimateFrameGas_NeedAboveTheEncodingBoundaryTheCapFits_FailsWithoutProbingBelowTheNeed([Values] bool capInHeader)
+    {
+        Result<TxFrame[]> result = EstimateSingleExecutionFrame(need: 130, capFittingExecution: 127, errorMargin: 500, capInHeader,
+            out FixedNeedProcessor processor);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Error, Is.EqualTo(GasEstimator.CannotEstimateGasExceeded));
+            Assert.That(processor.LowestExecutionLimit, Is.GreaterThanOrEqualTo(130));
+        }
+    }
+
+    [Test]
+    public void EstimateFrameGas_LoweringOnlyTheLaterFrameFitsTheCap_KeepsTheEarlierFrameAtItsFilledLimit()
+    {
+        FixedNeedProcessor processor = new(static i => i == 0 ? (127UL, 0UL) : (0UL, 65_535UL), usedBelowNeed: (0, 1_000));
+        GasEstimator estimator = new(processor, Substitute.For<IReadOnlyStateProvider>());
+        static TxFrame Frame(ulong execution, ulong state) => new(FrameMode.Sender, default, TestItem.AddressB, execution, state, UInt256.Zero, default);
+        Transaction atCap = new() { Type = TxType.FrameTx, SenderAddress = TestItem.AddressA, Frames = [Frame(130, 0), Frame(0, 65_535)] };
+        Assert.That(FrameTxValidation.TryCalculateGasBudget(atCap, Eip8141Prototype.Instance, out _, out _, out ulong gasCap), Is.True);
+        Transaction tx = new() { Type = TxType.FrameTx, SenderAddress = TestItem.AddressA, Frames = [Frame(0, 0), Frame(0, 0)] };
+        BlockHeader header = Build.A.BlockHeader.WithNumber(1).WithGasLimit(60_000_000).TestObject;
+
+        Result<TxFrame[]> result = estimator.EstimateFrameGas(tx, new BlockExecutionContext(header, Eip8141Prototype.Instance),
+            [true, false], [false, true], gasCap, 500, null, CancellationToken.None, out _);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.IsError, Is.False, result.Error);
+            Assert.That(result.Data!.Select(static frame => (frame.ExecutionGasLimit, frame.StateGasLimit)), Is.EqualTo(new[] { (130UL, 0UL), (0UL, 65_535UL) }));
+        }
+    }
+
+    [Test]
+    public void EstimateFrameGas_StateNeedAboveTheEncodingBoundaryTheCapFits_FailsWithoutProbingBelowTheNeed()
+    {
+        Result<TxFrame[]> result = EstimateSingleFrame(executionNeed: 0, stateNeed: 256, capFittingExecution: 0, capFittingState: 255,
+            fillExecution: false, errorMargin: 150, out FixedNeedProcessor processor);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Error, Is.EqualTo(GasEstimator.CannotEstimateGasExceeded));
+            Assert.That(processor.LowestStateLimit, Is.GreaterThanOrEqualTo(256));
+        }
+    }
+
+    [Test]
+    public void EstimateFrameGas_LoweringBelowTheNeedTheMeasuredUseUnderstates_FailsWithTheCapError()
+    {
+        Result<TxFrame[]> result = EstimateSingleFrame(executionNeed: 65_600, stateNeed: 0, capFittingExecution: 65_535, capFittingState: 0,
+            fillExecution: true, errorMargin: 150, out _, dataLength: 2_000, executionUsedBelowNeed: 1_000);
+
+        Assert.That(result.Error, Is.EqualTo(GasEstimator.CannotEstimateGasExceeded));
+    }
+
+    [Test]
+    public void EstimateFrameGas_LoweringTheEarlierFrameMakesTheLaterFrameNeedMore_KeepsTheEarlierFrameAtItsFilledLimit()
+    {
+        FixedNeedProcessor processor = new(static (frames, i) => i == 0 ? (127UL, 0UL) : (frames[0].ExecutionGasLimit >= 128 ? 127UL : 131UL, 0UL));
+        GasEstimator estimator = new(processor, Substitute.For<IReadOnlyStateProvider>());
+        static TxFrame Frame(ulong execution) => new(FrameMode.Sender, default, TestItem.AddressB, execution, 0, UInt256.Zero, default);
+        Transaction atCap = new() { Type = TxType.FrameTx, SenderAddress = TestItem.AddressA, Frames = [Frame(130), Frame(127)] };
+        Assert.That(FrameTxValidation.TryCalculateGasBudget(atCap, Eip8141Prototype.Instance, out _, out _, out ulong gasCap), Is.True);
+        Transaction tx = new() { Type = TxType.FrameTx, SenderAddress = TestItem.AddressA, Frames = [Frame(0), Frame(0)] };
+        BlockHeader header = Build.A.BlockHeader.WithNumber(1).WithGasLimit(60_000_000).TestObject;
+        bool[] fill = [true, true];
+
+        Result<TxFrame[]> result = estimator.EstimateFrameGas(tx, new BlockExecutionContext(header, Eip8141Prototype.Instance),
+            fill, [false, false], gasCap, 500, null, CancellationToken.None, out _);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.IsError, Is.False, result.Error);
+            Assert.That(result.Data!.Select(static frame => frame.ExecutionGasLimit), Is.EqualTo(new[] { 130UL, 127UL }));
+        }
+    }
+
+    private static Result<TxFrame[]> EstimateSingleFrame(ulong executionNeed, ulong stateNeed, ulong capFittingExecution, ulong capFittingState,
+        bool fillExecution, int errorMargin, out FixedNeedProcessor processor, int dataLength = 0, ulong executionUsedBelowNeed = 0)
+    {
+        processor = new(_ => (executionNeed, stateNeed), usedBelowNeed: (executionUsedBelowNeed, 0));
+        GasEstimator estimator = new(processor, Substitute.For<IReadOnlyStateProvider>());
+        TxFrame Frame(ulong execution, ulong state) => new(FrameMode.Sender, default, TestItem.AddressB, execution, state, UInt256.Zero, new byte[dataLength]);
+        Transaction atCap = new() { Type = TxType.FrameTx, SenderAddress = TestItem.AddressA, Frames = [Frame(capFittingExecution, capFittingState)] };
+        Assert.That(FrameTxValidation.TryCalculateGasBudget(atCap, Eip8141Prototype.Instance, out _, out _, out ulong gasCap), Is.True);
+        Transaction tx = new() { Type = TxType.FrameTx, SenderAddress = TestItem.AddressA, Frames = [Frame(0, 0)] };
+        BlockHeader header = Build.A.BlockHeader.WithNumber(1).WithGasLimit(60_000_000).TestObject;
+
+        return estimator.EstimateFrameGas(tx, new BlockExecutionContext(header, Eip8141Prototype.Instance),
+            [fillExecution], [capFittingState != 0], gasCap, errorMargin, null, CancellationToken.None, out _);
+    }
+
+    /// <param name="capInHeader">Whether the header gas limit, rather than the RPC gas cap, is the budget at <paramref name="capFittingExecution"/>.</param>
+    private static Result<TxFrame[]> EstimateSingleExecutionFrame(ulong need, ulong capFittingExecution, int errorMargin, bool capInHeader,
+        out FixedNeedProcessor processor)
+    {
+        processor = new(_ => (need, 0));
+        GasEstimator estimator = new(processor, Substitute.For<IReadOnlyStateProvider>());
+        static TxFrame Frame(ulong execution) => new(FrameMode.Sender, default, TestItem.AddressB, execution, 0, UInt256.Zero, default);
+        Transaction atCap = new() { Type = TxType.FrameTx, SenderAddress = TestItem.AddressA, Frames = [Frame(capFittingExecution)] };
+        Assert.That(FrameTxValidation.TryCalculateGasBudget(atCap, Eip8141Prototype.Instance, out _, out _, out ulong budget), Is.True);
+        Transaction tx = new() { Type = TxType.FrameTx, SenderAddress = TestItem.AddressA, Frames = [Frame(0)] };
+        BlockHeader header = Build.A.BlockHeader.WithNumber(1).WithGasLimit(capInHeader ? budget : 60_000_000).TestObject;
+
+        return estimator.EstimateFrameGas(tx, new BlockExecutionContext(header, Eip8141Prototype.Instance),
+            [true], [false], capInHeader ? 1_000_000 : budget, errorMargin, null, CancellationToken.None, out _);
+    }
+
+    /// <remarks>Each dimension fits its room and both fit the gas cap together, but not with the intrinsic gas on top.</remarks>
+    [Test]
+    public void EstimateFrameGas_FillPastTheGasCapWithIntrinsicGas_Fails()
+    {
+        const ulong gasCap = 1_000_000;
+        FixedNeedProcessor processor = new(static _ => (500_000, 495_000));
+        GasEstimator estimator = new(processor, Substitute.For<IReadOnlyStateProvider>());
+        Transaction tx = new()
+        {
+            Type = TxType.FrameTx,
+            SenderAddress = TestItem.AddressA,
+            Frames = [new TxFrame(FrameMode.Sender, default, TestItem.AddressB, 0, 0, UInt256.Zero, default)],
+        };
+        BlockHeader header = Build.A.BlockHeader.WithNumber(1).WithGasLimit(60_000_000).TestObject;
+        bool[] fill = [true];
+
+        Result<TxFrame[]> result = estimator.EstimateFrameGas(tx, new BlockExecutionContext(header, Eip8141Prototype.Instance), fill, fill, gasCap, 0, null, CancellationToken.None, out _);
+
+        Assert.That(result.Error, Is.EqualTo(GasEstimator.CannotEstimateGasExceeded));
+    }
 
     [TestCase(0)]
     [TestCase(Eip8141Constants.MaxFrames + 1)]
@@ -104,20 +252,32 @@ public class FrameGasEstimatorTests
     /// <summary>Runs each frame as succeeding only when its limits cover a fixed need, recording the limits it was given.</summary>
     /// <remarks>A failure skips the rest of its atomic batch; with <paramref name="dependsOnEarlierFrames"/>, every
     /// frame after a failure fails too.</remarks>
-    private sealed class FixedNeedProcessor(Func<int, (ulong Execution, ulong State)> need, bool dependsOnEarlierFrames = false) : ITransactionProcessor
+    private sealed class FixedNeedProcessor(Func<TxFrame[], int, (ulong Execution, ulong State)> need, bool dependsOnEarlierFrames = false,
+        (ulong Execution, ulong State) usedBelowNeed = default) : ITransactionProcessor
     {
+        public FixedNeedProcessor(Func<int, (ulong Execution, ulong State)> need, bool dependsOnEarlierFrames = false,
+            (ulong Execution, ulong State) usedBelowNeed = default)
+            : this((_, i) => need(i), dependsOnEarlierFrames, usedBelowNeed) { }
+
         public ulong MaxExecutionLimits { get; private set; }
         public ulong MaxTotalLimits { get; private set; }
         public int Probes { get; private set; }
+        public ulong LowestExecutionLimit { get; private set; } = ulong.MaxValue;
+        public ulong LowestStateLimit { get; private set; } = ulong.MaxValue;
 
         public TransactionResult Process(Transaction transaction, ITxTracer txTracer, ExecutionOptions options)
         {
             Probes++;
             TxFrame[] frames = transaction.Frames!;
             ulong executionLimits = 0;
-            foreach (TxFrame frame in frames) executionLimits += frame.ExecutionGasLimit;
+            foreach (TxFrame frame in frames)
+            {
+                executionLimits += frame.ExecutionGasLimit;
+                LowestExecutionLimit = Math.Min(LowestExecutionLimit, frame.ExecutionGasLimit);
+                LowestStateLimit = Math.Min(LowestStateLimit, frame.StateGasLimit);
+            }
             MaxExecutionLimits = Math.Max(MaxExecutionLimits, executionLimits);
-            MaxTotalLimits = Math.Max(MaxTotalLimits, FrameTxValidation.TotalGasLimit(frames) + FrameTxValidation.SignatureVerificationWorkGas(transaction));
+            MaxTotalLimits = Math.Max(MaxTotalLimits, FrameTxValidation.TotalGasLimit(frames));
 
             IFrameTxReceiptTracer tracer = (IFrameTxReceiptTracer)txTracer;
             TxFrameReceipt[] receipts = new TxFrameReceipt[frames.Length];
@@ -125,13 +285,14 @@ public class FrameGasEstimatorTests
             bool inBatch = false;
             for (int i = 0; i < frames.Length; i++)
             {
-                (ulong execution, ulong state) = need(i);
+                (ulong execution, ulong state) = need(frames, i);
                 inBatch |= frames[i].IsAtomicBatch;
                 bool ok = frames[i].ExecutionGasLimit >= execution && frames[i].StateGasLimit >= state && !(dependsOnEarlierFrames && failed);
                 failed |= !ok;
                 tracer.ReportFrameEnd(i, ok ? null : EvmExceptionType.OutOfGas);
                 receipts[i] = new TxFrameReceipt(ok ? TxFrameReceipt.StatusSuccess : TxFrameReceipt.StatusFailure,
-                    ok ? execution : frames[i].ExecutionGasLimit, ok ? state : 0, []);
+                    ok ? execution - Math.Min(execution, usedBelowNeed.Execution) : frames[i].ExecutionGasLimit,
+                    ok ? state - Math.Min(state, usedBelowNeed.State) : 0, []);
                 if (inBatch && !ok)
                 {
                     while (frames[i].IsAtomicBatch && i + 1 < frames.Length)

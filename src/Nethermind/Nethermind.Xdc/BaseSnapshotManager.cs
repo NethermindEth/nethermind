@@ -62,6 +62,8 @@ internal abstract class BaseSnapshotManager<TSnapshot> : ISnapshotManager
     Snapshot? ISnapshotManager.GetSnapshotByBlockNumber(ulong blockNumber, IXdcReleaseSpec spec) => GetSnapshotByBlockNumber(blockNumber, spec);
     public abstract Snapshot CreateInitialSnapshot(ulong number, Hash256 hash, Address[] genesisMasterNodes);
 
+    public bool HasSnapshot(Hash256 headerHash) => _snapshotCache.Contains(headerHash) || _snapshotDb.KeyExists(headerHash.Bytes);
+
     void ISnapshotManager.StoreSnapshot(Snapshot snapshot)
     {
         if (snapshot is TSnapshot typedSnapshot)
@@ -149,7 +151,7 @@ internal abstract class BaseSnapshotManager<TSnapshot> : ISnapshotManager
 
         if (gapBlockHeader.Hash is null || !_blockTree.WasProcessed(gapBlockHeader.Number, gapBlockHeader.Hash))
         {
-            if (_logger.IsWarn) _logger.Warn($"Cannot recover snapshot for block {gapBlockHeader.Number} ({gapBlockHeader.Hash}): block not processed");
+            if (_logger.IsDebug) _logger.Debug($"Cannot recover snapshot for block {gapBlockHeader.Number} ({gapBlockHeader.Hash}): block not processed");
             return null;
         }
 

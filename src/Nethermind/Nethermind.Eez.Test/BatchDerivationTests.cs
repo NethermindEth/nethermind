@@ -99,12 +99,13 @@ public class BatchDerivationTests
     }
 
     [Test]
-    public void Derive_WholeBatchSettled_RebuildsTheSyncBlock()
+    public void Derive_WholeBatchSettled_RebuildsTheSyncBlock([Values(1, 2)] int outboundCalls)
     {
-        DerivedBlock[] derived = Derive(new ProducingSlice(0, 2), _fixture.Payload());
+        SyncSettlementFixture fixture = new(outboundCalls);
+        DerivedBlock[] derived = Derive(new ProducingSlice(0, 2), fixture.Payload());
         using IDisposable scope = Assert.EnterMultipleScope();
-        Assert.That(derived[0].Transactions, Is.EqualTo(new[] { _fixture.PrecedingTransaction }), "a block before the Sync block keeps its published transactions");
-        Assert.That(derived[1].Transactions, Is.EqualTo(_fixture.SyncTransactions), "the Sync block is [load, user, delivery]");
+        Assert.That(derived[0].Transactions, Is.EqualTo(new[] { fixture.PrecedingTransaction }), "a block before the Sync block keeps its published transactions");
+        Assert.That(derived[1].Transactions, Is.EqualTo(fixture.SyncTransactions), "the Sync block is [load, user, delivery], the load staging every call");
         Assert.That(derived[1].ExtraData, Is.EqualTo(new byte[] { 9 }), "the Sync block keeps its published extra data");
     }
 
@@ -183,7 +184,7 @@ public class BatchDerivationTests
     {
         Address otherEezl2 = new("0x00000000000000000000000000000000000Ee702");
         EezChainRules otherRules = Rollup0ExecutionProfile.Instance.Create(eezl2Address: otherEezl2);
-        SyncSettlementFixture fixture = new(otherRules);
+        SyncSettlementFixture fixture = new(rules: otherRules);
         EezSettlementContext context = new(SyncSettlementFixture.RollupId, SyncSettlementFixture.ChainId, Address.Zero, default, 2);
         DerivationInputs inputs = new(Keccak.Zero, Build.A.BlockHeader.TestObject,
             new L1Anchor(1, Keccak.Zero, 0, Keccak.Zero) { ParentHash = SyncSettlementFixture.L1Parent }, false)

@@ -187,10 +187,15 @@ internal sealed unsafe partial class TrieNodeLogGeneration : RefCountingDisposab
         return total;
     }
 
-    /// <summary>Materializes the value of the record at <paramref name="offset"/> whose first <paramref name="bytesRead"/> bytes are in <paramref name="buffer"/>.</summary>
-    public byte[] ReadValue(long offset, in TrieNodeLogRecord header, ReadOnlySpan<byte> buffer, int bytesRead)
+    /// <summary>
+    /// The value of the record at <paramref name="offset"/> whose first <paramref name="bytesRead"/> bytes are in
+    /// <paramref name="buffer"/>: a slice of the buffer when it holds the whole value, a new array otherwise.
+    /// </summary>
+    public ReadOnlySpan<byte> ReadValue(long offset, scoped in TrieNodeLogRecord header, ReadOnlySpan<byte> buffer, int bytesRead)
     {
         int valueStart = TrieNodeLogRecord.HeaderLength + header.KeyLength;
+        if (bytesRead >= header.Length) return buffer.Slice(valueStart, header.ValueLength);
+
         byte[] value = new byte[header.ValueLength];
         int available = Math.Min(header.ValueLength, Math.Max(0, bytesRead - valueStart));
         buffer.Slice(valueStart, available).CopyTo(value);

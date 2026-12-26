@@ -105,6 +105,7 @@ jobs:
           - profile: rollup0
             suites: >-
               ["wave-mixed", "wave-mixed-pure", "wave-state-chaining", "recovery", "protocol", "ingress", "faults", "contracts", "quorum",
+               "r0-split", "r0-split-mixed",
                "embedded-durability", "embedded-resumption", "embedded-resumption_append", "embedded-contract_post",
                "embedded-partial_consumption", "embedded-native_system"]
           - profile: rollupx

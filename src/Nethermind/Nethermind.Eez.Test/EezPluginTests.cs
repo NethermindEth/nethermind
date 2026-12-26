@@ -226,7 +226,7 @@ public class EezPluginTests
             "a composer produces no blocks, so only the proof and the submission lead must fit the slot");
     }
 
-    [TestCase("chain", "requires a RollupX chain", TestName = "EnsureComposerConfig_Rollup0Chain_RefusesToStart")]
+    [TestCase("chain", nameof(IEezConfig.ComposeSequencerUrl), TestName = "EnsureComposerConfig_Rollup0ChainWithoutComposeLink_RefusesToStart")]
     [TestCase("follower", nameof(IEezConfig.FollowerEnabled), TestName = "EnsureComposerConfig_WithoutTheFollower_RefusesToStart")]
     [TestCase("sequencer", nameof(IEezConfig.SequencerEnabled), TestName = "EnsureComposerConfig_AlsoSequencing_RefusesToStart")]
     [TestCase("source", nameof(IEezConfig.SequencerRpcUrl), TestName = "EnsureComposerConfig_NoBlockSource_RefusesToStart")]
@@ -253,6 +253,98 @@ public class EezPluginTests
         }
         Assert.That(() => EezPlugin.EnsureComposerConfig(config, spoil == "chain" ? EezChainRules.Rollup0 : NativeRollupX, new KeyStoreConfig()),
             Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains(field));
+    }
+
+    [TestCase(false, TestName = "EnsureComposerConfig_Rollup0Plaintext_Starts")]
+    [TestCase(true, TestName = "EnsureComposerConfig_Rollup0MutualTls_Starts")]
+    public void EnsureComposerConfig_Rollup0ComposeLink_Starts(bool tls) =>
+        Assert.That(() => EezPlugin.EnsureComposerConfig(Rollup0ComposerConfig(tls), EezChainRules.Rollup0, new KeyStoreConfig()), Throws.Nothing,
+            "a Rollup0 composer needs only the follower, its sequencer's link and signer, and the timing it agrees on");
+
+    private static TestCaseData[] InvalidRollup0ComposerConfigs()
+    {
+        return [
+            Case(static c => c.ComposeSequencerUrl = "ftp://127.0.0.1:50051", nameof(IEezConfig.ComposeSequencerUrl), "NotHttp"),
+            Case(static c => c.ComposeSequencerUrl = "http://[::1]:50051", "IPv4 address or a host", "Ipv6Literal"),
+            Case(static c => c.ComposeSequencerUrl = "https://127.0.0.1:50051", "exactly when the sequencer's URL is https", "HttpsWithoutTls"),
+            Case(static c => c.ComposeClientTlsKeyFile = "key.pem", "together", "PartialTls"),
+            Case(static c => (c.ComposeSequencerTlsCaFile, c.ComposeClientTlsCertFile, c.ComposeClientTlsKeyFile) = ("ca.pem", "cert.pem", "key.pem"),
+                "exactly when the sequencer's URL is https", "TlsOverHttp"),
+            Case(static c => c.SequencerAddress = null, nameof(IEezConfig.SequencerAddress), "NoSigner"),
+            Case(static c => c.P2PEnabled = true, "compose.v1 only", "AlsoOnTheOverlay"),
+            Case(static c => c.PosterAddress = "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266", "neither posts batches", "WithAPoster"),
+            Case(static c => c.SequencerHeadKeyFile = "head.key", "neither posts batches", "WithTheHeadKey"),
+            Case(static c => c.ProofTimeMs = 12_000, "timing", "TimingThatComposesNoSlot"),
+            Case(static c => c.FollowerEnabled = false, nameof(IEezConfig.FollowerEnabled), "WithoutTheFollower")];
+        static TestCaseData Case(Action<EezConfig> spoil, string message, string name)
+        {
+            EezConfig config = Rollup0ComposerConfig(false);
+            spoil(config);
+            return new TestCaseData(config, message) { TestName = $"EnsureComposerConfig_Rollup0{name}_RefusesToStart" };
+        }
+    }
+
+    [TestCaseSource(nameof(InvalidRollup0ComposerConfigs))]
+    public void EnsureComposerConfig_Rollup0ComposeLink_RefusesToStart(EezConfig config, string message) =>
+        Assert.That(() => EezPlugin.EnsureComposerConfig(config, EezChainRules.Rollup0, new KeyStoreConfig()),
+            Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains(message));
+
+    private static EezConfig Rollup0ComposerConfig(bool tls)
+    {
+        EezConfig config = FollowerConfig();
+        config.ComposerEnabled = true;
+        config.SequencerAddress = TestItem.AddressA.ToString();
+        config.ComposeSequencerUrl = tls ? "https://sequencer:50051" : "http://127.0.0.1:50051";
+        if (tls) (config.ComposeSequencerTlsCaFile, config.ComposeClientTlsCertFile, config.ComposeClientTlsKeyFile) = ("ca.pem", "cert.pem", "key.pem");
+        return config;
+    }
+
+    [TestCase(false, TestName = "EnsureSequencerConfig_ComposeListenPlaintext_Starts")]
+    [TestCase(true, TestName = "EnsureSequencerConfig_ComposeListenMutualTls_Starts")]
+    public void EnsureSequencerConfig_ComposeListen_Starts(bool tls)
+    {
+        EezConfig config = ComposeListenConfig();
+        if (tls) (config.ComposeTlsCertFile, config.ComposeTlsKeyFile, config.ComposeTlsClientCaFile) = ("cert.pem", "key.pem", "ca.pem");
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(() => EezPlugin.EnsureSequencerConfig(config, new KeyStoreConfig()), Throws.Nothing);
+        Assert.That(() => EezPlugin.EnsureP2PConfig(config), Throws.Nothing, "the head key signs for the composers without the overlay");
+    }
+
+    [TestCase("listen", "an IP address and a nonzero port", TestName = "EnsureSequencerConfig_ComposeListenNotAnEndpoint_RefusesToStart")]
+    [TestCase("key", nameof(IEezConfig.SequencerHeadKeyFile), TestName = "EnsureSequencerConfig_ComposeListenWithoutHeadKey_RefusesToStart")]
+    [TestCase("signer", nameof(IEezConfig.SequencerAddress), TestName = "EnsureSequencerConfig_ComposeListenWithoutSigner_RefusesToStart")]
+    [TestCase("short", "at least 100 ms", TestName = "EnsureSequencerConfig_TicketTimeoutTooShort_RefusesToStart")]
+    [TestCase("long", "below the L2 block time", TestName = "EnsureSequencerConfig_TicketTimeoutOfABlock_RefusesToStart")]
+    [TestCase("partial", "together", TestName = "EnsureSequencerConfig_PartialComposeTls_RefusesToStart")]
+    [TestCase("unlistened", nameof(IEezConfig.ComposeListen), TestName = "EnsureSequencerConfig_ComposeTlsWithoutListener_RefusesToStart")]
+    [TestCase("compose", "timing", TestName = "EnsureSequencerConfig_ComposeTimeFillsTheSlot_RefusesToStart")]
+    [TestCase("follower-listen", nameof(IEezConfig.SequencerEnabled), TestName = "EnsureSequencerConfig_FollowerWithComposeListen_RefusesToStart")]
+    [TestCase("follower-tls", nameof(IEezConfig.SequencerEnabled), TestName = "EnsureSequencerConfig_FollowerWithServerTls_RefusesToStart")]
+    public void EnsureSequencerConfig_ComposeListen_RefusesToStart(string spoil, string message)
+    {
+        EezConfig config = ComposeListenConfig();
+        switch (spoil)
+        {
+            case "listen": config.ComposeListen = "sequencer:50051"; break;
+            case "key": config.SequencerHeadKeyFile = null; break;
+            case "signer": config.SequencerAddress = null; break;
+            case "short": config.ComposeTicketTimeoutMs = 99; break;
+            case "long": config.ComposeTicketTimeoutMs = 2_000; break;
+            case "partial": config.ComposeTlsCertFile = "cert.pem"; break;
+            case "unlistened": (config.ComposeListen, config.ComposeTlsCertFile, config.ComposeTlsKeyFile, config.ComposeTlsClientCaFile) = (null, "c", "k", "a"); break;
+            case "compose": config.ComposeTimeMs = 10_000; break;
+            case "follower-listen": config.SequencerEnabled = false; break;
+            case "follower-tls": (config.SequencerEnabled, config.ComposeListen, config.ComposeTlsCertFile) = (false, null, "cert.pem"); break;
+        }
+        Assert.That(() => EezPlugin.EnsureSequencerConfig(config, new KeyStoreConfig()),
+            Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains(message));
+    }
+
+    private static EezConfig ComposeListenConfig()
+    {
+        EezConfig config = SequencerConfig();
+        (config.ComposeListen, config.SequencerHeadKeyFile, config.SequencerAddress) = ("0.0.0.0:50051", "head.key", TestItem.AddressA.ToString());
+        return config;
     }
 
     /// <summary>A native chain on 12 s L1 slots of six 2 s blocks.</summary>

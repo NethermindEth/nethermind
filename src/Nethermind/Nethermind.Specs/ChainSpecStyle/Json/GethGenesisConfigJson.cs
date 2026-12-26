@@ -78,6 +78,8 @@ public class GethGenesisConfigJson : IHasNamedForks
     public ulong? Eip7906PrototypeTime { get => GetTime(); set => SetTime(value); }
     /// <summary>Activation time for EIP-4758 SENDALL, in Unix timestamp seconds; <c>null</c> leaves it unscheduled.</summary>
     public ulong? Eip4758PrototypeTime { get => GetTime(); set => SetTime(value); }
+    /// <summary>Activation time for EIP-8483 post-quantum registration requests, in Unix timestamp seconds; <c>null</c> leaves them unscheduled.</summary>
+    public ulong? Eip8483PrototypeTime { get => GetTime(); set => SetTime(value); }
     /// <summary>Activation time for the bogota-devnet-2 EIP set, in Unix timestamp seconds; <c>null</c> leaves it unscheduled.</summary>
     public ulong? BogotaDevnet2Time { get => GetTime(); set => SetTime(value); }
 
@@ -87,6 +89,18 @@ public class GethGenesisConfigJson : IHasNamedForks
 
     /// <summary>The accounts the EIP-8253 transition sets to nonce 1; <c>null</c> when the chain lists none.</summary>
     public Address[]? ZeroNonceStorageAccounts { get; set; }
+
+    /// <summary>
+    /// Nethermind-only: the EIP-8483 validator registration predeploy; <c>null</c> uses
+    /// <see cref="Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress"/>. Read only when EIP-8483 is scheduled.
+    /// </summary>
+    public Address? Eip8483ValidatorContractAddress { get; set; }
+
+    /// <summary>
+    /// Nethermind-only: the EIP-8483 builder registration predeploy; <c>null</c> uses
+    /// <see cref="Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress"/>. Read only when EIP-8483 is scheduled.
+    /// </summary>
+    public Address? Eip8483BuilderContractAddress { get; set; }
 
     /// <summary>
     /// Unix timestamp, in seconds, of the beacon chain genesis; <c>null</c> when the chain has no beacon chain.

@@ -121,29 +121,6 @@ internal class ForensicsProcessor(IBlockTree blockTree, IEpochSwitchManager epoc
         return Task.CompletedTask;
     }
 
-    public Task DetectEquivocationInVotePool(Vote vote, IEnumerable<Vote> votePool)
-    {
-        if (!TryGetVoteSigner(vote, out Address signer))
-        {
-            return Task.CompletedTask;
-        }
-
-        foreach (Vote pooledVote in votePool)
-        {
-            if (!TryGetVoteSigner(pooledVote, out Address pooledSigner))
-            {
-                continue;
-            }
-
-            if (pooledSigner == signer)
-            {
-                return SendVoteEquivocationProof(vote, pooledVote, signer);
-            }
-        }
-
-        return Task.CompletedTask;
-    }
-
     // Internal test hook to inspect committed QC state.
     internal QuorumCertificate[] GetHighestCommittedQcsSnapshot()
     {

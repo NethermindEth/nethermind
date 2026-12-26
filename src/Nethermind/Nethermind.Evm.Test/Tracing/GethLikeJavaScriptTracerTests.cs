@@ -5,6 +5,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -26,6 +27,7 @@ using Nethermind.Blockchain.Tracing.GethStyle;
 using NUnit.Framework;
 using Nethermind.Specs;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
@@ -42,29 +44,290 @@ using Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 
 public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
 {
-    [TestCase("new Uint8Array([])", "{}")]
-    [TestCase("new Uint8Array(12)", "{\"0\":0,\"1\":0,\"2\":0,\"3\":0,\"4\":0,\"5\":0,\"6\":0,\"7\":0,\"8\":0,\"9\":0,\"10\":0,\"11\":0}")]
-    [TestCase("new Uint8Array([0, 1, 255])", "{\"0\":0,\"1\":1,\"2\":255}")]
-    [TestCase("new Uint8Array([7, 1, 255, 8]).subarray(1, 3)", "{\"0\":1,\"1\":255}")]
-    [TestCase("[]", "[]")]
-    [TestCase("[0, 1, 255]", "[0,1,255]")]
-    [TestCase("toHex(new Uint8Array([]))", "\"0x\"")]
-    [TestCase("toHex(new Uint8Array([0, 1, 255]))", "\"0x0001ff\"")]
-    [TestCase("toHex([256, 511, -1, 1.9, Infinity, -Infinity, NaN])", "\"0x00ffff01000000\"")]
-    [TestCase("toHex([undefined, null, 'x', '2', true, , 3])", "\"0x00000002010003\"")]
-    [TestCase("toHex(['0x10', '0b11', '0o77', ' 7 ', { valueOf: function() { return 37; } }])", "\"0x10033f0725\"")]
-    [TestCase("(Uint8Array.from = function() { return new Uint8Array([9]); }, Array.prototype[Symbol.iterator] = function* () { yield 9; }, toHex([1, 2]))", "\"0x0102\"")]
-    [TestCase("({ DUP1: 'a', PUSH1: 'b', LOG2: 'c', Foo: 'd', add: 'e' })", "{\"DUP1\":\"a\",\"PUSH1\":\"b\",\"LOG2\":\"c\",\"Foo\":\"d\",\"add\":\"e\"}")]
-    [TestCase("({ counts: { SSTORE: 'x' } })", "{\"counts\":{\"SSTORE\":\"x\"}}")]
-    [TestCase("[{ DUP1: 1 }]", "[{\"DUP1\":1}]")]
-    [TestCase("({ Foo: [{ BarBaz: 1 }] })", "{\"Foo\":[{\"BarBaz\":1}]}")]
-    [TestCase("({ a: undefined, b: 1, value: undefined, error: undefined })", "{\"b\":1}")]
+    [Test]
+    public void Tracer_engine_has_no_script_visible_lifecycle_methods()
+    {
+        using Engine tracerEngine = new(Shanghai.Instance);
+        using V8ScriptEngine scriptEngine = new();
+        scriptEngine.AddHostObject("host", tracerEngine);
+
+        Assert.That(scriptEngine.Evaluate("typeof host.Dispose"), Is.EqualTo("undefined"));
+    }
+
+    private static IEnumerable<TestCaseData> JavaScriptResultCases()
+    {
+        yield return new TestCaseData("new Uint8Array([])", "{}");
+        yield return new TestCaseData("new Uint8Array(12)", "{\"0\":0,\"1\":0,\"2\":0,\"3\":0,\"4\":0,\"5\":0,\"6\":0,\"7\":0,\"8\":0,\"9\":0,\"10\":0,\"11\":0}");
+        yield return new TestCaseData("new Uint8Array([0, 1, 255])", "{\"0\":0,\"1\":1,\"2\":255}");
+        yield return new TestCaseData("new Uint8Array([7, 1, 255, 8]).subarray(1, 3)", "{\"0\":1,\"1\":255}");
+        yield return new TestCaseData("[]", "[]");
+        yield return new TestCaseData("[0, 1, 255]", "[0,1,255]");
+        yield return new TestCaseData("toHex(new Uint8Array([]))", "\"0x\"");
+        yield return new TestCaseData("toHex(new Uint8Array([0, 1, 255]))", "\"0x0001ff\"");
+        yield return new TestCaseData("toHex([256, 511, -1, 1.9, Infinity, -Infinity, NaN])", "\"0x00ffff01000000\"");
+        yield return new TestCaseData("toHex([undefined, null, 'x', '2', true, , 3])", "\"0x00000002010003\"");
+        yield return new TestCaseData("toHex(['0x10', '0b11', '0o77', ' 7 ', { valueOf: function() { return 37; } }])", "\"0x10033f0725\"");
+        yield return new TestCaseData("(Uint8Array.from = function() { return new Uint8Array([9]); }, Array.prototype[Symbol.iterator] = function* () { yield 9; }, toHex([1, 2]))", "\"0x0102\"");
+        yield return new TestCaseData("({ DUP1: 'a', PUSH1: 'b', LOG2: 'c', Foo: 'd', add: 'e' })", "{\"DUP1\":\"a\",\"PUSH1\":\"b\",\"LOG2\":\"c\",\"Foo\":\"d\",\"add\":\"e\"}");
+        yield return new TestCaseData("({ counts: { SSTORE: 'x' } })", "{\"counts\":{\"SSTORE\":\"x\"}}");
+        yield return new TestCaseData("[{ DUP1: 1 }]", "[{\"DUP1\":1}]");
+        yield return new TestCaseData("({ Foo: [{ BarBaz: 1 }] })", "{\"Foo\":[{\"BarBaz\":1}]}");
+        yield return new TestCaseData("({ a: undefined, b: 1, value: undefined, error: undefined })", "{\"b\":1}");
+        yield return new TestCaseData("[3, 1, 2].sort()", "[1,2,3]");
+        yield return new TestCaseData("[1, [2, [3]]].flat(2)", "[1,2,3]");
+        yield return new TestCaseData("[1, 2].flatMap(function (x) { return [x, x]; })", "[1,1,2,2]");
+        yield return new TestCaseData("[1].concat([2], 3)", "[1,2,3]");
+        yield return new TestCaseData("(() => { const a = [, 2].concat([, 4, ,]); return [a.length, Object.keys(a)]; })()", """[5,["1","3"]]""");
+        foreach (string expression in new[] { "[, 2].concat()", "[, 2].flat()", "[, 2].flatMap(x => [x])", "[, 2].values().toArray()" })
+        {
+            yield return new TestCaseData($$"""
+                (() => {
+                    Object.defineProperty(Array.prototype, 0, {
+                        configurable: true,
+                        get() { return 7; },
+                        set() { throw Error('unexpected inherited setter'); }
+                    });
+                    let result;
+                    try { result = {{expression}}; }
+                    finally { delete Array.prototype[0]; }
+                    return [Array.isArray(result), Object.getPrototypeOf(result) === Array.prototype, result];
+                })()
+                """, "[true,true,[7,2]]");
+        }
+        yield return new TestCaseData("Array.from('ab')", "[\"a\",\"b\"]");
+        yield return new TestCaseData("Object.keys('ab')", "[\"0\",\"1\"]");
+        yield return new TestCaseData("'a,b'.split(',')", "[\"a\",\"b\"]");
+        yield return new TestCaseData("'aXbX'.match(/X/g)", "[\"X\",\"X\"]");
+        yield return new TestCaseData("'ab'.replace(/a/, 'c')", "\"cb\"");
+        yield return new TestCaseData("[1, 2].values().toArray()", "[1,2]");
+        yield return new TestCaseData("new Array(1 << 20).fill(0).length", "1048576");
+        yield return new TestCaseData("Array.prototype.slice.call({ length: 2, 0: 'a', 1: 'b' })", "[\"a\",\"b\"]");
+        yield return new TestCaseData("(function () { return Array.prototype.slice.call(arguments); })(1, 2)", "[1,2]");
+        yield return new TestCaseData("Array.from({ length: 2 }, function (x, i) { return i; })", "[0,1]");
+        yield return new TestCaseData("Array.prototype.fill.call({ length: 2 }, 1)", "{\"0\":1,\"1\":1,\"length\":2}");
+        yield return new TestCaseData("(function (o) { Array.prototype.splice.call(o, 0, 1); return o; })({ length: 2, 0: 'a', 1: 'b' })", "{\"0\":\"b\",\"length\":1}");
+        yield return new TestCaseData("(function () { var c = 0, o = { get length() { return c++ ? 1 << 30 : 1; } }; Array.prototype.fill.call(o, 7); return o[0]; })()", "7");
+        yield return new TestCaseData("[1, [2, , 3]].flat()", "[1,2,3]");
+        yield return new TestCaseData("[1].concat({ length: 1, 0: 2, [Symbol.isConcatSpreadable]: true })", "[1,2]");
+        yield return new TestCaseData("(function () { var f = function (a, b) { }; f[Symbol.isConcatSpreadable] = true; f[0] = 1; f[1] = 2; return [].concat(f); })()", "[1,2]");
+        yield return new TestCaseData("[[1]].flat(0.5)", "[[1]]");
+        yield return new TestCaseData("[[[1]]].flat(1.5)", "[[1]]");
+        yield return new TestCaseData("[1].flatMap(function () { return [, 2]; })", "[2]");
+        yield return new TestCaseData("(function () { var a = [1, 2]; return Array.from(a, function (v, i) { if (!i) a[1] = 3; return v; }); })()", "[1,3]");
+        yield return new TestCaseData("Reflect.ownKeys([1])", "[\"0\",\"length\"]");
+        yield return new TestCaseData("JSON.parse('[1,{\"a\":2}]')", "[1,{\"a\":2}]");
+        yield return new TestCaseData("Array.prototype.join.call(new Uint8Array([1, 2]))", "\"1,2\"");
+        yield return new TestCaseData("new Uint8Array([3, 1, 2]).sort().join()", "\"1,2,3\"");
+        yield return new TestCaseData("Object.keys({ length: 1 << 21 })", "[\"length\"]");
+        yield return new TestCaseData("(function () { var c = 0, p = new Proxy([], { get: function (t, k) { return k === 'length' ? (c++ ? 1 << 30 : 1) : t[k]; } }); Array.prototype.fill.call(p, 7); return p[0]; })()", "7");
+        yield return new TestCaseData("(function () { var o = { length: 1, 0: 'a' }; return Array.prototype.map.call(o, function (v, i, s) { return s === o; }); })()", "[true]");
+        yield return new TestCaseData("(function () { var closed = false; function* g() { try { yield 1; } finally { closed = true; } } try { Array.from(g(), function () { throw 0; }); } catch (e) { } return closed; })()", "true");
+        yield return new TestCaseData("(function () { class A extends Array { } return Array.from.call(A, [1, 2]) instanceof A; })()", "true");
+        yield return new TestCaseData("(function () { function C(n) { this.n = n; } return Array.from.call(C, { length: 2 }).n; })()", "2");
+        yield return new TestCaseData("(function () { var i = 0; try { Iterator.prototype.toArray.call({ next: function () { return i++ ? { done: true } : 1; } }); } catch (e) { return e instanceof TypeError; } })()", "true");
+        yield return new TestCaseData("new Uint8Array({ length: 2, 0: 1, 1: 2 })", "{\"0\":1,\"1\":2}");
+        yield return new TestCaseData("Uint8Array.from(new Set([1, 2]), function (x) { return x * 2; })", "{\"0\":2,\"1\":4}");
+        yield return new TestCaseData("(function () { var t = new Uint8Array(3); t.set({ length: 2, 0: 5, 1: 6 }, 1); return t; })()", "{\"0\":0,\"1\":5,\"2\":6}");
+        yield return new TestCaseData("(function () { class B extends Uint8Array { } var b = new B([1]); return [b instanceof B, b instanceof Uint8Array, new Uint8Array(1).constructor === Uint8Array, Uint8Array.BYTES_PER_ELEMENT, Uint8Array.name, Uint8Array.length]; })()", "[true,true,true,1,\"Uint8Array\",3]");
+        yield return new TestCaseData("Math.max.apply(null, { length: 2, 0: 1, 1: 3 })", "3");
+        yield return new TestCaseData("(() => { const a = [1, 2]; const p = new Proxy(a, {}); return [p.shift(), a]; })()", "[1,[2]]");
+        yield return new TestCaseData("(() => { const a = [1]; const t = new Uint8Array(2); t.set(a, { valueOf() { a.push(2); return 0; } }); return [...t]; })()", "[1,2]");
+        yield return new TestCaseData("(() => { const a = { get length() { return 2; }, 0: 1, 1: 2 }; return Array.prototype.reduce.call(a, (sum, v, i, s) => sum + (s === a ? v : 0), 0); })()", "3");
+        yield return new TestCaseData("(() => { const a = { length: 2, 0: { valueOf() { a[1] = 7; return 3; } }, 1: 2 }; return [...new Uint8Array(a)]; })()", "[3,7]");
+        yield return new TestCaseData("(() => { const a = [1, 2]; class C extends Array { constructor() { super(); a[1] = 7; } } return Array.from.call(C, a); })()", "[1,7]");
+        yield return new TestCaseData("(() => { const a = { length: 1, 0: 1 }; function C(n) { a[0] = 7; this.n = n; } const c = Array.from.call(C, a); return [c.n, c[0]]; })()", "[1,7]");
+        yield return new TestCaseData("(() => { const a = { get length() { return 1; }, join() { return this === a; } }; return Array.prototype.toString.call(a); })()", "true");
+        yield return new TestCaseData("(() => { const a = [[1]]; return a.flat({ valueOf() { a.push([2]); return 1; } }); })()", "[1]");
+        yield return new TestCaseData("(() => { const a = { toString() { throw Error('unread'); } }; return String.prototype.match.call(a, { [Symbol.match](s) { return s === a; } }); })()", "true");
+        yield return new TestCaseData("(() => { const a = new String('abc'); return a.split({ [Symbol.split](s, n) { return s === a && n === 2; } }, 2); })()", "true");
+        yield return new TestCaseData("(() => { const a = new String('abc'); return a.matchAll({ [Symbol.matchAll](s) { return s === a; } }); })()", "true");
+        yield return new TestCaseData("(() => { const a = new String('abc'); const p = { [Symbol.replace](s, v) { return this === p && s === a && v === 'x'; } }; return [a.replace(p, 'x'), a.replaceAll(p, 'x')]; })()", "[true,true]");
+        yield return new TestCaseData("(() => { const a = new String('abc'); let reads = 0; const p = { get [Symbol.split]() { reads++; }, toString() { return 'b'; } }; return [a.split(p), reads]; })()", "[[\"a\",\"c\"],1]");
+        yield return new TestCaseData("(() => { try { new String('abc').replaceAll(/a/, 'x'); } catch (e) { return e instanceof TypeError; } })()", "true");
+        yield return new TestCaseData("Array.prototype.some.call({ get length() { return 2; }, 0: 1, get 1() { throw Error('unread'); } }, x => x === 1)", "true");
+        yield return new TestCaseData("(() => { const a = new Uint8Array([1, 2]); return Array.prototype.map.call(a, (v, i, s) => { if (!i) a[1] = 9; return s === a ? v : 0; }); })()", "[1,9]");
+        yield return new TestCaseData("(() => { const a = [1, 2]; return [...Uint8Array.from(a, (v, i) => { if (!i) a[1] = 9; return v; })]; })()", "[1,2]");
+        yield return new TestCaseData("(() => { const a = { length: 2, 0: 1, 1: 2 }; return [...Uint8Array.from(a, (v, i) => { if (!i) a[1] = 9; return v; })]; })()", "[1,9]");
+        yield return new TestCaseData("(() => { const t = new Uint8Array(2); t.set({ length: 2, 0: 7, get 1() { return t[0]; } }); return [...t]; })()", "[7,7]");
+        yield return new TestCaseData("(() => { const a = { length: 1, 0: 1 }; const first = new Uint8Array(a); a[0] = 2; return [first[0], new Uint8Array(a)[0]]; })()", "[1,2]");
+        yield return new TestCaseData("(() => { const bytes = new Uint8Array([1, 2]); const view = new Uint8Array(bytes.buffer, 1); view[0] = 7; return bytes[1]; })()", "7");
+        yield return new TestCaseData("(() => { const p = new Proxy([], {}); p.push(1, p, 3); return p.join(':'); })()", "\"1::3\"");
+        yield return new TestCaseData("(() => { const a = { get length() { return 1; }, toString() { return Array.prototype.join.call(this); } }; a[0] = a; return a.toString(); })()", "\"\"");
+        yield return new TestCaseData("(() => { class A extends Array {} const p = new Proxy(new A(1, 2), {}); return [p.slice() instanceof A, p.map(x => x) instanceof A, p.splice(0, 1) instanceof A]; })()", "[true,true,true]");
+        yield return new TestCaseData("(() => { const r = /b/; Object.defineProperty(r, Symbol.match, { value: undefined }); try { new String('abc').replaceAll(r, 'x'); } catch (e) { return e instanceof TypeError; } })()", "true");
+        yield return new TestCaseData("(() => { const r = /b/; r[Symbol.match] = undefined; try { new String('abc').matchAll(r); } catch (e) { return e instanceof TypeError; } })()", "true");
+        yield return new TestCaseData("(() => { const r = /b/; r[Symbol.match] = false; return new String('abc').replaceAll(r, 'x'); })()", "\"axc\"");
+        yield return new TestCaseData("(() => { const log = []; const a = { get [Symbol.iterator]() { log.push('iter'); }, length: 1 }; const C = new Proxy(Uint8Array, { get(t, k) { if (k === 'prototype') log.push('proto'); return t[k]; } }); Reflect.construct(Uint8Array, [a], C); return log; })()", "[\"iter\",\"proto\"]");
+        yield return new TestCaseData("(() => { const o = { length: 2, 0: 1, 1: 2 }; const t = new Uint8Array(2); t.set(o); return [...t]; })()", "[1,2]");
+        foreach (string method in new[] { "match", "matchAll", "replace", "split" })
+        {
+            yield return new TestCaseData($"(() => {{ try {{ /x/g[Symbol.{method}](Symbol('x')); }} catch (e) {{ return e instanceof TypeError; }} }})()", "true");
+        }
+        foreach (string receiver in new[] { "{}", "() => 0" })
+        {
+            yield return new TestCaseData($"(() => {{ const a = {{ get [Symbol.iterator]() {{ throw Error('unread'); }} }}; try {{ Uint8Array.from.call({receiver}, a); }} catch (e) {{ return e instanceof TypeError; }} }})()", "true");
+        }
+        yield return new TestCaseData("Object.keys({ get length() { throw Error('unread'); } })", "[\"length\"]");
+    }
+
+    [TestCaseSource(nameof(JavaScriptResultCases))]
     public void Javascript_results_match_json_stringify(string expression, string expected)
     {
         using Engine engine = new(Shanghai.Instance);
         dynamic tracer = engine.CreateTracer("{result:function(){return " + expression + ";}}");
         object result = tracer.result();
         Assert.That(JsonSerializer.Serialize(result, EthereumJsonSerializer.JsonOptions), Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void Javascript_revocation_releases_target_and_proxy()
+    {
+        using TracerRuntime runtime = new();
+        using V8ScriptEngine engine = runtime.CreateScriptEngine(V8ScriptEngineFlags.None);
+        using ScriptObject install = (ScriptObject)engine.Evaluate(runtime.CollectionLimits);
+        install.Invoke(false, Engine.DefaultMaxCollectionLength, Engine.DefaultMaxJsonParseLength);
+        engine.Execute("""
+            const retained = (() => {
+                const target = {};
+                const { proxy, revoke } = Proxy.revocable(target, {});
+                const weak = new WeakRef(target);
+                revoke();
+                revoke();
+                return { proxy, revoke, weak, weakProxy: new WeakRef(proxy) };
+            })();
+            """);
+
+        engine.CollectGarbage(true);
+
+        Assert.That(engine.Evaluate("retained.weak.deref() === undefined"), Is.True);
+
+        engine.Execute("delete retained.proxy");
+        engine.CollectGarbage(true);
+
+        Assert.That(engine.Evaluate("retained.weakProxy.deref() === undefined"), Is.True);
+    }
+
+    [Test]
+    public void Disposing_engine_releases_its_context_in_shared_runtime()
+    {
+        using TracerRuntime runtime = new();
+        using V8ScriptEngine observer = runtime.CreateScriptEngine(V8ScriptEngineFlags.None);
+        using ScriptObject watch = (ScriptObject)observer.Evaluate("item => { globalThis.weak = new WeakRef(item); }");
+        using (Engine engine = new(Shanghai.Instance, runtime))
+        {
+            using ScriptObject marker = (ScriptObject)engine.CreateTracer("globalThis.marker = {}");
+            watch.Invoke(false, marker);
+        }
+
+        observer.CollectGarbage(true);
+
+        Assert.That(observer.Evaluate("weak.deref() === undefined"), Is.True);
+    }
+
+    private static readonly string[] OverLimitExpressions =
+    [
+        "new Array(n).fill(0)",
+        "Array.from({ length: n })",
+        "var a = []; a.length = n; a.copyWithin(1, 0)",
+        "var a = []; a.length = n; a.splice(0, 0, 1)",
+        "var a = []; a.length = n; a.indexOf(1)",
+        "[new Array(n)].flat()",
+        "[0].flatMap(function () { return new Array(n); })",
+        "[].concat(new Array(n))",
+        "new Array((1 << 16) + 1).sort()",
+        "'x'.repeat(n).split('')",
+        "'x'.repeat(n).match(/x/g)",
+        "/x/g[Symbol.match]('x'.repeat(n))",
+        "Object.keys('x'.repeat(n))",
+        "Object.keys(new Uint8Array(n))",
+        "Reflect.ownKeys(new Uint8Array(n))",
+        "JSON.parse(' '.repeat(1 << 25) + '0')",
+        "new Array(n).values().toArray()",
+        "Array.prototype.fill.call({ length: n }, 1)",
+        "var t = new Uint8Array(1); Object.defineProperty(t, 'length', { value: n }); Array.prototype.indexOf.call(t, 7)",
+        "var b = [1], a = []; Object.defineProperty(a, 0, { get: function () { b.length = n; return 1; } }); [].concat(a, b)",
+        "var b = [1], a = []; Object.defineProperty(a, 0, { get: function () { b.length = n; return 1; } }); [a, b].flat()",
+        "var a = [1, 2]; Object.defineProperty(a, 0, { get: function () { a.length = n; return 1; } }); Array.from(a)",
+        "Array.prototype.fill.call(new Proxy([], { get: function (t, k) { return k === 'length' ? n : t[k]; } }), 1)",
+        "new Uint8Array(n).sort()",
+        "new Uint8Array(n).join()",
+        "var a = { length: 1 }; new Uint8Array(a); a.length = n; new Uint8Array(a)",
+        "new Uint8Array({ length: n })",
+        "Uint8Array.from({ length: n })",
+        "new Uint8Array(n).set({ length: n })",
+        "Math.max.apply(null, new Array(n))",
+        "Reflect.apply(Math.max, null, { length: n })",
+        "Reflect.construct(Array, new Array(n))",
+        "Object.keys(new Proxy(new Uint8Array(n), {}))",
+        "Array.from.call(class extends Array {}, { length: n })",
+        "Array.from.call(class extends Array {}, new Array(n))",
+        "new Uint8Array(1).set(new Array(n))",
+        "new String('x'.repeat(n)).split('')",
+        "new String('x'.repeat(n)).match(/x/g)",
+        "new Array(n).toString()",
+        "Object.keys(new String('x'.repeat(n)))",
+        "Array.prototype.some.call({ get length() { return n; } }, () => true)",
+        "new Uint8Array(1).set({ get length() { return n; } })"
+    ];
+
+    [Test]
+    public void Javascript_collection_builtins_refuse_lengths_over_the_limit([ValueSource(nameof(OverLimitExpressions))] string expression)
+    {
+        using Engine engine = new(Shanghai.Instance);
+        dynamic tracer = engine.CreateTracer("{result:function(){var n = " + (Engine.DefaultMaxCollectionLength + 1) + "; " + expression + ";}}");
+        Assert.That(() => tracer.result(), Throws.InstanceOf<ScriptEngineException>().With.Message.Contains("exceeds the tracer limit"));
+    }
+
+    [Test]
+    public void Javascript_builtins_enforce_configured_limits([Values] bool jsonParse, [Values] bool overLimit)
+    {
+        const int limit = 1;
+        using TracerRuntime runtime = new();
+        using Engine engine = new(Shanghai.Instance, runtime,
+            jsonParse ? Engine.DefaultMaxCollectionLength : limit,
+            jsonParse ? limit : Engine.DefaultMaxJsonParseLength);
+        string expression = jsonParse ? "JSON.parse(' '.repeat(n - 1) + '0')" : "new Array(n).fill(0).length";
+        dynamic tracer = engine.CreateTracer("{result:function(){var n = " + (overLimit ? limit + 1 : limit) + "; return " + expression + ";}}");
+
+        if (overLimit)
+        {
+            Assert.That(() => tracer.result(), Throws.InstanceOf<ScriptEngineException>().With.Message.Contains("exceeds the tracer limit of " + limit));
+        }
+        else
+        {
+            Assert.That(() => tracer.result(), Throws.Nothing);
+        }
+    }
+
+    [Test]
+    public void Javascript_result_stringifier_enforces_the_collection_limit()
+    {
+        const int limit = 1000;
+        using TracerRuntime runtime = new();
+        using Engine engine = new(Shanghai.Instance, runtime, limit);
+        engine.PrepareNullThrowCapture();
+        dynamic tracer = engine.CreateTracer("{result:function(){return { a: new Uint8Array(" + (limit + 1) + ") };}}");
+        object result = tracer.result();
+
+        Assert.That(() => engine.StringifyResult(result, 64, new System.Buffers.ArrayBufferWriter<byte>(), out _), Throws.InstanceOf<ScriptEngineException>().With.Message.Contains("exceeds the tracer limit of " + limit));
+    }
+
+    [Test]
+    public void Javascript_array_buffer_memory_is_capped()
+    {
+        using Engine engine = new(Shanghai.Instance);
+        dynamic tracer = engine.CreateTracer("{result:function(){return new Uint8Array(2 ** 31).length;}}");
+        Assert.That(() => tracer.result(), Throws.InstanceOf<ScriptEngineException>().With.Message.Contains("Array buffer allocation failed"));
+    }
+
+    [Test]
+    public void Javascript_tracer_has_no_webassembly_global([Values] bool sharedRuntime)
+    {
+        using TracerRuntime? runtime = sharedRuntime ? new() : null;
+        using Engine engine = runtime is null ? new(Shanghai.Instance) : new(Shanghai.Instance, runtime);
+        dynamic tracer = engine.CreateTracer("{seen:typeof WebAssembly,result:function(){return [this.seen, typeof WebAssembly].join();}}");
+
+        Assert.That((string)tracer.result(), Is.EqualTo("undefined,undefined"));
     }
 
     [TestCase(false, 0)]
@@ -785,6 +1048,13 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     public void Usable_tracer_is_accepted_on_construction(string tracer) =>
         Assert.That(() => GetTracer(tracer).Dispose(), Throws.Nothing);
 
+    [TestCase("callTracer_legacy", true)]
+    [TestCase("{ result: function(ctx, db) { return null } }", false)]
+    [TestCase("{ ) }", false)]
+    public void Tracer_code_is_refused_on_construction_when_only_shipped_tracers_are_allowed(string tracer, bool accepted) =>
+        Assert.That(() => new GethLikeBlockJavaScriptTracer(TestState, Shanghai.Instance, GethTraceOptions.Default with { Tracer = tracer, RefuseInlineTracer = true }).Dispose(),
+            accepted ? Throws.Nothing : Throws.ArgumentException.With.Message.Contains("JsonRpc.EnableInlineJsTracers"));
+
     [Test]
     public void Tracer_does_not_request_per_operation_storage_or_return_data()
     {
@@ -918,6 +1188,81 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
         using GethLikeTxTrace traces = tracer.BuildResult().First();
         int[] expectedResult = { 0, 32, 64 };
         AssertResult(traces, expectedResult);
+    }
+
+    [Test]
+    public void Result_sees_empty_views_after_the_final_frame()
+    {
+        const string script = """
+            {
+                step: function(log) {
+                    if (log.op.toNumber() === 0) {
+                        this.stack = log.stack;
+                        this.memory = log.memory;
+                        this.before = [this.stack.length(), this.memory.length()];
+                    }
+                },
+                fault: function() {},
+                result: function() { return { before: this.before, after: [this.stack.length(), this.memory.length()] }; }
+            }
+            """;
+        byte[] code = Prepare.EvmCode.PushData(42).PushData(0).Op(Instruction.MSTORE)
+            .PushData(7).Op(Instruction.STOP).Done;
+        using GethLikeBlockJavaScriptTracer tracer = ExecuteBlock(GetTracer(script), code);
+        using GethLikeTxTrace trace = tracer.BuildResult().First();
+
+        AssertResult(trace, new { before = new[] { 1, 32 }, after = new[] { 0, 0 } });
+    }
+
+    [Test]
+    public void Nested_call_input_is_owned_by_the_trace()
+    {
+        const string script = """
+            {
+                enter: function(frame) { this.frame = frame; },
+                exit: function() {},
+                fault: function() {},
+                result: function() { return toHex(this.frame.getInput()); }
+            }
+            """;
+        using GethLikeJavaScriptTxTracer tracer = new(new Engine(Shanghai.Instance), new Db(TestState), new Context(),
+            GethTraceOptions.Default with { Tracer = script });
+        byte[] input = [0x2a];
+        tracer.ReportAction(100_000, UInt256.Zero, TestItem.AddressA, TestItem.AddressB, ReadOnlyMemory<byte>.Empty, ExecutionType.CALL);
+        tracer.ReportAction(50_000, UInt256.Zero, TestItem.AddressB, TestItem.AddressC, input, ExecutionType.CALL);
+        tracer.ReportActionEnd(49_000, ReadOnlyMemory<byte>.Empty);
+        input[0] = 0x12;
+        tracer.ReportActionEnd(98_000, ReadOnlyMemory<byte>.Empty);
+        using GethLikeTxTrace trace = tracer.BuildResult();
+
+        AssertResult(trace, "0x2a");
+    }
+
+    [Test]
+    public void Retained_log_contract_keeps_its_call_input()
+    {
+        const string script = """
+            {
+                postStep: function(log) { this.contract = log.contract; },
+                fault: function() {},
+                result: function() { return toHex(this.contract.getInput()); }
+            }
+            """;
+        using GethLikeJavaScriptTxTracer tracer = new(new Engine(Shanghai.Instance), new Db(TestState), new Context(),
+            GethTraceOptions.Default with { Tracer = script });
+        byte[] input = [0x2a];
+        tracer.ReportAction(100_000, UInt256.Zero, TestItem.AddressA, TestItem.AddressB, ReadOnlyMemory<byte>.Empty, ExecutionType.CALL);
+        tracer.ReportAction(50_000, UInt256.Zero, TestItem.AddressB, TestItem.AddressC, input, ExecutionType.CALL);
+        using ExecutionEnvironment environment = ExecutionEnvironment.Rent(
+            CodeInfo.Empty, TestItem.AddressC, TestItem.AddressB, TestItem.AddressC, 1, UInt256.Zero, input);
+        tracer.StartOperation(0, Instruction.STOP, 49_000, environment);
+        tracer.ReportOperationRemainingGas(49_000);
+        tracer.ReportActionEnd(49_000, ReadOnlyMemory<byte>.Empty);
+        input[0] = 0x12;
+        tracer.ReportActionEnd(98_000, ReadOnlyMemory<byte>.Empty);
+        using GethLikeTxTrace trace = tracer.BuildResult();
+
+        AssertResult(trace, "0x2a");
     }
 
     [Test]
@@ -1902,7 +2247,7 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
             ("empty_end_4097", ChainScript("mix", 4097, "empty"), null),
             ("array_5000", ChainScript("arr", 5000, "scalar"), null),
             ("cyclic_object", "var o = {}; o.self = o; return o;", null),
-            ("cyclic_object_after_scalars", "var o = {n: 1, s: 'x', z: null, t: true, d: 0.1, l: 3000000000, w: {value: 2n}}; o.self = o; return o;", null),
+            ("cyclic_object_after_scalars", "var o = {n: 1, s: 'x', z: null, t: true, d: 0.1, l: 3000000000, w: bigInt('2')}; o.self = o; return o;", null),
             ("cyclic_array", "var a = []; a.push(a); return a;", null),
             ("mutual_cycle", "var a = {}; var b = [a]; a.b = b; return a;", null),
         ];
@@ -2023,6 +2368,133 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
         }
     }
 
+    private const string InHostListsResult = "var v = {x: 1}; for (var i = 0; i < COUNT; i++) { var h = host(); h.Add(v); v = h; } return v;";
+    private const string InTurnWithHostListsResult = "var v = {x: 1}; for (var i = 0; i < COUNT; i++) { var h = host(); h.Add(v); v = {h: h}; } return v;";
+
+    [TestCase(InHostListsResult, 16, "[", "]")]
+    [TestCase(InTurnWithHostListsResult, 16, """{"h":[""", "]}")]
+    public void Javascript_result_script_value_inside_host_values_up_to_the_limit_is_written(string resultBody, int count, string open, string close)
+    {
+        using Engine engine = new(Shanghai.Instance);
+        object result = HostValueResult(engine, resultBody.Replace("COUNT", count.ToString(CultureInfo.InvariantCulture)));
+
+        string expected = string.Concat(Enumerable.Repeat(open, count)) + """{"x":1}""" + string.Concat(Enumerable.Repeat(close, count));
+        Assert.That(JsonSerializer.Serialize(result, ReflectionOptions(JsonNumberHandling.Strict)), Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void Javascript_result_host_value_deep_inside_script_arrays_is_written()
+    {
+        using Engine engine = new(Shanghai.Instance);
+        object result = HostValueResult(engine, "var h = host(); h.Add({x: 1}); var v = {h: h}; for (var i = 0; i < 4000; i++) { v = [v]; } return v;");
+
+        string expected = string.Concat(Enumerable.Repeat("[", 4000)) + """{"h":[{"x":1}]}""" + string.Concat(Enumerable.Repeat("]", 4000));
+        Assert.That(JsonSerializer.Serialize(result, ReflectionOptions(JsonNumberHandling.Strict)), Is.EqualTo(expected));
+    }
+
+    [TestCase("var v = {x: 1}; for (var i = 0; i < 17; i++) { var h = host(); h.Add(v); v = h; } return v;")]
+    [TestCase("var v = {x: 1}; for (var i = 0; i < 17; i++) { var h = host(); h.Add(v); v = {h: h}; } return v;")]
+    [TestCase("var o = {}; var h = host(); h.Add(o); o.h = h; return o;")]
+    [TestCase("var a = []; var h = host(); h.Add(a); a.push(h); return a;")]
+    public void Javascript_result_script_value_inside_too_many_host_values_is_rejected(string resultBody)
+    {
+        using Engine engine = new(Shanghai.Instance);
+        object result = HostValueResult(engine, resultBody);
+
+        Assert.That(() => JsonSerializer.Serialize(result, ReflectionOptions(JsonNumberHandling.Strict)),
+            Throws.TypeOf<JavaScriptResultDepthException>()
+                .With.Message.EqualTo("JavaScript tracer result holds a script value inside more than 16 nested host values (possibly cyclic)"));
+    }
+
+    [Test]
+    public void Javascript_result_host_value_limit_holds_after_a_deep_result()
+    {
+        JsonSerializerOptions options = ReflectionOptions(JsonNumberHandling.Strict);
+        using Engine engine = new(Shanghai.Instance);
+        object deep = HostValueResult(engine, "var h = host(); h.Add({x: 1}); var v = {h: h}; for (var i = 0; i < 4000; i++) { v = [v]; } return v;");
+        object inHostLists = HostValueResult(engine, "var v = {x: 1}; for (var i = 0; i < 17; i++) { var h = host(); h.Add(v); v = h; } return v;");
+
+        JsonSerializer.Serialize(deep, options);
+
+        Assert.That(() => JsonSerializer.Serialize(inHostLists, options), Throws.TypeOf<JavaScriptResultDepthException>());
+    }
+
+    [Test]
+    public void Javascript_result_host_value_limit_holds_after_a_rejected_result()
+    {
+        JsonSerializerOptions options = ReflectionOptions(JsonNumberHandling.Strict);
+        using Engine engine = new(Shanghai.Instance);
+        object rejected = HostValueResult(engine, InTurnWithHostListsResult.Replace("COUNT", "17"));
+        object inHostLists = HostValueResult(engine, InHostListsResult.Replace("COUNT", "17"));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(() => JsonSerializer.Serialize(rejected, options), Throws.TypeOf<JavaScriptResultDepthException>());
+            Assert.That(() => JsonSerializer.Serialize(inHostLists, options), Throws.TypeOf<JavaScriptResultDepthException>());
+        }
+    }
+
+    private const string HostExceptionData = "function data() { try { toAddress('zz'); } catch (e) { return e.hostException.Data; } }";
+
+    private const string HostDataChain = "var v = data(); for (var i = 1; i < COUNT; i++) { var d = data(); d.Add('k', v); v = d; } return v;";
+
+    private const string ScriptInHostData = "var v = {x: 1}; for (var i = 0; i < COUNT; i++) { var d = data(); d.Add('k', v); v = d; } return v;";
+
+    [Test]
+    public void Javascript_result_script_value_in_exception_data_at_the_limit_is_written([Values] bool capture)
+    {
+        using GethLikeJavaScriptTxTracer tracer = CreateResultTracer(HostExceptionData + " " + ScriptInHostData.Replace("COUNT", "16"), capture);
+        using GethLikeTxTrace trace = tracer.BuildResult();
+
+        Assert.That(ResultJson(trace), Is.EqualTo(string.Concat(Enumerable.Repeat("{\"k\":", 16)) + """{"x":1}""" + new string('}', 16)));
+    }
+
+    [Test]
+    public void Javascript_result_host_value_at_the_depth_limit_is_written([Values] bool capture) =>
+        Task.Run(() =>
+        {
+            using GethLikeJavaScriptTxTracer tracer = CreateResultTracer(HostExceptionData + " " + HostDataChain.Replace("COUNT", "256"), capture);
+            using GethLikeTxTrace trace = tracer.BuildResult();
+
+            Assert.That(ResultJson(trace), Is.EqualTo(string.Concat(Enumerable.Repeat("{\"k\":", 255)) + "{}" + new string('}', 255)));
+        }).GetAwaiter().GetResult();
+
+    [TestCase("var d = data(); d.Add('k', d); return d;")]
+    [TestCase("var v = data(); for (var i = 1; i < 257; i++) { var d = data(); d.Add('k', v); v = d; } return v;")]
+    [TestCase("var v = data(); for (var i = 1; i < 4000; i++) { var d = data(); d.Add('k', v); v = d; } return v;")]
+    public void Javascript_result_nested_too_deep_in_host_values_fails_the_trace(string resultBody) =>
+        AssertHostResultFailure(resultBody, DepthError(256));
+
+    [Test]
+    public void Javascript_result_script_value_in_too_many_exception_data_levels_fails_the_trace() =>
+        AssertHostResultFailure(ScriptInHostData.Replace("COUNT", "17"),
+            "JavaScript tracer result holds a script value inside more than 16 nested host values (possibly cyclic)");
+
+    private void AssertHostResultFailure(string resultBody, string expectedError) =>
+        Task.Run(() =>
+        {
+            using (GethLikeJavaScriptTxTracer tracer = CreateResultTracer(HostExceptionData + " " + resultBody, capture: false))
+            {
+                JavaScriptTraceFailure failure = Assert.Throws<JavaScriptTraceFailure>(() => tracer.BuildResult())!;
+                Assert.That(failure.Message, Is.EqualTo(expectedError));
+            }
+
+            using GethLikeJavaScriptTxTracer captured = CreateResultTracer(HostExceptionData + " " + resultBody, capture: true);
+            using GethLikeTxTrace trace = captured.BuildResult();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(trace.TraceError, Is.EqualTo(expectedError));
+                Assert.That(trace.CustomTracerResult, Is.Null);
+            }
+        }).GetAwaiter().GetResult();
+
+    private static object HostValueResult(Engine engine, string resultBody)
+    {
+        Func<List<object>> host = static () => [];
+        dynamic tracer = engine.CreateTracer("{result: function(host) {" + resultBody + "}}");
+        return tracer.result(host);
+    }
+
     // At the limit a script value is looked at before its depth is checked: one that is neither an object, an array nor a
     // view, or whose value getter throws, fails as it does anywhere else; the getter of any other property is not reached.
     [TestCase("{a: {a: {a: new ArrayBuffer(1)}}}", typeof(NotSupportedException), "Microsoft.ClearScript.V8.V8ScriptItem+V8ArrayBuffer")]
@@ -2058,18 +2530,13 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     [TestCase("({Outer: {Inner: {DUP1: 1}}, lower: [{PUSH1: 2}], mIxEd: {LOG2: [3]}})", """{"Outer":{"Inner":{"DUP1":1}},"lower":[{"PUSH1":2}],"mIxEd":{"LOG2":[3]}}""")]
     [TestCase("({b: 1, 2: 'x', a: 3, 1: 'y'})", """{"1":"y","2":"x","b":1,"a":3}""")]
     [TestCase("""({'a"b': 1, 'ł': 2, '': 3, 'tab\t': 4, '<&>': 5})""", """{"a\"b":1,"ł":2,"":3,"tab\t":4,"<&>":5}""")]
-    [TestCase("null", "null")]
+    [TestCase("null", "{}")]
     [TestCase("undefined", "{}")]
     [TestCase("({a: null})", """{"a":null}""")]
     [TestCase("({a: undefined, b: 1})", """{"b":1}""")]
     [TestCase("[null, 1]", "[null,1]")]
-    [TestCase("[undefined, 1]", "[{},1]")]
-    [TestCase("(function(){ var a = [1]; a[3] = 4; return a; })()", "[1,{},{},4]")]
-    [TestCase("({value: 5n})", "\"5\"")]
-    [TestCase("({value: 5n, other: 1})", "\"5\"")]
-    [TestCase("({other: 1, value: 5n})", "\"5\"")]
-    [TestCase("({x: {value: 5n, other: {deep: 1}}})", """{"x":"5"}""")]
-    [TestCase("({value: -123456789012345678901234567890n})", "\"-123456789012345678901234567890\"")]
+    [TestCase("[undefined, 1]", "[null,1]")]
+    [TestCase("(function(){ var a = [1]; a[3] = 4; return a; })()", "[1,null,null,4]")]
     [TestCase("({value: 5, other: 1})", """{"value":5,"other":1}""")]
     [TestCase("({value: undefined, a: 1})", """{"a":1}""")]
     [TestCase("({error: undefined, a: 1})", """{"a":1}""")]
@@ -2085,23 +2552,23 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     [TestCase("1e21", "1E+21")]
     [TestCase("0.1", "0.1")]
     [TestCase("({z: -0})", """{"z":0}""")]
-    [TestCase("[1e-7, 5e-324, 1.7976931348623157e308]", "[1E-07,5E-324,1.7976931348623157E+308]")]
+    [TestCase("[1e-7, 5e-324, 1.7976931348623157e308]", "[1e-7,5e-324,1.7976931348623157e+308]")]
     [TestCase("''", "\"\"")]
     [TestCase("new Uint8Array([1, 2, 3])", """{"0":1,"1":2,"2":3}""")]
     [TestCase("new Uint8Array([])", "{}")]
     [TestCase("new Uint8Array([7, 1, 255, 8]).subarray(1, 3)", """{"0":1,"1":255}""")]
     [TestCase("({a: new Uint8Array([1])})", """{"a":{"0":1}}""")]
-    [TestCase("new Uint16Array([256, 1])", """{"0":0,"1":1,"2":1,"3":0}""")]
-    [TestCase("new Int32Array([-1])", """{"0":255,"1":255,"2":255,"3":255}""")]
-    [TestCase("new Float64Array([1.5])", """{"0":0,"1":0,"2":0,"3":0,"4":0,"5":0,"6":248,"7":63}""")]
-    [TestCase("new DataView(new Uint8Array([1, 2, 3]).buffer, 1)", """{"0":2,"1":3}""")]
-    [TestCase("function(){}", "{}")]
-    [TestCase("(function(){ var f = function(){}; f.x = 1; return f; })()", """{"x":1}""")]
-    [TestCase("({f: () => 1, a: 1})", """{"f":{},"a":1}""")]
-    [TestCase("new Date(0)", "{}")]
-    [TestCase("({d: new Date(0)})", """{"d":{}}""")]
+    [TestCase("new Uint16Array([256, 1])", """{"0":256,"1":1}""")]
+    [TestCase("new Int32Array([-1])", """{"0":-1}""")]
+    [TestCase("new Float64Array([1.5])", """{"0":1.5}""")]
+    [TestCase("new DataView(new Uint8Array([1, 2, 3]).buffer, 1)", "{}")]
+    [TestCase("function(){}", "null")]
+    [TestCase("(function(){ var f = function(){}; f.x = 1; return f; })()", "null")]
+    [TestCase("({f: () => 1, a: 1})", """{"a":1}""")]
+    [TestCase("new Date(0)", "\"1970-01-01T00:00:00.000Z\"")]
+    [TestCase("({d: new Date(0)})", """{"d":"1970-01-01T00:00:00.000Z"}""")]
     [TestCase("/ab+c/g", "{}")]
-    [TestCase("({toJSON: function(){ return 'J'; }, a: 1})", """{"toJSON":{},"a":1}""")]
+    [TestCase("({toJSON: function(){ return 'J'; }, a: 1})", "\"J\"")]
     [TestCase("(function(){ var a = [1]; a.x = 2; return a; })()", "[1]")]
     [TestCase("({ get a() { return 1; }, b: 2 })", """{"a":1,"b":2}""")]
     [TestCase("(function(){ var o = { get a() { o.b = 2; return 1; }, b: 1 }; return o; })()", """{"a":1,"b":2}""")]
@@ -2109,16 +2576,19 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     [TestCase("(function(){ var s = [1]; return [s, s]; })()", "[[1],[1]]")]
     [TestCase("(function(){ var s = {x: [1]}; var l = [s]; return {a: s, b: s, c: [l, l]}; })()", """{"a":{"x":[1]},"b":{"x":[1]},"c":[[{"x":[1]}],[{"x":[1]}]]}""")]
     [TestCase("[new Map([[1, 2]]), new Set([1]), new WeakMap(), Promise.resolve(1), new Error('e')]", "[{},{},{},{},{}]")]
-    [TestCase("[Symbol('s'), {[Symbol('k')]: 1, a: 2}, {a: Symbol('v')}]", """[{},{"a":2},{}]""")]
+    [TestCase("[Symbol('s'), {[Symbol('k')]: 1, a: 2}, {a: Symbol('v')}]", """[null,{"a":2},{}]""")]
     [TestCase("[new Number(1), new String('ab'), new Boolean(false)]", """[1,"ab",false]""")]
     [TestCase("(function(){ var o = Object.create(null); o.a = 1; return o; })()", """{"a":1}""")]
     [TestCase("Object.defineProperty({a: 1}, 'hidden', {value: 2, enumerable: false})", """{"a":1}""")]
-    [TestCase("Object.create({inherited: 1})", """{"inherited":1}""")]
+    [TestCase("Object.create({inherited: 1})", "{}")]
     [TestCase("(function(){ class K { constructor(){ this.a = 1; } get g(){ return 2; } } return new K(); })()", """{"a":1}""")]
     [TestCase("new Proxy({a: 1}, {})", """{"a":1}""")]
     [TestCase("(function(){ return arguments; })(1, 2)", """{"0":1,"1":2}""")]
     [TestCase("Object.freeze({a: 1, value: undefined})", """{"a":1}""")]
-    [TestCase("({value: {toString: function(){ return 'x'; }}})", """{"value":{"toString":{}}}""")]
+    [TestCase("({value: {toString: function(){ return 'x'; }}})", """{"value":{}}""")]
+    [TestCase("[-Infinity]", "[null]")]
+    [TestCase("new Uint8Array([1, 2]).buffer", "{}")]
+    [TestCase("({b: new Uint8Array([1, 2]).buffer})", """{"b":{}}""")]
     public void Javascript_result_rendering_keeps_its_bytes(string expression, string expected)
     {
         using GethLikeJavaScriptTxTracer tracer = CreateResultTracer("return " + expression + ";", capture: false);
@@ -2138,7 +2608,7 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
         using GethLikeTxTrace trace = tracer.BuildResult();
 
         Assert.That(ResultJson(trace), Is.EqualTo(
-            "[\"q\\\"b\\\\s/\\n\\t" + U + "0001<>&'" + U + "2028\",\"zażółć " + U + "D83E" + U + "DD84 日本\",\"" + U + "FFFDx\"]"));
+            "[\"q\\\"b\\\\s/\\n\\t" + U + "0001<>&'\u2028\",\"zażółć " + char.ConvertFromUtf32(0x1F984) + " 日本\",\"" + U + "d800x\"]"));
     }
 
     [Test]
@@ -2150,17 +2620,19 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
         Assert.That(ResultJson(trace), Is.EqualTo("[\"" + string.Concat(Enumerable.Repeat("ab", 50000)) + "\",\"" + string.Concat(Enumerable.Repeat("\\\"\\n", 20000)) + "\"]"));
     }
 
-    [TestCase("NaN", typeof(JsonException), "The value 'NaN' is not a valid JSON number.")]
-    [TestCase("[-Infinity]", typeof(JsonException), "The value '-Infinity' is not a valid JSON number.")]
-    [TestCase("({ get a() { throw new Error('getter boom'); } })", typeof(ScriptEngineException), "The V8 runtime cannot perform the requested operation because a script exception is pending")]
-    [TestCase("[{ get a() { throw new Error('nested getter boom'); } }]", typeof(ScriptEngineException), "The V8 runtime cannot perform the requested operation because a script exception is pending")]
-    [TestCase("new Uint8Array([1, 2]).buffer", typeof(NotSupportedException), "Microsoft.ClearScript.V8.V8ScriptItem+V8ArrayBuffer Path: $.")]
-    [TestCase("({b: new Uint8Array([1, 2]).buffer})", typeof(NotSupportedException), "Microsoft.ClearScript.V8.V8ScriptItem+V8ArrayBuffer")]
+    [TestCase("NaN", typeof(InvalidDataException), "json: unsupported value: NaN")]
+    [TestCase("({ get a() { throw new Error('getter boom'); } })", typeof(InvalidDataException), "Error: getter boom")]
+    [TestCase("[{ get a() { throw new Error('nested getter boom'); } }]", typeof(InvalidDataException), "Error: nested getter boom")]
+    [TestCase("({value: 5n})", typeof(InvalidDataException), "TypeError: Do not know how to serialize a BigInt")]
+    [TestCase("({value: 5n, other: 1})", typeof(InvalidDataException), "TypeError: Do not know how to serialize a BigInt")]
+    [TestCase("({other: 1, value: 5n})", typeof(InvalidDataException), "TypeError: Do not know how to serialize a BigInt")]
+    [TestCase("({x: {value: 5n, other: {deep: 1}}})", typeof(InvalidDataException), "TypeError: Do not know how to serialize a BigInt")]
+    [TestCase("({value: -123456789012345678901234567890n})", typeof(InvalidDataException), "TypeError: Do not know how to serialize a BigInt")]
     public void Javascript_result_rendering_keeps_its_failures(string expression, Type exception, string message)
     {
         using GethLikeJavaScriptTxTracer tracer = CreateResultTracer("return " + expression + ";", capture: false);
 
-        Assert.That(() => tracer.BuildResult(), Throws.TypeOf(exception).With.Message.StartWith(message));
+        Assert.That(() => tracer.BuildResult(), Throws.TypeOf(exception).With.Message.EqualTo(message));
     }
 
     private static IEnumerable<TestCaseData> ScalarNumberHandlingCases()
@@ -2682,26 +3154,28 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     }, TimeSpan.FromSeconds(5));
 
     [Test]
-    public void Javascript_trace_timeout_starts_after_setup_and_interrupts_a_busy_result([Values] bool busyResult)
+    public void Javascript_trace_timeout_interrupts_setup_or_result([Values] bool busyResult)
     {
         using Engine engine = new(Shanghai.Instance);
         string script = busyResult
             ? "{fault: function() {}, result: function() { var end = Date.now() + 5000; while (Date.now() < end) {} throw new Error('escape'); }}"
             : "{fault: function() {}, result: function() { return 7; }, setup: function() { var end = Date.now() + 750; while (Date.now() < end) {} }}";
-        using GethLikeJavaScriptTxTracer tracer = new(engine, new Db(TestState), new Context(),
-            GethTraceOptions.Default with { Tracer = script, Timeout = TimeSpan.FromMilliseconds(250) });
+        GethTraceOptions options = GethTraceOptions.Default with { Tracer = script, Timeout = TimeSpan.FromMilliseconds(250) };
 
         Stopwatch elapsed = Stopwatch.StartNew();
         if (busyResult)
         {
+            using GethLikeJavaScriptTxTracer tracer = new(engine, new Db(TestState), new Context(), options);
             Assert.That(() => tracer.BuildResult(), Throws.TypeOf<GethTraceDeadlineException>().With.Message.EqualTo("execution timeout"));
-            Assert.That(elapsed.Elapsed, Is.LessThan(TimeSpan.FromSeconds(3)));
         }
         else
         {
-            using GethLikeTxTrace trace = tracer.BuildResult();
-            Assert.That(JsonSerializer.Serialize(trace, EthereumJsonSerializer.JsonOptions), Is.EqualTo("7"));
+            Assert.That(() =>
+            {
+                using GethLikeJavaScriptTxTracer tracer = new(engine, new Db(TestState), new Context(), options);
+            }, Throws.TypeOf<GethTraceDeadlineException>().With.Message.EqualTo("execution timeout"));
         }
+        Assert.That(elapsed.Elapsed, Is.LessThan(TimeSpan.FromSeconds(3)));
     }
 
     [TestCase(2, true)]
@@ -3054,14 +3528,15 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     // outcomes fails the test.
     private const string BurstingTracer = @"{
                     hoard: [],
-                    step: function(log, db) { for (var i = 0; i < 40; i++) this.hoard.push(new Array(30000000).fill(i + 0.5)); },
+                    step: function(log, db) { for (var i = 0; i < 1200; i++) this.hoard.push(new Array(1000000).fill(i + 0.5)); },
                     fault: function(log, db) { },
                     result: function(ctx, db) { return this.hoard.length; }
                 }";
 
     // Keeps 120 MB of arrays alive (about 116 MiB of heap after a collection) and leaves 16 MB of garbage per step,
     // so the heap is over the 128 MiB soft limit when the next step starts and back under it after the collection
-    // that enforces the limit.
+    // that enforces the limit. Each 1 MB array of garbage is unreferenced once it is filled, so a heap sample
+    // during the step also gets back under the limit.
     private const string HoveringTracer = @"{
                     live: null,
                     steps: 0,
@@ -3071,7 +3546,7 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
                             this.live = [];
                             for (var i = 0; i < 15; i++) this.live.push(new Array(1000000).fill(i + 0.5));
                         }
-                        var garbage = new Array(2000000).fill(1.5);
+                        for (var j = 0; j < 16; j++) new Array(125000).fill(1.5);
                     },
                     fault: function(log, db) { },
                     result: function(ctx, db) { return this.steps; }
@@ -3776,6 +4251,34 @@ public class GethLikeJavaScriptCallTracerTests : VirtualMachineTestsBase
         string result = RunTrace(block, transaction, tracer, out GethLikeTxTrace native);
         using (native)
             Assert.That(result, Is.EqualTo("[1025,1025,0,[[0,\"max call depth exceeded\"]],1]"));
+    }
+
+    [Test]
+    public void Rejected_call_keeps_caller_views_for_post_step()
+    {
+        byte[] code = Prepare.EvmCode.PushData(42).PushData(0).Op(Instruction.MSTORE)
+            .PushData(0).PushData(0).PushData(0).PushData(0).PushData(1_000.Ether)
+            .PushData(TestItem.AddressC).PushData(50_000).Op(Instruction.CALL).Op(Instruction.STOP).Done;
+        (Block block, Transaction transaction) = PrepareTx((2UL, 0), 100_000, code);
+        const string tracer = """
+            {
+                rejected: false,
+                views: null,
+                step: function() {},
+                fault: function() {},
+                enter: function() {},
+                exit: function(frame) { if (frame.getError()) this.rejected = true; },
+                postStep: function(log) {
+                    if (log.op.toString() === 'CALL')
+                        this.views = [log.stack.length(), log.memory.length(), log.memory.getUint(0).toString()];
+                },
+                result: function() { return [this.rejected, this.views]; }
+            }
+            """;
+
+        string result = RunTrace(block, transaction, tracer, out GethLikeTxTrace native);
+        using (native)
+            Assert.That(result, Is.EqualTo("[true,[7,32,\"42\"]]"));
     }
 
     private const string ErrorTracer = """

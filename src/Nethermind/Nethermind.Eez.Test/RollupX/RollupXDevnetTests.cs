@@ -181,7 +181,8 @@ public class RollupXDevnetTests
         {
             PrivateKey key = new(_config.PosterKey);
             PostingSettings settings = new(chainId, _config.Registry, RollupId, key.Address, 1_000_000_000, PostBatchGas.Needed(batch, batch.ProofSystems.Length), true);
-            return new(new L1PostingApi(_l1, _builder, _serializer), new EezL1Api(_l1), new Signer(chainId, key, LimboLogs.Instance), settings, LimboLogs.Instance);
+            return new(new L1PostingApi(_l1, _builder, _serializer), new EezL1Api(_l1), new Signer(chainId, key, LimboLogs.Instance),
+                settings, LimboLogs.Instance, Timestamper.Default, new RollupTiming(12_000, 2_000, 2_000, 800));
         }
 
         private async Task<BlockHeader> NextL1Head()

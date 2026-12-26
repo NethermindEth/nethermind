@@ -670,7 +670,7 @@ public class SessionTests
         session.InitiateDisconnect(DisconnectReason.Other);
 
         session.ReceiveMessage(new Packet("p2p", 3, []));
-        p2p.DidNotReceive().HandleMessage(Arg.Is<Packet>(static p => p.Protocol == "p2p" && p.PacketType == 3));
+        p2p.DidNotReceive().HandleMessage(Arg.Is<ZeroPacket>(static p => p.Protocol == "p2p" && p.PacketType == 3));
     }
 
     [Test]
@@ -732,20 +732,57 @@ public class SessionTests
 
         byte[] data = new byte[10];
         session.ReceiveMessage(new Packet("---", 3, data));
-        p2p.Received().HandleMessage(Arg.Is<Packet>(static p => p.Protocol == "p2p" && p.PacketType == 3));
+        p2p.Received().HandleMessage(Arg.Is<ZeroPacket>(static p => p.Protocol == "p2p" && p.PacketType == 3));
 
         session.ReceiveMessage(new Packet("---", 11, data));
-        aaa.Received().HandleMessage(Arg.Is<Packet>(static p => p.Protocol == "aaa" && p.PacketType == 1));
+        aaa.Received().HandleMessage(Arg.Is<ZeroPacket>(static p => p.Protocol == "aaa" && p.PacketType == 1));
 
         session.ReceiveMessage(new Packet("---", 21, data));
-        bbb.Received().HandleMessage(Arg.Is<Packet>(static p => p.Protocol == "bbb" && p.PacketType == 1));
+        bbb.Received().HandleMessage(Arg.Is<ZeroPacket>(static p => p.Protocol == "bbb" && p.PacketType == 1));
 
         session.ReceiveMessage(new Packet("---", 25, data));
-        ccc.Received().HandleMessage(Arg.Is<Packet>(static p => p.Protocol == "ccc" && p.PacketType == 0));
+        ccc.Received().HandleMessage(Arg.Is<ZeroPacket>(static p => p.Protocol == "ccc" && p.PacketType == 0));
 
         session.ReceiveMessage(new Packet("---", 100, data));
 
         Assert.That(session.BytesReceived, Is.EqualTo(data.Length * 5));
+    }
+
+    [TestCase(0, "p2p", 0)]
+    [TestCase(9, "p2p", 9)]
+    [TestCase(10, "aaa", 0)]
+    [TestCase(19, "aaa", 9)]
+    [TestCase(20, "bbb", 0)]
+    [TestCase(24, "bbb", 4)]
+    [TestCase(25, "ccc", 0)]
+    [TestCase(26, null, 0)]
+    [TestCase(255, null, 0)]
+    public void Receive_message_enforces_negotiated_id_space(int code, string? protocol, int messageId)
+    {
+        Session session = new(30312, new Node(TestItem.PublicKeyA, "127.0.0.1", 8545), _connection, NullDisconnectsAnalyzer.Instance, LimboLogs.Instance);
+        session.Handshake(TestItem.PublicKeyA);
+        session.Init(5, _packetSender);
+        IProtocolHandler[] handlers = [BuildHandler("p2p", 10), BuildHandler("aaa", 10), BuildHandler("bbb", 5), BuildHandler("ccc", 1)];
+        foreach (IProtocolHandler handler in handlers) session.AddProtocolHandler(handler);
+        int received = 0;
+        session.MsgReceived += (_, _) => received++;
+        DisconnectReason? reason = null;
+        session.Disconnected += (_, args) => reason = args.DisconnectReason;
+
+        session.ReceiveMessage(new Packet("---", code, new byte[10]));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(session.IsClosing, Is.EqualTo(protocol is null));
+            Assert.That(reason, Is.EqualTo(protocol is null ? DisconnectReason.BreachOfProtocol : (DisconnectReason?)null));
+            Assert.That(received, Is.EqualTo(protocol is null ? 0 : 1));
+            foreach (IProtocolHandler handler in handlers)
+            {
+                handler.Received(handler.ProtocolCode == protocol ? 1 : 0)
+                    .HandleMessage(Arg.Is<ZeroPacket>(p => p.Protocol == protocol && p.PacketType == messageId));
+                if (protocol is null) handler.DidNotReceive().HandleMessage(Arg.Any<ZeroPacket>());
+            }
+        }
     }
 
     [TestCase(0x03, true, true)]
@@ -765,6 +802,7 @@ public class SessionTests
         {
             Assert.That(session.TryRejectMessage(packetType, 100), Is.EqualTo(expected));
             Assert.That(session.BytesReceived, Is.EqualTo(expected ? 100 : 0), "A rejected message never reaches ReceiveMessage, so it is counted when rejected.");
+            Assert.That(session.IsClosing, Is.EqualTo(packetType >= 0x21), "An id outside the negotiated protocols closes the session.");
             if (packetType < 0x10) p2p.Received(1).TryRejectMessage(packetType, 100);
             else p2p.DidNotReceiveWithAnyArgs().TryRejectMessage(default, default);
         }

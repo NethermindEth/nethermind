@@ -48,7 +48,7 @@ public class MessageDecodingCompatibilityTests
     public static IEnumerable<Sample> Samples()
     {
         // The handlers read the base p2p messages from a byte array, which never checked for unread bytes.
-        yield return Sample.Of(static () => new HelloMessage { Capabilities = new ArrayPoolList<Capability>(1) { new(Protocol.Eth, 68) }, NodeId = TestItem.PublicKeyA }, acceptsTrailingByte: true);
+        yield return Sample.Of(static () => new HelloMessage { ClientId = string.Empty, Capabilities = new ArrayPoolList<Capability>(1) { new(Protocol.Eth, 68) }, NodeId = TestItem.PublicKeyA }, acceptsTrailingByte: true);
         yield return Sample.Of(static () => new AddCapabilityMessage(new Capability(Protocol.Eth, 68)), acceptsTrailingByte: true);
         yield return Sample.Of(static () => new DisconnectMessage(EthDisconnectReason.TooManyPeers), acceptsTrailingByte: true);
         yield return Sample.Of(static () => PingMessage.Instance, acceptsTrailingByte: true);
@@ -155,8 +155,8 @@ public class MessageDecodingCompatibilityTests
         yield return new TestCaseData(getBlockBodies66, "c0", false).SetName("eth66 missing request id");
         yield return new TestCaseData(getBlockBodies66, "c301c000", false).SetName("eth66 unread byte inside the list");
         yield return new TestCaseData(getBlockBodies66, "c201c000", false).SetName("eth66 byte after the list");
-        yield return new TestCaseData(receipts66, "c101", true).SetName("eth66 receipts without a message");
-        yield return new TestCaseData(receipts63, "", true).SetName("eth63 empty receipts");
+        yield return new TestCaseData(receipts66, "c101", false).SetName("eth66 receipts without a message");
+        yield return new TestCaseData(receipts63, "", false).SetName("eth63 empty receipts");
         yield return new TestCaseData(receipts63, "c0", true).SetName("eth63 empty receipts list");
         yield return new TestCaseData(receipts63, "c000", false).SetName("eth63 empty receipts list with a trailing byte");
         yield return new TestCaseData(blockBodies62, "c0c0", false).SetName("eth62 bodies counted past their list");

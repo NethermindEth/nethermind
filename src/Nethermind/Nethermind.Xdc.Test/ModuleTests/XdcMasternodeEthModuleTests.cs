@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Text.Json;
@@ -75,7 +76,11 @@ public class XdcMasternodeEthModuleTests
         _spec.MergeSignRange = MergeSignRange;
         _specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(_spec);
 
-        _module = new XdcMasternodeEthModule(
+        _module = CreateModule(new MasternodeRpcEpochs());
+    }
+
+    private XdcMasternodeEthModule CreateModule(IMasternodeRpcEpochs rpcEpochs) =>
+        new(
             _blockTree,
             _specProvider,
             _epochSwitchManager,
@@ -83,22 +88,23 @@ public class XdcMasternodeEthModuleTests
             _votingContract,
             _mintedRecordContract,
             _rewardsStore,
-            _txProcessingEnvFactory);
-    }
+            _txProcessingEnvFactory,
+            rpcEpochs);
 
     [Test]
-    public void eth_getBlockSignersByNumber_collects_masternodes_that_signed_the_representative_block()
+    public void eth_getBlockSignersByNumber_collects_masternodes_that_signed_the_representative_block_in_masternode_order()
     {
         // Block 800 is represented by block 810, the next multiple of MergeSignRange.
         XdcBlockHeader queried = AddCanonicalHeader(800);
         XdcBlockHeader signed = AddCanonicalHeader(810);
         SetHead();
         SetMasternodes(signed, TestItem.AddressA, TestItem.AddressB, TestItem.AddressC);
-        AddSigningBlock(811, signed.Hash!, TestItem.AddressA, TestItem.AddressC);
+        AddSigningBlock(811, signed.Hash!, TestItem.AddressC);
+        AddSigningBlock(812, signed.Hash!, TestItem.AddressA);
 
         ResultWrapper<Address[]> result = _module.eth_getBlockSignersByNumber(new BlockParameter(queried.Number));
 
-        Assert.That(result.Data, Is.EquivalentTo(new[] { TestItem.AddressA, TestItem.AddressC }));
+        Assert.That(result.Data, Is.EqualTo(new[] { TestItem.AddressA, TestItem.AddressC }));
     }
 
     [Test]
@@ -267,6 +273,42 @@ public class XdcMasternodeEthModuleTests
     }
 
     [Test]
+    public void eth_getCandidates_fails_for_a_roundless_head_at_a_switch_block_after_genesis()
+    {
+        _spec.SwitchBlock = CheckpointNumber;
+        XdcBlockHeader switchBlock = Build.A.XdcBlockHeader()
+            .WithNumber(CheckpointNumber)
+            .WithHash(Keccak.Compute($"block-{CheckpointNumber}"))
+            .TestObject;
+        _blockTree.Head.Returns(new Block(switchBlock));
+
+        ResultWrapper<XdcCandidatesResult> result = _module.eth_getCandidates();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result.ResultType, Is.EqualTo(ResultType.Failure));
+            Assert.That(result.Result.Error, Does.Contain("consensus data"));
+        }
+    }
+
+    /// <remarks>
+    /// XDPoSChain also counts the penalties of the preceding checkpoints, while XDC-Subnet reads only the resolved one.
+    /// </remarks>
+    [TestCase(false, "SLASHED", TestName = "Mainnet counts a penalty from the previous checkpoint")]
+    [TestCase(true, "PROPOSED", TestName = "Subnet ignores a penalty from the previous checkpoint")]
+    public void eth_getCandidates_counts_earlier_checkpoint_penalties_only_off_subnets(bool isSubnet, string expectedStatus)
+    {
+        XdcBlockHeader head = SetUpCheckpoint(masternodes: [TestItem.AddressA], penalties: []);
+        AddCheckpoint(CurrentEpoch - 1, 0, 0, penalties: [TestItem.AddressC]);
+        SetCandidates(head, (TestItem.AddressA, 300), (TestItem.AddressB, 200), (TestItem.AddressC, 100));
+
+        XdcMasternodeEthModule module = isSubnet ? CreateModule(new SubnetMasternodeRpcEpochs()) : _module;
+        ResultWrapper<XdcCandidatesResult> result = module.eth_getCandidates();
+
+        Assert.That(result.Data.Candidates![TestItem.AddressC.ToString()].Status, Is.EqualTo(expectedStatus));
+    }
+
+    [Test]
     public void eth_getCandidates_fails_for_an_epoch_before_the_v2_switch()
     {
         SetUpCheckpoint(masternodes: [TestItem.AddressA], penalties: []);
@@ -280,6 +322,87 @@ public class XdcMasternodeEthModuleTests
             Assert.That(result.Result.Error, Does.Contain("V1 epoch"));
         }
     }
+
+    /// <remarks>
+    /// The head's round runs ahead of its block number, as after a timeout. Subnets number epochs by block, and an
+    /// explicit epoch <c>N</c> reads the checkpoint at block <c>(N - 1) * EpochLength</c>, as in XDC-Subnet.
+    /// </remarks>
+    [TestCase(1000ul, null, 2L, 900ul, TestName = "Subnet latest epoch inside an epoch rounds up and reads the checkpoint below the head")]
+    [TestCase(1800ul, null, 2L, 1800ul, TestName = "Subnet latest epoch on a checkpoint reads that checkpoint")]
+    [TestCase(2000ul, 3ul, 3L, 1800ul, TestName = "Subnet explicit epoch reads the checkpoint one epoch back")]
+    [TestCase(2000ul, 2ul, 2L, 900ul, TestName = "Subnet explicit epoch 2 reads the first checkpoint after genesis")]
+    [TestCase(2000ul, 1ul, 1L, 0ul, TestName = "Subnet explicit epoch 1 reads genesis")]
+    [TestCase(2000ul, 0ul, 0L, 0ul, TestName = "Subnet explicit epoch 0 reads genesis")]
+    public void eth_getCandidates_on_a_subnet_resolves_epochs_by_block_when_the_round_runs_ahead(
+        ulong headNumber, ulong? requestedEpoch, long expectedEpoch, ulong expectedCheckpoint)
+    {
+        SetHead(headNumber, round: headNumber + 3 * EpochLength);
+        for (ulong number = 0; number <= headNumber; number += EpochLength)
+        {
+            AddCheckpoint(number / EpochLength, number, 0, masternodes: [MasternodeOfCheckpoint(number)]);
+        }
+
+        _votingContract.GetCandidates(_transactionProcessor, Arg.Any<BlockHeader>()).Returns([TestItem.AddressF]);
+
+        XdcMasternodeEthModule module = CreateModule(new SubnetMasternodeRpcEpochs());
+        ResultWrapper<XdcCandidatesResult> result = module.eth_getCandidates(
+            requestedEpoch is null ? null : ParseEpoch(requestedEpoch.Value.ToString()));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Data.Epoch, Is.EqualTo(expectedEpoch));
+            Assert.That(result.Data.Candidates, Does.ContainKey(MasternodeOfCheckpoint(expectedCheckpoint).ToString()));
+        }
+    }
+
+    /// <remarks>
+    /// A subnet genesis carries neither consensus data nor validators, so it names no masternodes. The reference
+    /// then reports the epoch unclassified but still gives a candidate's proposed status and stake.
+    /// </remarks>
+    [TestCase(0ul, null, 0L, TestName = "Subnet latest epoch with the head still at a roundless genesis")]
+    [TestCase(1000ul, 1ul, 1L, TestName = "Subnet explicit epoch 1 reads a genesis without masternodes")]
+    public void eth_getCandidateStatus_on_a_subnet_reports_the_stake_at_a_genesis_without_masternodes(
+        ulong headNumber, ulong? requestedEpoch, long expectedEpoch)
+    {
+        XdcBlockHeader genesis = Build.A.XdcBlockHeader()
+            .WithNumber(0)
+            .WithHash(Keccak.Compute("block-0"))
+            .WithValidators(Array.Empty<Address>())
+            .TestObject;
+        _blockTree.FindHeader(genesis.Hash!, 0).Returns(genesis);
+        _epochSwitchManager.GetBlockByEpochNumber(0).Returns(new BlockRoundInfo(genesis.Hash!, 0, 0));
+        if (headNumber == 0)
+        {
+            _blockTree.Head.Returns(new Block(genesis));
+        }
+        else
+        {
+            SetHead(headNumber, round: headNumber + 3 * EpochLength);
+        }
+
+        _votingContract.GetCandidates(_transactionProcessor, Arg.Any<BlockHeader>()).Returns([TestItem.AddressA]);
+        _votingContract.GetCandidateStake(_transactionProcessor, Arg.Any<BlockHeader>(), TestItem.AddressA).Returns((UInt256)300);
+
+        XdcMasternodeEthModule module = CreateModule(new SubnetMasternodeRpcEpochs());
+        XdcEpochParameter? epoch = requestedEpoch is null ? null : ParseEpoch(requestedEpoch.Value.ToString());
+        ResultWrapper<XdcCandidateStatusResult> status = module.eth_getCandidateStatus(TestItem.AddressA, epoch);
+        ResultWrapper<XdcCandidatesResult> candidates = module.eth_getCandidates(epoch);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(status.Result.ResultType, Is.EqualTo(ResultType.Success));
+            Assert.That(status.Data.Epoch, Is.EqualTo(expectedEpoch));
+            Assert.That(status.Data.Success, Is.False);
+            Assert.That(status.Data.Status, Is.EqualTo("PROPOSED"));
+            Assert.That(status.Data.Capacity, Is.EqualTo(new BigInteger(300)));
+            Assert.That(candidates.Result.ResultType, Is.EqualTo(ResultType.Success));
+            Assert.That(candidates.Data.Epoch, Is.EqualTo(expectedEpoch));
+            Assert.That(candidates.Data.Success, Is.False);
+            Assert.That(candidates.Data.Candidates, Is.Null);
+        }
+    }
+
+    private static Address MasternodeOfCheckpoint(ulong number) => Address.FromNumber((UInt256)(number + 1));
 
     [TestCaseSource(nameof(CandidateStatusCases))]
     public (string Status, BigInteger Capacity) eth_getCandidateStatus_reports_the_status_of_one_address(Address coinbase)
@@ -362,6 +485,17 @@ public class XdcMasternodeEthModuleTests
         SetCandidates(rewarded, (TestItem.AddressA, (UInt256)StakeForOnePercentRoi * Unit.Ether));
 
         ResultWrapper<double> result = _module.eth_getStakerROI();
+
+        Assert.That(result.Data, Is.EqualTo(1.0).Within(1e-9));
+    }
+
+    [Test]
+    public void eth_getStakerROI_on_a_subnet_reads_checkpoints_by_block_when_the_round_runs_ahead()
+    {
+        XdcBlockHeader rewarded = SetUpEpochTimeline(headRound: RoiHeadNumber + 3 * EpochLength);
+        SetCandidates(rewarded, (TestItem.AddressA, (UInt256)StakeForOnePercentRoi * Unit.Ether));
+
+        ResultWrapper<double> result = CreateModule(new SubnetMasternodeRpcEpochs()).eth_getStakerROI();
 
         Assert.That(result.Data, Is.EqualTo(1.0).Within(1e-9));
     }
@@ -485,13 +619,13 @@ public class XdcMasternodeEthModuleTests
         _mintedRecordContract.TryGetOnsetEpoch(_worldState, out Arg.Any<UInt256>())
             .Returns(x => { x[1] = (UInt256)onsetEpoch; return true; });
 
-    private XdcBlockHeader AddCanonicalHeader(ulong number, ulong timestamp = 0)
+    private XdcBlockHeader AddCanonicalHeader(ulong number, ulong timestamp = 0, ulong? round = null)
     {
         XdcBlockHeader header = Build.A.XdcBlockHeader()
             .WithNumber(number)
             .WithTimestamp(timestamp)
             .WithHash(Keccak.Compute($"block-{number}"))
-            .WithExtraConsensusData(new ExtraFieldsV2(number, null!))
+            .WithExtraConsensusData(new ExtraFieldsV2(round ?? number, null!))
             .TestObject;
         _blockTree.FindHeader(number).Returns(header);
         _blockTree.FindHeader(header.Hash!).Returns(header);
@@ -501,9 +635,9 @@ public class XdcMasternodeEthModuleTests
         return header;
     }
 
-    private void SetHead(ulong number = HeadNumber)
+    private void SetHead(ulong number = HeadNumber, ulong? round = null)
     {
-        Block head = new(AddCanonicalHeader(number));
+        Block head = new(AddCanonicalHeader(number, round: round));
         _blockTree.Head.Returns(head);
     }
 
@@ -557,9 +691,9 @@ public class XdcMasternodeEthModuleTests
 
     /// <summary>Lays out the two most recent epoch checkpoints <see cref="EpochDuration"/> apart.</summary>
     /// <returns>The checkpoint of the last settled epoch, which is where the reference reads staked totals.</returns>
-    private XdcBlockHeader SetUpEpochTimeline()
+    private XdcBlockHeader SetUpEpochTimeline(ulong? headRound = null)
     {
-        SetHead(RoiHeadNumber);
+        SetHead(RoiHeadNumber, headRound);
         AddCheckpoint(RoiCurrentEpoch, 1800, 2 * EpochDuration);
         return AddCheckpoint(RoiCurrentEpoch - 1, 900, EpochDuration);
     }

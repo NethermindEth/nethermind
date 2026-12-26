@@ -66,6 +66,28 @@ namespace Nethermind.TxPool.Test
         public void should_add_and_fetch_receipt_from_persistent_storage_with_eip_658()
             => TestAddAndGetReceipt(_persistentStorage, clearSender: false);
 
+        [Test]
+        public void In_memory_storage_indexes_and_removes_receipts_of_block_without_cached_hashes()
+        {
+            Transaction transaction = GetSignedTransaction();
+            Block block = GetBlock(transaction);
+            TxReceipt receipt = GetReceipt(transaction, block);
+            Hash256 blockHash = block.Hash;
+            Hash256 transactionHash = transaction.Hash;
+            block.Header.Hash = null;
+            transaction.Hash = null;
+
+            _inMemoryStorage.Insert(block, receipt);
+            Assert.That(_inMemoryStorage.FindBlockHash(transactionHash), Is.EqualTo(blockHash));
+
+            _inMemoryStorage.RemoveReceipts(block);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_inMemoryStorage.FindBlockHash(transactionHash), Is.Null);
+                Assert.That(_inMemoryStorage.Get(blockHash), Is.Empty);
+            }
+        }
+
         [TestCase(true, TestName = "should_not_throw_if_receiptFinder_asked_for_not_existing_receipts_by_block")]
         [TestCase(false, TestName = "should_not_throw_if_receiptFinder_asked_for_not_existing_receipts_by_hash")]
         public void should_not_throw_if_receiptFinder_asked_for_not_existing_receipts(bool byBlock)

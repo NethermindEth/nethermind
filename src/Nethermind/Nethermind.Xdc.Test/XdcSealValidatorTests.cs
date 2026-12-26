@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
@@ -47,17 +48,43 @@ internal class XdcSealValidatorTests
         Assert.That(() => validator.ValidateSeal(header), Throws.InstanceOf<ArgumentException>());
     }
 
+    [TestCase(9UL, (byte)2, true)]
+    [TestCase(10UL, (byte)0, true)]
+    [TestCase(10UL, (byte)1, true)]
+    [TestCase(10UL, (byte)2, false)]
+    public void should_validate_seal_encoding_from_activation(ulong number, byte recoveryByte, bool expected)
+    {
+        XdcSealValidator validator = new(
+            Substitute.For<IMasternodesCalculator>(),
+            Substitute.For<IEpochSwitchManager>(),
+            Substitute.For<ISpecProvider>(),
+            new XdcChainSpecEngineParameters { CanonicalSealTransition = 10 });
+        XdcBlockHeader header = Build.A.XdcBlockHeader().TestObject;
+        header.Number = number;
+        header.Author = header.Beneficiary = TestItem.AddressA;
+        byte[] signature = new byte[Signature.Size];
+        signature[^1] = recoveryByte;
+        header.Validator = signature;
+
+        Assert.That(validator.ValidateSeal(header), Is.EqualTo(expected));
+    }
+
     [Test]
-    public void ValidateSeal_ValidSeal_ReturnsTrue()
+    public void ValidateSeal_ValidSeal_ReturnsTrue([Values] bool highS)
     {
         EthereumEcdsa ecdsa = new(0);
         XdcSealValidator validator = new(Substitute.For<IMasternodesCalculator>(), Substitute.For<IEpochSwitchManager>(), Substitute.For<ISpecProvider>());
         XdcBlockHeader header = Build.A.XdcBlockHeader()
         .TestObject;
         header.Beneficiary = TestItem.AddressA;
-        header.Validator = ecdsa.Sign(TestItem.PrivateKeyA, header).BytesWithRecovery;
+        Signature seal = ecdsa.Sign(TestItem.PrivateKeyA, header);
+        header.Validator = (highS ? XdcTestHelper.CreateMalleableSignature(seal) : seal).BytesWithRecovery;
 
-        Assert.That(validator.ValidateSeal(header), Is.True);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(validator.ValidateSeal(header), Is.True);
+            Assert.That(header.Author, Is.EqualTo(TestItem.AddressA));
+        }
     }
 
     public static IEnumerable<TestCaseData> InvalidSignatureCases()
@@ -93,10 +120,10 @@ internal class XdcSealValidatorTests
 
         header = Build.A.XdcBlockHeader().TestObject;
         header.Beneficiary = TestItem.AddressA;
-        Signature canonicalSig = new EthereumEcdsa(0).Sign(TestItem.PrivateKeyA, header);
-        byte[] malleableSig = XdcTestHelper.CreateMalleableSignature(canonicalSig).BytesWithRecovery;
-        yield return new TestCaseData(header, malleableSig)
-            .SetName("MalleableHighS");
+        byte[] foldedRecoveryIdSig = new EthereumEcdsa(0).Sign(TestItem.PrivateKeyA, header).BytesWithRecovery;
+        foldedRecoveryIdSig[64] += 2;
+        yield return new TestCaseData(header, foldedRecoveryIdSig)
+            .SetName("RecoveryIdAboveOne");
     }
 
     [TestCaseSource(nameof(InvalidSignatureCases))]
@@ -246,6 +273,34 @@ internal class XdcSealValidatorTests
         XdcSealValidator validator = new(masternodesCalculator, epochSwitchManager, specProvider);
 
         Assert.That(validator.ValidateParams(parent, header), Is.EqualTo(expected));
+    }
+
+    // Snapshots exist only once their gap block is processed, so forward sync must defer such a header, not reject it.
+    [Test]
+    public void ValidateParams_SnapshotOrEpochInfoMissing_ThrowsNotReady([Values] bool isEpochSwitch)
+    {
+        XdcBlockHeader parent = Build.A.XdcBlockHeader().TestObject;
+        XdcBlockHeaderBuilder headerBuilder = Build.A.XdcBlockHeader()
+            .WithExtraFieldsV2(new ExtraFieldsV2(901, new QuorumCertificate(new BlockRoundInfo(Hash256.Zero, 900, 1), [], 1)))
+            .WithValidators(Array.Empty<byte>());
+        headerBuilder.WithParent(parent);
+        XdcBlockHeader header = headerBuilder.TestObject;
+
+        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
+        IXdcReleaseSpec releaseSpec = Substitute.For<IXdcReleaseSpec>();
+        releaseSpec.EpochLength.Returns(900UL);
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(releaseSpec);
+
+        IMasternodesCalculator masternodesCalculator = Substitute.For<IMasternodesCalculator>();
+        masternodesCalculator.CalculateNextEpochMasternodes(Arg.Any<ulong>(), Arg.Any<Hash256>(), Arg.Any<IXdcReleaseSpec>())
+            .Returns(((Address[], Address[])?)null);
+        IEpochSwitchManager epochSwitchManager = Substitute.For<IEpochSwitchManager>();
+        epochSwitchManager.IsEpochSwitchAtBlock(Arg.Any<XdcBlockHeader>()).Returns(isEpochSwitch);
+        epochSwitchManager.GetEpochSwitchInfo(Arg.Any<XdcBlockHeader>()).Returns((EpochSwitchInfo?)null);
+
+        XdcSealValidator validator = new(masternodesCalculator, epochSwitchManager, specProvider);
+
+        Assert.That(() => validator.ValidateParams(parent, header, out _), Throws.TypeOf<BlockTreeNotReadyException>());
     }
 
     private static QuorumCertificate CreateQc(BlockRoundInfo roundInfo, PrivateKey[] keys, ulong gapNumber)

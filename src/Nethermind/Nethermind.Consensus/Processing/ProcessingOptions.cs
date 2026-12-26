@@ -62,6 +62,12 @@ namespace Nethermind.Consensus.Processing
         ForceSequentialBlockAccessList = 1 << 9,
 
         /// <summary>
+        /// Run a synthetic call on the selected block's post-state. Skip pre-block system calls
+        /// whose effects are already present in that state.
+        /// </summary>
+        UseBlockAsBase = 1 << 10,
+
+        /// <summary>
         /// Processing options for engine_NewPayload
         /// </summary>
         EthereumMerge = MarkAsProcessed | DoNotUpdateHead | IgnoreParentNotOnMainChain

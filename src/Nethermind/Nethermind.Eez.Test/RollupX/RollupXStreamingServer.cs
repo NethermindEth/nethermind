@@ -61,7 +61,7 @@ internal sealed class RollupXStreamingServer : IAsyncDisposable
         string l1Path = Path.Combine(_directory.Path, "l1.json");
         File.WriteAllText(chainPath, genesis.RootElement.GetRawText());
         File.WriteAllText(l1Path, l1Genesis.RootElement.GetRawText());
-        (ISpecProvider specs, EezChainRules rules, NativeGenesisSnapshot? loaded) = ChainConfigLoader.LoadProfile(chainPath);
+        (ISpecProvider specs, EezChainRules rules, NativeGenesisSnapshot? loaded, _) = ChainConfigLoader.LoadProfile(chainPath);
         EezSettlementContext context = new(identity.RootElement.GetProperty("rollup_id").GetUInt64(), specs.ChainId,
             new Address(identity.RootElement.GetProperty("proof_system").GetString()!),
             new ValueHash256(identity.RootElement.GetProperty("vkey").GetString()!), rules.Schedule!.BlockIntervalSeconds);

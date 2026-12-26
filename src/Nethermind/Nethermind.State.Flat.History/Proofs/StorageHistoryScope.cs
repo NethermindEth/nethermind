@@ -37,7 +37,7 @@ internal sealed class StorageHistoryScope(
 
     public override bool HasCommitmentRows(int depth) => Policy.StorageTrieHasRows(_trieDepth) && depth <= Policy.StorageCheckpointDepth;
 
-    public override bool MayHaveExactRows(int depth) => Policy.StorageTrieHasExactRows(_trieDepth) && depth <= Policy.StorageExactDepth;
+    public override bool MayHaveExactRows(int depth) => Policy.StorageTier(depth, _trieDepth) == CommitmentTier.PerChange;
 
     public override int WriteCommitmentPrefix(Span<byte> destination, in TreePath path, bool exact) =>
         CommitmentKeyLayout.WriteScopedPathPrefix(destination, _identity, path, exact);

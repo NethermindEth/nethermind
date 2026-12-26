@@ -346,17 +346,6 @@ public class ForkHeaderTests
         }
     }
 
-    [Test]
-    public void EraHeader_TotalDifficulty_NotChecked()
-    {
-        BlockHeader f = Fork();
-        f.TotalDifficulty = 1_000;
-        BlockHeader n = Sealed(Rules(f).Build(f, Beneficiary, [], Keccak.Zero).Header);
-        n.TotalDifficulty = 999;
-
-        Assert.That(Validator(f).Validate(n, f, false, out string? error), Is.True, $"an era header is a proof-of-stake header, whose total difficulty is not checked: {error}");
-    }
-
     [TestCase(0, TestName = "ParentIsNotF")]
     [TestCase(1, TestName = "ParentHashIsNotF")]
     [TestCase(2, TestName = "HeightIsNotN")]

@@ -46,7 +46,7 @@ internal class XdcBlockProducer(
 
     protected override BlockHeader PrepareBlockHeader(BlockHeader parent, PayloadAttributes payloadAttributes)
     {
-        if (parent is not XdcBlockHeader xdcParent)
+        if (parent is not XdcBlockHeader)
             throw new ArgumentException("Only XDC header are supported.");
 
         QuorumCertificate highestCert = xdcContext.HighestQC;
@@ -72,15 +72,14 @@ internal class XdcBlockProducer(
 
         xdcBlockHeader.Difficulty = 1;
 
-        xdcBlockHeader.TotalDifficulty = xdcParent.TotalDifficulty + 1;
-
         xdcBlockHeader.BaseFeePerGas = BaseFeeCalculator.Calculate(parent, spec);
 
         xdcBlockHeader.MixHash = Hash256.Zero;
 
         if (epochSwitchManager.IsEpochSwitchAtBlock(xdcBlockHeader))
         {
-            (Address[] masternodes, Address[] penalties) = masternodesCalculator.CalculateNextEpochMasternodes(xdcBlockHeader.Number, xdcBlockHeader.ParentHash, spec);
+            (Address[] masternodes, Address[] penalties) = masternodesCalculator.CalculateNextEpochMasternodes(xdcBlockHeader.Number, xdcBlockHeader.ParentHash, spec)
+                ?? throw new InvalidOperationException($"No snapshot found for header #{xdcBlockHeader.Number}");
             xdcBlockHeader.Validators = new byte[masternodes.Length * Address.Size];
 
             for (int i = 0; i < masternodes.Length; i++)

@@ -32,6 +32,18 @@ public interface ISnapTree<in TEntry> : IDisposable where TEntry : ISnapEntry
     bool Commit(ValueHash256 lowerBound, ValueHash256 upperBound);
 
     /// <summary>
+    /// Sets the inclusive bounds [<paramref name="cleanupStart"/>, <paramref name="cleanupEnd"/>] within which the next
+    /// <see cref="Commit"/> removes data that an earlier range left at paths the verified range shows to be empty.
+    /// </summary>
+    /// <remarks>
+    /// After stitching, for each proof branch or extension the commit persists, even one the store already holds: the paths
+    /// under the empty children of a branch, beside the key of a leaf child of a branch, and beside the key of an
+    /// extension. Without a proof, the entries rebuild the complete trie, and every path in the bounds it does not cover.
+    /// The default is a no-op, for a tree whose store keeps nothing a later range can leave stale.
+    /// </remarks>
+    void SetCleanupBounds(in ValueHash256 cleanupStart, in ValueHash256 cleanupEnd) { }
+
+    /// <summary>
     /// Converts entries to <see cref="PatriciaTree.BulkSetEntry"/>, tracks metrics,
     /// then calls <see cref="PatriciaTree.BulkSet"/> and <see cref="PatriciaTree.UpdateRootHash"/>.
     /// </summary>

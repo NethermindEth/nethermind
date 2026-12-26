@@ -19,9 +19,17 @@ parallel, each on its own runner:
 | `quorum` | both | One quorum member in the upstream quorum tests (`quorum.cs`) |
 | `embedded-*` | both | Follower started inside the upstream integration tests; RollupX also checks snap sync |
 | `contracts` | Rollup0 | Upstream contract tests |
+| `r0-split` | Rollup0 | Sequencer and both composers of the upstream sequencer-and-composers lane over mutual TLS (`split.sh`) |
+| `r0-split-mixed` | Rollup0 | Composer 2 beside the upstream sequencer and composer 1, on calldata settlement, in `run-composers.sh` |
 
 Every observation compares the complete settled prefix, raw transactions and receipts with the upstream
 node. A changed upstream boundary or a new upstream test without an observation fails the job.
+
+The Nethermind Rollup0 sequencer builds each Sync block itself and its composers do not compose cross-chain txs, have no
+fronts and do not gossip over devp2p. So `r0-split` runs only the deployment, join, restart and L1-derived follower checks
+of the upstream lane, and checks that each composer builds the block of a pure L2 tx sent to it. `r0-split-mixed` runs
+the inbound and mixed waves and ingress admission through upstream composer 1, and `verify-composers.sh` without the
+devp2p, gossip and composer 2 outbound checks; the L1-derived follower check runs against composer 2.
 
 The `conformance` job runs `Nethermind.Eez.Test` with the test vectors of the selected upstream sources.
 

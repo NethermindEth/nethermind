@@ -231,6 +231,25 @@ public class GethLikeBlockFileTracerTests : VirtualMachineTestsBase
         Assert.That(TraceFile(code, limit), Is.EqualTo(expected));
     }
 
+    [Test]
+    public void File_name_has_position_of_transaction_without_cached_hash()
+    {
+        MockFileSystem fileSystem = new();
+        fileSystem.Initialize();
+        Transaction[] transactions = [Build.A.Transaction.WithNonce(0).TestObject, Build.A.Transaction.WithNonce(1).TestObject];
+        foreach (Transaction transaction in transactions) transaction.Hash = null;
+        Block block = Build.A.Block.WithTransactions(transactions).TestObject;
+        using GethLikeBlockFileTracer tracer = new(block, GethTraceOptions.Default, fileSystem, Spec);
+        IBlockTracer blockTracer = tracer;
+        foreach (Transaction transaction in transactions)
+        {
+            blockTracer.StartNewTxTrace(transaction);
+            blockTracer.EndTxTrace();
+        }
+
+        Assert.That(tracer.FileNames.Select(fileName => fileSystem.Path.GetFileName(fileName).Split('-')[1]), Is.EqualTo(new[] { "0", "1" }));
+    }
+
     [TestCase(-1)]
     [TestCase(1)]
     public void File_limit_resets_for_each_transaction(long limit)

@@ -42,10 +42,10 @@ public interface IDebugBridge
     IReadOnlyCollection<Hash256> GetBlockIntermediateRoots(Hash256 blockHash, CancellationToken cancellationToken, GethTraceOptions? gethTraceOptions = null);
     StorageRangeVisitor GetStorageRange(Block block, int txIndex, Address address, in ValueHash256 startKey, int limit, CancellationToken cancellationToken);
     Block? GetBlock(BlockParameter param);
-    byte[] GetBlockRlp(BlockParameter param);
-    byte[] GetDbValue(string dbName, byte[] key);
-    object GetConfigValue(string category, string name);
-    ChainLevelInfo GetLevelInfo(ulong number);
+    byte[]? GetBlockRlp(BlockParameter param);
+    byte[]? GetDbValue(string dbName, byte[] key);
+    object? GetConfigValue(string category, string name);
+    ChainLevelInfo? GetLevelInfo(ulong number);
     /// <summary>Deletes chain levels from the given block number onward.</summary>
     /// <remarks>
     /// Requires paused, drained block processing and preserves historical sync progress, including when forced.

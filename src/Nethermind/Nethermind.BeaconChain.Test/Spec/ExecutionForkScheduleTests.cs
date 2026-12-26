@@ -68,7 +68,7 @@ public class ExecutionForkScheduleTests
         Assert.That(spec.ForkAtEpoch(MainnetGloasEpoch), Is.EqualTo(BeaconFork.Gloas));
         Assert.That(ForkDigest.Compute(spec, MainnetGloasEpoch - 1), Is.EqualTo(ForkDigest.Compute(BeaconChainSpec.Mainnet, MainnetGloasEpoch - 1)));
         // Same independently computed digest as the synthetic Gloas spec in GloasForkScheduleTests.
-        Assert.That(ForkDigest.Compute(spec, MainnetGloasEpoch), Is.EqualTo(Bytes.FromHexString("0xce2153ed")));
+        Assert.That(ForkDigest.Compute(spec, MainnetGloasEpoch).ToArray(), Is.EqualTo(Bytes.FromHexString("0xce2153ed")));
     }
 
     [Test]

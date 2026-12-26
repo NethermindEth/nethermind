@@ -107,9 +107,9 @@ namespace Nethermind.Network
 
         protected bool ValidateGenesisHash(ISession session, SyncPeerProtocolInitializedEventArgs syncPeerArgs)
         {
-            if (syncPeerArgs.GenesisHash != _blockTree.Genesis.Hash)
+            if (syncPeerArgs.GenesisHash != _blockTree.Genesis?.Hash)
                 return Disconnect(session, DisconnectReason.InvalidGenesis, CompatibilityValidationType.DifferentGenesis, "invalid genesis",
-                    _logger.IsTrace ? $", different genesis hash: {syncPeerArgs.GenesisHash}, our: {_blockTree.Genesis.Hash}" : "");
+                    _logger.IsTrace ? $", different genesis hash: {syncPeerArgs.GenesisHash}, our: {_blockTree.Genesis?.Hash}" : "");
             return true;
         }
 

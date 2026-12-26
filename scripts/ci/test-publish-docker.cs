@@ -76,10 +76,16 @@ try
     File.Copy(Path.Combine(root, clientProject), projectWithSpaces);
     var spaced = await Publish(projectWithSpaces.Replace('\\', '/'));
     Check(spaced.Code == 0 && spaced.Output.Contains($"DOCKER_ARG=VERSION={clientVersion}\n", StringComparison.Ordinal), "version path with spaces", spaced);
+    var versionProject = Path.Combine(temporary.FullName, "version.csproj");
+    File.WriteAllText(versionProject, "<Project><PropertyGroup><VersionPrefix>1.2.3</VersionPrefix> <!-- <VersionPrefix>9.9.9</VersionPrefix> -->" +
+        "<VersionSuffix>preview</VersionSuffix></PropertyGroup></Project>");
+    var activeVersion = await Publish(versionProject.Replace('\\', '/'));
+    Check(activeVersion.Code == 0 && activeVersion.Output.Contains("DOCKER_ARG=VERSION=1.2.3-preview\n", StringComparison.Ordinal),
+        "image labels use the active version", activeVersion);
     var invalidProject = Path.Combine(temporary.FullName, "invalid.csproj");
     foreach (var declaration in new[] { "", "1.0.0 extra", "1.0.0\nextra" })
     {
-        File.WriteAllText(invalidProject, $"<Project><VersionPrefix>{declaration}</VersionPrefix></Project>\n");
+        File.WriteAllText(invalidProject, $"<Project><PropertyGroup><VersionPrefix>{declaration}</VersionPrefix></PropertyGroup></Project>\n");
         Rejected(await Publish(invalidProject.Replace('\\', '/')), $"invalid version declaration {declaration}");
     }
     Rejected(await Publish(Path.Combine(temporary.FullName, "missing.csproj").Replace('\\', '/')), "missing version file");

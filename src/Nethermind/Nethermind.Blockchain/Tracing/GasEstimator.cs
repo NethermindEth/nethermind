@@ -19,7 +19,9 @@ namespace Nethermind.Blockchain.Tracing;
 /// <remarks>
 /// The search runs the transaction at the highest fundable gas limit first, starts the lower bound at the gas
 /// that run used, tries an optimistic guess derived from its peak gas, then bisects with a midpoint skewed to
-/// the low side until the bounds are within the allowed error ratio of the upper bound.
+/// the low side until the bounds are within the allowed error ratio of the upper bound. Before searching, the
+/// two gas limits that decide the search if the transaction needs its peak gas are run, so the search usually
+/// finds every step it takes already decided.
 /// </remarks>
 public partial class GasEstimator(ITransactionProcessor transactionProcessor, IReadOnlyStateProvider stateProvider)
 {
@@ -126,36 +128,195 @@ public partial class GasEstimator(ITransactionProcessor transactionProcessor, IR
         // EIP-150 withholds 1/64 of the gas at every call, so the peak gas plus a call stipend, scaled by 64/63,
         // is usually enough for the transaction to succeed.
         ulong optimistic = (probe.MaxUsedGas + GasCostOf.CallStipend) * 64 / 63;
+        double errorRatio = errorMargin / BasisPointsDivisor;
+
+        SearchRuns runs = new(execution, failsAtOrBelow: lo, succeedsAtOrAbove: hi, inferKnownBounds: SettlesSearchAhead);
+        if (SettlesSearchAhead)
+            SettleSearchAt(ref runs, probe.MaxUsedGas, lo, hi, optimistic, errorRatio);
+
+        SearchStep searchStep = Search(ref runs, lo, hi, optimistic, errorRatio, out ulong gasLimit, out _);
+        if (searchStep == SearchStep.Rejected)
+            return GasEstimation.Rejected(runs.RejectionError!, gasLimit);
+
+        if (SettlesSearchAhead && !runs.WasSuccessfulRun(gasLimit))
+        {
+            Run verification = execution.Run(gasLimit);
+            if (verification.Status == RunStatus.Succeeded)
+                return GasEstimation.Success(gasLimit);
+
+            // A speculative bound relies on monotonic success. If the bound does not hold for this transaction,
+            // restart the original search and execute each candidate so a gas-sensitive program is handled safely.
+            SearchRuns fallback = new(execution, failsAtOrBelow: lo, succeedsAtOrAbove: hi, inferKnownBounds: false);
+            SearchStep fallbackStep = Search(ref fallback, lo, hi, optimistic, errorRatio, out ulong fallbackGasLimit, out _);
+            return fallbackStep == SearchStep.Rejected
+                ? GasEstimation.Rejected(fallback.RejectionError!, fallbackGasLimit)
+                : GasEstimation.Success(fallbackGasLimit);
+        }
+
+        return GasEstimation.Success(gasLimit);
+    }
+
+    /// <summary>Whether the search is settled ahead from a guess of the gas needed; off, every step of it runs.</summary>
+    internal bool SettlesSearchAhead { get; init; } = true;
+
+    /// <summary>How many guesses <see cref="SettleSearchAt"/> tries before leaving the rest to the search.</summary>
+    private const int MaxSettleAttempts = 3;
+
+    /// <summary>Runs the two gas limits that decide every step of the search if the transaction needs <paramref name="guess"/>.</summary>
+    /// <remarks>
+    /// The search narrows its bounds by whether each gas limit it tries succeeds, so it takes every limit at or above
+    /// one that succeeded to succeed and every limit at or below one that failed to fail. Given the lowest gas limit
+    /// that succeeds, each step is known in advance, and the search ends between the last limit it would see fail and
+    /// the first it would see succeed. Once those two have run, every step follows from them and the search runs
+    /// nothing more; a wrong guess only adds what its runs found to what the search knows, and the next guess is
+    /// just above the highest gas limit seen to fail. Without a call, the peak gas is usually exactly what the
+    /// transaction needs, and a call adds little to it.
+    /// </remarks>
+    private static void SettleSearchAt(ref SearchRuns runs, ulong guess, ulong lo, ulong hi, ulong optimistic, double errorRatio)
+    {
+        for (int attempt = 0; attempt < MaxSettleAttempts; attempt++)
+        {
+            PredictedRuns predicted = new(runs.FailsAtOrBelow, runs.SucceedsAtOrAbove, guess);
+            Search(ref predicted, lo, hi, optimistic, errorRatio, out ulong upper, out ulong lower);
+
+            // A rejected run is left for the search to meet, if it does.
+            SearchStep atUpper = runs.Learn(upper);
+            if (atUpper == SearchStep.Rejected)
+                return;
+
+            if (atUpper == SearchStep.Succeeded && runs.Learn(lower) != SearchStep.Succeeded)
+                return;
+
+            guess = runs.FailsAtOrBelow + 1;
+        }
+    }
+
+    /// <summary>The outcome of one gas limit the search tries.</summary>
+    private enum SearchStep
+    {
+        Succeeded,
+        Failed,
+        Rejected,
+    }
+
+    /// <summary>Tells the search how the transaction fares at a gas limit.</summary>
+    private interface ISearchRuns
+    {
+        SearchStep Try(ulong gasLimit);
+    }
+
+    /// <summary>The search for the lowest gas limit the transaction succeeds with, above <paramref name="lo"/> and up to <paramref name="hi"/>.</summary>
+    /// <remarks>
+    /// Tries the optimistic guess first, then bisects with a midpoint skewed to the low side until the bounds are
+    /// within <paramref name="errorRatio"/> of the upper bound.
+    /// </remarks>
+    /// <param name="gasLimit">The estimate, or the gas limit the transaction was rejected at.</param>
+    /// <param name="lowerBound">The lower bound the search ended with.</param>
+    private static SearchStep Search<TRuns>(ref TRuns runs, ulong lo, ulong hi, ulong optimistic, double errorRatio, out ulong gasLimit, out ulong lowerBound)
+        where TRuns : struct, ISearchRuns
+    {
         if (optimistic < hi)
         {
-            Run run = execution.Run(optimistic);
-            if (run.Status == RunStatus.Rejected)
-                return GasEstimation.Rejected(run.Error!, optimistic);
+            SearchStep step = runs.Try(optimistic);
+            if (step == SearchStep.Rejected)
+            {
+                gasLimit = optimistic;
+                lowerBound = lo;
+                return SearchStep.Rejected;
+            }
 
-            if (run.Status == RunStatus.Succeeded)
+            if (step == SearchStep.Succeeded)
                 hi = optimistic;
             else
                 lo = optimistic;
         }
 
-        double errorRatio = errorMargin / BasisPointsDivisor;
         while (lo + 1 < hi)
         {
             if (errorRatio > 0 && IsWithinErrorRatio(lo, hi, errorRatio))
                 break;
 
             ulong mid = NextGasLimit(lo, hi);
-            Run run = execution.Run(mid);
-            if (run.Status == RunStatus.Rejected)
-                return GasEstimation.Rejected(run.Error!, mid);
+            SearchStep step = runs.Try(mid);
+            if (step == SearchStep.Rejected)
+            {
+                gasLimit = mid;
+                lowerBound = lo;
+                return SearchStep.Rejected;
+            }
 
-            if (run.Status == RunStatus.Succeeded)
+            if (step == SearchStep.Succeeded)
                 hi = mid;
             else
                 lo = mid;
         }
 
-        return GasEstimation.Success(hi);
+        gasLimit = hi;
+        lowerBound = lo;
+        return SearchStep.Succeeded;
+    }
+
+    /// <summary>The steps the search would take if the transaction needed exactly <paramref name="guess"/>, as far as nothing known says otherwise.</summary>
+    private readonly struct PredictedRuns(ulong failsAtOrBelow, ulong succeedsAtOrAbove, ulong guess) : ISearchRuns
+    {
+        public SearchStep Try(ulong gasLimit) =>
+            gasLimit >= succeedsAtOrAbove ? SearchStep.Succeeded
+            : gasLimit <= failsAtOrBelow ? SearchStep.Failed
+            : gasLimit >= guess ? SearchStep.Succeeded
+            : SearchStep.Failed;
+    }
+
+    /// <summary>Runs the transaction at the gas limits whose outcome does not follow from the runs before.</summary>
+    private struct SearchRuns(Execution execution, ulong failsAtOrBelow, ulong succeedsAtOrAbove, bool inferKnownBounds) : ISearchRuns
+    {
+        /// <summary>The highest gas limit known to fail; the search starts above it.</summary>
+        public ulong FailsAtOrBelow { get; private set; } = failsAtOrBelow;
+
+        /// <summary>The lowest gas limit known to succeed.</summary>
+        public ulong SucceedsAtOrAbove { get; private set; } = succeedsAtOrAbove;
+
+        private bool InferKnownBounds { get; } = inferKnownBounds;
+
+        /// <summary>The error of the run the search met rejected.</summary>
+        public string? RejectionError { get; private set; }
+
+        public SearchStep Try(ulong gasLimit)
+        {
+            SearchStep step = Learn(gasLimit, out string? rejection);
+            if (step == SearchStep.Rejected)
+                RejectionError = rejection;
+            return step;
+        }
+
+        /// <summary>Runs <paramref name="gasLimit"/> ahead of the search, unless its outcome is known.</summary>
+        /// <returns><see cref="SearchStep.Rejected"/> when the run was rejected, which records nothing.</returns>
+        public SearchStep Learn(ulong gasLimit) => Learn(gasLimit, out _);
+
+        public bool WasSuccessfulRun(ulong gasLimit) => SucceedsAtOrAbove == gasLimit;
+
+        private SearchStep Learn(ulong gasLimit, out string? rejection)
+        {
+            rejection = null;
+            if (InferKnownBounds)
+            {
+                if (gasLimit >= SucceedsAtOrAbove) return SearchStep.Succeeded;
+                if (gasLimit <= FailsAtOrBelow) return SearchStep.Failed;
+            }
+
+            Run run = execution.Run(gasLimit);
+            switch (run.Status)
+            {
+                case RunStatus.Rejected:
+                    rejection = run.Error;
+                    return SearchStep.Rejected;
+                case RunStatus.Succeeded:
+                    SucceedsAtOrAbove = gasLimit;
+                    return SearchStep.Succeeded;
+                default:
+                    FailsAtOrBelow = gasLimit;
+                    return SearchStep.Failed;
+            }
+        }
     }
 
     /// <summary>Reports an execution failure at the highest gas limit that has no standard text, as it always was.</summary>
@@ -221,8 +382,9 @@ public partial class GasEstimator(ITransactionProcessor transactionProcessor, IR
         if (tx.Frames is not { Length: > 0 and <= Eip8141Constants.MaxFrames })
             return GasEstimation.Failure(FrameTxValidation.MissingFrames);
 
-        if (!FrameTxValidation.TryCalculateGasBudget(tx, spec, out _, out _, out ulong maxGas, estimateSignatureBytes: true)
-            || !FrameTxValidation.TryCalculateBlockGasReservations(tx, spec, out ulong executionReservation, out ulong stateReservation, estimateSignatureBytes: true))
+        MeasureFrameNonce(tx, spec);
+        if (!FrameTxValidation.TryCalculateGasBudget(tx, spec, out _, out _, out ulong maxGas)
+            || !FrameTxValidation.TryCalculateBlockGasReservations(tx, spec, out ulong executionReservation, out ulong stateReservation))
             return GasEstimation.Failure(FrameTxGasLimitOverflows);
 
         if (gasCap != 0 && maxGas > gasCap)

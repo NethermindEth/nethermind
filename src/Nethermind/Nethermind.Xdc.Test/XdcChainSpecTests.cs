@@ -94,6 +94,27 @@ public class XdcChainSpecTests
         }
     }
 
+    // The reference client's MainnetV2Configs: from round 17,579,700 mainnet waits 60 seconds before timing out a round.
+    [TestCase(17_579_699UL, 10)]
+    [TestCase(17_579_700UL, 60)]
+    [TestCase(30_000_000UL, 60)]
+    public void Mainnet_timeout_period_follows_the_v2_config(ulong round, int timeoutPeriod)
+    {
+        ChainSpec chainSpec = LoadChainSpec("xdc.json");
+        XdcChainSpecEngineParameters engineParameters = EngineParameters(chainSpec);
+        XdcChainSpecBasedSpecProvider specProvider = new(chainSpec, engineParameters, LimboLogs.Instance);
+        IXdcReleaseSpec spec = specProvider.GetXdcSpec(engineParameters.SwitchBlock + 1, round);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(spec.TimeoutPeriod, Is.EqualTo(timeoutPeriod));
+            Assert.That(spec.CertificateThreshold, Is.EqualTo(0.667));
+            Assert.That(spec.TimeoutSyncThreshold, Is.EqualTo(3));
+            Assert.That(spec.MaxMasternodes, Is.EqualTo(108));
+            Assert.That(spec.MinePeriod, Is.EqualTo(2UL));
+        }
+    }
+
     // The reference client's TestnetChainConfig.PragueBlock. Its PrecompiledContractsPrague adds EIP-2537 at 0x0b-0x11
     // and the point evaluation stub at 0x0a, which no earlier set has, EIP-4844 or not.
     [TestCase("xdc-testnet.json", 71_551_800UL, false)]
@@ -116,6 +137,29 @@ public class XdcChainSpecTests
             for (byte precompile = 0x0a; precompile <= 0x11; precompile++)
             {
                 Assert.That(spec.IsPrecompile(new Address($"0x{precompile:x40}")), Is.EqualTo(prague), $"precompile 0x{precompile:x2}");
+            }
+        }
+    }
+
+    // The reference client gates EIP-2565 modexp pricing, the London signer (typed transactions) and coinbase warming
+    // on its EIP1559Block, not on Berlin, London or Shanghai, so these must flip together with EIP-1559.
+    [TestCase("xdc.json", 98_800_200UL)]
+    [TestCase("xdc-testnet.json", 71_550_000UL)]
+    public void Berlin_and_Shanghai_eips_activate_with_eip1559(string chainSpecFile, ulong eip1559Block)
+    {
+        ChainSpec chainSpec = LoadChainSpec(chainSpecFile);
+        XdcChainSpecBasedSpecProvider specProvider = new(chainSpec, EngineParameters(chainSpec), LimboLogs.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            foreach ((ulong block, bool active) in new[] { (eip1559Block - 1, false), (eip1559Block, true) })
+            {
+                IReleaseSpec spec = specProvider.GetXdcSpec(block);
+                Assert.That(spec.IsEip1559Enabled, Is.EqualTo(active), $"EIP-1559 at {block}");
+                Assert.That(spec.IsEip2565Enabled, Is.EqualTo(active), $"EIP-2565 at {block}");
+                Assert.That(spec.IsEip2930Enabled, Is.EqualTo(active), $"EIP-2930 at {block}");
+                Assert.That(spec.IsEip3541Enabled, Is.EqualTo(active), $"EIP-3541 at {block}");
+                Assert.That(spec.IsEip3651Enabled, Is.EqualTo(active), $"EIP-3651 at {block}");
             }
         }
     }

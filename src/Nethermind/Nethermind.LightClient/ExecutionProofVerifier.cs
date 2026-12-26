@@ -41,11 +41,11 @@ internal static class ExecutionProofVerifier
         return DecodeStorageRlp(value);
     }
 
-    internal static UInt256 DecodeStorageRlp(byte[] value)
+    internal static UInt256 DecodeStorageRlp(ReadOnlySpan<byte> value)
     {
         RlpReader reader = new(value);
         UInt256 result = reader.DecodeUInt256();
-        if (result.IsZero || !value.AsSpan().SequenceEqual(Rlp.Encode(result)))
+        if (result.IsZero || !value.SequenceEqual(Rlp.Encode(result)))
             throw new InvalidDataException("A storage proof contains noncanonical storage RLP.");
         return result;
     }

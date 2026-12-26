@@ -119,6 +119,55 @@ public class BackgroundTaskSchedulerTests
     }
 
     [Test]
+    public async Task Shutdown_runs_tasks_put_back_during_block_processing_once_with_cancelled_token()
+    {
+        BackgroundTaskScheduler scheduler = new(_branchProcessor, _chainHeadInfo, 1, 16, LimboLogs.Instance);
+        using ManualResetEventSlim requeued = new();
+        using ManualResetEventSlim resumeWorker = new();
+        // Hold the worker right after it puts a task back, so shutdown starts while the task is still queued
+        // and the worker can no longer take it.
+        scheduler.AfterRequeue = () =>
+        {
+            requeued.Set();
+            resumeWorker.Wait(TimeSpan.FromSeconds(5));
+        };
+        TaskCompletionSource releaseFirst = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource firstStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Assert.That(Schedule(scheduler, async (_, token) =>
+        {
+            firstStarted.SetResult();
+            await releaseFirst.Task;
+        }), Is.True);
+        await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // The worker reads the queued tasks after the running one returns, sees block processing and puts them back.
+        RaiseBlocksProcessing();
+        int runs = 0;
+        int cancelledRuns = 0;
+        for (int i = 0; i < 3; i++)
+        {
+            Assert.That(Schedule(scheduler, (_, token) =>
+            {
+                Interlocked.Increment(ref runs);
+                if (token.IsCancellationRequested) Interlocked.Increment(ref cancelledRuns);
+                return Task.CompletedTask;
+            }), Is.True);
+        }
+        releaseFirst.SetResult();
+        Assert.That(requeued.Wait(TimeSpan.FromSeconds(5)), Is.True, "a task was put back during block processing");
+
+        Task disposal = scheduler.DisposeAsync().AsTask();
+        resumeWorker.Set();
+        await disposal.WaitAsync(TimeSpan.FromSeconds(5));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(runs, Is.EqualTo(3));
+            Assert.That(cancelledRuns, Is.EqualTo(3));
+            Assert.That(scheduler.GetStats().Values, Is.All.Zero);
+        }
+    }
+
+    [Test]
     public async Task Scheduling_after_dispose_does_not_warn_queue_is_full()
     {
         TestLogger testLogger = new() { IsInfo = false };

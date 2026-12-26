@@ -126,8 +126,8 @@ public class ForkAttesterTests
         EezChainRules rules = ForkChainFixture.Rules();
 
         using IDisposable scope = Assert.EnterMultipleScope();
-        Assert.That(() => Program.SettlementContext(Options(12), 100, rules), Throws.TypeOf<FormatException>(), "the era grid fixes the block time");
-        Assert.That(Program.SettlementContext(Options(ForkChainFixture.BlockTimeSeconds), 100, rules), Is.EqualTo(Context),
+        Assert.That(() => Program.SettlementContext(Options(12), 100, rules, Context.GasLimit), Throws.TypeOf<FormatException>(), "the era grid fixes the block time");
+        Assert.That(Program.SettlementContext(Options(ForkChainFixture.BlockTimeSeconds), 100, rules, Context.GasLimit), Is.EqualTo(Context),
             "the era block time and the Rollup0 gas limit reach the context");
     }
 
@@ -135,7 +135,8 @@ public class ForkAttesterTests
     public void Bind_ForkRulesWithDefaultOptions_BindsTheRollup0Profile()
     {
         using TempPath fork = ForkChainFixture.WriteFile();
-        (ISpecProvider specs, EezChainRules rules, _) = ChainConfigLoader.LoadProfile(GnosisChainSpec, fork.Path);
+        (ISpecProvider specs, EezChainRules rules, _, ulong gasLimit) = ChainConfigLoader.LoadProfile(GnosisChainSpec, fork.Path);
+        Assert.That(gasLimit, Is.EqualTo(Context.GasLimit), "the attester uses the era gas limit");
         EezAttestationSigner signer = new(AttesterServer.AttesterKey);
         StreamingProfile.Inputs inputs = new(Options(ForkChainFixture.BlockTimeSeconds), specs, new AttestationPipeline(specs, Context, LimboLogs.Instance, rules),
             signer, LimboLogs.Instance, rules);

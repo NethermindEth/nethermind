@@ -50,8 +50,10 @@ namespace Nethermind.Network.Benchmarks
             Transaction b = Build.A.Transaction.TestObject;
             _block = Build.A.Block.WithTransactions(a, b).TestObject;
             _newBlockMessageSerializer = new NewBlockMessageSerializer();
-            _newBlockMessage = new NewBlockMessage();
-            _newBlockMessage.Block = _block;
+            _newBlockMessage = new NewBlockMessage
+            {
+                Block = _block
+            };
             _serializationService = new MessageSerializationService(
                 SerializerInfo.Create(_newBlockMessageSerializer)
                 );

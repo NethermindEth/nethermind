@@ -2,19 +2,25 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
 using Google.Protobuf;
+using Nethermind.Blockchain;
 using Nethermind.Consensus.Stateless;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
+using Nethermind.Core.Test;
+using Nethermind.Core.Test.Blockchain;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
+using Nethermind.Core.Test.Container;
 using Nethermind.Crypto;
 using Nethermind.Db;
 using Nethermind.Eez.Attester;
@@ -25,10 +31,16 @@ using Nethermind.Eez.Posting;
 using Nethermind.Eez.Prove.V2;
 using Nethermind.Eez.Proving;
 using Nethermind.Eez.Sequencer;
+using Nethermind.Evm.State;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
+using Nethermind.Specs;
+using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
+using Nethermind.State;
+using Nethermind.Trie;
+using Nethermind.Trie.Pruning;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -242,8 +254,94 @@ public class ProvingTests
     public void ForgetThrough_Finalized_PrunesEverythingUpToIt()
     {
         IWitnessStore store = Substitute.For<IWitnessStore>();
-        new WitnessRecorder(Substitute.For<IWitnessGeneratingBlockProcessingEnvFactory>(), store).ForgetThrough(9);
+        new WitnessRecorder(Substitute.For<IWitnessGeneratingBlockProcessingEnvFactory>(), store, Substitute.For<IWorldStateManager>()).ForgetThrough(9);
         store.Received(1).PruneBelow(10);
+    }
+
+    [TestCase(new[] { "123", "125", "3" }, "17", TestName = "ExtensionChildren_KeyLeavingAnExtension_AddsTheBranchBelowIt")]
+    [TestCase(new[] { "12340", "12342", "125", "3" }, "1236", TestName = "ExtensionChildren_KeyLeavingAnExtensionBelowAnother_AddsTheBranchBelowIt")]
+    public void ExtensionChildren_KeyLeavingAnExtension_AddsTheBranchBelowIt(string[] keys, string touched)
+    {
+        IScopedTrieStore trie = new RawScopedTrieStore(new TestMemDb());
+        PatriciaTree tree = new(trie, LimboLogs.Instance) { RootHash = Keccak.EmptyTreeHash };
+        foreach (string key in keys) tree.Set(new Hash256($"0x{key.PadRight(64, '0')}").Bytes, [0xaa]);
+        tree.Commit();
+        WitnessNodes witness = new();
+        PatriciaTrieWitnessGenerator.Generate(trie, tree.RootHash,
+            [new(new Hash256($"0x{touched.PadRight(64, '0')}").ValueHash256, PatriciaTrieWitnessGenerator.AccessType.Upsert)], witness);
+
+        // The same trie twice, as reached by two accounts sharing a storage root.
+        List<byte[]> missing = WitnessRecorder.ExtensionChildren(witness.Rlp, [(trie, tree.RootHash), (trie, tree.RootHash)]);
+
+        byte[] branch = missing.Single();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Decode(branch).IsBranch, "the branch below the extension is added once");
+            Assert.That(witness.Rlp.Select(Decode).Where(static n => n.IsExtension).Select(static n => n.GetChildHash(0)),
+                Does.Contain(Keccak.Compute(branch)), "it is the child of the extension the key leaves");
+            Assert.That(WitnessRecorder.ExtensionChildren([.. witness.Rlp, .. missing], [(trie, tree.RootHash)]), Is.Empty);
+        }
+
+        static TrieNode Decode(byte[] rlp)
+        {
+            TrieNode node = new(NodeType.Unknown, rlp);
+            node.ResolveNode(NullTrieNodeResolver.Instance, TreePath.Empty);
+            return node;
+        }
+    }
+
+    [Test]
+    public async Task Get_StorageKeyLeavingAnExtension_AddsTheBranchBelowItOnce()
+    {
+        // keccak(26) and keccak(237) start 05, keccak(1) b1 and keccak(5) 03; the code is PUSH1 0 CALLDATALOAD SLOAD STOP.
+        byte[] readSlot = Bytes.FromHexString("6000355400");
+        Address[] contracts = [TestItem.AddressC, TestItem.AddressD];
+        using BasicTestBlockchain chain = await BasicTestBlockchain.Create(builder => builder
+            .AddSingleton<ISpecProvider>(new TestSpecProvider(Osaka.Instance))
+            .WithGenesisPostProcessor((_, state, specProvider) =>
+            {
+                foreach (Address contract in contracts)
+                {
+                    state.CreateAccount(contract, UInt256.One);
+                    state.InsertCode(contract, readSlot, specProvider.GenesisSpec);
+                    foreach (int slot in new[] { 1, 26, 237 }) state.Set(new StorageCell(contract, (UInt256)slot), (UInt256)0xaa);
+                }
+            }));
+        Core.Block block = await chain.AddBlock([.. contracts.Select(static (contract, i) => Build.A.Transaction.WithNonce((ulong)i).WithTo(contract)
+            .WithData(((UInt256)5).ToBigEndian()).WithGasLimit(100_000).WithGasPrice(1.GWei).SignedAndResolved(TestItem.PrivateKeyB).TestObject)]);
+        BlockHeader parent = chain.BlockTree.FindHeader(block.ParentHash!, BlockTreeLookupOptions.None)!;
+        IWitnessGeneratingBlockProcessingEnvFactory envFactory = chain.Container.Resolve<IWitnessGeneratingBlockProcessingEnvFactory>();
+        using IWitnessGeneratingBlockProcessingEnvScope scope = envFactory.CreateScope();
+        using Witness minimal = scope.Env.CreateExistingBlockWitnessCollector().GetWitnessForExistingBlock(parent, block);
+
+        using Witness witness = new WitnessRecorder(envFactory, new WitnessStore(new MemDb()), chain.WorldStateManager).Get(parent, block);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ExtensionsWithoutChild(minimal.State), Is.Positive, "precondition: the minimal witness stops at the extension");
+            Assert.That(ExtensionsWithoutChild(witness.State), Is.Zero, "every extension comes with the branch below it");
+            Assert.That(witness.State, Has.Count.EqualTo(minimal.State.Count + ExtensionsWithoutChild(minimal.State)),
+                "the branch both contracts reach is added once");
+            Assert.That(witness.State, Is.Ordered.Using<byte[]>(Bytes.Comparer));
+        }
+
+        static int ExtensionsWithoutChild(IReadOnlyList<byte[]> state)
+        {
+            HashSet<ValueHash256> hashes = [.. state.Select(static n => ValueKeccak.Compute(n))];
+            return state.Count(n =>
+            {
+                TrieNode node = new(NodeType.Unknown, n);
+                node.ResolveNode(NullTrieNodeResolver.Instance, TreePath.Empty);
+                return node.IsExtension && node.GetChildHashAsValueKeccak(0, out ValueHash256 child) && !hashes.Contains(child);
+            });
+        }
+    }
+
+    private sealed class WitnessNodes : PatriciaTrieWitnessGenerator.ISink
+    {
+        public List<byte[]> Rlp { get; } = [];
+
+        public void Add(in TreePath path, TrieNode node) => Rlp.Add(node.FullRlp.ToArray()!);
     }
 
     [TestCase(Mutation.None, null, TestName = "Valid")]

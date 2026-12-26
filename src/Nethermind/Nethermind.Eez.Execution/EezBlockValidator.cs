@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Diagnostics.CodeAnalysis;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -56,7 +57,7 @@ public class EezBlockValidator(
         return base.ValidateWithdrawals(block, spec, validateHashes, ref error);
     }
 
-    public override bool ValidateBodyAgainstHeader(BlockHeader header, BlockBody toBeValidated, out string? error)
+    public override bool ValidateBodyAgainstHeader(BlockHeader header, BlockBody toBeValidated, [NotNullWhen(false)] out string? error)
     {
         if (!AppliesEezRules(header.Number))
         {
@@ -74,7 +75,7 @@ public class EezBlockValidator(
 
     protected bool AppliesEezRules(ulong number) => rules?.Fork is not { } fork || fork.IsEraBlock(number);
 
-    private bool ValidateL2Header(BlockHeader header, out string? error)
+    private bool ValidateL2Header(BlockHeader header, [NotNullWhen(false)] out string? error)
     {
         if (rules is { RejectsConsensusLayerFields: true } &&
             (header.ParentBeaconBlockRoot is { } beacon && beacon != Keccak.Zero ||

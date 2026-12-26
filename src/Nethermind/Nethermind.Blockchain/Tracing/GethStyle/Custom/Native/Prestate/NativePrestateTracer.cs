@@ -3,6 +3,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -39,20 +41,25 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
     // As in Geth, a storage opcode that fails before it executes reads no slot, so the slot it added is dropped.
     private UInt256? _slotAddedByOperation;
     private readonly Dictionary<AddressAsKey, NativePrestateTracerAccount> _prestate = [];
-    private readonly Dictionary<AddressAsKey, NativePrestateTracerAccount> _poststate;
-    private readonly HashSet<AddressAsKey> _createdAccounts;
-    private readonly HashSet<AddressAsKey> _deletedAccounts;
+    private readonly Dictionary<AddressAsKey, NativePrestateTracerAccount>? _poststate;
+    private readonly HashSet<AddressAsKey>? _createdAccounts;
+    private readonly HashSet<AddressAsKey>? _deletedAccounts;
     // EIP-8360: storage opcodes of these accounts act on transient storage, so they read no state.
     private HashSet<AddressAsKey>? _transientCreates;
     private List<AddressAsKey>? _nonexistentAccounts;
     private List<AddressAsKey>? _initiallyEmptyAccounts;
     private HashSet<AddressAsKey>? _delegationsChecked;
     private HashSet<AddressAsKey>? _authorities;
-    private readonly bool _diffMode;
+    private readonly bool _isFrameTx;
+    [MemberNotNullWhen(true, nameof(_poststate), nameof(_createdAccounts), nameof(_deletedAccounts))]
+    private bool DiffMode { get; }
     // Before EIP-5920, 0xfc is an undefined opcode and its operand is no account.
     private readonly bool _isEip5920Enabled;
     private readonly bool _isEip7702Enabled;
     private readonly bool _isEip8298Enabled;
+    // EIP-7851: SETSELFDELEGATE, and the EIP-8141 default code's set-delegate, change code during execution.
+    private readonly bool _isEip7851Enabled;
+    private readonly IReleaseSpec? _releaseSpec;
     // EIP-4758: SELFDESTRUCT acts as SENDALL and never deletes the executing account.
     private readonly bool _isEip4758Enabled;
     // EIP-6780: SELFDESTRUCT deletes only an account created in the same transaction.
@@ -86,39 +93,44 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
         _isEip7702Enabled = releaseSpec?.IsEip7702Enabled ?? false;
         _isEip5920Enabled = releaseSpec?.IsEip5920Enabled == true;
         _isEip8298Enabled = releaseSpec?.IsEip8298Enabled == true;
+        _isEip7851Enabled = releaseSpec?.IsEip7851Enabled == true;
+        _releaseSpec = releaseSpec;
         _isEip4758Enabled = releaseSpec?.IsEip4758Enabled == true;
         _isEip6780Enabled = releaseSpec?.IsEip6780Enabled == true;
         _isEip8246Enabled = releaseSpec?.IsEip8246Enabled == true;
         UInt256 instructionMask = CaptureMask;
         if (_isEip5920Enabled) instructionMask |= UInt256.One << (int)Instruction.PAY;
-        if (_isEip8298Enabled) instructionMask |= UInt256.One << (int)Instruction.SETCODEFROM;
+        // EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
+        // if (_isEip8298Enabled) instructionMask |= UInt256.One << (int)Instruction.SETCODEFROM;
         NativePrestateTracerConfig config = NativePrestateTracerConfig.FromJson(options.TracerConfig, EthereumJsonSerializer.JsonOptions);
-        _diffMode = config.DiffMode;
+        DiffMode = config.DiffMode;
         _includeEmpty = config.IncludeEmpty;
         _disableCode = config.DisableCode;
         _disableStorage = config.DisableStorage;
         if (_disableStorage)
             instructionMask &= ~((UInt256.One << (int)Instruction.SLOAD) | (UInt256.One << (int)Instruction.SSTORE));
         InstructionMask = instructionMask;
-        if (_diffMode)
+        if (config.DiffMode)
         {
             _poststate = [];
             _deletedAccounts = [];
             _createdAccounts = [];
         }
 
-        LookupAccount(from!);
+        ArgumentNullException.ThrowIfNull(from);
+        LookupAccount(from);
         if (transaction?.Frames is null)
         {
             Address recipient = to ?? ContractAddress.From(from, _prestate[from].Nonce ?? 0);
             LookupAccount(recipient);
             if (to is not null) LookupDelegation(to, duringExecution: false);
             // As in geth, a contract-creation transaction creates its recipient.
-            if (_diffMode && to is null)
+            if (DiffMode && to is null)
                 _createdAccounts.Add(recipient);
         }
         else
         {
+            _isFrameTx = true;
             LookupFrameTxState(from, transaction);
         }
         LookupAccount(beneficiary ?? Address.Zero);
@@ -148,11 +160,17 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
     /// <summary>Records the state an EIP-8141 transaction touches outside the VM, before anything reports it.</summary>
     /// <remarks>A frame transaction creates no contract. The payer, always a frame target, is charged at approval,
     /// which default code performs without entering the VM; approval also consumes EIP-8250 keyed nonces through
-    /// <c>NONCE_MANAGER</c> storage, so every frame target and consumed nonce slot is read up front.</remarks>
+    /// <c>NONCE_MANAGER</c> storage, so every frame target and consumed nonce slot is read up front. A frame enters
+    /// its target without a CALL, so an EIP-7702 delegate is resolved here too; one that an earlier frame installs
+    /// under EIP-7851 is resolved again on frame entry.</remarks>
     private void LookupFrameTxState(Address sender, Transaction transaction)
     {
         foreach (TxFrame frame in transaction.Frames!)
-            LookupAccount(frame.Target ?? sender);
+        {
+            Address target = frame.Target ?? sender;
+            LookupAccount(target);
+            LookupDelegation(target, duringExecution: false);
+        }
 
         if (transaction.NonceKeys is { } nonceKeys && KeyedNonceManager.UsesKeyedDomain(nonceKeys))
         {
@@ -198,7 +216,7 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
             foreach (AddressAsKey address in _initiallyEmptyAccounts)
             {
                 // EIP-8250's nonce manager can have storage without an account record.
-                if (!_diffMode || (_prestate.TryGetValue(address, out NativePrestateTracerAccount? account)
+                if (!DiffMode || (_prestate.TryGetValue(address, out NativePrestateTracerAccount? account)
                     && account.Storage is not { Count: > 0 }))
                     _prestate.Remove(address);
             }
@@ -207,7 +225,7 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
         result.TxHash = _txHash;
         result.CustomTracerResult = new GethLikeCustomTrace
         {
-            Value = _diffMode
+            Value = DiffMode
                 ? new NativePrestateTracerDiffMode { pre = _prestate, post = _poststate }
                 : _prestate
         };
@@ -218,15 +236,23 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
     public override void MarkAsSuccess(Address recipient, in GasConsumed gasSpent, byte[] output, LogEntry[] logs, Hash256? stateRoot = null)
     {
         base.MarkAsSuccess(recipient, gasSpent, output, logs, stateRoot);
-        if (_diffMode)
+        if (DiffMode)
             ProcessDiffState();
     }
 
     public override void MarkAsFailed(Address recipient, in GasConsumed gasSpent, byte[] output, string? error, Hash256? stateRoot = null)
     {
         base.MarkAsFailed(recipient, gasSpent, output, error, stateRoot);
-        if (_diffMode)
+        if (DiffMode)
             ProcessDiffState();
+    }
+
+    /// <remarks>Each EIP-8141 frame enters its target as a top-level call, after earlier frames may have changed that
+    /// target's delegation, so the delegate it runs is resolved on entry.</remarks>
+    public override void ReportAction(ulong gas, UInt256 value, Address from, Address to, ReadOnlyMemory<byte> input, ExecutionType callType, bool isPrecompileCall = false)
+    {
+        if (_isFrameTx && Depth < 0) LookupDelegation(to, duringExecution: true);
+        base.ReportAction(gas, value, from, to, input, callType, isPrecompileCall);
     }
 
     public override void StartOperation(int pc, Instruction opcode, ulong gas, in ExecutionEnvironment env)
@@ -238,9 +264,10 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
         _slotAddedByOperation = null;
 
         IsTracingMemory = _op is Instruction.CREATE2 or Instruction.TCREATE;
-        IsTracingStack = RequiresStack(_op)
-            || (_op == Instruction.PAY && _isEip5920Enabled)
-            || (_op == Instruction.SETCODEFROM && _isEip8298Enabled);
+        IsTracingStack = (RequiresStack(_op) && !(_isFrameTx && _op == Instruction.SELFDESTRUCT))
+            || (_op == Instruction.PAY && _isEip5920Enabled);
+        // EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
+        // || (_op == Instruction.SETCODEFROM && _isEip8298Enabled);
     }
 
     /// <remarks>EIP-8151: ecRecover reads the recovered account's code to decide its output. The VM reports it, so the
@@ -289,18 +316,15 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
                     LookupAccount(address);
                     // As in geth, the executing account is deleted when the opcode runs, but after EIP-6780 only if
                     // it was created in this transaction, and never under EIP-4758 (SENDALL).
-                    if (_diffMode && _op == Instruction.SELFDESTRUCT && !_isEip4758Enabled
+                    if (DiffMode && _op == Instruction.SELFDESTRUCT && !_isEip4758Enabled
                         && (!_isEip6780Enabled || _createdAccounts.Contains(_executingAccount!)))
                         _deletedAccounts.Add(_executingAccount!);
                 }
                 break;
-            // EIP-8298: SETCODEFROM reads the source account's code.
-            case Instruction.SETCODEFROM when _isEip8298Enabled:
-                if (stackLen >= 1)
-                {
-                    LookupAccount(stack.PeekAddress(0));
-                }
-                break;
+            // EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
+            // case Instruction.SETCODEFROM when _isEip8298Enabled:
+            //     if (stackLen >= 1) LookupAccount(stack.PeekAddress(0));
+            //     break;
             case Instruction.DELEGATECALL:
             case Instruction.CALL:
             case Instruction.STATICCALL:
@@ -338,7 +362,7 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
                         ? ContractAddress.FromTransientCreate(_executingAccount!, salt, initCode)
                         : ContractAddress.From(_executingAccount!, salt, initCode);
                     LookupAccount(address);
-                    if (_diffMode)
+                    if (DiffMode)
                         _createdAccounts.Add(address);
                     if (_op == Instruction.TCREATE)
                         (_transientCreates ??= []).Add(address);
@@ -348,7 +372,7 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
                 ulong nonce = _worldState!.GetNonce(_executingAccount!);
                 address = ContractAddress.From(_executingAccount, nonce);
                 LookupAccount(address!);
-                if (_diffMode)
+                if (DiffMode)
                     _createdAccounts.Add(address);
                 break;
         }
@@ -369,19 +393,21 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
     /// Only the authorization list sets a delegation, and it is applied after this tracer is created but before execution,
     /// so during execution each account is checked once, reusing the code its prestate read unless the transaction
     /// authorizes it; reading the code on every call into a contract dominated the trace. EIP-8298's SETCODEFROM can
-    /// change code during execution, so it keeps the per-call check.
+    /// change code during execution, so it keeps the per-call check. EIP-7851's SETSELFDELEGATE writes only when a
+    /// top-level frame completes, so only frame transactions, whose later frames see earlier frames' writes, keep it.
     /// </remarks>
     private void LookupDelegation(Address address, bool duringExecution)
     {
         if (!_isEip7702Enabled) return;
-        bool once = duringExecution && !_isEip8298Enabled;
+        bool once = duringExecution && !_isEip8298Enabled && !(_isFrameTx && _isEip7851Enabled);
         if (once && !(_delegationsChecked ??= []).Add(address)) return;
 
         ReadOnlyMemory<byte> code = once && _authorities?.Contains(address) != true
             && _prestate.TryGetValue(address, out NativePrestateTracerAccount? account) && !account.Code.IsEmpty
             ? account.Code
             : _worldState!.GetCode(address);
-        if (ICodeInfoRepository.TryGetDelegatedAddress(code.Span, out Address? target))
+        // EIP-7702 is enabled, so the spec is too.
+        if (ICodeInfoRepository.TryGetDelegatedAddress(code.Span, _releaseSpec!, out Address? target))
             LookupAccount(target);
     }
 
@@ -405,7 +431,7 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
             else
             {
                 snapshot = new NativePrestateTracerAccount { Balance = UInt256.Zero };
-                if (_diffMode && !_worldState.AccountExists(addr))
+                if (DiffMode && !_worldState.AccountExists(addr))
                     (_nonexistentAccounts ??= []).Add(addr);
             }
         }
@@ -448,6 +474,7 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
 
     private void ProcessDiffState()
     {
+        Debug.Assert(DiffMode);
         foreach ((AddressAsKey addr, NativePrestateTracerAccount prestateAccount) in _prestate)
         {
             // If an account was deleted then don't show it in the postState trace. Unlike geth, under EIP-8246 one

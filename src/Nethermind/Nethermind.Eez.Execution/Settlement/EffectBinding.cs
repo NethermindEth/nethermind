@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using Nethermind.Core.Crypto;
 using Nethermind.Eez.Execution.Stateless;
 using Nethermind.Int256;
@@ -106,7 +107,7 @@ public enum EntryShape
     /// <summary>Moves the rollup to its settling block's parent without a cross-chain call.</summary>
     Anchor,
 
-    /// <summary>Executes one flat call on L1 on behalf of an L2 contract.</summary>
+    /// <summary>Executes the flat calls one L2 transaction made on L1, in call order.</summary>
     Outbound,
 
     /// <summary>Records the result of an L1 call delivered on L2.</summary>
@@ -123,7 +124,12 @@ public static class EntryShapes
 
         if (entry.Calls.Length != 0)
         {
-            return entry.Calls is [{ RevertNextNCalls: 0, IsStatic: false, Gas: 0 }] ? EntryShape.Outbound : EntryShape.Invalid;
+            foreach (CrossChainCall call in entry.Calls)
+            {
+                if (call is not { RevertNextNCalls: 0, Gas: 0 } || (call.IsStatic && !call.Value.IsZero)) return EntryShape.Invalid;
+            }
+
+            return EntryShape.Outbound;
         }
 
         return entry.DestinationRollupId == rollupId
@@ -141,18 +147,36 @@ public readonly record struct BoundEffect(int EntryIndex, int TransactionIndex, 
 public readonly record struct AuthorizedInbound(int TransactionIndex, InboundObservation Observation);
 
 /// <summary>
-/// An outbound call an entry executes and the system load that stages it. The call's result is published only in DA,
-/// so the entry's DA sidecar is <paramref name="BaseDaEntry"/> with that result, and the rolling hash the entry claims
-/// must close <paramref name="PendingRollingHash"/> with it.
+/// The outbound calls an entry executes and the system load that stages them. The calls' results are published only in
+/// DA, one action per call, so call <c>i</c>'s DA sidecar is <see cref="DaEntry"/>, and the rolling hash the entry
+/// claims must close <paramref name="PendingRollingHash"/> with every call's begin and result, in call order.
 /// </summary>
-/// <param name="PendingRollingHash">The entry's rolling hash up to the call's begin.</param>
-/// <param name="ClaimedRollingHash">The rolling hash the L1 entry claims, which the call's end must reach.</param>
+/// <param name="PendingRollingHash">The entry's rolling hash before its first call's begin.</param>
+/// <param name="CallHashes">The hash of each call the entry executes, in call order.</param>
+/// <param name="ClaimedRollingHash">The rolling hash the L1 entry claims, which the last call's end must reach.</param>
 public readonly record struct AuthorizedOutbound(
     int LoadTransactionIndex,
     int TransactionIndex,
     ExecutionEntry BaseDaEntry,
     ValueHash256 PendingRollingHash,
-    ValueHash256 ClaimedRollingHash);
+    ValueHash256[] CallHashes,
+    ValueHash256 ClaimedRollingHash)
+{
+    /// <summary>The DA sidecar of call <paramref name="call"/>: the entry with only that call and its published result.</summary>
+    public ExecutionEntry DaEntry(int call, byte[] returnData) => BaseDaEntry with { Calls = [BaseDaEntry.Calls[call]], ReturnData = returnData };
+
+    /// <summary>The rolling hash the entry reaches once each call has begun and ended with its result, in call order.</summary>
+    public ValueHash256 RollingHashWith(IReadOnlyList<byte[]> returnData)
+    {
+        ValueHash256 rollingHash = PendingRollingHash;
+        for (int i = 0; i < CallHashes.Length; i++)
+        {
+            rollingHash = RollingHash.CallEnd(RollingHash.CallBegin(rollingHash, CallHashes[i]), BaseDaEntry.Success, returnData[i]);
+        }
+
+        return rollingHash;
+    }
+}
 
 /// <summary>
 /// A system transaction of the settling block that calls <c>executeIncomingCrossChainCall</c>. An invalid delivery

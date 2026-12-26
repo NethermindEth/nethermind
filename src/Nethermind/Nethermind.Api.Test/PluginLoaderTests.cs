@@ -10,7 +10,6 @@ using System.Threading.Tasks;
 using Nethermind.Api.Extensions;
 using Nethermind.Config;
 using Nethermind.Consensus.AuRa;
-using Nethermind.Consensus.Clique;
 using Nethermind.Consensus.Ethash;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
@@ -65,7 +64,6 @@ public class PluginLoaderTests
         IFileSystem fileSystem = Substitute.For<IFileSystem>();
         IPluginLoader loader = new PluginLoader(string.Empty, fileSystem, new TestLogManager().GetClassLogger<PluginLoaderTests>(),
             typeof(AuRaPlugin),
-            typeof(CliquePlugin),
             typeof(EthashPlugin),
             typeof(NethDevPlugin),
             typeof(HivePlugin),
@@ -75,7 +73,6 @@ public class PluginLoaderTests
         List<Type> expected =
         [
             typeof(AuRaPlugin),
-            typeof(CliquePlugin),
             typeof(EthashPlugin),
             typeof(HivePlugin),
             typeof(NethDevPlugin),
@@ -90,14 +87,13 @@ public class PluginLoaderTests
         IFileSystem fileSystem = Substitute.For<IFileSystem>();
         IPluginLoader loader = new PluginLoader(string.Empty, fileSystem, new TestLogManager().GetClassLogger<PluginLoaderTests>(),
             typeof(AuRaPlugin),
-            typeof(CliquePlugin),
             typeof(EthashPlugin),
             typeof(NethDevPlugin),
             typeof(HivePlugin),
             typeof(TestPlugin));
         loader.Load();
         IPluginConfig pluginConfig =
-            new PluginConfig { PluginOrder = ["Hive", "Test", "NethDev", "Ethash", "Clique", "Aura"] };
+            new PluginConfig { PluginOrder = ["Hive", "Test", "NethDev", "Ethash", "Aura"] };
         loader.OrderPlugins(pluginConfig);
 
         List<Type> expected =
@@ -106,7 +102,6 @@ public class PluginLoaderTests
             typeof(TestPlugin),
             typeof(NethDevPlugin),
             typeof(EthashPlugin),
-            typeof(CliquePlugin),
             typeof(AuRaPlugin),
         ];
         Assert.That(expected, Is.EqualTo(loader.PluginTypes).AsCollection);
@@ -122,7 +117,6 @@ public class PluginLoaderTests
             new TestLogManager().GetClassLogger<PluginLoaderTests>(),
             typeof(AuRaPlugin),
             typeof(AnotherAura),
-            typeof(CliquePlugin),
             typeof(EthashPlugin),
             typeof(NethDevPlugin),
             typeof(HivePlugin),
@@ -142,7 +136,7 @@ public class PluginLoaderTests
     {
         IFileSystem fileSystem = Substitute.For<IFileSystem>();
         IPluginLoader loader = new PluginLoader(string.Empty, fileSystem, new TestLogManager().GetClassLogger<PluginLoaderTests>(),
-            typeof(AuRaPlugin), typeof(CliquePlugin), typeof(EthashPlugin), typeof(NethDevPlugin), typeof(HivePlugin), typeof(TestPlugin));
+            typeof(AuRaPlugin), typeof(EthashPlugin), typeof(NethDevPlugin), typeof(HivePlugin), typeof(TestPlugin));
         loader.Load();
         IPluginConfig pluginConfig =
             new PluginConfig() { PluginOrder = ["Hive", "NethDev", "Ethash"] };
@@ -154,7 +148,6 @@ public class PluginLoaderTests
             typeof(NethDevPlugin),
             typeof(EthashPlugin),
             typeof(AuRaPlugin),
-            typeof(CliquePlugin),
             typeof(TestPlugin)
         ];
         Assert.That(expected, Is.EqualTo(loader.PluginTypes).AsCollection);
@@ -186,22 +179,22 @@ public class PluginLoaderTests
     public void Null_order_sorts_like_no_order()
     {
         PluginLoader loader = new(string.Empty, Substitute.For<IFileSystem>(), new TestLogManager().GetClassLogger<PluginLoaderTests>(),
-            typeof(HivePlugin), typeof(EthashPlugin), typeof(CliquePlugin));
+            typeof(HivePlugin), typeof(EthashPlugin), typeof(AuRaPlugin));
         loader.Load();
 
         // The text "null" parses to a null order.
         loader.OrderPlugins(new PluginConfig { PluginOrder = null });
 
-        Assert.That(loader.PluginTypes, Is.EqualTo(new[] { typeof(CliquePlugin), typeof(EthashPlugin), typeof(HivePlugin) }).AsCollection);
+        Assert.That(loader.PluginTypes, Is.EqualTo(new[] { typeof(AuRaPlugin), typeof(EthashPlugin), typeof(HivePlugin) }).AsCollection);
     }
 
-    [TestCase("Hive", "Clique", "Hive")]
-    [TestCase("Hive", "Clique", "hive")]
+    [TestCase("Hive", "AuRa", "Hive")]
+    [TestCase("Hive", "AuRa", "hive")]
     [TestCase("Absent", "Hive", "ABSENT")] // a plugin that is not loaded
     public void Plugin_named_twice_in_order_is_a_configuration_error(params string[] pluginOrder)
     {
         PluginLoader loader = new(string.Empty, Substitute.For<IFileSystem>(), new TestLogManager().GetClassLogger<PluginLoaderTests>(),
-            typeof(CliquePlugin), typeof(HivePlugin));
+            typeof(AuRaPlugin), typeof(HivePlugin));
         loader.Load();
 
         Assert.That(() => loader.OrderPlugins(new PluginConfig { PluginOrder = pluginOrder }),

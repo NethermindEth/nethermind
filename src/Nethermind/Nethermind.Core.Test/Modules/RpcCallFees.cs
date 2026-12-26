@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using Nethermind.Blockchain;
 using Nethermind.Core.Specs;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
-using Nethermind.Facade;
 using Nethermind.Int256;
 using Nethermind.Logging;
 
@@ -104,12 +104,16 @@ public class RpcCallFeeTransactionProcessor(
     }
 }
 
-/// <summary>Runs <c>eth_call</c> with the given fee rules on a chain whose processor is an <see cref="RpcCallFeeTransactionProcessor"/>.</summary>
+/// <summary>Runs the calls of <paramref name="appliesTo"/> with the given fee rules on a chain whose processor is an <see cref="RpcCallFeeTransactionProcessor"/>.</summary>
 /// <param name="chargeFees">Whether the call buys its gas, is refunded the unused part and pays the fee recipients.</param>
 /// <param name="validateLegacyGasPrice">Whether a legacy gas price below the block base fee fails the call.</param>
+/// <param name="appliesTo">The kinds of call the rules apply to.</param>
 /// <remarks>A typed transaction whose fee cap is below the base fee fails before execution, ahead of its intrinsic-gas check.</remarks>
-public sealed class RpcCallFeeDecorator(bool chargeFees = false, bool validateLegacyGasPrice = false) : ICallTransactionProcessorDecorator
+public sealed class RpcCallFeeDecorator(bool chargeFees = false, bool validateLegacyGasPrice = false, RpcCallKind appliesTo = RpcCallKind.Call)
+    : ICallTransactionProcessorDecorator
 {
+    public RpcCallKind AppliesTo => appliesTo;
+
     public ITransactionProcessor Decorate(ITransactionProcessor processor) => new CallProcessor(processor, chargeFees, validateLegacyGasPrice);
 
     private sealed class CallProcessor(ITransactionProcessor processor, bool chargeFees, bool validateLegacyGasPrice) : ITransactionProcessor

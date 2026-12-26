@@ -9,11 +9,14 @@ using Nethermind.Synchronization.Peers;
 namespace Nethermind.Synchronization.Blocks;
 
 /// <summary>
-/// This class act like a shared `ISyncFeed` for both fastsync and full sync.
+/// Downloads blocks forward from the best suggested block for <see cref="ForwardSyncFeed"/>.
 /// </summary>
+/// <remarks>
+/// Blocks are inserted with their receipts while their state is not available, and are processed once it is.
+/// </remarks>
 public interface IForwardSyncController
 {
-    public Task<BlocksRequest> PrepareRequest(DownloaderOptions buildOptions, ulong fastSyncLag, CancellationToken token = default);
+    public Task<BlocksRequest?> PrepareRequest(CancellationToken token = default);
     public SyncResponseHandlingResult HandleResponse(BlocksRequest response, PeerInfo? peer);
 
     public int DownloadRequestBufferSize { get; }

@@ -60,6 +60,8 @@ public class XdcStateSyncSnapshotManager(
             if (_blockTree.FindHeader(gapBlockNum) is not XdcBlockHeader gapBlockHeader)
                 return null;
 
+            if (_snapshotManager.HasSnapshot(gapBlockHeader.Hash)) continue;
+
             // The V2 switch gap's snapshot holds the V1 checkpoint's masternodes, not candidates read from state.
             if (gapBlockNum + spec.Gap == spec.SwitchBlock)
             {

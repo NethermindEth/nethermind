@@ -158,6 +158,13 @@ internal static class XdcTestHelper
     }
 
     /// <summary>
+    /// Produces the same (r, s) with the recovery byte raised by 2, which <see cref="Signature.RecoveryId"/>
+    /// folds back to the original recovery id while XDPoSChain does not recover the signer from it.
+    /// </summary>
+    public static Signature CreateFoldedRecoveryIdSignature(Signature original) =>
+        new(original.Bytes, original.RecoveryId + 2);
+
+    /// <summary>
     /// Produces a byte-distinct but cryptographically valid alternative signature for the same
     /// message and private key by exploiting secp256k1 malleability: (r, s) → (r, N−s, flipped v).
     /// Both signatures recover to the same signer address, so they represent a single vote from

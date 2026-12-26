@@ -3,9 +3,6 @@
 
 using System;
 using System.Collections.Concurrent;
-using System.Collections.Frozen;
-using System.Security.Cryptography;
-using Nethermind.Core.Precompiles;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Threading;
 using Nethermind.Core;
@@ -25,9 +22,10 @@ using System.Threading.Tasks;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Modules;
+using Nethermind.Evm.Precompiles;
+using Nethermind.Specs.Forks;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
-using Nethermind.Specs.Forks;
 using Autofac;
 
 namespace Nethermind.Consensus.Test;
@@ -138,26 +136,31 @@ public class RecoverSignaturesTest
         return new RecoverSignatures(_ecdsa, specProvider, Substitute.For<ILogManager>());
     }
 
-    [Test]
-    public void RecoverData_FrameTxOnlyBlock_RecoversSecp256k1Signer()
+    /// <summary>A canonical secp256k1 proof frame has its signer recovered ahead of execution, over the canonical
+    /// signature hash for a zero msg and over its own msg otherwise; a proof that is not a canonical signature is left
+    /// to the precompile.</summary>
+    [TestCase(false, false, true)]
+    [TestCase(true, false, true)]
+    [TestCase(false, true, false)]
+    public void RecoverData_FrameTxOnlyBlock_RecoversSecp256k1ProofSigners(bool explicitMsg, bool highS, bool recovered)
     {
         PrivateKey signer = TestItem.PrivateKeyB;
-        Transaction tx = new()
+        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA,
+            explicitMsg ? FrameTxTestFrames.DigestProof(signer, 7) : FrameTxTestFrames.Secp256k1Proof(signer.Address),
+            FrameTxTestFrames.SelfVerify());
+        tx.ChainId = BlockchainIds.GenericNonRealNetwork;
+        tx.DecodedMaxFeePerGas = 100;
+        if (!explicitMsg) FrameTxTestFrames.SignSecp256k1(tx, signer);
+        if (highS)
         {
-            Type = TxType.FrameTx,
-            ChainId = BlockchainIds.GenericNonRealNetwork,
-            SenderAddress = TestItem.AddressA,
-            Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 100_000, default, default)],
-            FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, signer.Address, default, new byte[TxFrameSignature.Secp256k1SignatureLength])],
-            DecodedMaxFeePerGas = 100,
-        };
-        ValueHash256 sigHash = FrameTxSigHash.ComputeValue(tx);
-        Signature signature = new Ecdsa().Sign(signer, in sigHash);
-        byte[] vrs = new byte[TxFrameSignature.Secp256k1SignatureLength];
-        vrs[0] = signature.RecoveryId;
-        signature.Bytes.CopyTo(vrs.AsSpan(1));
-        tx.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, signer.Address, default, vrs)];
+            TxFrame proof = tx.Frames![0];
+            byte[] data = proof.Data.ToArray();
+            UInt256 s = new(data.AsSpan(TxFrame.MinClaimLength + 33, 32), isBigEndian: true);
+            (SecP256k1Curve.N - s).ToBigEndian(data.AsSpan(TxFrame.MinClaimLength + 33, 32));
+            tx.Frames[0] = new TxFrame(proof.Mode, proof.Flags, proof.Target, proof.ExecutionGasLimit, proof.StateGasLimit, proof.Value, data);
+        }
 
+        ValueHash256 message = explicitMsg ? new ValueHash256(tx.Frames![0].GetProofMsg()) : FrameTxSigHash.ComputeValue(tx);
         Block block = Build.A.Block.WithTransactions([tx]).TestObject;
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
         IReleaseSpec releaseSpec = ReleaseSpecSubstitute.Create();
@@ -166,10 +169,78 @@ public class RecoverSignaturesTest
 
         sut.RecoverData(block);
 
+        Assert.That(tx.Frames![0].TryGetSecp256k1Recovery(in message, out Address recoveredSigner), Is.EqualTo(recovered));
+        if (recovered) Assert.That(recoveredSigner, Is.EqualTo(signer.Address));
+    }
+
+    /// <summary>Recovery ahead of execution settles exactly the proofs the protocol verifier accepts, so it never settles
+    /// one the verifier would reject.</summary>
+    [TestCase("canonical", true)]
+    [TestCase("high-s", false)]
+    [TestCase("v=2", false)]
+    [TestCase("r=0", false)]
+    [TestCase("r=N", false)]
+    [TestCase("wrong-length", false)]
+    public void RecoverData_Secp256k1Proof_AgreesWithTheProtocolVerifier(string mutation, bool canonical)
+    {
+        TxFrame proof = FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 7);
+        byte[] data = proof.Data.ToArray();
+        Span<byte> signature = data.AsSpan(TxFrame.MinClaimLength);
+        switch (mutation)
+        {
+            case "high-s":
+                (SecP256k1Curve.N - new UInt256(signature.Slice(33, 32), isBigEndian: true)).ToBigEndian(signature.Slice(33, 32));
+                signature[0] ^= 1;
+                break;
+            case "v=2":
+                signature[0] = 2;
+                break;
+            case "r=0":
+                signature.Slice(1, 32).Clear();
+                break;
+            case "r=N":
+                SecP256k1Curve.N.ToBigEndian(signature.Slice(1, 32));
+                break;
+            case "wrong-length":
+                data = [.. data, 0];
+                break;
+        }
+        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA,
+            new TxFrame(proof.Mode, proof.Flags, proof.Target, proof.ExecutionGasLimit, proof.StateGasLimit, proof.Value, data),
+            FrameTxTestFrames.SelfVerify());
+        IReleaseSpec releaseSpec = ReleaseSpecSubstitute.Create();
+        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(releaseSpec);
+
+        new RecoverSignatures(_ecdsa, specProvider, Substitute.For<ILogManager>()).RecoverData(Build.A.Block.WithTransactions([tx]).TestObject);
+
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(tx.FrameSignatures[0].Recovered?.Signer, Is.EqualTo(signer.Address));
-            Assert.That(tx.FrameSignatures[0].Recovered?.Message, Is.EqualTo(sigHash));
+            Assert.That(tx.Frames![0].HasSecp256k1Recovery(), Is.EqualTo(canonical), "recovered");
+            Assert.That(Secp256k1ProtocolVerifier.Instance.Run(data, Eip8141Prototype.Instance).IsSuccess, Is.EqualTo(canonical), "verified");
+        }
+    }
+
+    /// <summary>A proof the pool's protocol verifier accepted is recovered from the sender cache, not by the ECDSA.</summary>
+    [Test]
+    public void RecoverData_Secp256k1ProofVerifiedOnAdmission_IsNotRecoveredAgain()
+    {
+        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 0x5c),
+            FrameTxTestFrames.SelfVerify());
+        Assert.That(FrameTxProofVerifier.VerifyProtocolVerifierClaims(tx, Eip8141Prototype.Instance, preempt: null, out _, out string error), Is.True, error);
+        IReleaseSpec releaseSpec = ReleaseSpecSubstitute.Create();
+        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(releaseSpec);
+        RecoverSignatures sut = new(Substitute.For<IEthereumEcdsa>(), specProvider, Substitute.For<ILogManager>());
+
+        sut.RecoverData(Build.A.Block.WithTransactions([tx]).TestObject);
+
+        bool recovered = tx.Frames![0].TryGetSecp256k1Recovery(new ValueHash256(tx.Frames[0].GetProofMsg()), out Address signer);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(recovered, Is.True);
+            Assert.That(signer, Is.EqualTo(TestItem.AddressB));
         }
     }
 
@@ -241,14 +312,23 @@ public class RecoverSignaturesTest
     private const int DrainTimeoutMs = 10_000;
     private const int PollMs = 5;
 
-    [Test]
-    public void Recovery_shares_worker_budget_with_authorization_lists([Values] bool background, [Range(0, 1)] int budget, [Values] bool shared)
+    private sealed class SignalWork(TaskCompletionSource signal) : IThreadPoolWorkItem
     {
+        public void Execute() => signal.SetResult();
+    }
+
+    [Test]
+    public void Recovery_shares_worker_budget_with_authorization_lists([Values] bool background, [Values(0, 1, 3, 4)] int budget, [Values] bool shared)
+    {
+        using ManualResetEventSlim recovering = new();
+        using ManualResetEventSlim release = new(!background || !shared || budget < 3);
         ConcurrentBag<int> observedBudgets = [];
         IEthereumEcdsa ecdsa = Substitute.For<IEthereumEcdsa>();
         ecdsa.RecoverAddress(Arg.Any<Signature>(), Arg.Any<ValueHash256>()).Returns(_ =>
         {
             observedBudgets.Add(ParallelUnbalancedWork.WorkerScheduler.Current?.Concurrency ?? 0);
+            recovering.Set();
+            release.Wait(DrainTimeoutMs * 2);
             return TestItem.AddressA;
         });
         IReleaseSpec spec = ReleaseSpecSubstitute.Create();
@@ -275,7 +355,20 @@ public class RecoverSignaturesTest
         if (background)
         {
             recovery.StartRecovery(TestItem.KeccakA, txs, spec);
-            Assert.That(() => recovery.IsRecoveryInFlight(txs), Is.False.After(DrainTimeoutMs, PollMs));
+            try
+            {
+                if (!release.IsSet)
+                {
+                    TaskCompletionSource competing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    Assert.That(recovering.Wait(DrainTimeoutMs), Is.True);
+                    group!.Queue(new SignalWork(competing));
+                    Assert.That(competing.Task.Wait(DrainTimeoutMs), Is.True);
+                }
+            }
+            finally
+            {
+                ReleaseAndDrain(release, recovery, txs);
+            }
             if (group?.Concurrency == 1) recovery.RecoverData(txs, spec);
         }
         else recovery.RecoverData(txs, spec);
@@ -284,6 +377,7 @@ public class RecoverSignaturesTest
         {
             Assert.That(observedBudgets.Count, Is.InRange(16, 20));
             int expectedBudget = group?.Concurrency ?? (background ? Math.Max(1, Environment.ProcessorCount / 2) : budget == 0 ? Environment.ProcessorCount : budget);
+            if (background && group is { Concurrency: > 2 }) expectedBudget -= 2;
             Assert.That(observedBudgets, Is.All.EqualTo(expectedBudget));
             Assert.That(txs.Select(tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressA));
             Assert.That(txs.SelectMany(tx => tx.AuthorizationList!).Select(auth => auth.Authority), Is.All.EqualTo(TestItem.AddressA));
@@ -292,76 +386,7 @@ public class RecoverSignaturesTest
     }
 
     [Test]
-    public void RecoverData_FrameTxOnlyBlock_PreVerifiesP256SignersWhenPrecompileActive([Values] bool p256Active, [Values(1, 5)] int signatureCount)
-    {
-        Transaction tx = new()
-        {
-            Type = TxType.FrameTx,
-            ChainId = BlockchainIds.GenericNonRealNetwork,
-            SenderAddress = TestItem.AddressA,
-            Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 100_000, default, default)],
-            DecodedMaxFeePerGas = 100,
-        };
-        using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        ECParameters pub = key.ExportParameters(includePrivateParameters: false);
-        byte[] qx = Pad32(pub.Q.X!);
-        byte[] qy = Pad32(pub.Q.Y!);
-        Address signer = new(Keccak.Compute([.. qx, .. qy]).Bytes[12..]);
-
-        TxFrameSignature[] placeholders = new TxFrameSignature[signatureCount];
-        for (int i = 0; i < signatureCount; i++)
-        {
-            placeholders[i] = new TxFrameSignature(TxFrameSignature.SchemeP256, signer, default, new byte[TxFrameSignature.P256SignatureLength]);
-        }
-        tx.FrameSignatures = placeholders;
-        ValueHash256 sigHash = FrameTxSigHash.ComputeValue(tx);
-
-        TxFrameSignature[] signatures = new TxFrameSignature[signatureCount];
-        for (int i = 0; i < signatureCount; i++)
-        {
-            byte[] raw = new byte[TxFrameSignature.P256SignatureLength];
-            key.SignHash(sigHash.Bytes).CopyTo(raw.AsSpan(0));
-            qx.CopyTo(raw.AsSpan(64));
-            qy.CopyTo(raw.AsSpan(96));
-            UInt256 s = new(raw.AsSpan(32, 32), isBigEndian: true);
-            if (s > SecP256r1Curve.HalfN)
-            {
-                (SecP256r1Curve.N - s).ToBigEndian(raw.AsSpan(32, 32));
-            }
-            signatures[i] = new TxFrameSignature(TxFrameSignature.SchemeP256, signer, default, raw);
-        }
-        tx.FrameSignatures = signatures;
-
-        Block block = Build.A.Block.WithTransactions([tx]).TestObject;
-        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
-        IReleaseSpec releaseSpec = ReleaseSpecSubstitute.Create();
-        releaseSpec.Precompiles.Returns(p256Active
-            ? new AddressAsKey[] { PrecompiledAddresses.P256Verify }.ToFrozenSet()
-            : FrozenSet<AddressAsKey>.Empty);
-        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(releaseSpec);
-        RecoverSignatures sut = new(_ecdsa, specProvider, Substitute.For<ILogManager>());
-
-        sut.RecoverData(block);
-
-        using (Assert.EnterMultipleScope())
-        {
-            for (int i = 0; i < signatureCount; i++)
-            {
-                if (p256Active)
-                {
-                    Assert.That(tx.FrameSignatures[i].Recovered?.Signer, Is.EqualTo(signer));
-                    Assert.That(tx.FrameSignatures[i].Recovered?.Message, Is.EqualTo(sigHash));
-                }
-                else
-                {
-                    Assert.That(tx.FrameSignatures[i].Recovered, Is.Null);
-                }
-            }
-        }
-    }
-
-    [Test]
-    public void Recovery_shares_worker_budget_with_frame_tx_signatures([Values] bool background)
+    public void Recovery_shares_worker_budget_with_frame_tx_proofs([Values] bool background)
     {
         ConcurrentBag<int> observedBudgets = [];
         IEthereumEcdsa ecdsa = Substitute.For<IEthereumEcdsa>();
@@ -375,30 +400,14 @@ public class RecoverSignaturesTest
         specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(spec);
         RecoverSignatures recovery = new(ecdsa, specProvider, Substitute.For<ILogManager>());
 
-        // Single FrameTx with > 3 secp256k1 signatures over distinct explicit digests (unseen by _senderCache).
-        ulong seed = UnseenNonce();
-        TxFrameSignature[] frameSigs = new TxFrameSignature[6];
-        for (int i = 0; i < frameSigs.Length; i++)
-        {
-            byte[] digest = new byte[Hash256.Size];
-            BitConverter.TryWriteBytes(digest, seed + (ulong)i);
-            ValueHash256 hash = new(digest);
-            Signature sig = new Ecdsa().Sign(TestItem.PrivateKeyA, in hash);
-            byte[] vrs = new byte[TxFrameSignature.Secp256k1SignatureLength];
-            vrs[0] = sig.RecoveryId;
-            sig.Bytes.CopyTo(vrs.AsSpan(1));
-            frameSigs[i] = new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, TestItem.AddressA, digest, vrs);
-        }
-
-        Transaction tx = new()
-        {
-            Type = TxType.FrameTx,
-            ChainId = BlockchainIds.GenericNonRealNetwork,
-            SenderAddress = TestItem.AddressA,
-            Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 100_000, default, default)],
-            FrameSignatures = frameSigs,
-            DecodedMaxFeePerGas = 100,
-        };
+        TxFrame[] frames = new TxFrame[7];
+        // Digests unique to each case, as the sender cache would otherwise serve the second case from the first.
+        for (int i = 0; i < 6; i++)
+            frames[i] = FrameTxTestFrames.DigestProof(TestItem.PrivateKeyA, (byte)(i + (background ? 0xa1 : 0xb1)));
+        frames[6] = FrameTxTestFrames.SelfVerify();
+        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, frames);
+        tx.ChainId = BlockchainIds.GenericNonRealNetwork;
+        tx.DecodedMaxFeePerGas = 100;
         Transaction[] txs = [tx];
 
         if (background)
@@ -414,18 +423,10 @@ public class RecoverSignaturesTest
         using (Assert.EnterMultipleScope())
         {
             int expectedBudget = background ? Math.Max(1, Environment.ProcessorCount / 2) : Environment.ProcessorCount;
-            Assert.That(observedBudgets.Count, Is.EqualTo(frameSigs.Length));
+            Assert.That(observedBudgets.Count, Is.EqualTo(6));
             Assert.That(observedBudgets, Is.All.EqualTo(expectedBudget));
-            Assert.That(tx.FrameSignatures.Select(static s => s.Recovered?.Signer), Is.All.EqualTo(TestItem.AddressA));
+            Assert.That(tx.Frames!.Take(6).Select(static f => f.HasSecp256k1Recovery()), Is.All.True);
         }
-    }
-
-    private static byte[] Pad32(byte[] value)
-    {
-        if (value.Length == 32) return value;
-        byte[] padded = new byte[32];
-        value.CopyTo(padded.AsSpan(32 - value.Length));
-        return padded;
     }
 
     /// <summary>
@@ -449,6 +450,72 @@ public class RecoverSignaturesTest
         {
             Assert.That(txs.Select(static tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressA));
             Assert.That(txs.Select(static tx => tx.IsHashCalculated), Is.All.True);
+        }
+    }
+
+    [Test]
+    public void Recovery_batches_hash_only_the_borrowed_bytes_and_cover_the_tail([Values] bool replace)
+    {
+        const int count = 513;
+        Transaction[] txs = SignedTransactions(count);
+        byte[][] encodings = Array.ConvertAll(txs, Encode);
+        for (int i = 0; i < count; i++) txs[i].SetPreHashMemoryNoLock(encodings[i]);
+        // A precomputed hash in a claim leaves both neighbouring runs eligible for batching.
+        for (int i = 5; i < count; i += 16) _ = txs[i].Hash;
+        byte[] original = encodings[0];
+        if (replace) encodings[0] = encodings[1];
+        RecoverSignatures sut = new(_ecdsa, Substitute.For<ISpecProvider>(), LimboLogs.Instance);
+
+        sut.StartRecovery(TestItem.KeccakA, txs, ReleaseSpecSubstitute.Create(), encodings);
+        Assert.That(() => sut.IsRecoveryInFlight(txs), Is.False.After(DrainTimeoutMs, PollMs));
+
+        encodings[0] = original;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(txs.Select(static tx => tx.IsHashCalculated), Is.All.True);
+            Assert.That(txs.Select(static tx => tx.Hash), Is.EqualTo(encodings.Select(static bytes => Keccak.Compute(bytes))));
+            Assert.That(txs.Select(static tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressA));
+        }
+    }
+
+    /// <summary>
+    /// Workers hash a batch ahead of their claims when a batch kernel exists; a helper on the processing thread
+    /// hashes only the transactions it recovers, as its caller waits on one sender.
+    /// </summary>
+    [Test]
+    public void Recovery_hashes_ahead_only_on_its_workers()
+    {
+        int workers = Math.Max(1, Environment.ProcessorCount / 2);
+        // Past the furthest point the workers can hash ahead to from their first claims.
+        int helpedUntil = 2 * workers + 40;
+        using ManualResetEventSlim gate = new();
+        Transaction[] txs = SignedTransactions(helpedUntil + 32);
+        byte[][] encodings = Array.ConvertAll(txs, Encode);
+        for (int i = 0; i < txs.Length; i++) txs[i].SetPreHashMemoryNoLock(encodings[i]);
+        GatedEcdsa ecdsa = new(_ecdsa, gate, [.. txs.Select(static tx => tx.Signature!)], Environment.CurrentManagedThreadId);
+        RecoverSignatures sut = new(ecdsa, Substitute.For<ISpecProvider>(), LimboLogs.Instance);
+
+        sut.StartRecovery(TestItem.KeccakA, txs, ReleaseSpecSubstitute.Create(), encodings);
+        ISenderRecoveryProgress progress = sut.GetInFlight(txs)!;
+        try
+        {
+            Assert.That(() => ecdsa.Parked, Is.EqualTo(workers).After(DrainTimeoutMs, PollMs), "each worker parks on its first claim");
+            int hashedByWorkers = txs.Count(static tx => tx.IsHashCalculated);
+            if (KeccakHash.MaxBatchWidth != 0) Assert.That(hashedByWorkers, Is.GreaterThan(workers), "the workers hash ahead of their claims");
+            else Assert.That(hashedByWorkers, Is.EqualTo(workers), "without a batch kernel only the claims are hashed");
+
+            progress.HelpUntilRecovered(txs[helpedUntil]);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(txs[helpedUntil].SenderAddress, Is.EqualTo(TestItem.AddressA));
+                Assert.That(txs.Take(helpedUntil + 1).Select(static tx => tx.IsHashCalculated), Is.All.True);
+                Assert.That(txs.Skip(helpedUntil + 1).Select(static tx => tx.IsHashCalculated), Is.All.False, "the helper does not hash ahead");
+            }
+        }
+        finally
+        {
+            ReleaseAndDrain(gate, sut, txs);
         }
     }
 

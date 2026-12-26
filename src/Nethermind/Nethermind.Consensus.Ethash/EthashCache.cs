@@ -121,7 +121,7 @@ namespace Nethermind.Consensus.Ethash
             isDisposed = true;
 
             Bucket[] data = Data;
-            Data = null;
+            Data = [];
             _arrayPool.Return(data);
         }
     }

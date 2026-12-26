@@ -24,8 +24,14 @@ internal sealed class FakeSequencedBlocks(ChainEngine engine) : ISequencedBlocks
 
     public List<DerivedBlock> SyncContents { get; } = [];
 
-    public async Task<BlockHeader> Live(BlockHeader parent, FollowerHeads heads, CancellationToken token) =>
-        await Commit(parent, heads, CalldataPerBlock == 0 ? [] : [Build.A.Transaction.WithNonce(parent.Number).WithData(new byte[CalldataPerBlock]).SignedAndResolved().TestObject]);
+    /// <summary>What each Live or Future block was asked with, in order.</summary>
+    public List<BlockAsk> Asks { get; } = [];
+
+    public async Task<BlockHeader> Live(BlockHeader parent, FollowerHeads heads, CancellationToken token, BlockAsk ask = default)
+    {
+        Asks.Add(ask);
+        return await Commit(parent, heads, CalldataPerBlock == 0 ? [] : [Build.A.Transaction.WithNonce(parent.Number).WithData(new byte[CalldataPerBlock]).SignedAndResolved().TestObject]);
+    }
 
     public async Task<BlockHeader> Sync(BlockHeader parent, DerivedBlock sync, FollowerHeads heads)
     {

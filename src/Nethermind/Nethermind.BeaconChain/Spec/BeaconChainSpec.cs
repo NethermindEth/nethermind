@@ -1,7 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Collections.Immutable;
 using Nethermind.BeaconChain.Crypto;
+using Nethermind.BeaconChain.P2P.Gossip;
+using Nethermind.BeaconChain.Storage;
+using Nethermind.BeaconChain.Types;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -28,7 +32,105 @@ public readonly record struct BlobScheduleEntry(ulong Epoch, ulong MaxBlobsPerBl
 /// <c>StateTransition/GloasForkTransition.cs</c> by hand: they throw on an unrecognised fork rather
 /// than falling back to Fulu, but they do not fail the build, so the compiler will not remind you.
 /// </summary>
-public enum BeaconFork
+public sealed class BeaconFork
+{
+    public static readonly BeaconFork Electra = new()
+    {
+        Ident = BeaconForkIdent.Electra,
+        Name = "electra",
+        AttestationDueBps = GloasTiming.AttestationDueBps,
+        SyncMessageDueBps = 3_333,
+        MaxAttestationDataIndex = 0,
+        GossipTopicNames = [.. GossipTopics.SubscribedTopicNames],
+        CurrentSyncCommitteeGindex = 86,
+        FinalizedRootGindex = 169,
+        NextSyncCommitteeGindex = 87,
+        ExecutionBlockHashGindex = 812,
+    };
+
+    public static readonly BeaconFork Fulu = new()
+    {
+        Ident = BeaconForkIdent.Fulu,
+        Name = "fulu",
+        AttestationDueBps = GloasTiming.AttestationDueBps,
+        SyncMessageDueBps = 3_333,
+        MaxAttestationDataIndex = 0,
+        GossipTopicNames = [.. GossipTopics.SubscribedTopicNames],
+        CurrentSyncCommitteeGindex = 86,
+        FinalizedRootGindex = 169,
+        NextSyncCommitteeGindex = 87,
+        ExecutionBlockHashGindex = 812,
+    };
+
+    public static readonly BeaconFork Gloas = new()
+    {
+        Ident = BeaconForkIdent.Gloas,
+        Name = "gloas",
+        AttestationDueBps = GloasTiming.AttestationDueBpsGloas,
+        SyncMessageDueBps = 2_500,
+        MaxAttestationDataIndex = 1,
+        GossipTopicNames = [.. GossipTopics.SubscribedTopicNames, .. GossipTopics.GloasTopicNames],
+        CurrentSyncCommitteeGindex = 2945,
+        FinalizedRootGindex = 735,
+        NextSyncCommitteeGindex = 2946,
+        ExecutionBlockHashGindex = 2856,
+    };
+
+    public static ImmutableArray<BeaconFork> All { get; } = [Electra, Fulu, Gloas];
+
+    private BeaconFork() { }
+
+    /// <summary>The fork as an enum constant, for <c>switch</c> over forks.</summary>
+    public BeaconForkIdent Ident { get; private init; }
+
+    /// <summary>The consensus-specs fork name, as sent in the <c>Eth-Consensus-Version</c> header.</summary>
+    public string Name { get; private init; } = null!;
+
+    /// <summary>The length of the fixed-size section of this fork's SSZ-encoded beacon state.</summary>
+    /// <remarks>Computed on access: it depends on the preset, which reading it fixes for the process.</remarks>
+    public int StateSszFixedSectionLength => Ident switch
+    {
+        BeaconForkIdent.Electra => BeaconStateElectra.GetSszFixedSectionLength(),
+        BeaconForkIdent.Fulu => BeaconStateFulu.GetSszFixedSectionLength(),
+        _ => BeaconStateGloas.GetSszFixedSectionLength(),
+    };
+
+    /// <summary>The attestation deadline, in basis points of the slot duration (<c>get_attestation_due_ms</c>).</summary>
+    public ulong AttestationDueBps { get; private init; }
+
+    /// <summary>The sync-committee message deadline, in basis points of the slot duration.</summary>
+    public ulong SyncMessageDueBps { get; private init; }
+
+    /// <summary>The block request retention window, in epochs (<c>compute_min_epochs_for_block_requests</c>).</summary>
+    /// <remarks>Computed on access: it depends on the preset, which reading it fixes for the process.</remarks>
+    public ulong MinEpochsForBlockRequests => Ident == BeaconForkIdent.Gloas
+        ? BeaconChainStore.MinEpochsForBlockRequests
+        : Presets.MinValidatorWithdrawabilityDelay + Presets.ChurnLimitQuotient / 2;
+
+    /// <summary>The highest <c>AttestationData.index</c> an aggregate may carry; Gloas uses index 1 to signal the payload is present.</summary>
+    public ulong MaxAttestationDataIndex { get; private init; }
+
+    /// <summary>The gossip topics subscribed for this fork's digests.</summary>
+    public ImmutableArray<string> GossipTopicNames { get; private init; }
+
+    /// <summary>The generalized index of <c>current_sync_committee</c> in the beacon state.</summary>
+    public int CurrentSyncCommitteeGindex { get; private init; }
+
+    /// <summary>The generalized index of <c>finalized_checkpoint.root</c> in the beacon state.</summary>
+    public int FinalizedRootGindex { get; private init; }
+
+    /// <summary>The generalized index of <c>next_sync_committee</c> in the beacon state.</summary>
+    public int NextSyncCommitteeGindex { get; private init; }
+
+    /// <summary>The generalized index of the execution block hash in the beacon block body.</summary>
+    public int ExecutionBlockHashGindex { get; private init; }
+
+    /// <inheritdoc/>
+    public override string ToString() => Ident.ToString();
+}
+
+/// <summary>The constant identifying each <see cref="BeaconFork"/>.</summary>
+public enum BeaconForkIdent
 {
     Electra,
     Fulu,
@@ -59,6 +161,8 @@ public partial record BeaconChainSpec
     public ulong ChainId { get; init; }
     /// <summary>Default checkpoint-sync provider for this network, used when no override is configured.</summary>
     public string? CheckpointSyncUrl { get; init; }
+    /// <summary>The network's <c>DEPOSIT_CONTRACT_ADDRESS</c>, or <c>null</c> for one with none configured.</summary>
+    public string? DepositContractAddress { get; init; }
     /// <summary>Verifies the signatures checked without a <see cref="PubkeyCache"/> key, such as deposits.</summary>
     public ISignatureVerifier SignatureVerifier { get; init; } = BlsSignatureVerifier.Instance;
     public required ulong SecondsPerSlot { get; init; }
@@ -99,6 +203,14 @@ public partial record BeaconChainSpec
 
     /// <summary>Whether a block at <paramref name="slot"/> has the Gloas shape.</summary>
     public bool IsGloasSlot(ulong slot) => GetEpoch(slot) >= GloasForkEpoch;
+
+    /// <summary>The fork whose per-fork values apply at <paramref name="epoch"/>; unlike <see cref="ForkAtEpoch"/>, never throws.</summary>
+    /// <remarks>An epoch before Electra resolves to Electra and one past Gloas to Gloas, so it is safe on an unset clock or an untrusted slot.</remarks>
+    public BeaconFork GetForkAtEpoch(ulong epoch) =>
+        epoch >= GloasForkEpoch ? BeaconFork.Gloas : epoch >= FuluForkEpoch ? BeaconFork.Fulu : BeaconFork.Electra;
+
+    /// <summary>The fork whose per-fork values apply at <paramref name="slot"/>; see <see cref="GetForkAtEpoch"/>.</summary>
+    public BeaconFork GetFork(ulong slot) => GetForkAtEpoch(GetEpoch(slot));
     public ulong GetSlotAtTime(ulong unixTime) => unixTime < GenesisTime ? 0 : (unixTime - GenesisTime) / SecondsPerSlot;
     /// <summary>The fork version live at <paramref name="epoch"/>, from the <see cref="Forks"/> schedule.</summary>
     /// <remarks>
@@ -213,6 +325,7 @@ public partial record BeaconChainSpec
     /// <remarks>
     /// Resolved as <see cref="ForExecution(ISpecProvider, string?, IEnumerable{ulong}?)"/> resolves a built-in network, with the
     /// file standing in for the built-in definition; the file must then agree with the spec that results (see <see cref="BeaconNetworkConfig"/>).
+    /// A file without <c>DEPOSIT_CONTRACT_ADDRESS</c> takes the execution chainspec's EIP-6110 deposit contract, if it has one.
     /// </remarks>
     /// <param name="networkConfigFile"><c>BeaconChain.NetworkConfigFile</c>: the network's consensus <c>config.yaml</c>, beside its <c>genesis.ssz</c>.</param>
     /// <param name="execution">The execution-layer fork schedule.</param>
@@ -220,11 +333,18 @@ public partial record BeaconChainSpec
     /// <param name="blobScheduleTimestamps">The activation timestamps of the chainspec's <c>blobSchedule</c> entries, or <c>null</c>.</param>
     /// <exception cref="InvalidConfigurationException">The file or its <c>genesis.ssz</c> is unreadable or contradicts the resolved spec, or
     /// <see cref="ForExecution(ISpecProvider, string?, IEnumerable{ulong}?)"/> refuses the execution schedule.</exception>
-    public static BeaconChainSpec ForNetworkConfig(string networkConfigFile, ISpecProvider execution, string? gloasForkVersion, IEnumerable<ulong>? blobScheduleTimestamps)
+    public static BeaconChainSpec ForNetworkConfig(string networkConfigFile, ISpecProvider execution, string? gloasForkVersion, IEnumerable<ulong>? blobScheduleTimestamps) =>
+        ForNetworkConfig(BeaconNetworkConfig.Load(networkConfigFile, execution.ChainId), execution, gloasForkVersion, blobScheduleTimestamps);
+
+    /// <inheritdoc cref="ForNetworkConfig(string, ISpecProvider, string?, IEnumerable{ulong}?)"/>
+    /// <param name="config">The loaded <c>BeaconChain.NetworkConfigFile</c>.</param>
+    internal static BeaconChainSpec ForNetworkConfig(BeaconNetworkConfig config, ISpecProvider execution, string? gloasForkVersion, IEnumerable<ulong>? blobScheduleTimestamps)
     {
-        BeaconNetworkConfig config = BeaconNetworkConfig.Load(networkConfigFile, execution.ChainId);
         BeaconChainSpec spec = ForExecution(config.Network, execution, gloasForkVersion, blobScheduleTimestamps);
         config.ThrowIfContradicts(spec, execution);
+        IReleaseSpec finalSpec = execution.GetFinalSpec();
+        if (spec.DepositContractAddress is null && finalSpec.IsEip6110Enabled && finalSpec.DepositContractAddress is { } executionDepositContract)
+            return spec with { DepositContractAddress = executionDepositContract.ToString() };
         return spec;
     }
 
@@ -297,6 +417,7 @@ public partial record BeaconChainSpec
         {
             ChainId = network.ChainId,
             CheckpointSyncUrl = network.CheckpointSyncUrl,
+            DepositContractAddress = network.DepositContractAddress,
             Bootnodes = network.Bootnodes,
             SecondsPerSlot = network.SecondsPerSlot,
             SlotsPerEpoch = network.SlotsPerEpoch,

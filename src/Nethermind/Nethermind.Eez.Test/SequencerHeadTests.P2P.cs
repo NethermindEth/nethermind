@@ -177,7 +177,7 @@ public partial class SequencerHeadTests
                 .AddModule(new TestNethermindModule(London.Instance))
                 .AddSingleton<ChainEngine>().AddSingleton<IEezL2Engine, ChainEngine>(static engine => engine)
                 .AddSingleton<ISpecProvider>(DerivedChain.SpecProvider).AddSingleton(DerivedChain.Context).AddSingleton<IDerivedHeaderRules, Rollup0HeaderRules>()
-                .AddSingleton<SequencerHeadTracker>().AddSingleton<SequencerPeerBlocks>().AddSingleton<SequencerPeerHeadSource>()
+                .AddSingleton<SequencerHeadTracker>().AddSingleton<SequencerPeerBlocks>().Bind<ISequencerAncestry, SequencerPeerBlocks>().AddSingleton<SequencerPeerHeadSource>()
                 .Build();
             try { return new P2PFixture(container); }
             catch { container.Dispose(); throw; }

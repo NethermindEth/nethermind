@@ -33,7 +33,13 @@ namespace Nethermind.AuRa.Test
             _validatorStore = Substitute.For<IValidatorStore>();
             _logManager = LimboLogs.Instance;
 
-            _validatorStore.GetValidators(Arg.Any<ulong?>()).Returns([TestItem.AddressA, TestItem.AddressB, TestItem.AddressC]);
+            SetValidators([TestItem.AddressA, TestItem.AddressB, TestItem.AddressC]);
+        }
+
+        private void SetValidators(Address[] validators)
+        {
+            _validatorStore.GetValidators(Arg.Any<ulong?>()).Returns(validators);
+            _validatorStore.GetValidatorsInfo(Arg.Any<ulong?>()).Returns(new ValidatorInfo(0, 0, validators));
         }
 
         [Test]
@@ -114,7 +120,7 @@ namespace Nethermind.AuRa.Test
         [TestCaseSource(nameof(FinalizingTests))]
         public void correctly_finalizes_blocks_in_chain(int chainLength, ulong twoThirdsMajorityTransition, Address[] blockCreators, int notFinalizedExpectedCount)
         {
-            _validatorStore.GetValidators(Arg.Any<ulong?>()).Returns(blockCreators);
+            SetValidators(blockCreators);
 
             BlockTreeBuilder blockTreeBuilder = Build.A.BlockTree();
             HashSet<BlockHeader> finalizedBlocks = [];
@@ -165,7 +171,7 @@ namespace Nethermind.AuRa.Test
         [TestCase(4, 5, ExpectedResult = new[] { 1, 3, 1, 0, 0 })]
         public int[] correctly_finalizes_blocks_on_reorganisations(int validators, int chainLength)
         {
-            _validatorStore.GetValidators(Arg.Any<ulong?>()).Returns(TestItem.Addresses.Take(validators).ToArray());
+            SetValidators(TestItem.Addresses.Take(validators).ToArray());
 
             void ProcessBlock(BlockTreeBuilder blockTreeBuilder1, int level, int index)
             {
@@ -202,6 +208,104 @@ namespace Nethermind.AuRa.Test
             return finalizedBLocks;
         }
 
+        [Test]
+        public void Switching_siblings_does_not_persist_unchanged_finality()
+        {
+            BlockTreeBuilder builder = Build.A.BlockTree().OfChainLength(3, blockBeneficiaries: [TestItem.AddressA]);
+            BlockTree tree = builder.TestObject;
+            IChainLevelInfoRepository levels = Substitute.For<IChainLevelInfoRepository>();
+            levels.LoadLevel(Arg.Any<ulong>()).Returns(call => builder.ChainLevelInfoRepository.LoadLevel(call.Arg<ulong>()));
+            levels.StartBatch().Returns(_ => builder.ChainLevelInfoRepository.StartBatch());
+            using AuRaBlockFinalizationManager manager = new(tree, levels, _validatorStore, _logManager);
+            manager.SetMainBlockBranchProcessor(_blockProcessor);
+            Block parent = tree.FindBlock(1, BlockTreeLookupOptions.None)!;
+            Block sibling = Build.A.Block.WithParent(parent).WithBeneficiary(TestItem.AddressA).WithExtraData([1]).TestObject;
+            tree.SuggestBlock(sibling, BlockTreeSuggestOptions.None);
+            levels.ClearReceivedCalls();
+
+            _blockProcessor.BlocksProcessing += Raise.EventWith(new BlocksProcessingEventArgs([sibling]));
+            _blockProcessor.BlockProcessed += Raise.EventWith(new BlockProcessedEventArgs(sibling, []));
+
+            levels.Received().LoadLevel(1);
+            levels.DidNotReceiveWithAnyArgs().PersistLevel(default, default!, default);
+        }
+
+        [Test]
+        public void Switching_siblings_preserves_the_prefix_finalized_before_the_quorum_transition([Values] bool repeatB)
+        {
+            Block genesis = Build.A.Block.Genesis.TestObject;
+            BlockTreeBuilder builder = Build.A.BlockTree(genesis);
+            BlockTree tree = builder.TestObject;
+            AuRaBlockFinalizationManager manager = new(tree, builder.ChainLevelInfoRepository, _validatorStore, _logManager, twoThirdsMajorityTransition: 3);
+            manager.SetMainBlockBranchProcessor(_blockProcessor);
+            Address[] sealers = repeatB
+                ? [TestItem.AddressA, TestItem.AddressB, TestItem.AddressB, TestItem.AddressC]
+                : [TestItem.AddressA, TestItem.AddressB, TestItem.AddressC];
+            builder.OfChainLength(out Block head, sealers.Length + 1, blockBeneficiaries: sealers);
+            Block first = tree.FindBlock(1, BlockTreeLookupOptions.None)!;
+            Block parent = tree.FindBlock(head.Number - 1, BlockTreeLookupOptions.None)!;
+            Block sibling = Build.A.Block.WithParent(parent).WithBeneficiary(TestItem.AddressA).TestObject;
+            tree.SuggestBlock(sibling, BlockTreeSuggestOptions.None);
+
+            void Process(Block block)
+            {
+                _blockProcessor.BlocksProcessing += Raise.EventWith(new BlocksProcessingEventArgs([block]));
+                _blockProcessor.BlockProcessed += Raise.EventWith(new BlockProcessedEventArgs(block, []));
+            }
+
+            Process(genesis);
+            Process(first);
+            if (repeatB) Process(tree.FindBlock(2, BlockTreeLookupOptions.None)!);
+            Process(parent);
+            Assert.That(builder.ChainLevelInfoRepository.LoadLevel(1).MainChainBlock.IsFinalized, Is.True);
+            Process(head);
+            _validatorStore.GetValidatorsInfo(3UL).Returns(new ValidatorInfo(2, 0, [TestItem.AddressA, TestItem.AddressB, TestItem.AddressC, TestItem.AddressD]));
+            _validatorStore.ClearReceivedCalls();
+            Process(sibling);
+            _validatorStore.Received(repeatB ? 2 : 1).GetValidatorsInfo(Arg.Any<ulong?>());
+            _validatorStore.Received(1).GetValidatorsInfo(2UL);
+            Assert.That(builder.ChainLevelInfoRepository.LoadLevel(1).MainChainBlock.IsFinalized, Is.True);
+        }
+
+        [TestCase(0, false)]
+        [TestCase(1, false)]
+        [TestCase(3, false)]
+        [TestCase(3, true)]
+        public void correctly_finalizes_blocks_again_on_reorganisation_to_not_processed_sibling(int ancestorsWithSameSealer, bool finalizedPrefix)
+        {
+            Block genesis = Build.A.Block.Genesis.TestObject;
+            BlockTreeBuilder blockTreeBuilder = Build.A.BlockTree(genesis);
+            BlockTree blockTree = blockTreeBuilder.TestObject;
+
+            AuRaBlockFinalizationManager finalizationManager = new(blockTree, blockTreeBuilder.ChainLevelInfoRepository, _validatorStore, _logManager);
+            finalizationManager.SetMainBlockBranchProcessor(_blockProcessor);
+            List<(Hash256 Finalized, Hash256 FinalizedBy)> finalizations = [];
+            finalizationManager.BlocksFinalized += (_, args) => finalizations.AddRange(args.FinalizedBlocks.Select(b => (b.Hash!, args.FinalizingBlock.Hash!)));
+
+            Address[] sealers = [.. Enumerable.Repeat(TestItem.AddressA, ancestorsWithSameSealer), TestItem.AddressB];
+            if (finalizedPrefix) sealers = [TestItem.AddressB, .. sealers];
+            blockTreeBuilder.OfChainLength(out Block head, sealers.Length + 1, blockBeneficiaries: sealers);
+            Block[] chain = Enumerable.Range(0, sealers.Length + 1).Select(i => blockTree.FindBlock((ulong)i, BlockTreeLookupOptions.None)!).ToArray();
+            Block sibling = Build.A.Block.WithParent(chain[^2]).WithBeneficiary(TestItem.AddressC).TestObject;
+            blockTree.SuggestBlock(sibling, BlockTreeSuggestOptions.None);
+
+            foreach (Block block in chain)
+            {
+                _blockProcessor.BlocksProcessing += Raise.EventWith(new BlocksProcessingEventArgs([block]));
+                _blockProcessor.BlockProcessed += Raise.EventWith(new BlockProcessedEventArgs(block, []));
+            }
+
+            Block[] shared = chain[(finalizedPrefix ? 2 : 1)..^1];
+            _blockProcessor.BlocksProcessing += Raise.EventWith(new BlocksProcessingEventArgs([sibling]));
+            Assert.That(shared.Select(b => blockTreeBuilder.ChainLevelInfoRepository.LoadLevel(b.Number).MainChainBlock.IsFinalized), Is.All.True);
+            _blockProcessor.BlockProcessed += Raise.EventWith(new BlockProcessedEventArgs(sibling, []));
+
+            IEnumerable<(Hash256, Hash256)> expected = shared.Select(b => (b.Hash!, head.Hash!))
+                .Concat(shared.Select(b => (b.Hash!, sibling.Hash!)));
+            if (finalizedPrefix) expected = expected.Prepend((chain[1].Hash!, chain[2].Hash!));
+            Assert.That(finalizations, Is.EqualTo(expected.Prepend((genesis.Hash!, genesis.Hash!))));
+        }
+
         public static IEnumerable GetLastFinalizedByTests
         {
             get
@@ -231,7 +335,7 @@ namespace Nethermind.AuRa.Test
         private void SetupValidators(int minForFinalization, params Address[] beneficiaries)
         {
             Address[] validators = beneficiaries.Union(TestItem.Addresses.TakeLast(Math.Max(0, minForFinalization - 1) * 2 - beneficiaries.Length)).ToArray();
-            _validatorStore.GetValidators(Arg.Any<ulong?>()).Returns(validators);
+            SetValidators(validators);
         }
 
         public static IEnumerable GetFinalizationLevelTests
@@ -244,6 +348,198 @@ namespace Nethermind.AuRa.Test
                 yield return new TestCaseData(10, new[] { TestItem.AddressA, TestItem.AddressB, TestItem.AddressC, TestItem.AddressD }, 4, 5UL) { ExpectedResult = 8UL };
                 yield return new TestCaseData(100, TestItem.Addresses.Take(30).ToArray(), 30, 60UL) { ExpectedResult = 89UL };
             }
+        }
+
+        [TestCase(11UL, ExpectedResult = null)]
+        [TestCase(12UL, ExpectedResult = 12UL)]
+        public ulong? Before_pivot_estimate_uses_quorum_at_the_transition(ulong bestKnown)
+        {
+            IBlockTree tree = Substitute.For<IBlockTree>();
+            tree.BestKnownNumber.Returns(bestKnown);
+            using AuRaBlockFinalizationManager manager = new(tree, Substitute.For<IChainLevelInfoRepository>(),
+                _validatorStore, _logManager, twoThirdsMajorityTransition: 11);
+
+            return manager.GetFinalizationLevel(10);
+        }
+
+        [TestCase(10)]
+        [TestCase(11)]
+        [TestCase(0)]
+        public void Replay_follows_parent_hashes_when_height_lookups_are_missing_or_disconnected(int missingHeight)
+        {
+            IBlockTree tree = Substitute.For<IBlockTree>();
+            BlockHeader start = Build.A.BlockHeader.WithNumber(10).WithBeneficiary(TestItem.AddressA).TestObject;
+            BlockHeader other = Build.A.BlockHeader.WithNumber(10).WithBeneficiary(TestItem.AddressB).TestObject;
+            BlockHeader next = Build.A.BlockHeader.WithParent(start).WithBeneficiary(TestItem.AddressA).TestObject;
+            BlockHeader tip = Build.A.BlockHeader.WithParent(next).WithBeneficiary(TestItem.AddressC).TestObject;
+            foreach (BlockHeader header in new[] { start, next, tip })
+            {
+                tree.FindHeader(header.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(header);
+                tree.IsMainChain(header).Returns(true);
+            }
+
+            tree.BestKnownNumber.Returns(12UL);
+            if (missingHeight != 10) tree.FindHeader(10, BlockTreeLookupOptions.None).Returns(missingHeight == 0 ? other : start);
+            if (missingHeight != 11) tree.FindHeader(11, BlockTreeLookupOptions.None).Returns(next);
+            using AuRaBlockFinalizationManager manager = new(tree, Substitute.For<IChainLevelInfoRepository>(),
+                _validatorStore, _logManager, loadLastFinalizedBlockLevel: false);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(manager.GetFinalizationLevel(10), Is.EqualTo(missingHeight == 11 ? (ulong?)null : 11UL));
+                Assert.That(manager.GetFinalizationLevel(10, next.Hash), Is.Null);
+                Assert.That(manager.GetFinalizationLevel(10, tip.Hash), Is.EqualTo(12UL));
+            }
+        }
+
+        [Test]
+        public void Replay_does_not_combine_a_replaced_prefix_with_the_previous_head()
+        {
+            IBlockTree tree = Substitute.For<IBlockTree>();
+            BlockHeader start = Build.A.BlockHeader.WithNumber(10).WithBeneficiary(TestItem.AddressA).TestObject;
+            BlockHeader next = Build.A.BlockHeader.WithParent(start).WithBeneficiary(TestItem.AddressA).TestObject;
+            BlockHeader sibling = Build.A.BlockHeader.WithParent(start).WithBeneficiary(TestItem.AddressB).TestObject;
+            BlockHeader tip = Build.A.BlockHeader.WithParent(next).WithBeneficiary(TestItem.AddressC).TestObject;
+            foreach (BlockHeader header in new[] { start, next, tip })
+                tree.FindHeader(header.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(header);
+            tree.IsMainChain(tip).Returns(true);
+            tree.FindHeader(10, BlockTreeLookupOptions.None).Returns(start);
+            tree.FindHeader(11, BlockTreeLookupOptions.None).Returns(sibling);
+            IChainLevelInfoRepository levels = Substitute.For<IChainLevelInfoRepository>();
+            using AuRaBlockFinalizationManager manager = new(tree, levels, _validatorStore, _logManager, loadLastFinalizedBlockLevel: false);
+
+            Assert.That(manager.GetFinalizationLevel(10, tip.Hash), Is.EqualTo(12UL));
+            levels.Received().AreBothCanonical(11, sibling.Hash!, 12, tip.Hash!);
+        }
+
+        [Test]
+        public void Replay_counts_only_the_sealers_on_the_requested_branch([Values] bool warmCache)
+        {
+            IBlockTree tree = Substitute.For<IBlockTree>();
+            BlockHeader start = Build.A.BlockHeader.WithNumber(10).WithBeneficiary(TestItem.AddressA).TestObject;
+            BlockHeader main = Build.A.BlockHeader.WithParent(start).WithBeneficiary(TestItem.AddressB).TestObject;
+            BlockHeader fork = Build.A.BlockHeader.WithParent(start).WithBeneficiary(TestItem.AddressA).TestObject;
+            BlockHeader tip = Build.A.BlockHeader.WithParent(fork).WithBeneficiary(TestItem.AddressC).TestObject;
+            foreach (BlockHeader header in new[] { start, main, fork, tip })
+                tree.FindHeader(header.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(header);
+            tree.FindHeader(10, Arg.Any<BlockTreeLookupOptions>()).Returns(start);
+            tree.FindHeader(11, Arg.Any<BlockTreeLookupOptions>()).Returns(main);
+            tree.IsMainChain(start).Returns(true);
+            tree.IsMainChain(main).Returns(true);
+            using AuRaBlockFinalizationManager manager = new(tree, Substitute.For<IChainLevelInfoRepository>(),
+                _validatorStore, _logManager, loadLastFinalizedBlockLevel: false);
+
+            if (warmCache) Assert.That(manager.GetFinalizationLevel(10, main.Hash), Is.EqualTo(11UL));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(manager.GetFinalizationLevel(10, fork.Hash), Is.Null);
+                Assert.That(manager.GetFinalizationLevel(10, tip.Hash), Is.EqualTo(12UL));
+                Assert.That(manager.GetFinalizationLevel(10, main.Hash), Is.EqualTo(11UL));
+            }
+        }
+
+        [TestCase(true, true)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        public void Reuses_only_connected_canonical_history(bool connected, bool canonical)
+        {
+            IBlockTree tree = Substitute.For<IBlockTree>();
+            BlockHeader start = Build.A.BlockHeader.WithNumber(10).WithBeneficiary(TestItem.AddressA).TestObject;
+            BlockHeader end = Build.A.BlockHeader.WithParent(start).WithNumber(11).WithBeneficiary(TestItem.AddressB).TestObject;
+            BlockHeader replacement = Build.A.BlockHeader.WithParent(start).WithNumber(11).WithBeneficiary(TestItem.AddressA).TestObject;
+            if (!connected) end.ParentHash = TestItem.KeccakC;
+            tree.FindHeader(10, BlockTreeLookupOptions.None).Returns(start);
+            tree.FindHeader(11, Arg.Any<BlockTreeLookupOptions>()).Returns(end);
+            _validatorStore.GetValidatorsInfo().Returns(new ValidatorInfo(0, ulong.MaxValue, [TestItem.AddressA, TestItem.AddressB, TestItem.AddressC]));
+            using AuRaBlockFinalizationManager manager = new(tree, Substitute.For<IChainLevelInfoRepository>(),
+                _validatorStore, _logManager, loadLastFinalizedBlockLevel: false);
+
+            Assert.That(manager.GetFinalizationLevel(10), Is.EqualTo(11UL));
+            if (!canonical) tree.FindHeader(11, BlockTreeLookupOptions.RequireCanonical).Returns((BlockHeader)null);
+            _validatorStore.ClearReceivedCalls();
+            Assert.That(manager.GetFinalizationLevel(10), Is.EqualTo(11UL));
+            _validatorStore.Received(connected && canonical ? 0 : 2).GetValidators(Arg.Any<ulong?>());
+
+            Address[] larger = TestItem.Addresses.Take(5).ToArray();
+            _validatorStore.GetValidatorsInfo().Returns(new ValidatorInfo(1, 0, larger));
+            _validatorStore.GetValidators(Arg.Any<ulong?>()).Returns(larger);
+            Assert.That(manager.GetFinalizationLevel(10), Is.Null);
+            _validatorStore.GetValidators(Arg.Any<ulong?>()).Returns(larger[..3]);
+            _validatorStore.GetValidatorsInfo().Returns(new ValidatorInfo(2, 1, larger[..3]));
+            Assert.That(manager.GetFinalizationLevel(10), Is.EqualTo(11UL));
+
+            tree.FindHeader(11, Arg.Any<BlockTreeLookupOptions>()).Returns(replacement);
+            Assert.That(manager.GetFinalizationLevel(10), Is.Null);
+        }
+
+        [TestCase(11UL, false, 12UL)]
+        [TestCase(12UL, false, 12UL)]
+        [TestCase(12UL, true, 13UL)]
+        public void Replay_prefers_connected_signers_when_quorum_crosses_the_pivot(ulong pivot, bool complete, ulong expected)
+        {
+            IBlockTree tree = Substitute.For<IBlockTree>();
+            BlockHeader start = Build.A.BlockHeader.WithNumber(10).WithBeneficiary(TestItem.AddressA).TestObject;
+            BlockHeader repeat = Build.A.BlockHeader.WithParent(start).WithBeneficiary(TestItem.AddressA).TestObject;
+            BlockHeader next = Build.A.BlockHeader.WithParent(repeat).WithBeneficiary(TestItem.AddressB).TestObject;
+            BlockHeader tip = Build.A.BlockHeader.WithParent(next).WithBeneficiary(TestItem.AddressC).TestObject;
+            foreach (BlockHeader header in new[] { start, repeat, next, tip })
+            {
+                if (complete || header.Number >= pivot)
+                    tree.FindHeader(header.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(header);
+            }
+            tree.SyncPivot.Returns((pivot, TestItem.KeccakA));
+            tree.BestKnownNumber.Returns(tip.Number);
+            tree.IsMainChain(tip).Returns(true);
+            using AuRaBlockFinalizationManager manager = new(tree, Substitute.For<IChainLevelInfoRepository>(),
+                _validatorStore, _logManager, loadLastFinalizedBlockLevel: false, twoThirdsMajorityTransition: 11);
+
+            Assert.That(manager.GetFinalizationLevel(10, tip.Hash), Is.EqualTo(expected));
+        }
+
+        [Test]
+        public void Replay_uses_the_pre_pivot_estimate_without_walking_back_to_the_gap()
+        {
+            IBlockTree tree = Substitute.For<IBlockTree>();
+            BlockHeader parent = Build.A.BlockHeader.WithNumber(1000).TestObject;
+            tree.SyncPivot.Returns((900UL, TestItem.KeccakA));
+            tree.BestKnownNumber.Returns(parent.Number);
+            tree.FindHeader(parent.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(parent);
+            tree.IsMainChain(parent).Returns(true);
+            using AuRaBlockFinalizationManager manager = new(tree, Substitute.For<IChainLevelInfoRepository>(),
+                _validatorStore, _logManager, loadLastFinalizedBlockLevel: false, twoThirdsMajorityTransition: 11);
+
+            Assert.That(manager.GetFinalizationLevel(10, parent.Hash), Is.EqualTo(12UL));
+            tree.DidNotReceive().FindHeader(parent.ParentHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
+        }
+
+        [TestCase(11UL, 12UL)]
+        [TestCase(12UL, 11UL)]
+        public void Replay_counts_overlay_signers_using_quorum_at_each_height(ulong transition, ulong expected)
+        {
+            IReadOnlyBlockTree tree = Substitute.For<IReadOnlyBlockTree>();
+            IBlockTree overlay = Substitute.For<IBlockTree>();
+            BlockHeader start = Build.A.BlockHeader.WithNumber(10).WithBeneficiary(TestItem.AddressA).TestObject;
+            BlockHeader next = Build.A.BlockHeader.WithParent(start).WithBeneficiary(TestItem.AddressB).TestObject;
+            BlockHeader tip = Build.A.BlockHeader.WithParent(next).WithBeneficiary(TestItem.AddressC).TestObject;
+            tree.FindHeader(start.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(start);
+            overlay.FindHeader(next.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(next);
+            overlay.FindHeader(tip.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(tip);
+            using AuRaBlockFinalizationManager manager = new(tree, Substitute.For<IChainLevelInfoRepository>(),
+                _validatorStore, _logManager, loadLastFinalizedBlockLevel: false, twoThirdsMajorityTransition: transition);
+
+            Assert.That(manager.GetFinalizationLevel(10, tip.Hash, new BlockTreeOverlay(tree, overlay)), Is.EqualTo(expected));
+        }
+
+        [TestCase(11UL, 12UL)]
+        [TestCase(12UL, 11UL)]
+        public void Transition_uses_quorum_at_the_finalizing_height(ulong transition, ulong expected)
+        {
+            Address[] signers = [TestItem.AddressA, TestItem.AddressB, TestItem.AddressC];
+            BlockTreeBuilder builder = Build.A.BlockTree().OfChainLength(14, blockBeneficiaries: signers);
+            using AuRaBlockFinalizationManager manager = new(builder.TestObject, builder.ChainLevelInfoRepository,
+                _validatorStore, _logManager, twoThirdsMajorityTransition: transition);
+
+            Assert.That(manager.GetFinalizationLevel(10), Is.EqualTo(expected));
         }
 
         [TestCaseSource(nameof(GetFinalizationLevelTests))]
@@ -283,7 +579,7 @@ namespace Nethermind.AuRa.Test
         public void correctly_de_finalizes_blocks_on_block_reprocessing(int chainLength, int rerun, int validatorCount, bool twoThirdsMajorityTransition)
         {
             Address[] blockCreators = TestItem.Addresses.Take(validatorCount).ToArray();
-            _validatorStore.GetValidators(Arg.Any<ulong?>()).Returns(blockCreators);
+            SetValidators(blockCreators);
 
             BlockTreeBuilder blockTreeBuilder = Build.A.BlockTree();
             AuRaBlockFinalizationManager finalizationManager = new(

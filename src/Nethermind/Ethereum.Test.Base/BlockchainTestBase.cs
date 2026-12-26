@@ -1068,13 +1068,11 @@ public abstract partial class BlockchainTestBase
         .. Eip8141Mappings(),
     ];
 
-    // EIP-8141 splits a rejected frame transaction three ways, and the fixtures name each separately.
+    // EIP-8141 splits a rejected frame transaction two ways, and the fixtures name each separately.
     private static IEnumerable<(string, string)> Eip8141Mappings()
     {
         foreach (string fragment in FrameExceptionFragments.Format)
             yield return ("TransactionException.TYPE_6_INVALID_FRAME_FORMAT", fragment);
-        foreach (string fragment in FrameExceptionFragments.Signature)
-            yield return ("TransactionException.TYPE_6_INVALID_SIGNATURE", fragment);
         foreach (string fragment in FrameExceptionFragments.Execution)
             yield return ("TransactionException.TYPE_6_INVALID_FRAME_EXECUTION", fragment);
         foreach (string fragment in FrameExceptionFragments.Decode)
@@ -1100,8 +1098,8 @@ public abstract partial class BlockchainTestBase
         ("BlockException.INCORRECT_EXCESS_BLOB_GAS", ValidationErrorRegex(@"HeaderExcessBlobGasMismatch: Excess blob gas in header does not match calculated|Overflow in excess blob gas")),
         ("BlockException.INVALID_BLOCK_HASH", ValidationErrorRegex(@"Invalid block hash 0x[0-9a-f]+ does not match calculated hash 0x[0-9a-f]+")),
         ("BlockException.INCORRECT_BLOCK_FORMAT", ValidationErrorRegex(@"Invalid block hash 0x[0-9a-f]+ does not match calculated hash 0x[0-9a-f]+")),
-        ("BlockException.SYSTEM_CONTRACT_EMPTY", ValidationErrorRegex(@"(Withdrawals|Consolidations|BuilderDeposits|BuilderExits)Empty: Contract is not deployed\.")),
-        ("BlockException.SYSTEM_CONTRACT_CALL_FAILED", ValidationErrorRegex(@"(Withdrawals|Consolidations|BuilderDeposits|BuilderExits)Failed: Contract execution failed\.")),
+        ("BlockException.SYSTEM_CONTRACT_EMPTY", ValidationErrorRegex(@"(Withdrawals|Consolidations|BuilderDeposits|BuilderExits|PqValidatorRegistrations|PqBuilderRegistrations)Empty: Contract is not deployed\.")),
+        ("BlockException.SYSTEM_CONTRACT_CALL_FAILED", ValidationErrorRegex(@"(Withdrawals|Consolidations|BuilderDeposits|BuilderExits|PqValidatorRegistrations|PqBuilderRegistrations)Failed: Contract execution failed\.")),
         ("BlockException.INVALID_BAL_HASH", ValidationErrorRegex(@"InvalidBlockLevelAccessListHash:")),
         ("BlockException.INVALID_BLOCK_ACCESS_LIST", ValidationErrorRegex(@"InvalidBlockLevelAccessListHash:|InvalidBlockLevelAccessList:|Error decoding block access list:")),
         ("BlockException.INCORRECT_BLOCK_FORMAT", ValidationErrorRegex(@"Error decoding block access list:")),

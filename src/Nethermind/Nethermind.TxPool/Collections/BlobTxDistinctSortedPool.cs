@@ -102,6 +102,14 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
         return false;
     }
 
+    /// <summary>Loads the full form of the best pending blob transactions, the likeliest to be requested next.</summary>
+    /// <param name="maxBlobs">How many blobs to warm, counted in pool order.</param>
+    /// <returns>The number of transactions loaded from storage.</returns>
+    /// <remarks>Full forms are kept in memory here, so there is nothing to load.</remarks>
+    public virtual int WarmBestBlobs(int maxBlobs) => 0;
+
+    internal virtual int WarmBestBlobs(int maxBlobs, CancellationToken cancellationToken) => WarmBestBlobs(maxBlobs);
+
     public virtual int TryGetBlobsAndProofsV1(
         byte[][] requestedBlobVersionedHashes,
         Span<byte[]?> blobs,
@@ -460,10 +468,15 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
     }
 
     public BlobCellMergeResult MergeCells(ValueHash256 hash, BlobCellMask cellMask, byte[][] cells) =>
-        MergeCells(hash, cellMask, cells, out _);
+        MergeCells(hash, cellMask, cells, out _, out _);
 
-    internal BlobCellMergeResult MergeCells(ValueHash256 hash, BlobCellMask cellMask, byte[][] cells, out Transaction? recovered)
+    /// <param name="addedMask">The cells this call added to the pooled transaction.</param>
+    /// <param name="recovered">The transaction whose blobs this call recovered, if any.</param>
+    /// <param name="independentProofs">Cell proofs served with <paramref name="cells"/>, checked when the stored proofs do not match them.</param>
+    internal BlobCellMergeResult MergeCells(ValueHash256 hash, BlobCellMask cellMask, byte[][] cells, out BlobCellMask addedMask,
+        out Transaction? recovered, byte[]? independentProofs = null)
     {
+        addedMask = BlobCellMask.Empty;
         recovered = null;
         if (!TryGetValueForCellMerge(hash, out MempoolTransaction? blobTx)
             || blobTx.NetworkWrapper is not ShardBlobNetworkWrapper wrapper
@@ -493,10 +506,10 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
             ? cells
             : BlobCellsHelper.SelectFlattenedCells(cells, cellMask, verifiedMask, blobCount);
         ShardBlobNetworkWrapper verificationWrapper = wrapper with { CellMask = verifiedMask, Cells = verifiedCells };
-        if (!BlobCellsHelper.ValidateCells(verificationWrapper))
-        {
-            return BlobCellMergeResult.InvalidCells;
-        }
+        bool cellsMatchStoredProofs = BlobCellsHelper.ValidateCells(verificationWrapper);
+        bool cellsMatchIndependentProofs = !cellsMatchStoredProofs
+            && independentProofs is not null
+            && BlobCellsHelper.ValidateCells(verificationWrapper with { Proofs = independentProofs });
 
         ShardBlobNetworkWrapper? recoveredWrapper = null;
         while (true)
@@ -509,8 +522,13 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
 
             byte[][] cellsToAdd = maskToAdd == verifiedMask
                 ? verifiedCells
-                : BlobCellsHelper.SelectFlattenedCells(cells, cellMask, maskToAdd, blobCount);
+                : BlobCellsHelper.SelectFlattenedCells(verifiedCells, verifiedMask, maskToAdd, blobCount);
             BlobCellMask mergedMask = wrapper.CellMask | maskToAdd;
+            if (!cellsMatchStoredProofs && !cellsMatchIndependentProofs && mergedMask.Count < BlobCellsHelper.RequiredCellsForRecovery)
+            {
+                return BlobCellMergeResult.UnverifiedProofs;
+            }
+
             byte[][] mergedCells = BlobCellsHelper.MergeFlattenedCells(
                 wrapper.Cells,
                 wrapper.CellMask,
@@ -521,13 +539,38 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
 
             if (mergedMask.Count >= BlobCellsHelper.RequiredCellsForRecovery)
             {
-                if (recoveredWrapper is null
-                    && !BlobCellsHelper.TryRecoverBlobsFromVerifiedCells(mergedWrapper, out recoveredWrapper))
+                if (recoveredWrapper is null)
                 {
-                    return BlobCellMergeResult.InvalidCells;
+                    // Stored proofs are reused only when they verified the new cells; otherwise every proof is recomputed.
+                    bool recoveredBlobs = cellsMatchStoredProofs
+                        ? BlobCellsHelper.TryRecoverBlobsFromVerifiedCells(mergedWrapper, out ShardBlobNetworkWrapper recoveredCells)
+                        : BlobCellsHelper.TryRecoverBlobsFromUnverifiedCells(mergedWrapper, out recoveredCells);
+                    if (!recoveredBlobs)
+                    {
+                        // Verified cells that still fail recovery are not the sender's fault; unverified ones may be.
+                        return cellsMatchStoredProofs || cellsMatchIndependentProofs
+                            ? BlobCellMergeResult.RecoveryFailed
+                            : BlobCellMergeResult.InvalidCells;
+                    }
+
+                    recoveredWrapper = recoveredCells;
                 }
 
                 mergedWrapper = recoveredWrapper;
+            }
+            else if (cellsMatchIndependentProofs)
+            {
+                byte[] proofs = wrapper.Proofs.AsSpan().ToArray();
+                for (int blobIndex = 0; blobIndex < blobCount; blobIndex++)
+                {
+                    foreach (int cellIndex in maskToAdd.EnumerateSetBits())
+                    {
+                        int offset = (blobIndex * Ckzg.CellsPerExtBlob + cellIndex) * Ckzg.BytesPerProof;
+                        independentProofs!.AsSpan(offset, Ckzg.BytesPerProof).CopyTo(proofs.AsSpan(offset, Ckzg.BytesPerProof));
+                    }
+                }
+
+                mergedWrapper = mergedWrapper with { Proofs = proofs };
             }
 
             UInt256 timestamp;
@@ -557,6 +600,7 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
                 }
 
                 blobTx = blobTx with { NetworkWrapper = mergedWrapper };
+                addedMask = maskToAdd;
                 OnBlobTransactionUpdatedNonLocked(blobTx);
                 timestamp = blobTx.Timestamp;
             }

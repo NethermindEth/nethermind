@@ -20,9 +20,27 @@ public sealed class NodeSource(
     KademliaConfig<Node> kademliaConfig,
     IDiscv5RecordFilter recordFilter,
     IForkInfo forkInfo,
-    ILogManager logManager)
-    : IKademliaNodeSource
+    ILogManager logManager,
+    PeerAddressPolicy addressPolicy,
+    KademliaAdapter? adapter = null) : IKademliaNodeSource
 {
+    /// <summary>
+    /// Creates a source with a policy that has no resolver, so it yields private addresses only when a local interface
+    /// is private.
+    /// </summary>
+    public NodeSource(
+        IKademlia<PublicKey, Node> kademlia,
+        IKademliaDiscovery<PublicKey, Node> kademliaDiscovery,
+        IDiscoveryConfig discoveryConfig,
+        KademliaConfig<Node> kademliaConfig,
+        IDiscv5RecordFilter recordFilter,
+        IForkInfo forkInfo,
+        ILogManager logManager)
+        : this(kademlia, kademliaDiscovery, discoveryConfig, kademliaConfig, recordFilter, forkInfo, logManager,
+            PeerAddressPolicy.CreateUnresolved(logManager))
+    {
+    }
+
     private const int ChannelCapacity = 64;
 
     private readonly ILogger _logger = logManager.GetClassLogger<NodeSource>();
@@ -54,6 +72,7 @@ public sealed class NodeSource(
 
         Task discoverTask = DiscoverAsync();
         kademlia.OnNodeAdded += Handler;
+        if (adapter is not null) adapter.RoutingEndpointProved += Handler;
         try
         {
             await foreach (Node node in channel.Reader.ReadAllAsync(token))
@@ -63,6 +82,7 @@ public sealed class NodeSource(
         }
         finally
         {
+            if (adapter is not null) adapter.RoutingEndpointProved -= Handler;
             kademlia.OnNodeAdded -= Handler;
             await disposeCts.CancelAsync();
             channel.Writer.TryComplete();
@@ -145,12 +165,18 @@ public sealed class NodeSource(
         }
     }
 
-    private bool IsExcluded(Node node) => node.IsBootnode || node.IdHash.Equals(_currentNodeHash);
+    private bool IsExcluded(Node node) => node.IdHash.Equals(_currentNodeHash);
 
     private bool TryCreatePeerCandidate(Node discoveryNode, [NotNullWhen(true)] out Node? peerCandidate)
     {
         peerCandidate = null;
         if (discoveryNode.Enr is not { Signature: not null } record)
+        {
+            return false;
+        }
+
+        bool configured = discoveryNode.IsStatic || discoveryNode.IsTrusted || discoveryNode.IsBootnode;
+        if (!configured && !DiscoveryLiveness.IsRecent(discoveryNode))
         {
             return false;
         }
@@ -175,10 +201,11 @@ public sealed class NodeSource(
             }
 
             AddressFamily addressFamily = DiscoveryAddressSupport.GetFamily(discoveryNode.DiscoveryAddress.Address);
-            // EIP-778 endpoints are independent: prefer the proven discovery family without
-            // discarding a record whose only usable RLPx endpoint belongs to the other family.
-            if (!Node.TryFromEnr(record, addressFamily, out peerCandidate) &&
-                !Node.TryFromEnr(record, out peerCandidate))
+            PeerAddressPermissions allowNonRoutable = configured ? PeerAddressPermissions.All :
+                addressPolicy.AllowedAddresses & PeerAddressPolicy.GetPermissions(discoveryNode.DiscoveryAddress.Address);
+            // A discovery response proves its source IP only. Configured peers may dial either ENR address.
+            if (!TryCandidate(addressFamily, out peerCandidate) &&
+                !(configured && TryCandidate(addressFamily == AddressFamily.InterNetwork ? AddressFamily.InterNetworkV6 : AddressFamily.InterNetwork, out peerCandidate)))
             {
                 return false;
             }
@@ -188,8 +215,22 @@ public sealed class NodeSource(
                 peerCandidate.SetVerifiedEnr(record);
             }
 
+            peerCandidate.IsStatic = discoveryNode.IsStatic;
+            peerCandidate.IsTrusted = discoveryNode.IsTrusted;
+            peerCandidate.IsBootnode = discoveryNode.IsBootnode;
+            peerCandidate.RestrictEnrDialToPrimaryAddress = !configured;
             peerCandidate.ObserveEnrSequence(discoveryNode.HighestObservedEnrSequence);
             return true;
+
+            bool TryCandidate(AddressFamily family, [NotNullWhen(true)] out Node? candidate)
+            {
+                if (Node.TryFromEnr(record, family, out candidate) &&
+                    (configured || candidate.Address.Address.Equals(discoveryNode.DiscoveryAddress.Address)) &&
+                    PeerAddressPolicy.IsAcceptable(candidate.Address.Address, allowNonRoutable) &&
+                    !PeerAddressPolicy.IsSelfEndpoint(candidate.Address, kademliaConfig.CurrentNodeId.Address.Address, kademliaConfig.CurrentNodeId.Port)) return true;
+                candidate = null;
+                return false;
+            }
         }
         catch (Exception e)
         {

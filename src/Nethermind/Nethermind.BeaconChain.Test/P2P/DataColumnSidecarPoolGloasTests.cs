@@ -15,7 +15,7 @@ public class DataColumnSidecarPoolGloasTests
     [Test]
     public void A_gloas_sidecar_is_found_by_root_under_its_own_fields()
     {
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         DataColumnSidecarGloas sidecar = DataColumnSidecarGloasTestFixture.BuildSidecar(Column, Slot);
 
         pool.AddGloas(sidecar);
@@ -28,7 +28,7 @@ public class DataColumnSidecarPoolGloasTests
     [Test]
     public void Gloas_and_fulu_sidecars_at_one_slot_do_not_see_each_other()
     {
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         DataColumnSidecarGloas gloas = DataColumnSidecarGloasTestFixture.BuildSidecar(Column, Slot);
         DataColumnSidecar fulu = DataColumnSidecarTestFixture.BuildValidSidecar(Column, Slot);
         Hash256 fuluRoot = new(new byte[32]);
@@ -45,7 +45,7 @@ public class DataColumnSidecarPoolGloasTests
     [Test]
     public void Competing_blocks_at_one_slot_each_keep_their_columns()
     {
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         Hash256 competingRoot = RootFor(Slot);
         DataColumnSidecarGloas first = DataColumnSidecarGloasTestFixture.BuildSidecar(Column, Slot);
         DataColumnSidecarGloas competing = DataColumnSidecarGloasTestFixture.BuildSidecar(Column, Slot, competingRoot);
@@ -61,7 +61,7 @@ public class DataColumnSidecarPoolGloasTests
     [Test]
     public void A_pending_sidecar_is_never_served_until_added_as_verified()
     {
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         DataColumnSidecarGloas sidecar = DataColumnSidecarGloasTestFixture.BuildSidecar(Column, Slot);
 
         pool.AddPendingGloas(sidecar, Slot);
@@ -81,7 +81,7 @@ public class DataColumnSidecarPoolGloasTests
     [Test]
     public void A_sidecar_without_a_block_root_is_refused([Values] bool pending)
     {
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         DataColumnSidecarGloas sidecar = DataColumnSidecarGloasTestFixture.BuildSidecar(Column, Slot);
         sidecar.BeaconBlockRoot = null;
 
@@ -95,7 +95,7 @@ public class DataColumnSidecarPoolGloasTests
     [Test]
     public void A_root_and_column_keeps_only_its_earliest_candidates()
     {
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         DataColumnSidecarGloas[] earliest = [.. Enumerable.Range(0, DataColumnSidecarPool.MaxPendingGloasCandidatesPerKey).Select(static _ => Forged(DataColumnSidecarGloasTestFixture.BlockRoot))];
         foreach (DataColumnSidecarGloas candidate in earliest)
         {
@@ -112,7 +112,7 @@ public class DataColumnSidecarPoolGloasTests
     [Test]
     public void A_flood_cannot_evict_an_earlier_candidate([Values] bool sameRootAndColumn)
     {
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         DataColumnSidecarGloas honest = DataColumnSidecarGloasTestFixture.BuildSidecar(Column, Slot);
         pool.AddPendingGloas(honest, Slot);
 
@@ -130,7 +130,7 @@ public class DataColumnSidecarPoolGloasTests
     [TestCase(Slot + 2, true, TestName = "A full pool drops candidates two slots past their own")]
     public void A_full_pool_frees_space_only_once_its_candidates_are_stale(ulong currentSlot, bool parked)
     {
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         for (ulong i = 0; i < DataColumnSidecarPool.MaxPendingGloasSidecars; i++)
         {
             pool.AddPendingGloas(Forged(RootFor(i)), Slot);
@@ -147,7 +147,7 @@ public class DataColumnSidecarPoolGloasTests
     [Test]
     public void A_candidate_already_stale_is_not_parked()
     {
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(pool.AddPendingGloas(Forged(DataColumnSidecarGloasTestFixture.BlockRoot), Slot + 2), Is.False);

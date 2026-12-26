@@ -11,10 +11,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Encoding;
 using Nethermind.Core.Test.IO;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Crypto;
@@ -107,7 +109,7 @@ public class BlobTxStorageTests
 
     [Test]
     public void Invalid_processed_index_is_a_cache_miss_and_can_be_replaced_or_deleted(
-        [Values("", "00", "000000", "000000000001", "0000000000", "00ffffffff", "007fffffff", "0000014587")] string encodedIndex,
+        [Values("", "00", "000000", "000000000001", "0000000000", "00ffffffff", "007fffffff", "000001b209")] string encodedIndex,
         [Values] bool replace, [Values] bool orphanedPayload)
     {
         using MemColumnsDb<BlobTxsColumns> db = new();
@@ -152,7 +154,7 @@ public class BlobTxStorageTests
         }
 
         storage.AddBlobTransactionsFromBlock(358, transactions);
-        foreach (MempoolTransaction tx in transactions) storage.Delete(tx.Hash, tx.Transaction.Timestamp);
+        foreach (MempoolTransaction tx in transactions) storage.Delete(tx.Hash, tx.Timestamp);
         storage = new BlobTxStorage(db);
 
         Assert.That(storage.TryGetBlobTransactionsFromBlock(358, out MempoolTransaction[] restored), Is.True);
@@ -454,7 +456,7 @@ public class BlobTxStorageTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(actual[i].Transaction, Is.EqualTo(expected[i].Transaction).UsingTransactionComparer(
-                    nameof(Transaction.SenderAddress), nameof(Transaction.Timestamp)), $"Transaction {i}");
+                    nameof(Transaction.SenderAddress)), $"Transaction {i}");
                 Assert.That(actualWrapper.CellMask, Is.EqualTo(expectedWrapper.CellMask), $"Cell mask {i}");
                 Assert.That(actualWrapper.Cells, Is.EqualTo(expectedWrapper.Cells), $"Cells {i}");
             }
@@ -633,7 +635,7 @@ public class BlobTxStorageTests
         BlobTxStorage blobTxStorage = new(columnsDb);
         if (editNetworkItems is not null)
         {
-            StoreFullRecord(columnsDb, tx, BuildFullRecord(editNetworkItems(ReadNetworkItems(tx))));
+            StoreFullRecord(columnsDb, tx, BuildFullRecord(tx.Type, editNetworkItems(ReadNetworkItems(tx))));
         }
         else if (stored)
         {
@@ -668,20 +670,41 @@ public class BlobTxStorageTests
         static Func<byte[][], byte[][]> WithBlobsItem(byte[] blobs) => items => [items[0], items[1], blobs, .. items[3..]];
     }
 
+    [Test]
+    public void Can_read_a_stored_record_with_an_explicit_v0_version()
+    {
+        MempoolTransaction tx = CreateBlobTransaction(TestItem.PrivateKeyA, blobCount: 2, spec: Cancun.Instance);
+        MemColumnsDb<BlobTxsColumns> columnsDb = new();
+        BlobTxStorage storage = new(columnsDb);
+        byte[][] items = ReadNetworkItems(tx);
+        StoreFullRecord(columnsDb, tx, BuildFullRecord(tx.Type, [items[0], [0], .. items[1..]]));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(storage.TryGet(tx.Hash!, tx.SenderAddress!, tx.Timestamp, out MempoolTransaction decoded), Is.True);
+            Assert.That(decoded?.NetworkWrapper, Is.TypeOf<ShardBlobNetworkWrapper>());
+        }
+    }
+
     private static byte[][] ReadNetworkItems(MempoolTransaction tx)
     {
         byte[] typedTx = MempoolTxDecoder.Instance.Encode(tx, RlpBehaviors.SkipTypedWrapping);
-        RlpReader reader = new RlpReader(typedTx.AsSpan(1)).EnterSequence(out _);
-        List<byte[]> items = [];
-        while (reader.HasNext) items.Add(reader.ReadEncodedItem().ToArray());
-        return [.. items];
+        return [.. ReadSequenceItems(typedTx.AsSpan(1))];
     }
 
-    private static byte[] BuildFullRecord(byte[][] networkItems)
+    private static List<byte[]> ReadSequenceItems(ReadOnlySpan<byte> encoded)
+    {
+        RlpReader reader = new RlpReader(encoded).EnterSequence(out _);
+        List<byte[]> items = [];
+        while (reader.HasNext) items.Add(reader.ReadEncodedItem().ToArray());
+        return items;
+    }
+
+    private static byte[] BuildFullRecord(TxType type, byte[][] networkItems)
     {
         int contentLength = networkItems.Sum(static item => item.Length);
         byte[] typedTx = new byte[1 + Rlp.LengthOfSequence(contentLength)];
-        typedTx[0] = (byte)TxType.Blob;
+        typedTx[0] = (byte)type;
         RlpWriter writer = RlpWriter.ContentWriter(typedTx.AsSpan(1));
         RlpSequence sequence = writer.StartSequence(contentLength);
         foreach (byte[] item in networkItems) writer.WriteEncoded(item);
@@ -706,7 +729,7 @@ public class BlobTxStorageTests
         MempoolTransaction tx = BuildBlobCarryingFrameTx(blobCount: 2, version);
         blobTxStorage.Add(tx);
 
-        Assert.That(blobTxStorage.TryGet(tx.Hash, tx.Transaction.SenderAddress!, tx.Transaction.Timestamp, out MempoolTransaction full), Is.True);
+        Assert.That(blobTxStorage.TryGet(tx.Hash, tx.Transaction.SenderAddress!, tx.Timestamp, out MempoolTransaction full), Is.True);
         ShardBlobNetworkWrapper expected = tx.NetworkWrapper!;
         ShardBlobNetworkWrapper actual = full.NetworkWrapper!;
         using (Assert.EnterMultipleScope())
@@ -721,6 +744,57 @@ public class BlobTxStorageTests
             Assert.That(light.Type, Is.EqualTo(TxType.FrameTx));
             Assert.That(light.ProofVersion, Is.EqualTo(version));
             Assert.That(light.BlobVersionedHashes, Is.EqualTo(tx.BlobVersionedHashes));
+        }
+    }
+
+    [Test]
+    public void Restore_skips_only_frame_transactions_with_a_signature_list([Values] bool keyed, [Values] bool elided)
+    {
+        using MemColumnsDb<BlobTxsColumns> db = new();
+        BlobTxStorage storage = new(db);
+        MempoolTransaction blob = CreateBlobTransaction();
+        MempoolTransaction frame = BuildBlobCarryingFrameTx(1, ProofVersion.V1);
+        MempoolTransaction prior = BuildBlobCarryingFrameTx(2, ProofVersion.V1);
+        storage.Add(blob);
+        storage.Add(frame);
+
+        // The previous payload had an optional nonce_keys list, then a signatures list between frames and fees.
+        if (keyed) prior.NonceKeys = [1];
+        byte[][] items = ReadNetworkItems(prior);
+        List<byte[]> fields = ReadSequenceItems(items[0]);
+        fields.Insert(5, RlpTestHelper.OfEmptyList);
+        if (!keyed) fields.RemoveAt(1);
+        items[0] = RlpTestHelper.EncodeSequence([.. fields]);
+        byte[] canonical = [(byte)TxType.FrameTx, .. items[0]];
+        prior.Hash = Keccak.Compute(canonical);
+        db.GetColumnDb(BlobTxsColumns.LightBlobTxs).Set(prior.Hash, LightTxDecoder.Encode(prior));
+        StoreFullRecord(db, prior, BuildFullRecord(prior.Type, items));
+        if (elided)
+        {
+            items[2] = RlpTestHelper.OfEmptyList;
+            db.GetColumnDb(BlobTxsColumns.FullBlobTxs).Set([0x01, .. prior.Hash.Bytes], BuildFullRecord(prior.Type, items));
+        }
+
+        BlobTxStorage reopened = new(db);
+        MempoolTransaction[] restored = [.. reopened.GetAll()];
+        TxLookupKey[] keys =
+        [
+            new(blob.Hash, blob.SenderAddress, blob.Timestamp),
+            new(prior.Hash, prior.SenderAddress, prior.Timestamp),
+            new(frame.Hash, frame.SenderAddress, frame.Timestamp)
+        ];
+        MempoolTransaction[] results = new MempoolTransaction[keys.Length];
+        int found = reopened.TryGetMany(keys, keys.Length, results);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(restored.Select(static tx => tx.Hash), Is.EquivalentTo(new[] { blob.Hash, frame.Hash }));
+            Assert.That(reopened.TryGet(prior.Hash, prior.SenderAddress, prior.Timestamp, out _), Is.False);
+            Assert.That(reopened.TryGetWithoutBlobs(prior.Hash, prior.SenderAddress, out _), Is.False);
+            Assert.That(found, Is.EqualTo(2));
+            Assert.That(results[0]?.Hash, Is.EqualTo(blob.Hash));
+            Assert.That(results[1], Is.Null);
+            Assert.That(results[2]?.Hash, Is.EqualTo(frame.Hash));
         }
     }
 
@@ -760,7 +834,6 @@ public class BlobTxStorageTests
             [
                 new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 100_000, UInt256.Zero, default),
             ],
-            FrameSignatures = [],
             BlobVersionedHashes = versionedHashes,
         };
         tx.Hash = tx.CalculateHash();
@@ -1040,7 +1113,7 @@ public class BlobTxStorageTests
         BlobTxStorage blobTxStorage = new();
         MempoolTransaction tx = CreateBlobTransaction();
         blobTxStorage.Add(tx);
-        Assert.That(blobTxStorage.TryGet(tx.Hash, tx.Transaction.SenderAddress!, tx.Transaction.Timestamp, out MempoolTransaction storedTx), Is.True);
+        Assert.That(blobTxStorage.TryGet(tx.Hash, tx.Transaction.SenderAddress!, tx.Timestamp, out MempoolTransaction storedTx), Is.True);
 
         blobTxStorage.Delete(tx.Hash, tx.Timestamp);
         blobTxStorage.AddWithoutBlobs(storedTx);

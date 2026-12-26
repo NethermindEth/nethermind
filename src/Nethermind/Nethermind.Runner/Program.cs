@@ -19,6 +19,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Api;
 using Nethermind.Api.Extensions;
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -45,6 +46,9 @@ using Testably.Abstractions;
 #if !DEBUG
 using DotNettyLeakDetector = DotNetty.Common.ResourceLeakDetector;
 #endif
+
+if (args is [JavaScriptTracerWorker.Command, string parent] && int.TryParse(parent, out int parentProcessId) && parentProcessId > 0)
+    return JavaScriptTracerWorker.Run(Console.OpenStandardInput(), Console.OpenStandardOutput(), parentProcessId);
 
 if (!BitConverter.IsLittleEndian)
     throw new PlatformNotSupportedException("Nethermind requires a little-endian platform.");
@@ -429,6 +433,7 @@ void ConfigureLogger(ParseResult parseResult)
 
     logger = logManager.GetClassLogger<Program>();
 
+    NLogConfigurator.ConfigureWordHighlighting(nLogConfig, logger);
     NLogConfigurator.ConfigureCommandLineOverrides(
         parseResult.GetValue(BasicOptions.LogLevel),
         parseResult.GetValue(BasicOptions.LoggingFormat)!,

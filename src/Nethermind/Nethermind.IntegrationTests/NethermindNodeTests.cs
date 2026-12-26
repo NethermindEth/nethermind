@@ -78,6 +78,33 @@ public class NethermindNodeTests
     }
 
     [Test]
+    public async Task Xdc_SnapSyncWithFlatStorage_StartsSuccessfully([Values("xdc", "xdc-testnet")] string network)
+    {
+        await StartContainerAsync([
+            "--config", network,
+            "--FlatDb.Enabled", "true",
+            "--Sync.SnapSync", "true",
+            "--Sync.NetworkingEnabled", "false",
+            "--JsonRpc.Enabled", "true",
+            "--JsonRpc.Host", "0.0.0.0",
+            "--JsonRpc.Port", "8545"
+        ]);
+
+        string logs = await _nethermindContainer.GetCleanStdoutAsync();
+        Uri rpcUrl = new($"http://{_nethermindContainer.Hostname}:{_nethermindContainer.GetMappedPublicPort(8545)}");
+        using BasicJsonRpcClient rpcClient = new(rpcUrl, new EthereumJsonSerializer(), LimboLogs.Instance, TimeSpan.FromSeconds(10));
+        JsonNode blockNumber = JsonNode.Parse(await rpcClient.Post("eth_blockNumber"));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_nethermindContainer.State, Is.EqualTo(TestcontainersStates.Running));
+            Assert.That(logs, Does.Contain("State backend: flat (fresh node, flat DB enabled)."));
+            Assert.That(logs, Does.Contain("Initialization Completed"));
+            Assert.That(blockNumber?["result"]?.GetValue<string>(), Is.EqualTo("0x0"));
+        }
+    }
+
+    [Test]
     public async Task Nethermind_ShouldFail_WhenNoConfigProvided([Values] bool maskSensitiveData)
     {
         const string privatePath = "private-plugin-path-74031";

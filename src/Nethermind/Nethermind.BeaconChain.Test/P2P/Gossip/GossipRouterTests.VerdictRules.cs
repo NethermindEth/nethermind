@@ -49,9 +49,10 @@ public partial class GossipRouterTests
     [Test]
     public void Valid_Gloas_aggregate_compressed_past_max_compressed_len_of_its_type_bound_is_consumed()
     {
-        GossipRouter router = new(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot + 1).AddSeconds(6))), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot + 1).AddSeconds(6))),
+            BeaconTestServices.CreateStoreHolding(Sepolia, Hash256.Zero, FirstGloasSlot + 1));
         int received = 0;
-        router.GloasAggregateAndProofReceived += (_, _) => received++;
+        router.Consumer().GloasAggregateAndProofReceived += (_, _) => received++;
         SignedAggregateAndProofGloas aggregate = GossipMessageValidatorTests.GloasAggregate(FirstGloasSlot + 1);
         aggregate.Message!.Aggregate!.AggregationBits = new BitArray(8 * 4096) { [0] = true };
         byte[] ssz = SignedAggregateAndProofGloas.Encode(aggregate);
@@ -85,9 +86,9 @@ public partial class GossipRouterTests
                 ? [new(parentSlot, parentRoot, null, 0, 0, 0, ExecutionStatus.Valid, Hash256.Zero, PayloadValid: true)] : []),
         };
         ColumnGossipRouter headers = new(gloas ? Sepolia : Spec, clock, LimboLogs.Instance, forkChoice: snapshots);
-        GossipRouter router = new(gloas ? Sepolia : Spec, clock, LimboLogs.Instance, store, headers: headers);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(gloas ? Sepolia : Spec, clock, store, headers: headers);
         int received = 0;
-        router.BeaconBlockReceived += (_, _) => received++;
+        router.Consumer().BeaconBlockReceived += (_, _) => received++;
         byte[] payload;
         if (gloas)
         {
@@ -115,7 +116,7 @@ public partial class GossipRouterTests
             _ => GossipDropReason.InvalidField,
         };
         if (!parentValidated && earlyNextSlot)
-            Assert.That((validity, received), Is.EqualTo((MessageValidity.Ignored, 0)), "an early block waits for its slot before parent validation");
+            Assert.That((validity, received), Is.EqualTo((MessageValidity.Ignored, 1)), "an early block is raised for the consumer to hold until its slot, before parent validation");
         else
             AssertVerdict(router, validity, received, parentValidated ? reason : null, rejected: parentValidated && !earlyNextSlot);
 
@@ -135,11 +136,11 @@ public partial class GossipRouterTests
         Hash256 parentRoot = Keccak.Compute("parent");
         blocks.Set(parentRoot.Bytes, [0x01]);
         DateTime now = DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot).AddSeconds(6);
-        GossipRouter router = new(Spec, new SlotClock(Spec, new ManualTimestamper(now)), LimboLogs.Instance, store);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, new ManualTimestamper(now)), store);
         int received = 0;
-        router.BeaconBlockReceived += (_, _) => received++;
+        router.Consumer().BeaconBlockReceived += (_, _) => received++;
 
-        MessageValidity validity = router.HandleBeaconBlock(Snappy.CompressToArray(SignedBeaconBlock.Encode(TestChain.CreateBlock(CurrentSlot, parentRoot))));
+        MessageValidity validity = router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, Snappy.CompressToArray(SignedBeaconBlock.Encode(TestChain.CreateBlock(CurrentSlot, parentRoot))));
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(store.HasBlock(parentRoot), Is.True, "fixture: the parent is held");
@@ -156,7 +157,7 @@ public partial class GossipRouterTests
     {
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), Spec);
         DateTime now = DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot).AddSeconds(6);
-        return (new GossipRouter(Spec, new SlotClock(Spec, new ManualTimestamper(now)), LimboLogs.Instance, store), store);
+        return (BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, new ManualTimestamper(now)), store), store);
     }
 
     // electra p2p beacon_aggregate_and_proof: both REJECTs follow the future-slot IGNORE.
@@ -168,15 +169,51 @@ public partial class GossipRouterTests
     {
         (GossipRouter router, BeaconChainStore store) = CreateRouterWithStore();
         int received = 0;
-        router.AggregateAndProofReceived += (_, _) => received++;
+        router.Consumer().AggregateAndProofReceived += (_, _) => received++;
         SignedAggregateAndProof aggregate = CreateAggregate(earlyNextSlot ? CurrentSlot + 1 : CurrentSlot);
         store.PutBlock(aggregate.Message!.Aggregate!.Data!.BeaconBlockRoot!, TestChain.CreateBlock(CurrentSlot, Hash256.Zero));
         if (wrongTarget) aggregate.Message!.Aggregate!.Data!.Target!.Epoch++;
         if (noParticipants) aggregate.Message!.Aggregate!.AggregationBits = new BitArray(8);
 
-        MessageValidity validity = router.HandleAggregateAndProof(Snappy.CompressToArray(SignedAggregateAndProof.Encode(aggregate)));
+        MessageValidity validity = router.Handle(GossipTopics.BeaconAggregateAndProof, gloasTopic: false, Snappy.CompressToArray(SignedAggregateAndProof.Encode(aggregate)));
 
         AssertVerdict(router, validity, received, GossipDropReason.InvalidField, rejected: !earlyNextSlot);
+    }
+
+    // phase0 p2p beacon_aggregate_and_proof: an early next-slot aggregate is IGNOREd now and MAY be queued, so the consumer holds it until its slot.
+    [Test]
+    public void Early_next_slot_aggregate_reaches_the_consumer_held_until_its_slot()
+    {
+        (GossipRouter router, BeaconChainStore store) = CreateRouterWithStore();
+        List<ulong> heldUntil = [];
+        router.Consumer().AggregateAndProofReceived += (_, verdict) => heldUntil.Add(verdict.NotBeforeSlot);
+        SignedAggregateAndProof aggregate = CreateAggregate(CurrentSlot + 1);
+        store.PutBlock(aggregate.Message!.Aggregate!.Data!.BeaconBlockRoot!, TestChain.CreateBlock(CurrentSlot, Hash256.Zero));
+
+        MessageValidity validity = router.Handle(GossipTopics.BeaconAggregateAndProof, gloasTopic: false, Snappy.CompressToArray(SignedAggregateAndProof.Encode(aggregate)));
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(validity, Is.EqualTo(MessageValidity.Ignored));
+        Assert.That(heldUntil, Is.EqualTo(new[] { CurrentSlot + 1 }));
+    }
+
+    [Test]
+    public void Early_aggregate_is_checked_again_after_the_consumer_throws_on_it()
+    {
+        (GossipRouter router, BeaconChainStore store) = CreateRouterWithStore();
+        int received = 0;
+        router.Consumer().AggregateAndProofReceived += (_, _) =>
+        {
+            if (++received == 1) throw new InvalidOperationException("consumer fault");
+        };
+        SignedAggregateAndProof aggregate = CreateAggregate(CurrentSlot + 1);
+        store.PutBlock(aggregate.Message!.Aggregate!.Data!.BeaconBlockRoot!, TestChain.CreateBlock(CurrentSlot, Hash256.Zero));
+        byte[] payload = Snappy.CompressToArray(SignedAggregateAndProof.Encode(aggregate));
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(() => router.Handle(GossipTopics.BeaconAggregateAndProof, gloasTopic: false, payload), Throws.InvalidOperationException);
+        Assert.That(router.Handle(GossipTopics.BeaconAggregateAndProof, gloasTopic: false, payload), Is.EqualTo(MessageValidity.Ignored));
+        Assert.That(received, Is.EqualTo(2));
     }
 
     [Test]
@@ -219,18 +256,17 @@ public partial class GossipRouterTests
         failed.Add(Hash256.Zero, wallSlot);
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), gloas ? Sepolia : Spec);
         DateTime now = gloas ? SepoliaSlotStart(wallSlot) : DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + wallSlot * Spec.SecondsPerSlot);
-        GossipRouter router = new(gloas ? Sepolia : Spec, new SlotClock(gloas ? Sepolia : Spec, new ManualTimestamper(now.AddSeconds(6))),
-            LimboLogs.Instance, store, failedBlocks: failed);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(gloas ? Sepolia : Spec, new SlotClock(gloas ? Sepolia : Spec, new ManualTimestamper(now.AddSeconds(6))), store, failedBlocks: failed);
         int received = 0;
-        router.AggregateAndProofReceived += (_, _) => received++;
-        router.GloasAggregateAndProofReceived += (_, _) => received++;
+        router.Consumer().AggregateAndProofReceived += (_, _) => received++;
+        router.Consumer().GloasAggregateAndProofReceived += (_, _) => received++;
         SignedAggregateAndProof signed = CreateAggregate(slot);
         AggregateAndProof message = signed.Message!;
         Attestation aggregate = message.Aggregate!;
         aggregate.CommitteeBits!.SetAll(false);
         aggregate.CommitteeBits[committeeIndex] = true;
         if (verified)
-            router.MarkAggregateSeen(aggregate.Data!, aggregate.CommitteeBits, aggregate.AggregationBits!, message.AggregatorIndex);
+            router.Seen().MarkAggregateSeen(aggregate.Data!, aggregate.CommitteeBits, aggregate.AggregationBits!, message.AggregatorIndex);
 
         byte[] payload;
         if (gloas)
@@ -259,14 +295,14 @@ public partial class GossipRouterTests
     {
         GossipRouter router = CreateRouter();
         int received = 0;
-        router.AttesterSlashingReceived += (_, _) => received++;
-        router.MarkSlashedIndicesSeen(seen);
+        router.Consumer().AttesterSlashingReceived += (_, _) => received++;
+        router.Seen().MarkSlashedIndicesSeen(seen);
         IndexedAttestation first = CreateIndexedAttestation(1, 4);
         IndexedAttestation second = slashable ? CreateIndexedAttestation(2, 3) : CreateIndexedAttestation(5, 6);
         first.AttestingIndices = indices1;
         second.AttestingIndices = indices2;
 
-        MessageValidity validity = router.HandleAttesterSlashing(Snappy.CompressToArray(AttesterSlashing.Encode(new AttesterSlashing { Attestation1 = first, Attestation2 = second })));
+        MessageValidity validity = router.Handle(GossipTopics.AttesterSlashing, gloasTopic: false, Snappy.CompressToArray(AttesterSlashing.Encode(new AttesterSlashing { Attestation1 = first, Attestation2 = second })));
 
         AssertVerdict(router, validity, received, reason, rejected);
     }

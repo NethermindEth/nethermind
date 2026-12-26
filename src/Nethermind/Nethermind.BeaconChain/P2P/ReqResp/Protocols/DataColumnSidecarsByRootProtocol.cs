@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.IO;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Types;
@@ -32,41 +31,34 @@ public sealed class DataColumnSidecarsByRootProtocol(BeaconChainSpec spec, DataC
     public async Task<ForkedDataColumnSidecars> DialAsync(IChannel downChannel, ISessionContext context, DataColumnSidecarsDial<DataColumnsByRootIdentifier[]> dial)
     {
         using RequestTiming.Exchange exchange = RequestTiming.Open(dial.Request);
-        RequestTiming? timing = exchange.Timing;
-        return dial.Gloas
-            ? new ForkedDataColumnSidecars([], await DialGloasAsync(downChannel, dial.Request, timing))
-            : new ForkedDataColumnSidecars(await DialFuluAsync(downChannel, dial.Request, timing), []);
-    }
+        (int totalRequestedColumns, Dictionary<Hash256, HashSet<ulong>> requested) = ValidateRequest(dial.Request);
+        using ChannelStreamAdapter stream = new(downChannel);
+        CancellationToken invocation = InvocationCancellation(context);
+        await WriteRequestAndEofAsync(downChannel, stream, DataColumnSidecarsByRootRequest.Encode(new DataColumnSidecarsByRootRequest { Identifiers = dial.Request }), RespTimeout, invocation);
 
-    private async Task<IReadOnlyList<DataColumnSidecar>> DialFuluAsync(IChannel downChannel, DataColumnsByRootIdentifier[] request, RequestTiming? timing)
-    {
-        (Stream stream, int totalRequestedColumns, Dictionary<Hash256, HashSet<ulong>> requested) = await WriteRequestAsync(downChannel, request);
-        IReadOnlyList<DataColumnSidecar> sidecars = await ReadSidecarChunksAsync(stream, totalRequestedColumns, Id, timing: timing);
+        if (dial.Gloas)
+        {
+            IReadOnlyList<DataColumnSidecarGloas> gloasSidecars = await ReadGloasSidecarChunksAsync(stream, totalRequestedColumns, Id, timing: exchange.Timing, invocation: invocation);
+            foreach (DataColumnSidecarGloas sidecar in gloasSidecars)
+            {
+                TakeRequested(requested, sidecar.BeaconBlockRoot!, sidecar.Index);
+            }
 
+            return new ForkedDataColumnSidecars([], gloasSidecars);
+        }
+
+        IReadOnlyList<DataColumnSidecar> sidecars = await ReadSidecarChunksAsync(stream, totalRequestedColumns, Id, timing: exchange.Timing, invocation: invocation);
         foreach (DataColumnSidecar sidecar in sidecars)
         {
             TakeRequested(requested, SszRoots.HashTreeRoot(sidecar.SignedBlockHeader!.Message!), sidecar.Index);
         }
 
-        return sidecars;
+        return new ForkedDataColumnSidecars(sidecars, []);
     }
 
-    private async Task<IReadOnlyList<DataColumnSidecarGloas>> DialGloasAsync(IChannel downChannel, DataColumnsByRootIdentifier[] request, RequestTiming? timing)
-    {
-        (Stream stream, int totalRequestedColumns, Dictionary<Hash256, HashSet<ulong>> requested) = await WriteRequestAsync(downChannel, request);
-        IReadOnlyList<DataColumnSidecarGloas> sidecars = await ReadGloasSidecarChunksAsync(stream, totalRequestedColumns, Id, timing: timing);
-
-        foreach (DataColumnSidecarGloas sidecar in sidecars)
-        {
-            TakeRequested(requested, sidecar.BeaconBlockRoot!, sidecar.Index);
-        }
-
-        return sidecars;
-    }
-
-    /// <summary>Validates <paramref name="request"/> before anything reaches the wire, then writes it; returns the response stream, the request's total column count and its columns per root.</summary>
+    /// <summary>Returns the total column count and columns per root of a valid request.</summary>
     /// <remarks>A repeated (root, column) is refused: the listen side serves each asked pair, and the dial side takes each pair once.</remarks>
-    private async Task<(Stream Stream, int TotalRequestedColumns, Dictionary<Hash256, HashSet<ulong>> Requested)> WriteRequestAsync(IChannel downChannel, DataColumnsByRootIdentifier[] request)
+    private static (int TotalRequestedColumns, Dictionary<Hash256, HashSet<ulong>> Requested) ValidateRequest(DataColumnsByRootIdentifier[] request)
     {
         if (request.Length > (int)BlocksProtocolBase.MaxRequestBlocks)
         {
@@ -103,10 +95,7 @@ public sealed class DataColumnSidecarsByRootProtocol(BeaconChainSpec spec, DataC
             throw new ArgumentOutOfRangeException(nameof(request), totalRequestedColumns, $"Cannot request more than {MaxRequestDataColumnSidecars} data column sidecars in a single request");
         }
 
-        Stream stream = new ChannelStreamAdapter(downChannel);
-        await WriteRequestAndEofAsync(downChannel, stream, DataColumnSidecarsByRootRequest.Encode(new DataColumnSidecarsByRootRequest { Identifiers = request }), RespTimeout);
-
-        return (stream, (int)totalRequestedColumns, requested);
+        return ((int)totalRequestedColumns, requested);
     }
 
     // Removing the pair on first use is what refuses a repeated (root, column).
@@ -121,16 +110,17 @@ public sealed class DataColumnSidecarsByRootProtocol(BeaconChainSpec spec, DataC
 
     public async Task ListenAsync(IChannel downChannel, ISessionContext context)
     {
-        Stream stream = new ChannelStreamAdapter(downChannel);
+        using ChannelStreamAdapter stream = new(downChannel);
+        CancellationToken invocation = InvocationCancellation(context);
         await using InboundRequest? inboundSlot = TryEnterInbound(context, Id);
         if (inboundSlot is null)
         {
-            using CancellationTokenSource refusal = StartTimeout(TtfbTimeout);
+            using CancellationTokenSource refusal = StartTimeout(TtfbTimeout, invocation);
             await ReqRespFraming.WriteErrorChunkAsync(stream, ReqRespFraming.ResponseCode.RateLimited, "Too many concurrent requests", refusal.Token);
             return;
         }
 
-        using BoundedTimeout timeout = StartBoundedTimeout(RespTimeout, MaxSidecarsResponseDuration);
+        using BoundedTimeout timeout = StartBoundedTimeout(RespTimeout, MaxSidecarsResponseDuration, invocation);
         CancellationTokenSource cts = timeout.Cts;
         try
         {
@@ -192,7 +182,7 @@ public sealed class DataColumnSidecarsByRootProtocol(BeaconChainSpec spec, DataC
         }
         catch (OperationCanceledException)
         {
-            RecordFailure(Id, ReqRespFailureReason.Timeout);
+            if (!invocation.IsCancellationRequested) RecordFailure(Id, ReqRespFailureReason.Timeout);
         }
     }
 }

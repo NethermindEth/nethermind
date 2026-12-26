@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using Nethermind.Core;
+using Nethermind.Core.Extensions;
 
 namespace Nethermind.State.Repositories
 {
@@ -11,13 +13,18 @@ namespace Nethermind.State.Repositories
     {
         private readonly object _lockObject;
         private readonly Func<IWriteBatch> _writeBatchFactory;
+        private readonly Action<ulong, ChainLevelInfo?> _onLevelCommitted;
+        private readonly Dictionary<ulong, ChainLevelInfo?> _writtenLevels = [];
         private bool _lockTaken;
         private int _disposed;
 
-        public BatchWrite(object lockObject, Func<IWriteBatch> writeBatchFactory)
+        /// <param name="onLevelCommitted">Called once a commit lands with each level number written in it and the
+        /// last level written there, <c>null</c> for a delete.</param>
+        public BatchWrite(object lockObject, Func<IWriteBatch> writeBatchFactory, Action<ulong, ChainLevelInfo?> onLevelCommitted)
         {
             _lockObject = lockObject;
             _writeBatchFactory = writeBatchFactory;
+            _onLevelCommitted = onLevelCommitted;
             Monitor.Enter(_lockObject, ref _lockTaken);
 
             try
@@ -43,6 +50,25 @@ namespace Nethermind.State.Repositories
             IWriteBatch old = WriteBatch;
             WriteBatch = _writeBatchFactory();
             old.Dispose();
+            ReportCommittedLevels();
+        }
+
+        public void Delete(ulong number)
+        {
+            WriteBatch.Delete(number);
+            _writtenLevels[number] = null;
+        }
+
+        public void Put(ulong number, ChainLevelInfo level, ReadOnlySpan<byte> rlp)
+        {
+            WriteBatch.PutSpan(number.ToBigEndianSpanWithoutLeadingZeros(out _), rlp);
+            _writtenLevels[number] = level;
+        }
+
+        private void ReportCommittedLevels()
+        {
+            foreach ((ulong number, ChainLevelInfo? level) in _writtenLevels) _onLevelCommitted(number, level);
+            _writtenLevels.Clear();
         }
 
         public void Dispose()
@@ -55,6 +81,7 @@ namespace Nethermind.State.Repositories
             try
             {
                 WriteBatch.Dispose();
+                ReportCommittedLevels();
             }
             finally
             {

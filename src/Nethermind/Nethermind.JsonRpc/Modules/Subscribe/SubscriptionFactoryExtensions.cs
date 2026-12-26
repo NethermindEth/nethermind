@@ -39,9 +39,10 @@ public static class SubscriptionFactoryExtensions
         IReceiptMonitor receiptMonitor,
         FilterStore? filterStore,
         IBlockTree? blockTree,
-        ILogManager? logManager)
+        ILogManager? logManager,
+        IBlockTimestampMsProvider blockTimestampMsProvider)
     {
-        LogsSubscription.Hub hub = new(receiptMonitor);
+        LogsSubscription.Hub hub = new(receiptMonitor, blockTimestampMsProvider);
         ReceiptsEventPayloadCache<Filter> payloads = LogsSubscription.CreatePayloadCache();
         subscriptionFactory.RegisterSubscriptionType<Filter?>(
             SubscriptionType.EthSubscription.Logs,
@@ -55,14 +56,15 @@ public static class SubscriptionFactoryExtensions
         IReceiptMonitor receiptMonitor,
         IBlockTree? blockTree,
         ISpecProvider specProvider,
-        ILogManager? logManager)
+        ILogManager logManager,
+        IBlockTimestampMsProvider blockTimestampMsProvider)
     {
-        TransactionReceiptsSubscription.Hub hub = new(receiptMonitor, specProvider);
+        TransactionReceiptsSubscription.Hub hub = new(receiptMonitor, specProvider, blockTimestampMsProvider);
         ReceiptsEventPayloadCache<HashSet<ValueHash256>> payloads = TransactionReceiptsSubscription.CreatePayloadCache();
         subscriptionFactory.RegisterSubscriptionType<TransactionHashesFilter?>(
             SubscriptionType.EthSubscription.TransactionReceipts,
             (jsonRpcDuplexClient, filter) =>
-            new TransactionReceiptsSubscription(jsonRpcDuplexClient, receiptMonitor, blockTree, specProvider, logManager, payloads, filter, hub)
+            new TransactionReceiptsSubscription(jsonRpcDuplexClient, receiptMonitor, specProvider, logManager, payloads, filter, hub)
             );
     }
 
@@ -121,7 +123,7 @@ public static class SubscriptionFactoryExtensions
     public static void RegisterStandardSubscriptions(
         this ISubscriptionFactory subscriptionFactory,
         IBlockTree? blockTree,
-        ILogManager? logManager,
+        ILogManager logManager,
         ISpecProvider specProvider,
         IReceiptMonitor receiptMonitor,
         FilterStore? filterStore,
@@ -130,12 +132,13 @@ public static class SubscriptionFactoryExtensions
         IPeerPool? peerPool,
         IRlpxHost? rlpxHost,
         IBlockForRpcFactory blockForRpcFactory,
-        ulong secondsPerSlot
+        ulong secondsPerSlot,
+        IBlockTimestampMsProvider blockTimestampMsProvider
         )
     {
         subscriptionFactory.RegisterNewHeadSubscription(blockTree, logManager, specProvider, blockForRpcFactory);
-        subscriptionFactory.RegisterLogsSubscription(receiptMonitor, filterStore, blockTree, logManager);
-        subscriptionFactory.RegisterTransactionReceiptsSubscription(receiptMonitor, blockTree, specProvider, logManager);
+        subscriptionFactory.RegisterLogsSubscription(receiptMonitor, filterStore, blockTree, logManager, blockTimestampMsProvider);
+        subscriptionFactory.RegisterTransactionReceiptsSubscription(receiptMonitor, blockTree, specProvider, logManager, blockTimestampMsProvider);
         subscriptionFactory.RegisterNewPendingTransactionsSubscription(txPool, specProvider, blockTree, secondsPerSlot, logManager);
         subscriptionFactory.RegisterDroppedPendingTransactionsSubscription(txPool, logManager);
         subscriptionFactory.RegisterSyncingSubscription(blockTree, ethSyncingInfo, logManager);
@@ -145,19 +148,20 @@ public static class SubscriptionFactoryExtensions
     public static void RegisterStandardEthSubscriptions(
         this ISubscriptionFactory subscriptionFactory,
         IBlockTree? blockTree,
-        ILogManager? logManager,
+        ILogManager logManager,
         ISpecProvider specProvider,
         IReceiptMonitor receiptMonitor,
         FilterStore? filterStore,
         ITxPool? txPool,
         IEthSyncingInfo ethSyncingInfo,
         IBlockForRpcFactory blockForRpcFactory,
-        ulong secondsPerSlot
+        ulong secondsPerSlot,
+        IBlockTimestampMsProvider blockTimestampMsProvider
         )
     {
         subscriptionFactory.RegisterNewHeadSubscription(blockTree, logManager, specProvider, blockForRpcFactory);
-        subscriptionFactory.RegisterLogsSubscription(receiptMonitor, filterStore, blockTree, logManager);
-        subscriptionFactory.RegisterTransactionReceiptsSubscription(receiptMonitor, blockTree, specProvider, logManager);
+        subscriptionFactory.RegisterLogsSubscription(receiptMonitor, filterStore, blockTree, logManager, blockTimestampMsProvider);
+        subscriptionFactory.RegisterTransactionReceiptsSubscription(receiptMonitor, blockTree, specProvider, logManager, blockTimestampMsProvider);
         subscriptionFactory.RegisterNewPendingTransactionsSubscription(txPool, specProvider, blockTree, secondsPerSlot, logManager);
         subscriptionFactory.RegisterDroppedPendingTransactionsSubscription(txPool, logManager);
         subscriptionFactory.RegisterSyncingSubscription(blockTree, ethSyncingInfo, logManager);

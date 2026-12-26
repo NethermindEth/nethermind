@@ -22,9 +22,11 @@ public class AuthResponseMessageSerializerTests
 
     private void TestEncodeDecode()
     {
-        AckMessage before = new();
-        before.EphemeralPublicKey = _privateKey.PublicKey;
-        before.Nonce = new byte[AckMessageSerializer.NonceLength];
+        AckMessage before = new()
+        {
+            EphemeralPublicKey = _privateKey.PublicKey,
+            Nonce = new byte[AckMessageSerializer.NonceLength]
+        };
         _random.NextBytes(before.Nonce);
         before.IsTokenUsed = true;
         byte[] data = _serializer.SerializeToArray(before);

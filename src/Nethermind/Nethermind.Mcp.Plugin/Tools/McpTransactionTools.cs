@@ -585,7 +585,7 @@ internal sealed class McpTransactionTools(
                     entries.Add(new JsonObject
                     {
                         ["chainId"] = tuple.ChainId.ToString(),
-                        ["delegateTo"] = McpEthHelpers.Checksum(tuple.Address),
+                        ["delegateTo"] = McpEthHelpers.Checksum(tuple.Address!),
                         ["revokes"] = tuple.Address == Address.Zero,
                         ["nonce"] = tuple.Nonce
                     });
@@ -1703,7 +1703,7 @@ internal sealed class McpTransactionTools(
     private CallToolResult SummarizeBlock(IEthRpcModule eth, BlockParameter blockParameter, CancellationToken token)
     {
         Stopwatch clock = Stopwatch.StartNew();
-        using ResultWrapper<BlockForRpc> blockResult = blockParameter.Type == BlockParameterType.BlockHash
+        using ResultWrapper<BlockForRpc?> blockResult = blockParameter.Type == BlockParameterType.BlockHash
             ? eth.eth_getBlockByHash(blockParameter.BlockHash!, true)
             : eth.eth_getBlockByNumber(blockParameter, true);
         if (blockResult.Result.ResultType != ResultType.Success)

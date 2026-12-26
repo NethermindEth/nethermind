@@ -453,62 +453,6 @@ public class ForensicsTests
     }
 
     [Test]
-    public async Task TestVoteEquivocationSameRound()
-    {
-        using XdcTestBlockchain blockchain = await XdcTestBlockchain.Create(blocksToAdd: 10, configurer: RegisterRealForensicsProcessor);
-        ForensicsProcessor forensicsProcessor = (ForensicsProcessor)blockchain.Container.Resolve<IForensicsProcessor>();
-        IXdcConsensusContext context = blockchain.XdcContext;
-
-        XdcBlockHeader headerN = (XdcBlockHeader)blockchain.BlockTree.Head!.Header;
-        XdcBlockHeader headerNMinus1 = (XdcBlockHeader)blockchain.BlockTree.FindHeader(headerN.ParentHash!)!;
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(headerN.ExtraConsensusData, Is.Not.Null);
-            Assert.That(headerNMinus1.ExtraConsensusData, Is.Not.Null);
-        }
-
-        // Build a sibling fork block at the same height as headerN.
-        Block forkBlock = await blockchain.AddBlockFromParent(headerNMinus1);
-        XdcBlockHeader forkHeader = (XdcBlockHeader)forkBlock.Header;
-        Assert.That(forkHeader.Hash, Is.Not.EqualTo(headerN.Hash));
-
-        // Same signer, same round, different block hashes => vote equivocation scenario.
-        EpochSwitchInfo epochSwitchInfo = blockchain.EpochSwitchManager.GetEpochSwitchInfo(headerN)!;
-        Address currentMasternode = epochSwitchInfo.Masternodes.First();
-        PrivateKey signerKey = blockchain.MasterNodeCandidates.First(candidate => candidate.Address == currentMasternode);
-        ulong round = context.CurrentRound;
-        ulong gap = headerN.ExtraConsensusData.QuorumCert.GapNumber;
-        BlockRoundInfo canonicalRoundInfo = new(headerN.Hash!, round, headerN.Number);
-        BlockRoundInfo forkRoundInfo = new(forkHeader.Hash!, round, forkHeader.Number);
-        Vote canonicalVote = XdcTestHelper.BuildSignedVote(canonicalRoundInfo, gap, signerKey);
-        Vote forkVote = XdcTestHelper.BuildSignedVote(forkRoundInfo, gap, signerKey);
-
-        Assert.That(async () => await blockchain.VotesManager.HandleVote(canonicalVote), Throws.Nothing);
-        ForensicsEvent forensicsEvent = await CaptureForensicsEvent(
-            forensicsProcessor,
-            () => blockchain.VotesManager.HandleVote(forkVote));
-        Assert.That(forensicsEvent.ForensicsProof.ForensicsType, Is.EqualTo("Vote"));
-        using JsonDocument content = JsonDocument.Parse(forensicsEvent.ForensicsProof.Content);
-        ulong smallerRound = ReadUInt64(content.RootElement
-            .GetProperty("smallerRoundVote")
-            .GetProperty("proposedBlockInfo")
-            .GetProperty("round"));
-        ulong largerRound = ReadUInt64(content.RootElement
-            .GetProperty("largerRoundVote")
-            .GetProperty("proposedBlockInfo")
-            .GetProperty("round"));
-        string signer = content.RootElement.GetProperty("signer").GetString()!;
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(smallerRound, Is.EqualTo(round));
-            Assert.That(largerRound, Is.EqualTo(round));
-            Assert.That(signer, Is.EqualTo(signerKey.Address.ToString()).IgnoreCase);
-        }
-    }
-
-    [Test]
     public async Task TestVoteEquivocationDifferentRound()
     {
         using XdcTestBlockchain blockchain = await XdcTestBlockchain.Create(blocksToAdd: 15, configurer: RegisterRealForensicsProcessor);

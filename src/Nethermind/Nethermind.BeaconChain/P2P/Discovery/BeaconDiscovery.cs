@@ -278,12 +278,12 @@ public sealed class BeaconDiscovery(
     /// Recomputes the <c>eth2</c> fork id from the wall clock and republishes the ENR with a bumped sequence
     /// number when it changed. Call on epoch transitions so EIP-7892 BPO rotations propagate to peers.
     /// </summary>
-    /// <returns><see langword="true"/> when a new ENR was published.</returns>
+    /// <returns><see langword="true"/> when a new ENR was published; before <see cref="Start"/> there is no record to update.</returns>
     public bool UpdateLocalEnr()
     {
         lock (_enrLock)
         {
-            return UpdateLocalEnrCore();
+            return _localEnr is not null && UpdateLocalEnrCore();
         }
     }
 
@@ -441,8 +441,7 @@ public sealed class BeaconDiscovery(
     }
 
     private static bool IsDialable(IPAddress address, bool allowNonRoutable) =>
-        !IPAddress.Any.Equals(address) && !IPAddress.IPv6Any.Equals(address) && !IPAddress.Broadcast.Equals(address)
-        && !address.IsMulticast && !address.IsSpecialUseAddress
+        !address.IsUnspecified() && !address.IsMulticast && !address.IsSpecialUseAddress
         && (allowNonRoutable || !address.IsLoopbackOrPrivateOrLinkLocal);
 
     /// <summary>Derives the libp2p peer id from a compressed secp256k1 public key.</summary>
@@ -546,7 +545,7 @@ public sealed class BeaconDiscovery(
         }
         catch (Exception e)
         {
-            if (_logger.IsTrace) _logger.Trace($"Unable to parse discovered beacon chain ENR for {node:s}: {PeerManager.DescribeFailure(e)}");
+            if (_logger.IsTrace) _logger.Trace($"Unable to parse discovered beacon chain ENR for {node:s}: {BeaconPeerManager.DescribeFailure(e)}");
             return null;
         }
     }
@@ -638,7 +637,7 @@ public sealed class BeaconDiscovery(
                     catch (OperationCanceledException) when (peerToken.IsCancellationRequested) { }
                     catch (Exception e)
                     {
-                        if (_logger.IsTrace) _logger.Trace($"Cached beacon peer {node:s} did not answer discovery Ping: {PeerManager.DescribeFailure(e)}");
+                        if (_logger.IsTrace) _logger.Trace($"Cached beacon peer {node:s} did not answer discovery Ping: {BeaconPeerManager.DescribeFailure(e)}");
                     }
                 });
         }
@@ -684,13 +683,13 @@ public sealed class BeaconDiscovery(
                 }
                 catch (Exception e)
                 {
-                    if (_logger.IsTrace) _logger.Trace($"Skipping beacon peer record during snapshot: {PeerManager.DescribeFailure(e)}");
+                    if (_logger.IsTrace) _logger.Trace($"Skipping beacon peer record during snapshot: {BeaconPeerManager.DescribeFailure(e)}");
                 }
             }
         }
         catch (Exception e)
         {
-            if (_logger.IsWarn) _logger.Warn($"Could not persist beacon peer cache: {PeerManager.DescribeFailure(e)}");
+            if (_logger.IsWarn) _logger.Warn($"Could not persist beacon peer cache: {BeaconPeerManager.DescribeFailure(e)}");
         }
     }
 
@@ -717,14 +716,14 @@ public sealed class BeaconDiscovery(
                 }
                 catch (Exception e)
                 {
-                    if (_logger.IsTrace) _logger.Trace($"Skipping saved beacon peer: {PeerManager.DescribeFailure(e)}");
+                    if (_logger.IsTrace) _logger.Trace($"Skipping saved beacon peer: {BeaconPeerManager.DescribeFailure(e)}");
                 }
             }
             _cachedNodes = [.. nodes];
         }
         catch (Exception e)
         {
-            if (_logger.IsWarn) _logger.Warn($"Beacon peer cache unavailable; using network bootnodes: {PeerManager.DescribeFailure(e)}");
+            if (_logger.IsWarn) _logger.Warn($"Beacon peer cache unavailable; using network bootnodes: {BeaconPeerManager.DescribeFailure(e)}");
         }
     }
 
@@ -767,6 +766,9 @@ public sealed class BeaconDiscovery(
                 .AddSingleton<IForkInfo>(PermissiveForkInfo.Instance)
                 // The same resolver the local ENR was built from, so the adapter advertises that one address.
                 .AddSingleton(ipResolver)
+                // Admits non-public peer addresses only as the EL's policy does: from that resolver's external address, else private host interfaces.
+                .AddSingleton<LocalAddressSource>()
+                .AddSingleton<PeerAddressPolicy>()
                 .AddSingleton(new NetworkListenerState(new NetworkConfig { LocalIp = IPAddress.Any.ToString() }, new DiscoveryListenerResolver(), logManager))
                 .Build();
         }
@@ -777,15 +779,15 @@ public sealed class BeaconDiscovery(
             throw;
         }
 
+        _cryptoRandom = cryptoRandom;
+        _nodeKey = nodeKey;
+        _discv5Services = discv5Services;
         lock (_enrLock)
         {
             _localEnr = localEnr;
             if (!_localAttnets.IsEmpty) PublishLocalAttnets();
         }
 
-        _cryptoRandom = cryptoRandom;
-        _nodeKey = nodeKey;
-        _discv5Services = discv5Services;
         _adapter = discv5Services.Resolve<IKademliaAdapter>();
         _kademlia = discv5Services.Resolve<IKademlia<PublicKey, Node>>();
         _nodeSource = discv5Services.Resolve<IKademliaNodeSource>();
@@ -819,7 +821,7 @@ public sealed class BeaconDiscovery(
             }
             catch (Exception e)
             {
-                if (_logger.IsWarn) _logger.Warn($"Unable to parse beacon chain bootnode ENR {enr}: {PeerManager.DescribeFailure(e)}");
+                if (_logger.IsWarn) _logger.Warn($"Unable to parse beacon chain bootnode ENR {enr}: {BeaconPeerManager.DescribeFailure(e)}");
             }
         }
 
@@ -862,6 +864,12 @@ public sealed class BeaconDiscovery(
 
     private sealed class DiscoveryListenerResolver : IIPResolver
     {
+        public event EventHandler<IIPResolver.NethermindIp>? Resolved
+        {
+            add { }
+            remove { }
+        }
+
         // The CL listener binds IPv4 independently of the EL listener's configured address.
         public ValueTask<IIPResolver.NethermindIp> Resolve(CancellationToken cancellationToken = default) =>
             ValueTask.FromResult(new IIPResolver.NethermindIp(IPAddress.Any, IPAddress.Any));
