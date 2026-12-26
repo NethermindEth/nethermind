@@ -634,7 +634,8 @@ public static partial class TrustedInput
             TryTakePrehashedCode(code.Span, index, out ValueHash256 hash) ? hash : ValueKeccak.Compute(code.Span);
     }
 
-    /// <summary>The keccak of the <paramref name="index"/>-th code of the input, when the guest's input reader hashed it.</summary>
+    /// <summary>The keccak of the <paramref name="index"/>-th code of the input, when the guest has it without hashing:
+    /// its input reader hashed the code, or its profile knows the code.</summary>
     /// <remarks>See <c>TrustedInput.std.cs</c> and <c>.zkevm.cs</c>.</remarks>
     private static partial bool TryTakePrehashedCode(ReadOnlySpan<byte> code, int index, out ValueHash256 hash);
 }

@@ -1,9 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.Consensus.Stateless;
+using Nethermind.Consensus.Validators;
+using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
+using Nethermind.Evm.Tracing;
 using Nethermind.Stateless.Execution.IO;
 
 namespace Nethermind.Stateless.Execution;
@@ -22,5 +26,25 @@ public static partial class StatelessExecutor
     {
         if (spec.IsEip4844Enabled && !KzgPolynomialCommitments.IsInitialized)
             KzgPolynomialCommitments.InitializeAsync().GetAwaiter().GetResult();
+    }
+
+    /// <summary>Executes the stateless input <paramref name="data"/> as the guest does, reporting it to <paramref name="blockTracer"/>.</summary>
+    /// <returns>Whether the block is valid.</returns>
+    /// <remarks>Host only: for tools that study what the guest runs, such as the guest profile collector
+    /// (<c>tools/GuestProfile</c>). The guest build has no tracing.</remarks>
+    public static bool Trace(ReadOnlySpan<byte> data, IBlockTracer blockTracer)
+    {
+        StatelessPayload payload = InputDecoder.Decode(data);
+        Block block = payload.GetBlock();
+        if (!BlobVersionedHashesMatch(block.Transactions, payload.VersionedHashes.Span) || !HeaderValidator.ValidateHash(block.Header))
+            return false;
+
+        ISpecProvider specProvider = payload.SpecProvider;
+        IReleaseSpec spec = specProvider.GetSpec(block.Header);
+        if (!SupportsExecution(specProvider, spec) || !TryRecoverSenders(block.Transactions, payload.EncodedTransactions, specProvider, spec))
+            return false;
+
+        using Witness witness = payload.Witness.ToWitness();
+        return Execute(block, witness, specProvider, spec, validateHashes: false, blockTracer);
     }
 }

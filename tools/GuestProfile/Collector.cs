@@ -1,0 +1,258 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System.Globalization;
+using System.Threading.Channels;
+using Nethermind.Consensus.Stateless;
+using Nethermind.Core;
+using Nethermind.Core.Crypto;
+using Nethermind.Core.Specs;
+using Nethermind.JsonRpc.Client;
+using Nethermind.Logging;
+using Nethermind.Serialization.FluentRlp;
+using Nethermind.Serialization.Json;
+using Nethermind.Serialization.Rlp;
+using Nethermind.Stateless.Execution;
+using Nethermind.StatelessInputGen;
+
+namespace Nethermind.GuestProfile;
+
+/// <summary>Fetches blocks with their witnesses from a node, runs them as the guest does and adds what ran to the statistics.</summary>
+internal static class Collector
+{
+    /// <summary>How far behind the head a node keeps the state a witness needs, less a margin: a follower further behind skips ahead.</summary>
+    private const long FollowWindow = 96;
+
+    /// <summary>A block as a worker fetched it: its ZisK input and witness codes, or why there are none.</summary>
+    private readonly record struct Fetched(long Number, byte[]? Input, byte[][]? Codes, string? Error);
+
+    public static async Task<int> Run(
+        Uri url, long? from, long? to, string statsPath, int parallel, int saveEvery, int keepEvery, string? keepDir,
+        CancellationToken cancellationToken)
+    {
+        if (keepEvery < 0 || (keepEvery > 0 && keepDir is null))
+        {
+            Console.Error.WriteLine("--keep-every takes a positive number together with --keep-dir, where the kept inputs go");
+            return 1;
+        }
+
+        ProfileStats stats = ProfileStats.Load(statsPath);
+        Console.WriteLine($"Statistics {statsPath}: {stats.Blocks} blocks, {stats.Codes.Count} codes so far");
+        if (stats.UnnumberedBlocks > 0)
+            Console.WriteLine($"{stats.UnnumberedBlocks} of those blocks come from statistics that did not record their numbers: " +
+                "a range that holds them counts them again");
+
+        // The node's JSON-RPC errors, such as a method it lacks, come through the log.
+        EthereumJsonSerializer serializer = new([new OwnedReadOnlyListConverter()]);
+        using BasicJsonRpcClient client = new(url, serializer, new SimpleConsoleLogManager(LogLevel.Error));
+        ulong chainId = await client.Post<ulong?>("eth_chainId") ?? throw new InvalidOperationException($"{url} reports no chain id");
+        ISpecProvider specProvider = InputGenerator.GetSpecProvider(chainId);
+
+        Channel<Fetched> fetched = Channel.CreateBounded<Fetched>(parallel * 2);
+        Task producer = Produce(client, specProvider, from, to, parallel, [.. stats.BlockNumbers], fetched.Writer, cancellationToken);
+
+        int sinceSave = 0, profiled = 0, kept = 0, failed = 0;
+        try
+        {
+            await foreach (Fetched block in fetched.Reader.ReadAllAsync(cancellationToken))
+            {
+                long number = block.Number;
+                if (block.Input is not { } input)
+                {
+                    Console.WriteLine($"{number}: {block.Error}");
+                    failed++;
+                    continue;
+                }
+
+                PcCensus census = new();
+                bool valid;
+                try
+                {
+                    valid = StatelessExecutor.Trace(input, census);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"{number}: failed to run: {ex.Message}");
+                    failed++;
+                    continue;
+                }
+
+                if (!valid)
+                {
+                    Console.WriteLine($"{number}: the guest finds the block invalid; left out");
+                    failed++;
+                    continue;
+                }
+
+                // A kept block tests the profile, so it stays out of what the profile is selected from.
+                if (keepDir is not null && keepEvery > 0 && number % keepEvery == 0)
+                {
+                    Directory.CreateDirectory(keepDir);
+                    await File.WriteAllBytesAsync(Path.Join(keepDir, $"{number}.ssz"), ZiskFrame.Wrap(input), cancellationToken);
+                    Console.WriteLine($"{number}: kept for testing, not profiled");
+                    kept++;
+                    continue;
+                }
+
+                if (!stats.BlockNumbers.Add(number))
+                {
+                    Console.WriteLine($"{number}: already in the statistics; left out");
+                    continue;
+                }
+
+                census.AddTo(stats);
+                HashSet<byte[]> distinct = [with(ByteArrayEquality.Instance)];
+                foreach (byte[] code in block.Codes!)
+                {
+                    if (distinct.Add(code)) stats.GetOrAdd(ValueKeccak.Compute(code), code).WitnessBlocks++;
+                }
+
+                stats.Blocks++;
+                profiled++;
+
+                Console.WriteLine($"{number}: {block.Codes!.Length} witness codes; {stats.Blocks} blocks profiled");
+                if (++sinceSave >= saveEvery)
+                {
+                    stats.Save(statsPath);
+                    sinceSave = 0;
+                }
+            }
+
+            await producer;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            stats.Save(statsPath);
+            Console.WriteLine($"Saved {statsPath}: {stats.Blocks} blocks, {stats.Codes.Count} codes; " +
+                $"this run profiled {profiled}, kept {kept}, failed on {failed}");
+        }
+
+        // A bounded run that gets no block from the node is broken, such as on a node without the debug methods.
+        if (to is not null && profiled == 0 && kept == 0 && failed > 0)
+        {
+            Console.Error.WriteLine($"No block of the range could be profiled or kept: all {failed} failed");
+            return 1;
+        }
+
+        return 0;
+    }
+
+    /// <summary>Fetches the blocks from <paramref name="from"/> (the head if unset) to <paramref name="to"/>, or on
+    /// along the head if unset, <paramref name="parallel"/> at a time, leaving out those in <paramref name="done"/>.</summary>
+    /// <remarks>A failed block is passed on with its error, so the collector reports it among the others.</remarks>
+    private static async Task Produce(
+        BasicJsonRpcClient client, ISpecProvider specProvider, long? from, long? to, int parallel, HashSet<long> done,
+        ChannelWriter<Fetched> writer, CancellationToken cancellationToken)
+    {
+        using SemaphoreSlim slots = new(parallel);
+        List<Task> running = [];
+        try
+        {
+            long next = from ?? await Head(client);
+            long skipped = 0;
+            while (to is null || next <= to)
+            {
+                long head = await Head(client);
+                if (to is null && head - next > FollowWindow)
+                {
+                    Console.WriteLine($"Behind the head by {head - next} blocks: skipping to {head - FollowWindow / 2}");
+                    next = head - FollowWindow / 2;
+                }
+
+                if (next > head)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken);
+                    continue;
+                }
+
+                long number = next++;
+                if (done.Contains(number))
+                {
+                    skipped++;
+                    continue;
+                }
+
+                await slots.WaitAsync(cancellationToken);
+                running.Add(Task.Run(async () =>
+                {
+                    try
+                    {
+                        Fetched block;
+                        try
+                        {
+                            block = await Fetch(client, specProvider, number, cancellationToken);
+                        }
+                        // A request's own timeout cancels it too; only the collector's token stops the run.
+                        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                        {
+                            block = new Fetched(number, null, null, $"failed to fetch: {ex.Message}");
+                        }
+
+                        await writer.WriteAsync(block, cancellationToken);
+                    }
+                    finally
+                    {
+                        slots.Release();
+                    }
+                }, cancellationToken));
+
+                // Awaiting a finished worker surfaces what it threw rather than dropping it.
+                for (int i = running.Count - 1; i >= 0; i--)
+                {
+                    if (!running[i].IsCompleted) continue;
+                    await running[i];
+                    running.RemoveAt(i);
+                }
+            }
+
+            await Task.WhenAll(running);
+            if (skipped > 0) Console.WriteLine($"Left out {skipped} blocks the statistics already hold");
+        }
+        finally
+        {
+            writer.TryComplete();
+        }
+    }
+
+    private static async Task<long> Head(BasicJsonRpcClient client) =>
+        long.Parse((await client.Post<string>("eth_blockNumber"))![2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+
+    private static async Task<Fetched> Fetch(
+        BasicJsonRpcClient client, ISpecProvider specProvider, long number, CancellationToken cancellationToken)
+    {
+        string hex = $"0x{number:x}";
+        string? rlpHex = await client.Post<string>("debug_getRawBlock", hex);
+        if (string.IsNullOrEmpty(rlpHex)) return new Fetched(number, null, null, "the node returned no block from debug_getRawBlock");
+
+        Block? block = DecodeBlock(Convert.FromHexString(rlpHex[2..]));
+        if (block is null) return new Fetched(number, null, null, "the block does not decode");
+
+        using Witness? witness = await client.Post<Witness>("debug_executionWitness", hex);
+        if (witness is null) return new Fetched(number, null, null, "the node returned no witness from debug_executionWitness");
+
+        // Copied before the witness, which owns them, is disposed.
+        byte[][] codes = witness.Codes.AsSpan().ToArray();
+        byte[]? input = await InputGenerator.EncodeInput(block, witness, specProvider, cancellationToken);
+        return input is null
+            ? new Fetched(number, null, null, "the block and witness do not make a stateless input")
+            : new Fetched(number, input, codes, null);
+    }
+
+    private static Block? DecodeBlock(byte[] rlp)
+    {
+        RlpReader reader = new(rlp);
+        Block? block = Rlp.GetDecoderOrThrow<Block>().Decode(ref reader, RlpBehaviors.None);
+        reader.CheckEnd();
+        return block;
+    }
+
+    private sealed class ByteArrayEquality : IEqualityComparer<byte[]>
+    {
+        public static readonly ByteArrayEquality Instance = new();
+        public bool Equals(byte[]? x, byte[]? y) => x.AsSpan().SequenceEqual(y);
+        public int GetHashCode(byte[] obj) => HashCode.Combine(obj.Length, obj.Length > 0 ? obj[0] : 0, obj.Length > 8 ? BitConverter.ToInt64(obj, obj.Length - 8) : 0);
+    }
+}

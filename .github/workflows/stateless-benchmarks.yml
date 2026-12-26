@@ -28,6 +28,9 @@ env:
   GUEST_DIR: src/Nethermind/Nethermind.Stateless.ZiskGuest
   # Bumping this invalidates every stored baseline, which is what you want if the parsed shape changes.
   CACHE_VERSION: v3
+  # The rows of ZisK's ROM, which a guest must fit to be proven, and the share of them past which the job warns.
+  ZISK_ROM_ROWS: 4194304
+  ZISK_ROM_WARN_PERCENT: 97
 
 jobs:
   measure:
@@ -187,6 +190,23 @@ jobs:
               exit 1
             fi
 
+            # The emulator runs a guest past the ROM a proof holds, so only this catches a guest profile that
+            # outgrew it (see tools/GuestProfile). It compares rows, as the percentage is rounded, and warns well
+            # before the limit, so that the profile is selected again before an unrelated change fills the ROM.
+            rows=$(sed -nE 's/^ROM USAGE +([0-9,]+) +[0-9.]+%.*/\1/p' "$RUNNER_TEMP/stats.log" | head -1 | tr -d ,)
+            if [ -z "$rows" ]; then
+              echo "::error::${input}: no ROM USAGE line in the emulator's output, so the ROM check cannot run"
+              exit 1
+            fi
+            if [ "$rows" -ge "$ZISK_ROM_ROWS" ]; then
+              echo "::error::the guest takes ${rows} ROM rows, and a proof holds ${ZISK_ROM_ROWS}: select its profile again with a smaller --rows"
+              exit 1
+            fi
+            if [ "$rows" -ge $((ZISK_ROM_ROWS * ZISK_ROM_WARN_PERCENT / 100)) ] && [ -z "${rom_warned:-}" ]; then
+              echo "::warning::the guest takes ${rows} of the ${ZISK_ROM_ROWS} ROM rows a proof holds, over ${ZISK_ROM_WARN_PERCENT}%: select its profile again with a smaller --rows"
+              rom_warned=1
+            fi
+
             dotnet run --file "$BENCH_DEFINITIONS/scripts/zisk-bench/parse-stats.cs" -- \
               --input "${input}" --log "$RUNNER_TEMP/stats.log" --into "$RUNNER_TEMP/current.json"
           done
@@ -314,6 +334,21 @@ jobs:
             if grep -nE 'Exception|Invalid Block' "$RUNNER_TEMP/stats.log"; then
               echo "::error::${input}: the run logged an exception or an invalid block"
               exit 1
+            fi
+
+            # As in the SSZ job: the rows of the ROM a proof holds.
+            rows=$(sed -nE 's/^ROM USAGE +([0-9,]+) +[0-9.]+%.*/\1/p' "$RUNNER_TEMP/stats.log" | head -1 | tr -d ,)
+            if [ -z "$rows" ]; then
+              echo "::error::${input}: no ROM USAGE line in the emulator's output, so the ROM check cannot run"
+              exit 1
+            fi
+            if [ "$rows" -ge "$ZISK_ROM_ROWS" ]; then
+              echo "::error::the guest takes ${rows} ROM rows, and a proof holds ${ZISK_ROM_ROWS}: select its profile again with a smaller --rows"
+              exit 1
+            fi
+            if [ "$rows" -ge $((ZISK_ROM_ROWS * ZISK_ROM_WARN_PERCENT / 100)) ] && [ -z "${rom_warned:-}" ]; then
+              echo "::warning::the guest takes ${rows} of the ${ZISK_ROM_ROWS} ROM rows a proof holds, over ${ZISK_ROM_WARN_PERCENT}%: select its profile again with a smaller --rows"
+              rom_warned=1
             fi
 
             # Rows are named by block, as the stateless guest's are.

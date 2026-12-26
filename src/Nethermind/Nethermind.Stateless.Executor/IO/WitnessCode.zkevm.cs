@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Evm.CodeAnalysis;
 
 namespace Nethermind.Stateless.Execution.IO;
@@ -17,4 +18,6 @@ public sealed partial class WitnessCode
 
     internal static partial int PlaceInConsumedInput(SszWitnessCodes[] codes, ReadOnlySpan<byte> consumed) =>
         FirstTouchMemoryFlag.IsActive ? MoveToFront(codes, consumed) : 0;
+
+    private static partial bool TryGetKnownHash(ReadOnlySpan<byte> code, out ValueHash256 hash) => KnownCodes.TryGetHash(code, out hash);
 }

@@ -158,8 +158,30 @@ try
         var expected = new string('a', 64) + "0101000000000000000100";
         var start = workflow.IndexOf("            grep -Fxq \"${output}\"", StringComparison.Ordinal);
         var gate = workflow[start..workflow.IndexOf("            dotnet run --file \"$BENCH_DEFINITIONS", start, StringComparison.Ordinal)];
-        foreach (var (text, success) in new[] { (expected, true), ("wrong", false), (expected + "00", false), (expected + "\nException", false), (expected + "\nInvalid Blocks", false) })
-            Case("measured log gate " + text, () => { Write("stats.log", text + "\n"); var result = Bash(gate, new() { ["RUNNER_TEMP"] = temporary, ["input"] = "1.ssz", ["output"] = expected }); Require((result.Code == 0) == success, result.Output + result.Error); });
+        const string rom = "\nROM USAGE                      3,900,000  92.98%";
+        Dictionary<string, string> RomLimits() => new()
+        {
+            ["ZISK_ROM_ROWS"] = Regex.Match(workflow, @"ZISK_ROM_ROWS: (\d+)").Groups[1].Value,
+            ["ZISK_ROM_WARN_PERCENT"] = Regex.Match(workflow, @"ZISK_ROM_WARN_PERCENT: (\d+)").Groups[1].Value,
+        };
+        // The emulator rounds a guest that fits up to 100.00%, so the gate compares the rows.
+        foreach (var (text, success, warns) in new[]
+        {
+            (expected + rom, true, false), ("wrong" + rom, false, false), (expected + "00" + rom, false, false), (expected + rom + "\nException", false, false),
+            (expected + rom + "\nInvalid Blocks", false, false), (expected, false, false),
+            (expected + "\nROM USAGE                      4,139,182  98.69%", true, true),
+            (expected + "\nROM USAGE                      4,194,094 100.00%", true, true),
+            (expected + "\nROM USAGE                      4,194,304 100.00%", false, false)
+        })
+            Case("measured log gate " + text, () =>
+            {
+                Write("stats.log", text + "\n");
+                var environment = RomLimits();
+                environment["RUNNER_TEMP"] = temporary; environment["input"] = "1.ssz"; environment["output"] = expected;
+                var result = Bash(gate, environment);
+                Require((result.Code == 0) == success, result.Output + result.Error);
+                if (success) Require(result.Output.Contains("::warning::", StringComparison.Ordinal) == warns, "ROM warning: " + result.Output);
+            });
         foreach (var valid in new[] { true, false })
             Case("download checksum " + valid, () =>
             {

@@ -111,6 +111,7 @@ jobs:
               Nethermind.Serialization.FluentRlp.Test
               Nethermind.Serialization.JsonGenerator.Test
               Nethermind.State.Flat.Test
+              Nethermind.Stateless.AotGenerator.Test
               Nethermind.TrustedInput.Test
           - name: Nethermind tests 6
             list: >-

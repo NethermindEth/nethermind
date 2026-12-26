@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Nethermind.GuestProfile</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.CommandLine" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\StatelessInputGen\StatelessInputGen.csproj" />
+    <ProjectReference Include="..\..\src\Nethermind\Nethermind.Stateless.Executor\Nethermind.Stateless.Executor.csproj" />
+    <Compile Include="..\..\src\Nethermind\Nethermind.Stateless.AotGenerator\GuestProfile.cs" Link="AotGenerator\GuestProfile.cs" />
+    <Compile Include="..\..\src\Nethermind\Nethermind.Stateless.AotGenerator\Segments.cs" Link="AotGenerator\Segments.cs" />
+    <Compile Include="..\..\src\Nethermind\Nethermind.Stateless.AotGenerator\Keccak256.cs" Link="AotGenerator\Keccak256.cs" />
+  </ItemGroup>
+
+</Project>

@@ -645,7 +645,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                                 }
 
                                 if (TShape.Kind == Push2JumpIShape.Kind)
-                                    CacheVerified(handlers, ref opcode, ref state, Entry(&ExecuteCondition<TCondition, VerifiedPush2JumpIShape>));
+                                    CacheVerified(handlers, ref opcode, ref state, Entry(&ExecuteCondition<TCondition, Push2JumpIShape>),
+                                        Entry(&ExecuteCondition<TCondition, VerifiedPush2JumpIShape>));
                                 head -= TCondition.Inputs;
                                 sp = ref Moved(ref sp, -TCondition.Inputs);
                                 ip = ref Unsafe.Add(ref code, (nint)destination + 1);
@@ -690,7 +691,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                                     }
 
                                     if (TShape.Kind == IsZeroPush2JumpIShape.Kind)
-                                        CacheVerified(handlers, ref opcode, ref state, Entry(&ExecuteCondition<TCondition, VerifiedIsZeroPush2JumpIShape>));
+                                        CacheVerified(handlers, ref opcode, ref state, Entry(&ExecuteCondition<TCondition, IsZeroPush2JumpIShape>),
+                                            Entry(&ExecuteCondition<TCondition, VerifiedIsZeroPush2JumpIShape>));
                                     head -= TCondition.Inputs;
                                     sp = ref Moved(ref sp, -TCondition.Inputs);
                                     ip = ref Unsafe.Add(ref code, (nint)destination + 1);
@@ -850,15 +852,19 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         internal readonly struct VerifiedIsZeroPush2JumpIShape : ICodeShape { public static int Kind => 12; }
 
         /// <summary>
-        /// Puts <paramref name="verified"/> in the cache slot of <paramref name="ip"/>, a variant of the handler running there
-        /// that skips the tests a constant jump destination has just passed, where the chain may write its cache.
+        /// Puts <paramref name="verified"/> in the cache slot of <paramref name="ip"/>, a variant of <paramref name="running"/>
+        /// that skips the tests a constant jump destination has just passed, where the chain may write its cache and the
+        /// slot still holds <paramref name="running"/>.
         /// </summary>
-        /// <remarks>The handler running is the one the cache holds for <paramref name="ip"/>: only the cache enters a variant for a shape.</remarks>
+        /// <remarks>The slot can hold another handler while <paramref name="running"/> runs: a compiled segment that leaves
+        /// at its first instruction runs it through <see cref="AotFallback"/>, and the segment must stay in the slot. Once
+        /// the slot holds <paramref name="verified"/>, which never calls this, the test is not run again.</remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static void CacheVerified(nint* handlers, ref byte ip, ref DispatchState state, nint verified)
+        private static void CacheVerified(nint* handlers, ref byte ip, ref DispatchState state, nint running, nint verified)
         {
-            if (state.HandlerCacheWritable)
-                *HandlerSlot(handlers, ref ip) = verified;
+            if (!state.HandlerCacheWritable) return;
+            nint* slot = HandlerSlot(handlers, ref ip);
+            if (*slot == running) *slot = verified;
         }
 
         /// <summary>AND follows the sequence.</summary>
@@ -2754,7 +2760,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     }
 
                     if (TShape.Kind == JumpShape.Kind)
-                        CacheVerified(handlers, ref opcode, ref state, Entry(&ExecutePush2<VerifiedJumpShape>));
+                        CacheVerified(handlers, ref opcode, ref state, Entry(&ExecutePush2<JumpShape>), Entry(&ExecutePush2<VerifiedJumpShape>));
                     ip = ref Unsafe.Add(ref code, (nint)value + 1);
                     goto Dispatch;
                 }
@@ -2792,7 +2798,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     }
 
                     if (TShape.Kind == JumpIShape.Kind)
-                        CacheVerified(handlers, ref opcode, ref state, Entry(&ExecutePush2<VerifiedJumpIShape>));
+                        CacheVerified(handlers, ref opcode, ref state, Entry(&ExecutePush2<JumpIShape>), Entry(&ExecutePush2<VerifiedJumpIShape>));
                     head--;
                     sp = ref Moved(ref sp, -1);
                     ip = ref Unsafe.Add(ref code, (nint)value + 1);

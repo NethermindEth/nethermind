@@ -35,7 +35,7 @@ namespace Nethermind.Evm.ZkEvm.Test;
 /// bitmap does or does not hold yet, and immediates cut short by the end of the code. Opcodes that need a world state,
 /// and KECCAK256, which a ZK_EVM test process cannot hash, run as INVALID in every table.
 /// </remarks>
-public class GuestDispatchDifferentialTests
+public partial class GuestDispatchDifferentialTests
 {
     private const int ProgramsPerSeed = 1500;
 
@@ -2043,7 +2043,7 @@ public class GuestDispatchDifferentialTests
         bool loadsStorage = false, byte[]? returnData = null, bool isStatic = false, EthereumGasPolicy? initial = null,
         ICodeInfoRepository? codeInfoRepository = null, BlockExecutionContext? context = null, TxExecutionContext? txContext = null,
         FrameTxContext? frameTxContext = null, bool advanceFrameAfterWrite = false, UInt256? balance = null, bool slotStore = false, bool onFrameGas = false,
-        Address? emptyAccount = null)
+        Address? emptyAccount = null, nint entry = 0)
     {
         DispatchingVirtualMachine vm = new(spec ?? ReleaseSpec);
         if (emptyAccount is not null)
@@ -2135,9 +2135,9 @@ public class GuestDispatchDifferentialTests
             EvmStack stack = new(head, vm.Tracer, ref stackBytes[start], codeInfo.ExecutionCodeSpan, codeInfo);
             if ((spec ?? ReleaseSpec).IsEip7979Enabled) stack.UseCallDestinations();
             stack.HoistInputData(inputData);
-            VirtualMachine<EthereumGasPolicy>.DispatchState state = new() { Gas = ref chainGas, OpcodeHandlers = entries, Vm = vm, Memory = ref frame.Memory };
+            VirtualMachine<EthereumGasPolicy>.DispatchState state = new() { Gas = ref chainGas, OpcodeHandlers = entries, PairedHandlers = entries, Vm = vm, Memory = ref frame.Memory };
             exception = ((delegate*<ref EvmStack, ulong, ref VirtualMachine<EthereumGasPolicy>.DispatchState, ref byte, nint, nint*, ref byte, ref byte, EvmExceptionType>)
-                entries[Unsafe.ReadUnaligned<ushort>(ref stack.Code)])(ref stack, gas, ref state, ref stack.Code, stack.Head, entries, ref stack.Code, ref Unsafe.Add(ref stack.Bottom, stack.Head * EvmStack.WordSize));
+                (entry != 0 ? entry : entries[Unsafe.ReadUnaligned<ushort>(ref stack.Code)]))(ref stack, gas, ref state, ref stack.Code, stack.Head, entries, ref stack.Code, ref Unsafe.Add(ref stack.Bottom, stack.Head * EvmStack.WordSize));
             pc = state.FinalProgramCounter;
             finalHead = state.Head;
         }

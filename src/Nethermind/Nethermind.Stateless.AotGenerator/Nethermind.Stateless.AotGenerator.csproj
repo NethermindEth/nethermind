@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Renders a guest profile into C#: compiled EVM segments for Nethermind.Evm and the known code table for
+       Nethermind.Stateless.Executor. Those projects run it before compiling when ZkGuestProfile is set. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Nethermind.Stateless.AotGenerator.Test" />
+  </ItemGroup>
+
+</Project>

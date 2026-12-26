@@ -96,10 +96,11 @@ public static partial class TrustedInput
         }
     }
 
+    /// <remarks>Airbender's input reader hashes every code; elsewhere a code the guest profile holds takes the profile's hash.</remarks>
     private static partial bool TryTakePrehashedCode(ReadOnlySpan<byte> code, int index, out ValueHash256 hash)
     {
+        if (!AirbenderFlag.IsActive) return KnownCodes.TryGetHash(code, out hash);
         hash = default;
-        if (!AirbenderFlag.IsActive) return false;
         unsafe
         {
             fixed (byte* data = code)

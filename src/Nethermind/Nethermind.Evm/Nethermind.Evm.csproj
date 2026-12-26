@@ -30,4 +30,11 @@
       <CustomAdditionalCompileInputs Include="@(WeaverFiles)" />
     </ItemGroup>
   </Target>
+
+  <!-- A zkVM guest build with a guest profile compiles the rendered segments instead of the stub. -->
+  <PropertyGroup>
+    <ZkGuestProfilePart>segments</ZkGuestProfilePart>
+    <ZkGuestProfileStub>VirtualMachine.AotSegments.zkevm.cs</ZkGuestProfileStub>
+  </PropertyGroup>
+  <Import Project="../Nethermind.Stateless.AotGenerator/GuestProfile.targets" />
 </Project>
