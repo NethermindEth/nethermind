@@ -147,6 +147,9 @@ jobs:
       - name: Run script test suites
         run: dotnet run --file scripts/ci/run-script-tests.cs -- scripts/expb
 
+      - name: Run top-level script tests
+        run: dotnet run --file scripts/ci/run-script-tests.cs -- scripts
+
   frame-verify-gas-scripts:
     name: Test frame-verify-gas artifact fetch
     runs-on: ubuntu-latest
