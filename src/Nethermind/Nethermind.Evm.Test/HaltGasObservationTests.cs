@@ -112,9 +112,17 @@ public sealed class HaltGasObservationTests(bool traced)
         ];
         foreach ((string name, string code, ulong childGas, ulong unspent) in halts)
         {
-            yield return new TestCaseData(code, childGas, unspent, false).SetName($"{name} out of gas");
-            yield return new TestCaseData(code, childGas, unspent, true).SetName($"{name} out of gas, opcode hooks");
+            yield return new TestCaseData(code, childGas, unspent, EvmExceptionType.OutOfGas, false).SetName($"{name} out of gas");
+            yield return new TestCaseData(code, childGas, unspent, EvmExceptionType.OutOfGas, true).SetName($"{name} out of gas, opcode hooks");
         }
+        yield return new TestCaseData("61000357", 14UL, 1UL, EvmExceptionType.StackUnderflow, false)
+            .SetName("PUSH2 JUMPI stack underflow after precheck");
+        yield return new TestCaseData("61000357", 14UL, 1UL, EvmExceptionType.StackUnderflow, true)
+            .SetName("PUSH2 JUMPI stack underflow after precheck, opcode hooks");
+        yield return new TestCaseData("61000356", 14UL, 3UL, EvmExceptionType.InvalidJumpDestination, false)
+            .SetName("PUSH2 JUMP invalid destination after precheck");
+        yield return new TestCaseData("61000356", 14UL, 3UL, EvmExceptionType.InvalidJumpDestination, true)
+            .SetName("PUSH2 JUMP invalid destination after precheck, opcode hooks");
     }
 
     /// <summary>
@@ -122,16 +130,17 @@ public sealed class HaltGasObservationTests(bool traced)
     /// so each charge that can fail is pinned, on a machine with and without opcode hooks, traced and untraced alike.
     /// </summary>
     /// <param name="childCode">What the child runs on <paramref name="childGas"/> gas.</param>
+    /// <param name="halt">The exception raised by the child.</param>
     /// <param name="unspent">The gas left at the failed charge.</param>
     /// <param name="hooked">Whether the machine has opcode hooks, and so its own dispatch table.</param>
     [TestCaseSource(nameof(FixedGasHalts))]
-    public void Fixed_gas_halt_reports_the_gas_left_at_the_failed_charge(string childCode, ulong childGas, ulong unspent, bool hooked)
+    public void Fixed_gas_halt_reports_the_gas_left_at_the_failed_charge(string childCode, ulong childGas, ulong unspent, EvmExceptionType halt, bool hooked)
     {
         _hooked = hooked;
 
         HaltObservingVirtualMachine machine = Execute(Bytes.FromHexString(childCode), childGas: childGas);
 
-        Assert.That(machine.Halts, Is.EqualTo(new[] { (EvmExceptionType.OutOfGas, unspent) }));
+        Assert.That(machine.Halts, Is.EqualTo(new[] { (halt, unspent) }));
     }
 
     [Test]

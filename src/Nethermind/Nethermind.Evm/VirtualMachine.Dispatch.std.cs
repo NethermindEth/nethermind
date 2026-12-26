@@ -14,6 +14,8 @@ using static Nethermind.Evm.VirtualMachineStatics;
 
 public unsafe partial class VirtualMachine<TGasPolicy>
 {
+    private const ulong MaxFusedPush2JumpGas = GasCostOf.VeryLow + GasCostOf.JumpI + GasCostOf.JumpDest;
+
     internal ref struct DispatchState
     {
         /// <summary>The authoritative frame gas policy; scalar execution gas is synchronized through this reference.</summary>
@@ -316,12 +318,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// <summary>Untraced PUSH2 counting its fused opcodes in the chain's counter.</summary>
         /// <remarks>The machine goes by reference, so only a fused EIP-7979 <c>CALLSUB</c> loads it.</remarks>
         /// <typeparam name="TCarriedGas">Whether <paramref name="gas"/> holds only the carried gas; see <see cref="RunsFusedOnCarriedGas"/>.</typeparam>
+        /// <typeparam name="TGasPrechecked">Whether the caller proved the maximum fused fixed-gas charge is affordable.</typeparam>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static EvmExceptionType ExecuteUntracedPush2<TOpcode, TCarriedGas>(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state, ref nint pc, ref nint opCodeCount, out bool tookJump)
-            where TCarriedGas : struct, IFlag =>
+        private static EvmExceptionType ExecuteUntracedPush2<TOpcode, TCarriedGas, TGasPrechecked>(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state, ref nint pc, ref nint opCodeCount, out bool tookJump)
+            where TCarriedGas : struct, IFlag
+            where TGasPrechecked : struct, IFlag =>
             typeof(TOpcode) == typeof(Push2Opcode<OffFlag, OnFlag>)
-                ? EvmInstructions.InstructionPush2Core<TGasPolicy, OffFlag, OffFlag, OnFlag, TCarriedGas>(ref stack, ref gas, ref state.Vm, ref pc, ref opCodeCount, out tookJump)
-                : EvmInstructions.InstructionPush2Core<TGasPolicy, OffFlag, OffFlag, OffFlag, TCarriedGas>(ref stack, ref gas, ref Unsafe.NullRef<VirtualMachine<TGasPolicy>>(), ref pc, ref opCodeCount, out tookJump);
+                ? EvmInstructions.InstructionPush2Core<TGasPolicy, OffFlag, OffFlag, OnFlag, TCarriedGas, TGasPrechecked>(ref stack, ref gas, ref state.Vm, ref pc, ref opCodeCount, out tookJump)
+                : EvmInstructions.InstructionPush2Core<TGasPolicy, OffFlag, OffFlag, OffFlag, TCarriedGas, TGasPrechecked>(ref stack, ref gas, ref Unsafe.NullRef<VirtualMachine<TGasPolicy>>(), ref pc, ref opCodeCount, out tookJump);
 
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -396,7 +400,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 if (carriesExecutionGas)
                 {
                     LoadFixedGas(out TGasPolicy localGas, gas);
-                    exceptionType = ExecuteUntracedPush2<TOpcode, OnFlag>(ref stack, ref localGas, ref state, ref pc, ref opCodeCount, out tookJump);
+                    bool gasPrechecked = typeof(TTracingInst) == typeof(OffFlag)
+                        && typeof(TOpcode) == typeof(Push2Opcode<OffFlag, OffFlag>)
+                        && gas >= MaxFusedPush2JumpGas;
+                    exceptionType = gasPrechecked
+                        ? ExecuteUntracedPush2<TOpcode, OnFlag, OnFlag>(ref stack, ref localGas, ref state, ref pc, ref opCodeCount, out tookJump)
+                        : ExecuteUntracedPush2<TOpcode, OnFlag, OffFlag>(ref stack, ref localGas, ref state, ref pc, ref opCodeCount, out tookJump);
                     if (exceptionType != EvmExceptionType.None)
                     {
                         gas = GetExecutionGas(ref localGas);
@@ -406,7 +415,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 }
                 else
                 {
-                    exceptionType = ExecuteUntracedPush2<TOpcode, OffFlag>(ref stack, ref state.Gas, ref state, ref pc, ref opCodeCount, out tookJump);
+                    exceptionType = ExecuteUntracedPush2<TOpcode, OffFlag, OffFlag>(ref stack, ref state.Gas, ref state, ref pc, ref opCodeCount, out tookJump);
                     if (exceptionType != EvmExceptionType.None)
                         goto Exit;
                 }

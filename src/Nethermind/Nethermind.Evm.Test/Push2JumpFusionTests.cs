@@ -205,4 +205,114 @@ public class Push2JumpFusionTests(bool traceActions) : VirtualMachineTestsBase
             Assert.That(Machine.OpCodeCount, Is.EqualTo(expectedOpcodeCount), "opcode count");
         }
     }
+
+    [TestCase(GasCostOf.Transaction + GasCostOf.VeryLow + GasCostOf.Jump + GasCostOf.JumpDest, TestName = "checked gas path")]
+    [TestCase(GasCostOf.Transaction + GasCostOf.VeryLow + GasCostOf.Jump + GasCostOf.JumpDest + 2, TestName = "prechecked gas path")]
+    public void PUSH2_JUMP_charges_only_operations_that_execute(ulong gasLimit)
+    {
+        byte[] code =
+        [
+            (byte)Instruction.PUSH2, 0x00, 0x05, (byte)Instruction.JUMP,
+            (byte)Instruction.STOP, (byte)Instruction.JUMPDEST, (byte)Instruction.STOP,
+        ];
+
+        TestAllTracerWithOutput r = Execute(Activation, gasLimit, code);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(r.StatusCode, Is.EqualTo(StatusCode.Success), "status");
+            Assert.That(r.GasSpent, Is.EqualTo(GasCostOf.Transaction + GasCostOf.VeryLow + GasCostOf.Jump + GasCostOf.JumpDest), "gas");
+            Assert.That(Machine.OpCodeCount, Is.EqualTo(4), "opcode count");
+        }
+    }
+
+    [TestCase(GasCostOf.Transaction + 3 + GasCostOf.VeryLow + GasCostOf.JumpI, nameof(EvmExceptionType.OutOfGas), 4)]
+    [TestCase(GasCostOf.Transaction + 3 + GasCostOf.VeryLow + GasCostOf.JumpI + GasCostOf.JumpDest, null, 5)]
+    public void PUSH2_JUMPI_taken_gas_boundaries_match_checked_execution(ulong gasLimit, string? expectedError, int expectedOpcodeCount)
+    {
+        byte[] code =
+        [
+            (byte)Instruction.PUSH1, 0x01,
+            (byte)Instruction.PUSH2, 0x00, 0x07, (byte)Instruction.JUMPI,
+            (byte)Instruction.STOP, (byte)Instruction.JUMPDEST, (byte)Instruction.STOP,
+        ];
+
+        TestAllTracerWithOutput r = Execute(Activation, gasLimit, code);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(r.StatusCode, Is.EqualTo(expectedError is null ? StatusCode.Success : StatusCode.Failure), "status");
+            Assert.That(r.Error, Is.EqualTo(expectedError), "error");
+            Assert.That(r.GasSpent, Is.EqualTo(gasLimit), "gas");
+            Assert.That(Machine.OpCodeCount, Is.EqualTo(expectedOpcodeCount), "opcode count");
+        }
+    }
+
+    [Test]
+    public void PUSH2_JUMPI_underflow_keeps_the_fused_gas_and_counter_order()
+    {
+        byte[] code = [(byte)Instruction.PUSH2, 0x00, 0x03, (byte)Instruction.JUMPI];
+        ulong gasLimit = GasCostOf.Transaction + GasCostOf.VeryLow + GasCostOf.JumpI + GasCostOf.JumpDest;
+
+        TestAllTracerWithOutput r = Execute(Activation, gasLimit, code);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(r.StatusCode, Is.EqualTo(StatusCode.Failure), "status");
+            Assert.That(r.Error, Is.EqualTo(nameof(EvmExceptionType.StackUnderflow)), "error");
+            Assert.That(r.GasSpent, Is.EqualTo(gasLimit), "gas");
+            Assert.That(Machine.OpCodeCount, Is.EqualTo(2), "opcode count");
+        }
+    }
+
+    [Test]
+    public void PUSH2_JUMP_preserves_the_stack_limit_check()
+    {
+        byte[] code = new byte[(EvmStack.MaxStackSize - 1) * 2 + 5];
+        for (int i = 0; i < EvmStack.MaxStackSize - 1; i++)
+        {
+            code[2 * i] = (byte)Instruction.PUSH1;
+            code[2 * i + 1] = 0;
+        }
+
+        int pc = (EvmStack.MaxStackSize - 1) * 2;
+        code[pc++] = (byte)Instruction.PUSH2;
+        code[pc++] = 0;
+        code[pc++] = 0;
+        code[pc++] = (byte)Instruction.JUMP;
+        code[pc] = (byte)Instruction.STOP;
+        ulong gasLimit = GasCostOf.Transaction + (ulong)(EvmStack.MaxStackSize - 1) * GasCostOf.VeryLow
+            + GasCostOf.VeryLow + GasCostOf.JumpI + GasCostOf.JumpDest;
+
+        TestAllTracerWithOutput r = Execute(Activation, gasLimit, code);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(r.StatusCode, Is.EqualTo(StatusCode.Failure), "status");
+            Assert.That(r.Error, Is.EqualTo(nameof(EvmExceptionType.StackOverflow)), "error");
+            Assert.That(r.GasSpent, Is.EqualTo(gasLimit), "gas");
+            Assert.That(Machine.OpCodeCount, Is.EqualTo(EvmStack.MaxStackSize), "opcode count");
+        }
+    }
+
+    [Test]
+    public void Unfused_PUSH2_keeps_its_immediate_on_the_stack()
+    {
+        byte[] code = Prepare.EvmCode
+            .PushData(new byte[] { 0x12, 0x34 })
+            .PushData((byte)0)
+            .Op(Instruction.MSTORE)
+            .RETURN(0, 32)
+            .Done;
+        ulong gasLimit = GasCostOf.Transaction + 100;
+
+        TestAllTracerWithOutput r = Execute(Activation, gasLimit, code);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(r.StatusCode, Is.EqualTo(StatusCode.Success), "status");
+            Assert.That(new UInt256(r.ReturnValue!, true), Is.EqualTo((UInt256)0x1234), "returned PUSH2 value");
+            Assert.That(Machine.OpCodeCount, Is.EqualTo(6), "opcode count");
+        }
+    }
 }
