@@ -4,6 +4,7 @@
 #nullable enable
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -14,9 +15,11 @@ using System.Threading;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Blockchain;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
@@ -235,7 +238,7 @@ internal sealed class ProducerRig : IDisposable
             balManager.Enabled.Returns(false);
 
             ITxPool gate = Substitute.For<ITxPool>();
-            gate.EvictTransaction(Arg.Any<Transaction>()).Returns(_ => rig.OnEvictionRequested());
+            gate.EvictTransaction(Arg.Any<MempoolTransaction>()).Returns(_ => rig.OnEvictionRequested());
 
             rig._adapter = adapter;
             rig._substitutes = [gate, balManager];
@@ -322,8 +325,16 @@ internal static class FrameTxPrefixShapes
     public static readonly ulong[] SweptCeilings =
         [100_000ul, 235_800ul, 250_000ul, 300_000ul, 400_000ul, 500_000ul];
 
+    /// <summary>Signatures a stuffed prefix carries: what the ceiling pays for, or what fits beside the VERIFY frame
+    /// within <see cref="Eip8141Constants.MaxFrames"/>, whichever binds first.</summary>
     public static int StuffedSignatureCount(ulong ceiling) =>
-        (int)((ceiling - MinimalFrameGas) / FrameTxTestFrames.Secp256k1ProofGas);
+        (int)Math.Min((ceiling - MinimalFrameGas) / FrameTxTestFrames.Secp256k1ProofGas, Eip8141Constants.MaxFrames - 1);
+
+    /// <summary>How many stuffed proof chains to rotate so that no signature is still in the process-wide signer
+    /// cache when it comes round again.</summary>
+    /// <remarks>Four times the cache's capacity, because its eviction is only approximately least recently used.</remarks>
+    public static int StuffedChainCount(ulong ceiling) =>
+        4 * EthereumEcdsaExtensions.SenderCacheCapacity / StuffedSignatureCount(ceiling) + 1;
 
     public static byte[] Code(string shape) => shape switch
     {
@@ -341,6 +352,38 @@ internal static class FrameTxPrefixShapes
             .Op(Instruction.POP)
             .Op(Instruction.STOP)
             .Done,
+        "sload-cold" => ColdSloadPrefix.Code(),
         _ => throw new ArgumentOutOfRangeException(nameof(shape), shape, "unknown prefix shape")
     };
+
+    /// <summary>
+    /// Builds a never-approving frame transaction for one shape. <paramref name="slotBase"/> selects the
+    /// storage range a <c>sload-cold</c> prefix reads; <paramref name="uniqueSalt"/> keeps hashes and proof signatures distinct.
+    /// </summary>
+    public static Transaction FrameTx(Address sender, string shape, ulong ceiling, int slotBase, int uniqueSalt)
+    {
+        bool stuffed = shape == "signature-stuffed";
+
+        byte[] data = new byte[64];
+        BinaryPrimitives.WriteInt32BigEndian(data.AsSpan(28), slotBase);
+        BinaryPrimitives.WriteInt32BigEndian(data.AsSpan(60), uniqueSalt);
+
+        TxFrame verify = new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null,
+            gasLimit: stuffed ? MinimalFrameGas : ceiling, UInt256.Zero, data);
+        Transaction tx = new()
+        {
+            Type = TxType.FrameTx,
+            ChainId = TestBlockchainIds.ChainId,
+            Nonce = 0,
+            SenderAddress = sender,
+            Frames = stuffed
+                ? [.. FrameTxTestFrames.RecoveredSecp256k1Proofs(StuffedSignatureCount(ceiling), uniqueSalt), verify]
+                : [verify],
+            GasLimit = 1_000_000,
+            GasPrice = 1.GWei,
+            DecodedMaxFeePerGas = 1.GWei,
+        };
+        tx.Hash = tx.CalculateHash();
+        return tx;
+    }
 }

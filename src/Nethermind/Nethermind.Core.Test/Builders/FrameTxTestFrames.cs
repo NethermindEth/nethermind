@@ -122,14 +122,18 @@ public static class FrameTxTestFrames
 
     /// <summary>A chain of secp256k1 proof frames over explicit digests that all require curve recovery, the last one
     /// failing.</summary>
-    /// <remarks>The worst case for admission measurements: the whole chain is recovered before the rejection.</remarks>
-    public static TxFrame[] RecoveredSecp256k1Proofs(int count)
+    /// <remarks>
+    /// The worst case for admission measurements: the whole chain is recovered before the rejection. Recovered
+    /// signers are cached process-wide, so a measurement must give each transaction its own <paramref name="chain"/>:
+    /// distinct chains share no signature.
+    /// </remarks>
+    public static TxFrame[] RecoveredSecp256k1Proofs(int count, int chain = 0)
     {
         TxFrame[] proofs = new TxFrame[count];
         Ecdsa ecdsa = new();
         for (int i = 0; i < count; i++)
         {
-            byte[] msg = ValueKeccak.Compute(BitConverter.GetBytes(i)).ToByteArray();
+            byte[] msg = ValueKeccak.Compute(BitConverter.GetBytes(((long)chain << 32) | (uint)i)).ToByteArray();
             byte[] signed = i == count - 1 ? ValueKeccak.Compute("mismatch"u8).ToByteArray() : msg;
             proofs[i] = Proof(Eip8141Constants.Secp256k1VerifierAddress, TestItem.PrivateKeyA.Address.Bytes, msg,
                 Secp256k1SignatureBytes(ecdsa.Sign(TestItem.PrivateKeyA, new Hash256(signed))), Secp256k1ProofGas);

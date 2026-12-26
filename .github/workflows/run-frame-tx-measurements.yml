@@ -8,6 +8,7 @@ on:
           Suite to run, one per dispatch. cost: idle reject cost, unpaid burn, retry law, pool retention, shape guard, peer flood (~10 min).
           producer / import: block-building / block-import delay at fixed gas/s (~25 / ~25 min).
           import-tails: import with 60 s windows (~100 min, agree a slot first). honest: honest txs lost to the budget (~10 min).
+          storage: cold-SLOAD reject and block-building cost on a RocksDB state, for the arms in storage_arms (~50 min for the default arms).
         required: true
         type: choice
         options:
@@ -16,7 +17,16 @@ on:
           - import
           - import-tails
           - honest
+          - storage
         default: cost
+      storage_arms:
+        description: >-
+          Arms for the storage suite, comma-separated. adversarial: trie backend, minimal caches, every read reaches
+          the disk. production-caches: trie, default caches. production: flat backend, default caches, state fully
+          cached. production-layout-cold: flat backend, minimal block caches, every read reaches the disk.
+        required: false
+        type: string
+        default: production,production-layout-cold
       groth16_artifacts_version:
         description: frame-verify-gas release tag for the Groth16 artifacts, e.g. v2.0.0. Needed by cost only.
         required: false
@@ -46,9 +56,9 @@ jobs:
       ${{ inputs.machine_type == 'reproducible-benchmarks' && fromJSON('["reproducible-benchmarks"]') || fromJSON(format(
       '["gcp-broker","id=frame-tx-measurements-{0}",{1},"lssd=1","model=STANDARD","duration={2}","zones=listed"]',
       github.run_id, toJSON(format('machine={0}', inputs.machine_type)),
-      fromJSON('{"cost":"50m","producer":"70m","import":"70m","import-tails":"160m","honest":"50m"}')[inputs.suite])) }}
+      fromJSON('{"cost":"50m","producer":"70m","import":"70m","import-tails":"160m","honest":"50m","storage":"110m"}')[inputs.suite])) }}
     # Suite budget plus build and setup; see the campaign SPEC.
-    timeout-minutes: ${{ fromJSON('{"cost":30,"producer":50,"import":50,"import-tails":140,"honest":30}')[inputs.suite] }}
+    timeout-minutes: ${{ fromJSON('{"cost":30,"producer":50,"import":50,"import-tails":140,"honest":30,"storage":90}')[inputs.suite] }}
     steps:
       # Must run before checkout, or a checkout/setup failure skips the wipe while the always() steps below still fire.
       - name: Resolve the output directory
@@ -145,6 +155,7 @@ jobs:
         env:
           SUITE: ${{ inputs.suite }}
           MACHINE_TYPE: ${{ inputs.machine_type }}
+          FRAME_STORAGE_ARMS: ${{ inputs.storage_arms }}
         run: |
           set -uo pipefail
 
@@ -159,7 +170,7 @@ jobs:
           projects=()
           case "${SUITE}" in
             cost)                   projects=(Nethermind.Evm.Test Nethermind.TxPool.Test Nethermind.Blockchain.Test Nethermind.Network.Test) ;;
-            producer|import|import-tails|honest) projects=(Nethermind.Blockchain.Test) ;;
+            producer|import|import-tails|honest|storage) projects=(Nethermind.Blockchain.Test) ;;
             *)                      echo "::error::no build mapping for suite '${SUITE}'"; exit 1 ;;
           esac
 
@@ -193,6 +204,7 @@ jobs:
           {
             echo "eip8141_max_verify_gas=${compiled_verify_floor} (stock, unpatched)"
             echo "measurement_headroom=per-case TxPoolConfig.FrameTxMaxVerifyGas"
+            echo "concurrent_gc=$([[ "${SUITE}" == "cost" ]] && echo on || echo off)"
           } >> "${OUTPUT_DIR}/PROVENANCE.txt"
 
           {
@@ -221,6 +233,7 @@ jobs:
             export FRAME_FLOOD_OUT="${results}"
             export FRAME_POOL_RETENTION_OUT="${results}"
             export FRAME_PEER_FLOOD_OUT="${results}"
+            export FRAME_STORAGE_IO_OUT="${results}"
 
             dotnet build-server shutdown || true
 
@@ -229,7 +242,9 @@ jobs:
               --no-ansi --output Detailed -- --filter "${filter}"
             )
             if [[ "${pin}" == "pin" ]]; then
-              cmd=(taskset -c 0 "${cmd[@]}")
+              # A concurrent gen2 marks the harness's own transactions while sharing the pinned core with the victim, which
+              # can double a window's p99. Blocking, it costs one pass and leaves the p99 alone.
+              cmd=(env DOTNET_gcConcurrent=0 taskset -c 0 "${cmd[@]}")
             fi
 
             "${cmd[@]}" 2>&1 | tee "${OUTPUT_DIR}/${label}.log" || rc=$?
@@ -303,6 +318,16 @@ jobs:
                   fi
                 done
               fi
+              ;;
+            storage)
+              # The state database lives under TMPDIR, so keep it on the runner's local SSD: a tmpfs has no device to read.
+              export TMPDIR="${RUNNER_TEMP}/frame-tx-storage"
+              mkdir -p "${TMPDIR}"
+              storage_markers=('case=frame_reject' 'case=producer_attempt_summary' 'case=production_cost')
+              IFS=', ' read -ra arms <<< "${FRAME_STORAGE_ARMS}"
+              for arm in "${arms[@]}"; do storage_markers+=("arm=${arm} "); done
+              run_harness Nethermind.Blockchain.Test FrameTx-storage "FullyQualifiedName~FrameTxStorage" pin "${storage_markers[@]}" || status=1
+              rm -rf "${TMPDIR}"
               ;;
           esac
 

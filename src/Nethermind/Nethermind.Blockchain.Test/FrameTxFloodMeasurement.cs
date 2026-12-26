@@ -9,6 +9,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
@@ -95,13 +96,12 @@ public partial class FrameTxFloodMeasurement
     {
         foreach (ulong ceiling in ProducerCeilings)
         {
-            yield return new TestCaseData("keccak-wide", ceiling, ceiling);
+            foreach (string shape in BoundShapes) yield return new TestCaseData(shape, ceiling, ceiling);
         }
         foreach ((string shape, Groth16Sweep sweep) in Groth16Sweeps)
         {
             yield return new TestCaseData(shape, sweep.SweepCeiling, sweep.SweepCeiling);
         }
-        yield return new TestCaseData("signature-stuffed", 500_000UL, 500_000UL);
         yield return new TestCaseData("keccak-wide", 100_000UL, 0UL)
             .SetName("Admission_flood_actually_reaches_the_simulator_with_zero_using_default_headroom");
     }
@@ -118,7 +118,8 @@ public partial class FrameTxFloodMeasurement
 
     private byte[] _frameCalldataPrefix = [];
 
-    private TxFrame[] _proofFrames = [];
+    /// <summary>The proof chains the flood rotates through; empty for shapes without proofs.</summary>
+    private TxFrame[][] _proofChains = [];
 
     private ulong _frameExecutionGasLimit;
 
@@ -170,7 +171,7 @@ public partial class FrameTxFloodMeasurement
         s_blockProcessingSignal = false;
         _chain = null!;
         _frameCalldataPrefix = [];
-        _proofFrames = [];
+        _proofChains = [];
     }
 
     [TearDown]
@@ -197,6 +198,9 @@ public partial class FrameTxFloodMeasurement
                 Assert.That(Nethermind.TxPool.Metrics.PendingTransactionsFrameTxProofInvalid,
                     Is.GreaterThan(signatureFailuresBefore),
                     "the signature-failure counter did not move, so the refusal was not attributed to the signature filter");
+                Assert.That(_proofChains.SelectMany(static chain => chain).Select(static proof => Convert.ToHexString(proof.Data.Span)).Distinct().Count(),
+                    Is.GreaterThan(2 * EthereumEcdsaExtensions.SenderCacheCapacity),
+                    "the flood repeats signatures the signer cache still holds, so it would time lookups instead of recoveries");
             }
             else
             {
@@ -561,6 +565,7 @@ public partial class FrameTxFloodMeasurement
         byte[] data = new byte[_frameCalldataPrefix.Length + 32];
         _frameCalldataPrefix.CopyTo(data, 0);
         BinaryPrimitives.WriteInt32BigEndian(data.AsSpan(data.Length - 4), salt);
+        TxFrame[] proofs = _proofChains.Length == 0 ? [] : _proofChains[(uint)salt % (uint)_proofChains.Length];
 
         Transaction tx = new()
         {
@@ -568,7 +573,7 @@ public partial class FrameTxFloodMeasurement
             ChainId = TestBlockchainIds.ChainId,
             Nonce = 0,
             SenderAddress = Attacker,
-            Frames = [.. _proofFrames, new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: _frameExecutionGasLimit, UInt256.Zero, data)],
+            Frames = [.. proofs, new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: _frameExecutionGasLimit, UInt256.Zero, data)],
             GasLimit = 1_000_000,
             GasPrice = 1.GWei,
             DecodedMaxFeePerGas = 1.GWei,
@@ -577,30 +582,18 @@ public partial class FrameTxFloodMeasurement
         return tx;
     }
 
-    private static Transaction FrameTx(int salt, ulong ceiling, string shape = "keccak-wide")
+    /// <summary>The failing transactions the producer cycles through, each re-executed on one pass per cycle.</summary>
+    /// <remarks>Block production does not set <c>ExecutionOptions.FrameProofsPreVerified</c>, so a proof is re-checked
+    /// on every attempt unless the signer cache holds it. A stuffed victim rotates chains the flood never uses, so every pass recovers its signatures: the worst
+    /// case, a builder whose signer cache the flood has already evicted.</remarks>
+    private static Transaction[] VictimTxs(ulong ceiling, string shape)
     {
-        byte[] data = new byte[32];
-        BinaryPrimitives.WriteInt32BigEndian(data.AsSpan(28), salt);
+        if (shape != "signature-stuffed") return [FrameTxPrefixShapes.FrameTx(Attacker, shape, ceiling, slotBase: 0, uniqueSalt: 0)];
 
-        bool stuffed = shape == "signature-stuffed";
-
-        // Block production does not set ExecutionOptions.FrameProofsPreVerified, so every attempt
-        // re-runs the recoveries. Validation rejects before the frame loop, so the prefix never runs.
-        TxFrame[] proofs = stuffed ? FrameTxTestFrames.RecoveredSecp256k1Proofs(FrameTxPrefixShapes.StuffedSignatureCount(ceiling)) : [];
-
-        Transaction tx = new()
-        {
-            Type = TxType.FrameTx,
-            ChainId = TestBlockchainIds.ChainId,
-            Nonce = 0,
-            SenderAddress = Attacker,
-            Frames = [.. proofs, new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: stuffed ? FrameTxPrefixShapes.MinimalFrameGas : ceiling, UInt256.Zero, data)],
-            GasLimit = 1_000_000,
-            GasPrice = 1.GWei,
-            DecodedMaxFeePerGas = 1.GWei,
-        };
-        tx.Hash = tx.CalculateHash();
-        return tx;
+        int chains = FrameTxPrefixShapes.StuffedChainCount(ceiling);
+        Transaction[] txs = new Transaction[chains];
+        for (int i = 0; i < chains; i++) txs[i] = FrameTxPrefixShapes.FrameTx(Attacker, shape, ceiling, slotBase: 0, uniqueSalt: chains + i);
+        return txs;
     }
 
     /// <summary>Loads the selected synthetic, signature-stuffed, or Groth16 admission workload.</summary>
@@ -610,7 +603,7 @@ public partial class FrameTxFloodMeasurement
         {
             byte[] verifierCode = Groth16Artifact(sweep, "verifier.hex");
             _frameCalldataPrefix = Groth16Artifact(sweep, "calldata-invalid.hex");
-            _proofFrames = [];
+            _proofChains = [];
             _frameExecutionGasLimit = sweep.FrameGasLimit;
             return verifierCode;
         }
@@ -618,13 +611,15 @@ public partial class FrameTxFloodMeasurement
         if (shape == "signature-stuffed")
         {
             _frameCalldataPrefix = [];
-            _proofFrames = FrameTxTestFrames.RecoveredSecp256k1Proofs(FrameTxPrefixShapes.StuffedSignatureCount(ceiling));
+            _proofChains = new TxFrame[FrameTxPrefixShapes.StuffedChainCount(ceiling)][];
+            for (int i = 0; i < _proofChains.Length; i++)
+                _proofChains[i] = FrameTxTestFrames.RecoveredSecp256k1Proofs(FrameTxPrefixShapes.StuffedSignatureCount(ceiling), i);
             _frameExecutionGasLimit = FrameTxPrefixShapes.MinimalFrameGas;
             return FrameTxPrefixShapes.Code("banned-opcode");
         }
 
         _frameCalldataPrefix = [];
-        _proofFrames = [];
+        _proofChains = [];
         _frameExecutionGasLimit = ceiling;
         return FrameTxPrefixShapes.Code(shape);
     }
