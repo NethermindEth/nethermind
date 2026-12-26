@@ -6441,8 +6441,11 @@ namespace Nethermind.TxPool.Test
             ISpecProvider specProvider = new TestSpecProvider(new OverridableReleaseSpec(Eip8141Prototype.Instance) { IsEip8151Enabled = true, IsEip8298Enabled = eip8298 });
             IReleaseSpec spec = specProvider.GenesisSpec;
             IWorldState state = TestWorldStateFactory.CreateForTest();
-            byte[] senderCode = OwnerCheckCode(owner);
+            Address paymaster = TestItem.AddressE;
+            byte[] senderCode = ApproveCode(FrameFlags.ApproveExecution);
+            byte[] paymasterCode = OwnerCheckCode(owner, FrameFlags.ApprovePayment);
             BlockHeader stateHead = WithCode(state, spec, IWorldState.PreGenesis!, TestItem.AddressA, senderCode, 1.Ether);
+            stateHead = WithCode(state, spec, stateHead, paymaster, paymasterCode, 1.Ether);
             using FrameTxPrefixSimulator realSimulator = EvmFrameTxPrefixSimulator(state, specProvider, () => stateHead);
             IFrameTxPrefixSimulator simulator = Substitute.For<IFrameTxPrefixSimulator>();
             simulator.Simulate(Arg.Any<Transaction>(), Arg.Any<bool>(), Arg.Any<bool>(), Arg.Any<CancellationToken>(), Arg.Any<Func<bool>>())
@@ -6450,8 +6453,10 @@ namespace Nethermind.TxPool.Test
             _txPool = CreatePool(new TxPoolConfig { FrameTxMaxVerifyGas = 0 }, specProvider, frameTxPrefixSimulator: simulator);
             EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
             _stateProvider.InsertCode(senderCode, TestItem.AddressA);
+            EnsureSenderBalance(paymaster, UInt256.MaxValue);
+            _stateProvider.InsertCode(paymasterCode, paymaster);
 
-            Transaction tx = OpaqueFrameTx(TestItem.AddressA);
+            Transaction tx = OpaqueFrameTx(TestItem.AddressA, paymaster);
             Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 
             // A baseline head first, so the following change list is trusted as complete.
@@ -6475,8 +6480,6 @@ namespace Nethermind.TxPool.Test
             }
         }
 
-        // EIP-8151 has one pending limit per recovered address, so a paymaster's pay frame recovering a signer takes one
-        // of the slots that verify frames recovering the same signer take.
         [Test]
         public void Pay_frame_recovery_of_a_signer_counts_against_the_same_pending_limit()
         {
@@ -6484,21 +6487,24 @@ namespace Nethermind.TxPool.Test
             PrivateKey signer = TestItem.PrivateKeys[9];
             Address paymaster = TestItem.AddressE;
             Address[] fillers = TestItem.Addresses[20..(20 + cap)];
+            Address[] fillerPaymasters = TestItem.Addresses[(20 + cap)..(20 + 2 * cap)];
             List<(Address, byte[])> accounts =
             [
                 (TestItem.AddressA, ApproveCode(FrameFlags.ApproveExecution)),
                 (paymaster, OwnerCheckCode(signer, FrameFlags.ApprovePayment)),
-                .. fillers.Select(filler => (filler, OwnerCheckCode(signer))),
+                .. fillers.Select(filler => (filler, ApproveCode(FrameFlags.ApproveExecution))),
+                .. fillerPaymasters.Select(fillerPaymaster => (fillerPaymaster, OwnerCheckCode(signer, FrameFlags.ApprovePayment))),
             ];
             using FrameTxPrefixSimulator simulator = CreatePoolWithEvmSimulator(Eip8151And8298SpecProvider(), accounts);
 
-            AcceptTxResult[] fillerResults = Array.ConvertAll(fillers[..^1], filler => _txPool!.SubmitTx(OpaqueFrameTx(filler), TxHandlingOptions.None));
+            AcceptTxResult[] fillerResults = Array.ConvertAll(Enumerable.Range(0, cap - 1).ToArray(),
+                i => _txPool!.SubmitTx(OpaqueFrameTx(fillers[i], fillerPaymasters[i]), TxHandlingOptions.None));
 
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(fillerResults, Is.All.EqualTo(AcceptTxResult.Accepted));
                 Assert.That(_txPool!.SubmitTx(OpaqueFrameTx(TestItem.AddressA, paymaster), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
-                Assert.That(_txPool.SubmitTx(OpaqueFrameTx(fillers[^1]), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.FrameTxCodeDependencyLimitReached));
+                Assert.That(_txPool.SubmitTx(OpaqueFrameTx(fillers[^1], fillerPaymasters[^1]), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.FrameTxCodeDependencyLimitReached));
             }
         }
 
@@ -6507,15 +6513,21 @@ namespace Nethermind.TxPool.Test
         public void Prefix_recovering_a_withheld_signer_takes_no_code_dependency_slot([Values] bool withheld)
         {
             PrivateKey signer = TestItem.PrivateKeys[9];
-            byte[] recoverAndApprove = [.. EcRecoverCode(signer), .. ApproveCode(FrameFlags.ApproveExecutionAndPayment)];
-            List<(Address, byte[])> accounts = [(TestItem.AddressA, recoverAndApprove), (TestItem.AddressB, recoverAndApprove)];
+            byte[] recoverAndApprove = [.. EcRecoverCode(signer), .. ApproveCode(FrameFlags.ApprovePayment)];
+            List<(Address, byte[])> accounts =
+            [
+                (TestItem.AddressA, ApproveCode(FrameFlags.ApproveExecution)),
+                (TestItem.AddressB, ApproveCode(FrameFlags.ApproveExecution)),
+                (TestItem.AddressD, recoverAndApprove),
+                (TestItem.AddressE, recoverAndApprove),
+            ];
             if (withheld) accounts.Add((signer.Address, [(byte)Instruction.STOP]));
             using FrameTxPrefixSimulator simulator = CreatePoolWithEvmSimulator(Eip8151And8298SpecProvider(), accounts, maxPendingPerCode: 1);
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(_txPool!.SubmitTx(OpaqueFrameTx(TestItem.AddressA), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
-                Assert.That(_txPool.SubmitTx(OpaqueFrameTx(TestItem.AddressB), TxHandlingOptions.None),
+                Assert.That(_txPool!.SubmitTx(OpaqueFrameTx(TestItem.AddressA, TestItem.AddressD), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(_txPool.SubmitTx(OpaqueFrameTx(TestItem.AddressB, TestItem.AddressE), TxHandlingOptions.None),
                     Is.EqualTo(withheld ? AcceptTxResult.Accepted : AcceptTxResult.FrameTxCodeDependencyLimitReached));
             }
         }
@@ -6529,11 +6541,16 @@ namespace Nethermind.TxPool.Test
             Address[] helpers = TestItem.Addresses[20..(20 + limit - 1 + (overTheLimit ? 1 : 0))];
             Prepare touchHelpers = Prepare.EvmCode;
             foreach (Address helper in helpers) touchHelpers = touchHelpers.PushData(helper).Op(Instruction.EXTCODESIZE).Op(Instruction.POP);
-            byte[] senderCode = [.. touchHelpers.Done, .. OwnerCheckCode(TestItem.PrivateKeys[9])];
-            List<(Address, byte[])> accounts = [(TestItem.AddressA, senderCode), .. helpers.Select(helper => (helper, helperCode))];
+            byte[] paymasterCode = [.. touchHelpers.Done, .. OwnerCheckCode(TestItem.PrivateKeys[9], FrameFlags.ApprovePayment)];
+            List<(Address, byte[])> accounts =
+            [
+                (TestItem.AddressA, ApproveCode(FrameFlags.ApproveExecution)),
+                (TestItem.AddressE, paymasterCode),
+                .. helpers.Select(helper => (helper, helperCode)),
+            ];
             using FrameTxPrefixSimulator simulator = CreatePoolWithEvmSimulator(Eip8151And8298SpecProvider(), accounts);
 
-            AcceptTxResult result = _txPool!.SubmitTx(OpaqueFrameTx(TestItem.AddressA), TxHandlingOptions.None);
+            AcceptTxResult result = _txPool!.SubmitTx(OpaqueFrameTx(TestItem.AddressA, TestItem.AddressE), TxHandlingOptions.None);
 
             using (Assert.EnterMultipleScope())
             {
