@@ -37,7 +37,10 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
     /// <remarks>
     /// Written only on failing and exceptional paths, never by a successful charge, so it is zero in a frame that has
     /// not halted. A chain that meters what a halted frame used reads it when the frame completes; Ethereum never reads
-    /// it, and the halted frame's allocation is still consumed in full. Each frame's budget starts it at zero.
+    /// it, and the halted frame's allocation is still consumed in full. Each frame's budget starts it at zero. It is
+    /// exact on production dispatch, which switches to charge-checked handlers before its bounded deferred run can
+    /// become unaffordable. Static raw-table generation and direct-handler APIs may intentionally bypass that production
+    /// table selection.
     /// </remarks>
 #if ZK_EVM
     // The guest has no execution hooks consuming this host-only observation. Keeping a field widens every gas copy.

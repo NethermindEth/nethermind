@@ -30,6 +30,13 @@ namespace Nethermind.Evm.Test;
 /// chooses - the active size, the initialized size, the end of the inline memory and of a pooled array - over memory
 /// that is fresh or holds stale bytes, and each case that succeeds also runs with every smaller amount of gas. The chain
 /// is entered the way the dispatch loop enters it.
+/// <para>
+/// The stock machine's untraced tables defer the gas check of fixed-cost opcodes, so a run that halts out of gas may
+/// stop a few side-effect-free opcodes later than one that checks every charge, and leaves
+/// <see cref="EthereumGasPolicy.UnspentGasBeforeHalt"/> at zero. Those tables are compared with each other in full, and
+/// with the tables of a machine that observes halt gas - which check every charge, as the traced table does - on what
+/// Ethereum can observe: the fault, the gas left and the memory, and everything on a run that does not fault.
+/// </para>
 /// </remarks>
 [Parallelizable(ParallelScope.All)]
 public class HostMemoryFastPathTests
@@ -40,6 +47,8 @@ public class HostMemoryFastPathTests
     private const byte KECCAK256 = (byte)Instruction.KECCAK256;
     private const byte CALLDATALOAD = (byte)Instruction.CALLDATALOAD;
     private const byte POP = (byte)Instruction.POP;
+    private const byte CALL = (byte)Instruction.CALL;
+    private const byte UNDEFINED = 0x0c;
     private const byte MLOAD = (byte)Instruction.MLOAD;
     private const byte MSTORE = (byte)Instruction.MSTORE;
     private const byte MSTORE8 = (byte)Instruction.MSTORE8;
@@ -105,7 +114,41 @@ public class HostMemoryFastPathTests
         PlainNoTraceCancelable,
         /// <summary>The traced table, which has no fast paths.</summary>
         Traced,
+        /// <summary>As <see cref="NoTrace"/>, for a machine that observes halt gas, so its fixed-cost opcodes check each charge.</summary>
+        ChargeCheckedNoTrace,
+        /// <summary>As <see cref="NoTraceCancelable"/>, checking each charge.</summary>
+        ChargeCheckedNoTraceCancelable,
+        /// <summary>As <see cref="PlainNoTrace"/>, checking each charge.</summary>
+        ChargeCheckedPlainNoTrace,
+        /// <summary>As <see cref="PlainNoTraceCancelable"/>, checking each charge.</summary>
+        ChargeCheckedPlainNoTraceCancelable,
     }
+
+    /// <summary>Whether <paramref name="table"/> checks every charge as it is made, as the halted frames show.</summary>
+    private static bool ChecksEveryCharge(Table table) =>
+        table is Table.Traced or Table.ChargeCheckedNoTrace or Table.ChargeCheckedNoTraceCancelable
+            or Table.ChargeCheckedPlainNoTrace or Table.ChargeCheckedPlainNoTraceCancelable;
+
+    /// <summary>
+    /// What a run on a table that defers fixed-gas checks must share with one that checks every charge: on a fault, the
+    /// fault, the gas left and the memory, which is all an exceptional halt shows Ethereum; otherwise everything.
+    /// </summary>
+    /// <remarks>
+    /// A deferring table notices that a fixed-cost opcode ran out of gas at the next opcode that charges another way, so
+    /// the halted frame may have run a few more fixed-cost opcodes, which move only its own stack, and its policy keeps no
+    /// record of the gas left at the failed charge.
+    /// </remarks>
+    private static Outcome AsObservedByEthereum(Outcome deferred, Outcome checkedEveryCharge) =>
+        IsFault(checkedEveryCharge.Exception) && deferred.Exception == EvmExceptionType.OutOfGas
+            ? deferred with
+            {
+                Pc = checkedEveryCharge.Pc,
+                Head = checkedEveryCharge.Head,
+                Stack = checkedEveryCharge.Stack,
+                OpCodeCount = checkedEveryCharge.OpCodeCount,
+                Policy = deferred.Policy with { UnspentGasBeforeHalt = checkedEveryCharge.Policy.UnspentGasBeforeHalt },
+            }
+            : deferred;
 
     /// <summary>The frame memory a run starts on.</summary>
     public enum Setup
@@ -196,7 +239,7 @@ public class HostMemoryFastPathTests
     [TestCaseSource(nameof(Cases))]
     public void Fast_tables_match_the_plain_handlers_on_every_amount_of_gas(byte[] code, Setup setup)
     {
-        Harness harness = new();
+        using Harness harness = new();
         Outcome ample = harness.Run(code, AmpleGas, Table.PlainNoTrace, setup);
         ulong gasUsed = IsFault(ample.Exception) ? 0 : AmpleGas - ample.GasLeft;
         List<string> mismatches = [];
@@ -249,7 +292,7 @@ public class HostMemoryFastPathTests
     [TestCaseSource(nameof(FallbackCases))]
     public void Fast_paths_fall_back_only_outside_their_common_case(byte[] code, Setup setup, int fallbacks, ulong gas)
     {
-        Harness harness = new();
+        using Harness harness = new();
         Outcome plain = harness.Run(code, gas, Table.PlainNoTrace, setup);
         Outcome fast = harness.Run(code, gas, Table.NoTrace, setup);
         Outcome counted = harness.Run(code, gas, Table.NoTrace, setup, countFallbacks: true);
@@ -329,7 +372,7 @@ public class HostMemoryFastPathTests
             runGas = gas;
         }
 
-        Harness harness = new();
+        using Harness harness = new();
         Outcome plain = harness.Run(code, runGas, Table.PlainNoTrace, Setup.Fresh, input);
         Outcome fast = harness.Run(code, runGas, Table.NoTrace, Setup.Fresh, input);
 
@@ -389,7 +432,7 @@ public class HostMemoryFastPathTests
     [Test]
     public void Grown_dirty_array_scenario_spills_into_the_stale_array()
     {
-        Harness harness = new();
+        using Harness harness = new();
         Outcome outcome = harness.Run([PUSH2, 0x04, 0x00, MLOAD, PUSH2, 0x04, 0x20, MLOAD, STOP], AmpleGas, Table.NoTrace, Setup.GrownDirtyArray,
             inspect: static (ref EvmPooledMemory memory) =>
             {
@@ -413,7 +456,7 @@ public class HostMemoryFastPathTests
     [Test]
     public void Jump_counts_landed_destination_once_across_tables_and_runs()
     {
-        Harness harness = new();
+        using Harness harness = new();
         byte[] code = [PUSH1, 3, JUMP, JUMPDEST, STOP];
 
         foreach (Table table in Tables)
@@ -437,7 +480,7 @@ public class HostMemoryFastPathTests
     [TestCase(16UL, EvmExceptionType.OutOfGas, 7, 4, TestName = "Unfused_taken_JumpI_runs_out_of_gas_on_landed_JumpDest")]
     public void Unfused_taken_jumpi_counts_landed_destination_across_tables(ulong gas, EvmExceptionType exception, int pc, int opCodeCount)
     {
-        Harness harness = new();
+        using Harness harness = new();
         byte[] code = [PUSH1, 1, PUSH1, 6, JUMPI, STOP, JUMPDEST, STOP];
 
         foreach (Table table in Tables)
@@ -454,13 +497,13 @@ public class HostMemoryFastPathTests
     }
 
     [Test]
-    public void Fast_slow_fast_chain_preserves_state_policy()
+    public void Fast_slow_fast_chain_preserves_state_policy([Values] bool checksEveryCharge)
     {
         // MLOAD is a host fast path on either side of SSTORE's state-charging slow body.
         byte[] code = [PUSH0, MLOAD, PUSH1, 1, PUSH0, SSTORE, PUSH0, MLOAD, STOP];
         EthereumGasPolicy initial = SentinelPolicy(ulong.MaxValue, outOfGas: false);
 
-        (Outcome fast, Outcome plain) = RunFastAndPlain(code, initial, withWorldState: true);
+        (Outcome fast, Outcome plain) = RunFastAndPlain(code, initial, withWorldState: true, checksEveryCharge);
 
         using (Assert.EnterMultipleScope())
         {
@@ -475,13 +518,18 @@ public class HostMemoryFastPathTests
         }
     }
 
+    /// <remarks>
+    /// The PUSH0 that cannot be paid for is noticed by the MLOAD after it on a table that defers fixed-gas checks, so the
+    /// halted frame's policy records the gas left at the failed charge only on a table that checks every charge.
+    /// </remarks>
     [Test]
-    public void Fast_dispatch_preserves_full_policy_at_execution_gas_boundaries([Values(0UL, 1UL, ulong.MaxValue)] ulong value)
+    public void Fast_dispatch_preserves_full_policy_at_execution_gas_boundaries(
+        [Values(0UL, 1UL, ulong.MaxValue)] ulong value, [Values] bool checksEveryCharge)
     {
         byte[] code = [PUSH0, MLOAD, PUSH0, MLOAD, STOP];
         EthereumGasPolicy initial = SentinelPolicy(value, outOfGas: true);
 
-        (Outcome fast, Outcome plain) = RunFastAndPlain(code, initial, withWorldState: false);
+        (Outcome fast, Outcome plain) = RunFastAndPlain(code, initial, withWorldState: false, checksEveryCharge);
 
         using (Assert.EnterMultipleScope())
         {
@@ -490,7 +538,7 @@ public class HostMemoryFastPathTests
             Assert.That(fast.Policy, Is.EqualTo(initial with
             {
                 Value = value <= 1 ? 0UL : value - BoundaryGasCost,
-                UnspentGasBeforeHalt = value <= 1 ? value : 0UL,
+                UnspentGasBeforeHalt = checksEveryCharge && value <= 1 ? value : 0UL,
             }));
         }
     }
@@ -498,9 +546,10 @@ public class HostMemoryFastPathTests
     [Test]
     public void Fixed_dispatch_stops_at_the_first_unaffordable_opcode()
     {
-        Harness harness = new();
+        using Harness harness = new();
         byte[] code = [PUSH1, 1, PUSH1, 2, ADD, PUSH1, 3, STOP];
-        Outcome outcome = harness.Run(code, 10, Table.NoTrace, Setup.Fresh);
+        // A machine that observes halt gas checks each fixed-gas charge as it is made.
+        Outcome outcome = harness.Run(code, 10, Table.ChargeCheckedNoTrace, Setup.Fresh);
 
         using (Assert.EnterMultipleScope())
         {
@@ -514,6 +563,71 @@ public class HostMemoryFastPathTests
         }
     }
 
+    /// <summary>
+    /// A run of fixed-cost opcodes on a table that defers their gas checks: the ADD after two pushes cannot be paid for
+    /// with the 7 gas given, and the overdraw is noticed by whatever ends the run, before it does anything.
+    /// </summary>
+    /// <param name="pc">Where the deferring table halts: at the opcode that ends the run, or past it for a fixed-cost one.</param>
+    /// <param name="opCodeCount">The opcodes the deferring table counts, the run's included.</param>
+    /// <param name="head">The stack height the deferring table leaves: the run's opcodes all ran.</param>
+    /// <remarks>
+    /// The table that checks every charge stops at the ADD itself, with the gas it had left recorded. Either way the frame
+    /// halts out of gas with none left, which is all Ethereum sees, and never with the fault of the opcode that noticed.
+    /// </remarks>
+    [TestCase(new byte[] { PUSH1, 1, PUSH1, 2, ADD, DUP1, MLOAD, STOP }, 6, 4, 2, TestName = "Overdraw noticed at an opcode that charges another way")]
+    [TestCase(new byte[] { PUSH1, 1, PUSH1, 2, ADD, DUP1, PUSH1, 10, JUMPI, STOP, JUMPDEST, STOP }, 8, 5, 3, TestName = "Overdraw noticed at JUMPI")]
+    [TestCase(new byte[] { PUSH1, 1, PUSH1, 2, ADD, DUP1, STOP }, 6, 4, 2, TestName = "Overdraw noticed at STOP, as the chain leaves")]
+    [TestCase(new byte[] { PUSH1, 1, PUSH1, 2, ADD, DUP1 }, 6, 4, 2, TestName = "Overdraw noticed running off the end of the code")]
+    [TestCase(new byte[] { PUSH1, 1, PUSH1, 2, ADD, DUP1, CALL }, 6, 4, 2, TestName = "Overdraw noticed at CALL, before it stages a frame")]
+    [TestCase(new byte[] { PUSH1, 1, PUSH1, 2, ADD, POP, POP }, 7, 5, 0, TestName = "Overdraw noticed by a fixed-cost opcode failing its stack check")]
+    [TestCase(new byte[] { PUSH1, 1, PUSH1, 2, ADD, DUP1, UNDEFINED }, 6, 4, 2, TestName = "Overdraw noticed at an undefined opcode")]
+    public void Deferring_dispatch_notices_an_overdraw_where_the_run_ends(byte[] code, int pc, int opCodeCount, int head)
+    {
+        const ulong Gas = 2 * GasCostOf.VeryLow + 1;
+        using Harness harness = new();
+
+        foreach (Table table in Tables)
+        {
+            if (table == Table.Traced) continue;
+            Outcome outcome = harness.Run(code, Gas, table, Setup.Fresh);
+            bool checksEveryCharge = ChecksEveryCharge(table);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(outcome.Exception, Is.EqualTo(EvmExceptionType.OutOfGas), $"{table} exception");
+                Assert.That(outcome.GasLeft, Is.Zero, $"{table} gas left");
+                Assert.That(outcome.Pc, Is.EqualTo(checksEveryCharge ? (nint)5 : pc), $"{table} program counter");
+                Assert.That(outcome.OpCodeCount, Is.EqualTo(checksEveryCharge ? (nint)3 : opCodeCount), $"{table} opcode count");
+                Assert.That(outcome.Head, Is.EqualTo(checksEveryCharge ? (nint)2 : head), $"{table} stack height");
+                Assert.That(outcome.Policy.UnspentGasBeforeHalt, Is.EqualTo(checksEveryCharge ? 1UL : 0UL), $"{table} gas left at the failed charge");
+            }
+        }
+    }
+
+    /// <summary>
+    /// A frame may hold more than <see cref="long.MaxValue"/> gas (an uncapped call does), which a deferring table must
+    /// not take for an overdraw, including when a run of fixed-cost opcodes takes it back below that.
+    /// </summary>
+    [Test]
+    public void Deferring_dispatch_tells_gas_above_long_max_from_an_overdraw(
+        [Values((ulong)long.MaxValue + 1, (ulong)long.MaxValue + 7, ulong.MaxValue)] ulong gas)
+    {
+        byte[] code = [PUSH1, 1, PUSH1, 2, ADD, DUP1, MLOAD, PUSH1, 1, PUSH1, 13, JUMPI, STOP, JUMPDEST, POP, STOP];
+        using Harness harness = new();
+        ulong used = AmpleGas - harness.Run(code, AmpleGas, Table.PlainNoTrace, Setup.Fresh).GasLeft;
+
+        foreach (Table table in Tables)
+        {
+            Outcome outcome = harness.Run(code, gas, table, Setup.Fresh);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(outcome.Exception, Is.EqualTo(EvmExceptionType.Stop), $"{table} exception");
+                Assert.That(outcome.GasLeft, Is.EqualTo(gas - used), $"{table} gas left");
+            }
+        }
+    }
+
     [Test]
     public void Fixed_dispatch_accepts_unsigned_gas_for_checked_body(
         [Values((ulong)long.MaxValue + GasCostOf.VeryLow + 1, ulong.MaxValue)] ulong gas)
@@ -522,15 +636,17 @@ public class HostMemoryFastPathTests
         stack[0] = 1;
         stack[EvmStack.WordSize] = 2;
         byte[] code = [ADD, STOP];
-        Harness harness = new();
+        using Harness harness = new();
 
         Outcome plain = harness.Run(code, gas, Table.PlainNoTrace, Setup.Fresh, stack: stack);
         Outcome fast = harness.Run(code, gas, Table.NoTrace, Setup.Fresh, stack: stack);
+        Outcome chargeChecked = harness.Run(code, gas, Table.ChargeCheckedNoTrace, Setup.Fresh, stack: stack);
         Outcome traced = harness.Run(code, gas, Table.Traced, Setup.Fresh, stack: stack);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(fast, Is.EqualTo(plain));
+            Assert.That(chargeChecked, Is.EqualTo(plain));
             Assert.That(fast.Exception, Is.EqualTo(EvmExceptionType.Stop));
             Assert.That(fast.GasLeft, Is.EqualTo(gas - GasCostOf.VeryLow));
             Assert.That(fast.Head, Is.EqualTo((nint)1));
@@ -547,7 +663,8 @@ public class HostMemoryFastPathTests
     public void Fixed_stack_growth_checks_the_strict_upper_boundary(int depth, EvmExceptionType exception, int head, int opCodeCount)
     {
         byte[] stack = new byte[depth * EvmStack.WordSize];
-        Outcome outcome = new Harness().Run([PUSH0, STOP], AmpleGas, Table.NoTrace, Setup.Fresh, stack: stack);
+        using Harness harness = new();
+        Outcome outcome = harness.Run([PUSH0, STOP], AmpleGas, Table.NoTrace, Setup.Fresh, stack: stack);
 
         using (Assert.EnterMultipleScope())
         {
@@ -559,13 +676,13 @@ public class HostMemoryFastPathTests
     }
 
     [Test]
-    public void State_charge_out_of_gas_preserves_policy_on_terminal_fault()
+    public void State_charge_out_of_gas_preserves_policy_on_terminal_fault([Values] bool checksEveryCharge)
     {
         // The execution component is affordable, while the independent state pool is not.
         byte[] code = [PUSH1, 1, PUSH0, SSTORE, STOP];
         EthereumGasPolicy initial = SentinelPolicy(StatePoolOogGas, outOfGas: false) with { StateReservoir = 1 };
 
-        (Outcome fast, Outcome plain) = RunFastAndPlain(code, initial, withWorldState: true);
+        (Outcome fast, Outcome plain) = RunFastAndPlain(code, initial, withWorldState: true, checksEveryCharge);
 
         using (Assert.EnterMultipleScope())
         {
@@ -587,11 +704,14 @@ public class HostMemoryFastPathTests
     };
 
     /// <summary>Runs <paramref name="code"/> on an EIP-8037 fork through the untraced table and through a plain table built without fast paths.</summary>
-    private static (Outcome Fast, Outcome Plain) RunFastAndPlain(byte[] code, EthereumGasPolicy initial, bool withWorldState)
+    /// <param name="checksEveryCharge">Whether both are the tables of a machine that observes halt gas.</param>
+    private static (Outcome Fast, Outcome Plain) RunFastAndPlain(byte[] code, EthereumGasPolicy initial, bool withWorldState, bool checksEveryCharge)
     {
         Assert.That(StateGasSpec.IsEip8037Enabled, Is.True);
-        Harness harness = new(StateGasSpec);
-        return (Run(Table.NoTrace), Run(Table.PlainNoTrace));
+        using Harness harness = new(StateGasSpec);
+        return checksEveryCharge
+            ? (Run(Table.ChargeCheckedNoTrace), Run(Table.ChargeCheckedPlainNoTrace))
+            : (Run(Table.NoTrace), Run(Table.PlainNoTrace));
 
         Outcome Run(Table table)
         {
@@ -634,7 +754,7 @@ public class HostMemoryFastPathTests
     [TestCaseSource(nameof(Forks))]
     public void Random_programs_match_the_plain_handlers(IReleaseSpec fork, int seed)
     {
-        Harness harness = new(fork);
+        using Harness harness = new(fork);
         List<string> mismatches = [];
         for (int i = 0; i < ProgramsPerFork && mismatches.Count < 5; i++)
         {
@@ -889,15 +1009,20 @@ public class HostMemoryFastPathTests
         ObserveProductionFallback(_fastCopy, ref stack, gas, ref state, pc, opCodeCount);
 
     /// <summary>Runs code through the dispatch tables of one virtual machine and one aligned stack.</summary>
-    private sealed unsafe class Harness
+    private sealed unsafe class Harness : IDisposable
     {
         public const int DirtyArrayLength = 8192;
         public const byte StaleByte = 0xa5;
         private const int CancellationPollInterval = 1024;
 
+        /// <summary>A stock machine, whose untraced tables defer fixed-gas checks.</summary>
         private readonly DispatchingVirtualMachine _vm;
         private readonly delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] _plainNoTrace;
         private readonly delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] _plainNoTraceCancelable;
+        private readonly delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] _chargeCheckedNoTrace;
+        private readonly delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] _chargeCheckedNoTraceCancelable;
+        private readonly delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] _chargeCheckedPlainNoTrace;
+        private readonly delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] _chargeCheckedPlainNoTraceCancelable;
         private readonly byte[] _stackBytes = GC.AllocateArray<byte>((EvmStack.MaxStackSize + 1) * EvmStack.WordSize, pinned: true);
         private readonly int _stackStart;
 
@@ -907,17 +1032,29 @@ public class HostMemoryFastPathTests
             _vm = new DispatchingVirtualMachine(resolvedSpec);
             _plainNoTrace = VirtualMachine<EthereumGasPolicy>.GeneratePlainOpcodeHandlers<OffFlag>(resolvedSpec);
             _plainNoTraceCancelable = VirtualMachine<EthereumGasPolicy>.GeneratePlainOpcodeHandlers<OnFlag>(resolvedSpec);
+            _chargeCheckedNoTrace = VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OffFlag, OffFlag>(resolvedSpec, checksEveryCharge: true);
+            _chargeCheckedNoTraceCancelable = VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OffFlag, OnFlag>(resolvedSpec, checksEveryCharge: true);
+            _chargeCheckedPlainNoTrace = VirtualMachine<EthereumGasPolicy>.GeneratePlainOpcodeHandlers<OffFlag>(resolvedSpec, checksEveryCharge: true);
+            _chargeCheckedPlainNoTraceCancelable = VirtualMachine<EthereumGasPolicy>.GeneratePlainOpcodeHandlers<OnFlag>(resolvedSpec, checksEveryCharge: true);
             int alignment = (int)((nuint)Unsafe.AsPointer(ref _stackBytes[0]) & (EvmStack.WordSize - 1));
             _stackStart = alignment == 0 ? 0 : EvmStack.WordSize - alignment;
         }
 
+        public void Dispose() => _vm.Dispose();
+
         /// <summary>Runs <paramref name="code"/> through every table and records how each differs from the plain untraced one.</summary>
         public void Compare(byte[] code, ulong gas, Setup setup, byte[] input, List<string> mismatches, byte[]? stack = null)
         {
-            Outcome plain = Run(code, gas, Table.PlainNoTrace, setup, input, stack);
+            Outcome deferringPlain = Run(code, gas, Table.PlainNoTrace, setup, input, stack);
+            Outcome checkingPlain = Run(code, gas, Table.ChargeCheckedPlainNoTrace, setup, input, stack);
+            if (AsObservedByEthereum(deferringPlain, checkingPlain) != checkingPlain)
+                mismatches.Add($"deferring gas {gas} {setup} code {Convert.ToHexString(code)} input {Convert.ToHexString(input)} stack {Convert.ToHexString(stack ?? [])}\n {"deferring plain",-22} {deferringPlain}\n {"checking plain",-22} {checkingPlain}");
+
             foreach (Table table in Tables)
             {
-                if (table == Table.PlainNoTrace) continue;
+                if (table is Table.PlainNoTrace or Table.ChargeCheckedPlainNoTrace) continue;
+                // Each table is held to the plain table that checks gas as it does.
+                Outcome plain = ChecksEveryCharge(table) ? checkingPlain : deferringPlain;
                 Outcome outcome = Run(code, gas, table, setup, input, stack);
                 // Untraced dispatch skips handler calls for markers after taken jumps, but the aggregate count still
                 // includes those logical opcodes. It also leaves out a push that ends the code, and a checked body that
@@ -963,6 +1100,10 @@ public class HostMemoryFastPathTests
                 Table.PlainNoTrace => _plainNoTrace,
                 Table.NoTraceCancelable => _vm.GetOpcodeHandlers<OffFlag, OnFlag>(),
                 Table.PlainNoTraceCancelable => _plainNoTraceCancelable,
+                Table.ChargeCheckedNoTrace => _chargeCheckedNoTrace,
+                Table.ChargeCheckedNoTraceCancelable => _chargeCheckedNoTraceCancelable,
+                Table.ChargeCheckedPlainNoTrace => _chargeCheckedPlainNoTrace,
+                Table.ChargeCheckedPlainNoTraceCancelable => _chargeCheckedPlainNoTraceCancelable,
                 _ => _vm.GetOpcodeHandlers<OnFlag, OffFlag>(),
             };
             if (countFallbacks)
@@ -990,7 +1131,8 @@ public class HostMemoryFastPathTests
                 _fallbacks = 0;
             }
 
-            bool cancelable = table is Table.NoTraceCancelable or Table.PlainNoTraceCancelable;
+            bool cancelable = table is Table.NoTraceCancelable or Table.PlainNoTraceCancelable
+                or Table.ChargeCheckedNoTraceCancelable or Table.ChargeCheckedPlainNoTraceCancelable;
             EthereumGasPolicy gasPolicy = initial;
             EvmExceptionType exception;
             nint pc;

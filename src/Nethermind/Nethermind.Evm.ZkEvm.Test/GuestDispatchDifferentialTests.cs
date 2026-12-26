@@ -2030,7 +2030,7 @@ public class GuestDispatchDifferentialTests
             .GetMethod("GenerateOpcodeHandlers", BindingFlags.NonPublic | BindingFlags.Static)!
             .MakeGenericMethod(key.Item1 == Table.Traced ? typeof(OnFlag) : typeof(OffFlag), key.Item1 == Table.Cancelable ? typeof(OnFlag) : typeof(OffFlag));
         // The table's declared entry type is the host's signature; its entries take the guest's.
-        return Unsafe.As<nint[]>(generate.Invoke(null, [key.Item2, false])!).AsSpan(0, 256).ToArray();
+        return Unsafe.As<nint[]>(generate.Invoke(null, [key.Item2, false, false])!).AsSpan(0, 256).ToArray();
     });
 
     /// <param name="initial">The frame's full policy, whose execution gas must be <paramref name="gas"/>; by default one holding only it.</param>
