@@ -5,6 +5,8 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Autofac;
+using Nethermind.Api;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
@@ -13,8 +15,11 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Encoding;
+using Nethermind.Core.Test.IO;
+using Nethermind.Core.Test.Modules;
 using Nethermind.Crypto;
 using Nethermind.Db;
+using Nethermind.Db.Rocks;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -92,6 +97,43 @@ public class DeferredReceiptStorageTests(bool useCompactReceipts)
 
         TxReceipt[] receipts = [Build.A.Receipt.WithCalculatedBloom().TestObject];
         return (block, receipts);
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public async Task Container_disposal_drains_queued_receipts_before_closing_their_database()
+    {
+        using TempPath path = TempPath.GetTempDirectory();
+        (Block block, TxReceipt[] receipts) = PrepareBlock();
+
+        await using (IContainer container = CreateContainer())
+        {
+            IReceiptStorage storage = container.Resolve<IReceiptStorage>();
+            DisposalSignal disposal = container.Resolve<DisposalSignal>();
+            // The synchronizer resolves the receipts database under this service, after the writer was created.
+            container.ResolveKeyed<ITunableDb>(DbNames.Receipts);
+
+            // Disposed after everything resolved later, so the insert is still queued when the disposal reaches the writer.
+            container.Resolve<IDeferredBlockDataWriter>().Enqueue(disposal.Started.Wait);
+            storage.InsertDeferred(block, receipts, _specProvider.GetSpec(block.Header));
+        }
+
+        await using IContainer restarted = CreateContainer();
+        Assert.That(restarted.Resolve<IReceiptStorage>().Get(block), Has.Length.EqualTo(receipts.Length));
+
+        IContainer CreateContainer() => new ContainerBuilder()
+            .AddModule(new TestNethermindModule(
+                new InitConfig { BaseDbPath = path.Path },
+                new ReceiptConfig { CompactReceiptStore = useCompactReceipts }))
+            .AddSingleton<IDbFactory, RocksDbFactory>()
+            .AddSingleton<DisposalSignal>()
+            .Build();
+    }
+
+    private sealed class DisposalSignal : IDisposable
+    {
+        public ManualResetEventSlim Started { get; } = new();
+
+        public void Dispose() => Started.Set();
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
