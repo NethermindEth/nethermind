@@ -64,6 +64,12 @@ public class FrameTxStorageIoMeasurement
     /// <summary>Untimed submissions used to warm the interpreter and the JIT.</summary>
     private const int Warmup = 40;
 
+    /// <summary>Untimed submissions before the first timed rung of the process, which is otherwise priced several
+    /// times above its settled cost.</summary>
+    private static readonly TimeSpan ProcessWarmupWindow = TimeSpan.FromSeconds(15);
+
+    private static bool _processWarmed;
+
     /// <summary>
     /// Timed submissions per rung. Far below the CPU harnesses' 1,000 because every cold sample needs its
     /// own never-read slot range, and the seeded slot count is the fixture's dominant cost.
@@ -179,6 +185,7 @@ public class FrameTxStorageIoMeasurement
                 + "per-slot figures would be labelled with the wrong count");
 
             AssertProbeIsRejectedBySimulation();
+            WarmProcessOnce();
 
             double pageCacheWarm = double.NaN;
             foreach (string rung in Rungs)
@@ -317,6 +324,17 @@ public class FrameTxStorageIoMeasurement
         }
     }
 
+    /// <remarks>Reads only the slot range <c>all-warm</c> replays, and counts its hashes up from
+    /// <see cref="int.MinValue"/> so that none repeats a timed one.</remarks>
+    private void WarmProcessOnce()
+    {
+        if (_processWarmed) return;
+
+        long start = Stopwatch.GetTimestamp();
+        for (int salt = int.MinValue; Stopwatch.GetElapsedTime(start) < ProcessWarmupWindow; salt++) SubmitFrame(0, salt);
+        _processWarmed = true;
+    }
+
     private void SubmitFrame(int slotSalt, int uniqueSalt) =>
         _chain.TxPool.SubmitTx(FrameTx(slotSalt, uniqueSalt), TxHandlingOptions.None);
 
@@ -326,7 +344,7 @@ public class FrameTxStorageIoMeasurement
     /// </summary>
     private int ProbeColdSloadCount()
     {
-        SloadCountingTracer tracer = new();
+        SloadCountingTracer tracer = new(_ceiling);
         BlockHeader head = _chain.BlockTree.Head!.Header;
 
         using IReadOnlyTxProcessorSource source = _chain.ReadOnlyTxProcessingEnvFactory.Create();

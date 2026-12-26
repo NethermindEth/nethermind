@@ -101,12 +101,18 @@ internal static class ColdSloadPrefix
 /// <summary>Counts completed storage reads in the outermost validation frame.</summary>
 /// <remarks>An operation only counts once a later one starts, so the trailing <c>SLOAD</c> that the
 /// budget cannot pay for is charged gas, aborts before any read, and is not counted.</remarks>
-internal sealed class SloadCountingTracer : TxTracer
+internal sealed class SloadCountingTracer(ulong maxVerifyGas) : TxTracer, IFrameTxPrefixTracer
 {
     private int _depth;
     private bool _sloadPending;
 
-    public SloadCountingTracer() { IsTracingActions = true; IsTracingInstructions = true; }
+    public override bool IsTracingActions => true;
+
+    public override bool IsTracingInstructions => true;
+
+    public ulong MaxVerifyGas => maxVerifyGas;
+
+    public void StartPrefixFrame(TxFrame frame, bool isDeployFrame, Address target) { }
 
     public int Sloads { get; private set; }
 
