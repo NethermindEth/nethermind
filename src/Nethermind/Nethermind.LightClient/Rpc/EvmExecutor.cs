@@ -113,6 +113,8 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
         if (FrameTxValidation.ValidationWorkGas(transaction) > TxPoolConfig.DefaultFrameTxMaxVerifyGas
             || FrameTxValidation.ValidationWorkStateGas(transaction) > 500_000)
             throw new RpcException(-32003, "Frame validation prefix exceeds the bounded public-mempool work limit.");
+        if (FrameTxValidation.HasVerifyFrameAfterPrefix(transaction))
+            throw new RpcException(-32003, "Frame transaction has a VERIFY frame after its validation prefix.");
         bool trace = _logger.IsDebug;
         using Activity? diagnostic = trace
             ? new Activity("LightClientCall").SetIdFormat(ActivityIdFormat.W3C).Start() : null;
