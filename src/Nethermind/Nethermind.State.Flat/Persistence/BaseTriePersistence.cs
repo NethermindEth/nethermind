@@ -257,12 +257,12 @@ public static class BaseTriePersistence
             if (path.Length <= ShortenedPathThreshold)
             {
                 ReadOnlySpan<byte> key = EncodeShortenedStorageNodeKey(stackalloc byte[ShortenedStorageNodesKeyLength], address, path);
-                if (nodesOutsideSnapshot || storageNodesSnap.KeyExists(key)) storageNodes.Set(key, null, flags);
+                storageNodes.Set(key, null, flags);
             }
             else
             {
                 ReadOnlySpan<byte> key = EncodeFullStorageNodeKey(stackalloc byte[FullStorageNodesKeyLength], address, in path);
-                if (nodesOutsideSnapshot || fallbackNodesSnap.KeyExists(key)) fallbackNodes.Set(key, null, flags);
+                fallbackNodes.Set(key, null, flags);
             }
         }
 
