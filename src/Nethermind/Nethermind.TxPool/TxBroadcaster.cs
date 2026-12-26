@@ -317,8 +317,11 @@ namespace Nethermind.TxPool
                 Transaction tx = mempoolTx.Transaction;
                 if (numberOfPersistentTxsToBroadcast > 0)
                 {
+                    // A withheld tx stays in the set, as a policy reading the head (blob proof version) can let it go
+                    // out later, but it must not take a slot from the txs that can go out now.
                     if (!tx.CanPayBaseFee(_headInfo.CurrentBaseFee)
-                        || !FrameTxValidation.CoversRequiredMaxFee(tx, spec, _headInfo.CurrentBaseFee, _headInfo.CurrentFeePerBlobGas))
+                        || !FrameTxValidation.CoversRequiredMaxFee(tx, spec, _headInfo.CurrentBaseFee, _headInfo.CurrentFeePerBlobGas)
+                        || !_txGossipPolicy.ShouldGossipTransaction(tx))
                     {
                         continue;
                     }

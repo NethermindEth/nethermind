@@ -188,6 +188,9 @@ namespace Nethermind.TxPool
         /// <summary>An EIP-8141 frame transaction whose opaque validation prefix failed in-pool simulation.</summary>
         public static readonly AcceptTxResult FrameSimulationFailed = new(TxPoolErrorMessages.FrameSimulationFailed);
 
+        /// <summary>An EIP-8141 frame transaction whose validation prefix approves a payer other than its sender, while <see cref="ITxPoolConfig.FrameTxPaymastersEnabled"/> is off.</summary>
+        public static readonly AcceptTxResult FrameTxSponsored = new(TxPoolErrorMessages.FrameTxSponsored);
+
         /// <summary>An EIP-8141 frame transaction paying through an already fully-committed non-canonical paymaster.</summary>
         public static readonly AcceptTxResult NonCanonicalPaymasterLimitReached = new(TxPoolErrorMessages.NonCanonicalPaymasterLimitReached);
 

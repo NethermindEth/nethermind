@@ -193,6 +193,22 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
         }
 
         [Test]
+        public void Sponsored_frame_tx_rejections_do_not_penalize_the_peer()
+        {
+            // A peer admitting sponsored frame txs under its own policy relays them; one past the flood threshold.
+            for (int i = 0; i < 6001; i++)
+            {
+                _controller.Report(AcceptTxResult.FrameTxSponsored);
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_controller.IsDowngraded, Is.False);
+                _session.DidNotReceiveWithAnyArgs().InitiateDisconnect(DisconnectReason.TxFlooding, null!);
+            }
+        }
+
+        [Test]
         public void Deferred_frame_simulation_throttles_but_never_disconnects()
         {
             // The peer does not choose when this node sheds simulation load, so a deferral must not

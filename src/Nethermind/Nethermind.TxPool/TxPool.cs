@@ -315,6 +315,15 @@ namespace Nethermind.TxPool
             {
                 foreach (MempoolTransaction restored in _blobTransactions.GetSnapshot())
                 {
+                    // EIP-8141: a sponsored record that a run with FrameTxPaymastersEnabled persisted is dropped while
+                    // the flag is off, so nothing sponsored stays pending or is announced. Before any ledger is
+                    // seeded and before Removed is subscribed, so there is nothing to release.
+                    if (!txPoolConfig.FrameTxPaymastersEnabled && PendingPaymasterCache.KeyFor(restored.Transaction) is not null)
+                    {
+                        _blobTransactions.TryRemove(restored.Hash!);
+                        continue;
+                    }
+
                     // Admission marks a pooled hash as known; a recreated record skipped admission, so peers'
                     // announcements of it would be fetched again and a resubmission rejected as a replacement.
                     _hashCache.SetLongTerm(restored.Hash!);
@@ -427,14 +436,22 @@ namespace Nethermind.TxPool
                 new FrameTxProofFilter(_specProvider, _logger, _headInfo), // last: verifier work per claim, up to what FrameTxVerifyGasFilter allows, so let the cheap filters reject first
             ];
 
+            // After FrameTxPayerlessFilter, so a prefix matching no admitted shape is named unrecognized rather than
+            // sponsored; well before FrameTxProofFilter, so a sponsored tx costs no proof work or simulation.
+            if (!txPoolConfig.FrameTxPaymastersEnabled)
+            {
+                postHashFilters.Insert(postHashFilters.FindIndex(static filter => filter is FrameTxPayerlessFilter) + 1, new FrameTxSponsoredFilter(_logger));
+            }
+
             postHashFilters.AddRange(postHashPluginFilters);
 
             postHashFilters.Add(new DeployedCodeFilter(chainHeadInfoProvider.ReadOnlyStateProvider));
             postHashFilters.Add(new BlobProofsTxFilter());
 
-            // EIP-8141: cap the pending frame txs one non-canonical paymaster may sponsor. After the filters
-            // that prove a transaction garbage, so taking a sponsor's slot needs a valid one; before the
-            // simulation, which is the per-sponsor work the cap exists to bound.
+            // EIP-8141: cap the pending frame txs one non-canonical paymaster may sponsor; it acts only on
+            // sponsored txs, which get this far only with FrameTxPaymastersEnabled. After the filters that
+            // prove a transaction garbage, so taking a sponsor's slot needs a valid one; before the simulation,
+            // which is the per-sponsor work the cap exists to bound.
             postHashFilters.Add(new FrameTxPaymasterFilter(chainHeadInfoProvider.ReadOnlyStateProvider, _transactions, _blobTransactions, _pendingPaymasters, txPoolConfig, _paymasterWidth, _paymasterBaselines, _logger));
 
             // EIP-8141: resolve last, so only otherwise-admissible frame txs are resolved.
@@ -2299,7 +2316,10 @@ namespace Nethermind.TxPool
                     // it means it was added and immediately evicted - pool was full of better txs
                     // Its Removed already released the reservation, so a tx kept only by the broadcaster
                     // under-counts its payer and its paymaster; accepted, as the broadcaster has no hook to release on.
-                    if (!isPersistentBroadcast || tx.CarriesBlobs || !_broadcaster.Broadcast(tx, true))
+                    // A sponsored frame tx is never sent (EIP-8141), so the broadcaster alone does not make it accepted.
+                    if (!isPersistentBroadcast || tx.CarriesBlobs
+                        || !FrameTxSponsoredGossipPolicy.Instance.ShouldGossipTransaction(tx.Transaction)
+                        || !_broadcaster.Broadcast(tx, true))
                     {
                         // we are adding only to persistent broadcast - not good enough for standard pool,
                         // but can be good enough for TxBroadcaster pool - for local txs only

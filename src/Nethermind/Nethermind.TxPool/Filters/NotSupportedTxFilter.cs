@@ -26,8 +26,8 @@ internal sealed class NotSupportedTxFilter(ITxPoolConfig txPoolConfig, IChainHea
         }
 
         // EIP8141-GAP (devnet only): frame txs are admitted while the fork is unscheduled on public networks.
-        // Still missing: canonical-paymaster recognition (the EIP pins no runtime code) and re-counting the
-        // cap when a pay target gains code, a deadline-ordered eviction index (only the near-expiry shed pass
+        // Still missing: re-counting the paymaster cap (FrameTxPaymastersEnabled only) when a pay target
+        // gains code, a deadline-ordered eviction index (only the near-expiry shed pass
         // exists), and an approve-flagged prefix frame whose target declines, which moves the real payer past
         // the frame the cap keys on.
         // Revalidation itself is account-keyed, so it does not see a helper contract an opaque prefix

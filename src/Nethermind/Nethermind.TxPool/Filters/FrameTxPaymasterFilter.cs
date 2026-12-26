@@ -13,10 +13,11 @@ using Nethermind.TxPool.Collections;
 namespace Nethermind.TxPool.Filters;
 
 /// <summary>
-/// Enforces the EIP-8141 public-mempool cap on how many pending frame transactions may pay through one
-/// non-canonical paymaster.
+/// Caps how many pending EIP-8141 frame transactions may pay through one non-canonical paymaster.
 /// </summary>
-/// <remarks>Counting is the reservation: the slot is taken before the cap is judged, so two concurrent
+/// <remarks>ethereum/EIPs#12991 keeps paymasters out of the public mempool, so this acts only on the sponsored
+/// transactions that <see cref="ITxPoolConfig.FrameTxPaymastersEnabled"/> admits; every other transaction passes.
+/// Counting is the reservation: the slot is taken before the cap is judged, so two concurrent
 /// submissions cannot both read it free. The pool releases it again whenever the transaction does not
 /// end up pending.
 /// With <see cref="ITxPoolConfig.FrameTxWidthEnabled"/> the cap becomes the paymaster's free MATCHA baseline: a
@@ -102,7 +103,7 @@ internal sealed class FrameTxPaymasterFilter(
         return AcceptTxResult.Accepted;
     }
 
-    // EIP8141-GAP: no canonical paymaster runtime is pinned yet, so every code-carrying pay target is capped.
+    // EIP-8141 no longer defines a canonical paymaster (ethereum/EIPs#12991), so every code-carrying pay target is capped.
     internal static bool IsNonCanonicalPaymaster(Address paymaster, IReadOnlyStateProvider stateProvider) =>
         stateProvider.TryGetAccount(paymaster, out AccountStruct account) && account.HasCode;
 

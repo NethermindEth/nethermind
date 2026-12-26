@@ -36,9 +36,11 @@ public static class Eip8141Constants
     public const ulong MaxVerifyGas = 100_000;
 
     /// <summary>
-    /// <c>MAX_PENDING_TXS_USING_NON_CANONICAL_PAYMASTER</c>: the public-mempool cap on the pending frame
-    /// transactions one non-canonical paymaster may sponsor.
+    /// <c>MAX_PENDING_TXS_USING_NON_CANONICAL_PAYMASTER</c>: the cap on the pending frame transactions one
+    /// non-canonical paymaster may sponsor.
     /// </summary>
+    /// <remarks>ethereum/EIPs#12991 removed paymasters and this cap from the EIP-8141 public mempool; the pool still
+    /// applies it when <c>TxPool.FrameTxPaymastersEnabled</c> admits sponsored frame transactions.</remarks>
     public const int MaxPendingTxsUsingNonCanonicalPaymaster = 1;
 
     public static readonly Address EntryPointAddress = new("0x00000000000000000000000000000000000000aa");
