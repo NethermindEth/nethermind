@@ -22,6 +22,7 @@ using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
@@ -714,6 +715,34 @@ public class SyncServerTests
 
         server.AddNewBlock(block, totalDifficulty, ctx.NodeWhoSentTheBlock);
         Assert.That(local.BestSuggestedHeader.Hash, Is.EqualTo(block.Hash));
+    }
+
+    [Test]
+    public void Peer_sending_block_ahead_of_clock_is_kept_only_when_the_seal_is_valid([Values] bool validSeal)
+    {
+        Context ctx = new();
+        BlockTree local = Build.A.BlockTree().OfChainLength(9).TestObject;
+        BlockTree remote = Build.A.BlockTree().OfChainLength(10).TestObject;
+        Block block = remote.Head!;
+        UInt256 totalDifficulty = remote.GetTotalDifficulty(block.Header)!.Value;
+        IBlockValidator blockValidator = Substitute.For<IBlockValidator>();
+        blockValidator.ValidateSuggestedBlock(default!, default!, out _, default).ReturnsForAnyArgs(static ci =>
+        {
+            ci[2] = BlockErrorMessages.FutureSealParameters;
+            return false;
+        });
+        using SyncServer server = ctx.CreateSyncServer(local, blockValidator, validSeal ? Always.Valid : Always.Invalid);
+
+        void Announce() => server.AddNewBlock(block, totalDifficulty, ctx.NodeWhoSentTheBlock);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Announce, validSeal ? Throws.Nothing : Throws.TypeOf<EthSyncException>());
+            Assert.That(Announce, validSeal ? Throws.Nothing : Throws.TypeOf<EthSyncException>());
+            Assert.That(local.BestSuggestedHeader!.Hash, Is.EqualTo(block.ParentHash));
+        }
+
+        blockValidator.ReceivedWithAnyArgs(validSeal ? 1 : 2).ValidateSuggestedBlock(default!, default!, out _, default);
     }
 
     [Test]

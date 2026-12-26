@@ -38,11 +38,11 @@ public class ReceiptsMessageSerializer70Tests
     {
         // eth/70 (EIP-7975) Receipts: [request-id, lastBlockIncomplete: {0,1}, [[receipt, ...], ...]].
         yield return new TestCaseData(
-                new Func<ReceiptsMessage70>(() => new(0, ArrayPoolList<TxReceipt[]>.Empty(), lastBlockIncomplete: false)),
+                new Func<ReceiptsMessage70>(() => new(0, ArrayPoolList<TxReceipt[]?>.Empty(), lastBlockIncomplete: false)),
                 "c38080c0")
             .SetName("Roundtrip_empty_receipts_complete");
         yield return new TestCaseData(
-                new Func<ReceiptsMessage70>(() => new(0, ArrayPoolList<TxReceipt[]>.Empty(), lastBlockIncomplete: true)),
+                new Func<ReceiptsMessage70>(() => new(0, ArrayPoolList<TxReceipt[]?>.Empty(), lastBlockIncomplete: true)),
                 "c38001c0")
             .SetName("Roundtrip_empty_receipts_incomplete");
         yield return new TestCaseData(
@@ -55,8 +55,8 @@ public class ReceiptsMessageSerializer70Tests
             .SetName("Roundtrip_single_receipt_incomplete");
     }
 
-    private static IOwnedReadOnlyList<TxReceipt[]> BuildSingleReceiptBlock() =>
-        new ArrayPoolList<TxReceipt[]>(1)
+    private static IOwnedReadOnlyList<TxReceipt[]?> BuildSingleReceiptBlock() =>
+        new ArrayPoolList<TxReceipt[]?>(1)
         {
             new TxReceipt[]
             {

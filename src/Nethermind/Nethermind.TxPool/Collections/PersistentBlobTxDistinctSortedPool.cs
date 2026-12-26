@@ -735,7 +735,7 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
         out byte[][]? cells,
         out byte[][]? proofs)
     {
-        if (!TryLoadBlobCellsCandidates(requestedBlobVersionedHash, requestedMask, out List<BlobCellsCandidate>? loadedCandidates, out bool hasV1Candidate))
+        if (!TryLoadBlobCellsCandidates(requestedBlobVersionedHash, requestedMask, out ArrayPoolList<BlobCellsCandidate>? loadedCandidates, out bool hasV1Candidate))
         {
             availableMask = default;
             cells = hasV1Candidate ? [] : default;
@@ -743,6 +743,7 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
             return hasV1Candidate;
         }
 
+        using ArrayPoolList<BlobCellsCandidate> ownedCandidates = loadedCandidates;
         return TryBuildBlobCellsAndProofsResponse(
             loadedCandidates,
             requestedBlobVersionedHash,
@@ -780,12 +781,12 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
             return found;
         }
 
-        List<BlobCellsCandidate>?[] allCandidates = new List<BlobCellsCandidate>?[count];
+        ArrayPoolList<BlobCellsCandidate>?[] allCandidates = new ArrayPoolList<BlobCellsCandidate>?[count];
         int emptyV1Found = 0;
         int candidateEntries = 0;
         for (int i = 0; i < count; i++)
         {
-            if (TryLoadBlobCellsCandidates(requestedBlobVersionedHashes[i], requestedMask, out List<BlobCellsCandidate>? loadedCandidates, out bool hasV1Candidate))
+            if (TryLoadBlobCellsCandidates(requestedBlobVersionedHashes[i], requestedMask, out ArrayPoolList<BlobCellsCandidate>? loadedCandidates, out bool hasV1Candidate))
             {
                 allCandidates[i] = loadedCandidates;
                 candidateEntries++;
@@ -805,23 +806,30 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
             }
         }
 
-        return emptyV1Found + BuildBlobCellsAndProofsResponses(
-            allCandidates,
-            requestedBlobVersionedHashes,
-            requestedMask,
-            availableMasks,
-            cells,
-            proofs,
-            candidateEntries);
+        try
+        {
+            return emptyV1Found + BuildBlobCellsAndProofsResponses(
+                allCandidates,
+                requestedBlobVersionedHashes,
+                requestedMask,
+                availableMasks,
+                cells,
+                proofs,
+                candidateEntries);
+        }
+        finally
+        {
+            DisposeCandidates(allCandidates);
+        }
     }
 
     private bool TryLoadBlobCellsCandidates(
         byte[] requestedBlobVersionedHash,
         BlobCellMask requestedMask,
-        [NotNullWhen(true)] out List<BlobCellsCandidate>? loadedCandidates,
+        [NotNullWhen(true)] out ArrayPoolList<BlobCellsCandidate>? loadedCandidates,
         out bool hasV1Candidate)
     {
-        List<PersistentBlobCellsCandidate>? candidates;
+        using ArrayPoolListRef<PersistentBlobCellsCandidate> candidates = new(0);
         hasV1Candidate = false;
         using (McsLock.Disposable lockRelease = Lock.Acquire())
         {
@@ -831,7 +839,6 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
                 return false;
             }
 
-            candidates = [with(Math.Min(txHashes.Count, MaxBlobCellCandidates))];
             BlobCellMask capturedMask = BlobCellMask.Empty;
             foreach (Hash256 hash in CollectionsMarshal.AsSpan(txHashes))
             {
@@ -863,7 +870,7 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
         }
 
         candidates.Sort(static (x, y) => y.AvailableMask.Count.CompareTo(x.AvailableMask.Count));
-        List<BlobCellsCandidate> resolvedCandidates = [with(Math.Min(candidates.Count, requestedMask.Count))];
+        ArrayPoolList<BlobCellsCandidate> resolvedCandidates = [with(Math.Min(candidates.Count, requestedMask.Count))];
         BlobCellMask loadedMask = BlobCellMask.Empty;
         int candidateLoads = 0;
         for (int i = 0;
@@ -895,6 +902,7 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
 
         if (resolvedCandidates.Count == 0)
         {
+            resolvedCandidates.Dispose();
             loadedCandidates = null;
             hasV1Candidate = false;
             return false;

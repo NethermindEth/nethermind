@@ -199,9 +199,9 @@ public class DebugBridgeTests
             _ => 1
         };
         pointers.LowestInsertedBlockAccessListBlockNumber = lowestAccessList;
-        ((ActivatedSyncFeed<BodiesSyncBatch?>)container.Resolve<ISyncFeed<BodiesSyncBatch?>>()).InitializeFeed();
-        ((ActivatedSyncFeed<ReceiptsSyncBatch?>)container.Resolve<ISyncFeed<ReceiptsSyncBatch?>>()).InitializeFeed();
-        ((ActivatedSyncFeed<BlockAccessListsSyncBatch?>)container.Resolve<ISyncFeed<BlockAccessListsSyncBatch?>>()).InitializeFeed();
+        container.Resolve<IBarrierSyncFeed<BodiesSyncBatch>>().InitializeFeed();
+        container.Resolve<IBarrierSyncFeed<ReceiptsSyncBatch>>().InitializeFeed();
+        container.Resolve<IBarrierSyncFeed<BlockAccessListsSyncBatch>>().InitializeFeed();
         ISyncProgressResolver progress = container.Resolve<ISyncProgressResolver>();
         using (Assert.EnterMultipleScope())
         {

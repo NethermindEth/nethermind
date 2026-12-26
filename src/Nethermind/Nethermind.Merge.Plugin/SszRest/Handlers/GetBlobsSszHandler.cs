@@ -17,6 +17,7 @@ public sealed class GetBlobsV1SszHandler(IEngineRpcModule engineModule) : SszEnd
     public override string HttpMethod => "POST";
     public override string Resource => SszRestPaths.Blobs;
     public override int? Version => EngineApiVersions.GetBlobs.V1;
+    public override string ReportName => nameof(IEngineRpcModule.engine_getBlobsV1);
 
     public override async Task HandleAsync(HttpContext ctx, int version, ReadOnlyMemory<char> extra, ReadOnlySequence<byte> body)
     {
@@ -33,6 +34,7 @@ public sealed class GetBlobsV2SszHandler<TVersion>(IEngineRpcModule engineModule
     public override string HttpMethod => "POST";
     public override string Resource => SszRestPaths.Blobs;
     public override int? Version => TVersion.VersionNumber;
+    public override string ReportName => TVersion.MethodName;
 
     public override async Task HandleAsync(HttpContext ctx, int v, ReadOnlyMemory<char> extra, ReadOnlySequence<byte> body)
     {
@@ -47,6 +49,7 @@ public sealed class GetBlobsV4SszHandler(IEngineRpcModule engineModule) : SszEnd
     public override string HttpMethod => "POST";
     public override string Resource => SszRestPaths.Blobs;
     public override int? Version => EngineApiVersions.GetBlobs.V4;
+    public override string ReportName => nameof(IEngineRpcModule.engine_getBlobsV4);
 
     public override async Task HandleAsync(HttpContext ctx, int version, ReadOnlyMemory<char> extra, ReadOnlySequence<byte> body)
     {

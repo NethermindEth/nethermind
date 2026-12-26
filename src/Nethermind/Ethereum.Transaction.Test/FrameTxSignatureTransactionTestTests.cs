@@ -72,7 +72,7 @@ public class FrameTxSignatureTransactionTestTests : TransactionTestBase
 
     /// <summary>A default-code frame transaction that <c>TxValidator</c> accepts, its secp256k1 proof frame claiming
     /// <paramref name="signer"/> (the signing key's address by default) over the canonical sig hash.</summary>
-    private static Nethermind.Core.Transaction SignedFrameTx(Address signer = null, ulong proofGasLimit = FrameTxTestFrames.Secp256k1ProofGas)
+    private static Nethermind.Core.Transaction SignedFrameTx(Address? signer = null, ulong proofGasLimit = FrameTxTestFrames.Secp256k1ProofGas)
     {
         Address sender = TestItem.PrivateKeyB.Address;
         Nethermind.Core.Transaction tx = FrameTxTestFrames.FrameTx(sender,
@@ -98,7 +98,7 @@ public class FrameTxSignatureTransactionTestTests : TransactionTestBase
         return tx;
     }
 
-    private static TransactionTest TestFor(Nethermind.Core.Transaction tx, string expectedException) =>
+    private static TransactionTest TestFor(Nethermind.Core.Transaction tx, string? expectedException) =>
         new()
         {
             Name = TestContext.CurrentContext.Test.Name,

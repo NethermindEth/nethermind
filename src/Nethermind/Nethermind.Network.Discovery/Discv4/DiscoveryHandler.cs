@@ -25,7 +25,8 @@ public class DiscoveryHandler(
     NodeFilter? inboundMessageFilter = null,
     int? globalInboundMessageBurst = null,
     int? inboundMessageQueueCapacity = null,
-    int? inboundMessageWorkerCount = null) : IMsgSender
+    int? inboundMessageWorkerCount = null,
+    TimeProvider? inboundMessageTimeProvider = null) : IMsgSender
 {
     private const int MaxPacketSize = DiscoveryConnectionsPool.MaxPacketSize;
     private static readonly TimeSpan MaxFutureExpirationOffset = TimeSpan.FromHours(1);
@@ -41,7 +42,7 @@ public class DiscoveryHandler(
     private readonly IMessageSerializationService _msgSerializationService = msgSerializationService ?? throw new ArgumentNullException(nameof(msgSerializationService));
     private readonly ITimestamper _timestamper = timestamper ?? throw new ArgumentNullException(nameof(timestamper));
     private readonly AddressBurstLimiter _inboundMessageLimiter = inboundMessageFilter is null
-        ? new(DefaultInboundMessageBurstPerIp, DefaultInboundMessageFilterSize, DefaultInboundMessageWindow)
+        ? new(DefaultInboundMessageBurstPerIp, DefaultInboundMessageFilterSize, DefaultInboundMessageWindow, inboundMessageTimeProvider)
         : new(inboundMessageFilter);
     private readonly FixedWindowLimiter _globalInboundMessageLimiter = new(Math.Max(1, globalInboundMessageBurst ?? DefaultGlobalInboundMessageBurst), DefaultGlobalInboundMessageWindow);
     private readonly Channel<InboundDiscoveryPacket> _inboundMessages = System.Threading.Channels.Channel.CreateBounded<InboundDiscoveryPacket>(

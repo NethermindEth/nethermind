@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.IO;
+using System.Text;
+using System.Text.Json.Nodes;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Logging;
@@ -174,6 +177,39 @@ public class XdcChainSpecTests
         XdcChainSpecBasedSpecProvider specProvider = new(chainSpec, EngineParameters(chainSpec), LimboLogs.Instance);
 
         Assert.That(specProvider.GetXdcSpec(block).IsTipProportionalRewardEnabled, Is.EqualTo(proportional));
+    }
+
+    // The reference client's TestnetChainConfig.TIPBaseFeeBurnBlock; mainnet has not scheduled it.
+    [TestCase("xdc-testnet.json", 87_064_999UL, false)]
+    [TestCase("xdc-testnet.json", 87_065_000UL, true)]
+    [TestCase("xdc.json", 98_802_000UL, false)]
+    public void Base_fee_burn_activates_at_the_reference_block(string chainSpecFile, ulong block, bool burned)
+    {
+        ChainSpec chainSpec = LoadChainSpec(chainSpecFile);
+        XdcChainSpecBasedSpecProvider specProvider = new(chainSpec, EngineParameters(chainSpec), LimboLogs.Instance);
+
+        Assert.That(specProvider.GetXdcSpec(block).IsTipBaseFeeBurnEnabled, Is.EqualTo(burned));
+    }
+
+    [Test]
+    public void Base_fee_burn_requires_its_prerequisite_forks(
+        [Values("eip1559Transition", "TipTrc21Fee", "Gas50xBlock")] string prerequisite,
+        [Values(null, 87_064_999UL, 87_065_000UL, 87_065_001UL)] ulong? block)
+    {
+        JsonNode chainSpec = JsonNode.Parse(File.ReadAllText(Path.Combine(TestContext.CurrentContext.TestDirectory, "chainspec", "xdc-testnet.json")))!;
+        JsonObject forks = (prerequisite == "eip1559Transition"
+            ? chainSpec["params"]!
+            : chainSpec["engine"]![XdcConstants.XDPoS]!["params"]!).AsObject();
+        Assert.That(forks.Remove(prerequisite), Is.True);
+        if (block is not null) forks[prerequisite] = block;
+
+        using MemoryStream stream = new(Encoding.UTF8.GetBytes(chainSpec.ToJsonString()));
+        ChainSpecLoader loader = new(new EthereumJsonSerializer(), LimboLogs.Instance);
+
+        if (block <= 87_065_000UL)
+            Assert.That(() => loader.Load(stream), Throws.Nothing);
+        else
+            Assert.That(() => loader.Load(stream), Throws.TypeOf<InvalidDataException>().With.Message.Contains("Unsupported fork ordering"));
     }
 
     private static ChainSpec LoadChainSpec(string chainSpecFile) =>

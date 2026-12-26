@@ -26,6 +26,7 @@ using Nethermind.Evm.Precompiles;
 using Nethermind.Specs.Forks;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
+using Nethermind.Specs.Test;
 using Autofac;
 
 namespace Nethermind.Consensus.Test;
@@ -65,7 +66,7 @@ public class RecoverSignaturesTest
         using (Assert.EnterMultipleScope())
         {
             Assert.That(tx.SenderAddress, Is.EqualTo(signer.Address));
-            Assert.That(tx.AuthorizationList.First().Authority, Is.EqualTo(authority.Address));
+            Assert.That(tx.AuthorizationList!.First().Authority, Is.EqualTo(authority.Address));
         }
     }
 
@@ -115,9 +116,9 @@ public class RecoverSignaturesTest
         Block block = Build.A.Block.WithGasLimit(30_000_000).WithTransactions([Signed(TestItem.PrivateKeyA, 0)])
             .WithInclusionListTransactions(entries).TestObject;
 
-        RecoverSignatures sut = new(new EthereumEcdsa(TestBlockchainIds.ChainId), new TestSpecProvider(Bogota.Instance), LimboLogs.Instance);
+        RecoverSignatures sut = new(new EthereumEcdsa(TestBlockchainIds.ChainId), new TestSpecProvider(TestReleaseSpecs.FocilBogota), LimboLogs.Instance);
         sut.RecoverData(block);
-        using ArrayPoolList<int> remaining = InclusionListValidator.SelectCandidates(block, entries, Bogota.Instance, missingSendersOnly: true);
+        using ArrayPoolList<int> remaining = InclusionListValidator.SelectCandidates(block, entries, TestReleaseSpecs.FocilBogota, missingSendersOnly: true);
 
         using (Assert.EnterMultipleScope())
         {
@@ -169,7 +170,7 @@ public class RecoverSignaturesTest
 
         sut.RecoverData(block);
 
-        Assert.That(tx.Frames![0].TryGetSecp256k1Recovery(in message, out Address recoveredSigner), Is.EqualTo(recovered));
+        Assert.That(tx.Frames![0].TryGetSecp256k1Recovery(in message, out Address? recoveredSigner), Is.EqualTo(recovered));
         if (recovered) Assert.That(recoveredSigner, Is.EqualTo(signer.Address));
     }
 
@@ -227,7 +228,7 @@ public class RecoverSignaturesTest
     {
         Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 0x5c),
             FrameTxTestFrames.SelfVerify());
-        Assert.That(FrameTxProofVerifier.VerifyProtocolVerifierClaims(tx, Eip8141Prototype.Instance, preempt: null, out _, out string error), Is.True, error);
+        Assert.That(FrameTxProofVerifier.VerifyProtocolVerifierClaims(tx, Eip8141Prototype.Instance, preempt: null, out _, out string? error), Is.True, error);
         IReleaseSpec releaseSpec = ReleaseSpecSubstitute.Create();
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
         specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(releaseSpec);
@@ -235,7 +236,7 @@ public class RecoverSignaturesTest
 
         sut.RecoverData(Build.A.Block.WithTransactions([tx]).TestObject);
 
-        bool recovered = tx.Frames![0].TryGetSecp256k1Recovery(new ValueHash256(tx.Frames[0].GetProofMsg()), out Address signer);
+        bool recovered = tx.Frames![0].TryGetSecp256k1Recovery(new ValueHash256(tx.Frames[0].GetProofMsg()), out Address? signer);
 
         using (Assert.EnterMultipleScope())
         {
@@ -270,7 +271,7 @@ public class RecoverSignaturesTest
 
         sut.RecoverData(block);
 
-        Assert.That(tx.AuthorizationList[0].Authority, Is.EqualTo(authority.Address));
+        Assert.That(tx.AuthorizationList![0].Authority, Is.EqualTo(authority.Address));
     }
 
     [Test]

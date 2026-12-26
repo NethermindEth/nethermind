@@ -1020,9 +1020,10 @@ namespace Nethermind.TxPool
                         bool revalidationRequired;
                         bool reorganised = args.PreviousBlock is not null || _rewoundHeaders.Count > 0;
                         bool extendsPreviousHead = !reorganised && args.Block.ParentHash == _lastBlockHash && _lastBlockNumber + 1 == args.Block.Number;
-                        (BlockHeader Head, List<Hash256> Hashes)? unreferenceable = CollectUnreferenceableRecentRootTransactions(extendsPreviousHead);
+                        (BlockHeader Head, ArrayPoolList<Hash256> Hashes)? unreferenceable = CollectUnreferenceableRecentRootTransactions(extendsPreviousHead);
+                        using ArrayPoolList<Hash256>? unreferenceableHashes = unreferenceable?.Hashes;
                         // Read from the database before the lock, so submissions are not held up by it.
-                        List<Block>? rewound = LoadCompletedRewind(args.Block);
+                        using ArrayPoolList<Block>? rewound = LoadCompletedRewind(args.Block);
                         _newHeadLock.EnterWriteLock();
                         try
                         {
@@ -1226,7 +1227,7 @@ namespace Nethermind.TxPool
         /// below the lowest of them, the last of that update, re-adds every sender's nonces in ascending order. A head
         /// skipped while syncing leaves them for a later head; there, nonces the chain has passed are rejected again.</remarks>
         /// <returns><c>null</c> while the rewind is incomplete or there is none.</returns>
-        private List<Block>? LoadCompletedRewind(Block head)
+        private ArrayPoolList<Block>? LoadCompletedRewind(Block head)
         {
             if (_rewoundHeaders.Count == 0) return null;
 
@@ -1234,7 +1235,7 @@ namespace Nethermind.TxPool
             if (head.Number + 1 < _rewoundHeaders[0].Number) return null;
 
             // At most Reorganization.MaxDepth bodies, as the pending headers are capped.
-            List<Block> blocks = [with(_rewoundHeaders.Count)];
+            ArrayPoolList<Block> blocks = [with(_rewoundHeaders.Count)];
             foreach (BlockHeader header in _rewoundHeaders)
             {
                 if (TryFindRemovedBlock(header) is { } block)
@@ -1266,7 +1267,7 @@ namespace Nethermind.TxPool
             }
         }
 
-        private void ReAddRewoundTransactions(List<Block>? rewound)
+        private void ReAddRewoundTransactions(ArrayPoolList<Block>? rewound)
         {
             if (rewound is null) return;
 
@@ -1449,7 +1450,7 @@ namespace Nethermind.TxPool
         /// and a pending tuple naming that slot was admitted against the same write, while any other tuple aliasing those
         /// cells is already out of the window. Any other head rereads every recorded entry, which covers a rollback on the
         /// abandoned branch as well as a write on the new one.</remarks>
-        private (BlockHeader Head, List<Hash256> Hashes)? CollectUnreferenceableRecentRootTransactions(bool extendsPreviousHead)
+        private (BlockHeader Head, ArrayPoolList<Hash256> Hashes)? CollectUnreferenceableRecentRootTransactions(bool extendsPreviousHead)
         {
             if (_recentRootDependencies.Count == 0
                 || !_headInfo.TryGetHeadState(out BlockHeader? head, out IReadOnlyStateProvider? state))
@@ -1457,7 +1458,7 @@ namespace Nethermind.TxPool
                 return null;
             }
 
-            List<Hash256> unreferenceable = [];
+            ArrayPoolList<Hash256> unreferenceable = new(0);
             if (head.SlotNumber is not ulong headSlot
                 || !_specProvider.GetSpec(head).IsEip8272Enabled
                 || state.GetCodeHash(Eip8272Constants.RecentRootAddress) != Eip8272Constants.RecentRootCodeHash)
@@ -1479,9 +1480,9 @@ namespace Nethermind.TxPool
         /// <summary>Evicts the transactions <see cref="CollectUnreferenceableRecentRootTransactions"/> collected.</summary>
         /// <remarks>Every failure, age included, can reverse with a reorg to an earlier slot, so the hash is released
         /// for resubmission. A hash the pool no longer holds only loses its dependency record.</remarks>
-        private void EvictUnreferenceableRecentRootTransactions((BlockHeader Head, List<Hash256> Hashes)? unreferenceable)
+        private void EvictUnreferenceableRecentRootTransactions((BlockHeader Head, ArrayPoolList<Hash256> Hashes)? unreferenceable)
         {
-            if (unreferenceable is not (BlockHeader head, List<Hash256> hashes))
+            if (unreferenceable is not (BlockHeader head, ArrayPoolList<Hash256> hashes))
             {
                 return;
             }

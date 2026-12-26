@@ -75,7 +75,7 @@ public class RlpxRoundTripBenchmarks
     [Benchmark]
     public async Task<int> SingleHeader()
     {
-        using IOwnedReadOnlyList<BlockHeader> headers = await _serverPeer.GetBlockHeaders(1, 1, 0, CancellationToken.None);
+        using IOwnedReadOnlyList<BlockHeader> headers = (await _serverPeer.GetBlockHeaders(1, 1, 0, CancellationToken.None))!;
         return headers.Count;
     }
 
@@ -89,7 +89,7 @@ public class RlpxRoundTripBenchmarks
     [Benchmark]
     public async Task<int> Receipts()
     {
-        using IOwnedReadOnlyList<TxReceipt[]> receipts = await _serverPeer.GetReceipts(_blockHashes, CancellationToken.None);
+        using IOwnedReadOnlyList<TxReceipt[]?> receipts = await _serverPeer.GetReceipts(_blockHashes, CancellationToken.None);
         return receipts.Count;
     }
 
@@ -153,7 +153,7 @@ public class RlpxRoundTripBenchmarks
         for (int attempt = 0; attempt < MaxAttempts; attempt++)
         {
             using OwnedBlockBodies bodies = await _serverPeer.GetBlockBodies(_blockHashes, cancellationToken);
-            using IOwnedReadOnlyList<TxReceipt[]> receipts = await _serverPeer.GetReceipts(_blockHashes, cancellationToken);
+            using IOwnedReadOnlyList<TxReceipt[]?> receipts = await _serverPeer.GetReceipts(_blockHashes, cancellationToken);
             using IByteArrayList codes = await _serverSnapPeer.GetByteCodes(_codeHashes, cancellationToken);
             int completeBodies = bodies.Bodies.Count(static body => body?.Transactions.Length == TransactionsPerBlock);
             int completeReceipts = receipts.Count(static block => block?.Length == TransactionsPerBlock);
@@ -267,8 +267,8 @@ public class RlpxRoundTripBenchmarks
     {
         while (true)
         {
-            PeerInfo peer = syncPeerPool.AllPeers.FirstOrDefault();
-            if (peer is not null && peer.SyncPeer.TryGetSatelliteProtocol(Protocol.Snap, out ISnapSyncPeer snapPeer))
+            PeerInfo? peer = syncPeerPool.AllPeers.FirstOrDefault();
+            if (peer is not null && peer.SyncPeer.TryGetSatelliteProtocol(Protocol.Snap, out ISnapSyncPeer? snapPeer))
             {
                 return (peer.SyncPeer, snapPeer);
             }

@@ -63,7 +63,7 @@ public class BlockBodiesMessageSerializerTests
 
         // A null body encodes as the bare empty list.
         yield return new TestCaseData(
-            new BlockBody[] { null },
+            new BlockBody[] { null! },
             "c1c0")
             .SetName(nameof(Should_encode_to_expected_wire_bytes) + "_null_body");
 
@@ -102,7 +102,7 @@ public class BlockBodiesMessageSerializerTests
         tx.SenderAddress = null;
 
         // null body
-        yield return new BlockBody[] { null };
+        yield return new BlockBody[] { null! };
 
         // body with null withdrawals
         yield return new BlockBody[] { new(new[] { tx }, [], null) };

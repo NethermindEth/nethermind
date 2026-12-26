@@ -73,7 +73,7 @@ public class NetworkModuleTest
                 return 1;
             });
             IReadOnlyList<IProtocolHandlerFactory> factories = container.Resolve<IReadOnlyList<IProtocolHandlerFactory>>();
-            IProtocolHandler handler = null;
+            IProtocolHandler? handler = null;
             foreach (IProtocolHandlerFactory factory in factories)
             {
                 if (factory.ProtocolCode == Protocol.Eth && factory.TryCreate(session, version, out handler)) break;
@@ -221,7 +221,7 @@ public class NetworkModuleTest
         // versioned factories match their specific version (e.g. Eth68 = 68)
         for (int version = 0; version <= 100; version++)
         {
-            if (handlerFactory.TryCreate(session, version, out IProtocolHandler handler))
+            if (handlerFactory.TryCreate(session, version, out IProtocolHandler? handler))
             {
                 WeakReference weakRef = new(handler);
                 handler.Dispose();
@@ -243,9 +243,9 @@ public class NetworkModuleTest
         IDictionary<Type, object> serializersInContainer = cont.Resolve<IReadOnlyList<SerializerInfo>>()
             .ToDictionary((info) => info.MessageType, (info) => info.Serializer);
 
-        foreach ((Type MessageType, Type SerializerTypeInAssembly) in FindSerializersInAssembly(Assembly.GetAssembly(typeof(HelloMessageSerializer))))
+        foreach ((Type MessageType, Type SerializerTypeInAssembly) in FindSerializersInAssembly(Assembly.GetAssembly(typeof(HelloMessageSerializer))!))
         {
-            if (!serializersInContainer.TryGetValue(MessageType, out object serializer))
+            if (!serializersInContainer.TryGetValue(MessageType, out object? serializer))
             {
                 Console.Out.WriteLine($".AddMessageSerializer<{MessageType}, {SerializerTypeInAssembly}>()");
                 continue;
@@ -264,11 +264,11 @@ public class NetworkModuleTest
         ISession session = Substitute.For<ISession>();
         session.Node.Returns(new Node(TestItem.PublicKeyA, "127.0.0.1", 30303));
 
-        IProtocolHandler handler = cont.Resolve<IProtocolHandlerFactory[]>()
+        IProtocolHandler? handler = cont.Resolve<IProtocolHandlerFactory[]>()
             .Where(static factory => factory.ProtocolCode == Protocol.Eth)
             .Select(factory =>
             {
-                factory.TryCreate(session, EthVersions.Eth71, out IProtocolHandler createdHandler);
+                factory.TryCreate(session, EthVersions.Eth71, out IProtocolHandler? createdHandler);
                 return createdHandler;
             })
             .FirstOrDefault(static handler => handler is Eth71ProtocolHandler);
@@ -294,7 +294,7 @@ public class NetworkModuleTest
                     continue;
                 }
 
-                ConstructorInfo constructor = type.GetConstructor(Type.EmptyTypes);
+                ConstructorInfo? constructor = type.GetConstructor(Type.EmptyTypes);
                 if (constructor is null)
                 {
                     continue;

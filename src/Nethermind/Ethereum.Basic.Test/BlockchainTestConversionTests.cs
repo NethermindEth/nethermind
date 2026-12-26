@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Ethereum.Test.Base;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
@@ -14,12 +17,46 @@ using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Json;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Specs.Forks;
 using NUnit.Framework;
 
 namespace Ethereum.Basic.Test;
 
 public class BlockchainTestConversionTests
 {
+    [Test]
+    public async Task Explicit_alias_snapshots_isolate_concurrent_conversions()
+    {
+        const string json = """
+            {
+              "tests/alias/test.py::test_case[fork_Bogota-blockchain_test]": {
+                "network": "Bogota",
+                "pre": {},
+                "lastblockhash": "0x281f01f5b9b9a5237ec39ac315e2e3a01017c37a83f6f0e26689b29e421a0311"
+              }
+            }
+            """;
+        FrozenDictionary<string, string> focilAliases = new Dictionary<string, string> { ["Bogota"] = "Eip7805Prototype" }.ToFrozenDictionary();
+        FrozenDictionary<string, string> ordinaryAliases = new Dictionary<string, string> { ["Bogota"] = "Bogota" }.ToFrozenDictionary();
+        using Barrier started = new(2);
+
+        Task<BlockchainTest> Convert(FrozenDictionary<string, string> aliases) => Task.Run(() =>
+        {
+            started.SignalAndWait();
+            return JsonToEthereumTest.ConvertToBlockchainTests(System.Text.Encoding.UTF8.GetBytes(json), aliases).Single();
+        });
+
+        BlockchainTest[] tests = await Task.WhenAll(Convert(focilAliases), Convert(ordinaryAliases));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tests[0].Network, Is.SameAs(Eip7805Prototype.Instance));
+            Assert.That(tests[0].ForkName, Is.EqualTo("Bogota"));
+            Assert.That(tests[1].Network, Is.SameAs(Bogota.Instance));
+            Assert.That(tests[1].ForkName, Is.EqualTo("Bogota"));
+        }
+    }
+
     [Test]
     public void ConvertToBlockchainTests_PopulatesForkName([Values("Amsterdam", "ParisToShanghaiAtTime15k")] string network)
     {
@@ -146,8 +183,8 @@ public class BlockchainTestConversionTests
             ? $$"""{ "rlp": "0x", "expectException": "BlockException.INVALID_BLOCK_ACCESS_LIST", "rlp_decoded": { "blockAccessList": {{accessList}} } }"""
             : $$"""{ "rlp": "0x", "blockAccessList": {{accessList}} }""";
 
-        TestBlockJson testBlock = new EthereumJsonSerializer().Deserialize<TestBlockJson>(block);
-        ReadOnlyBlockAccessList delivered = Rlp.Decode<ReadOnlyBlockAccessList>(BlockAccessListAccountJson.Encode(testBlock.DeliveredBlockAccessList!));
+        TestBlockJson testBlock = new EthereumJsonSerializer().Deserialize<TestBlockJson>(block)!;
+        ReadOnlyBlockAccessList delivered = Rlp.Decode<ReadOnlyBlockAccessList>(BlockAccessListAccountJson.Encode(testBlock.DeliveredBlockAccessList!))!;
 
         ReadOnlyAccountChanges account = delivered.AccountChanges.Single();
         using (Assert.EnterMultipleScope())
@@ -226,9 +263,9 @@ public class BlockchainTestConversionTests
 
     private sealed class ReasonRecorder(List<string> reasons) : IBlockAccessListExecutionReport
     {
-        public void OnExecutionPathChosen(Block block, string sequentialReason) => reasons.Add(sequentialReason);
+        public void OnExecutionPathChosen(Block block, string? sequentialReason) => reasons.Add(sequentialReason!);
 
-        public void OnSequentialRetry(Block block, Exception parallelError, Exception sequentialError)
+        public void OnSequentialRetry(Block block, Exception parallelError, Exception? sequentialError)
         {
         }
     }

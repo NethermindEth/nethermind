@@ -13,7 +13,7 @@ public class DepositContractEndpointTests
 {
     private const string Endpoint = "/eth/v1/config/deposit_contract";
 
-    // Values from consensus-specs v1.7.0-beta.2 configs/mainnet.yaml and eth-clients sepolia and hoodi metadata/config.yaml.
+    // Values from consensus-specs v1.7.1 configs/mainnet.yaml and eth-clients sepolia and hoodi metadata/config.yaml.
     private static IEnumerable<TestCaseData> Networks()
     {
         yield return new TestCaseData(BeaconChainSpec.Mainnet, "1", "0x00000000219ab540356cBB839Cbe05303d7705Fa").SetArgDisplayNames("mainnet");

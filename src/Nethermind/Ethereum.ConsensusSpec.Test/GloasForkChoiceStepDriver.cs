@@ -52,7 +52,7 @@ internal static class GloasForkChoiceStepDriver
         BeaconStateGloas.Decode(SszConsensusTestLoader.ReadSszSnappy(Path.Combine(casePath, "anchor_state.ssz_snappy")), out BeaconStateGloas anchorState);
         BeaconBlockGloas.Decode(SszConsensusTestLoader.ReadSszSnappy(Path.Combine(casePath, "anchor_block.ssz_snappy")), out BeaconBlockGloas anchorBlock);
 
-        BeaconChainSpec spec = FuluDriverSupport.CaseSpec(casePath, "gloas");
+        BeaconChainSpec spec = FuluDriverSupport.ForkChoiceSpec(casePath, "gloas");
         PubkeyCache pubkeys = FuluDriverSupport.BuildPubkeyCache(anchorState.Validators!);
         InMemoryStateProvider states = new();
         states.States[SszRoots.HashTreeRoot(anchorBlock)] = anchorState;

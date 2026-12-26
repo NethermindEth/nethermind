@@ -8,6 +8,7 @@ using Nethermind.Core.Threading;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
+using Nethermind.Core.Collections;
 
 namespace Nethermind.Xdc;
 
@@ -62,7 +63,7 @@ public class XdcPool<T> where T : IXdcPoolItem
             {
                 if (key.Round <= round)
                 {
-                    _items.Remove(key, out Dictionary<Address, T> _);
+                    _items.Remove(key, out Dictionary<Address, T>? _);
                 }
             }
 
@@ -86,7 +87,7 @@ public class XdcPool<T> where T : IXdcPoolItem
         using McsLock.Disposable lockRelease = _lock.Acquire();
         {
             (ulong Round, Hash256 hash) key = item.PoolKey();
-            if (_items.TryGetValue(key, out Dictionary<Address, T> list))
+            if (_items.TryGetValue(key, out Dictionary<Address, T>? list))
             {
                 //Allocating a new array since it goes outside the lock
                 return list.Values.ToArray();
@@ -100,7 +101,7 @@ public class XdcPool<T> where T : IXdcPoolItem
         using McsLock.Disposable lockRelease = _lock.Acquire();
         {
             (ulong Round, Hash256 hash) key = item.PoolKey();
-            if (_items.TryGetValue(key, out Dictionary<Address, T> list))
+            if (_items.TryGetValue(key, out Dictionary<Address, T>? list))
             {
                 return list.Values.Count;
             }
@@ -108,10 +109,10 @@ public class XdcPool<T> where T : IXdcPoolItem
         }
     }
 
-    public IReadOnlyList<IReadOnlyCollection<T>> GetGroupsByRound(ulong round)
+    public ArrayPoolList<IReadOnlyCollection<T>> GetGroupsByRound(ulong round)
     {
         using McsLock.Disposable lockRelease = _lock.Acquire();
-        List<IReadOnlyCollection<T>> result = [];
+        ArrayPoolList<IReadOnlyCollection<T>> result = new(0);
         foreach (KeyValuePair<(ulong Round, Hash256 Hash), Dictionary<Address, T>> pair in _items)
         {
             if (pair.Key.Round == round)

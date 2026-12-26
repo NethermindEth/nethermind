@@ -5,6 +5,7 @@ using System.Collections;
 using System.Diagnostics;
 using System.Reflection;
 using Nethermind.BeaconChain.Crypto;
+using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
@@ -13,6 +14,7 @@ using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Test.ForkChoice;
+using Nethermind.BeaconChain.Test.P2P.Gossip;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Attributes;
@@ -133,10 +135,12 @@ public class GloasBlockImporterTests
         ParentHash,
         Timestamp,
         Withdrawals,
+        BlockHash,
     }
 
     // gloas/p2p-interface.md execution_payload: [REJECT] a payload whose parent hash, timestamp or withdrawals disagree with the block's post-state,
-    // checked before the envelope is accepted; re-signing keeps the signature valid, so only the field decides.
+    // or whose block hash is not the hash of its execution block header, checked before the envelope is accepted; the payload's block hash is
+    // recomputed and the envelope re-signed after the change, so only the field decides.
     [Test]
     public void Gossip_envelope_check_rejects_a_signed_payload_that_disagrees_with_the_block_post_state([Values] PayloadStateField field)
     {
@@ -156,6 +160,12 @@ public class GloasBlockImporterTests
             case PayloadStateField.Withdrawals:
                 payload.Withdrawals = [.. payload.Withdrawals ?? [], new SszWithdrawal { Index = 1_000_000, Address = Address.Zero, Amount = 1 }];
                 break;
+        }
+
+        payload.BlockHash = PayloadConverter.ComputeExecutionBlockHash(envelope.Message);
+        if (field == PayloadStateField.BlockHash)
+        {
+            payload.BlockHash = Keccak.Compute(payload.BlockHash!.Bytes);
         }
 
         envelope.Signature = ImportableBlobBlock.Sign(ValidatorKey((int)target.Signed.Message!.ProposerIndex), SszRoots.HashTreeRoot(envelope.Message), target.PostState.GetDomain(DomainType.BeaconBuilder));
@@ -674,6 +684,7 @@ public class GloasBlockImporterTests
     [Test]
     public async Task Worker_accepts_votes_after_a_slashing_without_an_intervening_tick([Values] bool gloasSlashing, [Values] bool payloadVote)
     {
+        _chain = SignedGloasChain.WithAttesterSlashings();
         ManualTimestamper timestamper = new(SlotStart(_chain, ForkSlot).AddSeconds(1));
         BlockImporter importer = _chain.CreateImporter(new SignedGloasChain.EnvelopeEngine(), clock: new SlotClock(_chain.Spec, timestamper));
         SignedGloasChain.Block block = Import(importer, _chain.Next(null, ForkSlot, full: false, 0xA1));
@@ -709,6 +720,7 @@ public class GloasBlockImporterTests
     [Test]
     public async Task Worker_accepts_gossip_after_a_skipped_tick_with_a_real_importer([Values] SkippedTickOperation operation)
     {
+        _chain = SignedGloasChain.WithAttesterSlashings();
         ManualTimestamper timestamper = new(SlotStart(_chain, ForkSlot));
         SlotClock clock = new(_chain.Spec, timestamper);
         BeaconChainStore store = _chain.CreateStore();
@@ -736,6 +748,18 @@ public class GloasBlockImporterTests
 
         await BeaconSyncOrchestratorTests.AssertOperationAfterSkippedTickAsync(importer, ForkSlot + 1, router, topic,
             Snappy.CompressToArray(payload), gloas: operation != SkippedTickOperation.FuluSlashing);
+    }
+
+    // EIP-8560: a slashing queued before the fork and drained after it must not reach on_attester_slashing.
+    [Test]
+    public void Gossip_attester_slashing_is_not_applied_from_the_Gloas_fork([Values] bool enforced)
+    {
+        if (!enforced) _chain = SignedGloasChain.WithAttesterSlashings();
+        BlockImporter importer = _chain.CreateImporter(new SignedGloasChain.EnvelopeEngine(), clock: ClockAt(_chain, ForkSlot, 0));
+        SignedGloasChain.Block block = Import(importer, _chain.Next(null, ForkSlot, full: false, 0xA1));
+        importer.ComputeHead();
+
+        Assert.That(importer.OnGossipAttesterSlashing(SignedSlashing(_chain, block)), Is.EqualTo(enforced ? null : (bool?)true));
     }
 
     public enum SkippedTickOperation { Aggregate, FuluSlashing, GloasSlashing }
@@ -1451,6 +1475,7 @@ public class GloasBlockImporterTests
         BlobCount,
         BidParentRoot,
         BidExecutionHead,
+        AttesterSlashing,
     }
 
     [Test]
@@ -1524,6 +1549,9 @@ public class GloasBlockImporterTests
                 break;
             case GossipBlockFault.BidExecutionHead:
                 message.Body!.SignedExecutionPayloadBid!.Message!.ParentBlockHash = Hash(0xCC);
+                break;
+            case GossipBlockFault.AttesterSlashing:
+                message.Body!.AttesterSlashings = [GossipMessageValidatorTests.GloasSlashing([1, 2], [2, 3], secondSource: 2, secondTarget: 3)];
                 break;
         }
 
@@ -1806,8 +1834,9 @@ public class GloasBlockImporterTests
     }
 
     [Test]
-    public void Body_attester_slashing_refused_by_fork_choice_is_tolerated_and_counted()
+    public void Block_with_an_attester_slashing_is_refused_only_when_EIP_8560_is_enforced([Values] bool enforced)
     {
+        if (!enforced) _chain = SignedGloasChain.WithAttesterSlashings();
         (BeaconStateFulu anchorState, SignedBeaconBlock anchorBlock, Hash256 anchorRoot) = BlockImporterTests.AnchorWithQueuedValidator(_chain.AnchorState, _chain.AnchorBlock);
         BeaconStateFulu crossing = anchorState.Clone();
         SlotProcessing.ProcessSlots(crossing, ForkSlot, new EpochCache());
@@ -1825,15 +1854,17 @@ public class GloasBlockImporterTests
         block.Message.StateRoot = SszRoots.HashTreeRoot(state);
         Hash256 root = SszRoots.HashTreeRoot(block.Message);
         Assert.That(state.Validators![1].Slashed, Is.True, "fixture bug: the transition must accept the slashing");
-        BlockImporter importer = _chain.CreateImporter(new SignedGloasChain.EnvelopeEngine(),
+        FailedBlockRoots failedBlocks = new();
+        BlockImporter importer = _chain.CreateImporter(new SignedGloasChain.EnvelopeEngine(), failedBlocks: failedBlocks,
             fuluAnchor: new SignedGloasChain.FuluBlock(anchorBlock, anchorRoot, anchorState));
         long refusedBefore = RefusedByForkChoice("body_attester_slashing");
 
         BlockImportResult result = importer.Import(new ForkedSignedBeaconBlock.OfGloas(block), root, verifySignatures: false);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(result, Is.EqualTo(BlockImportResult.Imported), "the transition accepted the slashing, so fork choice's refusal must not sink the block");
-        Assert.That(RefusedByForkChoice("body_attester_slashing") - refusedBefore, Is.EqualTo(1), "a tolerated refusal must still be observable");
+        Assert.That(result, Is.EqualTo(enforced ? BlockImportResult.Invalid : BlockImportResult.Imported), "without EIP-8560 the transition accepts the slashing, so fork choice's refusal of it must not sink the block");
+        Assert.That(failedBlocks.Contains(root), Is.EqualTo(enforced), "descendants and sidecars of the refused block are refused too");
+        Assert.That(RefusedByForkChoice("body_attester_slashing") - refusedBefore, Is.EqualTo(enforced ? 0 : 1), "a tolerated refusal must still be observable");
     }
 
     private static long RefusedByForkChoice(string operation) =>

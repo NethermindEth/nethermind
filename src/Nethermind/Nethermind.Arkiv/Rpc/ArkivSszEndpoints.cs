@@ -65,6 +65,7 @@ public sealed class ArkivSszEndpoints(IJsonRpcServiceConfigurer inner) : IJsonRp
         public string Resource => stock.Resource;
         public int? Version => stock.Version;
         public bool AcceptsPathExtra => stock.AcceptsPathExtra;
+        public string ReportName => stock.ReportName;
 
         public async Task HandleAsync(HttpContext ctx, int version, ReadOnlyMemory<char> extra, ReadOnlySequence<byte> body)
         {
@@ -103,6 +104,7 @@ public sealed class ArkivSszEndpoints(IJsonRpcServiceConfigurer inner) : IJsonRp
         public string Resource => stock.Resource;
         public int? Version => stock.Version;
         public bool AcceptsPathExtra => stock.AcceptsPathExtra;
+        public string ReportName => stock.ReportName;
 
         public Task HandleAsync(HttpContext ctx, int version, ReadOnlyMemory<char> extra, ReadOnlySequence<byte> body) =>
             SszEndpointHandlerBase.WriteErrorAsync(ctx, StatusCodes.Status404NotFound, ArkivWitnessRefusal.Message, ErrorCodes.MethodNotFound);

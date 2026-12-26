@@ -42,15 +42,15 @@ public abstract class VirtualMachineTestsBase
     protected const ulong DefaultBlockNumber = MainnetSpecProvider.ByzantiumBlockNumber;
     protected const ulong DefaultTimestamp = 0UL;
 
-    private IEthereumEcdsa _ethereumEcdsa;
-    protected ITransactionProcessor _processor;
-    private IDb _stateDb;
-    private IDisposable _worldStateCloser;
+    private IEthereumEcdsa _ethereumEcdsa = null!;
+    protected ITransactionProcessor _processor = null!;
+    private IDb _stateDb = null!;
+    private IDisposable _worldStateCloser = null!;
 
-    protected EthereumVirtualMachine Machine { get; private set; }
-    protected CacheCodeInfoRepository CodeInfoRepository { get; private set; }
-    protected IWorldState TestState { get; private set; }
-    protected IDbProvider DbProvider { get; private set; }
+    protected EthereumVirtualMachine Machine { get; private set; } = null!;
+    protected CacheCodeInfoRepository CodeInfoRepository { get; private set; } = null!;
+    protected IWorldState TestState { get; private set; } = null!;
+    protected IDbProvider DbProvider { get; private set; } = null!;
     protected static Address Contract { get; } = new("0xd75a3a95360e44a3874e691fb48d77855f127069");
     protected static Address Sender { get; } = TestItem.AddressA;
     protected static Address Recipient { get; } = TestItem.AddressB;
@@ -160,9 +160,9 @@ public abstract class VirtualMachineTestsBase
         {
             ParityLikeTxTracer tracer = new(block, transaction, ParityTraceTypes.Trace | ParityTraceTypes.StateDiff | ParityTraceTypes.VmTrace);
             _processor.Execute(transaction, context, tracer);
-            foreach (ParityVmOperationTrace operation in tracer.BuildResult().VmTrace.Operations)
+            foreach (ParityVmOperationTrace operation in tracer.BuildResult().VmTrace!.Operations!)
             {
-                operations.Add((operation.Cost, operation.Sub is not null, operation.Push?.Length ?? 0));
+                operations.Add((operation!.Cost, operation.Sub is not null, operation.Push?.Length ?? 0));
             }
 
             return operations;
@@ -250,7 +250,7 @@ public abstract class VirtualMachineTestsBase
     /// deprecated. Please use activation instead of blockNumber.
     /// </summary>
     protected TestAllTracerWithOutput Execute(ulong blockNumber, ulong gasLimit, byte[] code,
-        ulong blockGasLimit = DefaultBlockGasLimit, byte[][] blobVersionedHashes = null)
+        ulong blockGasLimit = DefaultBlockGasLimit, byte[][]? blobVersionedHashes = null)
     {
         (Block block, Transaction transaction) = PrepareTx((blockNumber, Timestamp), gasLimit, code,
             blockGasLimit: blockGasLimit, blobVersionedHashes: blobVersionedHashes);
@@ -260,7 +260,7 @@ public abstract class VirtualMachineTestsBase
     }
 
     protected TestAllTracerWithOutput Execute(ForkActivation activation, ulong gasLimit, byte[] code,
-        ulong blockGasLimit = DefaultBlockGasLimit, byte[][] blobVersionedHashes = null)
+        ulong blockGasLimit = DefaultBlockGasLimit, byte[][]? blobVersionedHashes = null)
     {
         (Block block, Transaction transaction) = PrepareTx(activation, gasLimit, code,
             blockGasLimit: blockGasLimit, blobVersionedHashes: blobVersionedHashes);
@@ -312,7 +312,7 @@ public abstract class VirtualMachineTestsBase
         byte[][]? blobVersionedHashes = null,
         ulong excessBlobGas = 0,
         ulong slotNumber = 0,
-        Transaction transaction = null,
+        Transaction? transaction = null,
         ulong gasPrice = 1)
     {
         senderRecipientAndMiner ??= SenderRecipientAndMiner.Default;
@@ -361,10 +361,10 @@ public abstract class VirtualMachineTestsBase
     /// deprecated. Please use activation instead of blockNumber.
     /// </summary>
     protected (Block block, Transaction transaction) PrepareTx(ulong blockNumber, ulong gasLimit, byte[] code,
-        byte[] input, UInt256 value, SenderRecipientAndMiner senderRecipientAndMiner = null, ulong gasPrice = 1) => PrepareTx((blockNumber, Timestamp), gasLimit, code, input, value, senderRecipientAndMiner);
+        byte[] input, UInt256 value, SenderRecipientAndMiner? senderRecipientAndMiner = null, ulong gasPrice = 1) => PrepareTx((blockNumber, Timestamp), gasLimit, code, input, value, senderRecipientAndMiner);
 
-    protected (Block block, Transaction transaction) PrepareTx(ForkActivation activation, ulong gasLimit, byte[] code,
-        byte[] input, UInt256 value, SenderRecipientAndMiner senderRecipientAndMiner = null)
+    protected (Block block, Transaction transaction) PrepareTx(ForkActivation activation, ulong gasLimit, byte[]? code,
+        byte[] input, UInt256 value, SenderRecipientAndMiner? senderRecipientAndMiner = null)
     {
         senderRecipientAndMiner ??= SenderRecipientAndMiner.Default;
 
@@ -400,7 +400,7 @@ public abstract class VirtualMachineTestsBase
     }
 
     protected (Block block, Transaction transaction) PrepareInitTx(ForkActivation activation, ulong gasLimit, byte[] code,
-        SenderRecipientAndMiner senderRecipientAndMiner = null)
+        SenderRecipientAndMiner? senderRecipientAndMiner = null)
     {
         senderRecipientAndMiner ??= SenderRecipientAndMiner.Default;
         TestState.CreateAccount(senderRecipientAndMiner.Sender, 100.Ether);
@@ -421,7 +421,7 @@ public abstract class VirtualMachineTestsBase
     protected Block BuildBlock(ForkActivation activation, SenderRecipientAndMiner senderRecipientAndMiner) => BuildBlock(activation, senderRecipientAndMiner, null);
 
     protected virtual Block BuildBlock(ForkActivation activation, SenderRecipientAndMiner senderRecipientAndMiner,
-        Transaction tx, ulong blockGasLimit = DefaultBlockGasLimit, ulong excessBlobGas = 0, ulong slotNumber = 0)
+        Transaction? tx, ulong blockGasLimit = DefaultBlockGasLimit, ulong excessBlobGas = 0, ulong slotNumber = 0)
     {
         senderRecipientAndMiner ??= SenderRecipientAndMiner.Default;
         return Build.A.Block.WithNumber(activation.BlockNumber)

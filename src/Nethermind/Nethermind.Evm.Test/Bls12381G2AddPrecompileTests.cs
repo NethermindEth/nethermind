@@ -127,7 +127,7 @@ public class Bls12381G2AddPrecompileTests : PrecompileTests<Bls12381G2AddPrecomp
     public void Modifying_input_should_not_affect_output()
     {
         byte[] input = new byte[512];
-        (byte[] output, bool success) = Bls12381G2AddPrecompile.Instance.Run(input, Prague.Instance);
+        (byte[]? output, bool success) = Bls12381G2AddPrecompile.Instance.Run(input, Prague.Instance);
 
         input[511] = 0xff;
 

@@ -41,8 +41,8 @@ public sealed class AttesterDutyRunner(
     ILogManager logManager) : IStoppableService, IDisposable
 {
     private readonly ILogger _logger = logManager.GetClassLogger<AttesterDutyRunner>();
-    private readonly long _attestationDueMilliseconds = (long)(spec.SecondsPerSlot * 1000 * GloasTiming.AttestationDueBps / Presets.BasisPoints);
-    private readonly long _aggregateDueMilliseconds = (long)(spec.SecondsPerSlot * 1000 * GloasTiming.AggregateDueBps / Presets.BasisPoints);
+    private readonly long _attestationDueMilliseconds = (long)spec.GetSlotComponentMilliseconds(GloasTiming.AttestationDueBps);
+    private readonly long _aggregateDueMilliseconds = (long)spec.GetSlotComponentMilliseconds(GloasTiming.AggregateDueBps);
     private readonly CancellationTokenSource _stopping = new();
     private readonly Dictionary<ulong, DutiesResult<AttesterDuty>> _dutiesByEpoch = [];
     private readonly Dictionary<ulong, BlsPublicKey> _keysByIndex = [];

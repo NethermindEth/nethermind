@@ -102,7 +102,7 @@ public partial class FrameTxFloodMeasurement
             yield return new TestCaseData(shape, sweep.SweepCeiling, sweep.SweepCeiling);
         }
         yield return new TestCaseData("signature-stuffed", 500_000UL, 500_000UL);
-        yield return new TestCaseData("keccak-wide", 235_800UL, 0UL)
+        yield return new TestCaseData("keccak-wide", 100_000UL, 0UL)
             .SetName("Admission_flood_actually_reaches_the_simulator_with_zero_using_default_headroom");
     }
 
