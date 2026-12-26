@@ -52,6 +52,7 @@ public class TraceStoreModuleTests
         using IContainer container = BuildContainer(config, builder => builder
             .AddScoped<ITraceRpcModule>(_ => Substitute.For<ITraceRpcModule>())
             .AddSingleton<IBlockFinder>(Substitute.For<IBlockFinder>())
+            .AddSingleton<ISpecProvider>(Substitute.For<ISpecProvider>())
             // The production graph registers the regenerable key unconditionally (BlockTreeModule), so the test
             // container must too — the plugin resolves the keyed read-only finder.
             .AddKeyedSingleton<IReceiptFinder>(IReceiptFinder.RegenerableKey, Substitute.For<IReceiptFinder>())

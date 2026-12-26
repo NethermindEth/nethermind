@@ -28,6 +28,7 @@ internal static partial class JsonRpcGenerator
         // Whole bytes, as EIP-1474 DATA
         ["_string_ (hex data)"] = "^0x(?:[0-9a-fA-F]{2})*$",
         ["_string_ (hex integer)"] = "^0x(0|[1-9a-fA-F][0-9a-fA-F]*)$",
+        ["_string_ (signed hex integer)"] = "^(0x0|-?0x[1-9a-fA-F][0-9a-fA-F]*)$",
         ["_string_ (32-byte hex data)"] = "^0x[0-9a-fA-F]{64}$",
         ["_string_ (8-byte hex data)"] = "^0x[0-9a-fA-F]{16}$",
         [BlobCellBitsLabel] = $"^0x[0-9a-fA-F]{{{2 * Nethermind.Core.BlobCellMask.FixedByteLength}}}$",

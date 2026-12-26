@@ -38,6 +38,8 @@ public partial class FrameTxProcessorTests
     private static readonly Address ParityCodeless = new("0x000000000000000000000000000000000000beef");
     private static readonly Address ParityDelegator = new("0x000000000000000000000000000000000000d313");
     private static readonly Address ParityHalter = new("0x000000000000000000000000000000000000fe01");
+    private static readonly Address ParitySlotWriter = new("0x000000000000000000000000000000000000fe02");
+    private const ulong DefaultCodeVerifyStateGasLimit = 50_000;
     private const string RevertOutput = "0x00";
 
     /// <summary>Reverts with one byte of untouched memory, so its output is not empty.</summary>
@@ -110,6 +112,35 @@ public partial class FrameTxProcessorTests
                     Frame(FrameMode.Assert, target: IdentityPrecompile.Address, stateGasLimit: 0)
                 ];
                 break;
+            case "batchUnrolled":
+                // The batch's revert unrolls the slot write, and the receipt then drops its state gas.
+                DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+                DeployContract(ParitySlotWriter, Prepare.EvmCode.PushData(1).PushData(0).Op(Instruction.SSTORE).Op(Instruction.STOP).Done);
+                DeployContract(ParityReverter, RevertingWithOutput);
+                frames =
+                [
+                    SelfVerifyFrame(),
+                    Frame(FrameMode.Sender, flags: FrameFlags.AtomicBatch, target: ParitySlotWriter),
+                    Frame(FrameMode.Sender, target: ParityReverter),
+                    Frame(FrameMode.Default, target: Observer)
+                ];
+                break;
+            case "stateGasInNestedCall":
+                DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+                DeployContract(ParitySlotWriter, Prepare.EvmCode.PushData(1).PushData(0).Op(Instruction.SSTORE).Op(Instruction.STOP).Done);
+                DeployContract(ParityTailCaller, Prepare.EvmCode.Call(ParitySlotWriter, 100_000).Done);
+                frames = [SelfVerifyFrame(), Frame(FrameMode.Sender, target: ParityTailCaller)];
+                break;
+            case "defaultCodeVerify":
+                _stateProvider.CreateAccount(Sender, 1.Ether);
+                frames =
+                [
+                    FrameTxTestFrames.Secp256k1Proof(Sender),
+                    new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, executionGasLimit: 200_000,
+                        DefaultCodeVerifyStateGasLimit, UInt256.Zero, default),
+                    Frame(FrameMode.Sender, target: Observer)
+                ];
+                break;
             case "keyedNonces":
                 DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
                 frames = [KeyedSelfVerifyFrame(freshKeyCount: 2), Frame(FrameMode.Sender, target: Observer)];
@@ -150,6 +181,10 @@ public partial class FrameTxProcessorTests
         if (scenario == "keyedNonces")
         {
             tx.NonceKeys = [1, 7];
+        }
+        else if (scenario == "defaultCodeVerify")
+        {
+            FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA);
         }
 
         tx.Hash = Keccak.Compute(scenario);
@@ -252,7 +287,7 @@ public partial class FrameTxProcessorTests
 
     [Test]
     public void ParityTrace_FrameTx_StreamedMatchesBuffered(
-        [Values("nested", "skipped", "undispatched", "codelessTarget", "delegatedCodeless", "firstInstructionHalt", "sponsored", "tailCall", "assertReverted", "precompileFrame", "keyedNonces")] string scenario, [Values] ParityTraceStreamMode mode)
+        [Values("nested", "skipped", "undispatched", "codelessTarget", "delegatedCodeless", "firstInstructionHalt", "sponsored", "tailCall", "assertReverted", "precompileFrame", "keyedNonces", "batchUnrolled", "defaultCodeVerify")] string scenario, [Values] ParityTraceStreamMode mode)
     {
         string buffered = BufferedParityJson(mode, ParityScenarioTx(scenario));
         TearDown();
@@ -261,6 +296,17 @@ public partial class FrameTxProcessorTests
 
         Assert.That(JsonNode.DeepEquals(JsonNode.Parse(streamed), JsonNode.Parse(buffered)), Is.True,
             $"streamed:{streamed}{System.Environment.NewLine}buffered:{buffered}");
+    }
+
+    /// <summary>State gas is left to the receipts, and stays out of the execution gas the trace reports.</summary>
+    [Test]
+    public void ParityTrace_FrameTx_LeavesStateGasToItsReceipt([Values("nested", "batchUnrolled", "defaultCodeVerify", "stateGasInNestedCall")] string scenario, [Values] bool streamed)
+    {
+        const ParityTraceStreamMode mode = ParityTraceStreamMode.Replay;
+        Transaction tx = ParityScenarioTx(scenario);
+        string json = streamed ? StreamedParityJson(mode, tx) : BufferedParityJson(mode, tx);
+
+        Assert.That(json, Does.Contain("gasUsed").And.Not.Contain("stateGas").And.Not.Contain("stateUsed"));
     }
 
     /// <summary>A frame ending on its nested call's return, driven without the resume gas update that normally

@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -36,6 +38,11 @@ public class ParityTraceResultConverter : JsonConverter<ParityTraceResult>
             {
                 reader.Read();
                 value.GasUsed = TypeInfoJsonSerializer.Deserialize<ulong>(ref reader, options);
+            }
+            else if (reader.ValueTextEquals("stateGasUsed"u8))
+            {
+                reader.Read();
+                value.StateGasUsed = ReadSignedQuantity(ref reader);
             }
             else if (reader.ValueTextEquals("output"u8))
             {
@@ -77,6 +84,12 @@ public class ParityTraceResultConverter : JsonConverter<ParityTraceResult>
         writer.WritePropertyName("gasUsed"u8);
         TypeInfoJsonSerializer.Serialize(writer, value.GasUsed, options);
 
+        if (value.StateGasUsed is { } stateGasUsed)
+        {
+            writer.WritePropertyName("stateGasUsed"u8);
+            WriteSignedQuantity(writer, stateGasUsed);
+        }
+
         if (value.Address is null)
         {
             writer.WritePropertyName("output"u8);
@@ -84,5 +97,45 @@ public class ParityTraceResultConverter : JsonConverter<ParityTraceResult>
         }
 
         writer.WriteEndObject();
+    }
+
+    /// <summary>Writes a hex quantity with a leading minus sign when negative, such as <c>-0x1</c>.</summary>
+    private static void WriteSignedQuantity(Utf8JsonWriter writer, long value)
+    {
+        Span<char> chars = stackalloc char[19];
+        int length = 0;
+        if (value < 0) chars[length++] = '-';
+        chars[length++] = '0';
+        chars[length++] = 'x';
+        ulong magnitude = value < 0 ? unchecked((ulong)-value) : (ulong)value;
+        magnitude.TryFormat(chars[length..], out int written, "x", CultureInfo.InvariantCulture);
+        writer.WriteStringValue(chars[..(length + written)]);
+    }
+
+    private static long ReadSignedQuantity(ref Utf8JsonReader reader)
+    {
+        // Longer than any quantity a long holds, "-0x" and 16 digits, even escaped.
+        const int MaxLength = 128;
+        if (reader.TokenType != JsonTokenType.String
+            || (reader.HasValueSequence ? reader.ValueSequence.Length : reader.ValueSpan.Length) > MaxLength)
+        {
+            throw new JsonException("Expected a signed hex quantity.");
+        }
+
+        Span<byte> buffer = stackalloc byte[MaxLength];
+        ReadOnlySpan<byte> text = buffer[..reader.CopyString(buffer)];
+        bool negative = text is [(byte)'-', ..];
+        ReadOnlySpan<byte> digits = text[(negative ? 1 : 0)..];
+        if (!digits.StartsWith("0x"u8) || !ulong.TryParse(digits[2..], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out ulong magnitude))
+        {
+            throw new JsonException($"Invalid signed hex quantity {Encoding.UTF8.GetString(text)}.");
+        }
+
+        if (negative ? magnitude > (ulong)long.MaxValue + 1 : magnitude > long.MaxValue)
+        {
+            throw new JsonException($"Signed hex quantity {Encoding.UTF8.GetString(text)} is out of range.");
+        }
+
+        return negative ? unchecked(-(long)magnitude) : (long)magnitude;
     }
 }

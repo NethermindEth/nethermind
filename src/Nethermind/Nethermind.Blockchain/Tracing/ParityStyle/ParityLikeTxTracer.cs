@@ -37,6 +37,7 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
     protected bool _treatGasParityStyle;
     protected bool _gasAlreadySetForCurrentOp;
     private ulong? _executionCost;
+    private bool _isCallRejected;
 
     /// <summary>The default limit of the kept trace data, in bytes.</summary>
     public const long DefaultMaxRetainedBytes = 256 * 1024 * 1024;
@@ -187,6 +188,7 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
     public virtual ParityLikeTxTrace BuildResult()
     {
         _frameTx?.CloseRoot();
+        _frameTx?.RemoveStateGas();
 
         if ((_parityTraceTypes & ParityTraceTypes.Trace) == ParityTraceTypes.None)
         {
@@ -485,7 +487,9 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
         action.To = _tx.To;
         action.Value = _tx.Value;
         action.Input = CopyActionInput(_tx.Data);
-        action.Gas = _tx.GasLimit;
+        action.Gas = _collidedCreationGas ?? _tx.GasLimit;
+        _collidedCreationGas = null;
+        action.StateGasReservoir = TakeNextActionStateGasReservoir();
         action.CallType = _tx.IsMessageCall ? "call" : "init";
         return action;
     }
@@ -495,7 +499,7 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
         Retain(RetainedOperationBytes);
         ParityVmOperationTrace operationTrace = new();
         _gasAlreadySetForCurrentOp = false;
-        _executionCost = null;
+        ClearOperationExecutionCost();
         operationTrace.Pc = pc;
         operationTrace.Cost = gas;
         _currentOperation = operationTrace;
@@ -547,13 +551,28 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
 
             // A step that fails keeps its drop in gas left as its cost, so a cost above the gas before it is ignored.
             if (!_treatGasParityStyle)
-                _currentOperation.Cost = GethLikeTxTracer.GetGasCost(_currentOperation.Cost, gas,
-                    _executionCost <= _currentOperation.Cost ? _executionCost : null);
+                _currentOperation.Cost = GetOperationCost(_currentOperation.Cost, gas, _currentOperation.StateGasCost);
             _currentOperation.Push = _currentPushList.ToArray();
             _currentOperation.Used = gas;
 
             _treatGasParityStyle = false;
         }
+    }
+
+    /// <summary>The cost of the current operation, which began with <paramref name="gasBefore"/> and left <paramref name="gasAfter"/>.</summary>
+    /// <remarks>
+    /// State gas the operation spilled into the gas left is not part of its cost, and a step whose state-gas refill
+    /// leaves more gas than it began with costs its execution charge. A rejected CALL costs its execution charge too, as
+    /// the state gas it refunds may still be missing from the gas left.
+    /// </remarks>
+    protected ulong GetOperationCost(ulong gasBefore, ulong gasAfter, long stateGasCost) =>
+        _isCallRejected && _executionCost is { } executionCost ? executionCost : GethLikeTxTracer.GetGasCost(gasBefore, gasAfter + GetSpilledStateGas(stateGasCost), _executionCost <= gasBefore ? _executionCost : null);
+
+    /// <summary>Forgets the execution charge reported for the previous operation.</summary>
+    protected void ClearOperationExecutionCost()
+    {
+        _executionCost = null;
+        _isCallRejected = false;
     }
 
     public override void ReportStackPush(in ReadOnlySpan<byte> stackItem)
@@ -694,8 +713,19 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
             _currentOperation.Cost += gas;
         }
 
+        // A call its depth or balance check rejects refunds the NEW_ACCOUNT state gas it charged, so it charges none.
+        if (!callType.IsAnyCreate())
+        {
+            _isCallRejected = true;
+            SetOperationStateGasCost(0);
+        }
+
         // Like one that entered its frame, a nested zero-value precompile call is left out of the trace.
-        if (isPrecompileCall && value.IsZero) return;
+        if (isPrecompileCall && value.IsZero)
+        {
+            _nextActionStateGasReservoir = null;
+            return;
+        }
 
         // A creation that failed its precheck has no destination, so stored traces and OTS do not list or index it.
         Address? actionTo = callType.IsAnyCreate() && error != EvmExceptionType.TransactionCollision ? null : to;
@@ -717,6 +747,7 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
         action.Value = value;
         action.Input = CopyActionInput(input);
         action.Gas = gas;
+        action.StateGasReservoir = TakeNextActionStateGasReservoir();
         action.CallType = GetCallType(callType);
         action.Type = GetActionType(callType);
         action.CreationMethod = GetCreateMethod(callType);
@@ -753,7 +784,7 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
 
         Retain(output.Length);
         _currentAction.Result.Output = output.AsArray();
-        _currentAction.Result.GasUsed = _currentAction.Gas - gas;
+        SetResultGas(_currentAction, _currentAction.Result, gas, reverted: false);
         PopAction();
     }
 
@@ -775,13 +806,14 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
         ParityTraceResult result = _currentAction!.Result!;
         Retain(output.Length);
         result.Output = output.AsArray();
-        result.GasUsed = _currentAction.Gas - gas;
+        SetResultGas(_currentAction, result, gas, reverted: true);
         _currentAction.Error = GetErrorDescription(EvmExceptionType.Revert);
         PopAction();
     }
 
     private void HandleActionError(EvmExceptionType evmExceptionType)
     {
+        _endingActionStateGas = null;
         _currentAction!.Result = null;
         _currentAction.Error ??= GetErrorDescription(evmExceptionType);
         PopAction();
@@ -798,7 +830,7 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
         Retain(deployedCode.Length);
         _currentAction.Result.Address = deploymentAddress;
         _currentAction.Result.Code = deployedCode.AsArray();
-        _currentAction.Result.GasUsed = _currentAction.Gas - gas;
+        SetResultGas(_currentAction, _currentAction.Result, gas, reverted: false);
         PopAction();
     }
 

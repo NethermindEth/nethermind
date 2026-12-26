@@ -18,6 +18,7 @@ public class NativeCallTracerCallFrameConverter : JsonConverter<NativeCallTracer
         {
             ForcedNumberConversion.Value = NumberConversion.Hex;
 
+            bool isEip8037Enabled = value.Eip8037Gas is not null;
             using ArrayPoolListRef<(NativeCallTracerCallFrame Frame, int NextChild)> work = new(16);
             work.Add((value, -1));
 
@@ -27,7 +28,7 @@ public class NativeCallTracerCallFrameConverter : JsonConverter<NativeCallTracer
 
                 if (nextChild == -1)
                 {
-                    WriteFrameHeader(writer, frame, options);
+                    WriteFrameHeader(writer, frame, isEip8037Enabled, options);
 
                     if (frame.CallsSpan.Length > 0)
                     {
@@ -61,7 +62,7 @@ public class NativeCallTracerCallFrameConverter : JsonConverter<NativeCallTracer
         }
     }
 
-    private static void WriteFrameHeader(Utf8JsonWriter writer, NativeCallTracerCallFrame value, JsonSerializerOptions options)
+    private static void WriteFrameHeader(Utf8JsonWriter writer, NativeCallTracerCallFrame value, bool isEip8037Enabled, JsonSerializerOptions options)
     {
         writer.WriteStartObject();
 
@@ -97,6 +98,23 @@ public class NativeCallTracerCallFrameConverter : JsonConverter<NativeCallTracer
             WriteValue(writer, eip8037Gas.StateGasUsed, options);
             writer.WritePropertyName("gasRefund"u8);
             WriteValue(writer, eip8037Gas.GasRefund, options);
+        }
+        else if (isEip8037Enabled)
+        {
+            ulong spill = value.GasUsedIsRegular ? 0 : (ulong)Math.Max(0, value.StateGasUsed - (long)value.StateGasReservoir);
+            writer.WritePropertyName("regularGasUsed"u8);
+            WriteValue(writer, value.GasUsed - spill, options);
+            writer.WritePropertyName("stateGasUsed"u8);
+            if (value.StateGasUsed < 0)
+                writer.WriteStringValue($"-0x{-value.StateGasUsed:x}");
+            else
+                WriteValue(writer, (ulong)value.StateGasUsed, options);
+        }
+
+        if (isEip8037Enabled)
+        {
+            writer.WritePropertyName("stateGasReservoir"u8);
+            WriteValue(writer, value.StateGasReservoir, options);
         }
 
         writer.WritePropertyName("input"u8);

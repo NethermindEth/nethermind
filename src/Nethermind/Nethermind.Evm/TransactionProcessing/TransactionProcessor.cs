@@ -628,7 +628,7 @@ namespace Nethermind.Evm.TransactionProcessing
 
             if (isTracingActions)
             {
-                TraceSimpleTransferActionStart(tx, recipient, tracer, in value, in gasAvailable);
+                TraceSimpleTransferActionStart(tx, recipient, tracer, in value, in gasAvailable, spec.IsEip8037Enabled);
             }
 
             // Forfeit after the action start is traced: a halted frame reports the gas it would have received.
@@ -692,8 +692,9 @@ namespace Nethermind.Evm.TransactionProcessing
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void TraceSimpleTransferActionStart(Transaction tx, Address recipient, ITxTracer tracer, in UInt256 value, in TGasPolicy gasAvailable)
+        private static void TraceSimpleTransferActionStart(Transaction tx, Address recipient, ITxTracer tracer, in UInt256 value, in TGasPolicy gasAvailable, bool isEip8037Enabled)
         {
+            if (isEip8037Enabled) tracer.ReportActionStateGasReservoir(TGasPolicy.GetStateReservoir(in gasAvailable));
             tracer.ReportAction(
                 TGasPolicy.GetRemainingGas(in gasAvailable),
                 value,
@@ -714,6 +715,7 @@ namespace Nethermind.Evm.TransactionProcessing
             if (!tracer.IsTracingActions) return;
 
             bool isContractCreation = tx.IsContractCreation;
+            tracer.ReportActionStateGasReservoir(TGasPolicy.GetStateReservoir(in gasAvailable));
             tracer.ReportAction(
                 TGasPolicy.GetRemainingGas(in gasAvailable),
                 env.Value,
@@ -1603,6 +1605,8 @@ namespace Nethermind.Evm.TransactionProcessing
                     {
                         if (Logger.IsTrace) Logger.Trace("Restoring state from before transaction");
                         WorldState.Restore(snapshot);
+                        if (tracer.IsTracingActions && spec.IsEip8037Enabled)
+                            tracer.ReportCollidedCreation(TGasPolicy.GetRemainingGas(in gasAvailable), TGasPolicy.GetStateReservoir(in gasAvailable));
                         substate = new TransactionSubstate(EvmExceptionType.TransactionCollision, tracer.IsTracing);
                         TGasPolicy collisionIntrinsicGasStandard = gas.Standard;
                         gasConsumed = RefundOnContractCollision(
@@ -1644,6 +1648,7 @@ namespace Nethermind.Evm.TransactionProcessing
                 }
 
                 state.MarkTopLevelStackEphemeral(VirtualMachine);
+                long tracedEntryStateGasUsed = _tracerFlags.IsTracingActions ? TGasPolicy.GetStateGasUsed(in state.Gas) : 0;
                 substate = !DispatchFlags.Tracing(TTracingInst.IsActive)
                     ? VirtualMachine.ExecuteTransaction(state, WorldState, tracer) // no GVM trick for ZK
                     : VirtualMachine.ExecuteTransaction<OnFlag>(state, WorldState, tracer);
@@ -1671,7 +1676,7 @@ namespace Nethermind.Evm.TransactionProcessing
                         bool deployed = substate.HasAdoptedCode || DeployContract(spec, env.ExecutingAccount, in substate, in accessedItems, ref gasAvailable, out depositedCode, out hasEnoughDepositGas, out deployException);
                         if (_tracerFlags.IsTracingActions)
                         {
-                            TraceCreationEnd(tracer, spec, env.ExecutingAccount, substate.HasAdoptedCode, depositedCode, in gasAvailable, hasEnoughDepositGas, deployException);
+                            TraceCreationEnd(tracer, spec, env.ExecutingAccount, substate.HasAdoptedCode, depositedCode, in gasAvailable, hasEnoughDepositGas, deployException, tracedEntryStateGasUsed);
                         }
 
                         if (!deployed)
@@ -1962,14 +1967,17 @@ namespace Nethermind.Evm.TransactionProcessing
         /// <remarks>
         /// The created code is the one initcode installed (an EIP-8298 adopted code) when <paramref name="hasAdoptedCode"/>,
         /// else <paramref name="depositedCode"/>. A failed deposit leaves <paramref name="gasAvailable"/> as it was before the deposit.
+        /// <paramref name="entryStateGasUsed"/> is the state gas used when the frame was entered, after the creation's own charge.
         /// </remarks>
         private void TraceCreationEnd(ITxTracer tracer, IReleaseSpec spec, Address created, bool hasAdoptedCode, ReadOnlyMemory<byte> depositedCode,
-            in TGasPolicy gasAvailable, bool hasEnoughDepositGas, EvmExceptionType deployException)
+            in TGasPolicy gasAvailable, bool hasEnoughDepositGas, EvmExceptionType deployException, long entryStateGasUsed)
         {
             ReadOnlyMemory<byte> code = hasAdoptedCode ? WorldState.GetCode(created) : depositedCode;
             ulong remainingGas = TGasPolicy.GetRemainingGas(in gasAvailable);
             if (deployException == EvmExceptionType.None)
             {
+                if (spec.IsEip8037Enabled)
+                    tracer.ReportActionStateGasUsed(TGasPolicy.GetStateGasUsed(in gasAvailable) - entryStateGasUsed, TGasPolicy.GetStateReservoir(in gasAvailable));
                 tracer.ReportActionEnd(remainingGas, created, code);
                 return;
             }

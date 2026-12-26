@@ -3404,6 +3404,86 @@ public partial class FrameTxProcessorTests
         }
     }
 
+    /// <remarks>Without the sender creation in its state gas limit, the approving frame halts at APPROVE, which so drops
+    /// its state gas cost.</remarks>
+    [Test]
+    public void Execute_ApprovalChargingSenderCreation_ReportsItsStateGasCost([Values] bool funded, [Values] bool streamed)
+    {
+        Address sponsor = TestItem.AddressD;
+        DeployContract(sponsor,
+            Prepare.EvmCode
+                .PushData(1).PushData(0).Op(Instruction.SSTORE)
+                .PushData((byte)FrameFlags.ApprovePayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done,
+            1.Ether);
+        DeployContract(TestItem.AddressF, ApproveCode(FrameFlags.ApprovePayment), 1.Ether);
+        ulong stateGasLimit = (ulong)GasCostOf.SSetState + (funded ? (ulong)GasCostOf.NewAccountState : 0);
+        Transaction tx = FrameTx(nonce: 0,
+            FrameTxTestFrames.Secp256k1Proof(Sender),
+            DefaultCodeVerifyFrame(FrameFlags.ApproveExecution),
+            new TxFrame(FrameMode.Default, FrameFlags.ApprovePayment, sponsor, executionGasLimit: 200_000, stateGasLimit, UInt256.Zero, default),
+            new TxFrame(FrameMode.Default, FrameFlags.ApprovePayment, TestItem.AddressF, executionGasLimit: 200_000, stateGasLimit: 200_000, UInt256.Zero, default));
+        FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA);
+
+        (string? error, long stateGasCost) = streamed ? StreamFirstApprove(tx) : TraceFirstApprove(tx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error, Is.EqualTo(funded ? null : "out of gas"));
+            Assert.That(stateGasCost, Is.EqualTo(funded ? GasCostOf.NewAccountState : 0));
+        }
+    }
+
+    private (string? Error, long StateGasCost) TraceFirstApprove(Transaction tx)
+    {
+        GethLikeTxMemoryTracer tracer = new(tx, GethTraceOptions.Default, isEip8037Enabled: true);
+        Assert.That(Process(tx, tracer: tracer).TransactionExecuted, Is.True);
+        using GethLikeTxTrace trace = tracer.BuildResult();
+        GethTxTraceEntry approve = trace.Entries.First(static e => e.Opcode == nameof(Instruction.APPROVE));
+        return (approve.Error, approve.StateGasCost);
+    }
+
+    private (string? Error, long StateGasCost) StreamFirstApprove(Transaction tx)
+    {
+        using MemoryStream stream = new();
+        using (Utf8JsonWriter writer = new(stream))
+        using (GethLikeBlockStreamingMemoryTracer blockTracer = new(GethTraceOptions.Default, writer, null, CancellationToken.None, isEip8037Enabled: true))
+        {
+            writer.WriteStartArray();
+            Assert.That(Process(tx, tracer: ((IBlockTracer)blockTracer).StartNewTxTrace(tx)).TransactionExecuted, Is.True);
+            blockTracer.EndTxTrace();
+            blockTracer.EndBlockTrace();
+            writer.WriteEndArray();
+        }
+
+        using JsonDocument document = JsonDocument.Parse(stream.ToArray());
+        JsonElement approve = document.RootElement.EnumerateArray().First(static e => e.GetProperty("op").GetString() == nameof(Instruction.APPROVE));
+        return (approve.TryGetProperty("error", out JsonElement error) ? error.GetString() : null,
+            approve.TryGetProperty("stateGasCost", out JsonElement stateGasCost) ? stateGasCost.GetInt64() : 0);
+    }
+
+    /// <summary>Each frame is its own top-level invocation, so its state gas split comes from its receipt.</summary>
+    [Test]
+    public void TraceCall_FrameTx_SplitsEveryFrameGasFromItsReceipt()
+    {
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Observer, Prepare.EvmCode.PushData(1).PushData(0).Op(Instruction.SSTORE).Op(Instruction.STOP).Done);
+        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer));
+
+        (JsonDocument trace, TxFrameReceipt[] receipts) = TraceCall(tx);
+        using JsonDocument document = trace;
+
+        JsonElement frames = document.RootElement.GetProperty("calls");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receipts[1].StateGasUsed, Is.EqualTo((ulong)GasCostOf.SSetState));
+            for (int i = 0; i < receipts.Length; i++)
+            {
+                Assert.That(frames[i].GetProperty("stateGasUsed").GetString(), Is.EqualTo($"0x{receipts[i].StateGasUsed:x}"), $"frame {i}");
+                Assert.That(frames[i].GetProperty("regularGasUsed").GetString(), Is.EqualTo($"0x{receipts[i].ExecutionGasUsed:x}"), $"frame {i}");
+            }
+        }
+    }
+
     [Test]
     public void Execute_PaymentApprovalChargesCreationOfASenderEmptiedByAnEarlierFrame([Values] bool emptyNonceKeys)
     {
@@ -6089,6 +6169,36 @@ public partial class FrameTxProcessorTests
             Assert.That(frames[1].GetProperty("to").GetString(), Is.EqualTo(Sender.ToString()));
             Assert.That(frames[1].TryGetProperty("error", out _), Is.False, "the default code approved");
             Assert.That(frames[2].GetProperty("to").GetString(), Is.EqualTo(Observer.ToString()));
+        }
+    }
+
+    /// <summary>A default-code <c>VERIFY</c> frame runs outside the VM from its whole state gas limit, while a
+    /// skipped frame never starts.</summary>
+    [Test]
+    public void TraceCall_DefaultCodeVerifyFrame_EntersWithItsStateGasLimit()
+    {
+        const ulong verifyStateGasLimit = 50_000;
+        _stateProvider.CreateAccount(Sender, 1.Ether);
+        DeployContract(Recipient, Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.REVERT).Done);
+        DeployContract(Observer, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        TxFrame verify = new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, executionGasLimit: 200_000,
+            verifyStateGasLimit, UInt256.Zero, default);
+
+        Transaction tx = ProvedFrameTx(nonce: 0, TestItem.PrivateKeyA, verify,
+            Frame(FrameMode.Sender, FrameFlags.AtomicBatch, target: Recipient),
+            Frame(FrameMode.Sender, target: Observer));
+
+        (JsonDocument trace, TxFrameReceipt[] receipts) = TraceCall(tx);
+        using JsonDocument document = trace;
+        JsonElement frames = document.RootElement.GetProperty("calls");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receipts[1].Status, Is.EqualTo(TxFrameReceipt.StatusSuccess));
+            Assert.That(receipts[3].Status, Is.EqualTo(TxFrameReceipt.StatusSkipped));
+            Assert.That(frames[1].GetProperty("stateGasReservoir").GetString(), Is.EqualTo($"0x{verifyStateGasLimit:x}"));
+            Assert.That(frames[1].GetProperty("regularGasUsed").GetString(), Is.EqualTo($"0x{receipts[1].ExecutionGasUsed:x}"));
+            Assert.That(frames[3].GetProperty("stateGasReservoir").GetString(), Is.EqualTo("0x0"));
         }
     }
 

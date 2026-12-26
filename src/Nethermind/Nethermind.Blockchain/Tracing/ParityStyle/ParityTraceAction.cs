@@ -20,6 +20,8 @@ public class ParityTraceAction
     public Address? From { get; set; }
     public Address? To { get; set; }
     public ulong Gas { get; set; }
+    /// <summary>The EIP-8037 state-gas reservoir the action is entered with, from Amsterdam.</summary>
+    public ulong? StateGasReservoir { get; set; }
     public UInt256 Value { get; set; }
     public CappedArray<byte> Input { get; set; }
 
@@ -42,6 +44,7 @@ public class ParityTraceAction
         From = null;
         To = null;
         Gas = 0;
+        StateGasReservoir = null;
         Value = default;
         Input = default;
         if (Result is null)
@@ -51,6 +54,7 @@ public class ParityTraceAction
         else
         {
             Result.GasUsed = 0;
+            Result.StateGasUsed = null;
             Result.Output = null;
             Result.Address = null;
             Result.Code = null;

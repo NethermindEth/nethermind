@@ -8,11 +8,12 @@ using Nethermind.Core.Specs;
 
 namespace Nethermind.Blockchain.Tracing.GethStyle;
 
-public class GethLikeBlockMemoryTracer(GethTraceOptions options, long destroyRefund = 0)
+public class GethLikeBlockMemoryTracer(GethTraceOptions options, long destroyRefund = 0, bool isEip8037Enabled = false, ISpecProvider? specProvider = null)
     : BlockTracerBase<GethLikeTxTrace, GethLikeTxMemoryTracer>(options.TxHash)
 {
-    private readonly ISpecProvider? _specProvider;
+    private readonly ISpecProvider? _specProvider = specProvider;
     private long _destroyRefund = destroyRefund;
+    private bool _isEip8037Enabled = isEip8037Enabled;
     private TraceDataBudget? _dataBudget;
     private bool _isPostMerge;
 
@@ -23,8 +24,10 @@ public class GethLikeBlockMemoryTracer(GethTraceOptions options, long destroyRef
     /// </summary>
     /// <param name="options">Geth trace configuration.</param>
     /// <param name="specProvider">Provider used to resolve the active block specification.</param>
-    public GethLikeBlockMemoryTracer(GethTraceOptions options, ISpecProvider specProvider) : this(options)
-        => _specProvider = specProvider ?? throw new ArgumentNullException(nameof(specProvider));
+    public GethLikeBlockMemoryTracer(GethTraceOptions options, ISpecProvider specProvider)
+        : this(options, 0, false, specProvider ?? throw new ArgumentNullException(nameof(specProvider)))
+    {
+    }
 
     /// <inheritdoc/>
     public override void StartNewBlockTrace(Block block)
@@ -34,11 +37,15 @@ public class GethLikeBlockMemoryTracer(GethTraceOptions options, long destroyRef
         _isPostMerge = block.Header.IsPostMerge;
 
         if (_specProvider is not null)
-            _destroyRefund = (long)_specProvider.GetSpec(block.Header).GasCosts.DestroyRefund;
+        {
+            IReleaseSpec spec = _specProvider.GetSpec(block.Header);
+            _destroyRefund = (long)spec.GasCosts.DestroyRefund;
+            _isEip8037Enabled = spec.IsEip8037Enabled;
+        }
     }
 
     protected override GethLikeTxMemoryTracer OnStart(Transaction? tx) =>
-        new(tx, options, _destroyRefund, _dataBudget) { IsPostMerge = _isPostMerge };
+        new(tx, options, _destroyRefund, _isEip8037Enabled, _dataBudget) { IsPostMerge = _isPostMerge };
 
     protected override GethLikeTxTrace OnEnd(GethLikeTxMemoryTracer txTracer) => txTracer.BuildResult();
 }
