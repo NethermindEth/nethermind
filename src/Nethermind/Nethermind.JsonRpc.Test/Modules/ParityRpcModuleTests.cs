@@ -282,7 +282,7 @@ namespace Nethermind.JsonRpc.Test.Modules
         {
             await Task.Delay(100);
             string serialized = await RpcTest.TestSerializedRequest(_parityRpcModule, "parity_pendingTransactions");
-            string expectedResult = "{\"jsonrpc\":\"2.0\",\"result\":[{\"hash\":\"0xd4720d1b81c70ed4478553a213a83bd2bf6988291677f5d05c6aae0b287f947e\",\"nonce\":\"0x0\",\"blockHash\":null,\"blockNumber\":null,\"transactionIndex\":null,\"from\":\"0x0000000000000000000000000000000000000002\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\",\"gasPrice\":\"0x1\",\"gas\":\"0x5208\",\"input\":\"0x\",\"raw\":\"0xf85f8001825208940000000000000000000000000000000000000000018025a0ef2effb79771cbe42fc7f9cc79440b2a334eedad6e528ea45c2040789def4803a0515bdfe298808be2e07879faaeacd0ad17f3b13305b9f971647bbd5d5b584642\",\"creates\":null,\"publicKey\":\"0x15a1cc027cfd2b970c8aa2b3b22dfad04d29171109f6502d5fb5bde18afe86dddd44b9f8d561577527f096860ee03f571cc7f481ea9a14cb48cc7c20c964373a\",\"chainId\":\"0x1\",\"condition\":null,\"r\":\"0xef2effb79771cbe42fc7f9cc79440b2a334eedad6e528ea45c2040789def4803\",\"s\":\"0x515bdfe298808be2e07879faaeacd0ad17f3b13305b9f971647bbd5d5b584642\",\"v\":\"0x25\",\"standardV\":\"0x0\"}],\"id\":67}";
+            string expectedResult = "{\"jsonrpc\":\"2.0\",\"result\":[{\"hash\":\"0xd4720d1b81c70ed4478553a213a83bd2bf6988291677f5d05c6aae0b287f947e\",\"nonce\":\"0x0\",\"blockHash\":null,\"blockNumber\":null,\"transactionIndex\":null,\"from\":\"0x0000000000000000000000000000000000000002\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\",\"gasPrice\":\"0x1\",\"gas\":\"0x5208\",\"input\":\"0x\",\"raw\":\"0xf85f8001825208940000000000000000000000000000000000000000018025a0ef2effb79771cbe42fc7f9cc79440b2a334eedad6e528ea45c2040789def4803a0515bdfe298808be2e07879faaeacd0ad17f3b13305b9f971647bbd5d5b584642\",\"creates\":null,\"publicKey\":\"0x977fb4387a5fd033cab0799f81fcfb74c4991d5fc47f3c3a23ab43a5bd1ad7fcba4056bb2491a077678a47b3164d7dfba57aad1200bfcf4ed5eff29f5585e808\",\"chainId\":\"0x1\",\"condition\":null,\"r\":\"0xef2effb79771cbe42fc7f9cc79440b2a334eedad6e528ea45c2040789def4803\",\"s\":\"0x515bdfe298808be2e07879faaeacd0ad17f3b13305b9f971647bbd5d5b584642\",\"v\":\"0x25\",\"standardV\":\"0x0\"}],\"id\":67}";
             Assert.That(serialized, Is.EqualTo(expectedResult));
         }
 
@@ -291,7 +291,7 @@ namespace Nethermind.JsonRpc.Test.Modules
         {
             await Task.Delay(100);
             string serialized = await RpcTest.TestSerializedRequest(_parityRpcModule, "parity_pendingTransactions", "0x0000000000000000000000000000000000000002");
-            string expectedResult = "{\"jsonrpc\":\"2.0\",\"result\":[{\"hash\":\"0xd4720d1b81c70ed4478553a213a83bd2bf6988291677f5d05c6aae0b287f947e\",\"nonce\":\"0x0\",\"blockHash\":null,\"blockNumber\":null,\"transactionIndex\":null,\"from\":\"0x0000000000000000000000000000000000000002\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\",\"gasPrice\":\"0x1\",\"gas\":\"0x5208\",\"input\":\"0x\",\"raw\":\"0xf85f8001825208940000000000000000000000000000000000000000018025a0ef2effb79771cbe42fc7f9cc79440b2a334eedad6e528ea45c2040789def4803a0515bdfe298808be2e07879faaeacd0ad17f3b13305b9f971647bbd5d5b584642\",\"creates\":null,\"publicKey\":\"0x15a1cc027cfd2b970c8aa2b3b22dfad04d29171109f6502d5fb5bde18afe86dddd44b9f8d561577527f096860ee03f571cc7f481ea9a14cb48cc7c20c964373a\",\"chainId\":\"0x1\",\"condition\":null,\"r\":\"0xef2effb79771cbe42fc7f9cc79440b2a334eedad6e528ea45c2040789def4803\",\"s\":\"0x515bdfe298808be2e07879faaeacd0ad17f3b13305b9f971647bbd5d5b584642\",\"v\":\"0x25\",\"standardV\":\"0x0\"}],\"id\":67}";
+            string expectedResult = "{\"jsonrpc\":\"2.0\",\"result\":[{\"hash\":\"0xd4720d1b81c70ed4478553a213a83bd2bf6988291677f5d05c6aae0b287f947e\",\"nonce\":\"0x0\",\"blockHash\":null,\"blockNumber\":null,\"transactionIndex\":null,\"from\":\"0x0000000000000000000000000000000000000002\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\",\"gasPrice\":\"0x1\",\"gas\":\"0x5208\",\"input\":\"0x\",\"raw\":\"0xf85f8001825208940000000000000000000000000000000000000000018025a0ef2effb79771cbe42fc7f9cc79440b2a334eedad6e528ea45c2040789def4803a0515bdfe298808be2e07879faaeacd0ad17f3b13305b9f971647bbd5d5b584642\",\"creates\":null,\"publicKey\":\"0x977fb4387a5fd033cab0799f81fcfb74c4991d5fc47f3c3a23ab43a5bd1ad7fcba4056bb2491a077678a47b3164d7dfba57aad1200bfcf4ed5eff29f5585e808\",\"chainId\":\"0x1\",\"condition\":null,\"r\":\"0xef2effb79771cbe42fc7f9cc79440b2a334eedad6e528ea45c2040789def4803\",\"s\":\"0x515bdfe298808be2e07879faaeacd0ad17f3b13305b9f971647bbd5d5b584642\",\"v\":\"0x25\",\"standardV\":\"0x0\"}],\"id\":67}";
             Assert.That(serialized, Is.EqualTo(expectedResult));
         }
 
@@ -351,24 +351,29 @@ namespace Nethermind.JsonRpc.Test.Modules
         /// EIP-155 decoding of v yields no chain id. Its chain id is the explicit field, the same one
         /// eth_getTransactionByHash reports. Signing on a chain other than mainnet tells that field apart from a constant.
         /// </remarks>
+        [TestCase(TxType.Legacy)]
         [TestCase(TxType.AccessList)]
         [TestCase(TxType.EIP1559)]
         [TestCase(TxType.SetCode)]
-        public async Task parity_pendingTransactions_reports_the_chain_id_of_a_typed_transaction(TxType type)
+        public async Task parity_pendingTransactions_reports_the_chain_id_and_the_public_key_of_the_signer(TxType type)
         {
-            Transaction typed = Build.A.Transaction.WithType(type)
+            Transaction signed = Build.A.Transaction.WithType(type)
                 .WithMaxFeePerGas(2).WithMaxPriorityFeePerGas(1).WithAuthorizationCodeIfAuthorizationListTx()
                 .Signed(new EthereumEcdsa(31337), TestItem.PrivateKeyD).WithSenderAddress(TestItem.AddressD).TestObject;
 
             ITxPool txPool = Substitute.For<ITxPool>();
-            txPool.GetPendingTransactions().Returns([typed]);
+            txPool.GetPendingTransactions().Returns([signed]);
 
             string serialized = await RpcTest.TestSerializedRequest(CreateParityRpcModule(txPool: txPool), "parity_pendingTransactions");
 
             using JsonDocument document = JsonDocument.Parse(serialized);
             JsonElement result = document.RootElement.GetProperty("result")[0];
             string? chainId = result.TryGetProperty("chainId", out JsonElement value) ? value.GetString() : null;
-            Assert.That(chainId, Is.EqualTo("0x7a69"), serialized);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(chainId, Is.EqualTo("0x7a69"), serialized);
+                Assert.That(result.GetProperty("publicKey").GetString(), Is.EqualTo(TestItem.PublicKeyD.ToString()));
+            }
         }
 
         /// <remarks>
