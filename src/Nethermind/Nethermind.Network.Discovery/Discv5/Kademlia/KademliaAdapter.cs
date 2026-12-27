@@ -76,6 +76,8 @@ public sealed class KademliaAdapter(
     private static readonly TimeSpan ChallengeRateLimitWindow = TimeSpan.FromMilliseconds(100);
     private const int ChallengeRateLimitBurstPerIp = 16;
     private const int ChallengeRateLimitFilterSize = 8_192;
+    // A source answers each challenge once, so it needs no more handshake attempts than challenges.
+    internal const int HandshakeRateLimitBurstPerIp = ChallengeRateLimitBurstPerIp;
 
     internal DiscoveryRequestActivity RequestActivity { get; set; } = new();
     internal event EventHandler<Node>? RoutingEndpointProved;
@@ -93,6 +95,7 @@ public sealed class KademliaAdapter(
     private readonly Lock _responseHandlersLock = new();
     private readonly EndpointCheckLimiter _endpointChecks = new(MaxResponseHandlers / 4);
     private readonly AddressBurstLimiter _challengeRateLimiter = new(ChallengeRateLimitBurstPerIp, ChallengeRateLimitFilterSize, ChallengeRateLimitWindow);
+    private readonly AddressBurstLimiter _handshakeRateLimiter = new(HandshakeRateLimitBurstPerIp, ChallengeRateLimitFilterSize, ChallengeRateLimitWindow);
 
     internal INodeRecordSigner RecordSigner { private get; init; } = new NodeRecordSigner(new Ecdsa());
     internal int RetainedChallengeCount => _sentChallenges.Count;
@@ -113,6 +116,7 @@ public sealed class KademliaAdapter(
 
     internal TimeProvider ChallengeTimeProvider { get; init; } = TimeProvider.System;
     internal AddressBurstLimiter? ChallengeLimiter { private get; init; }
+    internal AddressBurstLimiter? HandshakeSourceLimiter { private get; init; }
 
     /// <inheritdoc/>
     public Node[] GetNodesAtDistances(IEnumerable<int> distances, Node? excluding = null)
@@ -587,6 +591,14 @@ public sealed class KademliaAdapter(
             return;
         }
 
+        // A failed handshake keeps its challenge, so a spoofed packet cannot cancel the peer's handshake.
+        // The per-source limit stops one source from spending the node-wide handshake budget on retries.
+        if (!TryAcceptHandshake(endpoint))
+        {
+            if (Logger.IsTrace) Logger.Trace($"Rate limiting discv5 handshake packet from {endpoint:hide}.");
+            return;
+        }
+
         if (!transport.TryAcceptHandshake()) return;
 
         TryGetKnownNode(nodeId, out Node? knownNode);
@@ -605,14 +617,20 @@ public sealed class KademliaAdapter(
         {
             if (!packetCodec.TryDecryptHandshake(in packet, challenge, knownRecord, out session, out message, out nodeRecord))
             {
-                // A challenge authorizes one handshake attempt; keeping it would let repeated invalid handshakes drain the handshake budget.
-                TryRemoveSentChallenge(challengeKey, sentChallenge);
                 if (Logger.IsTrace) Logger.Trace($"Unable to decrypt discv5 handshake packet from {endpoint:hide}.");
                 return;
             }
         }
 
-        if (IsExpired(sentChallenge) || !TryRemoveSentChallenge(challengeKey, sentChallenge))
+        bool consumed;
+        lock (_sentChallengesLock)
+        {
+            consumed = !IsExpired(sentChallenge)
+                && _sentChallenges.TryGet(challengeKey, out SentChallenge currentChallenge)
+                && ReferenceEquals(currentChallenge.Packet, sentChallenge.Packet)
+                && _sentChallenges.TryRemove(challengeKey, out _);
+        }
+        if (!consumed)
         {
             session.Dispose();
             message.Dispose();
@@ -1202,21 +1220,14 @@ public sealed class KademliaAdapter(
         }
     }
 
-    private bool TryRemoveSentChallenge(ChallengeKey challengeKey, SentChallenge sentChallenge)
-    {
-        lock (_sentChallengesLock)
-        {
-            return _sentChallenges.TryGet(challengeKey, out SentChallenge currentChallenge)
-                && ReferenceEquals(currentChallenge.Packet, sentChallenge.Packet)
-                && _sentChallenges.TryRemove(challengeKey, out _);
-        }
-    }
-
     private bool IsExpired(SentChallenge challenge)
         => ChallengeTimeProvider.GetElapsedTime(challenge.CreatedAtTimestamp) > SentChallengeTtl;
 
     internal bool TryAcceptChallenge(IPEndPoint endpoint)
         => (ChallengeLimiter ?? _challengeRateLimiter).TryAccept(endpoint.Address);
+
+    private bool TryAcceptHandshake(IPEndPoint endpoint)
+        => (HandshakeSourceLimiter ?? _handshakeRateLimiter).TryAccept(endpoint.Address);
 
     private void StartEndpointCheck(Node remoteNode, CancellationToken token)
     {
