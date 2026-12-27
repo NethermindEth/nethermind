@@ -253,6 +253,10 @@ public partial class NLogManager : ILogManager, IDisposable
         return loggingRule;
     }
 
+    /// <summary>Waits until the asynchronous targets have written what is logged so far, for at most <paramref name="timeout"/>.</summary>
+    /// <remarks>The timeout does not cover the lock that NLog takes first, which a shutdown or a configuration change can hold for longer.</remarks>
+    public static void Flush(TimeSpan timeout) => LogManager.Flush(timeout);
+
     public static void Shutdown() => LogManager.Shutdown();
 
     public void Dispose() => LogManager.ConfigurationChanged -= _logManagerOnConfigurationChanged;
