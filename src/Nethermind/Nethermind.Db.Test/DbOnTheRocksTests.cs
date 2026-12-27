@@ -1094,7 +1094,7 @@ namespace Nethermind.Db.Test
         }
 
         [Test]
-        public void Iterator_read_of_a_failed_merge_throws_without_writing_marker_or_shutting_down()
+        public void Iterator_read_of_a_failed_merge_throws_without_writing_marker_or_shutting_down([Values] bool useGetAll)
         {
             DbSettings settings = GetRocksDbSettings(DbPath, "Blocks");
             settings.MergeOperator = new FailingMergeOperator();
@@ -1110,6 +1110,12 @@ namespace Nethermind.Db.Test
             {
                 Assert.That(() =>
                 {
+                    if (useGetAll)
+                    {
+                        _ = db.GetAll().Count();
+                        return;
+                    }
+
                     using ISortedView view = db.GetViewBetween([0], [3]);
                     view.MoveNext();
                 }, Throws.InstanceOf<RocksDbException>().With.Message.Contains("Merge operator failed"));
