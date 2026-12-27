@@ -7,13 +7,16 @@ using Nethermind.RocksDbBindings;
 
 namespace Nethermind.Db.Rocks;
 
-internal class RocksdbSortedView(Iterator iterator, ReadOptions readOptions) : IBackwardSeekableSortedView, IReverseSortedView
+internal class RocksdbSortedView(Iterator iterator, ReadOptions readOptions, DbOnTheRocks database) : IBackwardSeekableSortedView, IReverseSortedView
 {
     private readonly Iterator _iterator = iterator;
     private readonly ReadOptions _readOptions = readOptions;
+    private readonly DbOnTheRocks _database = database;
     private bool _started = false;
 
     protected ReadOptions ReadOptions => _readOptions;
+
+    protected DbOnTheRocks Database => _database;
 
     protected void Restart() => _started = false;
 
@@ -35,7 +38,7 @@ internal class RocksdbSortedView(Iterator iterator, ReadOptions readOptions) : I
     public bool SeekBefore(ReadOnlySpan<byte> key)
     {
         _iterator.SeekForPrev(key);
-        return _started = _iterator.IsValidOrThrow();
+        return _started = _database.IsValidOrThrow(_iterator);
     }
 
     public bool MoveNext()
@@ -49,21 +52,21 @@ internal class RocksdbSortedView(Iterator iterator, ReadOptions readOptions) : I
         {
             _iterator.Next();
         }
-        return _iterator.IsValidOrThrow();
+        return _database.IsValidOrThrow(_iterator);
     }
 
     public bool MovePrevious()
     {
-        if (!_started || !_iterator.IsValidOrThrow()) return false;
+        if (!_started || !_database.IsValidOrThrow(_iterator)) return false;
         _iterator.Prev();
-        return _iterator.IsValidOrThrow();
+        return _database.IsValidOrThrow(_iterator);
     }
 
     public bool SeekTo(ReadOnlySpan<byte> key)
     {
         _iterator.Seek(key);
         _started = true;
-        return _iterator.IsValidOrThrow();
+        return _database.IsValidOrThrow(_iterator);
     }
 
     public ReadOnlySpan<byte> CurrentKey => _iterator.GetKeySpan();

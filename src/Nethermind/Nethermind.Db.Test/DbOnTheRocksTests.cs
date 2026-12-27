@@ -20,12 +20,14 @@ using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Test.Db;
 using Nethermind.Core.Buffers;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
+using Nethermind.Db.LogIndex;
 using Nethermind.Db.Rocks;
 using Nethermind.Db.Rocks.Config;
 using Nethermind.Db.Rpc;
@@ -999,16 +1001,20 @@ namespace Nethermind.Db.Test
             }
         }
 
-        public enum IteratorRead { MoveNext, SeekTo, FirstKey, LastKey, TryGetCeiling, SnapshotFirstKey, SnapshotLastKey }
+        public enum IteratorRead { MoveNext, MovePrevious, SeekTo, StartBefore, FirstKey, LastKey, TryGetCeiling, TryGetCeilingInSnapshot, SnapshotFirstKey, SnapshotLastKey, GetAll }
 
         [TestCase(IteratorRead.MoveNext, 1)]
+        [TestCase(IteratorRead.MovePrevious, 1)]
         [TestCase(IteratorRead.SeekTo, 1)]
+        [TestCase(IteratorRead.StartBefore, 1)]
         [TestCase(IteratorRead.FirstKey, 0)]
         [TestCase(IteratorRead.LastKey, 2)]
         [TestCase(IteratorRead.TryGetCeiling, 1)]
+        [TestCase(IteratorRead.TryGetCeilingInSnapshot, 1)]
         [TestCase(IteratorRead.SnapshotFirstKey, 0)]
         [TestCase(IteratorRead.SnapshotLastKey, 2)]
-        public void Iterator_read_throws_on_a_corrupted_block_instead_of_reporting_no_more_keys(IteratorRead read, int corruptedBlock)
+        [TestCase(IteratorRead.GetAll, 1)]
+        public void Iterator_read_of_a_corrupted_block_throws_writes_marker_and_shuts_down(IteratorRead read, int corruptedBlock)
         {
             // Larger than the block size, so every entry gets a data block of its own.
             const int valueLength = 32768;
@@ -1033,12 +1039,21 @@ namespace Nethermind.Db.Test
             sst[corruptedBlock * valueLength + valueLength / 2] ^= byte.MaxValue;
             File.WriteAllBytes(sstFiles[0], sst);
 
-            using DbOnTheRocks corruptedDb = TestRocksDbFactory.OpenDb(DbPath, settings, new DbConfig(), _rocksdbConfigFactory, LimboLogs.Instance);
+            bool didShutDown = false;
+            using DbOnTheRocks corruptedDb = (DbOnTheRocks)new TestRocksDbFactory(_rocksdbConfigFactory, new DbConfig(), LimboLogs.Instance, DbPath, new RealFileSystem())
+            {
+                OnFatalShutdown = () => didShutDown = true
+            }.CreateDb(settings);
             using IKeyValueStoreSnapshot snapshot = corruptedDb.CreateSnapshot();
             ISortedKeyValueStore db = corruptedDb;
             ISortedKeyValueStore sortedSnapshot = (ISortedKeyValueStore)snapshot;
 
-            Assert.That(Read, Throws.InstanceOf<RocksDbException>().With.Message.Contains("Corruption"));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Read, Throws.InstanceOf<RocksDbException>().With.Message.Contains("Corruption"));
+                Assert.That(Directory.GetFiles(DbPath, "corrupt.marker", SearchOption.AllDirectories), Has.Length.EqualTo(1));
+                Assert.That(didShutDown, Is.True);
+            }
 
             void Read()
             {
@@ -1048,6 +1063,17 @@ namespace Nethermind.Db.Test
                         using (ISortedView view = db.GetViewBetween([0], [3]))
                             while (view.MoveNext()) { }
                         break;
+                    case IteratorRead.MovePrevious:
+                        using (ISortedView view = db.GetViewBetween([0], [3]))
+                        {
+                            ((ISeekableSortedView)view).SeekTo([2]);
+                            ((IReverseSortedView)view).MovePrevious();
+                        }
+                        break;
+                    case IteratorRead.StartBefore:
+                        using (ISortedView view = db.GetViewBetween([0], [3]))
+                            view.StartBefore([1]);
+                        break;
                     case IteratorRead.SeekTo:
                         using (ISortedView view = db.GetViewBetween([0], [3]))
                             ((ISeekableSortedView)view).SeekTo([1]);
@@ -1055,12 +1081,56 @@ namespace Nethermind.Db.Test
                     case IteratorRead.TryGetCeiling:
                         db.TryGetCeiling([1], [3], [], out _, [], out _);
                         break;
+                    case IteratorRead.TryGetCeilingInSnapshot:
+                        corruptedDb.TryGetCeilingInSnapshot([1], [3], [], out _, [], out _);
+                        break;
                     case IteratorRead.FirstKey: _ = db.FirstKey; break;
                     case IteratorRead.LastKey: _ = db.LastKey; break;
                     case IteratorRead.SnapshotFirstKey: _ = sortedSnapshot.FirstKey; break;
                     case IteratorRead.SnapshotLastKey: _ = sortedSnapshot.LastKey; break;
+                    case IteratorRead.GetAll: _ = corruptedDb.GetAll().Count(); break;
                 }
             }
+        }
+
+        [Test]
+        public void Iterator_read_of_a_failed_merge_throws_without_writing_marker_or_shutting_down([Values] bool useGetAll)
+        {
+            DbSettings settings = GetRocksDbSettings(DbPath, "Blocks");
+            settings.MergeOperator = new FailingMergeOperator();
+            bool didShutDown = false;
+            using DbOnTheRocks db = (DbOnTheRocks)new TestRocksDbFactory(_rocksdbConfigFactory, new DbConfig(), LimboLogs.Instance, DbPath, new RealFileSystem())
+            {
+                OnFatalShutdown = () => didShutDown = true
+            }.CreateDb(settings);
+            db.Merge([1], [1]);
+            db.Merge([1], [2]);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(() =>
+                {
+                    if (useGetAll)
+                    {
+                        _ = db.GetAll().Count();
+                        return;
+                    }
+
+                    using ISortedView view = db.GetViewBetween([0], [3]);
+                    view.MoveNext();
+                }, Throws.InstanceOf<RocksDbException>().With.Message.Contains("Merge operator failed"));
+                Assert.That(Directory.GetFiles(DbPath, "corrupt.marker", SearchOption.AllDirectories), Is.Empty);
+                Assert.That(didShutDown, Is.False);
+            }
+        }
+
+        private sealed class FailingMergeOperator : IMergeOperator
+        {
+            public string Name => nameof(FailingMergeOperator);
+            public LogIndexUpdateStats Stats => throw new NotSupportedException();
+            public LogIndexUpdateStats GetAndResetStats() => throw new NotSupportedException();
+            public ArrayPoolList<byte>? FullMerge(ReadOnlySpan<byte> key, RocksDbMergeEnumerator enumerator) => null;
+            public ArrayPoolList<byte>? PartialMerge(ReadOnlySpan<byte> key, RocksDbMergeEnumerator enumerator) => null;
         }
 
         [Test]
