@@ -21,6 +21,7 @@
     <ProjectReference Include="..\Nethermind.Eez.Rollup0\Nethermind.Eez.Rollup0.csproj" />
     <ProjectReference Include="..\Nethermind.Eez.RollupX\Nethermind.Eez.RollupX.csproj" />
     <ProjectReference Include="..\Nethermind.Evm.Test\Nethermind.Evm.Test.csproj" />
+    <ProjectReference Include="..\Nethermind.Merge.AuRa\Nethermind.Merge.AuRa.csproj" />
   </ItemGroup>
 
   <ItemGroup>

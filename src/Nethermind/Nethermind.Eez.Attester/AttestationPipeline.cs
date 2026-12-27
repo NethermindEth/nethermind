@@ -21,14 +21,14 @@ namespace Nethermind.Eez.Attester;
 /// Re-executes an admitted window, checks every settlement claim against it and signs the public inputs hash.
 /// Failures surface as the gRPC statuses the reference signer returns, so a composer handles either signer alike.
 /// </summary>
-internal sealed class AttestationPipeline(ISpecProvider specProvider, EezSettlementContext context, ILogManager logManager, EezChainRules? rules = null)
+internal sealed class AttestationPipeline(ISpecProvider specProvider, EezSettlementContext context, ILogManager logManager, EezChainRules rules)
 {
     public const string WindowRejected = "window validation rejected";
     public const string SettlementRejected = "settlement validation rejected";
 
-    private readonly SettlementCheck _check = new(specProvider, context, logManager, rules ?? EezChainRules.Rollup0);
+    private readonly SettlementCheck _check = new(specProvider, context, logManager, rules);
 
-    internal EezChainRules Rules { get; } = rules ?? EezChainRules.Rollup0;
+    internal EezChainRules Rules { get; } = rules;
 
     public EezSettlementContext Context => context;
 

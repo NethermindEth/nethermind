@@ -59,7 +59,7 @@ public class Rollup0ConditionalFinalizerTests(string fixture, int from, int to)
             AnchorHash = ByteString.CopyFrom(parent.Hash!.Bytes),
             AnchorStateRoot = ByteString.CopyFrom(parent.StateRoot!.Bytes)
         };
-        _finalizer = new Rollup0ConditionalFinalizer(new AttestationPipeline(specs, _context, LimboLogs.Instance), new EezAttestationSigner(AttesterServer.AttesterKey));
+        _finalizer = new Rollup0ConditionalFinalizer(new AttestationPipeline(specs, _context, LimboLogs.Instance, EezChainRules.Rollup0), new EezAttestationSigner(AttesterServer.AttesterKey));
         _executor = new StreamingBlockExecutor(specs, EezChainRules.Rollup0, LimboLogs.Instance);
     }
 

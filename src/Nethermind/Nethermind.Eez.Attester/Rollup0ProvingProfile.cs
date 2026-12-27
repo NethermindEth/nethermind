@@ -28,7 +28,7 @@ internal sealed class Rollup0ProvingProfile : StreamingProfile
     internal override Binding Bind(in Inputs inputs)
     {
         EezChainRules rules = inputs.Pipeline.Rules;
-        if (inputs.Options.SkipConsensusLayerCalls != !rules.CallsBeaconRootsContract)
+        if (rules.Fork is null && inputs.Options.SkipConsensusLayerCalls != !rules.CallsBeaconRootsContract)
             throw new FormatException("consensus layer call mode differs from the chain rules");
         return new(new StreamingBlockExecutor(inputs.Specs, rules, inputs.Logs),
             new Rollup0ConditionalFinalizer(inputs.Pipeline, inputs.Signer).Finalize, new StreamingCapabilities(null, inputs.Options));

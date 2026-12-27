@@ -8,8 +8,11 @@ namespace Nethermind.Eez.Config;
 [ConfigCategory(Description = "EEZ rollup L2 execution rules")]
 public interface IEezConfig : IConfig
 {
-    [ConfigItem(Description = "Whether to execute the chain under the EEZ L2 rules. Requires an EEZ genesis.", DefaultValue = "false")]
+    [ConfigItem(Description = "Whether to execute the chain under the EEZ L2 rules. Requires an EEZ genesis, or a fork file in `Eez.ForkConfigPath`.", DefaultValue = "false")]
     bool Enabled { get; set; }
+
+    [ConfigItem(Description = "The fork file that continues a Gnosis database as an EEZ chain: the fork block, the first EEZ block's timestamp, the EEZL2 predeploy and the complete EEZ profile. Requires `Eez.FollowerEnabled` and a Rollup0 profile. Refuses `Eez.SkipConsensusLayerCalls` and `Sync.SnapSync`. Requires `Eez.L2BlockTimeSeconds` to be 2 and `Eez.L1BlockTimeMs` to be 12000.", DefaultValue = "null")]
+    string? ForkConfigPath { get; set; }
 
     [ConfigItem(Description = "Whether the EEZ L2 omits beacon-root updates, consensus requests and block rewards, and rejects mining fields and ommers. Select the same execution rules on every node and prover.", DefaultValue = "false")]
     bool SkipConsensusLayerCalls { get; set; }

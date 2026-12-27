@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using Nethermind.Blockchain;
 using Nethermind.Blockchain.BeaconBlockRoot;
 using Nethermind.Consensus.ExecutionRequests;
 using Nethermind.Consensus.Processing;
@@ -41,6 +42,9 @@ public sealed class EezStatelessExecutor(ISpecProvider specProvider, EezChainRul
     private readonly ITxValidator _txValidator = CreateTxValidator(specProvider.ChainId, rules);
     private readonly Func<ITxValidator, IHeaderValidator, IUnclesValidator, IBlockValidator> _blockValidatorFactory =
         rules.Profile.BindBlockValidator(specProvider, rules, logManager);
+    private readonly Func<IBlockTree, IHeaderValidator>? _headerValidatorFactory = rules.Fork is null
+        ? null
+        : blockTree => new ForkHeaderValidator(blockTree, Always.Valid, specProvider, logManager, rules);
     private readonly NativeHistoryContext? _nativeHistory;
 
     internal EezStatelessExecutor(NativeGenesisSnapshot profile, NativeL1HeaderChain evidence, ILogManager logs)
@@ -252,6 +256,9 @@ public sealed class EezStatelessExecutor(ISpecProvider specProvider, EezChainRul
         : StatelessBlockProcessingEnv(witness, specProvider, Always.Valid, logManager, transactionProcessed)
     {
         protected override ITransactionProcessorFactory TransactionProcessorFactory => processorFactory;
+
+        protected override IHeaderValidator CreateHeaderValidator(IBlockTree blockTree) =>
+            executor._headerValidatorFactory?.Invoke(blockTree) ?? base.CreateHeaderValidator(blockTree);
 
         protected override IBlockValidator CreateBlockValidator(IHeaderValidator headerValidator, IUnclesValidator unclesValidator) =>
             executor._blockValidatorFactory(executor._txValidator, headerValidator, unclesValidator);

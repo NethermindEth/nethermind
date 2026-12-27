@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Core;
+using Nethermind.Eez.Execution;
 using Nethermind.Eez.Follower;
 using Nethermind.Eez.Posting;
 using Nethermind.Logging;
@@ -14,8 +15,8 @@ namespace Nethermind.Eez.Sequencer;
 
 /// <summary>
 /// The Rollup0 sequencer, scheduled on the L1 slots. Each new L1 block N arms a slot whose Sync block has the timestamp of block
-/// N + 1 and whose height follows from the genesis timestamp; another block, newer or one a reorganization put in its
-/// place, replaces a slot not yet composed. An L1 block off the genesis's grid of L2 timestamps stops the sequencer. Between
+/// N + 1 and whose height follows from the genesis or first era block; another block, newer or one a reorganization put in its
+/// place, replaces a slot not yet composed. An L1 block off the configured grid of L2 timestamps stops the sequencer. Between
 /// slots each due child is produced once its L2 timestamp arrives, with an empty block at a Sync height no trigger built. At N's timestamp
 /// plus the proof window the slot is composed: the Live and Future blocks still missing, then the Sync block, or a
 /// grid-aligned catch-up when the head is far behind. A slot too late for its proof gets an empty Sync block and no
@@ -28,7 +29,8 @@ public sealed class Rollup0Sequencer(
     ISyncSlotComposer composer,
     ITimestamper clock,
     ulong maxSpeculativeDepth,
-    ILogManager logManager) : IEezSequencer
+    ILogManager logManager,
+    ForkAnchor? fork = null) : IEezSequencer
 {
     private const int OffGridAlarm = 3;
 
@@ -72,11 +74,11 @@ public sealed class Rollup0Sequencer(
     }
 
     private bool ChildIsDue(BlockHeader parent, DateTimeOffset now) =>
-        checked((long)(parent.Timestamp + _l2BlockSeconds) * 1000) <= now.ToUnixTimeMilliseconds();
+        checked((long)(fork?.Timestamp(parent.Number + 1) ?? (parent.Timestamp + _l2BlockSeconds)) * 1000) <= now.ToUnixTimeMilliseconds();
 
     private DateTimeOffset GridAfter(DateTimeOffset now)
     {
-        long genesisMs = checked((long)blockTree.Genesis!.Timestamp * 1000);
+        long genesisMs = checked((long)(fork?.FirstEraTimestamp ?? blockTree.Genesis!.Timestamp) * 1000);
         long elapsed = now.ToUnixTimeMilliseconds() - genesisMs;
         long next = elapsed < 0 ? 0 : (elapsed / timing.L2BlockTimeMs + 1) * timing.L2BlockTimeMs;
         return DateTimeOffset.FromUnixTimeMilliseconds(genesisMs + next);
@@ -87,9 +89,17 @@ public sealed class Rollup0Sequencer(
         if (_slot is { Composed: false } superseded && _logger.IsWarn)
             _logger.Warn($"The slot anchored at L1 block {superseded.Anchor.Number} was not composed before block {anchor.Number} arrived.");
 
-        ulong genesisTimestamp = blockTree.Genesis!.Timestamp;
         ulong syncTimestamp = anchor.Timestamp + timing.L1BlockTimeMs / 1000;
-        if (syncTimestamp <= genesisTimestamp) return;
+        if ((fork is null ? SyncHeight(anchor, syncTimestamp) : ForkSyncHeight(fork, anchor, syncTimestamp)) is not { } syncHeight) return;
+
+        _slot = new Slot(anchor, DateTimeOffset.FromUnixTimeSeconds((long)anchor.Timestamp) + timing.ProofWindowOpen, syncTimestamp, syncHeight);
+    }
+
+    /// <returns>The height of the Sync block at <paramref name="syncTimestamp"/> on the genesis grid; <see langword="null"/> at or before the genesis.</returns>
+    private ulong? SyncHeight(EezL1Block anchor, ulong syncTimestamp)
+    {
+        ulong genesisTimestamp = blockTree.Genesis!.Timestamp;
+        if (syncTimestamp <= genesisTimestamp) return null;
 
         if ((syncTimestamp - genesisTimestamp) % _l2BlockSeconds != 0)
         {
@@ -97,8 +107,18 @@ public sealed class Rollup0Sequencer(
                 $"{genesisTimestamp}: no Sync block can carry the next L1 block's timestamp.");
         }
 
-        ulong syncHeight = (syncTimestamp - genesisTimestamp) / _l2BlockSeconds;
-        _slot = new Slot(anchor, DateTimeOffset.FromUnixTimeSeconds((long)anchor.Timestamp) + timing.ProofWindowOpen, syncTimestamp, syncHeight);
+        return (syncTimestamp - genesisTimestamp) / _l2BlockSeconds;
+    }
+
+    /// <returns>The height of the Sync block at <paramref name="syncTimestamp"/> on the era grid; <see langword="null"/> before the first era block.</returns>
+    private static ulong? ForkSyncHeight(ForkAnchor fork, EezL1Block anchor, ulong syncTimestamp)
+    {
+        if (syncTimestamp < fork.FirstEraTimestamp) return null;
+
+        return fork.NumberAt(syncTimestamp) is { } height && fork.IsSyncPosition(height)
+            ? height
+            : throw new EezSequencerException($"L1 block {anchor.Number} is at {anchor.Timestamp}, off the Sync grid that starts at the first era block {fork.FirstEraNumber} at " +
+                $"{fork.FirstEraTimestamp}: no Sync block can carry the next L1 block's timestamp.");
     }
 
     private async Task Compose(Slot slot, FollowerHeads heads, CancellationToken token)
@@ -132,9 +152,10 @@ public sealed class Rollup0Sequencer(
                     head = await blocks.Live(head, heads, token, new BlockAsk(i >= composition.Live, share));
                 }
 
-                if (head.Timestamp + _l2BlockSeconds != slot.SyncTimestamp)
+                ulong childTimestamp = fork?.Timestamp(head.Number + 1) ?? head.Timestamp + _l2BlockSeconds;
+                if (childTimestamp != slot.SyncTimestamp)
                 {
-                    SkipOffGrid(slot, $"the head's child would have timestamp {head.Timestamp + _l2BlockSeconds}, not {slot.SyncTimestamp}");
+                    SkipOffGrid(slot, $"the head's child would have timestamp {childTimestamp}, not {slot.SyncTimestamp}");
                     return;
                 }
 

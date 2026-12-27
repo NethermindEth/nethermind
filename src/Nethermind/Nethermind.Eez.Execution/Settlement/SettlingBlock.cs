@@ -30,8 +30,9 @@ public sealed class SettlingBlock
     public int[] EffectTransactions { get; }
 
     /// <param name="receipts">The block's receipts, one per transaction.</param>
+    /// <param name="eezl2">The EEZL2 manager of the chain.</param>
     /// <exception cref="EezSettlementException">A system transaction is malformed or reverted.</exception>
-    public static SettlingBlock Inspect(Block block, IReadOnlyList<TxReceipt> receipts, ulong rollupId)
+    public static SettlingBlock Inspect(Block block, IReadOnlyList<TxReceipt> receipts, ulong rollupId, Address eezl2)
     {
         Transaction[] transactions = block.Transactions;
         if (receipts.Count != transactions.Length)
@@ -47,7 +48,7 @@ public sealed class SettlingBlock
             if (!system[i]) continue;
 
             Transaction transaction = transactions[i];
-            if (!transaction.IsEezSystemTransaction() || transaction.To != EezConstants.Eezl2Address)
+            if (!transaction.IsEezSystemTransaction() || transaction.To != eezl2)
             {
                 throw new EezSettlementException($"Settling transaction {i} uses the system sender without being a system transaction to EEZL2.");
             }
@@ -63,11 +64,11 @@ public sealed class SettlingBlock
             }
         }
 
-        return new SettlingBlock(system, candidates.ToArray(), OutboundEvent.Observe(receipts), EffectTransactionsOf(block));
+        return new SettlingBlock(system, candidates.ToArray(), OutboundEvent.Observe(receipts, eezl2), EffectTransactionsOf(block, eezl2));
     }
 
     /// <summary>Blocks before the settling block carry no effects: no system transactions and no outbound calls.</summary>
-    public static void EnsureNoEffects(Block block, IReadOnlyList<TxReceipt> receipts)
+    public static void EnsureNoEffects(Block block, IReadOnlyList<TxReceipt> receipts, Address eezl2)
     {
         Transaction[] transactions = block.Transactions;
         for (int i = 0; i < transactions.Length; i++)
@@ -78,7 +79,7 @@ public sealed class SettlingBlock
             }
         }
 
-        if (OutboundEvent.Observe(receipts) is [{ } outbound, ..])
+        if (OutboundEvent.Observe(receipts, eezl2) is [{ } outbound, ..])
         {
             throw new EezSettlementException(
                 $"Block {block.Number} transaction {outbound.TransactionIndex} calls out of L2, but only the settling block may carry effects.");
@@ -86,13 +87,13 @@ public sealed class SettlingBlock
     }
 
     /// <summary>The transactions of <paramref name="block"/>, as a settling block, that each complete a native execution group.</summary>
-    public static int[] EffectTransactionsOf(Block block)
+    public static int[] EffectTransactionsOf(Block block, Address eezl2)
     {
         List<int> positions = [];
         NativeExecutionGroup group = default;
         for (int i = 0; i < block.Transactions.Length; i++)
         {
-            group = group.After(block.Transactions[i], EezConstants.Eezl2Address, out bool completes);
+            group = group.After(block.Transactions[i], eezl2, out bool completes);
             if (completes) positions.Add(i);
         }
         group.EnsureComplete();
@@ -103,7 +104,7 @@ public sealed class SettlingBlock
     /// The positions to checkpoint when re-executing <paramref name="block"/> as a settling block: its empty prefix, the
     /// anchor's claim, then each effect transaction.
     /// </summary>
-    public static int[] CheckpointsOf(Block block) => [EezTransactionCheckpoint.PreExecution, .. EffectTransactionsOf(block)];
+    public static int[] CheckpointsOf(Block block, Address eezl2) => [EezTransactionCheckpoint.PreExecution, .. EffectTransactionsOf(block, eezl2)];
 
     private static bool[] SystemTransactionsOf(Block block)
     {

@@ -12,6 +12,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Eez.Attester;
 using Nethermind.Eez.Execution;
+using Nethermind.Eez.Execution.Profiles;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Stateless;
 using Nethermind.Logging;
@@ -31,7 +32,7 @@ public class EezSettlementVerifierTests
     public void Verify_RecordedWindow_ReturnsAndSignsThePublicInputsHashTheAttesterSigned()
     {
         JsonElement oracle = Oracle();
-        ValueHash256 publicInputsHash = EezSettlementVerifier.Verify(RecordedBatch(), Window.Value, Context(), Spec.Value);
+        ValueHash256 publicInputsHash = EezSettlementVerifier.Verify(RecordedBatch(), Window.Value, Context(), Spec.Value, EezChainRules.Rollup0);
         byte[] signature = new EezAttestationSigner(AttesterServer.AttesterKey).Sign(publicInputsHash);
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(publicInputsHash, Is.EqualTo(new ValueHash256(oracle.GetProperty("public_inputs_hash").GetString()!)),
@@ -90,6 +91,23 @@ public class EezSettlementVerifierTests
         Assert.That(e.Message, Does.Contain(rule));
     }
 
+    [Test]
+    public void Verify_RulesWithAnotherEezl2_RejectsItsEventBeforeTheSettlingBlock()
+    {
+        Address otherEezl2 = new("0x00000000000000000000000000000000000Ee702");
+        EezStatelessBlockResult[] window = [.. Window.Value];
+        window[0] = window[0] with
+        {
+            Receipts = [new TxReceipt { StatusCode = 1, Logs = [SyncSettlementFixture.EventLog(SyncSettlementFixture.EventCallHash, emitter: otherEezl2)] }],
+        };
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(EezSettlementVerifier.Verify(RecordedBatch(), window, Context(), Spec.Value, EezChainRules.Rollup0),
+            Is.EqualTo(new ValueHash256(Oracle().GetProperty("public_inputs_hash").GetString()!)), "another emitter is not EEZL2 under the default rules");
+        Assert.That(() => EezSettlementVerifier.Verify(RecordedBatch(), window, Context(), Spec.Value, Rollup0ExecutionProfile.Instance.Create(eezl2Address: otherEezl2)),
+            Throws.TypeOf<EezSettlementException>().With.Message.Contains("calls out of L2"));
+    }
+
     [TestCase(false, "timestamp", TestName = "Verify_OtherBlockTime_Throws")]
     [TestCase(true, "gas limit", TestName = "Verify_OtherGasLimit_Throws")]
     public void Verify_OtherContext_Throws(bool gasLimit, string rule) =>
@@ -124,7 +142,7 @@ public class EezSettlementVerifierTests
     public void Verify_ContextForL1_Throws()
     {
         (byte[] batch, EezStatelessBlockResult[] window, EezSettlementContext context) = Recorded();
-        Assert.Throws<ArgumentOutOfRangeException>(() => EezSettlementVerifier.Verify(batch, window, context with { RollupId = 0 }, Spec.Value));
+        Assert.Throws<ArgumentOutOfRangeException>(() => EezSettlementVerifier.Verify(batch, window, context with { RollupId = 0 }, Spec.Value, EezChainRules.Rollup0));
     }
 
     [Test]
@@ -147,7 +165,7 @@ public class EezSettlementVerifierTests
     public void Verify_WindowMissingItsFirstBlock_Throws()
     {
         (byte[] batch, EezStatelessBlockResult[] window, EezSettlementContext context) = Recorded();
-        Assert.Throws<EezSettlementException>(() => EezSettlementVerifier.Verify(batch, window[1..], context, Spec.Value),
+        Assert.Throws<EezSettlementException>(() => EezSettlementVerifier.Verify(batch, window[1..], context, Spec.Value, EezChainRules.Rollup0),
             "the batch starts at the parent of the window's first block");
     }
 
@@ -174,7 +192,7 @@ public class EezSettlementVerifierTests
     {
         (byte[] recordedBatch, EezStatelessBlockResult[] recordedWindow, EezSettlementContext recordedContext) = Recorded();
         return Assert.Throws<EezSettlementException>(() =>
-            EezSettlementVerifier.Verify(calldata ?? recordedBatch, window ?? recordedWindow, context ?? recordedContext, Spec.Value))!;
+            EezSettlementVerifier.Verify(calldata ?? recordedBatch, window ?? recordedWindow, context ?? recordedContext, Spec.Value, EezChainRules.Rollup0))!;
     }
 
     private static (byte[] Batch, EezStatelessBlockResult[] Window, EezSettlementContext Context) Recorded() => (RecordedBatch(), Window.Value, Context());
@@ -188,7 +206,7 @@ public class EezSettlementVerifierTests
     {
         EezStatelessExecutor executor = new(Spec.Value, EezChainRules.Rollup0, LimboLogs.Instance);
         EezStatelessBlock[] blocks = Enumerable.Range(79, 6).Select(static n => StatelessFixtures.ReadBlock(Window84, $"block-{n}.rlp.hex", $"witness-{n}.json")).ToArray();
-        return executor.Execute(blocks, SettlingBlock.CheckpointsOf(EezStatelessExecutor.DecodeBlock(blocks[^1].Rlp)));
+        return executor.Execute(blocks, SettlingBlock.CheckpointsOf(EezStatelessExecutor.DecodeBlock(blocks[^1].Rlp), EezConstants.Eezl2Address));
     }
 
     private static JsonElement Oracle() => StatelessFixtures.ReadJson(Window84, "oracle.json");

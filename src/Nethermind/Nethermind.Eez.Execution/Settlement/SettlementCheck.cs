@@ -21,6 +21,7 @@ public sealed class SettlementCheck
     private readonly EezStatelessExecutor _executor;
     private readonly ISpecProvider _specProvider;
     private readonly EezSettlementContext _context;
+    private readonly EezChainRules _rules;
 
     public SettlementCheck(ISpecProvider specProvider, EezSettlementContext context, ILogManager logManager)
         : this(specProvider, context, logManager, EezChainRules.Rollup0) { }
@@ -29,6 +30,7 @@ public sealed class SettlementCheck
     {
         _specProvider = specProvider;
         _context = context;
+        _rules = rules;
         _executor = new EezStatelessExecutor(specProvider, rules, logManager);
     }
 
@@ -44,8 +46,13 @@ public sealed class SettlementCheck
             throw new EezStatelessException(EezStatelessFailure.Rejected, $"The window has {blocks.Count} blocks for {claims.Count} claims.");
         }
 
+        if (_rules.Fork is { } fork && !fork.IsEraBlock(fromBlock))
+        {
+            throw new EezStatelessException(EezStatelessFailure.Rejected, $"The window starts at block {fromBlock}, not above the fork block {fork.Number}.");
+        }
+
         Block settling = EezStatelessExecutor.DecodeBlock(blocks[^1].Rlp);
-        int[] checkpoints = SettlingBlock.CheckpointsOf(settling);
+        int[] checkpoints = SettlingBlock.CheckpointsOf(settling, _rules.Eezl2Address);
         EnsureEffectCountCanMatch(postBatchCalldata, checkpoints.Length - 1);
         EezStatelessBlockResult[] executed = _executor.Execute(blocks, checkpoints);
         for (int i = 0; i < executed.Length; i++)
@@ -63,7 +70,7 @@ public sealed class SettlementCheck
     /// <returns>The public inputs hash the attesters sign.</returns>
     /// <exception cref="EezSettlementException">The batch claims something the executed window does not show.</exception>
     public ValueHash256 Verify(byte[] postBatchCalldata, IReadOnlyList<EezStatelessBlockResult> executed, L1PostingTarget? target = null) =>
-        EezSettlementVerifier.Verify(postBatchCalldata, executed, _context, _specProvider, target);
+        EezSettlementVerifier.Verify(postBatchCalldata, executed, _context, _specProvider, _rules, target);
 
     /// <summary>
     /// Refuses a batch that claims fewer or more effects than the settling block can hold before re-executing it,
@@ -98,8 +105,9 @@ public static class EezSettlementVerifier
     /// The re-executed window, oldest first. The settling block, the last, must be checkpointed at
     /// <see cref="SettlingBlock.CheckpointsOf"/>.
     /// </param>
+    /// <param name="rules">The chain's rules: its EEZL2 manager and the header rules of its blocks.</param>
     public static ValueHash256 Verify(ReadOnlySpan<byte> postBatchCalldata, IReadOnlyList<EezStatelessBlockResult> window, EezSettlementContext context,
-        ISpecProvider specProvider, L1PostingTarget? target = null)
+        ISpecProvider specProvider, EezChainRules rules, L1PostingTarget? target = null)
     {
         ArgumentOutOfRangeException.ThrowIfEqual(context.RollupId, EezConstants.L1RollupId);
         if (window.Count == 0)
@@ -112,21 +120,25 @@ public static class EezSettlementVerifier
         EezStatelessBlockResult settling = window[^1];
         RollupUpdate[] updates = RollupUpdateChain.Verify(batch, context.RollupId, window[0].Block.Header.ParentHash!.ValueHash256, settling.Hash.ValueHash256);
 
-        SettlingBlock observations = SettlingBlock.Inspect(settling.Block, settling.Receipts, context.RollupId);
+        SettlingBlock observations = SettlingBlock.Inspect(settling.Block, settling.Receipts, context.RollupId, rules.Eezl2Address);
+        IDerivedHeaderRules headerRules = EezHeaderRules.For(rules, specProvider, context);
         Block[] blocks = new Block[window.Count];
         for (int i = 0; i < window.Count; i++)
         {
             blocks[i] = window[i].Block;
-            if (i < window.Count - 1) SettlingBlock.EnsureNoEffects(window[i].Block, window[i].Receipts);
+            if (i < window.Count - 1) SettlingBlock.EnsureNoEffects(window[i].Block, window[i].Receipts, rules.Eezl2Address);
 
-            DerivedHeader.Ensure(window[i].Block, window[i].Parent, specProvider.GetSpec(window[i].Block.Header), context);
+            if (headerRules.Mismatch(window[i].Block, window[i].Parent) is { } field)
+            {
+                throw new EezSettlementException($"Block {window[i].Block.Number} has {field}, so derivation cannot rebuild it.");
+            }
         }
 
         BoundEffect[] effects = EffectBinding.Bind(batch, updates, context.RollupId, settling.Checkpoints, observations.EffectTransactions,
             observations.SystemTransactions);
         AuthorizedInbound[] inbound = InboundDelivery.AuthorizeAll(effects, observations.InboundCandidates, context.RollupId);
         AuthorizedOutbound[] outbound = OutboundCall.AuthorizeAll(effects, observations.OutboundEvents, observations.SystemTransactions, context.RollupId);
-        DaVerification.Verify(batch.CallData, blocks, outbound, inbound, context.ChainId, context.RollupId, target, settling.Receipts);
+        DaVerification.Verify(batch.CallData, blocks, outbound, inbound, context.ChainId, context.RollupId, target, settling.Receipts, rules.Eezl2Address);
         return PostBatchProfile.PublicInputsHash(batch, context.RollupId, context.VerificationKey, target);
     }
 
