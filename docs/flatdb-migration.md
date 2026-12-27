@@ -4,17 +4,22 @@ This prototype always uses FlatDB for world state. Hash and HalfPath state schem
 the legacy state database; the compatibility release must still support completing their migration to FlatDB. Init.StateDbKeyScheme
 may be empty or Current (case insensitive); any other value is rejected.
 
-Before using this prototype, migrate with a compatibility binary that still supports the importer, then start this
-version on the resulting FlatDB. This prototype does not migrate historical state automatically and makes no promise
-to preserve arbitrary files from the old state database. If an in-place migration is not possible, use a fresh database
-directory and resync with FlatDB. Keep the old database until the new node has been checked.
+Before using this prototype, continue to use a compatible binary for historical migration, then start this version on
+the resulting FlatDB. On a compatibility build that supports it, run `nethermind import-flat-db`; builds that expose
+`FlatDb.MigrateFromPruningTrieState` can start the same import with `--FlatDb.MigrateFromPruningTrieState=true`. Older
+compatibility builds may expose `FlatDb.ImportFromPruningTrieState` instead, so use that key only when the chosen binary
+supports it.
+This prototype does not migrate historical state automatically and makes no promise to preserve arbitrary files from the
+old state database. If an in-place migration is not possible, use a fresh database directory and resync with FlatDB. Keep
+the old database until the new node has been checked.
 
 FlatDb.Enabled=false is retained as a configuration tombstone and causes startup to fail with a migration message.
-FlatDb.ImportFromPruningTrieState was removed: this version cannot import a Hash or HalfPath database, so run the import
-with the compatibility binary (--FlatDb.ImportFromPruningTrieState=true) before upgrading. A fresh FlatDB database also
-refuses to start when legacy state files remain under the configured state path. A populated FlatDB takes precedence only after migration is complete,
-so the old state directory can be removed after a successful migration and verification. An unfinished migration cursor
-is rejected even when the FlatDB already has a state pointer: that database still needs the legacy backend.
+The `import-flat-db` command is removed here, as are `FlatDb.MigrateFromPruningTrieState` and
+`FlatDb.MigrationChunkNodes`; this version cannot import a Hash or HalfPath database. Use a compatible binary as described
+above before upgrading. A fresh FlatDB database also refuses to start when legacy state files remain under the configured
+state path. A populated FlatDB takes precedence only after migration is complete, so the old state directory can be
+removed after a successful migration and verification. An unfinished migration cursor is rejected even when the FlatDB
+already has a state pointer: that database still needs the legacy backend.
 
 The old pruning controls were removed because FlatDB has no legacy trie pruning path. The following Pruning.* keys are
 no longer supported:
@@ -63,6 +68,8 @@ also removed:
 These keys were removed as well:
 
 - FlatDb.ImportFromPruningTrieState
+- FlatDb.MigrateFromPruningTrieState
+- FlatDb.MigrationChunkNodes
 - FlatDb.DropPruningTrieState
 - Sync.TrieHealing
 

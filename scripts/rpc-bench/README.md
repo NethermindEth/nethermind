@@ -109,9 +109,18 @@ baselines recorded before this default are not reused. Set the environment key o
 CLI flag explicitly when measuring receipt transaction-hash backfill or its effect
 on new writes.
 
+The common Nethermind launcher does not add a pruning mode. Current FlatDB images
+keep historical state disabled unless it is requested, so use
+`--FlatDb.HistoryEnabled=true` when the image and snapshot contain FlatDB history:
+
 ```json
-{"clients":"nethermind@nethermindeth/nethermind:master+--JsonRpc.EnabledModules=Eth,Debug;--Pruning.Mode=None nethermind@nethermindeth/nethermind:master+--JsonRpc.EnabledModules=Eth"}
+{"clients":"nethermind@nethermindeth/nethermind:master+--JsonRpc.EnabledModules=Eth,Debug;--FlatDb.HistoryEnabled=true nethermind@nethermindeth/nethermind:master+--JsonRpc.EnabledModules=Eth"}
 ```
+
+For a legacy image that still supports the old trie-pruning setting, opt in with
+`--Pruning.Mode=None` through an arm's `+` flags or the workflow's
+`additional_nethermind_flags`. Do not pass that legacy flag to a current FlatDB
+image, where the removed setting can prevent startup.
 
 Every entry is validated before any node starts: entries and a named image must
 be non-empty, and each flag must start with `--` and hold no whitespace, `;` or

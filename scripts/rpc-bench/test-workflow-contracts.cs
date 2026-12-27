@@ -70,6 +70,11 @@ tests.Case("receipt hash default is part of the RPC baseline identity", () =>
     var shape = CellShapeRegex().Match(WorkflowTest.Text(workflow.Step("resolve", "Resolve configuration"), "run")).Value;
     Contains(shape, "receipt_store_tx_hashes_default: false");
 });
+tests.Case("legacy pruning default is part of the RPC baseline identity", () =>
+{
+    var shape = CellShapeRegex().Match(WorkflowTest.Text(workflow.Step("resolve", "Resolve configuration"), "run")).Value;
+    Contains(shape, "legacy_pruning_mode_default: false");
+});
 tests.Case("image reclamation uses sweep parsing and image-store headroom", () => Contains(StepText("Reclaim root disk before pulling"), "run-rpc-sweep.cs -- --arm-image", "{{.DockerRootDir}}", "have_space 1 /", "have_space \"${MIN_FREE_GB}\" \"${image_roots[@]}\""));
 tests.Case("both node instances receive resolved gas cap", () =>
 {
