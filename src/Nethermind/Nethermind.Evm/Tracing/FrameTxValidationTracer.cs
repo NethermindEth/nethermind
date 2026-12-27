@@ -72,6 +72,10 @@ public sealed class FrameTxValidationTracer(
     private bool _inExpiryFrame;
     private bool _inProofFrame;
 
+    /// <summary>Whether the executing frame is a VERIFY frame targeting tx.sender, subject to the sender-specific
+    /// call, external code and FRAMEPARAM restrictions.</summary>
+    private bool _inSenderVerifyFrame;
+
     /// <summary>The number of prefix frames other than proof frames started so far.</summary>
     private int _prefixFrameIndex;
 
@@ -149,6 +153,7 @@ public sealed class FrameTxValidationTracer(
         }
 
         _inProofFrame = frame.IsProof;
+        _inSenderVerifyFrame = frame.Mode == FrameMode.Verify && target == sender;
         _inExpiryFrame = !frame.IsProof && _prefixFrameIndex++ == 0 && !isDeployFrame && target == expiryVerifier;
 
         // The processor dispatches a verifier rather than an opcode, so it never meets the CALL* rule below,
@@ -280,11 +285,14 @@ public sealed class FrameTxValidationTracer(
             case Instruction.CALL or Instruction.CALLCODE or Instruction.DELEGATECALL or Instruction.EXTCODESIZE or Instruction.EXTCODECOPY or Instruction.EXTCODEHASH or Instruction.CREATE2 when IsDeployedSenderCode(env):
                 Violate($"{opcode} in the code of a tx.sender the prefix deploys");
                 break;
-            case Instruction.STATICCALL when IsDeployedSenderCode(env):
+            case Instruction.CALL or Instruction.CALLCODE or Instruction.DELEGATECALL or Instruction.EXTCODESIZE or Instruction.EXTCODECOPY or Instruction.EXTCODEHASH when _inSenderVerifyFrame:
+                Violate($"{opcode} in the VERIFY frame of tx.sender");
+                break;
+            case Instruction.STATICCALL when IsDeployedSenderCode(env) || _inSenderVerifyFrame:
                 _targetStackIndex = 1;
                 _requiresPureContextTarget = true;
                 break;
-            case Instruction.FRAMEPARAM when IsDeployedSenderCode(env):
+            case Instruction.FRAMEPARAM when IsDeployedSenderCode(env) || _inSenderVerifyFrame:
                 _frameParamStackIndex = 1;
                 break;
             case Instruction.CALL:
@@ -364,7 +372,7 @@ public sealed class FrameTxValidationTracer(
 
         if (frameParamIndex >= 0 && stack.Count > frameParamIndex && stack.PeekUInt256(frameParamIndex) == FrameParamExecutionGasUsed)
         {
-            Violate("FRAMEPARAM_EXECUTION_GAS_USED in the code of a tx.sender the prefix deploys");
+            Violate($"FRAMEPARAM_EXECUTION_GAS_USED in the {SenderCodeLocation}");
             return;
         }
 
@@ -376,7 +384,7 @@ public sealed class FrameTxValidationTracer(
             Address target = stack.PeekAddress(index);
             if (requiresPureContextTarget)
             {
-                if (!IsPureContextPrecompile(target)) Violate($"STATICCALL in the code of a tx.sender the prefix deploys to {target}, which is not a precompile permitted in the pure context");
+                if (!IsPureContextPrecompile(target)) Violate($"STATICCALL in the {SenderCodeLocation} to {target}, which is not a precompile permitted in the pure context");
                 return;
             }
 
@@ -488,6 +496,8 @@ public sealed class FrameTxValidationTracer(
 
     /// <summary>Whether the current opcode runs as tx.sender in a prefix that deploys it: its initcode or its VERIFY frame.</summary>
     private bool IsDeployedSenderCode(in ExecutionEnvironment env) => _prefixDeploysSender && env.ExecutingAccount == sender;
+
+    private string SenderCodeLocation => _prefixDeploysSender ? "code of a tx.sender the prefix deploys" : "VERIFY frame of tx.sender";
 
     /// <summary>Whether <paramref name="target"/> is an active precompile that the pure context permits, which excludes
     /// ecRecover under EIP-8151.</summary>
