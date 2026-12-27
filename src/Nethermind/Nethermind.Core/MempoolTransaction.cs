@@ -97,6 +97,20 @@ public sealed record MempoolTransaction(Transaction Transaction, ShardBlobNetwor
     public Address? PayerAddress { get; set; }
 
     /// <summary>
+    /// The account whose code <see cref="Transaction.SenderAddress"/> ran by delegation when the last simulation accepted
+    /// the validation prefix, with the code hash it held then; <c>null</c> when no simulation reported one.
+    /// </summary>
+    public (Address Account, ValueHash256 CodeHash)? SenderDelegate { get; set; }
+
+    /// <summary>
+    /// Whether <see cref="PayerAddress"/> approved as a sponsor without code when the last simulation accepted the validation prefix.
+    /// </summary>
+    public bool PayerIsCodelessSponsor { get; set; }
+
+    /// <summary>Whether the last accepted prefix read a precompile account's EXTCODEHASH.</summary>
+    public bool ReadsPrecompileCodeHash { get; set; }
+
+    /// <summary>
     /// The maximum cost mempool admission priced this transaction at, released unchanged from
     /// <see cref="PayerAddress"/>'s exposure when the transaction leaves the pool. Recorded with no payer too,
     /// where it reserves nothing and only prices the sender's pending total.

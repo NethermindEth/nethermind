@@ -60,6 +60,9 @@ public enum FrameTxSimulationOutcome
 /// <param name="nodeBound">Whether that bound was one this node imposed on itself.</param>
 /// <param name="yielded">Whether the simulation stood aside for work this node was doing at that moment.</param>
 /// <param name="codeDependencies">Accounts whose code an accepted prefix relied on and could change: EIP-8298 targets and EIP-8151 ecRecover signers.</param>
+/// <param name="senderDelegate">The account an accepted prefix's delegated sender ran the code of.</param>
+/// <param name="payerIsCodelessSponsor">Whether an accepted prefix's payer is a sponsor without code.</param>
+/// <param name="readsPrecompileCodeHash">Whether the prefix inspected a precompile account with EXTCODEHASH.</param>
 public readonly struct FrameTxSimulationResult(
     FrameTxSimulationOutcome outcome,
     Address? payer,
@@ -67,7 +70,10 @@ public readonly struct FrameTxSimulationResult(
     bool indeterminate = false,
     bool nodeBound = false,
     bool yielded = false,
-    IReadOnlyList<FrameTxCodeDependency>? codeDependencies = null)
+    IReadOnlyList<FrameTxCodeDependency>? codeDependencies = null,
+    FrameTxCodeDependency? senderDelegate = null,
+    bool payerIsCodelessSponsor = false,
+    bool readsPrecompileCodeHash = false)
 {
     /// <summary>How far the simulation got.</summary>
     public FrameTxSimulationOutcome Outcome { get; } = outcome;
@@ -103,9 +109,22 @@ public readonly struct FrameTxSimulationResult(
     /// or CALLCODE, and accounts EIP-8151 ecRecover returned.</summary>
     public IReadOnlyList<FrameTxCodeDependency> CodeDependencies { get; } = codeDependencies ?? [];
 
+    /// <summary>The account an accepted prefix's delegated sender ran the code of; <see langword="null"/> when the sender is not delegated.</summary>
+    /// <remarks>Apart from <see cref="CodeDependencies"/>, as any number of senders may share a delegate.</remarks>
+    public FrameTxCodeDependency? SenderDelegate { get; } = senderDelegate;
+
+    /// <summary>Whether <see cref="Payer"/> is an account other than the sender that approved without holding code, so that only
+    /// gaining code or no longer covering the cost can change its approval.</summary>
+    public bool PayerIsCodelessSponsor { get; } = payerIsCodelessSponsor;
+
+    /// <summary>Whether the prefix could observe a precompile account becoming live without its code changing.</summary>
+    public bool ReadsPrecompileCodeHash { get; } = readsPrecompileCodeHash;
+
     /// <summary>The prefix ran to <paramref name="payer"/>.</summary>
-    public static FrameTxSimulationResult Accept(Address payer, IReadOnlyList<FrameTxCodeDependency>? codeDependencies = null) =>
-        new(FrameTxSimulationOutcome.Accepted, payer, null, codeDependencies: codeDependencies);
+    public static FrameTxSimulationResult Accept(Address payer, IReadOnlyList<FrameTxCodeDependency>? codeDependencies = null, FrameTxCodeDependency? senderDelegate = null,
+        bool payerIsCodelessSponsor = false, bool readsPrecompileCodeHash = false) =>
+        new(FrameTxSimulationOutcome.Accepted, payer, null, codeDependencies: codeDependencies, senderDelegate: senderDelegate,
+            payerIsCodelessSponsor: payerIsCodelessSponsor, readsPrecompileCodeHash: readsPrecompileCodeHash);
 
     /// <summary>The prefix itself is invalid, so the transaction can be dropped.</summary>
     public static FrameTxSimulationResult Reject(string reason) => new(FrameTxSimulationOutcome.Rejected, null, reason);

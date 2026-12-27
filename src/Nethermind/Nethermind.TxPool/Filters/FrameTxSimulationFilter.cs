@@ -94,6 +94,9 @@ internal sealed class FrameTxSimulationFilter(
                 }
 
                 tx.PayerAddress = result.Payer;
+                tx.SenderDelegate = result.SenderDelegate is { } senderDelegate ? (senderDelegate.Account, senderDelegate.CodeHash) : null;
+                tx.PayerIsCodelessSponsor = result.PayerIsCodelessSponsor;
+                tx.ReadsPrecompileCodeHash = result.ReadsPrecompileCodeHash;
                 if (logger.IsTrace) logger.Trace($"Simulated frame transaction {tx.Hash} validation prefix; resolved payer {result.Payer}.");
                 return AcceptTxResult.Accepted;
 
