@@ -129,7 +129,8 @@ public sealed class FrameTxValidationTracer(
     /// <summary>Whether <see cref="Payer"/> is an account other than tx.sender that approved through the default code, having none itself.</summary>
     public bool PayerIsCodelessSponsor { get; private set; }
 
-    /// <summary>EXTCODEHASH can distinguish a dead precompile account from a funded one without a code change.</summary>
+    /// <summary>Whether the prefix read a precompile's EXTCODEHASH.</summary>
+    /// <remarks>EXTCODEHASH can distinguish a dead precompile account from a funded one without a code change.</remarks>
     public bool ReadsPrecompileCodeHash { get; private set; }
 
     public ulong MaxVerifyGas => maxVerifyGas;
@@ -581,7 +582,7 @@ public sealed class FrameTxValidationTracer(
             return;
         }
 
-        dependencies.Add(new(target, codeHash));
+        dependencies.Add(new FrameTxCodeDependency(target, codeHash));
     }
 
     internal enum CodeMutability : byte

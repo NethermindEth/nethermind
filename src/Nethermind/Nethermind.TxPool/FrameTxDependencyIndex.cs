@@ -66,9 +66,16 @@ internal sealed class FrameTxDependencyIndex
             {
                 if (!_byAccount.TryGetValue(changedAccounts[i], out Dictionary<ValueHash256, ValueHash256?>? dependents)) continue;
 
-                ValueHash256? codeHash = currentCodeHash(changedAccounts[i]);
+                ValueHash256? codeHash = null;
+                bool codeHashRead = false;
                 foreach ((ValueHash256 hash, ValueHash256? judgedCodeHash) in dependents)
                 {
+                    if (judgedCodeHash is not null && !codeHashRead)
+                    {
+                        codeHash = currentCodeHash(changedAccounts[i]);
+                        codeHashRead = true;
+                    }
+
                     if (judgedCodeHash is null || judgedCodeHash != codeHash) into.Add(hash);
                 }
             }

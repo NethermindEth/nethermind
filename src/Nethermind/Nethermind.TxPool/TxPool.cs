@@ -1757,6 +1757,9 @@ namespace Nethermind.TxPool
                     return false;
                 case FrameTxPayerOutcome.Resolved:
                     payer = resolution.Payer;
+                    mempoolTx.SenderDelegate = null;
+                    mempoolTx.PayerIsCodelessSponsor = false;
+                    mempoolTx.ReadsPrecompileCodeHash = false;
                     break;
                 default:
                     if (_frameTxPrefixSimulator is null) return true;
