@@ -7,6 +7,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
+using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Eez.Execution.Stateless;
 using NUnit.Framework;
 
@@ -20,6 +21,8 @@ public class RollupXCheckpointPlanTests
     [TestCase("NU", 0, new[] { -1, 1 }, TestName = "Create_OutboundPair_CheckpointsAfterUser")]
     [TestCase("UUNUN", 2, new[] { 1, 3, 4 }, TestName = "Create_OrdinaryThenEffects_PreservesPrefixAndEffectOrder")]
     [TestCase("UNNN", 1, new[] { 0, 1, 2, 3 }, TestName = "Create_ConsecutiveInbound_CheckpointsEveryEffect")]
+    [TestCase("HNNN", 1, new[] { 0, 1, 2, 3 }, TestName = "Create_HistoryThenInbound_ExcludesHistoryFromEffects")]
+    [TestCase("HNUN", 1, new[] { 0, 2, 3 }, TestName = "Create_HistoryThenMixedEffects_KeepsPhysicalCheckpointPositions")]
     public void Create_ExecutedTransactionLayout_SelectsIndependentBoundaries(string layout, int ordinary, int[] expected)
     {
         RollupXCheckpointPlan plan = RollupXCheckpointPlan.Create(Terminal(layout));
@@ -88,8 +91,11 @@ public class RollupXCheckpointPlanTests
         Assert.That(failure.Failure, Is.EqualTo(EezSettlementFailure.InternalInvariant), "a terminal hash cannot authorize an unvalidated transaction suffix");
     }
 
-    private static Block Terminal(string layout) => Build.A.Block.WithTransactions(layout.Select(static type => type == 'N'
-        ? new Transaction
+    private static Block Terminal(string layout) => new(Build.A.BlockHeader.TestObject, layout.Select(static type => type switch
+    {
+        'H' => new NativeHistoryTransaction(NativeHistoryEnvelope.CreateBlocks(1, [new(1, TestItem.KeccakA.ValueHash256)])),
+        'U' => Build.A.Transaction.TestObject,
+        'N' => new Transaction
         {
             Type = EezConstants.NativeSystemTxType,
             ChainId = 1,
@@ -97,8 +103,9 @@ public class RollupXCheckpointPlanTests
             SenderAddress = Address.SystemUser,
             GasLimit = EezChainRules.SystemTxGasCap,
             ExtensionData = TestItem.KeccakA,
-        }
-        : Build.A.Transaction.TestObject).ToArray()).TestObject;
+        },
+        _ => throw new System.ArgumentOutOfRangeException(nameof(type))
+    }), []);
 
     private static EezTransactionCheckpoint[] Checkpoints() =>
     [
