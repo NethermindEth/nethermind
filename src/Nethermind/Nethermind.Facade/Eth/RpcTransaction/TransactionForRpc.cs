@@ -390,8 +390,9 @@ public abstract class TransactionForRpc
             }
 
             // As in geth, the fields pick the class for the Ethereum types up to set-code, so an explicit type never
-            // drops a field or adds a requirement, and an unknown type is ignored. A registered type above set-code,
-            // such as a chain extension, still picks its class, since its fields don't identify it.
+            // drops a field or adds a requirement, and an unknown type is ignored. A registered type above set-code
+            // with no discriminator field, such as a chain extension, still picks its class, since its fields don't
+            // identify it. One with a discriminator field, such as the frame transaction, is picked by its fields.
             int index = -1;
             if (setType > TxType.SetCode)
             {
@@ -399,7 +400,7 @@ public abstract class TransactionForRpc
                 {
                     if (registry.Types[i].TxType == setType)
                     {
-                        index = i;
+                        if (registry.Types[i].DiscriminatorProperties.Length == 0) index = i;
                         break;
                     }
                 }

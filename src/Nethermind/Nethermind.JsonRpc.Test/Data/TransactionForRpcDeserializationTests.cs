@@ -150,6 +150,7 @@ public class TransactionForRpcDeserializationTests
             yield return Make(TxType.EIP1559, """{"type":"0x2"}""");
             yield return Make(TxType.EIP1559, """{"type":"0x3"}""");
             yield return Make(TxType.EIP1559, """{"type":"0x4"}""");
+            yield return Make(TxType.EIP1559, """{"type":"0x6"}""");
             yield return Make(TxType.EIP1559, """{"type":"0x7f"}""");
 
             string largeInput = "0x" + new string('a', 64 * 1024);

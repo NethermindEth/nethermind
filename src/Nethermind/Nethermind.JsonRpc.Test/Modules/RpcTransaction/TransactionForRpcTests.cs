@@ -289,7 +289,7 @@ public class TransactionForRpcTests
     [TestCase("""{"type":"0x4","blobVersionedHashes":[]}""", typeof(BlobTransactionForRpc))]
     [TestCase("""{"maxFeePerGas":"0x2","blobs":[]}""", typeof(BlobTransactionForRpc))]
     [TestCase("""{"type":"0x3","authorizationList":[]}""", typeof(SetCodeTransactionForRpc))]
-    [TestCase("""{"type":"0x6","blobVersionedHashes":[]}""", typeof(FrameTransactionForRpc))]
+    [TestCase("""{"type":"0x6","blobVersionedHashes":[]}""", typeof(BlobTransactionForRpc))]
     [TestCase("""{"frames":[],"blobVersionedHashes":[]}""", typeof(FrameTransactionForRpc))]
     public void Deserializes_polymorphically_when_declared_as_SignableTransactionForRpc(string json, Type expectedType)
     {
