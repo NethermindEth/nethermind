@@ -9,7 +9,7 @@ namespace Nethermind.BeaconChain.Api.Common;
 /// <summary>
 /// Beacon-api validator status classification (ethereum/beacon-APIs
 /// <c>get_validator_status</c>): pending/active/exited/withdrawal, each with the sub-state the spec
-/// derives from the validator record and the epoch asked about.
+/// derives from the validator record, its balance and the epoch asked about.
 /// </summary>
 internal static class ValidatorStatus
 {
@@ -18,7 +18,7 @@ internal static class ValidatorStatus
         or "exited_unslashed" or "exited_slashed" or "withdrawal_possible" or "withdrawal_done"
         or "active" or "pending" or "exited" or "withdrawal";
 
-    public static string Classify(Validator validator, ulong epoch)
+    public static string Classify(Validator validator, ulong balance, ulong epoch)
     {
         if (validator.ActivationEpoch > epoch)
         {
@@ -38,7 +38,7 @@ internal static class ValidatorStatus
             return validator.Slashed ? "exited_slashed" : "exited_unslashed";
         }
 
-        return validator.EffectiveBalance != 0 ? "withdrawal_possible" : "withdrawal_done";
+        return balance != 0 ? "withdrawal_possible" : "withdrawal_done";
     }
 
     /// <summary>Matches a beacon-api <c>status</c> query value, which may name a specific status or one of the broad groups ("pending"/"active"/"exited"/"withdrawal").</summary>

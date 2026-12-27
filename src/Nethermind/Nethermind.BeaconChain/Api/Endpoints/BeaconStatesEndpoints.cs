@@ -340,7 +340,7 @@ internal sealed class BeaconStatesEndpoints(BeaconChainSpec spec, BeaconChainSto
             {
                 int i = selectedIndices is null ? position : selectedIndices[position];
 
-                string status = ValidatorStatus.Classify(validators[i], epoch);
+                string status = ValidatorStatus.Classify(validators[i], balances[i], epoch);
                 if (statusFilters.Count > 0 && !MatchesAny(status, statusFilters)) continue;
 
                 yield return ToValidatorEntry(i, validators[i], balances[i], status);
@@ -367,7 +367,7 @@ internal sealed class BeaconStatesEndpoints(BeaconChainSpec spec, BeaconChainSto
 
                 ulong stateEpoch = spec.GetEpoch(resolved.State.Slot);
                 return StateEnvelope(resolved,
-                    ToValidatorEntry((int)numericIndex, item, balance, ValidatorStatus.Classify(item, stateEpoch)));
+                    ToValidatorEntry((int)numericIndex, item, balance, ValidatorStatus.Classify(item, balance, stateEpoch)));
             }
         }
 
@@ -394,7 +394,8 @@ internal sealed class BeaconStatesEndpoints(BeaconChainSpec spec, BeaconChainSto
 
         ulong epoch = spec.GetEpoch(state.Slot);
         Validator validator = state.Validators![index];
-        ValidatorEntryDto entry = ToValidatorEntry(index, validator, state.Balances![index], ValidatorStatus.Classify(validator, epoch));
+        ulong validatorBalance = state.Balances![index];
+        ValidatorEntryDto entry = ToValidatorEntry(index, validator, validatorBalance, ValidatorStatus.Classify(validator, validatorBalance, epoch));
 
         return StateEnvelope(resolved, entry);
     }
