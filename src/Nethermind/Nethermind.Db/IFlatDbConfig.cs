@@ -130,6 +130,9 @@ public interface IFlatDbConfig : IConfig
     [ConfigItem(Description = "Experimental. With ConvertTrieLayout, rewrite the flat storage keys of an existing `Flat` layout DB from the split address hash to the full address hash at startup, so the conversion also deletes the storage leaves. Needs HistoryEnabled off. A node stopped during the rewrite refuses to start; the DB then needs a resync.", DefaultValue = "false", HiddenFromDocs = true)]
     bool ConvertStorageKeys { get; set; }
 
+    [ConfigItem(Description = "Experimental. Store the storage trie nodes of a `Flat` layout DB that elides storage leaves in the flat Storage column, each just before the slots it covers. With ConvertTrieLayout, an existing DB moves its storage nodes at startup.", DefaultValue = "false", HiddenFromDocs = true)]
+    bool ColocateStorageNodes { get; set; }
+
     [ConfigItem(Description = "Max in flight compact job", DefaultValue = "32")]
     int MaxInFlightCompactJob { get; set; }
 

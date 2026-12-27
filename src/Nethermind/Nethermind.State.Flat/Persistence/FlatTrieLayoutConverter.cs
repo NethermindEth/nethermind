@@ -35,7 +35,9 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
         && from.FullAddressStorageKeys == to.FullAddressStorageKeys
         && (to.FullAddressStorageKeys || !to.ElideStorageLeaves)
         && (to.ElideStorageLeaves || !from.ElideStorageLeaves)
-        && (to.ElideStateLeaves || !from.ElideStateLeaves);
+        && (to.ElideStateLeaves || !from.ElideStateLeaves)
+        && (to.ColocatedStorageNodes || !from.ColocatedStorageNodes)
+        && (to.ElideStorageLeaves || !to.ColocatedStorageNodes);
 
     /// <summary>Rewrites the trie columns to <paramref name="to"/>, compacts the columns it changed, and records <paramref name="to"/>.</summary>
     /// <remarks>
@@ -71,6 +73,12 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
         if (to.ElideStateLeaves && !from.ElideStateLeaves)
         {
             Run("state leaves", StubStateLeaves, cancellationToken, FlatDbColumns.StateTopNodes, FlatDbColumns.StateNodes, FlatDbColumns.FallbackNodes);
+        }
+
+        if (to.ColocatedStorageNodes && !from.ColocatedStorageNodes)
+        {
+            Run("storage nodes moved to the storage column", MoveStorageNodes, cancellationToken,
+                FlatDbColumns.StorageNodes, FlatDbColumns.FallbackNodes, FlatDbColumns.Storage);
         }
 
         BasePersistence.WriteTrieLayoutConversion(metadata, null);
@@ -127,6 +135,71 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
 
             ReadOnlySpan<byte> rlp = view.CurrentValue;
             if (counts.Record(rlp.Length, LeafRlp.IsRebuildableStorageLeaf(rlp))) writer.Delete(key);
+        }
+
+        return counts;
+    }
+
+    /// <remarks>Copies first and removes after, so a stopped pass leaves every node in its old column for the next start to copy again.</remarks>
+    private Counts MoveStorageNodes(CancellationToken cancellationToken)
+    {
+        IDb storageNodes = db.GetColumnDb(FlatDbColumns.StorageNodes);
+        IDb fallbackNodes = db.GetColumnDb(FlatDbColumns.FallbackNodes);
+        IDb storage = db.GetColumnDb(FlatDbColumns.Storage);
+        Counts total = new();
+        Lock totalLock = new();
+        Parallel.For(0, 256, new ParallelOptions { CancellationToken = cancellationToken },
+            first =>
+            {
+                Counts counts = CopyStorageNodes(storageNodes, storage, [(byte)first], UpperBoundOfFirstByte((byte)first), BaseTriePersistence.ShortenedStorageNodesKeyLength,
+                    static (key, address) =>
+                    {
+                        key[..BasePersistence.StoragePrefixPortion].CopyTo(address);
+                        key[(BasePersistence.StoragePrefixPortion + BaseTriePersistence.ShortenedPathLength)..].CopyTo(address[BasePersistence.StoragePrefixPortion..]);
+                        return TreePath.DecodeWith8Byte(key.Slice(BasePersistence.StoragePrefixPortion, BaseTriePersistence.ShortenedPathLength));
+                    }, cancellationToken);
+                lock (totalLock) total.Add(counts);
+            });
+        total.Add(CopyStorageNodes(fallbackNodes, storage, [BaseTriePersistence.StorageFallbackPrefix], [BaseTriePersistence.StorageFallbackPrefix + 1], BaseTriePersistence.FullStorageNodesKeyLength,
+            static (key, address) =>
+            {
+                const int pathOffset = 1 + BasePersistence.StoragePrefixPortion;
+                key.Slice(1, BasePersistence.StoragePrefixPortion).CopyTo(address);
+                key[(pathOffset + 32 + 1)..].CopyTo(address[BasePersistence.StoragePrefixPortion..]);
+                return new TreePath(new ValueHash256(key.Slice(pathOffset, 32)), key[pathOffset + 32]);
+            }, cancellationToken));
+
+        storage.FlushOrThrow();
+        RemoveRange(storageNodes, [], AboveEveryKey);
+        RemoveRange(fallbackNodes, [BaseTriePersistence.StorageFallbackPrefix], [BaseTriePersistence.StorageFallbackPrefix + 1]);
+        return total;
+    }
+
+    private static void RemoveRange(IDb nodes, byte[] firstKey, byte[] upperKey)
+    {
+        if (nodes is not IRangeRemovableKeyValueStore removable) throw new InvalidOperationException("The trie column cannot remove a key range.");
+        removable.RemoveRange(firstKey, upperKey);
+    }
+
+    private delegate TreePath DecodeStorageNodeKey(ReadOnlySpan<byte> key, Span<byte> address);
+
+    private static Counts CopyStorageNodes(IDb nodes, IDb storage, byte[] firstKey, byte[] upperKey, int keyLength, DecodeStorageNodeKey decode, CancellationToken cancellationToken)
+    {
+        Counts counts = new();
+        Span<byte> address = stackalloc byte[BaseFlatPersistence.AccountKeyLength];
+        Span<byte> newKey = stackalloc byte[BaseTriePersistence.ColocatedStorageNodeKeyLength];
+        using BatchWriter writer = new(storage);
+        using ISortedView view = ((ISortedKeyValueStore)nodes).GetViewBetween(firstKey, upperKey);
+        while (view.MoveNext())
+        {
+            ReadOnlySpan<byte> key = view.CurrentKey;
+            if (key.Length != keyLength) throw new InvalidOperationException($"Unexpected trie key length {key.Length}, expected {keyLength}.");
+            if ((counts.Nodes & 0xFFFF) == 0) cancellationToken.ThrowIfCancellationRequested();
+
+            ReadOnlySpan<byte> rlp = view.CurrentValue;
+            counts.Record(rlp.Length, true);
+            TreePath path = decode(key, address);
+            writer.Put(BaseTriePersistence.EncodeColocatedStorageNodeKey(newKey, address, path), rlp);
         }
 
         return counts;

@@ -81,6 +81,7 @@ public static class BaseTriePersistence
     private const int StoragePrefixPortion = BasePersistence.StoragePrefixPortion;
     internal const int ShortenedStorageNodesKeyLength = StoragePrefixPortion + ShortenedPathLength + (StorageHashPrefixLength - StoragePrefixPortion);
     internal const int FullStorageNodesKeyLength = 1 + StorageHashPrefixLength + FullPathLength + PathLengthLength;
+    internal const int ColocatedStorageNodeKeyLength = StorageHashPrefixLength + FullPathLength + PathLengthLength;
 
     /// <summary>The trie column a node key of <paramref name="keyLength"/> bytes belongs to; the column key layouts have distinct lengths.</summary>
     internal static FlatDbColumns ColumnOfNodeKey(int keyLength) => keyLength switch
@@ -124,6 +125,16 @@ public static class BaseTriePersistence
         return buffer[..ShortenedStorageNodesKeyLength];
     }
 
+    /// <summary>A storage node key in the flat Storage column: the zero-padded path sorts the node just before the slots it covers.</summary>
+    internal static ReadOnlySpan<byte> EncodeColocatedStorageNodeKey(Span<byte> buffer, scoped ReadOnlySpan<byte> address, in TreePath path)
+    {
+        // Looks like this <20-byte-address><32-byte-path><1-byte-length>
+        address[..StorageHashPrefixLength].CopyTo(buffer);
+        path.Path.Bytes.CopyTo(buffer[StorageHashPrefixLength..]);
+        buffer[StorageHashPrefixLength + FullPathLength] = (byte)path.Length;
+        return buffer[..ColocatedStorageNodeKeyLength];
+    }
+
     private static ReadOnlySpan<byte> EncodeFullStorageNodeKey(Span<byte> buffer, in ValueHash256 address, in TreePath path)
     {
         // Looks like this <1-constant><4-byte-address-prefix><32-byte-path><1-byte-length><16-byte-remaining-address>
@@ -151,12 +162,22 @@ public static class BaseTriePersistence
         WriteFlags flags,
         bool elideStorageLeaves = false,
         bool elideStateLeaves = false,
-        bool nodesOutsideSnapshot = false
+        bool nodesOutsideSnapshot = false,
+        bool colocatedStorageNodes = false
     ) : BasePersistence.ITrieWriteBatch
     {
         [SkipLocalsInit]
         public void SelfDestruct(in ValueHash256 accountPath)
         {
+            if (colocatedStorageNodes)
+            {
+                Span<byte> first = stackalloc byte[StorageHashPrefixLength];
+                Span<byte> last = stackalloc byte[ColocatedStorageNodeKeyLength + 1];
+                BasePersistence.CreateStorageRange(accountPath.Bytes, first, last, StorageHashPrefixLength);
+                BasePersistence.DeleteMatchingKeys(storageNodesSnap, storageNodes, first, last, ColocatedStorageNodeKeyLength, flags);
+                return;
+            }
+
             ReadOnlySpan<byte> addressSuffix = accountPath.Bytes[StoragePrefixPortion..StorageHashPrefixLength];
 
             Span<byte> firstKey = stackalloc byte[1 + StoragePrefixPortion];
@@ -186,6 +207,15 @@ public static class BaseTriePersistence
 
             Span<byte> firstKey = stackalloc byte[1 + StoragePrefixPortion];
             Span<byte> lastKey = stackalloc byte[FullStorageNodesKeyLength + 1];
+
+            if (colocatedStorageNodes)
+            {
+                lastKey.Fill(0xff);
+                toAccount.CopyTo(lastKey);
+                BasePersistence.DeleteKeysOfAccountRange(storageNodesSnap, storageNodes, fromAccount, lastKey[..(ColocatedStorageNodeKeyLength + 1)],
+                    ColocatedStorageNodeKeyLength, prefixOffset: 0, StorageHashPrefixLength, suffixOffset: StorageHashPrefixLength, fromAccount, toAccount, kept, flags);
+                return;
+            }
 
             // StorageNodes
             lastKey.Fill(0xff);
@@ -240,6 +270,12 @@ public static class BaseTriePersistence
                 return;
             }
 
+            if (colocatedStorageNodes)
+            {
+                storageNodes.PutSpan(EncodeColocatedStorageNodeKey(stackalloc byte[ColocatedStorageNodeKeyLength], address.Bytes, path), rlp, flags);
+                return;
+            }
+
             switch (path.Length)
             {
                 case <= ShortenedPathThreshold:
@@ -254,7 +290,12 @@ public static class BaseTriePersistence
         [SkipLocalsInit]
         private void DeleteStorageTrieNodeIfStored(in ValueHash256 address, in TreePath path)
         {
-            if (path.Length <= ShortenedPathThreshold)
+            if (colocatedStorageNodes)
+            {
+                ReadOnlySpan<byte> key = EncodeColocatedStorageNodeKey(stackalloc byte[ColocatedStorageNodeKeyLength], address.Bytes, path);
+                if (nodesOutsideSnapshot || storageNodesSnap.KeyExists(key)) storageNodes.Set(key, null, flags);
+            }
+            else if (path.Length <= ShortenedPathThreshold)
             {
                 ReadOnlySpan<byte> key = EncodeShortenedStorageNodeKey(stackalloc byte[ShortenedStorageNodesKeyLength], address, path);
                 if (nodesOutsideSnapshot || storageNodesSnap.KeyExists(key)) storageNodes.Set(key, null, flags);
@@ -288,6 +329,12 @@ public static class BaseTriePersistence
         [SkipLocalsInit]
         public void DeleteStorageTrieNode(in ValueHash256 address, in TreePath path)
         {
+            if (colocatedStorageNodes)
+            {
+                storageNodes.Set(EncodeColocatedStorageNodeKey(stackalloc byte[ColocatedStorageNodeKeyLength], address.Bytes, path), null, flags);
+                return;
+            }
+
             switch (path.Length)
             {
                 case <= ShortenedPathThreshold:
@@ -358,6 +405,17 @@ public static class BaseTriePersistence
 
             Span<byte> firstKeyBuf = stackalloc byte[FullStorageNodesKeyLength];
             Span<byte> lastKeyBuf = stackalloc byte[FullStorageNodesKeyLength + 1];
+
+            if (colocatedStorageNodes)
+            {
+                EncodeColocatedStorageNodeKey(firstKeyBuf, addressHash.Bytes, new TreePath(from, 0));
+                EncodeColocatedStorageNodeKey(lastKeyBuf, addressHash.Bytes, new TreePath(to, 2 * FullPathLength));
+                lastKeyBuf[ColocatedStorageNodeKeyLength] = 0;
+                return DeleteContainedKeys(storageNodesSnap, delete ? storageNodes : null,
+                    firstKeyBuf[..ColocatedStorageNodeKeyLength], lastKeyBuf[..(ColocatedStorageNodeKeyLength + 1)],
+                    ColocatedStorageNodeKeyLength, pathOffset: StorageHashPrefixLength, pathBytes: FullPathLength, packedLength: false,
+                    from, to, flags, beforeDelete: beforeDelete);
+            }
 
             EncodeShortenedStorageNodeKey(firstKeyBuf[..ShortenedStorageNodesKeyLength], addressHash, new TreePath(from, 0));
             EncodeShortenedStorageNodeKey(lastKeyBuf[..ShortenedStorageNodesKeyLength], addressHash, new TreePath(to, ShortenedPathThreshold));
@@ -443,7 +501,8 @@ public static class BaseTriePersistence
         IReadOnlyKeyValueStore stateTopNodes,
         IReadOnlyKeyValueStore stateNodes,
         IReadOnlyKeyValueStore storageNodes,
-        IReadOnlyKeyValueStore fallbackNodes
+        IReadOnlyKeyValueStore fallbackNodes,
+        bool colocatedStorageNodes = false
     ) : BasePersistence.ITrieReader
     {
         public bool TryLoadStateRlp<TArg>(in TreePath path, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
@@ -455,7 +514,9 @@ public static class BaseTriePersistence
             };
 
         public bool TryLoadStorageRlp<TArg>(in ValueHash256 address, in TreePath path, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
-            path.Length <= ShortenedPathThreshold
+            colocatedStorageNodes
+                ? storageNodes.TryGet(EncodeColocatedStorageNodeKey(stackalloc byte[ColocatedStorageNodeKeyLength], address.Bytes, in path), flags, action, arg)
+                : path.Length <= ShortenedPathThreshold
                 ? storageNodes.TryGet(EncodeShortenedStorageNodeKey(stackalloc byte[ShortenedStorageNodesKeyLength], address, in path), flags, action, arg)
                 : fallbackNodes.TryGet(EncodeFullStorageNodeKey(stackalloc byte[FullStorageNodesKeyLength], address, in path), flags, action, arg);
     }

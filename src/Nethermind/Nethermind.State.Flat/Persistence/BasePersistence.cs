@@ -514,7 +514,7 @@ public static class BasePersistence
         while (view.MoveNext())
         {
             ReadOnlySpan<byte> key = view.CurrentKey;
-            if (key.Length < suffixOffset + expectedSuffix.Length || !Bytes.AreEqual(key[suffixOffset..], expectedSuffix)) continue;
+            if (key.Length != suffixOffset + expectedSuffix.Length || !Bytes.AreEqual(key[suffixOffset..], expectedSuffix)) continue;
 
             found = true;
             if (batch is null) break;

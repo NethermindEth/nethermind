@@ -22,6 +22,7 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
     private const byte StorageLeavesFlag = 1;
     private const byte StateLeavesFlag = 2;
     private const byte FullAddressStorageKeysFlag = 4;
+    private const byte ColocatedStorageNodesFlag = 8;
 
     /// <summary>Flat storage keys start with the whole 20-byte address hash, not with its first 4 bytes.</summary>
     /// <remarks>
@@ -32,6 +33,10 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
     /// </remarks>
     public bool FullAddressStorageKeys { get; init; } = ElideStorageLeaves;
 
+    /// <summary>Storage trie nodes are stored in the flat Storage column, each just before the slots it covers.</summary>
+    /// <remarks>An elided storage leaf is then rebuilt from the data block that holds its parent, not from another column.</remarks>
+    public bool ColocatedStorageNodes { get; init; }
+
     /// <summary>Every trie node is stored, as by a DB created before the layout was configurable.</summary>
     public static readonly FlatTrieLayout Full = new(false, false);
 
@@ -40,7 +45,8 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
     public static FlatTrieLayout FromConfig(IFlatDbConfig config)
     {
         bool elide = config.ElideTrieLeaves ?? true;
-        return new(elide && !config.HistoryEnabled, elide);
+        bool elideStorage = elide && !config.HistoryEnabled;
+        return new(elideStorage, elide) { ColocatedStorageNodes = elideStorage && config.ColocateStorageNodes };
     }
 
     /// <summary>Decides the layout of the flat DB: the recorded one, else the configured one for a new DB, which is then recorded.</summary>
@@ -102,7 +108,11 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
             existing = new FlatStorageKeyConverter(db, logManager).Convert(existing, cancellationToken);
 
         FlatTrieLayout target = existing is null ? configured
-            : new(configured.ElideStorageLeaves && existing.FullAddressStorageKeys, configured.ElideStateLeaves) { FullAddressStorageKeys = existing.FullAddressStorageKeys };
+            : new(configured.ElideStorageLeaves && existing.FullAddressStorageKeys, configured.ElideStateLeaves)
+            {
+                FullAddressStorageKeys = existing.FullAddressStorageKeys,
+                ColocatedStorageNodes = existing.ColocatedStorageNodes || (configured.ColocatedStorageNodes && existing.FullAddressStorageKeys),
+            };
         FlatTrieLayout layout;
         if (existing is null)
         {
@@ -134,6 +144,9 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
             logger.Info("Flat DB keeps its storage trie leaves, as it keys storage slots by a split address; a conversion stubs only its state leaves. " +
                 "Only a new flat DB elides storage leaves.");
 
+        if (layout.ColocatedStorageNodes && config.TrieNodeLogEnabled)
+            throw new InvalidConfigurationException($"Flat DB stores storage trie nodes in the storage column, which the trie node log does not cover. Set FlatDb.{nameof(IFlatDbConfig.TrieNodeLogEnabled)}=false.", -1);
+
         if (logger.IsInfo) logger.Info($"Flat DB trie layout: {layout}");
         FlatDbColumnSizes.Log(db, logger, "at startup");
         return layout;
@@ -152,19 +165,24 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
 
     /// <summary>Encodes the layout as its metadata record: a version, the layout flags and a byte kept zero for later layouts.</summary>
     internal byte[] Encode() =>
-        [EncodingVersion, (byte)((ElideStorageLeaves ? StorageLeavesFlag : 0) | (ElideStateLeaves ? StateLeavesFlag : 0) | (FullAddressStorageKeys ? FullAddressStorageKeysFlag : 0)), 0];
+        [EncodingVersion, (byte)((ElideStorageLeaves ? StorageLeavesFlag : 0) | (ElideStateLeaves ? StateLeavesFlag : 0) | (FullAddressStorageKeys ? FullAddressStorageKeysFlag : 0) | (ColocatedStorageNodes ? ColocatedStorageNodesFlag : 0)), 0];
 
     /// <exception cref="InvalidConfigurationException">
     /// The record is not one this version writes, such as one that elides storage leaves without <see cref="FullAddressStorageKeys"/>.
     /// </exception>
     internal static FlatTrieLayout Decode(ReadOnlySpan<byte> record) =>
         record is [EncodingVersion, var flags, 0]
-        && (flags & ~(StorageLeavesFlag | StateLeavesFlag | FullAddressStorageKeysFlag)) == 0
+        && (flags & ~(StorageLeavesFlag | StateLeavesFlag | FullAddressStorageKeysFlag | ColocatedStorageNodesFlag)) == 0
         && ((flags & StorageLeavesFlag) == 0 || (flags & FullAddressStorageKeysFlag) != 0)
-            ? new FlatTrieLayout((flags & StorageLeavesFlag) != 0, (flags & StateLeavesFlag) != 0) { FullAddressStorageKeys = (flags & FullAddressStorageKeysFlag) != 0 }
+        && ((flags & ColocatedStorageNodesFlag) == 0 || (flags & StorageLeavesFlag) != 0)
+            ? new FlatTrieLayout((flags & StorageLeavesFlag) != 0, (flags & StateLeavesFlag) != 0)
+            {
+                FullAddressStorageKeys = (flags & FullAddressStorageKeysFlag) != 0,
+                ColocatedStorageNodes = (flags & ColocatedStorageNodesFlag) != 0,
+            }
             : throw new InvalidConfigurationException(
                 $"Flat DB metadata contains an unrecognized trie layout '{Convert.ToHexString(record)}'. The DB may be corrupt or was written by a newer version.", -1);
 
     public override string ToString() =>
-        $"{nameof(ElideStorageLeaves)}={ElideStorageLeaves}, {nameof(ElideStateLeaves)}={ElideStateLeaves}, {nameof(FullAddressStorageKeys)}={FullAddressStorageKeys}";
+        $"{nameof(ElideStorageLeaves)}={ElideStorageLeaves}, {nameof(ElideStateLeaves)}={ElideStateLeaves}, {nameof(FullAddressStorageKeys)}={FullAddressStorageKeys}, {nameof(ColocatedStorageNodes)}={ColocatedStorageNodes}";
 }
