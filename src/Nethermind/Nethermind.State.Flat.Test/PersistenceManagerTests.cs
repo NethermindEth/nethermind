@@ -140,6 +140,35 @@ public class PersistenceManagerTests
     }
 
     [Test]
+    public void GetCurrentPersistedStateId_does_not_overwrite_the_state_of_a_persist_that_finished_meanwhile()
+    {
+        StateId persisted = CreateStateId(1, 1);
+        using Snapshot snapshot = CreateSnapshot(Block0, persisted);
+        _snapshotRepository.SetLastCommittedStateId(persisted);
+
+        bool persistDuringRead = true;
+        IPersistence.IPersistenceReader reader = Substitute.For<IPersistence.IPersistenceReader>();
+        reader.CurrentState.Returns(_ =>
+        {
+            if (persistDuringRead)
+            {
+                persistDuringRead = false;
+                _persistenceManager.FlushToPersistence(default);
+            }
+            return Block0;
+        });
+        _persistence.CreateReader().Returns(reader);
+
+        StateId duringPersist = _persistenceManager.GetCurrentPersistedStateId();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(duringPersist, Is.EqualTo(persisted));
+            Assert.That(_persistenceManager.GetCurrentPersistedStateId(), Is.EqualTo(persisted));
+        }
+    }
+
+    [Test]
     public void TryWriteOnPersistedState_writes_only_on_the_expected_state_and_never_waits_for_the_lock()
     {
         IPersistence.IPersistenceReader syncReader = Substitute.For<IPersistence.IPersistenceReader>();
