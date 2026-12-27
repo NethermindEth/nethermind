@@ -67,6 +67,7 @@ public class FlatDbConfig : IFlatDbConfig
     public bool ConvertTrieLayout { get; set; }
     public bool ConvertStorageKeys { get; set; }
     public bool ColocateStorageNodes { get; set; }
+    public bool ColocateStateNodes { get; set; }
     public ulong CompactSize { get; set; } = 32;
     public int MaxInFlightCompactJob { get; set; } = 32;
     public ulong MaxInMemorySnapshotBytes { get; set; } = 0;

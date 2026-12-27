@@ -17,6 +17,8 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
     private readonly PrefetchSampling _prefetchSampling = new();
     private readonly bool _fullAddressStorageKey = trieLayout?.FullAddressStorageKeys ?? false;
     private readonly bool _colocatedStorageNodes = trieLayout?.ColocatedStorageNodes ?? false;
+    private readonly bool _colocatedStateNodes = trieLayout?.ColocatedStateNodes ?? false;
+    private FlatDbColumns StateNodesColumn => _colocatedStateNodes ? FlatDbColumns.Account : FlatDbColumns.StateNodes;
     private FlatDbColumns StorageNodesColumn => _colocatedStorageNodes ? FlatDbColumns.Storage : FlatDbColumns.StorageNodes;
 
     private bool ElidesNodes => trieLayout is not null && trieLayout != FlatTrieLayout.Full;
@@ -42,10 +44,11 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
         {
             BaseTriePersistence.Reader trieReader = new(
                 view.GetColumn(FlatDbColumns.StateTopNodes),
-                view.GetColumn(FlatDbColumns.StateNodes),
+                view.GetColumn(StateNodesColumn),
                 view.GetColumn(StorageNodesColumn),
                 view.GetColumn(FlatDbColumns.FallbackNodes),
-                _colocatedStorageNodes
+                _colocatedStorageNodes,
+                _colocatedStateNodes
             );
 
             StateId currentState = BasePersistence.ReadCurrentState(view.Snapshot.GetColumn(FlatDbColumns.Metadata));
@@ -122,7 +125,9 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
             IWriteBatch accountBatch = _adjuster.Wrap(batch, FlatDbColumns.Account, flags);
             IWriteBatch storageBatch = _adjuster.Wrap(batch, FlatDbColumns.Storage, flags);
             IWriteBatch stateTopNodesBatch = logBatch.Wrap(FlatDbColumns.StateTopNodes, _adjuster.Wrap(batch, FlatDbColumns.StateTopNodes, flags));
-            IWriteBatch stateNodesBatch = logBatch.Wrap(FlatDbColumns.StateNodes, _adjuster.Wrap(batch, FlatDbColumns.StateNodes, flags));
+            IWriteBatch stateNodesBatch = _colocatedStateNodes
+                ? accountBatch
+                : logBatch.Wrap(FlatDbColumns.StateNodes, _adjuster.Wrap(batch, FlatDbColumns.StateNodes, flags));
             // The trie node log covers only the trie columns, so colocated storage nodes need it off, as conversion does.
             IWriteBatch storageNodesBatch = _colocatedStorageNodes
                 ? storageBatch
@@ -131,7 +136,7 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
 
             BaseTriePersistence.WriteBatch trieWriteBatch = new(
                 (ISortedKeyValueStore)dbSnap.GetColumn(FlatDbColumns.StateTopNodes),
-                (ISortedKeyValueStore)dbSnap.GetColumn(FlatDbColumns.StateNodes),
+                (ISortedKeyValueStore)dbSnap.GetColumn(StateNodesColumn),
                 (ISortedKeyValueStore)dbSnap.GetColumn(StorageNodesColumn),
                 (ISortedKeyValueStore)dbSnap.GetColumn(FlatDbColumns.FallbackNodes),
                 stateTopNodesBatch,
@@ -142,7 +147,8 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
                 activeLayout?.ElideStorageLeaves == true,
                 activeLayout?.ElideStateLeaves == true,
                 nodesOutsideSnapshot: from == StateId.Sync || to == StateId.Sync || trieNodeLog is not NullTrieNodeLog,
-                colocatedStorageNodes: _colocatedStorageNodes);
+                colocatedStorageNodes: _colocatedStorageNodes,
+                colocatedStateNodes: _colocatedStateNodes);
 
             StateId fromCopy = from;
             StateId toCopy = to;

@@ -133,6 +133,9 @@ public interface IFlatDbConfig : IConfig
     [ConfigItem(Description = "Experimental. Store the storage trie nodes of a `Flat` layout DB that elides storage leaves in the flat Storage column, each just before the slots it covers. With ConvertTrieLayout, an existing DB moves its storage nodes at startup.", DefaultValue = "false", HiddenFromDocs = true)]
     bool ColocateStorageNodes { get; set; }
 
+    [ConfigItem(Description = "Experimental. Store the state trie nodes below the top levels of a `Flat` layout DB in the flat Account column, each just before the accounts it covers. With ConvertTrieLayout, an existing DB moves its state nodes at startup.", DefaultValue = "false", HiddenFromDocs = true)]
+    bool ColocateStateNodes { get; set; }
+
     [ConfigItem(Description = "Max in flight compact job", DefaultValue = "32")]
     int MaxInFlightCompactJob { get; set; }
 

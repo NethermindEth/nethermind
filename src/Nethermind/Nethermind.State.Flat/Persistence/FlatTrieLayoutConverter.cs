@@ -37,7 +37,8 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
         && (to.ElideStorageLeaves || !from.ElideStorageLeaves)
         && (to.ElideStateLeaves || !from.ElideStateLeaves)
         && (to.ColocatedStorageNodes || !from.ColocatedStorageNodes)
-        && (to.ElideStorageLeaves || !to.ColocatedStorageNodes);
+        && (to.ElideStorageLeaves || !to.ColocatedStorageNodes)
+        && (to.ColocatedStateNodes || !from.ColocatedStateNodes);
 
     /// <summary>Rewrites the trie columns to <paramref name="to"/>, compacts the columns it changed, and records <paramref name="to"/>.</summary>
     /// <remarks>
@@ -79,6 +80,12 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
         {
             Run("storage nodes moved to the storage column", MoveStorageNodes, cancellationToken,
                 FlatDbColumns.StorageNodes, FlatDbColumns.FallbackNodes, FlatDbColumns.Storage);
+        }
+
+        if (to.ColocatedStateNodes && !from.ColocatedStateNodes)
+        {
+            Run("state nodes moved to the account column", MoveStateNodes, cancellationToken,
+                FlatDbColumns.StateNodes, FlatDbColumns.FallbackNodes, FlatDbColumns.Account);
         }
 
         BasePersistence.WriteTrieLayoutConversion(metadata, null);
@@ -173,6 +180,52 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
         RemoveRange(storageNodes, [], AboveEveryKey);
         RemoveRange(fallbackNodes, [BaseTriePersistence.StorageFallbackPrefix], [BaseTriePersistence.StorageFallbackPrefix + 1]);
         return total;
+    }
+
+    /// <remarks>Copies first and removes after, so a stopped pass leaves every node in its old column for the next start to copy again.</remarks>
+    private Counts MoveStateNodes(CancellationToken cancellationToken)
+    {
+        IDb stateNodes = db.GetColumnDb(FlatDbColumns.StateNodes);
+        IDb fallbackNodes = db.GetColumnDb(FlatDbColumns.FallbackNodes);
+        IDb accounts = db.GetColumnDb(FlatDbColumns.Account);
+        Counts total = new();
+        Lock totalLock = new();
+        Parallel.For(0, 256, new ParallelOptions { CancellationToken = cancellationToken },
+            first =>
+            {
+                Counts counts = CopyStateNodes(stateNodes, accounts, [(byte)first], UpperBoundOfFirstByte((byte)first), BaseTriePersistence.ShortenedPathLength,
+                    static key => TreePath.DecodeWith8Byte(key), cancellationToken);
+                lock (totalLock) total.Add(counts);
+            });
+        total.Add(CopyStateNodes(fallbackNodes, accounts, [BaseTriePersistence.StateFallbackPrefix], [BaseTriePersistence.StateFallbackPrefix + 1], BaseTriePersistence.FullStateNodesKeyLength,
+            static key => new TreePath(new ValueHash256(key.Slice(1, 32)), key[1 + 32]), cancellationToken));
+
+        accounts.FlushOrThrow();
+        RemoveRange(stateNodes, [], AboveEveryKey);
+        RemoveRange(fallbackNodes, [BaseTriePersistence.StateFallbackPrefix], [BaseTriePersistence.StateFallbackPrefix + 1]);
+        return total;
+    }
+
+    private delegate TreePath DecodeStateNodeKey(ReadOnlySpan<byte> key);
+
+    private static Counts CopyStateNodes(IDb nodes, IDb accounts, byte[] firstKey, byte[] upperKey, int keyLength, DecodeStateNodeKey decode, CancellationToken cancellationToken)
+    {
+        Counts counts = new();
+        Span<byte> newKey = stackalloc byte[BaseTriePersistence.ColocatedStateNodeKeyLength];
+        using BatchWriter writer = new(accounts);
+        using ISortedView view = ((ISortedKeyValueStore)nodes).GetViewBetween(firstKey, upperKey);
+        while (view.MoveNext())
+        {
+            ReadOnlySpan<byte> key = view.CurrentKey;
+            if (key.Length != keyLength) throw new InvalidOperationException($"Unexpected trie key length {key.Length}, expected {keyLength}.");
+            if ((counts.Nodes & 0xFFFF) == 0) cancellationToken.ThrowIfCancellationRequested();
+
+            ReadOnlySpan<byte> rlp = view.CurrentValue;
+            counts.Record(rlp.Length, true);
+            writer.Put(BaseTriePersistence.EncodeColocatedStateNodeKey(newKey, decode(key)), rlp);
+        }
+
+        return counts;
     }
 
     private static void RemoveRange(IDb nodes, byte[] firstKey, byte[] upperKey)
