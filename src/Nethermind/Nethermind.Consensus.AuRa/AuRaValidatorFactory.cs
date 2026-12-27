@@ -7,7 +7,6 @@ using Nethermind.Blockchain.Receipts;
 using Nethermind.Consensus.AuRa.Contracts;
 using Nethermind.Consensus.AuRa.Validators;
 using Nethermind.Core;
-using Nethermind.Core.Specs;
 using Nethermind.Logging;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.JsonRpc.Modules.Eth.GasPrice;
@@ -30,7 +29,6 @@ namespace Nethermind.Consensus.AuRa
         IBlocksConfig blocksConfig,
         ILogManager logManager,
         ISigner signer,
-        ISpecProvider specProvider,
         IGasPriceOracle gasPriceOracle,
         ReportingContractBasedValidator.Cache reportingValidatorCache,
         ulong posdaoTransition, bool forSealing = false) : IAuRaValidatorFactory
@@ -47,13 +45,12 @@ namespace Nethermind.Consensus.AuRa
         private readonly IBlocksConfig _blocksConfig = blocksConfig;
         private readonly ILogManager _logManager = logManager;
         private readonly ISigner _signer = signer;
-        private readonly ISpecProvider _specProvider = specProvider;
         private readonly IGasPriceOracle _gasPriceOracle = gasPriceOracle;
         private readonly ReportingContractBasedValidator.Cache _reportingValidatorCache = reportingValidatorCache;
         private readonly ulong _posdaoTransition = posdaoTransition;
         private readonly bool _forSealing = forSealing;
 
-        public IAuRaValidator CreateValidatorProcessor(AuRaParameters.Validator validator, BlockHeader parentHeader = null, ulong? startBlock = null)
+        public IAuRaValidator CreateValidatorProcessor(AuRaParameters.Validator validator, BlockHeader? parentHeader = null, ulong? startBlock = null)
         {
             IValidatorContract GetValidatorContract() => new ValidatorContract(_transactionProcessor, validator.GetContractAddress(), _stateProvider, _readOnlyTxProcessorSource, _signer);
             IReportingValidatorContract GetReportingValidatorContract() => new ReportingValidatorContract(validator.GetContractAddress(), _signer);
@@ -96,9 +93,7 @@ namespace Nethermind.Consensus.AuRa
                         _txSender,
                         _txPool,
                         _blocksConfig,
-                        _stateProvider,
                         _reportingValidatorCache,
-                        _specProvider,
                         _gasPriceOracle,
                         _logManager),
 

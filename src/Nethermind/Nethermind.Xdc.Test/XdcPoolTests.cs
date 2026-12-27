@@ -30,15 +30,43 @@ public class XdcPoolTests
     }
 
     [Test]
+    public void Admission_retains_two_keys_per_signer_and_releases_them_on_round_end()
+    {
+        XdcPool<Vote> pool = new();
+        Vote first = BuildVote(new(TestItem.KeccakA, 1, 1), TestItem.PrivateKeyA);
+        Vote second = BuildVote(new(TestItem.KeccakB, 1, 1), TestItem.PrivateKeyA);
+        Vote third = BuildVote(new(TestItem.KeccakC, 1, 1), TestItem.PrivateKeyA);
+        Vote otherSigner = BuildVote(new(TestItem.KeccakC, 1, 1), TestItem.PrivateKeyB);
+
+        bool setupSucceeded = pool.TryAdd(first) && pool.TryAdd(second) && pool.TryAdd(first) && pool.TryAdd(otherSigner);
+        Assert.That(setupSucceeded, Is.True);
+        bool admitted = pool.TryAdd(third);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(admitted, Is.False);
+            Assert.That(pool.GetCount(third), Is.EqualTo(1));
+        }
+
+        pool.EndRound(1);
+
+        Assert.That(pool.TryAdd(third), Is.True);
+    }
+
+    [Test]
     public void Add_SameVoteTwice_CountIsOne()
     {
         XdcPool<Vote> pool = new();
         Vote vote = BuildVote(MakeBlockInfo(), TestItem.PrivateKeyA);
 
-        pool.Add(vote);
-        pool.Add(vote);
+        long firstCount = pool.Add(vote);
+        long secondCount = pool.Add(vote);
 
-        Assert.That(pool.GetCount(vote), Is.EqualTo(1));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(firstCount, Is.EqualTo(1));
+            Assert.That(secondCount, Is.EqualTo(1));
+            Assert.That(pool.GetCount(vote), Is.EqualTo(1));
+        }
     }
 
     [Test]

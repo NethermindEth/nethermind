@@ -136,9 +136,9 @@ env:
   # means Amsterdam plus EIP-7805; nothing inside a fixture
   # separates the two, so the lane names the fork it means through the runner's --forkAlias.
   FRAMES_VERSION: ${{ inputs.frames_version || 'tests-bogota-devnet@v2.0.0' }}
-  # Minimum cases the pinned release runs across the frame lanes, set to the exact counts left after the known-failure exclusions.
+  # Minimum cases the pinned release ships across the frame lanes, set to the exact counts it holds.
   # Asserted so a scope resolving to nothing, or to fewer cases, fails rather than reporting a clean run.
-  FRAME_MIN_CASES: '1284'
+  FRAME_MIN_CASES: '1391'
   # The same floor for the frame transaction-test lane, whose subtree is a much smaller fixture set.
   FRAME_TX_MIN_CASES: '94'
   # nethtest runs with the server GC from its project. A workstation GC + GCConserveMemory=9 override spent more
@@ -606,10 +606,19 @@ jobs:
               find "$FIXTURE_DIR" -maxdepth 3 -type d | head -30
               exit 1
             fi
-            FIXTURE_DIR="$SCOPED_DIR"
+            # EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
+            FRAMES_DIR="$RUNNER_TMP/nethtest-frames-scope"
+            rm -rf "$FRAMES_DIR"
+            mkdir -p "$FRAMES_DIR"
+            find "$SCOPED_DIR" -mindepth 1 -maxdepth 1 ! -name 'eip8298_setcodefrom' -exec ln -s {} "$FRAMES_DIR/" \;
+            FIXTURE_DIR="$FRAMES_DIR"
             # This archive's fixtures declare fork "Bogota" meaning the bogota-devnet-2 fork, which is
             # BogotaDevnet2 here; the FOCIL archive gives the same name a different meaning.
             echo "fork_alias=Bogota=BogotaDevnet2" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [ "$TEST_TYPE" = "focilTest" ]; then
+            echo "fork_alias=Bogota=Eip7805Prototype" >> "$GITHUB_OUTPUT"
           fi
 
           # Fixtures whose expectations are knowingly not met, excluded so the lane still gates on the
@@ -649,34 +658,67 @@ jobs:
               )
             fi
           fi
-          if { [ "$TEST_TYPE" = "frameTest" ] || [ "$TEST_TYPE" = "frameBlockTest" ]; } && [ "$RESOLVED_EEST_VERSION" = "tests-bogota-devnet@v2.0.0" ]; then
+          if [ "$SCOPE" = "frames" ] && [ "$RESOLVED_EEST_VERSION" = "tests-bogota-devnet@v2.0.0" ]; then
             KNOWN_FAILURES+=(
-              # EIP-8298 SETCODEFROM v1 fixtures: v2 defers the code write to the end of the top-level
-              # frame and checks the frame runs the account's own code. Remove when v2 fixtures ship.
-              'test_migrated_eoa_withheld_from_ecrecover\[fork_Bogota-'
-              'test_adopt_code_owner\[fork_Bogota-'
-              'test_initcode_reentrant_call_sees_adopted_code\[fork_Bogota-'
-              'test_initcode_return_data_ignored\[fork_Bogota-'
-              'test_initcode_return_data_not_in_caller_buffer\[fork_Bogota-'
-              'test_initcode_revert_after_adopt\[fork_Bogota-'
-              'test_initcode_self_inspection\[fork_Bogota-'
-              'test_initcode_self_inspection_create_opcodes\[fork_Bogota-'
-              'test_system_contract_as_current_account\[fork_Bogota-'
-              'test_initcode_adoption_gas\[fork_Bogota-'
-              'test_adopted_account_as_delegation_target\[fork_Bogota-'
-              'test_created_adopter_selfdestructed\[fork_Bogota-'
-              'test_inner_adoption_reverts_outer_kept\[fork_Bogota-'
-              'test_later_call_runs_adopted_code\[fork_Bogota-'
-              'test_parent_revert\[fork_Bogota-'
-              'test_reentrant_adoption\[fork_Bogota-'
-              'test_revert_after_adopt\[fork_Bogota-'
-              'test_revert_restores_same_tx_delegation\[fork_Bogota-'
-              'test_self_inspection_after_adopt\[fork_Bogota-'
-              'test_system_contract_source\[fork_Bogota-'
-              'test_transitive_adopt_same_tx\[fork_Bogota-'
-              'test_two_adoptions_same_frame\[fork_Bogota-'
-              'test_call_opcodes\[fork_Bogota-call_opcode_(CALLCODE|DELEGATECALL)-'
+              # v2.0.0 predates ethereum/execution-specs#4154, which lowers the EIP-8151 ecRecover base gas
+              # from 3000 to 2800; these cases still expect 3000. Drop once a bogota-devnet release carries #4154.
+              'test_access_oog_preserves_prior_warmth\['
+              'test_authorization_warms_signer\['
+              'test_bal_after_oog\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test-access-list-access-minus-one\]$'
+              'test_bal_after_oog\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test-balance-access-minus-one\]$'
+              'test_bal_after_oog\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test-cold-access-minus-one\]$'
+              'test_bal_after_oog\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test_frame_tx-balance-access-minus-one\]$'
+              'test_bal_after_oog\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test_frame_tx-cold-access-minus-one\]$'
+              'test_bal_records_recovered_signer\['
+              'test_cold_signer_warmed_only_when_access_paid\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-balance-only-access-minus-one\]$'
+              'test_cold_signer_warmed_only_when_access_paid\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-balance-only-exact\]$'
+              'test_cold_signer_warmed_only_when_access_paid\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-contract-access-minus-one\]$'
+              'test_cold_signer_warmed_only_when_access_paid\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-contract-exact\]$'
+              'test_cold_signer_warmed_only_when_access_paid\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test_frame_tx-balance-only-access-minus-one\]$'
+              'test_cold_signer_warmed_only_when_access_paid\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test_frame_tx-balance-only-exact\]$'
+              'test_cold_signer_warmed_only_when_access_paid\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test_frame_tx-contract-access-minus-one\]$'
+              'test_cold_signer_warmed_only_when_access_paid\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test_frame_tx-contract-exact\]$'
+              'test_delegation_target_not_read\['
+              'test_delegation_target_stays_cold\['
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-access-list-balance-only-access-minus-one\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-access-list-balance-only-base\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-access-list-balance-only-exact\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-access-list-contract-access-minus-one\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-access-list-contract-base\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-access-list-contract-exact\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-cold-balance-only-access-minus-one\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-cold-balance-only-exact\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-cold-contract-access-minus-one\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-cold-contract-exact\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test_frame_tx-cold-balance-only-access-minus-one\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test_frame_tx-cold-balance-only-exact\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test_frame_tx-cold-contract-access-minus-one\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test_frame_tx-cold-contract-exact\]$'
+              'test_failed_recovery_gas_boundary\['
+              'test_frame_signer_warmth\['
+              'test_invalid_v_leaves_signer_cold\['
+              'test_invalid_v_reads_no_account\['
+              'test_permitted_code\['
+              'test_rejected_code\['
+              'test_repeated_recovery\['
+              'test_returndatasize_after_rejection\['
+              'test_signature_entry_ignores_signer_code\['
+              'test_signer_warmed_by_transaction\['
+              'test_transaction_to_ecrecover\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test_frame_tx-v-29\]$'
+              'test_transaction_to_ecrecover\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test_frame_tx-valid\]$'
+              'test_verify_frame_recovers_owner\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test-balance-only\]$'
+              'test_warmth_after_recovering_frame\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test-access-list-invalid\]$'
+              'test_warmth_after_recovering_frame\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test-access-list-revert\]$'
+              'test_warmth_after_recovering_frame\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test-access-list-success\]$'
+              'test_warmth_after_recovering_frame\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test-cold-revert\]$'
+              'test_warmth_after_recovering_frame\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test-cold-success\]$'
+              'test_warmth_after_recovering_frame\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test_frame_tx-cold-revert\]$'
+              'test_warmth_after_recovering_frame\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test_frame_tx-cold-success\]$'
             )
+          fi
+          if [ "$SCOPE" = "frames" ]; then
+            # EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
+            KNOWN_FAILURES+=('test_adopted_code_replaces_delegation\[')
           fi
           if [ "${#KNOWN_FAILURES[@]}" -gt 0 ]; then
             EXCLUSIONS="$(IFS='|'; echo "${KNOWN_FAILURES[*]}")"
@@ -699,7 +741,6 @@ jobs:
           FORK_ALIAS: ${{ steps.fixtures.outputs.fork_alias }}
         run: |
           # An explicit `filter` input wins; otherwise fall back to the known-failure exclusions.
-          EXPLICIT_FILTER="$FILTER"
           [ -z "$FILTER" ] && FILTER="$EXTRA_FILTER"
           FILTER_ARG=""
           if [ -n "$FILTER" ]; then
@@ -1003,13 +1044,13 @@ jobs:
             fi
 
             # A scope that resolved to nothing reports no failures, so the narrowed lanes assert they
-            # actually ran their fixtures. Only a single-chunk run without an explicit filter has a known count.
+            # actually ran their fixtures. Only an unfiltered, single-chunk run has a known count.
             MIN_CASES=""
             case "$TEST_TYPE" in
               frameTest|frameBlockTest) MIN_CASES="$FRAME_MIN_CASES" ;;
               frameTxTest)              MIN_CASES="$FRAME_TX_MIN_CASES" ;;
             esac
-            if [ -n "$MIN_CASES" ] && [ "$CHUNK" = "1of1" ] && [ -z "$EXPLICIT_FILTER" ] && [ $rc -eq 0 ]; then
+            if [ -n "$MIN_CASES" ] && [ "$CHUNK" = "1of1" ] && [ -z "$FILTER" ] && [ $rc -eq 0 ]; then
               RAN=$(jq 'length' "$RESULTS_FILE" 2>/dev/null || echo 0)
               if [ "$RAN" -lt "$MIN_CASES" ]; then
                 echo "::error::$TEST_TYPE ran $RAN cases, fewer than the $MIN_CASES expected; the fixture scope or the release pin has moved"

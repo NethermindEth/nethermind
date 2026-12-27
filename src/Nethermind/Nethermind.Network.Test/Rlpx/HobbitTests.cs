@@ -48,8 +48,10 @@ namespace Nethermind.Network.Test.Rlpx
             Transaction a = Build.A.Transaction.TestObject;
             Transaction b = Build.A.Transaction.TestObject;
             Block block = Build.A.Block.WithTransactions(a, b).TestObject;
-            using NewBlockMessage newBlockMessage = new();
-            newBlockMessage.Block = block;
+            using NewBlockMessage newBlockMessage = new()
+            {
+                Block = block
+            };
 
             NewBlockMessageSerializer newBlockMessageSerializer = new();
             byte[] data = newBlockMessageSerializer.SerializeToArray(newBlockMessage);
@@ -63,8 +65,10 @@ namespace Nethermind.Network.Test.Rlpx
         {
             Transaction[] txs = Build.A.Transaction.SignedAndResolved().TestObjectNTimes(10);
             Block block = Build.A.Block.WithTransactions(txs).TestObject;
-            using NewBlockMessage newBlockMessage = new();
-            newBlockMessage.Block = block;
+            using NewBlockMessage newBlockMessage = new()
+            {
+                Block = block
+            };
 
             NewBlockMessageSerializer newBlockMessageSerializer = new();
             byte[] data = newBlockMessageSerializer.SerializeToArray(newBlockMessage);

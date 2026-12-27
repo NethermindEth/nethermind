@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Net;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
@@ -44,7 +45,7 @@ public sealed class PongMsgSerializer(IEcdsa ecdsa, [KeyFilter(IProtectedPrivate
 
         RlpReader address = ctx.EnterSequence(out int addressLength);
 
-        address.DecodeByteArraySpan(IpAddressRlpLimit);
+        ReadOnlySpan<byte> recipientIp = address.DecodeByteArraySpan(IpAddressRlpLimit);
         address.DecodeInt(); // UDP port (we ignore and take it from Netty)
         address.DecodeInt(); // TCP port
         ctx.ExitSequence(address, addressLength);
@@ -67,7 +68,10 @@ public sealed class PongMsgSerializer(IEcdsa ecdsa, [KeyFilter(IProtectedPrivate
             ctx.SkipItem();
         }
 
-        PongMsg msg = new(farPublicKey, expirationTime, new ValueHash256(token), enrSequence);
+        PongMsg msg = new(farPublicKey, expirationTime, new ValueHash256(token), enrSequence)
+        {
+            RecipientAddress = recipientIp.Length is 4 or 16 ? new IPAddress(recipientIp) : null
+        };
         return msg;
     }
 

@@ -95,6 +95,14 @@ public class QuorumCertificateManagerTest
         yield return new TestCaseData(new QuorumCertificate(roundInfo, [.. sigs, malleable], 0), headerBuilder, masterNodes, false)
             .SetName("MalleableDuplicateSigner");
 
+        Signature[] quorumSigs = XdcTestHelper.CreateVoteSignatures(roundInfo, 0, [.. keys.Take(quorumCount)]);
+        yield return new TestCaseData(new QuorumCertificate(roundInfo, [.. quorumSigs, quorumSigs[0]], 0), headerBuilder, masterNodes, true)
+            .SetName("RepeatedSignerWithQuorum");
+
+        Signature[] foldedRecoveryIdSigs = [XdcTestHelper.CreateFoldedRecoveryIdSignature(quorumSigs[0]), .. quorumSigs[1..]];
+        yield return new TestCaseData(new QuorumCertificate(roundInfo, foldedRecoveryIdSigs, 0), headerBuilder, masterNodes, false)
+            .SetName("RecoveryIdAboveOne");
+
         Signature[] highOnlySigs = XdcTestHelper.CreateVoteSignatures(roundInfo, 0, [.. keys.Take(quorumCount)])
             .Select(XdcTestHelper.CreateMalleableSignature)
             .ToArray();

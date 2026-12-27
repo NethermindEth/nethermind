@@ -95,7 +95,7 @@ namespace Nethermind.Network
                 reputation = 0L;
             }
 
-            NetworkNode networkNode = new(publicKey, ip != string.Empty ? ip : null, port, reputation);
+            NetworkNode networkNode = new(publicKey, ip, port, reputation);
             return networkNode;
         }
 

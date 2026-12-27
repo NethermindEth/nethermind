@@ -22,9 +22,11 @@ public class AuthResponseEip8MessageSerializerTests
 
     private void TestEncodeDecode()
     {
-        AckEip8Message before = new();
-        before.EphemeralPublicKey = _privateKey.PublicKey;
-        before.Nonce = new byte[AckEip8MessageSerializer.NonceLength];
+        AckEip8Message before = new()
+        {
+            EphemeralPublicKey = _privateKey.PublicKey,
+            Nonce = new byte[AckEip8MessageSerializer.NonceLength]
+        };
         _random.NextBytes(before.Nonce);
         byte[] data = _serializer.SerializeToArray(before);
         AckEip8Message after = _serializer.Deserialize(data);

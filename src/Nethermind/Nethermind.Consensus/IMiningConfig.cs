@@ -12,6 +12,7 @@ public interface IMiningConfig : IConfig
     [ConfigItem(
     Description = "The URL of an external signer like [Clef](https://github.com/ethereum/go-ethereum/blob/master/cmd/clef/tutorial.md).",
     HiddenFromDocs = false,
+    IsSensitive = true,
     DefaultValue = "null")]
     string? Signer { get; set; }
 }

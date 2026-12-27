@@ -33,7 +33,7 @@ public class TaikoEngineApiTests
     {
         IBlockTree blockTree = Substitute.For<IBlockTree>();
 
-        Block genesisBlock = Build.A.Block.WithNumber(0).TestObject;
+        Block genesisBlock = Build.A.Block.WithNumber(0).WithDifficulty(0).TestObject;
         Block futureBlock = Build.A.Block.WithNumber(1).TestObject;
 
         AddBlock(blockTree, genesisBlock);

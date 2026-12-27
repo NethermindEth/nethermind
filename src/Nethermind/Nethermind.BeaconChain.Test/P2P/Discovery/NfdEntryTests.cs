@@ -39,17 +39,19 @@ public class NfdEntryTests
         Assert.That(buffer[keyLength..writer.Length], Is.EqualTo(Rlp.Encode(digest)));
     }
 
-    // Real, shipped mainnet schedule (not a synthetic one): the two epochs either side of BPO1
-    // (412672) and BPO2 (419072), plus beyond BPO2 where nothing further is currently scheduled.
-    // Expected digests are the same values ForkDigestTests verifies against an independent
-    // implementation, so this exercises EnrForkId.NextForkDigest against a source outside itself.
+    // Real, shipped mainnet schedule (not a synthetic one): the epochs either side of BPO1 (412672),
+    // BPO2 (419072) and Gloas (505600), plus beyond Gloas where nothing further is currently scheduled.
+    // Expected BPO digests are the same values ForkDigestTests verifies against an independent
+    // implementation; the Gloas digest is the one GloasForkScheduleTests reproduces independently.
     [TestCase(412671ul, "0xcb0d1acc")] // last pre-BPO1 epoch: nfd already points at BPO1
     [TestCase(412672ul, "0x8c9f62fe")] // at BPO1: nfd now points at BPO2
     [TestCase(419071ul, "0x8c9f62fe")] // last pre-BPO2 epoch
-    public void Next_fork_digest_matches_the_upcoming_mainnet_bpo_digest(ulong epoch, string expectedNfd) =>
+    [TestCase(419072ul, "0xce2153ed")] // at BPO2: nfd now points at Gloas
+    [TestCase(505599ul, "0xce2153ed")] // last pre-Gloas epoch
+    public void Next_fork_digest_matches_the_upcoming_mainnet_digest(ulong epoch, string expectedNfd) =>
         Assert.That(EnrForkId.NextForkDigest(BeaconChainSpec.Mainnet, epoch), Is.EqualTo(Bytes.FromHexString(expectedNfd)));
 
     [Test]
     public void Next_fork_digest_is_null_once_nothing_further_is_scheduled() =>
-        Assert.That(EnrForkId.NextForkDigest(BeaconChainSpec.Mainnet, 419072ul), Is.Null);
+        Assert.That(EnrForkId.NextForkDigest(BeaconChainSpec.Mainnet, 505600ul), Is.Null);
 }

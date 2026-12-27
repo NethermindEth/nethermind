@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Threading;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Core;
@@ -12,8 +13,14 @@ namespace Nethermind.Synchronization.ParallelSync;
 
 public class FullStateFinder(
     IBlockTree blockTree,
-    IStateReader stateReader) : IFullStateFinder
+    IStateReader stateReader,
+    IStateBoundary? stateBoundary = null) : IFullStateFinder
 {
+    /// <summary>Creates a finder that does not consult a state boundary.</summary>
+    public FullStateFinder(IBlockTree blockTree, IStateReader stateReader) : this(blockTree, stateReader, stateBoundary: null)
+    {
+    }
+
     // TODO: we can search 1024 back and confirm 128 deep header and start using it as Max(0, confirmed)
     // then we will never have to look 128 back again
     // note that we will be doing that every second or so
@@ -22,6 +29,9 @@ public class FullStateFinder(
     private readonly IBlockTree _blockTree = blockTree ?? throw new ArgumentNullException(nameof(blockTree));
 
     private ulong _lastKnownState;
+    private BlockHeader? _completedPivot;
+
+    internal void SetCompletedPivot(BlockHeader pivot) => Volatile.Write(ref _completedPivot, pivot);
 
     private bool IsFullySynced(BlockHeader block) =>
         block.StateRoot == Keccak.EmptyTreeHash || _stateReader.HasStateForBlock(block);
@@ -36,9 +46,9 @@ public class FullStateFinder(
         // to be important
         // we want to avoid a scenario where state is not found even as it is just near head or best suggested
 
-        Block head = _blockTree.Head;
-        BlockHeader initialBestSuggested = _blockTree.BestSuggestedHeader; // just storing here for debugging sake
-        BlockHeader bestSuggested = initialBestSuggested;
+        Block? head = _blockTree.Head;
+        BlockHeader? initialBestSuggested = _blockTree.BestSuggestedHeader; // just storing here for debugging sake
+        BlockHeader? bestSuggested = initialBestSuggested;
 
         ulong bestFullState = 0;
         if (head is not null)
@@ -60,8 +70,28 @@ public class FullStateFinder(
             _lastKnownState = bestFullState;
         }
 
-        return bestFullState;
+        return bestSuggested is not null ? Math.Max(bestFullState, FindCompletedPivot(bestSuggested, bestFullState)) : bestFullState;
     }
+
+    private ulong FindCompletedPivot(BlockHeader bestSuggested, ulong bestFullState)
+    {
+        BlockHeader? pivot = Volatile.Read(ref _completedPivot);
+        if (pivot is null && stateBoundary?.OldestStateBlock is { } number && number > bestFullState && number <= bestSuggested.Number)
+        {
+            pivot = _blockTree.FindHeader(number, BlockTreeLookupOptions.RequireCanonical);
+        }
+
+        if (pivot is null || pivot.Number <= bestFullState || pivot.Number > bestSuggested.Number ||
+            !_blockTree.IsMainChain(bestSuggested) || !_blockTree.IsMainChain(pivot))
+        {
+            return 0;
+        }
+
+        return IsFullySynced(pivot) ? pivot.Number : 0;
+    }
+
+    // The search from the best suggested header then looks back as far as the synced block.
+    public void OnStateSynced(ulong blockNumber) => _lastKnownState = blockNumber;
 
     private ulong SearchForFullState(BlockHeader startHeader)
     {
@@ -75,18 +105,18 @@ public class FullStateFinder(
 
         for (ulong i = 0; i < maxLookupBack; i++)
         {
-            if (startHeader is null)
-            {
-                break;
-            }
-
             if (IsFullySynced(startHeader))
             {
                 bestFullState = startHeader.Number;
                 break;
             }
 
-            startHeader = _blockTree.FindParentHeader(startHeader!, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
+            if (_blockTree.FindParentHeader(startHeader, BlockTreeLookupOptions.TotalDifficultyNotNeeded) is not { } parentHeader)
+            {
+                break;
+            }
+
+            startHeader = parentHeader;
         }
 
         return bestFullState;

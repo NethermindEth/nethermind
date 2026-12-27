@@ -35,11 +35,26 @@ public partial record struct RlpLimit
     /// </remarks>
     public static RlpLimit ReceiptLogs { get; private set; } = ForReceiptLogs(DefaultMaxBlockGas);
 
+    /// <summary>Maximum number of transactions a single block body may carry.</summary>
+    /// <remarks>
+    /// Every transaction pays at least the cheaper of <see cref="GasCostOf.TransactionEip2780"/> and
+    /// <see cref="Eip8141Constants.IntrinsicGasCost"/>, so <see cref="MaxBlockGas"/> bounds the count.
+    /// Clamped three below <see cref="int.MaxValue"/> so that the block access list's <c>Limit + 2</c>
+    /// and its <c>Limit + 1</c> peek cannot wrap. Recomputed by <see cref="InitMaxBlockGas"/>.
+    /// </remarks>
+    public static RlpLimit BlockTransactions { get; private set; } = ForBlockTransactions(DefaultMaxBlockGas);
+
     public static void InitMaxBlockGas(ulong maxBlockGas)
     {
         MaxBlockGas = maxBlockGas;
         ReceiptLogs = ForReceiptLogs(maxBlockGas);
+        BlockTransactions = ForBlockTransactions(maxBlockGas);
     }
+
+    private static RlpLimit ForBlockTransactions(ulong maxBlockGas) =>
+        ForLocal<BlockBody>(
+            (int)ulong.Min(maxBlockGas / ulong.Min(GasCostOf.TransactionEip2780, Eip8141Constants.IntrinsicGasCost) + 1, int.MaxValue - 3),
+            nameof(BlockBody.Transactions));
 
     private static RlpLimit ForReceiptLogs(ulong maxBlockGas) =>
         For<TxReceipt>((int)ulong.Min(maxBlockGas / GasCostOf.Log + 1, int.MaxValue - 1), nameof(TxReceipt.Logs));

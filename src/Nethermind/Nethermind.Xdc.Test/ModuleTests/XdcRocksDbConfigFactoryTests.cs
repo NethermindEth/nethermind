@@ -12,6 +12,7 @@ namespace Nethermind.Xdc.Test.ModuleTests
     {
         [TestCase(XdcRocksDbConfigFactory.XdcSnapshotDbName)]
         [TestCase(XdcRocksDbConfigFactory.XdcRewardsDbName)]
+        [TestCase(XdcRocksDbConfigFactory.XdcVotesDbName)]
         public void GetForDatabase_ForXdcDatabases_BuildsConfigWithoutTheBaseFactory(string dbName)
         {
             IRocksDbConfigFactory baseFactory = Substitute.For<IRocksDbConfigFactory>();

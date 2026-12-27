@@ -10,7 +10,7 @@ namespace Ethereum.Blockchain.Pyspec.Test;
 
 public class LoadPyspecTestsStrategy
 {
-    public string ArchiveVersion { get; init; } = Constants.DEFAULT_ARCHIVE_VERSION;
+    public string? ArchiveVersion { get; init; } = Constants.DEFAULT_ARCHIVE_VERSION;
     public string ArchiveName { get; init; } = Constants.DEFAULT_ARCHIVE_NAME;
 
     /// <summary>
@@ -19,7 +19,7 @@ public class LoadPyspecTestsStrategy
     internal string ResolveTestsRoot(string testsDir)
     {
         string testsDirectoryName = TestFixtureDownloader.EnsureDownloaded(
-            "PyTests", Constants.ARCHIVE_URL_TEMPLATE, ArchiveVersion, ArchiveName);
+            "PyTests", Constants.ARCHIVE_URL_TEMPLATE, ArchiveVersion!, ArchiveName);
 
         return !string.IsNullOrEmpty(testsDir)
             ? ResolveTestsDirectory(testsDirectoryName, testsDir)

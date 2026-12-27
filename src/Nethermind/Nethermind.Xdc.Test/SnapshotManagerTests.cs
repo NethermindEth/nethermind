@@ -20,13 +20,13 @@ namespace Nethermind.Xdc.Test;
 
 internal class SnapshotManagerTests
 {
-    private ISnapshotManager _snapshotManager;
-    private IBlockTree _blockTree;
-    private IXdcReleaseSpec _xdcReleaseSpec;
-    private ISpecProvider _specProvider;
-    private IStateReader _stateReader;
-    private IMasternodeVotingContract _votingContract;
-    private IDb _snapshotDb;
+    private ISnapshotManager _snapshotManager = null!;
+    private IBlockTree _blockTree = null!;
+    private IXdcReleaseSpec _xdcReleaseSpec = null!;
+    private ISpecProvider _specProvider = null!;
+    private IStateReader _stateReader = null!;
+    private IMasternodeVotingContract _votingContract = null!;
+    private IDb _snapshotDb = null!;
 
     [SetUp]
     public void Setup()
@@ -43,6 +43,25 @@ internal class SnapshotManagerTests
         _specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(_xdcReleaseSpec);
 
         _snapshotManager = new SnapshotManager(_snapshotDb, _blockTree, _votingContract, _specProvider, _stateReader, LimboLogs.Instance);
+    }
+
+    [Test]
+    public void HasSnapshot_UsesStoredHashWithoutRecoveringState([Values] bool stored)
+    {
+        XdcBlockHeader header = Build.A.XdcBlockHeader().WithNumber(450).TestObject;
+        _blockTree.FindHeader(header.Number).Returns(header);
+        _stateReader.HasStateForBlock(header).Returns(true);
+        if (stored) _snapshotManager.StoreSnapshot(new Snapshot(header.Number, header.Hash!, [TestItem.AddressA]));
+
+        using SnapshotManager restarted = new(_snapshotDb, _blockTree, _votingContract, _specProvider, _stateReader, LimboLogs.Instance);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_snapshotManager.HasSnapshot(header.Hash!), Is.EqualTo(stored));
+            Assert.That(restarted.HasSnapshot(header.Hash!), Is.EqualTo(stored));
+            Assert.That(restarted.HasSnapshot(TestItem.KeccakA), Is.False);
+            Assert.That(((MemDb)_snapshotDb).ReadsCount, Is.Zero);
+        }
+        _votingContract.DidNotReceive().GetCandidatesByStake(Arg.Any<BlockHeader>());
     }
 
     [Test]

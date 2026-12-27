@@ -58,13 +58,14 @@ namespace Nethermind.Network.Rlpx.Handshake
                 throw new NetworkingException($"Incorrect incoming {nameof(AuthMessage)} length. Expected {Length} but was {msg.Length}", NetworkExceptionType.Validation);
             }
 
-            AuthMessage authMessage = new();
-            authMessage.Signature = new Signature(msg[..(SigLength - 1)], msg[64]);
-            authMessage.EphemeralPublicHash = new Hash256(msg.Slice(EphemeralHashOffset, EphemeralHashLength));
-            authMessage.PublicKey = new PublicKey(msg.Slice(PublicKeyOffset, PublicKeyLength));
-            authMessage.Nonce = msg.Slice(NonceOffset, NonceLength).ToArray();
-            authMessage.IsTokenUsed = msg[IsTokenUsedOffset] == 0x01;
-            return authMessage;
+            return new AuthMessage
+            {
+                Signature = new Signature(msg[..(SigLength - 1)], msg[64]),
+                EphemeralPublicHash = new Hash256(msg.Slice(EphemeralHashOffset, EphemeralHashLength)),
+                PublicKey = new PublicKey(msg.Slice(PublicKeyOffset, PublicKeyLength)),
+                Nonce = msg.Slice(NonceOffset, NonceLength).ToArray(),
+                IsTokenUsed = msg[IsTokenUsedOffset] == 0x01
+            };
         }
     }
 }

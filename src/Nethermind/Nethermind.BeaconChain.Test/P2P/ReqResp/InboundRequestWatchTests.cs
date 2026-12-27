@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Buffers;
 using System.IO;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.P2P;
@@ -15,6 +14,7 @@ using Nethermind.Db;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Dto;
 using NSubstitute;
+using PooledBuffer = Nethermind.Libp2p.Channels.PooledBuffer;
 
 namespace Nethermind.BeaconChain.Test.P2P.ReqResp;
 
@@ -262,7 +262,7 @@ public class InboundRequestWatchTests
             store.LowerBackfilledBlockFloor(start);
         }
 
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         foreach (SignedBeaconBlock block in blocks)
         {
             pool.Add(SszRoots.HashTreeRoot(block.Message!), block.Message!.Slot,
@@ -326,7 +326,7 @@ public class InboundRequestWatchTests
         Hash256 nextRoot = SszRoots.HashTreeRoot(next.Message!);
         store.PutBlock(replacementRoot, replacement);
         store.PutBlock(nextRoot, next);
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         pool.Add(firstRoot, start, DataColumnSidecarTestFixture.BuildValidSidecar(0, start, blobCount: 1));
         pool.Add(nextRoot, start + 2, DataColumnSidecarTestFixture.BuildValidSidecar(0, start + 2, blobCount: 1));
         db.OnRead = () => store.ApplyCanonicalIndexChanges([(start + 1, replacementRoot), (start + 2, nextRoot)], start + 2);
@@ -363,7 +363,7 @@ public class InboundRequestWatchTests
         ulong start = atLastSlot ? ulong.MaxValue - (ulong)blockCount - 1 : spec.GloasForkEpoch * spec.SlotsPerEpoch;
         ulong[] columns = [.. Enumerable.Range(0, 127).Select(static c => (ulong)c)];
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), spec);
-        DataColumnSidecarPool pool = new(capacity: 130 * columns.Length);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(capacity: 130 * columns.Length);
         for (ulong offset = 2; offset < (ulong)blockCount + 2; offset++)
         {
             Hash256 root = Keccak.Compute($"columns {offset}");
@@ -413,13 +413,14 @@ public class InboundRequestWatchTests
         IChannel held = Substitute.For<IChannel>();
         held.ReadAsync(Arg.Any<int>(), Arg.Any<ReadBlockingMode>(), Arg.Any<CancellationToken>())
             .Returns(call => inner.ReadAsync(call.ArgAt<int>(0), call.ArgAt<ReadBlockingMode>(1), call.ArgAt<CancellationToken>(2)));
-        held.WriteAsync(Arg.Any<ReadOnlySequence<byte>>(), Arg.Any<CancellationToken>())
-            .Returns(call => HeldWriteAsync(call.Arg<ReadOnlySequence<byte>>(), call.Arg<CancellationToken>()));
+        held.WriteAsync(Arg.Any<PooledBuffer>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(call => HeldWriteAsync(call.Arg<PooledBuffer>(), call.ArgAt<int>(1), call.ArgAt<int>(2), call.Arg<CancellationToken>()));
         held.WriteEofAsync(Arg.Any<CancellationToken>()).Returns(call => inner.WriteEofAsync(call.Arg<CancellationToken>()));
         return held;
 
-        async ValueTask<IOResult> HeldWriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token)
+        async ValueTask<IOResult> HeldWriteAsync(PooledBuffer buffer, int length, int offset, CancellationToken token)
         {
+            using PooledBuffer.Slice bytes = buffer[offset..(offset + length)];
             if (Interlocked.Increment(ref writes) == 2)
             {
                 entered.TrySetResult();

@@ -9,12 +9,12 @@ using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Discovery;
 using Nethermind.Libp2p.Core.Dto;
 using Nethermind.Libp2p.Protocols;
-using Nethermind.Libp2p.Protocols.Pubsub;
 
 namespace Nethermind.Network.Libp2p;
 
@@ -22,6 +22,7 @@ namespace Nethermind.Network.Libp2p;
 public sealed class Libp2pStackBuilder(IServiceProvider? serviceProvider = null)
     : PeerFactoryBuilderBase<Libp2pStackBuilder, Libp2pStackPeerFactory>(serviceProvider)
 {
+    private readonly InboundStreamLimit _pingInboundLimit = new(512, 2, perLocalPeer: true);
     private bool _pubsub;
     private bool _quic;
     private bool _mplex;
@@ -35,6 +36,7 @@ public sealed class Libp2pStackBuilder(IServiceProvider? serviceProvider = null)
     }
 
     /// <summary>Adds gossipsub (v1.0 to v1.3) and floodsub to the protocols every session offers.</summary>
+    /// <remarks>Register a router with <c>AddPubsub()</c> on the host service collection.</remarks>
     public Libp2pStackBuilder WithPubsub()
     {
         EnsureConfigurable();
@@ -63,7 +65,7 @@ public sealed class Libp2pStackBuilder(IServiceProvider? serviceProvider = null)
         ProtocolRef[] multiplexers = _mplex ? [Get<YamuxProtocol>(), Get<MplexProtocol>()] : [Get<YamuxProtocol>()];
         Connect([tcp], [Get<MultistreamProtocol>()], [Get<NoiseProtocol>()], [Get<MultistreamProtocol>()], multiplexers, appSelector);
 
-        List<ProtocolRef> apps = [Get<IdentifyProtocol>(), Get<IdentifyPushProtocol>(), Get<PingProtocol>(), .. additionalProtocols];
+        List<ProtocolRef> apps = [Get<IdentifyProtocol>(), Get<IdentifyPushProtocol>(), Get<PingProtocol>(_pingInboundLimit), .. additionalProtocols];
         if (_pubsub)
         {
             apps.AddRange([Get<GossipsubProtocolV13>(), Get<GossipsubProtocolV12>(), Get<GossipsubProtocolV11>(), Get<GossipsubProtocol>(), Get<FloodsubProtocol>()]);
@@ -84,13 +86,13 @@ public sealed class Libp2pStackBuilder(IServiceProvider? serviceProvider = null)
 
 /// <summary>Creates peers that run identify on every new session and push it when their listen addresses change.</summary>
 /// <param name="dnsLookup">Answers the DNS queries that resolve names in dialed addresses; the operating system and DnsClient when null.</param>
-public class Libp2pStackPeerFactory(IProtocolStackSettings protocolStackSettings, PeerStore peerStore, IdentifyNotifier identifyNotifier, ILoggerFactory? loggerFactory = null,
-    IDnsLookup? dnsLookup = null)
-    : PeerFactory(protocolStackSettings, peerStore, loggerFactory: loggerFactory)
+public class Libp2pStackPeerFactory(IProtocolStackSettings protocolStackSettings, IPeerStore peerStore, IdentifyNotifier identifyNotifier, ILoggerFactory? loggerFactory = null,
+    IDnsLookup? dnsLookup = null, PeerResourceLimits? resourceLimits = null, TimeProvider? timeProvider = null)
+    : PeerFactory(protocolStackSettings, peerStore, loggerFactory: loggerFactory, resourceLimits: resourceLimits, timeProvider: timeProvider)
 {
     public override ILocalPeer Create(Identity? identity = null) =>
         new IdentifyingPeer(identity ?? new Identity(privateKey: null, KeyType.Secp256K1), PeerStore, protocolStackSettings, identifyNotifier, LoggerFactory,
-            dnsLookup ?? new SystemDnsLookup());
+            dnsLookup ?? new SystemDnsLookup(), ResourceLimits, Clock);
 
     /// <summary>Answers A and AAAA queries through the operating system, which reads the hosts file, and TXT queries through DnsClient,
     /// which the operating system resolver cannot make.</summary>
@@ -113,14 +115,20 @@ public class Libp2pStackPeerFactory(IProtocolStackSettings protocolStackSettings
 
     private sealed class IdentifyingPeer : LocalPeer
     {
-        public IdentifyingPeer(Identity identity, PeerStore peerStore, IProtocolStackSettings settings, IdentifyNotifier notifier, ILoggerFactory? loggerFactory,
-            IDnsLookup dnsLookup)
-            : base(identity, peerStore, settings, loggerFactory: loggerFactory, multiaddrResolver: new MultiaddrResolver(dnsLookup))
-            => notifier.TrackChanges(this);
+        private readonly TimeProvider _clock;
+
+        public IdentifyingPeer(Identity identity, IPeerStore peerStore, IProtocolStackSettings settings, IdentifyNotifier notifier, ILoggerFactory? loggerFactory,
+            IDnsLookup dnsLookup, PeerResourceLimits resourceLimits, TimeProvider clock)
+            : base(identity, peerStore, settings, loggerFactory: loggerFactory, multiaddrResolver: new MultiaddrResolver(dnsLookup),
+                resourceLimits: resourceLimits, timeProvider: clock)
+        {
+            _clock = clock;
+            notifier.TrackChanges(this);
+        }
 
         protected override async Task ConnectedTo(ISession session, bool isDialer)
         {
-            using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(5));
+            using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(5), _clock);
             try
             {
                 await session.DialAsync<IdentifyProtocol>(timeout.Token);
@@ -137,16 +145,18 @@ public class Libp2pStackPeerFactory(IProtocolStackSettings protocolStackSettings
 public static class Libp2pServiceCollectionExtensions
 {
     /// <summary>Registers a libp2p host on <see cref="Libp2pStackBuilder"/>; <paramref name="setup"/> adds protocols to it.</summary>
-    public static IServiceCollection AddLibp2p(this IServiceCollection services, Func<Libp2pStackBuilder, IPeerFactoryBuilder>? setup = null) => services
-        .AddSingleton<IProtocolStackSettings, ProtocolStackSettings>()
-        .AddSingleton(sp =>
-        {
-            Libp2pStackBuilder builder = ActivatorUtilities.CreateInstance<Libp2pStackBuilder>(sp);
-            return setup?.Invoke(builder) ?? builder;
-        })
-        .AddSingleton(static sp => sp.GetRequiredService<IPeerFactoryBuilder>().Build())
-        .AddSingleton<MultiplexerSettings>()
-        .AddSingleton<PubsubRouter>()
-        .AddSingleton<PeerStore>()
-        .AddSingleton<IdentifyNotifier>();
+    public static IServiceCollection AddLibp2p(this IServiceCollection services, Func<Libp2pStackBuilder, IPeerFactoryBuilder>? setup = null)
+    {
+        services.TryAddSingleton<IPeerStore, PeerStore>();
+        return services
+            .AddSingleton<IProtocolStackSettings, ProtocolStackSettings>()
+            .AddSingleton(sp =>
+            {
+                Libp2pStackBuilder builder = ActivatorUtilities.CreateInstance<Libp2pStackBuilder>(sp);
+                return setup?.Invoke(builder) ?? builder;
+            })
+            .AddSingleton(static sp => sp.GetRequiredService<IPeerFactoryBuilder>().Build())
+            .AddSingleton<MultiplexerSettings>()
+            .AddSingleton<IdentifyNotifier>();
+    }
 }

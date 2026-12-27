@@ -133,8 +133,9 @@ public partial class EngineModuleTests
         return payload.Data!;
     }
 
-    private static Transaction Eip1559Tx(PrivateKey key, Address? to, ulong nonce, ulong priorityFee, ulong gasLimit, byte[]? initCode = null, ulong value = 1) =>
-        (initCode is null ? Build.A.Transaction.WithTo(to) : Build.A.Transaction.WithCode(initCode))
+    /// <param name="data">Calldata, or the init code when <paramref name="to"/> is <c>null</c>.</param>
+    private static Transaction Eip1559Tx(PrivateKey key, Address? to, ulong nonce, ulong priorityFee, ulong gasLimit, byte[]? data = null, ulong value = 1) =>
+        Build.A.Transaction.WithTo(to).WithData(data ?? [])
             .WithType(TxType.EIP1559)
             .WithNonce(nonce)
             .WithValue(value)

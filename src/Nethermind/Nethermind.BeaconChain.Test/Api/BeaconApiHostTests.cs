@@ -20,7 +20,10 @@ using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Test.Engine;
 using Nethermind.BeaconChain.Types;
-using Nethermind.BeaconChain.ValidatorApi;
+using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
+using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
+using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
+using Nethermind.BeaconChain.ValidatorApi.SyncCommitteeDuties;
 using Nethermind.Core.Crypto;
 using Nethermind.JsonRpc;
 using Nethermind.Logging;
@@ -76,14 +79,17 @@ public class BeaconApiHostTests : BeaconApiFixture
         "GET /eth/v2/beacon/blocks/{blockId} ssz+json",
         "GET /eth/v2/beacon/blocks/{blockId}/attestations json",
         "GET /eth/v2/debug/beacon/states/{stateId} ssz+json",
+        "GET /eth/v2/validator/aggregate_attestation ssz+json",
         "GET /eth/v2/validator/duties/proposer/{epoch} json",
         "POST /eth/v1/beacon/states/{stateId}/validator_balances json body:*/*",
         "POST /eth/v1/beacon/states/{stateId}/validator_identities ssz+json body:*/*",
         "POST /eth/v1/beacon/states/{stateId}/validators json body:*/*",
+        "POST /eth/v1/validator/beacon_committee_subscriptions json body:*/*",
         "POST /eth/v1/validator/duties/attester/{epoch} json body:*/*",
         "POST /eth/v1/validator/duties/sync/{epoch} json body:*/*",
         "POST /eth/v1/validator/{**path} none",
-        "POST /eth/v2/beacon/pool/attestations json body:*/*",
+        "POST /eth/v2/beacon/pool/attestations json body:*/* ssz-body",
+        "POST /eth/v2/validator/aggregate_and_proofs json body:*/*",
     ];
 
     /// <summary>A handler that is not public, lacks its attribute or whose service is not mapped is otherwise only a 404.</summary>
@@ -100,8 +106,9 @@ public class BeaconApiHostTests : BeaconApiFixture
             from endpoint in ((IEndpointRouteBuilder)app).DataSources.SelectMany(static source => source.Endpoints).Cast<RouteEndpoint>()
             let formats = endpoint.Metadata.GetMetadata<NegotiatedAttribute>() switch { null => "none", { Ssz: true } => "ssz+json", _ => "json" }
             let body = endpoint.Metadata.GetMetadata<IAcceptsMetadata>() is { } accepts ? $" body:{string.Join(',', accepts.ContentTypes)}" : ""
+            let sszBody = endpoint.Metadata.GetMetadata<NegotiatedAttribute>() is { SszBody: true } ? " ssz-body" : ""
             from method in endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods ?? []
-            select $"{method} {endpoint.RoutePattern.RawText} {formats}{body}";
+            select $"{method} {endpoint.RoutePattern.RawText} {formats}{body}{sszBody}";
         Assert.That(mapped, Is.EquivalentTo(Routes));
     }
 
@@ -514,8 +521,8 @@ public class BeaconApiHostTests : BeaconApiFixture
     private async Task<WeakReference> StartAndDisposeHostAsync(NoOpProcessExitSource exitSource)
     {
         BeaconApiConfig apiConfig = new() { Enabled = true, Host = "127.0.0.1", Port = 0 };
-        BeaconApiHost host = new(apiConfig, Spec, _host.StatusHolder, _host.Clock, _host.Store,
-            new LocalMetadataSource(), _engine, exitSource, LimboLogs.Instance, Substitute.For<IBeaconNodeValidatorApi>(), new());
+        BeaconApiHost host = new(apiConfig, Spec, ConfigSpecOverrides.ForBuiltIn(Spec), _host.StatusHolder, _host.Clock, _host.Store,
+            new LocalMetadataSource(), _engine, exitSource, LimboLogs.Instance, Substitute.For<IAttesterApi>(), Substitute.For<IAggregatorApi>(), Substitute.For<IProposerApi>(), Substitute.For<ISyncCommitteeApi>(), new());
 
         await host.StartAsync(CancellationToken.None);
         await host.DisposeAsync();

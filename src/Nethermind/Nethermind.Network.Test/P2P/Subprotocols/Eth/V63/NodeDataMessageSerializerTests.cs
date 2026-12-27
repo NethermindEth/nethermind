@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using DotNetty.Buffers;
 using Nethermind.Core.Collections;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V63.Messages;
@@ -105,6 +106,14 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V63
             using ArrayPoolList<byte[]> data = new(3) { TestItem.KeccakA.BytesToArray(), Array.Empty<byte>(), TestItem.KeccakC.BytesToArray() };
             // Three items: 0xa0 + 32 bytes, 0x80 (empty), 0xa0 + 32 bytes - a 67-byte list payload (0xf8 0x43).
             Test(data, "f843a003783fac2efed8fbc9ad443e592ee30e61d65f471140c10ca155e937b435b76080a0017e667f4b8c174291d1543c466717566e206df1bfd6f30271055ddafdb18f72");
+        }
+
+        [TestCase("c2c101", TestName = "Deserialize_rejects_a_list_as_node_data")]
+        public void Deserialize_rejects_a_nested_list_entry(string hex)
+        {
+            NodeDataMessageSerializer serializer = new();
+
+            Assert.That(() => serializer.Deserialize(Bytes.FromHexString(hex)), Throws.InstanceOf<RlpReaderException>());
         }
     }
 }

@@ -64,7 +64,7 @@ public class ConfigDefaultValueTests
         Assert.That(assemblies, Does.Contain("Nethermind.JsonRpc"));
         Assert.That(assemblies, Does.Contain("Nethermind.Network.Contract"));
         Assert.That(assemblies, Does.Contain("Nethermind.Merge.Plugin"));
-        Assert.That(assemblies, Does.Contain("Nethermind.Consensus.Clique"));
+        Assert.That(assemblies, Does.Contain("Nethermind.Consensus.AuRa"));
     }
 
     private static IEnumerable<(Type Interface, Type Implementation)> ConfigTypes() =>

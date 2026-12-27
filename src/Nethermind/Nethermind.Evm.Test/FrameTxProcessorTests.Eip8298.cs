@@ -25,6 +25,7 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
+    [Ignore("EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE")]
     public void Execute_Eip8298_LaterFrameRunsTheCodeAnEarlierFrameAdopted()
     {
         EnableEip8298WithCodeSource();
@@ -46,6 +47,7 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
+    [Ignore("EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE")]
     public void Execute_Eip8298_RevertedFrameDiscardsItsRecording()
     {
         EnableEip8298WithCodeSource();
@@ -71,6 +73,7 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
+    [Ignore("EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE")]
     public void Execute_Eip8298_FailedAtomicBatchRollsBackAnAdoptedCode([Values] bool laterFrameAdoptsAgain)
     {
         EnableEip8298WithCodeSource();

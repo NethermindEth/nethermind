@@ -176,6 +176,7 @@ public partial class EthRpcModuleTests
     }
 
     [Test]
+    [Ignore("EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE")]
     public async Task Code_adopted_by_SETCODEFROM_is_not_read_back_before_the_call_ends(
         [Values("eth_call", "eth_estimateGas")] string method,
         [Values("Amsterdam", "Amsterdam+EIP-7906")] string fork)

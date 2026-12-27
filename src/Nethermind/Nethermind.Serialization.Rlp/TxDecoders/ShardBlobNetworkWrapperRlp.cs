@@ -38,13 +38,16 @@ internal static class ShardBlobNetworkWrapperRlp
         ProofVersion version = ProofVersion.V0;
         if (!reader.IsNextSequence && !reader.IsNextItemEmptyByteArray())
         {
-            // The version was read as a raw byte, so the non-canonical 0x00 for V0 stays accepted.
-            version = reader.PeekByte() == 0
-                ? (ProofVersion)reader.ReadRaw(1)[0]
-                : (ProofVersion)reader.DecodeByte<TCanonicalChecks>();
-            if (version > LatestVersion)
+            if ((rlpBehaviors & RlpBehaviors.Storage) != 0 && reader.PeekByte() == 0)
             {
-                throw new RlpReaderException($"Unknown version of {nameof(ShardBlobNetworkWrapper)}. Expected no more than {(int)LatestVersion} and is {version}");
+                // Older stored records may carry an explicit V0 byte.
+                reader.ReadRaw(1);
+            }
+            else
+            {
+                version = (ProofVersion)reader.DecodeByte<TCanonicalChecks>();
+                if (version != ProofVersion.V1)
+                    throw new RlpReaderException($"Invalid explicit version of {nameof(ShardBlobNetworkWrapper)}: {version}");
             }
         }
 

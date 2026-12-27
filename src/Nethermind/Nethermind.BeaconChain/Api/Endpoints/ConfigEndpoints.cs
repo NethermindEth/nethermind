@@ -12,27 +12,12 @@ using Nethermind.Core.Extensions;
 namespace Nethermind.BeaconChain.Api.Endpoints;
 
 /// <summary><c>/eth/v1/config/*</c>: spec constants, fork schedule, deposit contract.</summary>
-internal sealed class ConfigEndpoints(BeaconChainSpec spec)
+internal sealed class ConfigEndpoints(BeaconChainSpec spec, ConfigSpecOverrides overrides)
 {
-    /// <summary>The network config's <c>DEPOSIT_CONTRACT_ADDRESS</c>, or <c>null</c> for a chain this driver has no network config for.</summary>
-    /// <remarks>
-    /// From consensus-specs v1.7.0-beta.4 <c>configs/mainnet.yaml</c> and the eth-clients <c>hoodi</c> and
-    /// <c>sepolia</c> <c>metadata/config.yaml</c>, whose <c>DEPOSIT_CHAIN_ID</c> equals the chain id each is keyed by.
-    /// </remarks>
-    private static string? DepositContractAddress(ulong chainId) => chainId switch
-    {
-        BlockchainIds.Mainnet => "0x00000000219ab540356cBB839Cbe05303d7705Fa",
-        BlockchainIds.Hoodi => "0x00000000219ab540356cBB839Cbe05303d7705Fa",
-        BlockchainIds.Sepolia => "0x7f02C3E3c98b133055B8B348B2Ac625669Ed295D",
-        BlockchainIds.Gnosis => "0x0B98057eA310F4d31F2a452B414647007d1645d9",
-        BlockchainIds.Chiado => "0xb97036A26259B7147018913bD58a774cf91acf25",
-        _ => null,
-    };
-
     [HttpGet("/eth/v1/config/deposit_contract"), Negotiated]
     public IResult DepositContract()
     {
-        if (DepositContractAddress(spec.ChainId) is not { } address)
+        if (spec.DepositContractAddress is not { } address)
         {
             return ApiResults.Error(StatusCodes.Status500InternalServerError,
                 $"No deposit contract is configured for chain {spec.ChainId}.");
@@ -42,9 +27,9 @@ internal sealed class ConfigEndpoints(BeaconChainSpec spec)
     }
 
     /// <remarks>
-    /// Every key of the consensus-specs v1.7.0-beta.4 mainnet <c>config.yaml</c> and of the presets of phase0 to gloas, as the beacon-APIs
+    /// Every key of the consensus-specs v1.7.1 mainnet <c>config.yaml</c> and of the presets of phase0 to gloas, as the beacon-APIs
     /// <c>getSpec</c> asks for: numbers as decimal strings, <c>0x</c> values as hex, schedules as arrays. The mainnet
-    /// values come from <see cref="SpecValues.Mainnet"/> and the network's own replace them, and the constants of the specs'
+    /// values come from <see cref="SpecValues.Mainnet"/> and the network's own replace them, those of <see cref="ConfigSpecOverrides"/> last, and the constants of the specs'
     /// Constants tables come from <see cref="SpecConstants.All"/>. <c>SECONDS_PER_SLOT</c>, which that config
     /// no longer lists, stays for tooling that still reads it.
     /// </remarks>
@@ -62,7 +47,7 @@ internal sealed class ConfigEndpoints(BeaconChainSpec spec)
             data[key] = value;
         }
 
-        ApplyChain(data, spec.ChainId);
+        ApplyChain(data, spec.ChainId, spec.DepositContractAddress);
         data["SLOTS_PER_EPOCH"] = spec.SlotsPerEpoch.ToString();
         data["SECONDS_PER_SLOT"] = spec.SecondsPerSlot.ToString();
         data["SLOT_DURATION_MS"] = (spec.SecondsPerSlot * 1000).ToString();
@@ -84,25 +69,33 @@ internal sealed class ConfigEndpoints(BeaconChainSpec spec)
             data.Remove("GLOAS_FORK_VERSION");
         }
         data["MAX_BLOBS_PER_BLOCK_ELECTRA"] = spec.MaxBlobsPerBlockElectra.ToString();
-        data["BLOB_SCHEDULE"] = spec.BlobSchedule
+        data["BLOB_SCHEDULE"] = overrides.BlobSchedule
             .Select(entry => new Dictionary<string, string> { ["EPOCH"] = entry.Epoch.ToString(), ["MAX_BLOBS_PER_BLOCK"] = entry.MaxBlobsPerBlock.ToString() })
             .ToArray();
-        data["GAS_LIMIT_SCHEDULE"] = spec.ChainId is BlockchainIds.Sepolia or BlockchainIds.Hoodi && spec.GloasForkEpoch != Presets.FarFutureEpoch
+        data["GAS_LIMIT_SCHEDULE"] = spec.ChainId is BlockchainIds.Mainnet or BlockchainIds.Sepolia or BlockchainIds.Hoodi && spec.GloasForkEpoch != Presets.FarFutureEpoch
             ? new Dictionary<string, string>[] { new() { ["EPOCH"] = spec.GloasForkEpoch.ToString(), ["GAS_LIMIT"] = "200000000" } }
             : Array.Empty<Dictionary<string, string>>();
+        foreach ((string key, string value) in overrides.Values)
+        {
+            if (value.Length > 0) data[key] = value;
+        }
 
         return ApiResults.Data(data);
     }
 
     /// <summary>Replaces the mainnet values of the keys that differ per network and that <see cref="BeaconChainSpec"/> does not hold.</summary>
     /// <remarks>From the eth-clients <c>hoodi</c> and <c>sepolia</c> <c>metadata/config.yaml</c>; a chain with no entry there keeps the mainnet values.</remarks>
-    private static void ApplyChain(Dictionary<string, object> data, ulong chainId)
+    private static void ApplyChain(Dictionary<string, object> data, ulong chainId, string? depositContractAddress)
     {
-        if (DepositContractAddress(chainId) is { } depositContract)
+        data["DEPOSIT_CHAIN_ID"] = chainId.ToString();
+        data["DEPOSIT_NETWORK_ID"] = chainId.ToString();
+        if (depositContractAddress is { } depositContract)
         {
-            data["DEPOSIT_CHAIN_ID"] = chainId.ToString();
-            data["DEPOSIT_NETWORK_ID"] = chainId.ToString();
             data["DEPOSIT_CONTRACT_ADDRESS"] = depositContract;
+        }
+        else
+        {
+            data.Remove("DEPOSIT_CONTRACT_ADDRESS");
         }
 
         switch (chainId)

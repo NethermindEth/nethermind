@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using Nethermind.Blockchain.Receipts;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Receipts;
@@ -55,7 +56,7 @@ public class ReceiptsRegeneratorRestrictedBundleTests
                 return true;
             });
 
-        ReceiptsRegenerator regenerator = new(envSource, specProvider, ecdsa, poSSwitcher, LimboLogs.Instance);
+        ReceiptsRegenerator regenerator = new(envSource, specProvider, ReceiptsRootCalculator.Instance, ecdsa, poSSwitcher, LimboLogs.Instance);
         Block block = Build.A.Block.WithNumber(5).WithParentHash(parent.Hash!).TestObject;
 
         bool regenerated = regenerator.TryRegenerate(block, out TxReceipt[]? receipts);

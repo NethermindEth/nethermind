@@ -126,6 +126,7 @@ public class SnapshotCompactor(
         // rather than added then removed.
         using PooledDictionary<HashedKey<Address>, bool> selfDestructMerged = new();
         using PooledDictionary<Address, int> slotClearBoundary = new();
+        bool dropsSlots = false;
         for (int i = 0; i < count; i++)
         {
             foreach ((HashedKey<Address> address, bool isNewAccount) in snapshots[i].SelfDestructedStorageAddresses)
@@ -139,6 +140,7 @@ public class SnapshotCompactor(
                 {
                     selfDestructMerged[address] = false;
                     slotClearBoundary[address.Key] = i;
+                    dropsSlots |= i > 0;
                 }
             }
         }
@@ -169,7 +171,25 @@ public class SnapshotCompactor(
         }
 
         // The oldest pin covers every merged snapshot, whose pins may be released before the compacted snapshot.
-        return new Snapshot(from, to, content, _resourcePool, usage, OldestBufferPin(snapshots)?.Copy());
+        // Block ids claim every key of their blocks, so a merge that may drop slots of a block gets a new id.
+        return new Snapshot(from, to, content, _resourcePool, usage, OldestBufferPin(snapshots)?.Copy(),
+            dropsSlots ? null : CollectBlockIds(snapshots));
+    }
+
+    private static long[] CollectBlockIds(SnapshotPooledList snapshots)
+    {
+        int count = 0;
+        for (int i = 0; i < snapshots.Count; i++) count += snapshots[i].BlockIds.Length;
+
+        long[] ids = new long[count];
+        int offset = 0;
+        for (int i = 0; i < snapshots.Count; i++)
+        {
+            snapshots[i].BlockIds.CopyTo(ids, offset);
+            offset += snapshots[i].BlockIds.Length;
+        }
+
+        return ids;
     }
 
     private static void MergeRoots(SortedSnapshotContent content, SnapshotPooledList snapshots)

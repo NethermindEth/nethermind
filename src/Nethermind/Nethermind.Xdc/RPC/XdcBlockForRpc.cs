@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.Blockchain.Find;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Facade.Eth;
+using Nethermind.Int256;
 
 namespace Nethermind.Xdc.RPC;
 
@@ -15,8 +17,8 @@ namespace Nethermind.Xdc.RPC;
 /// </remarks>
 public sealed class XdcBlockForRpc : BlockForRpc
 {
-    public XdcBlockForRpc(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false, ulong? timestampMs = null)
-        : base(block, includeFullTransactionData, specProvider, skipTxs, timestampMs)
+    public XdcBlockForRpc(Block block, UInt256? totalDifficulty, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false, ulong? timestampMs = null)
+        : base(block, totalDifficulty, includeFullTransactionData, specProvider, skipTxs, timestampMs)
     {
         XdcBlockHeader header = (XdcBlockHeader)block.Header;
         Validator = header.Validator ?? [];
@@ -43,13 +45,13 @@ public sealed class XdcBlockHeaderForRpc(XdcBlockHeader header, ISpecProvider? s
 /// Subnet is matched before mainnet because <see cref="XdcSubnetBlockHeader"/> derives from
 /// <see cref="XdcBlockHeader"/>; the reverse order would give subnet blocks the mainnet shape.
 /// </remarks>
-public sealed class XdcBlockForRpcFactory(IBlockTimestampMsProvider blockTimestampMsProvider) : BlockForRpcFactory(blockTimestampMsProvider)
+public sealed class XdcBlockForRpcFactory(IBlockFinder blockFinder, IBlockTimestampMsProvider blockTimestampMsProvider) : BlockForRpcFactory(blockFinder, blockTimestampMsProvider)
 {
     public override BlockForRpc Create(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false) =>
         block.Header switch
         {
-            XdcSubnetBlockHeader => new XdcSubnetBlockForRpc(block, includeFullTransactionData, specProvider, skipTxs, GetTimestampMs(block.Header)),
-            XdcBlockHeader => new XdcBlockForRpc(block, includeFullTransactionData, specProvider, skipTxs, GetTimestampMs(block.Header)),
+            XdcSubnetBlockHeader => new XdcSubnetBlockForRpc(block, GetTotalDifficulty(block, specProvider), includeFullTransactionData, specProvider, skipTxs, GetTimestampMs(block.Header)),
+            XdcBlockHeader => new XdcBlockForRpc(block, GetTotalDifficulty(block, specProvider), includeFullTransactionData, specProvider, skipTxs, GetTimestampMs(block.Header)),
             _ => base.Create(block, includeFullTransactionData, specProvider, skipTxs)
         };
 

@@ -64,7 +64,6 @@ public class WalletTests
                                 LimboLogs.Instance, new PrivateKeyStoreIOSettingsProvider(config)),
                             new ProtectedPrivateKeyFactory(new CryptoRandom(),
                                 Timestamper.Default, config.KeyStoreDirectory),
-                            Timestamper.Default,
                             LimboLogs.Instance);
                         wallet.SetupTestAccounts(3);
 
@@ -213,10 +212,10 @@ public class WalletTests
 
             bool signed = ctx.Wallet.TrySignTransaction(tx, chainId);
             Assert.That(signed, Is.True, $"wallet should sign tx for unlocked account {signerAddress}");
-            Address recovered = ecdsa.RecoverAddress(tx);
+            Address recovered = ecdsa.RecoverAddress(tx)!;
             Assert.That(recovered, Is.EqualTo(signerAddress), $"{i}");
             Console.WriteLine(tx.Signature);
-            Assert.That(tx.Signature.ChainId, Is.EqualTo(chainId), "chainId");
+            Assert.That(tx.Signature!.ChainId, Is.EqualTo(chainId), "chainId");
         }
     }
 
@@ -228,6 +227,10 @@ public class WalletTests
 
         Assert.Throws<OverflowException>(() => ctx.Wallet.TrySignTransaction(tx, ulong.MaxValue));
     }
+
+    [Test]
+    public void TrySignTransaction_WhenSenderIsMissing_ReturnsFalse([Values] WalletType walletType) =>
+        Assert.That(_cachedWallets[walletType].Wallet.TrySignTransaction(new Transaction(), 1), Is.False);
 
     [TestCase(WalletType.KeyStore, false, TestName = "KeyStore, locked")]
     [TestCase(WalletType.KeyStore, true, TestName = "KeyStore, unlocked")]
@@ -282,7 +285,7 @@ public class WalletTests
         keyStore.DeleteKey(TestItem.AddressD);
         bool isUnlocked = wallet.IsUnlocked(equalCopy);
         bool hasKey = wallet.HasKey(equalCopy);
-        bool signed = wallet.TrySign(TestItem.KeccakA.ValueHash256, equalCopy, out Signature signature);
+        bool signed = wallet.TrySign(TestItem.KeccakA.ValueHash256, equalCopy, out Signature? signature);
         bool locked = wallet.LockAccount(equalCopy);
         bool isUnlockedAfterLock = wallet.IsUnlocked(TestItem.AddressD);
         bool hasKeyAfterLock = wallet.HasKey(TestItem.AddressD);
@@ -311,5 +314,5 @@ public class WalletTests
 
     private static ProtectedKeyStoreWallet CreateProtectedKeyStoreWallet(IKeyStore keyStore, string directory) =>
         new(keyStore, new ProtectedPrivateKeyFactory(new CryptoRandom(), Timestamper.Default, directory),
-            Timestamper.Default, LimboLogs.Instance);
+            LimboLogs.Instance);
 }

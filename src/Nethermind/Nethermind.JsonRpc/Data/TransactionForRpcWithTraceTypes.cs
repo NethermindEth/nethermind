@@ -12,8 +12,8 @@ namespace Nethermind.JsonRpc.Data;
 [JsonConverter(typeof(TransactionForRpcWithTraceTypesConverter))]
 public class TransactionForRpcWithTraceTypes
 {
-    public TransactionForRpc Transaction { get; set; }
-    public string[] TraceTypes { get; set; }
+    public TransactionForRpc Transaction { get; set; } = null!;
+    public string[]? TraceTypes { get; set; }
 
     internal class TransactionForRpcWithTraceTypesConverter : JsonConverter<TransactionForRpcWithTraceTypes>
     {

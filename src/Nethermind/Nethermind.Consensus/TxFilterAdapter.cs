@@ -19,7 +19,7 @@ public class TxFilterAdapter(IBlockTree blockTree, ITxFilter txFilter, ILogManag
     {
         if (tx.Transaction is not GeneratedTransaction)
         {
-            BlockHeader parentHeader = blockTree.Head?.Header;
+            BlockHeader? parentHeader = blockTree.Head?.Header;
             if (parentHeader is null) return AcceptTxResult.Accepted;
 
             TxFilterContext context = new(parentHeader, specProvider.GetSpec(parentHeader));

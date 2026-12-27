@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Buffers;
 using System.IO;
 using System.Net.Quic;
 using System.Reflection;
@@ -9,12 +8,12 @@ using Microsoft.Extensions.DependencyInjection;
 using Multiformats.Address;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.Network.Libp2p;
-using System.Runtime.InteropServices;
 using Nethermind.BeaconChain.P2P.ReqResp;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Protocols;
 using NSubstitute;
+using PooledBuffer = Nethermind.Libp2p.Channels.PooledBuffer;
 
 namespace Nethermind.BeaconChain.Test.P2P;
 
@@ -195,15 +194,15 @@ public class ChannelTransportTests
             byte first = checked((byte)request);
             byte[] payload = new byte[PayloadLength];
             for (int i = 0; i < payload.Length; i++) payload[i] = (byte)((first + i) & byte.MaxValue);
-            await channel.WriteAsync(new ReadOnlySequence<byte>(payload)).OrThrow();
-            byte[] response = (await channel.ReadAsync(PayloadLength).OrThrow()).ToArray();
-            Assert.That(response, Is.EqualTo(payload));
-            return response[0];
+            await channel.WriteAsync(payload).OrThrow();
+            using ReadResult response = await channel.ReadAsync(PayloadLength);
+            Assert.That(response.OrThrow().ToArray(), Is.EqualTo(payload));
+            return response.Span[0];
         }
         public async Task ListenAsync(IChannel channel, ISessionContext context)
         {
-            ReadOnlySequence<byte> request = await channel.ReadAsync(PayloadLength).OrThrow();
-            await channel.WriteAsync(request).OrThrow();
+            using ReadResult request = await channel.ReadAsync(PayloadLength);
+            await request.WriteToAsync(channel).OrThrow();
         }
     }
 
@@ -339,15 +338,14 @@ public class ChannelTransportTests
         }
     }
 
-    // Each chunk is one yamux frame as it is handed up, given by its segment lengths: Noise frames of up to 65,535 bytes, and small frames.
-    private static readonly int[][][] Chunkings =
+    private static readonly int[][] Chunkings =
     [
-        [[65535, 65535, 65535, 65535], [20], [65535, 65535, 30000]],
-        [[16], [7, 9, 11], [65535, 3], [1], [40000, 40000, 40000]],
+        [65535, 65535, 65535, 65535, 20, 65535, 65535, 30000],
+        [16, 7, 9, 11, 65535, 3, 1, 40000, 40000, 40000],
     ];
 
     [Test]
-    public Task An_exact_length_read_receives_every_segment_of_every_chunk([ValueSource(nameof(Chunkings))] int[][] chunks, CancellationToken token) =>
+    public Task An_exact_length_read_coalesces_all_publications([ValueSource(nameof(Chunkings))] int[] chunks, CancellationToken token) =>
         AssertChannelAsync(chunks, token);
 
     [Test]
@@ -357,8 +355,9 @@ public class ChannelTransportTests
 
         await channel.Reverse.CloseAsync();
 
+        using ReadResult read = await channel.ReadAsync(1, ReadBlockingMode.WaitAny, token);
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That((await channel.ReadAsync(1, ReadBlockingMode.WaitAny, token)).Result, Is.EqualTo(IOResult.Ended));
+        Assert.That(read.Result, Is.EqualTo(IOResult.Ended));
         Assert.That(channel.GetAwaiter().IsCompleted, Is.True);
     }
 
@@ -372,10 +371,10 @@ public class ChannelTransportTests
             Channel channel = new();
             Task<ReadResult> received = channel.ReadAsync(3, ReadBlockingMode.WaitAll, token).AsTask();
 
-            Assert.That(await channel.Reverse.WriteAsync(new ReadOnlySequence<byte>([1, 2, 3]), token), Is.EqualTo(IOResult.Ok), $"attempt {attempt}: the response was acknowledged");
+            Assert.That(await channel.Reverse.WriteAsync(new byte[] { 1, 2, 3 }, token), Is.EqualTo(IOResult.Ok), $"attempt {attempt}: the response was acknowledged");
             await channel.Reverse.CloseAsync();
 
-            ReadResult read = await received;
+            using ReadResult read = await received;
             Assert.That(read.Result == IOResult.Ok ? read.Data.ToArray() : [], Is.EqualTo(new byte[] { 1, 2, 3 }), $"attempt {attempt}");
         }
     }
@@ -388,10 +387,11 @@ public class ChannelTransportTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(await channel.Reverse.WriteEofAsync(token), Is.EqualTo(IOResult.Ok));
-            Assert.That((await channel.ReadAsync(1, ReadBlockingMode.WaitAny, token)).Result, Is.EqualTo(IOResult.Ended), "the request end reaches the peer");
+            using ReadResult requestEnd = await channel.ReadAsync(1, ReadBlockingMode.WaitAny, token);
+            Assert.That(requestEnd.Result, Is.EqualTo(IOResult.Ended), "the request end reaches the peer");
         }
-        Task<IOResult> response = channel.WriteAsync(new ReadOnlySequence<byte>([1, 2, 3]), token).AsTask();
-        ReadResult received = await channel.Reverse.ReadAsync(3, ReadBlockingMode.WaitAll, token);
+        Task<IOResult> response = channel.WriteAsync(new byte[] { 1, 2, 3 }, token).AsTask();
+        using ReadResult received = await channel.Reverse.ReadAsync(3, ReadBlockingMode.WaitAll, token);
 
         using (Assert.EnterMultipleScope())
         {
@@ -403,34 +403,66 @@ public class ChannelTransportTests
         await channel.CloseAsync();
     }
 
-    /// <summary>Multi-segment frames retain their backing arrays: a copy of each megabyte frame would land on the large object heap.</summary>
     [Test]
-    public async Task Segments_are_passed_upward_without_a_copy(CancellationToken token)
+    public async Task A_pooled_publication_retains_its_bytes_until_the_reader_releases_them(CancellationToken token)
     {
-        byte[] frame = new byte[140_003];
         Channel channel = new();
-        Task<IOResult> written = channel.WriteAsync(Segmented(frame, 0, [70_000, 3, 70_000]), token).AsTask();
-
-        long received = 0;
-        bool sameArray = true;
-        while (received < frame.Length)
+        const int length = 140_003;
+        ReadOnlyMemory<byte> published;
+        Task<IOResult> writing;
+        using (PooledBuffer frame = PooledBuffer.Rent(length))
         {
-            ReadResult read = await channel.Reverse.ReadAsync(0, ReadBlockingMode.WaitAny, token);
-            foreach (ReadOnlyMemory<byte> segment in read.Data)
+            frame.Span[0] = 17;
+            frame.Span[^1] = 23;
+            published = frame.ReadOnlyMemory;
+            writing = channel.WriteAsync(frame, length, token: token).AsTask();
+        }
+
+        ReadResult read = await channel.Reverse.ReadAsync(length, token: token);
+        using (read)
+        {
+            _ = read.OrThrow();
+            IOResult status = await writing.WaitAsync(token);
+            await channel.CloseAsync();
+            ReadOnlyMemory<byte> actual = read.Data;
+            using (Assert.EnterMultipleScope())
             {
-                sameArray &= MemoryMarshal.TryGetArray(segment, out ArraySegment<byte> array) && ReferenceEquals(array.Array, frame);
-                received += segment.Length;
+                Assert.That(status, Is.EqualTo(IOResult.Ok));
+                Assert.That(read.IsOwned, Is.True);
+                Assert.That(actual.Equals(published), Is.True, "the reader retains the original byte region after closing the channel");
+                Assert.That(actual.Span.StartsWith(new byte[] { 17 }) && actual.Span.EndsWith(new byte[] { 23 }), Is.True);
             }
         }
 
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(await written, Is.EqualTo(IOResult.Ok));
-            Assert.That(received, Is.EqualTo(frame.Length));
-            Assert.That(sameArray, Is.True, "every byte above is read from the array written below");
-        }
+        Assert.That(() => read.Data, Throws.TypeOf<ObjectDisposedException>());
+    }
 
-        await channel.CloseAsync();
+    [Test]
+    public async Task A_buffered_tail_probe_releases_the_pooled_read(CancellationToken token)
+    {
+        Channel channel = new();
+        using PooledBuffer publication = PooledBuffer.Rent(1);
+        publication.Span[0] = 17;
+        Task<IOResult> writing = channel.WriteAsync(publication, 1, token: token).AsTask();
+        using ChannelStreamAdapter stream = new(channel.Reverse);
+        byte[] destination = new byte[1];
+
+        try
+        {
+            bool found = await stream.TryReadBufferedByteAsync(destination, token);
+            IOResult status = await writing.WaitAsync(token);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(found, Is.True);
+                Assert.That(status, Is.EqualTo(IOResult.Ok));
+                Assert.That(destination[0], Is.EqualTo(17));
+                Assert.That(publication.RefCount, Is.EqualTo(1));
+            }
+        }
+        finally
+        {
+            await channel.CloseAsync();
+        }
     }
 
     [Test]
@@ -438,11 +470,11 @@ public class ChannelTransportTests
     {
         Channel channel = new();
         Task<ReadResult> reading = channel.Reverse.ReadAsync(3, ReadBlockingMode.WaitAll, token).AsTask();
-        Assert.That(await channel.WriteAsync(new ReadOnlySequence<byte>([1]), token), Is.EqualTo(IOResult.Ok));
+        Assert.That(await channel.WriteAsync(new byte[] { 1 }, token), Is.EqualTo(IOResult.Ok));
 
         await channel.CloseAsync();
 
-        ReadResult read = await reading.WaitAsync(token);
+        using ReadResult read = await reading.WaitAsync(token);
         Assert.That(read.Result, Is.EqualTo(IOResult.Aborted));
     }
 
@@ -450,7 +482,7 @@ public class ChannelTransportTests
     public async Task An_aborted_transport_read_is_an_io_error_not_end_of_stream(CancellationToken token)
     {
         Channel channel = new();
-        Task<IOResult> writing = channel.WriteAsync(new ReadOnlySequence<byte>([1]), token).AsTask();
+        Task<IOResult> writing = channel.WriteAsync(new byte[] { 1 }, token).AsTask();
         await channel.CloseAsync();
         await writing.WaitAsync(token);
         using ChannelStreamAdapter stream = new(channel.Reverse);
@@ -458,23 +490,23 @@ public class ChannelTransportTests
         Assert.That(async () => await stream.ReadAsync(new byte[1], token), Throws.TypeOf<IOException>().With.Message.EqualTo("Channel read failed: Aborted."));
     }
 
-    private static async Task AssertChannelAsync(int[][] chunks, CancellationToken token)
+    private static async Task AssertChannelAsync(int[] chunks, CancellationToken token)
     {
         Channel channel = new();
-        byte[] expected = new byte[chunks.Sum(static chunk => chunk.Sum())];
-        Random.Shared.NextBytes(expected);
+        byte[] expected = new byte[chunks.Sum()];
+        new Random(1).NextBytes(expected);
 
         Task writing = Task.Run(async () =>
         {
             int offset = 0;
-            foreach (int[] segments in chunks)
+            foreach (int length in chunks)
             {
-                Assert.That(await channel.WriteAsync(Segmented(expected, offset, segments), token), Is.EqualTo(IOResult.Ok));
-                offset += segments.Sum();
+                Assert.That(await channel.WriteAsync(expected.AsMemory(offset, length), token), Is.EqualTo(IOResult.Ok));
+                offset += length;
             }
         }, token);
 
-        ReadResult read = await channel.Reverse.ReadAsync(expected.Length, ReadBlockingMode.WaitAll, token);
+        using ReadResult read = await channel.Reverse.ReadAsync(expected.Length, ReadBlockingMode.WaitAll, token);
         await writing;
         await channel.CloseAsync();
         await channel.Reverse.CloseAsync();
@@ -482,37 +514,8 @@ public class ChannelTransportTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(read.Result, Is.EqualTo(IOResult.Ok));
+            Assert.That(read.IsOwned, Is.True);
             Assert.That(read.Data.ToArray(), Is.EqualTo(expected));
-        }
-    }
-
-    private static ReadOnlySequence<byte> Segmented(byte[] data, int offset, int[] lengths)
-    {
-        Segment first = new(data.AsMemory(offset, lengths[0]), 0);
-        Segment last = first;
-        offset += lengths[0];
-        foreach (int length in lengths.Skip(1))
-        {
-            last = last.Append(data.AsMemory(offset, length));
-            offset += length;
-        }
-
-        return new ReadOnlySequence<byte>(first, 0, last, last.Memory.Length);
-    }
-
-    private sealed class Segment : ReadOnlySequenceSegment<byte>
-    {
-        public Segment(ReadOnlyMemory<byte> memory, long runningIndex)
-        {
-            Memory = memory;
-            RunningIndex = runningIndex;
-        }
-
-        public Segment Append(ReadOnlyMemory<byte> memory)
-        {
-            Segment next = new(memory, RunningIndex + Memory.Length);
-            Next = next;
-            return next;
         }
     }
 }

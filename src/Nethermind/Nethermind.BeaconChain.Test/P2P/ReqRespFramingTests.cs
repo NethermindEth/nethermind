@@ -46,6 +46,39 @@ public class ReqRespFramingTests
     }
 
     [Test]
+    [CancelAfter(10_000)]
+    public async Task Channel_framing_keeps_the_wire_bytes_in_an_owned_publication([Values(0, 8, 65_536, 65_537, 200_000)] int size, [Values] bool response, CancellationToken token)
+    {
+        byte[] payload = new byte[size];
+        new Random(1).NextBytes(payload);
+        byte[] context = [1, 2, 3, 4];
+        using MemoryStream expected = new();
+        await WriteAsync(expected);
+        Channel channel = new();
+        using ChannelStreamAdapter output = new(channel);
+        Task writing = WriteAsync(output);
+        try
+        {
+            using ReadResult actual = await channel.Reverse.ReadAsync(0, ReadBlockingMode.WaitAny, token);
+            Assert.That(actual.Length, Is.EqualTo(expected.Length), "the first publication must contain the entire frame");
+            await writing.WaitAsync(token);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(actual.IsOwned, Is.True);
+                Assert.That(actual.OrThrow().ToArray(), Is.EqualTo(expected.ToArray()));
+            }
+        }
+        finally
+        {
+            await channel.CloseAsync();
+        }
+
+        Task WriteAsync(Stream target) => response
+            ? ReqRespFraming.WriteResponseChunkAsync(target, ReqRespFraming.ResponseCode.Success, context, payload, token)
+            : ReqRespFraming.WriteRequestAsync(target, payload, token);
+    }
+
+    [Test]
     public async Task Round_trips_response_chunk_stream_with_all_result_codes()
     {
         byte[] contextBytes = Bytes.FromHexString("0x01020304");

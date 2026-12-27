@@ -25,7 +25,7 @@ internal class SyncInfoManager(
         if (quorumCert.ProposedBlockInfo.Round <= knownRound)
             return $"QC round {quorumCert.ProposedBlockInfo.Round} is not above the already known {knownRound}";
 
-        if (!qcManager.VerifyCertificate(quorumCert, out string error))
+        if (!qcManager.VerifyCertificate(quorumCert, out string? error))
             return $"QC is invalid: {error}";
 
         try

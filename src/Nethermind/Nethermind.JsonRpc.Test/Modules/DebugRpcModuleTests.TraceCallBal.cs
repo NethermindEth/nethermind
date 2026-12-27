@@ -87,6 +87,7 @@ public partial class DebugRpcModuleTests
     }
 
     [Test]
+    [Ignore("EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE")]
     public async Task Debug_traceCall_keeps_old_code_at_overridden_precompile_address_until_the_call_ends_on_bal_path()
     {
         TestSpecProvider specProvider = BalPrecompileOverrideCases.CreateSetCodeFromSpecProvider();

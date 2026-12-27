@@ -5,6 +5,7 @@ using System;
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Net.Sockets;
 using System.Threading;
@@ -390,32 +391,49 @@ public class SocketRlpxConnectionTests
     {
         TaskCompletionSource handling = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TimeSpan readTimeout = TimeSpan.FromSeconds(1);
-        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(
+        await using ConnectionUnderTest test = ConnectionUnderTest.Create(
             readTimeout: readTimeout,
             maxQueuedReceiveBytes: 4 * 1024,
             onReceive: _ => handling.Task.Wait());
         // The largest packets that fit one frame each, so each holds its frame buffer, which is larger than its content.
         byte[][] contents = [.. Enumerable.Range(1, 20).Select(static seed => Content(1023, seed))];
         byte[] frames = [.. contents.SelectMany(content => test.Peer.Encode(0x10, content, EncodingMode.Framed))];
-        long received = test.Socket.Received;
+        byte[] sent = [.. FakeHandshakeService.Message, .. frames];
 
-        await test.Peer.SendAsync(frames);
-        Assert.That(() => test.Socket.Received, Is.EqualTo(received + frames.Length).After(5000, 10), "the packets are in the pipe");
-        // The pause outlasts the read timeout and ends halfway between two checks of the idle timer.
-        await Task.Delay(readTimeout * 1.5);
-        int[] heldBuffers = test.Pool.Outstanding;
-        long queuedBytes = test.Connection.QueuedReceiveBytes;
-        bool closedWhilePaused = test.Connection.Closed.IsCompleted;
-        handling.SetResult();
+        // The frames follow the handshake at once, so the frame loop pauses as the read timeout starts, not after a
+        // delay of the test that would count as the peer being idle.
+        int[] heldBuffers;
+        long queuedBytes;
+        bool closedWhilePaused;
+        long resumed;
+        try
+        {
+            test.Start();
+            await test.Peer.SendAsync(sent);
+            await test.Peer.ReceiveHandshakeAsync(test.Cancellation);
+            await test.Initialized.Task.WaitAsync(Timeout);
+            Assert.That(() => test.Socket.Received, Is.EqualTo(sent.Length).After(5000, 10), "the packets are in the pipe");
+            await Task.Delay(readTimeout * 1.5);
+            heldBuffers = test.Pool.Outstanding;
+            queuedBytes = test.Connection.QueuedReceiveBytes;
+            closedWhilePaused = test.Connection.Closed.IsCompleted;
+        }
+        finally
+        {
+            resumed = Stopwatch.GetTimestamp();
+            handling.TrySetResult();
+        }
+
         await test.WaitForEventsAsync(contents.Length);
-        await Task.Delay(readTimeout * 0.7);
+        await test.Connection.Closed.WaitAsync(Timeout);
+        TimeSpan openAfterPause = Stopwatch.GetElapsedTime(resumed);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(heldBuffers, Has.Length.EqualTo(4), "the packets up to 4 KiB, one of them being handled");
             Assert.That(queuedBytes, Is.EqualTo(heldBuffers.Sum()), "the bound counts the buffers the packets hold, not their content");
             Assert.That(closedWhilePaused, Is.False, "a pause isn't a read timeout");
-            Assert.That(test.Connection.Closed.IsCompleted, Is.False, "the read timeout restarts when the pause ends");
+            Assert.That(openAfterPause, Is.GreaterThanOrEqualTo(readTimeout * 0.9), "the read timeout restarts when the pause ends");
             Assert.That(test.Packets, Is.EqualTo(contents.Select(static content => ((byte)0x10, content)).ToArray()));
         }
 
@@ -779,8 +797,10 @@ public class SocketRlpxConnectionTests
     }
 
     [Test]
+    [NonParallelizable]
     public async Task Stops_taking_packets_at_the_high_watermark_until_they_are_sent()
     {
+        long dropped = Metrics.P2PMessagesDropped;
         TaskCompletionSource sending = new(TaskCreationOptions.RunContinuationsAsynchronously);
         await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync();
         test.Socket.SendGate = sending.Task;
@@ -797,6 +817,7 @@ public class SocketRlpxConnectionTests
         {
             Assert.That(queued, Is.EqualTo(30), "3,000,000 bytes of 100,001-byte packets");
             Assert.That(test.Enqueue(content), Is.Zero, "a packet is dropped while the connection is not writable");
+            Assert.That(Metrics.P2PMessagesDropped, Is.EqualTo(dropped + 1), "only the dropped packet is counted");
         }
 
         sending.SetResult();
@@ -807,13 +828,20 @@ public class SocketRlpxConnectionTests
 
         Assert.That(() => test.Connection.IsWritable, Is.True.After(5000, 10));
         await test.Connection.DisconnectAsync();
-        Assert.That(test.Connection.IsWritable, Is.False, "a closed connection takes nothing");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(test.Connection.IsWritable, Is.False, "a closed connection takes nothing");
+            Assert.That(test.Enqueue(content), Is.Zero);
+            Assert.That(Metrics.P2PMessagesDropped, Is.EqualTo(dropped + 2), "a packet for a closed connection is counted");
+        }
         await test.StopAndAssertBuffersReturnedAsync();
     }
 
     [Test]
+    [NonParallelizable]
     public async Task Drops_a_packet_whose_sender_checked_writability_before_another_crossed_the_high_watermark()
     {
+        long dropped = Metrics.P2PMessagesDropped;
         TaskCompletionSource sending = new(TaskCreationOptions.RunContinuationsAsynchronously);
         await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync();
         test.Socket.SendGate = sending.Task;
@@ -845,6 +873,7 @@ public class SocketRlpxConnectionTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(lateLength, Is.Zero, "the late packet is dropped");
+            Assert.That(Metrics.P2PMessagesDropped, Is.EqualTo(dropped + 1), "the late packet is counted once");
             Assert.That(bulkPackets, Is.EqualTo(30));
             Assert.That(received, Is.EqualTo(((byte)0x10, next)), "the late packet is never sent");
         }
@@ -909,14 +938,20 @@ public class SocketRlpxConnectionTests
     }
 
     [Test]
+    [NonParallelizable]
     public async Task Releases_a_packet_serialized_while_the_connection_closes()
     {
+        long dropped = Metrics.P2PMessagesDropped;
         await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync();
         byte[] content = Content(100, 1);
 
         int length = test.Connection.Enqueue(new PayloadMessage(content, () => test.Connection.DisconnectAsync()) { AdaptivePacketType = 0x10 });
 
-        Assert.That(length, Is.EqualTo(content.Length + 1), "as on DotNetty, the packet counts as sent");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(length, Is.EqualTo(content.Length + 1), "as on DotNetty, the packet counts as sent");
+            Assert.That(Metrics.P2PMessagesDropped, Is.EqualTo(dropped), "a packet that counts as sent is not counted as dropped");
+        }
         await test.StopAndAssertBuffersReturnedAsync();
     }
 
@@ -1061,6 +1096,7 @@ public class SocketRlpxConnectionTests
             Session = Substitute.For<ISession>();
             Session.Node.Returns(new Node(TestItem.PublicKeyB, "127.0.0.1", 30303, isStatic: privileged));
             Session.RemoteNodeId.Returns(TestItem.PublicKeyB);
+            Session.InboundReceipts.Returns(new PacketReceiptTracker());
             Session.When(static s => s.ReceiveMessage(Arg.Any<ZeroPacket>())).Do(call =>
             {
                 ZeroPacket packet = call.Arg<ZeroPacket>();
@@ -1103,9 +1139,10 @@ public class SocketRlpxConnectionTests
             int maxReceiveLength = int.MaxValue,
             TimeSpan sendLatency = default,
             TimeSpan? readTimeout = null,
+            long? maxQueuedReceiveBytes = null,
             Func<ValueTask>? beforeDecoding = null,
             Action<ZeroPacket>? onReceive = null)
-            => new(role, privileged, maxReceiveLength, sendLatency, readTimeout, maxQueuedReceiveBytes: null, beforeDecoding, afterDecoding: null, onReceive);
+            => new(role, privileged, maxReceiveLength, sendLatency, readTimeout, maxQueuedReceiveBytes, beforeDecoding, afterDecoding: null, onReceive);
 
         /// <summary>Starts the connection and completes the handshake as the peer.</summary>
         public static async Task<ConnectionUnderTest> StartAsync(

@@ -14,6 +14,7 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Container;
+using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Int256;
 using Nethermind.JsonRpc;
@@ -38,11 +39,27 @@ public class ProducedPayloadImportBenchmarks(bool flat) : BaseEngineModuleTests
     protected override MergeTestBlockchain CreateBaseBlockchain(IMergeConfig? mergeConfig = null) =>
         new(mergeConfig) { UseFlatDb = flat };
 
-    [Test, NonParallelizable, Explicit("Measures serving and importing a locally built payload with a remote import of the same wire bytes")]
-    public async Task Measure_produced_payload_import([Values] bool logs)
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    [NonParallelizable, Explicit("Measures serving and importing a locally built payload with a remote import of the same wire bytes")]
+    public async Task Measure_produced_payload_import(bool logs, bool readBalances)
     {
         const int warmups = 30, samples = 40;
         byte[] code = Bytes.FromHexString(logs ? "5f35805460010190555f5fa000" : "5f358054600101905500");
+        if (readBalances)
+        {
+            // Cycle through a fixed set of accounts before the storage update so each transaction mixes cold and warm reads.
+            Random random = new(420);
+            Prepare round = Prepare.EvmCode;
+            byte[] address = new byte[Address.Size];
+            for (int i = 0; i < 16; i++)
+            {
+                random.NextBytes(address);
+                round.PushData(address).Op(Instruction.BALANCE).Op(Instruction.POP);
+            }
+            code = [.. Enumerable.Repeat(round.Done, 32).SelectMany(bytes => bytes), .. code];
+        }
         using MergeTestBlockchain first = await CreateNode(code);
         using MergeTestBlockchain second = await CreateNode(code);
         Withdrawal[] withdrawals = [.. Enumerable.Range(0, 16).Select(i => new Withdrawal
@@ -158,7 +175,7 @@ public class ProducedPayloadImportBenchmarks(bool flat) : BaseEngineModuleTests
         void Write(string phase, double[] values)
         {
             double[] sorted = [.. values.Order()];
-            TestContext.Out.WriteLine($"{(flat ? "FlatDB" : "Patricia")}, {(logs ? "logs" : "log-free")}, {phase} median {(sorted[(sorted.Length - 1) / 2] + sorted[sorted.Length / 2]) / 2:F4} ms");
+            TestContext.Out.WriteLine($"{(flat ? "FlatDB" : "Patricia")}, {(readBalances ? "balances" : logs ? "logs" : "log-free")}, {phase} median {(sorted[(sorted.Length - 1) / 2] + sorted[sorted.Length / 2]) / 2:F4} ms");
         }
 
         static double[] BalancedGaps(double[] hits, double[] misses)

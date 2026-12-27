@@ -80,7 +80,7 @@ public class SequentialRetryReportTests
     /// </summary>
     private sealed class NodeLikeBlockProcessor(SequentialRetryReport observer, bool sequentialAccepts) : IBlockProcessor
     {
-        public event Action<Block> TransactionsExecuted { add { } remove { } }
+        public event Action<Block>? TransactionsExecuted { add { } remove { } }
 
         public (Block Block, TxReceipt[] Receipts) ProcessOne(Block suggestedBlock, ProcessingOptions options, IBlockTracer blockTracer, IReleaseSpec spec, CancellationToken token = default)
         {
@@ -96,10 +96,10 @@ public class SequentialRetryReportTests
     {
         public List<string> Lines { get; } = [];
 
-        public void OnExecutionPathChosen(Block block, string sequentialReason) =>
+        public void OnExecutionPathChosen(Block block, string? sequentialReason) =>
             Lines.Add($"balExecution {block.Number} {sequentialReason ?? "parallel"}");
 
-        public void OnSequentialRetry(Block block, Exception parallelError, Exception sequentialError) =>
+        public void OnSequentialRetry(Block block, Exception parallelError, Exception? sequentialError) =>
             Lines.Add($"balFallback {block.Number} {parallelError.Message} {sequentialError?.Message ?? "valid"}");
     }
 }

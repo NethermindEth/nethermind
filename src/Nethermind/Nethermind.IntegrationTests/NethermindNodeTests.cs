@@ -18,9 +18,9 @@ namespace Nethermind.IntegrationTests;
 [FixtureLifeCycle(LifeCycle.InstancePerTestCase)]
 public class NethermindNodeTests
 {
-    private IContainer _nethermindContainer;
+    private IContainer _nethermindContainer = null!;
 
-    private async Task StartContainerAsync(string[] commandOverride = null, bool waitForInit = true, bool suppressStartFailures = false,
+    private async Task StartContainerAsync(string[]? commandOverride = null, bool waitForInit = true, bool suppressStartFailures = false,
         (string Path, string Contents)? resourceFile = null)
     {
         string[] defaultCommand = new[] { "--config", "sepolia", "--JsonRpc.Enabled", "true", "--JsonRpc.Host", "0.0.0.0", "--JsonRpc.Port", "8545", "--JsonRpc.EnginePort", "8551", "--JsonRpc.EngineHost", "0.0.0.0", "--JsonRpc.JwtSecretFile", "jwt.hex" };
@@ -60,7 +60,7 @@ public class NethermindNodeTests
         Uri rpcUrl = new($"http://{_nethermindContainer.Hostname}:{_nethermindContainer.GetMappedPublicPort(8545)}");
 
         using BasicJsonRpcClient rpcClient = new(rpcUrl, new EthereumJsonSerializer(), LimboLogs.Instance);
-        string response = await rpcClient.Post("eth_blockNumber");
+        string? response = await rpcClient.Post("eth_blockNumber");
 
         Assert.That(response, Is.Not.Null.And.Not.Empty);
         Assert.That(response, Does.Contain("\"result\":"));
@@ -75,6 +75,33 @@ public class NethermindNodeTests
 
         Assert.That(cleanStdout, Does.Contain("Nethermind is starting up"));
         Assert.That(cleanStdout, Does.Contain("Initialization Completed"));
+    }
+
+    [Test]
+    public async Task Xdc_SnapSyncWithFlatStorage_StartsSuccessfully([Values("xdc", "xdc-testnet")] string network)
+    {
+        await StartContainerAsync([
+            "--config", network,
+            "--FlatDb.Enabled", "true",
+            "--Sync.SnapSync", "true",
+            "--Sync.NetworkingEnabled", "false",
+            "--JsonRpc.Enabled", "true",
+            "--JsonRpc.Host", "0.0.0.0",
+            "--JsonRpc.Port", "8545"
+        ]);
+
+        string logs = await _nethermindContainer.GetCleanStdoutAsync();
+        Uri rpcUrl = new($"http://{_nethermindContainer.Hostname}:{_nethermindContainer.GetMappedPublicPort(8545)}");
+        using BasicJsonRpcClient rpcClient = new(rpcUrl, new EthereumJsonSerializer(), LimboLogs.Instance, TimeSpan.FromSeconds(10));
+        JsonNode? blockNumber = JsonNode.Parse((await rpcClient.Post("eth_blockNumber"))!);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_nethermindContainer.State, Is.EqualTo(TestcontainersStates.Running));
+            Assert.That(logs, Does.Contain("State backend: flat (fresh node, flat DB enabled)."));
+            Assert.That(logs, Does.Contain("Initialization Completed"));
+            Assert.That(blockNumber?["result"]?.GetValue<string>(), Is.EqualTo("0x0"));
+        }
     }
 
     [Test]

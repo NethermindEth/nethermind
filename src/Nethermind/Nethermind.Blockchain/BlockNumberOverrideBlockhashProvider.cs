@@ -13,12 +13,14 @@ namespace Nethermind.Blockchain;
 
 /// <summary>Serves <c>BLOCKHASH</c> for a call whose block number is overridden from the ancestry of the block it runs on.</summary>
 /// <remarks>
-/// A block override changes only the number of the header it is applied to, which keeps the hash and parent hash of
-/// the base block. Left to the inner provider, the base block's ancestry would be read at depths measured from the
-/// overridden number. This follows Geth's <c>GetHashFn</c>: the window stays the 256 blocks below the overridden
-/// number, hashes come from the base block's ancestry, and numbers at or above the base resolve to none. With
+/// A number override changes the header's number and, when the number differs from the base, clears
+/// <c>ParentHash</c> so EIP-2935 does not write the base parent into the wrong ring-buffer slot. Left to the
+/// inner provider, the base block's ancestry would be read at depths measured from the overridden number. This
+/// follows Geth's <c>GetHashFn</c>: the window stays the 256 blocks below the overridden number, hashes come from
+/// the base block's ancestry, and numbers at or above the base resolve to none. With
 /// <paramref name="servesBaseToSuccessor"/>, the base itself resolves when the override is its immediate successor, as
-/// in Geth's <c>debug_traceCall</c> (go-ethereum#32175) but not its <c>eth_call</c>.
+/// in Geth's <c>debug_traceCall</c> (go-ethereum#32175) but not its <c>eth_call</c>. Light-client calls restore the
+/// base <c>ParentHash</c> after the override because they never run the EIP-2935 system call.
 /// </remarks>
 /// <param name="servesBaseToSuccessor">Whether an override to the base block's successor resolves the base block's hash.</param>
 public sealed class BlockNumberOverrideBlockhashProvider(IBlockhashProvider inner, IBlockFinder blockFinder, bool servesBaseToSuccessor = true) : IBlockhashProvider, IStackIndependentBlockhashLookup

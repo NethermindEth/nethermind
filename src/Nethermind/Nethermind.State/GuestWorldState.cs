@@ -975,6 +975,10 @@ public sealed partial class GuestWorldState : IWorldState
     }
 
     /// <inheritdoc/>
+    /// <remarks>A guest only validates blocks, and validation commits each transaction.</remarks>
+    public void RemoveEmptyAccounts(in Snapshot snapshot) => throw new NotSupportedException("A guest does not build blocks.");
+
+    /// <inheritdoc/>
     public void ResetTransient()
     {
         _transientIndex.Clear();

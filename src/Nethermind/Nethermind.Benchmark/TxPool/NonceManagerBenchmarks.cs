@@ -26,11 +26,11 @@ public class NonceManagerBenchmarks
 
     private static readonly Address Sender = TestItem.AddressA;
 
-    private Transaction[] _transactions;
-    private Transaction[] _otherSenderTransactions;
-    private FakePool _pool;
-    private IChainHeadInfoProvider _chainHead;
-    private NonceManager _backlogged;
+    private Transaction[] _transactions = null!;
+    private Transaction[] _otherSenderTransactions = null!;
+    private FakePool _pool = null!;
+    private IChainHeadInfoProvider _chainHead = null!;
+    private NonceManager _backlogged = null!;
 
     [Params(1, 16, 64, 256, 1024)]
     public int Pending { get; set; }

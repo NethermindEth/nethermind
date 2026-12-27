@@ -22,15 +22,23 @@ public partial class StatelessBlockProcessingEnv
     /// <remarks>A plain, unbounded map rather than <see cref="StaticCodeCache"/>: see <see cref="GuestCodeCache"/>.</remarks>
     private static partial ICodeCache CreateCodeCache() => new GuestCodeCache(CodeCacheCapacity);
 
-    /// <remarks>On Airbender the tries are libairbender's, when it read these witness nodes itself: see
-    /// <see cref="AirbenderTrieScopeProvider"/>.</remarks>
+    /// <remarks>On Airbender the tries are libairbender's, when it read these witness nodes itself, and on ZisK
+    /// libziskos's, which copy the nodes out of the input and key them: see <see cref="AirbenderTrieScopeProvider"/>.</remarks>
     private static partial IWorldStateScopeProvider CreateScopeProvider(Witness witness, ILogManager logManager)
     {
         IKeyValueStoreWithBatching codeDb = witness.CreateCodeDb();
-        if (witness.State is AirbenderWitnessNodes nodes && nodes.TryAttach() && codeDb is IWorldStateScopeProvider.ICodeDb nativeCodeDb)
+        if (AirbenderFlag.IsActive && witness.State is AirbenderWitnessNodes nodes && nodes.TryAttach() && codeDb is IWorldStateScopeProvider.ICodeDb nativeCodeDb)
         {
             if (ReportScopeProvider) IO.PrintLine("SCOPE: native");
             return new AirbenderTrieScopeProvider(nativeCodeDb, UnavailableStateHeaderProvider.Instance, logManager);
+        }
+
+        if (ZiskFlag.IsActive && witness.State is ZiskWitnessNodes ziskNodes && ziskNodes.TryAttach())
+        {
+            if (ReportScopeProvider) IO.PrintLine("SCOPE: native");
+            IWorldStateScopeProvider.ICodeDb ziskCodeDb = codeDb as IWorldStateScopeProvider.ICodeDb
+                ?? new TrieStoreScopeProvider.KeyValueWithBatchingBackedCodeDb(codeDb);
+            return new AirbenderTrieScopeProvider(ziskCodeDb, UnavailableStateHeaderProvider.Instance, logManager);
         }
 
         if (ReportScopeProvider) IO.PrintLine("SCOPE: managed");

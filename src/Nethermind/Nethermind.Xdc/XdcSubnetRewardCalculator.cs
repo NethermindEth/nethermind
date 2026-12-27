@@ -3,6 +3,7 @@
 
 using System.Collections.Generic;
 using Nethermind.Blockchain;
+using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.TransactionProcessing;
@@ -18,7 +19,8 @@ internal sealed class XdcSubnetRewardCalculator(
     IMasternodeVotingContract masternodeVotingContract,
     IMintedRecordContract mintedRecordContract,
     ISigningTxCache signingTxCache,
-    ITransactionProcessor transactionProcessor)
+    ITransactionProcessor transactionProcessor,
+    IReadOnlyTxProcessingEnvFactory readOnlyTxProcessingEnvFactory)
     : XdcRewardCalculator(
         epochSwitchManager,
         specProvider,
@@ -26,7 +28,8 @@ internal sealed class XdcSubnetRewardCalculator(
         masternodeVotingContract,
         mintedRecordContract,
         signingTxCache,
-        transactionProcessor)
+        transactionProcessor,
+        readOnlyTxProcessingEnvFactory)
 {
     protected internal override HashSet<Address> GetRewardMasternodes(XdcBlockHeader checkpointHeader, IXdcReleaseSpec spec) =>
         checkpointHeader.ValidatorsAddress is { } validators

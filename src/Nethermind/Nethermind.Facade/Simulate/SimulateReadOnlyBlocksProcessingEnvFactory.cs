@@ -11,6 +11,7 @@ using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus.Processing;
+using Nethermind.Consensus.Rewards;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Container;
@@ -36,7 +37,7 @@ public class SimulateReadOnlyBlocksProcessingEnvFactory(
     IDbProvider dbProvider,
     ISpecProvider specProvider,
     IReadOnlyList<IBlockValidationModule> validationModules,
-    ILogManager? logManager = null) : ISimulateReadOnlyBlocksProcessingEnvFactory
+    ILogManager logManager) : ISimulateReadOnlyBlocksProcessingEnvFactory
 {
     // Read once: the root scope's registrations do not change after it is built.
     private IReadOnlyQueryModule[]? _readOnlyQueryModules;
@@ -70,6 +71,7 @@ public class SimulateReadOnlyBlocksProcessingEnvFactory(
             .AddSingleton<IHeaderFinder>(c => c.Resolve<IHeaderStore>())
             .AddSingleton<IBlockhashCache, BlockhashCache>()
             .AddModule(validationModules)
+            .AddSingleton<RewardContractGasLimit>(RewardContractGasLimit.Rpc)
             .AddSingleton<IUnresolvedBlockhashPolicy, NullUnresolvedBlockhashPolicy>()
             .AddDecorator<IBlockhashProvider, SimulateBlockhashProvider>()
             .AddDecorator<IBlockValidator, SimulateBlockValidatorProxy>()
@@ -107,7 +109,7 @@ public class SimulateReadOnlyBlocksProcessingEnvFactory(
     }
 
     private static BlockTree CreateTempBlockTree(
-        ISpecProvider? specProvider,
+        ISpecProvider specProvider,
         ILogManager logManager,
         IReadOnlyDbProvider editableDbProvider,
         SimulateDictionaryHeaderStore tmpHeaderStore,

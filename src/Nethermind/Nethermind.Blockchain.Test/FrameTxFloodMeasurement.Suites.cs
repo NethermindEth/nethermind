@@ -45,7 +45,7 @@ public partial class FrameTxFloodMeasurement
     public const string ImportTailsSuite = "frame-tx-import-tails";
     public const string HonestSuite = "frame-tx-honest";
 
-    /// <summary>Ceilings below the shared 300,000 floor are clamped to it, so 100,000, 235,800 and 250,000 run at the floor and only the higher ceilings differ.</summary>
+    /// <summary>100,000 is the shared floor and EIP-8141's value, so no listed ceiling is clamped.</summary>
     private static readonly ulong[] ProducerCeilings = [100_000, 235_800, 250_000, 300_000, 400_000, 500_000];
     private static readonly ulong[] ImportCeilings = [235_800, 250_000, 300_000, 400_000];
     private static readonly ulong[] HonestCeilings = [235_800, 300_000];
@@ -55,7 +55,7 @@ public partial class FrameTxFloodMeasurement
     private static readonly int[] ProducerLevelsMillions = [5, 10, 15, 20, 25, 30, 35, 40];
     private static readonly int[] ImportLevelsMillions = [5, 10, 30, 50];
 
-    /// <summary>The producer model's check (SPEC §4a): sig-stuffed decides on the stock node; the 100,000 ceiling is clamped to the shared 300,000 floor.</summary>
+    /// <summary>The producer model's check (SPEC §4a): sig-stuffed decides on the stock node; 100,000 is the shared floor and EIP-8141's value, so neither ceiling is clamped.</summary>
     private static readonly ulong[] ProducerValidationCeilings = [100_000, 300_000];
     private static readonly int[] ProducerValidationLevelsMillions = [10, 25, 40];
 
@@ -248,7 +248,7 @@ public partial class FrameTxFloodMeasurement
         // The scheduled path returns before the pool sees the transaction, so rejections come from the pool's own
         // counters on both paths.
         Func<long> rejectionCounter = shape == "signature-stuffed"
-            ? () => Nethermind.TxPool.Metrics.PendingTransactionsFrameTxSignatureInvalid
+            ? () => Nethermind.TxPool.Metrics.PendingTransactionsFrameTxProofInvalid
             : () => Volatile.Read(ref Nethermind.TxPool.Metrics.PendingTransactionsFrameTxSimulationFailed);
 
         LevelPoint Level(int rate, TimeSpan levelWindow)
@@ -490,8 +490,8 @@ public partial class FrameTxFloodMeasurement
 
     /// <summary>Pool refusals a flood caused: the shape's rejection counter plus admission sheds.</summary>
     private static Func<long> RefusalCounterFor(string shape) => shape == "signature-stuffed"
-        ? () => Nethermind.TxPool.Metrics.PendingTransactionsFrameTxSignatureInvalid
-                + Volatile.Read(ref Nethermind.TxPool.Metrics.FrameTxSignatureVerificationsPreempted) + ShedCount()
+        ? () => Nethermind.TxPool.Metrics.PendingTransactionsFrameTxProofInvalid
+                + Volatile.Read(ref Nethermind.TxPool.Metrics.FrameTxProofVerificationsPreempted) + ShedCount()
         : () => Volatile.Read(ref Nethermind.TxPool.Metrics.PendingTransactionsFrameTxSimulationFailed) + ShedCount();
 
     /// <summary>Runs one level and checks, over the whole level, that the pool refused or shed every submission.</summary>
@@ -756,7 +756,6 @@ public partial class FrameTxFloodMeasurement
             Nonce = 0,
             SenderAddress = sender,
             Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: HonestVerifyGas, UInt256.Zero, default)],
-            FrameSignatures = [],
             GasLimit = (long)HonestVerifyGas,
             GasPrice = 1.GWei,
             DecodedMaxFeePerGas = 1.GWei,

@@ -86,6 +86,7 @@ public class SnapFlatStateServer(
                     case 1:
                         try
                         {
+                            // A path no node can sit at is answered like a missing node: with an empty slot.
                             byte[]? rlp = requestedPath[0].Length > Hash256.Size + 1
                                 ? null
                                 : tree.GetNodeByPath(Nibbles.CompactToHexEncode(requestedPath[0], hexPathBuffer), stateRoot);
@@ -101,14 +102,18 @@ public class SnapFlatStateServer(
                     default:
                         try
                         {
-                            Hash256 storagePath = new(
-                                requestedPath[0].Length == Hash256.Size
-                                    ? requestedPath[0]
-                                    : requestedPath[0].PadRight(Hash256.Size));
-                            Hash256? storageRoot = GetStorageRootByPath(tree, stateRoot, requestedPath[0]);
+                            byte[] accountPathBytes = requestedPath[0];
+                            // A key longer than a hash names no account, so its group is answered like a missing account's.
+                            Hash256? storageRoot = accountPathBytes.Length <= Hash256.Size
+                                ? GetStorageRootByPath(tree, stateRoot, accountPathBytes)
+                                : null;
                             lookups++;
                             if (storageRoot is not null)
                             {
+                                Hash256 storagePath = new(
+                                    accountPathBytes.Length == Hash256.Size
+                                        ? accountPathBytes
+                                        : accountPathBytes.PadRight(Hash256.Size));
                                 StorageTree sTree = new(trieStore.GetStorageTrieStore(storagePath), storageRoot, logManager);
 
                                 for (int reqStorage = 1; reqStorage < requestedPath.Length && responseSize < byteLimit && lookups < ISnapStateServer.MaxTrieNodeLookups && !cancellationToken.IsCancellationRequested; reqStorage++)
@@ -274,7 +279,7 @@ public class SnapFlatStateServer(
         CancellationToken cancellationToken)
     {
         using RangeQueryVisitor visitor = new(startingHash, limitHash, valueCollector, byteLimit, ISnapStateServer.HardResponseNodeLimit, readFlags: RangeReadFlags, cancellationToken);
-        new NodeRecordBufferVisitor<TreePathContext>(bundle, bundle.StateSnapshot, visitor, VisitingOptions.Default, null)
+        new NodeRecordBufferVisitor<TreePathContext>(bundle, null, visitor, VisitingOptions.Default, null)
             .Accept(storageRoot ?? rootHash, storage);
 
         IByteArrayList proofs = startingHash != Keccak.Zero || visitor.StoppedEarly ? new ByteArrayListAdapter(visitor.GetProofs()) : EmptyByteArrayList.Instance;

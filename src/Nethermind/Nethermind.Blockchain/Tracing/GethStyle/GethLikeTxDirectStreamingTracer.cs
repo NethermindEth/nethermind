@@ -4,6 +4,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.IO.Pipelines;
 using System.Text.Json;
 using System.Threading;
@@ -333,7 +334,7 @@ public sealed class GethLikeTxDirectStreamingTracer : GethLikeTxTracer, ITraceOp
         _disposed = true;
     }
 
-    private static void EnsureBuffer<T>(ref T[]? buffer, int requiredLength)
+    private static void EnsureBuffer<T>([NotNull] ref T[]? buffer, int requiredLength)
     {
         if (buffer is not null && buffer.Length >= requiredLength) return;
         if (buffer is not null) ArrayPool<T>.Shared.Return(buffer);

@@ -52,6 +52,9 @@ internal sealed class EOACompressingNodeStorage(INodeStorage nodeStorage) : INod
 
     public INodeStorage.IWriteBatch StartWriteBatch() => new WriteBatch(nodeStorage.StartWriteBatch());
 
+    /// <inheritdoc/>
+    public INodeStorage.IAtomicNodeStorageBatch StartAtomicWriteBatch() => new AtomicWriteBatch(nodeStorage.StartAtomicWriteBatch());
+
     public bool KeyExists(in ValueHash256? address, in TreePath path, in ValueHash256 hash)
         => nodeStorage.KeyExists(in address, in path, in hash);
 
@@ -59,12 +62,18 @@ internal sealed class EOACompressingNodeStorage(INodeStorage nodeStorage) : INod
 
     public void Compact() => nodeStorage.Compact();
 
-    private sealed class WriteBatch(INodeStorage.IWriteBatch writeBatch) : INodeStorage.IWriteBatch
+    private class WriteBatch(INodeStorage.IWriteBatch writeBatch) : INodeStorage.IWriteBatch
     {
         public void Dispose() => writeBatch.Dispose();
 
         public void Set(Hash256? address, in TreePath path, in ValueHash256 currentNodeKeccak, ReadOnlySpan<byte> data, WriteFlags writeFlags)
             => writeBatch.Set(address, in path, in currentNodeKeccak, Compress(data, stackalloc byte[data.Length]), writeFlags);
+    }
+
+    private sealed class AtomicWriteBatch(INodeStorage.IAtomicNodeStorageBatch writeBatch)
+        : WriteBatch(writeBatch), INodeStorage.IAtomicNodeStorageBatch
+    {
+        public void Commit() => writeBatch.Commit();
     }
 
     /// <summary>

@@ -25,7 +25,7 @@ public class PeerRequestCooldownTests
 
         fixture.Ahead.ReportFailure(reason);
         string[] duringCooldown = fixture.Listed;
-        TimeSpan cooldown = literalDuration ? TimeSpan.FromSeconds(30) : PeerManager.RequestFailureCooldown;
+        TimeSpan cooldown = literalDuration ? TimeSpan.FromSeconds(30) : BeaconPeerManager.RequestFailureCooldown;
         fixture.Time.Add(cooldown - TimeSpan.FromSeconds(1));
         string[] justBeforeTheEnd = fixture.Listed;
         fixture.Time.Add(TimeSpan.FromSeconds(1));
@@ -86,7 +86,7 @@ public class PeerRequestCooldownTests
         private Node _client = null!;
 
         public ManualTimestamper Time { get; } = new();
-        public PeerManager Manager { get; private set; } = null!;
+        public BeaconPeerManager Manager { get; private set; } = null!;
         public Node AheadNode { get; private set; } = null!;
         private Node BehindNode { get; set; } = null!;
         public IBeaconSyncPeer Ahead { get; private set; } = null!;
@@ -101,7 +101,7 @@ public class PeerRequestCooldownTests
             await fixture._client.P2P.StartAsync(token);
             await fixture.AheadNode.P2P.StartAsync(token);
             await fixture.BehindNode.P2P.StartAsync(token);
-            fixture.Manager = new PeerManager(fixture._client.P2P, fixture._client.Config, fixture._client.StatusHolder, LimboLogs.Instance, timestamper: fixture.Time);
+            fixture.Manager = new BeaconPeerManager(fixture._client.P2P, fixture._client.Config, fixture._client.StatusHolder, LimboLogs.Instance, timestamper: fixture.Time);
             Assert.That(await fixture.Manager.TryAddPeerAsync(LoopbackAddress(fixture.AheadNode.P2P), token), Is.True);
             fixture.Ahead = fixture.Manager.GetBestPeers(0).Single();
             if (connectBehind)

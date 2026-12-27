@@ -12,7 +12,7 @@ namespace Nethermind.Synchronization.Peers
         /// <summary>
         /// this should be used whenever we change IsAllocated property on PeerInfo-
         /// </summary>
-        private readonly Lock? _allocationLock = allocationLock ?? new Lock();
+        private readonly Lock _allocationLock = allocationLock ?? new Lock();
         private readonly Action? _onDisposed;
         private bool _disposed;
 

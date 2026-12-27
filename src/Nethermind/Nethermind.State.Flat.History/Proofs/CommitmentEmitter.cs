@@ -410,7 +410,7 @@ public sealed class CommitmentEmitter : IDisposable
 
     private void NoteStorageDepth(in ValueHash256 accountPath, int depth)
     {
-        if (depth < _policy.StorageRowsSignalDepth) return;
+        if (depth < _policy.FirstTrackedStorageDepth) return;
 
         int capped = Math.Min(depth, _policy.LargeTrieSignalDepth);
         _blockStorageMaxDepth[accountPath] = Math.Max(_blockStorageMaxDepth.GetValueOrDefault(accountPath), capped);

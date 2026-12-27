@@ -12,7 +12,7 @@ namespace Nethermind.State.Flat.History.Changesets;
 /// The set follows <see cref="Nethermind.Consensus"/>'s block processing: the beneficiary (the reward), the
 /// withdrawal recipients, the system contracts called around the transactions (EIP-4788 beacon root, EIP-2935 block
 /// hashes) and those the execution-requests processor dequeues from afterwards (EIP-7002 withdrawal requests,
-/// EIP-7251 consolidations, EIP-8282 builder deposits and exits), plus the account a chain spec exempts from
+/// EIP-7251 consolidations, EIP-8282 builder deposits and exits, EIP-8483 PQ registrations), plus the account a chain spec exempts from
 /// EIP-158 pruning, which a system call can leave written.
 /// The contracts the spec names are checked against it by <c>PostTransactionWritersTests</c>, which walks every
 /// contract address of every fork, so a fork that adds one fails the test until it is handled.
@@ -31,7 +31,7 @@ internal static class PostTransactionWriters
     /// of its own and leaves the property alone would be taken for a standard chain. Every provider in the tree
     /// overrides it, through its chain spec or explicitly.</summary>
     public static bool Describes(string sealEngine) =>
-        sealEngine is SealEngineType.Ethash or SealEngineType.BeaconChain or SealEngineType.Clique or SealEngineType.NethDev;
+        sealEngine is SealEngineType.Ethash or SealEngineType.BeaconChain or SealEngineType.NethDev;
 
     /// <summary>False when the block cannot be described, so nothing of it is chained.</summary>
     public static bool TryCollect(Block block, IReleaseSpec spec, HashSet<AddressAsKey> writers)
@@ -62,6 +62,8 @@ internal static class PostTransactionWriters
         Add(writers, spec.Eip7251ContractAddress);
         Add(writers, Eip8282Constants.BuilderDepositRequestPredeployAddress);
         Add(writers, Eip8282Constants.BuilderExitRequestPredeployAddress);
+        Add(writers, spec.Eip8483ValidatorContractAddress);
+        Add(writers, spec.Eip8483BuilderContractAddress);
         Add(writers, spec.Eip158IgnoredAccount);
     }
 

@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Net;
 using System.Threading.Tasks;
@@ -168,9 +169,14 @@ public class TxGossipAllocationTests
     [Test]
     public void Pooled_transaction_round_trip_allocations()
     {
+        // Flood control may downgrade a fallback peer depending on the per-process hash seed, after which its
+        // announcements are dropped unmeasured; without it every peer's announce path is counted in every process.
+        foreach (Eth68ProtocolHandler handler in _handlers) handler.DisableTxFiltering();
+        PresizeRetryRequestStripes();
         RunRoundTrip(CreateBatch());
         RoundTripAllocations measured = RunRoundTrip(CreateBatch());
         for (int i = 1; i < MeasuredRuns; i++) measured = RoundTripAllocations.Min(measured, RunRoundTrip(CreateBatch()));
+        TestContext.Out.WriteLine($"Measured {measured}");
 
         using (Assert.EnterMultipleScope())
         {
@@ -190,6 +196,14 @@ public class TxGossipAllocationTests
 
         Assert.That(perPeerPerTick, Is.LessThanOrEqualTo(170), "bytes per peer per tick");
     }
+
+    /// <summary>
+    /// The retry cache spreads pending requests over stripes by a hash seeded per process, and each stripe's dictionary
+    /// grows the first time a batch puts more requests in it than any earlier batch did. Whether a measured announce
+    /// window contains such a resize therefore depends on the seed, not on the code under test. Sizing every stripe for
+    /// a whole batch up front removes those resizes; requests are removed on delivery, so a stripe never holds more.
+    /// </summary>
+    private void PresizeRetryRequestStripes() => _txPool.RetryCache.EnsureRetryRequestCapacity(TxsPerBatch);
 
     private RoundTripAllocations RunRoundTrip(Transaction[] txs)
     {
@@ -363,7 +377,7 @@ public class TxGossipAllocationTests
     {
         public IChainHeadSpecProvider SpecProvider => specProvider;
         public IReadOnlyStateProvider ReadOnlyStateProvider => state;
-        public bool TryGetHeadState(out BlockHeader? head, out IReadOnlyStateProvider? headState)
+        public bool TryGetHeadState([NotNullWhen(true)] out BlockHeader? head, [NotNullWhen(true)] out IReadOnlyStateProvider? headState)
         {
             head = null;
             headState = null;
@@ -467,7 +481,7 @@ public class TxGossipAllocationTests
         public bool IsOutboundBufferFull => false;
         public PublicKey RemoteNodeId => node.Id;
         public PublicKey ObsoleteRemoteNodeId => null!;
-        public string RemoteHost { get; set; } = string.Empty;
+        public string? RemoteHost { get; set; } = string.Empty;
         public int RemotePort { get; set; }
         public int LocalPort => 30303;
         public bool IsNetworkIdMatched { get; set; } = true;
@@ -476,7 +490,7 @@ public class TxGossipAllocationTests
         public Node Node => node;
         public DateTime LastPingUtc { get; set; }
         public DateTime LastPongUtc { get; set; }
-        public IPingSender PingSender { get; set; } = null!;
+        public IPingSender? PingSender { get; set; } = null!;
 
         public void ReceiveMessage(ZeroPacket zeroPacket) { }
         public bool TryRejectMessage(int packetType, int size) => false;

@@ -5,6 +5,6 @@ using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages
 {
-    public class BlockBodiesMessageSerializer(BlockBodyDecoder blockBodyDecoder = null)
+    public class BlockBodiesMessageSerializer(BlockBodyDecoder? blockBodyDecoder = null)
         : Eth66MessageSerializer<BlockBodiesMessage, V62.Messages.BlockBodiesMessage>(new V62.Messages.BlockBodiesMessageSerializer(blockBodyDecoder));
 }

@@ -32,7 +32,7 @@ namespace Nethermind.JsonRpc.Client
             _client.Timeout = timeout;
             _client.DefaultRequestHeaders.Accept.Clear();
             _client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-            AddAuthorizationHeader();
+            AddAuthorizationHeader(uri);
         }
 
         public async Task<string?> Post(string method, params object?[] parameters)
@@ -78,9 +78,9 @@ namespace Nethermind.JsonRpc.Client
         private string GetJsonRequest(string method, IEnumerable<object?> parameters) =>
             _jsonSerializer.Serialize(new JsonRpcClientRequest(method, parameters ?? []));
 
-        private void AddAuthorizationHeader()
+        private void AddAuthorizationHeader(Uri uri)
         {
-            string url = _client.BaseAddress.ToString();
+            string url = uri.ToString();
             if (!url.Contains('@'))
             {
                 return;

@@ -14,7 +14,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V63
         [Test]
         public void Accepts_nulls_inside()
         {
-            ArrayPoolList<TxReceipt[]> data = [with(3), new[] { new TxReceipt(), new TxReceipt() }, null];
+            ArrayPoolList<TxReceipt[]?> data = [with(3), new[] { new TxReceipt(), new TxReceipt() }, null!];
             using ReceiptsMessage message = new(data);
             Assert.That(message.TxReceipts, Is.SameAs(data));
         }
@@ -29,7 +29,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V63
         [Test]
         public void Sets_values_from_constructor_argument()
         {
-            ArrayPoolList<TxReceipt[]> data = new(2) { new[] { new TxReceipt(), new TxReceipt() }, new[] { new TxReceipt(), new TxReceipt() } };
+            ArrayPoolList<TxReceipt[]?> data = new(2) { new[] { new TxReceipt(), new TxReceipt() }, new[] { new TxReceipt(), new TxReceipt() } };
             using ReceiptsMessage message = new(data);
             Assert.That(message.TxReceipts, Is.SameAs(data));
         }

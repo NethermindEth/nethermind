@@ -515,7 +515,7 @@ public class MempoolStatePrewarmerTests
 
     /// <summary>A prewarmer whose clock reads the head's timestamp, so the head is fresh enough to warm from.</summary>
     private static MempoolStatePrewarmer CreatePrewarmer(IBlockCachePreWarmer preWarmer, BlockHeader head, out IBlockTree blockTree,
-        out ITxSource txSource, out IBlockProcessingQueue processingQueue, IReleaseSpec spec = null)
+        out ITxSource txSource, out IBlockProcessingQueue processingQueue, IReleaseSpec? spec = null)
     {
         txSource = Substitute.For<ITxSource>();
         txSource.GetTransactions(Arg.Any<BlockHeader>(), Arg.Any<BlockHeader>(), Arg.Any<ulong>(), Arg.Any<PayloadAttributes>(), Arg.Any<bool>())
@@ -562,12 +562,12 @@ public class MempoolStatePrewarmerTests
         public readonly TaskCompletionSource<BlockHeader> CapturedHeader = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public CancellationToken DeltaToken { get; init; }
 
-        public IDisposable PreWarmCaches(Block suggestedBlock, BlockHeader parent, IReleaseSpec spec, CancellationToken cancellationToken = default) => null;
+        public IDisposable? PreWarmCaches(Block suggestedBlock, BlockHeader? parent, IReleaseSpec spec, CancellationToken cancellationToken = default) => null;
         public void ClearCaches() { }
 
         public Task StartSpeculativePreWarm(BlockHeader head, IReleaseSpec spec, long generation, Func<CancellationToken, (Block Block, IReleaseSpec Spec)?> nextDelta, int idlePassDelayMs, CancellationToken cancellationToken)
         {
-            CapturedHeader.TrySetResult(nextDelta(DeltaToken)?.Block.Header);
+            CapturedHeader.TrySetResult(nextDelta(DeltaToken)?.Block.Header!);
             return Task.CompletedTask;
         }
 
@@ -578,13 +578,13 @@ public class MempoolStatePrewarmerTests
     {
         public readonly TaskCompletionSource<Transaction[][]> Deltas = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public IDisposable PreWarmCaches(Block suggestedBlock, BlockHeader parent, IReleaseSpec spec, CancellationToken cancellationToken = default) => null;
+        public IDisposable? PreWarmCaches(Block suggestedBlock, BlockHeader? parent, IReleaseSpec spec, CancellationToken cancellationToken = default) => null;
         public void ClearCaches() { }
 
         public Task StartSpeculativePreWarm(BlockHeader head, IReleaseSpec spec, long generation, Func<CancellationToken, (Block Block, IReleaseSpec Spec)?> nextDelta, int idlePassDelayMs, CancellationToken cancellationToken)
         {
             Transaction[][] deltas = new Transaction[passes][];
-            for (int i = 0; i < passes; i++) deltas[i] = nextDelta(CancellationToken.None)?.Block.Transactions;
+            for (int i = 0; i < passes; i++) deltas[i] = nextDelta(CancellationToken.None)?.Block.Transactions!;
             Deltas.TrySetResult(deltas);
             return Task.CompletedTask;
         }
@@ -609,7 +609,7 @@ public class MempoolStatePrewarmerTests
             return started;
         }
 
-        public IDisposable PreWarmCaches(Block suggestedBlock, BlockHeader parent, IReleaseSpec spec, CancellationToken cancellationToken = default) => null;
+        public IDisposable? PreWarmCaches(Block suggestedBlock, BlockHeader? parent, IReleaseSpec spec, CancellationToken cancellationToken = default) => null;
         public void ClearCaches() { }
 
         public Task StartSpeculativePreWarm(BlockHeader head, IReleaseSpec spec, long generation, Func<CancellationToken, (Block Block, IReleaseSpec Spec)?> nextDelta, int idlePassDelayMs, CancellationToken cancellationToken)
@@ -622,8 +622,8 @@ public class MempoolStatePrewarmerTests
     }
 
     private static Transaction[] SelectDelta(IEnumerable<Transaction> orderedTxs, Dictionary<AddressAsKey, int> warmedPerSender,
-        Dictionary<AddressAsKey, MempoolStatePrewarmer.SenderSelection> bySender = null, CancellationToken token = default, ulong gasBudget = ulong.MaxValue) =>
-        MempoolStatePrewarmer.SelectDelta(orderedTxs.Select(static tx => (MempoolTransaction)tx), warmedPerSender, bySender, token, gasBudget);
+        Dictionary<AddressAsKey, MempoolStatePrewarmer.SenderSelection>? bySender = null, CancellationToken token = default, ulong gasBudget = ulong.MaxValue) =>
+        MempoolStatePrewarmer.SelectDelta(orderedTxs.Select(static tx => (MempoolTransaction)tx), warmedPerSender, bySender, token, gasBudget)!;
 
     private static Transaction[] BuildSenderTxs(PrivateKey sender, int count) =>
         Enumerable.Range(0, count)

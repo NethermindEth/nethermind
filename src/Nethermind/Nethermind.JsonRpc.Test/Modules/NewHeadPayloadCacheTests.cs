@@ -5,6 +5,7 @@ using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Nethermind.Blockchain.Find;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
@@ -102,7 +103,7 @@ public class NewHeadPayloadCacheTests
 
     private static IBlockForRpcFactory CountingFactory(TimeSpan buildTime = default)
     {
-        BlockForRpcFactory inner = new(NullBlockTimestampMsProvider.Instance);
+        BlockForRpcFactory inner = new(Substitute.For<IBlockFinder>(), NullBlockTimestampMsProvider.Instance);
         IBlockForRpcFactory factory = Substitute.For<IBlockForRpcFactory>();
         factory.Create(Arg.Any<Block>(), Arg.Any<bool>(), Arg.Any<ISpecProvider>(), Arg.Any<bool>())
             .Returns(call =>

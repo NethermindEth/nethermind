@@ -12,28 +12,28 @@ namespace Nethermind.Blockchain.Test.Builders
 {
     public class FilterBuilder
     {
-        private int _id;
+        private uint _id;
         private BlockParameter _fromBlock = new(BlockParameterType.Latest);
         private BlockParameter _toBlock = new(BlockParameterType.Latest);
         private AddressFilter _address = AddressFilter.AnyAddress;
         private SequenceTopicsFilter _topicsFilter = new();
 
-        private FilterBuilder(int id) => _id = id;
+        private FilterBuilder(uint id) => _id = id;
 
         public static FilterBuilder New()
         {
-            int count = 0;
+            uint count = 0;
             return New(ref count);
         }
 
-        public static FilterBuilder New(ref int currentFilterIndex)
+        public static FilterBuilder New(ref uint currentFilterIndex)
         {
-            int id = currentFilterIndex;
+            uint id = currentFilterIndex;
             currentFilterIndex++;
             return new FilterBuilder(id);
         }
 
-        public FilterBuilder WithId(int id)
+        public FilterBuilder WithId(uint id)
         {
             _id = id;
             return this;
