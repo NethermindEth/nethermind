@@ -2529,3 +2529,63 @@ public class ScopeProviderTests(bool useFlat)
     }
 #nullable disable
 }
+
+[TestFixture]
+public class PrewarmerStorageReadTests
+{
+    [Test]
+    public async Task ConcurrentPrewarmerStorageMisses_ReturnExactValues()
+    {
+        const int WorkerCount = 32;
+        int backingReads = 0;
+        IWorldStateScopeProvider.IStorageTree baseTree = Substitute.For<IWorldStateScopeProvider.IStorageTree>();
+        baseTree.RootHash.Returns(Keccak.EmptyTreeHash);
+        baseTree.When(tree => tree.Get(Arg.Any<UInt256>(), out Arg.Any<UInt256>())).Do(call =>
+        {
+            Interlocked.Increment(ref backingReads);
+            Thread.SpinWait(64);
+            call[1] = (UInt256)123;
+        });
+
+        PreBlockCaches caches = new(TestPreBlockCachesConfig.Small);
+        PrewarmerScopeProvider provider = CreatePrewarmer(baseTree, caches);
+        using IWorldStateScopeProvider.IScope scope = provider.BeginScope(Build.A.BlockHeader.TestObject);
+        IWorldStateScopeProvider.IStorageTree tree = scope.CreateStorageTree(TestItem.AddressA);
+        UInt256[] values = new UInt256[WorkerCount];
+        using ManualResetEventSlim start = new();
+        Task[] workers = new Task[WorkerCount];
+
+        for (int i = 0; i < WorkerCount; i++)
+        {
+            int worker = i;
+            workers[i] = Task.Run(() =>
+            {
+                start.Wait();
+                tree.Get(1, out UInt256 value);
+                values[worker] = value;
+            });
+        }
+
+        start.Set();
+        Task allWorkers = Task.WhenAll(workers);
+        Assert.That(await Task.WhenAny(allWorkers, Task.Delay(TimeSpan.FromSeconds(10))), Is.SameAs(allWorkers));
+        await allWorkers;
+        Assert.That(backingReads, Is.GreaterThan(0));
+        foreach (UInt256 value in values) Assert.That(value, Is.EqualTo((UInt256)123));
+    }
+
+    private static PrewarmerScopeProvider CreatePrewarmer(
+        IWorldStateScopeProvider.IStorageTree baseTree,
+        PreBlockCaches caches)
+    {
+        IWorldStateScopeProvider.IScope baseScope = Substitute.For<IWorldStateScopeProvider.IScope>();
+        baseScope.CreateStorageTree(Arg.Any<Address>()).Returns(baseTree);
+        IWorldStateScopeProvider provider = Substitute.For<IWorldStateScopeProvider>();
+        provider.TryBeginScope(
+                Arg.Any<BlockHeader>(),
+                Arg.Any<LocalMetrics>(),
+                out Arg.Any<IWorldStateScopeProvider.IScope>())
+            .Returns(call => call.Succeed(2, baseScope));
+        return new PrewarmerScopeProvider(provider, new PrewarmerState(caches, isPrewarmer: true), LimboLogs.Instance);
+    }
+}
