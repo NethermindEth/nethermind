@@ -3,11 +3,12 @@
 
 using System;
 using Nethermind.Core;
+using Host = Nethermind.Evm.VirtualMachine<Nethermind.Evm.GasPolicy.EthereumGasPolicy>;
 
 namespace Nethermind.Evm.CodeAnalysis;
 
 /// <summary>A straight-line sequence whose stack bounds and execution gas can be checked once at entry.</summary>
-internal readonly struct FixedRun(int start, int end, ulong cost, ushort count, ushort need, ushort peak, short delta, uint suffix)
+internal readonly struct FixedRun(int start, int end, ulong cost, ushort count, ushort need, ushort peak, short delta, ulong suffix, int emitted)
 {
     public const int MaxCount = 128;
     public const int SelectorBytes = 11;
@@ -21,6 +22,7 @@ internal readonly struct FixedRun(int start, int end, ulong cost, ushort count, 
     public ushort Need { get; } = need;
     public ushort Peak { get; } = peak;
     public short Delta { get; } = delta;
+    public int Emitted { get; } = emitted;
 
     // Match decoded opcodes, since the same bytes can occur inside a PUSH immediate.
     public bool EndsInSelector => (suffix & 0xffffff) == ((uint)Instruction.DUP1 << 16 | (uint)Instruction.PUSH4 << 8 | (uint)Instruction.EQ);
@@ -35,7 +37,7 @@ internal readonly struct FixedRun(int start, int end, ulong cost, ushort count, 
             return new FixedRun(Start, End + 4 + extraSelectors * SelectorBytes,
                 Cost + GasCostOf.VeryLow + (conditional ? GasCostOf.JumpI : GasCostOf.Jump) + GasCostOf.JumpDest + (ulong)extraSelectors * SelectorGas,
                 (ushort)(Count + 3 + extraSelectors * SelectorOps), (ushort)Math.Max(Need, inputs - Delta), (ushort)Math.Max(Peak, Delta + 1),
-                (short)(Delta - inputs), 0);
+                (short)(Delta - inputs), 0, Emitted);
         }
     }
 
@@ -50,7 +52,8 @@ internal readonly struct FixedRun(int start, int end, ulong cost, ushort count, 
         int pc = start;
         int count = 0, need = 0, peak = 0, delta = 0;
         ulong cost = 0;
-        uint suffix = 0;
+        ulong suffix = 0;
+        int emitted = 0, maskWidth = 0;
         while ((uint)pc < (uint)code.Length && count < MaxCount)
         {
             Instruction op = (Instruction)code[pc];
@@ -77,7 +80,22 @@ internal readonly struct FixedRun(int start, int end, ulong cost, ushort count, 
             if (price > ulong.MaxValue - cost) break;
             last = pc;
             suffix = (suffix << 8) | (byte)op;
-            handlers[count] = body.Prepaid;
+            // PUSH1 1 PUSH1 1 PUSH1 n SHL SUB constructs a mask. Fuse AND only once admitted to this run.
+            if (op == Instruction.SUB && (suffix & 0xff_ffff_ffff) == 0x60_6060_1b03
+                && code[pc - 6] == 1 && code[pc - 4] == 1 && code[pc - 2] is 64 or 160)
+            {
+                maskWidth = code[pc - 2];
+                emitted -= 4;
+                handlers[emitted++] = Host.MaskHandler(maskWidth, and: false);
+            }
+            else
+            {
+                if (maskWidth != 0 && op == Instruction.AND)
+                    handlers[emitted - 1] = Host.MaskHandler(maskWidth, and: true);
+                else
+                    handlers[emitted++] = body.Prepaid;
+                maskWidth = 0;
+            }
             checked
             {
                 need = Math.Max(need, body.StackInputs - delta);
@@ -92,7 +110,7 @@ internal readonly struct FixedRun(int start, int end, ulong cost, ushort count, 
         }
 
         if (count == 0 || need + peak >= EvmStack.MaxStackSize) return false;
-        run = new FixedRun(start, pc, cost, (ushort)count, (ushort)need, (ushort)peak, (short)delta, suffix);
+        run = new FixedRun(start, pc, cost, (ushort)count, (ushort)need, (ushort)peak, (short)delta, suffix, emitted);
         return true;
     }
 }

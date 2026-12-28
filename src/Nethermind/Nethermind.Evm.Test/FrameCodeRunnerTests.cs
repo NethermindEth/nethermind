@@ -338,6 +338,28 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
         }
     }
 
+    [Test]
+    public void Basic_blocks_fold_low_bit_masks([Values(64, 160)] int width, [Values] bool consume)
+    {
+        string mask = $"6001600160{width:x2}1b03";
+        string expression = consume ? "602a19" + mask + "16" : mask; // NOT 42 has bits on both sides of the mask.
+        CodeInfo code = new(Bytes.FromHexString(expression + "5f5260205ff3"));
+        ulong gas = consume ? 37UL : 28UL;
+        Outcome interpreted = Run(code, Spec, new(), gas, bare: true);
+        _runner.Inner = new BasicBlockRunner(0);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(interpreted.Exception, Is.EqualTo(EvmExceptionType.None));
+            Assert.That(Run(code, Spec, new(), gas), Is.EqualTo(interpreted));
+            Assert.That(BasicBlockProgram.Build(code, VirtualMachine<EthereumGasPolicy>.GetOpcodeBodySet(Spec), 0).Handlers,
+                Does.Contain(VirtualMachine<EthereumGasPolicy>.MaskHandler(width, consume)));
+        }
+    }
+
+    [TestCase("6001600160a01b03", 14UL)] // Out of gas at SUB.
+    [TestCase("602a196001600160401b0316", 23UL)] // Out of gas at AND.
+    [TestCase("6001600160401b0316", 18UL)] // AND underflows after constructing the mask.
     [TestCase("5a6007600201015f5260205ff3", 27UL)] // GAS first, then return GAS + 9.
     [TestCase("600760025a01015f5260205ff3", 7UL)] // Out of gas at GAS.
     [TestCase("600760025a01015f5260205ff3", 8UL)] // Out of gas at the following ADD.
