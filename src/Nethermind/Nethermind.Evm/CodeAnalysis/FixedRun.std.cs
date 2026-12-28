@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Runtime.CompilerServices;
 using Nethermind.Core;
 
 namespace Nethermind.Evm.CodeAnalysis;
@@ -10,6 +9,8 @@ namespace Nethermind.Evm.CodeAnalysis;
 /// <summary>A straight-line sequence whose stack bounds and execution gas can be checked once at entry.</summary>
 internal readonly struct FixedRun(int start, int end, ulong cost, ushort count, ushort need, ushort peak, short delta)
 {
+    public const int MaxCount = 128;
+
     public int Start { get; } = start;
     public int End { get; } = end;
     public ulong Cost { get; } = cost;
@@ -18,25 +19,22 @@ internal readonly struct FixedRun(int start, int end, ulong cost, ushort count, 
     public ushort Peak { get; } = peak;
     public short Delta { get; } = delta;
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool CanEnter(nint head, ulong gas) =>
-        (nuint)(head - Need) <= (nuint)(EvmStack.MaxStackSize - 1 - Peak - Need) && gas >= Cost;
-
     /// <summary>Decodes from a known instruction boundary, stopping before any operation that could still fault.</summary>
     /// <remarks>End is exclusive. A truncated PUSH advances by its full width into the execution padding.</remarks>
-    public static bool TryBuild(ReadOnlySpan<byte> code, int start, OpcodeBodySet bodies, out FixedRun run)
+    public static bool TryBuild(ReadOnlySpan<byte> code, int start, OpcodeBodySet bodies, Span<nint> handlers, out int last, out FixedRun run)
     {
         run = default;
+        last = start;
         if (bodies.UsesCallDestinations) return false;
 
         int pc = start;
         int count = 0, need = 0, peak = 0, delta = 0;
         ulong cost = 0;
-        while ((uint)pc < (uint)code.Length && count < 128)
+        while ((uint)pc < (uint)code.Length && count < MaxCount)
         {
             Instruction op = (Instruction)code[pc];
-            OpcodeBody body = bodies.Bodies[(byte)op];
-            if (!body.IsDefined || body.Flow != OpcodeFlow.Continues || body.Execute == 0) break;
+            OpcodeBody body = bodies[op];
+            if (body.Prepaid == 0) break;
 
             // Fallthrough pays for the marker. A taken jump already paid it and enters the same suffix at pc + 1.
             if (op == Instruction.JUMPDEST && pc != start) break;
@@ -56,6 +54,8 @@ internal readonly struct FixedRun(int start, int end, ulong cost, ushort count, 
                 break;
 
             if (price > ulong.MaxValue - cost) break;
+            last = pc;
+            handlers[count] = body.Prepaid;
             checked
             {
                 need = Math.Max(need, body.StackInputs - delta);

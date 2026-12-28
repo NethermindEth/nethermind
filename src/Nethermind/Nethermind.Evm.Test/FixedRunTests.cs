@@ -15,9 +15,12 @@ public class FixedRunTests
 {
     private static readonly OpcodeBodySet _bodies = VirtualMachine<EthereumGasPolicy>.GetOpcodeBodySet(Osaka.Instance);
 
+    private static bool TryBuild(ReadOnlySpan<byte> code, int start, OpcodeBodySet bodies, out FixedRun run) =>
+        FixedRun.TryBuild(code, start, bodies, stackalloc nint[FixedRun.MaxCount], out _, out run);
+
     private static FixedRun Build(ReadOnlySpan<byte> code, int start = 0)
     {
-        Assert.That(FixedRun.TryBuild(code, start, _bodies, out FixedRun run), Is.True);
+        Assert.That(TryBuild(code, start, _bodies, out FixedRun run), Is.True);
         return run;
     }
 
@@ -26,16 +29,17 @@ public class FixedRunTests
     {
         FixedRun run = Build([(byte)Instruction.STOP, (byte)Instruction.POP, (byte)Instruction.SWAP16, (byte)Instruction.DUP2,
             (byte)Instruction.PUSH0, (byte)Instruction.PUSH2, (byte)Instruction.JUMPDEST, (byte)Instruction.JUMPI, (byte)Instruction.ADD], 1);
+        BasicBlockProgram.Entry entry = new(run, 0);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That((run.Start, run.End, (int)run.Count, run.Cost), Is.EqualTo((1, 9, 6, 16UL)));
             Assert.That(((int)run.Need, (int)run.Peak, (int)run.Delta), Is.EqualTo((18, 2, 1)));
-            Assert.That(run.CanEnter(17, 16), Is.False);
-            Assert.That(run.CanEnter(18, 16), Is.True);
-            Assert.That(run.CanEnter(1022, 16), Is.True);
-            Assert.That(run.CanEnter(1023, 16), Is.False);
-            Assert.That(run.CanEnter(18, 15), Is.False);
+            Assert.That(entry.CanEnter(17, 16), Is.False);
+            Assert.That(entry.CanEnter(18, 16), Is.True);
+            Assert.That(entry.CanEnter(1022, 16), Is.True);
+            Assert.That(entry.CanEnter(1023, 16), Is.False);
+            Assert.That(entry.CanEnter(18, 15), Is.False);
         }
     }
 
@@ -81,7 +85,7 @@ public class FixedRunTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(Build(code).End, Is.EqualTo(1));
-            Assert.That(FixedRun.TryBuild(code, 1, _bodies, out _), Is.False);
+            Assert.That(TryBuild(code, 1, _bodies, out _), Is.False);
         }
     }
 
@@ -93,9 +97,9 @@ public class FixedRunTests
         OpcodeBodySet subroutines = VirtualMachine<EthereumGasPolicy>.GetOpcodeBodySet(new Osaka { IsEip7979Enabled = true });
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(FixedRun.TryBuild(code, 0, paris, out _), Is.False);
-            Assert.That(FixedRun.TryBuild(code, 0, _bodies, out _), Is.True);
-            Assert.That(FixedRun.TryBuild(code, 0, subroutines, out _), Is.False);
+            Assert.That(TryBuild(code, 0, paris, out _), Is.False);
+            Assert.That(TryBuild(code, 0, _bodies, out _), Is.True);
+            Assert.That(TryBuild(code, 0, subroutines, out _), Is.False);
         }
     }
 

@@ -31,7 +31,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// </remarks>
         public ref EvmPooledMemory Memory;
 
-        /// <summary>Where the chain stopped. Written only as the chain leaves.</summary>
+        /// <summary>Where the chain stopped. Valid when the chain returns.</summary>
         /// <remarks>
         /// This and <see cref="OpCodeCount"/> ride the dispatch signature while the chain runs. A counter
         /// in the struct would be a narrow read-modify-write through a byref on every opcode, which the
@@ -39,7 +39,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// </remarks>
         public nint FinalProgramCounter;
 
-        /// <summary>How many opcodes the chain ran. Written only as the chain leaves.</summary>
+        /// <summary>How many opcodes the chain ran. Prepaid runs also save this count while threading their cursor.</summary>
         /// <remarks>
         /// Held as <see langword="nint"/> rather than <see langword="int"/> so the counter the tail-call
         /// chain threads through every handler is register-width: a 32-bit one makes a target whose
@@ -50,6 +50,13 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// <summary>The opcode count from which a taken jump leaves the chain for a cancellation poll.</summary>
         /// <remarks>Set by the cancelable driver before it enters the chain; the chain reads it only in bodies that may jump.</remarks>
         public nint CancellationPollAt;
+
+        // The PC is carried in a register until ExitOpcode. The block driver restores this pointer after each poll.
+        public BlockExecution* Blocks
+        {
+            readonly get => (BlockExecution*)FinalProgramCounter;
+            set => FinalProgramCounter = (nint)value;
+        }
     }
 
     /// <summary>Whether an untraced Ethereum handler may keep execution gas in its scalar argument.</summary>
@@ -639,7 +646,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             // the code. No table entry is null, so zero cannot mean anything else.
             nint next = 0;
             if (ReadsPastCodeEnd<TTracingInst>() || (nuint)pc < (nuint)stack.CodeLength)
-                next = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)];
+                next = NextHandler<TCancelable>(ref stack, ref state, pc);
 
             if (!TOpcode.HasCheckedBody && exceptionType != EvmExceptionType.None)
                 goto Exit;
@@ -1004,8 +1011,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if (TCancelable.IsActive && opCodeCount >= state.CancellationPollAt)
                 return ExitOpcode(ref state, true, gas, pc, opCodeCount, EvmExceptionType.None);
 
-            return TailDispatch(ref stack, gas, ref state, pc, opCodeCount,
-                (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)]);
+            return TailDispatch(ref stack, gas, ref state, pc, opCodeCount, NextHandler<TCancelable>(ref stack, ref state, pc));
 
         NotTaken:
             if (gas < pushCost + GasCostOf.JumpI) goto Plain;
@@ -1013,7 +1019,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             pc += TPush2.IsActive ? 4 : 1;
             opCodeCount += TPush2.IsActive ? 2 : 1;
             return TailDispatch(ref stack, gas - (pushCost + GasCostOf.JumpI), ref state, pc, opCodeCount,
-                (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)]);
+                NextHandler<TCancelable>(ref stack, ref state, pc));
 
         Plain:
             if (TPush2.IsActive)
