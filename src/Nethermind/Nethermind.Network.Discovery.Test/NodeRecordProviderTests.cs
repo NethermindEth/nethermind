@@ -33,7 +33,7 @@ public class NodeRecordProviderTests
     [TestCase(DiscoveryVersion.V5, false, false)]
     [TestCase(DiscoveryVersion.V5, true, true)]
     [TestCase(DiscoveryVersion.All, true, true)]
-    public async Task Publishes_td_only_when_serving_topics(DiscoveryVersion version, bool enabled, bool expected)
+    public async Task Publishes_ng_only_when_serving_topics(DiscoveryVersion version, bool enabled, bool expected)
     {
         DiscoveryConfig config = new() { DiscoveryVersion = version, EnableTopicDiscovery = enabled };
         NodeRecordProvider provider = CreateProvider(Substitute.For<IBlockTree>(), Substitute.For<IForkInfo>(),
@@ -41,7 +41,8 @@ public class NodeRecordProviderTests
         NodeRecord record = NodeRecord.FromEnrString((await provider.GetCurrentAsync()).ToString());
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(record.HasEntry("td"), Is.EqualTo(expected));
+            Assert.That(record.HasEntry("ng"), Is.EqualTo(expected));
+            Assert.That(record.HasEntry("td"), Is.False);
             Assert.That(TopicDiscoveryEntry.IsSupported(record), Is.EqualTo(expected));
             Assert.That(record.HasEntry("topic-discovery"), Is.False);
         }

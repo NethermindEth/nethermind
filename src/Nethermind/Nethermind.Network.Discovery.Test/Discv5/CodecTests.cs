@@ -403,14 +403,33 @@ public class CodecTests
         Assert.That(hints, Is.EqualTo(distances));
     }
 
+    [Test]
+    public void Legacy_td_record_remains_valid_without_signalling_topic_support()
+    {
+        const string legacyRecord =
+            "f888b840f36f7d2609019afe961991302e5269e47d9401f33faf6e56ba1b81f9" +
+            "a827de5778c20038bcf71e98ed832aec61ff7ed9454b1893ad41ff20d3bf9d63" +
+            "ca65c04901826964827634826970847f00000189736563703235366b31a10313" +
+            "d14211e0287b2361a1615890a9b5212080546d0a257ae4cff96cf534992cb982" +
+            "7464018375647082765f";
+        byte[] encoded = Bytes.FromHexString(legacyRecord);
+        RlpReader reader = new(encoded);
+        NodeRecordSigner signer = new(new Ecdsa());
+        NodeRecord record = signer.Deserialize(ref reader);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(signer.Verify(record), Is.True);
+        Assert.That(record.ToRlpBytes(), Is.EqualTo(encoded));
+        Assert.That(TopicDiscoveryEntry.IsSupported(record), Is.False);
+    }
+
     private const string TopicHex = "acac0a3cfc659b9392c42a643065965e71cae5229afeade460788cca53315f89";
     private const string TicketHex = "0102030405060708090a0b0c0d0e0f10";
     private const string RecordHex =
-        "f888b840f36f7d2609019afe961991302e5269e47d9401f33faf6e56ba1b81f9" +
-        "a827de5778c20038bcf71e98ed832aec61ff7ed9454b1893ad41ff20d3bf9d63" +
-        "ca65c04901826964827634826970847f00000189736563703235366b31a10313" +
-        "d14211e0287b2361a1615890a9b5212080546d0a257ae4cff96cf534992cb982" +
-        "7464018375647082765f";
+        "f888b84013c714ff5e0c1a966248f77dd04c447e1ea38889785327626e214dd5" +
+        "23fe3a52778c58a4cd104802ac56ca7df3bdb5b9b3c428d5976beb119957c397" +
+        "084a0b2e01826964827634826970847f000001826e670189736563703235366b" +
+        "31a10313d14211e0287b2361a1615890a9b5212080546d0a257ae4cff96cf534" +
+        "992cb98375647082765f";
 
     [TestCase("07f8b98400000001a0" + TopicHex + "80" + RecordHex + "c782010081ff81fe", 1, "")]
     [TestCase("07f8c98400000002a0" + TopicHex + "90" + TicketHex + RecordHex + "c782010081ff81fe", 2, TicketHex)]
