@@ -198,7 +198,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ? OpcodeHandler<CallDataLoadOpcode<TBodyTracing, OnFlag>, TTracingInst, TCancelable>()
             : OpcodeHandler<CallDataLoadOpcode<TBodyTracing, OffFlag>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.CALLDATASIZE] = OpcodeHandler<EnvUInt32Opcode<EvmInstructions.OpCallDataSize<TGasPolicy>, TBodyTracing>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.CALLDATACOPY] = OpcodeHandler<CallDataCopyOpcode<TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.CALLDATACOPY] = fastPaths && typeof(TTracingInst) == typeof(OffFlag)
+            ? OpcodeHandler<CallDataCopyOpcode, TTracingInst, TCancelable>()
+            : OpcodeHandler<CallDataCopyOpcode<TBodyTracing>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.CODESIZE] = OpcodeHandler<CodeSizeOpcode<TBodyTracing>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.CODECOPY] = fastPaths && typeof(TTracingInst) == typeof(OffFlag)
             ? OpcodeHandler<CodeCopyOpcode<TBodyTracing, OnFlag>, TTracingInst, TCancelable>()
@@ -1452,6 +1454,53 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             EvmInstructions.InstructionCallDataCopy<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
+    }
+
+    /// <summary>Copies a complete input range into the current backing store without leaving a gap.</summary>
+    /// <remarks>Keep the plain body separate so the JIT can inline its gas and padding paths on a miss.</remarks>
+    [SkipLocalsInit]
+    private readonly struct CallDataCopyOpcode : IOpcodeBody
+    {
+        public static ulong? TraceGasCost => CallDataCopyOpcode<OffFlag>.TraceGasCost;
+        public static int StackInputs => CallDataCopyOpcode<OffFlag>.StackInputs;
+        public static bool HasUntracedFastPath
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => !EvmPooledMemory.IsSwizzled && typeof(TGasPolicy) == typeof(GasPolicy.EthereumGasPolicy);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryExecuteFast(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state)
+        {
+            if (stack.Head < 3) return false;
+
+            ref UInt256 destination = ref Unsafe.As<byte, UInt256>(ref stack.PeekBytesByRefUnchecked());
+            ref UInt256 source = ref Unsafe.Subtract(ref destination, 1);
+            ref UInt256 length = ref Unsafe.Subtract(ref destination, 2);
+            ulong count = length.u0;
+            ulong inputLength = (ulong)stack.InputDataLength;
+            if (unchecked(count - 1) >= inputLength) return false;
+            ulong high = length.u1 | length.u2 | length.u3 | source.u1 | source.u2 | source.u3
+                | destination.u1 | destination.u2 | destination.u3 | ((source.u0 | destination.u0) >> 32);
+            if (high != 0 || source.u0 + count > inputLength) return false;
+
+            ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
+            ulong cost = GasCostOf.VeryLow + GasCostOf.Memory * ((count + 31) / EvmStack.WordSize);
+            if (gasLeft < cost) return false;
+            ulong remaining = gasLeft - cost;
+            ulong expansion = state.Memory.GetRangeOverwriteCost(destination.u0, count);
+            if (remaining < expansion) return false;
+
+            gasLeft = remaining - expansion;
+            ref byte to = ref state.Memory.CommitRangeOverwrite(destination.u0, count);
+            ref byte from = ref Unsafe.Add(ref Unsafe.AsRef(in stack.InputData), (nint)source.u0);
+            stack.Head -= 3;
+            MemoryMarshal.CreateReadOnlySpan(ref from, (int)count).CopyTo(MemoryMarshal.CreateSpan(ref to, (int)count));
+            return true;
+        }
+
+        public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
+            CallDataCopyOpcode<OffFlag>.Execute(ref stack, ref gas, vm, ref programCounter);
     }
 
     /// <summary>Pushes a non-negative native-width value.</summary>
