@@ -854,6 +854,48 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount, nint target) =>
             throw new InvalidOperationException("Host tail dispatch was not woven.");
 
+        /// <summary>Executes untraced MUL, DIV or MOD when both operands fit in a single limb.</summary>
+        [SkipLocalsInit]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType ExecuteNarrowArithmetic<TOpMath>(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount)
+            where TOpMath : struct, EvmInstructions.IOpMath2Param
+        {
+            nint head = stack.Head;
+            if (head < 2 || gas < TOpMath.GasCost) goto Plain;
+
+            ref byte slot = ref Unsafe.Add(ref stack.StackBase, (head - 2) * EvmStack.WordSize);
+            ref UInt256 right = ref Unsafe.As<byte, UInt256>(ref slot);
+            ref UInt256 left = ref Unsafe.Add(ref right, 1);
+            if ((right.u1 | right.u2 | right.u3 | left.u1 | left.u2 | left.u3) != 0) goto Plain;
+
+            byte next;
+            if (typeof(TOpMath) == typeof(EvmInstructions.OpMul))
+            {
+                // Leave the fused multiply-add to the full-width handler.
+                next = Unsafe.Add(ref stack.Code, pc + 1);
+                if (next == (byte)Instruction.ADD) goto Plain;
+                Unsafe.WriteUnaligned(ref slot, Math.BigMul(left.u0, right.u0));
+                stack.Head--;
+            }
+            else
+            {
+                stack.Head = head - 1;
+                // The divisor slot already holds the required result for a zero divisor.
+                ulong d = right.u0;
+                if (d != 0)
+                    Unsafe.WriteUnaligned(ref slot, typeof(TOpMath) == typeof(EvmInstructions.OpDiv) ? left.u0 / d : left.u0 % d);
+                next = Unsafe.Add(ref stack.Code, pc + 1);
+            }
+
+            return TailDispatch(ref stack, gas - TOpMath.GasCost, ref state, pc + 1, opCodeCount + 1, (nint)state.OpcodeHandlers[next]);
+
+        Plain:
+            delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType> plain =
+                &ExecuteOpcode<Math2Opcode<TOpMath, OffFlag>, OffFlag, OffFlag, OnFlag>;
+            return TailDispatch(ref stack, gas, ref state, pc, opCodeCount, (nint)plain);
+        }
+
         /// <summary>Executes an untraced JUMP, JUMPI or PUSH2, including a jump immediately after the push.</summary>
         /// <remarks>Each guard fails before any state changes so the plain handler can report the exact fault.</remarks>
         [SkipLocalsInit]
