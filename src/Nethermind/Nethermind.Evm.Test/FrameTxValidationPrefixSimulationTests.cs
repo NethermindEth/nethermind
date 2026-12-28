@@ -2140,7 +2140,7 @@ public class FrameTxValidationPrefixSimulationTests
 
         Assert.Throws<OperationCanceledException>(() => Run(tx, tracer, extraOptions: preVerified ? ExecutionOptions.FrameProofsPreVerified : ExecutionOptions.None));
 
-        Assert.That(tracer.ViolationReason, Does.Contain(LeanPcsConstants.VerifierAddress.ToString()));
+        Assert.That(tracer.ViolationReason, Is.EqualTo("leanPCS proof frame, whose statement the pool cannot check"));
     }
 
     /// <summary>A proof frame's whole execution limit counts against <c>MAX_VERIFY_GAS</c>, whether it runs or the pool

@@ -197,7 +197,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         const int NeverAssigned = 0x0c;
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType> badInstruction = source[NeverAssigned];
         for (int i = 0; i < source.Length; i++)
-            _pureOpcodeHandlers[i] = IsAdmittedInPureContext((Instruction)i) ? source[i] : badInstruction;
+            _pureOpcodeHandlers[i] = IsAdmittedInPureContext((Instruction)i, spec) ? source[i] : badInstruction;
 
         if (unfusePush2)
         {
@@ -215,12 +215,13 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
     /// <summary>Whether <paramref name="opcode"/> may run in the EIP-8141 pure context.</summary>
     /// <remarks>An allowlist, so an opcode a later EIP introduces halts until that EIP admits it.</remarks>
-    internal static bool IsAdmittedInPureContext(Instruction opcode) => opcode switch
+    internal static bool IsAdmittedInPureContext(Instruction opcode, IReleaseSpec spec) => opcode switch
     {
         <= Instruction.SIGNEXTEND => true,
         >= Instruction.LT and <= Instruction.MULFIELD => true,
-        // EIP-8563 is silent on the pure context; the leanPCS draft needs its opcode there.
-        Instruction.KECCAK256 or Instruction.KECCAKF1600 => true,
+        Instruction.KECCAK256 => true,
+        // EIP-8563 does not admit its opcode; the leanPCS draft needs it.
+        Instruction.KECCAKF1600 => spec.IsLeanPcsEnabled,
         >= Instruction.CALLVALUE and <= Instruction.CODECOPY => true,
         Instruction.RETURNDATASIZE or Instruction.RETURNDATACOPY => true,
         >= Instruction.POP and <= Instruction.MSTORE8 => true,

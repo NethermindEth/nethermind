@@ -1046,9 +1046,13 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         if (isLeanPcs)
         {
             // From here on the frame runs its PIOP contract, as it would a contract verifier.
-            if (!LeanPcsConstants.IsWellFormed(frame)
-                || spec.IsPrecompile(verifier = LeanPcsConstants.GetPiop(frame))
-                || ProtocolVerifiers.IsActive(verifier, spec))
+            if (!LeanPcsConstants.IsWellFormed(frame))
+            {
+                return new TransactionSubstate(EvmExceptionType.PrecompileFailure, isTracingInstructions);
+            }
+
+            verifier = LeanPcsConstants.GetPiop(frame);
+            if (spec.IsPrecompile(verifier) || ProtocolVerifiers.IsActive(verifier, spec))
             {
                 return new TransactionSubstate(EvmExceptionType.PrecompileFailure, isTracingInstructions);
             }

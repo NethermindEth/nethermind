@@ -61,6 +61,20 @@ public partial class FrameTxProcessorTests
         AssertLeanPcs(Process(LeanPcsTx(statement, Transcript)), holds);
     }
 
+    /// <summary>EIP-8563 does not admit its opcode in the pure context, so it halts there unless leanPCS is on.</summary>
+    [Test]
+    public void Execute_ContractVerifier_KeccakF1600_RunsOnlyWithLeanPcs([Values] bool leanPcs)
+    {
+        _spec.IsEip8563Enabled = true;
+        _spec.IsLeanPcsEnabled = leanPcs;
+        Address verifier = TestItem.AddressD;
+        DeployContract(verifier, Prepare.EvmCode.PushData(0).Op(Instruction.KECCAKF1600).Op(Instruction.STOP).Done);
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Proof(verifier, Sender.Bytes, TestItem.KeccakA.Bytes, [1], 100_000), SelfVerifyFrame());
+
+        AssertLeanPcs(Process(tx), holds: leanPcs);
+    }
+
     [TestCaseSource(nameof(FailingPiops))]
     public void Execute_LeanPcs_PiopThatCannotRun_DoesNotHold(Address piop, byte[]? code)
     {

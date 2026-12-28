@@ -584,7 +584,7 @@ public partial class FrameTxProcessorTests
             yield return new TestCaseData(OperandsThen(banned), false).SetName($"PureContext_{banned}_Halts");
         }
 
-        foreach (Instruction admitted in (Instruction[])[Instruction.CALLVALUE, Instruction.GAS, Instruction.CALLDATASIZE, Instruction.KECCAK256, Instruction.KECCAKF1600, Instruction.MULFIELD])
+        foreach (Instruction admitted in (Instruction[])[Instruction.CALLVALUE, Instruction.GAS, Instruction.CALLDATASIZE, Instruction.KECCAK256, Instruction.MULFIELD])
         {
             yield return new TestCaseData(OperandsThen(admitted), true).SetName($"PureContext_{admitted}_Runs");
         }
