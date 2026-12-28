@@ -62,19 +62,33 @@ public static partial class EvmInstructions
         Snapshot snapshot = state.TakeSnapshot();
         StackAccessTracker accessTracker = vm.VmState.AccessTracker;
         accessTracker.TakeSnapshot();
+        VmState<TGasPolicy> vmState = vm.VmState;
+        long savedRefund = vmState.Refund;
+        long savedStateGasRefundAdvanced = vmState.StateGasRefundAdvanced;
+        vmState.StateGasRefundAdvanced = 0;
+        EvmExceptionType outcome = EvmExceptionType.None;
 
         if (TOpCall.ExecutionType == ExecutionType.CALL && !callValue.IsZero && caller != account)
         {
             state.SubtractFromBalance(caller, in callValue, spec);
             vm.AddTransferLog<TEip7708>(caller, account, in callValue);
-            state.AddToBalanceAndCreateIfNotEmpty(account, TOpCall.ExecutionType, in callValue, spec);
+            if (accessTracker.TransientCreates is not null
+                && !vm.TryChargeTransientCreateTransfer(vmState, ref childGas, caller, account, in callValue, isNewTransientCreate: false))
+            {
+                outcome = EvmExceptionType.OutOfGas;
+            }
+            else
+            {
+                state.AddToBalanceAndCreateIfNotEmpty(account, TOpCall.ExecutionType, in callValue, spec);
+            }
         }
 
+        long childStateGasRefundAdvanced = vmState.StateGasRefundAdvanced;
+        vmState.StateGasRefundAdvanced = savedStateGasRefundAdvanced;
         FrameTxContext? frameContext = vm.TxExecutionContext.FrameTxContext;
         BalDataMeter? balDataMeter = vm.TxExecutionContext.BalDataMeter;
         byte[]? output = null;
-        EvmExceptionType outcome = EvmExceptionType.None;
-        if (data.Length >= sizeof(uint) && BinaryPrimitives.ReadUInt32BigEndian(data) == Eip8141Constants.Erc1271Selector)
+        if (outcome == EvmExceptionType.None && data.Length >= sizeof(uint) && BinaryPrimitives.ReadUInt32BigEndian(data) == Eip8141Constants.Erc1271Selector)
         {
             outcome = TGasPolicy.TryConsume(ref childGas, Eip8141Constants.CallClaimGas)
                 ? Eip8141DefaultCode.IsValidSignature(state, balDataMeter, frameContext, account, data, ref childGas, in accessTracker, spec)
@@ -85,7 +99,7 @@ public static partial class EvmInstructions
                 outcome = EvmExceptionType.None;
             }
         }
-        else if (data.Length >= 1 && data[0] == Eip8141Constants.VouchSelector)
+        else if (outcome == EvmExceptionType.None && data.Length >= 1 && data[0] == Eip8141Constants.VouchSelector)
         {
             outcome = data.Length < Eip8141Constants.VouchDataLength ? EvmExceptionType.Revert
                 : vm.VmState.IsStatic || TOpCall.ExecutionType == ExecutionType.STATICCALL ? EvmExceptionType.StaticCallViolation
@@ -103,12 +117,15 @@ public static partial class EvmInstructions
         {
             state.Restore(snapshot);
             accessTracker.Restore();
+            vmState.Refund = savedRefund;
+            if (childStateGasRefundAdvanced > 0) TGasPolicy.RemoveStateGasRefundFromReservoir(ref childGas, childStateGasRefundAdvanced);
             ulong returnedGas = 0;
             if (outcome == EvmExceptionType.Revert)
             {
                 returnedGas = TGasPolicy.GetRemainingGas(in childGas);
                 if (reportsAction) vm.TxTracer.ReportActionRevert(returnedGas, default);
-                TGasPolicy.Refund(ref gas, in childGas);
+                TGasPolicy.UpdateGasUp(ref gas, returnedGas);
+                TGasPolicy.RestoreChildStateGas(ref gas, in childGas);
             }
             else
             {
@@ -125,7 +142,10 @@ public static partial class EvmInstructions
 
         ulong gasLeft = TGasPolicy.GetRemainingGas(in childGas);
         if (reportsAction) vm.TxTracer.ReportActionEnd(gasLeft, output ?? default(ReadOnlyMemory<byte>));
+        if (childStateGasRefundAdvanced > 0)
+            vmState.StateGasRefundAdvanced += TGasPolicy.DiscardStateGas(ref gas, childStateGasRefundAdvanced, vmState.InitialStateGasUsed);
         TGasPolicy.Refund(ref gas, in childGas);
+        TGasPolicy.RepayStateGasSpill(ref gas);
         vm.ReturnDataBuffer = output ?? default(ReadOnlyMemory<byte>);
         if (output is not null)
         {

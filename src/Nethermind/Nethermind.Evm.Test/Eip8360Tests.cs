@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
@@ -418,6 +419,108 @@ public class Eip8360Tests : VirtualMachineTestsBase
             Assert.That(tracer.GasConsumedResult.BlockStateGas, Is.EqualTo((ulong)expectedStateGas), "state gas");
             Assert.That(tracer.Refund, Is.EqualTo(expectedRefund), "ACCOUNT_WRITE refund");
             AssertFinalized(tcreated, (UInt256)expectedFinalBalance);
+        }
+    }
+
+    public static IEnumerable<TestCaseData> DefaultCodeTransferCases()
+    {
+        long newAccount = GasCostOf.NewAccountState;
+        long accountWrite = (long)Eip8038Constants.AccountWrite;
+        yield return new TestCaseData(0, 5, 5, CallGas, false, 0L, accountWrite, 5).SetName("Draining into the default code refills state gas and refunds ACCOUNT_WRITE");
+        yield return new TestCaseData(0, 5, 2, CallGas, false, newAccount, 0L, 2).SetName("Partial drain into the default code keeps the state charge");
+        yield return new TestCaseData(3, 5, 5, CallGas, false, 0L, accountWrite, 5).SetName("Restoring a non-zero original balance through the default code refunds ACCOUNT_WRITE");
+        yield return new TestCaseData(0, 5, 5, CallGas, true, newAccount, 0L, 0).SetName("Reverted default code undoes the balance-change charges");
+        yield return new TestCaseData(3, 0, 1, 0L, false, 0L, 0L, 0).SetName("Default code call runs out of gas on ACCOUNT_WRITE");
+    }
+
+    [TestCaseSource(nameof(DefaultCodeTransferCases))]
+    public void Value_call_to_the_default_code_follows_the_eip_tables(int preFund, int endowment, int sent, long callGas, bool vouch,
+        long expectedStateGas, long expectedRefund, int expectedSent)
+    {
+        Address defaultCodeAccount = TestItem.AddressF;
+        InstallCode(defaultCodeAccount, Eip7851Constants.CreateEcdsaDisabledDelegation(Eip8141Constants.DefaultAccountAddress.Bytes));
+        (TestAllTracerWithOutput tracer, Address tcreated) = RunValueCallFromTcreate(defaultCodeAccount, preFund, endowment, sent, callGas, vouch);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Success));
+            Assert.That(tracer.GasConsumedResult.BlockStateGas, Is.EqualTo((ulong)expectedStateGas), "state gas");
+            Assert.That(tracer.Refund, Is.EqualTo(vouch ? (long)Eip8038Constants.AccountWrite : expectedRefund), "reported ACCOUNT_WRITE refund");
+            Assert.That(tracer.GasConsumedResult.GasRefund, Is.EqualTo((ulong)expectedRefund), "applied ACCOUNT_WRITE refund");
+            Assert.That(TestState.GetBalance(defaultCodeAccount), Is.EqualTo((UInt256)expectedSent), "sent value");
+            AssertFinalized(tcreated, (UInt256)(preFund + endowment - expectedSent));
+        }
+
+        if (vouch)
+        {
+            return;
+        }
+
+        Address frameAccount = TestItem.AddressB;
+        InstallCode(frameAccount, [(byte)Instruction.STOP]);
+        (TestAllTracerWithOutput frameTracer, _) = RunValueCallFromTcreate(frameAccount, preFund, endowment, sent, callGas, vouch);
+
+        Assert.That(tracer.GasConsumedResult.SpentGas - frameTracer.GasConsumedResult.SpentGas, Is.EqualTo(Eip8038Constants.ColdAccountAccess), "cold delegate access");
+    }
+
+    private (TestAllTracerWithOutput Tracer, Address TCreated) RunValueCallFromTcreate(Address target, int preFund, int endowment, int sent, long callGas, bool vouch)
+    {
+        Prepare call = Prepare.EvmCode;
+        if (vouch)
+        {
+            call.PushData((int)Eip8141Constants.VouchSelector).PushData(0).Op(Instruction.MSTORE8)
+                .PushData(0).PushData(0).PushData(1).PushData(0).PushData((UInt256)sent).PushData(target).PushData(callGas).Op(Instruction.CALL);
+        }
+        else
+        {
+            call.CallWithValue(target, callGas, (UInt256)sent);
+        }
+
+        byte[] init = call.Op(Instruction.POP).STOP().Done;
+        Address tcreated = TCreateAddress(Factory, init);
+        if (preFund != 0)
+        {
+            TestState.CreateAccount(tcreated, (UInt256)preFund);
+        }
+
+        InstallCode(Factory, Prepare.EvmCode.TCreate(init, Salt, (UInt256)endowment).Op(Instruction.POP).STOP().Done, 100);
+        return (Run(spec: DefaultCodeSpec), tcreated);
+    }
+
+    [Test]
+    public void Value_call_to_the_default_code_returns_erc1271_output_with_a_tcreate_account([Values] bool fromTransientCreate)
+    {
+        Address defaultCodeAccount = TestItem.AddressF;
+        InstallCode(defaultCodeAccount, Eip7851Constants.CreateEcdsaDisabledDelegation(Eip8141Constants.DefaultAccountAddress.Bytes));
+        byte[] input = new byte[4 + 4 * 32];
+        BinaryPrimitives.WriteUInt32BigEndian(input, Eip8141Constants.Erc1271Selector);
+        input[4 + 32 + 31] = 64;
+        input[4 + 64 + 31] = 32;
+        byte[] call = Prepare.EvmCode.StoreDataInMemory(0, input)
+            .PushData(32).PushData(input.Length).PushData(input.Length).PushData(0).PushData(5).PushData(defaultCodeAccount).PushData(CallGas)
+            .Op(Instruction.CALL).Op(Instruction.POP).Return(32, input.Length).Done;
+        byte[] init = fromTransientCreate ? call : EmptyInit;
+        Address tcreated = TCreateAddress(Factory, init);
+        Prepare factory = Prepare.EvmCode.Data(TCreateAndStore(init, (UInt256)(fromTransientCreate ? 5 : 0)));
+        if (fromTransientCreate)
+        {
+            factory.PushData(32).PushData(0).PushData(0).PushData(tcreated).Op(Instruction.EXTCODECOPY);
+        }
+        else
+        {
+            InstallCode(Library, call, 5);
+            factory.PushData(32).PushData(0).PushData(0).PushData(0).PushData(0).PushData(Library).PushData(CallGas).Op(Instruction.CALL).Op(Instruction.POP);
+        }
+        InstallCode(Factory, factory.Return(32, 0).Done, 5);
+
+        TestAllTracerWithOutput tracer = Run(DefaultCodeSpec);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Success));
+            Assert.That(FactorySlot(0), Is.EqualTo(ToWord(tcreated)));
+            Assert.That(tracer.ReturnValue, Is.EqualTo(Eip8141DefaultCode.Erc1271Output(false)));
+            Assert.That(TestState.GetBalance(defaultCodeAccount), Is.EqualTo((UInt256)5), "sent value");
         }
     }
 

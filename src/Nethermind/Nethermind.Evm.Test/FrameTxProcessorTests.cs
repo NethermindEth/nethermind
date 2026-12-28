@@ -1356,9 +1356,10 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
-    public void ComputeCallMessage_IsTheShake256OfTheErc191PrefixTheAccountAndTheData()
+    public void ComputeCallMessage_IsTheShake256OfTheErc191PrefixTheAccountAndTheData([Values(3, 234, 235, 1000)] int length)
     {
-        byte[] data = [1, 2, 3];
+        byte[] data = new byte[length];
+        data.AsSpan().Fill(1);
         byte[] expected = new byte[FrameTxSigHash.WideLength];
         KeccakHash.ComputeShake256([0x19, 0x00, .. Sender.Bytes, .. data], expected);
         byte[] msg40 = new byte[FrameTxSigHash.WideLength];
@@ -1852,26 +1853,32 @@ public partial class FrameTxProcessorTests
         RevertedCall,
         Cleared,
         UnrolledBatch,
+        ValueCallAfterTCreate,
     }
 
     [Test]
     public void Execute_DefaultCodeVouch_ServesEcRecoverInALaterFrame([Values] DefaultVouchCase vouchCase)
     {
         UseDefaultVouch();
+        _spec.IsEip8360Enabled = vouchCase == DefaultVouchCase.ValueCallAfterTCreate;
         byte[] key = AccountKey(40);
         SetUpKeyedSender(key);
         byte[] input = Eip8151Tests.CreateInput(TestItem.PrivateKeyA);
         byte[] vouchKey = Keccak.Compute(input).BytesToArray();
         byte[] data = VouchData(vouchKey, UInt256.One, key);
         DeployContract(Observer, CallAndStoreCode(ECRecoverPrecompile.Address, input, isStatic: true));
-        TxFrame[] proofs = vouchCase is DefaultVouchCase.DefaultFrame or DefaultVouchCase.MessageCall or DefaultVouchCase.RevertedCall
+        bool callsFromContract = vouchCase is DefaultVouchCase.MessageCall or DefaultVouchCase.RevertedCall or DefaultVouchCase.ValueCallAfterTCreate;
+        TxFrame[] proofs = vouchCase == DefaultVouchCase.DefaultFrame || callsFromContract
             ? [KeyProof(key), CallProof(key, Sender, data[..Eip8141Constants.VouchDataLength])]
             : [KeyProof(key)];
-        if (vouchCase is DefaultVouchCase.MessageCall or DefaultVouchCase.RevertedCall)
+        if (callsFromContract)
         {
-            Prepare call = Prepare.EvmCode.CallWithInput(Sender, 100_000, data).Op(Instruction.POP);
+            Prepare call = vouchCase == DefaultVouchCase.ValueCallAfterTCreate
+                ? Prepare.EvmCode.TCreate(Prepare.EvmCode.ForInitOf([(byte)Instruction.PUSH0]).Done, new byte[32], 0).Op(Instruction.POP)
+                    .StoreDataInMemory(0, data).PushData(0).PushData(0).PushData(data.Length).PushData(0).PushData(1).PushData(Sender).PushData(100_000).Op(Instruction.CALL).Op(Instruction.POP)
+                : Prepare.EvmCode.CallWithInput(Sender, 100_000, data).Op(Instruction.POP);
             if (vouchCase == DefaultVouchCase.RevertedCall) call.Revert(0, 0);
-            DeployContract(SignatureChecker, call.Done);
+            DeployContract(SignatureChecker, call.Done, vouchCase == DefaultVouchCase.ValueCallAfterTCreate ? UInt256.One : UInt256.Zero);
             DeployContract(Recipient, Prepare.EvmCode.Call(SignatureChecker, 150_000).Done);
         }
         if (vouchCase == DefaultVouchCase.UnrolledBatch) DeployContract(Recipient, RevertWithWord(0));
@@ -1879,14 +1886,14 @@ public partial class FrameTxProcessorTests
         {
             DefaultVouchCase.Missing => [],
             DefaultVouchCase.DefaultFrame => [Frame(FrameMode.Default, data: data)],
-            DefaultVouchCase.MessageCall or DefaultVouchCase.RevertedCall => [Frame(FrameMode.Sender, target: Recipient)],
+            DefaultVouchCase.MessageCall or DefaultVouchCase.RevertedCall or DefaultVouchCase.ValueCallAfterTCreate => [Frame(FrameMode.Sender, target: Recipient)],
             DefaultVouchCase.Cleared => [Frame(FrameMode.Sender, data: data), Frame(FrameMode.Sender, data: VouchData(vouchKey, UInt256.Zero, key))],
             DefaultVouchCase.UnrolledBatch => [Frame(FrameMode.Sender, FrameFlags.AtomicBatch, data: data), Frame(FrameMode.Sender, target: Recipient)],
             _ => [Frame(FrameMode.Sender, data: data)],
         };
         Transaction tx = FrameTx(nonce: 0, [.. proofs, KeyedVerifyFrame(key), .. vouches, Frame(FrameMode.Sender, target: Observer)]);
 
-        bool vouched = vouchCase is DefaultVouchCase.Sender or DefaultVouchCase.DefaultFrame or DefaultVouchCase.MessageCall;
+        bool vouched = vouchCase is DefaultVouchCase.Sender or DefaultVouchCase.DefaultFrame or DefaultVouchCase.MessageCall or DefaultVouchCase.ValueCallAfterTCreate;
         AssertEcRecoverResult(tx, vouched ? Sender : Address.Zero);
         if (vouched)
         {

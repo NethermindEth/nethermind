@@ -57,8 +57,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         if (value.IsZero || !frame.ExecutionType.CreditsBalance())
             return true;
 
-        Address from = env.Caller;
-        Address to = env.ExecutingAccount;
+        return TryChargeTransientCreateTransfer(frame, ref frame.Gas, env.Caller, env.ExecutingAccount, in value, isNewTransientCreate);
+    }
+
+    internal bool TryChargeTransientCreateTransfer(VmState<TGasPolicy> frame, ref TGasPolicy gas, Address from, Address to, in UInt256 value, bool isNewTransientCreate)
+    {
         if (from.Equals(to))
             return true;
 
@@ -66,7 +69,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         if (tracker.IsTransientCreate(_worldState, from, out UInt256 original))
         {
             UInt256 fromBalance = _worldState.GetBalance(from);
-            if (!TryChargeTransientCreateBalanceChange(frame, ref frame.Gas, in original, fromBalance + value, in fromBalance))
+            if (!TryChargeTransientCreateBalanceChange(frame, ref gas, in original, fromBalance + value, in fromBalance))
                 return false;
         }
 
@@ -74,7 +77,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         if (isNewTransientCreate ? tracker.TransientCreates!.TryGetValue(to, out original) : tracker.IsTransientCreate(_worldState, to, out original))
         {
             UInt256 toBalance = _worldState.GetBalance(to);
-            if (!TryChargeTransientCreateBalanceChange(frame, ref frame.Gas, in original, in toBalance, toBalance + value))
+            if (!TryChargeTransientCreateBalanceChange(frame, ref gas, in original, in toBalance, toBalance + value))
                 return false;
         }
 
