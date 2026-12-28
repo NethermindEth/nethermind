@@ -25,6 +25,9 @@ public interface IGossipRouter
     /// <remarks>Digests subscribed later join it too.</remarks>
     void JoinTopic(string name);
 
+    /// <summary>As <see cref="JoinTopic(string)"/>, with <paramref name="handler"/> given the messages of the topic until it is left.</summary>
+    void JoinTopic<T>(string name, IGossipMessageHandler<T> handler) where T : class;
+
     /// <summary>Leaves the topic <paramref name="name"/> on every digest; does nothing when it is not joined.</summary>
     void LeaveTopic(string name);
 

@@ -84,7 +84,14 @@ public class NethermindModule(ChainSpec chainSpec, IConfigProvider configProvide
             .AddSingleton<ISpecProvider, ChainSpecBasedSpecProvider>()
 
             // Sequences deferred block-data flushing before state persistence (see IStatePersistenceBarrier).
-            .AddSingleton<IStatePersistenceBarrier, StatePersistenceBarrier>()
+            // The state refers to contract code only by its hash, so the code must be durable before it, in every layout.
+            .AddSingleton<IStatePersistenceBarrier>(ctx =>
+            {
+                StatePersistenceBarrier barrier = new(ctx.Resolve<ILogManager>());
+                IDb codeDb = ctx.ResolveKeyed<IDb>(DbNames.Code);
+                barrier.RegisterFlush(codeDb.SyncWal);
+                return barrier;
+            })
 
             .AddKeyedSingleton<IProtectedPrivateKey>(IProtectedPrivateKey.NodeKey, (ctx) => ctx.Resolve<INodeKeyManager>().LoadNodeKey())
             .AddSingleton<IEciesCipher, EciesCipher>()

@@ -62,6 +62,7 @@ namespace Nethermind.Serialization.Rlp
             }
 
             ReadOnlySpan<byte> firstItem = fields.ReadBytes<TCanonicalChecks>();
+            if (TCanonicalChecks.IsActive && firstItem.Length is >= 1 and <= 4 && firstItem[0] == 0) ThrowNonCanonicalStatusOrGas();
             if (firstItem.Length == 1 && (firstItem[0] == 0 || firstItem[0] == 1))
             {
                 txReceipt.StatusCode = firstItem[0];
@@ -99,6 +100,10 @@ namespace Nethermind.Serialization.Rlp
         [DoesNotReturn, StackTraceHidden]
         private static void ThrowUnexpectedPostStateLength(int length)
             => throw new RlpReaderException($"Unexpected post-transaction state length {length}; expected 0 or {Hash256.Size} bytes");
+
+        [DoesNotReturn, StackTraceHidden]
+        private static void ThrowNonCanonicalStatusOrGas()
+            => throw new RlpReaderException("Non-canonical receipt status or gas used: leading zero byte");
 
         [DoesNotReturn, StackTraceHidden]
         private static void ThrowUnexpectedReceiptField()

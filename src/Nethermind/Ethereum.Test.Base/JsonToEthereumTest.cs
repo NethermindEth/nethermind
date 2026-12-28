@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -337,7 +338,10 @@ namespace Ethereum.Test.Base
             return transaction;
         }
 
-        public static IEnumerable<GeneralStateTest> Convert(string name, string category, GeneralStateTestJson testJson)
+        public static IEnumerable<GeneralStateTest> Convert(string name, string category, GeneralStateTestJson testJson) =>
+            Convert(name, category, testJson, FrozenDictionary<string, string>.Empty);
+
+        public static IEnumerable<GeneralStateTest> Convert(string name, string category, GeneralStateTestJson testJson, FrozenDictionary<string, string> forkAliases)
         {
             if (testJson.LoadFailure is not null)
             {
@@ -349,7 +353,7 @@ namespace Ethereum.Test.Base
             foreach (KeyValuePair<string, PostStateJson[]> postStateBySpec in testJson.Post!)
             {
                 int iterationNumber = 0;
-                IReleaseSpec fork = LoadSpec(postStateBySpec.Key, testJson.Config?.BlobSchedule);
+                IReleaseSpec fork = LoadSpec(postStateBySpec.Key, testJson.Config?.BlobSchedule, forkAliases);
                 foreach (PostStateJson stateJson in postStateBySpec.Value)
                 {
                     GeneralStateTest test = new()
@@ -440,18 +444,21 @@ namespace Ethereum.Test.Base
         private const string NeitherShapeMessage = "Fixture matches neither the standard nor the trimmed blockchain test shape.";
 
         public static IEnumerable<GeneralStateTest> ConvertStateTest(string json) =>
-            ConvertStateTests(_serializer.Deserialize<Dictionary<string, GeneralStateTestJson>>(json)!);
+            ConvertStateTests(_serializer.Deserialize<Dictionary<string, GeneralStateTestJson>>(json)!, FrozenDictionary<string, string>.Empty);
 
         public static IEnumerable<GeneralStateTest> ConvertStateTest(ReadOnlySpan<byte> json) =>
-            ConvertStateTests(_serializer.Deserialize<Dictionary<string, GeneralStateTestJson>>(json)!);
+            ConvertStateTests(_serializer.Deserialize<Dictionary<string, GeneralStateTestJson>>(json)!, FrozenDictionary<string, string>.Empty);
 
-        private static List<GeneralStateTest> ConvertStateTests(Dictionary<string, GeneralStateTestJson> testsInFile)
+        public static IEnumerable<GeneralStateTest> ConvertStateTest(ReadOnlySpan<byte> json, FrozenDictionary<string, string> forkAliases) =>
+            ConvertStateTests(_serializer.Deserialize<Dictionary<string, GeneralStateTestJson>>(json)!, forkAliases);
+
+        private static List<GeneralStateTest> ConvertStateTests(Dictionary<string, GeneralStateTestJson> testsInFile, FrozenDictionary<string, string> forkAliases)
         {
             List<GeneralStateTest> tests = [];
             foreach (KeyValuePair<string, GeneralStateTestJson> namedTest in testsInFile)
             {
                 (string name, string category) = GetNameAndCategory(namedTest.Key);
-                tests.AddRange(Convert(name, category, namedTest.Value));
+                tests.AddRange(Convert(name, category, namedTest.Value, forkAliases));
             }
 
             return tests;
@@ -495,7 +502,9 @@ namespace Ethereum.Test.Base
             ConvertToBlockchainTests(Encoding.UTF8.GetBytes(json));
 
         /// <remarks>Only deserialization falls back between shapes, so a conversion failure surfaces as itself.</remarks>
-        public static IEnumerable<BlockchainTest> ConvertToBlockchainTests(ReadOnlySpan<byte> json)
+        public static IEnumerable<BlockchainTest> ConvertToBlockchainTests(ReadOnlySpan<byte> json) => ConvertToBlockchainTests(json, FrozenDictionary<string, string>.Empty);
+
+        public static IEnumerable<BlockchainTest> ConvertToBlockchainTests(ReadOnlySpan<byte> json, FrozenDictionary<string, string> forkAliases)
         {
             Dictionary<string, BlockchainTestJson> tests;
             try
@@ -513,7 +522,7 @@ namespace Ethereum.Test.Base
                     throw new AggregateException(NeitherShapeMessage, standardShapeException, trimmedShapeException);
                 }
             }
-            return ConvertToBlockchainTests(tests);
+            return ConvertToBlockchainTests(tests, forkAliases);
         }
 
         // Some BAL fixtures use the trimmed HalfBlockchainTestJson shape; coerce on demand.
@@ -524,12 +533,12 @@ namespace Ethereum.Test.Base
             return result;
         }
 
-        private static List<BlockchainTest> ConvertToBlockchainTests(Dictionary<string, BlockchainTestJson> testsInFile)
+        private static List<BlockchainTest> ConvertToBlockchainTests(Dictionary<string, BlockchainTestJson> testsInFile, FrozenDictionary<string, string> forkAliases)
         {
             List<BlockchainTest> testsByName = [];
             foreach ((string testName, BlockchainTestJson testSpec) in testsInFile)
             {
-                ResolveNetworks(testSpec);
+                ResolveNetworks(testSpec, forkAliases);
                 (string name, string category) = GetNameAndCategory(testName);
                 BlockchainTest test = Convert(name, category, testSpec);
                 test.FixtureId = testName;
@@ -539,12 +548,15 @@ namespace Ethereum.Test.Base
             return testsByName;
         }
 
-        public static IEnumerable<BlockchainTest> ConvertToEngineReorgTests(ReadOnlySpan<byte> json)
+        public static IEnumerable<BlockchainTest> ConvertToEngineReorgTests(ReadOnlySpan<byte> json) =>
+            ConvertToEngineReorgTests(json, []);
+
+        public static IEnumerable<BlockchainTest> ConvertToEngineReorgTests(ReadOnlySpan<byte> json, FrozenDictionary<string, string> forkAliases)
         {
             List<BlockchainTest> tests = [];
             foreach ((string testName, EngineReorgTestJson testSpec) in _serializer.Deserialize<Dictionary<string, EngineReorgTestJson>>(json)!)
             {
-                ResolveNetworks(testSpec);
+                ResolveNetworks(testSpec, forkAliases);
                 (string name, string category) = GetNameAndCategory(testName);
                 tests.Add(new EngineReorgTest
                 {
@@ -565,19 +577,19 @@ namespace Ethereum.Test.Base
             return tests;
         }
 
-        private static void ResolveNetworks(BlockchainTestJson testSpec)
+        private static void ResolveNetworks(BlockchainTestJson testSpec, FrozenDictionary<string, string> forkAliases)
         {
             string[] transitionInfo = testSpec.Network!.Split("At");
             string[] networks = transitionInfo[0].Split("To");
 
-            testSpec.EthereumNetwork = WithZeroNonceStorageAccounts(LoadSpec(networks[0], testSpec.Config?.BlobSchedule), testSpec.Config);
+            testSpec.EthereumNetwork = WithZeroNonceStorageAccounts(LoadSpec(networks[0], testSpec.Config?.BlobSchedule, forkAliases), testSpec.Config);
             if (transitionInfo.Length > 1)
             {
                 if (TryParseTerminalTotalDifficulty(transitionInfo[1], out UInt256 terminalTotalDifficulty))
                     testSpec.TransitionTerminalTotalDifficulty = terminalTotalDifficulty;
                 else
                     testSpec.TransitionForkActivation = TransitionForkActivation(transitionInfo[1]);
-                testSpec.EthereumNetworkAfterTransition = WithZeroNonceStorageAccounts(LoadSpec(TransitionTarget(networks[0], networks[1]), testSpec.Config?.BlobSchedule), testSpec.Config);
+                testSpec.EthereumNetworkAfterTransition = WithZeroNonceStorageAccounts(LoadSpec(TransitionTarget(networks[0], networks[1]), testSpec.Config?.BlobSchedule, forkAliases), testSpec.Config);
             }
         }
 
@@ -597,28 +609,31 @@ namespace Ethereum.Test.Base
         /// EEST derives a <c>{Fork}BPOIncrease</c> and a <c>{Fork}BPODecrease</c> from every fork from Amsterdam on.
         /// Each keeps the rules of its fork and only changes the blob schedule, which the fixture carries.
         /// </remarks>
-        private static IReleaseSpec ParseSpec(string name) =>
-            SpecNameParser.Parse(ForkAliases.Resolve(
-                name.EndsWith(BpoIncreaseScenario, StringComparison.Ordinal) ? name[..^BpoIncreaseScenario.Length]
-                : name.EndsWith(BpoDecreaseScenario, StringComparison.Ordinal) ? name[..^BpoDecreaseScenario.Length]
-                : name));
+        private static IReleaseSpec ParseSpec(string name, FrozenDictionary<string, string> forkAliases) =>
+            SpecNameParser.Parse(forkAliases.TryGetValue(name, out string? target) ? target : name);
 
         private const string BpoIncreaseScenario = "BPOIncrease";
         private const string BpoDecreaseScenario = "BPODecrease";
 
-        private static IReleaseSpec LoadSpec(string name, Dictionary<string, BlobScheduleEntryJson>? blobSchedule)
+        private static IReleaseSpec LoadSpec(string name, Dictionary<string, BlobScheduleEntryJson>? blobSchedule, FrozenDictionary<string, string> forkAliases)
         {
-            IReleaseSpec spec = ParseSpec(name);
+            string baseName = name.EndsWith(BpoIncreaseScenario, StringComparison.Ordinal) ? name[..^BpoIncreaseScenario.Length]
+                : name.EndsWith(BpoDecreaseScenario, StringComparison.Ordinal) ? name[..^BpoDecreaseScenario.Length]
+                : name;
+            IReleaseSpec spec = ParseSpec(baseName, forkAliases);
             // The blob schedule stays keyed by the name the fixture declares, not by the alias target.
             if (blobSchedule is null || !blobSchedule.TryGetValue(name, out BlobScheduleEntryJson? blobCount))
             {
                 return spec;
             }
 
-            SpecOverrideCacheKey key = new(name, blobCount.Max, blobCount.Target, blobCount.BaseFeeUpdateFraction);
+            SpecOverrideCacheKey key = new(name, blobCount.Max, blobCount.Target, blobCount.BaseFeeUpdateFraction, forkAliases);
             return _overriddenSpecs.GetOrAdd(key, static key =>
             {
-                IReleaseSpec spec = ParseSpec(key.Name);
+                string baseName = key.Name.EndsWith(BpoIncreaseScenario, StringComparison.Ordinal) ? key.Name[..^BpoIncreaseScenario.Length]
+                    : key.Name.EndsWith(BpoDecreaseScenario, StringComparison.Ordinal) ? key.Name[..^BpoDecreaseScenario.Length]
+                    : key.Name;
+                IReleaseSpec spec = ParseSpec(baseName, key.ForkAliases);
                 return new OverridableReleaseSpec(spec)
                 {
                     MaxBlobCount = System.Convert.ToUInt64(key.MaxBlobCount, 16),
@@ -632,7 +647,8 @@ namespace Ethereum.Test.Base
             string Name,
             string? MaxBlobCount,
             string? TargetBlobCount,
-            string? BlobBaseFeeUpdateFraction);
+            string? BlobBaseFeeUpdateFraction,
+            FrozenDictionary<string, string> ForkAliases);
 
         private static (string name, string category) GetNameAndCategory(string key)
         {

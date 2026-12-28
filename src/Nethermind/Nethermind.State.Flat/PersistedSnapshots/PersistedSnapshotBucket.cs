@@ -83,8 +83,12 @@ internal sealed class PersistedSnapshotBucket(ISnapshotCatalog catalog, Snapshot
     /// </summary>
     public void Set(in StateId to, PersistedSnapshot snapshot)
     {
-        using Lock.Scope scope = _lock.EnterScope();
-        SetCore(to, snapshot);
+        PersistedSnapshot? replaced;
+        using (_lock.EnterScope())
+        {
+            replaced = SetCore(to, snapshot);
+        }
+        ReclaimReplaced(replaced);
     }
 
     /// <summary>
@@ -96,21 +100,34 @@ internal sealed class PersistedSnapshotBucket(ISnapshotCatalog catalog, Snapshot
     {
         // Must NOT delegate to Set(): System.Threading.Lock is not reentrant, so re-entering the
         // bucket lock would deadlock. Both go through the lock-free SetCore under one scope.
-        using Lock.Scope scope = _lock.EnterScope();
-        SetCore(to, snapshot);
-        snapshot.AcquireLease();
+        PersistedSnapshot? replaced;
+        using (_lock.EnterScope())
+        {
+            replaced = SetCore(to, snapshot);
+            snapshot.AcquireLease();
+        }
+        ReclaimReplaced(replaced);
+    }
+
+    /// <summary>Releases the bucket lease of an overwritten snapshot, once the row that replaced its own is durable.</summary>
+    private void ReclaimReplaced(PersistedSnapshot? replaced)
+    {
+        if (replaced is null) return;
+        catalog.Sync();
+        replaced.Dispose();
     }
 
     /// <summary>Lock-free insert/overwrite body; the caller must hold <see cref="_lock"/>. On overwrite
-    /// the displaced snapshot's accounting is rolled back and its bucket lease released, so the running
-    /// totals and global metrics stay consistent and the old entry is not leaked.</summary>
-    private void SetCore(in StateId to, PersistedSnapshot snapshot)
+    /// the displaced snapshot's accounting is rolled back and the snapshot returned, for the caller to pass to
+    /// <see cref="ReclaimReplaced"/> outside the lock, so the running totals and global metrics stay consistent
+    /// and the old entry is not leaked.</summary>
+    private PersistedSnapshot? SetCore(in StateId to, PersistedSnapshot snapshot)
     {
         if (_byTo.TryGetValue(to, out PersistedSnapshot? old))
         {
             // Re-inserting the very same instance is a no-op — never roll back / dispose the object we
             // are about to keep (that would be a use-after-free), and the accounting is already correct.
-            if (ReferenceEquals(old, snapshot)) return;
+            if (ReferenceEquals(old, snapshot)) return null;
             Interlocked.Add(ref _memoryBytes, -old.Size);
             Interlocked.Decrement(ref _count);
             PersistedSnapshotLabel oldLabel = LabelFor(old);
@@ -118,13 +135,13 @@ internal sealed class PersistedSnapshotBucket(ISnapshotCatalog catalog, Snapshot
             Metrics.PersistedSnapshotCount.AddBy(oldLabel, -1);
         }
         _byTo[to] = snapshot;
-        old?.Dispose();
         _ordered.Add(to);
         Interlocked.Add(ref _memoryBytes, snapshot.Size);
         Interlocked.Increment(ref _count);
         PersistedSnapshotLabel label = LabelFor(snapshot);
         Metrics.PersistedSnapshotMemory.AddBy(label, snapshot.Size);
         Metrics.PersistedSnapshotCount.AddBy(label, 1);
+        return old;
     }
 
     public bool Replace(in StateId to, PersistedSnapshot replacement)
@@ -137,19 +154,21 @@ internal sealed class PersistedSnapshotBucket(ISnapshotCatalog catalog, Snapshot
         return true;
     }
 
-    /// <summary>Remove the entry at <paramref name="to"/> (catalog + index + leases) under this
-    /// bucket's lock. Returns <c>true</c> when an entry was present.</summary>
-    public bool RemoveExact(in StateId to)
+    /// <summary>Remove the entry at <paramref name="to"/> (catalog + index) under this bucket's lock and
+    /// hand its lease over to <paramref name="removed"/>. Returns <c>true</c> when an entry was present.</summary>
+    /// <remarks>The caller disposes <paramref name="removed"/> only after <see cref="ISnapshotCatalog.Sync"/>.</remarks>
+    public bool RemoveExact(in StateId to, ArrayPoolList<PersistedSnapshot> removed)
     {
         using Lock.Scope scope = _lock.EnterScope();
-        return RemoveLocked(to);
+        return RemoveLocked(to, removed);
     }
 
     /// <summary>
     /// Prune the block-ordered prefix whose <c>To.BlockNumber &lt; beforeBlock</c>, removing each
-    /// entry (catalog + index + leases) under this bucket's lock.
+    /// entry (catalog + index) under this bucket's lock and handing its lease over to <paramref name="removed"/>.
     /// </summary>
-    public void PruneBefore(ulong beforeBlock)
+    /// <inheritdoc cref="RemoveExact" path="/remarks"/>
+    public void PruneBefore(ulong beforeBlock, ArrayPoolList<PersistedSnapshot> removed)
     {
         using Lock.Scope scope = _lock.EnterScope();
         // Materialise the prefix first — the removal loop mutates the ordered set.
@@ -159,7 +178,7 @@ internal sealed class PersistedSnapshotBucket(ISnapshotCatalog catalog, Snapshot
             if (to.BlockNumber >= beforeBlock) break;
             toRemove.Add(to);
         }
-        foreach (StateId to in toRemove) RemoveLocked(to);
+        foreach (StateId to in toRemove) RemoveLocked(to, removed);
     }
 
     /// <summary>Copy this bucket's <c>To</c>s in the inclusive [<paramref name="min"/>,
@@ -201,10 +220,10 @@ internal sealed class PersistedSnapshotBucket(ISnapshotCatalog catalog, Snapshot
     }
 
     /// <summary>
-    /// Remove <paramref name="to"/> from the index + catalog, dispose its leases, and roll back
-    /// the bucket and global totals (bumping the prune metric). This bucket's lock must be held.
+    /// Remove <paramref name="to"/> from the index + catalog, hand its lease over to <paramref name="removed"/>, and
+    /// roll back the bucket and global totals (bumping the prune metric). This bucket's lock must be held.
     /// </summary>
-    private bool RemoveLocked(in StateId to)
+    private bool RemoveLocked(in StateId to, ArrayPoolList<PersistedSnapshot> removed)
     {
         _ordered.Remove(to);
         if (!_byTo.TryRemove(to, out PersistedSnapshot? snapshot)) return false;
@@ -216,7 +235,7 @@ internal sealed class PersistedSnapshotBucket(ISnapshotCatalog catalog, Snapshot
         Interlocked.Increment(ref Metrics._persistedSnapshotPrunes);
         catalog.Remove(to, _tier);
         if (logger.IsDebug) logger.Debug($"Released persisted snapshot {_tierName} {snapshot.From.BlockNumber}->{to.BlockNumber}");
-        snapshot.Dispose();
+        removed.Add(snapshot);
         return true;
     }
 }

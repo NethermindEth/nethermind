@@ -91,8 +91,8 @@ public class BlockGasReservationsFitnessTests
         }
     }
 
-    // The shape of EELS test_frame_gas_sum_bound_in_block: a frame gas sum of 2^64 - 1 is well formed, and the block
-    // rejects it because its state gas exceeds the block's gas limit.
+    // The shape of EELS test_frame_gas_sum_bound_in_block: a frame gas sum of 2^64 - 1 is priced for the block,
+    // which rejects it because its state gas exceeds the block's gas limit.
     [Test]
     public void Frame_transaction_with_the_maximum_frame_gas_sum_is_rejected_on_the_state_dimension()
     {

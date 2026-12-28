@@ -255,13 +255,15 @@ namespace Nethermind.Network
             lock (_sessionLock)
             {
                 _isStopping = false;
+                // Before PeerAdded: a peer added from here on can be dialed at once, and a session created
+                // before these handlers is never tracked, so its peer would hold an active slot for good.
+                _rlpxHost.SessionCreated += RlpxHostOnSessionCreated;
+                _rlpxHost.SessionDisconnected += _onSessionDisconnected;
                 _peerPool.PeerAdded += PeerPoolOnPeerAdded;
                 _peerPool.PeerRemoved += PeerPoolOnPeerRemoved;
                 _inboundCandidates.Clear();
                 _inboundCandidatesPerSource.Clear();
                 foreach ((_, Peer peer) in _peerPool.Peers) TrackInboundCandidate(peer);
-                _rlpxHost.SessionCreated += RlpxHostOnSessionCreated;
-                _rlpxHost.SessionDisconnected += _onSessionDisconnected;
             }
 
             _peerUpdateTimerTask = RunPeerUpdateTimerAsync(peersUpdateInterval);
