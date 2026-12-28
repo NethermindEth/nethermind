@@ -49,7 +49,6 @@ namespace Nethermind.Synchronization.ParallelSync
         public virtual void Finish() => ChangeState(SyncFeedState.Finished);
         public Task FeedTask => _taskCompletionSource?.Task ?? Task.CompletedTask;
         public abstract void SyncModeSelectorOnChanged(SyncMode current);
-        public abstract bool IsFinished { get; }
         public abstract string FeedName { get; }
 
         public virtual void FallAsleep() => ChangeState(SyncFeedState.Dormant);

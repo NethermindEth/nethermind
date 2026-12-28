@@ -22,6 +22,10 @@ namespace Nethermind.Api.Extensions;
 
 public class PluginLoader(string pluginPath, IFileSystem fileSystem, ILogger logger, params IReadOnlyList<Type> embedded) : IPluginLoader
 {
+    /// <summary>The plugin assemblies that releases since 1.31 shipped in the plugins directory and this one does not.</summary>
+    /// <remarks>Extracting a release over an earlier one leaves them behind. A build that works with this version still loads.</remarks>
+    private static readonly string[] RemovedPlugins = ["Nethermind.Optimism", "Nethermind.Shutter", "Nethermind.StateComposition"];
+
     private readonly List<Type> _pluginTypes = [];
     private readonly IFileSystem _fileSystem = fileSystem ?? throw new ArgumentNullException(nameof(fileSystem));
     private readonly string _pluginsDirectory = pluginPath ?? throw new ArgumentNullException(nameof(pluginPath));
@@ -53,11 +57,12 @@ public class PluginLoader(string pluginPath, IFileSystem fileSystem, ILogger log
         foreach (string assemblyName in assemblies)
         {
             string pluginAssembly = _fileSystem.Path.GetFileNameWithoutExtension(assemblyName);
+            Assembly? assembly = null;
 
             try
             {
                 if (logger.IsInfo) logger.Info($"Loading assembly {pluginAssembly}");
-                Assembly assembly = AssemblyLoadContext.Default.LoadFromAssemblyPath(assemblyName);
+                assembly = AssemblyLoadContext.Default.LoadFromAssemblyPath(assemblyName);
                 AssemblyLoadContext.Default.Resolving += (_, name) =>
                 {
                     string fileName = name.Name + ".dll";
@@ -94,6 +99,7 @@ public class PluginLoader(string pluginPath, IFileSystem fileSystem, ILogger log
             }
             catch (Exception e)
             {
+                if (assembly is not null && RemovedPlugins.Contains(pluginAssembly)) TypeDiscovery.Ignore(assembly);
                 _loadErrors.Add((pluginAssembly, e));
             }
         }
@@ -117,7 +123,14 @@ public class PluginLoader(string pluginPath, IFileSystem fileSystem, ILogger log
 
         foreach ((string plugin, Exception error) in _loadErrors)
         {
-            logger.Error($"Failed to load plugin {plugin}: {error.GetType().Name}", SensitiveLogMasking.Enabled ? null : error);
+            if (RemovedPlugins.Contains(plugin))
+            {
+                if (logger.IsWarn) logger.Warn($"Skipped plugin {plugin}: it is no longer part of Nethermind, and {plugin}.dll in the plugins directory does not work with this version ({error.GetType().Name}). Delete the file, or replace it with a compatible build if you need the plugin.");
+            }
+            else
+            {
+                logger.Error($"Failed to load plugin {plugin}: {error.GetType().Name}", SensitiveLogMasking.Enabled ? null : error);
+            }
         }
         _loadErrors.Clear();
     }

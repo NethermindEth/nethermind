@@ -191,6 +191,7 @@ public sealed class HardforkLabelsGenerator : IIncrementalGenerator
     private static List<string> ResolveJsonFields(ForkInfo fork)
     {
         List<string> result = [];
+        if (fork.Name == "Bogota") result.Add("BogotaTransitionTimestamp");
         string suffix = fork.IsPostMerge ? "TransitionTimestamp" : "Transition";
         foreach ((int eip, bool enabled) in fork.EipDelta)
         {

@@ -21,7 +21,6 @@ namespace Nethermind.Synchronization.Blocks
         public override bool IsMultiFeed => true;
 
         public override AllocationContexts Contexts => AllocationContexts.Blocks;
-        public override bool IsFinished => false; // Check MultiSyncModeSelector
         public override string FeedName => nameof(ForwardSyncFeed);
 
         public override void FallAsleep()

@@ -54,6 +54,18 @@ public class ChainLevelInfoRepositoryTests
     }
 
     [Test]
+    public void Persistence_barrier_makes_levels_durable_before_the_state()
+    {
+        TestMemDb blockInfosDb = new();
+        using IContainer container = CreateContainer(blockInfosDb);
+        container.Resolve<IChainLevelInfoRepository>().PersistLevel(1, new(true, new BlockInfo(TestItem.KeccakA, 0)));
+
+        container.Resolve<IStatePersistenceBarrier>().FlushDeferred();
+
+        Assert.That(blockInfosDb.FlushCount, Is.EqualTo(1));
+    }
+
+    [Test]
     public void TestMultiGet()
     {
         using IContainer container = CreateContainer(new MemDb());

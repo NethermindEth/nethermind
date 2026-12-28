@@ -150,7 +150,6 @@ public class ReceiptsSyncFeedTests
     public void TearDown()
     {
         _insertBatch?.Dispose();
-        _feed?.Dispose();
         _syncPeerPool?.DisposeAsync();
         _syncReport?.Dispose();
         _metadataDb?.Dispose();
@@ -214,36 +213,15 @@ public class ReceiptsSyncFeedTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(request, Is.Null);
-            Assert.That(_feed.CurrentState, Is.EqualTo(SyncFeedState.Finished));
+            Assert.That(_feed.IsFinished, Is.True);
         }
     }
 
     [Test]
-    public void Contexts_are_correct() =>
-        Assert.That(_feed.Contexts, Is.EqualTo(AllocationContexts.Receipts));
-
-    [Test]
-    public void Should_be_multifeed() =>
-        Assert.That(_feed.IsMultiFeed, Is.True);
-
-    [Test]
-    public void Should_start_dormant() =>
-        Assert.That(_feed.CurrentState, Is.EqualTo(SyncFeedState.Dormant));
-
-    [Test]
-    public void When_activating_should_emit_an_event()
-    {
-        SyncFeedState state = SyncFeedState.Dormant;
-        _feed.StateChanged += (_, e) => state = e.NewState;
-        _feed.Activate();
-        Assert.That(state, Is.EqualTo(SyncFeedState.Active));
-    }
-
-    [Test]
-    public void When_no_bodies_downloaded_then_request_will_be_empty()
+    public async Task When_no_bodies_downloaded_then_request_will_be_empty()
     {
         _feed.InitializeFeed();
-        Assert.That(_feed.PrepareRequest().Result, Is.Null);
+        Assert.That(await _feed.PrepareRequestOrNull(), Is.Null);
     }
 
     [Test]
@@ -279,7 +257,6 @@ public class ReceiptsSyncFeedTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(request, Is.Null);
-            Assert.That(_feed.CurrentState, Is.EqualTo(SyncFeedState.Finished));
             Assert.That(_progressLogger.HasEnded, Is.True);
         }
     }
@@ -439,7 +416,7 @@ public class ReceiptsSyncFeedTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(_feed.CurrentState, Is.EqualTo(SyncFeedState.Finished));
+            Assert.That(_feed.IsFinished, Is.True);
             Assert.That(_progressLogger.TargetValue, Is.EqualTo(_pivotNumber - barrier));
             Assert.That(_progressLogger.CurrentValue, Is.EqualTo(_progressLogger.TargetValue));
         }
@@ -456,7 +433,7 @@ public class ReceiptsSyncFeedTests
         List<ReceiptsSyncBatch?> batches = [];
         for (int i = 0; i < 100; i++)
         {
-            batches.Add(await _feed.PrepareRequest());
+            batches.Add(await _feed.PrepareRequestOrNull());
         }
 
         // Expected batches based on actual MaxReceiptFetch
@@ -603,7 +580,6 @@ public class ReceiptsSyncFeedTests
         IReceiptsRootCalculator calculator = Substitute.For<IReceiptsRootCalculator>();
         calculator.GetReceiptsRoot(Arg.Any<TxReceipt[]>(), Arg.Any<IReceiptSpec>(), Arg.Any<Hash256?>())
             .Returns(ci => ReceiptsRootCalculator.Instance.GetReceiptsRoot(ci.ArgAt<TxReceipt[]>(0), ci.ArgAt<IReceiptSpec>(1), ci.ArgAt<Hash256?>(2)));
-        _feed.Dispose();
         _feed = CreateFeed(calculator);
         _feed.InitializeFeed();
 
@@ -708,11 +684,6 @@ public class ReceiptsSyncFeedTests
                     : null;
             });
 
-        using (ReceiptsSyncBatch? failed = await _feed.PrepareRequest())
-        {
-            Assert.That(failed, Is.Null);
-        }
-
         using ReceiptsSyncBatch? retry = await _feed.PrepareRequest();
         Assert.That(retry, Is.Not.Null);
         using (Assert.EnterMultipleScope())
@@ -742,7 +713,7 @@ public class ReceiptsSyncFeedTests
     [Test]
     public async Task Reads_the_bodies_of_a_receipt_batch_concurrently()
     {
-        const int concurrent = 4;
+        int concurrent = Math.Min(Environment.ProcessorCount + 1, ReceiptsSyncFeed.BodyReadConcurrency);
         LoadScenario(_1024BodiesWithOneTxEach);
         using CountdownEvent allReading = new(concurrent);
         int reads = 0, overlapped = 0;
@@ -868,7 +839,7 @@ public class ReceiptsSyncFeedTests
         {
             Assert.That(_feed.PrepareRequest().Result, Is.EqualTo(null));
 
-            Assert.That(_feed.CurrentState, Is.EqualTo(SyncFeedState.Finished));
+            Assert.That(_feed.IsFinished, Is.True);
         }
     }
 
@@ -954,7 +925,7 @@ public class ReceiptsSyncFeedTests
         pool.AddPeer(remote);
         PeerInfo peer = pool.GetPeer(remote.Node)!;
         await SyncDispatcherTests.DispatchOnce(request, new ReceiptsSyncDispatcher(LimboLogs.Instance), pool,
-            AllocationContexts.Receipts, token, _feed);
+            AllocationContexts.Receipts, token, handleResponse: (batch, source) => _feed.HandleResponse(batch, source));
         using (Assert.EnterMultipleScope())
         {
             Assert.That(peer.HasWeakness(AllocationContexts.Receipts), Is.EqualTo(timeout));
@@ -967,7 +938,7 @@ public class ReceiptsSyncFeedTests
         remote.GetReceipts(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<ReadOnlyMemory<int>>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<IOwnedReadOnlyList<TxReceipt[]?>>(new ArrayPoolList<TxReceipt[]?>([[Build.A.Receipt.TestObject]])));
         await SyncDispatcherTests.DispatchOnce(retry, new ReceiptsSyncDispatcher(LimboLogs.Instance), pool,
-            AllocationContexts.Receipts, token, _feed);
+            AllocationContexts.Receipts, token, handleResponse: (batch, source) => _feed.HandleResponse(batch, source));
         using (Assert.EnterMultipleScope())
         {
             Assert.That(peer.HasWeakness(AllocationContexts.Receipts), Is.False);
@@ -989,7 +960,7 @@ public class ReceiptsSyncFeedTests
             replies => remote.GetReceipts(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<ReadOnlyMemory<int>>(), Arg.Any<CancellationToken>())
                 .Returns(_ => replies()),
             () => new ReceiptsSyncBatch(first.Infos.ToArray()) { ExpectedReceiptCounts = first.ExpectedReceiptCounts },
-            new ReceiptsSyncDispatcher(LimboLogs.Instance), AllocationContexts.Receipts, token, _feed);
+            new ReceiptsSyncDispatcher(LimboLogs.Instance), AllocationContexts.Receipts, token, (batch, source) => _feed.HandleResponse(batch, source));
         Assert.That(peer.HistoryFloor(AllocationContexts.Receipts), Is.Zero, "transport silence is not a history availability claim");
     }
 

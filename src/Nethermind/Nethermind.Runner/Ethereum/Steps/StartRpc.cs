@@ -164,6 +164,22 @@ public class StartRpc(INethermindApi api, Lazy<IJsonRpcServiceConfigurer[]> serv
         return null;
     }
 
+    /// <summary>
+    /// Sets <see cref="IJsonRpcConfig.JwtSecretFile"/> to an existing JWT secret in the keystore directory resolved against the working directory.
+    /// </summary>
+    /// <remarks>
+    /// Without a data directory, earlier versions read the JWT secret from there, and consensus clients may be configured with that path.
+    /// Call it before the keystore directory is resolved against the default data directory.
+    /// </remarks>
+    internal static void KeepWorkingDirectorySecret(IKeyStoreConfig keyStoreConfig, IJsonRpcConfig jsonRpcConfig)
+    {
+        if (!string.IsNullOrEmpty(jsonRpcConfig.JwtSecretFile) || IsWritableByOthers(Environment.CurrentDirectory)) return;
+
+        string path = Path.GetFullPath(Path.Join(keyStoreConfig.KeyStoreDirectory, "jwt-secret"));
+
+        if (File.Exists(path)) jsonRpcConfig.JwtSecretFile = path;
+    }
+
     internal static void ConfigureJwtSecret(IKeyStoreConfig keyStoreConfig, IJsonRpcConfig jsonRpcConfig, ILogger logger)
     {
         string keyStoreDirectory = keyStoreConfig.KeyStoreDirectory;
