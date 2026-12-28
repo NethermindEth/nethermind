@@ -619,7 +619,7 @@ on the block number *and* the consensus round.
 | `TIPProportionalReward` | Signers paid in proportion to the sign slots they signed; enables the per-role reward tiers |
 | `TIPBaseFeeBurn` | Base fee burned; the masternode owner receives only the tip |
 | `TIPFoundationWallet` | Foundation share of the epoch reward paid to `newFoundationWalletAddr`; not scheduled on any network |
-| `TIPValidatorOrder` | Epoch switch validators must be in the expected order, not only the same set; not scheduled on any network |
+| `TIPValidatorOrder` | Epoch switch validators must be in the expected order, not only the same set; not scheduled on any network. On subnets, leave `TIPValidatorOrder` unset until all clients enforce validator order at the same height |
 
 Standard Ethereum forks use the usual `eip*Transition` parameters, set to the reference client's gates: the Berlin and
 Shanghai EIPs it ties to EIP-1559 activate at `eip1559Transition`, and Prague (EIP-2028, 2537, 2935, 7623, 7702) at
