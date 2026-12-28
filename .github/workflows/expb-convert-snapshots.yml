@@ -64,6 +64,8 @@ jobs:
     steps:
       - name: Inspect runner
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -uo pipefail
           echo "user: $(id)"
@@ -80,10 +82,10 @@ jobs:
           ls -la "${SOURCE_ROOT}"
           find "${SOURCE_ROOT}" -mindepth 1 -maxdepth 2 -type d | sort | head -50
           lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT,MODEL 2>/dev/null || true
-          echo "== /mnt/sda usage by directory (read-only)"
-          timeout 1500 du -xsh /mnt/sda/* 2>/dev/null | sort -h || true
-          echo "== largest second-level directories"
-          timeout 900 du -xh --max-depth=2 /mnt/sda 2>/dev/null | sort -h | tail -40 || true
+          echo "== pull test: ghcr.io/nethermindeth/asmeth with this workflow's token"
+          echo "${GH_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin >/dev/null 2>&1 || echo "docker login failed"
+          docker pull ghcr.io/nethermindeth/asmeth:latest 2>&1 | tail -3 || true
+          docker logout ghcr.io >/dev/null 2>&1 || true
           exit 0
 
       - name: Validate inputs
