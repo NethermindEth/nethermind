@@ -284,6 +284,8 @@ try
         ("nethermind", "/mnt/sda/nethermind-flat-snapshot", true),
         ("nethermind", "/mnt/sda/nethermind-flat-25490000", false),
         ("reth", "/snapshot", false),
+        ("skiff", "/snapshot", false),
+        ("asmeth", "/snapshot", false),
     }) Check($"head wait without a checkpoint {client}/{source}", () =>
     {
         var original = new JsonObject { ["scenarios"] = new JsonObject { ["nethermind"] = new JsonObject { ["snapshot_source"] = source } } };

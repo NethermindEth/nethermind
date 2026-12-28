@@ -150,7 +150,7 @@ internal sealed partial class SequentialDriver(Func<string, string?> environment
         if (config["scenarios"] is not JsonObject scenarios || scenarios["nethermind"] is not JsonObject template)
             throw new ArgumentException("config has no scenarios.nethermind mapping");
         var client = Get("CLIENT", "nethermind");
-        if (client is not ("nethermind" or "reth" or "geth")) throw new ArgumentException($"CLIENT must be one of nethermind, reth, geth, got '{client}'");
+        if (client is not ("nethermind" or "reth" or "geth" or "skiff" or "asmeth")) throw new ArgumentException($"CLIENT must be one of nethermind, reth, geth, skiff, asmeth, got '{client}'");
         var name = $"{client}-{image["id"]}-run{run}";
         var scenario = template.DeepClone().AsObject();
         config["scenarios"] = new JsonObject { [name] = scenario };

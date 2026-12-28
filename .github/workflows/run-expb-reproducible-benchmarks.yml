@@ -23,6 +23,8 @@ on:
           - nethermind
           - reth
           - geth
+          - skiff
+          - asmeth
         default: nethermind
       measurement_source:
         description: Timing source; auto uses Nethermind SSE when available, engine-api uses the common K6 TTFB table
@@ -478,8 +480,8 @@ jobs:
           fi
 
           case "${client}" in
-            nethermind|reth|geth) ;;
-            *) echo "client must be nethermind, reth, or geth (got '${client}')."; exit 1 ;;
+            nethermind|reth|geth|skiff|asmeth) ;;
+            *) echo "client must be nethermind, reth, geth, skiff, or asmeth (got '${client}')."; exit 1 ;;
           esac
           case "${measurement_source}" in
             auto|engine-api) ;;
@@ -561,8 +563,8 @@ jobs:
               ;;
           esac
 
-          if [[ "${arch}" == "arm64" && "${client}" == "geth" ]]; then
-            echo "::error::The reproducible-benchmarks-arm runner has the Reth snapshot only; client=geth requires arch=amd64."
+          if [[ "${arch}" == "arm64" && "${client}" =~ ^(geth|skiff|asmeth)$ ]]; then
+            echo "::error::The reproducible-benchmarks-arm runner has the Reth snapshot only; client=${client} requires arch=amd64."
             exit 1
           fi
 

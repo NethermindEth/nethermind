@@ -1,0 +1,167 @@
+name: EXPB Convert Snapshots
+
+# Converts the Nethermind flat snapshot at block 25490000 on the amd64 reproducible-benchmarks runner
+# into the Skiff and asmeth databases that run-expb-reproducible-benchmarks.yml mounts for client=skiff
+# and client=asmeth. The source is mounted read-only. mode=inspect only prints the runner's disk,
+# memory, CPU and Docker state.
+
+on:
+  # push registers the workflow for dispatch on this branch (dispatch-only workflows on
+  # non-default branches never register) and doubles as the first inspect run.
+  push:
+    branches: [feature/expb-skiff-asmeth]
+    paths: [.github/workflows/expb-convert-snapshots.yml]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: inspect prints runner state only; skiff, asmeth or both convert
+        required: true
+        type: choice
+        options:
+          - inspect
+          - skiff
+          - asmeth
+          - both
+        default: inspect
+      nethermind_subdir:
+        description: Directory below /mnt/sda/nethermind-flat-25490000 that holds headers, blocks, code and flat (empty = the snapshot root)
+        required: false
+        default: ""
+      skiff_image:
+        description: Skiff image (contains nm2skiff)
+        required: false
+        default: ghcr.io/lukaszrozmej/skiff:latest
+      asmeth_image:
+        description: asmeth image (contains nm2asmeth)
+        required: false
+        default: ghcr.io/lukaszrozmej/asmeth:latest
+      skiff_args:
+        description: Extra arguments of `skiff-node convert`
+        required: false
+        default: "--workers 4"
+      nm2asmeth_args:
+        description: Extra arguments of nm2asmeth
+        required: false
+        default: "--workers 4"
+
+permissions:
+  contents: read
+  packages: read
+
+env:
+  SOURCE_ROOT: /mnt/sda/nethermind-flat-25490000
+  SKIFF_DIR: /mnt/sda/skiff-25490000
+  ASMETH_DIR: /mnt/sda/asmeth-25490000
+  ASMETH_IMPORT_DIR: /mnt/sda/asmeth-import-25490000
+  MIN_FREE_GB: "700"
+
+jobs:
+  convert:
+    runs-on: [self-hosted, reproducible-benchmarks]
+    timeout-minutes: 2880
+    env:
+      MODE: ${{ inputs.mode || 'inspect' }}
+    steps:
+      - name: Inspect runner
+        shell: bash
+        run: |
+          set -uo pipefail
+          echo "user: $(id)"
+          uname -a
+          df -h /mnt/sda /
+          free -g
+          echo "nproc: $(nproc)"
+          lscpu | grep -E '^(Model name|Socket|Core|Thread|CPU\(s\)|NUMA node\(s\))' || true
+          echo "memlock: $(ulimit -l)"
+          echo "io_uring_disabled: $(cat /proc/sys/kernel/io_uring_disabled 2>/dev/null || echo n/a)"
+          docker info 2>&1 | grep -E 'Server Version|Storage Driver|Docker Root Dir|Cgroup|Security Options|seccomp|Total Memory|CPUs|Kernel Version' || true
+          docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | head -30
+          ls -la /mnt/sda
+          ls -la "${SOURCE_ROOT}"
+          find "${SOURCE_ROOT}" -mindepth 1 -maxdepth 2 -type d | sort | head -50
+          lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT,MODEL 2>/dev/null || true
+          exit 0
+
+      - name: Check free space
+        if: env.MODE != 'inspect'
+        shell: bash
+        run: |
+          set -euo pipefail
+          free_gb=$(( $(df -B1 --output=avail /mnt/sda | tail -1) / 1000000000 ))
+          echo "Free on /mnt/sda: ${free_gb} GB (need ${MIN_FREE_GB})"
+          if (( free_gb < MIN_FREE_GB )); then
+            echo "::error::Only ${free_gb} GB free on /mnt/sda; the conversion needs ${MIN_FREE_GB} GB."
+            exit 1
+          fi
+
+      - name: Pull images
+        if: env.MODE != 'inspect'
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+          SKIFF_IMAGE: ${{ inputs.skiff_image }}
+          ASMETH_IMAGE: ${{ inputs.asmeth_image }}
+        run: |
+          set -euo pipefail
+          # A throwaway config keeps the job token out of the runner's own Docker credentials.
+          export DOCKER_CONFIG="${RUNNER_TEMP}/docker-config"
+          mkdir -p "${DOCKER_CONFIG}"
+          trap 'rm -rf "${DOCKER_CONFIG}"' EXIT
+          printf '%s' "${TOKEN}" | docker login ghcr.io -u "${ACTOR}" --password-stdin
+          [[ "${MODE}" == "asmeth" ]] || docker pull "${SKIFF_IMAGE}"
+          [[ "${MODE}" == "skiff" ]] || docker pull "${ASMETH_IMAGE}"
+          docker logout ghcr.io
+
+      - name: Convert to Skiff
+        if: env.MODE == 'skiff' || env.MODE == 'both'
+        shell: bash
+        env:
+          IMAGE: ${{ inputs.skiff_image }}
+          SUBDIR: ${{ inputs.nethermind_subdir }}
+          SKIFF_ARGS: ${{ inputs.skiff_args }}
+        run: |
+          set -euo pipefail
+          source="${SOURCE_ROOT}${SUBDIR:+/${SUBDIR}}"
+          mkdir -p "${SKIFF_DIR}"
+          opts=(--rm --user "$(id -u):$(id -g)" --security-opt seccomp=unconfined --ulimit memlock=-1 -v "${SKIFF_DIR}:/data")
+          docker run "${opts[@]}" "${IMAGE}" check || true
+          start=$(date +%s)
+          echo "Skiff conversion started $(date -u +%FT%TZ)"
+          # Rerunning the same command resumes an interrupted conversion.
+          read -ra extra <<< "${SKIFF_ARGS}"
+          docker run "${opts[@]}" --network none -v "${source}:/nethermind:ro" "${IMAGE}" convert "${extra[@]}"
+          echo "Skiff conversion took $(( $(date +%s) - start )) s"
+          du -sh "${SKIFF_DIR}"
+          df -h /mnt/sda
+
+      - name: Convert to asmeth
+        if: env.MODE == 'asmeth' || env.MODE == 'both'
+        shell: bash
+        env:
+          IMAGE: ${{ inputs.asmeth_image }}
+          SUBDIR: ${{ inputs.nethermind_subdir }}
+          NM2ASMETH_ARGS: ${{ inputs.nm2asmeth_args }}
+        run: |
+          set -euo pipefail
+          source="${SOURCE_ROOT}${SUBDIR:+/${SUBDIR}}"
+          if [[ -e "${ASMETH_DIR}" ]]; then
+            echo "::error::${ASMETH_DIR} exists; asmeth import needs a new database. Remove it first."
+            exit 1
+          fi
+          mkdir -p "${ASMETH_IMPORT_DIR}" "${ASMETH_DIR}"
+          opts=(--rm --user "$(id -u):$(id -g)" --security-opt seccomp=unconfined --ulimit memlock=-1 --network none)
+          read -ra extra <<< "${NM2ASMETH_ARGS}"
+          start=$(date +%s)
+          echo "nm2asmeth started $(date -u +%FT%TZ)"
+          docker run "${opts[@]}" -v "${source}:/nethermind:ro" -v "${ASMETH_IMPORT_DIR}:/import" \
+            --entrypoint nm2asmeth "${IMAGE}" --from /nethermind --to /import "${extra[@]}"
+          echo "nm2asmeth took $(( $(date +%s) - start )) s"
+          du -sh "${ASMETH_IMPORT_DIR}"
+          start=$(date +%s)
+          docker run "${opts[@]}" -v "${ASMETH_IMPORT_DIR}:/import:ro" -v "${ASMETH_DIR}:/data" \
+            "${IMAGE}" import /import --datadir /data
+          echo "asmeth import took $(( $(date +%s) - start )) s"
+          du -sh "${ASMETH_DIR}"
+          rm -rf "${ASMETH_IMPORT_DIR}"
+          df -h /mnt/sda

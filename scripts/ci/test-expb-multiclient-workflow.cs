@@ -68,7 +68,14 @@ foreach (var arch in new[] { "amd64", "arm64" })
         Require(result.Values["client_snapshot_dir"] == (arch == "arm64" ? "/data/reth/reth-25490000" : "/mnt/sda/reth-25490000"), "reference snapshot");
         if (arch == "arm64") Require(result.Values["runner_label"] == "reproducible-benchmarks-arm", "ARM runner");
     });
-foreach (var (client, key, value, message) in new[] { ("reth", "DISPATCH_STATE_LAYOUT", "halfpath", "requires state_layout=flat"), ("geth", "DISPATCH_STATE_LAYOUT", "halfpath", "requires state_layout=flat"), ("geth", "DISPATCH_ARCH", "arm64", "client=geth requires arch=amd64"), ("reth", "DISPATCH_PAYLOAD_SET", "realblocks", "payload_set=fusaka only"), ("reth", "DISPATCH_DOCKER_IMAGES", "", "requires explicit docker_images") })
+foreach (var client in new[] { "skiff", "asmeth" })
+    tests.Case(client + " snapshot amd64", () =>
+    {
+        var result = Resolve(("DISPATCH_CLIENT", client));
+        Require(result.Code == 0, result.Log);
+        Require(result.Values["client"] == client && result.Values["measurement_source"] == "engine-api" && result.Values["client_snapshot_dir"] == $"/mnt/sda/{client}-25490000", "reference client snapshot");
+    });
+foreach (var (client, key, value, message) in new[] { ("reth", "DISPATCH_STATE_LAYOUT", "halfpath", "requires state_layout=flat"), ("geth", "DISPATCH_STATE_LAYOUT", "halfpath", "requires state_layout=flat"), ("geth", "DISPATCH_ARCH", "arm64", "client=geth requires arch=amd64"), ("skiff", "DISPATCH_ARCH", "arm64", "client=skiff requires arch=amd64"), ("asmeth", "DISPATCH_ARCH", "arm64", "client=asmeth requires arch=amd64"), ("reth", "DISPATCH_PAYLOAD_SET", "realblocks", "payload_set=fusaka only"), ("reth", "DISPATCH_DOCKER_IMAGES", "", "requires explicit docker_images") })
     tests.Case($"reject {client} {key}={value}", () => { var result = Resolve(("DISPATCH_CLIENT", client), (key, value)); Require(result.Code != 0, "unsupported client configuration accepted"); Contains(result.Log, message); });
 foreach (var eventName in new[] { "push", "pull_request" })
     tests.Case("automated cells " + eventName, () =>
