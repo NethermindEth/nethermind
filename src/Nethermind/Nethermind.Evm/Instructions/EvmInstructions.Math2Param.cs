@@ -163,13 +163,13 @@ public static partial class EvmInstructions
             difference = minuendPart - Add(ref subtrahend, 1);
             ulong withoutBorrow = difference;
             difference -= borrow;
-            borrow = (withoutBorrow > minuendPart ? 1UL : 0UL) | (difference > withoutBorrow ? 1UL : 0UL);
+            borrow = (withoutBorrow > minuendPart ? 1U : 0U) | (difference > withoutBorrow ? 1U : 0U);
             Add(ref subtrahend, 1) = difference;
             minuendPart = Add(ref minuend, 2);
             difference = minuendPart - Add(ref subtrahend, 2);
             withoutBorrow = difference;
             difference -= borrow;
-            borrow = (withoutBorrow > minuendPart ? 1UL : 0UL) | (difference > withoutBorrow ? 1UL : 0UL);
+            borrow = (withoutBorrow > minuendPart ? 1U : 0U) | (difference > withoutBorrow ? 1U : 0U);
             Add(ref subtrahend, 2) = difference;
             Add(ref subtrahend, 3) = Add(ref minuend, 3) - Add(ref subtrahend, 3) - borrow;
             if (TTracingInst.IsActive) stack.ReportPushWord(ref subtractTopRef);
