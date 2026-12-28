@@ -47,4 +47,14 @@ public ref partial struct EvmStack
         _jumpDestinations = CodeLength == 0
             ? JumpDestinationAnalyzer.EmptyBitmap
             : _codeInfo?.JumpDestinationBitmap ?? JumpDestinationAnalyzer.EmptyBitmap;
+
+    /// <summary>The active bitmap of a stack executing bytecode, including CALLDEST when enabled.</summary>
+    internal readonly long[] JumpDestinationBitmap
+    {
+        get
+        {
+            Debug.Assert(_jumpDestinations is not null);
+            return _jumpDestinations;
+        }
+    }
 }
