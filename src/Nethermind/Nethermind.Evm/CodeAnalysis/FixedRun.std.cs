@@ -76,8 +76,7 @@ internal readonly struct FixedRun(int start, int end, ulong cost, ushort count, 
                 if (next < code.Length && (Instruction)code[next] is Instruction.JUMP or Instruction.JUMPI) break;
                 price = GasCostOf.VeryLow;
             }
-            else if (!body.HasCheckedBody || body.MayJump || price == ulong.MaxValue
-                || op == Instruction.MUL && next < code.Length && code[next] == (byte)Instruction.ADD)
+            else if (!body.HasCheckedBody || body.MayJump || price == ulong.MaxValue)
                 break;
 
             if (price > ulong.MaxValue - cost) break;
@@ -98,6 +97,10 @@ internal readonly struct FixedRun(int start, int end, ulong cost, ushort count, 
             {
                 emitted -= 3;
                 handlers[emitted++] = Host.SelectorLoadHandler(code[pc - 4] == (byte)Instruction.PUSH0);
+            }
+            else if ((suffix & 0xffff) == ((uint)Instruction.MUL << 8 | (uint)Instruction.ADD))
+            {
+                handlers[emitted - 1] = Host.MultiplyAddHandler;
             }
             else if ((suffix & 0xf0ff) == 0x9050) // SWAP1..16 POP
             {
