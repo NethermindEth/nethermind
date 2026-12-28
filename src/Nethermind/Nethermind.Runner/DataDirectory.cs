@@ -17,7 +17,7 @@ internal static class DataDirectory
     /// is returned instead if it already holds a database or a keystore and <paramref name="configured"/> does not,
     /// or if the default cannot be created and the database, the keystore and the logs do not depend on it.
     /// </summary>
-    /// <param name="configured">The full path of the configured <c>Init.DataDir</c>, or <see langword="null"/> if not set.</param>
+    /// <param name="configured">The configured <c>Init.DataDir</c> as <see cref="UserPath.Resolve"/> returns it, or <see langword="null"/> if not set.</param>
     /// <param name="configuredDbPath">The configured <c>Init.BaseDbPath</c>, or <see langword="null"/> if the database does not depend on the data directory.</param>
     /// <param name="configuredKeyStoreDirectory">The configured <c>KeyStore.KeyStoreDirectory</c>.</param>
     /// <param name="configuredLogDirectory">The configured <c>Init.LogDirectory</c>.</param>

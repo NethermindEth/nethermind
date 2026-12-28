@@ -40,7 +40,7 @@ public class DatabaseDirectoryTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(Resolve(dbDir, Configured, resolved, dataDirSet), Is.EqualTo(expected));
+            Assert.That(Resolve(dbDir, Configured, resolved, dataDirSet ? DataDirDbPath : null), Is.EqualTo(expected));
             Assert.That(_logger.LogList, Is.Empty);
         }
     }
@@ -50,7 +50,7 @@ public class DatabaseDirectoryTests
     {
         string configured = Path.Combine(_root.Path, "db");
 
-        Assert.That(Resolve("fast", configured, configured, dataDirPassed: false), Is.EqualTo(configured));
+        Assert.That(Resolve("fast", configured, configured, previous: null), Is.EqualTo(configured));
     }
 
     [Test]
@@ -58,7 +58,7 @@ public class DatabaseDirectoryTests
     {
         string resolved = dataDirSet ? DataDirDbPath : Configured;
 
-        Assert.That(Resolve(dbDir, Configured, resolved, dataDirSet), Is.EqualTo(resolved));
+        Assert.That(Resolve(dbDir, Configured, resolved, dataDirSet ? DataDirDbPath : null), Is.EqualTo(resolved));
     }
 
     [Test]
@@ -70,7 +70,7 @@ public class DatabaseDirectoryTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(Resolve(FastDir, Configured, DataDirDbPath, dataDirPassed: true), Is.EqualTo(DataDirDbPath));
+            Assert.That(Resolve(FastDir, Configured, DataDirDbPath, previous: DataDirDbPath), Is.EqualTo(DataDirDbPath));
             Assert.That(_logger.LogList, Has.One.Contains("Keeping the existing database"));
         }
     }
@@ -83,7 +83,7 @@ public class DatabaseDirectoryTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(Resolve(FastDir, Configured, DataDirDbPath, dataDirPassed: false), Is.EqualTo(FastDirDbPath));
+            Assert.That(Resolve(FastDir, Configured, DataDirDbPath, previous: null), Is.EqualTo(FastDirDbPath));
             Assert.That(_logger.LogList, Is.Empty);
         }
     }
@@ -96,13 +96,26 @@ public class DatabaseDirectoryTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(Resolve(FastDir, Configured, DataDirDbPath, dataDirPassed: true), Is.EqualTo(FastDirDbPath));
+            Assert.That(Resolve(FastDir, Configured, DataDirDbPath, previous: DataDirDbPath), Is.EqualTo(FastDirDbPath));
             Assert.That(_logger.LogList, Is.Empty);
         }
     }
 
-    private string Resolve(string? dbDir, string configured, string resolved, bool dataDirPassed) =>
-        DatabaseDirectory.Resolve(dbDir, configured, resolved, dataDirPassed, new ILogger(_logger));
+    [Test]
+    public void Database_only_at_the_resolved_location_is_not_kept_when_earlier_versions_used_another()
+    {
+        // A relative --data-dir now resolves against the working directory, where earlier versions never kept the database
+        CreateDatabase(DataDirDbPath);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Resolve(FastDir, Configured, DataDirDbPath, previous: Path.Combine(_root.Path, "package", "data", Configured)), Is.EqualTo(FastDirDbPath));
+            Assert.That(_logger.LogList, Is.Empty);
+        }
+    }
+
+    private string Resolve(string? dbDir, string configured, string resolved, string? previous) =>
+        DatabaseDirectory.Resolve(dbDir, configured, resolved, previous, new ILogger(_logger));
 
     private static void CreateDatabase(string path) => Directory.CreateDirectory(Path.Combine(path, "state"));
 }

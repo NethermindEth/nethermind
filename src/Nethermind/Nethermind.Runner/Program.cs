@@ -261,7 +261,9 @@ async Task<int> RunAsync(ParseResult parseResult, PluginLoader pluginLoader, Can
     logger = logManager.GetClassLogger<Program>();
 
     ConfigureSeqLogger(configProvider);
-    ResolveDatabaseDirectory(dbDir, configuredDbPath, !string.IsNullOrWhiteSpace(dataDirectory), initConfig);
+    // Earlier versions resolved --data-dir against the executable directory, so that is where they kept a database despite --db-dir
+    string? previousDbPath = string.IsNullOrWhiteSpace(dataDirectory) ? null : configuredDbPath.GetApplicationResourcePath(dataDirectory);
+    ResolveDatabaseDirectory(dbDir, configuredDbPath, previousDbPath, initConfig);
 
     if (parseResult.GetValue(BasicOptions.PurgeDb))
     {
@@ -568,9 +570,9 @@ RootCommand CreateRootCommand()
 
 ILogger GetCriticalLogger() => NLogConfigurator.GetCriticalLogger(logger);
 
-void ResolveDatabaseDirectory(string? path, string configuredDbPath, bool dataDirPassed, IInitConfig initConfig)
+void ResolveDatabaseDirectory(string? path, string configuredDbPath, string? previousDbPath, IInitConfig initConfig)
 {
-    initConfig.BaseDbPath = DatabaseDirectory.Resolve(path, configuredDbPath, initConfig.BaseDbPath, dataDirPassed, logger);
+    initConfig.BaseDbPath = DatabaseDirectory.Resolve(path, configuredDbPath, initConfig.BaseDbPath, previousDbPath, logger);
 
     if (!string.IsNullOrWhiteSpace(path) && logger.IsInfo) logger.Info($"{nameof(initConfig.BaseDbPath)}: {Path.GetFullPath(initConfig.BaseDbPath):hide}");
 }

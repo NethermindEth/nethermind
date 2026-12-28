@@ -8,6 +8,7 @@ using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.Versioning;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Text;
@@ -298,6 +299,63 @@ public partial class RunnerProcessTests
                     Assert.That(Directory.Exists(Path.Combine(workingDirectory.Path, name, dbPath)), Is.True, runner.Output);
                     Assert.That(Directory.Exists(previous), Is.False, runner.Output);
                 }
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(previous)) Directory.Delete(previous, true);
+        }
+    }
+
+    [Test]
+    public async Task Purge_with_an_empty_db_dir_spares_a_database_that_earlier_versions_did_not_use()
+    {
+        // Earlier versions resolved --data-dir against the executable directory, so a database under the working directory was never kept over --db-dir
+        string name = $"data-{Guid.NewGuid():N}";
+        string dbPath = $"db-{Guid.NewGuid():N}";
+        using TempPath workingDirectory = TempPath.GetTempDirectory();
+        using TempPath dbDirectory = TempPath.GetTempDirectory();
+        string database = Path.Combine(workingDirectory.Path, name, dbPath);
+        Directory.CreateDirectory(Path.Combine(database, "entry"));
+
+        using (RunnerProcess runner = StartIsolatedNodeWith([], ["--data-dir", name, "--db-dir", dbDirectory.Path, "--Init.BaseDbPath", dbPath,
+            "--KeyStore.KeyStoreDirectory", $"keystore-{Guid.NewGuid():N}", "--purge-db"], workingDirectory.Path))
+        {
+            await runner.WaitForOutputAsync("Initialization Completed");
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Directory.Exists(Path.Combine(database, "entry")), Is.True);
+            Assert.That(Directory.Exists(Path.Combine(dbDirectory.Path, dbPath)), Is.True);
+        }
+    }
+
+    [Test]
+    [Platform("Linux")]
+    [UnsupportedOSPlatform("windows")]
+    public async Task Explicitly_relative_data_dir_keeps_the_JWT_secret_out_of_a_shared_working_directory()
+    {
+        // Others can write the working directory, so the secret goes under the executable directory, as before
+        string name = $"data-{Guid.NewGuid():N}";
+        string previous = Path.Combine(AppContext.BaseDirectory, name);
+        using TempPath workingDirectory = TempPath.GetTempDirectory();
+        Directory.CreateDirectory(workingDirectory.Path);
+        File.SetUnixFileMode(workingDirectory.Path, File.GetUnixFileMode(workingDirectory.Path) | UnixFileMode.GroupWrite);
+
+        try
+        {
+            string output;
+            using (RunnerProcess runner = StartIsolatedNodeWith([], ["--data-dir", $"./{name}"], workingDirectory.Path))
+            {
+                await runner.WaitForOutputAsync("Initialization Completed");
+                output = runner.Output;
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(File.Exists(Path.Combine(previous, "keystore", "jwt-secret")), Is.True, output);
+                Assert.That(File.Exists(Path.Combine(workingDirectory.Path, name, "keystore", "jwt-secret")), Is.False, output);
             }
         }
         finally

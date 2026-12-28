@@ -16,7 +16,8 @@ internal static class UserPath
         OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     /// <summary>
-    /// Returns the full path of a directory the user passed, resolving a relative one against <paramref name="workingDirectory"/>.
+    /// Returns the directory the user passed, with a relative one resolved against <paramref name="workingDirectory"/>.
+    /// A rooted or explicitly relative path, such as <c>./data</c>, is returned as it is.
     /// </summary>
     /// <param name="path">The directory passed.</param>
     /// <param name="option">The option or setting the directory was passed with, for the error.</param>
@@ -27,16 +28,17 @@ internal static class UserPath
     /// <paramref name="path"/> is relative, names another directory under <paramref name="executingDirectory"/>, and that directory is not empty.
     /// </exception>
     /// <remarks>
-    /// Earlier versions resolved a relative path against the executable directory, unless it was explicitly relative,
-    /// such as <c>./data</c>. If that location is not empty, the node may keep data there, so rather than guess
-    /// which location is meant from what they hold, it stops and asks for an absolute path.
+    /// Earlier versions resolved a relative path against the executable directory, unless it was explicitly relative.
+    /// If that location is not empty, the node may keep data there, so rather than guess which location is meant
+    /// from what they hold, it stops and asks for an absolute path. Rooted and explicitly relative paths are returned
+    /// unchanged, so everything that resolves them later, such as against the current directory of a drive on Windows
+    /// or the JWT secret path for a shared working directory, handles them as before.
     /// </remarks>
     public static string Resolve(string path, string option, string executingDirectory, string workingDirectory, ILogger logger)
     {
+        if (Path.IsPathRooted(path) || PathUtils.IsExplicitlyRelative(path)) return path;
+
         string fullPath = Path.GetFullPath(path, workingDirectory);
-
-        if (Path.IsPathRooted(path) || PathUtils.IsExplicitlyRelative(path)) return fullPath;
-
         string previous = Path.GetFullPath(path, executingDirectory);
 
         if (string.Equals(previous, fullPath, PathComparison) || !DatabaseDirectory.HasEntries(previous)) return fullPath;

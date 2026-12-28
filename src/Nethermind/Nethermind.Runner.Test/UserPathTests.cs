@@ -54,13 +54,20 @@ public class UserPathTests
     }
 
     [Test]
-    public void Rooted_and_explicitly_relative_paths_ignore_the_previous_location([Values] bool rooted)
+    public void Rooted_and_explicitly_relative_paths_are_kept_as_they_are([Values] IndependentPath kind)
     {
-        // Earlier versions resolved these paths the same way
+        // Earlier versions resolved these paths the same way, so everything downstream keeps treating them as before
+        if (kind == IndependentPath.DriveRelative) Assume.That(OperatingSystem.IsWindows(), "Drive-relative paths exist only on Windows");
         Directory.CreateDirectory(Path.Combine(ExecutingDirectory, Data, "entry"));
-        string path = rooted ? Path.Combine(_root.Path, Data) : $".{Path.DirectorySeparatorChar}{Data}";
+        string path = kind switch
+        {
+            IndependentPath.Rooted => Path.Combine(_root.Path, Data),
+            IndependentPath.ExplicitlyRelative => $".{Path.DirectorySeparatorChar}{Data}",
+            // Relative to the current directory of a drive, such as D:data
+            _ => $"{_root.Path[..2]}{Data}"
+        };
 
-        Assert.That(Resolve(path, WorkingDirectory), Is.EqualTo(rooted ? path : Path.Combine(WorkingDirectory, Data)));
+        Assert.That(Resolve(path, WorkingDirectory), Is.EqualTo(path));
     }
 
     [Test]
@@ -74,6 +81,8 @@ public class UserPathTests
     }
 
     public enum PreviousLocation { Missing, Empty, NotEmpty }
+
+    public enum IndependentPath { Rooted, ExplicitlyRelative, DriveRelative }
 
     private string Resolve(string path, string workingDirectory) =>
         UserPath.Resolve(path, "--data-dir", ExecutingDirectory, workingDirectory, new ILogger(_logger));
