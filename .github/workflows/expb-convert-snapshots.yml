@@ -28,13 +28,13 @@ on:
         required: false
         default: ""
       skiff_image:
-        description: Skiff image (contains nm2skiff)
+        description: Skiff image pinned by digest, ghcr.io/lukaszrozmej/skiff@sha256:... (contains nm2skiff)
         required: false
-        default: ghcr.io/lukaszrozmej/skiff:latest
+        default: ""
       asmeth_image:
-        description: asmeth image (contains nm2asmeth)
+        description: asmeth image pinned by digest, ghcr.io/lukaszrozmej/asmeth@sha256:... (contains nm2asmeth)
         required: false
-        default: ghcr.io/lukaszrozmej/asmeth:latest
+        default: ""
       skiff_args:
         description: Extra arguments of `skiff-node convert`
         required: false
@@ -82,6 +82,46 @@ jobs:
           lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT,MODEL 2>/dev/null || true
           exit 0
 
+      - name: Validate inputs
+        if: env.MODE != 'inspect'
+        shell: bash
+        env:
+          SUBDIR: ${{ inputs.nethermind_subdir }}
+          SKIFF_IMAGE: ${{ inputs.skiff_image }}
+          ASMETH_IMAGE: ${{ inputs.asmeth_image }}
+          SKIFF_ARGS: ${{ inputs.skiff_args }}
+          NM2ASMETH_ARGS: ${{ inputs.nm2asmeth_args }}
+        run: |
+          set -euo pipefail
+          # Every input below reaches a docker command line: images must be digest-pinned in the expected
+          # namespace, and the source must resolve inside the snapshot, so no input can mount another host path.
+          check_image() {
+            [[ "$2" =~ ^ghcr\.io/lukaszrozmej/$1@sha256:[0-9a-f]{64}$ ]] || { echo "::error::$1 image must be ghcr.io/lukaszrozmej/$1@sha256:<digest> (got '$2')."; exit 1; }
+          }
+          [[ "${MODE}" == "asmeth" ]] || check_image skiff "${SKIFF_IMAGE}"
+          [[ "${MODE}" == "skiff" ]] || check_image asmeth "${ASMETH_IMAGE}"
+          for args in "${SKIFF_ARGS}" "${NM2ASMETH_ARGS}"; do
+            [[ "${args}" =~ ^[-A-Za-z0-9=.\ ]*$ ]] || { echo "::error::Converter arguments may contain only letters, digits, '-', '=', '.' and spaces (got '${args}')."; exit 1; }
+          done
+          [[ "${SUBDIR}" =~ ^[A-Za-z0-9._/-]*$ ]] || { echo "::error::nethermind_subdir has invalid characters (got '${SUBDIR}')."; exit 1; }
+          root="$(realpath -e -- "${SOURCE_ROOT}")"
+          source="$(realpath -e -- "${root}${SUBDIR:+/${SUBDIR}}")"
+          [[ "${source}" == "${root}" || "${source}" == "${root}"/* ]] || { echo "::error::nethermind_subdir resolves outside ${root}: ${source}"; exit 1; }
+          [[ -d "${source}" ]] || { echo "::error::${source} is not a directory."; exit 1; }
+          sda="$(realpath -e -- /mnt/sda)"
+          for dir in "${SKIFF_DIR}" "${ASMETH_DIR}" "${ASMETH_IMPORT_DIR}"; do
+            [[ ! -L "${dir}" && "$(realpath -m -- "${dir}")" == "${sda}/${dir##*/}" ]] || { echo "::error::Output ${dir} is a link or resolves outside ${sda}."; exit 1; }
+          done
+          echo "SOURCE_DIR=${source}" >> "${GITHUB_ENV}"
+          echo "Source: ${source}"
+
+      - name: Checkout seccomp profile
+        if: env.MODE != 'inspect'
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: scripts/expb/seccomp-io-uring.json
+          sparse-checkout-cone-mode: false
+
       - name: Check free space
         if: env.MODE != 'inspect'
         shell: bash
@@ -118,19 +158,17 @@ jobs:
         shell: bash
         env:
           IMAGE: ${{ inputs.skiff_image }}
-          SUBDIR: ${{ inputs.nethermind_subdir }}
           SKIFF_ARGS: ${{ inputs.skiff_args }}
         run: |
           set -euo pipefail
-          source="${SOURCE_ROOT}${SUBDIR:+/${SUBDIR}}"
           mkdir -p "${SKIFF_DIR}"
-          opts=(--rm --user "$(id -u):$(id -g)" --security-opt seccomp=unconfined --ulimit memlock=-1 -v "${SKIFF_DIR}:/data")
+          opts=(--rm --network none --user "$(id -u):$(id -g)" --security-opt "seccomp=${GITHUB_WORKSPACE}/scripts/expb/seccomp-io-uring.json" --ulimit memlock=-1 -v "${SKIFF_DIR}:/data")
           docker run "${opts[@]}" "${IMAGE}" check || true
           start=$(date +%s)
           echo "Skiff conversion started $(date -u +%FT%TZ)"
           # Rerunning the same command resumes an interrupted conversion.
           read -ra extra <<< "${SKIFF_ARGS}"
-          docker run "${opts[@]}" --network none -v "${source}:/nethermind:ro" "${IMAGE}" convert "${extra[@]}"
+          docker run "${opts[@]}" -v "${SOURCE_DIR}:/nethermind:ro" "${IMAGE}" convert "${extra[@]}"
           echo "Skiff conversion took $(( $(date +%s) - start )) s"
           du -sh "${SKIFF_DIR}"
           df -h /mnt/sda
@@ -140,21 +178,19 @@ jobs:
         shell: bash
         env:
           IMAGE: ${{ inputs.asmeth_image }}
-          SUBDIR: ${{ inputs.nethermind_subdir }}
           NM2ASMETH_ARGS: ${{ inputs.nm2asmeth_args }}
         run: |
           set -euo pipefail
-          source="${SOURCE_ROOT}${SUBDIR:+/${SUBDIR}}"
           if [[ -e "${ASMETH_DIR}" ]]; then
             echo "::error::${ASMETH_DIR} exists; asmeth import needs a new database. Remove it first."
             exit 1
           fi
           mkdir -p "${ASMETH_IMPORT_DIR}" "${ASMETH_DIR}"
-          opts=(--rm --user "$(id -u):$(id -g)" --security-opt seccomp=unconfined --ulimit memlock=-1 --network none)
+          opts=(--rm --network none --user "$(id -u):$(id -g)" --security-opt "seccomp=${GITHUB_WORKSPACE}/scripts/expb/seccomp-io-uring.json" --ulimit memlock=-1)
           read -ra extra <<< "${NM2ASMETH_ARGS}"
           start=$(date +%s)
           echo "nm2asmeth started $(date -u +%FT%TZ)"
-          docker run "${opts[@]}" -v "${source}:/nethermind:ro" -v "${ASMETH_IMPORT_DIR}:/import" \
+          docker run "${opts[@]}" -v "${SOURCE_DIR}:/nethermind:ro" -v "${ASMETH_IMPORT_DIR}:/import" \
             --entrypoint nm2asmeth "${IMAGE}" --from /nethermind --to /import "${extra[@]}"
           echo "nm2asmeth took $(( $(date +%s) - start )) s"
           du -sh "${ASMETH_IMPORT_DIR}"
