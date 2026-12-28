@@ -926,7 +926,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
             if (typeof(TOpMath) == typeof(EvmInstructions.OpMul))
             {
-                // The builder already excluded a fused multiply-add.
+                // Prepaid runs bind the follower while decoding.
                 if (!prepaid)
                 {
                     next = Unsafe.Add(ref stack.Code, pc + 1);

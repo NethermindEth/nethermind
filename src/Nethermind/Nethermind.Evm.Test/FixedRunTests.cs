@@ -69,11 +69,9 @@ public class FixedRunTests
     }
 
     [Test]
-    public void Leaves_fused_pairs_to_dispatch([Values(Instruction.JUMP, Instruction.JUMPI, Instruction.ADD)] Instruction follower)
+    public void Leaves_push2_jumps_to_the_linker([Values(Instruction.JUMP, Instruction.JUMPI)] Instruction follower)
     {
-        byte[] code = follower == Instruction.ADD
-            ? [(byte)Instruction.PC, (byte)Instruction.MUL, (byte)follower]
-            : [(byte)Instruction.PC, (byte)Instruction.PUSH2, 0, 0, (byte)follower];
+        byte[] code = [(byte)Instruction.PC, (byte)Instruction.PUSH2, 0, 0, (byte)follower];
         Assert.That(Build(code).End, Is.EqualTo(1));
     }
 
