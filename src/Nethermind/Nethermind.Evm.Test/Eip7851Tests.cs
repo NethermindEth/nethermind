@@ -345,7 +345,8 @@ public class Eip7851Tests : VirtualMachineTestsBase
     [Test]
     public void SetSelfDelegate_InNestedInitcode_TracesTheDepositedIndicator([Values] bool create2)
     {
-        byte[] initCode = Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).Return(0, 0).Done;
+        Deploy(Helper, Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).Done);
+        byte[] initCode = Prepare.EvmCode.DelegateCall(Helper, 50_000).Op(Instruction.POP).Return(0, 0).Done;
         Prepare factory = create2 ? Prepare.EvmCode.Create2(initCode, new byte[32], UInt256.Zero)
             : Prepare.EvmCode.Create(initCode, UInt256.Zero);
         (Block block, Transaction tx) = PrepareTx(Activation, 1_000_000, factory.STOP().Done);

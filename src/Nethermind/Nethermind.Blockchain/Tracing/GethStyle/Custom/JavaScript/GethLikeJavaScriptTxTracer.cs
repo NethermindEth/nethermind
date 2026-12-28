@@ -12,6 +12,7 @@ using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Core;
 using Nethermind.Int256;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Evm;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
@@ -463,7 +464,7 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
         base.ReportActionEnd(gas, deploymentAddress, deployedCode);
 
         _ctx.To ??= deploymentAddress;
-        InvokeExit(gas, deployedCode);
+        InvokeExit(gas, deployedCode, ownedOutput: _creationOutput is null ? null : deployedCode.AsArray());
     }
 
     public override void ReportActionEnd(ulong gas, ReadOnlyMemory<byte> output)
