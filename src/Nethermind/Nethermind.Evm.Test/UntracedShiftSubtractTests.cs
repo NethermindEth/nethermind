@@ -17,8 +17,8 @@ using NUnit.Framework;
 namespace Nethermind.Evm.Test;
 
 /// <summary>
-/// SHL, SHR, SAR and SUB through the interpreter with a tracer that does not trace instructions, so dispatch runs the
-/// untraced handlers a node runs (the VM tests use TestAllTracerWithOutput, which selects the traced ones).
+/// Exercises shifts, arithmetic and comparisons through the untraced handlers a node runs.
+/// The other VM tests use TestAllTracerWithOutput, which selects the traced handlers.
 /// </summary>
 public class UntracedShiftSubtractTests : VirtualMachineTestsBase
 {
@@ -126,6 +126,33 @@ public class UntracedShiftSubtractTests : VirtualMachineTestsBase
                 cases.Add((Instruction.SUB, a, b, (UInt256)(((BigInteger)a - (BigInteger)b) & Mask)));
             }
         }
+
+        Run(cases);
+    }
+
+    [Test]
+    public void Untraced_binary_operations_match_BigInteger(
+        [Values(Instruction.LT, Instruction.GT, Instruction.SLT, Instruction.SGT, Instruction.MUL, Instruction.DIV, Instruction.SDIV, Instruction.MOD)] Instruction op)
+    {
+        bool signed = op is Instruction.SLT or Instruction.SGT or Instruction.SDIV;
+        BigInteger Decode(UInt256 word) => new(word.ToBigEndian(), isUnsigned: !signed, isBigEndian: true);
+        UInt256 signBit = UInt256.One << 255;
+        UInt256[] operands = [.. Values(), 7UL, 1UL << 63, (UInt256.One << 64) + UInt256.One, signBit - UInt256.One, signBit + UInt256.One];
+        List<(Instruction Op, UInt256 First, UInt256 Second, UInt256 Expected)> cases = [];
+        foreach (UInt256 a in operands)
+            foreach (UInt256 b in operands)
+            {
+                BigInteger x = Decode(a), y = Decode(b);
+                BigInteger expected = op switch
+                {
+                    Instruction.MUL => x * y,
+                    Instruction.DIV or Instruction.SDIV => y.IsZero ? 0 : x / y,
+                    Instruction.MOD => y.IsZero ? 0 : x % y,
+                    Instruction.LT or Instruction.SLT => x < y ? 1 : 0,
+                    _ => x > y ? 1 : 0,
+                };
+                cases.Add((op, a, b, (UInt256)(expected & Mask)));
+            }
 
         Run(cases);
     }
