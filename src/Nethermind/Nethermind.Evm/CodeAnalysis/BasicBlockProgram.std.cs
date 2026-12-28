@@ -133,14 +133,15 @@ internal sealed class BasicBlockProgram
                         int extra = 0;
                         if (selector)
                         {
+                            bool greater = (Instruction)code[last] == Instruction.GT;
                             int limit = (FixedRun.MaxCount - run.Count - 3) / FixedRun.SelectorOps;
-                            while (extra < limit && TryReadSelector(codeInfo, code, pc + 1, out int successor))
+                            while (!greater && extra < limit && TryReadSelector(codeInfo, code, pc + 1, out int successor))
                             {
                                 pending.Add(successor);
                                 pc += FixedRun.SelectorBytes;
                                 extra++;
                             }
-                            handlers.Add(Host.SelectorHandler(extra != 0));
+                            handlers.Add(greater ? Host.GreaterSelectorHandler : Host.SelectorHandler(extra != 0));
                             handlers.Add(extra == 0 ? taken : extra + 1);
                         }
                         else
