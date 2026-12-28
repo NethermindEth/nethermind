@@ -225,6 +225,7 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
         "6020600020" + "5f526020" + "5ff3",
         "608060405260605ff3", // Set the free memory pointer and return all three words.
         "602a60806040525f5260605ff3", // Hand back at the same prefix with a live stack word.
+        "602a6080604052348015610011575f80fd5b505f5260605ff3", // Nonpayable guard preserves the live word.
         // REVERT with data.
         "602a5f526020" + "5ffd",
     ];
@@ -247,6 +248,9 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
     [TestCase("60806040526004361061ffff57", 4, 38UL, EvmExceptionType.OutOfGas, 8)]
     [TestCase("60806040526004361061ffff57", 4, 39UL, EvmExceptionType.None, 8)]
     [TestCase("60806040526004361061ffff57", 3, 39UL, EvmExceptionType.InvalidJumpDestination, 8)]
+    [TestCase("608060405234801561001057600080fd5b50", 0, 41UL, EvmExceptionType.OutOfGas, 10)]
+    [TestCase("608060405234801561001057600080fd5b50", 0, 42UL, EvmExceptionType.None, 10)]
+    [TestCase("608060405234801561000d57615b50", 0, 42UL, EvmExceptionType.InvalidJumpDestination, 8)]
     public void Initial_memory_setup_preserves_gas_and_opcode_count(
         string program, int inputLength, ulong gas, EvmExceptionType expected, int opCodes)
     {
@@ -260,6 +264,29 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
             Assert.That(interpreted.Exception, Is.EqualTo(expected));
             Assert.That(interpreted.OpCodes, Is.EqualTo(opCodes));
             Assert.That(Run(code, gas: gas, input: input), Is.EqualTo(interpreted));
+        }
+    }
+
+    [TestCase(1014, true, 1, EvmExceptionType.None)]
+    [TestCase(1015, true, 2, EvmExceptionType.None)]
+    [TestCase(1021, false, 0, EvmExceptionType.None)]
+    [TestCase(1022, false, 0, EvmExceptionType.StackOverflow)]
+    public void Nonpayable_guard_preserves_poll_and_stack_limits_after_hand_back(
+        int steps, bool cancelable, int polls, EvmExceptionType expected)
+    {
+        string prefix = string.Concat(Enumerable.Repeat("5f", steps));
+        byte[] code = Bytes.FromHexString(prefix + $"608060405234801561{steps + 16:x4}57600080fd5b50");
+        Outcome interpreted = Run(code, cancelable, bare: true);
+        CheckedSteppingRunner runner = new(steps);
+        _runner.Inner = runner;
+        Outcome stepped = Run(code, cancelable);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(runner.Stepped, Is.EqualTo(steps));
+            Assert.That(interpreted.Exception, Is.EqualTo(expected));
+            Assert.That(interpreted.Polls, Is.EqualTo(polls));
+            Assert.That(stepped, Is.EqualTo(interpreted));
         }
     }
 
