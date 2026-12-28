@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Evm.GasPolicy;
+using Nethermind.PQ.Ethereum.LeanVm;
 using static System.Runtime.CompilerServices.Unsafe;
 using static Nethermind.Evm.VirtualMachineStatics;
 
@@ -270,6 +271,17 @@ public static partial class EvmInstructions
         static ulong IGasCost.GasCost => GasCostOf.Low;
         public static void Operation(in UInt256 a, in UInt256 b, out UInt256 result)
             => UInt256.Multiply(in a, in b, out result);
+    }
+
+    /// <summary>leanPCS draft: multiplies two elements of GF(2^192), ignoring the top 64 bits of each operand.</summary>
+    public struct OpMulField : IOpMath2Param
+    {
+        static ulong IGasCost.GasCost => GasCostOf.MulField;
+        public static void Operation(in UInt256 a, in UInt256 b, out UInt256 result)
+        {
+            E product = new E(a.u0, a.u1, a.u2) * new E(b.u0, b.u1, b.u2);
+            result = new UInt256(product.C0, product.C1, product.C2);
+        }
     }
 
     /// <summary>

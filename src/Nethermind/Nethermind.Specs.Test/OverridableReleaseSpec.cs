@@ -148,6 +148,8 @@ namespace Nethermind.Specs.Test
         public bool IsEip2780Enabled { get; set; } = spec.IsEip2780Enabled;
         public bool IsEip5920Enabled { get; set; } = spec.IsEip5920Enabled;
         public bool IsEip8563Enabled { get; set; } = spec.IsEip8563Enabled;
+        public bool IsMulFieldEnabled { get; set; } = spec.IsMulFieldEnabled;
+        public bool IsLeanPcsEnabled { get; set; } = spec.IsLeanPcsEnabled;
         public bool IsEip8360Enabled { get; set; } = spec.IsEip8360Enabled;
         public bool IsEip3298Enabled { get; set; } = spec.IsEip3298Enabled;
         public bool IsEip7805Enabled { get; set; } = spec.IsEip7805Enabled;

@@ -218,8 +218,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     internal static bool IsAdmittedInPureContext(Instruction opcode) => opcode switch
     {
         <= Instruction.SIGNEXTEND => true,
-        >= Instruction.LT and <= Instruction.CLZ => true,
-        Instruction.KECCAK256 => true,
+        >= Instruction.LT and <= Instruction.MULFIELD => true,
+        // EIP-8563 is silent on the pure context; the leanPCS draft needs its opcode there.
+        Instruction.KECCAK256 or Instruction.KECCAKF1600 => true,
         >= Instruction.CALLVALUE and <= Instruction.CODECOPY => true,
         Instruction.RETURNDATASIZE or Instruction.RETURNDATACOPY => true,
         >= Instruction.POP and <= Instruction.MSTORE8 => true,

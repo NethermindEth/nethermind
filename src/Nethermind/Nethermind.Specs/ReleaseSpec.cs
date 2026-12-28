@@ -241,6 +241,8 @@ public class ReleaseSpec : IReleaseSpec
     public bool IsEip2780Enabled { get; set; }
     public bool IsEip5920Enabled { get; set; }
     public bool IsEip8563Enabled { get; set; }
+    public bool IsMulFieldEnabled { get; set; }
+    public bool IsLeanPcsEnabled { get; set; }
     public bool IsEip8360Enabled { get; set; }
     public bool IsEip3298Enabled { get; set; }
 

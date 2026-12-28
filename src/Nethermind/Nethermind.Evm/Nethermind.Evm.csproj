@@ -25,6 +25,11 @@
     <ProjectReference Include="..\Nethermind.Specs\Nethermind.Specs.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- MULFIELD multiplies in leanVM's field; PQ.Ethereum's native dependencies stay out of the EVM. -->
+    <Compile Include="../Nethermind.PQ.Ethereum/LeanVm/LeanVmField.cs" Link="Instructions/LeanVmField.cs" />
+  </ItemGroup>
+
   <Target Name="TrackOpcodeWeaverChanges" BeforeTargets="CoreCompile" DependsOnTargets="ResolveProjectReferences">
     <ItemGroup>
       <CustomAdditionalCompileInputs Include="@(WeaverFiles)" />

@@ -554,6 +554,20 @@ namespace Nethermind.Core.Specs
         public bool IsEip8563Enabled => false;
 
         /// <summary>
+        /// leanPCS draft: MULFIELD opcode (<c>0x1f</c>), multiplying two elements of GF(2^192). No network activates it.
+        /// </summary>
+        public bool IsMulFieldEnabled => false;
+
+        /// <summary>
+        /// leanPCS draft: the <c>LEANPCS_VERIFIER</c> proof frame. No network activates it.
+        /// </summary>
+        /// <remarks>
+        /// Unsafe to activate alone: a proof frame only checks that its PIOP contract returns the statement, not that the
+        /// statement is true, so a false one is accepted until the block's aggregate proof (EIP-8288) covers it.
+        /// </remarks>
+        public bool IsLeanPcsEnabled => false;
+
+        /// <summary>
         /// EIP-8360: TCREATE opcode, creating contracts whose code, nonce and storage exist only for one transaction.
         /// </summary>
         bool IsEip8360Enabled { get; }

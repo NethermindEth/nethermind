@@ -2123,6 +2123,26 @@ public class FrameTxValidationPrefixSimulationTests
         if (!holds) Assert.That(result.ErrorDescription, Is.EqualTo(FrameTxValidation.ProofClaimDoesNotHold));
     }
 
+    /// <summary>The pool refuses a leanPCS proof frame, even one whose PIOP returns the statement: it cannot tell a true
+    /// statement from a false one.</summary>
+    [Test]
+    public void Simulate_LeanPcsProof_IsRefused([Values] bool preVerified)
+    {
+        UseSpec(new OverridableReleaseSpec(Spec) { IsLeanPcsEnabled = true });
+        Address piop = TestItem.AddressC;
+        DeployContract(piop, Prepare.EvmCode.PushData(LeanPcsConstants.StatementLength).PushData(0).Op(Instruction.RETURN).Done);
+        DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecutionAndPayment), 1.Ether);
+        Transaction tx = FrameTx(nonce: 0,
+            FrameTxTestFrames.Proof(LeanPcsConstants.VerifierAddress, [.. piop.Bytes, .. new byte[12]], TestItem.KeccakA.Bytes,
+                new byte[LeanPcsConstants.StatementLength], gasLimit: 10_000),
+            SelfVerifyFrame());
+        FrameTxValidationTracer tracer = Tracer(tx);
+
+        Assert.Throws<OperationCanceledException>(() => Run(tx, tracer, extraOptions: preVerified ? ExecutionOptions.FrameProofsPreVerified : ExecutionOptions.None));
+
+        Assert.That(tracer.ViolationReason, Does.Contain(LeanPcsConstants.VerifierAddress.ToString()));
+    }
+
     /// <summary>A proof frame's whole execution limit counts against <c>MAX_VERIFY_GAS</c>, whether it runs or the pool
     /// already evaluated it.</summary>
     [Test]

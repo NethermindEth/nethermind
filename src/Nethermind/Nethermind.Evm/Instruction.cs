@@ -36,6 +36,7 @@ public enum Instruction : byte
     SHR = 0x1c, // EIP-145
     SAR = 0x1d, // EIP-145
     CLZ = 0x1e, // EIP-7939
+    MULFIELD = 0x1f, // leanPCS draft, no EIP number yet
 
     KECCAK256 = 0x20,
     KECCAKF1600 = 0x21, // EIP-8563

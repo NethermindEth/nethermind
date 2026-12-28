@@ -17,7 +17,13 @@ internal static class ProtocolVerifiers
 
     /// <summary>Whether <paramref name="address"/> is a protocol verifier at <paramref name="spec"/>.</summary>
     public static bool IsActive(Address address, IReleaseSpec spec) =>
-        address.CouldBePrecompile() && spec.IsEip8141Enabled && Eip8141Constants.IsProtocolVerifier(address);
+        address.CouldBePrecompile() && spec.IsEip8141Enabled && (Eip8141Constants.IsProtocolVerifier(address) || IsLeanPcs(address, spec));
+
+    /// <summary>Whether <paramref name="address"/> is the leanPCS draft's <c>LEANPCS_VERIFIER</c> at <paramref name="spec"/>.</summary>
+    /// <remarks>Kept out of <see cref="Eip8141Constants.ProtocolVerifierAddresses"/>: the pool skips the proof frames of those as
+    /// already evaluated, and it does not evaluate this one.</remarks>
+    public static bool IsLeanPcs(Address address, IReleaseSpec spec) =>
+        spec.IsLeanPcsEnabled && address == LeanPcsConstants.VerifierAddress;
 
     /// <summary>A direct call accesses the verifier account but never resolves its code or an EIP-7702 designation.</summary>
     public static CodeInfo GetHaltingCode(Address address, IWorldState worldState, out Address? delegation)
