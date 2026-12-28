@@ -10,6 +10,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
+using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
@@ -231,15 +232,16 @@ public class StorageReadCallsTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Registered_read_is_offered_to_an_attached_frame_runner()
+    public void Registered_read_keeps_its_frame_for_external_runners([Values] bool basicBlocks)
     {
         DeployReader(new UInt256(0x1234));
         byte[] code = ReadInto(Prepare.EvmCode, 7, 0x100).Return(32, 0x100).Done;
         OutputTracer framed = Execute(new OutputTracer(), code);
-        _storageReadCalls.Register(new StorageReadCall(ValueKeccak.Compute(ReaderCode), Selector, ReaderBaseGas, Spec));
+        // A one-gas discount distinguishes the shortcut from executing the reader's frame.
+        _storageReadCalls.Register(new StorageReadCall(ValueKeccak.Compute(ReaderCode), Selector, ReaderBaseGas - 1, Spec));
 
         (Block block, Transaction transaction) = PrepareTx(Activation, 100_000, code);
-        DecliningRunner runner = new();
+        FrameCodeRunner<EthereumGasPolicy> runner = basicBlocks ? new BasicBlockRunner(0) : new DecliningRunner();
         using EthereumVirtualMachine runnerMachine = new(
             new TestBlockhashProvider(SpecProvider), SpecProvider, GetLogManager(), runner, _storageReadCalls);
         EthereumTransactionProcessor processor = new(BlobBaseFeeCalculator.Instance, SpecProvider, TestState, runnerMachine, CodeInfoRepository, GetLogManager());
@@ -249,8 +251,9 @@ public class StorageReadCallsTests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(withRunner.Output, Is.EqualTo(framed.Output));
-            Assert.That(withRunner.GasSpent, Is.EqualTo(framed.GasSpent));
-            Assert.That(runner.Offers, Is.GreaterThanOrEqualTo(3));
+            Assert.That(withRunner.GasSpent, Is.EqualTo(basicBlocks ? framed.GasSpent - 1 : framed.GasSpent));
+            if (runner is DecliningRunner external)
+                Assert.That(external.Offers, Is.GreaterThanOrEqualTo(3));
         }
     }
 

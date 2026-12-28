@@ -20,6 +20,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     /// <summary>What the dispatch table of the running transaction's spec runs, resolved while a runner is attached.</summary>
     private OpcodeBodySet? _frameCodeBodies;
 
+    /// <summary>Whether a runner outside the interpreter may inspect the stack or needs to observe child frames.</summary>
+    internal bool HasExternalFrameCodeRunner => _frameCodeRunner is not (null or BasicBlockRunner);
+
     /// <summary>Runs the frame on the attached runner when there is one and no instruction tracer, otherwise on the dispatch loop.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private EvmExceptionType RunFrameCode<TTracingInst, TCancelable>(
