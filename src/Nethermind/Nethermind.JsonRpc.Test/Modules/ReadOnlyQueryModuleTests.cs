@@ -8,9 +8,11 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Api;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Config;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Stateless;
 using Nethermind.Consensus.Tracing;
@@ -294,12 +296,19 @@ public class ReadOnlyQueryModuleTests
         result.Result.ResultType == ResultType.Success ? "{}" : new JObject { ["error"] = result.Result.Error }.ToString();
 
     [Test]
-    public void Basic_block_runner_is_opt_in_and_scoped_to_calls([Values] bool enabled)
+    public void Basic_block_runner_is_opt_in_independently_for_calls_and_blocks([Values] bool callsEnabled, [Values] bool blocksEnabled)
     {
         JsonRpcConfig config = new();
-        if (enabled) config.EnableBasicBlockRunner = true;
-        using IContainer root = new ContainerBuilder().AddModule(new RpcModules(config)).Build();
+        if (callsEnabled) config.EnableBasicBlockRunner = true;
+        BlocksConfig blocks = new();
+        if (blocksEnabled) blocks.EnableBasicBlockRunner = true;
+        using IContainer root = new ContainerBuilder()
+            .AddSingleton<IBlocksConfig>(blocks)
+            .AddModule(new BlockProcessingModule(new InitConfig(), blocks))
+            .AddModule(new RpcModules(config))
+            .Build();
         IReadOnlyQueryModule[] modules = root.Resolve<IReadOnlyQueryModule[]>();
+        using ILifetimeScope processing = root.BeginLifetimeScope(b => b.AddModule(root.Resolve<IMainProcessingModule[]>()));
         using ILifetimeScope calls = root.BeginLifetimeScope(b => b.AddReadOnlyQueryModules(modules, ReadOnlyQueryKind.Call));
         using ILifetimeScope others = root.BeginLifetimeScope(b => b.AddReadOnlyQueryModules(modules, ReadOnlyQueryKind.Trace | ReadOnlyQueryKind.Simulate));
 
@@ -307,7 +316,8 @@ public class ReadOnlyQueryModuleTests
         {
             Assert.That(root.IsRegistered<FrameCodeRunner<EthereumGasPolicy>>(), Is.False);
             Assert.That(others.IsRegistered<FrameCodeRunner<EthereumGasPolicy>>(), Is.False);
-            Assert.That(calls.ResolveOptional<FrameCodeRunner<EthereumGasPolicy>>(), enabled ? Is.TypeOf<BasicBlockRunner>() : (IResolveConstraint)Is.Null);
+            Assert.That(calls.ResolveOptional<FrameCodeRunner<EthereumGasPolicy>>(), callsEnabled ? Is.TypeOf<BasicBlockRunner>() : (IResolveConstraint)Is.Null);
+            Assert.That(processing.ResolveOptional<FrameCodeRunner<EthereumGasPolicy>>(), blocksEnabled ? Is.TypeOf<BasicBlockRunner>() : (IResolveConstraint)Is.Null);
         }
     }
 
