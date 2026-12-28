@@ -300,7 +300,7 @@ docker run --rm --name nethermind-lc \
   -p 30303:30303/tcp -p 30303:30303/udp \
   -p 9050:9050/tcp -p 9050:9050/udp -p 9051:9051/udp \
   -v nethermind-light-client_light-client-data:/data \
-  nethermind/light-client:latest \
+  nethermindeth/nethermind:light-client-1.0.1 \
   --network mainnet --checkpoint-url https://mainnet.checkpoint.sigp.io
 ```
 
@@ -316,6 +316,8 @@ The light client shares Nethermind's version and is released with it: the
 [Release workflow](../../../../.github/workflows/release.yml) publishes
 `nethermind/light-client:<version>` for each Nethermind release, and `latest` for
 releases that are not prereleases. Pin a version in `LC_IMAGE` to control upgrades.
+Until the first stable release publishes `nethermind/light-client:latest`, the
+Compose default and the `docker run` example above use `nethermindeth/nethermind:light-client-1.0.1`.
 
 To publish a build of any ref to the development registry, run the
 [Publish Docker image workflow](../../../../.github/workflows/publish-docker.yml):

@@ -18,6 +18,8 @@ It includes a persistent light client, Prometheus and provisioned Grafana
 dashboards. RPC and dashboards bind to the host's loopback interface; only
 P2P ports are public. The image is released with Nethermind and shares its
 version: `nethermind/light-client:<version>`, or `latest` for the newest release.
+Until the first stable release publishes it, the deployment defaults to
+`nethermindeth/nethermind:light-client-1.0.1`.
 
 Install the SDK selected by the repository's `global.json`, then run from the
 repository root:
