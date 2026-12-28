@@ -432,18 +432,25 @@ public partial struct EvmPooledMemory
         if (memory is null && _inlineMemoryManager is not null && overwriteEnd <= InlineCapacity)
         {
             ulong initializedSize = _initializedSize;
-            if (location.u0 > initializedSize)
-            {
-                GetInlineSpan().Slice((int)initializedSize, offset - (int)initializedSize).Clear();
-            }
+            ref byte destination = ref PrepareInlineStore(offset, initializedSize);
 
             EvmWord inlineValue = Unsafe.As<byte, EvmWord>(ref MemoryMarshal.GetReference(word));
-            Unsafe.WriteUnaligned(ref GetInlineSpan()[offset], inlineValue);
+            Unsafe.WriteUnaligned(ref destination, inlineValue);
             _initializedSize = Math.Max(initializedSize, overwriteEnd);
             return;
         }
 
         StoreWordSlow(overwriteEnd, offset, word);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref byte PrepareInlineStore(int offset, ulong initializedSize)
+    {
+        Span<byte> inline = GetInlineSpan();
+        ref byte destination = ref inline[offset];
+        if ((ulong)offset > initializedSize)
+            inline.Slice((int)initializedSize, offset - (int)initializedSize).Clear();
+        return ref destination;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -485,12 +492,9 @@ public partial struct EvmPooledMemory
         if (memory is null && _inlineMemoryManager is not null && overwriteEnd <= InlineCapacity)
         {
             ulong initializedSize = _initializedSize;
-            if (location.u0 > initializedSize)
-            {
-                GetInlineSpan().Slice((int)initializedSize, offset - (int)initializedSize).Clear();
-            }
+            ref byte destination = ref PrepareInlineStore(offset, initializedSize);
 
-            GetInlineSpan()[offset] = value;
+            destination = value;
             _initializedSize = Math.Max(initializedSize, overwriteEnd);
             return;
         }
