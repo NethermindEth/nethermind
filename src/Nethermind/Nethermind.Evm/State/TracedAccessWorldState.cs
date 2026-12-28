@@ -142,6 +142,7 @@ public partial class TracedAccessWorldState(IWorldState state, bool parallel) : 
             if (!covered) accountChanges.AddStorageRead(in storageCell.Index);
             if (accountChanges.PreBlockStorageWipe == PreBlockStorageWipe.Created)
             {
+                if (!covered && slotStoreRead == SlotStoreRead.None) base.Get(in storageCell, out _);
                 // A write that netted back to the pre-block value leaves no change, only that value as the prestate.
                 accountChanges.TryGetPreTxStorage(in storageCell.Index, out value);
                 return;
@@ -472,6 +473,7 @@ public partial class TracedAccessWorldState(IWorldState state, bool parallel) : 
     {
         if (parallel && WipedInTransaction(in storageCell))
         {
+            base.Get(in storageCell, out _);
             value = default;
             return;
         }
