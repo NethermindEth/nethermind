@@ -29,9 +29,11 @@ namespace Nethermind.TxPool.Filters
             }
 
             bool isEip1559Enabled = state.HeadSpec.IsEip1559Enabled;
-            UInt256 affordableGasPrice = tx.Transaction.CalculateGasPrice(isEip1559Enabled, _headInfo.CurrentBaseFee);
-            // Don't accept zero fee txns even if pool is empty as will never run
-            if (isEip1559Enabled && !_thereIsPriorityContract && affordableGasPrice.IsZero)
+            UInt256 affordableGasPrice = tx.CalculateGasPrice(isEip1559Enabled, _headInfo.CurrentBaseFee, _headInfo.CurrentFeePerBlobGas, state.HeadSpec);
+            // Don't accept zero fee txns even if pool is empty as will never run. A max_fee short of the current blob fee
+            // is PriorityFeeTooLowFilter's call (CurrentBlobBaseFeeRequired), as for a type-3 tx, so it is not zero here.
+            if (isEip1559Enabled && !_thereIsPriorityContract && affordableGasPrice.IsZero
+                && (!tx.CarriesBlobs || tx.CalculateGasPrice(isEip1559Enabled, _headInfo.CurrentBaseFee, UInt256.Zero, state.HeadSpec).IsZero))
             {
                 Metrics.PendingTransactionsTooLowFee++;
                 if (_logger.IsTrace) _logger.Trace($"Skipped adding transaction {tx.ToString("  ")}, too low payable gas price with options {handlingOptions} from {new StackTrace()}");

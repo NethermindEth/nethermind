@@ -19,7 +19,7 @@ internal sealed class AggregatorEndpoints(IAggregatorApi aggregatorApi, BeaconCh
     [HttpPost("/eth/v1/validator/beacon_committee_subscriptions"), Negotiated]
     public async Task<IResult> SubscribeToBeaconCommittees([FromBody] BeaconCommitteeSubscriptionDto[] items, CancellationToken cancellationToken)
     {
-        if (ConvertItems<BeaconCommitteeSubscriptionDto, BeaconCommitteeSubscription>(items, "Subscription", FromDto, out BeaconCommitteeSubscription[] subscriptions) is { } malformed) return malformed;
+        if (ValidatorEndpoints.ConvertItems<BeaconCommitteeSubscriptionDto, BeaconCommitteeSubscription>(items, "Subscription", FromDto, out BeaconCommitteeSubscription[] subscriptions) is { } malformed) return malformed;
         await aggregatorApi.SubscribeToBeaconCommittees(subscriptions, cancellationToken);
         return Results.Ok();
     }
@@ -48,20 +48,6 @@ internal sealed class AggregatorEndpoints(IAggregatorApi aggregatorApi, BeaconCh
     {
         if (ValidatorEndpoints.RequireElectraBody(consensusVersion) is { } wrongFork) return wrongFork;
         return await ValidatorEndpoints.SubmitWellFormed(items, "Aggregate", FromDto, aggregatorApi.SubmitAggregateAndProofs, "Some aggregates were not published.", cancellationToken);
-    }
-
-    /// <summary>Converts each item of a JSON array.</summary>
-    /// <returns>The error response naming the first item <paramref name="fromDto"/> refuses.</returns>
-    private static IResult? ConvertItems<TDto, TItem>(TDto[] dtos, string itemName, Func<TDto?, TItem?> fromDto, out TItem[] items) where TItem : class
-    {
-        items = new TItem[dtos.Length];
-        for (int i = 0; i < items.Length; i++)
-        {
-            if (fromDto(dtos[i]) is not { } item) return ValidatorEndpoints.Invalid($"{itemName} {i} is malformed.");
-            items[i] = item;
-        }
-
-        return null;
     }
 
     private static BeaconCommitteeSubscription? FromDto(BeaconCommitteeSubscriptionDto? dto) =>

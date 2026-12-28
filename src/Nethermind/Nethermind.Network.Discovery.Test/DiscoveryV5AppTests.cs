@@ -781,7 +781,8 @@ public class DiscoveryV5AppTests
         channelFactory.CreateDatagramSocket().Returns(socket);
         CompositeDiscoveryApp app = new(
             new NetworkConfig(),
-            new DiscoveryConfig(),
+            // No shorter than the test's own limit, so that a slow machine does not end the wait for the lookups.
+            new DiscoveryConfig { UdpChannelCloseTimeout = 30000 },
             logManager,
             new NetworkListenerState(IPAddress.Any, IPAddress.Any, logManager),
             [discoveryV5App],
@@ -828,7 +829,7 @@ public class DiscoveryV5AppTests
 
         private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _consumerLookupSending = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private CancellationToken _consumerLookupToken;
+        private int _consumerLookupSends;
 
         public Task ConsumerLookupSending => _consumerLookupSending.Task;
 
@@ -840,10 +841,24 @@ public class DiscoveryV5AppTests
 
         public async ValueTask SendToAsync(ReadOnlyMemory<byte> datagram, IPEndPoint remoteEndpoint, CancellationToken cancellationToken = default)
         {
-            if (IsConsumerLookup.Value && !_consumerLookupSending.Task.IsCompleted)
+            if (IsConsumerLookup.Value)
             {
-                _consumerLookupToken = cancellationToken;
+                Interlocked.Increment(ref _consumerLookupSends);
                 _consumerLookupSending.TrySetResult();
+                try
+                {
+                    await _closed.Task.WaitAsync(cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    // Time for a stop that only cancels the lookup, without waiting for it, to close the socket.
+                    await Task.WhenAny(_closed.Task, Task.Delay(100, CancellationToken.None));
+                    throw;
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref _consumerLookupSends);
+                }
             }
 
             await _closed.Task.WaitAsync(cancellationToken);
@@ -860,7 +875,7 @@ public class DiscoveryV5AppTests
         {
             // The receive loop disposes the socket again when it ends.
             if (_closed.Task.IsCompleted) return;
-            LookupStoppedBeforeClose = _consumerLookupToken.IsCancellationRequested;
+            LookupStoppedBeforeClose = Volatile.Read(ref _consumerLookupSends) == 0;
             _closed.TrySetResult();
         }
     }
