@@ -206,9 +206,13 @@ public class FrameTxCodeDependencyRevalidationTests
     public async Task Delegate_touch_rechecks_a_prefix_that_observes_a_precompile_becoming_live()
     {
         byte[] code = Prepare.EvmCode.PushData(PrecompiledAddresses.Identity).Op(Instruction.EXTCODEHASH).Op(Instruction.ISZERO)
-            .PushData((byte)SelfPay).Op(Instruction.MUL).PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
-        FrameTxRevalidationChain chain = CreateChain(state => InstallDelegatedSenders(state, 1, Delegate, code));
-        await using FrameTxRevalidationNode node = await CreateNode(chain, FrameTx(Sender(0)));
+            .PushData((byte)FrameFlags.ApprovePayment).Op(Instruction.MUL).PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
+        FrameTxRevalidationChain chain = CreateChain(state =>
+        {
+            InstallDelegatedSenders(state, 1, Delegate, Approve(FrameFlags.ApproveExecution));
+            SetCode(state, Paymaster, code);
+        });
+        await using FrameTxRevalidationNode node = await CreateNode(chain, FrameTx(Sender(0), Paymaster));
 
         int simulations = await node.Next(static state =>
         {

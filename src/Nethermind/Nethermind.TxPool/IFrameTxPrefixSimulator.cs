@@ -120,6 +120,11 @@ public readonly struct FrameTxSimulationResult(
     /// <summary>Whether the prefix could observe a precompile account becoming live without its code changing.</summary>
     public bool ReadsPrecompileCodeHash { get; } = readsPrecompileCodeHash;
 
+    /// <summary>What an accepted prefix relied on, for the pool to keep; <see langword="null"/> when it reported nothing.</summary>
+    public FrameTxSimulationMetadata? Metadata => SenderDelegate is null && !PayerIsCodelessSponsor && !ReadsPrecompileCodeHash
+        ? null
+        : new(SenderDelegate is { } senderDelegate ? (senderDelegate.Account, senderDelegate.CodeHash) : null, PayerIsCodelessSponsor, ReadsPrecompileCodeHash);
+
     /// <summary>The prefix ran to <paramref name="payer"/>.</summary>
     public static FrameTxSimulationResult Accept(Address payer, IReadOnlyList<FrameTxCodeDependency>? codeDependencies = null, FrameTxCodeDependency? senderDelegate = null,
         bool payerIsCodelessSponsor = false, bool readsPrecompileCodeHash = false) =>

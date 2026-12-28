@@ -776,23 +776,24 @@ namespace Nethermind.TxPool
         {
             if (!tx.SupportsFrames) return;
 
+            FrameTxSimulationMetadata? metadata = tx.SimulationMetadata;
             Address? payer = tx.PayerAddress ?? resolvedPayer;
             bool hasDistinctPayer = payer is not null && payer != tx.SenderAddress;
             Address? paymaster = PendingPaymasterCache.KeyFor(tx.Transaction);
             bool hasDistinctPaymaster = paymaster is not null && paymaster != tx.SenderAddress && paymaster != payer;
             bool widthMayBeCharged = _txPoolConfig.FrameTxWidthEnabled
-                && (KeyedNonceManager.UsesKeyedNonce(tx.Transaction) || (paymaster is not null && !tx.PayerIsCodelessSponsor));
-            bool compareCode = codeJudged && !widthMayBeCharged && !tx.ReadsPrecompileCodeHash;
+                && (KeyedNonceManager.UsesKeyedNonce(tx.Transaction) || (paymaster is not null && metadata?.PayerIsCodelessSponsor != true));
+            bool compareCode = codeJudged && !widthMayBeCharged && metadata?.ReadsPrecompileCodeHash != true;
             // A delegated sender runs the delegate's code, so that account is a dependency too; the sender's
             // own code hash only pins the designation.
-            Address? delegated = tx.SenderDelegate?.Account ?? (resolveDelegation ? DelegationTargetOf(tx.SenderAddress!) : null);
+            Address? delegated = metadata?.SenderDelegate?.Account ?? (resolveDelegation ? DelegationTargetOf(tx.SenderAddress!) : null);
             FrameTxCodeDependency[] codeDependencies = _codeDependencies.Get(tx.Hash!.ValueHash256);
             FrameTxDependency[] dependencies = new FrameTxDependency[1 + (hasDistinctPayer ? 1 : 0) + (hasDistinctPaymaster ? 1 : 0) + (delegated is not null ? 1 : 0) + codeDependencies.Length];
             int next = 0;
             dependencies[next++] = new(tx.SenderAddress!);
-            if (hasDistinctPayer) dependencies[next++] = new(payer!, compareCode && tx.PayerAddress is not null && tx.PayerIsCodelessSponsor ? ValueKeccak.OfAnEmptyString : null);
+            if (hasDistinctPayer) dependencies[next++] = new(payer!, compareCode && tx.PayerAddress is not null && metadata?.PayerIsCodelessSponsor == true ? ValueKeccak.OfAnEmptyString : null);
             if (hasDistinctPaymaster) dependencies[next++] = new(paymaster!);
-            if (delegated is not null) dependencies[next++] = new(delegated, compareCode ? tx.SenderDelegate?.CodeHash : null);
+            if (delegated is not null) dependencies[next++] = new(delegated, compareCode ? metadata?.SenderDelegate?.CodeHash : null);
             foreach (FrameTxCodeDependency dependency in codeDependencies) dependencies[next++] = new(dependency.Account, compareCode ? dependency.CodeHash : null);
 
             if (onlyIfTracked) _frameDependencies.Update(tx.Hash!.ValueHash256, dependencies);
@@ -1757,9 +1758,7 @@ namespace Nethermind.TxPool
                     return false;
                 case FrameTxPayerOutcome.Resolved:
                     payer = resolution.Payer;
-                    mempoolTx.SenderDelegate = null;
-                    mempoolTx.PayerIsCodelessSponsor = false;
-                    mempoolTx.ReadsPrecompileCodeHash = false;
+                    mempoolTx.SimulationMetadata = null;
                     break;
                 default:
                     if (_frameTxPrefixSimulator is null) return true;
@@ -1804,9 +1803,7 @@ namespace Nethermind.TxPool
                         Interlocked.Increment(ref Metrics.PendingTransactionsFrameTxWidthUnmet);
                         return false;
                     }
-                    mempoolTx.SenderDelegate = simulated.SenderDelegate is { } senderDelegate ? (senderDelegate.Account, senderDelegate.CodeHash) : null;
-                    mempoolTx.PayerIsCodelessSponsor = simulated.PayerIsCodelessSponsor;
-                    mempoolTx.ReadsPrecompileCodeHash = simulated.ReadsPrecompileCodeHash;
+                    mempoolTx.SimulationMetadata = simulated.Metadata;
                     if (simulated.Outcome != FrameTxSimulationOutcome.Accepted)
                     {
                         judged = false;
