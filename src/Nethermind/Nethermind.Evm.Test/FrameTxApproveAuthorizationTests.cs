@@ -41,10 +41,10 @@ public class FrameTxApproveAuthorizationTests
     private const ulong ReferenceSlot = 1_000;
     private const ulong HeadSlot = 1_001;
 
-    private ISpecProvider _specProvider;
-    private IWorldState _state;
-    private IDisposable _stateCloser;
-    private EthereumTransactionProcessor _processor;
+    private ISpecProvider _specProvider = null!;
+    private IWorldState _state = null!;
+    private IDisposable _stateCloser = null!;
+    private EthereumTransactionProcessor _processor = null!;
     private IReleaseSpec Spec => _specProvider.GenesisSpec;
 
     [SetUp]

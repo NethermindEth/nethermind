@@ -62,8 +62,10 @@ public class ForkInfoTests
     [TestCase(15_051_000ul, 1_765_290_070ul, "0x5167e2a6", 1_765_290_071ul, "Future Osaka timestamp")]
     [TestCase(15_051_000ul, 1_765_290_071ul, "0xcba2a1c0", 1_767_747_671ul, "First BPO1 timestamp")]
     [TestCase(15_051_000ul, 1_767_747_670ul, "0xcba2a1c0", 1_767_747_671ul, "Future BPO1 timestamp")]
-    [TestCase(15_051_000ul, 1_767_747_671ul, "0x07c9462e", 0ul, "First BPO2 timestamp")]
-    [TestCase(15_051_000ul, 1_867_747_671ul, "0x07c9462e", 0ul, "Future BPO2 timestamp")]
+    [TestCase(15_051_000ul, 1_767_747_671ul, "0x07c9462e", 1_800_974_423ul, "First BPO2 timestamp")]
+    [TestCase(15_051_000ul, 1_800_974_422ul, "0x07c9462e", 1_800_974_423ul, "Future BPO2 timestamp")]
+    [TestCase(15_051_000ul, 1_800_974_423ul, "0xb58019c7", 0ul, "First Amsterdam timestamp")]
+    [TestCase(15_051_000ul, 1_900_974_423ul, "0xb58019c7", 0ul, "Future Amsterdam timestamp")]
     public void Fork_id_and_hash_as_expected(ulong head, ulong headTimestamp, string forkHashHex, ulong next, string description) => Test(head, headTimestamp, KnownHashes.MainnetGenesis, forkHashHex, next, description, MainnetSpecProvider.Instance, "foundation.json");
 
     [TestCase(0ul, 0ul, "0xfc64ec04", 1_150_000ul, "Unsynced")]

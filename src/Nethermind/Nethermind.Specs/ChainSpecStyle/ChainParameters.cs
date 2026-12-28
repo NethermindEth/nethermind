@@ -211,6 +211,7 @@ public class ChainParameters
     public ulong? Eip8131TransitionTimestamp { get; set; }
     public ulong? Eip8279TransitionTimestamp { get; set; }
     public ulong? Eip7805TransitionTimestamp { get; set; }
+    public ulong? BogotaTransitionTimestamp { get; set; }
     public ulong? Eip8298TransitionTimestamp { get; set; }
     /// <summary>Activation time for EIP-4758 SENDALL, in Unix timestamp seconds; <c>null</c> leaves it unscheduled.</summary>
     public ulong? Eip4758TransitionTimestamp { get; set; }
@@ -221,4 +222,5 @@ public class ChainParameters
     /// <summary>The EIP-8483 builder registration predeploy the end-of-block system call targets; the loaders default it to <see cref="Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress"/>.</summary>
     public Address? Eip8483BuilderContractAddress { get; set; }
     public ulong? Eip7851TransitionTimestamp { get; set; }
+    public ulong? Eip8565TransitionTimestamp { get; set; }
 }

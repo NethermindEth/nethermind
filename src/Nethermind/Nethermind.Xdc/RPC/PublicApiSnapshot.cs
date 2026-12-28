@@ -17,13 +17,13 @@ public class PublicApiSnapshot
     /// <summary>
     /// Block hash where the snapshot was created
     /// </summary>
-    public Hash256 Hash { get; set; }
+    public required Hash256 Hash { get; set; }
 
     /// <summary>
     /// Set of authorized signers at this moment, keyed by address with an empty object as each value
     /// </summary>
     /// <remarks>Mirrors the reference client's <c>map[common.Address]struct{}</c>, which serializes as a JSON object.</remarks>
-    public Dictionary<Address, Empty> Signers { get; set; }
+    public required Dictionary<Address, Empty> Signers { get; set; }
 
     public sealed class Empty
     {

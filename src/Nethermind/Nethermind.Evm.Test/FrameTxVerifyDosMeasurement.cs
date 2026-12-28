@@ -35,10 +35,10 @@ public class FrameTxVerifyDosMeasurement
 
     private static readonly Address Sender = TestItem.AddressA;
 
-    private ISpecProvider _specProvider;
-    private ITransactionProcessor _transactionProcessor;
-    private IWorldState _stateProvider;
-    private IDisposable _worldStateCloser;
+    private ISpecProvider _specProvider = null!;
+    private ITransactionProcessor _transactionProcessor = null!;
+    private IWorldState _stateProvider = null!;
+    private IDisposable _worldStateCloser = null!;
 
     private IReleaseSpec Spec => _specProvider.GenesisSpec;
 
@@ -186,12 +186,12 @@ public class FrameTxVerifyDosMeasurement
 
     /// <summary>The unpaid gas one block-production attempt burns on a prefix that never approves — the
     /// per-attempt multiplicand for the pool-retention count measured in the TxPool tests.</summary>
-    /// <remarks>Measures the legacy EIP-8141 100k value, the default node headroom (also the shared floor) and the soispoke v2 declared validation budget
+    /// <remarks>Measures MAX_VERIFY_GAS (the default node headroom and shared floor), a raised 300k node headroom and the soispoke v2 declared validation budget
     /// (225,000 VERIFY + 8,000 recent-root + 2,800 signature). Block execution is independent of
     /// the node's public-pool headroom.</remarks>
-    [TestCase(300_000L, TestName = "burn at the default node headroom")]
+    [TestCase(300_000L, TestName = "burn at a raised 300k node headroom")]
     [TestCase(235_800L, TestName = "burn at soispoke v2's declared validation budget")]
-    [TestCase(100_000L, TestName = "burn at the legacy EIP-8141 100k value")]
+    [TestCase(100_000L, TestName = "burn at MAX_VERIFY_GAS")]
     public void UnpaidBurnPerAttempt(long verifyGas)
     {
         _stateProvider.CreateAccount(Sender, 1.Ether);

@@ -366,6 +366,9 @@ public class PowForwardHeaderProvider(
 
     public virtual void OnSuggestBlock(BlockTreeSuggestOptions options, Block currentBlock, AddBlockResult addResult) => _currentNumber += 1;
 
+    // The peer did nothing wrong, so it only pauses, which lets another peer provide a chain that is not ahead of the clock.
+    public void OnBlockAheadOfClock() => _currentBestPeer?.PutToSleep(AllocationContexts.ForwardHeader, DateTime.UtcNow);
+
     private bool CheckAncestorJump(PeerInfo bestPeer, BlockHeader blockBeforeZero, ref ulong currentNumber)
     {
         bool parentIsKnown = blockTree.IsKnownBlock(blockBeforeZero.Number, blockBeforeZero.Hash!);

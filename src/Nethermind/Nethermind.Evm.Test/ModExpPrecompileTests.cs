@@ -127,7 +127,7 @@ public class ModExpPrecompileTests : PrecompileTests<ModExpPrecompile, ModExpPre
         }
     }
 
-    static IEnumerable<(string file, IReleaseSpec spec)> IPrecompileTests.TestFilesWithSpec()
+    static IEnumerable<(string file, IReleaseSpec? spec)> IPrecompileTests.TestFilesWithSpec()
     {
         yield return ("modexp_eip2565.json", Prague.Instance);
         yield return ("modexp_eip7883.json", Osaka.Instance);

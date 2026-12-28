@@ -24,8 +24,8 @@ namespace Nethermind.Network.Test.P2P;
 [Parallelizable(ParallelScope.Self)]
 public class SessionTests
 {
-    private IRlpxConnection _connection;
-    private IPacketSender _packetSender;
+    private IRlpxConnection _connection = null!;
+    private IPacketSender _packetSender = null!;
 
     [SetUp]
     public void SetUp()
@@ -511,7 +511,7 @@ public class SessionTests
     {
         Session session = new(30312, new Node(TestItem.PublicKeyA, "127.0.0.1", 8545), _connection, NullDisconnectsAnalyzer.Instance, LimboLogs.Instance);
         session.Handshake(TestItem.PublicKeyA);
-        Assert.Throws<ArgumentNullException>(() => session.Init(5, null), "packageSender");
+        Assert.Throws<ArgumentNullException>(() => session.Init(5, null!), "packageSender");
     }
 
     [Test]
@@ -685,7 +685,7 @@ public class SessionTests
 
         session.Init(5, _packetSender);
 
-        p2p.Received().DisconnectProtocol(Arg.Any<DisconnectReason>(), Arg.Any<string?>());
+        p2p.Received().DisconnectProtocol(Arg.Any<DisconnectReason>(), Arg.Any<string>());
     }
 
     [Test]

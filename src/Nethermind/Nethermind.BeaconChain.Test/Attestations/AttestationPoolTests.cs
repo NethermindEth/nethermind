@@ -39,6 +39,30 @@ public class AttestationPoolTests
         Assert.That(repeated.Signature, Is.EqualTo(second.Signature));
     }
 
+    [Test]
+    public void Signatures_that_add_up_to_infinity_give_no_aggregate_until_another_attestation_is_added()
+    {
+        AttestationPool pool = NewPool();
+        Add(pool, 0);
+        pool.Add(Data, DataRoot, 0, 3, 1, Negated(Signature(0)));
+        Attestation? first = pool.GetAggregate(0, DataRoot, 0), repeated = pool.GetAggregate(0, DataRoot, 0);
+        Add(pool, 2);
+        Attestation? third = pool.GetAggregate(0, DataRoot, 0);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((first, repeated), Is.EqualTo(((Attestation?)null, (Attestation?)null)));
+        Assert.That(third?.Signature, Is.EqualTo(Signature(2)));
+        Assert.That(third?.AggregationBits, Is.EqualTo(new BitArray(3, true)));
+    }
+
+    // The compressed encoding of a point and its negation differ only in the sign bit.
+    private static BlsSignature Negated(BlsSignature signature)
+    {
+        byte[] bytes = signature.Bytes.ToArray();
+        bytes[0] ^= 0x20;
+        return new BlsSignature(bytes);
+    }
+
     private static AttestationPool NewPool() =>
         new(new SlotClock(BeaconChainSpec.Mainnet, new ManualTimestamper(DateTimeOffset.FromUnixTimeSeconds((long)BeaconChainSpec.Mainnet.GenesisTime).UtcDateTime)));
 

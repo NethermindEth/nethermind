@@ -52,13 +52,13 @@ public class PerTxTimingCollectorTests
     public void Transaction_executor_keeps_timings_with_its_processing_loop(bool secondProcessingLoop)
     {
         ExecuteTransactions(2);
-        long[] other = Task.Factory.StartNew(() =>
+        long[]? other = Task.Factory.StartNew(() =>
         {
             ProcessingThread.IsBlockProcessingThread = secondProcessingLoop;
             try
             {
                 ExecuteTransactions(1);
-                using ArrayPoolList<long> timings = PerTxTimingCollector.Snapshot();
+                using ArrayPoolList<long>? timings = PerTxTimingCollector.Snapshot();
                 return timings?.AsSpan().ToArray();
             }
             finally
@@ -68,7 +68,7 @@ public class PerTxTimingCollectorTests
             }
         }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).GetAwaiter().GetResult();
 
-        using ArrayPoolList<long> snapshot = PerTxTimingCollector.Snapshot();
+        using ArrayPoolList<long> snapshot = PerTxTimingCollector.Snapshot()!;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(snapshot, Has.Count.EqualTo(2).And.All.GreaterThan(0L));
@@ -97,7 +97,7 @@ public class PerTxTimingCollectorTests
         else
             executor.ProcessTransactions(block, ProcessingOptions.None, receipts, CancellationToken.None);
 
-        using ArrayPoolList<long> snapshot = PerTxTimingCollector.Snapshot();
+        using ArrayPoolList<long> snapshot = PerTxTimingCollector.Snapshot()!;
         Assert.That(snapshot, Has.Count.EqualTo(1));
         snapshot[0] = -1;
         fail = false;
@@ -141,13 +141,13 @@ public class PerTxTimingCollectorTests
         // contract relies on), then Snapshot on the calling thread reads the result.
         const int txCount = 512;
 
-        ArrayPoolList<long> timings = PerTxTimingCollector.Prepare(txCount);
+        ArrayPoolList<long> timings = PerTxTimingCollector.Prepare(txCount)!;
 
         // Each worker writes a unique non-zero value into its slot. Using `i + 1` so we can later
         // tell a stale-zero slot apart from one that was correctly written by the worker.
         ParallelUnbalancedWork.For(0, txCount, i => PerTxTimingCollector.Record(timings, i, i + 1L));
 
-        using ArrayPoolList<long> snapshot = PerTxTimingCollector.Snapshot();
+        using ArrayPoolList<long>? snapshot = PerTxTimingCollector.Snapshot();
 
         Assert.That(snapshot, Is.Not.Null);
         Assert.That(snapshot!.Count, Is.EqualTo(txCount));
@@ -165,7 +165,7 @@ public class PerTxTimingCollectorTests
         // null is reserved for the disabled-collector path tested below.
         PerTxTimingCollector.Prepare(8);
 
-        using ArrayPoolList<long> snapshot = PerTxTimingCollector.Snapshot();
+        using ArrayPoolList<long>? snapshot = PerTxTimingCollector.Snapshot();
 
         Assert.That(snapshot, Is.Not.Null);
         using (Assert.EnterMultipleScope())
@@ -181,7 +181,7 @@ public class PerTxTimingCollectorTests
         PerTxTimingCollector.SetEnabled(false);
         PerTxTimingCollector.Prepare(4);
 
-        ArrayPoolList<long> snapshot = PerTxTimingCollector.Snapshot();
+        ArrayPoolList<long>? snapshot = PerTxTimingCollector.Snapshot();
 
         Assert.That(snapshot, Is.Null);
     }
@@ -191,14 +191,14 @@ public class PerTxTimingCollectorTests
     {
         // First block: Prepare → Record → Snapshot hands off. Next Prepare must give us a fresh
         // list; the previous handoff must not be mutated by subsequent Record calls.
-        ArrayPoolList<long> firstTimings = PerTxTimingCollector.Prepare(2);
+        ArrayPoolList<long> firstTimings = PerTxTimingCollector.Prepare(2)!;
         PerTxTimingCollector.Record(firstTimings, 0, 100L);
         PerTxTimingCollector.Record(firstTimings, 1, 200L);
-        using ArrayPoolList<long> first = PerTxTimingCollector.Snapshot();
+        using ArrayPoolList<long>? first = PerTxTimingCollector.Snapshot();
 
-        ArrayPoolList<long> secondTimings = PerTxTimingCollector.Prepare(2);
+        ArrayPoolList<long> secondTimings = PerTxTimingCollector.Prepare(2)!;
         PerTxTimingCollector.Record(secondTimings, 0, 999L);
-        using ArrayPoolList<long> second = PerTxTimingCollector.Snapshot();
+        using ArrayPoolList<long>? second = PerTxTimingCollector.Snapshot();
 
         Assert.That(first, Is.Not.Null);
         using (Assert.EnterMultipleScope())
@@ -221,11 +221,11 @@ public class PerTxTimingCollectorTests
         // Defensive guard in the parallel executor: if for any reason a worker computes an index
         // beyond the prepared range, the collector no-ops rather than throwing — the test contract
         // here keeps that property stable so the executor can rely on it.
-        ArrayPoolList<long> timings = PerTxTimingCollector.Prepare(4);
+        ArrayPoolList<long> timings = PerTxTimingCollector.Prepare(4)!;
         PerTxTimingCollector.Record(timings, 99, 42L);
         PerTxTimingCollector.Record(timings, -1, 42L);
 
-        using ArrayPoolList<long> snapshot = PerTxTimingCollector.Snapshot();
+        using ArrayPoolList<long>? snapshot = PerTxTimingCollector.Snapshot();
         Assert.That(snapshot, Is.Not.Null);
         Assert.That(snapshot!.AsSpan().ToArray(), Is.All.EqualTo(0L));
     }

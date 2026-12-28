@@ -20,7 +20,7 @@ using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.State.Repositories
 {
-    public class ChainLevelInfoRepository([KeyFilter(DbNames.BlockInfos)] IDb blockInfoDb) : IChainLevelInfoRepository, IClearableCache, IStackIndependentBlockhashLookup
+    public class ChainLevelInfoRepository : IChainLevelInfoRepository, IClearableCache, IStackIndependentBlockhashLookup
     {
         bool IStackIndependentBlockhashLookup.IsStackIndependent => GetType() == typeof(ChainLevelInfoRepository);
 
@@ -33,7 +33,16 @@ namespace Nethermind.State.Repositories
         private readonly IRlpDecoder<ChainLevelInfo> _decoder = Rlp.GetDecoder<ChainLevelInfo>()
             ?? throw new InvalidOperationException($"No RLP decoder is registered for {nameof(ChainLevelInfo)}.");
 
-        private readonly IDb _blockInfoDb = blockInfoDb ?? throw new ArgumentNullException(nameof(blockInfoDb));
+        private readonly IDb _blockInfoDb;
+
+        public ChainLevelInfoRepository(
+            [KeyFilter(DbNames.BlockInfos)] IDb blockInfoDb,
+            IStatePersistenceBarrier? persistenceBarrier = null)
+        {
+            _blockInfoDb = blockInfoDb ?? throw new ArgumentNullException(nameof(blockInfoDb));
+            // The start block is found by the number of the persisted state, so its level must not be lost when that state is kept.
+            persistenceBarrier?.RegisterFlush(() => _blockInfoDb.Flush(onlyWal: true));
+        }
 
         /// <summary>Stands in the cache for a level the database does not have.</summary>
         /// <remarks>A new block's total difficulty is looked up before its level is stored, so without this each such

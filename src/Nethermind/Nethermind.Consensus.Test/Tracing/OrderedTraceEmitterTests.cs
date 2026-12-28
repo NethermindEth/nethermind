@@ -677,7 +677,7 @@ public class OrderedTraceEmitterTests
     {
         private int _disposed;
 
-        public Action OnDispose { get; init; }
+        public Action OnDispose { get; init; } = null!;
 
         public void Dispose()
         {
@@ -693,13 +693,13 @@ public class OrderedTraceEmitterTests
         private readonly bool _serializeAhead;
         private readonly bool _throughOutput;
         private TraceStreamOutput _streamOutput;
-        private readonly Action<int> _beforeWrite;
-        private readonly Action<int> _beforeSerialize;
+        private readonly Action<int>? _beforeWrite;
+        private readonly Action<int>? _beforeSerialize;
         private int _writing;
         private int _overlapping;
         private int _emptyWrites;
 
-        public RecordingStream(bool serializeAhead, Action<int> beforeWrite = null, Action<int> beforeSerialize = null, bool throughOutput = false)
+        public RecordingStream(bool serializeAhead, Action<int>? beforeWrite = null, Action<int>? beforeSerialize = null, bool throughOutput = false)
         {
             _serializeAhead = serializeAhead;
             _beforeWrite = beforeWrite;

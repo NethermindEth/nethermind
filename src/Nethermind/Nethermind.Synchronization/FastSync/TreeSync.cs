@@ -13,6 +13,7 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Db;
 using Nethermind.Logging;
@@ -391,7 +392,12 @@ namespace Nethermind.Synchronization.FastSync
             return false;
         }
 
-        public void FinalizeSync(BlockHeader pivotHeader) => _store.FinalizeSync(pivotHeader);
+        public void FinalizeSync(BlockHeader pivotHeader)
+        {
+            // The root may have been in the store already, in which case saving it did not flush the code downloaded by snap sync.
+            _codeDb.SyncWal();
+            _store.FinalizeSync(pivotHeader);
+        }
 
         public bool HasStagedRoot(BlockHeader pivotHeader) => _store.HasStagedRoot(pivotHeader);
 
@@ -591,7 +597,7 @@ namespace Nethermind.Synchronization.FastSync
 
         private void PossiblySaveDependentNodes(StateSyncItem.NodeKey key)
         {
-            List<DependentItem> nodesToSave = [];
+            using ArrayPoolListRef<DependentItem> nodesToSave = new(0);
             lock (_dependencies)
             {
                 if (_dependencies.TryGetValue(key, out HashSet<DependentItem>? value))

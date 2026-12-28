@@ -27,13 +27,13 @@ public class GossipTopicsTests
     {
         using System.IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(GossipTopics.DigestRotationEpochs(Spec, 0),
-            Is.EqualTo(new ulong[] { 0, 74240, 144896, 194048, 269568, 364032, 411392, 412672, 419072 }),
+            Is.EqualTo(new ulong[] { 0, 74240, 144896, 194048, 269568, 364032, 411392, 412672, 419072, 505600 }),
             "all fork activations plus the BPO schedule");
         Assert.That(GossipTopics.DigestRotationEpochs(Spec, 412_000),
-            Is.EqualTo(new ulong[] { 412672, 419072 }),
+            Is.EqualTo(new ulong[] { 412672, 419072, 505600 }),
             "only upcoming rotations from a mid-Fulu epoch");
         Assert.That(GossipTopics.DigestRotationEpochs(Spec, 412_672),
-            Is.EqualTo(new ulong[] { 412672, 419072 }),
+            Is.EqualTo(new ulong[] { 412672, 419072, 505600 }),
             "a rotation epoch itself is included");
     }
 
@@ -41,10 +41,13 @@ public class GossipTopicsTests
     public void Next_rotation_returns_the_next_digest_or_null_when_none_is_scheduled()
     {
         (ulong epoch, ForkDigest digest) = GossipTopics.NextRotation(Spec, 412_672)!.Value;
+        (ulong gloasEpoch, ForkDigest gloasDigest) = GossipTopics.NextRotation(Spec, 419_072)!.Value;
         using System.IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(epoch, Is.EqualTo(419_072ul), "BPO2 follows BPO1");
         Assert.That(digest.ToArray(), Is.EqualTo(Bytes.FromHexString("0x8c9f62fe")), "BPO2 digest");
-        Assert.That(GossipTopics.NextRotation(Spec, 419_072), Is.Null, "nothing scheduled after BPO2");
+        Assert.That(gloasEpoch, Is.EqualTo(505_600ul), "Gloas follows BPO2");
+        Assert.That(gloasDigest.ToArray(), Is.EqualTo(Bytes.FromHexString("0xce2153ed")), "Gloas digest");
+        Assert.That(GossipTopics.NextRotation(Spec, 505_600), Is.Null, "nothing scheduled after Gloas");
     }
 
     [Test]

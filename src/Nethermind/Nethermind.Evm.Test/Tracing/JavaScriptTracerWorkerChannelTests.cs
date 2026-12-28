@@ -271,6 +271,40 @@ public class JavaScriptTracerWorkerChannelTests
         Assert.That(Encoding.UTF8.GetString(response.Read(Message.Result, 64)), Is.EqualTo("[1,32,0,0]"));
     }
 
+    [TestCase(false, "opcode 0xa5 not defined")]
+    [TestCase(true, "VOUCH")]
+    public void Worker_names_an_opcode_as_the_traced_fork_does(bool eip8565, string expected)
+    {
+        using MemoryStream input = new();
+        using MemoryStream output = new();
+        JavaScriptTracerWorkerChannel request = new(Stream.Null, input);
+        request.Write(Message.Compile, """
+            { step: function (log) { this.name = log.op.toString(); }, fault: function () {}, result: function () { return this.name; } }
+            """u8);
+        request.Write(Message.BeginTransaction, [1]);
+        Log log = new() { op = Log.Opcode.Of(Instruction.VOUCH, eip8565) };
+        using (MemoryStream payload = new())
+        using (BinaryWriter writer = new(payload))
+        {
+            JavaScriptTracerWorkerContext.WriteLog(writer, log, writeContract: false);
+            request.Write(Message.InvokeStep, payload.ToArray());
+        }
+        request.Write(Message.InvokeResult, Encode(new Context { type = "CALL" }));
+        request.Write(Message.EndTransaction, []);
+        request.Write(Message.Shutdown, []);
+        input.Position = 0;
+
+        Assert.That(JavaScriptTracerWorker.Run(input, output), Is.Zero);
+
+        output.Position = 0;
+        JavaScriptTracerWorkerChannel response = new(output, Stream.Null);
+        response.Read(Message.Ready, 1);
+        response.Read(Message.CompileResult, 1);
+        response.Read(Message.BeginTransactionResult, 1);
+        response.Read(Message.Result, 0);
+        Assert.That(Encoding.UTF8.GetString(response.Read(Message.Result, 64)), Is.EqualTo($"\"{expected}\""));
+    }
+
     [Test]
     public void Worker_keeps_contracts_of_live_frames_only()
     {

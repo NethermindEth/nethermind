@@ -28,7 +28,7 @@ namespace Ethereum.Test.Base
         public ulong CurrentNumber { get; set; }
         public ulong CurrentTimestamp { get; set; }
         public Hash256? PreviousHash { get; set; }
-        public Dictionary<Address, AccountState> Pre { get; set; }
+        public Dictionary<Address, AccountState> Pre { get; set; } = null!;
         public Hash256? PostHash { get; set; }
         public Hash256? PostReceiptsRoot { get; set; }
         public Transaction? Transaction { get; set; }

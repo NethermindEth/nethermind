@@ -183,7 +183,7 @@ public class PluginLoaderTests
         loader.Load();
 
         // The text "null" parses to a null order.
-        loader.OrderPlugins(new PluginConfig { PluginOrder = null });
+        loader.OrderPlugins(new PluginConfig { PluginOrder = null! });
 
         Assert.That(loader.PluginTypes, Is.EqualTo(new[] { typeof(AuRaPlugin), typeof(EthashPlugin), typeof(HivePlugin) }).AsCollection);
     }

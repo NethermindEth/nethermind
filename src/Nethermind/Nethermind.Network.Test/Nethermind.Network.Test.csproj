@@ -2,10 +2,6 @@
 
   <Import Project="../tests.props" />
   
-  <PropertyGroup>
-    <Nullable>annotations</Nullable>
-  </PropertyGroup>
-
   <ItemGroup>
     <None Remove="Rlpx\block.go.snappy" />
     <None Remove="Rlpx\block.py.snappy" />

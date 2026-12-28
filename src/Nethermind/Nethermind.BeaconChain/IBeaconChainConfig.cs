@@ -13,7 +13,7 @@ public interface IBeaconChainConfig : IConfig
     [ConfigItem(Description = "The path to the consensus `config.yaml` of a network that is not built in, such as a local devnet. Its directory must also hold the network's `genesis.ssz`, which gives the genesis time and genesis validators root. The fork versions and the Altair and Bellatrix epochs come from the file; the later fork epochs and the blob schedule follow the execution chainspec (see Init.ChainSpecPath) and the file must agree with them. A value in the file that contradicts the chainspec, the execution chain id or a constant of this release fails startup; keys this release does not use are ignored. Such a network has no default bootnodes or checkpoint sync provider: set `Bootnodes` or `StaticPeers`, and `CheckpointSyncUrl` or `CheckpointStateFile`. When unset, the execution chain id selects a built-in network.", DefaultValue = "null")]
     string? NetworkConfigFile { get; set; }
 
-    [ConfigItem(Description = "Use the Fast Confirmation Rule for the execution layer's safe block tag, as required by consensus-specs v1.7.0-beta.4. Assumes slot synchrony and at most 25% Byzantine stake; falls back to finalized when confirmation conditions fail. Enabled by default; when disabled, safe follows the justified checkpoint. Does not change finalized.", DefaultValue = "true")]
+    [ConfigItem(Description = "Use the Fast Confirmation Rule for the execution layer's safe block tag, as required by consensus-specs v1.7.1. Assumes slot synchrony and at most 25% Byzantine stake; falls back to finalized when confirmation conditions fail. Enabled by default; when disabled, safe follows the justified checkpoint. Does not change finalized.", DefaultValue = "true")]
     bool EnableFastConfirmation { get; set; }
 
     [ConfigItem(Description = "The beacon API URL to checkpoint-sync the finalized beacon state and block from. When unset, defaults to a provider for the network selected via the execution layer's chain id.", DefaultValue = "null")]
@@ -69,6 +69,9 @@ public interface IBeaconChainConfig : IConfig
 
     [ConfigItem(Description = "The Gloas fork version, as 4 bytes of hex (for example 0x90000076), for a network whose chainspec schedules Amsterdam before this release knows its published Gloas version. The Gloas epoch always follows the Amsterdam timestamp of the chainspec (see Init.ChainSpecPath). Must differ from every earlier fork version of the network. When unset, the published version is used.", DefaultValue = "null")]
     string? GloasForkVersion { get; set; }
+
+    [ConfigItem(Description = "Whether to enforce EIP-8560 from the Gloas fork: blocks that contain attester slashings are invalid, and attester slashings received outside blocks are ignored. Set to false only to follow a chain whose majority does not enforce it.", DefaultValue = "true")]
+    bool EnforceEip8560 { get; set; }
 
     [ConfigItem(Description = "A successful external engine progression call disables the embedded driver until process restart, including a transient caller. Whether to permanently disable the embedded driver when an external consensus client calls the engine API.", DefaultValue = "true")]
     bool DisableOnExternalCl { get; set; }

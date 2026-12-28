@@ -5,11 +5,11 @@ namespace Ethereum.Difficulty.Test
 {
     public class DifficultyTestHexJson
     {
-        public string ParentTimestamp { get; set; }
-        public string ParentDifficulty { get; set; }
-        public string ParentUncles { get; set; }
-        public string CurrentTimestamp { get; set; }
-        public string CurrentBlockNumber { get; set; }
-        public string CurrentDifficulty { get; set; }
+        public string ParentTimestamp { get; set; } = null!;
+        public string ParentDifficulty { get; set; } = null!;
+        public string ParentUncles { get; set; } = null!;
+        public string CurrentTimestamp { get; set; } = null!;
+        public string CurrentBlockNumber { get; set; } = null!;
+        public string CurrentDifficulty { get; set; } = null!;
     }
 }
