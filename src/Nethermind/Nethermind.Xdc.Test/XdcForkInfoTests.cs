@@ -70,6 +70,8 @@ public class XdcForkInfoTests
             TIPXDCXMinerDisable = SwitchBlock,
             TIPXDCXReceiverDisable = 80370900,
             DynamicGasLimitBlock = 99999999999999,
+            TipFoundationWallet = 100000000000000,
+            TipValidatorOrder = 100000000000001,
         };
         XdcForkInfo forkInfo = new(SpecProvider(), SyncServer(), engineParameters);
 
@@ -79,7 +81,9 @@ public class XdcForkInfoTests
             Assert.That(forkInfo.GetForkId(38383838, 0).Next, Is.EqualTo(SwitchBlock));
             Assert.That(forkInfo.GetForkId(SwitchBlock, 0).Next, Is.EqualTo(80370900));
             Assert.That(forkInfo.GetForkId(80370900, 0).Next, Is.EqualTo(99999999999999));
-            Assert.That(forkInfo.GetForkId(99999999999999, 0).Next, Is.EqualTo(0));
+            Assert.That(forkInfo.GetForkId(99999999999999, 0).Next, Is.EqualTo(100000000000000));
+            Assert.That(forkInfo.GetForkId(100000000000000, 0).Next, Is.EqualTo(100000000000001));
+            Assert.That(forkInfo.GetForkId(100000000000001, 0).Next, Is.EqualTo(0));
         }
     }
 
