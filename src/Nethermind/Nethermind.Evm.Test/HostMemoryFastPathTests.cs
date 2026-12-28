@@ -296,6 +296,7 @@ public class HostMemoryFastPathTests
         yield return Fallbacks("CODECOPY short of gas", Setup.ActiveWord, copy, 1, gas: 3 + 3 + 2 + 5);
         yield return Fallbacks("CODECOPY into uninitialized memory", Setup.GrownDirtyArray, copy, 1);
         yield return Fallbacks("CODECOPY requiring padding", Setup.ActiveWord, [PUSH1, 32, PUSH1, 8, PUSH0, CODECOPY, STOP, .. WordA], 1);
+        yield return Fallbacks("CODECOPY with a wide length ending in 32", Setup.ActiveWord, [PUSH32, 1, .. new byte[30], 32, PUSH0, PUSH0, CODECOPY], 1);
         yield return Fallbacks("RETURNDATACOPY past the current output", Setup.ActiveWord, [PUSH1, 32, PUSH0, PUSH0, RETURNDATACOPY], 1);
 
         foreach (byte length in (byte[])[32, 64])

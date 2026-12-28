@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -1480,9 +1481,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ulong count = length.u0;
             ulong inputLength = (ulong)stack.InputDataLength;
             if (unchecked(count - 1) >= inputLength) return false;
-            ulong high = length.u1 | length.u2 | length.u3 | source.u1 | source.u2 | source.u3
-                | destination.u1 | destination.u2 | destination.u3 | ((source.u0 | destination.u0) >> 32);
-            if (high != 0 || source.u0 + count > inputLength) return false;
+            if (!CopyOperandsFitInt32(in destination, in source, in length) || source.u0 + count > inputLength) return false;
 
             ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
             ulong cost = GasCostOf.VeryLow + GasCostOf.Memory * ((count + 31) / EvmStack.WordSize);
@@ -1535,6 +1534,22 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 : EvmInstructions.InstructionCodeSize<TGasPolicy, TTracingInst>(ref stack, ref gas);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool CopyOperandsFitInt32(in UInt256 destination, in UInt256 source, in UInt256 length)
+    {
+        Debug.Assert(length.u0 <= int.MaxValue);
+        if (Vector256.IsHardwareAccelerated)
+        {
+            Vector256<ulong> combined = Unsafe.BitCast<UInt256, Vector256<ulong>>(destination)
+                | Unsafe.BitCast<UInt256, Vector256<ulong>>(source)
+                | Unsafe.BitCast<UInt256, Vector256<ulong>>(length);
+            return (combined & ~Vector256.CreateScalar((ulong)int.MaxValue)) == Vector256<ulong>.Zero;
+        }
+
+        return (length.u1 | length.u2 | length.u3 | source.u1 | source.u2 | source.u3
+            | destination.u1 | destination.u2 | destination.u3 | ((source.u0 | destination.u0) >> 31)) == 0;
+    }
+
     /// <summary>Copies one complete word into active, initialized memory. Partial reads keep each opcode's own behavior.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool TryCopyWord(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state, bool returnData)
@@ -1544,12 +1559,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         if (stack.Head < 3 || gasLeft < Cost) return false;
 
         ref UInt256 destination = ref Unsafe.As<byte, UInt256>(ref stack.PeekBytesByRefUnchecked());
-        ref UInt256 source = ref Unsafe.Subtract(ref destination, 1);
         ref UInt256 length = ref Unsafe.Subtract(ref destination, 2);
-        ulong high = length.u1 | length.u2 | length.u3 | (length.u0 ^ EvmStack.WordSize)
-            | source.u1 | source.u2 | source.u3
-            | destination.u1 | destination.u2 | destination.u3 | ((source.u0 | destination.u0) >> 32);
-        if (high != 0) return false;
+        if (length.u0 != EvmStack.WordSize) return false;
+
+        ref UInt256 source = ref Unsafe.Subtract(ref destination, 1);
+        if (!CopyOperandsFitInt32(in destination, in source, in length)) return false;
 
         ulong sourceLength = returnData ? (ulong)state.Vm.ReturnDataBuffer.Length : (ulong)stack.CodeLength;
         if (source.u0 + EvmStack.WordSize > sourceLength) return false;
@@ -2247,15 +2261,13 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if (gasLeft < cost) return false;
 
             // A zero length ignores both offsets, even when they do not fit a native word.
-            ulong lengthHigh = length.u1 | length.u2 | length.u3;
-            if ((count | lengthHigh) != 0)
+            bool empty = Vector256.IsHardwareAccelerated ? length.IsZero : (length.u1 | length.u2 | length.u3 | count) == 0;
+            if (!empty)
             {
+                // Array offsets fit in 31 bits, so the end of either range fits in 32.
+                if (!CopyOperandsFitInt32(in destination, in source, in length)) return false;
                 ulong src = source.u0;
                 ulong dst = destination.u0;
-                // Array offsets fit in 31 bits, so the end of either range fits in 32.
-                ulong high = lengthHigh | destination.u1 | destination.u2 | destination.u3
-                    | source.u1 | source.u2 | source.u3 | ((src | dst) >> 31);
-                if (high != 0) return false;
 
                 // Active and initialized memory are both prefixes. Checking the later range covers both.
                 ref byte start = ref memory.GetActiveInitializedRange(0, Math.Max(src, dst) + count);
