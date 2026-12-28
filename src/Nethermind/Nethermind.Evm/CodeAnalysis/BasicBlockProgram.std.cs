@@ -3,6 +3,7 @@
 
 using System;
 using System.Buffers.Binary;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using Nethermind.Core.Collections;
 using Host = Nethermind.Evm.VirtualMachine<Nethermind.Evm.GasPolicy.EthereumGasPolicy>;
@@ -55,22 +56,26 @@ internal sealed class BasicBlockProgram
         // A frame can become hot just before a child call. Visit its resume PC first, then cover future entries too.
         if (start != 0) pending.Add(0);
         pending.Add(start);
-        bool dynamicJump = false;
-        int marker = 0;
+        long[]? dynamicTargets = null;
+        int wordIndex = 0;
+        ulong destinations = 0;
 
         while (entries.Count <= MaxRuns && handlers.Count + MinRunLength < MaxHandlers)
         {
-            if (pending.Count == 0)
+            int pc;
+            if (pending.Count != 0)
+                pc = pending.RemoveLast();
+            else
             {
                 // Spend only the remaining budget on possible destinations of computed jumps.
-                if (!dynamicJump) break;
-                while (marker < code.Length && (code[marker] != (byte)Instruction.JUMPDEST || !codeInfo.ValidateJump(marker)))
-                    marker++;
-                if (marker == code.Length) break;
-                pending.Add(++marker);
+                if (dynamicTargets is null) break;
+                while (destinations == 0 && wordIndex < dynamicTargets.Length)
+                    destinations = (ulong)dynamicTargets[wordIndex++];
+                if (destinations == 0) break;
+                pc = ((wordIndex - 1) << 6) + BitOperations.TrailingZeroCount(destinations) + 1;
+                destinations &= destinations - 1;
             }
 
-            int pc = pending.RemoveLast();
             if ((uint)pc >= (uint)code.Length) continue;
             ref ulong word = ref visited[pc >> 6];
             ulong bit = 1UL << pc;
@@ -104,8 +109,7 @@ internal sealed class BasicBlockProgram
                             pending.Add(taken + 1);
                     }
                 }
-                else dynamicJump = true;
-                if (conditional && !hasRun) pending.Add(pc + 1);
+                else dynamicTargets ??= codeInfo.JumpDestinationBitmap;
             }
 
             if (hasRun)
@@ -151,13 +155,16 @@ internal sealed class BasicBlockProgram
                     }
                     entries.Add(new Entry(run, startOffset));
                 }
+            }
 
-                if (conditional) pending.Add(pc + 1);
-                else if (!jump && pc < code.Length) pending.Add(pc);
+            if (conditional) pending.Add(pc + 1);
+            if (jump) continue;
+            if (hasRun)
+            {
+                if (pc < code.Length) pending.Add(pc);
                 continue;
             }
 
-            if (jump) continue;
             OpcodeBody body = bodies[op];
             if (!body.IsDefined || body.Flow is OpcodeFlow.Terminates or OpcodeFlow.Unrecorded) continue;
             if (body.MayJump || pc + 1 >= code.Length) continue;
