@@ -425,6 +425,8 @@ internal sealed class ColdSloadTestBlockchain : BasicTestBlockchain
             // harnesses time work against a fixed head, so leaving it on would measure the shed path
             // rather than the prefix.
             FrameTxSimulationBudgetPerHeadMs = int.MaxValue,
+            // A timed-out prefix is refused like one that ran to its ceiling, so a slow disk would pass for a full read.
+            FrameTxSimulationTimeoutMs = 0,
             // Without this the declared-budget filter rejects a prefix above its 300,000 default before the
             // simulator ever runs, and the swept ceiling would never be measured.
             FrameTxMaxVerifyGas = _verifyGasCeiling,

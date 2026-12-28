@@ -5,6 +5,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Threading.Tasks;
 using Nethermind.Core;
@@ -30,7 +31,7 @@ namespace Nethermind.Blockchain.Test;
 /// whether its storage reads are re-done each attempt or served from a cache warmed by the first.
 /// <see cref="Storage_reads_repeat_per_production_attempt"/> answers it directly by timing the first
 /// attempts against a never-read slot range and reporting <c>read_bytes</c> per attempt.
-/// <see cref="Production_cost_by_shape"/> then prices a build for every ranked shape on one rig, so the
+/// <see cref="Production_cost_by_shape"/> then prices a build for every ranked shape on one chain, so the
 /// three are comparable without carrying CI absolutes onto other hardware.
 ///
 /// Every ceiling is swept on every <see cref="StorageArm"/>, so one run answers whether the cold cost
@@ -68,12 +69,8 @@ public class FrameTxStorageProducerMeasurement
     /// <summary>Build attempts whose cost the per-attempt ladder reports separately.</summary>
     private const int LadderAttempts = 6;
 
-    /// <summary>Independent ladders, each on a fresh rig over a never-read slot range.</summary>
+    /// <summary>Independent ladders, each over a never-read slot range.</summary>
     private const int LadderRepeats = 20;
-
-    /// <summary>A later attempt within this fraction of the first is charged the same work, so the reads
-    /// were re-done rather than served from a cache the first attempt filled.</summary>
-    private const double ReadsRepeatFloor = 0.90;
 
     private static readonly UInt256 AttackerBalance = 1_000.Ether;
 
@@ -101,6 +98,12 @@ public class FrameTxStorageProducerMeasurement
     /// <summary>Never reset, unlike <see cref="_nextRange"/>: a repeat that rebuilt an earlier repeat's transactions
     /// would find their signers in the process-wide signer cache.</summary>
     private static int s_nextSalt;
+
+    /// <summary>Repeated builds before the first case, so the runtime has optimised the storage read path; without
+    /// it the first case of a process costs several times a later one.</summary>
+    private static readonly TimeSpan ProcessWarmupWindow = TimeSpan.FromSeconds(15);
+
+    private static bool s_processWarmed;
 
     [SetUp]
     public void Setup()
@@ -140,11 +143,12 @@ public class FrameTxStorageProducerMeasurement
     /// across production retries exactly as CPU does. If it collapses to the warm cost, the producer pays
     /// the reads once per transaction and the concern only survives across distinct pending transactions.
     ///
-    /// Each ladder runs on a rig built for it, so a fall from attempt one to attempt two could also be the
-    /// processing scope's own cold start rather than storage. Two controls separate them: a
+    /// Every attempt runs on its own rig, as every build opens its own processing scope: a shared scope would serve
+    /// the later attempts from its own dictionary and hide what the database charges them. Two controls run beside it: a
     /// <c>reused</c> ladder, whose slot range a throwaway rig already read, and a <c>keccak-wide</c> ladder,
     /// which touches no storage at all. Only a fall that appears in <c>fresh</c> and in neither control is
-    /// the storage read. The database's clean pages are dropped before the first attempt of each <c>fresh</c>
+    /// the storage read, and <c>read_bytes_total</c> says whether the device served it. <c>later_over_first</c> compares
+    /// latency only. The database's clean pages are dropped before the first attempt of each <c>fresh</c>
     /// ladder, so that attempt pays the device wherever the arm's own caches do not hold the slots.
     /// </remarks>
     [TestCaseSource(nameof(ArmCeilingCases))]
@@ -154,7 +158,7 @@ public class FrameTxStorageProducerMeasurement
         SkipUnlessSingleCore();
 
         Prepare(arm, ceiling);
-        await BuildChain(Warmup + 3 * LadderRepeats + 2);
+        await BuildChain(Warmup + 3 * LadderRepeats + 3);
 
         // The ladder's first attempt is the one under test, so the JIT must already be warm when it runs.
         using (ProducerRig warmRig = RigOver(DistinctRanges(Warmup))) warmRig.RunFor(TimeSpanOfBuilds(Warmup));
@@ -175,6 +179,7 @@ public class FrameTxStorageProducerMeasurement
         for (int repeat = 0; repeat < LadderRepeats; repeat++)
         {
             Transaction[] txs = Transactions(shape, 1);
+            int failingExecutions = 0;
 
             if (reused)
             {
@@ -183,22 +188,23 @@ public class FrameTxStorageProducerMeasurement
                 primer.ProduceOnce();
             }
 
-            using ProducerRig rig = RigOver(txs);
-            if (!reused)
-            {
-                StorageResidency.SyncAll();
-                StorageResidency.DropPageCache(_dbDirectory.Path);
-            }
-
             for (int attempt = 0; attempt < LadderAttempts; attempt++)
             {
+                using ProducerRig rig = RigOver(txs);
+                if (!reused && attempt == 0)
+                {
+                    StorageResidency.SyncAll();
+                    StorageResidency.DropPageCache(_dbDirectory.Path);
+                }
+
                 long readBefore = StorageResidency.ProcessReadBytes();
                 byAttempt[attempt].Add(rig.ProduceOnce());
                 readBytesByAttempt[attempt] += StorageResidency.ProcessReadBytes() - readBefore;
+                failingExecutions += rig.FailingExecutions;
             }
 
-            Assert.That(rig.FailingExecutions, Is.EqualTo(LadderAttempts),
-                $"{shape}/{range} repeat {repeat} ran {rig.FailingExecutions} executions for {LadderAttempts} "
+            Assert.That(failingExecutions, Is.EqualTo(LadderAttempts),
+                $"{shape}/{range} repeat {repeat} ran {failingExecutions} executions for {LadderAttempts} "
                 + "build attempts, so the producer was not re-executing the frame transaction on every "
                 + "attempt; every ratio_to_first_attempt below would then read as a cache hit rather than "
                 + "as the absent work it is");
@@ -224,7 +230,6 @@ public class FrameTxStorageProducerMeasurement
              + $"storage_backend={_chain.StorageBackend} ceiling={_ceiling} cold_sloads={ColdSloadsFor(shape)} first_attempt_p50_us={firstAttempt:F1} "
              + $"later_attempt_p50_us={secondAttempt:F1} "
              + $"later_over_first={secondAttempt / firstAttempt:F3} "
-             + $"work_repeats_per_attempt={(secondAttempt >= firstAttempt * ReadsRepeatFloor ? "yes" : "no")} "
              + $"{_chain.DbFileFields} {_chain.TrieCacheFields} {RowEnvironment}");
 
         if (!reused && shape == "sload-cold")
@@ -240,13 +245,13 @@ public class FrameTxStorageProducerMeasurement
     private string RowEnvironment => $"{_chain.ResolvedConfigFields} {CpuFields}";
 
     /// <summary>
-    /// Prices one production attempt for every ranked shape on one rig, so the storage shape can be placed
+    /// Prices one production attempt for every ranked shape on one chain, so the storage shape can be placed
     /// against keccak-wide and signature stuffing without carrying CI absolutes onto other hardware.
     /// </summary>
     /// <remarks>
     /// The signature shape is always <c>distinct</c>: a re-executed transaction would find its signers in the
-    /// process-wide signer cache. The <c>sload-cold</c> shape appears three times. <c>fixed</c> re-executes one transaction, which is
-    /// what a producer retrying a single pending transaction does. <c>distinct</c> gives every attempt its
+    /// process-wide signer cache. The <c>sload-cold</c> shape appears three times. <c>fixed</c> re-executes one transaction, each time
+    /// on its own rig, which is what a producer retrying a single pending transaction in every build does. <c>distinct</c> gives every attempt its
     /// own never-read range, which is what a producer walking a pool full of attacker transactions does.
     /// <c>distinct-fadvise</c> is the same with the database's clean pages dropped before each attempt, and
     /// is the rung the cold-over-warm ratio rests on. Whether it is colder than <c>distinct</c> at all
@@ -272,7 +277,7 @@ public class FrameTxStorageProducerMeasurement
         for (int repeat = 1; repeat <= repeats; repeat++)
         {
             Prepare(arm, ceiling);
-            await BuildChain(3 * (Warmup + Samples) + Warmup + 2);
+            await BuildChain(3 * (Warmup + Samples) + Warmup + 3);
 
             keccak.Add(MeasureShape("keccak-wide", "fixed", dropPageCache: false, repeat).UsPerKgas);
             signature.Add(MeasureShape("signature-stuffed", "distinct", dropPageCache: false, repeat).UsPerKgas);
@@ -327,7 +332,7 @@ public class FrameTxStorageProducerMeasurement
 
         Transaction[] samples = Transactions(shape, sampleRanges);
         ulong declaredGas = FrameTxValidation.ValidationWorkGas(samples[0]);
-        using ProducerRig rig = RigOver(samples);
+        using ProducerRig sharedRig = RigOver(samples);
 
         if (dropPageCache)
         {
@@ -341,6 +346,7 @@ public class FrameTxStorageProducerMeasurement
         long readBytes = 0;
         int fadvisedFiles = 0;
         int fadvisedFilesTotal = 0;
+        int failingExecutions = 0;
         List<double> micros = [];
         for (int i = 0; i < Samples; i++)
         {
@@ -350,13 +356,16 @@ public class FrameTxStorageProducerMeasurement
                 fadvisedFilesTotal += fadvisedFiles;
             }
 
+            using ProducerRig? retryRig = distinct ? null : RigOver(samples);
             long readBefore = StorageResidency.ProcessReadBytes();
-            micros.Add(rig.ProduceOnce());
+            micros.Add((retryRig ?? sharedRig).ProduceOnce());
             readBytes += StorageResidency.ProcessReadBytes() - readBefore;
+            failingExecutions += retryRig?.FailingExecutions ?? 0;
         }
 
-        Assert.That(rig.FailingExecutions, Is.EqualTo(Samples),
-            $"{shape}/{rotation} ran {rig.FailingExecutions} executions for {Samples} build attempts, so the "
+        failingExecutions += sharedRig.FailingExecutions;
+        Assert.That(failingExecutions, Is.EqualTo(Samples),
+            $"{shape}/{rotation} ran {failingExecutions} executions for {Samples} build attempts, so the "
             + "producer was not re-executing the frame transaction on every attempt and these rows would "
             + "describe an ordinary block");
 
@@ -403,6 +412,21 @@ public class FrameTxStorageProducerMeasurement
         _chain = await ColdSloadStorageFixture.BuildChain(
             _dbDirectory.Path, _ceiling, _arm, SloadAttacker, AttackerBalance, (rangesNeeded + 1) * _saltStride,
             [(KeccakAttacker, "keccak-wide"), (SignatureAttacker, "banned-opcode")]);
+        WarmProcessOnce();
+    }
+
+    private void WarmProcessOnce()
+    {
+        if (s_processWarmed) return;
+
+        Transaction[] txs = DistinctRanges(1);
+        long start = Stopwatch.GetTimestamp();
+        while (Stopwatch.GetElapsedTime(start) < ProcessWarmupWindow)
+        {
+            using ProducerRig rig = RigOver(txs);
+            rig.ProduceOnce();
+        }
+        s_processWarmed = true;
     }
 
     private ProducerRig RigOver(IReadOnlyList<Transaction> txs) =>

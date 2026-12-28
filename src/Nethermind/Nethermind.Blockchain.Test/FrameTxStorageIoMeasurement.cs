@@ -251,6 +251,7 @@ public class FrameTxStorageIoMeasurement
         long readBytes = 0;
         int fadvisedFiles = 0;
         int fadvisedFilesTotal = 0;
+        long timedOutBefore = Nethermind.TxPool.Metrics.FrameTxSimulationsTimedOut;
         List<double> submitMicros = [];
         for (int i = 0; i < Samples; i++, salt++)
         {
@@ -272,6 +273,9 @@ public class FrameTxStorageIoMeasurement
                 Assert.Fail($"{rung} sample {i} was not rejected by the simulation stage: {result}");
             }
         }
+
+        Assert.That(Nethermind.TxPool.Metrics.FrameTxSimulationsTimedOut, Is.EqualTo(timedOutBefore),
+            $"{rung} samples were cut short by the simulation timeout, so their rows would claim reads that never ran");
 
         _nextSalt = salt;
         submitMicros.Sort();

@@ -121,6 +121,12 @@ public partial class FrameTxFloodMeasurement
     /// <summary>The proof chains the flood rotates through; empty for shapes without proofs.</summary>
     private TxFrame[][] _proofChains = [];
 
+    private int _firstVictimChain;
+
+    /// <summary>Never reset, because the signer cache is process-wide: a case that rebuilt an earlier case's proof
+    /// chains could find their signers still cached.</summary>
+    private static int s_nextProofChain;
+
     private ulong _frameExecutionGasLimit;
 
     private FloodTestBlockchain _chain = null!;
@@ -227,14 +233,22 @@ public partial class FrameTxFloodMeasurement
 
     [Test]
     [Category(CostSuite)]
-    public async Task Consecutive_floods_never_repeat_a_proof_chain()
+    public async Task Consecutive_floods_never_repeat_a_proof_chain([Values] bool inSeparateCases)
     {
         await BuildChain("signature-stuffed", 100_000, configuredBudget: 100_000);
         int submitted = 0;
         HashSet<string> chains = [];
+        HashSet<string> victims = VictimChains();
 
         for (int flood = 0; flood < 2; flood++)
         {
+            if (flood > 0 && inSeparateCases)
+            {
+                _chain.Dispose();
+                await BuildChain("signature-stuffed", 100_000, configuredBudget: 100_000);
+                victims.UnionWith(VictimChains());
+            }
+
             MeasureUnderFloodGeneric(
                 offeredRate: 1_000,
                 warmup: static () => { },
@@ -242,7 +256,7 @@ public partial class FrameTxFloodMeasurement
                 submit: tx =>
                 {
                     submitted++;
-                    chains.Add(Convert.ToHexString(tx.Frames![0].Data.Span));
+                    chains.Add(ChainOf(tx));
                     return AcceptTxResult.FrameSimulationFailed;
                 },
                 window: TimeSpan.FromMilliseconds(300));
@@ -253,7 +267,11 @@ public partial class FrameTxFloodMeasurement
             Assert.That(submitted, Is.InRange(2, _proofChains.Length), "the floods must neither be empty nor use up the rotation");
             Assert.That(chains, Has.Count.EqualTo(submitted),
                 "a flood reused signatures an earlier one had just put in the signer cache, so it would time lookups instead of recoveries");
+            Assert.That(chains.Overlaps(victims), Is.False, "the flood and a producer's victims share signatures, so each would warm the signer cache for the other");
         }
+
+        static string ChainOf(Transaction tx) => Convert.ToHexString(tx.Frames![0].Data.Span);
+        HashSet<string> VictimChains() => [.. VictimTxs(100_000, "signature-stuffed").Select(ChainOf)];
     }
 
     /// <summary>Open-loop submitter that owns its thread and its cancellation.</summary>
@@ -620,13 +638,12 @@ public partial class FrameTxFloodMeasurement
     /// <remarks>Block production does not set <c>ExecutionOptions.FrameProofsPreVerified</c>, so a proof is re-checked
     /// on every attempt unless the signer cache holds it. A stuffed victim rotates chains the flood never uses, so every pass recovers its signatures: the worst
     /// case, a builder whose signer cache the flood has already evicted.</remarks>
-    private static Transaction[] VictimTxs(ulong ceiling, string shape)
+    private Transaction[] VictimTxs(ulong ceiling, string shape)
     {
         if (shape != "signature-stuffed") return [FrameTxPrefixShapes.FrameTx(Attacker, shape, ceiling, slotBase: 0, uniqueSalt: 0)];
 
-        int chains = FrameTxPrefixShapes.StuffedChainCount(ceiling);
-        Transaction[] txs = new Transaction[chains];
-        for (int i = 0; i < chains; i++) txs[i] = FrameTxPrefixShapes.FrameTx(Attacker, shape, ceiling, slotBase: 0, uniqueSalt: chains + i);
+        Transaction[] txs = new Transaction[FrameTxPrefixShapes.StuffedChainCount(ceiling)];
+        for (int i = 0; i < txs.Length; i++) txs[i] = FrameTxPrefixShapes.FrameTx(Attacker, shape, ceiling, slotBase: 0, uniqueSalt: _firstVictimChain + i);
         return txs;
     }
 
@@ -646,8 +663,11 @@ public partial class FrameTxFloodMeasurement
         {
             _frameCalldataPrefix = [];
             _proofChains = new TxFrame[FrameTxPrefixShapes.StuffedChainCount(ceiling)][];
+            int firstChain = s_nextProofChain;
+            _firstVictimChain = firstChain + _proofChains.Length;
+            s_nextProofChain = _firstVictimChain + _proofChains.Length;
             for (int i = 0; i < _proofChains.Length; i++)
-                _proofChains[i] = FrameTxTestFrames.RecoveredSecp256k1Proofs(FrameTxPrefixShapes.StuffedSignatureCount(ceiling), i);
+                _proofChains[i] = FrameTxTestFrames.RecoveredSecp256k1Proofs(FrameTxPrefixShapes.StuffedSignatureCount(ceiling), firstChain + i);
             _frameExecutionGasLimit = FrameTxPrefixShapes.MinimalFrameGas;
             return FrameTxPrefixShapes.Code("banned-opcode");
         }
