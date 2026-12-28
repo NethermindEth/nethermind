@@ -77,6 +77,23 @@ internal sealed class PendingInboundSlots(int ordinaryLimit, int sourceLimit)
         }
     }
 
+    /// <summary>Returns a slot unless <paramref name="released"/> says it was returned already, and sets it.</summary>
+    /// <remarks>
+    /// The flag changes under the same lock as the counts, so once this returns the slot is free, even if a concurrent
+    /// call returned it.
+    /// </remarks>
+    /// <returns><see langword="true"/> if this call returned the slot.</returns>
+    public bool TryRelease(Source source, bool privileged, ref bool released)
+    {
+        lock (_lock)
+        {
+            if (released) return false;
+            released = true;
+            Release(source, privileged);
+            return true;
+        }
+    }
+
     private static void Decrement(Dictionary<NodeFilter.IpSubnetKey, int> counts, NodeFilter.IpSubnetKey key)
     {
         int count = counts[key];
@@ -92,7 +109,7 @@ internal sealed class PendingInboundAdmission
     private readonly Session _session;
     private readonly bool _privileged;
     private readonly PendingInboundSlots.Source _source;
-    private int _released;
+    private bool _released;
 
     internal Task ConnectionClosed { get; }
 
@@ -113,9 +130,8 @@ internal sealed class PendingInboundAdmission
 
     public void Release()
     {
-        if (Interlocked.Exchange(ref _released, 1) != 0) return;
+        if (!_slots.TryRelease(_source, _privileged, ref _released)) return;
         _session.Authenticated -= OnAuthenticated;
         _session.Disconnected -= OnDisconnected;
-        _slots.Release(_source, _privileged);
     }
 }

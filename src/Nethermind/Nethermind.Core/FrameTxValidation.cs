@@ -4,6 +4,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Threading;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Int256;
@@ -497,6 +498,7 @@ public static class FrameTxValidation
     /// <summary>Whether a frame transaction starts with a public-mempool validation prefix recognized by EIP-8141.</summary>
     public static bool HasRecognizedValidationPrefix(Transaction transaction) =>
         transaction.Frames is { Length: > 0 } frames
+        && !(ApprovalSearchStart(frames) > ProtocolVerifierFrameCount(frames) && transaction.Nonce != 0)
         && RecognizedPrefixLength(frames, transaction.SenderAddress) is not null;
 
     /// <summary>
@@ -506,13 +508,14 @@ public static class FrameTxValidation
     private static int? RecognizedPrefixLength(TxFrame[] frames, Address? sender)
     {
         int next = ApprovalSearchStart(frames);
-
+        int deployIndex = ProtocolVerifierFrameCount(frames);
         if (next < frames.Length && IsSelfVerifyFrame(frames[next], sender))
         {
-            return next + 1;
+            return next == deployIndex || CreatesSender(frames[deployIndex], sender) ? next + 1 : null;
         }
 
-        if (next + 1 < frames.Length
+        if (next == deployIndex
+            && next + 1 < frames.Length
             && IsOnlyVerifyFrame(frames[next], sender)
             && IsPayFrame(frames[next + 1]))
         {
@@ -547,6 +550,23 @@ public static class FrameTxValidation
     /// approval scope, so it can never approve a payer.</summary>
     public static bool IsDeployFrame(TxFrame frame) =>
         frame.Mode == FrameMode.Default && frame.Flags == FrameFlags.None;
+
+    private static bool CreatesSender(TxFrame frame, Address? sender)
+    {
+        if (sender is null || frame.Target != Eip8141Constants.Eip7997FactoryAddress || frame.Data.Length < Hash256.Size)
+        {
+            return false;
+        }
+
+        ReadOnlySpan<byte> data = frame.Data.Span;
+        Span<byte> preimage = stackalloc byte[1 + Address.Size + Hash256.Size + Hash256.Size];
+        preimage[0] = 0xff;
+        Eip8141Constants.Eip7997FactoryAddress.Bytes.CopyTo(preimage[1..]);
+        data[..Hash256.Size].CopyTo(preimage[(1 + Address.Size)..]);
+        ValueKeccak.Compute(data[Hash256.Size..]).BytesAsSpan.CopyTo(preimage[(1 + Address.Size + Hash256.Size)..]);
+        ValueHash256 created = ValueKeccak.Compute(preimage);
+        return created.Bytes[(Hash256.Size - Address.Size)..].SequenceEqual(sender.Bytes);
+    }
 
     /// <summary>True if <paramref name="frame"/> is a self-relay VERIFY frame approving both execution and payment for <paramref name="sender"/>.</summary>
     public static bool IsSelfVerifyFrame(TxFrame frame, Address? sender) =>

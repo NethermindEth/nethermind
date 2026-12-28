@@ -24,20 +24,22 @@ namespace Nethermind.BeaconChain.ValidatorClient;
 /// <remarks>
 /// The request carries the object, its <c>fork_info</c> and the signing root computed here, which the signer checks against its own.
 /// A slashing-protection refusal (412) or an unknown key (404) is a refused <see cref="ValidatorSignerException"/>; any other
-/// failure, including a request still running at its deadline, is not. An attestation is due at <see cref="SigningDueBps"/> of its slot,
-/// a selection proof at the aggregation deadline of the slot it is asked for in, as the slot loop waits on it, and an aggregate by the
-/// end of its slot.
+/// failure, including a request still running at its deadline, is not. An attestation or a sync committee message is due at
+/// <see cref="SigningDueBps"/> of its slot, a selection proof at the aggregation deadline of the slot it is asked for in, as the slot loop
+/// waits on it, a sync committee selection proof at the contribution deadline of its slot, as the contributions wait on it, and an
+/// aggregate or a contribution by the end of its slot.
 /// </remarks>
 public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainSpec spec, SlotClock slotClock) : IValidatorSigner, IDisposable
 {
     /// <summary>
-    /// How far into the attestation's slot a signing request may run: halfway, so the node verifies and publishes what was signed
-    /// by then before aggregators collect at two thirds of the slot (phase0/validator.md).
+    /// How far into the slot of an attestation or a sync committee message a signing request may run: halfway, so the node verifies and
+    /// publishes what was signed by then before aggregators collect at two thirds of the slot (phase0/validator.md, altair/validator.md).
     /// </summary>
     private const ulong SigningDueBps = 5_000;
 
     private readonly long _signingDueMilliseconds = (long)spec.GetSlotComponentMilliseconds(SigningDueBps);
     private readonly long _aggregateDueMilliseconds = (long)spec.GetSlotComponentMilliseconds(GloasTiming.AggregateDueBps);
+    private readonly long _contributionDueMilliseconds = (long)spec.GetSlotComponentMilliseconds(GloasTiming.ContributionDueBps);
     private readonly string _signUrl = SignUrl(config.RemoteSignerUrl);
     private readonly string _genesisValidatorsRoot = spec.GenesisValidatorsRoot.ToString();
 
@@ -72,6 +74,34 @@ public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainS
             with
         { AggregateAndProof = new VersionedDto(spec.ForkAtEpoch(epoch).Name.ToUpperInvariant(), data) },
             $"the aggregate of {publicKey} for slot {aggregate.Data.Slot}", slotClock.SlotStartMilliseconds(aggregate.Data.Slot + 1), cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public ValueTask<BlsSignature> SignSyncCommitteeMessage(BlsPublicKey publicKey, ulong slot, Hash256 beaconBlockRoot, CancellationToken cancellationToken) =>
+        Sign(publicKey, Request("SYNC_COMMITTEE_MESSAGE", DomainType.SyncCommittee, spec.GetEpoch(slot), beaconBlockRoot)
+            with
+        { SyncCommitteeMessage = new SyncCommitteeMessageDto(beaconBlockRoot.ToString(), slot.ToString()) },
+            $"the sync committee message of {publicKey} for slot {slot}", slotClock.SlotStartMilliseconds(slot) + _signingDueMilliseconds, cancellationToken);
+
+    /// <inheritdoc/>
+    public ValueTask<BlsSignature> SignSyncCommitteeSelectionProof(BlsPublicKey publicKey, ulong slot, ulong subcommitteeIndex, CancellationToken cancellationToken) =>
+        Sign(publicKey, Request("SYNC_COMMITTEE_SELECTION_PROOF", DomainType.SyncCommitteeSelectionProof, spec.GetEpoch(slot),
+                SszRoots.HashTreeRoot(new SyncAggregatorSelectionData { Slot = slot, SubcommitteeIndex = subcommitteeIndex }))
+            with
+        { SyncAggregatorSelectionData = new SyncAggregatorSelectionDataDto(slot.ToString(), subcommitteeIndex.ToString()) },
+            $"the sync committee selection proof of {publicKey} for slot {slot} and subcommittee {subcommitteeIndex}", slotClock.SlotStartMilliseconds(slot) + _contributionDueMilliseconds, cancellationToken);
+
+    /// <inheritdoc/>
+    public ValueTask<BlsSignature> SignContributionAndProof(BlsPublicKey publicKey, ContributionAndProof contributionAndProof, CancellationToken cancellationToken)
+    {
+        SyncCommitteeContribution contribution = contributionAndProof.Contribution!;
+        ContributionAndProofDto data = new(contributionAndProof.AggregatorIndex.ToString(), contributionAndProof.SelectionProof.ToString(),
+            new SyncCommitteeContributionDto(contribution.Slot.ToString(), contribution.BeaconBlockRoot!.ToString(), contribution.SubcommitteeIndex.ToString(),
+                HexConvert.BitVectorToHex(contribution.AggregationBits!), contribution.Signature.ToString()));
+        return Sign(publicKey, Request("SYNC_COMMITTEE_CONTRIBUTION_AND_PROOF", DomainType.ContributionAndProof, spec.GetEpoch(contribution.Slot), SszRoots.HashTreeRoot(contributionAndProof))
+            with
+        { ContributionAndProof = data },
+            $"the contribution of {publicKey} for slot {contribution.Slot} and subcommittee {contribution.SubcommitteeIndex}", slotClock.SlotStartMilliseconds(contribution.Slot + 1), cancellationToken);
     }
 
     public void Dispose() => Http.Dispose();
@@ -145,6 +175,15 @@ public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainS
 
         [JsonPropertyName("aggregate_and_proof"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public VersionedDto? AggregateAndProof { get; init; }
+
+        [JsonPropertyName("sync_committee_message"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public SyncCommitteeMessageDto? SyncCommitteeMessage { get; init; }
+
+        [JsonPropertyName("sync_aggregator_selection_data"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public SyncAggregatorSelectionDataDto? SyncAggregatorSelectionData { get; init; }
+
+        [JsonPropertyName("contribution_and_proof"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public ContributionAndProofDto? ContributionAndProof { get; init; }
     }
 
     private sealed record ForkInfoDto(
@@ -183,6 +222,26 @@ public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainS
         [property: JsonPropertyName("data")] AttestationDataDto Data,
         [property: JsonPropertyName("signature")] string Signature,
         [property: JsonPropertyName("committee_bits")] string CommitteeBits);
+
+    private sealed record SyncCommitteeMessageDto(
+        [property: JsonPropertyName("beacon_block_root")] string BeaconBlockRoot,
+        [property: JsonPropertyName("slot")] string Slot);
+
+    private sealed record SyncAggregatorSelectionDataDto(
+        [property: JsonPropertyName("slot")] string Slot,
+        [property: JsonPropertyName("subcommittee_index")] string SubcommitteeIndex);
+
+    private sealed record ContributionAndProofDto(
+        [property: JsonPropertyName("aggregator_index")] string AggregatorIndex,
+        [property: JsonPropertyName("selection_proof")] string SelectionProof,
+        [property: JsonPropertyName("contribution")] SyncCommitteeContributionDto Contribution);
+
+    private sealed record SyncCommitteeContributionDto(
+        [property: JsonPropertyName("slot")] string Slot,
+        [property: JsonPropertyName("beacon_block_root")] string BeaconBlockRoot,
+        [property: JsonPropertyName("subcommittee_index")] string SubcommitteeIndex,
+        [property: JsonPropertyName("aggregation_bits")] string AggregationBits,
+        [property: JsonPropertyName("signature")] string Signature);
 
     private sealed record SigningResponse([property: JsonPropertyName("signature")] string? Signature);
 }

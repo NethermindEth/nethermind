@@ -90,14 +90,14 @@ public class PersistenceManager(
 
     public StateId GetCurrentPersistedStateId()
     {
-        StateId current = CurrentPersistedStateId;
-        if (current == StateId.PreGenesis)
-        {
-            using IPersistence.IPersistenceReader reader = persistence.CreateReader();
-            current = reader.CurrentState;
-            CurrentPersistedStateId = current;
-        }
-        return current;
+        StrongBox<StateId> cached = Volatile.Read(ref _currentPersistedState);
+        if (cached.Value != StateId.PreGenesis) return cached.Value;
+
+        using IPersistence.IPersistenceReader reader = persistence.CreateReader();
+        StrongBox<StateId> loaded = new(reader.CurrentState);
+        // Only fills an empty value: a persist that finished during the read has already set a newer state.
+        StrongBox<StateId> found = Interlocked.CompareExchange(ref _currentPersistedState, loaded, cached);
+        return ReferenceEquals(found, cached) ? loaded.Value : found.Value;
     }
 
     /// <summary>
@@ -484,6 +484,8 @@ public class PersistenceManager(
                 }
             }
 
+            if (allStateIds.Count > 0) FlushBlockDataBefore(compacted.To);
+
             using (ParallelUnbalancedWork.BeginWorkerScope(Environment.ProcessorCount))
             {
                 ParallelUnbalancedWork.For(
@@ -531,6 +533,7 @@ public class PersistenceManager(
     {
         try
         {
+            FlushBlockDataBefore(baseSnap.To);
             long sw = Stopwatch.GetTimestamp();
             loader.ConvertAndRegister(baseSnap);
             Metrics.PersistedSnapshotConvertTime.Observe(Stopwatch.GetTimestamp() - sw);

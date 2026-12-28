@@ -96,6 +96,8 @@ namespace Nethermind.TxPool
         private readonly ConcurrentDictionary<AddressAsKey, ValueHash256> _senderBaselines = new();
         private readonly ConcurrentDictionary<AddressAsKey, ValueHash256> _paymasterBaselines = new();
         private readonly FrameTxDependencyIndex _frameDependencies = new();
+        /// <summary>The spec of the last head whose frame transaction revalidation finished.</summary>
+        private IReleaseSpec? _frameVerdictSpec;
         private readonly HashSet<ValueHash256> _frameTxsToRevalidate = [];
         // Consecutive heads each deferred transaction has been carried across. Written only under the head write
         // lock, and swapped rather than copied at each head, so one that stops being re-deferred drops out itself.
@@ -569,7 +571,7 @@ namespace Nethermind.TxPool
                 Transaction tx = mempoolTx.Transaction;
                 bool keyed = KeyedNonceManager.UsesKeyedNonce(tx);
                 if (!keyed && accountNonceBlocked) continue;
-                if (tx.CanPayBaseFee(baseFee, spec) && IsNonceReady(tx, accountNonce, state)) return true;
+                if (mempoolTx.CanPayBaseFee(baseFee, spec) && IsNonceReady(tx, accountNonce, state)) return true;
 
                 // An entry under the account nonce is stale rather than blocking: it awaits a head change the
                 // pool has not processed yet, and the next entry may sit exactly at the nonce.
@@ -598,7 +600,7 @@ namespace Nethermind.TxPool
                 if (bucket.Length == 1)
                 {
                     Transaction tx = bucket[0].Transaction;
-                    if (tx.CanPayBaseFee(baseFee, spec) && (KeyedNonceManager.UsesKeyedNonce(tx)
+                    if (bucket[0].CanPayBaseFee(baseFee, spec) && (KeyedNonceManager.UsesKeyedNonce(tx)
                             ? IsKeyedNonceCurrent(tx, state)
                             : tx.Nonce == accounts.GetNonce(sender)))
                     {
@@ -756,6 +758,11 @@ namespace Nethermind.TxPool
         /// whose code can change under EIP-8298 by delegating, an account EIP-8151 ecRecover returned, or the EIP-7702
         /// delegate of a paymaster, which admission records and this indexes; a record restored without simulation
         /// carries none.
+        /// A sender's delegate and these recorded accounts matter only through their code: the prefix may read no storage
+        /// but the sender's and no balance. They are indexed with the code hash the last verdict used, and a head
+        /// that leaves it in place does not trigger revalidation. A sponsor without code is indexed the same way: it approves by
+        /// the default code, which reads nothing of it but its balance, and that is compared with what it holds reserved.
+        /// Prefixes that may spend width or observe precompile liveness still revalidate on every dependency touch.
         /// A persistent blob pool holds a frameless light record, which is indexed all the same: the set is
         /// addresses that record carries, and <see cref="RevalidateFrameTransactions"/> reloads the prefix
         /// from blob storage. Skipping it would exempt every blob-carrying frame transaction from revalidation.
@@ -764,33 +771,38 @@ namespace Nethermind.TxPool
         /// <param name="onlyIfTracked">Set by revalidation, which re-indexes a transaction the pool already holds
         /// rather than admitting one, so an eviction that landed meanwhile is not undone.</param>
         /// <param name="resolveDelegation">False only where head state is known to be unavailable.</param>
-        private void IndexFrameTxDependencies(MempoolTransaction tx, Address? resolvedPayer = null, bool onlyIfTracked = false, bool resolveDelegation = true)
+        /// <param name="codeJudged">False when the last simulation reached no verdict, so any change of a dependency triggers the next.</param>
+        private void IndexFrameTxDependencies(MempoolTransaction tx, Address? resolvedPayer = null, bool onlyIfTracked = false, bool resolveDelegation = true, bool codeJudged = true)
         {
             if (!tx.SupportsFrames) return;
 
+            FrameTxSimulationMetadata? metadata = tx.SimulationMetadata;
             Address? payer = tx.PayerAddress ?? resolvedPayer;
             bool hasDistinctPayer = payer is not null && payer != tx.SenderAddress;
             Address? paymaster = PendingPaymasterCache.KeyFor(tx.Transaction);
             bool hasDistinctPaymaster = paymaster is not null && paymaster != tx.SenderAddress && paymaster != payer;
+            bool widthMayBeCharged = _txPoolConfig.FrameTxWidthEnabled
+                && (KeyedNonceManager.UsesKeyedNonce(tx.Transaction) || (paymaster is not null && metadata?.PayerIsCodelessSponsor != true));
+            bool compareCode = codeJudged && !widthMayBeCharged && metadata?.ReadsPrecompileCodeHash != true;
             // A delegated sender runs the delegate's code, so that account is a dependency too; the sender's
             // own code hash only pins the designation.
-            Address? delegated = resolveDelegation ? DelegationTargetOf(tx.SenderAddress!) : null;
             bool readsKeystore = resolveDelegation
                 && (UsesKeystore(tx.SenderAddress!)
                     || (hasDistinctPayer && UsesKeystore(payer!))
                     || (hasDistinctPaymaster && UsesKeystore(paymaster!)));
+            Address? delegated = metadata?.SenderDelegate?.Account ?? (resolveDelegation ? DelegationTargetOf(tx.SenderAddress!) : null);
             FrameTxCodeDependency[] codeDependencies = _codeDependencies.Get(tx.Hash!.ValueHash256);
-            AddressAsKey[] accounts = new AddressAsKey[1 + (hasDistinctPayer ? 1 : 0) + (hasDistinctPaymaster ? 1 : 0) + (delegated is not null ? 1 : 0) + (readsKeystore ? 1 : 0) + codeDependencies.Length];
+            FrameTxDependency[] dependencies = new FrameTxDependency[1 + (hasDistinctPayer ? 1 : 0) + (hasDistinctPaymaster ? 1 : 0) + (delegated is not null ? 1 : 0) + (readsKeystore ? 1 : 0) + codeDependencies.Length];
             int next = 0;
-            accounts[next++] = tx.SenderAddress!;
-            if (hasDistinctPayer) accounts[next++] = payer!;
-            if (hasDistinctPaymaster) accounts[next++] = paymaster!;
-            if (delegated is not null) accounts[next++] = delegated;
-            if (readsKeystore) accounts[next++] = Eip8141Constants.KeystoreAddress;
-            foreach (FrameTxCodeDependency dependency in codeDependencies) accounts[next++] = dependency.Account;
+            dependencies[next++] = new(tx.SenderAddress!);
+            if (hasDistinctPayer) dependencies[next++] = new(payer!, compareCode && tx.PayerAddress is not null && metadata?.PayerIsCodelessSponsor == true ? ValueKeccak.OfAnEmptyString : null);
+            if (hasDistinctPaymaster) dependencies[next++] = new(paymaster!);
+            if (delegated is not null) dependencies[next++] = new(delegated, compareCode ? metadata?.SenderDelegate?.CodeHash : null);
+            if (readsKeystore) dependencies[next++] = new(Eip8141Constants.KeystoreAddress);
+            foreach (FrameTxCodeDependency dependency in codeDependencies) dependencies[next++] = new(dependency.Account, compareCode ? dependency.CodeHash : null);
 
-            if (onlyIfTracked) _frameDependencies.Update(tx.Hash!.ValueHash256, accounts);
-            else _frameDependencies.Set(tx.Hash!.ValueHash256, accounts);
+            if (onlyIfTracked) _frameDependencies.Update(tx.Hash!.ValueHash256, dependencies);
+            else _frameDependencies.Set(tx.Hash!.ValueHash256, dependencies);
         }
 
         private static bool HasExpiryDeadline(Transaction tx) => tx.SupportsFrames && FrameTxValidation.TryGetExpiryDeadline(tx, out _);
@@ -1056,7 +1068,8 @@ namespace Nethermind.TxPool
 
                             // Collected before the change list is disposed; consumed after included and expired
                             // transactions have left the pool.
-                            CollectFrameTxsToRevalidate(changeListIsComplete ? accountChanges : null);
+                            IReleaseSpec headSpec = _specProvider.GetSpec(args.Block.Header);
+                            CollectFrameTxsToRevalidate(changeListIsComplete && ReferenceEquals(_frameVerdictSpec, headSpec) ? accountChanges : null);
                             DisposeBlockAccountChanges(args.Block);
 
                             _lastBlockNumber = args.Block.Number;
@@ -1067,9 +1080,10 @@ namespace Nethermind.TxPool
                             ReAddRewoundTransactions(rewound);
                             RemoveProcessedTransactions(args.Block);
                             _reorganisedBlobTxs.Clear();
-                            RemoveExpiredFrameTransactions(args.Block);
+                            RemoveExpiredFrameTransactions(args.Block, headSpec);
                             EvictUnreferenceableRecentRootTransactions(unreferenceable);
-                            RevalidateFrameTransactions(args.Block);
+                            RevalidateFrameTransactions(headSpec);
+                            _frameVerdictSpec = headSpec;
 
                             if (!_headInfo.IsSyncing || _acceptTxWhenNotSynced || reorganised)
                             {
@@ -1085,7 +1099,7 @@ namespace Nethermind.TxPool
 
                             // After the bucket update, which drops what the new head invalidated: shedding answers
                             // capacity pressure, so it must read the pressure that actually remains.
-                            ShedNearlyExpiredFrameTransactions(args.Block);
+                            ShedNearlyExpiredFrameTransactions(args.Block, headSpec);
                             AssertFrameTxBookkeeping();
                         }
                         finally
@@ -1415,10 +1429,9 @@ namespace Nethermind.TxPool
         /// <summary>Drops pending EIP-8141 frame transactions whose expiry deadline has passed as of the new head.</summary>
         /// <remarks>The predeploy reverts only once <c>block.timestamp &gt; deadline</c>, so the comparison is strict here too.</remarks>
         // EIP8141-GAP: linear scan; a deadline-ordered index is deferred to the scalable eviction layer.
-        private void RemoveExpiredFrameTransactions(Block block)
+        private void RemoveExpiredFrameTransactions(Block block, IReleaseSpec spec)
         {
-            if (Volatile.Read(ref _expiringFrameTxCount) == 0
-                || !_specProvider.GetSpec(block.Header).IsEip8141Enabled)
+            if (Volatile.Read(ref _expiringFrameTxCount) == 0 || !spec.IsEip8141Enabled)
             {
                 return;
             }
@@ -1525,10 +1538,9 @@ namespace Nethermind.TxPool
         /// <see cref="ExpiryShedHorizonSeconds"/> of the deadline. Shedding a sender's current-nonce
         /// transaction leaves a nonce gap, so the next head's bucket update drops that sender's remainder.
         /// </remarks>
-        private void ShedNearlyExpiredFrameTransactions(Block block)
+        private void ShedNearlyExpiredFrameTransactions(Block block, IReleaseSpec spec)
         {
-            if (Volatile.Read(ref _expiringFrameTxCount) == 0
-                || !_specProvider.GetSpec(block.Header).IsEip8141Enabled)
+            if (Volatile.Read(ref _expiringFrameTxCount) == 0 || !spec.IsEip8141Enabled)
             {
                 return;
             }
@@ -1581,14 +1593,15 @@ namespace Nethermind.TxPool
             if (_logger.IsTrace) _logger.Trace($"Shed nearly-expired frame transaction {candidate.Hash} to relieve pool pressure.");
         }
 
-        /// <param name="completeAccountChanges">The head's changed accounts, or <c>null</c> when they do not describe everything that moved.</param>
+        /// <param name="completeAccountChanges">The head's changed accounts, or <c>null</c> if the list is incomplete or the rules changed.</param>
         private void CollectFrameTxsToRevalidate(ArrayPoolList<AddressAsKey>? completeAccountChanges)
         {
+            bool readFailed = false;
             _frameTxsToRevalidate.Clear();
             if (_frameDependencies.Count > 0)
             {
                 if (completeAccountChanges is null) _frameDependencies.CollectAll(_frameTxsToRevalidate);
-                else _frameDependencies.CollectAffected(completeAccountChanges, _frameTxsToRevalidate);
+                else _frameDependencies.CollectAffected(completeAccountChanges, ReadCodeHashUnlessInsolvent, _frameTxsToRevalidate);
             }
 
             // Carried from the previous head: a bound this node spent judged nothing, and a one-off change
@@ -1597,6 +1610,24 @@ namespace Nethermind.TxPool
             (_frameTxDeferralsCarried, _frameTxsDeferredToNextHead) = (_frameTxsDeferredToNextHead, _frameTxDeferralsCarried);
             _frameTxsDeferredToNextHead.Clear();
             _frameTxsToRevalidate.UnionWith(_frameTxDeferralsCarried.Keys);
+
+            ValueHash256? ReadCodeHashUnlessInsolvent(Address address)
+            {
+                if (readFailed) return null;
+
+                AccountStruct account;
+                try
+                {
+                    if (!_headInfo.ReadOnlyStateProvider.TryGetAccount(address, out account)) return null;
+                }
+                catch (Exception)
+                {
+                    readFailed = true;
+                    return null;
+                }
+
+                return account.HasCode || _payerExposure.GetReserved(address) <= account.Balance ? account.CodeHash : null;
+            }
         }
 
         /// <summary>Queues <paramref name="hash"/> for the next head's revalidation sweep, unless it has already
@@ -1661,11 +1692,10 @@ namespace Nethermind.TxPool
         }
 
         /// <summary>Revalidates affected pending frame transactions against the new head.</summary>
-        /// <remarks>EIP-8141 "Revalidation": revisit changed dependencies and deferred work only.
+        /// <remarks>EIP-8141 "Revalidation": revisit changed dependencies and deferred work, or all transactions when the rules change.
         /// Indeterminate simulation leaves transactions pending; removals release admission's reservations.</remarks>
-        private void RevalidateFrameTransactions(Block block)
+        private void RevalidateFrameTransactions(IReleaseSpec spec)
         {
-            IReleaseSpec spec = _specProvider.GetSpec(block.Header);
             if (_frameTxsToRevalidate.Count == 0 || !spec.IsEip8141Enabled)
             {
                 _frameTxsToRevalidate.Clear();
@@ -1717,14 +1747,15 @@ namespace Nethermind.TxPool
                 return false;
             }
 
-            bool stillValid = ResolveFrameTxAgainstHead(tx, state, spec, out Address? resolvedPayer);
-            if (stillValid) IndexFrameTxDependencies(tx, resolvedPayer, onlyIfTracked: true);
+            bool stillValid = ResolveFrameTxAgainstHead(tx, state, spec, out Address? resolvedPayer, out bool judged);
+            if (stillValid) IndexFrameTxDependencies(tx, resolvedPayer, onlyIfTracked: true, codeJudged: judged);
             return stillValid;
         }
 
-        private bool ResolveFrameTxAgainstHead(MempoolTransaction mempoolTx, IReadOnlyStateProvider state, IReleaseSpec spec, out Address? resolvedPayer)
+        private bool ResolveFrameTxAgainstHead(MempoolTransaction mempoolTx, IReadOnlyStateProvider state, IReleaseSpec spec, out Address? resolvedPayer, out bool judged)
         {
             resolvedPayer = null;
+            judged = true;
             Transaction tx = mempoolTx.Transaction;
 
             // Matches TxFilteringState: a never-seen sender must read back as code-free, not zero-hashed.
@@ -1738,6 +1769,7 @@ namespace Nethermind.TxPool
                     return false;
                 case FrameTxPayerOutcome.Resolved:
                     payer = resolution.Payer;
+                    mempoolTx.SimulationMetadata = null;
                     break;
                 default:
                     if (_frameTxPrefixSimulator is null) return true;
@@ -1782,8 +1814,10 @@ namespace Nethermind.TxPool
                         Interlocked.Increment(ref Metrics.PendingTransactionsFrameTxWidthUnmet);
                         return false;
                     }
+                    mempoolTx.SimulationMetadata = simulated.Metadata;
                     if (simulated.Outcome != FrameTxSimulationOutcome.Accepted)
                     {
+                        judged = false;
                         // Requeue node-bound deferrals so one-off dependency changes are not forgotten.
                         // Prefix timeouts must not requeue forever.
                         if (simulated.NodeBound)
@@ -2279,12 +2313,17 @@ namespace Nethermind.TxPool
             try
             {
                 bool eip1559Enabled = headSpec.IsEip1559Enabled;
-                UInt256 effectiveGasPrice = tx.Transaction.CalculateEffectiveGasPrice(eip1559Enabled, _headInfo.CurrentBaseFee);
+                UInt256 effectiveGasPrice = tx.CalculateEffectiveGasPrice(eip1559Enabled, _headInfo.CurrentBaseFee, _headInfo.CurrentFeePerBlobGas, headSpec);
 
                 relevantPool.TryGetBucketsWorstValue(tx.SenderAddress!, out MempoolTransaction? worstTx);
                 tx.GasBottleneck = (worstTx is null || effectiveGasPrice <= worstTx.GasBottleneck)
                     ? effectiveGasPrice
                     : worstTx.GasBottleneck;
+
+                if (tx.CarriesBlobs && tx.SupportsFrames && FrameTxValidation.TryCalculateGasBudget(tx.Transaction, headSpec, out _, out _, out ulong maxGas))
+                {
+                    tx.FrameMaxGas = maxGas;
+                }
 
                 // The blob pool holds the light record; the full transaction rides along for it to store.
                 MempoolTransaction? fullBlobTx = tx.CarriesBlobs ? tx with { NetworkWrapper = state.NetworkWrapper } : null;
@@ -2499,6 +2538,7 @@ namespace Nethermind.TxPool
             UInt256 cumulativeCost = 0;
             IReleaseSpec headSpec = _specProvider.GetCurrentHeadSpec();
             bool isEip1559 = headSpec.IsEip1559Enabled;
+            UInt256 feePerBlobGas = _headInfo.CurrentFeePerBlobGas;
             bool evictNextTxs = false;
             int invalidatedByFork = 0;
 
@@ -2535,7 +2575,7 @@ namespace Nethermind.TxPool
                         {
                             // Only what is retained stays a liability for the sender's other transactions.
                             cumulativeCost = keyedCumulativeCost;
-                            UInt256 keyedBottleneck = tx.Transaction.CalculateEffectiveGasPrice(isEip1559, _headInfo.CurrentBaseFee);
+                            UInt256 keyedBottleneck = tx.CalculateEffectiveGasPrice(isEip1559, _headInfo.CurrentBaseFee, feePerBlobGas, headSpec);
                             if (tx.GasBottleneck != keyedBottleneck)
                             {
                                 updateTx(transactions, tx, keyedBottleneck, lastElement);
@@ -2579,15 +2619,15 @@ namespace Nethermind.TxPool
                     }
 
                     // it is not affecting non-blob txs - for them MaxFeePerBlobGas is null, so check is skipped
-                    if (tx.Transaction.IsBelowBlobBaseFee(_headInfo.CurrentFeePerBlobGas))
+                    if (tx.Transaction.IsBelowBlobBaseFee(feePerBlobGas))
                     {
                         gasBottleneck = UInt256.Zero;
                     }
                     else if (tx.Nonce == currentNonce + (ulong)i)
                     {
                         UInt256 effectiveGasPrice =
-                            tx.Transaction.CalculateEffectiveGasPrice(isEip1559,
-                                _headInfo.CurrentBaseFee);
+                            tx.CalculateEffectiveGasPrice(isEip1559,
+                                _headInfo.CurrentBaseFee, feePerBlobGas, headSpec);
 
                         // Short-circuits for a frame tx, so its payer-funded cost is left out of the running
                         // total the sender's other transactions are measured against.

@@ -5,6 +5,7 @@ using System;
 using Autofac;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Db;
 using Nethermind.JsonRpc.Modules.Admin;
 using Nethermind.Logging;
@@ -127,5 +128,6 @@ internal class WorldStateDbDeciderModule : Module
         public ulong? OldestStateBlock => flat.OldestStateBlock;
         public ulong? RetentionWindowBlocks => flat.RetentionWindowBlocks;
         public ulong? BestPersistedState => flat.BestPersistedState ?? trie.BestPersistedState;
+        public ValueHash256? BestPersistedStateRoot => flat.BestPersistedStateRoot;
     }
 }
