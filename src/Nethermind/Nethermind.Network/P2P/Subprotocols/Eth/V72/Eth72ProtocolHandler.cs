@@ -798,8 +798,8 @@ public class Eth72ProtocolHandler(
 
         int requestHashCount = Math.Min(message.Hashes.Length, MaxCellsRequestHashes);
         int responseCapacity = Math.Min(requestHashCount, MaxCellsResponseHashes);
-        List<ValueHash256> responseHashes = [with(responseCapacity)];
-        List<byte[][]> cellsByTx = [with(responseCapacity)];
+        using ArrayPoolListRef<ValueHash256> responseHashes = new(responseCapacity);
+        using ArrayPoolListRef<byte[][]> cellsByTx = new(responseCapacity);
         HashSet<ValueHash256> seenHashes = [with(requestHashCount)];
         int hashesContentLength = 0;
         int cellsContentLength = 0;

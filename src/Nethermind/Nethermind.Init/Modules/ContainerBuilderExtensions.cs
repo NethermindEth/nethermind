@@ -61,21 +61,25 @@ public static class ContainerBuilderExtensions
             return ctx.Resolve<IDbFactory>().CreateDb(settings);
         });
 
-    public static ContainerBuilder AddColumnDatabase<T>(this ContainerBuilder builder, string dbName, Action<DbSettings>? configure = null) where T : struct, Enum =>
+    public static ContainerBuilder AddColumnDatabase<T>(this ContainerBuilder builder, string dbName, Action<DbSettings>? configure = null) where T : struct, Enum
+    {
         builder
             .AddSingleton<IColumnsDb<T>>((ctx) =>
             {
                 DbSettings settings = new(GetTitleDbName(dbName), dbName);
                 configure?.Invoke(settings);
                 return ctx.Resolve<IDbFactory>().CreateColumnsDb<T>(settings);
-            })
-
-            .AddKeyedSingleton<ITunableDb>(dbName, (ctx) =>
-            {
-                IColumnsDb<T> db = ctx.Resolve<IColumnsDb<T>>();
-                if (db is ITunableDb tunableDb) return tunableDb;
-                return new NoopTunableDb();
             });
+
+        // Externally owned, as the columns DB above owns the instance. A second owner would close it while services
+        // created before this one, such as the deferred block-data writer, still write to it.
+        builder.Register<ITunableDb>(ctx => ctx.Resolve<IColumnsDb<T>>() as ITunableDb ?? new NoopTunableDb())
+            .Named<ITunableDb>(dbName)
+            .SingleInstance()
+            .ExternallyOwned();
+
+        return builder;
+    }
 
     internal static string GetTitleDbName(string dbName) => char.ToUpper(dbName[0]) + dbName[1..];
 }

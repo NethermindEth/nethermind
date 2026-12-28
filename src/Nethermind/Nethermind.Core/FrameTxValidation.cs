@@ -4,6 +4,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Threading;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Int256;
@@ -497,6 +498,7 @@ public static class FrameTxValidation
     /// <summary>Whether a frame transaction starts with a public-mempool validation prefix recognized by EIP-8141.</summary>
     public static bool HasRecognizedValidationPrefix(Transaction transaction) =>
         transaction.Frames is { Length: > 0 } frames
+        && !(ApprovalSearchStart(frames) > ProtocolVerifierFrameCount(frames) && transaction.Nonce != 0)
         && RecognizedPrefixLength(frames, transaction.SenderAddress) is not null;
 
     /// <summary>
@@ -506,13 +508,14 @@ public static class FrameTxValidation
     private static int? RecognizedPrefixLength(TxFrame[] frames, Address? sender)
     {
         int next = ApprovalSearchStart(frames);
-
+        int deployIndex = ProtocolVerifierFrameCount(frames);
         if (next < frames.Length && IsSelfVerifyFrame(frames[next], sender))
         {
-            return next + 1;
+            return next == deployIndex || CreatesSender(frames[deployIndex], sender) ? next + 1 : null;
         }
 
-        if (next + 1 < frames.Length
+        if (next == deployIndex
+            && next + 1 < frames.Length
             && IsOnlyVerifyFrame(frames[next], sender)
             && IsPayFrame(frames[next + 1]))
         {
@@ -547,6 +550,23 @@ public static class FrameTxValidation
     /// approval scope, so it can never approve a payer.</summary>
     public static bool IsDeployFrame(TxFrame frame) =>
         frame.Mode == FrameMode.Default && frame.Flags == FrameFlags.None;
+
+    private static bool CreatesSender(TxFrame frame, Address? sender)
+    {
+        if (sender is null || frame.Target != Eip8141Constants.Eip7997FactoryAddress || frame.Data.Length < Hash256.Size)
+        {
+            return false;
+        }
+
+        ReadOnlySpan<byte> data = frame.Data.Span;
+        Span<byte> preimage = stackalloc byte[1 + Address.Size + Hash256.Size + Hash256.Size];
+        preimage[0] = 0xff;
+        Eip8141Constants.Eip7997FactoryAddress.Bytes.CopyTo(preimage[1..]);
+        data[..Hash256.Size].CopyTo(preimage[(1 + Address.Size)..]);
+        ValueKeccak.Compute(data[Hash256.Size..]).BytesAsSpan.CopyTo(preimage[(1 + Address.Size + Hash256.Size)..]);
+        ValueHash256 created = ValueKeccak.Compute(preimage);
+        return created.Bytes[(Hash256.Size - Address.Size)..].SequenceEqual(sender.Bytes);
+    }
 
     /// <summary>True if <paramref name="frame"/> is a self-relay VERIFY frame approving both execution and payment for <paramref name="sender"/>.</summary>
     public static bool IsSelfVerifyFrame(TxFrame frame, Address? sender) =>
@@ -584,9 +604,9 @@ public static class FrameTxValidation
     /// field is priced before they are measured, and a memo keyed on the spec alone would then answer a later
     /// caller from the unmeasured reading. The EIP-8250 nonce keys are covered by the same statistics: their measured
     /// calldata is never empty, so a transaction that gains keys never matches a memo taken without them.
-    /// EIP-8141 bounds only the sum of the frame gas limits by <c>2^64 - 1</c>, and the intrinsic gas added to it can
-    /// carry the budget past that. Such a budget saturates rather than failing, so the transaction is judged as the
-    /// specification judges it: its execution gas by the EIP-7825 cap, its state gas by the block's gas limit.
+    /// A sum of the frame gas limits past <c>2^64 - 1</c> is over <c>TX_MAX_TOTAL_GAS_LIMIT</c> and is not priced. The
+    /// intrinsic gas can still carry a smaller sum past it; such a budget saturates rather than failing. Validation bounds the
+    /// execution gas by the EIP-7825 cap and <c>max_gas</c>, state gas included, by <c>TX_MAX_TOTAL_GAS_LIMIT</c>.
     /// From a saturated budget, <c>required_max_fee</c>, the tip bound of <c>max_cost</c> and <c>GASPRICE</c> are taken
     /// over <c>max_gas = 2^64 - 1</c>, so <c>required_max_fee</c> can fall below the unbounded value. No valid block
     /// holds such a transaction; only a simulation skipping both checks sees it, e.g. <c>eth_call</c> with no RPC gas cap.
@@ -760,28 +780,30 @@ public static class FrameTxValidation
         out ulong executionReservation,
         out ulong stateReservation)
     {
-        bool priced = CalculateBlockGasReservations(transaction, spec, out UInt128 execution, out stateReservation);
+        bool priced = CalculateBlockGasReservations(transaction, spec, out UInt128 execution, out stateReservation, out _);
         executionReservation = (ulong)UInt128.Min(execution, ulong.MaxValue);
         return priced;
     }
 
     /// <summary>The execution reservation of <see cref="TryCalculateBlockGasReservations(Transaction, IReleaseSpec, out ulong, out ulong)"/>
     /// without its saturation at <see cref="ulong.MaxValue"/>: the intrinsic gas plus the frames' execution gas can pass it.</summary>
-    /// <remarks>For the EIP-7825 cap check, whose error reports the amount.</remarks>
+    /// <remarks>For the EIP-7825 cap check, whose error reports the amount, and the EIP-8037 total-gas cap check.</remarks>
+    /// <param name="maxGas">The saturating <c>max_gas</c> of <c>TryCalculateGasBudget</c>, which the EIP-8037 total-gas cap bounds.</param>
     /// <returns><c>false</c>, with 0, where <see cref="TryCalculateBlockGasReservations(Transaction, IReleaseSpec, out ulong, out ulong)"/>
     /// returns <c>false</c>.</returns>
-    public static bool TryCalculateExecutionReservation(Transaction transaction, IReleaseSpec spec, out UInt128 executionReservation) =>
-        CalculateBlockGasReservations(transaction, spec, out executionReservation, out _);
+    public static bool TryCalculateExecutionReservation(Transaction transaction, IReleaseSpec spec, out UInt128 executionReservation, out ulong maxGas) =>
+        CalculateBlockGasReservations(transaction, spec, out executionReservation, out _, out maxGas);
 
     private static bool CalculateBlockGasReservations(
         Transaction transaction,
         IReleaseSpec spec,
         out UInt128 executionReservation,
-        out ulong stateReservation)
+        out ulong stateReservation,
+        out ulong maxGas)
     {
         executionReservation = 0;
         stateReservation = 0;
-        if (!TryCalculateGasBudget(transaction, spec, out ulong intrinsicGas, out ulong floorGas, out _))
+        if (!TryCalculateGasBudget(transaction, spec, out ulong intrinsicGas, out ulong floorGas, out maxGas))
         {
             return false;
         }

@@ -543,6 +543,30 @@ namespace Nethermind.Network.Test
             Assert.That(ctx.RlpxPeer.ConnectAsyncCallsCount, Is.GreaterThan(connectsBefore));
         }
 
+        [Test]
+        public async Task Peer_added_while_starting_frees_its_slot_on_disconnect()
+        {
+            await using Context ctx = new(maxActivePeers: 1);
+            IPeerPool pool = Substitute.For<IPeerPool>();
+            pool.Peers.Returns(ctx.PeerPool.Peers);
+            pool.ActivePeers.Returns(ctx.PeerPool.ActivePeers);
+            pool.StaticPeers.Returns(ctx.PeerPool.StaticPeers);
+            // A discovered peer arrives the moment Start subscribes to PeerAdded, as the pool's feed can.
+            pool.When(static p => p.PeerAdded += Arg.Any<EventHandler<PeerEventArgs>>()).Do(call =>
+            {
+                ctx.PeerPool.PeerAdded += call.Arg<EventHandler<PeerEventArgs>>();
+                ctx.PeerPool.TryGetOrAdd(new Node(TestItem.PublicKeyB, "52.141.78.53", 30303), out _);
+            });
+            ctx.PeerManager = new PeerManager(ctx.RlpxPeer, pool, ctx.Stats, ctx.NetworkConfig,
+                new Enode(TestItem.PublicKeyA, IPAddress.Loopback, 30303), LimboLogs.Instance, TimeProvider.System);
+            ctx.PeerManager.Start();
+            await ctx.RlpxPeer.WaitForConnectCallsAsync(1, TimeSpan.FromSeconds(5));
+
+            ctx.DisconnectAllSessions();
+
+            Assert.That(ctx.PeerPool.ActivePeers, Is.Empty, "the dialed session was not tracked, so its slot leaked");
+        }
+
         private const string enode1String =
             "enode://22222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222@51.141.78.53:30303";
 

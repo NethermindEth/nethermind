@@ -78,14 +78,14 @@ internal sealed class FrameTxWidthFilter(
         }
 
         UInt256 nextBaseFee = headInfo.NextBaseFee;
-        if (tx.MaxFeePerGas < nextBaseFee)
+        if (!tx.CanPayBaseFee(nextBaseFee, state.HeadSpec))
         {
             Metrics.PendingTransactionsTooLowFee++;
             if (logger.IsTrace)
-                logger.Trace($"Skipped adding frame transaction {tx.Hash}, max fee per gas {tx.MaxFeePerGas} is below the next base fee {nextBaseFee}.");
+                logger.Trace($"Skipped adding frame transaction {tx.Hash}, max fee {tx.MaxFee} does not cover max_gas at the next base fee {nextBaseFee}.");
             return (txHandlingOptions & TxHandlingOptions.PersistentBroadcast) == 0
                 ? AcceptTxResult.FeeTooLow
-                : AcceptTxResult.FeeTooLow.WithMessage($"MaxFeePerGas needs to be at least the next block's base fee ({nextBaseFee}) beyond the baseline, is {tx.MaxFeePerGas}.");
+                : AcceptTxResult.FeeTooLow.WithMessage($"MaxFee needs to cover max_gas at the next block's base fee ({nextBaseFee}) beyond the baseline, is {tx.MaxFee}.");
         }
 
         UInt256 cost = FrameTxWidthCharge.For(tx.Transaction, state.HeadSpec, txPoolConfig.FrameTxWidthSafetyFactorPermille);

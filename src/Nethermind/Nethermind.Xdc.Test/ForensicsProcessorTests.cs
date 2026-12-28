@@ -141,6 +141,33 @@ public class ForensicsProcessorTests
         }
     }
 
+    [Test]
+    public async Task ProcessVoteEquivocation_SignersCannotBeRecovered_ReportsNothing()
+    {
+        IBlockTree blockTree = Substitute.For<IBlockTree>();
+        ForensicsProcessor processor = BuildForensicsProcessor(blockTree);
+        List<ForensicsEvent> reported = [];
+        processor.ForensicsEventEmitted += (_, forensicsEvent) => reported.Add(forensicsEvent);
+
+        // r and s of zero never recover to an address
+        Signature unrecoverable = new(new byte[64], 0);
+        XdcBlockHeader parent = Build.A.XdcBlockHeader().WithNumber(101).TestObject;
+        parent.ExtraConsensusData = new ExtraFieldsV2(12, BuildQc("ancestor", round: 11, number: 100));
+        XdcBlockHeader head = Build.A.XdcBlockHeader().WithParentHash(parent.Hash!).WithNumber(102).TestObject;
+        head.ExtraConsensusData = new ExtraFieldsV2(13, new QuorumCertificate(new BlockRoundInfo(parent.Hash!, 12, 101), [], 450));
+        await processor.SetCommittedQCs([parent, head], new QuorumCertificate(new BlockRoundInfo(head.Hash!, 13, 102), [unrecoverable], 450));
+        Assert.That(processor.GetHighestCommittedQcsSnapshot(), Has.Length.EqualTo(3));
+
+        // A block outside the committed chain with an older parent certificate, so the signers get compared
+        XdcBlockHeader fork = Build.A.XdcBlockHeader().WithNumber(99).TestObject;
+        fork.ExtraConsensusData = new ExtraFieldsV2(14, BuildQc("fork-parent", round: 10, number: 98));
+        blockTree.FindHeader(fork.Hash!).Returns(fork);
+
+        await processor.ProcessVoteEquivocation(new Vote(new BlockRoundInfo(fork.Hash!, 14, 99), 450, unrecoverable));
+
+        Assert.That(reported, Is.Empty);
+    }
+
     private static ForensicsProcessor BuildForensicsProcessor(IBlockTree blockTree) => new(
             blockTree,
             Substitute.For<IEpochSwitchManager>(),
