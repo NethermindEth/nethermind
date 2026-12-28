@@ -145,6 +145,27 @@ public class FrameTxWidthFilterTests
         }
     }
 
+    // The per-gas view leaves out intrinsic gas, so a max_fee can clear it and still fall short of max_gas * next_base_fee.
+    [Test]
+    public void Accept_BeyondBaseline_ShortOfMaxGasAtTheNextBaseFee_SpendsNoWidth([Values] bool shortOfMaxGas)
+    {
+        const uint nextBaseFee = 3;
+        SenderWidthCache cache = new();
+        cache.Earn(Sender, Cost);
+        Transaction incoming = KeyedTx(nonceSeq: Baseline, gasPrice: nextBaseFee);
+        FrameTxValidation.TryCalculateGasBudget(incoming, Eip8250Prototype.Instance, out _, out _, out ulong maxGas);
+        incoming.MaxFee = (UInt256)maxGas * nextBaseFee - (shortOfMaxGas ? UInt256.One : UInt256.Zero);
+        incoming.Hash = incoming.CalculateHash();
+
+        AcceptTxResult result = Accept(cache, incoming, PendingKeyedTxs((int)Baseline), nextBaseFee: nextBaseFee);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(shortOfMaxGas ? AcceptTxResult.FeeTooLow : AcceptTxResult.Accepted));
+            Assert.That(cache.GetWidth(Sender), Is.EqualTo((UInt256)(shortOfMaxGas ? Cost : 0)));
+        }
+    }
+
     [Test]
     public void Accept_Baseline_BelowTheNextBaseFee_IsLeftToTheFeeFilters()
     {
@@ -564,6 +585,7 @@ public class FrameTxWidthFilterTests
             GasLimit = 1_000_000,
             GasPrice = gasPrice,
             DecodedMaxFeePerGas = gasPrice,
+            MaxFee = (UInt256)gasPrice * 10_000_000,
         };
         tx.Hash = tx.CalculateHash();
         return tx;

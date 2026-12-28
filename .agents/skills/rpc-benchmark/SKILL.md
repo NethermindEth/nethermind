@@ -72,5 +72,5 @@ its own stale timings — use the json-bench per-category config for an A/B inst
 # default preset corpus-ab: docker_image (the PR build) vs the cached master baseline on the private corpus,
 # 20k requests at 100 rps, 40-pass replay; every knob is a plain input, JSON is only for overrides
 gh workflow run run-rpc-benchmarks.yml --ref <branch> \
-  -f arch=amd64 -f docker_image=nethermindeth/nethermind:<pr-tag> -f baseline_image=nethermindeth/nethermind:master-<sha>
+  -f arch=amd64 -f docker_image=nethermindeth/nethermind:<pr-tag>
 ```

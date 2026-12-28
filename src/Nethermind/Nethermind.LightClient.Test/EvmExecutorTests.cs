@@ -236,11 +236,11 @@ public class EvmExecutorTests
         transaction.Nonce = 0;
         transaction.NonceKeys = null;
         transaction.MaxFee = 100_000_000;
-        TxFrame deploy = new(FrameMode.Default, FrameFlags.None, Eip8141Constants.Eip7997FactoryAddress, 100_000, 100_000, UInt256.Zero, deployData);
+        TxFrame deploy = new(FrameMode.Default, FrameFlags.None, Eip8141Constants.Eip7997FactoryAddress, 40_000, 40_000, UInt256.Zero, deployData);
         transaction.Frames = sponsored
-            ? [deploy, new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, null, 50_000, 50_000, UInt256.Zero, default),
-                new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, Contract, 50_000, 50_000, UInt256.Zero, default)]
-            : [deploy, new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 50_000, 50_000, UInt256.Zero, default)];
+            ? [deploy, new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, null, 20_000, 20_000, UInt256.Zero, default),
+                new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, Contract, 20_000, 20_000, UInt256.Zero, default)]
+            : [deploy, new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 20_000, 20_000, UInt256.Zero, default)];
         transaction.GasLimit = FrameTxValidation.TotalGasLimit(transaction.Frames);
         transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(transaction);
         byte[] encoded = MempoolTxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
@@ -253,6 +253,43 @@ public class EvmExecutorTests
             {
                 Assert.That(error!.Code, Is.EqualTo(-32003));
                 Assert.That(error.Message, Does.Contain("validation prefix is not recognized"));
+                Assert.That(source.Broadcasts, Is.Zero);
+            }
+        }
+        else
+        {
+            object? result = await rpc.InvokeAsync("eth_sendRawTransaction", parameters, CancellationToken.None);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result, Is.EqualTo(transaction.CalculateHash().ToString()));
+                Assert.That(source.Broadcasts, Is.EqualTo(1));
+            }
+        }
+    }
+
+    [Test]
+    public async Task Frame_submission_with_a_verify_frame_after_the_validation_prefix_is_refused_before_relay(
+        [Values(FrameMode.Sender, FrameMode.Verify)] FrameMode trailingMode)
+    {
+        byte[] approve = [0x60, 0x03, 0x60, 0x00, 0x60, 0x00, 0xaa, 0x00];
+        FakeSource source = new(approve, contractBalance: 1_000_000_000) { BaseFee = 1 };
+        SingleReleaseSpecProvider spec = new(new KeyedFrameSpec(), 1, 1);
+        using EvmExecutor calls = new(source, spec, NullLogManager.Instance);
+        using RpcBackend rpc = new(source, () => source.Head, 1, calls, spec, () => source.Head, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
+        Transaction transaction = CreateFrameSubmission();
+        transaction.Frames = [.. transaction.Frames!, new TxFrame(trailingMode, FrameFlags.None, Contract, 50_000, 0, UInt256.Zero, default)];
+        transaction.GasLimit = FrameTxValidation.TotalGasLimit(transaction.Frames);
+        transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(transaction);
+        byte[] encoded = MempoolTxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
+        JsonElement parameters = JsonSerializer.SerializeToElement(new object[] { "0x" + Convert.ToHexString(encoded).ToLowerInvariant() });
+
+        if (trailingMode == FrameMode.Verify)
+        {
+            RpcException? error = await Assert.ThrowsAsync<RpcException>(async () => await rpc.InvokeAsync("eth_sendRawTransaction", parameters, CancellationToken.None));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(error!.Code, Is.EqualTo(-32003));
+                Assert.That(error.Message, Does.Contain("VERIFY frame after its validation prefix"));
                 Assert.That(source.Broadcasts, Is.Zero);
             }
         }

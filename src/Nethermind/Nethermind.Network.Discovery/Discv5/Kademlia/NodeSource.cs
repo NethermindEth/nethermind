@@ -84,8 +84,8 @@ public sealed class NodeSource(
         {
             if (adapter is not null) adapter.RoutingEndpointProved -= Handler;
             kademlia.OnNodeAdded -= Handler;
+            // Completing the channel here would fail a write that passed its cancellation check just before.
             await disposeCts.CancelAsync();
-            channel.Writer.TryComplete();
             try
             {
                 await discoverTask;

@@ -35,7 +35,7 @@ Fallback: https://eips.ethereum.org/EIPS/eip-{number}
 
 The raw GitHub URL returns full markdown with formulas and pseudocode intact. The eips.ethereum.org fallback renders HTML that WebFetch may not fully capture. If both fail, ask the user for a direct link.
 
-**You MUST present ALL of the following to the user before moving to Step 2.** If a section is empty in the EIP, state "None" explicitly.
+Present all of the following to the user before moving to Step 2. If a section is empty in the EIP, state "None" explicitly.
 
 - **EIP number + title**
 - **Category** (Core, Networking, Interface, ERC/EIP, Meta, Informational)
@@ -43,15 +43,15 @@ The raw GitHub URL returns full markdown with formulas and pseudocode intact. Th
 - **Abstract** — one-paragraph summary
 - **Key specification changes** — bullet list of what the spec mandates (new opcodes, new tx type, new precompile, new RPC methods, new consensus rules, etc.)
 - **Backwards compatibility** notes
-- **Security considerations** — **MUST** extract and list attack vectors, edge cases, and implementation pitfalls. Some EIPs have 5+ subsections here — each one can surface a validation check or edge case your implementation needs to handle.
-- **Test cases** — **MUST** extract and list any test categories or test vectors the EIP provides (inline vectors, links to `ethereum/execution-spec-tests`, or links to `../assets/eip-XXXX/`). If present, fetch them and use them to validate your implementation in Step 5. If the EIP describes test categories without concrete vectors, use those categories to structure your test plan.
+- **Security considerations** — extract and list attack vectors, edge cases, and implementation pitfalls. Some EIPs have 5+ subsections here — each one can surface a validation check or edge case your implementation needs to handle.
+- **Test cases** — extract and list any test categories or test vectors the EIP provides (inline vectors, links to `ethereum/execution-spec-tests`, or links to `../assets/eip-XXXX/`). If present, fetch them and use them to validate your implementation in Step 5. If the EIP describes test categories without concrete vectors, use those categories to structure your test plan.
 - **Reference implementation** — if present, use it to understand invariants and relationships between concepts, **not** as a template for code structure or organization
 
 ### Step 2 — Explore the Codebase
 
 Before planning, ground yourself in the current state:
 
-1. **Find a similar EIP** — search for a recently implemented EIP in the same category (e.g., if implementing a new opcode, look at how `MCOPY` or `TLOAD` was added). Read its spec flag, EVM handler, and tests to understand the real pattern. **Critically: run `git log --oneline --all --grep="IsEip{similar_number}" --name-only` to see the full list of files that similar EIP touched** — this reveals test infrastructure files (builders, base classes, bytecode extensions) that `implementation-patterns.md` may not list.
+1. **Find a similar EIP** — search for a recently implemented EIP in the same category (e.g., if implementing a new opcode, look at how `MCOPY` or `TLOAD` was added). Read its spec flag, EVM handler, and tests to understand the real pattern. Run `git log --oneline --all -i -E --grep="eip-?{similar_number}" --name-only` to see the full list of files that similar EIP touched — this reveals test infrastructure files (builders, base classes, bytecode extensions) that `implementation-patterns.md` may not list.
 2. **Determine the target fork** — check whether the EIP spec names a target fork. If it does, verify the fork exists in `Nethermind.Specs/Forks/` and `MainnetSpecProvider.cs`. If the EIP **does not specify a fork** (common for Draft/Review status), list the available forks and **WAIT to ask the user** which fork to target — do not guess. The user can choose to:
    - Target an existing fork
    - Use the `fork-creator` skill to create a new one
@@ -122,7 +122,7 @@ Follow the plan step by step. For each file:
 
 **Completion gate:** After implementing, cross-check every file listed in Step 4's plan against your actual changes. If a planned file was not touched, either implement it now or explain why it was dropped. Do not proceed to Step 6 with unimplemented plan items — the plan exists because those files are needed.
 
-**Pattern verification (mandatory):** For every file in the applicable pattern checklist from `../references/eip/implementation-patterns.md`, you must **read the file** and confirm your changes are present. Do not mark any item as "pre-existing," "not applicable," or "already handled" without opening the file and verifying. Dismissing pattern items without reading the file is the #1 cause of incomplete implementations — missing Engine API methods, capability registration, or payload versioning will break CL↔EL communication.
+**Pattern verification:** For every file in the applicable pattern checklist from `../references/eip/implementation-patterns.md`, read the file and confirm your changes are present. Do not mark any item as "pre-existing," "not applicable," or "already handled" without opening the file and verifying. Dismissing pattern items without reading the file leaves implementations incomplete — missing Engine API methods, capability registration, or payload versioning will break CL↔EL communication.
 
 #### Backward compatibility with prerequisite EIPs
 
@@ -135,9 +135,9 @@ EIPs build on prerequisites — e.g., an EIP may assume EIP-1559 base fee fields
 
 After all code changes, add or update tests:
 
-- **ALWAYS** use `Prepare.EvmCode` fluent builder for test bytecode — never construct byte arrays manually
-- **ALWAYS** match the test base class to the EIP category: `VirtualMachineTestsBase` for opcodes/gas, `BlockchainTestBase` for block-level behavior (withdrawals, tx types, state changes), `PrecompileTests<T>` for precompiles — follow the similar EIP's test from Step 2
-- **If the EIP changes existing behavior** (gas costs, validation rules), you **MUST** test both enabled and disabled states using `OverridableReleaseSpec` — for new-only features (new opcode, new precompile), enabled-only is sufficient
+- Use `Prepare.EvmCode` fluent builder for test bytecode — not hand-built byte arrays
+- Match the test base class to the EIP category: `VirtualMachineTestsBase` for opcodes/gas, `BlockchainTestBase` for block-level behavior (withdrawals, tx types, state changes), `PrecompileTests<T>` for precompiles — follow the similar EIP's test from Step 2
+- **If the EIP changes existing behavior** (gas costs, validation rules), test both enabled and disabled states using `OverridableReleaseSpec` — for new-only features (new opcode, new precompile), enabled-only is sufficient
 
 ### Step 6 — Verify
 
@@ -159,7 +159,7 @@ Before claiming the implementation is complete, launch **two subagent reviews in
 
 2. **Code quality** — provide the diff and the `review` skill. This checks consensus correctness, security, robustness, performance, DI patterns, and breaking changes.
 
-**Fix-and-verify loop (mandatory):**
+**Fix-and-verify loop:**
 
 If either review returns CRITICAL or HIGH findings:
 
@@ -168,7 +168,7 @@ If either review returns CRITICAL or HIGH findings:
 3. Re-launch **only the review that produced the finding** with a fresh diff
 4. Repeat until both reviews return APPROVE or APPROVE WITH CONDITIONS (MEDIUM/LOW only)
 
-**Do NOT** claim the implementation is complete while any CRITICAL or HIGH finding is unresolved. Do NOT skip the re-review — fixing code without re-reviewing is the same as not reviewing at all.
+The implementation is complete only when no CRITICAL or HIGH finding is unresolved and each fix has been re-reviewed, since a fix can introduce a new problem.
 
 **Max iterations:** 3. If findings persist after 3 fix-and-verify cycles, stop and present the remaining findings to the user for guidance.
 

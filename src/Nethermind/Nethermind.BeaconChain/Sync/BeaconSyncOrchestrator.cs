@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.BeaconChain.P2P.SyncCommittee;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
@@ -56,7 +57,8 @@ public sealed class BeaconSyncOrchestrator(
     HeadSnapshotHolder headSnapshots,
     ColumnBackfill columnBackfill,
     ForkChoiceSnapshotHolder forkChoiceSnapshots,
-    AttestationSubnets attestationSubnets) : IGossipConsumer
+    AttestationSubnets attestationSubnets,
+    SyncCommitteeSubnets syncCommitteeSubnets) : IGossipConsumer
 {
     private const int MaxBackfillDepth = 32;
 
@@ -3054,6 +3056,7 @@ public sealed class BeaconSyncOrchestrator(
             ReconcileGossipDigests(epoch);
             // After the digests are joined, so a subnet is advertised only once its topics are.
             attestationSubnets.Update(slot);
+            syncCommitteeSubnets.Update(epoch);
         }
 
         await DrainPendingRetriesAsync(token);
