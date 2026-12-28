@@ -36,8 +36,8 @@ internal class DelegatedAccountFilterTest
     private static DelegatedAccountFilter CreateFilter(
         TxDistinctSortedPool standardPool,
         TxDistinctSortedPool blobPool,
-        IReadOnlyStateProvider stateProvider = null,
-        DelegationCache delegationCache = null)
+        IReadOnlyStateProvider? stateProvider = null,
+        DelegationCache? delegationCache = null)
         => new(
             standardPool,
             blobPool,
@@ -104,7 +104,7 @@ internal class DelegatedAccountFilterTest
 
     private static IEnumerable<TestCaseData> KeyedNonceDelegationCases()
     {
-        yield return new TestCaseData((UInt256[])null, AcceptTxResult.NotCurrentNonceForDelegation).SetName("the account nonce domain");
+        yield return new TestCaseData((UInt256[]?)null, AcceptTxResult.NotCurrentNonceForDelegation).SetName("the account nonce domain");
         yield return new TestCaseData(System.Array.Empty<UInt256>(), AcceptTxResult.NotCurrentNonceForDelegation).SetName("the empty set, which selects the account nonce");
         yield return new TestCaseData(new UInt256[] { 0xbeef }, AcceptTxResult.Accepted).SetName("a fresh keyed domain");
     }

@@ -20,7 +20,7 @@ namespace Nethermind.Xdc.Test.ModuleTests;
 
 internal class XdcTestBlockchainTests
 {
-    private XdcTestBlockchain _blockchain;
+    private XdcTestBlockchain _blockchain = null!;
 
     [SetUp]
     public async Task Setup() =>
@@ -31,21 +31,21 @@ internal class XdcTestBlockchainTests
         _blockchain?.Dispose();
 
     [Test]
-    public void RpcModulesResolveFromTheContainer([Values(typeof(IXdcRpcModule), typeof(IXdcExtendedEthRpcModule), typeof(IXdcMasternodeEthRpcModule))] Type moduleType) =>
+    public void RpcModulesResolveFromTheContainer([Values(typeof(IXdcRpcModule), typeof(IXdcExtendedRpcModule), typeof(IXdcExtendedEthRpcModule), typeof(IXdcMasternodeEthRpcModule))] Type moduleType) =>
         Assert.That(_blockchain.Container.Resolve(moduleType), Is.Not.Null);
 
     /// <remarks>
     /// A JSON-RPC method name is a single global key and the provider keeps whichever module registered
-    /// last, silently. The XDC override of <c>eth_getAccountInfo</c> only wins because plugins register
+    /// last, silently. The XDC overrides of core <c>eth_</c> methods only win because plugins register
     /// after the core modules, so this fails the moment that ordering changes rather than the node
-    /// quietly serving the core client's account shape on an XDC chain.
+    /// quietly serving the core client's answer on an XDC chain.
     /// </remarks>
     [Test]
-    public void XdcOverridesTheCoreAccountInfoEndpoint()
+    public void XdcOverridesTheCoreEthEndpoint([Values("eth_getAccountInfo", "eth_blobBaseFee")] string method)
     {
         IRpcModuleProvider provider = _blockchain.Container.Resolve<IRpcModuleProvider>();
 
-        ResolvedMethodInfo? resolved = provider.Resolve("eth_getAccountInfo");
+        ResolvedMethodInfo? resolved = provider.Resolve(method);
 
         Assert.That(resolved, Is.Not.Null);
         Assert.That(resolved!.MethodInfo.DeclaringType, Is.EqualTo(typeof(IXdcExtendedEthRpcModule)));

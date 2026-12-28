@@ -15,7 +15,7 @@ namespace Nethermind.Crypto;
 /// returning a verdict: reporting it as a rejection would mark a valid block invalid.</remarks>
 public sealed class LeanPqSphincsVerifier : ILeanSphincsVerifier
 {
-    private const uint ExpectedProtocolVersion = 6;
+    private const uint ExpectedProtocolVersion = 12;
 
     public static readonly LeanPqSphincsVerifier Instance = new(ProbeBackend);
 

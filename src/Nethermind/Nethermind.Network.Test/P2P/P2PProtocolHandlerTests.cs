@@ -58,10 +58,10 @@ namespace Nethermind.Network.Test.P2P
         [TearDown]
         public void TearDown() => _session?.Dispose();
 
-        private ISession _session;
-        private IMessageSerializationService _serializer;
+        private ISession _session = null!;
+        private IMessageSerializationService _serializer = null!;
         private readonly Node node = new(TestItem.PublicKeyA, "127.0.0.1", 30303);
-        private INodeStatsManager _nodeStatsManager;
+        private INodeStatsManager _nodeStatsManager = null!;
 
         private Packet CreatePacket<T>(T message) where T : P2PMessage => new(new NettyBufferPacket(_serializer.ZeroSerialize(message))
         {
@@ -878,7 +878,7 @@ namespace Nethermind.Network.Test.P2P
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(rejected, Is.EqualTo(reason is not null));
-                if (reason is null) _session.DidNotReceiveWithAnyArgs().InitiateDisconnect(default, default);
+                if (reason is null) _session.DidNotReceiveWithAnyArgs().InitiateDisconnect(default, default!);
                 else _session.Received(1).InitiateDisconnect(reason.Value, Arg.Any<string>());
             }
         }

@@ -34,7 +34,7 @@ public class WitnessCollectorTests
     public void SetUp()
     {
         _state = Substitute.For<IWorldState>();
-        _state.TryBeginScope(Arg.Any<BlockHeader>(), out Arg.Any<IDisposable>()).Returns(static call =>
+        _state.TryBeginScope(Arg.Any<BlockHeader>(), out Arg.Any<IDisposable?>()).Returns(static call =>
         {
             call[1] = Substitute.For<IDisposable>();
             return true;
@@ -66,7 +66,7 @@ public class WitnessCollectorTests
     public void Re_executes_a_copy_of_the_block_without_validation_and_rejects_a_different_header()
     {
         _trieStore.HasRoot(TestItem.KeccakA, 7).Returns(true);
-        Block executed = null;
+        Block? executed = null;
         ProcessingOptions options = ProcessingOptions.None;
         _blockProcessor.ProcessOne(Arg.Any<Block>(), Arg.Any<ProcessingOptions>(), Arg.Any<IBlockTracer>(), Arg.Any<IReleaseSpec>(), Arg.Any<CancellationToken>())
             .Returns(call =>
@@ -84,7 +84,7 @@ public class WitnessCollectorTests
         {
             Assert.That(options, Is.EqualTo(ProcessingOptions.ReadOnlyChain | ProcessingOptions.NoValidation));
             Assert.That(executed, Is.Not.Null.And.Not.SameAs(_block));
-            Assert.That(executed.Header, Is.Not.SameAs(_block.Header));
+            Assert.That(executed!.Header, Is.Not.SameAs(_block.Header));
             Assert.That(executed.Hash, Is.EqualTo(_block.Hash));
         }
     }

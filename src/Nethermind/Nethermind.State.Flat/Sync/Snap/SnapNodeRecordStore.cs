@@ -38,7 +38,7 @@ internal sealed class SnapNodeRecordStore(IPersistence.IPersistenceReader reader
     private PrivateNodeRecordBuffer? _buffer;
     private SizeCategory _sizeCategory;
     private IByteArrayList? _proofs;
-    private IReadOnlyList<SnapProofNode>? _proofNodes;
+    private ArrayPoolList<SnapProofNode>? _proofNodes;
     private ulong _proofRootPointer;
     private (ValueHash256 Hash, ulong Pointer) _root = (ValueKeccak.EmptyTreeHash, 0);
     private IBoundaryCleanup? _cleanup;
@@ -54,7 +54,7 @@ internal sealed class SnapNodeRecordStore(IPersistence.IPersistenceReader reader
     public Hash256 RootHash { get; private set; } = Keccak.EmptyTreeHash;
 
     /// <inheritdoc cref="ISnapTree{TEntry}.SetRootFromProof"/>
-    public void SetRootFromProof(IByteArrayList proofs, IReadOnlyList<SnapProofNode> nodes) => (_proofs, _proofNodes) = (proofs, nodes);
+    public void SetRootFromProof(IByteArrayList proofs, IReadOnlyList<SnapProofNode> nodes) => (_proofs, _proofNodes) = (proofs, new(nodes.Count, nodes));
 
     /// <summary>Has <see cref="Commit"/> clean, through <paramref name="cleanup"/>, the inclusive bounds [<paramref name="cleanupStart"/>, <paramref name="cleanupEnd"/>].</summary>
     /// <remarks>See <see cref="ISnapTree{TEntry}.SetCleanupBounds"/>.</remarks>
@@ -152,6 +152,7 @@ internal sealed class SnapNodeRecordStore(IPersistence.IPersistenceReader reader
 
     public void Dispose()
     {
+        _proofNodes?.Dispose();
         if (_buffer is null) return;
 
         _buffer.Clear();

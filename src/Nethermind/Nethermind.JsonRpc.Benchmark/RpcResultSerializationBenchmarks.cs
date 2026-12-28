@@ -145,7 +145,7 @@ public class RpcResultSerializationBenchmarks
 
     private int Rpc(bool fullTransactions, JsonSerializerOptions options)
     {
-        ResultWrapper<BlockForRpc> result = _ethModule.eth_getBlockByNumber(new BlockParameter((ulong)_block.Number), fullTransactions);
+        ResultWrapper<BlockForRpc?> result = _ethModule.eth_getBlockByNumber(new BlockParameter((ulong)_block.Number), fullTransactions);
         using JsonRpcSuccessResponse response = new() { Id = 1, Result = result.Data };
         _buffer.ResetWrittenCount();
         JsonRpcResponseWriter.Write(_buffer, response, options);

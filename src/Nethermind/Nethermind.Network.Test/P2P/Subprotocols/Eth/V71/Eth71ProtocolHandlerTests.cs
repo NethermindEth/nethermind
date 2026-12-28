@@ -100,7 +100,7 @@ public class Eth71ProtocolHandlerTests
             .ForEach(c => (c.GetArguments()[0] as P2PMessage)?.Dispose());
 
         _handler.Dispose();
-        _session.Dispose();
+        _session!.Dispose();
         _syncManager.Dispose();
     }
 
@@ -133,8 +133,8 @@ public class Eth71ProtocolHandlerTests
         _session.Received(1).DeliverMessage(Arg.Is<ReceiptsMessage70>(m =>
             m.RequestId == 1111 &&
             m.TxReceipts.Count == 1 &&
-            m.TxReceipts[0].Length == 1 &&
-            m.TxReceipts[0][0].GasUsedTotal == GasCostOf.Transaction &&
+            m.TxReceipts[0]!.Length == 1 &&
+            m.TxReceipts[0]![0].GasUsedTotal == GasCostOf.Transaction &&
             !m.LastBlockIncomplete));
     }
 

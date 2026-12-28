@@ -78,7 +78,7 @@ public class BlockchainProcessorFacadeTests
             Build.A.NamedTransaction("second").WithNonce(8).SignedAndResolved(TestItem.PrivateKeyA).TestObject,
         ];
         Block block = Build.A.Block.WithTransactions(originals).TestObject;
-        Block processed = null;
+        Block? processed = null;
         IBlockProcessor blockProcessor = Substitute.For<IBlockProcessor>();
         blockProcessor.ProcessOne(Arg.Do<Block>(b => processed = b), Arg.Any<ProcessingOptions>(), Arg.Any<IBlockTracer>(), Arg.Any<IReleaseSpec>(), Arg.Any<CancellationToken>())
             .Returns(default((Block, TxReceipt[])));
@@ -95,7 +95,7 @@ public class BlockchainProcessorFacadeTests
             for (int i = 0; i < originals.Length; i++)
             {
                 Transaction original = originals[i];
-                Transaction executed = processed.Transactions[i];
+                Transaction executed = processed!.Transactions[i];
                 if (!expectCopies)
                 {
                     Assert.That(executed, Is.SameAs(original), $"transaction {i} runs as the caller's own");
@@ -132,7 +132,7 @@ public class BlockchainProcessorFacadeTests
     {
         public int Full { get; private set; }
         public int ForTransactionTrace { get; private set; }
-        public Block Recovered { get; private set; }
+        public Block Recovered { get; private set; } = null!;
 
         public void RecoverData(Block block)
         {

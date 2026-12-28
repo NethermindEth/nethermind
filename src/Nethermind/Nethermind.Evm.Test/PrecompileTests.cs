@@ -45,14 +45,14 @@ public abstract class PrecompileTests<TPrecompile, TTests> : IPrecompileTests
     {
         EthereumJsonSerializer serializer = new();
 
-        foreach ((string file, IReleaseSpec spec) in Enumerable.Union(
-                     TTests.TestFiles().Select(static f => (f, (IReleaseSpec)null)),
+        foreach ((string file, IReleaseSpec? spec) in Enumerable.Union(
+                     TTests.TestFiles().Select(static f => (f, (IReleaseSpec?)null)),
                      TTests.TestFilesWithSpec()
                  ))
         {
             string path = Path.Combine(TestFilesDirectory, file);
             string json = File.ReadAllText(path);
-            foreach (TestCase test in serializer.Deserialize<TestCase[]>(json))
+            foreach (TestCase test in serializer.Deserialize<TestCase[]>(json)!)
             {
                 test.Spec = spec ?? DefaultSpec;
                 yield return new(test) { TestName = ComposeName(test.Name, spec) };

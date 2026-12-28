@@ -19,8 +19,8 @@ internal readonly struct TestRequest : IBackgroundTaskRequest<TestRequest>;
 
 public class BackgroundTaskSchedulerTests
 {
-    private IBranchProcessor _branchProcessor;
-    private IChainHeadInfoProvider _chainHeadInfo;
+    private IBranchProcessor _branchProcessor = null!;
+    private IChainHeadInfoProvider _chainHeadInfo = null!;
 
     [SetUp]
     public void Setup()
@@ -302,7 +302,7 @@ public class BackgroundTaskSchedulerTests
             return Task.CompletedTask;
         }, TimeSpan.FromSeconds(5)), Is.True);
 
-        _branchProcessor.BlockProcessed += Raise.EventWith(new BlockProcessedEventArgs(null, null));
+        _branchProcessor.BlockProcessed += Raise.EventWith(new BlockProcessedEventArgs(null!, null!));
         Assert.That(await Task.WhenAny(waitSignal.Task, Task.Delay(500)), Is.Not.SameAs(waitSignal.Task), "task should remain paused until the whole branch finishes");
 
         RaiseBranchProcessingCompleted(branchProcessing);

@@ -81,6 +81,10 @@ public class ChainSpecHardforkLabelTests
         string prerequisites = label.EipPropertyNames.Contains(nameof(ChainParameters.Eip8483TransitionTimestamp))
             ? $"\"shanghai\": \"0x{ActivationValue:x}\", \"cancun\": \"0x{ActivationValue:x}\", "
             : "";
+        if (label.LabelName == nameof(Eip7805Prototype))
+        {
+            prerequisites += $"\"amsterdam\": \"0x{ActivationValue:x}\", ";
+        }
         ChainSpec spec = Load($"{prerequisites}\"{ToCamelCase(label.LabelName)}\": \"0x{ActivationValue:x}\"");
 
         foreach (string propName in label.EipPropertyNames)
@@ -88,6 +92,26 @@ public class ChainSpecHardforkLabelTests
             object? actual = typeof(ChainParameters).GetProperty(propName)!.GetValue(spec.Parameters);
             Assert.That(Convert.ToUInt64(actual), Is.EqualTo(ActivationValue), $"{propName} should match the {label.LabelName} label");
         }
+    }
+
+    [Test]
+    public void Bogota_label_has_independent_timestamp_metadata()
+    {
+        IHardforkLabel label = HardforkLabels.All.Single(static candidate => candidate.LabelName == nameof(Bogota));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(label.EipPropertyNames, Does.Contain(nameof(ChainParameters.BogotaTransitionTimestamp)));
+            Assert.That(label.Eips, Is.Empty);
+        }
+    }
+
+    [Test]
+    public void Valid_eip_properties_are_parsed_and_deduplicated()
+    {
+        IHardforkLabel label = HardforkLabels.All.Single(static candidate => candidate.LabelName == nameof(SpuriousDragon));
+
+        Assert.That(label.Eips, Is.EqualTo([155, 158, 160]));
     }
 
     /// <remarks>

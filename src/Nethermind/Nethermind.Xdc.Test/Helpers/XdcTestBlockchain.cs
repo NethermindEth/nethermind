@@ -145,6 +145,8 @@ public class XdcTestBlockchain : TestBlockchain
     {
         ContainerBuilder container = base.ConfigureContainer(builder, configProvider)
             .AddModule(new XdcModuleTestOverrides(configProvider, LimboLogs.Instance))
+            // The test chain spec states no engine parameters, so the defaults stand in for them.
+            .AddSingleton(new XdcChainSpecEngineParameters())
             .AddSingleton<ISpecProvider>(
             new TestSpecProvider(WrapReleaseSpec(Shanghai.Instance))
             {

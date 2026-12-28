@@ -415,7 +415,7 @@ public class OrderedTraceEmitterTests
         using CancellationTokenSource testWait = new(Timeout);
         using Utf8JsonWriter writer = new(pipe.Writer, new JsonWriterOptions { SkipValidation = true });
         GethLikeTraceStream stream = GethLikeTraceStream.Rent(writer, pipe.Writer, CancellationToken.None);
-        stream.SetRunCancellation(stop.Token);
+        stream.OnBlockStart(stop.Token, serializedAhead: serializeAhead);
         writer.WriteStartArray();
         byte[] element = Encoding.UTF8.GetBytes("\"" + new string('a', 16 * 1024) + "\"");
         void Write()
@@ -424,7 +424,7 @@ public class OrderedTraceEmitterTests
             else stream.Write([new GethLikeTxTrace()]);
         }
 
-        Task writing = null;
+        Task? writing = null;
         try
         {
             if (alreadyCancelled)
@@ -738,7 +738,7 @@ public class OrderedTraceEmitterTests
     {
         private int _disposed;
 
-        public Action OnDispose { get; init; }
+        public Action OnDispose { get; init; } = null!;
 
         public void Dispose()
         {
@@ -754,13 +754,13 @@ public class OrderedTraceEmitterTests
         private readonly bool _serializeAhead;
         private readonly bool _throughOutput;
         private TraceStreamOutput _streamOutput;
-        private readonly Action<int> _beforeWrite;
-        private readonly Action<int> _beforeSerialize;
+        private readonly Action<int>? _beforeWrite;
+        private readonly Action<int>? _beforeSerialize;
         private int _writing;
         private int _overlapping;
         private int _emptyWrites;
 
-        public RecordingStream(bool serializeAhead, Action<int> beforeWrite = null, Action<int> beforeSerialize = null, bool throughOutput = false)
+        public RecordingStream(bool serializeAhead, Action<int>? beforeWrite = null, Action<int>? beforeSerialize = null, bool throughOutput = false)
         {
             _serializeAhead = serializeAhead;
             _beforeWrite = beforeWrite;

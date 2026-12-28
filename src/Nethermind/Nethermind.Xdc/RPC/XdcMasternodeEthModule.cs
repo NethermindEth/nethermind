@@ -13,7 +13,6 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Evm.State;
-using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Modules;
@@ -640,25 +639,19 @@ internal sealed class XdcMasternodeEthModule(
         }
 
         using IReadOnlyTxProcessingScope _ = scope;
-        ITransactionProcessor processor = scope.TransactionProcessor;
+        IWorldState worldState = scope.WorldState;
 
-        Address[] candidates = masternodeVotingContract.GetCandidates(processor, stateHeader) ?? [];
-        List<CandidateStake> stakes = [with(candidates.Length)];
-        foreach (Address candidate in candidates)
+        Address[] candidates = masternodeVotingContract.GetCandidates(worldState);
+        candidateStakes = new CandidateStake[candidates.Length];
+        for (int i = 0; i < candidates.Length; i++)
         {
-            if (candidate == Address.Zero)
+            candidateStakes[i] = new CandidateStake
             {
-                continue;
-            }
-
-            stakes.Add(new CandidateStake
-            {
-                Address = candidate,
-                Stake = masternodeVotingContract.GetCandidateStake(processor, stateHeader, candidate),
-            });
+                Address = candidates[i],
+                Stake = masternodeVotingContract.GetCandidateStake(worldState, candidates[i]),
+            };
         }
 
-        candidateStakes = [.. stakes];
         return true;
     }
 

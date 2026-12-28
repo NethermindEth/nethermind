@@ -174,9 +174,8 @@ public sealed class EraReader(E2StoreReader e2) : IAsyncEnumerable<(Block, TxRec
 
         // Post-merge blocks are left out of the accumulator. Only the tail after the terminal block is post-merge,
         // so the file cannot leave out blocks of its choice by giving them zero difficulty.
-        UInt256? terminalTotalDifficulty = specProvider.TerminalTotalDifficulty;
+        // The stored total difficulty is not compared with the terminal one: the public mainnet archive stores it too low.
         bool afterTerminalBlock = false;
-        UInt256 previousTotalDifficulty = UInt256.Zero;
         using AccumulatorCalculator calculator = new();
         for (int i = 0; i < blockMeta.Length; i++)
         {
@@ -187,11 +186,10 @@ public sealed class EraReader(E2StoreReader e2) : IAsyncEnumerable<(Block, TxRec
                     throw new EraVerificationException($"Pre-merge block {startBlock + (ulong)i} follows a post-merge block.");
 
                 calculator.Add(hash, td);
-                previousTotalDifficulty = td;
             }
             else if (!afterTerminalBlock)
             {
-                if (i == 0 || terminalTotalDifficulty is not { } ttd || previousTotalDifficulty < ttd)
+                if (i == 0 || specProvider.TerminalTotalDifficulty is null)
                     throw new EraVerificationException($"Post-merge block {startBlock + (ulong)i} does not follow the terminal block.");
 
                 afterTerminalBlock = true;

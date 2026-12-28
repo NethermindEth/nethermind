@@ -30,7 +30,7 @@ internal sealed class ImportableBlobBlock
     private const int ValidatorCount = 16;
 
     /// <summary>Activate Fulu at genesis so fixture blocks fall inside the availability window.</summary>
-    public static BeaconChainSpec FuluFromGenesis { get; } = BeaconChainSpec.Mainnet with
+    public static BeaconChainSpec FuluFromGenesis { get; } = BeaconTestServices.MainnetWithoutGloas with
     {
         ElectraForkEpoch = 0,
         FuluForkEpoch = 0,

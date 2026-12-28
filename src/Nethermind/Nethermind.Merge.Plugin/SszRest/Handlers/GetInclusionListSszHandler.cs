@@ -18,6 +18,7 @@ public sealed class GetInclusionListSszHandler(IEngineRpcModule engineModule) : 
     public override string HttpMethod => "GET";
     public override string Resource => SszRestPaths.InclusionList;
     public override int? Version => EngineApiVersions.GetInclusionList.V1;
+    public override string ReportName => nameof(IEngineRpcModule.engine_getInclusionListV1);
     public override bool AcceptsPathExtra => true;
 
     public override async Task HandleAsync(HttpContext ctx, int version, ReadOnlyMemory<char> extra, ReadOnlySequence<byte> body)

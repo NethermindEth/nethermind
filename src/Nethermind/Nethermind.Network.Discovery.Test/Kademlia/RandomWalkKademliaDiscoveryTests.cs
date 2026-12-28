@@ -10,9 +10,14 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Nethermind.Core;
 using Nethermind.Kademlia;
+using Nethermind.Logging;
+using Nethermind.Logging.Microsoft;
 using Nethermind.Network.Discovery.Kademlia;
+using NSubstitute;
 using NUnit.Framework;
 
 namespace Nethermind.Network.Discovery.Test.Kademlia;
@@ -77,6 +82,36 @@ public class RandomWalkKademliaDiscoveryTests
             Assert.That(nodes, Is.EqualTo(new[] { 1, 2, 1, 2 }));
             Assert.That(stopwatch.Elapsed, Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(950)));
         }
+    }
+
+    /// <summary>A lookup still writing when the stream is torn down is cancelled, not failed by a closed channel.</summary>
+    [Test]
+    [CancelAfter(10000)]
+    public async Task DiscoverNodes_should_not_log_an_error_when_cancelled_with_a_full_channel(CancellationToken token)
+    {
+        TestErrorLogManager logManager = new();
+        TestKademlia kademlia = new();
+        RandomWalkKademliaDiscovery<int, int, int> discovery = new(kademlia, new RoutingTableStub(), IntKeyOperator.Instance,
+            Int32KademliaDistance.Instance, new KademliaConfig<int> { CurrentNodeId = 0 }, new NethermindLoggerFactory(logManager));
+        using CancellationTokenSource consumer = CancellationTokenSource.CreateLinkedTokenSource(token);
+        IAsyncEnumerator<int> nodes = discovery.DiscoverNodes(3, 1, consumer.Token).GetAsyncEnumerator(token);
+        Assert.That(await nodes.MoveNextAsync(), Is.True);
+        // One node is held and one is buffered, so the other writes wait for space.
+        await Task.Delay(100, token);
+
+        // The newest callback runs first, so the stream is torn down before the waiting writes are cancelled.
+        TaskCompletionSource cancelling = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using CancellationTokenRegistration registration = kademlia.LookupToken.Register(() =>
+        {
+            cancelling.SetResult();
+            Thread.Sleep(200);
+        });
+        Task cancel = Task.Run(consumer.Cancel, token);
+        await cancelling.Task.WaitAsync(token);
+        await nodes.DisposeAsync();
+        await cancel;
+
+        Assert.That(logManager.Errors, Is.Empty);
     }
 
     [TestCase(400, new[] { 600 })]
@@ -222,6 +257,79 @@ public class RandomWalkKademliaDiscoveryTests
         }
     }
 
+    /// <remarks>
+    /// Cancelling the caller's token from another thread marks the job token cancelled before its callbacks run, so a
+    /// job blocked on the full channel can still be waiting for its cancellation when the stream ends.
+    /// </remarks>
+    [Test]
+    [CancelAfter(10000)]
+    public async Task DiscoverNodes_should_not_fail_a_blocked_job_when_cancelled_from_another_thread(CancellationToken token)
+    {
+        ParkingGate gate = new();
+        CancellationToken jobToken = default;
+        using ManualResetEventSlim releaseCancellation = new();
+        // A failed job ends the stream, whose disposal then waits for the held cancellation, so its log releases it.
+        CapturingLogger logger = new(releaseCancellation.Set);
+        ILoggerFactory loggerFactory = Substitute.For<ILoggerFactory>();
+        loggerFactory.CreateLogger(Arg.Any<string>()).Returns(logger);
+        RoutingTableStub routingTable = new();
+        using IContainer container = CreateContainer(new TestKademlia { Lookup = LookupNodes }, routingTable, loggerFactory: loggerFactory);
+        IKademliaDiscovery<int, int> discovery = container.Resolve<IKademliaDiscovery<int, int>>();
+        using CancellationTokenSource caller = CancellationTokenSource.CreateLinkedTokenSource(token);
+        IAsyncEnumerator<int> nodes = discovery.DiscoverNodes(1, 1, caller.Token).GetAsyncEnumerator(caller.Token);
+        Assert.That(await nodes.MoveNextAsync(), Is.True);
+        await gate.Parked.Task.WaitAsync(token);
+        await Task.Run(gate.Release, token);
+
+        // Registered after the blocked write, so it runs first and holds back the write's cancellation.
+        TaskCompletionSource cancelling = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        jobToken.Register(() =>
+        {
+            cancelling.TrySetResult();
+            releaseCancellation.Wait(token);
+        });
+        Task cancel = Task.Run(() => caller.Cancel(), CancellationToken.None);
+        await cancelling.Task.WaitAsync(token);
+        Task disposed = Task.Run(() => nodes.DisposeAsync().AsTask(), CancellationToken.None);
+        await routingTable.Unsubscribed.Task.WaitAsync(token);
+        releaseCancellation.Set();
+        await disposed;
+        await cancel;
+
+        Assert.That(logger.Messages, Is.Empty);
+
+        async IAsyncEnumerable<int> LookupNodes([EnumeratorCancellation] CancellationToken lookupToken)
+        {
+            jobToken = lookupToken;
+            yield return 1;
+            await gate;
+            yield return 2;
+            yield return 3;
+            await Task.Delay(Timeout.Infinite, lookupToken);
+        }
+    }
+
+    private sealed class ParkingGate : INotifyCompletion
+    {
+        private Action? _continuation;
+
+        public TaskCompletionSource Parked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public ParkingGate GetAwaiter() => this;
+
+        public bool IsCompleted => false;
+
+        public void GetResult() { }
+
+        public void OnCompleted(Action continuation)
+        {
+            _continuation = continuation;
+            Parked.SetResult();
+        }
+
+        public void Release() => _continuation!();
+    }
+
     private static async Task<TimeSpan[]> RunPacingChecks(
         RoutingTableStub routingTable,
         int checks,
@@ -277,7 +385,8 @@ public class RandomWalkKademliaDiscoveryTests
     private static IContainer CreateContainer(
         TestKademlia kademlia,
         RoutingTableStub routingTable,
-        TimeProvider? timeProvider = null) =>
+        TimeProvider? timeProvider = null,
+        ILoggerFactory? loggerFactory = null) =>
         new ContainerBuilder()
             .AddModule(new KademliaModule<int, int, int>())
             .AddSingleton<IKademlia<int, int>>(kademlia)
@@ -286,6 +395,7 @@ public class RandomWalkKademliaDiscoveryTests
             .AddSingleton<IKademliaDistance<int>>(Int32KademliaDistance.Instance)
             .AddSingleton(new KademliaConfig<int> { CurrentNodeId = 0 })
             .AddSingleton(timeProvider ?? TimeProvider.System)
+            .AddSingleton<ILoggerFactory>(loggerFactory ?? NullLoggerFactory.Instance)
             .Build();
 
     /// <summary>
@@ -369,9 +479,21 @@ public class RandomWalkKademliaDiscoveryTests
             return Occupancy;
         }
 
-        public void RaiseNodeAdded(int node) => OnNodeAdded?.Invoke(this, node);
+        private EventHandler<int>? _nodeAdded;
 
-        public event EventHandler<int>? OnNodeAdded;
+        public TaskCompletionSource Unsubscribed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void RaiseNodeAdded(int node) => _nodeAdded?.Invoke(this, node);
+
+        public event EventHandler<int>? OnNodeAdded
+        {
+            add => _nodeAdded += value;
+            remove
+            {
+                _nodeAdded -= value;
+                Unsubscribed.TrySetResult();
+            }
+        }
 
         public event EventHandler<int>? OnNodeRemoved
         {
@@ -396,6 +518,23 @@ public class RandomWalkKademliaDiscoveryTests
         public void LogDebugInfo() => throw new NotSupportedException();
     }
 
+    private sealed class CapturingLogger(Action onLog) : ILogger
+    {
+        private readonly ConcurrentQueue<string> _messages = new();
+
+        public IEnumerable<string> Messages => _messages;
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Information;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            _messages.Enqueue($"{formatter(state, exception)} {exception}");
+            onLog();
+        }
+    }
+
     private sealed class TestKademlia : IKademlia<int, int>
     {
         private int _lookupNodesCalls;
@@ -405,9 +544,13 @@ public class RandomWalkKademliaDiscoveryTests
 
         public int LookupNodesCalls => _lookupNodesCalls;
         public int? LastMaxResults { get; private set; }
+        public CancellationToken LookupToken { get; private set; }
 
         /// <summary>Called with the one-based ordinal of each started lookup.</summary>
         public Action<int>? OnLookup { get; init; }
+
+        /// <summary>Produces the nodes of each lookup in place of the default two.</summary>
+        public Func<CancellationToken, IAsyncEnumerable<int>>? Lookup { get; init; }
 
         public void AddOrRefresh(int node) => throw new NotSupportedException();
 
@@ -422,9 +565,10 @@ public class RandomWalkKademliaDiscoveryTests
         public IAsyncEnumerable<int> LookupNodes(int key, CancellationToken token, int? maxResults = null)
         {
             LastMaxResults = maxResults;
+            LookupToken = token;
             int lookup = Interlocked.Increment(ref _lookupNodesCalls);
             OnLookup?.Invoke(lookup);
-            return CreateAsyncEnumerable(token, 1, 2);
+            return Lookup?.Invoke(token) ?? CreateAsyncEnumerable(token, 1, 2);
         }
 
         public int[] GetKNeighbour(int target, int excluding = 0, bool excludeSelf = false) => throw new NotSupportedException();

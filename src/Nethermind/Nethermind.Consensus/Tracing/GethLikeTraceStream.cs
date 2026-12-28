@@ -46,7 +46,8 @@ internal sealed class GethLikeTraceStream : IParallelTraceStream<GethLikeTxTrace
         _idle = this;
     }
 
-    internal void SetRunCancellation(CancellationToken token) => _output.CancellationToken = token;
+    /// <inheritdoc />
+    public void OnBlockStart(CancellationToken stop, bool serializedAhead) => _output.CancellationToken = stop;
 
     /// <inheritdoc />
     public JsonWriterOptions? SerializeAheadOptions => ParallelTraceStream.SerializeAheadOptions(_output.Writer);

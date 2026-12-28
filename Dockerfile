@@ -48,6 +48,9 @@ LABEL org.opencontainers.image.title="Nethermind" \
 
 WORKDIR /nethermind
 
+# Makes /nethermind, with the volumes below, the per-user data directory, so --data-dir and Init.DataDir still take precedence
+ENV XDG_DATA_HOME=/
+
 VOLUME /nethermind/keystore
 VOLUME /nethermind/logs
 VOLUME /nethermind/nethermind_db

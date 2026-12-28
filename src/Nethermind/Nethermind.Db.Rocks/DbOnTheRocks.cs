@@ -168,6 +168,31 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
 
     internal void HandleFatalDbError(RocksDbException rocksDbException) => _instance.HandleFatalDbError(rocksDbException);
 
+    /// <summary>Whether the iterator is on a key; false means that no key remains.</summary>
+    /// <remarks>A failed read also makes a RocksDB iterator invalid, so only its status tells it from the end of the data.
+    /// Such an error goes to <see cref="HandleFatalDbError"/>, unless a merge operator failed.</remarks>
+    /// <exception cref="RocksDbException">The iterator stopped on a read error.</exception>
+    internal bool IsValidOrThrow(Iterator iterator)
+    {
+        if (iterator.Valid()) return true;
+        ThrowIfIteratorError(iterator);
+        return false;
+    }
+
+    private void ThrowIfIteratorError(Iterator iterator)
+    {
+        try
+        {
+            iterator.ThrowIfError();
+        }
+        catch (RocksDbException e)
+        {
+            // RocksDB reports a failed merge operator as corruption too, but the files are intact and a repair cannot fix it.
+            if (!e.Message.Contains("Merge operator failed", StringComparison.Ordinal)) HandleFatalDbError(e);
+            throw;
+        }
+    }
+
     public void AcknowledgeRepair() => _instance.AcknowledgeRepair();
 
     protected internal void UpdateReadMetrics() => _totalReads.Increment();
@@ -422,7 +447,7 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
 
     // Uses a pool of tailing seek iterators: each one reads a live sequence,
     // so write-batch atomicity is not guaranteed - dirty or phantom reads are possible
-    internal static bool TryGetCeilingWithIterator(
+    private bool TryGetCeilingWithIterator(
         scoped ReadOnlySpan<byte> lowerBoundIncl, scoped ReadOnlySpan<byte> upperBoundExcl, IteratorManager iteratorManager,
         Span<byte> keyBuffer, out int keyLength, Span<byte> valueBuffer, out int valueLength)
     {
@@ -433,7 +458,7 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         Iterator iterator = wrapper.Iterator;
 
         iterator.Seek(lowerBoundIncl);
-        if (!iterator.Valid()) return false;
+        if (!IsValidOrThrow(iterator)) return false;
 
         // pooled iterator's read options are fixed at creation, so upper bound is a span compare instead of a native iterator bound
         ReadOnlySpan<byte> key = iterator.GetKeySpan();
@@ -1108,16 +1133,7 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
                 IteratorNextWithErrorHandling(iterator);
             }
 
-            try
-            {
-                iterator.ThrowIfError();
-            }
-            catch (RocksDbException e)
-            {
-                HandleFatalDbError(e);
-                throw;
-            }
-
+            ThrowIfIteratorError(iterator);
             return false;
         }
         finally
@@ -1398,6 +1414,14 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
     /// <summary>The whole store, as true open bounds at the native layer - a managed null can marshal as an empty
     /// key, and an [empty, empty) range compacts nothing at all.</summary>
     public void Compact() => CompactOpenRange(_columnFamily, forceBottommost: false);
+
+    /// <inheritdoc/>
+    public void CompactRange(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive)
+    {
+        ThrowIfDisposing();
+        // The native range includes its end; compacting that one key as well is harmless.
+        _db.CompactRange(firstKeyInclusive.ToArray(), lastKeyExclusive.ToArray(), false, _columnFamily);
+    }
 
     /// <summary>Forcing the bottommost level is what makes a dead-weight compaction return space - the default
     /// moves tombstones down and leaves them there - and is exactly wrong for routine compactions, which would
@@ -2128,7 +2152,7 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         using Iterator iterator = CreateIterator(readOptions, cf);
         if (first) iterator.SeekToFirst();
         else iterator.SeekToLast();
-        return iterator.Valid() ? iterator.GetKeySpan().ToArray() : null;
+        return IsValidOrThrow(iterator) ? iterator.GetKeySpan().ToArray() : null;
     }
 
     public ISortedView GetViewBetween(ReadOnlySpan<byte> firstKey, ReadOnlySpan<byte> lastKey, ReadFlags flags = ReadFlags.None) => GetViewBetween(firstKey, lastKey, _columnFamily, flags);
@@ -2179,7 +2203,7 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         Iterator iterator = CreateIterator(readOptions, cf);
         return (flags & ReadFlags.HintRepeatedReads) != 0
             ? new RebindableRocksdbSortedView(iterator, readOptions, this, firstKey.Length, lastKey.Length, totalOrder)
-            : new RocksdbSortedView(iterator, readOptions);
+            : new RocksdbSortedView(iterator, readOptions, this);
     }
 
     /// <inheritdoc/>

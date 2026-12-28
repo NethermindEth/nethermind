@@ -257,10 +257,10 @@ public class PruningTrieStoreModuleTests
         Assert.That(factory, Is.InstanceOf<PatriciaSnapTrieFactory>());
         AssertAtomicAbortAndRetry(container, state, factory);
         FullPruningDb pruningDb = (FullPruningDb)state;
-        Assert.That(pruningDb.TryStartPruning(out IPruningContext pruning), Is.True);
+        Assert.That(pruningDb.TryStartPruning(out IPruningContext? pruning), Is.True);
         using (pruning)
         {
-            pruning.Set([255], [43]);
+            pruning!.Set([255], [43]);
             pruning.Set([254], [1]);
             pruning.Commit();
         }
@@ -288,7 +288,7 @@ public class PruningTrieStoreModuleTests
         byte[] pendingKey = [254];
         state.Set(seedKey, [42]);
         state.Set(pendingKey, null);
-        IAtomicWriteBatch acquired = null;
+        IAtomicWriteBatch? acquired = null;
         Assert.That(() => acquired = state.StartAtomicWriteBatch(), Throws.Nothing);
         using (IAtomicWriteBatch aborted = acquired!)
         {
@@ -314,7 +314,7 @@ public class PruningTrieStoreModuleTests
             root = storage.RootHash;
             storage.Commit(ValueKeccak.Zero, ValueKeccak.MaxValue);
         }
-        byte[] persisted = container.Resolve<INodeStorage>().Get(address, TreePath.Empty, root.ValueHash256);
+        byte[]? persisted = container.Resolve<INodeStorage>().Get(address, TreePath.Empty, root.ValueHash256);
         Assert.That(persisted, Is.Not.Null);
         using (Assert.EnterMultipleScope())
         {
@@ -350,7 +350,7 @@ public class PruningTrieStoreModuleTests
     {
         // A MemDb ignores DeleteOnStart, so the settings handed to the factory are the only evidence.
         using TempPath tempPath = TempPath.GetTempDirectory();
-        DbSettings stateDbSettings = null;
+        DbSettings? stateDbSettings = null;
         IDbFactory dbFactory = DbFactory(tempPath.Path);
         dbFactory.CreateDb(Arg.Do<DbSettings>(settings =>
         {

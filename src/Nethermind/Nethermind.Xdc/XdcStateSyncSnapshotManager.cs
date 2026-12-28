@@ -41,7 +41,7 @@ public class XdcStateSyncSnapshotManager(
         // The first checkpoint after the pivot rewards the epoch before the pivot's, so it needs that epoch's snapshot too.
         if (epochSwitchHeader.Number > 0)
         {
-            if (_blockTree.FindHeader(epochSwitchHeader.ParentHash) is not XdcBlockHeader parentHeader
+            if (_blockTree.FindHeader(epochSwitchHeader.ParentHash!) is not XdcBlockHeader parentHeader
                 || FindEpochSwitchAtOrBelow(parentHeader) is not XdcBlockHeader previousEpochSwitchHeader)
                 return null;
 
@@ -60,7 +60,7 @@ public class XdcStateSyncSnapshotManager(
             if (_blockTree.FindHeader(gapBlockNum) is not XdcBlockHeader gapBlockHeader)
                 return null;
 
-            if (_snapshotManager.HasSnapshot(gapBlockHeader.Hash)) continue;
+            if (_snapshotManager.HasSnapshot(gapBlockHeader.Hash!)) continue;
 
             // The V2 switch gap's snapshot holds the V1 checkpoint's masternodes, not candidates read from state.
             if (gapBlockNum + spec.Gap == spec.SwitchBlock)
@@ -68,7 +68,7 @@ public class XdcStateSyncSnapshotManager(
                 if (_blockTree.FindHeader(spec.SwitchBlock) is not XdcBlockHeader checkpointHeader)
                     return null;
 
-                _snapshotManager.StoreSnapshot(new Snapshot(gapBlockHeader.Number, gapBlockHeader.Hash, checkpointHeader.ExtraData.ParseV1Masternodes()));
+                _snapshotManager.StoreSnapshot(new Snapshot(gapBlockHeader.Number, gapBlockHeader.Hash!, checkpointHeader.ExtraData.ParseV1Masternodes()));
                 continue;
             }
 
@@ -82,7 +82,7 @@ public class XdcStateSyncSnapshotManager(
     {
         while (header.Number > 0 && !_epochSwitchManager.IsEpochSwitchAtBlock(header))
         {
-            if (_blockTree.FindHeader(header.ParentHash) is not XdcBlockHeader parentHeader)
+            if (_blockTree.FindHeader(header.ParentHash!) is not XdcBlockHeader parentHeader)
                 return null;
 
             header = parentHeader;
@@ -95,7 +95,7 @@ public class XdcStateSyncSnapshotManager(
     public void StoreSnapshot(XdcBlockHeader gapBlockHeader)
     {
         Address[] candidates = _masternodeVotingContract.GetCandidatesByStake(gapBlockHeader);
-        Snapshot snapshot = new(gapBlockHeader.Number, gapBlockHeader.Hash, candidates);
+        Snapshot snapshot = new(gapBlockHeader.Number, gapBlockHeader.Hash!, candidates);
         _snapshotManager.StoreSnapshot(snapshot);
     }
 }

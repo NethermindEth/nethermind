@@ -431,12 +431,16 @@ public partial class GossipRouterTests
         ForkDigest gloasDigest = ForkDigest.Compute(spec, spec.GloasForkEpoch);
         string[] names = [GossipTopics.BeaconAttestationTopicNames[3], GossipTopics.BeaconAttestationTopicNames[5]];
         Dictionary<string, FakeTopic> topics = [];
-        GossipRouter router = BeaconTestServices.CreateGossipRouter(spec, new SlotClock(spec, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot - 1))), getTopic: id => topics[id] = new FakeTopic());
+        bool fails = false;
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(spec, new SlotClock(spec, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot - 1))), getTopic: Create);
 
         router.JoinTopic(names[0]);
         router.SubscribeDigest(fuluDigests[0]);
         router.JoinTopic(names[1]);
         router.JoinTopic(names[1]);
+        fails = true;
+        Assert.That(() => router.SubscribeDigest(fuluDigests[1]), Throws.InvalidOperationException);
+        fails = false;
         router.SubscribeDigest(fuluDigests[1]);
         router.SubscribeDigest(gloasDigest);
         bool[] joined = Subscribed();
@@ -446,13 +450,57 @@ public partial class GossipRouterTests
         bool[] afterRotation = Subscribed();
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(joined, Is.EqualTo(new[] { true, true, true, true }), "joined before the first digest, after it, and on a later digest");
+        Assert.That(joined, Is.EqualTo(new[] { true, true, true, true }), "joined before the first digest, after it, and on a later digest whose first subscription threw");
+        Assert.That(topics.Values.Select(static topic => topic.Subscriptions), Is.All.EqualTo(1), "a repeated join subscribes no topic twice");
         Assert.That(afterLeaving, Is.EqualTo(new[] { false, true, false, true }));
         Assert.That(afterRotation, Is.EqualTo(new[] { false, false, false, true }));
         Assert.That(topics.Keys, Has.None.AnyOf(names.Select(name => GossipTopics.Topic(gloasDigest, name)).ToArray()), "not joined on a Gloas digest");
         Assert.That(names.Select(router.IsTopicJoined), Is.EqualTo(new[] { false, true }));
 
+        FakeTopic Create(string id)
+        {
+            if (fails && names.Any(id.Contains)) throw new InvalidOperationException();
+            FakeTopic topic = new();
+            topics.Add(id, topic);
+            return topic;
+        }
+
         bool[] Subscribed() => [.. fuluDigests.SelectMany(digest => names.Select(name => topics.TryGetValue(GossipTopics.Topic(digest, name), out FakeTopic? topic) && topic.IsSubscribed))];
+    }
+
+    [Test]
+    public void Topic_handler_gets_the_messages_of_its_topic_while_it_is_joined_and_not_those_of_a_Gloas_digest([Values] bool gloasTopic)
+    {
+        const string name = "handled_topic";
+        RecordingTopicHandler handler = new();
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(BeaconChainSpec.Sepolia, new SlotClock(BeaconChainSpec.Sepolia, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot - 1))));
+
+        router.Handle(name, gloasTopic, Snappy.CompressToArray([0]));
+        router.JoinTopic(name, handler);
+        router.Handle(name, gloasTopic, Snappy.CompressToArray([1]));
+        router.LeaveTopic(name);
+        router.Handle(name, gloasTopic, Snappy.CompressToArray([2]));
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(handler.Checked, Is.EqualTo(gloasTopic ? Array.Empty<string>() : ["message 1"]));
+        Assert.That(router.GetDropCount(GossipDropReason.UnjoinedSubnet), Is.EqualTo(gloasTopic ? 3 : 2));
+    }
+
+    private sealed class RecordingTopicHandler : IGossipMessageHandler<string>
+    {
+        public List<string> Checked { get; } = [];
+
+        public int MaxSize => 1;
+
+        public string Decode(ReadOnlySpan<byte> payload, string topic) => $"message {payload[0]}";
+
+        public GossipCheck? Check(string message, PeerId? source)
+        {
+            Checked.Add(message);
+            return GossipCheck.Settle(MessageValidity.Accepted);
+        }
+
+        public bool Handle(string message, GossipVerdict verdict) => true;
     }
 
     public enum EnvelopeCase
@@ -487,7 +535,7 @@ public partial class GossipRouterTests
 
     // validate_execution_payload_envelope_gossip (gloas/p2p-interface.md), in the router's order; an envelope that passes, or whose
     // block is not held yet, is raised for the import pipeline, which checks the signature.
-    [TestCase(EnvelopeCase.RequestsOverLimit, MessageValidity.Rejected, GossipDropReason.LimitExceeded, false)]
+    [TestCase(EnvelopeCase.RequestsOverLimit, MessageValidity.Rejected, GossipDropReason.InvalidSsz, false)]
     [TestCase(EnvelopeCase.SeenForBlockAndBuilder, MessageValidity.Ignored, GossipDropReason.Duplicate, false)]
     [TestCase(EnvelopeCase.SeenForBlockFromAnotherBuilder, MessageValidity.Ignored, null, true)]
     [TestCase(EnvelopeCase.PreGloasSlotNotHeld, MessageValidity.Ignored, GossipDropReason.InvalidField, false)]
@@ -508,7 +556,7 @@ public partial class GossipRouterTests
     [TestCase(EnvelopeCase.GasLimitMismatch, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
     [TestCase(EnvelopeCase.BlockHashMismatch, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
     [TestCase(EnvelopeCase.ExecutionRequestsRootMismatch, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
-    [TestCase(EnvelopeCase.TooManyWithdrawals, MessageValidity.Rejected, GossipDropReason.LimitExceeded, false)]
+    [TestCase(EnvelopeCase.TooManyWithdrawals, MessageValidity.Rejected, GossipDropReason.InvalidSsz, false)]
     [TestCase(EnvelopeCase.MaxWithdrawals, MessageValidity.Ignored, null, true)]
     [TestCase(EnvelopeCase.EmptyTransaction, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
     [TestCase(EnvelopeCase.NonEmptyTransactions, MessageValidity.Ignored, null, true)]
@@ -611,6 +659,70 @@ public partial class GossipRouterTests
         {
             Assert.That(fixture.Router.GetDropCount(expectedReason), Is.EqualTo(1), "drop reason");
         }
+    }
+
+    // gloas/p2p-interface.md execution_payload, the v1.7.0 reference case: a full 30M-gas parent payload bounds the payload of a 60M-gas bid at
+    // (30_000_000 + 30_000_000 / 1024 - 1) / MIN_TRANSACTION_GAS = 7_331 transactions. An empty parent with no held full ancestor leaves the
+    // bid's gas limit, 60_000_000 / 4096 = 14_648 transactions.
+    [TestCase(true, 7_331, MessageValidity.Ignored)]
+    [TestCase(true, 7_332, MessageValidity.Rejected)]
+    [TestCase(false, 14_648, MessageValidity.Ignored)]
+    [TestCase(false, 14_649, MessageValidity.Rejected)]
+    public void Envelope_transaction_count_is_bounded_by_the_closest_full_parent_payload(bool parentFull, int transactions, MessageValidity expected)
+    {
+        EnvelopeFixture fixture = new();
+        Hash256 parentPayloadHash = Keccak.Compute("parent payload");
+        Hash256 parentRoot = fixture.PutGloasBlock(EnvelopeFixture.WallSlot - 1, Hash256.Zero, gasLimit: 30_000_000, blockHash: parentPayloadHash);
+        Hash256 root = fixture.PutGloasBlock(EnvelopeFixture.WallSlot, parentRoot, parentBlockHash: parentFull ? parentPayloadHash : Keccak.Compute("grandparent payload"));
+        SignedExecutionPayloadEnvelope envelope = fixture.Envelope(root);
+        envelope.Message!.ParentBeaconBlockRoot = parentRoot;
+        envelope.Message.Payload!.Transactions = [.. Enumerable.Range(0, transactions).Select(static _ => new TransactionGloas { Bytes = [0x02] })];
+
+        MessageValidity validity = fixture.Handle(envelope);
+
+        bool passes = expected == MessageValidity.Ignored;
+        Assert.That((validity, fixture.Raised, fixture.Router.GetDropCount(GossipDropReason.LimitExceeded)), Is.EqualTo((expected, passes ? 1 : 0, passes ? 0L : 1L)));
+    }
+
+    // get_max_payload_gas_limit walks past an empty parent: its 45M bid is not the parent payload, the full 30M grandparent payload both build on is,
+    // so the 60M bid's payload is still bounded at 7_331 transactions.
+    [TestCase(7_331, MessageValidity.Ignored)]
+    [TestCase(7_332, MessageValidity.Rejected)]
+    public void Envelope_transaction_count_is_bounded_by_the_full_ancestor_behind_an_empty_parent(int transactions, MessageValidity expected)
+    {
+        EnvelopeFixture fixture = new();
+        Hash256 grandparentPayloadHash = Keccak.Compute("grandparent payload");
+        Hash256 grandparentRoot = fixture.PutGloasBlock(EnvelopeFixture.WallSlot - 2, Hash256.Zero, gasLimit: 30_000_000, blockHash: grandparentPayloadHash);
+        Hash256 parentRoot = fixture.PutGloasBlock(EnvelopeFixture.WallSlot - 1, grandparentRoot, gasLimit: 45_000_000, blockHash: Keccak.Compute("parent payload"),
+            parentBlockHash: grandparentPayloadHash);
+        Hash256 root = fixture.PutGloasBlock(EnvelopeFixture.WallSlot, parentRoot, parentBlockHash: grandparentPayloadHash);
+        SignedExecutionPayloadEnvelope envelope = fixture.Envelope(root);
+        envelope.Message!.ParentBeaconBlockRoot = parentRoot;
+        envelope.Message.Payload!.Transactions = [.. Enumerable.Range(0, transactions).Select(static _ => new TransactionGloas { Bytes = [0x02] })];
+
+        MessageValidity validity = fixture.Handle(envelope);
+
+        bool passes = expected == MessageValidity.Ignored;
+        Assert.That((validity, fixture.Raised, fixture.Router.GetDropCount(GossipDropReason.LimitExceeded)), Is.EqualTo((expected, passes ? 1 : 0, passes ? 0L : 1L)));
+    }
+
+    // An unreadable ancestor ends the full-ancestor search at the bid's gas limit; it must not make the healthy block read as unreadable.
+    [Test]
+    public void Envelope_of_a_block_whose_parent_record_is_unreadable_is_bounded_by_the_bid_gas_limit()
+    {
+        EnvelopeFixture fixture = new();
+        Hash256 parentPayloadHash = Keccak.Compute("parent payload");
+        Hash256 parentRoot = fixture.PutGloasBlock(EnvelopeFixture.WallSlot - 1, Hash256.Zero, gasLimit: 30_000_000, blockHash: parentPayloadHash);
+        Hash256 root = fixture.PutGloasBlock(EnvelopeFixture.WallSlot, parentRoot, parentBlockHash: parentPayloadHash);
+        fixture.CorruptBlock(parentRoot);
+        SignedExecutionPayloadEnvelope envelope = fixture.Envelope(root);
+        envelope.Message!.ParentBeaconBlockRoot = parentRoot;
+        envelope.Message.Payload!.Transactions = [.. Enumerable.Range(0, 14_648).Select(static _ => new TransactionGloas { Bytes = [0x02] })];
+
+        MessageValidity validity = fixture.Handle(envelope);
+
+        Assert.That((validity, fixture.Raised, Enum.GetValues<GossipDropReason>().Sum(fixture.Router.GetDropCount)), Is.EqualTo((MessageValidity.Ignored, 1, 0L)),
+            "the envelope reaches the consumer, its 14_648 transactions within the 60M bid's bound");
     }
 
     [Test]
@@ -775,13 +887,14 @@ public partial class GossipRouterTests
         public long BlockReads => ((MemDb)_db.GetColumnDb(BeaconChainDbColumns.Blocks)).ReadsCount;
         public void CorruptBlock(Hash256 root) => _db.GetColumnDb(BeaconChainDbColumns.Blocks)[root.Bytes] = [0xFF];
 
-        public Hash256 PutGloasBlock(ulong slot, Hash256 parentRoot, bool store = true)
+        public Hash256 PutGloasBlock(ulong slot, Hash256 parentRoot, bool store = true, ulong gasLimit = GasLimit, Hash256? blockHash = null, Hash256? parentBlockHash = null)
         {
             SignedBeaconBlockGloas block = CreateMinimalGloasBlock(slot, parentRoot);
             ExecutionPayloadBid bid = block.Message!.Body!.SignedExecutionPayloadBid!.Message!;
             bid.BuilderIndex = BuilderIndex;
-            bid.GasLimit = GasLimit;
-            bid.BlockHash = BlockHash;
+            bid.GasLimit = gasLimit;
+            bid.BlockHash = blockHash ?? BlockHash;
+            bid.ParentBlockHash = parentBlockHash ?? bid.ParentBlockHash;
             bid.ExecutionRequestsRoot = SszRoots.HashTreeRoot(new ExecutionRequestsGloas());
             Hash256 root = SszRoots.HashTreeRoot(block.Message);
             if (store)
@@ -850,8 +963,14 @@ public partial class GossipRouterTests
         public event Action<PeerId, byte[]>? OnMessage;
 
         public bool IsSubscribed { get; private set; }
+        public int Subscriptions { get; private set; }
         public bool HasHandlers => OnMessage is not null;
-        public void Subscribe() => IsSubscribed = true;
+        public void Subscribe()
+        {
+            IsSubscribed = true;
+            Subscriptions++;
+        }
+
         public void Unsubscribe() => IsSubscribed = false;
         public void Publish(byte[] value) { }
         public void Publish(IMessage value) { }

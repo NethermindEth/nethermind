@@ -21,9 +21,9 @@ namespace Nethermind.AuRa.Test
 {
     public class AuRaBlockFinalizationManagerTests
     {
-        private IBranchProcessor _blockProcessor;
-        private IValidatorStore _validatorStore;
-        private ILogManager _logManager;
+        private IBranchProcessor _blockProcessor = null!;
+        private IValidatorStore _validatorStore = null!;
+        private ILogManager _logManager = null!;
 
         [SetUp]
         public void Initialize()
@@ -140,12 +140,12 @@ namespace Nethermind.AuRa.Test
             int start = 0;
             for (ulong i = 0; i < (ulong)chainLength; i++)
             {
-                Hash256 blockHash = blockTreeBuilder.ChainLevelInfoRepository.LoadLevel(i).MainChainBlock.BlockHash;
+                Hash256 blockHash = blockTreeBuilder.ChainLevelInfoRepository.LoadLevel(i)!.MainChainBlock!.BlockHash;
                 Block? block = blockTreeBuilder.TestObject.FindBlock(blockHash, BlockTreeLookupOptions.None);
-                _blockProcessor.BlockProcessed += Raise.EventWith(new BlockProcessedEventArgs(block, []));
+                _blockProcessor.BlockProcessed += Raise.EventWith(new BlockProcessedEventArgs(block!, []));
             }
 
-            IEnumerable<bool> isBlockFinalized = Enumerable.Range(start, chainLength).Select(i => blockTreeBuilder.ChainLevelInfoRepository.LoadLevel((ulong)i).MainChainBlock.IsFinalized);
+            IEnumerable<bool> isBlockFinalized = Enumerable.Range(start, chainLength).Select(i => blockTreeBuilder.ChainLevelInfoRepository.LoadLevel((ulong)i)!.MainChainBlock!.IsFinalized);
             IEnumerable<bool> expected = Enumerable.Range(start, chainLength).Select(i => i < chainLength - notFinalizedExpectedCount);
             using (Assert.EnterMultipleScope())
             {
@@ -162,7 +162,7 @@ namespace Nethermind.AuRa.Test
             AuRaBlockFinalizationManager finalizationManager = new(blockTreeBuilder.TestObject, blockTreeBuilder.ChainLevelInfoRepository, _validatorStore, _logManager);
             finalizationManager.SetMainBlockBranchProcessor(_blockProcessor);
 
-            IEnumerable<bool> result = Enumerable.Range(0, count).Select(i => blockTreeBuilder.ChainLevelInfoRepository.LoadLevel((ulong)i).MainChainBlock.IsFinalized);
+            IEnumerable<bool> result = Enumerable.Range(0, count).Select(i => blockTreeBuilder.ChainLevelInfoRepository.LoadLevel((ulong)i)!.MainChainBlock!.IsFinalized);
             Assert.That(result, Is.EqualTo(new[] { true, false }));
         }
 
@@ -175,9 +175,9 @@ namespace Nethermind.AuRa.Test
 
             void ProcessBlock(BlockTreeBuilder blockTreeBuilder1, int level, int index)
             {
-                Hash256 blockHash = blockTreeBuilder1.ChainLevelInfoRepository.LoadLevel((ulong)level).BlockInfos[index].BlockHash;
+                Hash256 blockHash = blockTreeBuilder1.ChainLevelInfoRepository.LoadLevel((ulong)level)!.BlockInfos[index].BlockHash;
                 Block? block = blockTreeBuilder1.TestObject.FindBlock(blockHash, BlockTreeLookupOptions.None);
-                _blockProcessor.BlockProcessed += Raise.EventWith(new BlockProcessedEventArgs(block, []));
+                _blockProcessor.BlockProcessed += Raise.EventWith(new BlockProcessedEventArgs(block!, []));
             }
 
             Block genesis = Build.A.Block.Genesis.TestObject;
@@ -203,7 +203,7 @@ namespace Nethermind.AuRa.Test
             ProcessBlock(blockTreeBuilder, chainLength - 1, 0);
 
             int[] finalizedBLocks = Enumerable.Range(0, chainLength)
-                .Select(i => blockTreeBuilder.ChainLevelInfoRepository.LoadLevel((ulong)i).BlockInfos.Select((b, j) => b.IsFinalized ? j + 1 : 0).Sum())
+                .Select(i => blockTreeBuilder.ChainLevelInfoRepository.LoadLevel((ulong)i)!.BlockInfos.Select((b, j) => b.IsFinalized ? j + 1 : 0).Sum())
                 .ToArray();
             return finalizedBLocks;
         }
@@ -257,14 +257,14 @@ namespace Nethermind.AuRa.Test
             Process(first);
             if (repeatB) Process(tree.FindBlock(2, BlockTreeLookupOptions.None)!);
             Process(parent);
-            Assert.That(builder.ChainLevelInfoRepository.LoadLevel(1).MainChainBlock.IsFinalized, Is.True);
+            Assert.That(builder.ChainLevelInfoRepository.LoadLevel(1)!.MainChainBlock!.IsFinalized, Is.True);
             Process(head);
             _validatorStore.GetValidatorsInfo(3UL).Returns(new ValidatorInfo(2, 0, [TestItem.AddressA, TestItem.AddressB, TestItem.AddressC, TestItem.AddressD]));
             _validatorStore.ClearReceivedCalls();
             Process(sibling);
             _validatorStore.Received(repeatB ? 2 : 1).GetValidatorsInfo(Arg.Any<ulong?>());
             _validatorStore.Received(1).GetValidatorsInfo(2UL);
-            Assert.That(builder.ChainLevelInfoRepository.LoadLevel(1).MainChainBlock.IsFinalized, Is.True);
+            Assert.That(builder.ChainLevelInfoRepository.LoadLevel(1)!.MainChainBlock!.IsFinalized, Is.True);
         }
 
         [TestCase(0, false)]
@@ -297,7 +297,7 @@ namespace Nethermind.AuRa.Test
 
             Block[] shared = chain[(finalizedPrefix ? 2 : 1)..^1];
             _blockProcessor.BlocksProcessing += Raise.EventWith(new BlocksProcessingEventArgs([sibling]));
-            Assert.That(shared.Select(b => blockTreeBuilder.ChainLevelInfoRepository.LoadLevel(b.Number).MainChainBlock.IsFinalized), Is.All.True);
+            Assert.That(shared.Select(b => blockTreeBuilder.ChainLevelInfoRepository.LoadLevel(b.Number)!.MainChainBlock!.IsFinalized), Is.All.True);
             _blockProcessor.BlockProcessed += Raise.EventWith(new BlockProcessedEventArgs(sibling, []));
 
             IEnumerable<(Hash256, Hash256)> expected = shared.Select(b => (b.Hash!, head.Hash!))
@@ -328,7 +328,7 @@ namespace Nethermind.AuRa.Test
             AuRaBlockFinalizationManager finalizationManager = new(blockTree, blockTreeBuilder.ChainLevelInfoRepository, _validatorStore, _logManager);
             finalizationManager.SetMainBlockBranchProcessor(_blockProcessor);
 
-            ulong result = finalizationManager.GetLastLevelFinalizedBy(blockTree.Head.Hash);
+            ulong result = finalizationManager.GetLastLevelFinalizedBy(blockTree.Head!.Hash!);
             return result;
         }
 
@@ -374,7 +374,7 @@ namespace Nethermind.AuRa.Test
             BlockHeader tip = Build.A.BlockHeader.WithParent(next).WithBeneficiary(TestItem.AddressC).TestObject;
             foreach (BlockHeader header in new[] { start, next, tip })
             {
-                tree.FindHeader(header.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(header);
+                tree.FindHeader(header.Hash!, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(header);
                 tree.IsMainChain(header).Returns(true);
             }
 
@@ -401,7 +401,7 @@ namespace Nethermind.AuRa.Test
             BlockHeader sibling = Build.A.BlockHeader.WithParent(start).WithBeneficiary(TestItem.AddressB).TestObject;
             BlockHeader tip = Build.A.BlockHeader.WithParent(next).WithBeneficiary(TestItem.AddressC).TestObject;
             foreach (BlockHeader header in new[] { start, next, tip })
-                tree.FindHeader(header.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(header);
+                tree.FindHeader(header.Hash!, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(header);
             tree.IsMainChain(tip).Returns(true);
             tree.FindHeader(10, BlockTreeLookupOptions.None).Returns(start);
             tree.FindHeader(11, BlockTreeLookupOptions.None).Returns(sibling);
@@ -421,7 +421,7 @@ namespace Nethermind.AuRa.Test
             BlockHeader fork = Build.A.BlockHeader.WithParent(start).WithBeneficiary(TestItem.AddressA).TestObject;
             BlockHeader tip = Build.A.BlockHeader.WithParent(fork).WithBeneficiary(TestItem.AddressC).TestObject;
             foreach (BlockHeader header in new[] { start, main, fork, tip })
-                tree.FindHeader(header.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(header);
+                tree.FindHeader(header.Hash!, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(header);
             tree.FindHeader(10, Arg.Any<BlockTreeLookupOptions>()).Returns(start);
             tree.FindHeader(11, Arg.Any<BlockTreeLookupOptions>()).Returns(main);
             tree.IsMainChain(start).Returns(true);
@@ -455,7 +455,7 @@ namespace Nethermind.AuRa.Test
                 _validatorStore, _logManager, loadLastFinalizedBlockLevel: false);
 
             Assert.That(manager.GetFinalizationLevel(10), Is.EqualTo(11UL));
-            if (!canonical) tree.FindHeader(11, BlockTreeLookupOptions.RequireCanonical).Returns((BlockHeader)null);
+            if (!canonical) tree.FindHeader(11, BlockTreeLookupOptions.RequireCanonical).Returns((BlockHeader?)null);
             _validatorStore.ClearReceivedCalls();
             Assert.That(manager.GetFinalizationLevel(10), Is.EqualTo(11UL));
             _validatorStore.Received(connected && canonical ? 0 : 2).GetValidators(Arg.Any<ulong?>());
@@ -485,7 +485,7 @@ namespace Nethermind.AuRa.Test
             foreach (BlockHeader header in new[] { start, repeat, next, tip })
             {
                 if (complete || header.Number >= pivot)
-                    tree.FindHeader(header.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(header);
+                    tree.FindHeader(header.Hash!, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(header);
             }
             tree.SyncPivot.Returns((pivot, TestItem.KeccakA));
             tree.BestKnownNumber.Returns(tip.Number);
@@ -503,13 +503,13 @@ namespace Nethermind.AuRa.Test
             BlockHeader parent = Build.A.BlockHeader.WithNumber(1000).TestObject;
             tree.SyncPivot.Returns((900UL, TestItem.KeccakA));
             tree.BestKnownNumber.Returns(parent.Number);
-            tree.FindHeader(parent.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(parent);
+            tree.FindHeader(parent.Hash!, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(parent);
             tree.IsMainChain(parent).Returns(true);
             using AuRaBlockFinalizationManager manager = new(tree, Substitute.For<IChainLevelInfoRepository>(),
                 _validatorStore, _logManager, loadLastFinalizedBlockLevel: false, twoThirdsMajorityTransition: 11);
 
             Assert.That(manager.GetFinalizationLevel(10, parent.Hash), Is.EqualTo(12UL));
-            tree.DidNotReceive().FindHeader(parent.ParentHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
+            tree.DidNotReceive().FindHeader(parent.ParentHash!, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
         }
 
         [TestCase(11UL, 12UL)]
@@ -521,9 +521,9 @@ namespace Nethermind.AuRa.Test
             BlockHeader start = Build.A.BlockHeader.WithNumber(10).WithBeneficiary(TestItem.AddressA).TestObject;
             BlockHeader next = Build.A.BlockHeader.WithParent(start).WithBeneficiary(TestItem.AddressB).TestObject;
             BlockHeader tip = Build.A.BlockHeader.WithParent(next).WithBeneficiary(TestItem.AddressC).TestObject;
-            tree.FindHeader(start.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(start);
-            overlay.FindHeader(next.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(next);
-            overlay.FindHeader(tip.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(tip);
+            tree.FindHeader(start.Hash!, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(start);
+            overlay.FindHeader(next.Hash!, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(next);
+            overlay.FindHeader(tip.Hash!, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(tip);
             using AuRaBlockFinalizationManager manager = new(tree, Substitute.For<IChainLevelInfoRepository>(),
                 _validatorStore, _logManager, loadLastFinalizedBlockLevel: false, twoThirdsMajorityTransition: transition);
 
@@ -594,7 +594,7 @@ namespace Nethermind.AuRa.Test
             FinalizeToLevel((ulong)chainLength, blockTreeBuilder.ChainLevelInfoRepository);
 
             List<Block> blocks = Enumerable.Range(1, rerun)
-                .Select(i => blockTreeBuilder.TestObject.FindBlock((ulong)(chainLength - i), BlockTreeLookupOptions.None))
+                .Select(i => blockTreeBuilder.TestObject.FindBlock((ulong)(chainLength - i), BlockTreeLookupOptions.None)!)
                 .Reverse()
                 .ToList();
 
@@ -603,10 +603,10 @@ namespace Nethermind.AuRa.Test
             int majority = (twoThirdsMajorityTransition ? (validatorCount - 1) * 2 / 3 : (validatorCount - 1) / 2) + 1;
             for (int i = 1; i < rerun + majority; i++)
             {
-                Assert.That(blockTreeBuilder.ChainLevelInfoRepository.LoadLevel((ulong)(chainLength - i)).MainChainBlock.IsFinalized, Is.False);
+                Assert.That(blockTreeBuilder.ChainLevelInfoRepository.LoadLevel((ulong)(chainLength - i))!.MainChainBlock!.IsFinalized, Is.False);
             }
 
-            Assert.That(blockTreeBuilder.ChainLevelInfoRepository.LoadLevel((ulong)(chainLength - rerun - majority - 1)).MainChainBlock.IsFinalized, Is.True);
+            Assert.That(blockTreeBuilder.ChainLevelInfoRepository.LoadLevel((ulong)(chainLength - rerun - majority - 1))!.MainChainBlock!.IsFinalized, Is.True);
         }
     }
 }

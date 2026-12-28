@@ -104,7 +104,7 @@ public class StartupListenerBindTests
         try
         {
             Directory.SetCurrentDirectory(workingDirectory.FullName);
-            string existingSecretPath = existingSecret switch
+            string? existingSecretPath = existingSecret switch
             {
                 ExistingJwtSecret.WorkingDirectoryKeyStore => Path.Join(Directory.GetCurrentDirectory(), keyStoreDirectory, "jwt-secret"),
                 ExistingJwtSecret.LegacyKeyStore => Path.Join(Directory.GetCurrentDirectory(), "keystore", "jwt-secret"),

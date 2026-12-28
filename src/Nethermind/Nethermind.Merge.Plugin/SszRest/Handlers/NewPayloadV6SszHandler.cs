@@ -19,6 +19,7 @@ public sealed class NewPayloadV6SszHandler(IEngineRpcModule engineModule) : SszE
     public override string HttpMethod => "POST";
     public override string Resource => SszRestPaths.Payloads;
     public override int? Version => EngineApiVersions.NewPayload.V6;
+    public override string ReportName => nameof(IEngineRpcModule.engine_newPayloadV6);
 
     public override async Task HandleAsync(HttpContext ctx, int version, ReadOnlyMemory<char> extra, ReadOnlySequence<byte> body)
     {

@@ -50,6 +50,9 @@ public class XdcForkInfo(
         Add(engineParameters.TipUpgradeReward);
         Add(engineParameters.TipUpgradePenalty);
         Add(engineParameters.TipProportionalReward);
+        Add(engineParameters.TipBaseFeeBurn);
+        Add(engineParameters.TipFoundationWallet);
+        Add(engineParameters.TipValidatorOrder);
 
         return [.. activations];
 
