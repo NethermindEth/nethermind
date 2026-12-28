@@ -7,9 +7,12 @@ using Nethermind.Core;
 namespace Nethermind.Evm.CodeAnalysis;
 
 /// <summary>A straight-line sequence whose stack bounds and execution gas can be checked once at entry.</summary>
-internal readonly struct FixedRun(int start, int end, ulong cost, ushort count, ushort need, ushort peak, short delta)
+internal readonly struct FixedRun(int start, int end, ulong cost, ushort count, ushort need, ushort peak, short delta, uint suffix)
 {
     public const int MaxCount = 128;
+    public const int SelectorBytes = 11;
+    public const int SelectorOps = 5;
+    public const ulong SelectorGas = 4 * GasCostOf.VeryLow + GasCostOf.JumpI;
 
     public int Start { get; } = start;
     public int End { get; } = end;
@@ -19,16 +22,20 @@ internal readonly struct FixedRun(int start, int end, ulong cost, ushort count, 
     public ushort Peak { get; } = peak;
     public short Delta { get; } = delta;
 
+    // Match decoded opcodes, since the same bytes can occur inside a PUSH immediate.
+    public bool EndsInSelector => (suffix & 0xffffff) == ((uint)Instruction.DUP1 << 16 | (uint)Instruction.PUSH4 << 8 | (uint)Instruction.EQ);
+
     /// <summary>Includes a PUSH2, its jump and the validated marker on the taken edge.</summary>
-    public FixedRun WithJump(bool conditional)
+    public FixedRun WithJump(bool conditional, int extraSelectors)
     {
         checked
         {
             int inputs = conditional ? 1 : 0;
-            return new FixedRun(Start, End + 4,
-                Cost + GasCostOf.VeryLow + (conditional ? GasCostOf.JumpI : GasCostOf.Jump) + GasCostOf.JumpDest,
-                (ushort)(Count + 3), (ushort)Math.Max(Need, inputs - Delta), (ushort)Math.Max(Peak, Delta + 1),
-                (short)(Delta - inputs));
+            // Every extra selector arm reuses the first arm's stack bounds and leaves the selector in place.
+            return new FixedRun(Start, End + 4 + extraSelectors * SelectorBytes,
+                Cost + GasCostOf.VeryLow + (conditional ? GasCostOf.JumpI : GasCostOf.Jump) + GasCostOf.JumpDest + (ulong)extraSelectors * SelectorGas,
+                (ushort)(Count + 3 + extraSelectors * SelectorOps), (ushort)Math.Max(Need, inputs - Delta), (ushort)Math.Max(Peak, Delta + 1),
+                (short)(Delta - inputs), 0);
         }
     }
 
@@ -43,6 +50,7 @@ internal readonly struct FixedRun(int start, int end, ulong cost, ushort count, 
         int pc = start;
         int count = 0, need = 0, peak = 0, delta = 0;
         ulong cost = 0;
+        uint suffix = 0;
         while ((uint)pc < (uint)code.Length && count < MaxCount)
         {
             Instruction op = (Instruction)code[pc];
@@ -68,6 +76,7 @@ internal readonly struct FixedRun(int start, int end, ulong cost, ushort count, 
 
             if (price > ulong.MaxValue - cost) break;
             last = pc;
+            suffix = (suffix << 8) | (byte)op;
             handlers[count] = body.Prepaid;
             checked
             {
@@ -83,7 +92,7 @@ internal readonly struct FixedRun(int start, int end, ulong cost, ushort count, 
         }
 
         if (count == 0 || need + peak >= EvmStack.MaxStackSize) return false;
-        run = new FixedRun(start, pc, cost, (ushort)count, (ushort)need, (ushort)peak, (short)delta);
+        run = new FixedRun(start, pc, cost, (ushort)count, (ushort)need, (ushort)peak, (short)delta, suffix);
         return true;
     }
 }
