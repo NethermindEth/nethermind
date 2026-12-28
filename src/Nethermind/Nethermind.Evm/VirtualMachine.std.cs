@@ -154,7 +154,7 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     {
         _topLevelSlabAttached = false;
         // Traced transactions, tracers that may dynamically enable mid-dispatch reporting or poll cancellation through
-        // unknown code, custom IGasPolicy hooks, frame code runners, non-stock VM subclasses, and block-hash providers
+        // unknown code, custom IGasPolicy hooks, external frame code runners, non-stock VM subclasses, and block-hash providers
         // that may read the operand stack stay on managed StackPool backing.
         bool skipSlab = typeof(TGasPolicy) != typeof(EthereumGasPolicy)
             || TTracingInst.IsActive
@@ -167,7 +167,7 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
             || !SlabTracerSupport.IsCompatible(_txTracer, _tracerFlags.IsCancelable, ref _lastSlabSafeTxTracerType, ref _lastSlabSafeCancellationTracerType)
             || _txTracer.IsTracingBlockHash
             || HasOpcodeHooks
-            || HasFrameCodeRunner
+            || HasExternalFrameCodeRunner
             || IsNonStockMachine();
         StackSlab? slab = skipSlab ? null : StackSlab.TryAcquire();
         _activeStackSlab = slab;

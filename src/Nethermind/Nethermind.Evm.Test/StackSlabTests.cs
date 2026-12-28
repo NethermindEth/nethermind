@@ -3365,7 +3365,7 @@ public class StackSlabTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Ephemeral_top_level_frame_with_live_operands_skips_StackPool_materialization()
+    public void Ephemeral_top_level_frame_with_live_operands_skips_StackPool_materialization([Values] bool basicBlocks)
     {
         // Solidity-style contract that leaves live words on the top-level stack when executing RETURN.
         Address contractAddr = TestItem.AddressC;
@@ -3384,9 +3384,13 @@ public class StackSlabTests : VirtualMachineTestsBase
         VmState<EthereumGasPolicy> top = topScope.State;
 
         // Mark ephemeral for stock VM (as TransactionProcessor does) and verify no StackPool array is rented on completion.
-        top.MarkTopLevelStackEphemeral(Machine);
-        PrepareMachineContexts(Machine);
-        TransactionSubstate substate = Machine.ExecuteTransaction<OffFlag>(top, TestState, NullTxTracer.Instance);
+        using EthereumVirtualMachine? runnerMachine = basicBlocks
+            ? new(Machine.BlockHashProvider, SpecProvider, LimboLogs.Instance, new BasicBlockRunner(0))
+            : null;
+        EthereumVirtualMachine stock = runnerMachine ?? Machine;
+        top.MarkTopLevelStackEphemeral(stock);
+        PrepareMachineContexts(stock);
+        TransactionSubstate substate = stock.ExecuteTransaction<OffFlag>(top, TestState, NullTxTracer.Instance);
 
         // Non-stock/decorated VM passed to MarkTopLevelStackEphemeral must preserve the completed top-level stack.
         using HookedVirtualMachine customVm = new(Machine.BlockHashProvider, SpecProvider, LimboLogs.Instance);
