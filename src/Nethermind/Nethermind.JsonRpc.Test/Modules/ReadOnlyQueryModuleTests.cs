@@ -23,9 +23,11 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Container;
 using Nethermind.Db;
 using Nethermind.Evm;
+using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Facade.Eth.RpcTransaction;
+using Nethermind.Init.Modules;
 using Nethermind.Int256;
 using Nethermind.JsonRpc.Data;
 using Nethermind.JsonRpc.Modules.DebugModule;
@@ -290,6 +292,37 @@ public class ReadOnlyQueryModuleTests
     /// <summary>A response <see cref="AssertSucceeded"/> reads, for a result returned without serializing it.</summary>
     private static string Unserialized(IResultWrapper result) =>
         result.Result.ResultType == ResultType.Success ? "{}" : new JObject { ["error"] = result.Result.Error }.ToString();
+
+    [Test]
+    public void Basic_block_runner_is_opt_in_and_scoped_to_calls([Values] bool enabled)
+    {
+        JsonRpcConfig config = new();
+        if (enabled) config.EnableBasicBlockRunner = true;
+        using IContainer root = new ContainerBuilder().AddModule(new RpcModules(config)).Build();
+        IReadOnlyQueryModule[] modules = root.Resolve<IReadOnlyQueryModule[]>();
+        using ILifetimeScope calls = root.BeginLifetimeScope(b => b.AddReadOnlyQueryModules(modules, ReadOnlyQueryKind.Call));
+        using ILifetimeScope others = root.BeginLifetimeScope(b => b.AddReadOnlyQueryModules(modules, ReadOnlyQueryKind.Trace | ReadOnlyQueryKind.Simulate));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(root.IsRegistered<FrameCodeRunner<EthereumGasPolicy>>(), Is.False);
+            Assert.That(others.IsRegistered<FrameCodeRunner<EthereumGasPolicy>>(), Is.False);
+            Assert.That(calls.ResolveOptional<FrameCodeRunner<EthereumGasPolicy>>(), enabled ? Is.TypeOf<BasicBlockRunner>() : (IResolveConstraint)Is.Null);
+        }
+    }
+
+    [Test]
+    public void Plugin_runner_takes_precedence_in_either_registration_order([Values] bool pluginFirst)
+    {
+        JsonRpcConfig config = new() { EnableBasicBlockRunner = true };
+        using IContainer root = new ContainerBuilder().AddModule(new RpcModules(config)).Build();
+        IReadOnlyQueryModule[] modules = root.Resolve<IReadOnlyQueryModule[]>();
+        FrameOfferProbe probe = new();
+        IReadOnlyQueryModule plugin = probe.ModuleFor(ReadOnlyQueryKind.Call);
+        using ILifetimeScope calls = root.BeginLifetimeScope(b =>
+            b.AddReadOnlyQueryModules(pluginFirst ? [plugin, .. modules] : [.. modules, plugin], ReadOnlyQueryKind.Call));
+        Assert.That(calls.Resolve<FrameCodeRunner<EthereumGasPolicy>>(), Is.SameAs(probe));
+    }
 
     [Test]
     public async Task Calls_offer_frames_and_block_processing_never_does()
