@@ -153,15 +153,17 @@ public class RocksDbFactory : IDbFactory
             {
                 string lostPath = LostPath(fullPath);
                 string repairedMarker = RocksDbInstance.RepairedMarkerPath(fullPath);
+                string refusal = settings.RepairRefusalAdvice
+                    ?? $"which can leave blocks below the head missing, and sync does not download them again. {RefusalAdvice}";
                 // The startup failure handler logs no exception text when sensitive data is masked, so the operator's
                 // way forward is logged here as well, with the paths maskable.
                 if (_logger.IsError)
                     _logger.Error($"The {name} DB at {fullPath:hide} was repaired by RocksDB after corruption. Repair drops every table file it cannot read (moving it to {lostPath:hide}), " +
-                        $"which can leave blocks below the head missing, and sync does not download them again. {RefusalAdvice} " +
+                        $"{refusal} " +
                         $"Or delete {repairedMarker:hide} to run on the repaired data.");
                 throw new InvalidConfigurationException(
                     $"The {name} DB at {fullPath} was repaired by RocksDB after corruption. Repair drops every table file it cannot read (moving it to {lostPath}), " +
-                    $"which can leave blocks below the head missing, and sync does not download them again. {RefusalAdvice} " +
+                    $"{refusal} " +
                     $"Or delete {repairedMarker} to run on the repaired data.",
                     ExitCodes.DbCorruption);
             }

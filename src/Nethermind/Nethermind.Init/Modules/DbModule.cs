@@ -59,7 +59,7 @@ public class DbModule(
 
             .AddDatabase(DbNames.State)
             .AddDatabase(DbNames.Code)
-            .AddDatabase(DbNames.Metadata)
+            .AddDatabase(DbNames.Metadata, RefuseMetadataAfterRepair)
             .AddDatabase(DbNames.BlockNumbers, RefuseToOpenAfterRepair)
             .AddDatabase(DbNames.BadBlocks)
             .AddDatabase(DbNames.Blocks, RefuseToOpenAfterRepair)
@@ -96,6 +96,18 @@ public class DbModule(
     }
 
     private static void RefuseToOpenAfterRepair(DbSettings settings) => settings.RefuseToOpenAfterRepair = true;
+
+    // Repair can drop a delete and so bring back an old "bodies complete" next to a newer sync pivot. With the whole
+    // DB gone the node walks the old headers and bodies again, so unlike the block-tree DBs this one does not need a resync.
+    private static void RefuseMetadataAfterRepair(DbSettings settings)
+    {
+        settings.RefuseToOpenAfterRepair = true;
+        settings.RepairRefusalAdvice =
+            "which can lose sync, history pruning and log index progress, or bring back old values of it. " +
+            "Delete the whole directory of this DB to make sync check the old headers and bodies again. " +
+            "If LogIndex.Enabled is true, also set LogIndex.Reset to true for that one start. " +
+            "Restarting once with --force-resync also works, but deletes the other databases too.";
+    }
 
     private IDbFactory CreateRpcDbFactory(
         IComponentContext ctx,
