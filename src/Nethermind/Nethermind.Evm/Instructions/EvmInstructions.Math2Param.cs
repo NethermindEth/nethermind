@@ -217,7 +217,7 @@ public static partial class EvmInstructions
     /// In the vector masks, its bit outweighs all lower bits combined.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool CompareWords<TOpMath>(ref ulong a, ref ulong b)
+    internal static bool CompareWords<TOpMath>(ref ulong a, ref ulong b)
         where TOpMath : struct, IOpMath2Param
     {
         bool signed = typeof(TOpMath) == typeof(OpSLt) || typeof(TOpMath) == typeof(OpSGt);

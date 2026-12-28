@@ -357,6 +357,12 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
         }
     }
 
+    [TestCase("60026001101561000b57005b", 25UL)] // LT is true. Fallthrough needs no marker gas.
+    [TestCase("60026001101561000b57005b", 26UL)]
+    [TestCase("60016001101561000b57005b", 25UL)] // Equal operands take the jump but cannot pay for the marker.
+    [TestCase("60016001101561000b57005b", 26UL)]
+    [TestCase("600160ff1b6001101561000e57005b", 32UL)] // Compare bit 255 as unsigned.
+    [TestCase("6001600160ff1b101561000e57005b", 32UL)]
     [TestCase("6001600160a01b03", 14UL)] // Out of gas at SUB.
     [TestCase("602a196001600160401b0316", 23UL)] // Out of gas at AND.
     [TestCase("6001600160401b0316", 18UL)] // AND underflows after constructing the mask.

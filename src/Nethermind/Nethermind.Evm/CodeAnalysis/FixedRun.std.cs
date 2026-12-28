@@ -27,6 +27,8 @@ internal readonly struct FixedRun(int start, int end, ulong cost, ushort count, 
     // Match decoded opcodes, since the same bytes can occur inside a PUSH immediate.
     public bool EndsInSelector => (suffix & 0xffffff) == ((uint)Instruction.DUP1 << 16 | (uint)Instruction.PUSH4 << 8 | (uint)Instruction.EQ);
 
+    public bool EndsInInvertedLt => (suffix & 0xffff) == ((uint)Instruction.LT << 8 | (uint)Instruction.ISZERO);
+
     /// <summary>Includes a PUSH2, its jump and the validated marker on the taken edge.</summary>
     public FixedRun WithJump(bool conditional, int extraSelectors)
     {
