@@ -2351,6 +2351,28 @@ public class DebugModuleTests
         }
     }
 
+    [Test]
+    public void TraceChain_null_logger_options_preserve_existing_values([Values] bool setFirst)
+    {
+        const string values = """
+            "enableMemory":true,"disableStack":true,"disableStorage":true,"enableReturnData":true,"limit":123,
+            """;
+        const string nulls = """
+            "enableMemory":null,"disableStack":null,"disableStorage":null,"enableReturnData":null,"limit":null
+            """;
+        TraceChainOptions parsed = JsonSerializer.Deserialize<TraceChainOptions>(
+            "{" + (setFirst ? values : "") + nulls + "}", EthereumJsonSerializer.JsonOptions)!;
+        GethTraceOptions options = parsed.ToTraceOptions();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(options.EnableMemory, Is.EqualTo(setFirst));
+            Assert.That(options.DisableStack, Is.EqualTo(setFirst));
+            Assert.That(options.DisableStorage, Is.EqualTo(setFirst));
+            Assert.That(options.EnableReturnData, Is.EqualTo(setFirst));
+            Assert.That(options.Limit, Is.EqualTo(setFirst ? 123 : 0));
+        }
+    }
+
     [TestCase("0", 0L)]
     [TestCase("1ns", 0L)]
     [TestCase("-1ns", 0L)]

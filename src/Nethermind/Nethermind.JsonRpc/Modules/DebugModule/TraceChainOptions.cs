@@ -12,12 +12,18 @@ namespace Nethermind.JsonRpc.Modules.DebugModule;
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Skip)]
 internal sealed class TraceChainOptions
 {
-    public bool EnableMemory { get; init; }
-    public bool DisableStack { get; init; }
-    public bool DisableStorage { get; init; }
-    public bool EnableReturnData { get; init; }
+    private bool _enableMemory;
+    private bool _disableStack;
+    private bool _disableStorage;
+    private bool _enableReturnData;
+    private long _limit;
+
+    public bool? EnableMemory { get => _enableMemory; init { if (value is { } v) _enableMemory = v; } }
+    public bool? DisableStack { get => _disableStack; init { if (value is { } v) _disableStack = v; } }
+    public bool? DisableStorage { get => _disableStorage; init { if (value is { } v) _disableStorage = v; } }
+    public bool? EnableReturnData { get => _enableReturnData; init { if (value is { } v) _enableReturnData = v; } }
     [JsonConverter(typeof(GethTraceOptions.LimitConverter))]
-    public long Limit { get; init; }
+    public long? Limit { get => _limit; init { if (value is { } v) _limit = v; } }
     public string? Tracer { get; init; }
     public string? Timeout { get; init; }
     [JsonConverter(typeof(GethTraceOptions.TracerConfigConverter))]
@@ -29,11 +35,11 @@ internal sealed class TraceChainOptions
 
     internal GethTraceOptions ToTraceOptions() => new()
     {
-        EnableMemory = EnableMemory,
-        DisableStack = DisableStack,
-        DisableStorage = DisableStorage,
-        EnableReturnData = EnableReturnData,
-        Limit = Limit,
+        EnableMemory = _enableMemory,
+        DisableStack = _disableStack,
+        DisableStorage = _disableStorage,
+        EnableReturnData = _enableReturnData,
+        Limit = _limit,
         Tracer = Tracer!,
         TracerConfig = TracerConfig
     };
