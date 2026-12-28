@@ -229,19 +229,17 @@ public static partial class EvmInstructions
         }
 
         ulong amount = shift.u0;
-        if (((amount >> 8) | shift.u1 | shift.u2 | shift.u3) != 0)
+        if (((amount >> 8) | shift.u1 | shift.u2 | shift.u3) == 0)
         {
-            ulong fill = op == Instruction.SAR ? (ulong)((long)value.u3 >> 63) : 0;
-            result = new UInt256(fill, fill, fill, fill);
+            if (op == Instruction.SHL)
+                ShiftLeft(value.u0, value.u1, value.u2, value.u3, (int)amount, out result);
+            else
+                ShiftRight(value.u0, value.u1, value.u2, value.u3, (int)amount, op == Instruction.SAR, out result);
+            return;
         }
-        else if (op == Instruction.SHL)
-        {
-            ShiftLeft(value.u0, value.u1, value.u2, value.u3, (int)amount, out result);
-        }
-        else
-        {
-            ShiftRight(value.u0, value.u1, value.u2, value.u3, (int)amount, op == Instruction.SAR, out result);
-        }
+
+        ulong fill = op == Instruction.SAR ? (ulong)((long)value.u3 >> 63) : 0;
+        result = new UInt256(fill, fill, fill, fill);
     }
 
     /// <summary>Shifts four limbs together, using the neighboring limb for bits that cross a word boundary.</summary>
