@@ -19,7 +19,7 @@ public class BasicBlockProgramTests
     private static readonly nint _finishPlain = VirtualMachine<EthereumGasPolicy>.FinishPlainHandler;
 
     private static BasicBlockProgram Build(byte[] code, int start = 0) =>
-        BasicBlockProgram.Build(new CodeInfo(code), _bodies, start, _finish, _finishPlain);
+        BasicBlockProgram.Build(new CodeInfo(code), _bodies, start);
 
     [Test]
     public void Resume_and_gas_split_produce_independent_terminated_streams()
@@ -86,6 +86,31 @@ public class BasicBlockProgramTests
     }
 
     [Test]
+    public void A_prepaid_jump_includes_the_temporary_push_and_landing_marker([Values] bool conditional)
+    {
+        Instruction op = conditional ? Instruction.JUMPI : Instruction.JUMP;
+        BasicBlockProgram program = Build([0x58, 0x61, 0, 5, (byte)op, 0x5b]);
+        BasicBlockProgram.Entry entry = program.Entries[program.Index[0]];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(entry.Count, Is.EqualTo(4));
+            Assert.That(entry.Cost, Is.EqualTo(conditional ? 16UL : 14UL));
+            Assert.That(entry.CanEnter(1022, entry.Cost), Is.True);
+            Assert.That(entry.CanEnter(1023, entry.Cost), Is.False);
+            Assert.That(program.Handlers[1], Is.EqualTo(VirtualMachine<EthereumGasPolicy>.PrepaidJumpHandler(conditional)));
+            Assert.That(program.Handlers[2], Is.EqualTo((nint)6));
+        }
+    }
+
+    [Test]
+    public void Gas_ends_the_charge_even_before_a_validated_jump()
+    {
+        BasicBlockProgram program = Build([0x5f, 0x50, 0x5a, 0x61, 0, 7, 0x57, 0x5b]);
+        BasicBlockProgram.Entry entry = program.Entries[program.Index[0]];
+        Assert.That((entry.Cost, (int)entry.Count, program.Handlers[^1]), Is.EqualTo((6UL, 3, _finishPlain)));
+    }
+
+    [Test]
     public void An_invalid_constant_target_in_push_data_leaves_the_conditional_fallthrough()
     {
         BasicBlockProgram program = Build([0x61, 0, 9, 0x57, 0x58, 0x58, 1, 0, 0x60, 0x5b, 0x58, 0x58, 1]);
@@ -139,7 +164,7 @@ public class BasicBlockProgramTests
     {
         OpcodeBodySet bodies = VirtualMachine<EthereumGasPolicy>.GetOpcodeBodySet(new Osaka { IsEip8024Enabled = true });
         CodeInfo code = new(new byte[] { (byte)op, 1, 0x58, 0x58, 1 });
-        BasicBlockProgram program = BasicBlockProgram.Build(code, bodies, 0, _finish, _finishPlain);
+        BasicBlockProgram program = BasicBlockProgram.Build(code, bodies, 0);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(program.Index[1], Is.Zero);
