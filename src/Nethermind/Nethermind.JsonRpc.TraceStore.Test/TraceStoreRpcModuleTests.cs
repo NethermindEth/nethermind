@@ -429,12 +429,12 @@ public class TraceStoreRpcModuleTests
     }
 
     [Test]
-    public void Outdated_traces_of_a_block_whose_body_is_pruned_come_from_the_store()
+    public void Outdated_traces_of_a_block_whose_body_is_pruned_come_from_the_store([Values] bool callsEntryPoint)
     {
         IStateReader stateReader = Substitute.For<IStateReader>();
         stateReader.HasStateForBlock(Arg.Any<BlockHeader?>()).Returns(true);
         using TestContext test = new(specProvider: new TestSpecProvider(Amsterdam.Instance), stateReader: stateReader);
-        test.DbTrace.Action = CallWithReservoir(TestItem.AddressB, null);
+        test.DbTrace.Action = CallWithReservoir(callsEntryPoint ? Eip8141Constants.EntryPointAddress : TestItem.AddressB, null);
         test.Store.Set(test.DbTrace.BlockHash!, new ParityLikeTraceSerializer(LimboLogs.Instance).Serialize(test.DbTraces));
         test.BlockFinder.DeleteOldBlock(test.BlockFinder.Head!.Number, test.DbTrace.BlockHash!);
 

@@ -166,7 +166,7 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
         }
 
         Block block = blockSearch.Object!;
-        if (TryGetBlockTraces(block.Header, traceTypes, out List<ParityLikeTxTrace>? traces) && traces is not null)
+        if (TryGetBlockTraces(block.Header, block, traceTypes, out List<ParityLikeTxTrace>? traces) && traces is not null)
         {
             ParityLikeTxTrace? hit = GetTxTrace(txHash, traces);
             if (hit is not null)
@@ -222,7 +222,7 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
         BlockHeader block = blockSearch.Object!;
 
         if (TraceRpcModule.TryGetParityTypes(traceTypes, out ParityTraceTypes parityTypes) && IsStored(parityTypes)
-            && TryGetBlockTraces(block, parityTypes, out List<ParityLikeTxTrace>? traces) && traces is not null)
+            && TryGetBlockTraces(block, block: null, parityTypes, out List<ParityLikeTxTrace>? traces) && traces is not null)
         {
             FilterTraces(traces, parityTypes);
 
@@ -710,7 +710,7 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
     private IEnumerable<ParityTxTraceFromStore>? GetLiveTraces(Hash256 blockHash, List<ParityLikeTxTrace>? storedTraces, CancellationToken cancellationToken)
     {
         if (storedTraces is null) return TraceBlockLive(blockHash, cancellationToken);
-        if (!ShouldTraceAgain(blockHash, header: null, BlockTraceTypes, storedTraces)) return null;
+        if (!ShouldTraceAgain(blockHash, header: null, block: null, BlockTraceTypes, storedTraces)) return null;
 
         try
         {
@@ -796,7 +796,7 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
         }
 
         BlockHeader block = blockSearch.Object!;
-        if (IsStored(BlockTraceTypes) && TryGetBlockTraces(block, BlockTraceTypes, out List<ParityLikeTxTrace>? traces) && traces is not null)
+        if (IsStored(BlockTraceTypes) && TryGetBlockTraces(block, block: null, BlockTraceTypes, out List<ParityLikeTxTrace>? traces) && traces is not null)
         {
             return BuildStoreStreamingResult<ParityTxTraceFromStore>(
                 runStreaming: (writer, pipeWriter, ct) =>
@@ -833,11 +833,11 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
         return _traceModule.trace_transaction(txHash, traceNonCanonical);
     }
 
-    private bool TryGetBlockTraces(BlockHeader header, ParityTraceTypes traceTypes, out List<ParityLikeTxTrace>? traces)
+    private bool TryGetBlockTraces(BlockHeader header, Block? block, ParityTraceTypes traceTypes, out List<ParityLikeTxTrace>? traces)
     {
         Hash256 blockHash = header.Hash!;
         traces = ReadStoredTraces(blockHash);
-        if (traces is not null && !ShouldTraceAgain(blockHash, header, traceTypes, traces)) return true;
+        if (traces is not null && !ShouldTraceAgain(blockHash, header, block, traceTypes, traces)) return true;
 
         traces = null;
         return false;
@@ -877,7 +877,8 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
     /// and a store without call traces have nothing to tell them by.
     /// </remarks>
     /// <param name="header">The header of the block, or <c>null</c> to look it up only if its traces may be outdated.</param>
-    private bool ShouldTraceAgain(Hash256 blockHash, BlockHeader? header, ParityTraceTypes traceTypes, List<ParityLikeTxTrace> traces)
+    /// <param name="block">The block, or <c>null</c> to look it up only if needed.</param>
+    private bool ShouldTraceAgain(Hash256 blockHash, BlockHeader? header, Block? block, ParityTraceTypes traceTypes, List<ParityLikeTxTrace> traces)
     {
         if ((traceTypes & (ParityTraceTypes.Trace | ParityTraceTypes.VmTrace)) == ParityTraceTypes.None
             || header is not null && !specProvider.GetSpec(header).IsEip8037Enabled)
@@ -897,15 +898,19 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
 
         if (!lacksReservoir) return false;
 
-        header ??= _blockFinder.FindHeader(blockHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
-        if (header is null || !specProvider.GetSpec(header).IsEip8037Enabled || !_blockFinder.HasBlock(header.Number, blockHash))
+        if (header is null)
         {
-            return false;
+            header = _blockFinder.FindHeader(blockHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
+            if (header is null || !specProvider.GetSpec(header).IsEip8037Enabled) return false;
         }
 
-        // An ordinary transaction can call the entry point too, which only the block's transactions tell.
-        if (callsOnlyEntryPoint
-            && _blockFinder.FindBlock(blockHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded, header.Number)?.Transactions.All(static tx => tx.Type == TxType.FrameTx) != false)
+        if (callsOnlyEntryPoint)
+        {
+            // An ordinary transaction can call the entry point too, which only the block's transactions tell.
+            block ??= _blockFinder.FindBlock(blockHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded, header.Number);
+            if (block is null || block.Transactions.All(static tx => tx.Type == TxType.FrameTx)) return false;
+        }
+        else if (block is null && !_blockFinder.HasBlock(header.Number, blockHash))
         {
             return false;
         }
