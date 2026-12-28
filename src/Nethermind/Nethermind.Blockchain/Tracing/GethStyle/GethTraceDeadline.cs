@@ -55,8 +55,9 @@ internal sealed class GethTraceDeadline : IDisposable
         {
             if (_disposed || _paused || _timer is null) return;
             _external.ThrowIfCancellationRequested();
-            if (Expired) throw new GethTraceDeadlineException();
-            _duration -= _clock.GetElapsedTime(_started);
+            TimeSpan remaining = _duration - _clock.GetElapsedTime(_started);
+            if (Expired || remaining <= TimeSpan.Zero) throw new GethTraceDeadlineException();
+            _duration = remaining;
             _paused = true;
             _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         }

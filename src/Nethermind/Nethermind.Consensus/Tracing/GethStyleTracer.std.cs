@@ -552,14 +552,13 @@ public partial class GethStyleTracer(
         }
 
         options = options with { ExecutionCancellationToken = cancellationToken, IsTraceCall = useBlockAsBase };
-        GethTraceOptions filtered = options with { TxHash = txHash };
         IReleaseSpec spec = specProvider.GetSpec(block.Header);
         long destroyRefund = (long)spec.GasCosts.DestroyRefund;
-        IBlockTracer<GethLikeTxTrace> tracer = writer is null
-            ? GethLikeBlockDeadlineTracer.Wrap(
-                effective => CreateOptionsTracer(block.Header, filtered with { DeadlineScope = effective.DeadlineScope }, components.WorldState, specProvider, logIndex is null ? null : (_, _) => logIndex),
-                options with { TxHash = txHash }, cancellationToken)
-            : new GethLikeBlockStreamingMemoryTracer(filtered, writer, pipeWriter, cancellationToken, destroyRefund);
+        IBlockTracer<GethLikeTxTrace> tracer = GethLikeBlockDeadlineTracer.Wrap(
+            effective => writer is null
+                ? CreateOptionsTracer(block.Header, effective, components.WorldState, specProvider, logIndex is null ? null : (_, _) => logIndex)
+                : new GethLikeBlockStreamingMemoryTracer(effective, writer, pipeWriter, cancellationToken, destroyRefund),
+            options.TxHash == txHash ? options : options with { TxHash = txHash }, cancellationToken);
 
         try
         {
