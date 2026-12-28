@@ -5,11 +5,29 @@ using System;
 using Autofac;
 using Nethermind.Core;
 using Nethermind.Core.Container;
+using Nethermind.Evm;
+using Nethermind.Evm.GasPolicy;
 
 namespace Nethermind.JsonRpc.Modules;
 
 public static class IContainerBuilderExtensions
 {
+    /// <summary>Offers the built-in runner to read-only call environments when enabled and no plugin supplies one.</summary>
+    public static ContainerBuilder RegisterBasicBlockRunner(this ContainerBuilder builder, IJsonRpcConfig config)
+    {
+#if !ZK_EVM
+        if (config.EnableBasicBlockRunner)
+            builder.AddSingleton<IReadOnlyQueryModule>(new CallRunnerModule(new BasicBlockRunner()));
+#endif
+        return builder;
+    }
+
+    private sealed class CallRunnerModule(FrameCodeRunner<EthereumGasPolicy> runner) : Module, IReadOnlyQueryModule
+    {
+        protected override void Load(ContainerBuilder builder) =>
+            builder.RegisterInstance(runner).As<FrameCodeRunner<EthereumGasPolicy>>().ExternallyOwned().PreserveExistingDefaults();
+    }
+
     public static ContainerBuilder RegisterSingletonJsonRpcModule<T, TImpl>(this ContainerBuilder builder) where T : IRpcModule where TImpl : T => builder
             .AddSingleton<T, TImpl>()
             .RegisterSingletonJsonRpcModule<T>();
