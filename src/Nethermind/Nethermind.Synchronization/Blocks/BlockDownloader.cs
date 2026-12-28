@@ -87,7 +87,10 @@ namespace Nethermind.Synchronization.Blocks
         private readonly ConcurrentDictionary<Hash256, BlockEntry> _downloadRequests = new();
 
         // Entries kept or added while the feed sleeps can be on a branch that is abandoned by the time it wakes up.
-        private volatile bool _hasUncheckedEntries;
+        private bool _hasUncheckedEntries;
+
+        // Separate from the flag above, so that a request whose headers predate the wake-up leaves the check to the next one.
+        private bool _wakeUpPending;
 
         public int DownloadRequestBufferSize => _downloadRequests.Count;
         private SemaphoreSlim _requestLock = new(1);
@@ -185,6 +188,7 @@ namespace Nethermind.Synchronization.Blocks
             {
                 if (IsProcessingQueueFull()) return null;
 
+                _hasUncheckedEntries |= Interlocked.Exchange(ref _wakeUpPending, false);
                 using IOwnedReadOnlyList<BlockHeader?>? headers = await _forwardHeaderProvider.GetBlockHeaders(headLag, (ulong)HeaderLookupSize + 1, cancellation);
                 if (cancellation.IsCancellationRequested) return null; // check before every heavy operation
                 {
@@ -278,8 +282,9 @@ namespace Nethermind.Synchronization.Blocks
                 {
                     PruneRequestMap(headers!);
                 }
-                else if (Interlocked.Exchange(ref _hasUncheckedEntries, false))
+                else if (_hasUncheckedEntries)
                 {
+                    _hasUncheckedEntries = false;
                     PruneAbandonedEntries(headers!);
                 }
 
@@ -315,7 +320,7 @@ namespace Nethermind.Synchronization.Blocks
             }
         }
 
-        public void OnFeedWakeUp() => _hasUncheckedEntries = true;
+        public void OnFeedWakeUp() => Volatile.Write(ref _wakeUpPending, true);
 
         private bool IsValidDownloadedBlock(Block block, BlockHeader parent, out string? errorMessage)
         {
