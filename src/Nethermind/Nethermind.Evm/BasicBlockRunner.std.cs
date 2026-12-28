@@ -32,28 +32,43 @@ public sealed class BasicBlockRunner : FrameCodeRunner<EthereumGasPolicy>
         if (!vm.CanRunBasicBlocks || bodies.UsesCallDestinations || codeInfo.CodeLength is < 3 or > BasicBlockProgram.MaxCodeLength)
             return Declined;
 
-        ref object? slot = ref CodeState(codeInfo);
-        object? cached = Volatile.Read(ref slot);
-        if (cached is not BasicBlockProgram program || program.BodySetId != bodies.Id)
+        object? cached = Volatile.Read(ref CodeState(codeInfo));
+        if (cached is BasicBlockProgram program)
         {
-            // Leave other runners' state alone. Only one caller builds, while concurrent calls keep interpreting.
-            if (cached is not (null or Heat or BasicBlockProgram)) return Declined;
-            if (cached is not BasicBlockProgram && (cached is Heat heat ? Volatile.Read(ref heat.Count) : 0) < _threshold)
-                return DeclinedReportingOpcodes;
-            if (Interlocked.CompareExchange(ref slot, _building, cached) != cached) return Declined;
-            try
-            {
-                program = BasicBlockProgram.Build(codeInfo, bodies, (int)programCounter);
-                cached = program;
-            }
-            finally
-            {
-                Interlocked.CompareExchange(ref slot, cached, _building);
-            }
+            if (program.BodySetId == bodies.Id)
+                return program.Handlers.Length == 0 ? Declined : vm.RunBasicBlocks(program, ref stack, ref gas, ref programCounter, flags);
+        }
+        else
+        {
+            // Leave other runners' state alone. Concurrent calls keep interpreting during a build.
+            int count = 0;
+            if (cached is Heat heat) count = Volatile.Read(ref heat.Count);
+            else if (cached is not null) return Declined;
+            if (count < _threshold) return DeclinedReportingOpcodes;
         }
 
-        if (program.Handlers.Length == 0) return Declined;
-        return vm.RunBasicBlocks(program, ref stack, ref gas, ref programCounter, flags);
+        return BuildAndRun(vm, codeInfo, bodies, ref stack, ref gas, ref programCounter, cached, flags);
+    }
+
+    private static EvmExceptionType BuildAndRun(
+        VirtualMachine<EthereumGasPolicy> vm, CodeInfo codeInfo, OpcodeBodySet bodies,
+        scoped ref EvmStack stack, scoped ref EthereumGasPolicy gas,
+        ref nint programCounter, object? cached, FrameRunFlags flags)
+    {
+        ref object? slot = ref CodeState(codeInfo);
+        if (Interlocked.CompareExchange(ref slot, _building, cached) != cached) return Declined;
+        BasicBlockProgram program;
+        try
+        {
+            program = BasicBlockProgram.Build(codeInfo, bodies, (int)programCounter);
+            cached = program;
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref slot, cached, _building);
+        }
+
+        return program.Handlers.Length == 0 ? Declined : vm.RunBasicBlocks(program, ref stack, ref gas, ref programCounter, flags);
     }
 
     protected internal override void OnInterpreted(CodeInfo codeInfo, int opCodes)
