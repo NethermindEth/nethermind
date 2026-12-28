@@ -1207,10 +1207,11 @@ public partial struct EvmPooledMemory
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ref byte GetBackingReference()
     {
-        byte[]? memory = _memory;
-        return ref memory is null
-            ? ref MemoryMarshal.GetReference(GetInlineSpan())
-            : ref MemoryMarshal.GetArrayDataReference(memory);
+        if (_memory is { } memory)
+            return ref MemoryMarshal.GetArrayDataReference(memory);
+
+        Debug.Assert(_inlineMemoryManager is not null);
+        return ref _inlineMemoryManager.GetReference();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

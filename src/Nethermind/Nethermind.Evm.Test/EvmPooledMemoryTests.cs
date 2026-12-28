@@ -1000,6 +1000,7 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(backingMemory is not null, Is.EqualTo(pin));
+                Assert.That(Unsafe.AreSame(ref memory.GetActiveInitializedWord(start.u0), ref MemoryMarshal.GetReference(view.Span)), Is.True);
                 Assert.That(actual, Is.EqualTo(expected));
                 Assert.That(view, Is.SequenceEqualTo(expected));
             }
