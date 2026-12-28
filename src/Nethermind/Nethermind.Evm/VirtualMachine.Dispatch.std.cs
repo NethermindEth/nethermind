@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -8,6 +10,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics.X86;
 using InlineIL;
 using Nethermind.Core;
+using Nethermind.Int256;
 
 namespace Nethermind.Evm;
 
@@ -846,5 +849,108 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 gas = ReportCarriedGasHalt(ref state.Gas, gas);
             return ExitOpcode(ref state, carriesExecutionGas, gas, pc, opCodeCount, exceptionType);
         }
+
+        /// <summary>Marks a direct tail transfer that the opcode weaver emits into the calling handler.</summary>
+        private static EvmExceptionType TailDispatch(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount, nint target) =>
+            throw new InvalidOperationException("Host tail dispatch was not woven.");
+
+        /// <summary>Executes an untraced JUMP, JUMPI or PUSH2, including a jump immediately after the push.</summary>
+        /// <remarks>Each guard fails before any state changes so the plain handler can report the exact fault.</remarks>
+        [SkipLocalsInit]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType ExecuteJumpFast<TPush2, TConditional, TCancelable>(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount)
+            where TPush2 : struct, IFlag
+            where TConditional : struct, IFlag
+            where TCancelable : struct, IFlag
+        {
+            nint head = stack.Head;
+            ulong pushCost = TPush2.IsActive ? GasCostOf.VeryLow : 0;
+            ulong cost;
+            uint destination;
+            if (TPush2.IsActive)
+            {
+                // Even an elided destination needs room for the temporary push.
+                if (head >= EvmStack.MaxStackSize - 1) goto Plain;
+                byte next = Unsafe.Add(ref stack.Code, pc + 3);
+                if (next != (byte)Instruction.JUMPI)
+                {
+                    if (next != (byte)Instruction.JUMP)
+                    {
+                        if (gas < GasCostOf.VeryLow) goto Plain;
+                        _ = stack.PushUInt64<OffFlag, OffFlag>(ReadPush2(ref stack, pc));
+                        return TailDispatch(ref stack, gas - GasCostOf.VeryLow, ref state, pc + 3, opCodeCount + 1,
+                            (nint)state.OpcodeHandlers[next]);
+                    }
+
+                    cost = pushCost + GasCostOf.Jump + GasCostOf.JumpDest;
+                    goto Immediate;
+                }
+            }
+
+            head -= TConditional.IsActive ? 2 : 1;
+            if (head < 0) goto Plain;
+            ref byte slot = ref Unsafe.Add(ref stack.StackBase, head * EvmStack.WordSize);
+            if (TConditional.IsActive || TPush2.IsActive)
+            {
+                if (EvmStack.IsSlotZero(ref slot)) goto NotTaken;
+                cost = pushCost + GasCostOf.JumpI + GasCostOf.JumpDest;
+                if (TPush2.IsActive) goto Immediate;
+                slot = ref Unsafe.Add(ref slot, EvmStack.WordSize);
+            }
+            else
+            {
+                cost = GasCostOf.Jump + GasCostOf.JumpDest;
+            }
+
+            ref readonly UInt256 word = ref Unsafe.As<byte, UInt256>(ref slot);
+            ulong low = word.u0;
+            if (((low >> 32) | word.u1 | word.u2 | word.u3) != 0) goto Plain;
+            destination = (uint)low;
+            goto Taken;
+
+        Immediate:
+            destination = ReadPush2(ref stack, pc);
+
+        Taken:
+            if (gas < cost) goto Plain;
+            // Keep both guards in the handler so the JIT can branch directly on the bitmap test.
+            long[] bitmap = stack.JumpDestinationBitmap;
+            uint index = destination >> 6;
+            if (index >= (uint)bitmap.Length) goto Plain;
+            if ((bitmap[index] & (1L << (int)destination)) == 0) goto Plain;
+
+            stack.Head = head;
+            gas -= cost;
+            pc = (nint)destination + 1;
+            opCodeCount += TPush2.IsActive ? 3 : 2;
+            if (TCancelable.IsActive && opCodeCount >= state.CancellationPollAt)
+                return ExitOpcode(ref state, true, gas, pc, opCodeCount, EvmExceptionType.None);
+
+            return TailDispatch(ref stack, gas, ref state, pc, opCodeCount,
+                (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)]);
+
+        NotTaken:
+            if (gas < pushCost + GasCostOf.JumpI) goto Plain;
+            stack.Head = head;
+            gas -= pushCost + GasCostOf.JumpI;
+            pc += TPush2.IsActive ? 4 : 1;
+            opCodeCount += TPush2.IsActive ? 2 : 1;
+            return TailDispatch(ref stack, gas, ref state, pc, opCodeCount,
+                (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)]);
+
+        Plain:
+            delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType> plain = TPush2.IsActive
+                ? &ExecuteOpcode<Push2Opcode<OffFlag, OffFlag>, OffFlag, TCancelable, OnFlag>
+                : TConditional.IsActive
+                    ? &ExecuteJumpIfOpcode<OffFlag, TCancelable>
+                    : &ExecuteOpcode<JumpOpcode<OffFlag>, OffFlag, TCancelable, OnFlag>;
+            return TailDispatch(ref stack, gas, ref state, pc, opCodeCount, (nint)plain);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static ushort ReadPush2(ref EvmStack stack, nint pc) =>
+            BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref stack.Code, pc + 1)));
     }
 }

@@ -197,6 +197,25 @@ public class HostMemoryFastPathTests
             yield return Case("MSTORE8 with one operand", setup, [.. twoWords, PUSH1, 0, MSTORE8]);
             yield return Case("MLOAD at the end of the code", setup, [.. twoWords, PUSH1, 0, MLOAD]);
         }
+
+        byte[] highCondition = [PUSH32, 0x80, .. new byte[31]];
+        yield return Case("JUMP to bit 63", Setup.Fresh, [PUSH1, 63, JUMP, .. new byte[60], JUMPDEST, STOP]);
+        // Narrowing the destination or its bitmap word index to uint can alias the marker at byte 34.
+        foreach (int bit in (int[])[32, 38, 63])
+        {
+            UInt256 destination = (1UL << bit) | 34UL;
+            yield return Case($"JUMP rejects a {bit + 1}-bit destination", Setup.Fresh, [PUSH32, .. destination.ToBigEndian(), JUMP, JUMPDEST]);
+        }
+        yield return Case("JUMPI with only bit 255 set", Setup.Fresh, [.. highCondition, PUSH1, 37, JUMPI, STOP, JUMPDEST]);
+        yield return Case("JUMPI ignores a wide destination", Setup.Fresh, [PUSH0, PUSH32, .. WordA, JUMPI, STOP]);
+        yield return Case("PUSH2 JUMP to bit 64", Setup.Fresh, [PUSH2, 0, 64, JUMP, .. new byte[60], JUMPDEST, STOP]);
+        yield return Case("PUSH2 JUMPI with only bit 255 set", Setup.Fresh, [.. highCondition, PUSH2, 0, 38, JUMPI, STOP, JUMPDEST]);
+        yield return Case("PUSH2 JUMPI ignores an invalid target", Setup.Fresh, [PUSH1, 42, PUSH0, PUSH2, 0xff, 0xff, JUMPI, STOP]);
+        yield return Case("PUSH2 JUMPI without a condition", Setup.Fresh, [PUSH2, 0, 4, JUMPI, JUMPDEST]);
+
+        const int full = EvmStack.MaxStackSize - 1;
+        foreach (byte jump in (byte[])[JUMP, JUMPI])
+            yield return Case($"PUSH2 {(Instruction)jump} on a full stack", Setup.Fresh, [.. Repeated(full, PUSH0), .. Push2(full + 4), jump, JUMPDEST]);
     }
 
     [TestCaseSource(nameof(Cases))]
@@ -378,7 +397,7 @@ public class HostMemoryFastPathTests
             Assert.That(plainNoTraceCancelable.Length, Is.EqualTo(expectedTableLength));
             Assert.That(traced.Length, Is.EqualTo(expectedTableLength));
 
-            foreach (byte opcode in (byte[])[MLOAD, MSTORE, MSTORE8, MCOPY, CALLDATALOAD])
+            foreach (byte opcode in (byte[])[MLOAD, MSTORE, MSTORE8, MCOPY, CALLDATALOAD, JUMP, JUMPI, PUSH2])
             {
                 nint cachedNoTraceEntry = (nint)noTrace[opcode];
                 nint rawNoTraceEntry = (nint)rawNoTrace[opcode];
@@ -392,6 +411,23 @@ public class HostMemoryFastPathTests
                 Assert.That(cachedNoTraceEntry, Is.EqualTo(rawNoTraceEntry).Or.EqualTo(resolvedNoTraceEntry), $"Cached NoTrace fast path for {(Instruction)opcode}");
                 Assert.That(cachedNoTraceCancelableEntry, Is.EqualTo(rawNoTraceCancelableEntry).Or.EqualTo(resolvedNoTraceCancelableEntry), $"Cached NoTraceCancelable fast path for {(Instruction)opcode}");
             }
+        }
+    }
+
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    public unsafe void Jump_handlers_stay_plain_with_hooks_or_call_destinations(bool opcodeHooks, bool eip7979)
+    {
+        Osaka spec = new() { IsEip7979Enabled = eip7979 };
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] table =
+            VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OffFlag, OffFlag>(spec, opcodeHooks);
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] plain =
+            VirtualMachine<EthereumGasPolicy>.GeneratePlainOpcodeHandlers<OffFlag>(spec);
+
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (byte opcode in (byte[])[JUMP, JUMPI, PUSH2])
+                Assert.That((nint)table[opcode], Is.EqualTo((nint)plain[opcode]), ((Instruction)opcode).ToString());
         }
     }
 

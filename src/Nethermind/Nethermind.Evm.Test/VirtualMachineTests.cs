@@ -128,6 +128,8 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         new TestCaseData("600157", 100000UL, 2, nameof(EvmExceptionType.StackUnderflow)).SetName("JumpI_stack_underflow"),
         new TestCaseData("6001600057", 100000UL, 3, nameof(EvmExceptionType.InvalidJumpDestination)).SetName("JumpI_invalid_destination"),
         new TestCaseData("600161000057", 100000UL, 3, nameof(EvmExceptionType.InvalidJumpDestination)).SetName("Push2_JumpI_taken_to_invalid_destination"),
+        new TestCaseData("6001600057", 21016UL, 3, nameof(EvmExceptionType.InvalidJumpDestination)).SetName("JumpI_invalid_destination_before_marker_charge"),
+        new TestCaseData("600161000057", 21016UL, 3, nameof(EvmExceptionType.InvalidJumpDestination)).SetName("Push2_JumpI_invalid_destination_before_marker_charge"),
         new TestCaseData("61000556605b00", 100000UL, 2, nameof(EvmExceptionType.InvalidJumpDestination)).SetName("Push2_Jump_into_push_data"),
         // The low byte is a real JUMPDEST, but the nonzero high byte must still invalidate the destination.
         new TestCaseData("7f01" + new string('0', 60) + "22565b", 100000UL, 2, nameof(EvmExceptionType.InvalidJumpDestination)).SetName("Push32_high_byte_jump_destination"),
@@ -951,16 +953,17 @@ public class VirtualMachineTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Cancellation_FusedJumpReachesInterval_PollsBeforeSuccessor([Values(2, 3)] int pushSize)
+    public void Cancellation_FusedJumpReachesInterval_PollsBeforeSuccessor([Values(2, 3)] int pushSize, [Values] bool conditional, [Values] bool appendStop)
     {
         const int prefixLength = 1021;
         int destination = prefixLength + pushSize + 2;
-        byte[] code = new byte[destination + 2];
+        byte[] code = new byte[destination + (appendStop ? 2 : 1)];
         code.AsSpan(0, prefixLength).Fill((byte)Instruction.JUMPDEST);
+        if (conditional) code[prefixLength - 1] = (byte)Instruction.PC;
         code[prefixLength] = (byte)((int)Instruction.PUSH1 + pushSize - 1);
         code[destination - 3] = (byte)(destination >> 8);
         code[destination - 2] = (byte)destination;
-        code[destination - 1] = (byte)Instruction.JUMP;
+        code[destination - 1] = (byte)(conditional ? Instruction.JUMPI : Instruction.JUMP);
         code[destination] = (byte)Instruction.JUMPDEST;
         CountingCancellationTracer tracer = new();
 
@@ -969,8 +972,8 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(tracer.Error, Is.Null, "the jump lands on a valid destination");
-            Assert.That(tracer.PollCount, Is.EqualTo(2), "the fused destination completes the 1024-opcode interval");
-            Assert.That(Machine.OpCodeCount, Is.EqualTo(1025), "the counter includes the jump, its destination and STOP");
+            Assert.That(tracer.PollCount, Is.EqualTo(appendStop ? 2 : 1), "poll only if an opcode follows the 1024th instruction");
+            Assert.That(Machine.OpCodeCount, Is.EqualTo(appendStop ? 1025 : 1024), "count the landed marker and any explicit STOP");
         }
     }
 
