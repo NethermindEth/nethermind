@@ -54,6 +54,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     internal static nint FinishPlainHandler =>
         (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.FinishPlain;
 
+    internal static nint PrepaidJumpHandler(bool conditional) => conditional
+        ? (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecutePrepaidJump<OnFlag>
+        : (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecutePrepaidJump<OffFlag>;
+
     internal EvmExceptionType RunBasicBlocks(BasicBlockProgram program, scoped ref EvmStack stack, scoped ref TGasPolicy gas,
         ref nint programCounter, FrameRunFlags flags)
     {
@@ -114,6 +118,31 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static EvmExceptionType FinishPlain(ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint cursor) =>
             TailDispatch(ref stack, gas, ref state, pc, state.OpCodeCount, (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)]);
+
+        /// <summary>Transfers to the successor of a prevalidated PUSH2 jump.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType ExecutePrepaidJump<TConditional>(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint cursor)
+            where TConditional : struct, IFlag
+        {
+            nint count = state.OpCodeCount;
+            if (TConditional.IsActive)
+            {
+                ref byte condition = ref Unsafe.Add(ref stack.StackBase, --stack.Head * EvmStack.WordSize);
+                if (EvmStack.IsSlotZero(ref condition))
+                {
+                    // Only the taken edge executes the marker reserved by the entry guard.
+                    return TailDispatch(ref stack, gas + GasCostOf.JumpDest, ref state, pc + 4, count - 1,
+                        NextHandler<BlockFlag>(ref stack, ref state, pc + 4));
+                }
+            }
+
+            // The builder stores the PC after the paid marker in the slot following this handler.
+            pc = *(nint*)cursor;
+            if (count >= state.CancellationPollAt)
+                return ExitOpcode(ref state, true, gas, pc, count, EvmExceptionType.None);
+            return TailDispatch(ref stack, gas, ref state, pc, count, NextHandler<BlockFlag>(ref stack, ref state, pc));
+        }
 
         /// <summary>Charges a fixed run once or dispatches its first original instruction with all state intact.</summary>
         /// <remarks>

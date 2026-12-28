@@ -279,6 +279,14 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
     [TestCase("6001600201610009565b5b", 20UL)] // Cannot pay for the landed marker.
     [TestCase("6001600201610009565b5b", 21UL)] // Cannot pay for the following marker.
     [TestCase("6001600201610009565b5b", 22UL)]
+    [TestCase("600160020161000a56605b", 21UL)] // JUMP to PUSH1 data.
+    [TestCase("600060ff1b61000a57005b", 21UL)] // Untaken JUMPI, one gas short.
+    [TestCase("600060ff1b61000a57005b", 22UL)]
+    [TestCase("600060ff1b61000a575b5b", 24UL)] // Fallthrough executes both markers.
+    [TestCase("600160ff1b61000a57005b", 22UL)] // Bit 255 takes the jump but the marker needs one more gas.
+    [TestCase("600160ff1b61000a57005b", 23UL)]
+    [TestCase("600160ff1b61000957005b", 23UL)] // JUMPI to STOP.
+    [TestCase("600160ff1b61000a57605b", 23UL)] // JUMPI to PUSH1 data.
     [TestCase("5f805061ffff5700", 20UL)] // Untaken JUMPI ignores its invalid target.
     public void Basic_blocks_match_the_interpreter_across_exits(string program, ulong gas)
     {
@@ -290,11 +298,14 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Basic_blocks_preserve_peak_depth_and_poll_at_the_landed_marker([Values(1016, 1017, 1023, 1024)] int depth)
+    public void Basic_blocks_preserve_peak_depth_and_poll_at_the_landed_marker(
+        [Values(1016, 1017, 1023, 1024)] int depth, [Values] bool conditional)
     {
         // DUP2 ADD SWAP1 POP needs a spare slot despite shrinking the stack. The marker is opcode depth + 7.
+        // In the conditional run only the terminal PUSH2 reaches depth + 1.
         string pushes = string.Concat(Enumerable.Repeat("5f", depth));
-        byte[] code = Bytes.FromHexString(pushes + $"8101905061{depth + 8:x4}565b00");
+        string prefix = conditional ? "5b505f15" : "81019050"; // JUMPDEST POP PUSH0 ISZERO or DUP2 ADD SWAP1 POP
+        byte[] code = Bytes.FromHexString(pushes + prefix + $"61{depth + 8:x4}" + (conditional ? "57" : "56") + "5b00");
         Outcome interpreted = Run(code, cancelable: true, bare: true);
         _runner.Inner = new BasicBlockRunner(0);
 
@@ -302,13 +313,32 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Basic_blocks_poll_on_repeated_backward_jumps()
+    public void Basic_blocks_poll_on_repeated_backward_jumps([Values("5b5f5f015061000056", "5b5b5f15151561000157")] string loop)
     {
-        byte[] code = Bytes.FromHexString("5b5f5f015061000056"); // JUMPDEST PUSH0 PUSH0 ADD POP PUSH2 0 JUMP
+        byte[] code = Bytes.FromHexString(loop);
         int interpreted = RunCancelled(code, 3, bare: true);
         _runner.Inner = new BasicBlockRunner(0);
 
         Assert.That(RunCancelled(code, 3), Is.EqualTo(interpreted));
+    }
+
+    [TestCase(0, false)]
+    [TestCase(203, false)]
+    [TestCase(204, false)]
+    [TestCase(204, true)]
+    public void Basic_blocks_preserve_the_full_selector_and_poll_only_on_a_taken_arm(int index, bool highBit)
+    {
+        // Each DUP1 PUSH4 EQ PUSH2 JUMPI occupies 11 bytes. Only the last match crosses the poll interval.
+        const int arms = 205;
+        const int target = 2 + 11 * arms + 1;
+        const uint first = 0x805b0000;
+        string chain = string.Concat(Enumerable.Range(0, arms).Select(i => $"8063{first + (uint)i:x8}1461{target:x4}57"));
+        byte[] code = Bytes.FromHexString("5f35" + chain + "005b5f5260205ff3");
+        byte[] input = new UInt256(first + (uint)index, 0, 0, highBit ? 1UL << 63 : 0).ToBigEndian();
+        Outcome interpreted = Run(code, cancelable: true, input: input, bare: true);
+        _runner.Inner = new BasicBlockRunner(0);
+
+        Assert.That(Run(code, cancelable: true, input: input), Is.EqualTo(interpreted));
     }
 
     [TestCase("6080604052", 0, 17UL, EvmExceptionType.OutOfGas, 3)]

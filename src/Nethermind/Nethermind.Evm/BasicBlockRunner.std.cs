@@ -43,8 +43,7 @@ public sealed class BasicBlockRunner : FrameCodeRunner<EthereumGasPolicy>
             if (Interlocked.CompareExchange(ref slot, _building, cached) != cached) return Declined;
             try
             {
-                program = BasicBlockProgram.Build(codeInfo, bodies, (int)programCounter,
-                    VirtualMachine<EthereumGasPolicy>.FinishRunHandler, VirtualMachine<EthereumGasPolicy>.FinishPlainHandler);
+                program = BasicBlockProgram.Build(codeInfo, bodies, (int)programCounter);
                 cached = program;
             }
             finally
