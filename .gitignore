@@ -86,6 +86,8 @@ BenchmarkDotNet.Artifacts/
 project.lock.json
 project.fragment.lock.json
 artifacts/
+# Data directory of the launch profiles when run with dotnet run, which ignores their working directory
+.data/
 build/
 
 # ASP.NET Scaffolding

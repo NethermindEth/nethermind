@@ -148,8 +148,11 @@ async Task<int> ConfigureAsync(string[] args)
     AppDomain.CurrentDomain.ProcessExit += (_, _) => processExitSource?.Exit(ExitCodes.SigTerm);
     GlobalDiagnosticsContext.Set("version", ProductInfo.Version);
 
+    string? pluginsDirectory = parseResult.GetValue(BasicOptions.PluginsDirectory);
     PluginLoader pluginLoader = new(
-        parseResult.GetValue(BasicOptions.PluginsDirectory) ?? "plugins",
+        // Not logged, because the masking configuration is not loaded yet; the plugin loader logs the directory used
+        string.IsNullOrWhiteSpace(pluginsDirectory) ? "plugins" : UserPath.Resolve(pluginsDirectory, "--plugins-dir", DatabaseDirectory.HasEntries,
+            PathUtils.ExecutingDirectory, Environment.CurrentDirectory, NullLogger.Instance),
         new RealFileSystem(),
         silent ? NullLogger.Instance : logger,
         NethermindPlugins.EmbeddedPlugins
@@ -245,6 +248,8 @@ async Task<int> RunAsync(ParseResult parseResult, PluginLoader pluginLoader, Can
     string configuredDbPath = initConfig.BaseDbPath;
     string? dataDirectory = parseResult.GetValue(BasicOptions.DataDirectory);
     string? dbDir = parseResult.GetValue(BasicOptions.DatabasePath);
+    if (!string.IsNullOrWhiteSpace(dbDir))
+        dbDir = UserPath.Resolve(dbDir, "--db-dir", d => DataDirectory.HoldsData(configuredDbPath, d), PathUtils.ExecutingDirectory, Environment.CurrentDirectory, logger);
     ResolveDataDirectory(dataDirectory, dbDir, initConfig, keyStoreConfig, snapshotConfig, jsonRpcConfig);
 
     IpMasker.Enabled = initConfig.MaskIpsInLogs;
@@ -578,12 +583,19 @@ void ResolveDataDirectory(string? path, string? dbDir, IInitConfig initConfig, I
 {
     // Earlier versions ignored Init.DataDir for the data, but not for the files that DiscoveryModule resolves against it
     bool keepInitDataDir = string.IsNullOrWhiteSpace(path) && !string.IsNullOrWhiteSpace(initConfig.DataDir);
+    // With --db-dir, the database does not depend on the data directory
+    string? dbPath = string.IsNullOrWhiteSpace(dbDir) ? initConfig.BaseDbPath : null;
+    Func<string, bool> holdsData = d => DataDirectory.HoldsData(dbPath, keyStoreConfig.KeyStoreDirectory, d);
+
+    if (!string.IsNullOrWhiteSpace(path))
+        path = UserPath.Resolve(path, "--data-dir", holdsData, PathUtils.ExecutingDirectory, Environment.CurrentDirectory, logger);
+    else if (!string.IsNullOrWhiteSpace(initConfig.DataDir))
+        initConfig.DataDir = UserPath.Resolve(initConfig.DataDir, "Init.DataDir", holdsData, PathUtils.ExecutingDirectory, Environment.CurrentDirectory, logger);
 
     if (string.IsNullOrWhiteSpace(path))
     {
         StartRpc.KeepWorkingDirectorySecret(keyStoreConfig, jsonRpcConfig);
-        // With --db-dir, the database does not depend on the data directory
-        path = DataDirectory.Resolve(initConfig.DataDir, string.IsNullOrWhiteSpace(dbDir) ? initConfig.BaseDbPath : null, keyStoreConfig.KeyStoreDirectory, initConfig.LogDirectory, PathUtils.ExecutingDirectory,
+        path = DataDirectory.Resolve(initConfig.DataDir, dbPath, keyStoreConfig.KeyStoreDirectory, initConfig.LogDirectory, PathUtils.ExecutingDirectory,
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify), logger);
     }
 
@@ -679,13 +691,13 @@ static class BasicOptions
 
     public static Option<string> DatabasePath { get; } = new("--db-dir", "--baseDbPath", "-d")
     {
-        Description = "The parent directory for the database. The configured database path (for example, nethermind_db/mainnet) is created under it, unless that path is absolute. Takes precedence over --data-dir for the database.",
+        Description = "The parent directory for the database. The configured database path (for example, nethermind_db/mainnet) is created under it, unless that path is absolute. Takes precedence over --data-dir for the database. A relative path resolves against the working directory.",
         HelpName = "path"
     };
 
     public static Option<string> DataDirectory { get; } = new("--data-dir", "--datadir", "-dd")
     {
-        Description = "The path to the Nethermind data directory. Defaults to the nethermind directory in the per-user data directory of the OS (%LOCALAPPDATA% on Windows, ~/Library/Application Support on macOS, $XDG_DATA_HOME or ~/.local/share on Linux), or to the executable directory if it already holds a database or keystore.",
+        Description = "The path to the Nethermind data directory. Defaults to the nethermind directory in the per-user data directory of the OS (%LOCALAPPDATA% on Windows, ~/Library/Application Support on macOS, $XDG_DATA_HOME or ~/.local/share on Linux), or to the executable directory if it already holds a database or keystore. A relative path resolves against the working directory.",
         HelpName = "path"
     };
 
@@ -731,7 +743,7 @@ static class BasicOptions
     public static Option<string> PluginsDirectory { get; } =
         new("--plugins-dir", "--pluginsDirectory", "-pd")
         {
-            Description = "The path to the Nethermind plugins directory.",
+            Description = "The path to the Nethermind plugins directory. A relative path resolves against the working directory.",
             HelpName = "path"
         };
 

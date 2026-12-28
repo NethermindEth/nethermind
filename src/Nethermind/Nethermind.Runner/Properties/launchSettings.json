@@ -3,6 +3,7 @@
     "Chiado": {
       "commandName": "Project",
       "commandLineArgs": "-c chiado --data-dir .data",
+      "workingDirectory": "$(OutDir)",
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development"
       }
@@ -10,6 +11,7 @@
     "Energy Web": {
       "commandName": "Project",
       "commandLineArgs": "-c energyweb --data-dir .data --jsonrpc-enabled",
+      "workingDirectory": "$(OutDir)",
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development"
       }
@@ -17,6 +19,7 @@
     "Gnosis": {
       "commandName": "Project",
       "commandLineArgs": "-c gnosis --data-dir .data",
+      "workingDirectory": "$(OutDir)",
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development"
       }
@@ -24,6 +27,7 @@
     "Hoodi": {
       "commandName": "Project",
       "commandLineArgs": "-c hoodi --data-dir .data",
+      "workingDirectory": "$(OutDir)",
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development"
       }
@@ -31,6 +35,7 @@
     "Mainnet": {
       "commandName": "Project",
       "commandLineArgs": "-c mainnet --data-dir .data",
+      "workingDirectory": "$(OutDir)",
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development"
       }
@@ -38,6 +43,7 @@
     "Sepolia": {
       "commandName": "Project",
       "commandLineArgs": "-c sepolia --data-dir .data",
+      "workingDirectory": "$(OutDir)",
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development"
       }
@@ -45,6 +51,7 @@
     "Spaceneth": {
       "commandName": "Project",
       "commandLineArgs": "-c spaceneth --data-dir .data",
+      "workingDirectory": "$(OutDir)",
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development"
       }
@@ -52,6 +59,7 @@
     "Taiko Alethia": {
       "commandName": "Project",
       "commandLineArgs": "-c taiko-alethia --data-dir .data",
+      "workingDirectory": "$(OutDir)",
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development"
       }
@@ -59,6 +67,7 @@
     "Taiko Hoodi": {
       "commandName": "Project",
       "commandLineArgs": "-c taiko-hoodi --data-dir .data",
+      "workingDirectory": "$(OutDir)",
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development"
       }
@@ -66,6 +75,7 @@
     "Volta": {
       "commandName": "Project",
       "commandLineArgs": "-c volta --data-dir .data --jsonrpc-enabled",
+      "workingDirectory": "$(OutDir)",
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development"
       }
@@ -73,6 +83,7 @@
     "Xdc": {
       "commandName": "Project",
       "commandLineArgs": "-c xdc --data-dir .data",
+      "workingDirectory": "$(OutDir)",
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development"
       }
@@ -80,6 +91,7 @@
     "Xdc-testnet": {
       "commandName": "Project",
       "commandLineArgs": "-c xdc-testnet --data-dir .data",
+      "workingDirectory": "$(OutDir)",
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development"
       }
@@ -87,6 +99,7 @@
     "Xdc-archive": {
       "commandName": "Project",
       "commandLineArgs": "-c xdc_archive --data-dir .data",
+      "workingDirectory": "$(OutDir)",
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development"
       }
@@ -97,7 +110,7 @@
     },
     "WSL": {
       "commandName": "WSL2",
-      "commandLineArgs": "\"{OutDir}/nethermind.dll\" -c hoodi --data-dir .data",
+      "commandLineArgs": "\"{OutDir}/nethermind.dll\" -c hoodi --data-dir \"{OutDir}/.data\"",
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development"
       },

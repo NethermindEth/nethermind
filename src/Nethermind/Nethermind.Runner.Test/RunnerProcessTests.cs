@@ -258,6 +258,47 @@ public partial class RunnerProcessTests
     }
 
     [Test]
+    public async Task Relative_directory_resolves_against_the_working_directory_unless_only_the_previous_location_is_in_use(
+        [Values("--data-dir", "--Init.DataDir", "--db-dir")] string option, [Values] bool previousInUse)
+    {
+        // Unique names keep data that other tests leave next to the executable from deciding the location
+        string name = $"data-{Guid.NewGuid():N}";
+        string dbPath = $"db-{Guid.NewGuid():N}";
+        string previous = Path.Combine(AppContext.BaseDirectory, name);
+        using TempPath workingDirectory = TempPath.GetTempDirectory();
+        using TempPath dataDirectory = TempPath.GetTempDirectory();
+        Directory.CreateDirectory(workingDirectory.Path);
+        // Earlier versions resolved the directory against the executable directory
+        if (previousInUse) Directory.CreateDirectory(Path.Combine(previous, dbPath, "entry"));
+        // --db-dir moves only the database, so the rest of the data goes to a directory of its own
+        string[] arguments = ["--Init.BaseDbPath", dbPath, "--KeyStore.KeyStoreDirectory", $"keystore-{Guid.NewGuid():N}", option, name,
+            .. option == "--db-dir" ? ["--data-dir", dataDirectory.Path] : Array.Empty<string>()];
+        string current = Path.Combine(workingDirectory.Path, name);
+        string expected = previousInUse ? previous : current;
+
+        try
+        {
+            string output;
+            using (RunnerProcess runner = StartIsolatedNodeWith([], arguments, workingDirectory.Path))
+            {
+                await runner.WaitForOutputAsync("Initialization Completed");
+                output = runner.Output;
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                // The node adds its databases next to the entry created above
+                Assert.That(Directory.Exists(Path.Combine(expected, dbPath)) ? Directory.GetFileSystemEntries(Path.Combine(expected, dbPath)) : [], Has.Length.GreaterThan(previousInUse ? 1 : 0), output);
+                Assert.That(Directory.Exists(Path.Combine(previousInUse ? current : previous, dbPath)), Is.False, output);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(previous)) Directory.Delete(previous, true);
+        }
+    }
+
+    [Test]
     public async Task Unhandled_exception_reaches_the_console_and_the_log_file()
     {
         using TempPath dataDirectory = TempPath.GetTempDirectory();

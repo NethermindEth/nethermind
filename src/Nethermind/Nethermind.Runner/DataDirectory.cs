@@ -17,7 +17,7 @@ internal static class DataDirectory
     /// is returned instead if it already holds a database or a keystore and <paramref name="configured"/> does not,
     /// or if the default cannot be created and the database, the keystore and the logs do not depend on it.
     /// </summary>
-    /// <param name="configured">The configured <c>Init.DataDir</c>, or <see langword="null"/> if not set.</param>
+    /// <param name="configured">The full path of the configured <c>Init.DataDir</c>, or <see langword="null"/> if not set.</param>
     /// <param name="configuredDbPath">The configured <c>Init.BaseDbPath</c>, or <see langword="null"/> if the database does not depend on the data directory.</param>
     /// <param name="configuredKeyStoreDirectory">The configured <c>KeyStore.KeyStoreDirectory</c>.</param>
     /// <param name="configuredLogDirectory">The configured <c>Init.LogDirectory</c>.</param>
@@ -38,14 +38,10 @@ internal static class DataDirectory
 
         if (!string.IsNullOrWhiteSpace(configured))
         {
-            string configuredPath = Path.IsPathRooted(configured) || PathUtils.IsExplicitlyRelative(configured)
-                ? configured
-                : Path.Join(executingDirectory, configured);
-
-            if (!executingDirectoryHoldsData || HoldsData(configuredDbPath, configuredKeyStoreDirectory, configuredPath))
+            if (!executingDirectoryHoldsData || HoldsData(configuredDbPath, configuredKeyStoreDirectory, configured))
                 return configured;
 
-            if (logger.IsWarn) logger.Warn($"Using the data directory next to the executable, {executingDirectory:hide}, because it holds data and Init.DataDir, {configuredPath:hide}, does not. Move the data there to use it.");
+            if (logger.IsWarn) logger.Warn($"Using the data directory next to the executable, {executingDirectory:hide}, because it holds data and Init.DataDir, {configured:hide}, does not. Move the data there to use it.");
 
             return executingDirectory;
         }
@@ -77,10 +73,11 @@ internal static class DataDirectory
         return path;
     }
 
-    private static bool HoldsData(string? dbPath, string keyStoreDirectory, string dataDirectory) =>
+    /// <summary>Returns whether <paramref name="dataDirectory"/> holds a database or a keystore at the configured relative paths.</summary>
+    internal static bool HoldsData(string? dbPath, string keyStoreDirectory, string dataDirectory) =>
         HoldsData(dbPath, dataDirectory) || HoldsData(keyStoreDirectory, dataDirectory);
 
-    private static bool HoldsData(string? path, string dataDirectory) =>
+    internal static bool HoldsData(string? path, string dataDirectory) =>
         DependsOnDataDirectory(path) && DatabaseDirectory.HasEntries(Path.Join(dataDirectory, path));
 
     private static bool DependsOnDataDirectory(string? path) =>
