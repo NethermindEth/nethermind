@@ -244,6 +244,29 @@ public class WireTests
     }
 
     [Test]
+    public async Task SpoofedHandshakes_ShouldNotBlockHonestHandshakeWhileBudgetIsUnspent()
+    {
+        // The production per-source burst, over a window that the test cannot outlast.
+        AddressBurstLimiter sourceLimiter = new(KademliaAdapter.HandshakeRateLimitBurstPerIp, 8_192, TimeSpan.FromMinutes(1));
+        await using TestPeer initiator = CreatePeer(TestItem.PrivateKeyA, IPEndPoint.Parse("127.0.0.1:10000"));
+        await using TestPeer recipient = CreatePeer(TestItem.PrivateKeyB, IPEndPoint.Parse("127.0.0.1:10001"), handshakeSourceLimiter: sourceLimiter);
+        using TalkReqMsg request = new(new RequestId(1, 1), ReadOnlyMemory<byte>.Empty, ReadOnlyMemory<byte>.Empty);
+        byte[] challenge = await RequestChallenge(initiator, recipient, request, 1);
+        byte[] handshake = EncodeHandshake(initiator, request, challenge, out Session session);
+        using (session)
+        {
+            // Forged from the initiator's endpoint, enough to use up its per-source burst.
+            byte[] spoofed = CorruptHandshake(handshake, HandshakeIdSignatureOffset);
+            for (int attempt = 0; attempt < KademliaAdapter.HandshakeRateLimitBurstPerIp; attempt++)
+                await DeliverPacket(recipient, initiator.Endpoint, spoofed);
+            Assert.That(recipient.Outbound.Sent, Is.Empty);
+
+            await DeliverPacket(recipient, initiator.Endpoint, handshake);
+            AssertTalkResponse(initiator, recipient, session, request.RequestId);
+        }
+    }
+
+    [Test]
     public async Task InvalidHandshakes_ShouldNotExhaustHandshakeBudget()
     {
         const int handshakeBudget = 256;
