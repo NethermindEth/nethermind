@@ -118,6 +118,9 @@ namespace Nethermind.Config
 
         public bool BuildBlocksOnMainState { get; set; }
 
+        /// <inheritdoc/>
+        public bool EnableBasicBlockRunner { get; set; }
+
         public bool BuildPayloadsIncrementally { get; set; } = true;
 
         public byte[] GetExtraDataBytes() => _extraDataBytes;

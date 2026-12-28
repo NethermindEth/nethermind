@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.GasPolicy;
 
 namespace Nethermind.Evm;
 
-/// <summary>Runs hot, fixed-cost regions of untraced read-only calls using the host's shared opcode handlers.</summary>
+/// <summary>Runs hot, fixed-cost regions of untraced frames using the host's shared opcode handlers.</summary>
 [Experimental("NMEVM0001")]
 public sealed class BasicBlockRunner : FrameCodeRunner<EthereumGasPolicy>
 {
@@ -18,9 +19,17 @@ public sealed class BasicBlockRunner : FrameCodeRunner<EthereumGasPolicy>
     }
 
     private static readonly object _building = new();
+    private static readonly BasicBlockRunner _processing = new() { CachedCodeOnly = true };
+    private static readonly BasicBlockRunner _prewarming = new() { CachedCodeOnly = true, IsPrewarmer = true };
     private readonly int _threshold;
 
+    private bool CachedCodeOnly { get; init; }
+    private bool IsPrewarmer { get; init; }
+
     public BasicBlockRunner() : this(2048) { }
+
+    /// <summary>Shares a runner across block workers. Prewarmers also prepare code as soon as it becomes hot.</summary>
+    public static BasicBlockRunner ForBlockProcessing(bool prewarming) => prewarming ? _prewarming : _processing;
 
     internal BasicBlockRunner(int threshold) => _threshold = threshold;
 
@@ -50,38 +59,61 @@ public sealed class BasicBlockRunner : FrameCodeRunner<EthereumGasPolicy>
         return BuildAndRun(vm, codeInfo, bodies, ref stack, ref gas, ref programCounter, cached, flags);
     }
 
+    // Keep construction out of the warm frame's register allocation.
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static EvmExceptionType BuildAndRun(
         VirtualMachine<EthereumGasPolicy> vm, CodeInfo codeInfo, OpcodeBodySet bodies,
         scoped ref EvmStack stack, scoped ref EthereumGasPolicy gas,
         ref nint programCounter, object? cached, FrameRunFlags flags)
     {
+        BasicBlockProgram? program = TryBuild(codeInfo, bodies, (int)programCounter, cached);
+        return program is { Handlers.Length: > 0 } ? vm.RunBasicBlocks(program, ref stack, ref gas, ref programCounter, flags) : Declined;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static BasicBlockProgram? TryBuild(CodeInfo codeInfo, OpcodeBodySet bodies, int start, object? cached)
+    {
         ref object? slot = ref CodeState(codeInfo);
-        if (Interlocked.CompareExchange(ref slot, _building, cached) != cached) return Declined;
-        BasicBlockProgram program;
+        if (Interlocked.CompareExchange(ref slot, _building, cached) != cached) return null;
         try
         {
-            program = BasicBlockProgram.Build(codeInfo, bodies, (int)programCounter);
+            BasicBlockProgram program = BasicBlockProgram.Build(codeInfo, bodies, start);
             cached = program;
+            return program;
         }
         finally
         {
             Interlocked.CompareExchange(ref slot, cached, _building);
         }
-
-        return program.Handlers.Length == 0 ? Declined : vm.RunBasicBlocks(program, ref stack, ref gas, ref programCounter, flags);
     }
 
-    protected internal override void OnInterpreted(CodeInfo codeInfo, int opCodes)
+    internal override void ReportInterpreted(CodeInfo codeInfo, int opCodes, OpcodeBodySet bodies)
     {
         ref object? slot = ref CodeState(codeInfo);
         object? cached = Volatile.Read(ref slot);
         if (cached is null)
         {
-            Heat initial = new() { Count = opCodes };
-            cached = Interlocked.CompareExchange(ref slot, initial, null);
+            // Init code and witness capture's NoopCodeCache leave no reusable code to prepare.
+            if (CachedCodeOnly && codeInfo.CodeHash == default) return;
+            if (IsPrewarmer && opCodes >= _threshold)
+            {
+                // Build directly on a hot first call. A racing worker may have installed a counter.
+                if (TryBuild(codeInfo, bodies, 0, null) is not null) return;
+                cached = Volatile.Read(ref slot);
+            }
+            else
+            {
+                Heat initial = new() { Count = opCodes };
+                cached = Interlocked.CompareExchange(ref slot, initial, null);
+            }
         }
 
         if (cached is Heat heat)
+        {
             Interlocked.Add(ref heat.Count, opCodes);
+            // The next transaction starts at zero, even if this frame yielded to a child.
+            if (IsPrewarmer && Volatile.Read(ref heat.Count) >= _threshold)
+                TryBuild(codeInfo, bodies, 0, heat);
+        }
     }
 }
