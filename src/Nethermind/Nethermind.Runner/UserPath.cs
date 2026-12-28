@@ -3,27 +3,35 @@
 
 using System;
 using System.IO;
+using Nethermind.Config;
+using Nethermind.Core.Exceptions;
 using Nethermind.Logging;
 
 namespace Nethermind.Runner;
 
 internal static class UserPath
 {
+    // The default file systems of Windows and macOS are case-insensitive
+    private static readonly StringComparison PathComparison =
+        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
     /// <summary>
     /// Returns the full path of a directory the user passed, resolving a relative one against <paramref name="workingDirectory"/>.
     /// </summary>
     /// <param name="path">The directory passed.</param>
-    /// <param name="option">The option or setting the directory was passed with, for the log.</param>
-    /// <param name="isInUse">Whether a location already holds what the directory is for, such as a database.</param>
+    /// <param name="option">The option or setting the directory was passed with, for the error.</param>
     /// <param name="executingDirectory">The directory earlier versions resolved relative paths against.</param>
     /// <param name="workingDirectory">The working directory.</param>
-    /// <param name="logger">Receives a warning when the location earlier versions used is kept.</param>
+    /// <param name="logger">Receives both locations when the path is ambiguous.</param>
+    /// <exception cref="InvalidConfigurationException">
+    /// <paramref name="path"/> is relative, names another directory under <paramref name="executingDirectory"/>, and that directory is not empty.
+    /// </exception>
     /// <remarks>
     /// Earlier versions resolved a relative path against the executable directory, unless it was explicitly relative,
-    /// such as <c>./data</c>. If that location is in use and the one under the working directory is not, it is kept,
-    /// so an existing node does not start over with empty directories.
+    /// such as <c>./data</c>. If that location is not empty, the node may keep data there, so rather than guess
+    /// which location is meant from what they hold, it stops and asks for an absolute path.
     /// </remarks>
-    public static string Resolve(string path, string option, Func<string, bool> isInUse, string executingDirectory, string workingDirectory, ILogger logger)
+    public static string Resolve(string path, string option, string executingDirectory, string workingDirectory, ILogger logger)
     {
         string fullPath = Path.GetFullPath(path, workingDirectory);
 
@@ -31,10 +39,12 @@ internal static class UserPath
 
         string previous = Path.GetFullPath(path, executingDirectory);
 
-        if (previous == fullPath || !isInUse(previous) || isInUse(fullPath)) return fullPath;
+        if (string.Equals(previous, fullPath, PathComparison) || !DatabaseDirectory.HasEntries(previous)) return fullPath;
 
-        if (logger.IsWarn) logger.Warn($"Using {previous:hide} for {option} because it is in use and {fullPath:hide} is not. A relative {option} now resolves against the working directory rather than the executable directory. Set {option} to {previous:hide} to keep using it.");
+        if (logger.IsError) logger.Error($"{option} is relative, so it names {fullPath:hide} under the working directory, but earlier versions used {previous:hide} under the executable directory, which is not empty. Set {option} to the absolute path of the directory to use.");
 
-        return previous;
+        throw new InvalidConfigurationException(
+            $"A relative {option} is ambiguous: earlier versions resolved it against the executable directory, where it names a directory that is not empty. Set {option} to an absolute path.",
+            ExitCodes.ForbiddenOptionValue);
     }
 }

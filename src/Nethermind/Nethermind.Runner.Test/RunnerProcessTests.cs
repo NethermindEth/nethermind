@@ -258,149 +258,51 @@ public partial class RunnerProcessTests
     }
 
     [Test]
-    public async Task Relative_directory_resolves_against_the_working_directory_unless_only_the_previous_location_is_in_use(
-        [Values("--data-dir", "--Init.DataDir", "--db-dir")] string option, [Values] bool previousInUse)
+    public async Task Relative_directory_resolves_against_the_working_directory_unless_the_previous_location_is_not_empty(
+        [Values("--data-dir", "--Init.DataDir", "--db-dir")] string option, [Values] bool previousNotEmpty)
     {
-        // Unique names keep data that other tests leave next to the executable from deciding the location
+        // Unique names keep directories that other tests leave next to the executable out of the way
         string name = $"data-{Guid.NewGuid():N}";
         string dbPath = $"db-{Guid.NewGuid():N}";
         string previous = Path.Combine(AppContext.BaseDirectory, name);
         using TempPath workingDirectory = TempPath.GetTempDirectory();
         using TempPath dataDirectory = TempPath.GetTempDirectory();
         Directory.CreateDirectory(workingDirectory.Path);
-        // Earlier versions resolved the directory against the executable directory
-        if (previousInUse) Directory.CreateDirectory(Path.Combine(previous, dbPath, "entry"));
+        // Earlier versions resolved the directory against the executable directory, so data there may be meant for either location
+        if (previousNotEmpty) Directory.CreateDirectory(Path.Combine(previous, "entry"));
         // --db-dir moves only the database, so the rest of the data goes to a directory of its own
         string[] arguments = ["--Init.BaseDbPath", dbPath, "--KeyStore.KeyStoreDirectory", $"keystore-{Guid.NewGuid():N}", option, name,
             .. option == "--db-dir" ? ["--data-dir", dataDirectory.Path] : Array.Empty<string>()];
-        string current = Path.Combine(workingDirectory.Path, name);
-        string expected = previousInUse ? previous : current;
 
         try
         {
-            string output;
-            using (RunnerProcess runner = StartIsolatedNodeWith([], arguments, workingDirectory.Path))
+            using RunnerProcess runner = StartIsolatedNodeWith([], arguments, workingDirectory.Path);
+
+            if (previousNotEmpty)
+            {
+                int exitCode = await runner.WaitForExitAsync();
+
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(exitCode, Is.EqualTo(ExitCodes.ForbiddenOptionValue), runner.Output);
+                    Assert.That(runner.Output, Does.Contain("is ambiguous"));
+                    Assert.That(Directory.Exists(Path.Combine(workingDirectory.Path, name)), Is.False, runner.Output);
+                }
+            }
+            else
             {
                 await runner.WaitForOutputAsync("Initialization Completed");
-                output = runner.Output;
-            }
 
-            using (Assert.EnterMultipleScope())
-            {
-                // The node adds its databases next to the entry created above
-                Assert.That(Directory.Exists(Path.Combine(expected, dbPath)) ? Directory.GetFileSystemEntries(Path.Combine(expected, dbPath)) : [], Has.Length.GreaterThan(previousInUse ? 1 : 0), output);
-                Assert.That(Directory.Exists(Path.Combine(previousInUse ? current : previous, dbPath)), Is.False, output);
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(Directory.Exists(Path.Combine(workingDirectory.Path, name, dbPath)), Is.True, runner.Output);
+                    Assert.That(Directory.Exists(previous), Is.False, runner.Output);
+                }
             }
         }
         finally
         {
             if (Directory.Exists(previous)) Directory.Delete(previous, true);
-        }
-    }
-
-    [Test]
-    public async Task Database_under_the_previous_data_directory_is_kept_over_an_empty_db_dir()
-    {
-        // Earlier versions kept a database under the data directory if the --db-dir location held none
-        string name = $"data-{Guid.NewGuid():N}";
-        string dbPath = $"db-{Guid.NewGuid():N}";
-        string previous = Path.Combine(AppContext.BaseDirectory, name);
-        using TempPath workingDirectory = TempPath.GetTempDirectory();
-        using TempPath dbDirectory = TempPath.GetTempDirectory();
-        using TempPath keyStoreDirectory = TempPath.GetTempDirectory();
-        Directory.CreateDirectory(workingDirectory.Path);
-        Directory.CreateDirectory(Path.Combine(previous, dbPath, "entry"));
-
-        try
-        {
-            string output;
-            using (RunnerProcess runner = StartIsolatedNodeWith([], ["--data-dir", name, "--db-dir", dbDirectory.Path, "--Init.BaseDbPath", dbPath,
-                "--KeyStore.KeyStoreDirectory", keyStoreDirectory.Path], workingDirectory.Path))
-            {
-                await runner.WaitForOutputAsync("Initialization Completed");
-                output = runner.Output;
-            }
-
-            using (Assert.EnterMultipleScope())
-            {
-                // The node adds its databases next to the entry created above
-                Assert.That(Directory.GetFileSystemEntries(Path.Combine(previous, dbPath)), Has.Length.GreaterThan(1), output);
-                Assert.That(Directory.Exists(Path.Combine(dbDirectory.Path, dbPath)), Is.False, output);
-            }
-        }
-        finally
-        {
-            Directory.Delete(previous, true);
-        }
-    }
-
-    [Test]
-    public async Task Database_at_the_db_dir_does_not_move_the_keystore_off_the_previous_data_directory()
-    {
-        // The --db-dir database sits where the relative data directory now resolves, while the keystore is at the previous location
-        string name = $"data-{Guid.NewGuid():N}";
-        string dbPath = $"db-{Guid.NewGuid():N}";
-        string keyStoreDirectory = $"keystore-{Guid.NewGuid():N}";
-        string previous = Path.Combine(AppContext.BaseDirectory, name);
-        using TempPath workingDirectory = TempPath.GetTempDirectory();
-        string current = Path.Combine(workingDirectory.Path, name);
-        Directory.CreateDirectory(Path.Combine(current, dbPath, "entry"));
-        Directory.CreateDirectory(Path.Combine(previous, keyStoreDirectory, "entry"));
-
-        try
-        {
-            string output;
-            using (RunnerProcess runner = StartIsolatedNodeWith([], ["--data-dir", name, "--db-dir", current, "--Init.BaseDbPath", dbPath,
-                "--KeyStore.KeyStoreDirectory", keyStoreDirectory], workingDirectory.Path))
-            {
-                await runner.WaitForOutputAsync("Initialization Completed");
-                output = runner.Output;
-            }
-
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(Directory.Exists(Path.Combine(current, keyStoreDirectory)), Is.False, output);
-                Assert.That(Directory.GetFileSystemEntries(Path.Combine(current, dbPath)), Has.Length.GreaterThan(1), output);
-            }
-        }
-        finally
-        {
-            Directory.Delete(previous, true);
-        }
-    }
-
-    [Test]
-    public async Task Relative_Init_DataDir_keeps_node_files_at_the_previous_location([Values] bool emptyDbDir)
-    {
-        // Earlier versions resolved the static and trusted node files against Init.DataDir, even with the rest of the data next to the executable
-        string name = $"data-{Guid.NewGuid():N}";
-        string dbPath = $"db-{Guid.NewGuid():N}";
-        string staticNodesPath = $"static-nodes-{Guid.NewGuid():N}.json";
-        string previous = Path.Combine(AppContext.BaseDirectory, name);
-        using TempPath workingDirectory = TempPath.GetTempDirectory();
-        using TempPath dbDirectory = TempPath.GetTempDirectory();
-        Directory.CreateDirectory(workingDirectory.Path);
-        Directory.CreateDirectory(previous);
-        File.WriteAllText(Path.Combine(previous, staticNodesPath), "[]");
-        // Without --data-dir, the database is at the --db-dir location even if it holds none, so one under Init.DataDir does not count
-        if (emptyDbDir) Directory.CreateDirectory(Path.Combine(workingDirectory.Path, name, dbPath, "entry"));
-
-        try
-        {
-            string output;
-            using (RunnerProcess runner = StartIsolatedNodeWith([], ["--Init.DataDir", name, "--Init.StaticNodesPath", staticNodesPath,
-                "--Init.BaseDbPath", dbPath, "--KeyStore.KeyStoreDirectory", $"keystore-{Guid.NewGuid():N}",
-                .. emptyDbDir ? ["--db-dir", dbDirectory.Path] : Array.Empty<string>()], workingDirectory.Path))
-            {
-                await runner.WaitForOutputAsync("Initialization Completed");
-                output = runner.Output;
-            }
-
-            Assert.That(File.Exists(Path.Combine(workingDirectory.Path, name, staticNodesPath)), Is.False, output);
-        }
-        finally
-        {
-            Directory.Delete(previous, true);
         }
     }
 

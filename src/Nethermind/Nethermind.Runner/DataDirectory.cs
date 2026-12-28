@@ -73,22 +73,11 @@ internal static class DataDirectory
         return path;
     }
 
-    /// <summary>Returns whether <paramref name="dataDirectory"/> holds a database or a keystore at the configured relative paths.</summary>
-    internal static bool HoldsData(string? dbPath, string keyStoreDirectory, string dataDirectory) =>
+    private static bool HoldsData(string? dbPath, string keyStoreDirectory, string dataDirectory) =>
         HoldsData(dbPath, dataDirectory) || HoldsData(keyStoreDirectory, dataDirectory);
 
-    internal static bool HoldsData(string? path, string dataDirectory) =>
+    private static bool HoldsData(string? path, string dataDirectory) =>
         DependsOnDataDirectory(path) && DatabaseDirectory.HasEntries(Path.Join(dataDirectory, path));
-
-    /// <summary>
-    /// Returns whether a node would use anything in <paramref name="dataDirectory"/>: a database or a keystore,
-    /// or the static or trusted node files.
-    /// </summary>
-    internal static bool IsInUse(string? dbPath, string keyStoreDirectory, string? staticNodesPath, string? trustedNodesPath, string dataDirectory) =>
-        HoldsData(dbPath, keyStoreDirectory, dataDirectory) || HoldsFile(staticNodesPath, dataDirectory) || HoldsFile(trustedNodesPath, dataDirectory);
-
-    private static bool HoldsFile(string? path, string dataDirectory) =>
-        DependsOnDataDirectory(path) && File.Exists(Path.Join(dataDirectory, path));
 
     private static bool DependsOnDataDirectory(string? path) =>
         !string.IsNullOrWhiteSpace(path) && !Path.IsPathRooted(path) && !PathUtils.IsExplicitlyRelative(path);

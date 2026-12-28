@@ -148,8 +148,10 @@ async Task<int> ConfigureAsync(string[] args)
     AppDomain.CurrentDomain.ProcessExit += (_, _) => processExitSource?.Exit(ExitCodes.SigTerm);
     GlobalDiagnosticsContext.Set("version", ProductInfo.Version);
 
+    string? pluginsDirectory = parseResult.GetValue(BasicOptions.PluginsDirectory);
     PluginLoader pluginLoader = new(
-        PluginsDirectory.Resolve(parseResult.GetValue(BasicOptions.PluginsDirectory), PathUtils.ExecutingDirectory, Environment.CurrentDirectory),
+        // The masking configuration is not loaded yet, so the locations of an ambiguous path are not logged
+        string.IsNullOrWhiteSpace(pluginsDirectory) ? "plugins" : UserPath.Resolve(pluginsDirectory, "--plugins-dir", PathUtils.ExecutingDirectory, Environment.CurrentDirectory, NullLogger.Instance),
         new RealFileSystem(),
         silent ? NullLogger.Instance : logger,
         NethermindPlugins.EmbeddedPlugins
@@ -246,7 +248,7 @@ async Task<int> RunAsync(ParseResult parseResult, PluginLoader pluginLoader, Can
     string? dataDirectory = parseResult.GetValue(BasicOptions.DataDirectory);
     string? dbDir = parseResult.GetValue(BasicOptions.DatabasePath);
     if (!string.IsNullOrWhiteSpace(dbDir))
-        dbDir = UserPath.Resolve(dbDir, "--db-dir", d => DataDirectory.HoldsData(configuredDbPath, d), PathUtils.ExecutingDirectory, Environment.CurrentDirectory, logger);
+        dbDir = UserPath.Resolve(dbDir, "--db-dir", PathUtils.ExecutingDirectory, Environment.CurrentDirectory, logger);
     ResolveDataDirectory(dataDirectory, dbDir, initConfig, keyStoreConfig, snapshotConfig, jsonRpcConfig);
 
     IpMasker.Enabled = initConfig.MaskIpsInLogs;
@@ -580,17 +582,11 @@ void ResolveDataDirectory(string? path, string? dbDir, IInitConfig initConfig, I
 {
     // Earlier versions ignored Init.DataDir for the data, but not for the files that DiscoveryModule resolves against it
     bool keepInitDataDir = string.IsNullOrWhiteSpace(path) && !string.IsNullOrWhiteSpace(initConfig.DataDir);
-    // Earlier versions kept a database there even with --db-dir, if --data-dir was passed and the --db-dir location held none,
-    // and the static and trusted node files even with the rest of the data next to the executable
-    string? dataDirDbPath = string.IsNullOrWhiteSpace(dbDir) || (!string.IsNullOrWhiteSpace(path) && !DataDirectory.HoldsData(initConfig.BaseDbPath, dbDir))
-        ? initConfig.BaseDbPath
-        : null;
-    Func<string, bool> isInUse = d => DataDirectory.IsInUse(dataDirDbPath, keyStoreConfig.KeyStoreDirectory, initConfig.StaticNodesPath, initConfig.TrustedNodesPath, d);
 
     if (!string.IsNullOrWhiteSpace(path))
-        path = UserPath.Resolve(path, "--data-dir", isInUse, PathUtils.ExecutingDirectory, Environment.CurrentDirectory, logger);
+        path = UserPath.Resolve(path, "--data-dir", PathUtils.ExecutingDirectory, Environment.CurrentDirectory, logger);
     else if (!string.IsNullOrWhiteSpace(initConfig.DataDir))
-        initConfig.DataDir = UserPath.Resolve(initConfig.DataDir, "Init.DataDir", isInUse, PathUtils.ExecutingDirectory, Environment.CurrentDirectory, logger);
+        initConfig.DataDir = UserPath.Resolve(initConfig.DataDir, "Init.DataDir", PathUtils.ExecutingDirectory, Environment.CurrentDirectory, logger);
 
     if (string.IsNullOrWhiteSpace(path))
     {
