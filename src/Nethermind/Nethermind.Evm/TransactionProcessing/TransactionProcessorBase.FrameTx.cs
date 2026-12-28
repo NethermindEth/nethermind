@@ -1357,9 +1357,24 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         frameTracker.TakeSnapshot();
         if (spec.UseHotAndColdStorage) frameTracker.WarmUp(account);
         Snapshot snapshot = WorldState.TakeSnapshot();
+        long refund = 0;
         if (!value.IsZero && caller != account)
         {
             WorldState.SubtractFromBalance(caller, in value, spec);
+            if (spec.IsEip8360Enabled && frameTracker.TransientCreates is not null)
+            {
+                VirtualMachine<TGasPolicy>.TransientCreateRefunds refunds = new(
+                    TGasPolicy.GetStateGasUsed(in frameGas), _tracerFlags.IsTracingRefunds ? tracer : null);
+                if (!VirtualMachine<TGasPolicy>.TryChargeTransientCreateTransfer(
+                    WorldState, spec, in frameTracker, ref frameGas, ref refunds, caller, account, in value, isNewTransientCreate: false))
+                {
+                    WorldState.Restore(snapshot);
+                    return CompleteDefaultOperation(frame, frameGas, EvmExceptionType.OutOfGas, in frameTracker, isTracingInstructions, out gasUsed, out stateGasUsed);
+                }
+
+                refund = refunds.Refund;
+            }
+
             WorldState.AddToBalance(account, in value, spec);
             if (spec.IsEip7708Enabled)
             {
@@ -1398,8 +1413,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         }
 
         if (outcome != EvmExceptionType.None) WorldState.Restore(snapshot);
-        TransactionSubstate substate = CompleteDefaultOperation(frame, frameGas, outcome, in frameTracker, isTracingInstructions, out gasUsed, out stateGasUsed);
-        return output is null ? substate : new TransactionSubstate(output, refund: 0, destroyList: null, logs: null, shouldRevert: false);
+        return CompleteDefaultOperation(frame, frameGas, outcome, in frameTracker, isTracingInstructions, out gasUsed, out stateGasUsed, output, refund);
     }
 
     /// <summary>Charges and writes the EIP-7851 ECDSA-disabled delegation <c>0xef0101 || delegate</c> for <paramref name="sender"/>:
@@ -1425,14 +1439,16 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
 
     /// <summary>Settles a default-code operation that ran natively: on failure its access-set changes are undone, its state gas is
     /// returned, and a halt consumes all its execution gas, as for a VM frame.</summary>
-    private static TransactionSubstate CompleteDefaultOperation(TxFrame frame, TGasPolicy frameGas, EvmExceptionType outcome, scoped in StackAccessTracker frameTracker, bool isTracingInstructions, out ulong gasUsed, out long stateGasUsed)
+    private static TransactionSubstate CompleteDefaultOperation(TxFrame frame, TGasPolicy frameGas, EvmExceptionType outcome,
+        scoped in StackAccessTracker frameTracker, bool isTracingInstructions, out ulong gasUsed, out long stateGasUsed,
+        ReadOnlyMemory<byte> output = default, long refund = 0)
     {
         ulong combinedLimit = frame.ExecutionGasLimit.SaturatingAdd(frame.StateGasLimit);
         if (outcome == EvmExceptionType.None)
         {
             gasUsed = TGasPolicy.GetPreRefundGas(in frameGas, combinedLimit);
             stateGasUsed = Math.Max(0, TGasPolicy.GetStateGasUsed(in frameGas));
-            return DefaultCodeSuccess();
+            return DefaultCodeSuccess(output, refund);
         }
 
         frameTracker.Restore();
@@ -1442,8 +1458,8 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         return new TransactionSubstate(outcome, isTracingInstructions);
     }
 
-    private static TransactionSubstate DefaultCodeSuccess() =>
-        new(ReadOnlyMemory<byte>.Empty, refund: 0, destroyList: null, logs: null, shouldRevert: false);
+    private static TransactionSubstate DefaultCodeSuccess(ReadOnlyMemory<byte> output = default, long refund = 0) =>
+        new(output, refund, destroyList: null, logs: null, shouldRevert: false);
 }
 
 /// <summary>A point in the frame loop a later failure can unwind the transaction to.</summary>

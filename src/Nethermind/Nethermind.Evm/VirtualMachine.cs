@@ -1365,7 +1365,11 @@ public partial class VirtualMachine<TGasPolicy>(
         }
 
         VmState<TGasPolicy> vmState = VmState;
-        long stateGasFloor = vmState.InitialStateGasUsed;
+        vmState.StateGasRefundAdvanced += CreditStateGasRefund(ref gas, amount, vmState.InitialStateGasUsed, trackSpillRefund);
+    }
+
+    private static long CreditStateGasRefund(ref TGasPolicy gas, long amount, long stateGasFloor, bool trackSpillRefund)
+    {
         long refundableStateGas = Math.Max(0, TGasPolicy.GetStateGasUsed(in gas) - stateGasFloor);
         long appliedRefund = Math.Min(amount, refundableStateGas);
 
@@ -1380,8 +1384,9 @@ public partial class VirtualMachine<TGasPolicy>(
             // Restored state gas paid by an ancestor frame stays spendable here; the
             // state-gas-used reduction must propagate upward separately.
             TGasPolicy.AddStateGasRefundToReservoir(ref gas, pendingRefund, trackSpillRefund);
-            vmState.StateGasRefundAdvanced += pendingRefund;
         }
+
+        return pendingRefund;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

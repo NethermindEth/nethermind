@@ -3,6 +3,8 @@
 
 using Nethermind.Core;
 using Nethermind.Core.Specs;
+using Nethermind.Evm.State;
+using Nethermind.Evm.Tracing;
 using Nethermind.Int256;
 
 namespace Nethermind.Evm;
@@ -62,22 +64,51 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
     internal bool TryChargeTransientCreateTransfer(VmState<TGasPolicy> frame, ref TGasPolicy gas, Address from, Address to, in UInt256 value, bool isNewTransientCreate)
     {
+        TransientCreateRefunds refunds = new(frame.InitialStateGasUsed, IsTracingRefunds ? _txTracer : null);
+        bool paid = TryChargeTransientCreateTransfer(_worldState, Spec, in frame.AccessTracker, ref gas, ref refunds, from, to, in value, isNewTransientCreate);
+        refunds.ApplyTo(frame);
+        return paid;
+    }
+
+    internal struct TransientCreateRefunds(long stateGasFloor, ITxTracer? tracer)
+    {
+        public long Refund { get; private set; }
+        private long _advanced;
+
+        public void RefundWrite()
+        {
+            Refund += (long)Eip8038Constants.AccountWrite;
+            tracer?.ReportRefund((long)Eip8038Constants.AccountWrite);
+        }
+
+        public void RefundState(ref TGasPolicy gas) =>
+            _advanced += CreditStateGasRefund(ref gas, TGasPolicy.GetNewAccountStateCost(), stateGasFloor, trackSpillRefund: true);
+
+        public readonly void ApplyTo(VmState<TGasPolicy> frame)
+        {
+            frame.Refund += Refund;
+            frame.StateGasRefundAdvanced += _advanced;
+        }
+    }
+
+    internal static bool TryChargeTransientCreateTransfer(IWorldState worldState, IReleaseSpec spec, in StackAccessTracker tracker,
+        ref TGasPolicy gas, ref TransientCreateRefunds refunds, Address from, Address to, in UInt256 value, bool isNewTransientCreate)
+    {
         if (from.Equals(to))
             return true;
 
-        ref readonly StackAccessTracker tracker = ref frame.AccessTracker;
-        if (tracker.IsTransientCreate(_worldState, from, out UInt256 original))
+        if (tracker.IsTransientCreate(worldState, from, out UInt256 original))
         {
-            UInt256 fromBalance = _worldState.GetBalance(from);
-            if (!TryChargeTransientCreateBalanceChange(frame, ref gas, in original, fromBalance + value, in fromBalance))
+            UInt256 fromBalance = worldState.GetBalance(from);
+            if (!TryChargeTransientCreateBalanceChange(spec, ref gas, ref refunds, in original, fromBalance + value, in fromBalance))
                 return false;
         }
 
         // The new account's nonce is not yet set, so IsTransientCreate cannot see it yet.
-        if (isNewTransientCreate ? tracker.TransientCreates!.TryGetValue(to, out original) : tracker.IsTransientCreate(_worldState, to, out original))
+        if (isNewTransientCreate ? tracker.TransientCreates!.TryGetValue(to, out original) : tracker.IsTransientCreate(worldState, to, out original))
         {
-            UInt256 toBalance = _worldState.GetBalance(to);
-            if (!TryChargeTransientCreateBalanceChange(frame, ref gas, in original, in toBalance, toBalance + value))
+            UInt256 toBalance = worldState.GetBalance(to);
+            if (!TryChargeTransientCreateBalanceChange(spec, ref gas, ref refunds, in original, in toBalance, toBalance + value))
                 return false;
         }
 
@@ -95,10 +126,17 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     /// <returns><see langword="false"/> when <paramref name="gas"/> cannot pay the charge.</returns>
     internal bool TryChargeTransientCreateBalanceChange(VmState<TGasPolicy> frame, ref TGasPolicy gas, in UInt256 original, in UInt256 current, in UInt256 next)
     {
+        TransientCreateRefunds refunds = new(frame.InitialStateGasUsed, IsTracingRefunds ? _txTracer : null);
+        bool paid = TryChargeTransientCreateBalanceChange(Spec, ref gas, ref refunds, in original, in current, in next);
+        refunds.ApplyTo(frame);
+        return paid;
+    }
+
+    private static bool TryChargeTransientCreateBalanceChange(IReleaseSpec spec, ref TGasPolicy gas, ref TransientCreateRefunds refunds,
+        in UInt256 original, in UInt256 current, in UInt256 next)
+    {
         if (current == next)
             return true;
-
-        IReleaseSpec spec = Spec;
 
         // Execution gas first so an execution-gas OOG does not spill state gas.
         if (spec.IsEip8038Enabled)
@@ -110,8 +148,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             }
             else if (next == original)
             {
-                frame.Refund += (long)Eip8038Constants.AccountWrite;
-                if (IsTracingRefunds) _txTracer.ReportRefund((long)Eip8038Constants.AccountWrite);
+                refunds.RefundWrite();
             }
         }
 
@@ -124,7 +161,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             }
             else if (next.IsZero)
             {
-                CreditStateGasRefund(ref gas, TGasPolicy.GetNewAccountStateCost());
+                refunds.RefundState(ref gas);
             }
         }
 
