@@ -80,6 +80,10 @@ jobs:
           ls -la "${SOURCE_ROOT}"
           find "${SOURCE_ROOT}" -mindepth 1 -maxdepth 2 -type d | sort | head -50
           lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT,MODEL 2>/dev/null || true
+          echo "== /mnt/sda usage by directory (read-only)"
+          timeout 1500 du -xsh /mnt/sda/* 2>/dev/null | sort -h || true
+          echo "== largest second-level directories"
+          timeout 900 du -xh --max-depth=2 /mnt/sda 2>/dev/null | sort -h | tail -40 || true
           exit 0
 
       - name: Validate inputs
