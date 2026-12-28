@@ -13,7 +13,7 @@ namespace Nethermind.JsonRpc.Modules.Eth;
 public class BadBlock(Block block, bool includeFullTransactionData, ISpecProvider specProvider, IRlpDecoder<Block> blockDecoder, IBlockForRpcFactory blockForRpcFactory)
 {
     public BlockForRpc Block { get; } = blockForRpcFactory.Create(block, includeFullTransactionData, specProvider);
-    public Hash256 Hash { get; } = block.Header.Hash;
+    public Hash256 Hash { get; } = block.Header.Hash!;
     public byte[] Rlp { get; } = blockDecoder.Encode(block);
 
     /// <summary>RLP of the block access list that the block was suggested with, if any.</summary>

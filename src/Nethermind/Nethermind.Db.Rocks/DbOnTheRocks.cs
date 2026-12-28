@@ -168,6 +168,31 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
 
     internal void HandleFatalDbError(RocksDbException rocksDbException) => _instance.HandleFatalDbError(rocksDbException);
 
+    /// <summary>Whether the iterator is on a key; false means that no key remains.</summary>
+    /// <remarks>A failed read also makes a RocksDB iterator invalid, so only its status tells it from the end of the data.
+    /// Such an error goes to <see cref="HandleFatalDbError"/>, unless a merge operator failed.</remarks>
+    /// <exception cref="RocksDbException">The iterator stopped on a read error.</exception>
+    internal bool IsValidOrThrow(Iterator iterator)
+    {
+        if (iterator.Valid()) return true;
+        ThrowIfIteratorError(iterator);
+        return false;
+    }
+
+    private void ThrowIfIteratorError(Iterator iterator)
+    {
+        try
+        {
+            iterator.ThrowIfError();
+        }
+        catch (RocksDbException e)
+        {
+            // RocksDB reports a failed merge operator as corruption too, but the files are intact and a repair cannot fix it.
+            if (!e.Message.Contains("Merge operator failed", StringComparison.Ordinal)) HandleFatalDbError(e);
+            throw;
+        }
+    }
+
     public void AcknowledgeRepair() => _instance.AcknowledgeRepair();
 
     protected internal void UpdateReadMetrics() => _totalReads.Increment();
@@ -422,7 +447,7 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
 
     // Uses a pool of tailing seek iterators: each one reads a live sequence,
     // so write-batch atomicity is not guaranteed - dirty or phantom reads are possible
-    internal static bool TryGetCeilingWithIterator(
+    private bool TryGetCeilingWithIterator(
         scoped ReadOnlySpan<byte> lowerBoundIncl, scoped ReadOnlySpan<byte> upperBoundExcl, IteratorManager iteratorManager,
         Span<byte> keyBuffer, out int keyLength, Span<byte> valueBuffer, out int valueLength)
     {
@@ -433,7 +458,7 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         Iterator iterator = wrapper.Iterator;
 
         iterator.Seek(lowerBoundIncl);
-        if (!iterator.Valid()) return false;
+        if (!IsValidOrThrow(iterator)) return false;
 
         // pooled iterator's read options are fixed at creation, so upper bound is a span compare instead of a native iterator bound
         ReadOnlySpan<byte> key = iterator.GetKeySpan();
@@ -1108,16 +1133,7 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
                 IteratorNextWithErrorHandling(iterator);
             }
 
-            try
-            {
-                iterator.ThrowIfError();
-            }
-            catch (RocksDbException e)
-            {
-                HandleFatalDbError(e);
-                throw;
-            }
-
+            ThrowIfIteratorError(iterator);
             return false;
         }
         finally
@@ -1158,12 +1174,45 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         return writeBatch;
     }
 
+    /// <inheritdoc/>
+    public IAtomicWriteBatch StartAtomicWriteBatch()
+    {
+        AtomicRocksDbWriteBatch writeBatch = new(this);
+        _currentBatches.Add(writeBatch);
+        if (_isDisposing)
+        {
+            writeBatch.Dispose();
+            throw new ObjectDisposedException(nameof(DbOnTheRocks));
+        }
+        return writeBatch;
+    }
+
+    internal sealed class AtomicRocksDbWriteBatch(DbOnTheRocks db) : RocksDbWriteBatch(db, atomic: true), IAtomicWriteBatch
+    {
+        public void Commit() { lock (Gate) CommitAtomic(); }
+        public override void Clear() { lock (Gate) base.Clear(); }
+        public override void Delete(ReadOnlySpan<byte> key, IColumnFamilyHandle? cf = null)
+        {
+            lock (Gate) base.Delete(key, cf);
+        }
+        public override void Set(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, IColumnFamilyHandle? cf = null, WriteFlags flags = WriteFlags.None)
+        {
+            lock (Gate) base.Set(key, value, cf, flags);
+        }
+        public override void Merge(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, IColumnFamilyHandle? cf = null, WriteFlags flags = WriteFlags.None)
+        {
+            lock (Gate) base.Merge(key, value, cf, flags);
+        }
+    }
+
     internal class RocksDbWriteBatch : IWriteBatch
     {
         private readonly DbOnTheRocks _dbOnTheRocks;
         private WriteBatch _rocksBatch;
         private WriteFlags _writeFlags = WriteFlags.None;
         private bool _isDisposed;
+        private readonly bool _atomic;
+        protected readonly Lock Gate = new();
 
         [ThreadStatic]
         private static WriteBatch? _reusableWriteBatch;
@@ -1186,12 +1235,12 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         private const int MaxWritesOnBulkNoWal = 65536;
         private int _writeCount;
 
-        public RocksDbWriteBatch(DbOnTheRocks dbOnTheRocks)
+        public RocksDbWriteBatch(DbOnTheRocks dbOnTheRocks, bool atomic = false)
         {
             _dbOnTheRocks = dbOnTheRocks;
-            _rocksBatch = CreateWriteBatch();
-
             ObjectDisposedException.ThrowIf(_dbOnTheRocks._isDisposing, _dbOnTheRocks);
+            _rocksBatch = CreateWriteBatch();
+            _atomic = atomic;
         }
 
         private static WriteBatch CreateWriteBatch()
@@ -1216,20 +1265,26 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
             _reusableWriteBatch = batch;
         }
 
-        public void Clear()
+        public virtual void Clear()
         {
+            ObjectDisposedException.ThrowIf(_isDisposed, this);
             ObjectDisposedException.ThrowIf(_dbOnTheRocks._isDisposed, _dbOnTheRocks);
             _rocksBatch.Clear();
         }
 
         public void Dispose()
         {
-            ObjectDisposedException.ThrowIf(_dbOnTheRocks._isDisposed, _dbOnTheRocks);
-
-            if (_isDisposed)
+            using Lock.Scope scope = Gate.EnterScope();
+            if (_isDisposed) return;
+            if (_atomic)
             {
+                _isDisposed = true;
+                ReleaseAtomicBatch();
                 return;
             }
+
+            ObjectDisposedException.ThrowIf(_dbOnTheRocks._isDisposed, _dbOnTheRocks);
+
             _isDisposed = true;
 
             try
@@ -1246,14 +1301,40 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
             }
         }
 
-        public void Delete(ReadOnlySpan<byte> key, IColumnFamilyHandle? cf = null)
+        protected void CommitAtomic()
+        {
+            ObjectDisposedException.ThrowIf(_isDisposed, this);
+            _isDisposed = true;
+            try
+            {
+                ObjectDisposedException.ThrowIf(_dbOnTheRocks._isDisposing, _dbOnTheRocks);
+                _dbOnTheRocks._db.Write(_rocksBatch, _dbOnTheRocks.WriteFlagsToWriteOptions(_writeFlags));
+            }
+            catch (RocksDbException e)
+            {
+                _dbOnTheRocks.HandleFatalDbError(e);
+                throw;
+            }
+            finally
+            {
+                ReleaseAtomicBatch();
+            }
+        }
+
+        private void ReleaseAtomicBatch()
+        {
+            _dbOnTheRocks._currentBatches.TryRemove(this);
+            ReturnWriteBatch(_rocksBatch);
+        }
+
+        public virtual void Delete(ReadOnlySpan<byte> key, IColumnFamilyHandle? cf = null)
         {
             ObjectDisposedException.ThrowIf(_isDisposed, this);
 
             _rocksBatch.Delete(key, cf);
         }
 
-        public void Set(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, IColumnFamilyHandle? cf = null, WriteFlags flags = WriteFlags.None)
+        public virtual void Set(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, IColumnFamilyHandle? cf = null, WriteFlags flags = WriteFlags.None)
         {
             ObjectDisposedException.ThrowIf(_isDisposed, this);
 
@@ -1267,7 +1348,7 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
             }
             _writeFlags = flags;
 
-            if ((flags & WriteFlags.DisableWAL) != 0) FlushOnTooManyWrites(flags);
+            if (!_atomic && (flags & WriteFlags.DisableWAL) != 0) FlushOnTooManyWrites(flags);
         }
 
         public void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None) =>
@@ -1279,14 +1360,14 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         public void Merge(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, WriteFlags flags = WriteFlags.None) =>
             Merge(key, value, _dbOnTheRocks._columnFamily, flags);
 
-        public void Merge(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, IColumnFamilyHandle? cf = null, WriteFlags flags = WriteFlags.None)
+        public virtual void Merge(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, IColumnFamilyHandle? cf = null, WriteFlags flags = WriteFlags.None)
         {
             ObjectDisposedException.ThrowIf(_isDisposed, this);
 
             _rocksBatch.Merge(key, value, cf);
             _writeFlags = flags;
 
-            if ((flags & WriteFlags.DisableWAL) != 0) FlushOnTooManyWrites(flags);
+            if (!_atomic && (flags & WriteFlags.DisableWAL) != 0) FlushOnTooManyWrites(flags);
         }
 
         private void FlushOnTooManyWrites(WriteFlags flags)
@@ -1333,6 +1414,14 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
     /// <summary>The whole store, as true open bounds at the native layer - a managed null can marshal as an empty
     /// key, and an [empty, empty) range compacts nothing at all.</summary>
     public void Compact() => CompactOpenRange(_columnFamily, forceBottommost: false);
+
+    /// <inheritdoc/>
+    public void CompactRange(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive)
+    {
+        ThrowIfDisposing();
+        // The native range includes its end; compacting that one key as well is harmless.
+        _db.CompactRange(firstKeyInclusive.ToArray(), lastKeyExclusive.ToArray(), false, _columnFamily);
+    }
 
     /// <summary>Forcing the bottommost level is what makes a dead-weight compaction return space - the default
     /// moves tombstones down and leaves them there - and is exactly wrong for routine compactions, which would
@@ -2063,7 +2152,7 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         using Iterator iterator = CreateIterator(readOptions, cf);
         if (first) iterator.SeekToFirst();
         else iterator.SeekToLast();
-        return iterator.Valid() ? iterator.GetKeySpan().ToArray() : null;
+        return IsValidOrThrow(iterator) ? iterator.GetKeySpan().ToArray() : null;
     }
 
     public ISortedView GetViewBetween(ReadOnlySpan<byte> firstKey, ReadOnlySpan<byte> lastKey, ReadFlags flags = ReadFlags.None) => GetViewBetween(firstKey, lastKey, _columnFamily, flags);
@@ -2114,7 +2203,7 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         Iterator iterator = CreateIterator(readOptions, cf);
         return (flags & ReadFlags.HintRepeatedReads) != 0
             ? new RebindableRocksdbSortedView(iterator, readOptions, this, firstKey.Length, lastKey.Length, totalOrder)
-            : new RocksdbSortedView(iterator, readOptions);
+            : new RocksdbSortedView(iterator, readOptions, this);
     }
 
     /// <inheritdoc/>

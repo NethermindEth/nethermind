@@ -29,12 +29,13 @@ public sealed class AggregatorApi(
     HeadSnapshotHolder headSnapshots,
     BeaconSyncOrchestrator orchestrator,
     IGossipRouter gossip,
+    IGossipSeen gossipSeen,
     AttestationPool attestationPool,
     AttestationSubnets attestationSubnets,
     ValidatorApiHead apiHead) : IAggregatorApi
 {
     /// <summary>The longest a submitted aggregate waits for the worker's verdict: a third of a slot, so an aggregate due two thirds into its slot is still published within it.</summary>
-    private readonly TimeSpan _aggregateVerdictTimeout = TimeSpan.FromMilliseconds(spec.SecondsPerSlot * 1000 * GloasTiming.AttestationDueBps / Presets.BasisPoints);
+    private readonly TimeSpan _aggregateVerdictTimeout = TimeSpan.FromMilliseconds(spec.GetSlotComponentMilliseconds(GloasTiming.AttestationDueBps));
 
     // Accepted aggregates whose publication failed, by target epoch and aggregator, as gossip marks an aggregator seen.
     private readonly ConcurrentDictionary<(ulong TargetEpoch, ulong AggregatorIndex), byte[]> _unpublished = new();
@@ -164,7 +165,7 @@ public sealed class AggregatorApi(
         // Runs to the verdict even when the call stops waiting for it.
         async Task<string?> PublishOnceChecked() => await verdictGiven.Task switch
         {
-            MessageValidity.Ignored when gossip.IsAggregateSeen(attestation.Data, committeeBits, aggregationBits, message.AggregatorIndex) =>
+            MessageValidity.Ignored when gossipSeen.IsAggregateSeen(attestation.Data, committeeBits, aggregationBits, message.AggregatorIndex) =>
                 _unpublished.TryGetValue(held, out byte[]? unpublished) && unpublished.AsSpan().SequenceEqual(compressed) ? Publish() : null,
             MessageValidity.Accepted => Publish(),
             MessageValidity.Rejected => "The aggregate fails a beacon_aggregate_and_proof gossip rule.",

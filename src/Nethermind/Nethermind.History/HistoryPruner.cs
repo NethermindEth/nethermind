@@ -369,6 +369,10 @@ public class HistoryPruner : IHistoryPruner, IAsyncDisposable
 
     private void SchedulePruneHistory(CancellationToken cancellationToken, Action? onScheduleRejected)
     {
+        // Access lists exist only from the first post-fork block, so until the head carries one there is nothing to prune.
+        // After the fork, PruneBlockAccessLists moves past the pre-fork heights without deleting them.
+        if (_balPruningOnly && _blockTree.Head?.Header.BlockAccessListHash is null) return;
+
         if (!_disposed && Volatile.Read(ref _currentlyPruning) == 0)
         {
             Task.Run(() =>
@@ -1266,6 +1270,16 @@ public class HistoryPruner : IHistoryPruner, IAsyncDisposable
         ulong limit = ulong.Min(upperExclusive, PruningUpperBound);
         ulong start = ulong.Max(_balsDeletePointer, _minDeletableBlockNumber);
         if (start >= limit) return;
+
+        // Access lists start at the fork, so a range whose last canonical header has none holds none: move past it without deletes.
+        if (_blockTree.FindHeader(limit - 1, BlockTreeLookupOptions.RequireCanonical) is { BlockAccessListHash: null })
+        {
+            Volatile.Write(ref _balAdmissionFloor, ulong.Max(_balAdmissionFloor, limit));
+            _balsDeletePointer = limit;
+            Metrics.OldestStoredBlockAccessListBlockNumber = _balsDeletePointer;
+            SaveDeletePointers();
+            return;
+        }
 
         ulong reclaimed = 0;
         try

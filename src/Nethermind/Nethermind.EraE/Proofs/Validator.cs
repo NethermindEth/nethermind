@@ -44,6 +44,9 @@ public sealed class Validator
             : trusted.Equals(accumulatorRoot);
     }
 
+    internal bool HasTrustedAccumulator(ulong blockNumber) =>
+        GetAccumulatorForEpoch(blockNumber / HistoricalRootConstants.SlotsPerHistoricalRoot) is { } root && root != default;
+
     public async Task VerifyBlocksRootContext(BlocksRootContext context, CancellationToken cancellation = default)
     {
         switch (context.AccumulatorType)

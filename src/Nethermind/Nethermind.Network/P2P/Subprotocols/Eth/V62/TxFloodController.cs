@@ -88,23 +88,20 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                 // A peer may relay valid work within its own, higher validation headroom.
                 // A budget mismatch alone cannot establish abuse, so it neither throttles nor
                 // disconnects the peer. Rejections for hard limits still count below.
-                if (!accepted && accepted != AcceptTxResult.FrameTxVerifyGasTooHigh)
+                if (!accepted && accepted != AcceptTxResult.FrameTxVerifyGasTooHigh && accepted != AcceptTxResult.BlobVerificationUnavailable)
                 {
-                    if (accepted == AcceptTxResult.Invalid)
+                    bool invalidProofs = accepted == AcceptTxResult.InvalidBlobProofs;
+                    if (accepted == AcceptTxResult.Invalid || invalidProofs)
                     {
+                        if (invalidProofs) _isLegacyDowngraded = true;
                         if (!_isInvalidTransactionDisconnectRequested && disconnectRequest is null)
                         {
                             _isInvalidTransactionDisconnectRequested = true;
                             disconnectRequest = new(
                                 DisconnectReason.InvalidTxReceived,
-                                "invalid tx",
-                                "invalid tx received");
+                                invalidProofs ? "invalid blob proofs" : "invalid tx",
+                                invalidProofs ? "invalid blob proofs" : "invalid tx received");
                         }
-                    }
-                    else if (accepted == AcceptTxResult.InvalidBlobProofs)
-                    {
-                        if (_logger.IsTrace) TraceDowngrading("invalid blob proofs");
-                        _isLegacyDowngraded = true;
                     }
                     else
                     {

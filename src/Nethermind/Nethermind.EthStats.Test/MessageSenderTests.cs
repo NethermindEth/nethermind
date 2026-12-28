@@ -50,7 +50,7 @@ public class MessageSenderTests
     {
         // EthStats servers parse these payloads; source-generated metadata must keep the shape reflection produced.
         IWebsocketClient client = Substitute.For<IWebsocketClient>();
-        string payload = null;
+        string? payload = null;
         _ = client.SendInstant(Arg.Do<string>(sent => payload = sent));
 
         await new MessageSender("test-node", LimboLogs.Instance).SendAsync(client, message, "type");

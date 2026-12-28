@@ -69,7 +69,7 @@ public class JsonRpcConfig : IJsonRpcConfig
     public int TraceBlockParallelism { get; set; } = 4;
     public int? EthModuleConcurrentInstances { get; set; } = null;
     public int? EthCallMaxConcurrentRequests { get; set; } = null;
-    public string JwtSecretFile { get; set; } = null;
+    public string? JwtSecretFile { get; set; } = null;
     public bool UnsecureDevNoRpcAuthentication { get; set; }
     public int? MaxLoggedRequestParametersCharacters { get; set; } = null;
     public string[]? MethodsLoggingFiltering { get; set; } =
@@ -106,6 +106,7 @@ public class JsonRpcConfig : IJsonRpcConfig
     public int BatchProcessingConcurrency { get; set; } = 4;
     public bool EnablePerMethodMetrics { get; set; } = true;
     public int FiltersTimeout { get; set; } = 900000;
+    public int MaxFilters { get; set; } = 10_000;
     public int MaxFiltersPerClient { get; set; } = 1000;
     public bool PreloadRpcModules { get; set; }
     public bool StrictHexFormat { get; set; } = true;

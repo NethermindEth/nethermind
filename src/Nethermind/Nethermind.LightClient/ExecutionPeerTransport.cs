@@ -649,9 +649,12 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
         NodeStorage nodes = new(db, INodeStorage.KeyScheme.Hash);
         if (response.PathAndAccounts.Count != 0)
         {
-            PatriciaSnapTrieFactory factory = new(nodes, NullDb.Instance, logs);
-            if (SnapProviderHelper.AddAccountRange(factory, 0, stateRoot, path, path.IncrementPath(),
-                    response.PathAndAccounts, response.Proofs).result != AddRangeResult.OK)
+            PatriciaSnapTrieFactory factory = new(nodes, NullDb.Instance, NullDb.Instance, logs);
+            (AddRangeResult result, _, ArrayPoolList<PathWithAccount>? storageRoots, ArrayPoolList<ValueHash256>? codeHashes, _) =
+                SnapProviderHelper.AddAccountRange(factory, 0, stateRoot, path, path.IncrementPath(), response.PathAndAccounts, response.Proofs);
+            storageRoots?.Dispose();
+            codeHashes?.Dispose();
+            if (result != AddRangeResult.OK)
                 throw new InvalidDataException("Could not reconstruct the verified account path.");
         }
         byte[][] witness = CollectProof(db, nodes, stateRoot, path, response.Proofs);
@@ -666,14 +669,15 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
     {
         ValueHash256 slotPath = ValueKeccak.Compute(key.ToBigEndian());
         ValidateStorageRange(response);
-        using MemDb db = new();
+        // Storage ranges commit through an atomic batch, which MemDb does not provide.
+        using SnapshotableMemDb db = new();
         NodeStorage nodes = new(db, INodeStorage.KeyScheme.Hash);
         bool hasSlots = response.PathsAndSlots.Count != 0 && response.PathsAndSlots[0].Count != 0;
         if (!hasSlots && response.Proofs.Count == 0 && account.StorageRoot != Keccak.EmptyTreeHash)
             throw new ExecutionDataUnavailableException("Execution peer does not have the requested storage root.");
         if (hasSlots)
         {
-            PatriciaSnapTrieFactory factory = new(nodes, NullDb.Instance, logs);
+            PatriciaSnapTrieFactory factory = new(nodes, NullDb.Instance, NullDb.Instance, logs);
             if (SnapProviderHelper.ReconstructStorageProofNodes(factory, new(accountPath, account.ToStruct()),
                     response.PathsAndSlots[0], slotPath, slotPath.IncrementPath(), response.Proofs) != AddRangeResult.OK)
                 throw new InvalidDataException("Could not reconstruct the verified storage path.");
@@ -685,7 +689,7 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
         return new ExecutionStorageProof(key, value, witness);
     }
 
-    private static byte[][] CollectProof(MemDb db, NodeStorage nodes, Hash256 root, ValueHash256 path, IByteArrayList rangeProof)
+    private static byte[][] CollectProof(IDb db, NodeStorage nodes, Hash256 root, ValueHash256 path, IByteArrayList rangeProof)
     {
         for (int i = 0; i < rangeProof.Count; i++) db[Keccak.Compute(rangeProof[i]).Bytes] = rangeProof[i].ToArray();
         if (root == Keccak.EmptyTreeHash) return [];

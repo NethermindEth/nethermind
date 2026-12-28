@@ -38,7 +38,7 @@ namespace Nethermind.JsonRpc.Modules
                 SearchResult<BlockHeader> headerResult = blockFinder.SearchForHeader(blockParameter);
                 if (!headerResult.IsError)
                 {
-                    requestedBlock = headerResult.Object.Number;
+                    requestedBlock = headerResult.Object!.Number;
                 }
             }
             // The served floor, not the published boundary: during a backfill the two differ, and this check
@@ -129,7 +129,7 @@ namespace Nethermind.JsonRpc.Modules
 
             blockParameter ??= BlockParameter.Latest;
 
-            BlockHeader header = blockFinder.FindHeader(blockParameter);
+            BlockHeader? header = blockFinder.FindHeader(blockParameter);
             if (blockParameter.RequireCanonical && header is null && !allowNulls && blockParameter.BlockHash is not null)
             {
                 header = blockFinder.FindHeader(blockParameter.BlockHash);
@@ -155,7 +155,7 @@ namespace Nethermind.JsonRpc.Modules
         {
             blockParameter ??= BlockParameter.Latest;
 
-            Block block = blockFinder.FindBlock(blockParameter);
+            Block? block = blockFinder.FindBlock(blockParameter);
             bool isCanonicalBodyMissing = false;
             if (blockParameter.RequireCanonical && block is null && !allowNulls && blockParameter.BlockHash is not null)
             {

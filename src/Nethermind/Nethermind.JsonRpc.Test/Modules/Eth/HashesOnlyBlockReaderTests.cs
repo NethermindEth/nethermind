@@ -423,7 +423,7 @@ public class HashesOnlyBlockReaderTests
         {
             Block block = chain.BlockFinder.FindBlock(number)!;
 
-            BlockForRpc response = chain.EthRpcModule.eth_getBlockByNumber(new BlockParameter(number), false).Data;
+            BlockForRpc response = chain.EthRpcModule.eth_getBlockByNumber(new BlockParameter(number), false).Data!;
 
             // Only the module's own read can have cached the block once its body is gone from the store.
             chain.DbProvider.BlocksDb.Delete(block.Number, block.Hash!);

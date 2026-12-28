@@ -20,6 +20,9 @@ public class SyncPointers : ISyncPointers
     private readonly PersistedPointer _lowestInsertedBody;
     private readonly PersistedPointer _lowestInsertedReceipt;
     private readonly PersistedPointer _lowestInsertedBlockAccessList;
+    private readonly IDb _metadataDb;
+    private readonly IDb _blocksDb;
+    private readonly bool _storeReceipts;
 
     public ulong? LowestInsertedBodyNumber
     {
@@ -48,14 +51,43 @@ public class SyncPointers : ISyncPointers
         _lowestInsertedBody = new PersistedPointer(metadataDb, MetadataKey(MetadataDbKeys.LowestInsertedBodyNumber));
         _lowestInsertedReceipt = new PersistedPointer(receiptsDb.GetColumnDb(ReceiptsColumns.Default), PersistentReceiptStorage.LowestInsertedReceiptBlockKey.BytesToArray());
         _lowestInsertedBlockAccessList = new PersistedPointer(metadataDb, MetadataKey(MetadataDbKeys.LowestInsertedBlockAccessListBlockNumber));
+        _metadataDb = metadataDb;
+        _blocksDb = blocksDb;
+        _storeReceipts = receiptConfig.StoreReceipts;
 
         if (_lowestInsertedBody.Value is null)
         {
-            MigrateLegacyLowestInsertedBodyNumber(blocksDb);
+            MigrateLegacyLowestInsertedBodyNumber();
         }
 
-        // When not storing receipt, set the lowest inserted receipt to 0 so that old receipt will finish immediately
-        if (!receiptConfig.StoreReceipts)
+        SkipReceiptsIfNotStored();
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The receipts pointer and a legacy body pointer are in other databases than the metadata one, so their removal is
+    /// synced before returning: a sync pivot written to the metadata database afterwards cannot outlive them, and a
+    /// legacy body pointer cannot be migrated again on the next start. The other pointers and the bodies completion marker
+    /// are in the metadata database, which recovers its writes in order.
+    /// </remarks>
+    public void ClearProgress()
+    {
+        _lowestInsertedReceipt.Clear(durable: true);
+        RemoveLegacyLowestInsertedBodyNumber();
+        _lowestInsertedBody.Clear();
+        _lowestInsertedBlockAccessList.Clear();
+        if (_metadataDb.KeyExists(MetadataDbKeys.AncientBodiesDownloadComplete))
+        {
+            _metadataDb.Delete(MetadataDbKeys.AncientBodiesDownloadComplete);
+        }
+
+        SkipReceiptsIfNotStored();
+    }
+
+    // When not storing receipt, set the lowest inserted receipt to 0 so that old receipt will finish immediately
+    private void SkipReceiptsIfNotStored()
+    {
+        if (!_storeReceipts)
         {
             _lowestInsertedReceipt.SetWithoutWriting(0);
         }
@@ -69,16 +101,24 @@ public class SyncPointers : ISyncPointers
         return reader.DecodeULong<OffFlag>();
     }
 
-    private void MigrateLegacyLowestInsertedBodyNumber(IDb blocksDb)
+    private void MigrateLegacyLowestInsertedBodyNumber()
     {
-        byte[]? pointerBytes = blocksDb.Get(LegacyLowestInsertedBodyNumberDbEntryAddress);
+        byte[]? pointerBytes = _blocksDb.Get(LegacyLowestInsertedBodyNumberDbEntryAddress);
         if (pointerBytes is null)
         {
             return;
         }
 
         LowestInsertedBodyNumber = DecodePointer(pointerBytes);
-        blocksDb.Remove(LegacyLowestInsertedBodyNumberDbEntryAddress);
+        RemoveLegacyLowestInsertedBodyNumber();
+    }
+
+    // Synced, so that a later removal of the metadata pointer cannot bring the legacy pointer back after a power loss.
+    private void RemoveLegacyLowestInsertedBodyNumber()
+    {
+        if (!_blocksDb.KeyExists(LegacyLowestInsertedBodyNumberDbEntryAddress)) return;
+        _blocksDb.Remove(LegacyLowestInsertedBodyNumberDbEntryAddress);
+        _blocksDb.SyncWal();
     }
 
     private sealed class PersistedPointer
@@ -120,6 +160,19 @@ public class SyncPointers : ISyncPointers
         public void SetWithoutWriting(ulong value)
         {
             lock (_lock) _value = value;
+        }
+
+        /// <param name="durable">Whether the removal is synced to durable storage before returning.</param>
+        public void Clear(bool durable = false)
+        {
+            lock (_lock)
+            {
+                _value = null;
+                if (_storedValue is null) return;
+                _db.Remove(_key);
+                if (durable) _db.SyncWal();
+                _storedValue = null;
+            }
         }
     }
 }

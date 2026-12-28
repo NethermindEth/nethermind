@@ -167,7 +167,7 @@ public class SnapServingBenchmark
     [Benchmark]
     public long StorageRanges()
     {
-        (IOwnedReadOnlyList<IOwnedReadOnlyList<PathWithStorageSlot>> slots, IByteArrayList proofs) =
+        (IOwnedReadOnlyList<IOwnedReadOnlyList<PathWithStorageSlot>> slots, IByteArrayList? proofs) =
             _server.GetStorageRanges(_rootHash, _contracts, null, null, ISnapStateServer.HardResponseByteLimit, CancellationToken.None);
         int count = slots.Count;
         slots.Dispose();

@@ -27,6 +27,7 @@ namespace Nethermind.Synchronization.ParallelSync
         ulong FindBestProcessedBlock();
 
         UInt256 ChainDifficulty { get; }
+        UInt256? BestHeaderDifficulty => ChainDifficulty;
 
         UInt256? GetTotalDifficulty(Hash256 blockHash);
 

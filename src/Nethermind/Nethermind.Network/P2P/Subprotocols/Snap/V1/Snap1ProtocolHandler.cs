@@ -56,6 +56,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
             static (message, _) => message;
         private static readonly byte[] _emptyBytes = [0];
 
+        /// <summary>Signature kept for handlers built against the earlier contract; uses the system clock.</summary>
         public Snap1ProtocolHandler(ISession session,
             INodeStatsManager nodeStats,
             IMessageSerializationService serializer,
@@ -63,7 +64,19 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
             ILogManager logManager,
             ISyncConfig syncConfig,
             ISnapServer snapServer)
-            : base(session, nodeStats, serializer, backgroundTaskScheduler, logManager)
+            : this(session, nodeStats, serializer, backgroundTaskScheduler, logManager, syncConfig, snapServer, TimeProvider.System)
+        {
+        }
+
+        public Snap1ProtocolHandler(ISession session,
+            INodeStatsManager nodeStats,
+            IMessageSerializationService serializer,
+            IBackgroundTaskScheduler backgroundTaskScheduler,
+            ILogManager logManager,
+            ISyncConfig syncConfig,
+            ISnapServer snapServer,
+            TimeProvider? timeProvider = null)
+            : base(session, nodeStats, serializer, backgroundTaskScheduler, logManager, timeProvider)
         {
             _getAccountRangeRequests = new(this);
             _getStorageRangeRequests = new(this);
@@ -241,8 +254,8 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
         }
 
         /// <remarks>
-        /// Reports <see cref="TransferSpeedType.NodeData"/>, the speed state sync ranks its peers by. From eth/67 on this is
-        /// how state sync fetches nodes, so a peer whose requests time out has to drop in that ranking or it keeps being chosen.
+        /// Records no speed: state sync reports <see cref="TransferSpeedType.NodeData"/> from the bytes it validated, including
+        /// zero for a request that timed out, so a peer serving junk or nothing drops in that ranking.
         /// </remarks>
         public async Task<IByteArrayList> GetTrieNodes(GetTrieNodesRequest request, CancellationToken token)
             => await GetTrieNodes(request.RootHash, request.AccountAndStoragePaths, TransferSpeedType.NodeData, token);
@@ -291,7 +304,8 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
             Request<TIn, TOut> request = new(msg);
             messageDictionary.Send(request);
 
-            return await HandleResponse(request, speedType, static req => req.ToString() ?? typeof(TIn).Name, token);
+            return await HandleResponse(request, speedType, static req => req.ToString() ?? typeof(TIn).Name, token,
+                recordResponseSpeed: msg is not (GetAccountRangeMessage or GetStorageRangeMessage or GetByteCodesMessage or GetTrieNodesMessage));
         }
     }
 }

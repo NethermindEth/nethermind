@@ -27,8 +27,8 @@ public class LogIndexEnumeratorBenchmark
     private static readonly Address EvenAddress = TestItem.AddressE;
     private static readonly Address OddAddress = TestItem.AddressF;
 
-    private ChunkedLogIndexStorage _index;
-    private Address _address;
+    private ChunkedLogIndexStorage _index = null!;
+    private Address _address = null!;
 
     /// <summary>Blocks per merged batch: 256 gives many small chunks per key, 4096 fewer and larger ones.</summary>
     [Params(256, 4_096)]

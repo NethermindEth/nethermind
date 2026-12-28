@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
+using Nethermind.Blockchain.Contracts;
 using Nethermind.Consensus.AuRa.Config;
 using Nethermind.Consensus.AuRa.Contracts;
 using Nethermind.Consensus.Rewards;
@@ -18,10 +19,17 @@ namespace Nethermind.Consensus.AuRa.Rewards
         private readonly StaticRewardCalculator _blockRewardCalculator;
         private readonly IList<IRewardContract> _contracts;
 
+        /// <summary>Creates a calculator whose reward contract calls are not limited by gas.</summary>
         public AuRaRewardCalculator(AuRaChainSpecEngineParameters auRaParameters, ITransactionProcessor transactionProcessor)
+            : this(auRaParameters, transactionProcessor, gasLimit: null)
+        {
+        }
+
+        public AuRaRewardCalculator(AuRaChainSpecEngineParameters auRaParameters, ITransactionProcessor transactionProcessor, RewardContractGasLimit? gasLimit = null)
         {
             ArgumentNullException.ThrowIfNull(auRaParameters);
             ArgumentNullException.ThrowIfNull(transactionProcessor);
+            ulong contractGasLimit = gasLimit?.Value ?? CallableContract.UnlimitedGas;
 
             IList<IRewardContract> BuildTransitions()
             {
@@ -29,7 +37,7 @@ namespace Nethermind.Consensus.AuRa.Rewards
 
                 if (auRaParameters.BlockRewardContractTransitions is not null)
                 {
-                    contracts.AddRange(auRaParameters.BlockRewardContractTransitions.Select(t => new RewardContract(transactionProcessor, t.Value, t.Key)));
+                    contracts.AddRange(auRaParameters.BlockRewardContractTransitions.Select(t => new RewardContract(transactionProcessor, t.Value, t.Key, contractGasLimit)));
                     CollectionsMarshal.AsSpan(contracts).Sort(default(ActivatedAtComparer<IRewardContract, ulong>));
                 }
 
@@ -41,7 +49,7 @@ namespace Nethermind.Consensus.AuRa.Rewards
                         throw new ArgumentException($"{nameof(auRaParameters.BlockRewardContractTransition)} provided for {nameof(auRaParameters.BlockRewardContractAddress)} is higher than first {nameof(auRaParameters.BlockRewardContractTransitions)}.");
                     }
 
-                    contracts.Insert(0, new RewardContract(transactionProcessor, auRaParameters.BlockRewardContractAddress, contractTransition));
+                    contracts.Insert(0, new RewardContract(transactionProcessor, auRaParameters.BlockRewardContractAddress, contractTransition, contractGasLimit));
                 }
 
                 return contracts;
@@ -52,6 +60,8 @@ namespace Nethermind.Consensus.AuRa.Rewards
             _blockRewardCalculator = new StaticRewardCalculator(auRaParameters.BlockReward);
         }
 
+        public bool UsesRewardContract(BlockHeader header) => !header.IsGenesis && _contracts.TryGetForBlock(header.Number, out _);
+
         public BlockReward[] CalculateRewards(Block block)
         {
             if (block.IsGenesis)
@@ -59,7 +69,7 @@ namespace Nethermind.Consensus.AuRa.Rewards
                 return [];
             }
 
-            return _contracts.TryGetForBlock(block.Number, out IRewardContract contract)
+            return _contracts.TryGetForBlock(block.Number, out IRewardContract? contract)
                 ? CalculateRewardsWithContract(block, contract)
                 : _blockRewardCalculator.CalculateRewards(block);
         }
@@ -73,7 +83,7 @@ namespace Nethermind.Consensus.AuRa.Rewards
 
                 Address[] beneficiariesList = new Address[length];
                 ushort[] kindsList = new ushort[length];
-                beneficiariesList[0] = block.Beneficiary;
+                beneficiariesList[0] = block.Beneficiary!;
                 kindsList[0] = BenefactorKind.Author;
 
                 for (int i = 0; i < block.Uncles.Length; i++)
@@ -81,7 +91,7 @@ namespace Nethermind.Consensus.AuRa.Rewards
                     BlockHeader uncle = block.Uncles[i];
                     if (BenefactorKind.TryGetUncle(block.Number - uncle.Number, out ushort kind))
                     {
-                        beneficiariesList[i + 1] = uncle.Beneficiary;
+                        beneficiariesList[i + 1] = uncle.Beneficiary!;
                         kindsList[i + 1] = kind;
                     }
                 }

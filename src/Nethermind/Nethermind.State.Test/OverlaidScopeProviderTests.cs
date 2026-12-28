@@ -35,7 +35,7 @@ public class OverlaidScopeProviderTests
         _innerTree.When(t => t.Get(Arg.Any<UInt256>(), out Arg.Any<UInt256>())).Do(c => c[1] = (UInt256)99);
         _inner.CreateStorageTree(TestItem.AddressA).Returns(_innerTree);
         IWorldStateScopeProvider provider = Substitute.For<IWorldStateScopeProvider>();
-        provider.TryBeginScope(Arg.Any<BlockHeader>(), Arg.Any<LocalMetrics>(), out Arg.Any<IWorldStateScopeProvider.IScope>()).Returns(call => call.Succeed(2, _inner));
+        provider.TryBeginScope(Arg.Any<BlockHeader>(), Arg.Any<LocalMetrics>(), out Arg.Any<IWorldStateScopeProvider.IScope?>()).Returns(call => call.Succeed(2, _inner));
         _slot = new StateReadOverlaySlot();
         _scope = new OverlaidScopeProvider(provider, _slot).BeginScope(null, new LocalMetrics());
     }
@@ -65,7 +65,7 @@ public class OverlaidScopeProviderTests
     {
         _slot.Arm(new FixedOverlay(), Substitute.For<IDisposable>());
 
-        Account account = _scope.Get(TestItem.AddressA);
+        Account account = _scope.Get(TestItem.AddressA)!;
         _scope.CreateStorageTree(TestItem.AddressA).Get(1, out UInt256 known);
         _scope.CreateStorageTree(TestItem.AddressA).Get(2, out UInt256 unknown);
 
@@ -97,7 +97,7 @@ public class OverlaidScopeProviderTests
 
     private sealed class FixedOverlay : IStateReadOverlay
     {
-        public bool TryGetAccount(Address address, Account underlying, out Account overlaid)
+        public bool TryGetAccount(Address address, Account? underlying, out Account? overlaid)
         {
             overlaid = address == TestItem.AddressA ? Overlaid : null;
             return address == TestItem.AddressA;
@@ -120,9 +120,9 @@ public class OverlaidScopeProviderTests
         IStateReadOverlay second = Substitute.For<IStateReadOverlay>();
 
         _slot.Arm(first, Substitute.For<IDisposable>(), cache);
-        Account one = _scope.Get(TestItem.AddressA);
+        Account one = _scope.Get(TestItem.AddressA)!;
         _slot.Arm(second, Substitute.For<IDisposable>(), cache);
-        Account two = _scope.Get(TestItem.AddressA);
+        Account two = _scope.Get(TestItem.AddressA)!;
 
         using (Assert.EnterMultipleScope())
         {
@@ -138,13 +138,13 @@ public class OverlaidScopeProviderTests
         BlockReadCache cache = new();
         IStateReadOverlay plain = Substitute.For<IStateReadOverlay>();
         IStateReadOverlay writing = Substitute.For<IStateReadOverlay>();
-        writing.TryGetAccount(TestItem.AddressA, Arg.Any<Account>(), out Arg.Any<Account>())
+        writing.TryGetAccount(TestItem.AddressA, Arg.Any<Account>(), out Arg.Any<Account?>())
             .Returns(c => { c[2] = Overlaid; return true; });
 
         _slot.Arm(plain, Substitute.For<IDisposable>(), cache);
         _scope.Get(TestItem.AddressA);
         _slot.Arm(writing, Substitute.For<IDisposable>(), cache);
-        Account overlaid = _scope.Get(TestItem.AddressA);
+        Account overlaid = _scope.Get(TestItem.AddressA)!;
 
         using (Assert.EnterMultipleScope())
         {
@@ -241,13 +241,13 @@ public class OverlaidScopeProviderTests
     {
         BlockReadCache cache = new();
         IStateReadOverlay writing = Substitute.For<IStateReadOverlay>();
-        writing.TryGetAccount(TestItem.AddressA, Arg.Any<Account>(), out Arg.Any<Account>())
+        writing.TryGetAccount(TestItem.AddressA, Arg.Any<Account>(), out Arg.Any<Account?>())
             .Returns(c => { c[2] = ((Account)c[1]).WithChangedNonce(9); return true; });
 
         _slot.Arm(Substitute.For<IStateReadOverlay>(), Substitute.For<IDisposable>(), cache, new ParentStateOverlay());
-        Account first = _scope.Get(TestItem.AddressA);
+        Account first = _scope.Get(TestItem.AddressA)!;
         _slot.Arm(writing, Substitute.For<IDisposable>(), cache, new ParentStateOverlay());
-        Account second = _scope.Get(TestItem.AddressA);
+        Account second = _scope.Get(TestItem.AddressA)!;
 
         using (Assert.EnterMultipleScope())
         {

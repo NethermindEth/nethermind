@@ -229,7 +229,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
     {
         INodeRecordBuffer buffer = _snapshotBundle.NodeRecordBuffer!;
         _bufferPin = buffer.PinHead();
-        _initialTrieRoot = buffer.ResolveRoot(null, _initialStateRoot);
+        _initialTrieRoot = _snapshotBundle.ResolveRoot(null, _initialStateRoot);
         return _stateTrie = new NodeRecordTrie(_snapshotBundle, null, _initialTrieRoot);
     }
 

@@ -5,6 +5,6 @@ namespace Nethermind.Consensus.AuRa.Validators
 {
     public static class AuRaValidatorExtensions
     {
-        public static IReportingValidator GetReportingValidator(this IAuRaValidator validator) => validator as IReportingValidator ?? NullReportingValidator.Instance;
+        public static IReportingValidator GetReportingValidator(this IAuRaValidator? validator) => validator as IReportingValidator ?? NullReportingValidator.Instance;
     }
 }

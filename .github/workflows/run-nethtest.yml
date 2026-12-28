@@ -617,6 +617,10 @@ jobs:
             echo "fork_alias=Bogota=BogotaDevnet2" >> "$GITHUB_OUTPUT"
           fi
 
+          if [ "$TEST_TYPE" = "focilTest" ]; then
+            echo "fork_alias=Bogota=Eip7805Prototype" >> "$GITHUB_OUTPUT"
+          fi
+
           # Fixtures whose expectations are knowingly not met, excluded so the lane still gates on the
           # rest. Patterns match the test id with everything up to `.py::` stripped, so they scope by
           # fork and parameterisation but cannot tell apart two fixture files that define the same

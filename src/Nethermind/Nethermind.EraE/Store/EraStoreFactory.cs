@@ -24,7 +24,7 @@ public sealed class EraStoreFactory(
 {
     private readonly ILogger _logger = logManager.GetClassLogger<EraStoreFactory>();
 
-    public IEraStore Create(string src, ISet<ValueHash256>? trustedAccumulators)
+    public IEraStore Create(string src, IReadOnlyDictionary<long, ValueHash256>? trustedAccumulators)
     {
         IEraStore? localStore = null;
         try

@@ -99,7 +99,7 @@ public partial class DebugRpcModuleTests
         ISyncConfig syncConfig = chain.Container.Resolve<ISyncConfig>();
         IReceiptConfig receiptConfig = chain.Container.Resolve<IReceiptConfig>();
         ISyncPointers pointers = chain.Container.Resolve<ISyncPointers>();
-        ISyncFeed<ReceiptsSyncBatch?> feed = chain.Container.Resolve<ISyncFeed<ReceiptsSyncBatch?>>();
+        IBarrierSyncFeed<ReceiptsSyncBatch> feed = chain.Container.Resolve<IBarrierSyncFeed<ReceiptsSyncBatch>>();
         Assert.That(feed, Is.TypeOf<ReceiptsSyncFeed>(), "use the production receipt feed, not a readiness substitute");
         chain.BlockTree.SyncPivot = (head, chain.BlockTree.Head.Hash!);
         pointers.LowestInsertedReceiptBlockNumber = head;
@@ -129,7 +129,7 @@ public partial class DebugRpcModuleTests
         if (history)
             Assert.That(chain.Container.Resolve<IHistoryPruner>().CutoffBlockNumber, Is.EqualTo(head - 32));
         if (!scenario.StartsWith("uninitialized-", StringComparison.Ordinal))
-            ((ReceiptsSyncFeed)feed).InitializeFeed();
+            feed.InitializeFeed();
         executed.Clear();
 
         string response = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceTransaction", TestItem.KeccakA.ToString());
@@ -168,7 +168,7 @@ public partial class DebugRpcModuleTests
         chain.BlockTree.SyncPivot = (block.Number, block.Hash!);
         ISyncPointers pointers = chain.Container.Resolve<ISyncPointers>();
         pointers.LowestInsertedReceiptBlockNumber = null;
-        ReceiptsSyncFeed feed = (ReceiptsSyncFeed)chain.Container.Resolve<ISyncFeed<ReceiptsSyncBatch?>>();
+        ReceiptsSyncFeed feed = (ReceiptsSyncFeed)chain.Container.Resolve<IBarrierSyncFeed<ReceiptsSyncBatch>>();
         feed.InitializeFeed();
         using ReceiptsSyncBatch? batch = await feed.PrepareRequest();
         Assert.That(batch, Is.Not.Null);
@@ -223,8 +223,8 @@ public partial class DebugRpcModuleTests
         chain.BlockTree.SyncPivot = (block.Number, block.Hash!);
         ISyncPointers pointers = chain.Container.Resolve<ISyncPointers>();
         pointers.LowestInsertedReceiptBlockNumber = 1;
-        ISyncFeed<ReceiptsSyncBatch?> feed = chain.Container.Resolve<ISyncFeed<ReceiptsSyncBatch?>>();
-        ((ReceiptsSyncFeed)feed).InitializeFeed();
+        IBarrierSyncFeed<ReceiptsSyncBatch> feed = chain.Container.Resolve<IBarrierSyncFeed<ReceiptsSyncBatch>>();
+        feed.InitializeFeed();
         ISyncProgressResolver progress = chain.Container.Resolve<ISyncProgressResolver>();
         Assert.That(progress.IsFastBlocksReceiptsFinished(), Is.True);
 
@@ -1284,6 +1284,28 @@ public partial class DebugRpcModuleTests
             Assert.That(result["error"], Is.Null, response);
             Assert.That(JToken.DeepEquals(result["result"], JToken.Parse(expected)), Is.True, response);
         }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Debug_traceCall_applies_the_native_preimage_data_limit(bool useMux)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Osaka.Instance));
+        ctx.Blockchain.Container.Resolve<IJsonRpcConfig>().MaxBufferedTraceLogSize = 1;
+        Dictionary<string, object> stateOverrides = new()
+        {
+            [TestItem.AddressC.ToString()] = new { code = "0x600260002000" }
+        };
+
+        object options = useMux
+            ? new { tracer = "muxTracer", tracerConfig = new { keccak256PreimageTracer = new { } }, stateOverrides }
+            : new { tracer = "keccak256PreimageTracer", stateOverrides };
+
+        string response = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, "debug_traceCall",
+            new { to = TestItem.AddressC.ToString(), gas = "0x186a0" }, "latest",
+            options);
+
+        Assert.That((int?)JToken.Parse(response)["error"]?["code"], Is.EqualTo(ErrorCodes.ClientLimitExceededError), response);
     }
 
     public static IEnumerable<TestCaseData> OpcodeLoggerLimitCases()

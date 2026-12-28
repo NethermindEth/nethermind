@@ -102,6 +102,33 @@ public partial class MempoolTxDecoderTests
     }
 
     [Test]
+    public void Valid_wrapped_frame_transaction_leaves_its_sibling_readable([Values] ProofVersion version)
+    {
+        // Only the typed-wrapped form is length-prefixed, so only it can be followed by another transaction.
+        const RlpBehaviors behaviors = RlpBehaviors.None;
+        MempoolTransaction first = BuildBlobCarryingFrameTransaction(version == ProofVersion.V0 ? Cancun.Instance : Osaka.Instance);
+        Transaction secondTx = FrameTxDecoderTests.CreateFrameTx();
+        secondTx.Nonce++;
+        MempoolTransaction second = secondTx;
+        byte[] firstBytes = _decoder.Encode(first, behaviors);
+        byte[] secondBytes = _decoder.Encode(second, behaviors);
+
+        RlpReader reader = new([.. firstBytes, .. secondBytes]);
+        MempoolTransaction decodedFirst = _decoder.Decode(ref reader, behaviors)!;
+        Assert.That(reader.Remaining, Is.EqualTo(secondBytes.Length));
+        MempoolTransaction decodedSecond = _decoder.Decode(ref reader, behaviors)!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(decodedFirst.NetworkWrapper?.Version, Is.EqualTo(version));
+            Assert.That(decodedFirst.Hash, Is.EqualTo(first.Transaction.CalculateHash()));
+            Assert.That(decodedSecond.NetworkWrapper, Is.Null);
+            Assert.That(decodedSecond.Transaction.Nonce, Is.EqualTo(secondTx.Nonce));
+            Assert.That(decodedSecond.Hash, Is.EqualTo(secondTx.CalculateHash()));
+            Assert.That(reader.Remaining, Is.Zero);
+        }
+    }
+
+    [Test]
     public void Decode_rejects_sidecar_on_frame_transaction_without_blobs([Values] bool skipTypedWrapping)
     {
         byte[] canonical = TxDecoder.Instance.Encode(FrameTxDecoderTests.CreateFrameTx(), RlpBehaviors.SkipTypedWrapping);

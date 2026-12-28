@@ -62,6 +62,31 @@ public class FrameTxDecoderTests
     }
 
     [Test]
+    public void Valid_payload_leaves_its_sibling_readable()
+    {
+        Transaction first = CreateFrameTx();
+        Transaction second = CreateFrameTx();
+        second.Nonce++;
+        int secondLength = _txDecoder.GetLength(second, RlpBehaviors.None);
+        byte[] bytes = new byte[_txDecoder.GetLength(first, RlpBehaviors.None) + secondLength];
+        RlpWriter writer = RlpWriter.ContentWriter(bytes);
+        _txDecoder.Encode(ref writer, first);
+        _txDecoder.Encode(ref writer, second);
+
+        RlpReader reader = new(bytes);
+        Transaction decodedFirst = _txDecoder.Decode(ref reader)!;
+        Assert.That(reader.Remaining, Is.EqualTo(secondLength));
+        Transaction decodedSecond = _txDecoder.Decode(ref reader)!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(decodedFirst.SenderAddress, Is.EqualTo(first.SenderAddress));
+            Assert.That(decodedSecond.Nonce, Is.EqualTo(second.Nonce));
+            Assert.That(decodedSecond.SenderAddress, Is.EqualTo(second.SenderAddress));
+            Assert.That(reader.Remaining, Is.Zero);
+        }
+    }
+
+    [Test]
     public void Decode_PayloadWithTrailingSignature_Throws()
     {
         // The payload is exactly 6 fields with no envelope signature, so an appended [v, r, s] triple must be

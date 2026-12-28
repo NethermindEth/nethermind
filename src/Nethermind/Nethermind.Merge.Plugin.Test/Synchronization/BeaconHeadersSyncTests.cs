@@ -23,6 +23,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Crypto;
 using Nethermind.Db;
+using Nethermind.Int256;
 using Nethermind.State;
 using Nethermind.State.Repositories;
 using Nethermind.Logging;
@@ -45,15 +46,17 @@ using NSubstitute;
 using NUnit.Framework;
 using PeerRequestType = Nethermind.Stats.RequestType;
 
+using System.IO;
+
 namespace Nethermind.Merge.Plugin.Test.Synchronization;
 
 [TestFixture]
 public class BeaconHeadersSyncTests
 {
-    private class Context
+    internal class Context
     {
         private BlockTreeBuilder? _blockTreeBuilder;
-        private BlockTreeBuilder BlockTreeBuilder => _blockTreeBuilder ??= Build.A.BlockTree()
+        internal BlockTreeBuilder BlockTreeBuilder => _blockTreeBuilder ??= Build.A.BlockTree()
             .WithSyncConfig(SyncConfig)
             .WithoutSettingHead;
 
@@ -531,6 +534,50 @@ public class BeaconHeadersSyncTests
     }
 
     [Test]
+    public async Task Tracker_only_connects_accepted_headers([Values(0, 3, 8)] int acceptedCount)
+    {
+        IInvalidChainTracker tracker = Substitute.For<IInvalidChainTracker>();
+        Context ctx = new() { InvalidChainTracker = tracker };
+        BlockTree expectedChain = Build.A.BlockTree().OfChainLength(10).TestObject;
+        BlockTree otherChain = Build.A.BlockTree().OfChainLength(10, splitVariant: 123).TestObject;
+        ctx.BeaconPivot = PreparePivot(9, new SyncConfig(), ctx.BlockTree, expectedChain.FindHeader(9, BlockTreeLookupOptions.None));
+        ctx.Feed.InitializeFeed();
+        using HeadersSyncBatch batch = (await ctx.Feed.PrepareRequest())!;
+        Assert.That(batch.RequestSize, Is.EqualTo(8));
+        BlockHeader[] response = TestRange.ULongRange(batch.StartNumber, batch.RequestSize)
+            .Select((number, index) => (index < batch.RequestSize - acceptedCount ? otherChain : expectedChain).FindHeader(number, BlockTreeLookupOptions.None)!)
+            .ToArray();
+        batch.Response = new ArrayPoolList<BlockHeader?>(response.Length, response);
+
+        ctx.Feed.HandleResponse(batch);
+
+        for (int i = 0; i < response.Length; i++)
+        {
+            BlockHeader header = response[i];
+            tracker.Received(i >= response.Length - acceptedCount ? 1 : 0).SetChildParent(header.Hash!, header.ParentHash!);
+        }
+        Assert.That(tracker.ReceivedCalls().Count(), Is.EqualTo(acceptedCount));
+    }
+
+    [Test]
+    public async Task Failed_header_insertion_does_not_publish_tracker_relationships()
+    {
+        IInvalidChainTracker tracker = Substitute.For<IInvalidChainTracker>();
+        // A substitute cannot intercept the span parameter of BulkInsertHeader.
+        IBlockTree blockTree = new FailingBulkInsertBlockTree { SyncPivot = (0UL, Keccak.Zero) };
+        Context ctx = new() { BlockTree = blockTree, InvalidChainTracker = tracker };
+        BlockTree expectedChain = Build.A.BlockTree().OfChainLength(10).TestObject;
+        ctx.BeaconPivot = PreparePivot(9, new SyncConfig(), blockTree, expectedChain.FindHeader(9, BlockTreeLookupOptions.None));
+        ctx.Feed.InitializeFeed();
+        using HeadersSyncBatch batch = (await ctx.Feed.PrepareRequest())!;
+        BuildHeadersSyncBatchResponse(batch, expectedChain);
+
+        Assert.That(() => ctx.Feed.HandleResponse(batch), Throws.InvalidOperationException.With.Message.EqualTo("insertion failed"));
+
+        tracker.DidNotReceiveWithAnyArgs().SetChildParent(default!, default!);
+    }
+
+    [Test]
     public void Feed_connect_invalid_chain()
     {
         Context ctx = new();
@@ -621,6 +668,37 @@ public class BeaconHeadersSyncTests
             Assert.That(ctx.BlockTree.LowestInsertedBeaconHeader?.Number, Is.EqualTo(JoinNumber + 1), "nothing inserted below the pivot");
             Assert.That(logger.LogList, trace ? Has.One.EqualTo(NoNewHeaderLine) : Has.None.EqualTo(NoNewHeaderLine));
             Assert.That(logger.LogList, Has.None.StartsWith("New header starting from"));
+        }
+    }
+
+    /// <summary>The local head is on a branch the pivot does not descend from, so the sync must reach the split.</summary>
+    [TestCase(1999, 2099, 1990)]
+    [TestCase(1999, 2099, 1900)]
+    [TestCase(1999, 2099, 10)]
+    [TestCase(1999, 1899, 1800)]
+    public async Task Feed_reaches_the_split_from_the_local_branch(int localHead, int pivotNumber, int split)
+    {
+        BlockTree local = Build.A.BlockTree().OfChainLength(localHead + 1).TestObject;
+        BlockTree remote = Build.A.BlockTree().OfChainLength(pivotNumber + 1, splitVariant: 1, splitFrom: split).TestObject;
+        Context ctx = new() { BlockTree = local, SyncConfig = new SyncConfig { FastSync = true } };
+        BlockHeader pivot = remote.FindHeader((ulong)pivotNumber, BlockTreeLookupOptions.None)!;
+        ctx.BeaconPivot = PreparePivot((ulong)pivotNumber, ctx.SyncConfig, local, pivot);
+        ctx.BeaconPivot.ProcessDestination = pivot;
+        ctx.Feed.InitializeFeed();
+
+        while (await ctx.Feed.TryPrepareRequest() is { } batch)
+        {
+            BuildHeadersSyncBatchResponse(batch, remote);
+            ctx.Feed.HandleResponse(batch);
+        }
+
+        BlockHeader lowest = local.LowestInsertedBeaconHeader!;
+        BlockHeader[]? forward = new ChainLevelHelper(local, ctx.BeaconPivot, ctx.SyncConfig, LimboLogs.Instance).GetNextHeaders(1);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ctx.BeaconSync.IsBeaconSyncHeadersFinished(), Is.True);
+            Assert.That(local.IsMainChain(lowest.ParentHash!, throwOnMissingHash: false), Is.True, $"block {lowest.Number} does not connect to the local branch");
+            Assert.That(forward?.FirstOrDefault()?.Hash, Is.EqualTo(lowest.ParentHash), "the forward download must start at the split");
         }
     }
 
@@ -912,6 +990,39 @@ public class BeaconHeadersSyncTests
         Assert.That(ctx.Feed.IsFinished, Is.True, "beacon header sync completes");
     }
 
+    // The lowest inserted beacon header has no total difficulty after a restart. Beacon headers do not need it, so a response
+    // that covers that header still connects the headers below it.
+    [Test]
+    public async Task Inserts_the_headers_below_a_lowest_beacon_header_without_total_difficulty()
+    {
+        Context ctx = CreateContextWithStoredSyncPivot(syncPivotNumber: 500, beaconPivotNumber: 700);
+        PeerInfo peer = new(Substitute.For<ISyncPeer>());
+        ctx.Feed.InitializeFeed();
+        using (HeadersSyncBatch first = (await ctx.Feed.PrepareRequest())!)
+        {
+            BuildHeadersSyncBatchResponse(first, ctx.RemoteBlockTree);
+            first.ResponseSourcePeer = peer;
+            ctx.Feed.HandleResponse(first);
+        }
+        BlockHeader lowest = ctx.BlockTree.LowestInsertedBeaconHeader!;
+
+        ctx.Feed.InitializeFeed();
+        using HeadersSyncBatch overlap = (await ctx.Feed.PrepareRequest())!;
+        Assert.That(overlap.EndNumber, Is.EqualTo(lowest.Number - 1));
+        // Shift the range up by one, so the response ends at the stored lowest header.
+        overlap.StartNumber++;
+        BuildHeadersSyncBatchResponse(overlap, ctx.RemoteBlockTree);
+        overlap.ResponseSourcePeer = peer;
+        SyncResponseHandlingResult result = ctx.Feed.HandleResponse(overlap);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.OK));
+            Assert.That(ctx.BlockTree.LowestInsertedBeaconHeader?.Number, Is.EqualTo(overlap.StartNumber), "the headers below the stored one are inserted");
+        }
+        ctx.PeerPool.DidNotReceive().ReportBreachOfProtocol(Arg.Any<PeerInfo>(), Arg.Any<DisconnectReason>(), Arg.Any<string>());
+    }
+
     [Test]
     public async Task Rejects_a_first_header_with_an_unexpected_hash_at_the_lowest_inserted_number()
     {
@@ -1101,11 +1212,77 @@ public class BeaconHeadersSyncTests
         batch.Response = new ArrayPoolList<BlockHeader?>(headers.Count, headers);
     }
 
-    private static IBeaconPivot PreparePivot(ulong blockNumber, ISyncConfig syncConfig, IBlockTree blockTree, BlockHeader? pivotHeader = null)
+    internal static IBeaconPivot PreparePivot(ulong blockNumber, ISyncConfig syncConfig, IBlockTree blockTree, BlockHeader? pivotHeader = null)
     {
         IBeaconPivot pivot = new BeaconPivot(syncConfig, new MemDb(), blockTree, AlwaysPoS.Instance, LimboLogs.Instance);
         pivot.EnsurePivot(pivotHeader ?? Build.A.BlockHeader.WithNumber(blockNumber).TestObject);
         return pivot;
+    }
+
+    [TestCase(0, true)]
+    [TestCase(3, true)]
+    [TestCase(8, true)]
+    [TestCase(8, false)]
+    public async Task Tracker_reaches_only_persisted_headers_after_bulk_insert(int persistedCount, bool fail)
+    {
+        using MemDb headersDb = new();
+        using MemDb numbersDb = new();
+        InterruptibleHeaderStore store = new(headersDb, numbersDb);
+        Context context = new();
+        context.BlockTreeBuilder.WithHeaderStore(store);
+        using InvalidChainTracker.InvalidChainTracker tracker = new(context.PoSSwitcher,
+            context.BlockTree, context.BlockCacheService, LimboLogs.Instance);
+        context.InvalidChainTracker = tracker;
+        BlockTree remote = Build.A.BlockTree().OfChainLength(10).TestObject;
+        context.BeaconPivot = PreparePivot(9, new SyncConfig(), context.BlockTree,
+            remote.FindHeader(9, BlockTreeLookupOptions.None));
+        context.Feed.InitializeFeed();
+        using HeadersSyncBatch batch = (await context.Feed.PrepareRequest())!;
+        Assert.That(batch.RequestSize, Is.EqualTo(8));
+        BlockHeader[] response = Enumerable.Range(0, batch.RequestSize)
+            .Select(index => remote.FindHeader(batch.StartNumber + (ulong)index, BlockTreeLookupOptions.None)!)
+            .ToArray();
+        batch.Response = new ArrayPoolList<BlockHeader?>(response.Length, response);
+        batch.MarkSent();
+        store.PersistedCount = persistedCount;
+        store.Fail = fail;
+
+        if (fail)
+            Assert.That(Assert.Throws<IOException>(() => context.Feed.HandleResponse(batch)), Is.SameAs(store.Failure));
+        else
+            context.Feed.HandleResponse(batch);
+
+        tracker.OnInvalidBlock(response[0].ParentHash!, TestItem.KeccakA);
+        for (int i = 0; i < response.Length; i++)
+        {
+            BlockHeader header = response[i];
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(store.Get(header.Hash!, blockNumber: header.Number) is not null, Is.EqualTo(i < persistedCount));
+                Assert.That(tracker.IsOnKnownInvalidChain(header.Hash!, out _), Is.EqualTo(i < persistedCount));
+            }
+        }
+    }
+
+    private sealed class FailingBulkInsertBlockTree : BlockTreeTestDouble
+    {
+        public override void BulkInsertHeader(IReadOnlyList<BlockHeader> headers, ReadOnlySpan<UInt256?> totalDifficulties,
+            BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None) =>
+            throw new InvalidOperationException("insertion failed");
+    }
+
+    private sealed class InterruptibleHeaderStore(IDb headersDb, IDb numbersDb)
+        : HeaderStore(headersDb, numbersDb), IHeaderStore
+    {
+        public int PersistedCount { get; set; } = int.MaxValue;
+        public bool Fail { get; set; }
+        public IOException Failure { get; } = new("Interrupted header batch");
+
+        void IHeaderStore.BulkInsert(IReadOnlyList<BlockHeader> headers)
+        {
+            for (int i = 0; i < headers.Count && i < PersistedCount; i++) Insert(headers[i]);
+            if (Fail) throw Failure;
+        }
     }
 
     /// <summary>
@@ -1129,7 +1306,6 @@ public class BeaconHeadersSyncTests
             Assert.That(blockTree.SuggestBlock(remote.FindBlock(number, BlockTreeLookupOptions.None)!), Is.EqualTo(AddBlockResult.Added));
         }
     }
-
 }
 
 file static class HeadersSyncFeedTestExtensions

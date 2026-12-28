@@ -44,7 +44,7 @@ public class WorstValueHeapTests
                     heap.Update(repriced);
                     break;
                 default:
-                    Item worst = set.Max;
+                    Item worst = set.Max!;
                     Assert.That(heap.Remove(worst), Is.EqualTo(set.Remove(worst)), $"evict, step {step}");
                     members.Remove(worst);
                     break;
@@ -96,9 +96,9 @@ public class WorstValueHeapTests
     {
         public static readonly ItemComparer Instance = new();
 
-        public int Compare(Item x, Item y)
+        public int Compare(Item? x, Item? y)
         {
-            int byPriority = x.Priority.CompareTo(y.Priority);
+            int byPriority = x!.Priority.CompareTo(y!.Priority);
             return byPriority != 0 ? byPriority : x.Id.CompareTo(y.Id);
         }
     }

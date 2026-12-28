@@ -5,9 +5,9 @@ using Nethermind.Core.Crypto;
 
 namespace Nethermind.Xdc.Types;
 
-public class TimeoutCertificate(ulong round, Signature[] signatures, ulong gapNumber)
+public class TimeoutCertificate(ulong round, Signature[]? signatures, ulong gapNumber)
 {
     public ulong Round { get; set; } = round;
-    public Signature[] Signatures { get; set; } = signatures;
+    public Signature[]? Signatures { get; set; } = signatures;
     public ulong GapNumber { get; set; } = gapNumber;
 }

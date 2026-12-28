@@ -84,30 +84,38 @@ namespace Nethermind.Network.P2P.Messages
                 return new Capability(protocolCode, version);
             }, limit: RlpLimit.L64);
 
-            int listenPort = ctx.DecodePositiveInt();
-
-            ReadOnlySpan<byte> publicKeyBytes = ctx.DecodeByteArraySpan(RlpLimit.L64);
-            if (publicKeyBytes.Length != PublicKey.LengthInBytes &&
-                publicKeyBytes.Length != PublicKey.PrefixedLengthInBytes)
+            try
             {
-                throw new NetworkingException(
-                    $"Client {clientId} sent an invalid public key format " +
-                    $"(length was {publicKeyBytes.Length})",
-                    NetworkExceptionType.HandshakeOrInit);
+                int listenPort = ctx.ReadInteger<ushort>();
+
+                ReadOnlySpan<byte> publicKeyBytes = ctx.DecodeByteArraySpan(RlpLimit.L64);
+                if (publicKeyBytes.Length != PublicKey.LengthInBytes &&
+                    publicKeyBytes.Length != PublicKey.PrefixedLengthInBytes)
+                {
+                    throw new NetworkingException(
+                        $"Client {clientId} sent an invalid public key format " +
+                        $"(length was {publicKeyBytes.Length})",
+                        NetworkExceptionType.HandshakeOrInit);
+                }
+
+                PublicKey nodeId = new(publicKeyBytes);
+
+                // EIP-8: later versions can append items.
+                reader.ExitSequenceIgnoringRest(ctx, itemLength);
+                return new HelloMessage
+                {
+                    P2PVersion = p2PVersion,
+                    ClientId = clientId,
+                    Capabilities = capabilities,
+                    ListenPort = listenPort,
+                    NodeId = nodeId
+                };
             }
-
-            PublicKey nodeId = new(publicKeyBytes);
-
-            // EIP-8: later versions can append items.
-            reader.ExitSequenceIgnoringRest(ctx, itemLength);
-            return new HelloMessage
+            catch
             {
-                P2PVersion = p2PVersion,
-                ClientId = clientId,
-                Capabilities = capabilities,
-                ListenPort = listenPort,
-                NodeId = nodeId
-            };
+                capabilities.Dispose();
+                throw;
+            }
         }
     }
 }

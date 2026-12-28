@@ -98,6 +98,31 @@ public class NodeStorageFactoryTests
         }
     }
 
+    [Test]
+    public void WrapKeyValueStore_AtomicBatchCompressesAndWritesOnlyOnCommit()
+    {
+        SnapshotableMemDb db = new();
+        INodeStorage nodeStorage = new NodeStorageFactory(INodeStorage.KeyScheme.Hash, LimboLogs.Instance).WrapKeyValueStore(db);
+        byte[] node = Bytes.FromHexString(EoaNodeHex);
+
+        using (INodeStorage.IAtomicNodeStorageBatch aborted = nodeStorage.StartAtomicWriteBatch())
+        {
+            aborted.Set(null, TreePath.Empty, TestItem.KeccakA, node, WriteFlags.None);
+        }
+        using (INodeStorage.IAtomicNodeStorageBatch committed = nodeStorage.StartAtomicWriteBatch())
+        {
+            committed.Set(null, TreePath.Empty, TestItem.KeccakB, node, WriteFlags.None);
+            committed.Commit();
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(db[TestItem.KeccakA.Bytes], Is.Null);
+            Assert.That(db[TestItem.KeccakB.Bytes], Is.EqualTo(Bytes.FromHexString("0x00f8448001")));
+            Assert.That(nodeStorage.Get(null, TreePath.Empty, TestItem.KeccakB), Is.EqualTo(node));
+        }
+    }
+
     private static byte[]? ReadWithSpanAction(INodeStorage nodeStorage, Hash256 hash)
     {
         byte[]? rlp = null;

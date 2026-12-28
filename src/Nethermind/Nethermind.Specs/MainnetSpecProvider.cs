@@ -30,7 +30,7 @@ public class MainnetSpecProvider : ForkScheduleSpecProvider
     public const ulong OsakaBlockTimestamp = 0x6930b057;
     public const ulong BPO1BlockTimestamp = 0x69383057;
     public const ulong BPO2BlockTimestamp = 0x695db057;
-    public const ulong AmsterdamBlockTimestamp = ulong.MaxValue - 1;
+    public const ulong AmsterdamBlockTimestamp = 0x6b58b057;
     public const ulong BogotaBlockTimestamp = ulong.MaxValue;
 
     public static ForkActivation ShanghaiActivation => (ParisBlockNumber + 1, ShanghaiBlockTimestamp);

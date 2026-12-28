@@ -28,9 +28,19 @@ public class FlatTreeSyncStore(
     // For flat, one cannot continue syncing after finalization as it will corrupt existing state.
     private bool _wasFinalized = false;
 
-    // The state leaves that RemoveMismatchedNode took out, by path, which SaveNode compares a new node at the path with.
+    private const int DefaultMaxReplacedNodes = 16_384;
+    private const int DefaultMaxRemovedLeaves = 131_072;
+
+    private readonly Lock _replacedNodesLock = new();
+    private readonly Dictionary<(ValueHash256 Address, TreePath Path), ReplacedNode> _replacedNodes = [];
+
+    // The state leaves that InvalidateNode or RemoveMismatchedNode took out, by path, which SaveNode compares a new node at the path with.
     // Without one, SaveNode deletes the whole range of the new node, which for a leaf reads all storage of its account.
-    private readonly ConcurrentDictionary<TreePath, TrieNode> _removedLeaves = new();
+    // Unlike the replaced nodes, a leaf stays here over rounds, up to its own bound. Both are guarded by the lock, and
+    // the order holds a record per leaf kept, plus the records of leaves no longer kept until they are dropped.
+    private readonly Lock _removedLeavesLock = new();
+    private readonly Dictionary<TreePath, TrieNode> _removedLeaves = [];
+    private readonly Queue<KeyValuePair<TreePath, TrieNode>> _removedLeafOrder = new();
 
     // The children of the state branches and extensions that RemoveMismatchedNode took out, by path, with the children
     // anything was saved under since: what SaveNode deletes the missing children of when it saves a branch at the path. An
@@ -46,7 +56,45 @@ public class FlatTreeSyncStore(
     // Shallower, the ranges of the children a branch lacks hold the keys of no other account under it.
     private const int RemovedBranchMinLength = BasePersistence.StoragePrefixPortion * 2;
 
+    /// <summary>
+    /// The most replaced nodes kept. A node invalidated past this bound is not kept, and saving its path then deletes
+    /// everything outside the children of the saved node, as when the node before it is not known.
+    /// </summary>
+    internal int MaxReplacedNodes { get; init; } = DefaultMaxReplacedNodes;
+
+    /// <summary>
+    /// The most removed state leaves kept, the oldest dropped first. Saving the path of a dropped leaf deletes the whole
+    /// range of the saved node, as when no leaf was removed there.
+    /// </summary>
+    internal int MaxRemovedLeaves { get; init; } = DefaultMaxRemovedLeaves;
+
+    internal int ReplacedNodeCount
+    {
+        get
+        {
+            lock (_replacedNodesLock)
+            {
+                return _replacedNodes.Count;
+            }
+        }
+    }
+
+    internal int RemovedLeafRecordCount
+    {
+        get
+        {
+            lock (_removedLeavesLock)
+            {
+                return _removedLeafOrder.Count;
+            }
+        }
+    }
+
     internal readonly record struct DeletionRange(ValueHash256 From, ValueHash256 To);
+
+    /// <param name="ReceivedHash">The node received for the path and not saved yet.</param>
+    /// <param name="PreviousRlp">The node that was stored at the path before, or null when the data below the path is not known.</param>
+    private readonly record struct ReplacedNode(ValueHash256 ReceivedHash, byte[]? PreviousRlp);
 
     public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash) => NodeExists(address, in path, in hash, out _);
 
@@ -102,7 +150,7 @@ public class FlatTreeSyncStore(
         if (address is null)
         {
             TrieNode? removed = ReadExistingNode(reader, null, path);
-            if (removed is { IsLeaf: true }) _removedLeaves[path] = removed;
+            if (removed is { IsLeaf: true }) KeepRemovedLeaf(path, removed);
             else if (removed is not null && path.Length >= RemovedBranchMinLength)
                 RecordRemovedBranch(path, removed.IsBranch ? ChildMask(removed) : (ushort)(1 << removed.Key![0]));
             writeBatch.SetStateTrieNode(path, default);
@@ -120,17 +168,33 @@ public class FlatTreeSyncStore(
         TrieNode node = new(NodeType.Unknown, data.ToArray());
         node.ResolveNode(NullTrieNodeResolver.Instance, path);
 
-        TrieNode? existingNode = ReadExistingNode(reader, address, path);
+        bool wasReplaced;
+        ReplacedNode replaced;
+        lock (_replacedNodesLock)
+        {
+            wasReplaced = _replacedNodes.Remove((AddressKey(address), path), out replaced);
+        }
+
+        TrieNode? existingNode = wasReplaced
+            ? replaced.ReceivedHash == hash && replaced.PreviousRlp is not null ? ResolveNode(replaced.PreviousRlp, path) : null
+            : ReadExistingNode(reader, address, path);
 
         if (address is null)
         {
-            if (_removedLeaves.TryRemove(path, out TrieNode? removedLeaf)) existingNode ??= removedLeaf;
+            TrieNode? removedLeaf;
+            lock (_removedLeavesLock)
+            {
+                _removedLeaves.Remove(path, out removedLeaf);
+            }
+            existingNode ??= removedLeaf;
             bool branchRemoved = TryRemoveRemovedBranch(path, out ushort removedBranchChildren);
             // A leaf writes its account at its full path, which can be under a removed leaf below the node.
             TreePath written = node.IsLeaf ? path.Append(node.Key) : path;
             ForgetRemovedLeavesAbove(written, savedNodeLength: path.Length, writtenAccount: node.IsLeaf ? written.Path : null);
             AddToRemovedBranchesAbove(written);
-            if (existingNode is null && branchRemoved && node.IsBranch)
+            // A replaced node without a usable previous node leaves the data below the path unknown, so the whole
+            // range of the new node goes.
+            if (existingNode is null && !wasReplaced && branchRemoved && node.IsBranch)
                 RequestStateDeletion(writeBatch, path, node, removedBranchChildren);
             else
                 RequestStateDeletion(writeBatch, path, node, existingNode);
@@ -148,6 +212,11 @@ public class FlatTreeSyncStore(
             writeBatch.SetStorageTrieNode(address, path, data);
             FlatEntryWriter.WriteStorageFlatEntries(writeBatch, address, path, node);
         }
+
+        if (node.IsExtension && !(existingNode is { NodeType: NodeType.Extension } && node.Key.SequenceEqual(existingNode.Key)))
+        {
+            DeleteNodesInsideKey(writeBatch, address, path, node);
+        }
     }
 
     /// <summary>
@@ -160,13 +229,16 @@ public class FlatTreeSyncStore(
     /// <param name="writtenAccount">The account written, if any.</param>
     private void ForgetRemovedLeavesAbove(in TreePath written, int savedNodeLength, ValueHash256? writtenAccount)
     {
-        if (_removedLeaves.IsEmpty) return;
-        for (int length = 0; length < written.Length; length++)
+        lock (_removedLeavesLock)
         {
-            TreePath ancestor = written.Truncate(length);
-            if (_removedLeaves.TryGetValue(ancestor, out TrieNode? leaf)
-                && (length < savedNodeLength || ancestor.Append(leaf.Key).ToLowerBoundPath() != writtenAccount))
-                _removedLeaves.TryRemove(ancestor, out _);
+            if (_removedLeaves.Count == 0) return;
+            for (int length = 0; length < written.Length; length++)
+            {
+                TreePath ancestor = written.Truncate(length);
+                if (_removedLeaves.TryGetValue(ancestor, out TrieNode? leaf)
+                    && (length < savedNodeLength || ancestor.Append(leaf.Key).ToLowerBoundPath() != writtenAccount))
+                    _removedLeaves.Remove(ancestor);
+            }
         }
     }
 
@@ -217,6 +289,119 @@ public class FlatTreeSyncStore(
         }
     }
 
+    public void InvalidateNode(Hash256? address, in TreePath path, in ValueHash256 hash, TrieNode node)
+    {
+        if (_wasFinalized) throw new InvalidOperationException("Db was finalized");
+
+        (ValueHash256 Address, TreePath Path) key = (AddressKey(address), path);
+        byte[]? storedRlp;
+        using (IPersistence.IPersistenceReader reader = persistence.CreateReader(ReaderFlags.Sync))
+        {
+            storedRlp = ReadExistingRlp(reader, address, path);
+        }
+
+        if (storedRlp is not null && ValueKeccak.Compute(storedRlp) == hash) return;
+
+        // Only a state leaf is kept, and only a leaf is compared with the stored node below.
+        TrieNode? storedNode = storedRlp is not null && (address is null || node.IsLeaf) ? ResolveNode(storedRlp, path) : null;
+        if (address is null && storedNode is { IsLeaf: true }) KeepRemovedLeaf(path, storedNode);
+
+        lock (_replacedNodesLock)
+        {
+            if (storedRlp is not null)
+            {
+                if (_replacedNodes.Count < MaxReplacedNodes || _replacedNodes.ContainsKey(key))
+                {
+                    _replacedNodes[key] = new ReplacedNode(hash, storedRlp);
+                }
+            }
+            else if (_replacedNodes.ContainsKey(key))
+            {
+                _replacedNodes[key] = new ReplacedNode(hash, null);
+            }
+        }
+
+        if (storedRlp is null && !node.IsExtension && !node.IsLeaf) return;
+
+        using IPersistence.IWriteBatch writeBatch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
+        if (node.IsLeaf && (storedNode is null || !IsLeafWithKey(storedNode, node.Key!)))
+        {
+            DeleteTrieNodesBelow(writeBatch, address, path);
+        }
+        else if (storedRlp is not null)
+        {
+            DeleteTrieNode(writeBatch, address, path);
+        }
+        if (node.IsExtension) DeleteNodesInsideKey(writeBatch, address, path, node);
+    }
+
+    private void KeepRemovedLeaf(in TreePath path, TrieNode leaf)
+    {
+        lock (_removedLeavesLock)
+        {
+            _removedLeaves[path] = leaf;
+            _removedLeafOrder.Enqueue(new(path, leaf));
+            // A record whose leaf was saved, forgotten or removed again at the path drops nothing, so only kept leaves
+            // count toward the bound.
+            while (_removedLeaves.Count > MaxRemovedLeaves)
+            {
+                KeyValuePair<TreePath, TrieNode> record = _removedLeafOrder.Dequeue();
+                if (IsKept(record)) _removedLeaves.Remove(record.Key);
+            }
+
+            if (_removedLeafOrder.Count > 2 * MaxRemovedLeaves)
+            {
+                for (int count = _removedLeafOrder.Count; count > 0; count--)
+                {
+                    KeyValuePair<TreePath, TrieNode> record = _removedLeafOrder.Dequeue();
+                    if (IsKept(record)) _removedLeafOrder.Enqueue(record);
+                }
+            }
+        }
+    }
+
+    private bool IsKept(in KeyValuePair<TreePath, TrieNode> record) =>
+        _removedLeaves.TryGetValue(record.Key, out TrieNode? kept) && ReferenceEquals(kept, record.Value);
+
+    private static ValueHash256 AddressKey(Hash256? address) => address?.ValueHash256 ?? default;
+
+    private static TrieNode ResolveNode(byte[] rlp, in TreePath path)
+    {
+        TrieNode node = new(NodeType.Unknown, rlp);
+        node.ResolveNode(NullTrieNodeResolver.Instance, path);
+        return node;
+    }
+
+    private static void DeleteTrieNode(IPersistence.IWriteBatch writeBatch, Hash256? address, in TreePath path)
+    {
+        if (address is null)
+            writeBatch.DeleteStateTrieNode(path);
+        else
+            writeBatch.DeleteStorageTrieNode(address, path);
+    }
+
+    private static bool IsLeafWithKey(TrieNode node, byte[] key) => node.IsLeaf && node.Key.AsSpan().SequenceEqual(key);
+
+    /// <summary>Deletes the trie node at <paramref name="path"/> and every trie node below it.</summary>
+    private static void DeleteTrieNodesBelow(IPersistence.IWriteBatch writeBatch, Hash256? address, in TreePath path)
+    {
+        DeletionRange range = ComputeSubtreeRange(path);
+        if (address is null)
+            writeBatch.DeleteStateTrieNodeRange(range.From, range.To);
+        else
+            writeBatch.DeleteStorageTrieNodeRange(address.ValueHash256, range.From, range.To);
+    }
+
+    private static void DeleteNodesInsideKey(IPersistence.IWriteBatch writeBatch, Hash256? address, in TreePath path, TrieNode extension)
+    {
+        TreePath insidePath = path;
+        for (int i = 0; i < extension.Key!.Length - 1; i++)
+        {
+            insidePath = insidePath.Append(extension.Key[i]);
+            DeleteTrieNode(writeBatch, address, insidePath);
+        }
+    }
+
     private static ushort ChildMask(TrieNode branch)
     {
         ushort children = 0;
@@ -228,17 +413,16 @@ public class FlatTreeSyncStore(
         return children;
     }
 
-    private static TrieNode? ReadExistingNode(IPersistence.IPersistenceReader reader, Hash256? address, TreePath path)
+    private static TrieNode? ReadExistingNode(IPersistence.IPersistenceReader reader, Hash256? address, TreePath path) =>
+        ReadExistingRlp(reader, address, path) is { } existingData ? ResolveNode(existingData, path) : null;
+
+    private static byte[]? ReadExistingRlp(IPersistence.IPersistenceReader reader, Hash256? address, in TreePath path)
     {
         byte[]? existingData = null;
         _ = address is null
             ? reader.TryLoadStateRlp(path, ReadFlags.None, static (value, result) => result[0] = value.ToArray(), new Span<byte[]?>(ref existingData))
             : reader.TryLoadStorageRlp(address, path, ReadFlags.None, static (value, result) => result[0] = value.ToArray(), new Span<byte[]?>(ref existingData));
-        if (existingData is null) return null;
-
-        TrieNode existingNode = new(NodeType.Unknown, existingData);
-        existingNode.ResolveNode(NullTrieNodeResolver.Instance, path);
-        return existingNode;
+        return existingData;
     }
 
     private static void RequestStateDeletion(IPersistence.IWriteBatch writeBatch, in TreePath path, TrieNode newNode, TrieNode? existingNode)
@@ -421,7 +605,15 @@ public class FlatTreeSyncStore(
     public void FinalizeSync(BlockHeader pivotHeader)
     {
         if (Interlocked.CompareExchange(ref _wasFinalized, true, false)) throw new InvalidOperationException("Db was finalized");
-        _removedLeaves.Clear();
+        lock (_replacedNodesLock)
+        {
+            _replacedNodes.Clear();
+        }
+        lock (_removedLeavesLock)
+        {
+            _removedLeaves.Clear();
+            _removedLeafOrder.Clear();
+        }
         lock (_removedBranchesLock)
         {
             _removedBranches.Clear();

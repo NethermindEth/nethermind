@@ -1430,6 +1430,31 @@ public class BlockchainProcessorTests
         await retry;
     }
 
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public async Task Processing_timeout_backs_off_each_of_two_alternating_slow_siblings()
+    {
+        const int timeoutMs = 1_000;
+        Block sibling = Build.A.Block.WithNumber(1).WithNonce(7).WithParent(_block0).WithDifficulty(3).TestObject;
+        BlockDeadlineTimeProvider time = new();
+        await using ProcessingTestContext context = new ProcessingTestContext(true, timeoutMs, time)
+            .FullyProcessed(_block0).BecomesGenesis()
+            .OnBlockProcessing(_ => time.Advance(TimeSpan.FromMilliseconds(timeoutMs * 3 / 2)));
+
+        foreach (Block block in new[] { _block1D2, sibling })
+        {
+            Task removed = context.Suggested(block).Recovered(block).WaitUntilRemoved(block);
+            await removed.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        Task retry = Task.Run(() => context.EnqueuedAgain(_block1D2));
+        context.Processed(_block1D2).BecomesNewHead();
+        await retry;
+
+        Task siblingRetry = Task.Run(() => context.EnqueuedAgain(sibling));
+        context.Processed(sibling).BecomesNewHead();
+        await siblingRetry;
+    }
+
     /// <summary>
     /// The limit is per block: a branch whose blocks each finish in time is processed even when the branch as a whole
     /// takes longer than the limit.

@@ -58,6 +58,26 @@ public class FilterStoreTests
         Assert.That(store.TrySaveFilter(externalFilter), Is.False);
     }
 
+    [Test]
+    public void Installed_filters_share_the_limit_and_removal_releases_a_slot()
+    {
+        using FilterStore store = new(new TimerFactory(), FilterStore.DefaultTimeout, FilterStore.DefaultCleanupInterval, maxFiltersPerOwner: 0, maxFilters: 1);
+        BlockFilter first = store.CreateBlockFilter();
+        PendingTransactionFilter next = store.CreatePendingTransactionFilter();
+        bool saved = store.TrySaveFilter(first);
+
+        Assert.Throws<FilterLimitExceededException>(() => store.TrySaveFilter(next));
+        bool removed = store.RemoveFilter(first.Id);
+        bool savedAfterRemoval = store.TrySaveFilter(next);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(saved, Is.True);
+            Assert.That(removed, Is.True);
+            Assert.That(savedAfterRemoval, Is.True);
+            Assert.That(store.FilterExists(next.Id), Is.True);
+        }
+    }
+
     [Test, MaxTime(Timeout.MaxTestTime)]
     public void Externally_created_filter_is_stored_with_its_own_id()
     {
@@ -292,6 +312,31 @@ public class FilterStoreTests
 
     private static readonly UInt128 FirstOwner = 1;
     private static readonly UInt128 SecondOwner = 2;
+
+    [Test]
+    public void Positional_fourth_argument_limits_each_owner()
+    {
+        using FilterStore store = new(new TimerFactory(), FilterStore.DefaultTimeout, FilterStore.DefaultCleanupInterval, 1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(store.TrySaveFilter(store.CreateBlockFilter(), FirstOwner), Is.True);
+            Assert.That(store.TrySaveFilter(store.CreateBlockFilter(), SecondOwner), Is.True, "each owner has a filter of its own");
+            Assert.That(store.TrySaveFilter(store.CreateBlockFilter(), FirstOwner), Is.False, "the owner is at its limit");
+        }
+    }
+
+    [TestCase(0)]
+    [TestCase(-1)]
+    public void Filters_are_not_limited_when_the_shared_limit_is_not_positive(int maxFilters)
+    {
+        using FilterStore store = new(new TimerFactory(), FilterStore.DefaultTimeout, FilterStore.DefaultCleanupInterval, maxFiltersPerOwner: 0, maxFilters);
+
+        for (int i = 0; i < 3; i++)
+        {
+            Assert.That(store.TrySaveFilter(store.CreateBlockFilter()), Is.True);
+        }
+    }
 
     [Test]
     public void Owner_cannot_save_more_filters_than_the_limit_while_others_can()

@@ -187,6 +187,7 @@ public abstract class ForkDriver
         {
             SignedBeaconBlockGloas.Decode(signedBlockSsz, out SignedBeaconBlockGloas signedBlock);
             BeaconBlockGloas block = signedBlock.Message!;
+            cache.SigningSpec = spec;
             ProcessSlots(state, block.Slot, cache);
 
             if (verifySignatures && !GloasBlockProcessing.VerifyProposerSignature(state, signedBlock, pubkeys))

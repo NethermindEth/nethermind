@@ -33,7 +33,7 @@ internal class XdcSealValidatorTests
             //Should this throw instead?
             return false;
         }
-        ulong parentRound = extraFields.QuorumCert.ProposedBlockInfo.Round;
+        ulong parentRound = extraFields.QuorumCert!.ProposedBlockInfo.Round;
         ulong epochStart = extraFields.BlockRound - extraFields.BlockRound % spec.EpochLength;
 
         return parentRound < epochStart;
@@ -46,6 +46,27 @@ internal class XdcSealValidatorTests
         BlockHeader header = Build.A.BlockHeader.TestObject;
 
         Assert.That(() => validator.ValidateSeal(header), Throws.InstanceOf<ArgumentException>());
+    }
+
+    [TestCase(9UL, (byte)2, true)]
+    [TestCase(10UL, (byte)0, true)]
+    [TestCase(10UL, (byte)1, true)]
+    [TestCase(10UL, (byte)2, false)]
+    public void should_validate_seal_encoding_from_activation(ulong number, byte recoveryByte, bool expected)
+    {
+        XdcSealValidator validator = new(
+            Substitute.For<IMasternodesCalculator>(),
+            Substitute.For<IEpochSwitchManager>(),
+            Substitute.For<ISpecProvider>(),
+            new XdcChainSpecEngineParameters { CanonicalSealTransition = 10 });
+        XdcBlockHeader header = Build.A.XdcBlockHeader().TestObject;
+        header.Number = number;
+        header.Author = header.Beneficiary = TestItem.AddressA;
+        byte[] signature = new byte[Signature.Size];
+        signature[^1] = recoveryByte;
+        header.Validator = signature;
+
+        Assert.That(validator.ValidateSeal(header), Is.EqualTo(expected));
     }
 
     [Test]
@@ -252,6 +273,32 @@ internal class XdcSealValidatorTests
         XdcSealValidator validator = new(masternodesCalculator, epochSwitchManager, specProvider);
 
         Assert.That(validator.ValidateParams(parent, header), Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void ValidateParams_ReorderedEpochSwitchValidators_AreRejectedFromTheFork([Values] bool forkActive, [Values] bool reordered)
+    {
+        Address[] masternodes = [TestItem.AddressA, TestItem.AddressB, TestItem.AddressC];
+        Address[] inHeader = reordered ? [TestItem.AddressA, TestItem.AddressC, TestItem.AddressB] : masternodes;
+        XdcBlockHeader header = Build.A.XdcBlockHeader()
+            .WithValidators(inHeader)
+            .WithExtraFieldsV2(new ExtraFieldsV2(900, new QuorumCertificate(new BlockRoundInfo(Hash256.Zero, 899, 1), [], 1)))
+            .TestObject;
+        header.Author = masternodes[0];
+
+        IXdcReleaseSpec releaseSpec = Substitute.For<IXdcReleaseSpec>();
+        releaseSpec.EpochLength.Returns(900UL);
+        releaseSpec.IsTipValidatorOrderEnabled.Returns(forkActive);
+        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(releaseSpec);
+        IMasternodesCalculator masternodesCalculator = Substitute.For<IMasternodesCalculator>();
+        masternodesCalculator.CalculateNextEpochMasternodes(Arg.Any<ulong>(), Arg.Any<Hash256>(), Arg.Any<IXdcReleaseSpec>())
+            .Returns((masternodes, Array.Empty<Address>()));
+        IEpochSwitchManager epochSwitchManager = Substitute.For<IEpochSwitchManager>();
+        epochSwitchManager.IsEpochSwitchAtBlock(Arg.Any<XdcBlockHeader>()).Returns(true);
+        XdcSealValidator validator = new(masternodesCalculator, epochSwitchManager, specProvider);
+
+        Assert.That(validator.ValidateParams(Build.A.XdcBlockHeader().TestObject, header, out string? error), Is.EqualTo(!(forkActive && reordered)), error);
     }
 
     // Snapshots exist only once their gap block is processed, so forward sync must defer such a header, not reject it.

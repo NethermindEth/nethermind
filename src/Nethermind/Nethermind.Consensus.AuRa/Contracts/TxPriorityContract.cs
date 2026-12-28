@@ -81,7 +81,7 @@ namespace Nethermind.Consensus.AuRa.Contracts
         {
             LogEntry logEntry = GetSearchLogEntry(SendersWhitelistSetEvent.Hash);
 
-            if (blockHeader.TryFindLog(receipts, logEntry, out LogEntry foundEntry))
+            if (blockHeader.TryFindLog(receipts, logEntry, out LogEntry? foundEntry))
             {
                 items = DecodeAddresses(foundEntry.Data);
                 return true;

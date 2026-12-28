@@ -234,6 +234,8 @@ public partial class BlockDownloaderTests
         blockValidator.ValidateProcessedBlock(default!, default!, default!, out _).ReturnsForAnyArgs(true);
         blockValidator.ValidateBodyAgainstHeader(default!, default!, out _)
             .ReturnsForAnyArgs(static call => BlockValidator.ValidateTxRootMatchesTxs(call.ArgAt<BlockHeader>(0), call.ArgAt<BlockBody>(1), out _));
+        blockValidator.ValidateBodyAgainstHeader(Arg.Any<BlockHeader>(), Arg.Any<BlockBody>(), ref Arg.Any<BlockBodyValidationCache>(), out Arg.Any<string?>())
+            .Returns(static call => BlockValidator.ValidateTxRootMatchesTxs(call.ArgAt<BlockHeader>(0), call.ArgAt<BlockBody>(1), out _));
 
         await using IContainer container = CreateMergeNode(builder => builder
                 .AddSingleton<IBlockTree>(blockTrees.NotSyncedTree)
@@ -579,6 +581,10 @@ public partial class BlockDownloaderTests
             BlockValidator.ValidateTxRootMatchesTxs(call.ArgAt<BlockHeader>(0), call.ArgAt<BlockBody>(1), out _)
             && BlockValidator.ValidateUnclesHashMatches(call.ArgAt<BlockHeader>(0), call.ArgAt<BlockBody>(1), out _)
             && BlockValidator.ValidateWithdrawalsHashMatches(call.ArgAt<BlockHeader>(0), call.ArgAt<BlockBody>(1), out _));
+        blockValidator.ValidateBodyAgainstHeader(Arg.Any<BlockHeader>(), Arg.Any<BlockBody>(), ref Arg.Any<BlockBodyValidationCache>(), out Arg.Any<string?>())
+            .Returns(static call => BlockValidator.ValidateTxRootMatchesTxs(call.ArgAt<BlockHeader>(0), call.ArgAt<BlockBody>(1), out _)
+                && BlockValidator.ValidateUnclesHashMatches(call.ArgAt<BlockHeader>(0), call.ArgAt<BlockBody>(1), out _)
+                && BlockValidator.ValidateWithdrawalsHashMatches(call.ArgAt<BlockHeader>(0), call.ArgAt<BlockBody>(1), out _));
         blockValidator.ValidateSuggestedBlock(default!, default!, out _, default).ReturnsForAnyArgs(true);
         bool merge = reply != WideVReply.NotMerge;
         TestSpecProvider specProvider = new(London.Instance) { TerminalTotalDifficulty = merge ? 0 : null };
@@ -900,6 +906,8 @@ public partial class BlockDownloaderTests
     {
         IBlockValidator blockValidator = Substitute.For<IBlockValidator>();
         blockValidator.ValidateBodyAgainstHeader(default!, default!, out _).ReturnsForAnyArgs(true);
+        blockValidator.ValidateBodyAgainstHeader(Arg.Any<BlockHeader>(), Arg.Any<BlockBody>(), ref Arg.Any<BlockBodyValidationCache>(), out Arg.Any<string?>())
+            .Returns(true);
         blockValidator.ValidateSuggestedBlock(default!, default!, out _, default).ReturnsForAnyArgs(true);
         IForwardHeaderProvider headerProvider = Substitute.For<IForwardHeaderProvider>();
         TestSpecProvider specProvider = new(London.Instance) { TerminalTotalDifficulty = 0 };

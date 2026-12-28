@@ -49,7 +49,7 @@ public class TransactionJsonTest : GeneralStateTestBase
             "{\"accessLists\": [[{\"address\": \"0x0001020304050607080900010203040506070809\", \"storageKeys\": [\"0x00\", \"0x01\"]}]]}";
 
         EthereumJsonSerializer serializer = new();
-        TransactionJson txJson = serializer.Deserialize<TransactionJson>(lists);
+        TransactionJson txJson = serializer.Deserialize<TransactionJson>(lists)!;
         txJson.SecretKey = TestItem.PrivateKeyA.KeyBytes;
         txJson.Value = new UInt256[1];
         txJson.GasLimit = new ulong[1];
@@ -57,8 +57,8 @@ public class TransactionJsonTest : GeneralStateTestBase
         Assert.That(txJson.AccessLists, Is.Not.Null);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(txJson.AccessLists[0][0].Address, Is.EqualTo(new Address("0x0001020304050607080900010203040506070809")));
-            Assert.That(txJson.AccessLists[0][0].StorageKeys[1][0], Is.EqualTo((byte)1));
+            Assert.That(txJson.AccessLists![0]![0].Address, Is.EqualTo(new Address("0x0001020304050607080900010203040506070809")));
+            Assert.That(txJson.AccessLists[0]![0].StorageKeys[1][0], Is.EqualTo((byte)1));
         }
 
         Nethermind.Core.Transaction tx = JsonToEthereumTest.Convert(new PostStateJson { Indexes = new IndexesJson() }, txJson);
@@ -72,7 +72,7 @@ public class TransactionJsonTest : GeneralStateTestBase
             """{"accessLists": [[]], "secretKey": "0x0000000000000000000000000000000000000000000000000000000000000001", "value": ["0x00"], "gasLimit": ["0x0186a0"], "data": ["0x"]}""";
 
         EthereumJsonSerializer serializer = new();
-        TransactionJson txJson = serializer.Deserialize<TransactionJson>(json);
+        TransactionJson txJson = serializer.Deserialize<TransactionJson>(json)!;
 
         Nethermind.Core.Transaction tx = JsonToEthereumTest.Convert(new PostStateJson { Indexes = new IndexesJson() }, txJson);
 

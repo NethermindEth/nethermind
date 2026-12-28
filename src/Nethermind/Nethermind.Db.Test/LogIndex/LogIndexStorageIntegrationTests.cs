@@ -1100,7 +1100,7 @@ namespace Nethermind.Db.Test.LogIndex
 
             await using ILogIndexStorage failLogIndexStorage = CreateLogIndexStorage(failOnBlock: midBlock, failOnCallN: failOnCallN);
 
-            Exception exception = await Assert.ThrowsAsync<Exception>(() => AddReceiptsAsync(failLogIndexStorage, batches, isBackwardsSync));
+            Exception exception = (await Assert.ThrowsAsync<Exception>(() => AddReceiptsAsync(failLogIndexStorage, batches, isBackwardsSync)))!;
             Assert.That(exception, Has.Message.EqualTo(SaveFailingLogIndexStorage.FailMessage));
 
             VerifyReceipts(
@@ -1120,7 +1120,7 @@ namespace Nethermind.Db.Test.LogIndex
 
             await using (ILogIndexStorage failLogIndexStorage = CreateLogIndexStorage(failOnBlock: midBlock, failOnCallN: failOnCallN))
             {
-                Exception exception = await Assert.ThrowsAsync<Exception>(() => AddReceiptsAsync(failLogIndexStorage, batches, isBackwardsSync));
+                Exception exception = (await Assert.ThrowsAsync<Exception>(() => AddReceiptsAsync(failLogIndexStorage, batches, isBackwardsSync)))!;
                 Assert.That(exception, Has.Message.EqualTo(SaveFailingLogIndexStorage.FailMessage));
             }
 
@@ -1187,7 +1187,7 @@ namespace Nethermind.Db.Test.LogIndex
             string oldAlgo = testData.Compression ?? CompressionAlgorithm.Best.Key;
             string newAlgo = CompressionAlgorithm.Supported.First(c => c.Key != oldAlgo).Key;
 
-            NotSupportedException exception = Assert.Throws<NotSupportedException>(() => CreateLogIndexStorage(compressionAlgo: newAlgo));
+            NotSupportedException exception = Assert.Throws<NotSupportedException>(() => CreateLogIndexStorage(compressionAlgo: newAlgo))!;
             Assert.That(exception, Has.Message.Contain(oldAlgo).And.Message.Contain(newAlgo));
         }
 
@@ -1300,7 +1300,7 @@ namespace Nethermind.Db.Test.LogIndex
             dbFactory.CreateColumnsDb<LogIndexColumns>(Arg.Do<DbSettings>(s => rootSettings = s)).Returns(legacy, replacement);
             dbFactory.GetFullDbPath(Arg.Any<DbSettings>()).Returns(c => $"/data/{c.Arg<DbSettings>().DbName}/{c.Arg<DbSettings>().DbPath}");
 
-            LogIndexStateException exception = Assert.Throws<LogIndexStateException>(() => CreateLogIndexStorage(dbFactory: dbFactory));
+            LogIndexStateException exception = Assert.Throws<LogIndexStateException>(() => CreateLogIndexStorage(dbFactory: dbFactory))!;
             replacement.Received(1).Dispose();
             using (Assert.EnterMultipleScope())
             {
@@ -1397,10 +1397,10 @@ namespace Nethermind.Db.Test.LogIndex
             {
                 IEnumerable<int> expectedBlocks = blocks;
 
-                if (excludedAddresses != null && excludedAddresses.TryGetValue(address, out HashSet<int> addressExcludedBlocks))
+                if (excludedAddresses != null && excludedAddresses.TryGetValue(address, out HashSet<int>? addressExcludedBlocks))
                     expectedBlocks = expectedBlocks.Except(addressExcludedBlocks);
 
-                if (addedAddresses != null && addedAddresses.TryGetValue(address, out HashSet<int> addressAddedBlocks))
+                if (addedAddresses != null && addedAddresses.TryGetValue(address, out HashSet<int>? addressAddedBlocks))
                     expectedBlocks = expectedBlocks.Concat(addressAddedBlocks);
 
                 expectedBlocks = expectedBlocks.Order();
@@ -1429,10 +1429,10 @@ namespace Nethermind.Db.Test.LogIndex
                 {
                     IEnumerable<int> expectedBlocks = blocks;
 
-                    if (excludedTopics != null && excludedTopics[idx].TryGetValue(topic, out HashSet<int> topicExcludedBlocks))
+                    if (excludedTopics != null && excludedTopics[idx].TryGetValue(topic, out HashSet<int>? topicExcludedBlocks))
                         expectedBlocks = expectedBlocks.Except(topicExcludedBlocks);
 
-                    if (addedTopics != null && addedTopics[idx].TryGetValue(topic, out HashSet<int> topicAddedBlocks))
+                    if (addedTopics != null && addedTopics[idx].TryGetValue(topic, out HashSet<int>? topicAddedBlocks))
                         expectedBlocks = expectedBlocks.Concat(topicAddedBlocks);
 
                     expectedBlocks = expectedBlocks.Order();

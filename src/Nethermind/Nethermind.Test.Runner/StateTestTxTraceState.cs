@@ -7,6 +7,6 @@ namespace Nethermind.Test.Runner
 {
     public class StateTestTxTraceState
     {
-        public Hash256 StateRoot { get; set; }
+        public Hash256? StateRoot { get; set; }
     }
 }

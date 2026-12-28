@@ -4,13 +4,11 @@
 using Autofac;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Config;
-using Nethermind.Core;
 using Nethermind.Logging;
 using Nethermind.Network;
 using Nethermind.Network.Config;
 using Nethermind.Network.Discovery;
 using Nethermind.Network.Discovery.Discv4;
-using Nethermind.Network.Discovery.Discv4.Kademlia;
 
 namespace Nethermind.Xdc.Discovery;
 
@@ -22,8 +20,10 @@ public class XdcDiscoveryApp(
     IDiscoveryConfig discoveryConfig,
     IIPResolver ipResolver,
     ILogManager logManager,
-    NetworkListenerState listenerState)
+    NetworkListenerState listenerState,
+    PeerAddressPolicy addressPolicy)
     : DiscoveryApp(
+        addressPolicy,
         rootScope,
         enode,
         networkConfig,
@@ -39,7 +39,24 @@ public class XdcDiscoveryApp(
                 .WithAttributeFiltering();
 
             // XDC does not implement the ENR request/response messages, so remote ENR refresh is disabled.
-            builder.AddSingleton<IKademliaAdapter, XdcKademliaAdapter>();
+            RegisterKademliaAdapter<XdcKademliaAdapter>(builder);
         })
 {
+    /// <summary>
+    /// Creates discovery services using the address policy registered in <paramref name="rootScope"/>,
+    /// or the policy shared for <paramref name="ipResolver"/> when none is registered.
+    /// </summary>
+    public XdcDiscoveryApp(
+        ILifetimeScope rootScope,
+        IEnode enode,
+        IProcessExitSource processExitSource,
+        INetworkConfig networkConfig,
+        IDiscoveryConfig discoveryConfig,
+        IIPResolver ipResolver,
+        ILogManager logManager,
+        NetworkListenerState listenerState)
+        : this(rootScope, enode, processExitSource, networkConfig, discoveryConfig, ipResolver, logManager, listenerState,
+            rootScope.ResolveOptional<PeerAddressPolicy>() ?? PeerAddressPolicy.GetShared(ipResolver, logManager))
+    {
+    }
 }

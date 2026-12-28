@@ -11,13 +11,16 @@ using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.Diagnostics;
 using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;
+using Nethermind.BeaconChain.P2P.SyncCommittee;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
+using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
+using Nethermind.BeaconChain.Types;
 using Nethermind.BeaconChain.ValidatorApi;
 using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
 using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
@@ -79,7 +82,7 @@ public class BeaconChainModule : Module
                 BeaconChainSpec spec = chainConfig.NetworkConfigFile is not null
                     ? BeaconChainSpec.ForNetworkConfig(networkConfig.Value, specProvider, chainConfig.GloasForkVersion, blobScheduleTimestamps)
                     : BeaconChainSpec.ForExecution(specProvider, chainConfig.GloasForkVersion, blobScheduleTimestamps);
-                spec = spec with { SignatureVerifier = signatureVerifier };
+                spec = spec with { SignatureVerifier = signatureVerifier, EnforceEip8560 = chainConfig.EnforceEip8560 };
                 ValidatePreset(spec);
                 return spec;
             })
@@ -101,11 +104,32 @@ public class BeaconChainModule : Module
             .AddSingleton<BeaconP2P>()
             .Bind<IBeaconP2P, BeaconP2P>()
             .AddSingleton<BeaconDiscovery>()
+            .AddSingleton<GossipSeen>()
+            .Bind<IGossipSeen, GossipSeen>()
+            .AddSingleton<GossipRules>()
+            .AddSingleton<BeaconBlockGossipHandler>()
+            .Bind<IGossipMessageHandler<ForkedSignedBeaconBlock.OfFulu>, BeaconBlockGossipHandler>()
+            .Bind<IGossipMessageHandler<ForkedSignedBeaconBlock.OfGloas>, BeaconBlockGossipHandler>()
+            .AddSingleton<AggregateGossipHandler>()
+            .Bind<IGossipMessageHandler<SignedAggregateAndProof>, AggregateGossipHandler>()
+            .Bind<IGossipMessageHandler<SignedAggregateAndProofGloas>, AggregateGossipHandler>()
+            .AddSingleton<AttesterSlashingGossipHandler>()
+            .Bind<IGossipMessageHandler<AttesterSlashing>, AttesterSlashingGossipHandler>()
+            .Bind<IGossipMessageHandler<AttesterSlashingGloas>, AttesterSlashingGossipHandler>()
+            .AddSingleton<ExecutionPayloadEnvelopeGossipHandler>()
+            .Bind<IGossipMessageHandler<SignedExecutionPayloadEnvelope>, ExecutionPayloadEnvelopeGossipHandler>()
+            .AddSingleton<PayloadAttestationGossipHandler>()
+            .Bind<IGossipMessageHandler<PayloadAttestationMessage>, PayloadAttestationGossipHandler>()
+            .AddSingleton<AttestationGossipHandler>()
+            .Bind<IGossipMessageHandler<GossipAttestation>, AttestationGossipHandler>()
             .AddSingleton<GossipRouter>()
             .Bind<IGossipRouter, GossipRouter>()
             .AddSingleton<AttestationPool>()
             .AddSingleton<SingleAttestationValidator>()
             .AddSingleton<AttestationSubnets>()
+            .AddSingleton<SyncCommitteePool>()
+            .AddSingleton<SyncCommitteeValidator>()
+            .AddSingleton<SyncCommitteeSubnets>()
             .AddSingleton<GossipMessageValidator>()
             .AddSingleton<ColumnGossipRouter>()
             .AddSingleton<BeaconPeerManager>()
@@ -113,6 +137,7 @@ public class BeaconChainModule : Module
             .AddSingleton<RangeSync>()
             .AddSingleton<ColumnBackfill>()
             .AddSingleton<BeaconSyncOrchestrator>()
+            .Bind<IGossipConsumer, BeaconSyncOrchestrator>()
             .AddSingleton<ForkChoiceSnapshotHolder>()
             .AddSingleton<ProposerLookaheadHolder>()
             .AddSingleton<ValidatorApiHead>()
@@ -125,6 +150,7 @@ public class BeaconChainModule : Module
             .AddSingleton<Attester>()
             .AddSingleton<Aggregator>()
             .AddSingleton<AttesterDutyRunner>()
+            .AddSingleton<SyncCommitteeDutyRunner>()
             .AddStep(typeof(StartValidatorClient))
             .AddSingleton<FailedBlockRoots>()
             .AddSingleton<IBlockImporterFactory, BlockImporterFactory>()

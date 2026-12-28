@@ -41,6 +41,10 @@ using NUnit.Framework;
 using GetReceiptsMessage66 = Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages.GetReceiptsMessage;
 using StatusMessage68 = Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages.StatusMessage;
 
+using Nethermind.Blockchain.Synchronization;
+using HeadersRequest = Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages.GetBlockHeadersMessage;
+using HeadersResponse = Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages.BlockHeadersMessage;
+
 namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V69;
 
 public class Eth69ProtocolHandlerTests
@@ -106,7 +110,7 @@ public class Eth69ProtocolHandlerTests
             .ForEach(c => (c.GetArguments()[0] as P2PMessage)?.Dispose());
 
         _handler.Dispose();
-        _session.Dispose();
+        _session!.Dispose();
         _syncManager.Dispose();
         _nodeStatsManager.Dispose();
     }
@@ -188,7 +192,7 @@ public class Eth69ProtocolHandlerTests
         using GetReceiptsMessage66 request = new(1111, new(hashes.ToPooledList()));
         HandleZeroMessage(request, Eth63MessageCode.GetReceipts);
 
-        using ReceiptsMessage69 decoded = new(1111, new(blocks[..(lastBlockUnknown ? 2 : 3)].ToPooledList()));
+        using ReceiptsMessage69 decoded = new(1111, new(blocks[..(lastBlockUnknown ? 2 : 3)].ToPooledList<TxReceipt[]?>()));
         using (Assert.EnterMultipleScope())
         {
             Assert.That(response, Is.EqualTo(Serialize(serializer, decoded)));
@@ -226,7 +230,7 @@ public class Eth69ProtocolHandlerTests
         using GetReceiptsMessage66 request = new(1111, new(hashes.ToPooledList()));
         HandleZeroMessage(request, Eth63MessageCode.GetReceipts);
 
-        using ReceiptsMessage69 decoded = new(1111, new(blocks[..servedCount].ToPooledList()));
+        using ReceiptsMessage69 decoded = new(1111, new(blocks[..servedCount].ToPooledList<TxReceipt[]?>()));
         byte[] expected = new byte[serializer.GetLength(decoded)];
         serializer.Serialize(expected, decoded);
         using (Assert.EnterMultipleScope())
@@ -311,7 +315,7 @@ public class Eth69ProtocolHandlerTests
         _session.When(s => s.DeliverMessage(Arg.Any<GetReceiptsMessage66>())).Do(call => request = (GetReceiptsMessage66)call[0]);
 
         HandleIncomingStatusMessage();
-        Task<IOwnedReadOnlyList<TxReceipt[]>> getReceiptsTask = _handler.GetReceipts(
+        Task<IOwnedReadOnlyList<TxReceipt[]?>> getReceiptsTask = _handler.GetReceipts(
             Enumerable.Repeat(Keccak.Zero, count).ToArray(), CancellationToken.None
         );
 
@@ -320,10 +324,10 @@ public class Eth69ProtocolHandlerTests
         TxReceipt[][] receipts = Enumerable.Repeat(
             Enumerable.Repeat(Build.A.Receipt.WithAllFieldsFilled.TestObject, 10).ToArray(), requested
         ).ToArray();
-        using ReceiptsMessage69 msg = new(request.RequestId, new(receipts.ToPooledList()));
+        using ReceiptsMessage69 msg = new(request.RequestId, new(receipts.ToPooledList<TxReceipt[]?>()));
         HandleZeroMessage(msg, Eth63MessageCode.Receipts);
 
-        IOwnedReadOnlyList<TxReceipt[]>? response = await getReceiptsTask;
+        IOwnedReadOnlyList<TxReceipt[]?>? response = await getReceiptsTask;
 
         Assert.That(response.Count, Is.EqualTo(requested));
     }
@@ -335,7 +339,7 @@ public class Eth69ProtocolHandlerTests
         Func<long> requestId = CaptureSentReceiptsRequestId();
 
         HandleIncomingStatusMessage();
-        Task<IOwnedReadOnlyList<TxReceipt[]>> getReceiptsTask = _handler.GetReceipts([Keccak.Zero], new[] { count }, CancellationToken.None);
+        Task<IOwnedReadOnlyList<TxReceipt[]?>> getReceiptsTask = _handler.GetReceipts([Keccak.Zero], new[] { count }, CancellationToken.None);
 
         if (exceedsCount)
         {
@@ -344,10 +348,10 @@ public class Eth69ProtocolHandlerTests
         }
 
         TxReceipt[] blockReceipts = Enumerable.Repeat(Build.A.Receipt.WithAllFieldsFilled.TestObject, count).ToArray();
-        using ReceiptsMessage69 msg = new(requestId(), new(new[] { blockReceipts }.ToPooledList()));
+        using ReceiptsMessage69 msg = new(requestId(), new(new[] { blockReceipts }.ToPooledList<TxReceipt[]?>()));
         HandleZeroMessage(msg, Eth69MessageCode.Receipts);
 
-        using IOwnedReadOnlyList<TxReceipt[]> response = await getReceiptsTask;
+        using IOwnedReadOnlyList<TxReceipt[]?> response = await getReceiptsTask;
         Assert.That(response[0], Has.Length.EqualTo(count));
     }
 
@@ -360,7 +364,7 @@ public class Eth69ProtocolHandlerTests
         using CancellationTokenSource cancellation = new();
 
         HandleIncomingStatusMessage();
-        Task<IOwnedReadOnlyList<TxReceipt[]>> getReceiptsTask = _handler.GetReceipts([Keccak.Zero], expectedCounts, cancellation.Token);
+        Task<IOwnedReadOnlyList<TxReceipt[]?>> getReceiptsTask = _handler.GetReceipts([Keccak.Zero], expectedCounts, cancellation.Token);
         cancellation.Cancel();
         Assert.That(async () => await getReceiptsTask, Throws.InstanceOf<OperationCanceledException>());
 
@@ -441,7 +445,7 @@ public class Eth69ProtocolHandlerTests
     [Test]
     public void Should_throw_when_receiving_unrequested_receipts()
     {
-        using ReceiptsMessage msg66 = new(1111, new(ArrayPoolList<TxReceipt[]>.Empty()));
+        using ReceiptsMessage msg66 = new(1111, new(ArrayPoolList<TxReceipt[]?>.Empty()));
 
         HandleIncomingStatusMessage();
         Action action = () => HandleZeroMessage(msg66, Eth66MessageCode.Receipts);
@@ -477,12 +481,12 @@ public class Eth69ProtocolHandlerTests
     }
 
     [Test]
-    public void Should_handle_BlockRangeUpdate()
+    public void Should_handle_BlockRangeUpdate([Values(2UL, 1_000_000_000UL)] ulong latest)
     {
         using BlockRangeUpdateMessage msg = new()
         {
             EarliestBlock = 1,
-            LatestBlock = 2,
+            LatestBlock = latest,
             LatestBlockHash = Keccak.Compute("2")
         };
 
@@ -493,6 +497,37 @@ public class Eth69ProtocolHandlerTests
         {
             Assert.That(_handler.HeadNumber, Is.EqualTo(msg.LatestBlock));
             Assert.That(_handler.HeadHash, Is.EqualTo(msg.LatestBlockHash));
+        }
+    }
+
+    [Test]
+    public void Conditional_head_update_preserves_a_new_announcement([Values] bool sameHeight)
+    {
+        HandleIncomingStatusMessage();
+        _handler.SetHead(TestItem.KeccakA, 100);
+        Hash256 expectedHash = _handler.HeadHash!;
+        ulong expectedNumber = _handler.HeadNumber;
+        using BlockRangeUpdateMessage announcement = new()
+        {
+            EarliestBlock = 0,
+            LatestBlock = sameHeight ? 100UL : 200UL,
+            LatestBlockHash = TestItem.KeccakB
+        };
+
+        HandleZeroMessage(announcement, Eth69MessageCode.BlockRangeUpdate);
+        bool replaced = _handler.TrySetHead(expectedHash, expectedNumber, expectedHash, 50);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(replaced, Is.False);
+            Assert.That(_handler.HeadHash, Is.EqualTo(announcement.LatestBlockHash));
+            Assert.That(_handler.HeadNumber, Is.EqualTo(announcement.LatestBlock));
+        }
+        Assert.That(_handler.TrySetHead(announcement.LatestBlockHash, announcement.LatestBlock, TestItem.KeccakC, 300), Is.True);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_handler.HeadHash, Is.EqualTo(TestItem.KeccakC));
+            Assert.That(_handler.HeadNumber, Is.EqualTo(300UL));
         }
     }
 
@@ -577,5 +612,141 @@ public class Eth69ProtocolHandlerTests
 
         Assert.That(response, Is.Not.Null);
         return response!.EthMessage.TxReceipts;
+    }
+
+    [Test]
+    public void Status_and_updates_preserve_the_history_boundary()
+    {
+        using RangeContext context = new();
+        context.Status(50, context.InitialHead);
+        Assert.That(((ISyncPeer)context.Handler).EarliestBlockNumber, Is.EqualTo(50));
+        context.Deliver(new BlockRangeUpdateMessage { EarliestBlock = 70, LatestBlock = 101, LatestBlockHash = TestItem.KeccakA });
+        Assert.That(((ISyncPeer)context.Handler).EarliestBlockNumber, Is.EqualTo(70));
+    }
+
+    [Test, CancelAfter(30_000)]
+    public async Task Distant_range_preserves_the_raw_claim_after_a_matching_head_response(
+        [Values(101UL, 10_000UL, ulong.MaxValue - 1)] ulong announcedNumber, [Values] bool initialStatus, CancellationToken cancellationToken)
+    {
+        using RangeContext context = new();
+        BlockHeader announced = Build.A.BlockHeader.WithNumber(announcedNumber).TestObject;
+        if (initialStatus) context.Status(0, announced);
+        else
+        {
+            context.Status(0, context.InitialHead);
+            await context.AnswerHead(context.InitialHead, cancellationToken);
+            context.Deliver(new BlockRangeUpdateMessage { EarliestBlock = 0, LatestBlock = announcedNumber, LatestBlockHash = announced.Hash! });
+        }
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(context.Handler.HeadNumber, Is.EqualTo(announcedNumber));
+            Assert.That(context.Handler.HeadHash, Is.EqualTo(announced.Hash));
+        }
+
+        await context.AnswerHead(announced, cancellationToken);
+
+        Assert.That(context.Handler.HeadNumber, Is.EqualTo(announcedNumber));
+        context.Session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
+    }
+
+    [Test, CancelAfter(30_000)]
+    public async Task Incorrect_head_response_cannot_change_the_raw_distant_claim(CancellationToken cancellationToken)
+    {
+        using RangeContext context = new();
+        context.Status(0, context.InitialHead);
+        await context.AnswerHead(context.InitialHead, cancellationToken);
+        BlockHeader announced = Build.A.BlockHeader.WithNumber(10_000).TestObject;
+        context.Deliver(new BlockRangeUpdateMessage { EarliestBlock = 0, LatestBlock = 10_000, LatestBlockHash = announced.Hash! });
+        BlockHeader reply = Build.A.BlockHeader.WithNumber(10_001).TestObject;
+
+        await context.AnswerHead(announced, cancellationToken, reply);
+
+        Assert.That(context.Handler.HeadNumber, Is.EqualTo(10_000));
+        context.Session.Received(1).InitiateDisconnect(DisconnectReason.UnexpectedHeaderHash, Arg.Any<string>());
+    }
+
+    [Test, CancelAfter(30_000)]
+    public async Task Header_batch_preserves_the_requested_direction([Values] bool reverse, CancellationToken cancellationToken)
+    {
+        using RangeContext context = new();
+        context.Status(0, context.InitialHead);
+        await context.AnswerHeaders(reverse, cancellationToken);
+    }
+
+    private sealed class RangeContext : IDisposable
+    {
+        private readonly IMessageSerializationService _serializer;
+        private readonly List<P2PMessage> _sent = [];
+        public ISession Session { get; } = Substitute.For<ISession>();
+        public Eth69ProtocolHandler Handler { get; }
+        public BlockHeader InitialHead { get; } = Build.A.BlockHeader.WithNumber(100).TestObject;
+
+        public RangeContext()
+        {
+            Session.Node.Returns(new Node(TestItem.PublicKeyA, "127.0.0.1", 30303));
+            Session.When(session => session.DeliverMessage(Arg.Any<P2PMessage>())).Do(call => _sent.Add(call.Arg<P2PMessage>()));
+            ISyncServer server = Substitute.For<ISyncServer>();
+            server.Genesis.Returns(Build.A.Block.Genesis.TestObject.Header);
+            server.Head.Returns(InitialHead);
+            IChainHeadSpecProvider specs = Substitute.For<IChainHeadSpecProvider>();
+            _serializer = Build.A.SerializationService().WithEth69(specs).TestObject;
+            Handler = new(Session, _serializer, Substitute.For<INodeStatsManager>(), server, RunImmediatelyScheduler.Instance,
+                Substitute.For<ITxPool>(), Substitute.For<IGossipPolicy>(), new ForkInfo(specs, server), LimboLogs.Instance,
+                Substitute.For<ITxPoolConfig>(), specs);
+            Handler.Init();
+        }
+
+        public void Status(ulong earliest, BlockHeader head) => Deliver(new StatusMessage69
+        {
+            ProtocolVersion = 69,
+            GenesisHash = Build.A.Block.Genesis.TestObject.Hash!,
+            EarliestBlock = earliest,
+            LatestBlock = head.Number,
+            LatestBlockHash = head.Hash!
+        });
+
+        public void Deliver<T>(T message) where T : P2PMessage
+        {
+            using (message)
+            using (DisposableByteBuffer packet = _serializer.ZeroSerialize(message).AsDisposable())
+            {
+                packet.ReadByte();
+                Handler.HandleMessage(new NettyBufferPacket(packet) { PacketType = (byte)message.PacketType });
+            }
+        }
+
+        public async Task AnswerHead(BlockHeader header, CancellationToken cancellationToken, BlockHeader? reply = null)
+        {
+            Task<BlockHeader?> response = ((ISyncPeer)Handler).GetHeadBlockHeader(header.Hash, cancellationToken);
+            HeadersRequest request = (HeadersRequest)_sent[^1];
+            Deliver(new HeadersResponse(request.RequestId, new(new ArrayPoolList<BlockHeader>([reply ?? header]))));
+            BlockHeader? returned = await response;
+            if (reply is null) Assert.That(returned!.Hash, Is.EqualTo(header.Hash));
+        }
+
+        public async Task AnswerHeaders(bool reverse, CancellationToken cancellationToken)
+        {
+            Task<IOwnedReadOnlyList<BlockHeader>?> response = ((ISyncPeer)Handler).GetBlockHeaders(InitialHead.Hash!, 65, 0, reverse, cancellationToken);
+            Assert.That(_sent[^1], Is.InstanceOf<HeadersRequest>());
+            HeadersRequest request = (HeadersRequest)_sent[^1];
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(request.EthMessage.StartBlockHash, Is.EqualTo(InitialHead.Hash));
+                Assert.That(request.EthMessage.MaxHeaders, Is.EqualTo(65));
+                Assert.That(request.EthMessage.Skip, Is.Zero);
+                Assert.That(request.EthMessage.Reverse, Is.EqualTo(reverse ? 1 : 0));
+            }
+            Deliver(new HeadersResponse(request.RequestId, new(new ArrayPoolList<BlockHeader>([InitialHead]))));
+            using IOwnedReadOnlyList<BlockHeader>? returned = await response;
+            Assert.That(returned, Is.Not.Null);
+            Assert.That(returned![0].Hash, Is.EqualTo(InitialHead.Hash));
+        }
+
+        public void Dispose()
+        {
+            Handler.Dispose();
+            foreach (P2PMessage message in _sent) message.Dispose();
+            Session.Dispose();
+        }
     }
 }

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -94,11 +95,7 @@ public class ReceiptSyncFeedTests
     }
 
     [TearDown]
-    public void TearDown()
-    {
-        _feed.Dispose();
-        _syncPeerPool.DisposeAsync();
-    }
+    public void TearDown() => _syncPeerPool.DisposeAsync();
 
     [Test]
     public async Task ShouldRecoverOnInsertFailure()
@@ -187,6 +184,24 @@ public class ReceiptSyncFeedTests
                 _pivotBlock.Number - 3,
                 // Skipped
                 _pivotBlock.Number - 5]));
+    }
+
+    [Test]
+    public async Task Dispatch_passes_the_transaction_counts_of_stored_bodies()
+    {
+        _feed.InitializeFeed();
+        _syncPeerPool.EstimateRequestLimit(RequestType.Receipts, Arg.Any<IPeerAllocationStrategy>(), AllocationContexts.Receipts, default)
+            .Returns(Task.FromResult<int?>(3));
+        using ReceiptsSyncBatch request = (await _feed.PrepareRequest())!;
+        ISyncPeer peer = Substitute.For<ISyncPeer>();
+        int[] expected = request.Infos.OfType<BlockInfo>()
+            .Select(info => _syncingFromBlockTree.FindBlock(info.BlockHash, BlockTreeLookupOptions.None)!.Transactions.Length)
+            .ToArray();
+
+        await new ReceiptsSyncDispatcher(LimboLogs.Instance).Dispatch(new PeerInfo(peer), request, default);
+
+        await peer.Received(1).GetReceipts(Arg.Any<IReadOnlyList<Hash256>>(),
+            Arg.Is<ReadOnlyMemory<int>>(counts => counts.ToArray().SequenceEqual(expected)), default);
     }
 
     [Test]

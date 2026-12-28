@@ -15,6 +15,11 @@ public sealed class PongMsg : DiscoveryMsg
     /// </summary>
     public ulong? EnrSequence { get; }
 
+    /// <summary>
+    /// The IP address the sender sent this pong to, as read from the <c>to</c> endpoint of the packet.
+    /// </summary>
+    public IPAddress? RecipientAddress { get; init; }
+
     public PongMsg(IPEndPoint farAddress, long expirationTime, ValueHash256 pingMdc)
         : this(farAddress, expirationTime, pingMdc, null)
     {

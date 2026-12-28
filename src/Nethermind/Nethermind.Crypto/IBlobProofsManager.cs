@@ -8,6 +8,12 @@ namespace Nethermind.Crypto;
 
 public interface IBlobProofsManager : IBlobProofsBuilder, IBlobProofsVerifier
 {
+    bool ValidateProofs(ShardBlobNetworkWrapper wrapper, out bool unavailable)
+    {
+        unavailable = false;
+        return ValidateProofs(wrapper);
+    }
+
     static IBlobProofsManager For
         (ProofVersion version) => version switch
         {

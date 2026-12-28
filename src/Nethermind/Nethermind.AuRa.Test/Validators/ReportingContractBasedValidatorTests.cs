@@ -16,7 +16,6 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Int256;
 using Nethermind.JsonRpc.Modules.Eth.GasPrice;
 using Nethermind.Logging;
-using Nethermind.Evm.State;
 using Nethermind.TxPool;
 using NSubstitute;
 using NUnit.Framework;
@@ -177,7 +176,7 @@ namespace Nethermind.AuRa.Test.Validators
             public IReportingValidatorContract ReportingValidatorContract { get; }
             public ContractBasedValidator ContractBasedValidator { get; }
 
-            public TestContext(bool forSealing, ReportingContractBasedValidator.Cache cache = null, Address[] initialValidators = null)
+            public TestContext(bool forSealing, ReportingContractBasedValidator.Cache? cache = null, Address[]? initialValidators = null)
             {
                 BlockHeader parentHeader = Build.A.BlockHeader.TestObject;
                 IValidatorContract validatorContract = Substitute.For<IValidatorContract>();
@@ -204,8 +203,6 @@ namespace Nethermind.AuRa.Test.Validators
 
                 TxSender = Substitute.For<ITxSender>();
                 ITxPool txPool = Substitute.For<ITxPool>();
-                IWorldState stateProvider = Substitute.For<IWorldState>();
-                stateProvider.GetNonce(ReportingValidatorContract.NodeAddress).Returns(1UL);
 
                 Validator = new ReportingContractBasedValidator(
                     ContractBasedValidator,
@@ -214,7 +211,6 @@ namespace Nethermind.AuRa.Test.Validators
                     TxSender,
                     txPool,
                     new BlocksConfig(),
-                    stateProvider,
                     cache ?? new ReportingContractBasedValidator.Cache(),
                     Substitute.For<IGasPriceOracle>(),
                     LimboLogs.Instance);
