@@ -3,6 +3,7 @@
 
 using System;
 using System.IO;
+using System.Reflection;
 using Autofac;
 using Nethermind.Api;
 using Nethermind.Blockchain;
@@ -90,7 +91,9 @@ public class RpcModules(IJsonRpcConfig jsonRpcConfig) : Module
                 .AddScoped<ISubscribeRpcModule, SubscribeRpcModule>()
                 .AddSingleton<IReceiptMonitor, ReceiptCanonicalityMonitor>()
                 .AddSingleton<ISubscriptionFactory, SubscriptionFactory>()
-                .AddSingleton<ISubscriptionManager, SubscriptionManager>()
+                .AddSingleton<SubscriptionManager>()
+                .Bind<ISubscriptionManager, SubscriptionManager>()
+                .Bind<ISubscriptionRegistration, SubscriptionManager>()
 
             // Admin
             .RegisterBoundedJsonRpcModule<IAdminRpcModule, AutoRpcModuleFactory<IAdminRpcModule>>(2, jsonRpcConfig.Timeout)
@@ -138,7 +141,10 @@ public class RpcModules(IJsonRpcConfig jsonRpcConfig) : Module
             .RegisterBoundedJsonRpcModule<IDebugRpcModule, DebugModuleFactory>(jsonRpcConfig.GetDebugModuleConcurrentInstances(), jsonRpcConfig.Timeout)
                 .AddScoped<GethStyleTracer.BlockProcessingComponents>()
                 .AddScoped<IDebugBridge, DebugBridge>()
-                .AddScoped<IDebugRpcModule, DebugRpcModule>()
+                .AddAdvance<DebugRpcModule>(registration => registration
+                    .FindConstructorsWith(type => type.GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic))
+                    .InstancePerLifetimeScope())
+                .BindScoped<IDebugRpcModule, DebugRpcModule>()
                 .AddScoped<IGethStyleTracer, GethStyleTracer>()
 
             ;

@@ -1545,7 +1545,6 @@ public class DebugModuleTests
         SubscriptionManager manager = new(new SubscriptionFactory(), new JsonRpcConfig(), LimboLogs.Instance);
         IJsonRpcConfig config = Substitute.For<IJsonRpcConfig>();
         config.Timeout.Returns(1);
-        DebugRpcModule module = CreateTraceChainModule(manager, config);
         IJsonRpcDuplexClient client = Substitute.For<IJsonRpcDuplexClient>();
         client.Id.Returns("trace-chain-client");
         JsonRpcContext context = new(RpcEndpoint.Ws, client);
@@ -1557,13 +1556,13 @@ public class DebugModuleTests
             return Task.FromResult(0);
         });
         List<ulong> replayed = [];
-        module.TraceChainReplay = (block, _, _, _) =>
+        DebugRpcModule module = CreateTraceChainModule(manager, config, replay: (block, _, _, _) =>
         {
             replayed.Add(block.Number);
             return tracerError && block.Number == 1
                 ? [new TraceChainTransaction(block.Transactions[0].Hash!, null, "tracer failed"), null]
                 : ChainTraces(block);
-        };
+        });
 
         using PendingTraceChainResponse response = RpcTest.WithContext(context, () => (PendingTraceChainResponse)((IDebugSubscriptionRpcModule)module)
             .debug_subscribe("traceChain", useTags ? BlockParameter.Earliest : new BlockParameter(0UL), useTags ? BlockParameter.Latest : new BlockParameter(4UL)));
@@ -1624,21 +1623,20 @@ public class DebugModuleTests
             JsTracerMaxJsonParseLength = 200,
             EnableInlineJsTracers = false
         };
-        DebugRpcModule module = CreateTraceChainModule(config: config);
         SetUpTraceChain();
         IJsonRpcDuplexClient client = Substitute.For<IJsonRpcDuplexClient>();
         client.Id.Returns("policy-client");
         JsonRpcContext context = new(RpcEndpoint.Ws, client);
         GethTraceOptions effective = GethTraceOptions.Default;
         int replayed = 0;
-        module.TraceChainReplay = (block, _, options, _) =>
+        DebugRpcModule module = CreateTraceChainModule(config: config, replay: (block, _, options, _) =>
         {
             replayed++;
             effective = options;
             options.NativeTraceDataBudget?.Add(config.MaxBufferedTraceLogSize);
             options.JavaScriptResultBudget?.Add(config.MaxBufferedTraceLogSize);
             return ChainTraces(block);
-        };
+        });
         using PendingTraceChainResponse response = RpcTest.WithContext(context, () => (PendingTraceChainResponse)((IDebugSubscriptionRpcModule)module)
             .debug_subscribe("traceChain", new BlockParameter(0UL), new BlockParameter(4UL), new TraceChainOptions { Tracer = tracer, Limit = 2 }));
         RpcTest.ConfigureTraceChainRental(response.Subscription, module);
@@ -1702,8 +1700,7 @@ public class DebugModuleTests
         IRpcModuleFactory<IDebugRpcModule> factory = Substitute.For<IRpcModuleFactory<IDebugRpcModule>>();
         factory.Create().Returns(_ =>
         {
-            DebugRpcModule module = CreateTraceChainModule(manager);
-            module.TraceChainReplay = (block, _, _, token) =>
+            DebugRpcModule module = CreateTraceChainModule(manager, replay: (block, _, _, token) =>
             {
                 if (finish == "callback") registration = token.Register(() =>
                 {
@@ -1719,7 +1716,7 @@ public class DebugModuleTests
                 }
                 return block.Transactions.Select(tx => (TraceChainTransaction?)new TraceChainTransaction(
                     tx.Hash!, new GethLikeTxTrace(traceResource) { TxHash = tx.Hash }, null)).ToArray();
-            };
+            });
             return module;
         });
         ObservedExclusivePool pool = new(new BoundedModulePool<IDebugRpcModule>(factory, 1, 10_000));
@@ -1825,16 +1822,15 @@ public class DebugModuleTests
     public async Task TraceChain_disconnect_releases_queued_and_active_notification_results()
     {
         SubscriptionManager manager = new(new SubscriptionFactory(), new JsonRpcConfig(), LimboLogs.Instance);
-        DebugRpcModule module = CreateTraceChainModule(manager);
         SetUpTraceChain();
         IDisposable firstResource = Substitute.For<IDisposable>();
         IDisposable secondResource = Substitute.For<IDisposable>();
         int replayed = 0;
-        module.TraceChainReplay = (block, _, _, _) =>
+        DebugRpcModule module = CreateTraceChainModule(manager, replay: (block, _, _, _) =>
         {
             IDisposable resource = Interlocked.Increment(ref replayed) == 1 ? firstResource : secondResource;
             return [new TraceChainTransaction(block.Transactions[0].Hash!, new GethLikeTxTrace(resource), null)];
-        };
+        });
         using DisconnectMessageStream stream = new();
         using QueuedNotificationClient client = new(stream);
         JsonRpcContext context = new(RpcEndpoint.Ws, client);
@@ -1902,14 +1898,13 @@ public class DebugModuleTests
     public async Task TraceChain_completed_block_callbacks_are_unlinked_before_module_reuse()
     {
         SetUpTraceChain();
-        DebugRpcModule module = CreateTraceChainModule();
         int oldBlockCallbacks = 0;
         int currentBlockCallbacks = 0;
         CancellationToken oldBlockToken = default;
         CancellationToken currentBlockToken = default;
         CancellationTokenRegistration oldRegistration = default;
         CancellationTokenRegistration currentRegistration = default;
-        module.TraceChainReplay = (block, _, _, token) =>
+        DebugRpcModule module = CreateTraceChainModule(replay: (block, _, _, token) =>
         {
             if (block.Number == 1)
             {
@@ -1922,7 +1917,7 @@ public class DebugModuleTests
                 currentRegistration = token.Register(() => Interlocked.Increment(ref currentBlockCallbacks));
             }
             return ChainTraces(block);
-        };
+        });
         IJsonRpcDuplexClient client = Substitute.For<IJsonRpcDuplexClient>();
         client.Id.Returns("per-block-callback-client");
         TaskCompletionSource laterSend = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -2107,8 +2102,7 @@ public class DebugModuleTests
         IRpcModuleFactory<IDebugRpcModule> factory = Substitute.For<IRpcModuleFactory<IDebugRpcModule>>();
         factory.Create().Returns(_ =>
         {
-            DebugRpcModule module = CreateTraceChainModule(manager);
-            module.TraceChainReplay = (block, _, _, _) => { replayed = true; return ChainTraces(block); };
+            DebugRpcModule module = CreateTraceChainModule(manager, replay: (block, _, _, _) => { replayed = true; return ChainTraces(block); });
             return module;
         });
         ObservedExclusivePool pool = new(new BoundedModulePool<IDebugRpcModule>(factory, 1, 0));
@@ -2544,7 +2538,8 @@ public class DebugModuleTests
     [Test]
     public async Task TraceChain_refetches_blocks_by_number_after_acknowledgement()
     {
-        DebugRpcModule module = CreateTraceChainModule();
+        Block? replayed = null;
+        DebugRpcModule module = CreateTraceChainModule(replay: (block, _, _, _) => { replayed = block; return ChainTraces(block); });
         Block[] original = SetUpTraceChain();
         IJsonRpcDuplexClient client = Substitute.For<IJsonRpcDuplexClient>();
         client.Id.Returns("reorg-client");
@@ -2554,8 +2549,6 @@ public class DebugModuleTests
         Block replacement = Build.A.Block.WithHeader(Build.A.BlockHeader.WithParent(original[0].Header).WithHash(TestItem.KeccakD).TestObject)
             .WithTransactions(original[1].Transactions).TestObject;
         _blockFinder.FindBlock(new BlockParameter(1UL)).Returns(replacement);
-        Block? replayed = null;
-        module.TraceChainReplay = (block, _, _, _) => { replayed = block; return ChainTraces(block); };
         RpcTest.ConfigureTraceChainRental(response.Subscription, module);
         response.TakeActivation().Activate();
         await response.Subscription.Completion.WaitAsync(TimeSpan.FromSeconds(5));
@@ -2563,13 +2556,26 @@ public class DebugModuleTests
         response.Subscription.Abort();
     }
 
-    private DebugRpcModule CreateTraceChainModule(SubscriptionManager? manager = null, IJsonRpcConfig? config = null)
-    {
-        DebugRpcModule module = CreateModule(config);
-        module.TraceChainSubscriptions = manager ?? new SubscriptionManager(new SubscriptionFactory(), new JsonRpcConfig(), LimboLogs.Instance);
-        module.TraceChainReplay = static (block, _, _, _) => ChainTraces(block);
-        return module;
-    }
+    private DebugRpcModule CreateTraceChainModule(SubscriptionManager? manager = null, IJsonRpcConfig? config = null,
+        Func<Block, TraceChainOptions, GethTraceOptions, CancellationToken, TraceChainTransaction?[]>? replay = null) => new(
+        LimboLogs.Instance,
+        _debugBridge,
+        config ?? _jsonRpcConfig,
+        _specProvider,
+        _forkInfo,
+        _blockchainBridge,
+        new BlocksConfig(),
+        _blockFinder,
+        new BlockForRpcFactory(_blockFinder, NullBlockTimestampMsProvider.Instance),
+        _codeInfoRepository,
+        new ReceiptConfig(),
+        Substitute.For<ISyncPointers>(),
+        Substitute.For<ISyncProgressResolver>(),
+        new SyncConfig(),
+        Substitute.For<IHistoryPruner>(),
+        validationModules: [],
+        traceChainSubscriptions: manager ?? new SubscriptionManager(new SubscriptionFactory(), new JsonRpcConfig(), LimboLogs.Instance),
+        traceChainReplay: replay ?? (static (block, _, _, _) => ChainTraces(block)));
 
     private static TraceChainTransaction?[] ChainTraces(Block block) => block.Transactions
         .Select(tx => (TraceChainTransaction?)new TraceChainTransaction(tx.Hash!, new GethLikeTxTrace { TxHash = tx.Hash }, null)).ToArray();

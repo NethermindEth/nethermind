@@ -17,7 +17,6 @@ using System.Text.Json.Serialization.Metadata;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 using System.Threading;
-using Nethermind.Core.Collections;
 using Nethermind.JsonRpc.Modules.DebugModule;
 
 namespace Nethermind.JsonRpc.Modules
@@ -102,15 +101,18 @@ namespace Nethermind.JsonRpc.Modules
             lock (_updateRegistrationsLock)
             {
                 Dictionary<string, ResolvedMethodInfo> methodsByName = new(_methods, StringComparer.Ordinal);
-                IEnumerable<KeyValuePair<string, ResolvedMethodInfo>> moduleMethods = GetMethods<T>(moduleType);
-                if (typeof(T) == typeof(IDebugRpcModule) && pool is IExclusiveRpcModulePool { SupportsExclusiveRental: true })
-                    moduleMethods = moduleMethods.Concat(GetMethods<IDebugSubscriptionRpcModule>(moduleType));
-                KeyValuePair<string, ResolvedMethodInfo>[] methods = moduleMethods.ToArray();
                 Func<bool, CancellationToken, ValueTask<IRpcModule>> rentModule = (canBeShared, cancellationToken) => RentModule(pool, canBeShared, cancellationToken);
                 Action<IRpcModule> returnModule = m => pool.ReturnModule((T)m);
 
-                methods
-                    .ForEach((method) =>
+                RegisterMethods(GetMethods<T>(moduleType));
+                if (typeof(T) == typeof(IDebugRpcModule) && pool is IExclusiveRpcModulePool { SupportsExclusiveRental: true })
+                {
+                    RegisterMethods(GetMethods<IDebugSubscriptionRpcModule>(moduleType));
+                }
+
+                void RegisterMethods(IEnumerable<KeyValuePair<string, ResolvedMethodInfo>> methods)
+                {
+                    foreach (KeyValuePair<string, ResolvedMethodInfo> method in methods)
                     {
                         if (_ethCallLimit is not null && EthCallMethodNames.Contains(method.Key))
                         {
@@ -121,7 +123,8 @@ namespace Nethermind.JsonRpc.Modules
                             method.Value.SetPool(rentModule, returnModule, pool);
                         }
                         methodsByName[method.Key] = method.Value;
-                    });
+                    }
+                }
 
                 _modules.Add(moduleType);
 

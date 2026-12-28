@@ -14,7 +14,7 @@ internal sealed class TraceChainSubscription : Subscription, IPostAcknowledgemen
 {
     private readonly object _gate = new();
     private readonly CancellationTokenSource _cancellation = new();
-    private readonly SubscriptionManager _manager;
+    private readonly ISubscriptionRegistration _manager;
     private Func<TraceChainSubscription, CancellationToken, Task>? _produce;
     private IRpcModule? _lease;
     private IExclusiveRpcModulePool? _rentalPool;
@@ -27,7 +27,7 @@ internal sealed class TraceChainSubscription : Subscription, IPostAcknowledgemen
     private bool _finished;
     private bool _disposed;
 
-    internal TraceChainSubscription(IJsonRpcDuplexClient client, SubscriptionManager manager, ILogger logger,
+    internal TraceChainSubscription(IJsonRpcDuplexClient client, ISubscriptionRegistration manager, ILogger logger,
         Func<TraceChainSubscription, CancellationToken, Task> produce) : base(client, 1)
     {
         _manager = manager;

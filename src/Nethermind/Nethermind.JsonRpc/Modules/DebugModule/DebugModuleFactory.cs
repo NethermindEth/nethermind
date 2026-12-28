@@ -1,9 +1,12 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Diagnostics.CodeAnalysis;
+using System.Threading;
 using Autofac;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Consensus.Rewards;
 using Nethermind.Consensus.Tracing;
 using Nethermind.Core;
@@ -15,7 +18,6 @@ using Nethermind.Facade;
 using Nethermind.Int256;
 using Nethermind.State.OverridableEnv;
 using Nethermind.Evm.TransactionProcessing;
-using Nethermind.JsonRpc.Modules.Subscribe;
 
 namespace Nethermind.JsonRpc.Modules.DebugModule;
 
@@ -94,17 +96,13 @@ public class DebugModuleFactory(
         // Share the override environment's exact repository, including its decorators, for stateless preflight.
         ILifetimeScope debugRpcModuleLifetime = rootLifetimeScope.BeginLifetimeScope((builder) => builder
             .AddScoped<IGethStyleTracer>(tracerLifecycle.Resolve<IGethStyleTracer>())
-            .AddScoped<ICodeInfoRepository>(tracerLifecycle.Resolve<IOverridableCodeInfoRepository>()));
+            .AddScoped<ICodeInfoRepository>(tracerLifecycle.Resolve<IOverridableCodeInfoRepository>())
+            .AddScoped<Func<Block, TraceChainOptions, GethTraceOptions, CancellationToken, TraceChainTransaction?[]>>(
+                _ => tracerLifecycle.Resolve<TraceChainBlockExecutor>().Trace));
 
         debugRpcModuleLifetime.Disposer.AddInstanceForAsyncDisposal(tracerLifecycle);
         rootLifetimeScope.Disposer.AddInstanceForAsyncDisposal(debugRpcModuleLifetime);
 
-        IDebugRpcModule module = debugRpcModuleLifetime.Resolve<IDebugRpcModule>();
-        if (module is DebugRpcModule debugModule)
-        {
-            debugModule.TraceChainSubscriptions = rootLifetimeScope.ResolveOptional<ISubscriptionManager>() as SubscriptionManager;
-            debugModule.TraceChainReplay = tracerLifecycle.Resolve<TraceChainBlockExecutor>().Trace;
-        }
-        return module;
+        return debugRpcModuleLifetime.Resolve<IDebugRpcModule>();
     }
 }

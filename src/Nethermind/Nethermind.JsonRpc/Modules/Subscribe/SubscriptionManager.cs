@@ -10,7 +10,7 @@ using Nethermind.Logging;
 
 namespace Nethermind.JsonRpc.Modules.Subscribe
 {
-    public class SubscriptionManager(ISubscriptionFactory? subscriptionFactory, IJsonRpcConfig jsonRpcConfig, ILogManager? logManager) : ISubscriptionManager
+    public class SubscriptionManager(ISubscriptionFactory? subscriptionFactory, IJsonRpcConfig jsonRpcConfig, ILogManager? logManager) : ISubscriptionManager, ISubscriptionRegistration
     {
         private readonly ISubscriptionFactory _subscriptionFactory = subscriptionFactory ?? throw new ArgumentNullException(nameof(subscriptionFactory));
         private readonly ILogger _logger = logManager?.GetClassLogger<SubscriptionManager>() ?? throw new ArgumentNullException(nameof(logManager));
@@ -24,6 +24,8 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
 
         public string AddSubscription(IJsonRpcDuplexClient jsonRpcDuplexClient, string subscriptionType, string? args = null) =>
             AddSubscription(jsonRpcDuplexClient, subscriptionType, args, null);
+
+        string ISubscriptionRegistration.AddSubscription(Subscription subscription) => AddSubscription(subscription);
 
         internal string AddSubscription(Subscription subscription) =>
             AddSubscription(subscription.JsonRpcDuplexClient, subscription.Type, null, subscription);

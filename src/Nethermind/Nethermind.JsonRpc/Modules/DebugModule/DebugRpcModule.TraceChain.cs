@@ -14,13 +14,14 @@ namespace Nethermind.JsonRpc.Modules.DebugModule;
 
 public partial class DebugRpcModule
 {
-    internal SubscriptionManager? TraceChainSubscriptions { get; set; }
-    internal Func<Block, TraceChainOptions, GethTraceOptions, CancellationToken, TraceChainTransaction?[]>? TraceChainReplay { get; set; }
+    private ISubscriptionRegistration? TraceChainSubscriptions { get; }
+    private Func<Block, TraceChainOptions, GethTraceOptions, CancellationToken, TraceChainTransaction?[]> TraceChainReplay { get; } =
+        static (_, _, _, _) => throw new InvalidOperationException("Trace chain replay is not configured.");
 
     ResultWrapper<string> IDebugSubscriptionRpcModule.debug_subscribe(string subscription, BlockParameter start, BlockParameter end, TraceChainOptions? options)
     {
         IJsonRpcDuplexClient? client = JsonRpcContext.Current?.DuplexClient;
-        if (client is null || TraceChainSubscriptions is null || TraceChainReplay is null)
+        if (client is null || TraceChainSubscriptions is null)
             return ResultWrapper<string>.Fail("notifications not supported", ErrorCodes.InvalidInput);
         if (subscription != "traceChain")
             return ResultWrapper<string>.Fail($"no \"{subscription}\" subscription in debug namespace", ErrorCodes.MethodNotFound);
@@ -85,7 +86,7 @@ public partial class DebugRpcModule
         using ResultWrapper<string>? stateError = CheckTraceBaseState<string>(block.Header);
         if (stateError is not null) throw new InvalidOperationException(stateError.Result.Error);
 
-        TraceChainTransaction?[] traces = TraceChainReplay!(block, options, WithBufferedLimit(effective), token);
+        TraceChainTransaction?[] traces = TraceChainReplay(block, options, WithBufferedLimit(effective), token);
         return new TraceChainBlock(number, block.Hash!, traces);
     }
 }

@@ -81,16 +81,76 @@ public class RpcModuleProviderTests
     }
 
     [Test]
-    public async Task TraceChain_does_not_require_plugins_to_implement_internal_interface()
+    public async Task TraceChain_does_not_require_plugins_to_implement_internal_interface([Values] bool exclusivePool)
     {
         JsonRpcConfig config = new() { EnabledModules = [ModuleType.Debug] };
         RpcModuleProvider provider = CreateProvider(config);
-        provider.Register(new SingletonModulePool<IDebugRpcModule>(Substitute.For<IDebugRpcModule>(), true));
+        IDebugRpcModule module = Substitute.For<IDebugRpcModule>();
+        if (exclusivePool)
+        {
+            IRpcModuleFactory<IDebugRpcModule> factory = Substitute.For<IRpcModuleFactory<IDebugRpcModule>>();
+            factory.Create().Returns(module);
+            provider.Register(new BoundedModulePool<IDebugRpcModule>(factory, 1, 0));
+        }
+        else
+        {
+            provider.Register(new SingletonModulePool<IDebugRpcModule>(module, true));
+        }
         using GCKeeper keeper = new(NoGCStrategy.Instance, LimboLogs.Instance);
         JsonRpcService service = new(provider, LimboLogs.Instance, config, keeper);
         JsonRpcContext context = new(RpcEndpoint.Ws, Substitute.For<IJsonRpcDuplexClient>());
         using JsonRpcResponse response = await service.SendRequestAsync(RpcTest.BuildJsonRequest("debug_subscribe", "traceChain", "0x0", "0x1"), context);
         Assert.That(RpcTest.AssertError(response).Code, Is.EqualTo(ErrorCodes.MethodNotFound));
+    }
+
+    [Test]
+    public async Task TraceChain_factory_uses_shared_registration_even_when_manager_is_decorated([Values] bool decorate)
+    {
+        ContainerBuilder builder = new ContainerBuilder()
+            .AddModule(new TestNethermindModule(new JsonRpcConfig { PreloadRpcModules = false }));
+        ISubscriptionManager? undecorated = null;
+        if (decorate)
+        {
+            builder.AddDecorator<ISubscriptionManager>((_, manager) =>
+            {
+                undecorated = manager;
+                return Substitute.For<ISubscriptionManager>();
+            });
+        }
+        await using IContainer container = builder.Build();
+
+        ISubscriptionManager subscriptionManager = container.Resolve<ISubscriptionManager>();
+        SubscriptionManager concrete = container.Resolve<SubscriptionManager>();
+        ISubscriptionRegistration registration = container.Resolve<ISubscriptionRegistration>();
+        IDebugSubscriptionRpcModule module = (IDebugSubscriptionRpcModule)container.Resolve<IRpcModuleFactory<IDebugRpcModule>>().Create();
+        IJsonRpcDuplexClient client = Substitute.For<IJsonRpcDuplexClient>();
+        client.Id.Returns("trace-chain-registration");
+        using TraceChainSubscription subscription = new(client, registration, LimboLogs.Instance.GetClassLogger<RpcModuleProviderTests>(), (_, _) => Task.CompletedTask);
+        registration.AddSubscription(subscription);
+        using ResultWrapper<bool> result = RpcTest.WithContext(new JsonRpcContext(RpcEndpoint.Ws, client),
+            () => module.debug_unsubscribe(subscription.Id));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(registration, Is.SameAs(concrete));
+            Assert.That(decorate ? undecorated : subscriptionManager, Is.SameAs(concrete));
+            Assert.That(result.Result.ResultType, Is.EqualTo(ResultType.Success));
+            Assert.That(result.Data, Is.True);
+        }
+    }
+
+    [Test]
+    public async Task TraceChain_factory_preserves_plugin_module_registration()
+    {
+        IDebugRpcModule plugin = Substitute.For<IDebugRpcModule>();
+        await using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule(new JsonRpcConfig { PreloadRpcModules = false }))
+            .AddScoped<IDebugRpcModule>(plugin)
+            .Build();
+
+        IDebugRpcModule module = container.Resolve<IRpcModuleFactory<IDebugRpcModule>>().Create();
+
+        Assert.That(module, Is.SameAs(plugin));
     }
 
     [Test]
