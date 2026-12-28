@@ -108,6 +108,15 @@ public class ReceiptMessageDecoder69Tests
         }
     }
 
+    // Status 0 is the empty byte string; the receipts root re-encodes it, so it cannot catch the raw zero byte.
+    [Test]
+    public void Decode_rejects_zero_byte_status()
+    {
+        byte[] encoded = ReceiptRlpBuilder.EncodeReceipt69WithFirstItem(TxType.EIP1559, [0x00]);
+
+        Assert.That(() => Decode(encoded), Throws.TypeOf<RlpReaderException>());
+    }
+
     [Test]
     public void Encoding_throws_on_null_logs([Values("length", "encode")] string operation)
     {

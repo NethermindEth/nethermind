@@ -257,6 +257,12 @@ public sealed class ArenaManager : IArenaManager
         return new ArenaReservation(this, arenaFile, location.ArenaId, location.Offset, location.Size);
     }
 
+    /// <inheritdoc/>
+    public void PersistOnShutdown()
+    {
+        foreach (KeyValuePair<int, ArenaFile> kv in _arenas) kv.Value.PersistOnShutdown();
+    }
+
     /// <summary>
     /// Mark <paramref name="deadSize"/> bytes of <paramref name="file"/> as dead and, if the
     /// file's dead-byte total has caught up with its frontier, drop the manager's dict ref so

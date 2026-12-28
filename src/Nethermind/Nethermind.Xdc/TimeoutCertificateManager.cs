@@ -3,6 +3,7 @@
 
 using Nethermind.Blockchain;
 using Nethermind.Consensus;
+using Nethermind.Core.Collections;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -39,6 +40,7 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
     private readonly ISigner _signer;
     private readonly ILogger _logger;
     private readonly XdcPool<Timeout> _timeouts = new();
+    private readonly RelayFilter _relayFilter = new();
     private readonly ConcurrentDictionary<ulong, byte> _tcBuildStartedByRound = new();
 
     public TimeoutCertificateManager(
@@ -66,8 +68,10 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
 
     public Task HandleTimeoutVote(Timeout timeout)
     {
-        // XDPoSChain relays every verified timeout, including one for a round it then declines to pool.
-        BroadcastTimeout(timeout);
+        // As in XDPoSChain, relaying does not depend on pooling: a timeout for a nearby round is relayed but not pooled.
+        // A node whose head crosses an epoch boundary signs the round again for the new gap, so each gap counts apart.
+        if (timeout.IsMyVote || _relayFilter.TryAdmit(_consensusContext.CurrentRound, timeout.Round, timeout.Signer!, scope: timeout.GapNumber, timeout.Hash.ValueHash256))
+            BroadcastTimeout(timeout);
 
         if (timeout.Round != _consensusContext.CurrentRound)
         {
@@ -119,7 +123,7 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
             return;
         }
 
-        List<Signature> signatures = GetMasternodeSignatures(timeouts, tcEpochInfo.Masternodes);
+        using ArrayPoolList<Signature> signatures = GetMasternodeSignatures(timeouts, tcEpochInfo.Masternodes);
         double requiredSignatures = tcEpochInfo.Masternodes.Length * spec.CertificateThreshold;
         if (signatures.Count < requiredSignatures)
         {
@@ -130,7 +134,7 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
         if (!_tcBuildStartedByRound.TryAdd(timeout.Round, 0))
             return;
 
-        TimeoutCertificate timeoutCertificate = new(timeout.Round, signatures.ToArray(), timeout.GapNumber);
+        TimeoutCertificate timeoutCertificate = new(timeout.Round, signatures.AsSpan().ToArray(), timeout.GapNumber);
 
         ProcessTimeoutCertificate(timeoutCertificate);
         BroadcastSyncInfo();
@@ -140,10 +144,10 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
     /// Pooled timeouts are unique per recovered signer, but were only checked against the gap snapshot's candidates;
     /// the certificate must carry masternodes of the epoch the timeout round belongs to.
     /// </remarks>
-    private static List<Signature> GetMasternodeSignatures(IEnumerable<Timeout> timeouts, Address[] masternodes)
+    private static ArrayPoolList<Signature> GetMasternodeSignatures(IEnumerable<Timeout> timeouts, Address[] masternodes)
     {
         HashSet<Address> masternodeSet = [.. masternodes];
-        List<Signature> signatures = [];
+        ArrayPoolList<Signature> signatures = [with(masternodes.Length)];
         foreach (Timeout timeout in timeouts)
         {
             if (timeout.Signature is not null && timeout.Signature.IsCanonical() && timeout.Signer is not null && masternodeSet.Remove(timeout.Signer))

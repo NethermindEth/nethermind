@@ -279,7 +279,6 @@ public class HistoricalStoreRoutingTests
                         block => store.Delete(block.Number, block.Hash!), store.DeleteRange,
                         [
                             ("block", block => HashOf(store.Get(block.Number, block.Hash!))),
-                            ("rlp", block => HashOfRlp(store.GetRlp(block.Number, block.Hash!))),
                             ("owned rlp", block => { using MemoryManager<byte>? rlp = store.GetOwnedRlp(block.Number, block.Hash!); return HashOfRlp(rlp?.Memory.ToArray()); }),
                             ("recovery block", block =>
                             {

@@ -10,6 +10,8 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
 using Nethermind.Core;
+using Nethermind.Core.Specs;
+using Forks = Nethermind.Specs.Forks;
 
 namespace Nethermind.Merge.Plugin.SszRest.Handlers;
 
@@ -18,12 +20,14 @@ namespace Nethermind.Merge.Plugin.SszRest.Handlers;
 /// <c>engine_exchangeCapabilities</c>.
 /// </summary>
 /// <remarks>
-/// <c>supported_forks</c> lists every SSZ schema implemented by this client, independent of the network's fork
-/// schedule. Callers select a schema on fork-scoped requests with <c>Eth-Execution-Version</c>.
+/// <c>supported_forks</c> lists the SSZ schemas available for the active chain. A chain that explicitly
+/// enables EIP-7805 additionally advertises the <c>bogota</c> schema. Callers select a schema on
+/// fork-scoped requests with <c>Eth-Execution-Version</c>.
 /// </remarks>
-public sealed class CapabilitiesSszHandler : SszEndpointHandlerBase
+public sealed class CapabilitiesSszHandler(ISpecProvider specProvider) : SszEndpointHandlerBase
 {
-    private static readonly byte[] _responseBody = BuildBody();
+    private static readonly byte[] _standardResponseBody = BuildBody(Forks.Bogota.Instance);
+    private static readonly byte[] _focilResponseBody = BuildBody(Forks.Eip7805Prototype.Instance);
 
     public override string HttpMethod => "GET";
     public override string Resource => SszRestPaths.Capabilities;
@@ -34,14 +38,17 @@ public sealed class CapabilitiesSszHandler : SszEndpointHandlerBase
     {
         ctx.Response.ContentType = "application/json";
         ctx.Response.StatusCode = StatusCodes.Status200OK;
-        ctx.Response.ContentLength = _responseBody.Length;
-        return ctx.Response.Body.WriteAsync(_responseBody, 0, _responseBody.Length, ctx.RequestAborted);
+        byte[] responseBody = SszRestPaths.IsForkSupported(nameof(Forks.Bogota), specProvider.GetFinalSpec())
+            ? _focilResponseBody
+            : _standardResponseBody;
+        ctx.Response.ContentLength = responseBody.Length;
+        return ctx.Response.Body.WriteAsync(responseBody, 0, responseBody.Length, ctx.RequestAborted);
     }
 
-    private static byte[] BuildBody()
+    private static byte[] BuildBody(IReleaseSpec spec)
     {
-        string supportedForksJson = JsonSerializer.Serialize(SszRestPaths.SupportedForksOrdered, SszRestJsonContext.Default.IEnumerableString);
-        string forkScopedEndpointsJson = JsonSerializer.Serialize(ForkScopedEndpointNames(), SszRestJsonContext.Default.IEnumerableString);
+        string supportedForksJson = JsonSerializer.Serialize(SszRestPaths.GetSupportedForks(spec), SszRestJsonContext.Default.IEnumerableString);
+        string forkScopedEndpointsJson = JsonSerializer.Serialize(ForkScopedEndpointNames(spec), SszRestJsonContext.Default.IEnumerableString);
         string blobVersionsJson = JsonSerializer.Serialize(BlobVersionNames(), SszRestJsonContext.Default.IEnumerableString);
 
         return Encoding.UTF8.GetBytes(
@@ -56,10 +63,35 @@ public sealed class CapabilitiesSszHandler : SszEndpointHandlerBase
     }
 
     // The spec advertises POST bodies/hash and GET bodies together as one "bodies" family.
-    private static IEnumerable<string> ForkScopedEndpointNames() =>
-        SszRestPaths.ForkScopedEndpoints
-            .Select(static endpoint => endpoint.Resource is SszRestPaths.PayloadBodiesByHash ? SszRestPaths.PayloadBodiesByRange : endpoint.Resource)
-            .Distinct(StringComparer.OrdinalIgnoreCase);
+    private static IEnumerable<string> ForkScopedEndpointNames(IReleaseSpec spec)
+    {
+        List<string> names = [];
+        HashSet<string> seen = [with(StringComparer.OrdinalIgnoreCase)];
+
+        foreach ((string HttpMethod, string Resource) endpoint in SszRestPaths.ForkScopedEndpoints)
+        {
+            if (endpoint.Resource.Equals(
+                    SszRestPaths.InclusionList,
+                    StringComparison.OrdinalIgnoreCase) &&
+                !SszRestPaths.IsForkSupported(nameof(Forks.Bogota), spec))
+            {
+                continue;
+            }
+
+            string name =
+                endpoint.Resource.Equals(SszRestPaths.PayloadBodiesByHash, StringComparison.OrdinalIgnoreCase) ||
+                endpoint.Resource.Equals(SszRestPaths.PayloadBodiesByRange, StringComparison.OrdinalIgnoreCase)
+                    ? SszRestPaths.PayloadBodiesByRange
+                    : endpoint.Resource;
+
+            if (seen.Add(name))
+            {
+                names.Add(name);
+            }
+        }
+
+        return names;
+    }
 
     private static IEnumerable<string> BlobVersionNames() =>
         Enumerable.Range(EngineApiVersions.GetBlobs.V1, EngineApiVersions.GetBlobs.Latest - EngineApiVersions.GetBlobs.V1 + 1).Select(static version => $"v{version}");

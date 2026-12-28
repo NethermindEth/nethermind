@@ -54,7 +54,7 @@ Ask the user for:
    Set the `EngineApi*Version` properties when the fork bumps an Engine API version (constants live in `Nethermind.Core/EngineApiVersions.cs`).
 
 2. **`MainnetSpecProvider.cs`**:
-   - Add `{Name}BlockTimestamp` — the real value if released. Unreleased forks use distinct sentinels near `ulong.MaxValue` (e.g., Amsterdam `ulong.MaxValue - 1`, Bogota `ulong.MaxValue`), ordered by fork. Never reuse an existing sentinel; shift the later unreleased sentinels if needed.
+   - Add `{Name}BlockTimestamp` — the real value if released. Unreleased forks use distinct sentinels near `ulong.MaxValue` (e.g., Bogota `ulong.MaxValue`), ordered by fork. Never reuse an existing sentinel; shift the later unreleased sentinels if needed.
    - Add the `{Name}Activation` static property
    - Add `[{Name}BlockTimestamp] = {Name}.Instance` to the `ForkSchedule` initializer
 

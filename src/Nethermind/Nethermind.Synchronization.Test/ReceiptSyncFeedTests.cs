@@ -97,11 +97,7 @@ public class ReceiptSyncFeedTests
     }
 
     [TearDown]
-    public void TearDown()
-    {
-        _feed.Dispose();
-        _syncPeerPool.DisposeAsync();
-    }
+    public void TearDown() => _syncPeerPool.DisposeAsync();
 
     [Test]
     public async Task ShouldRecoverOnInsertFailure()

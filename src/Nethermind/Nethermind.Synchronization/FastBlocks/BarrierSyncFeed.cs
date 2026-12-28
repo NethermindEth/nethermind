@@ -2,17 +2,23 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Synchronization.ParallelSync;
+using Nethermind.Synchronization.Peers;
 
 namespace Nethermind.Synchronization.FastBlocks;
 
-public abstract class BarrierSyncFeed<T>(IDb metadataDb, ISpecProvider specProvider, ILogger logger) : ActivatedSyncFeed<T>
+public abstract class BarrierSyncFeed<T>(ISyncConfig syncConfig, IDb metadataDb, ISpecProvider specProvider, ILogger logger) : IBarrierSyncFeed<T> where T : class
 {
+    private readonly TimeSpan _emptyRequestDelay = TimeSpan.FromMilliseconds(syncConfig.SyncDispatcherEmptyRequestDelayMs);
+
     /// <summary>How many blocks the download may pass before its progress is flushed and saved.</summary>
     protected const ulong DefaultFlushDbInterval = 100000; // About every 10GB of bodies on mainnet
 
@@ -32,6 +38,30 @@ public abstract class BarrierSyncFeed<T>(IDb metadataDb, ISpecProvider specProvi
     /// <remarks>Always true at the barrier, because the feed finishes only once the saved progress reaches it.</remarks>
     protected bool ShouldFlush(ulong lowestInsertWithoutGaps, ulong flushDbInterval) =>
         (LowestInsertedNumber ?? ulong.MaxValue) - lowestInsertWithoutGaps > flushDbInterval || lowestInsertWithoutGaps <= _barrier;
+
+    public abstract bool IsFinished { get; }
+    protected abstract bool ShouldFinish { get; }
+
+    public abstract void InitializeFeed();
+    public abstract SyncResponseHandlingResult HandleResponse(T response, PeerInfo? peer = null);
+
+    /// <summary>Builds the next batch, or returns <c>null</c> when every remaining block is already requested.</summary>
+    protected abstract Task<T?> TryPrepareBatch(CancellationToken token);
+    protected abstract void OnFinished();
+
+    public async Task<T?> PrepareRequest(CancellationToken token = default)
+    {
+        while (!ShouldFinish)
+        {
+            T? batch = await TryPrepareBatch(token);
+            if (batch is not null) return batch;
+
+            await Task.Delay(_emptyRequestDelay, token);
+        }
+
+        OnFinished();
+        return null;
+    }
 
     public void InitializeMetadataDb()
     {

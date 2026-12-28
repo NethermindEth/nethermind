@@ -67,6 +67,7 @@ namespace Nethermind.Blockchain
 
         protected readonly ILogger Logger;
         protected readonly ISpecProvider SpecProvider;
+        private readonly ISyncConfig _syncConfig;
         private readonly ISyncPivotStore _syncPivotStore;
         private readonly IChainLevelInfoRepository _chainLevelInfoRepository;
         private readonly IStateBoundary _stateBoundary;
@@ -163,6 +164,7 @@ namespace Nethermind.Blockchain
             _badBlockStore = badBlockStore;
             _balStore = balStore;
             SpecProvider = specProvider;
+            _syncConfig = syncConfig;
             _syncPivotStore = syncPivotStore;
             _chainLevelInfoRepository = chainLevelInfoRepository;
             _stateBoundary = stateBoundary;
@@ -1022,7 +1024,7 @@ namespace Nethermind.Blockchain
             }
 
             ulong currentNumber = deleteHeader.Number;
-            List<Hash256> currentHashes = [deleteHeader.Hash];
+            ArrayPoolList<Hash256> currentHashes = new(1) { deleteHeader.Hash };
             ulong highestRemainingLevel = currentNumber.SaturatingSub(1ul);
             ChainLevelInfo? nextLevel = null;
 
@@ -1049,7 +1051,7 @@ namespace Nethermind.Blockchain
                 }
 
                 // just finding what the next descendants will be
-                List<Hash256> nextHashes = nextLevel is null ? [] : FindChildren(nextLevel, currentHashes);
+                ArrayPoolList<Hash256> nextHashes = nextLevel is null ? ArrayPoolList<Hash256>.Empty() : FindChildren(nextLevel, currentHashes);
 
                 UpdateDeletePointer(nextHashes.Count == 0 ? null : nextHashes[0]);
 
@@ -1070,8 +1072,10 @@ namespace Nethermind.Blockchain
                     _balStore.Delete(currentNumber, currentHash);
                 }
 
+                currentHashes.Dispose();
                 if (nextHashes.Count == 0)
                 {
+                    nextHashes.Dispose();
                     break;
                 }
 
@@ -1090,9 +1094,9 @@ namespace Nethermind.Blockchain
             }
         }
 
-        private List<Hash256> FindChildren(ChainLevelInfo level, List<Hash256> parentHashes)
+        private ArrayPoolList<Hash256> FindChildren(ChainLevelInfo level, ArrayPoolList<Hash256> parentHashes)
         {
-            List<Hash256> childHashes = [];
+            ArrayPoolList<Hash256> childHashes = new(0);
             for (int i = 0; i < level.BlockInfos.Length; i++)
             {
                 Hash256 potentialChildHash = level.BlockInfos[i].BlockHash;

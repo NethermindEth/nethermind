@@ -49,8 +49,9 @@ public class BlockStore : IBlockStore, IClearableCache
         if (deferredWriter is { Enabled: true })
         {
             _pending = new DeferredWriteOverlay<Block>(deferredWriter, WriteBlock);
-            (persistenceBarrier ?? NullStatePersistenceBarrier.Instance).RegisterBlockBodyFlush(_blocks.FlushWal);
         }
+
+        persistenceBarrier?.RegisterBlockBodyFlush(_blocks.FlushWal);
     }
 
     public void SetMetadata(byte[] key, byte[] value) => _blockDb.Set(key, value);
@@ -213,21 +214,9 @@ public class BlockStore : IBlockStore, IClearableCache
         return _blockDecoder.Decode(ref reader, rlpBehaviors | RlpBehaviors.AllowExtraBytes | RlpBehaviors.TrustedInput);
     }
 
-    public byte[]? GetRlp(ulong blockNumber, Hash256 blockHash)
-    {
-        // Bytes are needed here, so encode the snapshot on demand - paid only on a rare read of a still-pending block.
-        if (_pending is not null && _pending.TryGet(blockHash, out Block? pendingBlock))
-        {
-            return _blockDecoder.Encode(pendingBlock);
-        }
-
-        using MemoryManager<byte>? rlp = _blocks.Get(blockNumber, blockHash);
-        return rlp?.GetSpan().ToArray();
-    }
-
     /// <inheritdoc/>
     /// <remarks>Reads the number-prefixed keys in one batch. Pending blocks are taken before the batch, as
-    /// <see cref="GetRlp"/> does, so a block whose write lands during the batch is not missed. A block missing from the
+    /// <see cref="GetOwnedRlp"/> does, so a block whose write lands during the batch is not missed. A block missing from the
     /// batch is read under its bare hash, as a database predating the block-number prefix stores it.</remarks>
     public void GetRlps(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks, PooledSegmentedBuffer destination, Span<ReadOnlyMemory<byte>?> rlps)
     {
@@ -237,7 +226,8 @@ public class BlockStore : IBlockStore, IClearableCache
         {
             if (_pending is not null && _pending.TryGet(in blocks[i].Hash, out Block? pendingBlock))
             {
-                found.Add((i, destination.Add(_blockDecoder.Encode(pendingBlock))));
+                using ArrayPoolSpan<byte> rlp = _blockDecoder.EncodeToArrayPoolSpan(pendingBlock);
+                found.Add((i, destination.Add(rlp)));
             }
         }
 
@@ -266,6 +256,7 @@ public class BlockStore : IBlockStore, IClearableCache
     /// <inheritdoc/>
     public MemoryManager<byte>? GetOwnedRlp(ulong blockNumber, Hash256 blockHash)
     {
+        // Bytes are needed here, so encode the snapshot on demand - paid only on a rare read of a still-pending block.
         if (_pending is not null && _pending.TryGet(blockHash, out Block? pendingBlock))
         {
             return ArrayMemoryManager.From(_blockDecoder.Encode(pendingBlock));

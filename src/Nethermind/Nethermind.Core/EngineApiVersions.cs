@@ -18,7 +18,7 @@ public static class EngineApiVersions
         public const int V2 = 2; // Shanghai
         public const int V3 = 3; // Cancun/Prague/Osaka
         public const int V4 = 4; // Amsterdam
-        public const int V5 = 5; // Bogota
+        public const int V5 = 5; // EIP-7805
         public const int Latest = V5;
     }
 
@@ -30,7 +30,7 @@ public static class EngineApiVersions
         public const int V3 = 3; // Cancun
         public const int V4 = 4; // Prague/Osaka
         public const int V5 = 5; // Amsterdam
-        public const int V6 = 6; // Bogota
+        public const int V6 = 6; // EIP-7805
         public const int Latest = V6;
     }
 
@@ -75,7 +75,7 @@ public static class EngineApiVersions
     /// <summary>engine_getInclusionList method versions (EIP-7805).</summary>
     public static class GetInclusionList
     {
-        public const int V1 = 1; // Bogota
+        public const int V1 = 1; // EIP-7805
         public const int Latest = V1;
     }
 }

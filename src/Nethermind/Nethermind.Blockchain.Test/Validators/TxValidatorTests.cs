@@ -1485,22 +1485,65 @@ public class FrameTxStructuralAdmissionTests
         }
     }
 
-    // EIP-8141 bounds the frame gas sum by 2^64 - 1 and nothing more: the intrinsic gas may carry the budget past
-    // it, and the transaction is then left to the block, whose gas limit its state gas exceeds.
-    [TestCase(0ul, true, TestName = "a frame gas sum of 2^64 - 1 is admitted")]
-    [TestCase(1ul, false, TestName = "a frame gas sum of 2^64 is rejected as an overflow")]
-    public void IsWellFormed_BoundsTheFrameGasSumAlone(ulong overshoot, bool expected)
+    [TestCase(0ul, true)]
+    [TestCase(1ul, false)]
+    public void IsWellFormed_BoundsTheTotalGasIncludingStateGas(ulong overshoot, bool expected)
     {
-        Transaction tx = OnChain(SelfVerify(10_000),
-            new TxFrame(FrameMode.Sender, FrameFlags.None, TestItem.AddressB, 10_000, ulong.MaxValue - 20_000 + overshoot, UInt256.Zero, default));
+        const ulong cap = Eip8037Constants.TxMaxTotalGasLimit;
+        ulong stateGas = cap + overshoot - IntrinsicGas() - 10_000;
+        Transaction tx = OnChain(new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 10_000, stateGas, UInt256.Zero, default));
 
         ValidationResult result = Validate(tx);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.AsBool, Is.EqualTo(expected), result.Error);
-            Assert.That(result.Error, expected ? Is.Null : Is.EqualTo(FrameTxValidation.FrameGasOverflow));
+            Assert.That(result.Error, expected ? Is.Null : Is.EqualTo(TxErrorMessages.TxGasLimitCapExceeded(cap + overshoot, cap)));
         }
+    }
+
+    [Test]
+    public void IsWellFormed_BoundsTheTotalGasByTheCalldataFloor([Values(0ul, 1ul)] ulong overshoot, [Values] bool atHead)
+    {
+        bool expected = overshoot == 0;
+        const ulong cap = Eip8037Constants.TxMaxTotalGasLimit;
+        static TxFrame Frame(ulong stateGas) => new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 10_000, stateGas, UInt256.Zero, new byte[256]);
+        Transaction probe = OnChain(Frame(cap / 2));
+        bool priced = FrameTxValidation.TryCalculateGasBudget(probe, Eip8141Prototype.Instance, out ulong intrinsicGas, out ulong floorGas, out _);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(priced, Is.True);
+            Assert.That(floorGas, Is.GreaterThan(intrinsicGas + 10_000), "the floor must be the binding leg of the total");
+        }
+
+        Transaction tx = OnChain(Frame(cap + overshoot - floorGas));
+        ITxValidator validator = atHead ? new HeadTxValidator() : new TxValidator(TestBlockchainIds.ChainId);
+
+        ValidationResult result = validator.IsWellFormed(tx, Eip8141Prototype.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.AsBool, Is.EqualTo(expected), result.Error);
+            Assert.That(result.Error, expected ? Is.Null : Is.EqualTo(TxErrorMessages.TxGasLimitCapExceeded(cap + overshoot, cap)));
+        }
+    }
+
+    [Test]
+    public void IsWellFormed_FrameGasSumAtTheMaximum_ReportsTheSaturatedTotalAgainstTheCap()
+    {
+        Transaction tx = OnChain(SelfVerify(10_000),
+            new TxFrame(FrameMode.Sender, FrameFlags.None, TestItem.AddressB, 10_000, ulong.MaxValue - 20_000, UInt256.Zero, default));
+
+        Assert.That(Validate(tx).Error, Is.EqualTo(TxErrorMessages.TxGasLimitCapExceeded(ulong.MaxValue, Eip8037Constants.TxMaxTotalGasLimit)));
+    }
+
+    [Test]
+    public void IsWellFormed_FrameGasSumOverflow_IsRejected()
+    {
+        Transaction tx = OnChain(SelfVerify(10_000),
+            new TxFrame(FrameMode.Sender, FrameFlags.None, TestItem.AddressB, 10_000, ulong.MaxValue - 19_999, UInt256.Zero, default));
+
+        Assert.That(Validate(tx).Error, Is.EqualTo(FrameTxValidation.FrameGasOverflow));
     }
 
     // The reservation saturates at 2^64 - 1 for block accounting, but the error reports the real intrinsic plus
