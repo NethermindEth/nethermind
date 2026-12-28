@@ -103,6 +103,41 @@ public class BasicBlockProgramTests
     }
 
     [Test]
+    public void Selector_chains_share_stack_bounds_and_a_single_marker([Values(1, 2, 25, 26)] int arms)
+    {
+        int target = 11 * arms;
+        byte[] code = new byte[target + 1];
+        for (int i = 0; i < arms; i++)
+        {
+            ReadOnlySpan<byte> arm = [0x80, 0x63, 0x5b, 0, 0, (byte)i, 0x14, 0x61, (byte)(target >> 8), (byte)target, 0x57];
+            arm.CopyTo(code.AsSpan(11 * i));
+        }
+        code[target] = (byte)Instruction.JUMPDEST;
+
+        BasicBlockProgram program = Build(code);
+        BasicBlockProgram.Entry entry = program.Entries[program.Index[0]];
+        int included = Math.Min(25, arms);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(entry.Count, Is.EqualTo(5 * included + 1));
+            Assert.That(entry.Cost, Is.EqualTo((ulong)(22 * included + 1)));
+            Assert.That(entry.CanEnter(0, entry.Cost), Is.False);
+            Assert.That(entry.CanEnter(1, entry.Cost), Is.True);
+            Assert.That(entry.CanEnter(1023, entry.Cost), Is.False);
+            Assert.That(program.Handlers[0], Is.EqualTo(VirtualMachine<EthereumGasPolicy>.SelectorHandler(arms > 1)));
+            Assert.That(program.Handlers[1], Is.EqualTo((nint)(arms == 1 ? target + 1 : included)));
+            Assert.That(program.Entries, Has.Length.EqualTo(arms <= 25 ? 2 : 3));
+        }
+    }
+
+    [Test]
+    public void Selector_bytes_in_a_push_immediate_do_not_form_a_selector_arm()
+    {
+        BasicBlockProgram program = Build([0x58, 0x58, 0x65, 0x80, 0x63, 0, 0, 0, 1, 0x14, 0x61, 0, 14, 0x57, 0x5b]);
+        Assert.That(program.Handlers[4], Is.EqualTo(VirtualMachine<EthereumGasPolicy>.PrepaidJumpHandler(true)));
+    }
+
+    [Test]
     public void Gas_ends_the_charge_even_before_a_validated_jump()
     {
         BasicBlockProgram program = Build([0x5f, 0x50, 0x5a, 0x61, 0, 7, 0x57, 0x5b]);

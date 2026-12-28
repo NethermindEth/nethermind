@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using Nethermind.Core.Collections;
 using Host = Nethermind.Evm.VirtualMachine<Nethermind.Evm.GasPolicy.EthereumGasPolicy>;
@@ -104,33 +105,54 @@ internal sealed class BasicBlockProgram
                     }
                 }
                 else dynamicJump = true;
-                if (conditional) pending.Add(pc + 1);
+                if (conditional && !hasRun) pending.Add(pc + 1);
             }
 
             if (hasRun)
             {
                 bool link = push2Jump && taken != 0 && run.Count <= FixedRun.MaxCount - 3
                     && (Instruction)code[last] is not (Instruction.GAS or Instruction.JUMPDEST);
-                int slots = run.Count + (link ? 2 : 1);
+                bool selector = link && conditional && run.EndsInSelector;
+                int emitted = selector ? run.Count - 3 : run.Count;
+                int slots = emitted + (link ? 2 : 1);
                 if ((link || run.Count >= MinRunLength) && handlers.Count + slots <= MaxHandlers)
                 {
                     index ??= new ushort[code.Length + CodeInfo.ExecutionPadding];
                     index[run.Start] = (ushort)entries.Count;
-                    entries.Add(new Entry(link ? run.WithJump(conditional) : run, handlers.Count));
-                    handlers.AddRange(buffer[..run.Count]);
+                    int startOffset = handlers.Count;
+                    handlers.AddRange(buffer[..emitted]);
                     if (link)
                     {
-                        handlers.Add(Host.PrepaidJumpHandler(conditional));
-                        handlers.Add(taken);
+                        int extra = 0;
+                        if (selector)
+                        {
+                            int limit = (FixedRun.MaxCount - run.Count - 3) / FixedRun.SelectorOps;
+                            while (extra < limit && TryReadSelector(codeInfo, code, pc + 1, out int successor))
+                            {
+                                pending.Add(successor);
+                                pc += FixedRun.SelectorBytes;
+                                extra++;
+                            }
+                            handlers.Add(Host.SelectorHandler(extra != 0));
+                            handlers.Add(extra == 0 ? taken : extra + 1);
+                        }
+                        else
+                        {
+                            handlers.Add(Host.PrepaidJumpHandler(conditional));
+                            handlers.Add(taken);
+                        }
+                        run = run.WithJump(conditional, extra);
                     }
                     else
                     {
                         exits.Add((handlers.Count, run.End));
                         handlers.Add(0); // Bind the successor once every run has an ordinal.
                     }
+                    entries.Add(new Entry(run, startOffset));
                 }
 
-                if (!jump && pc < code.Length) pending.Add(pc);
+                if (conditional) pending.Add(pc + 1);
+                else if (!jump && pc < code.Length) pending.Add(pc);
                 continue;
             }
 
@@ -158,5 +180,19 @@ internal sealed class BasicBlockProgram
         foreach ((int offset, int nextPc) in exits.AsSpan())
             stream[offset] = index[nextPc] == 0 ? Host.FinishPlainHandler : Host.FinishRunHandler;
         return new(bodies.Id, index, entries.ToArray(), stream);
+    }
+
+    private static bool TryReadSelector(CodeInfo info, ReadOnlySpan<byte> code, int pc, out int successor)
+    {
+        successor = 0;
+        if (code.Length - pc < FixedRun.SelectorBytes || code[pc] != (byte)Instruction.DUP1
+            || code[pc + 1] != (byte)Instruction.PUSH4 || code[pc + 6] != (byte)Instruction.EQ
+            || code[pc + 7] != (byte)Instruction.PUSH2 || code[pc + 10] != (byte)Instruction.JUMPI)
+            return false;
+
+        int target = BinaryPrimitives.ReadUInt16BigEndian(code[(pc + 8)..]);
+        if (!info.ValidateJump(target)) return false;
+        successor = target + 1;
+        return true;
     }
 }
