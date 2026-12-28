@@ -499,6 +499,38 @@ public partial class BlockDownloaderTests
         }
     }
 
+    [Test]
+    public async Task Drops_a_block_of_an_abandoned_branch_when_the_feed_wakes_up_during_a_header_lookup()
+    {
+        await using IContainer container = CreateNodeWithStateAhead(out _, (ValidBlock, TestItem.KeccakA));
+        Context ctx = container.Resolve<Context>();
+        ISyncFeed<BlocksRequest> feed = ctx.ForwardSyncFeedComponent.Feed;
+        BlockDownloader downloader = ctx.ForwardSyncFeedComponent.BlockDownloader;
+        IForwardHeaderProvider headerProvider = container.Resolve<IForwardHeaderProvider>();
+        IOwnedReadOnlyList<BlockHeader?> abandonedChain = (await headerProvider.GetBlockHeaders(0, 2, CancellationToken.None))!;
+        TaskCompletionSource<IOwnedReadOnlyList<BlockHeader?>?> lookup = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        headerProvider.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>()).Returns(_ => lookup.Task);
+
+        feed.SyncModeSelectorOnChanged(SyncMode.Full);
+        Task<BlocksRequest?> staleRequest = downloader.PrepareRequest(CancellationToken.None);
+        feed.SyncModeSelectorOnChanged(SyncMode.None);
+        BlockHeader genesis = ctx.BlockTree.Genesis!;
+        BlockHeader otherBranch = Build.A.BlockHeader.WithParent(genesis).WithDifficulty(0).WithExtraData([1]).TestObject;
+        ReturnHeaders(container, genesis, otherBranch);
+        feed.SyncModeSelectorOnChanged(SyncMode.Full);
+        lookup.SetResult(abandonedChain);
+        (await staleRequest)?.Dispose();
+        Assert.That(downloader.DownloadRequestBufferSize, Is.EqualTo(1));
+
+        using BlocksRequest? request = await downloader.PrepareRequest(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(request!.BodiesRequests, Is.EqualTo(new[] { otherBranch }));
+            Assert.That(downloader.DownloadRequestBufferSize, Is.EqualTo(1));
+        }
+    }
+
     private static void ReturnHeaders(IContainer container, params BlockHeader?[] headers) =>
         container.Resolve<IForwardHeaderProvider>().GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
             .Returns(_ => Task.FromResult<IOwnedReadOnlyList<BlockHeader?>?>(new ArrayPoolList<BlockHeader?>(headers.Length, headers)));
