@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Diagnostics.CodeAnalysis;
 using System;
 using System.Collections.Generic;
 using Nethermind.Blockchain;
@@ -48,7 +49,7 @@ internal class EpochSwitchManager(
         }
 
         ulong round = header.ExtraConsensusData.BlockRound;
-        QuorumCertificate qc = header.ExtraConsensusData.QuorumCert;
+        QuorumCertificate qc = header.ExtraConsensusData.QuorumCert!;
         ulong parentRound = qc.ProposedBlockInfo.Round;
         ulong epochStartRound = round - (round % xdcSpec.EpochLength);
 
@@ -59,7 +60,7 @@ internal class EpochSwitchManager(
 
         if (parentRound < epochStartRound)
         {
-            Round2EpochBlockInfo.Set(round, new BlockRoundInfo(header.Hash, round, header.Number));
+            Round2EpochBlockInfo.Set(round, new BlockRoundInfo(header.Hash!, round, header.Number));
             return true;
         }
 
@@ -191,7 +192,7 @@ internal class EpochSwitchManager(
         return null;
     }
 
-    private bool TryBinarySearchBlockByEpochNumber(ulong targetEpochNumber, ulong start, ulong end, ulong switchBlock, ulong epoch, IXdcReleaseSpec xdcSpec, out BlockRoundInfo epochBlockInfo)
+    private bool TryBinarySearchBlockByEpochNumber(ulong targetEpochNumber, ulong start, ulong end, ulong switchBlock, ulong epoch, IXdcReleaseSpec xdcSpec, [NotNullWhen(true)] out BlockRoundInfo? epochBlockInfo)
     {
         while (start < end)
         {
@@ -216,11 +217,11 @@ internal class EpochSwitchManager(
 
             if (epochNum == targetEpochNumber)
             {
-                ulong round = header.ExtraConsensusData.BlockRound;
+                ulong round = header.ExtraConsensusData!.BlockRound;
 
                 if (isEpochSwitch)
                 {
-                    epochBlockInfo = new BlockRoundInfo(header.Hash, round, header.Number);
+                    epochBlockInfo = new BlockRoundInfo(header.Hash!, round, header.Number);
                     return true;
                 }
                 else
@@ -285,7 +286,7 @@ internal class EpochSwitchManager(
 
         ulong estRound = (targetEpoch - xdcSpec.SwitchEpoch) * xdcSpec.EpochLength;
 
-        BlockRoundInfo epochBlockInfo = GetBlockInfoInCache(estRound, xdcSpec.EpochLength);
+        BlockRoundInfo? epochBlockInfo = GetBlockInfoInCache(estRound, xdcSpec.EpochLength);
         if (epochBlockInfo is not null)
         {
             return epochBlockInfo;

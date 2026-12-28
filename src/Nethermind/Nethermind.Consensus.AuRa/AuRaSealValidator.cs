@@ -52,6 +52,7 @@ namespace Nethermind.Consensus.AuRa
 
         private readonly RecoveredSealer?[] _recoveredSealers = new RecoveredSealer?[RecoveredSealersCapacity];
         private int _nextRecoveredSealer;
+        private Hash256? _lastFutureBlock;
 
         private IReportingValidator ReportingValidator => _reportingValidator.Value;
 
@@ -138,7 +139,7 @@ namespace Nethermind.Consensus.AuRa
 
             if (step > currentStep && step - currentStep > MaxStepDrift)
             {
-                if (_logger.IsError) _logger.Error($"Block {header.Number}, hash {header.Hash} step {step} is from the future. Current step is {currentStep}.");
+                LogFutureBlock(header, $"step {step} is from the future. Current step is {currentStep}.");
                 ReportingValidator.ReportBenign(header.Beneficiary!, header.Number, IReportingValidator.BenignCause.FutureBlock);
                 retryable = true;
                 return false;
@@ -148,7 +149,7 @@ namespace Nethermind.Consensus.AuRa
             ulong unixTimeSeconds = _timestamper.UnixTime.Seconds;
             if (header.Timestamp > unixTimeSeconds && header.Timestamp - unixTimeSeconds > AllowedFutureBlockTimeSeconds + MaxStepDrift * _stepCalculator.CurrentStepDuration)
             {
-                if (_logger.IsError) _logger.Error($"Block {header.Number}, hash {header.Hash} timestamp {header.Timestamp} is {header.Timestamp - unixTimeSeconds} seconds into the future.");
+                LogFutureBlock(header, $"timestamp {header.Timestamp} is {header.Timestamp - unixTimeSeconds} seconds into the future.");
                 ReportingValidator.ReportBenign(header.Beneficiary!, header.Number, IReportingValidator.BenignCause.FutureBlock);
                 retryable = true;
                 return false;
@@ -179,6 +180,16 @@ namespace Nethermind.Consensus.AuRa
             }
 
             return true;
+        }
+
+        // Forward sync retries such a block about once a second until the clock reaches it, so only its first refusal is an error.
+        private void LogFutureBlock(BlockHeader header, string reason)
+        {
+            if (Interlocked.Exchange(ref _lastFutureBlock, header.Hash) != header.Hash)
+            {
+                if (_logger.IsError) _logger.Error($"Block {header.Number}, hash {header.Hash} {reason}");
+            }
+            else if (_logger.IsDebug) _logger.Debug($"Block {header.Number}, hash {header.Hash} {reason}");
         }
 
         public bool ValidateSeal(BlockHeader header, bool force)

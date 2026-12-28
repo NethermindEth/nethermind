@@ -6,6 +6,7 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Net;
 using System.Reflection;
@@ -140,7 +141,10 @@ public class Eth72ProtocolHandlerTests
         _txGossipPolicy.ShouldGossipTransaction(Arg.Any<Transaction>()).Returns(true);
         _blobCustodyTracker = new BlobCustodyTracker();
         _blobCustodyTracker.Update(BlobCellMask.Full);
-        _sparseBlobPoolPeerRegistry = new SparseBlobPoolPeerRegistry(_transactionPool, _blobCustodyTracker, RunImmediatelyScheduler.Instance, LimboLogs.Instance);
+        // With the default timer, the one-second maintenance sweep can run in the middle of a slow test.
+        _sparseBlobPoolPeerRegistry = new SparseBlobPoolPeerRegistry(
+            _transactionPool, _blobCustodyTracker, RunImmediatelyScheduler.Instance, LimboLogs.Instance,
+            maxAdmissionDelay: TimeSpan.Zero, timerFactory: new ManualTimerFactory());
         // Sampling needs at least two peers; tests that need fewer remove this one.
         _idlePeer = new TestSparseBlobPeer(TestItem.PublicKeyF);
         _sparseBlobPoolPeerRegistry.AddPeer(_idlePeer);
@@ -1143,7 +1147,7 @@ public class Eth72ProtocolHandlerTests
             .MempoolTestObject;
         int fullTxLength = tx.GetLength();
 
-        _transactionPool.TryGetPendingTransactionWithoutBlobs(tx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingTransactionWithoutBlobs(tx.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = BuildElidedBlobTransaction(tx);
@@ -1155,9 +1159,9 @@ public class Eth72ProtocolHandlerTests
         HandleIncomingStatusMessage();
         HandleZeroMessage(request, Eth66MessageCode.GetPooledTransactions);
 
-        _transactionPool.Received(1).TryGetPendingTransactionWithoutBlobs(tx.Hash!, out Arg.Any<MempoolTransaction>());
-        _transactionPool.DidNotReceive().TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>());
-        _transactionPool.DidNotReceive().TryGetPendingBlobCellMaskAndNetworkForm(Arg.Any<ValueHash256>(), out Arg.Any<BlobCellMask>(), out Arg.Any<IOwnedReadOnlyList<byte>>());
+        _transactionPool.Received(1).TryGetPendingTransactionWithoutBlobs(tx.Hash!, out Arg.Any<MempoolTransaction?>());
+        _transactionPool.DidNotReceive().TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction?>());
+        _transactionPool.DidNotReceive().TryGetPendingBlobCellMaskAndNetworkForm(Arg.Any<ValueHash256>(), out Arg.Any<BlobCellMask>(), out Arg.Any<IOwnedReadOnlyList<byte>?>());
         _session.Received(1).DeliverMessage(Arg.Is<PooledTransactionsMessage>(m =>
             IsElidedBlobResponse(m, fullTxLength, ProofVersion.V1)));
     }
@@ -1172,7 +1176,7 @@ public class Eth72ProtocolHandlerTests
             .MempoolTestObject;
         int fullTxLength = tx.GetLength();
 
-        _transactionPool.TryGetPendingTransactionWithoutBlobs(tx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingTransactionWithoutBlobs(tx.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = BuildElidedBlobTransaction(tx);
@@ -1184,8 +1188,8 @@ public class Eth72ProtocolHandlerTests
         HandleIncomingStatusMessage();
         HandleZeroMessage(request, Eth66MessageCode.GetPooledTransactions);
 
-        _transactionPool.Received(1).TryGetPendingTransactionWithoutBlobs(tx.Hash!, out Arg.Any<MempoolTransaction>());
-        _transactionPool.DidNotReceive().TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>());
+        _transactionPool.Received(1).TryGetPendingTransactionWithoutBlobs(tx.Hash!, out Arg.Any<MempoolTransaction?>());
+        _transactionPool.DidNotReceive().TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction?>());
         _session.Received(1).DeliverMessage(Arg.Is<PooledTransactionsMessage>(m =>
             IsElidedBlobResponse(m, fullTxLength, ProofVersion.V0)));
     }
@@ -1231,10 +1235,10 @@ public class Eth72ProtocolHandlerTests
             hashes[i] = tx.Hash;
         }
 
-        _transactionPool.TryGetPendingTransactionWithoutBlobs(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingTransactionWithoutBlobs(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction?>())
             .Returns(call =>
             {
-                bool found = transactions.TryGetValue(call.ArgAt<ValueHash256>(0), out MempoolTransaction tx);
+                bool found = transactions.TryGetValue(call.ArgAt<ValueHash256>(0), out MempoolTransaction? tx);
                 call[1] = tx!;
                 return found;
             });
@@ -2022,7 +2026,7 @@ public class Eth72ProtocolHandlerTests
         BlobCellMask availableMask = BlobCellMask.FromIndices([3]);
         Assert.That(BlobCellsHelper.TryGetFlattenedCells(tx.NetworkWrapper!, availableMask, out byte[][] availableCells), Is.True);
 
-        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = tx;
@@ -2034,7 +2038,7 @@ public class Eth72ProtocolHandlerTests
                 x[1] = availableMask;
                 return true;
             });
-        _transactionPool.TryGetBlobCells(tx.Hash!, requestedMask, out Arg.Any<BlobCellMask>(), out Arg.Any<byte[][]>())
+        _transactionPool.TryGetBlobCells(tx.Hash!, requestedMask, out Arg.Any<BlobCellMask>(), out Arg.Any<byte[][]?>())
             .Returns(x =>
             {
                 x[2] = availableMask;
@@ -2137,7 +2141,7 @@ public class Eth72ProtocolHandlerTests
                 out Arg.Any<int>(),
                 out Arg.Any<int>());
         _transactionPool.DidNotReceive()
-            .TryGetPendingBlobTransaction(Arg.Any<Hash256>(), out Arg.Any<MempoolTransaction>());
+            .TryGetPendingBlobTransaction(Arg.Any<Hash256>(), out Arg.Any<MempoolTransaction?>());
         _session.Received(1).DeliverMessage(Arg.Is<CellsMessage72>(m =>
             m.RequestId == request.RequestId &&
             m.Hashes.Length == 0));
@@ -2210,7 +2214,7 @@ public class Eth72ProtocolHandlerTests
         BlobCellMask requestedMask = BlobCellMask.FromIndices([3]);
         Assert.That(BlobCellsHelper.TryGetFlattenedCells(tx.NetworkWrapper!, requestedMask, out byte[][] cells), Is.True);
         bool available = false;
-        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(call =>
             {
                 call[1] = tx;
@@ -2222,7 +2226,7 @@ public class Eth72ProtocolHandlerTests
                 call[1] = available ? BlobCellMask.Full : BlobCellMask.Empty;
                 return available;
             });
-        _transactionPool.TryGetBlobCells(tx.Hash!, requestedMask, out Arg.Any<BlobCellMask>(), out Arg.Any<byte[][]>())
+        _transactionPool.TryGetBlobCells(tx.Hash!, requestedMask, out Arg.Any<BlobCellMask>(), out Arg.Any<byte[][]?>())
             .Returns(call =>
             {
                 call[2] = requestedMask;
@@ -2245,7 +2249,7 @@ public class Eth72ProtocolHandlerTests
             message.RequestId == availableRequest.RequestId
             && message.Hashes.SequenceEqual(new ValueHash256[] { tx.Hash! })
             && message.Cells.Length == 1));
-        _transactionPool.DidNotReceive().TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>());
+        _transactionPool.DidNotReceive().TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction?>());
     }
 
     [Test]
@@ -2260,7 +2264,7 @@ public class Eth72ProtocolHandlerTests
         _transactionPool.NotifyAboutTx(tx.Hash!, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(), out Arg.Any<long>())
             .Returns(AnnounceResult.RequestRequired);
         bool pendingTransactionAvailable = false;
-        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = pendingTransactionAvailable ? tx : null!;
@@ -2321,7 +2325,7 @@ public class Eth72ProtocolHandlerTests
         _transactionPool.NotifyAboutTx(tx.Hash!, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(), out Arg.Any<long>())
             .Returns(AnnounceResult.RequestRequired);
         bool pendingTransactionAvailable = false;
-        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = pendingTransactionAvailable ? tx : null!;
@@ -2639,7 +2643,7 @@ public class Eth72ProtocolHandlerTests
         _transactionPool.NotifyAboutTx(tx.Hash!, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(), out Arg.Any<long>())
             .Returns(AnnounceResult.RequestRequired);
         bool pendingTransactionAvailable = false;
-        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = pendingTransactionAvailable ? tx : null!;
@@ -2674,7 +2678,7 @@ public class Eth72ProtocolHandlerTests
         _transactionPool.NotifyAboutTx(tx.Hash!, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(), out Arg.Any<long>())
             .Returns(AnnounceResult.RequestRequired);
         bool pendingTransactionAvailable = false;
-        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = pendingTransactionAvailable ? tx : null!;
@@ -2708,7 +2712,7 @@ public class Eth72ProtocolHandlerTests
         _transactionPool.NotifyAboutTx(tx.Hash!, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(), out Arg.Any<long>())
             .Returns(AnnounceResult.RequestRequired);
         bool txAvailable = false;
-        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = txAvailable ? tx : null!;
@@ -2743,7 +2747,7 @@ public class Eth72ProtocolHandlerTests
 
         _transactionPool.NotifyAboutTx(tx.Hash!, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(), out Arg.Any<long>())
             .Returns(AnnounceResult.RequestRequired);
-        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = tx;
@@ -2788,7 +2792,7 @@ public class Eth72ProtocolHandlerTests
         _transactionPool.NotifyAboutTx(tx.Hash!, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(), out Arg.Any<long>())
             .Returns(AnnounceResult.RequestRequired);
         bool txAvailable = false;
-        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = txAvailable ? tx : null!;
@@ -2832,7 +2836,7 @@ public class Eth72ProtocolHandlerTests
         _transactionPool.NotifyAboutTx(tx.Hash!, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(), out Arg.Any<long>())
             .Returns(AnnounceResult.RequestRequired);
         bool txAvailable = false;
-        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = txAvailable ? tx : null!;
@@ -2879,7 +2883,7 @@ public class Eth72ProtocolHandlerTests
         _transactionPool.NotifyAboutTx(tx.Hash!, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(), out Arg.Any<long>())
             .Returns(AnnounceResult.RequestRequired);
         bool txAvailable = false;
-        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = txAvailable ? tx : null!;
@@ -2930,7 +2934,7 @@ public class Eth72ProtocolHandlerTests
             cellMask.ToBytes());
 
         bool txAvailable = false;
-        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = txAvailable ? tx : null!;
@@ -2967,7 +2971,7 @@ public class Eth72ProtocolHandlerTests
         Assert.That(BlobCellsHelper.TryGetFlattenedCells(tx.NetworkWrapper!, cellMask, out byte[][] cells), Is.True);
         _transactionPool.NotifyAboutTx(tx.Hash!, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(), out Arg.Any<long>())
             .Returns(AnnounceResult.RequestRequired);
-        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = tx;
@@ -3023,7 +3027,7 @@ public class Eth72ProtocolHandlerTests
             cellMask.ToBytes());
 
         bool txAvailable = false;
-        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = txAvailable ? tx : null!;
@@ -3440,7 +3444,7 @@ public class Eth72ProtocolHandlerTests
             .Returns(AnnounceResult.RequestRequired);
 
         int pendingLookupCount = 0;
-        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 pendingLookupCount++;
@@ -3477,7 +3481,7 @@ public class Eth72ProtocolHandlerTests
         _transactionPool.NotifyAboutTx(Arg.Any<ValueHash256>(), Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(), out Arg.Any<long>())
             .Returns(AnnounceResult.RequestRequired);
         bool txAvailable = false;
-        _transactionPool.TryGetPendingBlobTransaction(Arg.Any<Hash256>(), out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingBlobTransaction(Arg.Any<Hash256>(), out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 Hash256 hash = x.Arg<Hash256>();
@@ -3567,7 +3571,7 @@ public class Eth72ProtocolHandlerTests
         Assert.That(BlobCellsHelper.TryGetFlattenedCells(tx.NetworkWrapper!, cellMask, out byte[][] cells), Is.True);
 
         bool txAvailable = false;
-        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = txAvailable ? tx : null!;
@@ -3901,7 +3905,7 @@ public class Eth72ProtocolHandlerTests
         _transactionPool.NotifyAboutTx(tx.Hash!, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(), out Arg.Any<long>())
             .Returns(AnnounceResult.RequestRequired);
         bool txAvailable = false;
-        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = txAvailable ? tx : null!;
@@ -4192,7 +4196,7 @@ public class Eth72ProtocolHandlerTests
         Assert.That(BlobCellsHelper.TryGetFlattenedCells((ShardBlobNetworkWrapper)tx.NetworkWrapper!, cellMask, out byte[][] cells), Is.True);
         _transactionPool.NotifyAboutTx(tx.Hash!, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(), out Arg.Any<long>())
             .Returns(AnnounceResult.RequestRequired);
-        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = tx;
@@ -4369,7 +4373,8 @@ public class Eth72ProtocolHandlerTests
             custodyTracker,
             scheduler,
             LimboLogs.Instance,
-            maxAdmissionDelay: TimeSpan.Zero);
+            maxAdmissionDelay: TimeSpan.Zero,
+            timerFactory: new ManualTimerFactory());
         TestSparseBlobPeer peer = new(TestItem.PublicKeyC);
         Hash256 hash = HashFromInt(1);
         BlobCellMask initialMask = BlobCellMask.FromIndices([4]);
@@ -7415,7 +7420,8 @@ public class Eth72ProtocolHandlerTests
             new BlobCustodyTracker(),
             RunImmediatelyScheduler.Instance,
             LimboLogs.Instance,
-            maxAdmissionDelay: TimeSpan.Zero);
+            maxAdmissionDelay: TimeSpan.Zero,
+            timerFactory: new ManualTimerFactory());
         TestSparseBlobPeer peer = new(TestItem.PublicKeyC);
         _transactionPool.ValidateTxForBlobSampling(tx).Returns(AcceptTxResult.Accepted);
         _transactionPool.SubmitTx(Arg.Any<MempoolTransaction>(), TxHandlingOptions.None).Returns(AcceptTxResult.Accepted);
@@ -7547,7 +7553,7 @@ public class Eth72ProtocolHandlerTests
             timerFactory: timerFactory);
         TestSparseBlobPeer peer = new(TestItem.PublicKeyC);
         bool fullTxAvailable = false;
-        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = fullTxAvailable ? tx : null!;
@@ -7578,7 +7584,7 @@ public class Eth72ProtocolHandlerTests
             timerFactory: timerFactory);
         TestSparseBlobPeer peer = new(TestItem.PublicKeyC);
         bool fullTxAvailable = false;
-        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = fullTxAvailable ? tx : null!;
@@ -7837,13 +7843,13 @@ public class Eth72ProtocolHandlerTests
 
         // The pooled response has to match that announcement, so a type-6 is served whole rather than from
         // the sidecar-free record a type-3 response is elided to.
-        _transactionPool.TryGetPendingTransactionWithoutBlobs(tx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingTransactionWithoutBlobs(tx.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = BuildElidedBlobTransaction(tx);
                 return true;
             });
-        _transactionPool.TryGetPendingTransactionByFullHash(FrameTxHash.GetFullHash(tx.Transaction), out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingTransactionByFullHash(FrameTxHash.GetFullHash(tx.Transaction), out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = tx;
@@ -7973,7 +7979,8 @@ public class Eth72ProtocolHandlerTests
             new BlobCustodyTracker(),
             RunImmediatelyScheduler.Instance,
             LimboLogs.Instance,
-            maxAdmissionDelay: TimeSpan.Zero);
+            maxAdmissionDelay: TimeSpan.Zero,
+            timerFactory: new ManualTimerFactory());
         TestSparseBlobPeer[] fillingPeers = FillTransactionBudget(registry);
         MempoolTransaction tx = BuildSparseBlobTransaction(out BlobCellMask sampledMask, out byte[][] sampledCells);
         TestSparseBlobPeer peer = new(TestItem.PublicKeys[FillingPeerCount]);
@@ -8708,7 +8715,7 @@ public class Eth72ProtocolHandlerTests
             RunImmediatelyScheduler.Instance,
             LimboLogs.Instance,
             maxAdmissionDelay: TimeSpan.Zero,
-            timerFactory: timerFactory,
+            timerFactory: timerFactory ?? new ManualTimerFactory(),
             timestamper: timestamper);
 
     private static void AddAnnouncingPeers(
@@ -9922,12 +9929,12 @@ public class Eth72ProtocolHandlerTests
             firstHash,
             requestedMask,
             out Arg.Any<BlobCellMask>(),
-            out Arg.Any<byte[][]>());
+            out Arg.Any<byte[][]?>());
         _transactionPool.DidNotReceive().TryGetBlobCells(
             secondHash,
             requestedMask,
             out Arg.Any<BlobCellMask>(),
-            out Arg.Any<byte[][]>());
+            out Arg.Any<byte[][]?>());
         _session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
     }
 
@@ -9998,7 +10005,7 @@ public class Eth72ProtocolHandlerTests
         Assert.That(BlobCellsHelper.TryGetFlattenedCells((ShardBlobNetworkWrapper)tx.NetworkWrapper!, cellMask, out byte[][] cells), Is.True);
         _transactionPool.NotifyAboutTx(tx.Hash!, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(), out Arg.Any<long>())
             .Returns(AnnounceResult.RequestRequired);
-        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = tx;
@@ -10108,7 +10115,7 @@ public class Eth72ProtocolHandlerTests
         Assert.That(BlobCellsHelper.TryGetFlattenedCells((ShardBlobNetworkWrapper)tx.NetworkWrapper!, cellMask, out byte[][] cells), Is.True);
         _transactionPool.NotifyAboutTx(tx.Hash!, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(), out Arg.Any<long>())
             .Returns(AnnounceResult.RequestRequired);
-        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = tx;
@@ -10151,7 +10158,7 @@ public class Eth72ProtocolHandlerTests
             _transactionPool, _blobCustodyTracker, RunImmediatelyScheduler.Instance,
             LimboLogs.Instance, TimeSpan.Zero, timerFactory: new ManualTimerFactory());
         TestSparseBlobPeer[] peers = CreateSparseBlobPeers(registry, 2);
-        _transactionPool.TryGetPendingBlobTransaction(transaction.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingBlobTransaction(transaction.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(call =>
             {
                 call[1] = transaction;
@@ -10367,7 +10374,7 @@ public class Eth72ProtocolHandlerTests
             Assert.That(requests, Has.Length.EqualTo(2));
             Assert.That(requests[1].RequestId, Is.Not.EqualTo(firstRequestId));
             _transactionPool.DidNotReceive().MergeBlobCells(tx.Hash!, cellMask, Arg.Any<byte[][]>());
-            _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>()).Returns(call =>
+            _transactionPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction?>()).Returns(call =>
             {
                 call[1] = tx;
                 return true;
@@ -10674,7 +10681,7 @@ public class Eth72ProtocolHandlerTests
         Assert.That(registry.RecordCells(peers[0], transaction.Hash!, firstMask, firstCells), Is.True);
         _transactionPool.ValidateTxForBlobSampling(Arg.Any<MempoolTransaction>()).Returns(AcceptTxResult.Accepted);
         bool pooled = bodyAvailable;
-        _transactionPool.TryGetPendingBlobTransaction(transaction.Hash!, out Arg.Any<MempoolTransaction>()).Returns(call =>
+        _transactionPool.TryGetPendingBlobTransaction(transaction.Hash!, out Arg.Any<MempoolTransaction?>()).Returns(call =>
         {
             call[1] = pooled ? transaction : null;
             return pooled;
@@ -10923,7 +10930,7 @@ public class Eth72ProtocolHandlerTests
                 x[1] = availableMask;
                 return true;
             });
-        txPool.TryGetBlobCells(tx.Hash!, requestedMask, out Arg.Any<BlobCellMask>(), out Arg.Any<byte[][]>())
+        txPool.TryGetBlobCells(tx.Hash!, requestedMask, out Arg.Any<BlobCellMask>(), out Arg.Any<byte[][]?>())
             .Returns(x =>
             {
                 x[2] = availableMask;
@@ -11455,7 +11462,7 @@ public class Eth72ProtocolHandlerTests
         RecreateHandler(sparseBlobPoolPeerRegistry: decorated);
         HandleIncomingStatusMessage();
         ISparseBlobPoolPeer peer = (ISparseBlobPoolPeer)_handler;
-        _transactionPool.TryGetPendingBlobTransaction(transaction.Hash!, out Arg.Any<MempoolTransaction>()).Returns(call =>
+        _transactionPool.TryGetPendingBlobTransaction(transaction.Hash!, out Arg.Any<MempoolTransaction?>()).Returns(call =>
         {
             call[1] = transaction;
             return true;
@@ -11575,7 +11582,7 @@ public class Eth72ProtocolHandlerTests
             registry.Clear(transaction.Hash!);
             Assert.That(decorated!.RecordAnnouncement(peer!, transaction.Hash!, BlobCellMask.Full), Is.True);
         });
-        _transactionPool.TryGetPendingBlobTransaction(transaction.Hash!, out Arg.Any<MempoolTransaction>()).Returns(call =>
+        _transactionPool.TryGetPendingBlobTransaction(transaction.Hash!, out Arg.Any<MempoolTransaction?>()).Returns(call =>
         {
             call[1] = bodyKnown ? transaction : null;
             return bodyKnown;
@@ -11932,7 +11939,7 @@ public class Eth72ProtocolHandlerTests
             }
             Advance(TimeSpan.FromMinutes(1));
             MempoolTransaction transaction = BuildSparseBlobTransaction(out BlobCellMask responseMask, out byte[][] cells);
-            _transactionPool.TryGetPendingBlobTransaction(transaction.Hash!, out Arg.Any<MempoolTransaction>()).Returns(call =>
+            _transactionPool.TryGetPendingBlobTransaction(transaction.Hash!, out Arg.Any<MempoolTransaction?>()).Returns(call =>
             {
                 call[1] = transaction;
                 return true;
@@ -14522,9 +14529,9 @@ public class Eth72ProtocolHandlerTests
             .UsingConstructor(typeof(ITxPool), typeof(IBlobCustodyTracker), typeof(IBackgroundTaskScheduler),
                 typeof(ILogManager), typeof(TimeSpan), typeof(TimeSpan?), typeof(ITimerFactory), typeof(ITimestamper))
             .WithParameter("maxAdmissionDelay", maxAdmissionDelay)
-            .WithParameter("cellRequestTimeout", cellRequestTimeout)
-            .WithParameter("timerFactory", timerFactory)
-            .WithParameter("timestamper", timestamper)
+            .WithParameter("cellRequestTimeout", cellRequestTimeout!)
+            .WithParameter("timerFactory", timerFactory!)
+            .WithParameter("timestamper", timestamper!)
             .As<ISparseBlobPoolPeerRegistry>().SingleInstance();
         IContainer container = builder.Build();
         container.AddTo(_disposables);
@@ -14560,9 +14567,9 @@ public class Eth72ProtocolHandlerTests
         public bool IsOutboundBufferFull => session.IsOutboundBufferFull;
         public bool IsChannelWritable => session.IsChannelWritable;
         public PacketReceiptTracker InboundReceipts => session.InboundReceipts;
-        public PublicKey RemoteNodeId => session.RemoteNodeId;
-        public PublicKey ObsoleteRemoteNodeId => session.ObsoleteRemoteNodeId;
-        public string RemoteHost { get => session.RemoteHost; set => session.RemoteHost = value; }
+        public PublicKey? RemoteNodeId => session.RemoteNodeId;
+        public PublicKey? ObsoleteRemoteNodeId => session.ObsoleteRemoteNodeId;
+        public string? RemoteHost { get => session.RemoteHost; set => session.RemoteHost = value; }
         public int RemotePort { get => session.RemotePort; set => session.RemotePort = value; }
         public int LocalPort => session.LocalPort;
         public bool IsNetworkIdMatched { get => session.IsNetworkIdMatched; set => session.IsNetworkIdMatched = value; }
@@ -14571,13 +14578,13 @@ public class Eth72ProtocolHandlerTests
         public Node Node => session.Node;
         public DateTime LastPingUtc { get => session.LastPingUtc; set => session.LastPingUtc = value; }
         public DateTime LastPongUtc { get => session.LastPongUtc; set => session.LastPongUtc = value; }
-        public IPingSender PingSender { get => session.PingSender; set => session.PingSender = value; }
+        public IPingSender? PingSender { get => session.PingSender; set => session.PingSender = value; }
         public void ReceiveMessage(ZeroPacket packet) => session.ReceiveMessage(packet);
         public bool TryRejectMessage(int packetType, int size) => session.TryRejectMessage(packetType, size);
         public int DeliverMessage<T>(T message) where T : P2PMessage => session.DeliverMessage(message);
         public void EnableSnappy() => session.EnableSnappy();
         public void AddProtocolHandler(IProtocolHandler handler) => session.AddProtocolHandler(handler);
-        public bool TryGetProtocolHandler(string code, out IProtocolHandler handler) => session.TryGetProtocolHandler(code, out handler);
+        public bool TryGetProtocolHandler(string code, [NotNullWhen(true)] out IProtocolHandler? handler) => session.TryGetProtocolHandler(code, out handler);
         public void Init(byte version, IPacketSender sender) => session.Init(version, sender);
         public void InitiateDisconnect(DisconnectReason reason, string details) => session.InitiateDisconnect(reason, details);
         public void MarkDisconnected(DisconnectReason reason, DisconnectType type, string details) => session.MarkDisconnected(reason, type, details);
@@ -14783,7 +14790,7 @@ public class Eth72ProtocolHandlerTests
             if (valid && transaction.Hash == first.Hash) retainedMask = originalMask;
             return valid ? AcceptTxResult.Accepted : AcceptTxResult.InvalidBlobProofs;
         });
-        _transactionPool.TryGetPendingBlobTransaction(first.Hash!, out Arg.Any<MempoolTransaction>()).Returns(call =>
+        _transactionPool.TryGetPendingBlobTransaction(first.Hash!, out Arg.Any<MempoolTransaction?>()).Returns(call =>
         {
             call[1] = retainedMask.IsEmpty ? null : first;
             return !retainedMask.IsEmpty;
@@ -15036,7 +15043,7 @@ public class Eth72ProtocolHandlerTests
         int validAdmissions = 0;
         bool bodyKnown = false;
         _transactionPool.ValidateTxForBlobSampling(Arg.Any<MempoolTransaction>()).Returns(AcceptTxResult.Accepted);
-        _transactionPool.TryGetPendingBlobTransaction(transaction.Hash!, out Arg.Any<MempoolTransaction>()).Returns(call =>
+        _transactionPool.TryGetPendingBlobTransaction(transaction.Hash!, out Arg.Any<MempoolTransaction?>()).Returns(call =>
         {
             call[1] = bodyKnown ? transaction : null;
             return bodyKnown;
@@ -15206,7 +15213,7 @@ public class Eth72ProtocolHandlerTests
             return valid ? AcceptTxResult.Accepted : AcceptTxResult.InvalidBlobProofs;
         });
         bool recordBodyOnPeerCheck = false;
-        _transactionPool.TryGetPendingBlobTransaction(transaction.Hash!, out Arg.Any<MempoolTransaction>()).Returns(call =>
+        _transactionPool.TryGetPendingBlobTransaction(transaction.Hash!, out Arg.Any<MempoolTransaction?>()).Returns(call =>
         {
             recordBodyOnPeerCheck = true;
             call[1] = null;

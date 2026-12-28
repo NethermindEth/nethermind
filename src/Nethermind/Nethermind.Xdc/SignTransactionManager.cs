@@ -86,7 +86,7 @@ internal class SignTransactionManager(
         if (xdcHeader.Number % spec.MergeSignRange != 0)
             return;
 
-        Snapshot snapshot = _snapshotManager.GetSnapshotByBlockNumber(xdcHeader.Number, spec);
+        Snapshot? snapshot = _snapshotManager.GetSnapshotByBlockNumber(xdcHeader.Number, spec);
         if (snapshot is null)
             return;
 

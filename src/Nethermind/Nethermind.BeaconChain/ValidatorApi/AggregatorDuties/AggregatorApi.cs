@@ -35,7 +35,7 @@ public sealed class AggregatorApi(
     ValidatorApiHead apiHead) : IAggregatorApi
 {
     /// <summary>The longest a submitted aggregate waits for the worker's verdict: a third of a slot, so an aggregate due two thirds into its slot is still published within it.</summary>
-    private readonly TimeSpan _aggregateVerdictTimeout = TimeSpan.FromMilliseconds(spec.SecondsPerSlot * 1000 * GloasTiming.AttestationDueBps / Presets.BasisPoints);
+    private readonly TimeSpan _aggregateVerdictTimeout = TimeSpan.FromMilliseconds(spec.GetSlotComponentMilliseconds(GloasTiming.AttestationDueBps));
 
     // Accepted aggregates whose publication failed, by target epoch and aggregator, as gossip marks an aggregator seen.
     private readonly ConcurrentDictionary<(ulong TargetEpoch, ulong AggregatorIndex), byte[]> _unpublished = new();

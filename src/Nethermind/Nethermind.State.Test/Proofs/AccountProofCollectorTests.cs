@@ -28,7 +28,7 @@ namespace Nethermind.Store.Test.Proofs
     [TestFixture, Parallelizable(ParallelScope.All)]
     public class AccountProofCollectorTests
     {
-        private static AccountProof CollectProof(StateTree tree, Address address, UInt256[] storageKeys = null)
+        private static AccountProof CollectProof(StateTree tree, Address address, UInt256[]? storageKeys = null)
         {
             AccountProofCollector collector = storageKeys is not null
                 ? new(address, storageKeys)
@@ -701,8 +701,8 @@ namespace Nethermind.Store.Test.Proofs
 
         private class AddressWithStorage
         {
-            public Address Address { get; set; }
-            public StorageCell[] StorageCells { get; set; }
+            public Address Address { get; set; } = null!;
+            public StorageCell[] StorageCells { get; set; } = null!;
         }
 
         public static IEnumerable<string> HistoricallyFailing()
@@ -855,7 +855,7 @@ storage: 10075208144087594565017167249218046892267736431914869828855077415926031
                 byte[] indexBytes = new byte[32];
                 keys[j].ToBigEndian(indexBytes);
                 TrieNode node = new(NodeType.Unknown, accountProof.StorageProofs[j].Proof.Last());
-                node.ResolveNode(null, TreePath.Empty);
+                node.ResolveNode(null!, TreePath.Empty);
                 using (Assert.EnterMultipleScope())
                 {
                     Assert.That(node.IsBranch, Is.True);
@@ -876,7 +876,7 @@ storage: 10075208144087594565017167249218046892267736431914869828855077415926031
                 TreePath path = TreePath.Empty;
                 TrieNode child = branch.GetChild(NullTrieNodeResolver.Instance, ref path, i)!;
                 child.ResolveNode(NullTrieNodeResolver.Instance, path);
-                if (child.IsLeaf && keyNibbles.AsSpan().EndsWith(child.Key) && keyNibbles[^(child.Key.Length + 1)] == i) return child;
+                if (child.IsLeaf && keyNibbles.AsSpan().EndsWith(child.Key) && keyNibbles[^(child.Key!.Length + 1)] == i) return child;
             }
 
             return branch;
@@ -954,7 +954,7 @@ storage: 10075208144087594565017167249218046892267736431914869828855077415926031
                     Assert.That(accountProof.StorageProofs[j].Key!, Is.EqualTo(indexBytes), $"{i} {j}");
 
                     TrieNode node = new(NodeType.Unknown, accountProof.StorageProofs[j].Proof.Last());
-                    node.ResolveNode(null, TreePath.Empty);
+                    node.ResolveNode(null!, TreePath.Empty);
                     if (node.IsBranch) node = FindEmbeddedLeaf(node, Keccak.Compute(indexBytes).Bytes);
                     // TestContext.Write($"|[{i},{j}]");
                     if (node.Value.Length != 1)

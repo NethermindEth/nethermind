@@ -54,6 +54,26 @@ public class GasEstimatorTests
         }
     }
 
+    [TestCase(0ul, true)]
+    [TestCase(1ul, false)]
+    public void Estimate_frame_transaction_bounds_the_total_gas_including_state_gas(ulong overshoot, bool expectSuccess)
+    {
+        const ulong cap = Eip8037Constants.TxMaxTotalGasLimit;
+        Transaction probe = FrameTxTestFrames.FrameTx(FrameTxTestFrames.SelfVerify(10_000));
+        FrameTxValidation.TryCalculateGasBudget(probe, Eip8141Prototype.Instance, out ulong intrinsicGas, out _, out _);
+        Transaction tx = FrameTxTestFrames.FrameTx(new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null,
+            10_000, cap + overshoot - intrinsicGas - 10_000, UInt256.Zero, default));
+
+        GasEstimation estimation = Estimate(Substitute.For<ITransactionProcessor>(), tx,
+            CreateStateProvider(UInt256.Zero, false), spec: Eip8141Prototype.Instance, blockGasLimit: cap * 2);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(estimation.Error, expectSuccess ? Is.Null : Is.EqualTo(GasEstimator.CannotEstimateGasExceeded));
+            Assert.That(estimation.Gas, Is.EqualTo(expectSuccess ? cap : 0ul));
+        }
+    }
+
     [TestCase(100_000ul, 101_510ul, true, TestName = "Gap of 1510 is within 1.5% of the upper bound")]
     [TestCase(100_000ul, 101_522ul, true, TestName = "Gap of 1522 is still within 1.5% of the upper bound")]
     [TestCase(100_000ul, 101_523ul, false, TestName = "Gap of 1523 exceeds 1.5% of the upper bound")]

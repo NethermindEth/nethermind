@@ -65,12 +65,12 @@ public static class TestLoader
             DictionaryKeyPolicy = JsonNamingPolicy.CamelCase,
             NumberHandling = JsonNumberHandling.AllowReadingFromString
         };
-        using Stream stream = assembly.GetManifestResourceStream(resourceName);
+        using Stream? stream = assembly.GetManifestResourceStream(resourceName);
         Assert.That(stream, Is.Not.Null);
-        using StreamReader reader = new(stream);
+        using StreamReader reader = new(stream!);
         string testJson = reader.ReadToEnd();
         TContainer testSpecs =
-            JsonSerializer.Deserialize<TContainer>(testJson, jsonOptions);
+            JsonSerializer.Deserialize<TContainer>(testJson, jsonOptions)!;
         return testExtractor(testSpecs);
     }
 }

@@ -819,6 +819,7 @@ public class PersistInMemoryTailForShutdownTests
             after?.Invoke(entry);
         }
 
+        public void Sync() => inner.Sync();
         public bool Remove(in StateId to, SnapshotTier tier) => inner.Remove(to, tier);
         public int Clear() => inner.Clear();
         public IEnumerable<CatalogEntry> Load() => inner.Load();
@@ -916,6 +917,7 @@ public class PersistInMemoryTailForShutdownTests
             inner.Add(entry);
         }
 
+        public void Sync() => inner.Sync();
         public bool Remove(in StateId to, SnapshotTier tier) => inner.Remove(to, tier);
         public int Clear() => inner.Clear();
         public IEnumerable<CatalogEntry> Load() => inner.Load();

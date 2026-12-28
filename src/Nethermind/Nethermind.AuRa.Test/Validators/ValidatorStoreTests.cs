@@ -140,7 +140,7 @@ namespace Nethermind.AuRa.Test.Validators
             Assert.Throws<InvalidOperationException>(() => store.GetValidators());
         }
 
-        private static MemDb CreateMemDbWithValidators(IEnumerable<(ulong FinalizingBlock, Address[] Validators)> validators = null)
+        private static MemDb CreateMemDbWithValidators(IEnumerable<(ulong FinalizingBlock, Address[] Validators)>? validators = null)
         {
             static Hash256 GetKey(in ulong blockNumber) => Keccak.Compute("Validators" + blockNumber);
 

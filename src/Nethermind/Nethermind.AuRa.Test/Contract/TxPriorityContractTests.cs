@@ -35,7 +35,7 @@ public class TxPriorityContractTests
     public async Task whitelist_empty_after_init()
     {
         using TxPermissionContractBlockchain chain = await TestContractBlockchain.ForTest<TxPermissionContractBlockchain, TxPriorityContractTests>();
-        IEnumerable<Address> whiteList = chain.TxPriorityContract.SendersWhitelist.GetAllItemsFromBlock(chain.BlockTree.Head.Header);
+        IEnumerable<Address> whiteList = chain.TxPriorityContract.SendersWhitelist.GetAllItemsFromBlock(chain.BlockTree.Head!.Header);
         Assert.That(whiteList, Is.Empty);
     }
 
@@ -43,7 +43,7 @@ public class TxPriorityContractTests
     public async Task priorities_empty_after_init()
     {
         using TxPermissionContractBlockchain chain = await TestContractBlockchain.ForTest<TxPermissionContractBlockchain, TxPriorityContractTests>();
-        IEnumerable<TxPriorityContract.Destination> priorities = chain.TxPriorityContract.Priorities.GetAllItemsFromBlock(chain.BlockTree.Head.Header);
+        IEnumerable<TxPriorityContract.Destination> priorities = chain.TxPriorityContract.Priorities.GetAllItemsFromBlock(chain.BlockTree.Head!.Header);
         Assert.That(priorities, Is.Empty);
     }
 
@@ -51,7 +51,7 @@ public class TxPriorityContractTests
     public async Task mingas_empty_after_init()
     {
         using TxPermissionContractBlockchain chain = await TestContractBlockchain.ForTest<TxPermissionContractBlockchain, TxPriorityContractTests>();
-        IEnumerable<TxPriorityContract.Destination> minGas = chain.TxPriorityContract.MinGasPrices.GetAllItemsFromBlock(chain.BlockTree.Head.Header);
+        IEnumerable<TxPriorityContract.Destination> minGas = chain.TxPriorityContract.MinGasPrices.GetAllItemsFromBlock(chain.BlockTree.Head!.Header);
         Assert.That(minGas, Is.Empty);
     }
 
@@ -60,7 +60,7 @@ public class TxPriorityContractTests
     {
         using TxPermissionContractBlockchain chain = await TestContractBlockchain.ForTest<TxPermissionContractBlockchain, TxPriorityContractTests>();
         TxPriorityContract contract = new(Address.FromNumber(1000), chain.ReadOnlyTxProcessingEnvFactory.Create());
-        BlockHeader head = chain.BlockTree.Head.Header;
+        BlockHeader head = chain.BlockTree.Head!.Header;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(contract.GetSendersWhitelist(head), Is.Empty);
@@ -73,7 +73,7 @@ public class TxPriorityContractTests
     public async Task whitelist_should_return_correctly()
     {
         using TxPermissionContractBlockchainWithBlocks chain = await TestContractBlockchain.ForTest<TxPermissionContractBlockchainWithBlocks, TxPriorityContractTests>();
-        IEnumerable<Address> whiteList = chain.TxPriorityContract.SendersWhitelist.GetAllItemsFromBlock(chain.BlockTree.Head.Header);
+        IEnumerable<Address> whiteList = chain.TxPriorityContract.SendersWhitelist.GetAllItemsFromBlock(chain.BlockTree.Head!.Header);
         IEnumerable<Address> whiteListInContract = chain.SendersWhitelist.GetItemsFromContractAtBlock(chain.BlockTree.Head.Header);
         object[] expected = { TestItem.AddressA, TestItem.AddressC };
         using (Assert.EnterMultipleScope())
@@ -87,7 +87,7 @@ public class TxPriorityContractTests
     public async Task priority_should_return_correctly()
     {
         using TxPermissionContractBlockchainWithBlocks chain = await TestContractBlockchain.ForTest<TxPermissionContractBlockchainWithBlocks, TxPriorityContractTests>();
-        IEnumerable<TxPriorityContract.Destination> priorities = chain.TxPriorityContract.Priorities.GetAllItemsFromBlock(chain.BlockTree.Head.Header);
+        IEnumerable<TxPriorityContract.Destination> priorities = chain.TxPriorityContract.Priorities.GetAllItemsFromBlock(chain.BlockTree.Head!.Header);
         IEnumerable<TxPriorityContract.Destination> prioritiesInContract = chain.Priorities.GetItemsFromContractAtBlock(chain.BlockTree.Head.Header);
         TxPriorityContract.Destination[] expected =
         {
@@ -109,7 +109,7 @@ public class TxPriorityContractTests
     public async Task mingas_should_return_correctly()
     {
         using TxPermissionContractBlockchainWithBlocks chain = await TestContractBlockchain.ForTest<TxPermissionContractBlockchainWithBlocks, TxPriorityContractTests>();
-        IEnumerable<TxPriorityContract.Destination> minGasPrices = chain.TxPriorityContract.MinGasPrices.GetAllItemsFromBlock(chain.BlockTree.Head.Header);
+        IEnumerable<TxPriorityContract.Destination> minGasPrices = chain.TxPriorityContract.MinGasPrices.GetAllItemsFromBlock(chain.BlockTree.Head!.Header);
         IEnumerable<TxPriorityContract.Destination> minGasPricesInContract = chain.MinGasPrices.GetItemsFromContractAtBlock(chain.BlockTree.Head.Header);
         TxPriorityContract.Destination[] expected =
         {
@@ -148,7 +148,7 @@ public class TxPriorityContractTests
 
         // The stores consume the data inside the Changed event, after Data is already visible;
         // poll so this assert does not race that handoff.
-        Assert.That(() => chain.SendersWhitelist.GetItemsFromContractAtBlock(chain.BlockTree.Head.Header),
+        Assert.That(() => chain.SendersWhitelist.GetItemsFromContractAtBlock(chain.BlockTree.Head!.Header),
             Is.EquivalentTo(expected).After(5000, 50));
     }
 
@@ -176,7 +176,7 @@ public class TxPriorityContractTests
             Is.Not.Null.And.EquivalentTo(expected.Where(e => e.Source == TxPriorityContract.DestinationSource.Local))
                 .UsingPropertiesComparer().After(5000, 50));
 
-        Assert.That(() => chain.Priorities.GetItemsFromContractAtBlock(chain.BlockTree.Head.Header),
+        Assert.That(() => chain.Priorities.GetItemsFromContractAtBlock(chain.BlockTree.Head!.Header),
             Is.EquivalentTo(expected).UsingPropertiesComparer().After(5000, 50));
     }
 
@@ -203,24 +203,24 @@ public class TxPriorityContractTests
             Is.Not.Null.And.EquivalentTo(expected.Where(e => e.Source == TxPriorityContract.DestinationSource.Local))
                 .UsingPropertiesComparer().After(5000, 50));
 
-        Assert.That(() => chain.MinGasPrices.GetItemsFromContractAtBlock(chain.BlockTree.Head.Header),
+        Assert.That(() => chain.MinGasPrices.GetItemsFromContractAtBlock(chain.BlockTree.Head!.Header),
             Is.EquivalentTo(expected).UsingPropertiesComparer().After(5000, 50));
     }
 
     public class TxPermissionContractBlockchain : TestContractBlockchain
     {
-        public TxPriorityContract TxPriorityContract { get; private set; }
-        public DictionaryContractDataStore<TxPriorityContract.Destination> Priorities { get; private set; }
+        public TxPriorityContract TxPriorityContract { get; private set; } = null!;
+        public DictionaryContractDataStore<TxPriorityContract.Destination> Priorities { get; private set; } = null!;
 
-        public DictionaryContractDataStore<TxPriorityContract.Destination> MinGasPrices { get; private set; }
+        public DictionaryContractDataStore<TxPriorityContract.Destination> MinGasPrices { get; private set; } = null!;
 
-        public ContractDataStoreWithLocalData<Address> SendersWhitelist { get; private set; }
+        public ContractDataStoreWithLocalData<Address> SendersWhitelist { get; private set; } = null!;
 
         protected virtual ILocalDataSource<IEnumerable<Address>> GetWhitelistLocalDataStore() => new EmptyLocalDataSource<IEnumerable<Address>>();
 
-        protected virtual ILocalDataSource<IEnumerable<TxPriorityContract.Destination>> GetMinGasPricesLocalDataStore() => null;
+        protected virtual ILocalDataSource<IEnumerable<TxPriorityContract.Destination>>? GetMinGasPricesLocalDataStore() => null;
 
-        protected virtual ILocalDataSource<IEnumerable<TxPriorityContract.Destination>> GetPrioritiesLocalDataStore() => null;
+        protected virtual ILocalDataSource<IEnumerable<TxPriorityContract.Destination>>? GetPrioritiesLocalDataStore() => null;
 
         protected override Task AddBlocksOnStart()
         {
@@ -346,12 +346,12 @@ public class TxPriorityContractTests
 
     public class TxPermissionContractBlockchainWithBlocksAndLocalData : TxPermissionContractBlockchainWithBlocks
     {
-        public TxPriorityContract.LocalDataSource LocalDataSource { get; private set; }
+        public TxPriorityContract.LocalDataSource LocalDataSource { get; private set; } = null!;
 
-        public TempPath TempFile { get; set; }
+        public TempPath TempFile { get; set; } = null!;
 
-        private SemaphoreSlim Semaphore { get; set; }
-        public SemaphoreSlim FileSemaphore { get; set; }
+        private SemaphoreSlim Semaphore { get; set; } = null!;
+        public SemaphoreSlim FileSemaphore { get; set; } = null!;
 
         public int Interval => 10;
 
@@ -364,7 +364,7 @@ public class TxPriorityContractTests
         protected override ILocalDataSource<IEnumerable<TxPriorityContract.Destination>> GetMinGasPricesLocalDataStore() =>
             LocalDataSource.GetMinGasPricesLocalDataSource();
 
-        protected override Task<TestBlockchain> Build(Action<ContainerBuilder> configurer = null)
+        protected override Task<TestBlockchain> Build(Action<ContainerBuilder>? configurer = null)
         {
             TempFile = TempPath.GetTempFile();
             LocalDataSource = new TxPriorityContract.LocalDataSource(TempFile.Path, new EthereumJsonSerializer(), new RealFileSystem(), LimboLogs.Instance, Interval);
@@ -407,7 +407,7 @@ public class TxPriorityContractTests
 
         protected virtual bool FileFirst => false;
 
-        private TxPriorityContract.LocalData LocalData { get; set; }
+        private TxPriorityContract.LocalData LocalData { get; set; } = null!;
 
         protected override async Task AddBlocksOnStart()
         {

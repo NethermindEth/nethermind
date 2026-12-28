@@ -800,7 +800,7 @@ public class PeerPoolTests
         using CompositeNodeSource nodeSource = new(staticNodes, trustedNodes);
         PeerPool pool = CreatePeerPool(nodeSource, trustedNodes, maxActivePeers: 10, maxCandidatePeerCount: 10);
         ConcurrentQueue<PublicKey> peersAdded = new();
-        pool.PeerAdded += (_, e) => peersAdded.Enqueue(e.Peer.Node.Id);
+        pool.PeerAdded += (_, e) => peersAdded.Enqueue(e.Peer!.Node.Id);
 
         pool.Start();
         try
@@ -839,13 +839,13 @@ public class PeerPoolTests
         nodeSource.NodeRemoved += Raise.EventWith(nodeSource, removal);
 
         bool expectPresent = !explicitRemoval && (hasSession || privilege != 0);
-        Assert.That(pool.TryGet(node.Id, out Peer retained), Is.EqualTo(expectPresent));
+        Assert.That(pool.TryGet(node.Id, out Peer? retained), Is.EqualTo(expectPresent));
         if (expectPresent)
         {
             Assert.That(retained, Is.SameAs(peer));
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(retained.Node.IsStatic, Is.EqualTo(privilege == 1));
+                Assert.That(retained!.Node.IsStatic, Is.EqualTo(privilege == 1));
                 Assert.That(retained.Node.IsTrusted, Is.EqualTo(privilege == 2));
             }
         }
@@ -1161,7 +1161,7 @@ public class PeerPoolTests
             Assert.That(pooled.Enr!.EnrSequence, Is.EqualTo(15));
             Assert.That(pooled.HighestObservedEnrSequence, Is.EqualTo(15));
             Assert.That(pooled.IsVerifiedEnr(pooled.Enr), Is.True);
-            Assert.That(aliases, Has.All.Matches<Node>(node => ReferenceEquals(node.Enr, pooled.Enr)));
+            Assert.That(aliases, Has.All.Matches<Node>(node => ReferenceEquals(node!.Enr, pooled.Enr)));
         }
     }
 

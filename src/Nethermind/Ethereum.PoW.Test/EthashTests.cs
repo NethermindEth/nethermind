@@ -53,11 +53,11 @@ namespace Ethereum.PoW.Test
         [TestCaseSource(nameof(LoadTests))]
         public void Test(EthashTest test)
         {
-            BlockHeader blockHeader = Rlp.Decode<BlockHeader>(test.Header);
+            BlockHeader blockHeader = Rlp.Decode<BlockHeader>(test.Header)!;
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(blockHeader.Nonce, Is.EqualTo(test.Nonce), "header nonce vs test nonce");
-                Assert.That(Bytes.AreEqual(blockHeader.MixHash.Bytes, test.MixHash.Bytes), Is.True, "header mix hash vs test mix hash");
+                Assert.That(Bytes.AreEqual(blockHeader.MixHash!.Bytes, test.MixHash.Bytes), Is.True, "header mix hash vs test mix hash");
             }
 
             Hash256 headerHash = Keccak.Compute(Rlp.Encode(blockHeader, RlpBehaviors.ForSealing));
@@ -77,7 +77,7 @@ namespace Ethereum.PoW.Test
             // & that the method for calculating the result from mix hash is correct
             byte[] nonceBytes = new byte[8];
             BinaryPrimitives.WriteUInt64LittleEndian(nonceBytes, test.Nonce);
-            byte[] headerAndNonceHashed = Keccak512.Compute(Bytes.Concat(headerHash.Bytes, nonceBytes)).Bytes;
+            byte[] headerAndNonceHashed = Keccak512.Compute(Bytes.Concat(headerHash.Bytes, nonceBytes)).Bytes!;
             Span<byte> resultHalfTest = Keccak.Compute(Bytes.Concat(headerAndNonceHashed, test.MixHash.Bytes)).Bytes;
             Assert.That(Bytes.AreEqual(test.Result.Bytes, resultHalfTest), Is.True, "half test");
 
@@ -99,10 +99,10 @@ namespace Ethereum.PoW.Test
 
         private class EthashTestJson
         {
-            public string Nonce { get; set; }
-            public string MixHash { get; set; }
-            public string Header { get; set; }
-            public string Seed { get; set; }
+            public string Nonce { get; set; } = null!;
+            public string MixHash { get; set; } = null!;
+            public string Header { get; set; } = null!;
+            public string Seed { get; set; } = null!;
 
             [JsonPropertyName("cache_size")]
             public int CacheSize { get; set; }
@@ -111,12 +111,12 @@ namespace Ethereum.PoW.Test
             public int FullSize { get; set; }
 
             [JsonPropertyName("header_hash")]
-            public string HeaderHash { get; set; }
+            public string HeaderHash { get; set; } = null!;
 
             [JsonPropertyName("cache_hash")]
-            public string CacheHash { get; set; }
+            public string CacheHash { get; set; } = null!;
 
-            public string Result { get; set; }
+            public string Result { get; set; } = null!;
         }
 
         public class EthashTest(

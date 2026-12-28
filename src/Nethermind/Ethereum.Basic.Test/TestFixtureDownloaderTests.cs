@@ -23,8 +23,8 @@ public class TestFixtureDownloaderTests
     private const string EntryName = "tests/fixture.txt";
     private const string EntryContent = "fixture";
 
-    private string _cacheRoot;
-    private string _suiteName;
+    private string _cacheRoot = null!;
+    private string _suiteName = null!;
 
     [SetUp]
     public void SetUp()
@@ -87,7 +87,7 @@ public class TestFixtureDownloaderTests
     {
         using FakeHandler handler = new(BadGateway);
 
-        HttpRequestException exception = Assert.Throws<HttpRequestException>(() => Download(handler));
+        HttpRequestException exception = Assert.Throws<HttpRequestException>(() => Download(handler))!;
 
         using (Assert.EnterMultipleScope())
         {
@@ -104,7 +104,7 @@ public class TestFixtureDownloaderTests
     {
         using FakeHandler handler = new(NotFound);
 
-        HttpRequestException exception = Assert.Throws<HttpRequestException>(() => Download(handler));
+        HttpRequestException exception = Assert.Throws<HttpRequestException>(() => Download(handler))!;
 
         using (Assert.EnterMultipleScope())
         {
@@ -121,7 +121,7 @@ public class TestFixtureDownloaderTests
         File.WriteAllText(_cacheRoot, "not a directory");
         using FakeHandler handler = new(Archive);
 
-        IOException exception = Assert.Catch<IOException>(() => Download(handler));
+        IOException exception = Assert.Catch<IOException>(() => Download(handler))!;
 
         using (Assert.EnterMultipleScope())
         {

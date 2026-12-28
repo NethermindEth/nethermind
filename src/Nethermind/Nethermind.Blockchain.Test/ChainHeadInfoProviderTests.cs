@@ -92,6 +92,20 @@ public class ChainHeadInfoProviderTests
         }
     }
 
+    [TestCase(true, false, ExpectedResult = false, TestName = "Not_syncing_after_a_switch_to_a_much_shorter_branch")]
+    [TestCase(false, false, ExpectedResult = true, TestName = "Syncing_when_the_blocks_above_the_head_are_not_processed")]
+    [TestCase(true, true, ExpectedResult = true, TestName = "Syncing_when_canonical_blocks_above_the_head_are_executed_again")]
+    public bool Is_syncing_with_a_best_block_far_above_the_head(bool bestProcessed, bool bestCanonical)
+    {
+        BlockHeader best = Build.A.BlockHeader.WithNumber(100).TestObject;
+        IBlockTree blockTree = Substitute.For<IBlockTree>();
+        blockTree.Head.Returns(Build.A.Block.WithNumber(60).WithGasLimit(HeadGasLimit).TestObject);
+        blockTree.FindBestSuggestedHeader().Returns(best);
+        blockTree.FindLevel(100).Returns(new ChainLevelInfo(bestCanonical, new BlockInfo(best.Hash!, 0) { WasProcessed = bestProcessed }));
+
+        return CreateProvider(blockTree).IsSyncing;
+    }
+
     [Test]
     public void Production_parent_state_stays_bound_when_the_head_changes([Values] bool buildsOnHead)
     {

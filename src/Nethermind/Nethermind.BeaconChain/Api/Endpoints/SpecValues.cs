@@ -4,7 +4,7 @@
 
 namespace Nethermind.BeaconChain.Api.Endpoints;
 
-/// <summary>Every scalar key of <c>configs/mainnet.yaml</c> and of the consensus-specs v1.7.0-beta.4 mainnet presets of the forks this node runs (phase0 to gloas), with its mainnet value.</summary>
+/// <summary>Every scalar key of <c>configs/mainnet.yaml</c> and of the consensus-specs v1.7.1 mainnet presets of the forks this node runs (phase0 to gloas), with its mainnet value.</summary>
 /// <remarks>The schedules (<c>BLOB_SCHEDULE</c>, <c>GAS_LIMIT_SCHEDULE</c>) are built from the network spec, not listed here.</remarks>
 internal static class SpecValues
 {
@@ -87,9 +87,6 @@ internal static class SpecValues
         ["MAX_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD"] = "64",
         ["MAX_BUILDER_EXIT_REQUESTS_PER_PAYLOAD"] = "16",
         ["MAX_BUILDERS_PER_WITHDRAWALS_SWEEP"] = "16384",
-        ["MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE"] = "16829",
-        ["MAX_ATTESTER_SLASHING_SIZE"] = "2097616",
-        ["MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE"] = "196932",
         // configs/mainnet.yaml
         ["PRESET_BASE"] = "mainnet",
         ["CONFIG_NAME"] = "mainnet",
@@ -116,8 +113,10 @@ internal static class SpecValues
         ["GLOAS_FORK_EPOCH"] = "18446744073709551615",
         ["HEZE_FORK_VERSION"] = "0x08000000",
         ["HEZE_FORK_EPOCH"] = "18446744073709551615",
-        ["EIP8321_FORK_VERSION"] = "0xe8321000",
-        ["EIP8321_FORK_EPOCH"] = "18446744073709551615",
+        ["IZAR_FORK_VERSION"] = "0x09000000",
+        ["IZAR_FORK_EPOCH"] = "18446744073709551615",
+        ["EIP7805_FORK_VERSION"] = "0xe7805000",
+        ["EIP7805_FORK_EPOCH"] = "18446744073709551615",
         ["EIP8198_FORK_VERSION"] = "0xe8198000",
         ["EIP8198_FORK_EPOCH"] = "18446744073709551615",
         ["SLOT_DURATION_MS"] = "12000",
@@ -137,7 +136,8 @@ internal static class SpecValues
         ["CONTRIBUTION_DUE_BPS_GLOAS"] = "5000",
         ["PAYLOAD_DUE_BPS"] = "5000",
         ["PAYLOAD_ATTESTATION_DUE_BPS"] = "7500",
-        ["INCLUSION_LIST_DUE_BPS"] = "6667",
+        ["UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY"] = "16384",
+        ["INCLUSION_LIST_DUE_BPS"] = "7500",
         ["SLOT_DURATION_MS_EIP8198"] = "10000",
         ["INACTIVITY_SCORE_BIAS"] = "4",
         ["INACTIVITY_SCORE_RECOVERY_RATE"] = "16",
@@ -181,6 +181,7 @@ internal static class SpecValues
         ["BALANCE_PER_ADDITIONAL_CUSTODY_GROUP"] = "32000000000",
         ["MIN_EPOCHS_FOR_DATA_COLUMN_SIDECARS_REQUESTS"] = "4096",
         ["MAX_REQUEST_PAYLOADS"] = "128",
+        ["MIN_TRANSACTION_GAS"] = "4096",
         ["MAX_REQUEST_INCLUSION_LIST"] = "16",
         ["MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS"] = "1",
         ["MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST"] = "8192",

@@ -51,6 +51,11 @@ public class FrameGasEstimatorTests
         AssertFills(i => i == 0 ? (execution, state) : (20_000UL, 0UL), errorMargin: 150, frameCount: 2, gasCap: 1_000_000);
 
     [Test]
+    public void EstimateFrameGas_NoGasCapUnderABlockGasLimitAbove2Pow32_KeepsEveryProbeWithinTheTotalGasCap() =>
+        AssertFills(static _ => (200_000UL, 100_000UL), errorMargin: 150, frameCount: 1, gasCap: ulong.MaxValue,
+            blockGasLimit: 2 * Eip8037Constants.TxMaxTotalGasLimit);
+
+    [Test]
     public void EstimateFrameGas_FrameNeedingTheRoomBetweenTheCapMinusIntrinsicAndTheCapMinusFloor_Fills() =>
         AssertFills(static _ => (16_763_741UL, 0UL), errorMargin: 150, frameCount: 1);
 
@@ -112,6 +117,21 @@ public class FrameGasEstimatorTests
             Assert.That(result.Error, Is.EqualTo(GasEstimator.CannotEstimateGasExceeded));
             Assert.That(processor.LowestStateLimit, Is.GreaterThanOrEqualTo(256));
         }
+    }
+
+    [Test]
+    public void EstimateFrameGas_FixedFrameLimitsAboveTheTotalGasCapWithNoRpcCap_ReportsTheTotalGasCap()
+    {
+        FixedNeedProcessor processor = new(static _ => (0UL, 0UL));
+        GasEstimator estimator = new(processor, Substitute.For<IReadOnlyStateProvider>());
+        TxFrame[] frames = [new(FrameMode.Sender, default, TestItem.AddressB, 1, Eip8037Constants.TxMaxTotalGasLimit, UInt256.Zero, default)];
+        Transaction tx = new() { Type = TxType.FrameTx, SenderAddress = TestItem.AddressA, Frames = frames };
+        BlockHeader header = Build.A.BlockHeader.WithNumber(1).WithGasLimit(2 * Eip8037Constants.TxMaxTotalGasLimit).TestObject;
+        bool[] fill = [false];
+
+        Result<TxFrame[]> result = estimator.EstimateFrameGas(tx, new BlockExecutionContext(header, Eip8141Prototype.Instance), fill, fill, ulong.MaxValue, 0, null, CancellationToken.None, out _);
+
+        Assert.That(result.Error, Does.StartWith("TxGasLimitCapExceeded").And.EndsWith($"exceeded cap of {Eip8037Constants.TxMaxTotalGasLimit}."));
     }
 
     [Test]
@@ -221,7 +241,7 @@ public class FrameGasEstimatorTests
 
     /// <param name="flags">Flags for every frame but the last, so <see cref="FrameFlags.AtomicBatch"/> batches them all.</param>
     private static void AssertFills(Func<int, (ulong Execution, ulong State)> need, int errorMargin, int frameCount = Eip8141Constants.MaxFrames,
-        FrameFlags flags = default, bool dependsOnEarlierFrames = false, ulong gasCap = GasCap)
+        FrameFlags flags = default, bool dependsOnEarlierFrames = false, ulong gasCap = GasCap, ulong blockGasLimit = 60_000_000)
     {
         FixedNeedProcessor processor = new(need, dependsOnEarlierFrames);
         GasEstimator estimator = new(processor, Substitute.For<IReadOnlyStateProvider>());
@@ -229,7 +249,7 @@ public class FrameGasEstimatorTests
         for (int i = 0; i < frames.Length; i++)
             frames[i] = new TxFrame(FrameMode.Sender, i < frames.Length - 1 ? flags : default, TestItem.AddressB, 0, 0, UInt256.Zero, default);
         Transaction tx = new() { Type = TxType.FrameTx, SenderAddress = TestItem.AddressA, Frames = frames };
-        BlockHeader header = Build.A.BlockHeader.WithNumber(1).WithGasLimit(60_000_000).TestObject;
+        BlockHeader header = Build.A.BlockHeader.WithNumber(1).WithGasLimit(blockGasLimit).TestObject;
         bool[] fill = new bool[frames.Length];
         Array.Fill(fill, true);
 
@@ -239,7 +259,7 @@ public class FrameGasEstimatorTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(processor.MaxExecutionLimits, Is.LessThanOrEqualTo(Eip7825Constants.DefaultTxGasLimitCap));
-            Assert.That(processor.MaxTotalLimits, Is.LessThanOrEqualTo(gasCap));
+            Assert.That(processor.MaxTotalLimits, Is.LessThanOrEqualTo(Math.Min(gasCap, Eip8037Constants.TxMaxTotalGasLimit)));
             Assert.That(processor.Probes, Is.LessThanOrEqualTo(512));
             for (int i = 0; i < result.Data!.Length; i++)
             {

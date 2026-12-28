@@ -45,7 +45,7 @@ public class ChainSpecLoaderTest
 
             Assert.That(chainSpec.Parameters.TerminalTotalDifficulty.ToString(), Is.EqualTo("8626000000000000000000058750000000000000000000"));
 
-            Assert.That(auraParams.WithdrawalContractAddress.ToString(true), Is.EqualTo("0x0B98057eA310F4d31F2a452B414647007d1645d9"));
+            Assert.That(auraParams.WithdrawalContractAddress!.ToString(true), Is.EqualTo("0x0B98057eA310F4d31F2a452B414647007d1645d9"));
         }
     }
 
@@ -66,7 +66,7 @@ public class ChainSpecLoaderTest
 
             Assert.That(chainSpec.Parameters.TerminalTotalDifficulty.ToString(), Is.EqualTo("231707791542740786049188744689299064356246512"));
 
-            Assert.That(auraParams.WithdrawalContractAddress.ToString(true), Is.EqualTo("0xb97036A26259B7147018913bD58a774cf91acf25"));
+            Assert.That(auraParams.WithdrawalContractAddress!.ToString(true), Is.EqualTo("0xb97036A26259B7147018913bD58a774cf91acf25"));
 
             Assert.That(chainSpec.ShanghaiTimestamp, Is.EqualTo(ChiadoSpecProvider.ShanghaiTimestamp));
             Assert.That(chainSpec.ShanghaiTimestamp, Is.EqualTo(ChiadoSpecProvider.Instance.TimestampFork));

@@ -76,7 +76,7 @@ internal class Eip1153Tests : VirtualMachineTestsBase
             Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success));
 
             // Should be 0 since it's not yet set
-            Assert.That((int)result.ReturnValue.ToUInt256(), Is.EqualTo(0));
+            Assert.That((int)result.ReturnValue!.ToUInt256(), Is.EqualTo(0));
         }
     }
 
@@ -126,7 +126,7 @@ internal class Eip1153Tests : VirtualMachineTestsBase
         {
             Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success));
 
-            Assert.That((int)result.ReturnValue.ToUInt256(), Is.EqualTo(8));
+            Assert.That((int)result.ReturnValue!.ToUInt256(), Is.EqualTo(8));
         }
     }
 
@@ -161,7 +161,7 @@ internal class Eip1153Tests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success));
-            Assert.That(result.ReturnValue.ToUInt256(), Is.EqualTo(value));
+            Assert.That(result.ReturnValue!.ToUInt256(), Is.EqualTo(value));
             Assert.That(result.GasSpent, Is.EqualTo(GasCostOf.Transaction + 2 * GasCostOf.TStore + GasCostOf.TLoad + 10 * GasCostOf.VeryLow));
             Assert.That(result.LoadedBytes, Is.EqualTo(value.IsZero ? new byte[] { 0 } : value.ToBigEndian()));
             Assert.That(result.Changes, Is.EqualTo(new (UInt256 NewValue, UInt256 CurrentValue)[]
@@ -191,7 +191,7 @@ internal class Eip1153Tests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success));
-            Assert.That(result.ReturnValue.ToUInt256(), Is.EqualTo((UInt256)9));
+            Assert.That(result.ReturnValue!.ToUInt256(), Is.EqualTo((UInt256)9));
             Assert.That(result.Changes, Is.EqualTo(expectedChanges));
         }
     }
@@ -221,7 +221,7 @@ internal class Eip1153Tests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success));
-            Assert.That(result.ReturnValue.ToUInt256(), Is.EqualTo((UInt256)9));
+            Assert.That(result.ReturnValue!.ToUInt256(), Is.EqualTo((UInt256)9));
             Assert.That(result.Changes, Is.EqualTo(new (UInt256 NewValue, UInt256 CurrentValue)[]
             {
                 ((UInt256)7, UInt256.Zero),
@@ -263,7 +263,7 @@ internal class Eip1153Tests : VirtualMachineTestsBase
         {
             Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success));
 
-            Assert.That((int)result.ReturnValue.ToUInt256(), Is.EqualTo(0));
+            Assert.That((int)result.ReturnValue!.ToUInt256(), Is.EqualTo(0));
         }
     }
 
@@ -297,7 +297,7 @@ internal class Eip1153Tests : VirtualMachineTestsBase
         TestAllTracerWithOutput result = Execute(code);
 
         // If transient state was not isolated, the return value would be 8
-        Assert.That((int)result.ReturnValue.ToUInt256(), Is.EqualTo(0));
+        Assert.That((int)result.ReturnValue!.ToUInt256(), Is.EqualTo(0));
     }
 
     /// <summary>
@@ -342,7 +342,7 @@ internal class Eip1153Tests : VirtualMachineTestsBase
 
         TestAllTracerWithOutput result = Execute(code);
 
-        Assert.That((int)result.ReturnValue.ToUInt256(), Is.EqualTo(8));
+        Assert.That((int)result.ReturnValue!.ToUInt256(), Is.EqualTo(8));
     }
 
     /// <summary>
@@ -388,7 +388,7 @@ internal class Eip1153Tests : VirtualMachineTestsBase
 
         TestAllTracerWithOutput result = Execute(code);
 
-        Assert.That((int)result.ReturnValue.ToUInt256(), Is.EqualTo(9));
+        Assert.That((int)result.ReturnValue!.ToUInt256(), Is.EqualTo(9));
     }
 
     /// <summary>
@@ -433,7 +433,7 @@ internal class Eip1153Tests : VirtualMachineTestsBase
 
         TestAllTracerWithOutput result = Execute(code);
 
-        Assert.That((int)result.ReturnValue.ToUInt256(), Is.EqualTo(9));
+        Assert.That((int)result.ReturnValue!.ToUInt256(), Is.EqualTo(9));
     }
 
     /// <summary>
@@ -480,7 +480,7 @@ internal class Eip1153Tests : VirtualMachineTestsBase
         TestAllTracerWithOutput result = Execute(code);
 
         // Should be original TSTORE value
-        Assert.That((int)result.ReturnValue.ToUInt256(), Is.EqualTo(8));
+        Assert.That((int)result.ReturnValue!.ToUInt256(), Is.EqualTo(8));
     }
 
     /// <summary>
@@ -528,7 +528,7 @@ internal class Eip1153Tests : VirtualMachineTestsBase
         TestAllTracerWithOutput result = Execute(code);
 
         // Should be original TSTORE value
-        Assert.That((int)result.ReturnValue.ToUInt256(), Is.EqualTo(8));
+        Assert.That((int)result.ReturnValue!.ToUInt256(), Is.EqualTo(8));
     }
 
     /// <summary>
@@ -613,7 +613,7 @@ internal class Eip1153Tests : VirtualMachineTestsBase
         TestAllTracerWithOutput result = Execute(code);
 
         // Should be original TSTORE value
-        Assert.That((int)result.ReturnValue.ToUInt256(), Is.EqualTo(8));
+        Assert.That((int)result.ReturnValue!.ToUInt256(), Is.EqualTo(8));
     }
 
     /// <summary>
@@ -644,7 +644,7 @@ internal class Eip1153Tests : VirtualMachineTestsBase
 
         TestAllTracerWithOutput result = Execute(code);
 
-        Assert.That((int)result.ReturnValue.ToUInt256(), Is.EqualTo(expectedResult));
+        Assert.That((int)result.ReturnValue!.ToUInt256(), Is.EqualTo(expectedResult));
     }
 
     /// <summary>
@@ -691,7 +691,7 @@ internal class Eip1153Tests : VirtualMachineTestsBase
 
         TestAllTracerWithOutput result = Execute(code);
 
-        Assert.That((int)result.ReturnValue.ToUInt256(), Is.EqualTo(expectedResult));
+        Assert.That((int)result.ReturnValue!.ToUInt256(), Is.EqualTo(expectedResult));
     }
 
     /// <summary>
@@ -780,7 +780,7 @@ internal class Eip1153Tests : VirtualMachineTestsBase
         TestAllTracerWithOutput result = Execute(code);
 
         // Should be original TSTORE value
-        Assert.That((int)result.ReturnValue.ToUInt256(), Is.EqualTo(expectedResult));
+        Assert.That((int)result.ReturnValue!.ToUInt256(), Is.EqualTo(expectedResult));
     }
 
     /// <summary>
@@ -810,7 +810,7 @@ internal class Eip1153Tests : VirtualMachineTestsBase
 
         TestAllTracerWithOutput result = Execute(code);
 
-        Assert.That((int)result.ReturnValue.ToUInt256(), Is.EqualTo(expectedResult));
+        Assert.That((int)result.ReturnValue!.ToUInt256(), Is.EqualTo(expectedResult));
     }
 
     /// <summary>
@@ -840,7 +840,7 @@ internal class Eip1153Tests : VirtualMachineTestsBase
 
         TestAllTracerWithOutput result = Execute(code);
 
-        Assert.That((int)result.ReturnValue.ToUInt256(), Is.EqualTo(expectedResult));
+        Assert.That((int)result.ReturnValue!.ToUInt256(), Is.EqualTo(expectedResult));
     }
 
     /// <summary>
@@ -891,11 +891,11 @@ internal class Eip1153Tests : VirtualMachineTestsBase
             .Done;
 
         TestAllTracerWithOutput result = Execute(code);
-        Assert.That((int)result.ReturnValue.ToUInt256(), Is.EqualTo(1));
+        Assert.That((int)result.ReturnValue!.ToUInt256(), Is.EqualTo(1));
 
         // If transient state persisted across txs, calling again would return 0
         result = Execute(code);
-        Assert.That((int)result.ReturnValue.ToUInt256(), Is.EqualTo(1));
+        Assert.That((int)result.ReturnValue!.ToUInt256(), Is.EqualTo(1));
     }
 
 
@@ -941,6 +941,6 @@ internal class Eip1153Tests : VirtualMachineTestsBase
 
         TestAllTracerWithOutput result = Execute(code);
 
-        Assert.That((int)result.ReturnValue.ToUInt256(), Is.EqualTo(expectedResult));
+        Assert.That((int)result.ReturnValue!.ToUInt256(), Is.EqualTo(expectedResult));
     }
 }

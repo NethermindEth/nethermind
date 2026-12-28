@@ -272,7 +272,9 @@ internal sealed class SszValueGenerator(Random random)
     private object CreateValue(Type type, PropertyInfo property)
     {
         int? vectorLength = property.GetCustomAttribute<SszVectorAttribute>()?.Length;
-        ulong? limit = property.GetCustomAttribute<SszListAttribute>()?.Limit;
+        ulong? limit = property.GetCustomAttribute<SszListAttribute>()?.Limit
+            ?? property.GetCustomAttribute<SszProgressiveListAttribute>()?.Limit
+            ?? property.GetCustomAttribute<SszProgressiveBitlistAttribute>()?.Limit;
         if (type == typeof(ReadOnlyMemory<byte>))
         {
             return new ReadOnlyMemory<byte>((byte[])CreateValue(typeof(byte[]), property));
