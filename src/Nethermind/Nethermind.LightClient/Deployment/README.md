@@ -266,20 +266,22 @@ existing installation's password through Grafana's administration interface.
 
 ## Build the image
 
-Run from the repository root. The build context must contain the source tree:
+Run from the repository root. The build context must contain the source tree.
+Label and tag the image with the checkout's version, such as `2.4.0-preview` on `master`:
 
 ```sh
+version=$(dotnet run --file scripts/version.cs)
 docker build --file src/Nethermind/Nethermind.LightClient/Deployment/Dockerfile \
-  --build-arg VERSION=2.4.0 \
-  --tag nethermind/light-client:2.4.0 .
+  --build-arg VERSION="$version" \
+  --tag "nethermind/light-client:$version" .
 ```
 
 For both supported architectures with a configured Buildx builder:
 
 ```sh
 docker buildx build --platform linux/amd64,linux/arm64 \
-  --file src/Nethermind/Nethermind.LightClient/Deployment/Dockerfile --build-arg VERSION=2.4.0 \
-  --tag your-registry/light-client:2.4.0 --push .
+  --file src/Nethermind/Nethermind.LightClient/Deployment/Dockerfile --build-arg VERSION="$version" \
+  --tag "your-registry/light-client:$version" --push .
 ```
 
 The image copies Microsoft's `libmsquic` and its `libnuma` dependency into the chiseled runtime for beacon QUIC; without them beacon P2P falls back to TCP.
