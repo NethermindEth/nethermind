@@ -84,7 +84,7 @@ internal static class DataDirectory
     /// Returns whether a node would use anything in <paramref name="dataDirectory"/>: a database or a keystore,
     /// or the static or trusted node files.
     /// </summary>
-    internal static bool IsInUse(string dbPath, string keyStoreDirectory, string? staticNodesPath, string? trustedNodesPath, string dataDirectory) =>
+    internal static bool IsInUse(string? dbPath, string keyStoreDirectory, string? staticNodesPath, string? trustedNodesPath, string dataDirectory) =>
         HoldsData(dbPath, keyStoreDirectory, dataDirectory) || HoldsFile(staticNodesPath, dataDirectory) || HoldsFile(trustedNodesPath, dataDirectory);
 
     private static bool HoldsFile(string? path, string dataDirectory) =>

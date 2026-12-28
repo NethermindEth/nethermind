@@ -582,7 +582,8 @@ void ResolveDataDirectory(string? path, string? dbDir, IInitConfig initConfig, I
     bool keepInitDataDir = string.IsNullOrWhiteSpace(path) && !string.IsNullOrWhiteSpace(initConfig.DataDir);
     // Earlier versions kept a database there even with --db-dir, if the --db-dir location held none,
     // and the static and trusted node files even with the rest of the data next to the executable
-    Func<string, bool> isInUse = d => DataDirectory.IsInUse(initConfig.BaseDbPath, keyStoreConfig.KeyStoreDirectory, initConfig.StaticNodesPath, initConfig.TrustedNodesPath, d);
+    string? dataDirDbPath = string.IsNullOrWhiteSpace(dbDir) || !DataDirectory.HoldsData(initConfig.BaseDbPath, dbDir) ? initConfig.BaseDbPath : null;
+    Func<string, bool> isInUse = d => DataDirectory.IsInUse(dataDirDbPath, keyStoreConfig.KeyStoreDirectory, initConfig.StaticNodesPath, initConfig.TrustedNodesPath, d);
 
     if (!string.IsNullOrWhiteSpace(path))
         path = UserPath.Resolve(path, "--data-dir", isInUse, PathUtils.ExecutingDirectory, Environment.CurrentDirectory, logger);

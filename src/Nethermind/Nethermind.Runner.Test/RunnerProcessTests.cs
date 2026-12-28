@@ -335,6 +335,41 @@ public partial class RunnerProcessTests
     }
 
     [Test]
+    public async Task Database_at_the_db_dir_does_not_move_the_keystore_off_the_previous_data_directory()
+    {
+        // The --db-dir database sits where the relative data directory now resolves, while the keystore is at the previous location
+        string name = $"data-{Guid.NewGuid():N}";
+        string dbPath = $"db-{Guid.NewGuid():N}";
+        string keyStoreDirectory = $"keystore-{Guid.NewGuid():N}";
+        string previous = Path.Combine(AppContext.BaseDirectory, name);
+        using TempPath workingDirectory = TempPath.GetTempDirectory();
+        string current = Path.Combine(workingDirectory.Path, name);
+        Directory.CreateDirectory(Path.Combine(current, dbPath, "entry"));
+        Directory.CreateDirectory(Path.Combine(previous, keyStoreDirectory, "entry"));
+
+        try
+        {
+            string output;
+            using (RunnerProcess runner = StartIsolatedNodeWith([], ["--data-dir", name, "--db-dir", current, "--Init.BaseDbPath", dbPath,
+                "--KeyStore.KeyStoreDirectory", keyStoreDirectory], workingDirectory.Path))
+            {
+                await runner.WaitForOutputAsync("Initialization Completed");
+                output = runner.Output;
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Directory.Exists(Path.Combine(current, keyStoreDirectory)), Is.False, output);
+                Assert.That(Directory.GetFileSystemEntries(Path.Combine(current, dbPath)), Has.Length.GreaterThan(1), output);
+            }
+        }
+        finally
+        {
+            Directory.Delete(previous, true);
+        }
+    }
+
+    [Test]
     public async Task Relative_Init_DataDir_keeps_node_files_at_the_previous_location()
     {
         // Earlier versions resolved the static and trusted node files against Init.DataDir, even with the rest of the data next to the executable
