@@ -19,7 +19,7 @@ using static Nethermind.Evm.VirtualMachineStatics;
 
 public unsafe partial class VirtualMachine<TGasPolicy>
 {
-    internal bool CanRunBasicBlocks => typeof(TGasPolicy) == typeof(EthereumGasPolicy) && !HasOpcodeHooks && !IsTracingActions;
+    internal bool CanRunBasicBlocks => typeof(TGasPolicy) == typeof(EthereumGasPolicy) && _cachedOpcodeTable is { HasHooks: false } && !IsTracingActions;
 
     // A block table rejoins a run after a jump or a variable-cost body. Other tables have no block lookup.
     private readonly struct BlockFlag : IFlag
@@ -36,6 +36,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
     private sealed partial class OpcodeTable
     {
+        public bool HasHooks => opcodeHooks;
         private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? _blocks;
 
         public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] GetBlockHandlers(IReleaseSpec spec) =>
