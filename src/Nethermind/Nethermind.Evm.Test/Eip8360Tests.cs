@@ -41,6 +41,7 @@ public class Eip8360Tests : VirtualMachineTestsBase
     private static readonly IReleaseSpec EnabledSpec = new OverridableReleaseSpec(Bogota.Instance) { IsEip8360Enabled = true };
     private static readonly ISpecProvider EnabledSpecProvider = new TestSpecProvider(EnabledSpec);
     private static readonly IReleaseSpec SetSelfDelegateSpec = new OverridableReleaseSpec(Bogota.Instance) { IsEip8360Enabled = true, IsEip7851Enabled = true };
+    private static readonly IReleaseSpec DefaultCodeSpec = new OverridableReleaseSpec(Bogota.Instance) { IsEip8360Enabled = true, IsEip7851Enabled = true, IsEip8141Enabled = true };
     private static readonly IReleaseSpec SetCodeFromSpec = new OverridableReleaseSpec(Bogota.Instance) { IsEip8360Enabled = true, IsEip8298Enabled = true };
 
     private static readonly Address Factory = TestItem.AddressC;
@@ -538,6 +539,24 @@ public class Eip8360Tests : VirtualMachineTestsBase
             Assert.That(tracer.Refund, Is.EqualTo(fromTransientCreate ? (long)Eip8038Constants.AccountWrite : 0L), "ACCOUNT_WRITE refund");
             Assert.That(TestState.GetBalance(Sink), Is.EqualTo((UInt256)(fromTransientCreate ? 6 : 1)));
             AssertFinalized(tcreated, (UInt256)(fromTransientCreate ? 0 : 4));
+        }
+    }
+
+    [Test]
+    public void Draining_into_default_code_account_refills_state_gas()
+    {
+        byte[] init = Prepare.EvmCode.CallWithValue(Library, CallGas, 5).Op(Instruction.POP).STOP().Done;
+        Address tcreated = TCreateAddress(Factory, init);
+        InstallCode(Library, [.. Eip7851Constants.DelegationHeader, .. Eip8141Constants.DefaultAccountAddress.Bytes], 1);
+        InstallCode(Factory, Prepare.EvmCode.TCreate(init, Salt, 5).Op(Instruction.POP).STOP().Done, 100);
+
+        TestAllTracerWithOutput tracer = Run(DefaultCodeSpec);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Success));
+            Assert.That(tracer.GasConsumedResult.BlockStateGas, Is.Zero);
+            AssertFinalized(tcreated, UInt256.Zero);
         }
     }
 

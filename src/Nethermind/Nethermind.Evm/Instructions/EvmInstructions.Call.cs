@@ -317,7 +317,9 @@ public static partial class EvmInstructions
             return pushResult;
         }
 
-        if (delegated is not null && CallsDefaultCode<TGasPolicy, TOpCall>(vm, codeSource, delegated))
+        if (delegated is not null
+            && (!TSpec.IsEip8360Enabled || !hasValueTransfer || vm.VmState.AccessTracker.TransientCreates is null)
+            && CallsDefaultCode<TGasPolicy, TOpCall>(vm, codeSource, delegated))
         {
             return CallDefaultCode<TGasPolicy, TOpCall, TTracingInst, TEip7708>(vm, ref stack, ref gas, in dataOffset, in dataLength,
                 in outputOffset, outputLength, caller, target, in callValue, gasLimitUl);
