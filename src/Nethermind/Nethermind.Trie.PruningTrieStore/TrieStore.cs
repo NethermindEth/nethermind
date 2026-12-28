@@ -772,7 +772,7 @@ public sealed class TrieStore : ITrieStore, IPruningTrieStore
 
         if (shouldTrackPastKey && candidateSets.Count > 0)
         {
-            _lastPersistedWithPastKeysBlockNumber = LastPersistedBlockNumber;
+            _retentionBaseBlockNumber = LastPersistedBlockNumber;
         }
 
         AnnounceReorgBoundaries();
@@ -1112,8 +1112,9 @@ public sealed class TrieStore : ITrieStore, IPruningTrieStore
     // Lowest block number of a commit set still waiting in the queue, captured when a prune pass starts.
     private ulong _lowestQueuedCommitBlockNumber = ulong.MaxValue;
 
-    // Last persisted block of the latest snapshot that tracked past keys, so that old nodes may have been deleted.
-    private ulong _lastPersistedWithPastKeysBlockNumber;
+    // Block from which the retention window of HasRoot is counted: the last persisted block of the latest snapshot
+    // that tracked past keys, of the latest full cache persist, or the base block after a restart.
+    private ulong _retentionBaseBlockNumber;
 
     private BlockCommitter? _currentBlockCommitter = null;
 
@@ -1313,7 +1314,7 @@ public sealed class TrieStore : ITrieStore, IPruningTrieStore
             ulong baseBlock = LatestCommittedBlockNumber.SaturatingSub(1);
             LastPersistedBlockNumber = baseBlock;
             // States below it may have been pruned before the restart.
-            _lastPersistedWithPastKeysBlockNumber = baseBlock;
+            _retentionBaseBlockNumber = baseBlock;
             shouldAnnounceReorgBoundary = true;
         }
         else if (!_lastPersistedReachedReorgBoundary)
@@ -1398,6 +1399,8 @@ public sealed class TrieStore : ITrieStore, IPruningTrieStore
         }
 
         ClearCommitSetQueue();
+        // Persisting every commit set is what a shutdown does, so keep the same retention window as after a restart.
+        _retentionBaseBlockNumber = LastPersistedBlockNumber;
         if (_logger.IsInfo) _logger.Info($"Saving all commit set took {Stopwatch.GetElapsedTime(start)} for {commitSetCount} commit sets.");
 
         start = Stopwatch.GetTimestamp();
@@ -1498,9 +1501,9 @@ public sealed class TrieStore : ITrieStore, IPruningTrieStore
         // Reject blocks whose state may have been partially pruned (root exists but child nodes don't)
         if (_deleteOldNodes)
         {
-            // Snapshots taken without a finalized block delete nothing, so only the last one that tracked past keys counts.
-            ulong lastPersisted = _lastPersistedWithPastKeysBlockNumber;
-            if (lastPersisted > 0 && lastPersisted >= _maxDepth && blockNumber < lastPersisted - _maxDepth)
+            // Snapshots taken without a finalized block delete nothing, so they do not move the retention base.
+            ulong retentionBase = _retentionBaseBlockNumber;
+            if (retentionBase > 0 && retentionBase >= _maxDepth && blockNumber < retentionBase - _maxDepth)
             {
                 return false;
             }
