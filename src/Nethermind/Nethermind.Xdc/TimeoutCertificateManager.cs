@@ -3,6 +3,7 @@
 
 using Nethermind.Blockchain;
 using Nethermind.Consensus;
+using Nethermind.Core.Collections;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -119,7 +120,7 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
             return;
         }
 
-        List<Signature> signatures = GetMasternodeSignatures(timeouts, tcEpochInfo.Masternodes);
+        using ArrayPoolList<Signature> signatures = GetMasternodeSignatures(timeouts, tcEpochInfo.Masternodes);
         double requiredSignatures = tcEpochInfo.Masternodes.Length * spec.CertificateThreshold;
         if (signatures.Count < requiredSignatures)
         {
@@ -130,7 +131,7 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
         if (!_tcBuildStartedByRound.TryAdd(timeout.Round, 0))
             return;
 
-        TimeoutCertificate timeoutCertificate = new(timeout.Round, signatures.ToArray(), timeout.GapNumber);
+        TimeoutCertificate timeoutCertificate = new(timeout.Round, signatures.AsSpan().ToArray(), timeout.GapNumber);
 
         ProcessTimeoutCertificate(timeoutCertificate);
         BroadcastSyncInfo();
@@ -140,10 +141,10 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
     /// Pooled timeouts are unique per recovered signer, but were only checked against the gap snapshot's candidates;
     /// the certificate must carry masternodes of the epoch the timeout round belongs to.
     /// </remarks>
-    private static List<Signature> GetMasternodeSignatures(IEnumerable<Timeout> timeouts, Address[] masternodes)
+    private static ArrayPoolList<Signature> GetMasternodeSignatures(IEnumerable<Timeout> timeouts, Address[] masternodes)
     {
         HashSet<Address> masternodeSet = [.. masternodes];
-        List<Signature> signatures = [];
+        ArrayPoolList<Signature> signatures = [with(masternodes.Length)];
         foreach (Timeout timeout in timeouts)
         {
             if (timeout.Signature is not null && timeout.Signature.IsCanonical() && timeout.Signer is not null && masternodeSet.Remove(timeout.Signer))

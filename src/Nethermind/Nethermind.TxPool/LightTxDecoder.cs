@@ -51,7 +51,7 @@ public class LightTxDecoder : TxDecoder<Transaction>
 
     /// <summary>Content length of the trailing group, or zero for a record that is not a frame transaction's.</summary>
     /// <remarks>The paymaster is passed in rather than re-derived, so the length pass and the write pass cannot
-    /// disagree and over- or under-fill the buffer. Every slot is written, so the group always ends in the key-set flag.
+    /// disagree and over- or under-fill the buffer. Every slot is written, so the group always ends in <c>max_gas</c>.
     /// </remarks>
     private static int TrailingContentLength(MempoolTransaction tx, Address? paymaster) =>
         !tx.SupportsFrames
@@ -62,7 +62,8 @@ public class LightTxDecoder : TxDecoder<Transaction>
               + Rlp.LengthOf(paymaster)
               + Rlp.LengthOf(tx.MaxFee)
               + Rlp.LengthOf(tx.NonceKeys is not null)
-              + Rlp.LengthOf(FrameTxHash.GetFullHash(tx.Transaction));
+              + Rlp.LengthOf(FrameTxHash.GetFullHash(tx.Transaction))
+              + Rlp.LengthOf(tx.FrameMaxGas.GetValueOrDefault());
 
     public static byte[] Encode(MempoolTransaction tx)
     {
@@ -114,6 +115,8 @@ public class LightTxDecoder : TxDecoder<Transaction>
             // The keys list writes an empty set as it writes none, yet EIP-8250 accepts the one and refuses the other.
             writer.Encode(tx.NonceKeys is not null);
             writer.Encode(FrameTxHash.GetFullHash(tx.Transaction));
+            // Zero when admission did not price max_gas, read back as absent.
+            writer.Encode(tx.FrameMaxGas.GetValueOrDefault());
             writer.EndSequence(trailing);
         }
 
@@ -168,6 +171,7 @@ public class LightTxDecoder : TxDecoder<Transaction>
         Address? paymaster = null;
         UInt256? maxFee = null;
         Hash256? fullHash = null;
+        ulong? frameMaxGas = null;
         if (ctx.HasNext)
         {
             RlpReader trailing = ctx.EnterSequence<OffFlag>(out int trailingLength);
@@ -190,6 +194,7 @@ public class LightTxDecoder : TxDecoder<Transaction>
                 // A record from before the flag reads an empty keys list as no set.
                 if (trailing.HasNext && trailing.DecodeBool()) nonceKeys ??= [];
                 if (trailing.HasNext) fullHash = trailing.DecodeKeccak();
+                if (trailing.HasNext && trailing.DecodeULong<OffFlag>() is not 0 and ulong maxGas) frameMaxGas = maxGas;
             }
 
             // Anything a later build appended is skipped, so a new slot costs this one that field rather than
@@ -238,7 +243,8 @@ public class LightTxDecoder : TxDecoder<Transaction>
             Timestamp = timestamp,
             PoolIndex = poolIndex,
             PayerAddress = payerAddress,
-            PayerExposure = payerExposure
+            PayerExposure = payerExposure,
+            FrameMaxGas = frameMaxGas
         };
     }
 

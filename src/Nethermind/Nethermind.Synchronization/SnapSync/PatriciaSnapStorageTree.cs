@@ -13,7 +13,7 @@ namespace Nethermind.Synchronization.SnapSync;
 
 public class PatriciaSnapStorageTree(StorageTree tree, SnapUpperBoundAdapter adapter, INodeStorage nodeStorage, Hash256 address, INodeStorage.IAtomicNodeStorageBatch batch) : ISnapTree<PathWithStorageSlot>
 {
-    private List<(TrieNode, TreePath)>? _proofNodes;
+    private ArrayPoolList<(TrieNode, TreePath)>? _proofNodes;
 
     public Hash256 RootHash => tree.RootHash;
 
@@ -39,5 +39,9 @@ public class PatriciaSnapStorageTree(StorageTree tree, SnapUpperBoundAdapter ada
         return _proofNodes is { Count: > 0 } ? _proofNodes[0].Item1.IsPersisted : lowerBound == ValueKeccak.Zero && upperBound == ValueKeccak.MaxValue;
     }
 
-    public void Dispose() => batch.Dispose();
+    public void Dispose()
+    {
+        _proofNodes?.Dispose();
+        batch.Dispose();
+    }
 }

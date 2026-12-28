@@ -29,12 +29,13 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
     private bool _isTracingAccess = isTracingAccess;
     private TrackingState _trackingState = TrackingState.RentState();
 
-    // Word-sized: every call frame stores all five, and zkVMs charge a 32-bit store several times a 64-bit one.
+    // Word-sized: every call frame stores all six, and zkVMs charge a 32-bit store several times a 64-bit one.
     private nint _addressesSnapshots;
     private nint _storageKeysSnapshots;
     private nint _destroyListSnapshots;
     private nint _logsSnapshots;
     private nint _pendingDelegationsSnapshots;
+    private nint _vouchStorageSnapshots;
 
     public readonly bool IsCold(Address? address) => address is null || !_trackingState.AccessedAddresses.Contains(address);
 
@@ -105,6 +106,20 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
     internal readonly void RecordPendingDelegation(Address address, byte[] delegation)
         => (_trackingState.PendingDelegations ??= new()).Record(address, delegation);
 
+    /// <summary>Sets the EIP-8565 vouch storage of <paramref name="address"/> at <paramref name="key"/>, to a non-zero
+    /// value when <paramref name="vouches"/> holds and to zero otherwise.</summary>
+    /// <remarks>Kept for the whole transaction, across EIP-8141 frames, and undone with the frame, failed frame or
+    /// unrolled atomic batch that wrote it.</remarks>
+    internal readonly void Vouch(Address address, in UInt256 key, bool vouches)
+    {
+        if (vouches) (_trackingState.VouchStorage ??= new()).Set(new StorageCell(address, in key), true);
+        else _trackingState.VouchStorage?.Set(new StorageCell(address, in key), false);
+    }
+
+    /// <summary>Returns whether the EIP-8565 vouch storage of <paramref name="address"/> holds a non-zero value at <paramref name="key"/>.</summary>
+    internal readonly bool IsVouched(Address address, in UInt256 key)
+        => _trackingState.VouchStorage?.Contains(new StorageCell(address, in key)) == true;
+
     /// <summary>
     /// EIP-8360 <c>TCREATE</c> accounts of the current transaction, with the balance each had at the start of the transaction,
     /// or <see langword="null"/> while no <c>TCREATE</c> has run.
@@ -156,6 +171,7 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
         _logsSnapshots = _trackingState.Logs.TakeSnapshot();
         // Allocated on the first recording, so a frame entered before it has nothing to restore beyond.
         _pendingDelegationsSnapshots = _trackingState.PendingDelegations?.TakeSnapshot() ?? 0;
+        _vouchStorageSnapshots = _trackingState.VouchStorage?.TakeSnapshot() ?? 0;
     }
 
     public readonly void Restore()
@@ -170,6 +186,7 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
         _trackingState.DestroyList.Restore((int)_destroyListSnapshots);
         _trackingState.Logs.Restore((int)_logsSnapshots);
         _trackingState.PendingDelegations?.Restore((int)_pendingDelegationsSnapshots);
+        _trackingState.VouchStorage?.Restore((int)_vouchStorageSnapshots);
     }
 
     public void Dispose()
@@ -200,6 +217,7 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
         public JournalSet<Address> DestroyList { get; } = new(Address.EqualityComparer);
         public HashSet<AddressAsKey> CreateList { get; } = [with(AddressAsKey.EqualityComparer)];
         public PendingDelegationJournal? PendingDelegations;
+        public VouchStorage? VouchStorage;
         public Dictionary<AddressAsKey, UInt256>? TransientCreates;
         public bool PrecompilesCleared;
 
@@ -220,6 +238,7 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
             DestroyList.Clear();
             CreateList.Clear();
             PendingDelegations?.Clear();
+            VouchStorage?.Clear();
             TransientCreates = null;
             ClearWarmthHints();
             PrecompilesCleared = false;

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.BeaconChain.P2P.SyncCommittee;
 using System.Collections;
 using System.Buffers.Binary;
 using Nethermind.BeaconChain.DataAvailability;
@@ -11,8 +12,9 @@ namespace Nethermind.BeaconChain.P2P;
 
 /// <summary>Holds the node's own eth2 <c>MetaData</c>, served over the <c>metadata</c> and <c>ping</c> protocols.</summary>
 /// <remarks>
-/// The attestation subnet bitfield holds the node's long-lived subnets (<see cref="SetAttnets"/>) and is empty at
-/// startup; the sync committee bitfield stays empty. The custody group count uses the same configuration as <see cref="Discovery.LocalCustody"/>.
+/// The attestation subnet bitfield holds the node's long-lived subnets (<see cref="SetAttnets"/>) and the sync committee bitfield the
+/// subnets joined for local sync committee members (<see cref="SetSyncnets"/>); both are empty at startup. The custody group count uses
+/// the same configuration as <see cref="Discovery.LocalCustody"/>.
 /// </remarks>
 /// <param name="config">Local custody settings, or the standard custody requirement when omitted.</param>
 /// <param name="store">Optional durable metadata storage.</param>
@@ -50,12 +52,25 @@ public class LocalMetadataSource(IBeaconChainConfig? config = null, BeaconChainS
         {
             if (attnets == _attnets) return;
 
-            MetaDataV3 current = Current;
-            ulong sequence = current.SeqNumber + 1;
-            if (store is not null) Persist(store, sequence + 1, current.CustodyGroupCount);
-            Current = new MetaDataV3 { SeqNumber = sequence, Attnets = attnets.ToBitArray(), Syncnets = current.Syncnets, CustodyGroupCount = current.CustodyGroupCount };
+            Advertise(attnets.ToBitArray(), Current.Syncnets);
             _attnets = attnets;
         }
+    }
+
+    /// <summary>Advertises <paramref name="syncnets"/> under the next sequence number.</summary>
+    /// <remarks>As <see cref="SetAttnets"/>.</remarks>
+    public void SetSyncnets(Syncnets syncnets)
+    {
+        lock (_updateLock) Advertise(Current.Attnets, syncnets.ToBitArray());
+    }
+
+    // Callers hold _updateLock.
+    private void Advertise(BitArray? attnets, BitArray? syncnets)
+    {
+        MetaDataV3 current = Current;
+        ulong sequence = current.SeqNumber + 1;
+        if (store is not null) Persist(store, sequence + 1, current.CustodyGroupCount);
+        Current = new MetaDataV3 { SeqNumber = sequence, Attnets = attnets, Syncnets = syncnets, CustodyGroupCount = current.CustodyGroupCount };
     }
 
     private static ulong Sequence(ulong count, BeaconChainStore? store, bool validateStoreSchema)

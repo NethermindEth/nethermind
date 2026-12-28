@@ -90,14 +90,14 @@ namespace Nethermind.Merge.Plugin.Synchronization
         /// Recorded as <c>engine_newPayload</c> records an invalid block, so forkchoice updates to it or its descendants are
         /// answered invalid, and linked to its parent as a suggested block is, so that a parent that fails later moves the
         /// last valid hash back. The parent is the last valid hash only once it is executed or queued for execution; a
-        /// parent that sync only inserts leaves the last valid hash unknown until a later pass finds it executed. A block
-        /// the tracker already knows as invalid is otherwise left as it is.
+        /// parent that sync only inserts, or still holds back, leaves the last valid hash unknown until a later pass finds it
+        /// executed. A block the tracker already knows as invalid is otherwise left as it is.
         /// </remarks>
         protected override void OnInvalidBlockBody(BlockHeader header)
         {
             Hash256 parent = header.ParentHash!;
             bool parentExecuted = !_blockProcessingQueue.WaitUntilRemovedAsync(parent).ConsumeIsCompleted()
-                                  || _blockTree.WasProcessed(header.Number - 1, parent);
+                                  || _blockTree.GetInfo(header.Number - 1, parent).Info is { WasProcessed: true };
             if (invalidChainTracker.IsOnKnownInvalidChain(header.Hash!, out Hash256? lastValidHash)
                 && (lastValidHash is not null || !parentExecuted)) return;
 

@@ -77,9 +77,9 @@ public class MetricsTests
         public readonly string[] Labels => [num1.ToString(), num2.ToString(), num3.ToString()];
     }
 
-    private sealed class RpcMetricLabels(string method, string status) : IMetricLabels
+    private sealed class RpcMetricLabels(string method, string status, string transport) : IMetricLabels
     {
-        public string[] Labels { get; } = [method, status];
+        public string[] Labels { get; } = [method, status, transport];
     }
 
     private sealed class StableMetricLabels(string value) : IStableMetricLabels
@@ -259,7 +259,7 @@ public class MetricsTests
         MetricsController metricsController = new(metricsConfig);
         metricsController.RegisterMetrics(typeof(JsonRpc.Metrics));
 
-        JsonRpc.Metrics.JsonRpcCallDurationMicros.Observe(100, new RpcMetricLabels("eth_call", "success"));
+        JsonRpc.Metrics.JsonRpcCallDurationMicros.Observe(100, new RpcMetricLabels("eth_call", "success", "json_rpc"));
 
         using MemoryStream stream = new();
         await Prometheus.Metrics.DefaultRegistry.CollectAndExportAsTextAsync(stream);

@@ -347,7 +347,7 @@ public partial class SnapProviderTests
         byte[][] proof = collector.BuildResult().Proof;
         Assert.That(proof.Length, Is.GreaterThan(1));
         using IContainer container = CreateContainerBuilder(new TestSyncConfig { SnapSyncAccountRangePartitionCount = 1 },
-                (store, logs) => new PatriciaSnapTrieFactory(retainedState ? nodes : store, NullDb.Instance, logs))
+                (store, logs) => new PatriciaSnapTrieFactory(retainedState ? nodes : store, NullDb.Instance, NullDb.Instance, logs))
             .WithSuggestedHeaderOfStateRoot(state.RootHash).Build();
         SnapProvider provider = container.Resolve<SnapProvider>();
         ProgressTracker tracker = container.Resolve<ProgressTracker>();
@@ -2994,7 +2994,7 @@ public partial class SnapProviderTests
         };
         using SnapshotableMemDb db = new();
         NodeStorage nodes = new(db);
-        PatriciaSnapTrieFactory realFactory = new(nodes, db, LimboLogs.Instance);
+        PatriciaSnapTrieFactory realFactory = new(nodes, db, NullDb.Instance, LimboLogs.Instance);
         ISnapTrieFactory factory = Substitute.For<ISnapTrieFactory>();
         int attempts = 0;
         factory.CreateStorageTree(Arg.Any<ValueHash256>()).Returns(call =>
