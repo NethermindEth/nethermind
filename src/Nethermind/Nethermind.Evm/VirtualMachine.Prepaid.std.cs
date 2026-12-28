@@ -35,19 +35,32 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint cursor)
             where TOpcode : struct, IOpcodeBody
         {
-            pc++;
-            if (typeof(TOpcode) == typeof(Push2Opcode<OffFlag, OffFlag>))
+            nint next;
+            if (typeof(TOpcode) == typeof(CallDataLoadOpcode<OffFlag, OnFlag>) && TOpcode.HasUntracedFastPath)
             {
-                _ = stack.Push2Bytes<OffFlag, OffFlag>(ref Unsafe.Add(ref stack.Code, pc));
-                pc += 2;
+                if (!CallDataLoadOpcode<OffFlag, OnFlag>.TryLoad(ref stack))
+                {
+                    next = (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&ExecutePrepaid<CallDataLoadOpcode<OffFlag, OffFlag>>;
+                    goto Dispatch;
+                }
+                pc++;
+            }
+            else if (typeof(TOpcode) == typeof(Push2Opcode<OffFlag, OffFlag>))
+            {
+                _ = stack.Push2Bytes<OffFlag, OffFlag>(ref Unsafe.Add(ref stack.Code, pc + 1));
+                pc += 3;
             }
             else
             {
+                pc++;
                 LoadFixedGas(out TGasPolicy localGas, gas);
                 ExecuteCheckedBodyAfterChecks<TOpcode>(ref stack, ref localGas, ref state, ref pc);
             }
 
-            return TailDispatch(ref stack, gas, ref state, pc, cursor + sizeof(nint), *(nint*)cursor);
+            next = *(nint*)cursor;
+            cursor += sizeof(nint);
+        Dispatch:
+            return TailDispatch(ref stack, gas, ref state, pc, cursor, next);
         }
     }
 }

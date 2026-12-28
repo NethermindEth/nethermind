@@ -1417,9 +1417,16 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static bool TryExecuteFast(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state)
         {
             ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
-            if (stack.Head < 1 || gasLeft < GasPolicy.VeryLowGasCost.GasCost)
+            if (stack.Head < 1 || gasLeft < GasPolicy.VeryLowGasCost.GasCost || !TryLoad(ref stack))
                 return false;
 
+            gasLeft -= GasPolicy.VeryLowGasCost.GasCost;
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static bool TryLoad(ref EvmStack stack)
+        {
             ref byte slot = ref stack.PeekBytesByRefUnchecked();
             ref ulong offsetSlot = ref Unsafe.As<byte, ulong>(ref slot);
             ulong offset = offsetSlot;
@@ -1428,7 +1435,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if (upper != 0 || offset >= inputLength)
             {
                 Unsafe.InitBlockUnaligned(ref slot, 0, EvmStack.WordSize);
-                gasLeft -= GasPolicy.VeryLowGasCost.GasCost;
                 return true;
             }
 
@@ -1439,7 +1445,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 ref Unsafe.As<byte, EvmWord>(ref slot),
                 ref Unsafe.Add(ref Unsafe.AsRef(in stack.InputData), (nuint)offset),
                 EvmStack.WordSize);
-            gasLeft -= GasPolicy.VeryLowGasCost.GasCost;
             return true;
         }
 
