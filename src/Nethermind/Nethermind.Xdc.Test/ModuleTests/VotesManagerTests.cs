@@ -553,6 +553,44 @@ public class VotesManagerTests
     }
 
     [Test]
+    public async Task HandleVote_CommittingQcFails_NextVoteTriesAgain()
+    {
+        PrivateKey[] keys = MakeKeys(4);
+        const ulong round = 1;
+        XdcBlockHeader header = Build.A.XdcBlockHeader()
+            .WithExtraConsensusData(new ExtraFieldsV2(round, new QuorumCertificate(new BlockRoundInfo(Hash256.Zero, 0, 0), null, 450)))
+            .TestObject;
+        BlockRoundInfo info = new(header.Hash!, round, header.Number);
+
+        IBlockTree blockTree = Substitute.For<IBlockTree>();
+        blockTree.FindHeader(Arg.Any<Hash256>(), Arg.Any<ulong>()).Returns(header);
+        IEpochSwitchManager epochSwitchManager = Substitute.For<IEpochSwitchManager>();
+        epochSwitchManager.GetEpochSwitchInfo(header).Returns(new EpochSwitchInfo([.. keys.Select(k => k.Address)], [], [], info));
+        IXdcReleaseSpec releaseSpec = Substitute.For<IXdcReleaseSpec>();
+        releaseSpec.CertificateThreshold.Returns(0.667);
+        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(releaseSpec);
+        IQuorumCertificateManager qcManager = Substitute.For<IQuorumCertificateManager>();
+        qcManager.When(m => m.CommitCertificate(Arg.Any<QuorumCertificate>())).Throw(new IOException());
+
+        VotesManager votesManager = new VoteManagerBuilder
+        {
+            Context = new XdcConsensusContext { CurrentRound = round },
+            BlockTree = blockTree,
+            EpochSwitchManager = epochSwitchManager,
+            SpecProvider = specProvider,
+            QuorumCertificateManager = qcManager
+        }.Build();
+
+        foreach (PrivateKey key in keys[..2])
+            await votesManager.HandleVote(XdcTestHelper.BuildSignedVote(info, 450, key));
+        foreach (PrivateKey key in keys[2..])
+            Assert.That(() => votesManager.HandleVote(XdcTestHelper.BuildSignedVote(info, 450, key)), Throws.TypeOf<IOException>());
+
+        qcManager.Received(2).CommitCertificate(Arg.Any<QuorumCertificate>());
+    }
+
+    [Test]
     public void OnNewBlock_NoVotesInPool_DoesNothing()
     {
         XdcConsensusContext context = new();

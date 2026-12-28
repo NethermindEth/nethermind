@@ -192,6 +192,19 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
             return false;
         }
 
+        if (_blockTree.Head?.Header is not XdcBlockHeader xdcHeader)
+        {
+            errorMessage = "No head block to verify the timeout certificate against";
+            return false;
+        }
+
+        IXdcReleaseSpec spec = _specProvider.GetXdcSpec(xdcHeader, timeoutCertificate.Round);
+        if (!ISnapshotManager.IsPlausibleGapNumber(timeoutCertificate.GapNumber, xdcHeader.Number, spec))
+        {
+            errorMessage = $"Gap number {timeoutCertificate.GapNumber} cannot back a timeout certificate near head #{xdcHeader.Number}";
+            return false;
+        }
+
         Snapshot? snapshot = _snapshotManager.GetSnapshotByGapNumber(timeoutCertificate.GapNumber);
         if (snapshot is null)
         {
@@ -213,8 +226,6 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
             return false;
         }
 
-        XdcBlockHeader xdcHeader = (_blockTree.Head?.Header as XdcBlockHeader)!;
-        IXdcReleaseSpec spec = _specProvider.GetXdcSpec(xdcHeader, timeoutCertificate.Round);
         EpochSwitchInfo? epochInfo = _epochSwitchManager.GetTimeoutCertificateEpochInfo(timeoutCertificate);
         if (epochInfo is null)
         {

@@ -56,18 +56,23 @@ public class TimeoutCertificateManagerTests
         }
     }
 
-    [Test]
-    public void VerifyTC_SnapshotMissing_ReturnsFalse()
+    // headNumber=3000, epoch=900, gap=450
+    [TestCase(2250UL, true)]
+    [TestCase(450UL, true)]
+    [TestCase(2251UL, false, TestName = "VerifyTC_GapNumberNotAGapBlock_SkipsSnapshotLookup")]
+    [TestCase(0UL, false, TestName = "VerifyTC_GapNumberTooFarBelowHead_SkipsSnapshotLookup")]
+    [TestCase(5850UL, false, TestName = "VerifyTC_GapNumberTooFarAboveHead_SkipsSnapshotLookup")]
+    public void VerifyTC_SnapshotMissing_ReturnsFalse(ulong gapNumber, bool expectedLookup)
     {
-        TimeoutCertificate tc = new(1, [TestItem.RandomSignatureA], 0);
+        TimeoutCertificate tc = new(1, [TestItem.RandomSignatureA], gapNumber);
         ISnapshotManager snapshotManager = Substitute.For<ISnapshotManager>();
         snapshotManager.GetSnapshotByGapNumber(Arg.Any<ulong>())
                     .Returns((Snapshot?)null);
         IBlockTree blockTree = Substitute.For<IBlockTree>();
-        XdcBlockHeader header = Build.A.XdcBlockHeader().TestObject;
+        XdcBlockHeader header = Build.A.XdcBlockHeader().WithNumber(3000).TestObject;
         blockTree.Head.Returns(new Block(header));
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
-        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(new XdcReleaseSpec() { V2Configs = [new V2ConfigParams()] });
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(new XdcReleaseSpec() { EpochLength = 900, Gap = 450, V2Configs = [new V2ConfigParams()] });
         TimeoutCertificateManager tcManager = new(
             new XdcConsensusContext(),
             Substitute.For<ITimeoutTimer>(),
@@ -84,7 +89,8 @@ public class TimeoutCertificateManagerTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(ok, Is.False);
-            Assert.That(err, Does.Contain("Failed to get snapshot"));
+            Assert.That(err, Does.Contain(expectedLookup ? "Failed to get snapshot" : "cannot back a timeout certificate"));
+            snapshotManager.Received(expectedLookup ? 1 : 0).GetSnapshotByGapNumber(gapNumber);
         }
     }
 
@@ -101,7 +107,7 @@ public class TimeoutCertificateManagerTests
             .Head
             .Returns(new Block(header));
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
-        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(new XdcReleaseSpec() { V2Configs = [new V2ConfigParams()] });
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(new XdcReleaseSpec() { EpochLength = 900, Gap = 450, V2Configs = [new V2ConfigParams()] });
         TimeoutCertificateManager tcManager = new(
             new XdcConsensusContext(),
             Substitute.For<ITimeoutTimer>(),
