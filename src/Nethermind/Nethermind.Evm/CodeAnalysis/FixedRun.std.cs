@@ -55,7 +55,7 @@ internal readonly struct FixedRun(int start, int end, ulong cost, ushort count, 
         int count = 0, need = 0, peak = 0, delta = 0;
         ulong cost = 0;
         ulong suffix = 0;
-        int emitted = 0, maskWidth = 0;
+        int emitted = 0, maskWidth = 0, popCount = 0;
         while ((uint)pc < (uint)code.Length && count < MaxCount)
         {
             Instruction op = (Instruction)code[pc];
@@ -82,6 +82,7 @@ internal readonly struct FixedRun(int start, int end, ulong cost, ushort count, 
             if (price > ulong.MaxValue - cost) break;
             last = pc;
             suffix = (suffix << 8) | (byte)op;
+            popCount = op == Instruction.POP ? popCount + 1 : 0;
             // PUSH1 1 PUSH1 1 PUSH1 n SHL SUB constructs a mask. Fuse AND only once admitted to this run.
             if (op == Instruction.SUB && (suffix & 0xff_ffff_ffff) == 0x60_6060_1b03
                 && code[pc - 6] == 1 && code[pc - 4] == 1 && code[pc - 2] is 64 or 160)
@@ -96,6 +97,16 @@ internal readonly struct FixedRun(int start, int end, ulong cost, ushort count, 
             {
                 emitted -= 3;
                 handlers[emitted++] = Host.SelectorLoadHandler(code[pc - 4] == (byte)Instruction.PUSH0);
+            }
+            else if ((suffix & 0xf0ff) == 0x9050) // SWAP1..16 POP
+            {
+                handlers[emitted - 1] = Host.SwapPopHandler;
+                popCount = 0;
+            }
+            else if (popCount >= 2)
+            {
+                handlers[emitted - 1] = Host.PopsHandler(popCount);
+                if (popCount == 4) popCount = 0;
             }
             else
             {

@@ -167,6 +167,45 @@ public class BasicBlockProgramTests
     }
 
     [Test]
+    public void Swap_pop_only_fuses_inside_a_run_and_keeps_its_depth_check([Range(1, 16)] int depth)
+    {
+        byte[] prefix = new byte[FixedRun.MaxCount - 1];
+        Array.Fill(prefix, (byte)Instruction.PC);
+        Instruction swap = (Instruction)((int)Instruction.SWAP1 + depth - 1);
+        BasicBlockProgram program = Build([.. prefix, (byte)swap, 0x50, 0x90, (byte)swap, 0x50]);
+        BasicBlockProgram.Entry second = program.Entries[2];
+        nint[] tail =
+        [
+            _bodies[swap].Prepaid, _finish, _bodies[Instruction.POP].Prepaid, _bodies[Instruction.SWAP1].Prepaid,
+            VirtualMachine<EthereumGasPolicy>.SwapPopHandler, _finishPlain
+        ];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(program.Handlers[prefix.Length..], Is.EqualTo(tail));
+            Assert.That(((int)second.Count, second.Cost), Is.EqualTo((4, 10UL)));
+            Assert.That(second.CanEnter(depth + 1, 10), Is.False);
+            Assert.That(second.CanEnter(depth + 2, 10), Is.True);
+        }
+    }
+
+    [Test]
+    public void Pop_groups_restart_after_a_swap_pop_and_after_four_pops()
+    {
+        BasicBlockProgram program = Build([0x96, 0x50, 0x50, 0x50, 0x50, 0x50, 0x50, 0x50, 0x58, 0x50, 0x50, 0x50]);
+        static nint Pops(int count) => VirtualMachine<EthereumGasPolicy>.PopsHandler(count);
+        nint[] expected =
+        [
+            VirtualMachine<EthereumGasPolicy>.SwapPopHandler, Pops(4), Pops(2), _bodies[Instruction.PC].Prepaid, Pops(3), _finishPlain
+        ];
+        BasicBlockProgram.Entry entry = program.Entries[1];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(program.Handlers, Is.EqualTo(expected));
+            Assert.That(((int)entry.Count, (int)entry.Need, entry.Cost), Is.EqualTo((12, 9, 25UL)));
+        }
+    }
+
+    [Test]
     public void Selector_load_keeps_the_temporary_shift_slot([Values] bool push0)
     {
         byte[] zero = push0 ? [0x5f] : [0x60, 0];
