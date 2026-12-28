@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Evm.GasPolicy;
@@ -183,7 +185,7 @@ public static partial class EvmInstructions
             ref byte rawTopRef = ref stack.Pop1Peek32BytesUnchecked();
 
             ref ulong resultParts = ref As<byte, ulong>(ref rawTopRef);
-            bool comparison = CompareScalar<TOpMath>(
+            bool comparison = CompareWords<TOpMath>(
                 ref Add(ref resultParts, EvmStack.WordSize / sizeof(ulong)), ref resultParts);
             WriteSmallWordToSlot(ref rawTopRef, comparison ? 1UL : 0UL);
 
@@ -211,15 +213,37 @@ public static partial class EvmInstructions
     }
 
     /// <remarks>
-    /// Limbs lie in host order, most significant last; the comparison starts from that end and
-    /// stops at the first pair that differs.
+    /// Limbs lie in host order, most significant last. The scalar comparison stops at the first difference
+    /// from that end. In the vector masks, the highest differing bit outweighs all lower bits combined.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool CompareScalar<TOpMath>(ref ulong a, ref ulong b)
+    private static bool CompareWords<TOpMath>(ref ulong a, ref ulong b)
         where TOpMath : struct, IOpMath2Param
     {
         bool signed = typeof(TOpMath) == typeof(OpSLt) || typeof(TOpMath) == typeof(OpSGt);
         bool lessThan = typeof(TOpMath) == typeof(OpLt) || typeof(TOpMath) == typeof(OpSLt);
+
+        if (Avx2.IsSupported)
+        {
+            Vector256<ulong> left = As<ulong, Vector256<ulong>>(ref a);
+            Vector256<ulong> right = As<ulong, Vector256<ulong>>(ref b);
+            uint lt, gt;
+            if (signed)
+            {
+                // Compare all lanes as signed, biasing the three unsigned limbs.
+                Vector256<long> bias = Vector256.Create(long.MinValue, long.MinValue, long.MinValue, 0L);
+                Vector256<long> x = left.AsInt64() ^ bias;
+                Vector256<long> y = right.AsInt64() ^ bias;
+                lt = Vector256.LessThan(x, y).ExtractMostSignificantBits();
+                gt = Vector256.GreaterThan(x, y).ExtractMostSignificantBits();
+            }
+            else
+            {
+                lt = Vector256.LessThan(left, right).ExtractMostSignificantBits();
+                gt = Vector256.GreaterThan(left, right).ExtractMostSignificantBits();
+            }
+            return lessThan ? lt > gt : gt > lt;
+        }
 
         // Limb layout: limb 3 is the most significant and the only one that carries the sign; the
         // rest always compare unsigned.
