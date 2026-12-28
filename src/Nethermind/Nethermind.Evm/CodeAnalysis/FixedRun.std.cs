@@ -19,6 +19,19 @@ internal readonly struct FixedRun(int start, int end, ulong cost, ushort count, 
     public ushort Peak { get; } = peak;
     public short Delta { get; } = delta;
 
+    /// <summary>Includes a PUSH2, its jump and the validated marker on the taken edge.</summary>
+    public FixedRun WithJump(bool conditional)
+    {
+        checked
+        {
+            int inputs = conditional ? 1 : 0;
+            return new FixedRun(Start, End + 4,
+                Cost + GasCostOf.VeryLow + (conditional ? GasCostOf.JumpI : GasCostOf.Jump) + GasCostOf.JumpDest,
+                (ushort)(Count + 3), (ushort)Math.Max(Need, inputs - Delta), (ushort)Math.Max(Peak, Delta + 1),
+                (short)(Delta - inputs));
+        }
+    }
+
     /// <summary>Decodes from a known instruction boundary, stopping before any operation that could still fault.</summary>
     /// <remarks>End is exclusive. A truncated PUSH advances by its full width into the execution padding.</remarks>
     public static bool TryBuild(ReadOnlySpan<byte> code, int start, OpcodeBodySet bodies, Span<nint> handlers, out int last, out FixedRun run)

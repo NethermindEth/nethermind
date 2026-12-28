@@ -4,6 +4,7 @@
 using System;
 using System.Runtime.CompilerServices;
 using Nethermind.Core.Collections;
+using Host = Nethermind.Evm.VirtualMachine<Nethermind.Evm.GasPolicy.EthereumGasPolicy>;
 
 namespace Nethermind.Evm.CodeAnalysis;
 
@@ -36,10 +37,9 @@ internal sealed class BasicBlockProgram
         (BodySetId, Index, Entries, Handlers) = (bodySetId, index, entries, handlers);
 
     /// <summary>Follows reachable successors from an offered PC, sharing headers across joins and back edges.</summary>
-    public static BasicBlockProgram Build(CodeInfo codeInfo, OpcodeBodySet bodies, int start, nint finishHandler, nint finishPlainHandler)
+    public static BasicBlockProgram Build(CodeInfo codeInfo, OpcodeBodySet bodies, int start)
     {
-        if (bodies.UsesCallDestinations || codeInfo.CodeLength > MaxCodeLength || (uint)start >= (uint)codeInfo.CodeLength
-            || finishHandler == 0 || finishPlainHandler == 0)
+        if (bodies.UsesCallDestinations || codeInfo.CodeLength > MaxCodeLength || (uint)start >= (uint)codeInfo.CodeLength)
             return new(bodies.Id, [], [default], []);
 
         ReadOnlySpan<byte> code = codeInfo.CodeSpan;
@@ -47,7 +47,8 @@ internal sealed class BasicBlockProgram
         Span<ulong> visited = stackalloc ulong[(code.Length + 63) / 64];
         visited.Clear();
         using ArrayPoolListRef<int> pending = new(8);
-        using ArrayPoolListRef<FixedRun> runs = new(16, startingCount: 1);
+        using ArrayPoolListRef<Entry> entries = new(16, startingCount: 1);
+        using ArrayPoolListRef<(int Offset, int Pc)> exits = new(16);
         using ArrayPoolListRef<nint> handlers = new(64);
         ushort[]? index = null;
         // A frame can become hot just before a child call. Visit its resume PC first, then cover future entries too.
@@ -56,7 +57,7 @@ internal sealed class BasicBlockProgram
         bool dynamicJump = false;
         int marker = 0;
 
-        while (runs.Count <= MaxRuns && handlers.Count + MinRunLength < MaxHandlers)
+        while (entries.Count <= MaxRuns && handlers.Count + MinRunLength < MaxHandlers)
         {
             if (pending.Count == 0)
             {
@@ -75,54 +76,67 @@ internal sealed class BasicBlockProgram
             if ((word & bit) != 0) continue;
             word |= bit;
 
-            if (FixedRun.TryBuild(code, pc, bodies, buffer, out int last, out FixedRun run))
-            {
-                if (run.Count >= MinRunLength && handlers.Count + run.Count < MaxHandlers)
-                {
-                    index ??= new ushort[code.Length + CodeInfo.ExecutionPadding];
-                    index[run.Start] = (ushort)runs.Count;
-                    runs.Add(run);
-                    handlers.AddRange(buffer[..run.Count]);
-                    handlers.Add(0); // Bind the successor once every run has an ordinal.
-                }
+            bool hasRun = FixedRun.TryBuild(code, pc, bodies, buffer, out int last, out FixedRun run);
+            if (hasRun) pc = run.End;
+            bool push2Jump = pc + 3 < code.Length && code[pc] == (byte)Instruction.PUSH2
+                && (Instruction)code[pc + 3] is Instruction.JUMP or Instruction.JUMPI;
+            int beforeJump = push2Jump ? pc : last;
+            if (push2Jump) pc += 3;
 
-                pc = run.End;
-                if (pc >= code.Length) continue;
-                if ((Instruction)code[pc] is not (Instruction.JUMP or Instruction.JUMPI))
-                {
-                    pending.Add(pc);
-                    continue;
-                }
-            }
-            else if (code[pc] == (byte)Instruction.PUSH2 && pc + 3 < code.Length
-                && (Instruction)code[pc + 3] is Instruction.JUMP or Instruction.JUMPI)
+            Instruction op = pc < code.Length ? (Instruction)code[pc] : Instruction.STOP;
+            bool jump = op is Instruction.JUMP or Instruction.JUMPI;
+            bool conditional = op == Instruction.JUMPI;
+            int taken = 0;
+            if (jump)
             {
-                pc += 3;
-            }
-
-            Instruction op = (Instruction)code[pc];
-            OpcodeBody body = bodies[op];
-            if (!body.IsDefined || body.Flow is OpcodeFlow.Terminates or OpcodeFlow.Unrecorded) continue;
-            if (op is Instruction.JUMP or Instruction.JUMPI)
-            {
-                if ((Instruction)code[last] is >= Instruction.PUSH0 and <= Instruction.PUSH32)
+                if ((Instruction)code[beforeJump] is >= Instruction.PUSH0 and <= Instruction.PUSH32)
                 {
                     int target = 0;
-                    for (int i = last + 1; i < pc && target < code.Length; i++)
+                    for (int i = beforeJump + 1; i < pc && target < code.Length; i++)
                         target = (target << 8) | code[i];
                     if (codeInfo.ValidateJump(target))
                     {
-                        pending.Add(target + 1);
+                        taken = target + 1;
+                        pending.Add(taken);
                         // The nonpayable memory setup consumes the POP after the landed marker too.
-                        if (op == Instruction.JUMPI && target + 1 < code.Length && code[target + 1] == (byte)Instruction.POP)
-                            pending.Add(target + 2);
+                        if (conditional && taken < code.Length && code[taken] == (byte)Instruction.POP)
+                            pending.Add(taken + 1);
                     }
                 }
                 else dynamicJump = true;
-                if (op == Instruction.JUMPI) pending.Add(pc + 1);
+                if (conditional) pending.Add(pc + 1);
+            }
+
+            if (hasRun)
+            {
+                bool link = push2Jump && taken != 0 && run.Count <= FixedRun.MaxCount - 3
+                    && (Instruction)code[last] is not (Instruction.GAS or Instruction.JUMPDEST);
+                int slots = run.Count + (link ? 2 : 1);
+                if ((link || run.Count >= MinRunLength) && handlers.Count + slots <= MaxHandlers)
+                {
+                    index ??= new ushort[code.Length + CodeInfo.ExecutionPadding];
+                    index[run.Start] = (ushort)entries.Count;
+                    entries.Add(new Entry(link ? run.WithJump(conditional) : run, handlers.Count));
+                    handlers.AddRange(buffer[..run.Count]);
+                    if (link)
+                    {
+                        handlers.Add(Host.PrepaidJumpHandler(conditional));
+                        handlers.Add(taken);
+                    }
+                    else
+                    {
+                        exits.Add((handlers.Count, run.End));
+                        handlers.Add(0); // Bind the successor once every run has an ordinal.
+                    }
+                }
+
+                if (!jump && pc < code.Length) pending.Add(pc);
                 continue;
             }
 
+            if (jump) continue;
+            OpcodeBody body = bodies[op];
+            if (!body.IsDefined || body.Flow is OpcodeFlow.Terminates or OpcodeFlow.Unrecorded) continue;
             if (body.MayJump || pc + 1 >= code.Length) continue;
             byte next = code[pc + 1];
             if (op == Instruction.EXTCODESIZE && (Instruction)next is Instruction.GT or Instruction.EQ)
@@ -140,16 +154,9 @@ internal sealed class BasicBlockProgram
         }
 
         if (index is null) return new(bodies.Id, [], [default], []);
-        Entry[] entries = new Entry[runs.Count];
         nint[] stream = handlers.ToArray();
-        int cursor = 0;
-        for (int i = 1; i < runs.Count; i++)
-        {
-            FixedRun run = runs[i];
-            entries[i] = new Entry(run, cursor);
-            cursor += run.Count;
-            stream[cursor++] = index[run.End] == 0 ? finishPlainHandler : finishHandler;
-        }
-        return new(bodies.Id, index, entries, stream);
+        foreach ((int offset, int nextPc) in exits.AsSpan())
+            stream[offset] = index[nextPc] == 0 ? Host.FinishPlainHandler : Host.FinishRunHandler;
+        return new(bodies.Id, index, entries.ToArray(), stream);
     }
 }
