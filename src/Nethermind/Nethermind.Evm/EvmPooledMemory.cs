@@ -626,6 +626,23 @@ public partial struct EvmPooledMemory
         return ref Unsafe.Add(ref GetBackingReference(), (nint)(end - WordSize));
     }
 
+    /// <summary>Charges a first MSTORE at the Solidity free memory pointer and clears the uninitialized words below it.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryChargeInitialStore(ulong offset, ref ulong gas)
+    {
+        const int Gap = 2 * WordSize;
+        ulong cost = GasCostOf.VeryLow + ExpansionCost(0, 3);
+        if (offset != Gap || gas < cost || (Size | _initializedSize) != 0 ||
+            _memory is not null || _inlineMemoryManager is not { BackingArray: null } manager)
+            return false;
+
+        gas -= cost;
+        Debug.Assert(Gap + WordSize <= InlineCapacity);
+        Unsafe.InitBlockUnaligned(ref manager.GetReference(), 0, Gap);
+        _initializedSize = Gap;
+        return true;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal Span<byte> LoadSpanAfterGas(in UInt256 location, ulong length)
     {

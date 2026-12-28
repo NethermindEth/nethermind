@@ -1859,10 +1859,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
     /// <summary>MSTORE; with <typeparamref name="TFast"/>, untraced dispatch first tries a word that needs no clearing and no new backing.</summary>
     /// <remarks>
-    /// Such a word starts inside the initialized memory, so this covers memory growing a word at a time as well. Every
-    /// other case - short gas or stack, a word that leaves a gap or outgrows the backing, an offset of 2^32 or more,
-    /// which runs out of gas - runs the plain handler. The fast path charges <see cref="GasPolicy.EthereumGasPolicy"/>'s
-    /// constant and memory expansion directly, so no other policy gets it.
+    /// Such a word starts inside the initialized memory, so this covers memory growing a word at a time as well.
+    /// The host also clears the two preceding words for an initial store at 0x40 in reused inline memory.
+    /// Other gaps, short gas or stack, a word that outgrows the backing or an offset of 2^32 or more run the plain
+    /// handler. The fast path charges <see cref="GasPolicy.EthereumGasPolicy"/>'s constant and memory expansion
+    /// directly, so no other policy gets it.
     /// </remarks>
     [SkipLocalsInit]
     private readonly struct MStoreOpcode<TTracingInst, TFast> : IOpcodeBody
@@ -1891,25 +1892,22 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref byte destination = ref (EvmPooledMemory.IsSwizzled
                 ? ref Unsafe.NullRef<byte>()
                 : ref state.Memory.GetActiveInitializedWord(offset));
-            ref byte top = ref Unsafe.NullRef<byte>();
             if (!Unsafe.IsNullRef(ref destination))
             {
                 gasLeft -= GasPolicy.VeryLowGasCost.GasCost;
-                top = ref stack.PeekBytesByRefUnchecked();
             }
             else
             {
                 ulong expansionCost = state.Memory.GetWordOverwriteCost(offset);
-                if (gasLeft - GasPolicy.VeryLowGasCost.GasCost < expansionCost)
+                if (gasLeft - GasPolicy.VeryLowGasCost.GasCost >= expansionCost)
+                    gasLeft -= GasPolicy.VeryLowGasCost.GasCost + expansionCost;
+                else if (!DispatchFlags.UntracedFastPaths || !state.Memory.TryChargeInitialStore(offset, ref gasLeft))
                     return false;
 
-                gasLeft -= GasPolicy.VeryLowGasCost.GasCost + expansionCost;
-                // The slot and the memory are found again after the charge rather than held through it, where each would
-                // take a callee-saved register; the charge writes through a reference, so the JIT reloads them.
-                top = ref stack.PeekBytesByRefUnchecked();
-                destination = ref state.Memory.CommitWordOverwrite(Unsafe.As<byte, ulong>(ref top));
+                destination = ref state.Memory.CommitWordOverwrite(offset);
             }
 
+            ref byte top = ref Unsafe.As<ulong, byte>(ref offset);
             // The value sits below the offset in limb layout; memory holds it big-endian, or swizzled.
             if (EvmPooledMemory.IsSwizzled)
                 SwizzledMemory.StoreWord(ref destination, ref Unsafe.As<byte, ulong>(ref top));
