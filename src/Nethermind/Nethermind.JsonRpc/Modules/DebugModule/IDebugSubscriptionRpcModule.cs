@@ -9,7 +9,7 @@ namespace Nethermind.JsonRpc.Modules.DebugModule;
 internal interface IDebugSubscriptionRpcModule : IRpcModule
 {
     [JsonRpcMethod(IsImplemented = true, IsSharable = true, Availability = RpcEndpoint.Ws | RpcEndpoint.IPC)]
-    ResultWrapper<string> debug_subscribe(string subscription, BlockParameter start, BlockParameter end, TraceChainOptions? options = null);
+    ResultWrapper<string> debug_subscribe(string subscription, BlockParameter? start = null, BlockParameter? end = null, TraceChainOptions? options = null);
 
     [JsonRpcMethod(IsImplemented = true, IsSharable = true, Availability = RpcEndpoint.Ws | RpcEndpoint.IPC)]
     ResultWrapper<bool> debug_unsubscribe(string subscriptionId);

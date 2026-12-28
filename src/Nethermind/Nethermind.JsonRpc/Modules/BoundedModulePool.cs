@@ -77,6 +77,7 @@ namespace Nethermind.JsonRpc.Modules
     public class BoundedModulePool<T> : IRpcModulePool<T>, IExclusiveRpcModulePool where T : IRpcModule
     {
         private readonly int _timeout;
+        private readonly bool _supportsExclusiveRental;
         private readonly T _shared;
         private readonly Task<T> _sharedAsTask;
         private readonly ConcurrentQueue<Task<T>> _pool = new();
@@ -92,6 +93,7 @@ namespace Nethermind.JsonRpc.Modules
         internal BoundedModulePool(IRpcModuleFactory<T> factory, int exclusiveCapacity, int timeout, RpcLimits limits)
         {
             _timeout = timeout;
+            _supportsExclusiveRental = exclusiveCapacity > 0;
             _limits = limits;
             Factory = factory;
 
@@ -114,7 +116,7 @@ namespace Nethermind.JsonRpc.Modules
 
         private Task<T> ExclusivePath(CancellationToken cancellationToken) => _semaphore.Wait(0, CancellationToken.None) ? TakeExclusive() : SlowPath(cancellationToken, _timeout);
 
-        bool IExclusiveRpcModulePool.SupportsExclusiveRental => true;
+        bool IExclusiveRpcModulePool.SupportsExclusiveRental => _supportsExclusiveRental;
 
         async ValueTask<IRpcModule> IExclusiveRpcModulePool.RentExclusive(CancellationToken cancellationToken)
         {

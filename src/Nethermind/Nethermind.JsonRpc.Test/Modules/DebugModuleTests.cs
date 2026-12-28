@@ -2178,13 +2178,20 @@ public class DebugModuleTests
         if (!perConnection) second.Id.Returns("second-limited-client");
         JsonRpcContext firstContext = new(RpcEndpoint.Ws, first);
         JsonRpcContext secondContext = new(RpcEndpoint.Ws, second);
-        PendingTraceChainResponse Subscribe(JsonRpcContext context) => RpcTest.WithContext(context, () =>
-            (PendingTraceChainResponse)((IDebugSubscriptionRpcModule)module).debug_subscribe("traceChain", new BlockParameter(0UL), new BlockParameter(1UL)));
-        using PendingTraceChainResponse response = Subscribe(firstContext);
-        Assert.Throws<LimitExceededException>(() => Subscribe(secondContext));
+        ResultWrapper<string> Subscribe(JsonRpcContext context) => RpcTest.WithContext(context, () =>
+            ((IDebugSubscriptionRpcModule)module).debug_subscribe("traceChain", new BlockParameter(0UL), new BlockParameter(1UL)));
+        using PendingTraceChainResponse response = (PendingTraceChainResponse)Subscribe(firstContext);
+        using ResultWrapper<string> rejected = Subscribe(secondContext);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(rejected.ErrorCode, Is.EqualTo(ErrorCodes.LimitExceeded));
+            Assert.That(rejected.Result.Error, Is.EqualTo(perConnection
+                ? "Too many subscriptions. The connection limit is 1."
+                : "Too many subscriptions. The node limit is 1."));
+        }
         response.Dispose();
         await response.Subscription.Completion.WaitAsync(TimeSpan.FromSeconds(5));
-        using PendingTraceChainResponse admitted = Subscribe(secondContext);
+        using PendingTraceChainResponse admitted = (PendingTraceChainResponse)Subscribe(secondContext);
         admitted.Dispose();
         await admitted.Subscription.Completion.WaitAsync(TimeSpan.FromSeconds(5));
     }
@@ -2260,19 +2267,69 @@ public class DebugModuleTests
         else Assert.That(response, Is.TypeOf<PendingTraceChainResponse>());
     }
 
+    [TestCase("unknown", 0, ErrorCodes.MethodNotFound)]
+    [TestCase("unknown", 2, ErrorCodes.MethodNotFound)]
+    [TestCase("traceChain", 0, ErrorCodes.InvalidParams)]
+    [TestCase("traceChain", 1, ErrorCodes.InvalidParams)]
+    public async Task TraceChain_dispatch_validates_subscription_name_before_missing_selectors(string name, int selectors, int errorCode)
+    {
+        JsonRpcConfig config = new() { EnabledModules = [ModuleType.Debug] };
+        IRpcModuleFactory<IDebugRpcModule> factory = Substitute.For<IRpcModuleFactory<IDebugRpcModule>>();
+        factory.Create().Returns(_ => CreateTraceChainModule());
+        RpcModuleProvider provider = new(Substitute.For<IFileSystem>(), config, new EthereumJsonSerializer(), LimboLogs.Instance);
+        provider.Register(new BoundedModulePool<IDebugRpcModule>(factory, 1, 0));
+        using GCKeeper keeper = new(NoGCStrategy.Instance, LimboLogs.Instance);
+        JsonRpcService service = new(provider, LimboLogs.Instance, config, keeper);
+        JsonRpcContext context = new(RpcEndpoint.IPC, Substitute.For<IJsonRpcDuplexClient>());
+        object[] parameters = selectors switch
+        {
+            0 => [name],
+            1 => [name, "0x0"],
+            _ => [name, "0x0", "0x1"]
+        };
+
+        using JsonRpcResponse response = await service.SendRequestAsync(RpcTest.BuildJsonRequest("debug_subscribe", parameters), context);
+
+        Assert.That(RpcTest.AssertError(response).Code, Is.EqualTo(errorCode));
+    }
+
     [Test]
-    public void TraceChain_unknown_subscription_matches_reference_error()
+    public void TraceChain_rejects_pending_endpoints([Values] bool pendingStart)
     {
         DebugRpcModule module = CreateTraceChainModule();
-        IJsonRpcDuplexClient client = Substitute.For<IJsonRpcDuplexClient>();
-        JsonRpcContext context = new(RpcEndpoint.IPC, client);
+        JsonRpcContext context = new(RpcEndpoint.Ws, Substitute.For<IJsonRpcDuplexClient>());
         using ResultWrapper<string> response = RpcTest.WithContext(context, () => ((IDebugSubscriptionRpcModule)module)
-            .debug_subscribe("unknown", new BlockParameter(0UL), new BlockParameter(1UL)));
+            .debug_subscribe("traceChain", pendingStart ? BlockParameter.Pending : BlockParameter.Earliest,
+                pendingStart ? BlockParameter.Latest : BlockParameter.Pending));
+
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(response.ErrorCode, Is.EqualTo(ErrorCodes.MethodNotFound));
-            Assert.That(response.Result.Error, Is.EqualTo("no \"unknown\" subscription in debug namespace"));
+            Assert.That(response.ErrorCode, Is.EqualTo(ErrorCodes.InvalidInput));
+            Assert.That(response.Result.Error, Is.EqualTo("pending block is not available"));
         }
+    }
+
+    [Test]
+    public async Task TraceChain_concurrent_unsubscribe_removes_registration_once()
+    {
+        SubscriptionManager manager = new(new SubscriptionFactory(), new JsonRpcConfig(), LimboLogs.Instance);
+        IJsonRpcDuplexClient owner = Substitute.For<IJsonRpcDuplexClient>();
+        owner.Id.Returns("concurrent-unsubscribe");
+        using TraceChainSubscription subscription = new(owner, manager, LimboLogs.Instance.GetClassLogger<DebugModuleTests>(), (_, _) => Task.CompletedTask);
+        manager.AddSubscription(subscription);
+        IJsonRpcDuplexClient caller = Substitute.For<IJsonRpcDuplexClient>();
+        using Barrier lookups = new(2);
+        caller.Id.Returns(_ =>
+        {
+            if (!lookups.SignalAndWait(TimeSpan.FromSeconds(5))) throw new TimeoutException("Concurrent ownership checks did not arrive.");
+            return owner.Id;
+        });
+
+        Task<bool> first = Task.Run(() => manager.RemoveSubscription(caller, subscription.Id));
+        Task<bool> second = Task.Run(() => manager.RemoveSubscription(caller, subscription.Id));
+        bool[] removed = await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.That(removed.Count(success => success), Is.EqualTo(1));
     }
 
     [Test]

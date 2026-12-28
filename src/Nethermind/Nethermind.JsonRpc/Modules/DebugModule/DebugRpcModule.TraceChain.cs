@@ -8,6 +8,7 @@ using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 using Nethermind.Core;
+using Nethermind.JsonRpc.Exceptions;
 using Nethermind.JsonRpc.Modules.Subscribe;
 
 namespace Nethermind.JsonRpc.Modules.DebugModule;
@@ -18,13 +19,17 @@ public partial class DebugRpcModule
     private Func<Block, TraceChainOptions, GethTraceOptions, CancellationToken, TraceChainTransaction?[]> TraceChainReplay { get; } =
         static (_, _, _, _) => throw new InvalidOperationException("Trace chain replay is not configured.");
 
-    ResultWrapper<string> IDebugSubscriptionRpcModule.debug_subscribe(string subscription, BlockParameter start, BlockParameter end, TraceChainOptions? options)
+    ResultWrapper<string> IDebugSubscriptionRpcModule.debug_subscribe(string subscription, BlockParameter? start, BlockParameter? end, TraceChainOptions? options)
     {
         IJsonRpcDuplexClient? client = JsonRpcContext.Current?.DuplexClient;
         if (client is null || TraceChainSubscriptions is null)
             return ResultWrapper<string>.Fail("notifications not supported", ErrorCodes.InvalidInput);
         if (subscription != "traceChain")
             return ResultWrapper<string>.Fail($"no \"{subscription}\" subscription in debug namespace", ErrorCodes.MethodNotFound);
+        if (start is null || end is null)
+            return ResultWrapper<string>.Fail("Invalid subscription parameters", ErrorCodes.InvalidParams);
+        if (start.Type == BlockParameterType.Pending || end.Type == BlockParameterType.Pending)
+            return ResultWrapper<string>.Fail("pending block is not available", ErrorCodes.InvalidInput);
         GethTraceOptions requested = (options ?? new TraceChainOptions()).ToTraceOptions();
         if (RejectNegativeOpcodeStepLimit<string>(requested) is { } limitError) return limitError;
         if (RejectInlineTracer(requested))
@@ -53,6 +58,11 @@ public partial class DebugRpcModule
             TraceChainSubscriptions.AddSubscription(pending);
             if (pending.IsDisposed) pending.Abort();
             return new PendingTraceChainResponse(pending) { Data = pending.Id };
+        }
+        catch (LimitExceededException e)
+        {
+            pending.Abort();
+            return ResultWrapper<string>.Fail(e.Message, ErrorCodes.LimitExceeded, isTemporary: true);
         }
         catch
         {

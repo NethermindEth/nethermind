@@ -39,6 +39,6 @@ public static class IContainerBuilderExtensions
                 {
                     return new BoundedModulePool<T>(factory.Value, maxCount, timeout);
                 }))
-                { SupportsExclusiveRental = true });
+                { SupportsExclusiveRental = maxCount > 0 });
             });
 }

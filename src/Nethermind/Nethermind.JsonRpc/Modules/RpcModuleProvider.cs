@@ -105,9 +105,13 @@ namespace Nethermind.JsonRpc.Modules
                 Action<IRpcModule> returnModule = m => pool.ReturnModule((T)m);
 
                 RegisterMethods(GetMethods<T>(moduleType));
-                if (typeof(T) == typeof(IDebugRpcModule) && pool is IExclusiveRpcModulePool { SupportsExclusiveRental: true })
+                if (typeof(T) == typeof(IDebugRpcModule))
                 {
-                    RegisterMethods(GetMethods<IDebugSubscriptionRpcModule>(moduleType));
+                    if (pool is IExclusiveRpcModulePool { SupportsExclusiveRental: true })
+                        RegisterMethods(GetMethods<IDebugSubscriptionRpcModule>(moduleType));
+                    else
+                        foreach (string name in GetMethodDict(typeof(IDebugSubscriptionRpcModule)).Keys)
+                            methodsByName.Remove(name);
                 }
 
                 void RegisterMethods(IEnumerable<KeyValuePair<string, ResolvedMethodInfo>> methods)
