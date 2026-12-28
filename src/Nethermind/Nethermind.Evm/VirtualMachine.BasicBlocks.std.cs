@@ -115,6 +115,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         ? (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecuteSelectorLoad<OnFlag>
         : (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecuteSelectorLoad<OffFlag>;
 
+    private readonly struct SingleGtFlag : IFlag
+    {
+        public static bool IsActive => false;
+    }
+
+    internal static nint GreaterSelectorHandler =>
+        (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecuteSelectors<SingleGtFlag>;
+
     internal static nint SelectorHandler(bool multiple) => multiple
         ? (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecuteSelectors<OnFlag>
         : (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecuteSelectors<OffFlag>;
@@ -222,7 +230,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             return TailDispatch(ref stack, gas, ref state, pc + (TPush0.IsActive ? 5 : 6), cursor + sizeof(nint), *(nint*)cursor);
         }
 
-        /// <summary>Tests consecutive DUP1 PUSH4 EQ PUSH2 JUMPI arms without materializing their temporaries.</summary>
+        /// <summary>Tests a GT pivot or consecutive EQ selector arms without materializing their temporaries.</summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static EvmExceptionType ExecuteSelectors<TMultiple>(
             ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint cursor)
@@ -257,7 +265,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             else
             {
                 uint key = BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref stack.Code, pc + 2)));
-                if (((selector.u0 ^ key) | selector.u1 | selector.u2 | selector.u3) != 0)
+                // PUSH4 is on top. GT branches only when the selector is strictly below the pivot.
+                ulong mismatch = typeof(TMultiple) == typeof(SingleGtFlag)
+                    ? (key > selector.u0 ? 0UL : 1UL)
+                    : selector.u0 ^ key;
+                if ((mismatch | selector.u1 | selector.u2 | selector.u3) != 0)
                 {
                     pc += FixedRun.SelectorBytes;
                     goto Miss;

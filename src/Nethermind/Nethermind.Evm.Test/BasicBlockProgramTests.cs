@@ -133,9 +133,24 @@ public class BasicBlockProgramTests
     }
 
     [Test]
-    public void Selector_bytes_in_a_push_immediate_do_not_form_a_selector_arm()
+    public void A_gt_pivot_leaves_the_following_equality_arm_to_a_separate_run()
     {
-        BasicBlockProgram program = Build([0x58, 0x58, 0x65, 0x80, 0x63, 0, 0, 0, 1, 0x14, 0x61, 0, 14, 0x57, 0x5b]);
+        BasicBlockProgram program = Build([
+            0x80, 0x63, 0x80, 0, 0, 1, 0x11, 0x61, 0, 22, 0x57,
+            0x80, 0x63, 0x80, 0, 0, 1, 0x14, 0x61, 0, 22, 0x57, 0x5b
+        ]);
+        nint[] expected =
+        [
+            VirtualMachine<EthereumGasPolicy>.GreaterSelectorHandler, 23,
+            VirtualMachine<EthereumGasPolicy>.SelectorHandler(false), 23
+        ];
+        Assert.That(program.Handlers, Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void Selector_bytes_in_a_push_immediate_do_not_form_a_selector_arm([Values(Instruction.EQ, Instruction.GT)] Instruction op)
+    {
+        BasicBlockProgram program = Build([0x58, 0x58, 0x65, 0x80, 0x63, 0, 0, 0, 1, (byte)op, 0x61, 0, 14, 0x57, 0x5b]);
         Assert.That(program.Handlers[4], Is.EqualTo(VirtualMachine<EthereumGasPolicy>.PrepaidJumpHandler(true)));
     }
 
