@@ -510,6 +510,18 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
         }
     }
 
+    [TestCase(0x805b0000UL, false)]
+    [TestCase(0x805b0001UL, false)]
+    [TestCase(0x805b0002UL, false)]
+    [TestCase(0x100000000UL, false)]
+    [TestCase(0UL, true)]
+    public void Basic_blocks_take_the_gt_pivot_only_below_the_unsigned_threshold(ulong low, bool highBit)
+    {
+        byte[] input = new UInt256(low, 0, 0, highBit ? 1UL << 63 : 0).ToBigEndian();
+        // Only selectors below 0x805b0001 skip PUSH0 POP before the shared return.
+        AssertWordPcAndGas("5f358063805b00011161000f575f505b", 67, input);
+    }
+
     [TestCase(0, false)]
     [TestCase(203, false)]
     [TestCase(204, false)]
