@@ -138,6 +138,21 @@ public class BasicBlockProgramTests
     }
 
     [Test]
+    public void Inverted_comparison_preserves_the_original_entry_bounds()
+    {
+        BasicBlockProgram program = Build([0x10, 0x15, 0x61, 0, 6, 0x57, 0x5b]);
+        BasicBlockProgram.Entry entry = program.Entries[program.Index[0]];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(program.Handlers, Is.EqualTo(new nint[] { VirtualMachine<EthereumGasPolicy>.InvertedLtHandler, 7 }));
+            Assert.That(((int)entry.Count, entry.Cost), Is.EqualTo((5, 20UL)));
+            Assert.That(entry.CanEnter(1, 20), Is.False);
+            Assert.That(entry.CanEnter(2, 20), Is.True);
+            Assert.That(entry.CanEnter(1024, 20), Is.True);
+        }
+    }
+
+    [Test]
     public void Mask_fusion_stops_at_the_run_boundary()
     {
         byte[] prefix = new byte[FixedRun.MaxCount - 5];

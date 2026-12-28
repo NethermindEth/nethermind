@@ -56,6 +56,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     internal static nint FinishPlainHandler =>
         (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.FinishPlain;
 
+    private readonly struct InvertedLtFlag : IFlag
+    {
+        public static bool IsActive => true;
+    }
+
+    internal static nint InvertedLtHandler =>
+        (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecutePrepaidJump<InvertedLtFlag>;
+
     internal static nint PrepaidJumpHandler(bool conditional) => conditional
         ? (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecutePrepaidJump<OnFlag>
         : (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecutePrepaidJump<OffFlag>;
@@ -186,12 +194,27 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             nint count = state.OpCodeCount;
             if (TConditional.IsActive)
             {
-                ref byte condition = ref Unsafe.Add(ref stack.StackBase, --stack.Head * EvmStack.WordSize);
-                if (EvmStack.IsSlotZero(ref condition))
+                bool fallThrough;
+                if (typeof(TConditional) == typeof(InvertedLtFlag))
+                {
+                    nint head = stack.Head - 2;
+                    stack.Head = head;
+                    ref ulong second = ref Unsafe.As<byte, ulong>(ref Unsafe.Add(ref stack.StackBase, head * EvmStack.WordSize));
+                    fallThrough = EvmInstructions.CompareWords<EvmInstructions.OpLt>(
+                        ref Unsafe.Add(ref second, EvmStack.WordSize / sizeof(ulong)), ref second);
+                }
+                else
+                {
+                    ref byte condition = ref Unsafe.Add(ref stack.StackBase, --stack.Head * EvmStack.WordSize);
+                    fallThrough = EvmStack.IsSlotZero(ref condition);
+                }
+
+                if (fallThrough)
                 {
                     // Only the taken edge executes the marker reserved by the entry guard.
-                    return TailDispatch(ref stack, gas + GasCostOf.JumpDest, ref state, pc + 4, count - 1,
-                        NextHandler<BlockFlag>(ref stack, ref state, pc + 4));
+                    pc += typeof(TConditional) == typeof(InvertedLtFlag) ? 6 : 4;
+                    return TailDispatch(ref stack, gas + GasCostOf.JumpDest, ref state, pc, count - 1,
+                        NextHandler<BlockFlag>(ref stack, ref state, pc));
                 }
             }
 
