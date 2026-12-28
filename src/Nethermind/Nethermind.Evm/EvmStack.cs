@@ -8,6 +8,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -1119,7 +1120,10 @@ public ref partial struct EvmStack
 
         // Build the full 32-byte value in a register and emit a single vector store;
         // zero-then-overwrite would be two stores.
-        ulong word = Bytes.Bswap64((ulong)Unsafe.ReadUnaligned<ushort>(ref value) << 48);
+        ushort immediate = Unsafe.ReadUnaligned<ushort>(ref value);
+        ulong word = X86Base.X64.IsSupported
+            ? BinaryPrimitives.ReverseEndianness(immediate)
+            : Bytes.Bswap64((ulong)immediate << 48);
         if (Vector128.IsHardwareAccelerated)
             head = CreateAcceleratedWordFromUInt64(word);
         else
@@ -1252,7 +1256,10 @@ public ref partial struct EvmStack
 
         ref EvmWord head = ref Unsafe.As<byte, EvmWord>(ref Unsafe.Add(ref _stack, headOffset * WordSize));
 
-        ulong word = Bytes.Bswap64((ulong)Unsafe.ReadUnaligned<uint>(ref value) << 32);
+        uint immediate = Unsafe.ReadUnaligned<uint>(ref value);
+        ulong word = X86Base.X64.IsSupported
+            ? BinaryPrimitives.ReverseEndianness(immediate)
+            : Bytes.Bswap64((ulong)immediate << 32);
         if (Vector128.IsHardwareAccelerated)
             head = CreateAcceleratedWordFromUInt64(word);
         else
