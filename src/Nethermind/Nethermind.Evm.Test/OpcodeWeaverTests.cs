@@ -314,11 +314,12 @@ public class OpcodeWeaverTests
     }
 
     [Test]
-    public void Prepaid_handler_tail_calls_the_next_entry_in_the_woven_assembly()
+    public void Prepaid_handler_tail_calls_the_next_entry_in_the_woven_assembly(
+        [Values("ExecutePrepaid", "ExecutePrepaidArithmetic", "ExecutePops", "ExecuteMask", "ExecuteSelectorLoad", "ExecuteSwapPop", "FinishPlain")] string name)
     {
         using ModuleDefinition module = ModuleDefinition.ReadModule(typeof(VirtualMachine<>).Assembly.Location);
         TypeDefinition dispatch = module.GetType("Nethermind.Evm.VirtualMachine`1").NestedTypes.Single(t => t.Name == "RawCalliHelper");
-        MethodDefinition handler = dispatch.Methods.Single(m => m.Name == "ExecutePrepaid");
+        MethodDefinition handler = dispatch.Methods.Single(m => m.Name == name);
 
         using (Assert.EnterMultipleScope())
         {

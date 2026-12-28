@@ -467,16 +467,27 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
     [Test]
     public void Basic_blocks_keep_pc_and_gas_after_calldata_load([Values(0, 1, 2, 32, 33, 34)] int length)
     {
-        // Load at offset one and return the gas, PC and word in three consecutive slots.
-        byte[] code = Bytes.FromHexString("600135585a5f5260205260405260605ff3");
         byte[] input = Bytes.FromHexString("ff800102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20")[..length];
-        Outcome interpreted = Run(code, gas: 41, input: input, bare: true);
+        AssertWordPcAndGas("600135", 41, input);
+    }
+
+    [Test]
+    public void Basic_blocks_keep_pc_and_gas_after_arithmetic(
+        [Values(Instruction.MUL, Instruction.DIV, Instruction.MOD)] Instruction op,
+        [Values("6000602a", "6005602a", "67fffffffffffffffe67ffffffffffffffff", "68010000000000000000602a", "600368010000000000000000")] string operands) =>
+        AssertWordPcAndGas($"{operands}{(byte)op:x2}", 46);
+
+    private void AssertWordPcAndGas(string expression, ulong gas, byte[]? input = null)
+    {
+        // Return the gas, PC and result in three consecutive slots.
+        byte[] code = Bytes.FromHexString(expression + "585a5f5260205260405260605ff3");
+        Outcome interpreted = Run(code, gas: gas, input: input, bare: true);
         _runner.Inner = new BasicBlockRunner(0);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(interpreted.Exception, Is.EqualTo(EvmExceptionType.None));
-            Assert.That(Run(code, gas: 41, input: input), Is.EqualTo(interpreted));
+            Assert.That(Run(code, gas: gas, input: input), Is.EqualTo(interpreted));
         }
     }
 

@@ -904,20 +904,34 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount)
             where TOpMath : struct, EvmInstructions.IOpMath2Param
         {
+            if (TryNarrowArithmetic<TOpMath>(ref stack, gas, pc, prepaid: false, out byte next))
+                return TailDispatch(ref stack, gas - TOpMath.GasCost, ref state, pc + 1, opCodeCount + 1, (nint)state.OpcodeHandlers[next]);
+
+            return ExecuteOpcode<Math2Opcode<TOpMath, OffFlag>, OffFlag, OffFlag, OnFlag>(
+                ref stack, gas, ref state, pc, opCodeCount);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryNarrowArithmetic<TOpMath>(ref EvmStack stack, ulong gas, nint pc, bool prepaid, out byte next)
+            where TOpMath : struct, EvmInstructions.IOpMath2Param
+        {
+            next = 0;
             nint head = stack.Head;
-            if (head < 2 || gas < TOpMath.GasCost) goto Plain;
+            if (!prepaid && (head < 2 || gas < TOpMath.GasCost)) return false;
 
             ref byte slot = ref Unsafe.Add(ref stack.StackBase, (head - 2) * EvmStack.WordSize);
             ref UInt256 right = ref Unsafe.As<byte, UInt256>(ref slot);
             ref UInt256 left = ref Unsafe.Add(ref right, 1);
-            if ((right.u1 | right.u2 | right.u3 | left.u1 | left.u2 | left.u3) != 0) goto Plain;
+            if ((right.u1 | right.u2 | right.u3 | left.u1 | left.u2 | left.u3) != 0) return false;
 
-            byte next;
             if (typeof(TOpMath) == typeof(EvmInstructions.OpMul))
             {
-                // Leave the fused multiply-add to the full-width handler.
-                next = Unsafe.Add(ref stack.Code, pc + 1);
-                if (next == (byte)Instruction.ADD) goto Plain;
+                // The builder already excluded a fused multiply-add.
+                if (!prepaid)
+                {
+                    next = Unsafe.Add(ref stack.Code, pc + 1);
+                    if (next == (byte)Instruction.ADD) return false;
+                }
                 Unsafe.WriteUnaligned(ref slot, Math.BigMul(left.u0, right.u0));
                 stack.Head--;
             }
@@ -928,14 +942,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 ulong d = right.u0;
                 if (d != 0)
                     Unsafe.WriteUnaligned(ref slot, typeof(TOpMath) == typeof(EvmInstructions.OpDiv) ? left.u0 / d : left.u0 % d);
-                next = Unsafe.Add(ref stack.Code, pc + 1);
+                if (!prepaid) next = Unsafe.Add(ref stack.Code, pc + 1);
             }
-
-            return TailDispatch(ref stack, gas - TOpMath.GasCost, ref state, pc + 1, opCodeCount + 1, (nint)state.OpcodeHandlers[next]);
-
-        Plain:
-            return ExecuteOpcode<Math2Opcode<TOpMath, OffFlag>, OffFlag, OffFlag, OnFlag>(
-                ref stack, gas, ref state, pc, opCodeCount);
+            return true;
         }
 
         /// <summary>Executes an untraced JUMP, JUMPI or PUSH2, including a jump immediately after the push.</summary>
