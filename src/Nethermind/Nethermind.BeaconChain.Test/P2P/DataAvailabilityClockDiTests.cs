@@ -67,9 +67,9 @@ public class DataAvailabilityClockDiTests
         builder.RegisterType<BlockImporterFactory>();
         builder.RegisterType<CommitteeCacheLru>();
         builder.RegisterInstance(BeaconChainSpec.Mainnet);
-        builder.RegisterInstance(Substitute.For<IBeaconSyncPeerPool>());
+        builder.RegisterInstance(Substitute.For<IBeaconPeerManager>());
         builder.RegisterInstance(LimboLogs.Instance).As<ILogManager>();
-        builder.RegisterInstance(new DataColumnSidecarPool());
+        builder.RegisterInstance(BeaconTestServices.CreateDataColumnSidecarPool());
         builder.RegisterInstance(BeaconTestServices.CreateBeaconChainStore());
         builder.RegisterInstance(new PubkeyCache());
         builder.RegisterInstance(Substitute.For<IEngineDriver>());

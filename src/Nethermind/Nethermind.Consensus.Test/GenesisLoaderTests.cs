@@ -20,14 +20,14 @@ namespace Nethermind.Consensus.Test;
 [TestFixture]
 public class GenesisLoaderTests
 {
-    private Block _genesisBlock;
-    private IGenesisBuilder _genesisBuilder;
-    private IStateReader _stateReader;
-    private IBlockTree _blockTree;
-    private IWorldState _worldState;
-    private IDisposable _scopeDisposable;
-    private IWorldStateManager _worldStateManager;
-    private IBlockProcessingQueue _blockchainProcessor;
+    private Block _genesisBlock = null!;
+    private IGenesisBuilder _genesisBuilder = null!;
+    private IStateReader _stateReader = null!;
+    private IBlockTree _blockTree = null!;
+    private IWorldState _worldState = null!;
+    private IDisposable _scopeDisposable = null!;
+    private IWorldStateManager _worldStateManager = null!;
+    private IBlockProcessingQueue _blockchainProcessor = null!;
 
     [SetUp]
     public void Setup()
@@ -43,7 +43,7 @@ public class GenesisLoaderTests
 
         _worldState = Substitute.For<IWorldState>();
         _scopeDisposable = Substitute.For<IDisposable>();
-        _worldState.TryBeginScope(IWorldState.PreGenesis, out Arg.Any<IDisposable>()).Returns(call => call.Succeed(1, _scopeDisposable));
+        _worldState.TryBeginScope(IWorldState.PreGenesis, out Arg.Any<IDisposable?>()).Returns(call => call.Succeed(1, _scopeDisposable));
 
         _worldStateManager = Substitute.For<IWorldStateManager>();
 

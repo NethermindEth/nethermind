@@ -21,6 +21,8 @@ for (var index = 0; index < args.Length; index++)
 using var cancellation = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancellation.Cancel(); };
 using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+// erpc.xinfin.network answers requests without a User-Agent with an HTML challenge page.
+http.DefaultRequestHeaders.UserAgent.ParseAdd("Nethermind-sync-settings");
 try
 {
     return await SyncSettings.Update(http, key, "./src/Nethermind/Nethermind.Runner/configs", Task.Delay, cancellation.Token);
@@ -36,8 +38,6 @@ internal static class SyncSettings
         ("gnosis", "https://rpc.gnosischain.com", 8192, 10000, true),
         ("chiado", "https://rpc.chiadochain.net", 8192, 10000, true),
         ("sepolia", "https://api.etherscan.io/v2/api?chainid=11155111", 1000, 1000, true),
-        ("linea-mainnet", "https://rpc.linea.build", 8192, 10000, false),
-        ("linea-sepolia", "https://rpc.sepolia.linea.build", 8192, 10000, false),
         ("xdc", "https://erpc.xinfin.network", 8192, 10000, false),
         ("xdc-testnet", "https://rpc.apothem.network", 8192, 10000, false)
     ];

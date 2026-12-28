@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.Core.Specs;
+
 namespace Nethermind.Core;
 
 public static class Eip7928Constants
@@ -22,8 +24,19 @@ public static class Eip7928Constants
     public const ulong ItemCost = 2000;
 
     /// <summary>
-    /// Whether <paramref name="itemCount"/> exceeds the block access list item limit of <paramref name="gasLimit"/> / <see cref="ItemCost"/>.
+    /// The block access list item limit: <paramref name="gasLimit"/> / <see cref="ItemCost"/>, plus
+    /// <see cref="Eip8483Constants.BalSystemItems"/> once EIP-8483 is active.
     /// </summary>
-    public static bool ExceedsItemLimit(long itemCount, ulong gasLimit) =>
-        itemCount > 0 && (ulong)itemCount > gasLimit / ItemCost;
+    public static ulong MaxItems(ulong gasLimit, IReleaseSpec spec) => MaxItems(gasLimit, spec.IsEip8483Enabled);
+
+    /// <summary>
+    /// The block access list item limit: <paramref name="gasLimit"/> / <see cref="ItemCost"/>, plus
+    /// <see cref="Eip8483Constants.BalSystemItems"/> when <paramref name="systemItemAllowance"/> is set.
+    /// </summary>
+    public static ulong MaxItems(ulong gasLimit, bool systemItemAllowance) =>
+        gasLimit / ItemCost + (systemItemAllowance ? Eip8483Constants.BalSystemItems : 0);
+
+    /// <summary>Whether <paramref name="itemCount"/> exceeds <paramref name="maxItems"/>.</summary>
+    public static bool ExceedsMaxItems(long itemCount, ulong maxItems) =>
+        itemCount > 0 && (ulong)itemCount > maxItems;
 }

@@ -7,7 +7,7 @@ using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages
 {
-    public class NewBlockMessageSerializer(BlockDecoder blockDecoder = null) : IMessageSerializer<NewBlockMessage>
+    public class NewBlockMessageSerializer(BlockDecoder? blockDecoder = null) : IMessageSerializer<NewBlockMessage>
     {
         private readonly BlockDecoder _blockDecoder = blockDecoder ?? new();
 
@@ -38,10 +38,12 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages
 
         private NewBlockMessage Deserialize(ref RlpReader reader)
         {
-            NewBlockMessage message = new();
             RlpReader ctx = reader.EnterSequence(out int itemLength);
-            message.Block = _blockDecoder.DecodeGuardNotNull(ref ctx);
-            message.TotalDifficulty = ctx.DecodeUInt256();
+            NewBlockMessage message = new()
+            {
+                Block = _blockDecoder.DecodeGuardNotNull(ref ctx),
+                TotalDifficulty = ctx.DecodeUInt256()
+            };
             reader.ExitSequenceIgnoringRest(ctx, itemLength);
             return message;
         }

@@ -7,7 +7,6 @@ using Nethermind.Config;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Rewards;
-using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -146,11 +145,15 @@ public class XdcTestBlockchain : TestBlockchain
     {
         ContainerBuilder container = base.ConfigureContainer(builder, configProvider)
             .AddModule(new XdcModuleTestOverrides(configProvider, LimboLogs.Instance))
+            // The test chain spec states no engine parameters, so the defaults stand in for them.
+            .AddSingleton(new XdcChainSpecEngineParameters())
             .AddSingleton<ISpecProvider>(
             new TestSpecProvider(WrapReleaseSpec(Shanghai.Instance))
             {
                 AllowTestChainOverride = false,
             })
+            // The test chain spec carries no engine section; components that read it get the defaults.
+            .AddSingleton(new XdcChainSpecEngineParameters())
             .AddSingleton<Configuration>()
             .AddSingleton<FromContainer>()
             .AddSingleton<FromXdcContainer>()
@@ -185,16 +188,13 @@ public class XdcTestBlockchain : TestBlockchain
                     ctx.Resolve<IChainHeadInfoProvider>(),
                     ctx.Resolve<ITxPoolConfig>(),
                     ctx.Resolve<ITxValidator>(),
-                    new SpecChangeTxValidator(ctx.Resolve<ISpecProvider>().ChainId),
+                    ctx.ResolveKeyed<ITxValidator>(ITxValidator.SpecChangeTxValidatorKey),
                     ctx.Resolve<ILogManager>(),
                     new XdcTransactionComparerProvider(ctx.Resolve<ISpecProvider>(), ctx.Resolve<IBlockTree>()).GetDefaultComparer(),
                     ctx.Resolve<FrameTxWidthLedger>(),
                     ctx.Resolve<ITxGossipPolicy>(),
-                    [
-                        new SignTransactionFilter(ctx.Resolve<ISnapshotManager>(), ctx.Resolve<IBlockTree>(), ctx.Resolve<ISpecProvider>()),
-                        new BlackListedAddressFilter(ctx.Resolve<IChainHeadInfoProvider>(), ctx.Resolve<ISpecProvider>(), ctx.Resolve<ILogManager>()),
-                        new MinGasPriceFilter(ctx.Resolve<IChainHeadInfoProvider>(), ctx.Resolve<ISpecProvider>(), ctx.Resolve<ILogManager>())
-                    ]);
+                    XdcModule.CreateIncomingTxFilters(ctx),
+                    thereIsPriorityContract: true);
 
                 return txPool;
             })

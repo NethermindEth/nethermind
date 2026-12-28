@@ -58,11 +58,11 @@ public class BlobTxStorageReadBenchmarks
                     t.Type = TxType.Blob;
                     t.MaxFeePerBlobGas = 1;
                     t.BlobVersionedHashes = template.BlobVersionedHashes;
-                    t.Timestamp = (UInt256)i;
                 })
                 .WithMaxFeePerGas(1.GWei)
                 .WithMaxPriorityFeePerGas(1.GWei)
                 .SignedAndResolved(ecdsa, TestItem.PrivateKeys[i]).TestObject, template.NetworkWrapper);
+            tx.Timestamp = (UInt256)i;
             _storage.Add(tx);
             _transactions[i] = tx;
         }
@@ -115,7 +115,7 @@ public class BlobTxStorageReadBenchmarks
         int found = 0;
         foreach (MempoolTransaction tx in _transactions)
         {
-            if (((IBlobTxElidedReadStorage)_storage).TryGetFullRecordWithoutBlobs(tx.Hash!.ValueHash256, tx.SenderAddress!, tx.Timestamp, out MempoolTransaction read))
+            if (((IBlobTxElidedReadStorage)_storage).TryGetFullRecordWithoutBlobs(tx.Hash!.ValueHash256, tx.SenderAddress!, tx.Timestamp, out MempoolTransaction? read))
             {
                 _ = BlobTransactionPayload.Elide(read);
                 found++;

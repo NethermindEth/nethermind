@@ -265,7 +265,7 @@ public class RpcModuleTests
 
         public ValueTask<JsonRpcResponse> SendRequestAsync(JsonRpcRequest request, JsonRpcContext context, CancellationToken token)
         {
-            Methods.Add(request.Method);
+            Methods.Add(request.Method!);
             try { return inner.SendRequestAsync(request, context, token); }
             finally { if (request.Method == "eth_blockNumber") ReadStarted.TrySetResult(); }
         }

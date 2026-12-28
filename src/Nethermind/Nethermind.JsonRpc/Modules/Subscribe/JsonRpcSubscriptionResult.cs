@@ -5,15 +5,15 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
 {
     public class JsonRpcSubscriptionResult
     {
-        public string Subscription { get; set; }
+        public required string Subscription { get; set; }
 
-        public object Result { get; set; }
+        public object? Result { get; set; }
     }
 
     public class JsonRpcSubscriptionResult<T>
     {
-        public string Subscription { get; set; }
+        public required string Subscription { get; set; }
 
-        public T Result { get; set; }
+        public T? Result { get; set; }
     }
 }

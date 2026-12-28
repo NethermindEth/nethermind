@@ -4,7 +4,7 @@
 
 #:include sync.helpers.cs
 #:include sync-tests.helpers.cs
-#:include ../../.github/actions/gcp-runner/gcp.helpers.cs
+#:include ../ci/script-process.helpers.cs
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
@@ -50,7 +50,7 @@ Cases.Test("matrix provisioning expressions agree", () => Cases.Equal(expression
 foreach (var (model, config, expected) in new[] { ("Default", "{}", "SPOT"), ("Default", "{\"spot\":null}", "SPOT"), ("Default", "{\"spot\":true}", "SPOT"), ("Default", "{\"spot\":false}", "STANDARD"), ("", "{}", "SPOT"), ("Spot", "{\"spot\":false}", "SPOT"), ("Standard", "{\"spot\":true}", "STANDARD") })
     await Cases.Test($"provisioning {model} {config}", async () =>
     {
-        var result = await Gcp.Run("jq", ["-nr", "--arg", "model", model, "--argjson", "config", config, expressions[0]], null, CancellationToken.None);
+        var result = await ScriptProcess.Run("jq", ["-nr", "--arg", "model", model, "--argjson", "config", config, expressions[0]], CancellationToken.None);
         Cases.Equal(0, result.Code);
         Cases.Equal(expected, result.Output.Trim());
     });

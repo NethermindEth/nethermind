@@ -175,6 +175,7 @@ public class SyncServerReceiptsBenchmarks
             Policy.FullGossip,
             Substitute.For<IHistoryPruner>(),
             specProvider,
+            NoBlockAdmissionDelay.Instance,
             LimboLogs.Instance);
     }
 
@@ -201,7 +202,7 @@ public class SyncServerReceiptsBenchmarks
         int length = 0;
         foreach (Hash256 hash in _servedHashes)
         {
-            using ReceiptsMessage message = new(new ArrayPoolList<TxReceipt[]>(1) { _server.GetReceipts(hash)! });
+            using ReceiptsMessage message = new(new ArrayPoolList<TxReceipt[]?>(1) { _server.GetReceipts(hash)! });
             length += Serialize(message, withBloom);
         }
         return length;

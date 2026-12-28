@@ -127,7 +127,7 @@ public class EthashSealEngineTests
         EthashSealer ethashSealer = new(ethash, NullSigner.Instance, LimboLogs.Instance);
         using CancellationTokenSource cancellationTokenSource = new();
 
-        Task<Block> sealing = ethashSealer.SealBlock(new Block(MineableHeader(1)), cancellationTokenSource.Token);
+        Task<Block?> sealing = ethashSealer.SealBlock(new Block(MineableHeader(1)), cancellationTokenSource.Token);
         Assert.That(miningStarted.Wait(TimeSpan.FromSeconds(10)), Is.True, "mining started");
         cancellationTokenSource.Cancel();
 

@@ -14,6 +14,7 @@ using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Specs;
 using Nethermind.Init.Steps.Migrations;
 using Nethermind.Logging;
 using Nethermind.Specs;
@@ -59,6 +60,7 @@ public class ReceiptFixMigrationTests
             syncPeerPool,
             new SyncConfig { FixReceipts = true, FixReceiptsStartingBlock = 1, FixReceiptsLastBlock = 1 },
             MainnetSpecProvider.Instance,
+            ReceiptsRootCalculator.Instance,
             LimboLogs.Instance);
 
         await migration.Run(CancellationToken.None);
@@ -102,6 +104,7 @@ public class ReceiptFixMigrationTests
             syncPeerPool,
             new SyncConfig { FixReceipts = true, FixReceiptsStartingBlock = 1, FixReceiptsLastBlock = 1 },
             MainnetSpecProvider.Instance,
+            ReceiptsRootCalculator.Instance,
             LimboLogs.Instance);
 
         await migration.Run(CancellationToken.None);
@@ -111,6 +114,52 @@ public class ReceiptFixMigrationTests
             syncPeerPool.DidNotReceiveWithAnyArgs().ReportBreachOfProtocol(default!, default, default!);
             Assert.That(nodeReceipts.Get(block), Has.Length.EqualTo(validReceipts.Length));
             Assert.That(nodeReceipts.Get(block)[0].Bloom, Is.EqualTo(validReceipts[0].Bloom));
+        }
+    }
+
+    // A chain can commit to receipts in a form the default root rule does not reproduce (XDC's typed sign
+    // transactions), so downloaded receipts must be checked with the registered calculator.
+    [Test]
+    public async Task Checks_downloaded_receipts_with_the_injected_calculator()
+    {
+        InMemoryReceiptStorage canonicalReceipts = new();
+        IBlockTree blockTree = Core.Test.Builders.Build.A.BlockTree()
+            .WithTransactions(canonicalReceipts, static (_, _) => [Core.Test.Builders.Build.A.LogEntry.TestObject])
+            .OfChainLength(6).TestObject;
+        Block block = blockTree.FindBlock(1, BlockTreeLookupOptions.None)!;
+        TxReceipt[] retyped = Array.ConvertAll(canonicalReceipts.Get(block), static r => new TxReceipt(r) { TxType = TxType.EIP1559 });
+        InMemoryReceiptStorage nodeReceipts = new();
+
+        ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
+        syncPeer.GetReceipts(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<ReadOnlyMemory<int>>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult<IOwnedReadOnlyList<TxReceipt[]?>>(new ArrayPoolList<TxReceipt[]?>(1) { retyped }));
+        PeerInfo peerInfo = new(syncPeer);
+        ISyncPeerPool syncPeerPool = Substitute.For<ISyncPeerPool>();
+        syncPeerPool.Allocate(Arg.Any<IPeerAllocationStrategy>(), Arg.Any<AllocationContexts>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                SyncPeerAllocation allocation = new(AllocationContexts.Receipts);
+                allocation.AllocatePeer(peerInfo);
+                return Task.FromResult(allocation);
+            });
+        IReceiptsRootCalculator calculator = Substitute.For<IReceiptsRootCalculator>();
+        calculator.GetReceiptsRoot(Arg.Any<TxReceipt[]>(), Arg.Any<IReceiptSpec>(), block.ReceiptsRoot).Returns(block.ReceiptsRoot!);
+
+        ReceiptFixMigration migration = new(
+            blockTree,
+            nodeReceipts,
+            syncPeerPool,
+            new SyncConfig { FixReceipts = true, FixReceiptsStartingBlock = 1, FixReceiptsLastBlock = 1 },
+            MainnetSpecProvider.Instance,
+            calculator,
+            LimboLogs.Instance);
+
+        await migration.Run(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            syncPeerPool.DidNotReceiveWithAnyArgs().ReportBreachOfProtocol(default!, default, default!);
+            Assert.That(nodeReceipts.Get(block), Has.Length.EqualTo(retyped.Length));
         }
     }
 
@@ -154,6 +203,7 @@ public class ReceiptFixMigrationTests
             syncPeerPool,
             new SyncConfig { FixReceipts = true, FixReceiptsStartingBlock = 1, FixReceiptsLastBlock = 1 },
             MainnetSpecProvider.Instance,
+            ReceiptsRootCalculator.Instance,
             logs);
 
         await migration.Run(CancellationToken.None);

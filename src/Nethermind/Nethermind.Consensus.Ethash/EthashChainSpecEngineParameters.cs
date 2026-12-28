@@ -20,7 +20,7 @@ public class EthashChainSpecEngineParameters : IChainSpecEngineParameters
     /// <summary>Homestead activation block; null means Homestead never activates.</summary>
     public ulong? HomesteadTransition { get; set; } = 0;
     public ulong? DaoHardforkTransition { get; set; }
-    public Address DaoHardforkBeneficiary { get; set; }
+    public Address? DaoHardforkBeneficiary { get; set; }
     public Address[] DaoHardforkAccounts { get; set; } = [];
     /// <summary>EIP-100 activation block; null means EIP-100 never activates.</summary>
     public ulong? Eip100bTransition { get; set; } = 0;

@@ -59,6 +59,30 @@ public class TransactionProcessorTests
     public void TearDown() =>
         _worldStateCloser.Dispose();
 
+    [Test]
+    public void BuildUp_skips_empty_fee_recipients([Values(0, 100)] byte beneficiaryShare)
+    {
+        Transaction tx = Build.A.Transaction
+            .WithGasPrice(1)
+            .WithGasLimit(21000)
+            .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).TestObject;
+
+        byte[] extraData = new byte[32];
+        extraData[31] = beneficiaryShare;
+        Block block = Build.A.Block.WithNumber(1).WithTransactions(tx)
+            .WithBaseFeePerGas(1)
+            .WithExtraData(extraData)
+            .WithBeneficiary(TestItem.AddressC).WithGasLimit(100000).TestObject;
+
+        _transactionProcessor!.BuildUp(tx, new BlockExecutionContext(block.Header, _specProvider.GetSpec(block.Header)), NullTxTracer.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_stateProvider!.AccountExists(_spec.FeeCollector!), Is.EqualTo(beneficiaryShare == 0));
+            Assert.That(_stateProvider.AccountExists(TestItem.AddressC), Is.EqualTo(beneficiaryShare == 100));
+        }
+    }
+
     [TestCaseSource(nameof(FeesDistributionTests))]
     public void Fees_distributed_correctly(byte basefeeSharingPct, UInt256 goesToTreasury, UInt256 goesToBeneficiary, ulong gasPrice)
     {

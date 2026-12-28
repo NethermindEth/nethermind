@@ -38,7 +38,7 @@ public class LocalBlobTests
         BeaconChainStore store = new(db, chain.Spec);
         await using BeaconDiscovery discovery = new(config, chain.Spec, store, new RangeSyncTests.FixedIPResolver(System.Net.IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
         discovery.CreateDiscv5Services(System.Net.IPAddress.Loopback);
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         NodeColumnCustody custody = new(discovery.LocalCustody.NodeId, config.CustodyGroupCount);
         BlockImporterFactory factory = new(chain.Spec, store, chain.Pubkeys, TestEngineDriver.Create(EngineTests.CreateDetector(engine, out _), custody: custody),
             config, LimboLogs.Instance, pool, chain.ClockAtSlot(1), committees: new(), discovery);

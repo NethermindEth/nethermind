@@ -4,7 +4,9 @@
 using System;
 using DotNetty.Buffers;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages;
+using Nethermind.Serialization.FluentRlp;
 using NUnit.Framework;
 
 namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
@@ -67,6 +69,15 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
                 Assert.That(decoded.EthMessage.Reverse, Is.EqualTo(ethMessage.Reverse));
                 Assert.That(buffer.ReadableBytes, Is.Zero);
             }
+        }
+
+        [Test]
+        public void Deserialize_rejects_start_block_above_ulong()
+        {
+            GetBlockHeadersMessageSerializer serializer = new();
+
+            Assert.Throws(Is.InstanceOf<RlpReaderException>(),
+                () => serializer.Deserialize(Bytes.FromHexString("cf01cd89010000000000000000018080")));
         }
     }
 }

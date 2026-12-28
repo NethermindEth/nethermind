@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
@@ -31,6 +32,8 @@ namespace Nethermind.Init.Steps.Migrations;
 /// concurrent write of the same block stores the same content.
 /// The lowest block is read again before each block and stays <see cref="PruningMargin"/> blocks above the history
 /// pruning cutoff, so the pass does not write back receipts that the pruner removes.
+/// A replaced value takes disk space until a compaction merges the new one into its level, and RocksDB alone does that
+/// only once the levels above are full. The pass therefore compacts each finished range of blocks before it continues.
 /// </remarks>
 public sealed class ReceiptTxHashesMigration(
     IReceiptConfig receiptConfig,
@@ -48,6 +51,7 @@ public sealed class ReceiptTxHashesMigration(
     internal const ulong PruningMargin = 1024;
     internal static readonly TimeSpan ProgressInterval = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ProcessingPause = TimeSpan.FromMilliseconds(200);
+    private static readonly long DefaultCompactionBatchSize = 512.MB;
     internal static readonly Hash256 NextBlockKey = Keccak.Compute("ReceiptTxHashesMigrationNextBlock");
 
     private readonly ILogger _logger = logManager.GetClassLogger<ReceiptTxHashesMigration>();
@@ -58,6 +62,10 @@ public sealed class ReceiptTxHashesMigration(
     private CancellationTokenSource? _linked;
     private Task _migration = Task.CompletedTask;
     private int _disposed;
+    private long _uncompactedBytes;
+
+    /// <summary>Bytes of rewritten values, before compression, after which the pass compacts their range.</summary>
+    internal long CompactionBatchSize { get; set; } = DefaultCompactionBatchSize;
 
     internal Task Completion => _migration;
 
@@ -123,6 +131,9 @@ public sealed class ReceiptTxHashesMigration(
         long rewritten = 0;
         long bytesAdded = 0;
         int sinceSaved = 0;
+        // The highest and lowest rewritten block since the last compaction; the blocks the pass skips need none.
+        ulong? uncompactedTop = null;
+        ulong uncompactedBottom = next;
         // After a restart the pass resumes below the head; blocks above its position already carry the hashes.
         ulong head = Math.Max(blockTree.Head?.Number ?? next, next);
         _progress.Reset(head - next, head - lowest + 1);
@@ -137,6 +148,12 @@ public sealed class ReceiptTxHashesMigration(
             (int blocks, long bytes) = MigrateLevel(next);
             rewritten += blocks;
             bytesAdded += bytes;
+            if (blocks > 0)
+            {
+                uncompactedTop ??= next;
+                uncompactedBottom = next;
+            }
+
             next--;
 
             _progress.TargetValue = head - lowest + 1;
@@ -153,6 +170,12 @@ public sealed class ReceiptTxHashesMigration(
                 WriteNextBlock(next);
                 sinceSaved = 0;
             }
+
+            if (uncompactedTop is { } batchTop && _uncompactedBytes >= CompactionBatchSize)
+            {
+                await CompactRewritten(uncompactedBottom, batchTop, cancellationToken);
+                uncompactedTop = null;
+            }
         }
 
         if (next < lowest) _progress.TargetValue = _progress.CurrentValue;
@@ -161,7 +184,31 @@ public sealed class ReceiptTxHashesMigration(
         // A position below the lowest block reads as done. It is kept rather than a fixed marker: until the pruner loads its
         // pointers the lowest block can still be the barrier, and a later start continues from here once it drops.
         WriteNextBlock(next);
+        if (uncompactedTop is { } lastTop) await CompactRewritten(uncompactedBottom, lastTop, cancellationToken);
         if (next < lowest && _logger.IsInfo) _logger.Info($"Transaction hashes added to stored receipts of {rewritten} blocks, {bytesAdded} bytes added.");
+    }
+
+    /// <summary>Compacts the receipts of blocks <paramref name="from"/> to <paramref name="to"/>, which drops the values the pass replaced.</summary>
+    /// <remarks>
+    /// Only the start waits for block processing: a running compaction can overlap the next block. It is not exclusive, so
+    /// automatic compactions can run beside it.
+    /// Cancellation interrupts the compaction, so a shutdown does not wait for it. The interruption lasts for the life of the database.
+    /// </remarks>
+    private async Task CompactRewritten(ulong from, ulong to, CancellationToken cancellationToken)
+    {
+        await WaitWhileProcessing(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        using (cancellationToken.Register(static db => ((IDb)db!).InterruptCompactions(), _receipts))
+        {
+            Span<byte> first = stackalloc byte[40];
+            Span<byte> last = stackalloc byte[40];
+            KeyValueStoreExtensions.GetBlockNumPrefixedKey(from, default, first);
+            KeyValueStoreExtensions.GetBlockNumPrefixedKey(to + 1, default, last);
+            _receipts.CompactRange(first, last);
+        }
+
+        _uncompactedBytes = 0;
     }
 
     private ulong GetLowestBlock()
@@ -191,33 +238,61 @@ public sealed class ReceiptTxHashesMigration(
     }
 
     /// <returns>The bytes the value grew by, or -1 when it was not rewritten.</returns>
+    /// <remarks>
+    /// Receipts of a full block are larger than 85 KB, so a copy of them goes to the large object heap. The pass reads
+    /// them as a borrowed database value and builds the new value in a pooled buffer: a copy per block causes gen2
+    /// collections that pause the threads that serve RPC.
+    /// </remarks>
     private int MigrateBlock(ulong number, Hash256 blockHash)
     {
-        byte[] key = new byte[40];
+        Span<byte> key = stackalloc byte[40];
         KeyValueStoreExtensions.GetBlockNumPrefixedKey(number, blockHash, key);
-        byte[]? receipts = _receipts.Get(key);
-        if (receipts is null || !ReceiptArrayStorageDecoder.IsCompactEncodingWithoutTxHashes(receipts)) return -1;
+        int added = -1;
+        _receipts.TryGet(key, ReadFlags.HintCacheMiss,
+            static (receipts, block) => block.Migration.Rewrite(receipts, block),
+            new BlockRewrite(this, number, blockHash, key, ref added));
+        return added;
+    }
 
-        ReceiptRecoveryBlock? recoveryBlock = blockStore.GetReceiptRecoveryBlock(number, blockHash);
-        if (recoveryBlock is null) return -1;
+    private void Rewrite(ReadOnlySpan<byte> receipts, BlockRewrite rewrite)
+    {
+        if (!ReceiptArrayStorageDecoder.IsCompactEncodingWithoutTxHashes(receipts)) return;
+
+        ReceiptRecoveryBlock? recoveryBlock = blockStore.GetReceiptRecoveryBlock(rewrite.Number, rewrite.BlockHash);
+        if (recoveryBlock is null) return;
 
         ReceiptRecoveryBlock block = recoveryBlock.Value;
+        byte[]? buffer = null;
         try
         {
-            byte[] txHashes = new byte[block.TransactionCount * Hash256.Size];
+            int txHashesLength = block.TransactionCount * Hash256.Size;
+            int migratedLength = ReceiptArrayStorageDecoder.GetLengthWithTxHashes(receipts.Length, txHashesLength);
+            buffer = ArrayPool<byte>.Shared.Rent(migratedLength);
+            Span<byte> migrated = buffer.AsSpan(0, migratedLength);
+            Span<byte> txHashes = ReceiptArrayStorageDecoder.AddTxHashes(receipts, txHashesLength, migrated);
             for (int i = 0; i < block.TransactionCount; i++)
             {
-                block.GetNextTransactionValueHash().Bytes.CopyTo(txHashes.AsSpan(i * Hash256.Size));
+                block.GetNextTransactionValueHash().Bytes.CopyTo(txHashes[(i * Hash256.Size)..]);
             }
 
-            byte[] migrated = ReceiptArrayStorageDecoder.AddTxHashes(receipts, txHashes);
-            _receipts.Set(key, migrated);
-            return migrated.Length - receipts.Length;
+            _receipts.PutSpan(rewrite.Key, migrated);
+            rewrite.Added = migratedLength - receipts.Length;
+            _uncompactedBytes += migratedLength;
         }
         finally
         {
+            if (buffer is not null) ArrayPool<byte>.Shared.Return(buffer);
             block.Dispose();
         }
+    }
+
+    private readonly ref struct BlockRewrite(ReceiptTxHashesMigration migration, ulong number, Hash256 blockHash, ReadOnlySpan<byte> key, ref int added)
+    {
+        public readonly ReceiptTxHashesMigration Migration = migration;
+        public readonly ulong Number = number;
+        public readonly Hash256 BlockHash = blockHash;
+        public readonly ReadOnlySpan<byte> Key = key;
+        public readonly ref int Added = ref added;
     }
 
     private async Task WaitWhileProcessing(CancellationToken cancellationToken)

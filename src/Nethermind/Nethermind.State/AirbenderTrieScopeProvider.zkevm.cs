@@ -21,12 +21,14 @@ using Nethermind.Zkvm.Abstractions;
 
 namespace Nethermind.State;
 
-/// <summary>World-state scopes over the tries libairbender keeps of the witness nodes it read.</summary>
+/// <summary>World-state scopes over the native tries of the witness nodes: libairbender's, which it keeps of the nodes
+/// it read, or libziskos's, which it keys where the input holds them.</summary>
 /// <remarks>
-/// Airbender only. The state and storage tries live in libairbender (its <c>mpt.c</c>): a read walks the witness
-/// encodings where they lie, a write builds the nodes on its path, and a root is hashed once, in native code. What
-/// stays here is what <see cref="TrieStoreScopeProvider"/> does around its trees: the accounts' encoding and the
-/// order in which a write batch gives storage roots to accounts and accounts to the state trie.
+/// Airbender and ZisK only. The state and storage tries live in native code (<c>mpt.c</c> of libairbender, and its
+/// ZisK copy in libziskos; see <see cref="NativeTries"/>): a read walks the witness encodings where they lie, a write
+/// builds the nodes on its path, and a root is hashed once, in native code. What stays here is what
+/// <see cref="TrieStoreScopeProvider"/> does around its trees: the accounts' encoding and the order in which a write
+/// batch gives storage roots to accounts and accounts to the state trie.
 /// </remarks>
 public sealed unsafe class AirbenderTrieScopeProvider(
     IWorldStateScopeProvider.ICodeDb codeDb,
@@ -40,7 +42,7 @@ public sealed unsafe class AirbenderTrieScopeProvider(
     private static bool HasRoot(Hash256 root)
     {
         ValueHash256 hash = root.ValueHash256;
-        return Accelerators.AirbenderMptHasRoot((byte*)&hash);
+        return NativeTries.HasRoot((byte*)&hash);
     }
 
     public bool HasStateForTargetBlock(BlockHeader targetBlock) => this.HasRootForTarget(stateHeaderProvider, targetBlock);
@@ -74,13 +76,13 @@ public sealed unsafe class AirbenderTrieScopeProvider(
     private static void* Open(Hash256 root)
     {
         ValueHash256 hash = root.ValueHash256;
-        return Accelerators.AirbenderMptOpen((byte*)&hash);
+        return NativeTries.Open((byte*)&hash);
     }
 
     private static Hash256 RootOf(void* trie)
     {
         ValueHash256 hash = default;
-        Check(Accelerators.AirbenderMptRoot(trie, (byte*)&hash));
+        Check(NativeTries.Root(trie, (byte*)&hash));
         return new Hash256(in hash);
     }
 
@@ -100,7 +102,7 @@ public sealed unsafe class AirbenderTrieScopeProvider(
             uint* fields = stackalloc uint[AccountFieldWords];
             byte* value;
             uint length;
-            int status = Accelerators.AirbenderMptGetAccountFields(_state,
+            int status = NativeTries.GetAccountFields(_state,
                 (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(address.Bytes)), fields, &value, &length);
             if (status == 1) return null;
             if (status == 2)
@@ -126,12 +128,12 @@ public sealed unsafe class AirbenderTrieScopeProvider(
             byte* key = (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(address.Bytes));
             if (account is null)
             {
-                Check(Accelerators.AirbenderMptSetAccount(_state, key, null, 0));
+                Check(NativeTries.SetAccount(_state, key, null, 0));
                 return;
             }
 
             ulong nonce = account.Nonce;
-            Check(Accelerators.AirbenderMptSetAccountFields(_state, key, (uint*)&nonce,
+            Check(NativeTries.SetAccountFields(_state, key, (uint*)&nonce,
                 (uint*)Unsafe.AsPointer(ref Unsafe.AsRef(in account.Balance)),
                 (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(account.StorageRoot.Bytes)),
                 (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(account.CodeHash.Bytes))));
@@ -147,7 +149,7 @@ public sealed unsafe class AirbenderTrieScopeProvider(
             if (!exists)
             {
                 int status;
-                void* trie = Accelerators.AirbenderMptOpenStorage(_state,
+                void* trie = NativeTries.OpenStorage(_state,
                     (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(address.Bytes)), &status);
                 if (trie is null)
                 {
@@ -186,7 +188,7 @@ public sealed unsafe class AirbenderTrieScopeProvider(
         public void Get(in UInt256 index, out UInt256 value)
         {
             Unsafe.SkipInit(out value);
-            Check(Accelerators.AirbenderMptGetSlot(trie, (uint*)Unsafe.AsPointer(ref Unsafe.AsRef(in index)), (uint*)Unsafe.AsPointer(ref value)));
+            Check(NativeTries.GetSlot(trie, (uint*)Unsafe.AsPointer(ref Unsafe.AsRef(in index)), (uint*)Unsafe.AsPointer(ref value)));
         }
 
         public void HintSet(in UInt256 index) { }
@@ -245,13 +247,13 @@ public sealed unsafe class AirbenderTrieScopeProvider(
         public void Set(in UInt256 index, in UInt256 value)
         {
             _wasSetCalled = true;
-            Check(Accelerators.AirbenderMptSetSlot(storage.Trie, (uint*)Unsafe.AsPointer(ref Unsafe.AsRef(in index)), (uint*)Unsafe.AsPointer(ref Unsafe.AsRef(in value))));
+            Check(NativeTries.SetSlot(storage.Trie, (uint*)Unsafe.AsPointer(ref Unsafe.AsRef(in index)), (uint*)Unsafe.AsPointer(ref Unsafe.AsRef(in value))));
         }
 
         public void Clear()
         {
             if (_wasSetCalled) throw new InvalidOperationException("Must call clear first in a storage write batch");
-            Accelerators.AirbenderMptClear(storage.Trie);
+            NativeTries.Clear(storage.Trie);
             _hasSelfDestruct = true;
         }
 

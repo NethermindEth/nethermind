@@ -80,7 +80,7 @@ namespace Ethereum.Abi.Test
                 }
             }
 
-            return JsonSerializer.Deserialize<Dictionary<string, AbiTest>>(text);
+            return JsonSerializer.Deserialize<Dictionary<string, AbiTest>>(text)!;
         }
     }
 }

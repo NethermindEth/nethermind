@@ -324,8 +324,8 @@ internal sealed partial class McpEthTools
             {
                 if (log.LogIndex is { } logIndex && (ulong)logIndex >= page.StartLogIndex && filter.Accepts(log.ToLogEntry()))
                 {
-                    logs.Add(new FilterLog(logIndex, log.BlockNumber ?? page.Start, log.BlockTimestamp ?? 0, log.BlockHash, (int)(log.TransactionIndex ?? 0),
-                        log.TransactionHash, log.Address, log.Data, log.Topics, log.Removed ?? false));
+                    logs.Add(new FilterLog(logIndex, log.BlockNumber ?? page.Start, log.BlockTimestamp ?? 0, log.BlockHash!, (int)(log.TransactionIndex ?? 0),
+                        log.TransactionHash!, log.Address, log.Data, log.Topics, log.Removed ?? false));
                 }
             }
         }

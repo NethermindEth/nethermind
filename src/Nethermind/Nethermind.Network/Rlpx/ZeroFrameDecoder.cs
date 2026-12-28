@@ -151,7 +151,7 @@ namespace Nethermind.Network.Rlpx
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private void PassFrame(List<object> output)
         {
-            output.Add(_innerBuffer);
+            output.Add(_innerBuffer!);
             _innerBuffer = null;
         }
 
@@ -183,7 +183,7 @@ namespace Nethermind.Network.Rlpx
         /// </remarks>
         private void ProcessPayloadBlocks(IByteBuffer input)
         {
-            if (!input.HasArray || !_innerBuffer.HasArray)
+            if (!input.HasArray || !_innerBuffer!.HasArray)
             {
                 ProcessOneBlock(input);
                 return;
@@ -209,7 +209,7 @@ namespace Nethermind.Network.Rlpx
             _decoder.AbsorbPayload(_frameBlockBytes);
             _decoder.DecryptPayload(_frameBlockBytes, _decryptedBytes);
             EnsureFrameCapacity(Frame.BlockSize);
-            _innerBuffer.WriteBytes(_decryptedBytes);
+            _innerBuffer!.WriteBytes(_decryptedBytes);
             _remainingPayloadBlocks--;
         }
 

@@ -184,7 +184,7 @@ internal sealed class RpcService : IDisposable
                 int argument = 0;
                 while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
                 {
-                    if (reader.TokenType == JsonTokenType.Null && !AllowsNull(request.Method, argument) ||
+                    if (reader.TokenType == JsonTokenType.Null && !AllowsNull(request.Method!, argument) ||
                         reader.TokenType == JsonTokenType.String && reader.ValueTextEquals(ReadOnlySpan<byte>.Empty) && request.Method != "eth_unsubscribe")
                         throw InvalidParameters();
                     if (argument < method.ExpectedParameters.Length)
@@ -211,7 +211,7 @@ internal sealed class RpcService : IDisposable
             int index = 0;
             foreach (JsonElement argument in parameters.EnumerateArray())
             {
-                if (argument.ValueKind == JsonValueKind.Null && !AllowsNull(request.Method, index) ||
+                if (argument.ValueKind == JsonValueKind.Null && !AllowsNull(request.Method!, index) ||
                     argument.ValueKind == JsonValueKind.String && argument.ValueEquals(ReadOnlySpan<byte>.Empty) && request.Method != "eth_unsubscribe")
                     throw InvalidParameters();
                 if (index < method.ExpectedParameters.Length)

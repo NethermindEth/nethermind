@@ -17,6 +17,29 @@ namespace Nethermind.Trie.Test;
 public class NodeStorageTests(INodeStorage.KeyScheme currentKeyScheme)
 {
     [Test]
+    public void Batch_delete_removes_only_the_half_path_key([Values] bool storageTrie)
+    {
+        TestMemDb db = new();
+        NodeStorage storage = new(db, currentKeyScheme);
+        Hash256? address = storageTrie ? TestItem.KeccakB : null;
+        TreePath path = TreePath.FromHexString("123456");
+        byte[] pathKey = NodeStorage.GetHalfPathNodeStoragePath(address, path, TestItem.KeccakA);
+        db[TestItem.KeccakA.Bytes] = [1];
+        db[pathKey] = [2];
+
+        using (INodeStorage.IWriteBatch batch = storage.StartWriteBatch())
+        {
+            batch.Set(address, path, TestItem.KeccakA, default, WriteFlags.None);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(db[pathKey], Is.Null);
+            Assert.That(db[TestItem.KeccakA.Bytes], Is.EqualTo(new byte[] { 1 }));
+        }
+    }
+
+    [Test]
     public void Should_StoreAndRead()
     {
         TestMemDb testDb = new();

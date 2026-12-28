@@ -47,7 +47,7 @@ public class BlocksProtocolForkDecodeTests
         ulong otherForkEpoch = gloasBlock ? Sepolia.GloasForkEpoch - 1 : Sepolia.GloasForkEpoch;
         using MemoryStream stream = new();
         await ReqRespFraming.WriteResponseChunkAsync(
-            stream, ReqRespFraming.ResponseCode.Success, ForkDigest.Compute(Sepolia, otherForkEpoch), SignedBeaconBlockCodec.Encode(block, Sepolia), default);
+            stream, ReqRespFraming.ResponseCode.Success, ForkDigest.Compute(Sepolia, otherForkEpoch).ToArray(), SignedBeaconBlockCodec.Encode(block, Sepolia), default);
         stream.Position = 0;
 
         Eth2ReqRespException thrown = (await Assert.ThrowsAsync<Eth2ReqRespException>(() => new TestBlocksProtocol(Sepolia).ReadBlocksAsync(stream, maxBlocks: 1)))!;
@@ -86,7 +86,7 @@ public class BlocksProtocolForkDecodeTests
 
     private static BeaconP2P CreateNode(BeaconChainStore store) =>
         new(new BeaconChainConfig { P2PPort = 0 }, Sepolia, store, new BeaconChainStatusHolder(Sepolia, Timestamper.Default), new LocalMetadataSource(),
-            new DataColumnSidecarPool(), new ExecutionPayloadEnvelopePool(), LimboLogs.Instance);
+            BeaconTestServices.CreateDataColumnSidecarPool(), BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool(), LimboLogs.Instance);
 
     private sealed class TestBlocksProtocol(BeaconChainSpec spec) : BlocksProtocolBase(spec)
     {

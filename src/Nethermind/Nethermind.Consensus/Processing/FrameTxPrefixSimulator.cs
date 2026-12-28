@@ -52,7 +52,7 @@ public sealed class FrameTxPrefixSimulator(
     private bool _disposed;
     private bool _nodeFaultReported;
 
-    public FrameTxSimulationResult Simulate(Transaction tx, bool signaturesPreValidated = false, bool local = false, CancellationToken token = default, Func<bool>? preempt = null)
+    public FrameTxSimulationResult Simulate(Transaction tx, bool proofsPreVerified = false, bool local = false, CancellationToken token = default, Func<bool>? preempt = null)
     {
         token.ThrowIfCancellationRequested();
 
@@ -115,7 +115,7 @@ public sealed class FrameTxPrefixSimulator(
             long startedAt = _time.GetTimestamp();
             try
             {
-                return SimulateLocked(tx, head, signaturesPreValidated, token, preempt);
+                return SimulateLocked(tx, head, proofsPreVerified, token, preempt);
             }
             finally
             {
@@ -130,7 +130,7 @@ public sealed class FrameTxPrefixSimulator(
         }
     }
 
-    private FrameTxSimulationResult SimulateLocked(Transaction tx, BlockHeader head, bool signaturesPreValidated, CancellationToken token, Func<bool>? preempt)
+    private FrameTxSimulationResult SimulateLocked(Transaction tx, BlockHeader head, bool proofsPreVerified, CancellationToken token, Func<bool>? preempt)
     {
         FrameTxValidationTracer? tracer = null;
         try
@@ -140,13 +140,13 @@ public sealed class FrameTxPrefixSimulator(
             IReadOnlyTxProcessorSource source = _source ??= envFactory.Create();
             using IReadOnlyTxProcessingScope scope = source.Build(head);
             ITransactionProcessor processor = scope.TransactionProcessor;
-            processor.SetBlockExecutionContext(AtCurrentSlot(head));
+            processor.SetBlockExecutionContext(SimulationHeader(head));
 
             IReleaseSpec spec = specProvider.GetSpec(head);
             tracer = new FrameTxValidationTracer(tx.SenderAddress!, Eip8141Constants.ExpiryVerifierAddress, scope.WorldState, spec, _timeout, _time, token, preempt,
                 maxVerifyGas: _maxVerifyGas, maxCodeDependencies: _maxCodeDependencies);
             ExecutionOptions opts = ExecutionOptions.FrameValidationPrefixOnly;
-            if (signaturesPreValidated) opts |= ExecutionOptions.FrameSignaturesPreValidated;
+            if (proofsPreVerified) opts |= ExecutionOptions.FrameProofsPreVerified;
             TransactionResult result = processor.Process(tx, tracer, opts);
             Interlocked.Increment(ref Metrics.FrameTxSimulations);
 
@@ -163,7 +163,7 @@ public sealed class FrameTxPrefixSimulator(
                 return FrameTxSimulationResult.Reject(result.TransactionExecuted ? "validation prefix set no payer" : result.ErrorDescription);
             }
 
-            return FrameTxSimulationResult.Accept(tracer.Payer, tracer.CodeDependencies);
+            return FrameTxSimulationResult.Accept(tracer.Payer, tracer.CodeDependencies, tracer.SenderDelegate, tracer.PayerIsCodelessSponsor, tracer.ReadsPrecompileCodeHash);
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && tracer is { Violated: true })
         {
@@ -220,11 +220,11 @@ public sealed class FrameTxPrefixSimulator(
 
     /// <summary>The head with its slot advanced to the public mempool's <c>current_slot</c>, EIP-8272's
     /// <c>head.slotNumber + 1</c>, the slot a <c>recent_root_verify</c> frame reads through <c>SLOTNUM</c>.</summary>
-    private static BlockHeader AtCurrentSlot(BlockHeader head)
+    /// <remarks>The including block's beneficiary is unknown, so the prefix must not rely on the head's being warm.</remarks>
+    private static BlockHeader SimulationHeader(BlockHeader head)
     {
-        if (head.SlotNumber is null) return head;
-
         BlockHeader header = head.Clone();
+        header.Author = Address.Zero;
         header.SlotNumber = head.SlotNumber + 1;
         return header;
     }

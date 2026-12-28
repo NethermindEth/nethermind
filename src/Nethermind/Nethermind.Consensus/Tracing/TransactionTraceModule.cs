@@ -22,10 +22,13 @@ public sealed class TransactionTraceModule(IEnumerable<IBlockValidationModule> v
     /// <see cref="IBlockProcessor"/> so that the decorators of the latter wrap the processor once.</summary>
     public const string BlockProcessorKey = "TransactionTrace";
 
+    public static bool SupportsPrefixReplay(IBlockValidationModule[] modules) =>
+        modules.Length != 0 && modules.All(static module => module.SupportsTransactionTracePrefix);
+
     protected override void Load(ContainerBuilder builder)
     {
         IBlockValidationModule[] modules = validationModules.ToArray();
-        if (modules.Length == 0 || !modules.All(static module => module.SupportsTransactionTracePrefix)) return;
+        if (!SupportsPrefixReplay(modules)) return;
 
         builder.AddScoped<TransactionTraceBlockProcessor>()
             .AddScoped<IBlockProcessor>(static ctx =>

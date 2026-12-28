@@ -17,7 +17,7 @@ public interface IHealthChecksConfig : IConfig
     public string Slug { get; set; }
 
     [ConfigItem(Description = "The web hook URL.", DefaultValue = "null", IsSensitive = true)]
-    public string WebhooksUri { get; set; }
+    public string? WebhooksUri { get; set; }
 
     [ConfigItem(Description = "An escaped JSON payload to be sent to the web hook on failure.",
         DefaultValue = """
@@ -75,6 +75,9 @@ public interface IHealthChecksConfig : IConfig
 
     [ConfigItem(Description = "Whether to enable the health checks UI.", DefaultValue = "false")]
     public bool UIEnabled { get; set; }
+
+    [ConfigItem(Description = "Whether to include console log events in the local dashboard feed.", DefaultValue = "false")]
+    public bool LocalLogFeedEnabled { get; set; }
 
     [ConfigItem(Description = "The health check updates polling interval, in seconds.", DefaultValue = "5")]
     public int PollingInterval { get; set; }

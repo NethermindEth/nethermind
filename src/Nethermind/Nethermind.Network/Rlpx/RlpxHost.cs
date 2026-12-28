@@ -64,6 +64,9 @@ namespace Nethermind.Network.Rlpx
         private CancellationTokenSource? _shutdownCts = new();
         private readonly Lock _dialLock = new();
 
+        internal int PendingInboundConnections => _dialPolicy.PendingInboundConnections;
+
+        /// <summary>Creates the transport host using the peer address policy shared for <paramref name="ipResolver"/>.</summary>
         public RlpxHost(
             IMessageSerializationService serializationService,
             IHandshakeService handshakeService,
@@ -75,7 +78,26 @@ namespace Nethermind.Network.Rlpx
             ILogManager logManager,
             NetworkListenerState listenerState,
             IChannelFactory? channelFactory = null)
+            : this(PeerAddressPolicy.GetShared(ipResolver, logManager), serializationService, handshakeService, sessionMonitor,
+                disconnectsAnalyzer, networkConfig, ipResolver, privilegedIpProvider, logManager, listenerState, channelFactory)
         {
+        }
+
+        /// <summary>Creates the transport host using the shared peer address policy.</summary>
+        public RlpxHost(
+            PeerAddressPolicy addressPolicy,
+            IMessageSerializationService serializationService,
+            IHandshakeService handshakeService,
+            ISessionMonitor sessionMonitor,
+            IDisconnectsAnalyzer disconnectsAnalyzer,
+            INetworkConfig networkConfig,
+            IIPResolver ipResolver,
+            IPrivilegedIpProvider privilegedIpProvider,
+            ILogManager logManager,
+            NetworkListenerState listenerState,
+            IChannelFactory? channelFactory = null)
+        {
+            ArgumentNullException.ThrowIfNull(addressPolicy);
             ArgumentNullException.ThrowIfNull(serializationService);
             ArgumentNullException.ThrowIfNull(handshakeService);
             ArgumentNullException.ThrowIfNull(sessionMonitor);
@@ -101,7 +123,7 @@ namespace Nethermind.Network.Rlpx
             _listenerState = listenerState;
             LocalPort = networkConfig.P2PPort;
             // The peer filter needs the resolved external address before it can accept connections.
-            IIPResolver.NethermindIp ips = ipResolver.Resolve().GetAwaiter().GetResult();
+            IIPResolver.NethermindIp ips = ipResolver.Resolve().SafeGetResult();
             _sendLatency = TimeSpan.FromMilliseconds(networkConfig.SimulateSendLatencyMs);
             _connectTimeout = TimeSpan.FromMilliseconds(networkConfig.ConnectTimeoutMs);
             _channelFactory = channelFactory;
@@ -111,12 +133,14 @@ namespace Nethermind.Network.Rlpx
             _untrackChannel = UntrackChannel;
             _shutdownQuietPeriod = TimeSpan.FromMilliseconds(Math.Min(networkConfig.RlpxHostShutdownCloseTimeoutMs, 100));
             _shutdownCloseTimeout = TimeSpan.FromMilliseconds(networkConfig.RlpxHostShutdownCloseTimeoutMs);
-            NodeFilter nodeFilter = NodeFilter.Create(networkConfig.MaxActivePeers, networkConfig.FilterPeersByRecentIp, networkConfig.FilterPeersBySameSubnet, ips.ExternalIp);
-            _dialPolicy = new RlpxDialPolicy(nodeFilter, privilegedIpProvider, _logger);
+            _dialPolicy = new RlpxDialPolicy(networkConfig, ips, privilegedIpProvider, addressPolicy, listenerState, _logger);
             _sessions = new RlpxSessionTracker(this, sessionMonitor, _dialPolicy, _logger, () => _shutdownCts?.Token ?? CancellationToken.None);
         }
 
-        public bool ShouldContact(IPAddress ip, bool exactOnly = false) => _dialPolicy.ShouldContact(ip, exactOnly);
+        public bool ShouldContact(IPAddress ip, bool exactOnly = false) => _dialPolicy.ShouldContact(ip, exactOnly, _sessions);
+
+        /// <inheritdoc/>
+        public bool IsEndpointRejected(Node node) => _dialPolicy.IsEndpointRejected(node);
 
         public async Task Init()
         {
@@ -143,8 +167,8 @@ namespace Nethermind.Network.Rlpx
             {
                 _logger.Error($"{nameof(Init)} failed.", ex);
                 // Replacing to prevent double dispose which hangs
-                IEventLoopGroup bossGroup = Interlocked.Exchange(ref _bossGroup, null);
-                IEventLoopGroup workerGroup = Interlocked.Exchange(ref _workerGroup, null);
+                IEventLoopGroup? bossGroup = Interlocked.Exchange(ref _bossGroup, null);
+                IEventLoopGroup? workerGroup = Interlocked.Exchange(ref _workerGroup, null);
                 await Task.WhenAll(
                     bossGroup?.ShutdownGracefullyAsync(_shutdownQuietPeriod, _shutdownCloseTimeout) ?? Task.CompletedTask,
                     workerGroup?.ShutdownGracefullyAsync(_shutdownQuietPeriod, _shutdownCloseTimeout) ?? Task.CompletedTask,
@@ -314,20 +338,16 @@ namespace Nethermind.Network.Rlpx
 
         internal void TrackSessionActivity(Session session) => _sessions.Track(session);
 
-        /// <summary>Closes an inbound connection that the dial policy does not accept.</summary>
-        private bool ShouldRejectInbound(ISession session, IChannel channel, IPAddress? inboundRemoteIp)
+        /// <summary>Closes an inbound connection whose authenticated source the dial policy does not accept.</summary>
+        private bool ShouldRejectInbound(ISession session, IChannel channel, IPAddress inboundRemoteIp)
         {
-            if (session.Direction == ConnectionDirection.In && inboundRemoteIp is not null)
+            if (_dialPolicy.AcceptsAuthenticatedInbound(session, inboundRemoteIp, _sessions))
             {
-                if (!_dialPolicy.AcceptsInbound(inboundRemoteIp))
-                {
-                    if (_logger.IsTrace) _logger.Trace($"|NetworkTrace| Rejecting inbound connection from filtered IP {inboundRemoteIp:hide}");
-                    _ = channel.CloseAsync();
-                    return true;
-                }
+                return false;
             }
 
-            return false;
+            _ = channel.CloseAsync();
+            return true;
         }
 
         private bool TrackChannel(IChannel channel)
@@ -391,7 +411,7 @@ namespace Nethermind.Network.Rlpx
                 _group.ShutdownGracefullyAsync(_shutdownQuietPeriod, _shutdownCloseTimeout));
         }
 
-        private void InitializeChannel(IChannel channel, Session session, IPAddress? inboundRemoteIp)
+        private void InitializeChannel(IChannel channel, Session session, IPAddress inboundRemoteIp)
         {
             if (TrackChannel(channel))
             {
@@ -401,15 +421,28 @@ namespace Nethermind.Network.Rlpx
             Metrics.IncomingConnections++;
             if (_logger.IsTrace) _logger.Trace($"|NetworkTrace| Initializing {session:hide} channel");
 
-            if (ShouldRejectInbound(session, channel, inboundRemoteIp))
+            PendingInboundAdmission? admission = TryAdmitInbound(channel, session, inboundRemoteIp);
+            if (admission is null)
             {
+                _ = channel.CloseAsync();
                 return;
             }
 
-            SetTcpSocketOptions(channel);
-            ActivateSession(channel, session);
-            AddHandshakeHandlers(channel, session, HandshakeRole.Recipient);
+            try
+            {
+                SetTcpSocketOptions(channel);
+                ActivateSession(channel, session);
+                AddHandshakeHandlers(channel, session, HandshakeRole.Recipient, inboundRemoteIp);
+            }
+            catch
+            {
+                admission.Release();
+                throw;
+            }
         }
+
+        internal PendingInboundAdmission? TryAdmitInbound(IChannel channel, Session session, IPAddress inboundRemoteIp)
+            => _dialPolicy.TryAdmitInbound(session, channel.CloseCompletion, inboundRemoteIp, _sessions);
 
         private void InitializeOutboundChannel(IChannel channel, Session session, ConnectionAttempt attempt)
         {
@@ -424,9 +457,12 @@ namespace Nethermind.Network.Rlpx
             AddHandshakeHandlers(channel, session, HandshakeRole.Initiator);
         }
 
-        private void AddHandshakeHandlers(IChannel channel, ISession session, HandshakeRole role)
+        private void AddHandshakeHandlers(IChannel channel, ISession session, HandshakeRole role, IPAddress? inboundRemoteIp = null)
         {
-            NettyHandshakeHandler handshakeHandler = new(_serializationService, _handshakeService, session, role, _logManager, _group, _sendLatency);
+            NettyHandshakeHandler handshakeHandler = new(_serializationService, _handshakeService, session, role, _logManager, _group, _sendLatency)
+            {
+                InboundAdmission = inboundRemoteIp is not null ? () => !ShouldRejectInbound(session, channel, inboundRemoteIp) : null
+            };
             IChannelPipeline pipeline = channel.Pipeline;
             AddTraceLoggingHandler(pipeline, session.Direction.ToString().ToUpper());
             pipeline.AddLast("enc-handshake-dec", new OneTimeLengthFieldBasedFrameDecoder());

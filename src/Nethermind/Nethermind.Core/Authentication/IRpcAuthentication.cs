@@ -7,7 +7,7 @@ namespace Nethermind.Core.Authentication;
 
 public interface IRpcAuthentication
 {
-    Task<bool> Authenticate(string token);
+    Task<bool> Authenticate(string? token);
 }
 
 public class NoAuthentication : IRpcAuthentication
@@ -16,5 +16,5 @@ public class NoAuthentication : IRpcAuthentication
 
     public static NoAuthentication Instance = new();
 
-    public Task<bool> Authenticate(string _) => Task.FromResult(true);
+    public Task<bool> Authenticate(string? _) => Task.FromResult(true);
 }

@@ -11,7 +11,7 @@ using Nethermind.Consensus.AuRa.Transactions;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
-using Nethermind.Core.Specs;
+using Nethermind.Core.Extensions;
 using Nethermind.Logging;
 using Nethermind.Int256;
 using Nethermind.JsonRpc.Modules.Eth.GasPrice;
@@ -24,17 +24,16 @@ namespace Nethermind.Consensus.AuRa.Validators
 #pragma warning disable IDE0290 // Constructor has unused DI parameters (txPool, blocksConfig)
     public partial class ReportingContractBasedValidator : IAuRaValidator, IReportingValidator
     {
-        private delegate Transaction CreateReportTransactionDelegate(Address validator, ulong block, byte[] proof);
+        private delegate Transaction? CreateReportTransactionDelegate(Address validator, ulong block, byte[] proof);
 
         private readonly ContractBasedValidator _contractValidator;
         private readonly ulong _posdaoTransition;
         private readonly ITxSender _posdaoTxSender;
-        private readonly IReadOnlyStateProvider _stateProvider;
         private readonly Cache _cache;
-        private readonly ISpecProvider _specProvider;
         private readonly ITxSender _nonPosdaoTxSender;
         private readonly ILogger _logger;
 
+        /// <summary>Creates the validator; <paramref name="stateProvider"/> is not used.</summary>
         public ReportingContractBasedValidator(
             ContractBasedValidator contractValidator,
             IReportingValidatorContract reportingValidatorContract,
@@ -44,7 +43,21 @@ namespace Nethermind.Consensus.AuRa.Validators
             IBlocksConfig blocksConfig,
             IReadOnlyStateProvider stateProvider,
             Cache cache,
-            ISpecProvider specProvider,
+            IGasPriceOracle gasPriceOracle,
+            ILogManager logManager)
+            : this(contractValidator, reportingValidatorContract, posdaoTransition, txSender, txPool, blocksConfig, cache,
+                gasPriceOracle, logManager)
+        {
+        }
+
+        public ReportingContractBasedValidator(
+            ContractBasedValidator contractValidator,
+            IReportingValidatorContract reportingValidatorContract,
+            ulong posdaoTransition,
+            ITxSender txSender,
+            ITxPool txPool,
+            IBlocksConfig blocksConfig,
+            Cache cache,
             IGasPriceOracle gasPriceOracle,
             ILogManager logManager)
         {
@@ -52,9 +65,7 @@ namespace Nethermind.Consensus.AuRa.Validators
             ValidatorContract = reportingValidatorContract ?? throw new ArgumentNullException(nameof(reportingValidatorContract));
             _posdaoTransition = posdaoTransition;
             _posdaoTxSender = txSender ?? throw new ArgumentNullException(nameof(txSender));
-            _stateProvider = stateProvider ?? throw new ArgumentNullException(nameof(stateProvider));
             _cache = cache ?? throw new ArgumentNullException(nameof(cache));
-            _specProvider = specProvider ?? throw new ArgumentNullException(nameof(specProvider));
             _nonPosdaoTxSender = new TxGasPriceSender(txSender, gasPriceOracle);
             _persistentReports = cache.PersistentReports;
             _logger = logManager?.GetClassLogger<ReportingContractBasedValidator>() ?? throw new ArgumentNullException(nameof(logManager));
@@ -64,9 +75,9 @@ namespace Nethermind.Consensus.AuRa.Validators
 
         public void ReportMalicious(Address validator, ulong blockNumber, byte[] proof, IReportingValidator.MaliciousCause cause) => Report(ReportType.Malicious, validator, blockNumber, proof, cause, CreateReportMaliciousTransaction);
 
-        private Transaction CreateReportMaliciousTransaction(Address validator, ulong blockNumber, byte[] proof)
+        private Transaction? CreateReportMaliciousTransaction(Address validator, ulong blockNumber, byte[] proof)
         {
-            if (!Validators.Contains(validator))
+            if (Validators?.Contains(validator) != true)
             {
                 if (_logger.IsWarn) _logger.Warn($"Not reporting {validator} on block {blockNumber}: Not a validator");
                 return null;
@@ -83,12 +94,8 @@ namespace Nethermind.Consensus.AuRa.Validators
             return CreateReportMaliciousTransactionCore(persistentReport);
         }
 
-        private Transaction CreateReportMaliciousTransactionCore(PersistentReport persistentReport)
-        {
-            Transaction transaction = ValidatorContract.ReportMalicious(persistentReport.MaliciousValidator, persistentReport.BlockNumber, persistentReport.Proof);
-            transaction.Nonce = _stateProvider.GetNonce(ValidatorContract.NodeAddress);
-            return transaction;
-        }
+        private Transaction CreateReportMaliciousTransactionCore(PersistentReport persistentReport) =>
+            ValidatorContract.ReportMalicious(persistentReport.MaliciousValidator, persistentReport.BlockNumber, persistentReport.Proof);
 
         public void ReportBenign(Address validator, ulong blockNumber, IReportingValidator.BenignCause cause) => Report(ReportType.Benign, validator, blockNumber, [], cause.ToString(), CreateReportBenignTransaction);
 
@@ -104,7 +111,7 @@ namespace Nethermind.Consensus.AuRa.Validators
                 }
                 else
                 {
-                    if (!Validators.Contains(ValidatorContract.NodeAddress))
+                    if (Validators?.Contains(ValidatorContract.NodeAddress) != true)
                     {
                         if (_logger.IsTrace) _logger.Trace($"Skipping reporting {reportType} misbehaviour (cause: {cause}) at block #{blockNumber} from {validator} as we are not validator");
                     }
@@ -112,7 +119,7 @@ namespace Nethermind.Consensus.AuRa.Validators
                     {
                         if (_logger.IsTrace) _logger.Trace($"Reporting {reportType} misbehaviour (cause: {cause}) at block #{blockNumber} from {validator}");
 
-                        Transaction transaction = createReportTransactionDelegate(validator, blockNumber, proof);
+                        Transaction? transaction = createReportTransactionDelegate(validator, blockNumber, proof);
                         if (transaction is not null)
                         {
                             ITxSender txSender = SetSender(blockNumber);
@@ -146,7 +153,7 @@ namespace Nethermind.Consensus.AuRa.Validators
                 _ => TxHandlingOptions.ManagedNonce
             };
 
-            txSender.SendTransaction(transaction, handlingOptions);
+            txSender.SendTransaction(transaction, handlingOptions).Forget();
         }
 
         private ITxSender SetSender(ulong blockNumber)
@@ -205,7 +212,7 @@ namespace Nethermind.Consensus.AuRa.Validators
             }
         }
 
-        public Address[] Validators => _contractValidator.Validators;
+        public Address[]? Validators => _contractValidator.Validators;
 
         public void OnBlockProcessingStart(Block block, ProcessingOptions options = ProcessingOptions.None) => _contractValidator.OnBlockProcessingStart(block, options);
 
@@ -214,7 +221,7 @@ namespace Nethermind.Consensus.AuRa.Validators
             _contractValidator.OnBlockProcessingEnd(block, receipts, options);
             if (!_contractValidator.ForSealing)
             {
-                BlockHeader parentHeader = _contractValidator.BlockTree.FindParentHeader(block.Header, BlockTreeLookupOptions.None);
+                BlockHeader? parentHeader = _contractValidator.BlockTree.FindParentHeader(block.Header, BlockTreeLookupOptions.None);
                 if (parentHeader is not null)
                 {
                     ResendPersistedReports(parentHeader);

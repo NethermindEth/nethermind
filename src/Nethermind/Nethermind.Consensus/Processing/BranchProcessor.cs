@@ -124,7 +124,7 @@ public class BranchProcessor(
             using (workerGroup.Enter())
             {
                 // Start prewarming as early as possible.
-                prewarming = PreWarmTransactions(suggestedBlock, baseBlock!, spec, backgroundCancellation.Token);
+                prewarming = PreWarmTransactions(suggestedBlock, baseBlock, spec, backgroundCancellation.Token);
                 prefetchBlockhash = spec.IsEip7709Enabled ? null : blockhashProvider.Prefetch(suggestedBlock.Header, backgroundCancellation.Token);
                 blocksProcessingEventArgs = new BlocksProcessingEventArgs(suggestedBlocks);
                 BlocksProcessing?.Invoke(this, blocksProcessingEventArgs);
@@ -317,7 +317,7 @@ public class BranchProcessor(
         }
     }
 
-    private IDisposable? PreWarmTransactions(Block suggestedBlock, BlockHeader preBlockBaseBlock, IReleaseSpec spec, CancellationToken token) =>
+    private IDisposable? PreWarmTransactions(Block suggestedBlock, BlockHeader? preBlockBaseBlock, IReleaseSpec spec, CancellationToken token) =>
         preWarmer?.PreWarmCaches(suggestedBlock,
             preBlockBaseBlock,
             spec,

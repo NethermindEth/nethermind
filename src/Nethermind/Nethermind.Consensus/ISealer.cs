@@ -10,7 +10,8 @@ namespace Nethermind.Consensus
 {
     public interface ISealer
     {
-        Task<Block> SealBlock(Block block, CancellationToken cancellationToken);
+        /// <returns>The sealed block, or <c>null</c> when this sealer could not seal it.</returns>
+        Task<Block?> SealBlock(Block block, CancellationToken cancellationToken);
 
         bool CanSeal(ulong blockNumber, Hash256 parentHash);
 

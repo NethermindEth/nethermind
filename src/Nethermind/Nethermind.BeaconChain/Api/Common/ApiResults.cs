@@ -56,7 +56,7 @@ internal static class ApiResults
     /// <summary>Adds the <c>Eth-Consensus-Version</c> header to <paramref name="result"/>.</summary>
     public static IResult WithConsensusVersion(this IResult result, BeaconFork fork) => Write(c =>
     {
-        c.Response.Headers[ResponseEnvelope.ConsensusVersionHeader] = ResponseEnvelope.ForkName(fork);
+        c.Response.Headers[ResponseEnvelope.ConsensusVersionHeader] = fork.Name;
         return result.ExecuteAsync(c);
     });
 

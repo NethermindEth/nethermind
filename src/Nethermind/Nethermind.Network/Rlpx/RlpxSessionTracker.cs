@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Logging;
@@ -24,7 +25,7 @@ internal sealed class RlpxSessionTracker : ISessionActivityObserver
     private readonly RlpxDialPolicy _dialPolicy;
     private readonly ILogger _logger;
     private readonly Func<CancellationToken> _shutdownToken;
-    private readonly ConcurrentDictionary<Guid, Session> _trackedSessions = new();
+    private readonly ConcurrentDictionary<Guid, TrackedSession> _trackedSessions = new();
     private readonly Action<Task, object?> _onConnectionClosed;
     private readonly Action<Task, object?> _markDisconnectedAfterCloseDelay;
 
@@ -52,8 +53,33 @@ internal sealed class RlpxSessionTracker : ISessionActivityObserver
     public void Track(Session session)
     {
         ArgumentNullException.ThrowIfNull(session);
-        _trackedSessions[session.SessionId] = session;
+        _trackedSessions[session.SessionId] = new TrackedSession(session, IPAddress.TryParse(session.RemoteHost, out IPAddress? remoteIp) ? remoteIp : null);
         session.SetActivityObserver(this);
+    }
+
+    /// <summary>Tells whether an open session that owns its source has a remote address with the given filter key.</summary>
+    /// <remarks>An inbound session owns its source once its handshake completes; an outbound one owns it from the dial.</remarks>
+    public bool HasLiveSource(NodeFilter filter, NodeFilter.IpSubnetKey key, bool exactOnly)
+    {
+        foreach (KeyValuePair<Guid, TrackedSession> entry in _trackedSessions)
+        {
+            TrackedSession tracked = entry.Value;
+            if (tracked.RemoteIp is { } remoteIp && tracked.IsOpen && tracked.OwnsSource && filter.GetKey(remoteIp, exactOnly) == key)
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>Adds the filter keys of the open sessions, other than the given one, that completed the handshake.</summary>
+    public void CollectHandshakeCompletedSources(NodeFilter filter, Guid excludedSessionId, HashSet<NodeFilter.IpSubnetKey> sources)
+    {
+        foreach (KeyValuePair<Guid, TrackedSession> entry in _trackedSessions)
+        {
+            TrackedSession tracked = entry.Value;
+            if (entry.Key != excludedSessionId && tracked.IsOpen && tracked.HasCompletedHandshake && tracked.RemoteIp is { } remoteIp)
+                sources.Add(filter.GetKey(remoteIp, false));
+        }
     }
 
     /// <summary>Publishes a session whose connection is open, and marks it disconnected once the connection closes.</summary>
@@ -78,9 +104,9 @@ internal sealed class RlpxSessionTracker : ISessionActivityObserver
     /// <remarks>Sessions already disconnected during shutdown were removed by the activity observer.</remarks>
     public void DisconnectRemaining()
     {
-        foreach (KeyValuePair<Guid, Session> entry in _trackedSessions)
+        foreach (KeyValuePair<Guid, TrackedSession> entry in _trackedSessions)
         {
-            Session session = entry.Value;
+            Session session = entry.Value.Session;
             try
             {
                 session.MarkDisconnected(DisconnectReason.AppClosing, DisconnectType.Local, "shutdown");
@@ -117,7 +143,7 @@ internal sealed class RlpxSessionTracker : ISessionActivityObserver
         session.MarkDisconnected(DisconnectReason.ConnectionClosed, DisconnectType.Remote, "channel disconnected");
     }
 
-    void ISessionActivityObserver.OnSessionActivity(Session session) => _dialPolicy.OnSessionActivity(session.Node);
+    void ISessionActivityObserver.OnSessionActivity(Session session) => _dialPolicy.OnSessionActivity(session);
 
     void ISessionActivityObserver.OnSessionDisconnected(Session session, DisconnectEventArgs args)
     {
@@ -136,5 +162,12 @@ internal sealed class RlpxSessionTracker : ISessionActivityObserver
         {
             session.Dispose();
         }
+    }
+
+    private readonly record struct TrackedSession(Session Session, IPAddress? RemoteIp)
+    {
+        public bool HasCompletedHandshake => Session.State is SessionState.HandshakeComplete or SessionState.Initialized;
+        public bool OwnsSource => Session.Direction != ConnectionDirection.In || HasCompletedHandshake;
+        public bool IsOpen => !Session.IsClosing && !Session.IsChannelClosed;
     }
 }

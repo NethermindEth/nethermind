@@ -339,7 +339,7 @@ it; released images are only ever published as `nethermind/light-client`.
 
 Run the offline checks from the repository root. They need the .NET SDK selected
 by [global.json](../../../../global.json)
-(11.0.100 or a compatible later feature band), Docker Compose and a POSIX shell,
+(11.0.101 or a compatible later feature band), Docker Compose and a POSIX shell,
 and do not start containers or contact the chain:
 
 ```sh

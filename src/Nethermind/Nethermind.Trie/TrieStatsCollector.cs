@@ -19,6 +19,7 @@ namespace Nethermind.Trie
         private readonly ILogger _logger;
         private readonly VisitorProgressTracker _progressTracker;
         private readonly CancellationToken _cancellationToken;
+        private readonly bool _verifyCodeHashes;
 
         // Combine both `TreePathContextWithStorage` and `OldStyleTrieVisitContext`
         public struct Context : INodeContext<Context>
@@ -53,16 +54,44 @@ namespace Nethermind.Trie
         public bool ExpectAccounts { get; }
 
         public TrieStatsCollector(IKeyValueStore codeKeyValueStore, ILogManager logManager, CancellationToken cancellationToken = default, bool expectAccounts = true)
-            : this(codeKeyValueStore, logManager, "Trie Verification", cancellationToken, expectAccounts)
+            : this(codeKeyValueStore, logManager, "Trie Verification", cancellationToken, expectAccounts, verifyCodeHashes: false)
+        {
+        }
+
+        /// <summary>Creates a collector with optional validation that code content matches each account's code hash.</summary>
+        /// <param name="codeKeyValueStore">The store containing contract bytecode keyed by code hash.</param>
+        /// <param name="logManager">The log manager used for progress and validation diagnostics.</param>
+        /// <param name="cancellationToken">The token used to cancel trie visitation.</param>
+        /// <param name="expectAccounts">Whether state-trie leaves are expected to contain accounts.</param>
+        /// <param name="verifyCodeHashes">Whether loaded code must hash to the code hash declared by its account.</param>
+        public TrieStatsCollector(
+            IKeyValueStore codeKeyValueStore,
+            ILogManager logManager,
+            CancellationToken cancellationToken,
+            bool expectAccounts,
+            bool verifyCodeHashes)
+            : this(codeKeyValueStore, logManager, "Trie Verification", cancellationToken, expectAccounts, verifyCodeHashes)
         {
         }
 
         protected TrieStatsCollector(IKeyValueStore codeKeyValueStore, ILogManager logManager, string progressTrackerName, CancellationToken cancellationToken, bool expectAccounts)
+            : this(codeKeyValueStore, logManager, progressTrackerName, cancellationToken, expectAccounts, verifyCodeHashes: false)
+        {
+        }
+
+        private TrieStatsCollector(
+            IKeyValueStore codeKeyValueStore,
+            ILogManager logManager,
+            string progressTrackerName,
+            CancellationToken cancellationToken,
+            bool expectAccounts,
+            bool verifyCodeHashes)
         {
             _codeKeyValueStore = codeKeyValueStore ?? throw new ArgumentNullException(nameof(codeKeyValueStore));
             _logger = logManager.GetClassLogger<TrieStatsCollector>();
             ExpectAccounts = expectAccounts;
             _cancellationToken = cancellationToken;
+            _verifyCodeHashes = verifyCodeHashes;
             _progressTracker = new VisitorProgressTracker(progressTrackerName, logManager);
         }
 
@@ -151,14 +180,25 @@ namespace Nethermind.Trie
             if (!account.HasCode) return;
             ValueHash256 key = account.CodeHash;
             bool codeExist = _existingCodeHash.TryGet(key, out int codeLength);
+            bool codeHashMismatch = false;
             if (!codeExist)
             {
                 byte[]? code = _codeKeyValueStore[key.Bytes];
                 if (code is not null)
                 {
-                    codeExist = true;
-                    codeLength = code.Length;
-                    _existingCodeHash.Set(key, codeLength);
+                    if (_verifyCodeHashes)
+                    {
+                        ValueHash256 actualCodeHash = ValueKeccak.Compute(code);
+                        codeHashMismatch = actualCodeHash != key;
+                        if (codeHashMismatch && _logger.IsWarn) _logger.Warn($"Code hash mismatch. Expected: {key} Actual: {actualCodeHash}");
+                    }
+
+                    if (!codeHashMismatch)
+                    {
+                        codeExist = true;
+                        codeLength = code.Length;
+                        _existingCodeHash.Set(key, codeLength);
+                    }
                 }
             }
 
@@ -169,7 +209,7 @@ namespace Nethermind.Trie
             }
             else
             {
-                if (_logger.IsWarn) _logger.Warn($"Missing code. Hash: {account.CodeHash}");
+                if (!codeHashMismatch && _logger.IsWarn) _logger.Warn($"Missing code. Hash: {account.CodeHash}");
                 Interlocked.Increment(ref Stats._missingCode);
             }
 

@@ -40,7 +40,7 @@ public class JsonContextEquivalenceTests
         Queue<Type> pending = new(GetRoots(context));
         IJsonTypeInfoResolver resolver = context;
 
-        while (pending.TryDequeue(out Type type))
+        while (pending.TryDequeue(out Type? type))
         {
             if (!visited.Add(type) || resolver.GetTypeInfo(type, options) is not { } generated)
             {
@@ -82,7 +82,7 @@ public class JsonContextEquivalenceTests
         Check("Converter", CustomConverter(expected.Converter), CustomConverter(actual.Converter));
         Check("NumberHandling", expected.NumberHandling, actual.NumberHandling);
         Check("UnmappedMemberHandling", expected.UnmappedMemberHandling, actual.UnmappedMemberHandling);
-        Check("Polymorphism", Describe(expected.PolymorphismOptions), Describe(actual.PolymorphismOptions));
+        Check("Polymorphism", Describe(expected.PolymorphismOptions!), Describe(actual.PolymorphismOptions!));
 
         if (expected.Kind != JsonTypeInfoKind.Object || actual.Kind != JsonTypeInfoKind.Object)
         {
@@ -93,10 +93,10 @@ public class JsonContextEquivalenceTests
         CheckWritable(type, expected, actual, differences);
     }
 
-    private static Type CustomConverter(JsonConverter converter) =>
+    private static Type? CustomConverter(JsonConverter converter) =>
         converter.GetType().Namespace?.StartsWith("System.Text.Json", StringComparison.Ordinal) == true ? null : converter.GetType();
 
-    private static string Describe(JsonPolymorphismOptions options) =>
+    private static string? Describe(JsonPolymorphismOptions options) =>
         options is null
             ? null
             : $"{options.TypeDiscriminatorPropertyName}:{string.Join(",", options.DerivedTypes.Select(static d => $"{d.DerivedType}={d.TypeDiscriminator}"))}";

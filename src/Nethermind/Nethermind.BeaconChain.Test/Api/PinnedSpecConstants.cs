@@ -4,7 +4,7 @@
 namespace Nethermind.BeaconChain.Test.Api;
 
 /// <summary>
-/// Every name in a "Constants" table of the consensus-specs v1.7.0-beta.2 files for phase0 to gloas, with the value the
+/// Every name in a "Constants" table of the consensus-specs v1.7.1 files for phase0 to gloas, with the value the
 /// beacon-APIs <c>getSpec</c> serves for it: numbers in decimal, <c>Bytes1</c>, <c>DomainType</c> and hashes as lower-case
 /// <c>0x</c> hex, arrays comma-joined. Files: altair/{beacon-chain,bls,validator,light-client/sync-protocol}.md,
 /// bellatrix/{beacon-chain,optimistic-sync,p2p-interface}.md, capella/{beacon-chain,light-client/sync-protocol}.md,
@@ -66,8 +66,8 @@ internal static class PinnedSpecConstants
         ("PAYLOAD_BUILDER_VERSION", "0"),
         ("BUILDER_DEPOSIT_REQUEST_TYPE", "0x03"),
         ("BUILDER_EXIT_REQUEST_TYPE", "0x04"),
-        ("PAYLOAD_TIMELY_THRESHOLD", "256"),
-        ("DATA_AVAILABILITY_TIMELY_THRESHOLD", "256"),
+        ("PAYLOAD_TIMELY_THRESHOLD_DENOMINATOR", "2"),
+        ("DATA_AVAILABILITY_THRESHOLD_DENOMINATOR", "2"),
         ("PAYLOAD_STATUS_EMPTY", "0"),
         ("PAYLOAD_STATUS_FULL", "1"),
         ("PAYLOAD_STATUS_PENDING", "2"),
@@ -99,7 +99,6 @@ internal static class PinnedSpecConstants
         ("DOMAIN_AGGREGATE_AND_PROOF", "0x06000000"),
         ("DOMAIN_APPLICATION_MASK", "0x00000001"),
         ("DEPOSIT_CONTRACT_TREE_DEPTH", "32"),
-        ("COMMITTEE_WEIGHT_ESTIMATION_ADJUSTMENT_FACTOR", "5"),
         ("BASIS_POINTS", "10000"),
         ("NODE_ID_BITS", "256"),
         ("TARGET_AGGREGATORS_PER_COMMITTEE", "16"),

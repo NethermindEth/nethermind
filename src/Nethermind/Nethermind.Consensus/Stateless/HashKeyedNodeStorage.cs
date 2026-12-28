@@ -150,10 +150,8 @@ internal sealed class HashKeyedNodeStorage : INodeStorage, INodeStorage.IWriteBa
 
     /// <inheritdoc/>
     /// <remarks>
-    /// Null <paramref name="data"/> evicts the node. <see cref="NodeStorage"/>'s direct <c>Set</c> keeps
-    /// the hash-keyed entry and removes only the half-path one, but every stateless write arrives
-    /// through <see cref="INodeStorage.IWriteBatch"/>, whose <see cref="NodeStorage"/> form removes the
-    /// hash key as well.
+    /// Null <paramref name="data"/> evicts the hash-keyed entry here. Stateless execution only writes
+    /// node data. It never requests deletion, which would only remove the half-path key in <see cref="NodeStorage"/>.
     /// </remarks>
     public void Set(Hash256? address, in TreePath path, in ValueHash256 keccak, ReadOnlySpan<byte> data, WriteFlags writeFlags = WriteFlags.None)
     {

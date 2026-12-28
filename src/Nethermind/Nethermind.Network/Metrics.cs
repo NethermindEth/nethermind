@@ -43,6 +43,14 @@ namespace Nethermind.Network
         public static long P2PBytesSent;
 
         [CounterMetric]
+        [Description("Number of outgoing P2P messages dropped because the channel is inactive or not writable.")]
+        public static long P2PMessagesDropped;
+
+        [CounterMetric]
+        [Description("Number of unsolicited requests dropped at the per-peer background work limit.")]
+        public static long PeerBackgroundRequestsDropped;
+
+        [CounterMetric]
         [Description("_Deprecated._ Number of bytes received through P2P (TCP).")]
         public static long P2PBytesReceived;
 

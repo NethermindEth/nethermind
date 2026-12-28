@@ -30,7 +30,7 @@ public class ColumnGossipRouterCensorshipTests
         await using DeferredBlockColumnFetchTests.Fixture fixture = DeferredBlockColumnFetchTests.Fixture.Create();
         ulong censored = fixture.Sampled[0];
         ColumnGossipRouter router = checkedHeader ? RouterCheckingHeaders(fixture) : new(fixture.Chain.Spec, fixture.Clock, LimboLogs.Instance, fixture.SidecarPool);
-        router.Start(_ => Substitute.For<ITopic>(), [0, 0, 0, 0], fixture.Sampled);
+        router.Start(_ => Substitute.For<ITopic>(), default, fixture.Sampled);
         // The fixture anchor's genesis validators root is not the spec's, so its block signature is not one the router's domain accepts.
         BlsSignature signature = SignHeader(fixture.Chain.Columns[0].SignedBlockHeader!.Message!, fixture.Chain.Spec);
         DataColumnSidecar Gossiped(DataColumnSidecar sidecar)

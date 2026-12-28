@@ -3,8 +3,10 @@
 
 using System.Collections.Generic;
 using Nethermind.Core.Collections;
+using Nethermind.Core.Extensions;
 using Nethermind.Network.P2P.Subprotocols.Snap;
 using Nethermind.Network.P2P.Subprotocols.Snap.V1.Messages;
+using Nethermind.Serialization.FluentRlp;
 using NUnit.Framework;
 
 namespace Nethermind.Network.Test.P2P.Subprotocols.Snap.V1.Messages
@@ -47,5 +49,13 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Snap.V1.Messages
                 static message => message.Codes.Count,
                 codeCount,
                 shouldThrow);
+
+        [TestCase("c401c2c101", TestName = "Deserialize_rejects_a_list_as_bytecode")]
+        public void Deserialize_rejects_a_nested_list_entry(string hex)
+        {
+            ByteCodesMessageSerializer serializer = new();
+
+            Assert.That(() => serializer.Deserialize(Bytes.FromHexString(hex)), Throws.InstanceOf<RlpReaderException>());
+        }
     }
 }

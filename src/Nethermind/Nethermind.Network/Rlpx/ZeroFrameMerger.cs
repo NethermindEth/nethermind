@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using DotNetty.Buffers;
 using DotNetty.Codecs;
+using DotNetty.Common.Concurrency;
 using DotNetty.Common.Utilities;
 using DotNetty.Transport.Channels;
 using Nethermind.Logging;
@@ -18,9 +19,40 @@ namespace Nethermind.Network.Rlpx
 
         private NettyBufferPacket? _zeroPacket;
         private readonly FrameMerger _merger = new();
+        private readonly PacketReceiptTracker? _receipts;
+        private NettyBufferPacket? _issuedPacket;
+
+        internal ZeroFrameMerger(ILogManager logManager, PacketReceiptTracker receipts) : this(logManager) => _receipts = receipts;
+
+        /// <inheritdoc/>
+        public override void ChannelRead(IChannelHandlerContext context, object message)
+        {
+            try
+            {
+                base.ChannelRead(context, message);
+            }
+            catch (RejectedExecutionException)
+            {
+                _receipts?.Close();
+                _issuedPacket?.SafeRelease();
+                throw;
+            }
+            finally
+            {
+                _issuedPacket = null;
+            }
+        }
+
+        /// <inheritdoc/>
+        public override void ChannelInactive(IChannelHandlerContext context)
+        {
+            _receipts?.Close();
+            base.ChannelInactive(context);
+        }
 
         public override void HandlerRemoved(IChannelHandlerContext context)
         {
+            _receipts?.Close();
             base.HandlerRemoved(context);
             ReleaseInProgressPacket();
         }
@@ -60,7 +92,7 @@ namespace Nethermind.Network.Rlpx
                 case MergedFrameKind.SinglePacket:
                     input.SetIndex(contentIndex, contentIndex + frame.ContentLength);
                     // The message decoder releases its input after Decode; the packet owns the retained reference.
-                    output.Add(new NettyBufferPacket((IByteBuffer)input.Retain()) { PacketType = frame.PacketType });
+                    AddCompletedPacket(new NettyBufferPacket((IByteBuffer)input.Retain()) { PacketType = frame.PacketType }, output);
                     return;
                 case MergedFrameKind.FirstChunk:
                     _zeroPacket = new NettyBufferPacket(context.Allocator.Buffer(frame.ContentLength, frame.TotalContentLength))
@@ -76,9 +108,16 @@ namespace Nethermind.Network.Rlpx
 
             if (frame.IsComplete)
             {
-                output.Add(_zeroPacket);
+                AddCompletedPacket(_zeroPacket, output);
                 _zeroPacket = null;
             }
+        }
+
+        private void AddCompletedPacket(NettyBufferPacket packet, List<object> output)
+        {
+            _receipts?.Stamp(packet);
+            _issuedPacket = packet;
+            output.Add(packet);
         }
 
         private void ReleaseInProgressPacket()

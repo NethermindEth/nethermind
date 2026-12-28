@@ -36,9 +36,9 @@ namespace Nethermind.JsonRpc.Benchmark
 {
     public class EthModuleBenchmarks
     {
-        private EthRpcModule _ethModule;
-        private IContainer _container;
-        private HeadBlockSignal _headBlockSignal;
+        private EthRpcModule _ethModule = null!;
+        private IContainer _container = null!;
+        private HeadBlockSignal _headBlockSignal = null!;
 
         [GlobalSetup]
         public void GlobalSetup()
@@ -77,7 +77,6 @@ namespace Nethermind.JsonRpc.Benchmark
                 _container.Resolve<FilterStore>(),
                 _container.Resolve<FilterManager>(),
                 blockTree,
-                blockTree,
                 _container.Resolve<IReceiptFinder>(),
                 _container.Resolve<IStateReader>(),
                 NullTxPool.Instance,
@@ -99,7 +98,7 @@ namespace Nethermind.JsonRpc.Benchmark
                     Substitute.For<ISyncPointers>(),
                     Substitute.For<IHistoryConfig>(),
                     Substitute.For<IHistoryPruner>()),
-                new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance),
+                new BlockForRpcFactory(blockTree, NullBlockTimestampMsProvider.Instance),
                 NullBlockTimestampMsProvider.Instance);
         }
 

@@ -19,6 +19,8 @@ public interface ISnapshotManager : IDisposable
     }
     Snapshot? GetSnapshotByGapNumber(ulong gapNumber);
     Snapshot? GetSnapshotByBlockNumber(ulong blockNumber, IXdcReleaseSpec spec);
+    /// <summary>Checks for a stored snapshot without trying to recover it from state.</summary>
+    bool HasSnapshot(Hash256 headerHash);
     Snapshot CreateInitialSnapshot(ulong number, Hash256 hash, Address[] genesisMasterNodes);
     void StoreSnapshot(Snapshot snapshot);
 }

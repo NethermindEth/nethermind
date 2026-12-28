@@ -12,7 +12,7 @@ internal class SyncInfoDecoder : RlpDecoder<SyncInfo>
     private readonly QuorumCertificateDecoder _quorumCertificateDecoder = new();
     private readonly TimeoutCertificateDecoder _timeoutCertificateDecoder = new();
 
-    protected override SyncInfo DecodeInternal(ref RlpReader decoderContext, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+    protected override SyncInfo? DecodeInternal(ref RlpReader decoderContext, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
     {
         if (decoderContext.TryReadEmptySequence())
         {
@@ -21,15 +21,15 @@ internal class SyncInfoDecoder : RlpDecoder<SyncInfo>
 
         RlpReader fields = decoderContext.EnterSequence(out int itemLength);
 
-        QuorumCertificate highestQuorumCert = _quorumCertificateDecoder.Decode(ref fields, rlpBehaviors);
-        TimeoutCertificate highestTimeoutCert = _timeoutCertificateDecoder.Decode(ref fields, rlpBehaviors);
+        QuorumCertificate? highestQuorumCert = _quorumCertificateDecoder.Decode(ref fields, rlpBehaviors);
+        TimeoutCertificate? highestTimeoutCert = _timeoutCertificateDecoder.Decode(ref fields, rlpBehaviors);
 
         decoderContext.ExitSequence(in fields, itemLength, rlpBehaviors);
 
         return new SyncInfo(highestQuorumCert, highestTimeoutCert);
     }
 
-    public override void Encode(ref RlpWriter writer, SyncInfo item, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+    public override void Encode(ref RlpWriter writer, SyncInfo? item, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
     {
         if (item is null)
         {
@@ -43,9 +43,9 @@ internal class SyncInfoDecoder : RlpDecoder<SyncInfo>
         writer.EndSequence(sequence);
     }
 
-    public override int GetLength(SyncInfo item, RlpBehaviors rlpBehaviors = RlpBehaviors.None) => Rlp.LengthOfSequence(GetContentLength(item, rlpBehaviors));
+    public override int GetLength(SyncInfo? item, RlpBehaviors rlpBehaviors = RlpBehaviors.None) => Rlp.LengthOfSequence(GetContentLength(item, rlpBehaviors));
 
-    public int GetContentLength(SyncInfo item, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+    public int GetContentLength(SyncInfo? item, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
     {
         if (item is null)
             return 0;

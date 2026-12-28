@@ -83,7 +83,7 @@ public class TestSyncPeerPool(int peerCount = 1) : ISyncPeerPool
     {
     }
 
-    public void ReportBreachOfProtocol(PeerInfo peerInfo, DisconnectReason disconnectReason, string details)
+    public void ReportBreachOfProtocol(PeerInfo? peerInfo, DisconnectReason disconnectReason, string details)
     {
     }
 

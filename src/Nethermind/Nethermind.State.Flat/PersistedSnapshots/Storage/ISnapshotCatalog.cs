@@ -18,6 +18,13 @@ public interface ISnapshotCatalog
     /// <summary>Remove every row by its raw key, without decoding it. Returns the number of rows removed.</summary>
     int Clear();
 
+    /// <summary>Make every change so far survive a power loss; throws when that fails.</summary>
+    /// <remarks>
+    /// Must be called after a row is removed or replaced and before the space of its snapshot is reclaimed: a row that
+    /// comes back after a power loss would otherwise point at zeroed or reused bytes.
+    /// </remarks>
+    void Sync();
+
     /// <summary>Stream all catalog entries (unordered); eagerly version-checks and seeds metadata.</summary>
     IEnumerable<CatalogEntry> Load();
 }

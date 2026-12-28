@@ -244,6 +244,44 @@ public class FlatOverridableWorldScopeTests
     }
 
     [Test]
+    public void ReadingScope_PinsTheNodeBufferOnlyOnceItWrites()
+    {
+        using TestContext ctx = new();
+        FlatOverridableWorldScope overridableScope = ctx.OverridableScope;
+        Account account = TestItem.GenerateRandomAccount();
+
+        Hash256 root;
+        using (IWorldStateScopeProvider.IScope scope = overridableScope.WorldState.BeginScope(null))
+        {
+            using (IWorldStateScopeProvider.IWorldStateWriteBatch writeBatch = scope.StartWriteBatch(1))
+            {
+                writeBatch.Set(TestItem.AddressA, account);
+            }
+            scope.Commit(1);
+            root = scope.RootHash;
+        }
+
+        int pinsWithoutScope = ctx.GlobalNodeRecordBuffer.OutstandingPins;
+        using IWorldStateScopeProvider.IScope readingScope = overridableScope.WorldState.BeginScope(Build.A.BlockHeader.WithNumber(1).WithStateRoot(root).TestObject);
+        Account? read = readingScope.Get(TestItem.AddressA);
+        int pinsWhileReading = ctx.GlobalNodeRecordBuffer.OutstandingPins;
+        Hash256 rootWhileReading = readingScope.RootHash;
+        using (IWorldStateScopeProvider.IWorldStateWriteBatch writeBatch = readingScope.StartWriteBatch(1))
+        {
+            writeBatch.Set(TestItem.AddressB, account);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(read!.Balance, Is.EqualTo(account.Balance));
+            Assert.That(pinsWhileReading, Is.EqualTo(pinsWithoutScope));
+            Assert.That(rootWhileReading, Is.EqualTo(root));
+            Assert.That(ctx.GlobalNodeRecordBuffer.OutstandingPins, Is.GreaterThan(pinsWithoutScope));
+            Assert.That(readingScope.RootHash, Is.Not.EqualTo(root));
+        }
+    }
+
+    [Test]
     public void MultipleCommits_CreateChainedSnapshots_AllReadable()
     {
         using TestContext ctx = new();

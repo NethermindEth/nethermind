@@ -10,6 +10,7 @@ using Nethermind.Blockchain.Find;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.State;
 
 namespace Nethermind.Consensus.Tracing;
@@ -18,6 +19,17 @@ namespace Nethermind.Consensus.Tracing;
 public interface IGethTraceCallBatch : IDisposable
 {
     GethLikeTxTrace? Trace(Transaction tx, CancellationToken token, Utf8JsonWriter? writer = null, PipeWriter? pipeWriter = null);
+}
+
+/// <summary>A call batch that can also charge a buffered call's trace data to budgets of its own.</summary>
+/// <remarks>Callers trace each call on its own, with its own budgets, through a batch that does not implement this.</remarks>
+internal interface IBudgetedGethTraceCallBatch : IGethTraceCallBatch
+{
+    /// <summary>Traces a buffered call that charges its trace data to its own budgets.</summary>
+    /// <param name="nativeTraceDataBudget">Replaces the native tracer data budget of the batch options when not null.</param>
+    /// <param name="javaScriptResultBudget">Replaces the JavaScript result budget of the batch options when not null.</param>
+    /// <remarks>Per-call budgets, usually children of the shared ones, let the caller give back what the call charged.</remarks>
+    GethLikeTxTrace? Trace(Transaction tx, TraceDataBudget? nativeTraceDataBudget, TraceDataBudget? javaScriptResultBudget, CancellationToken token);
 }
 
 public interface IGethStyleTracer

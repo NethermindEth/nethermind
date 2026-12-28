@@ -16,6 +16,16 @@ public interface IRlpxConnection
     bool IsWritable { get; }
 
     /// <summary>
+    /// Gets how many times the connection has become writable again after too much was waiting to be sent.
+    /// </summary>
+    /// <remarks>
+    /// The count changes when a connection drains between two reads of <see cref="IsWritable"/>, which tells a slow
+    /// connection apart from one that does not drain at all. The default never changes, so a connection that does not
+    /// count is judged by <see cref="IsWritable"/> alone.
+    /// </remarks>
+    long WritableTransitions => 0;
+
+    /// <summary>
     /// Compresses the messages sent and decompresses the messages received from now on with Snappy.
     /// </summary>
     void EnableSnappy();

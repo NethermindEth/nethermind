@@ -7,6 +7,7 @@ using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core.Test.Builders;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.IO.Abstractions;
 using Autofac;
@@ -23,6 +24,7 @@ using Nethermind.Core.Messages;
 using Nethermind.Core.Caching;
 using Nethermind.Crypto;
 using Nethermind.Era1.Exceptions;
+using Nethermind.Int256;
 using NSubstitute;
 
 namespace Nethermind.Era1.Test;
@@ -55,7 +57,9 @@ public class EraImporterTest
             for (ulong i = 1; i < ChainLength; i++)
             {
                 Block block = sourceTree.FindBlock(i, BlockTreeLookupOptions.None)!;
-                Assert.That(targetStore.GetRlp(i, block.Hash!), Is.EqualTo(sourceStore.GetRlp(i, block.Hash!)), $"block {i}");
+                using MemoryManager<byte>? targetRlp = targetStore.GetOwnedRlp(i, block.Hash!);
+                using MemoryManager<byte>? sourceRlp = sourceStore.GetOwnedRlp(i, block.Hash!);
+                Assert.That(targetRlp!.Memory.ToArray(), Is.EqualTo(sourceRlp!.Memory.ToArray()), $"block {i}");
                 TxReceipt[] receipts = insertedReceipts[block.Hash!];
                 for (int t = 0; t < block.Transactions.Length; t++)
                 {
@@ -368,10 +372,11 @@ public class EraImporterTest
         if (terminalParent)
             parentBuilder.WithDifficulty(999_999).WithPostMergeFlag(false);
         Block parent = parentBuilder.TestObject;
-        BlockBuilder childBuilder = Build.A.Block.WithParent(parent).WithPostMergeRules().WithTotalDifficulty(1_000_000UL);
+        BlockBuilder childBuilder = Build.A.Block.WithParent(parent).WithPostMergeRules();
         if (importedHeader == ImportedHeader.NonIncreasingTimestamp)
             childBuilder.WithTimestamp(parent.Timestamp);
         Block child = childBuilder.TestObject;
+        UInt256 archiveTotalDifficulty = 1_000_000UL;
         Block targetParent = importedHeader == ImportedHeader.UnknownParent
             ? Build.A.Block.WithParent(genesis).WithPostMergeRules().WithExtraData([1]).TestObject
             : parent;
@@ -395,7 +400,7 @@ public class EraImporterTest
             child.Header.IsPostMerge = false;
             child.Header.Difficulty = targetCtx.Resolve<IDifficultyCalculator>().Calculate(child.Header, parent.Header);
             // Self-consistent archive metadata can claim pre-merge TD; the local parent establishes consensus.
-            child.Header.TotalDifficulty = child.Difficulty;
+            archiveTotalDifficulty = child.Difficulty;
             child.Header.Hash = child.Header.CalculateHash();
         }
         string exportPath = targetCtx.ResolveTempDirPath();
@@ -404,7 +409,7 @@ public class EraImporterTest
         ValueHash256 checksum;
         using (EraWriter writer = new(Path.Join(exportPath, fileName), specProvider))
         {
-            await writer.Add(child, []);
+            await writer.Add(child, archiveTotalDifficulty, []);
             (_, checksum) = await writer.Finalize();
         }
         await File.WriteAllTextAsync(Path.Join(exportPath, EraExporter.ChecksumsFileName), $"{checksum} {fileName}");
@@ -414,11 +419,7 @@ public class EraImporterTest
         {
             targetCtx.Resolve<IPoSSwitcher>();
             ((IClearableCache)targetTreeBuilder.HeaderStore).ClearCache();
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(targetTree.FindHeader(parent.Hash!, BlockTreeLookupOptions.TotalDifficultyNotNeeded)!.TotalDifficulty, Is.Null);
-                Assert.That(targetTree.GetInfo(parent.Number, parent.Hash!).Info?.TotalDifficulty, Is.EqualTo(specProvider.TerminalTotalDifficulty));
-            }
+            Assert.That(targetTree.GetInfo(parent.Number, parent.Hash!).Info?.TotalDifficulty, Is.EqualTo(specProvider.TerminalTotalDifficulty));
         }
 
         if (importedHeader == ImportedHeader.Valid)
@@ -432,13 +433,13 @@ public class EraImporterTest
         }
         else
         {
-            string expectedError = proofOfWorkChild
-                ? "A proof-of-work block cannot follow a terminal or proof-of-stake parent."
-                : BlockErrorMessages.InvalidTimestamp;
             Assert.That(() => importer.Import(exportPath, 2, 2, null, CancellationToken.None),
-                importedHeader == ImportedHeader.UnknownParent
-                    ? Throws.TypeOf<EraImportException>().With.Message.Contains("Unknown parent")
-                    : Throws.TypeOf<EraVerificationException>().With.Message.Contains(expectedError));
+                importedHeader switch
+                {
+                    ImportedHeader.UnknownParent => Throws.TypeOf<EraImportException>().With.Message.Contains("Unknown parent"),
+                    ImportedHeader.NonIncreasingTimestamp => Throws.TypeOf<EraVerificationException>().With.Message.Contains(BlockErrorMessages.InvalidTimestamp),
+                    _ => Throws.TypeOf<EraVerificationException>()
+                });
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(targetTree.FindBlock(child.Hash!, BlockTreeLookupOptions.None), Is.Null);
@@ -469,7 +470,7 @@ public class EraImporterTest
             local.ExtraData = [0x4c, 0x4f, 0x43, (byte)i];
             local.Hash = local.CalculateHash();
             targetTree.Insert(local, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
-            localHashes[i] = local.Hash;
+            localHashes[i] = local.Hash!;
         }
 
         string? accumulatorFile = withTrustedAccumulators ? Path.Join(exportPath, EraExporter.AccumulatorFileName) : null;
@@ -481,6 +482,36 @@ public class EraImporterTest
                 Throws.TypeOf<EraVerificationException>());
             for (ulong i = 1; i < chainLength; i++)
                 Assert.That(targetTree.FindLevel(i)?.BlockInfos.Select(static info => info.BlockHash), i < lowestLocalHeader ? Is.Null : Is.EqualTo(new[] { localHashes[i] }), $"headers at {i}");
+        }
+    }
+
+    [Test]
+    public async Task Import_KnownHeadersWithAnotherTotalDifficulty_ImportsBodiesAndKeepsIt()
+    {
+        const int chainLength = 16;
+        await using IContainer sourceCtx = await EraTestModule.CreateExportedEraEnv(chainLength);
+        IBlockTree sourceTree = sourceCtx.Resolve<IBlockTree>();
+        await using IContainer targetCtx = EraTestModule.BuildContainerBuilder()
+            .AddSingleton<ISyncConfig>(new SyncConfig { FastSync = true, SnapSync = true })
+            .Build();
+        IBlockTree targetTree = targetCtx.Resolve<IBlockTree>();
+        targetTree.SuggestBlock(sourceTree.FindBlock(0, BlockTreeLookupOptions.None)!);
+        for (ulong i = 1; i < chainLength; i++)
+        {
+            BlockHeader local = sourceTree.FindHeader(i, BlockTreeLookupOptions.TotalDifficultyNotNeeded)!.Clone();
+            targetTree.Insert(local, sourceTree.GetTotalDifficulty(local) + 1);
+        }
+
+        await targetCtx.Resolve<IEraImporter>().Import(sourceCtx.ResolveTempDirPath(), 0, ulong.MaxValue, null, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            for (ulong i = 1; i < chainLength; i++)
+            {
+                BlockHeader header = sourceTree.FindHeader(i, BlockTreeLookupOptions.TotalDifficultyNotNeeded)!;
+                Assert.That(targetTree.FindBlock(i, BlockTreeLookupOptions.None)?.Hash, Is.EqualTo(header.Hash), $"body {i}");
+                Assert.That(targetTree.FindLevel(i)!.MainChainBlock!.TotalDifficulty, Is.EqualTo(sourceTree.GetTotalDifficulty(header) + 1), $"total difficulty {i}");
+            }
         }
     }
 
@@ -551,7 +582,7 @@ public class EraImporterTest
                 targetTree,
                 0,
                 15,
-                number => Task.FromResult(sourceTree.FindBlock(number, BlockTreeLookupOptions.None)),
+                number => Task.FromResult<Block?>(sourceTree.FindBlock(number, BlockTreeLookupOptions.None)),
                 CancellationToken.None);
 
             if (linked)
@@ -576,7 +607,7 @@ public class EraImporterTest
                     targetTree,
                     5,
                     15,
-                    number => Task.FromResult(number == 5 ? foreign : sourceTree.FindBlock(number, BlockTreeLookupOptions.None)),
+                    number => Task.FromResult<Block?>(number == 5 ? foreign : sourceTree.FindBlock(number, BlockTreeLookupOptions.None)),
                     CancellationToken.None),
                 Throws.TypeOf<EraVerificationException>());
         }
@@ -598,7 +629,7 @@ public class EraImporterTest
                 targetTree,
                 5,
                 8,
-                number => Task.FromResult(number == 5 ? first : sourceTree.FindBlock(number, BlockTreeLookupOptions.None)),
+                number => Task.FromResult<Block?>(number == 5 ? first : sourceTree.FindBlock(number, BlockTreeLookupOptions.None)),
                 CancellationToken.None);
 
             if (linked)

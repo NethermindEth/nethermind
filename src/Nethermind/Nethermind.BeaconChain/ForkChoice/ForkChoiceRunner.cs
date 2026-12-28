@@ -3,6 +3,7 @@
 
 using System.Buffers.Binary;
 using System.Collections;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.DataAvailability;
@@ -341,8 +342,7 @@ public sealed class ForkChoiceRunner
         if (_fastConfirmationSlot == CurrentSlot)
             return;
 
-        ulong deadline = slotMilliseconds * (CurrentSlot / _spec.SlotsPerEpoch >= _spec.GloasForkEpoch
-            ? GloasTiming.AttestationDueBpsGloas : GloasTiming.AttestationDueBps) / 10_000;
+        ulong deadline = _spec.GetSlotComponentMilliseconds(_spec.GetFork(CurrentSlot).AttestationDueBps);
         if ((actualTimeMilliseconds - genesisMilliseconds) % slotMilliseconds >= deadline)
         {
             FastConfirmation.Reset();
@@ -660,6 +660,9 @@ public sealed class ForkChoiceRunner
             return;
         Hash256 parentRoot = block.ParentRoot!;
         ValidateOnBlock(block.Slot, parentRoot);
+        // specs/gloas/fork-choice.md on_block (EIP-8560): assert len(block.body.attester_slashings) == 0.
+        if (block.Body!.AttesterSlashings is { Length: > 0 } && _spec.AttesterSlashingsDisabledAt(block.Slot))
+            throw new ForkChoiceException($"Block at slot {block.Slot} contains attester slashings, which EIP-8560 disables");
         // specs/gloas/fork-choice.md on_block: if is_parent_node_full, assert is_payload_verified(parent_root).
         if (IsParentNodeFull(block) && !IsPayloadVerified(parentRoot))
             throw new ForkChoiceException($"Block at slot {block.Slot} builds on the full payload of {parentRoot}, which is not verified");
@@ -872,8 +875,8 @@ public sealed class ForkChoiceRunner
         // (specs/phase0/fork-choice.md and specs/gloas/fork-choice.md record_block_timeliness).
         ulong slotDurationMs = _spec.SecondsPerSlot * 1000;
         ulong timeIntoSlotMs = (TimeMilliseconds - GenesisTime * 1000) % slotDurationMs;
-        ulong attestationDueMs = (_spec.IsGloasSlot(slot) ? GloasTiming.AttestationDueBpsGloas : GloasTiming.AttestationDueBps) * slotDurationMs / Presets.BasisPoints;
-        ulong ptcDueMs = GloasTiming.PayloadAttestationDueBps * slotDurationMs / Presets.BasisPoints;
+        ulong attestationDueMs = _spec.GetSlotComponentMilliseconds(_spec.GetFork(slot).AttestationDueBps);
+        ulong ptcDueMs = _spec.GetSlotComponentMilliseconds(GloasTiming.PayloadAttestationDueBps);
         bool isCurrentSlot = slot == _store.CurrentSlot;
         BlockTimeliness timeliness = new(isCurrentSlot && timeIntoSlotMs < attestationDueMs, isCurrentSlot && timeIntoSlotMs < ptcDueMs);
         bool isTimely = timeliness.Attestation;
@@ -1377,6 +1380,14 @@ public sealed class ForkChoiceRunner
     /// <exception cref="ForkChoiceException">The justified block has an invalid execution payload.</exception>
     public ForkChoiceNode GetHeadNode()
     {
+        long started = Stopwatch.GetTimestamp();
+        ForkChoiceNode node = FindHeadNode();
+        Metrics.ObserveMicros(Metrics.BeaconChainForkChoiceGetHeadMicros, started);
+        return node;
+    }
+
+    private ForkChoiceNode FindHeadNode()
+    {
         // specs/bellatrix/optimistic-sync.md: an INVALIDATED justified checkpoint leaves no valid head; a node MAY exit.
         if (_protoArray.GetBlockExecutionStatus(_store.JustifiedCheckpoint.Root) == ExecutionStatus.Invalid)
             throw new ForkChoiceException($"Justified block {_store.JustifiedCheckpoint.Root} has an invalid execution payload");
@@ -1815,7 +1826,7 @@ public sealed class ForkChoiceRunner
     {
         ulong slotDurationMs = _spec.SecondsPerSlot * 1000;
         ulong timeIntoSlotMs = (TimeMilliseconds - GenesisTime * 1000) % slotDurationMs;
-        return timeIntoSlotMs <= GloasTiming.ProposerReorgCutoffBps * slotDurationMs / Presets.BasisPoints;
+        return timeIntoSlotMs <= _spec.GetSlotComponentMilliseconds(GloasTiming.ProposerReorgCutoffBps);
     }
 
     /// <summary>Tests head weakness using boost-free attestation score plus unfiltered justified balances of equivocators. The supplied balances zero slashed validators, so they cannot supply the latter. Valid only immediately after GetHead.</summary>

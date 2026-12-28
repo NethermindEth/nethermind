@@ -61,6 +61,7 @@ public class ProtocolValidatorTests
         protocolValidator.ValidateOrDisconnect(Protocol.P2P, session, new P2PProtocolInitializedEventArgs(protocolHandler)
         {
             ClientId = clientId,
+            Capabilities = [],
             P2PVersion = 5
         });
         AssertDisconnect(session, shouldDisconnect, DisconnectReason.ClientFiltered);

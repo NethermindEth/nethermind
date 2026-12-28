@@ -847,4 +847,29 @@ public class TracedAccessWorldStateTests(bool parallel)
         }
     }
 
+    [Test]
+    public void Reverted_write_after_a_storage_clear_leaves_the_slot_cleared()
+    {
+        StorageCell cell = new(TestItem.AddressA, 1);
+        (TracedAccessWorldState tws, IDisposable scope) = CreateTracingState(ws =>
+        {
+            ws.CreateAccount(TestItem.AddressA, 0);
+            ws.Set(cell, (UInt256)0x16);
+        });
+        using (scope)
+        {
+            tws.ClearStorage(TestItem.AddressA);
+            Snapshot snapshot = tws.TakeSnapshot();
+            tws.Set(cell, (UInt256)7);
+            tws.Restore(snapshot);
+
+            tws.Get(cell, out UInt256 value);
+            AccountChangesAtIndex changes = tws.GetGeneratingBlockAccessList()!.GetAccountChanges(TestItem.AddressA)!;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(value, Is.EqualTo(UInt256.Zero));
+                Assert.That(changes.TryGetPreTxStorage(cell.Index, out _), Is.False, "A reverted write must not leave a write-back.");
+            }
+        }
+    }
 }

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Collections;
 using System.Globalization;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Http;
@@ -8,32 +9,24 @@ using Microsoft.AspNetCore.Mvc;
 using Nethermind.BeaconChain.Api.Common;
 using Nethermind.BeaconChain.Types;
 using Nethermind.BeaconChain.ValidatorApi;
+using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
+using Nethermind.BeaconChain.ValidatorApi.SyncCommitteeDuties;
 using Nethermind.Core.Crypto;
 
 namespace Nethermind.BeaconChain.Api.Endpoints;
 
 /// <summary>
-/// The validator-duty routes, each a thin handler over <see cref="IBeaconNodeValidatorApi"/>: it decodes the request, makes one call
-/// and encodes the result. <see cref="BeaconApiEndpoints"/> turns a <see cref="BeaconNodeApiException"/> into its status, and every
-/// other <c>/eth/v1/validator/*</c> route answers through it as not supported.
+/// The proposer and sync-committee duty routes, and what every validator-duty route shares. Each route is a thin handler over its duty's
+/// API: it decodes the request, makes one call and encodes the result. <see cref="BeaconApiEndpoints"/> turns a <see cref="BeaconNodeApiException"/>
+/// into its status, and every other <c>/eth/v1/validator/*</c> route answers through it as not supported.
 /// </summary>
-internal sealed class ValidatorEndpoints(IBeaconNodeValidatorApi validatorApi)
+internal sealed class ValidatorEndpoints(IProposerApi proposerApi, ISyncCommitteeApi syncCommitteeApi)
 {
-    [HttpPost("/eth/v1/validator/duties/attester/{epoch}"), Negotiated]
-    public async Task<IResult> AttesterDuties(string epoch, [FromBody] ulong[] indices, CancellationToken cancellationToken)
-    {
-        if (!TryParseUInt(epoch, out ulong parsedEpoch)) return Invalid($"Invalid epoch '{epoch}'.");
-        if (indices.Length == 0) return Invalid("At least one validator index is required.");
-        DutiesResult<AttesterDuty> duties = await validatorApi.GetAttesterDuties(parsedEpoch, indices, cancellationToken);
-        return ApiResults.Json(ToDto(duties, static duty => new AttesterDutyDto(duty.PublicKey.ToString(), duty.ValidatorIndex.ToString(), duty.CommitteeIndex.ToString(),
-            duty.CommitteeLength.ToString(), duty.CommitteesAtSlot.ToString(), duty.ValidatorCommitteeIndex.ToString(), duty.Slot.ToString())));
-    }
-
     [HttpGet("/eth/v2/validator/duties/proposer/{epoch}"), Negotiated]
     public async Task<IResult> ProposerDuties(string epoch, CancellationToken cancellationToken)
     {
         if (!TryParseUInt(epoch, out ulong parsedEpoch)) return Invalid($"Invalid epoch '{epoch}'.");
-        DutiesResult<ProposerDuty> duties = await validatorApi.GetProposerDuties(parsedEpoch, cancellationToken);
+        DutiesResult<ProposerDuty> duties = await proposerApi.GetProposerDuties(parsedEpoch, cancellationToken);
         return ApiResults.Json(ToDto(duties, static duty => new ProposerDutyDto(duty.PublicKey.ToString(), duty.ValidatorIndex.ToString(), duty.Slot.ToString())));
     }
 
@@ -42,63 +35,94 @@ internal sealed class ValidatorEndpoints(IBeaconNodeValidatorApi validatorApi)
     {
         if (!TryParseUInt(epoch, out ulong parsedEpoch)) return Invalid($"Invalid epoch '{epoch}'.");
         if (indices.Length == 0) return Invalid("At least one validator index is required.");
-        DutiesResult<SyncDuty> duties = await validatorApi.GetSyncDuties(parsedEpoch, indices, cancellationToken);
+        DutiesResult<SyncDuty> duties = await syncCommitteeApi.GetSyncDuties(parsedEpoch, indices, cancellationToken);
         return ApiResults.Json(ToDto(duties, static duty => new SyncDutyDto(duty.PublicKey.ToString(), duty.ValidatorIndex.ToString(), ToStrings(duty.ValidatorSyncCommitteeIndices))));
     }
 
-    [HttpGet("/eth/v1/validator/attestation_data"), Negotiated(Ssz = true)]
-    public async Task<IResult> AttestationData([FromQuery(Name = "slot")] string? slot, [FromQuery(Name = "committee_index")] string? committeeIndex, CancellationToken cancellationToken)
+    [HttpPost("/eth/v1/validator/sync_committee_subscriptions"), Negotiated]
+    public async Task<IResult> SubscribeToSyncCommittees([FromBody] SyncCommitteeSubscriptionDto[] items, CancellationToken cancellationToken)
     {
-        ulong parsedCommitteeIndex = 0;
-        if (!TryParseUInt(slot, out ulong parsedSlot) || (committeeIndex is not null && !TryParseUInt(committeeIndex, out parsedCommitteeIndex)))
-        {
-            return Invalid($"Invalid slot '{slot}' or committee index '{committeeIndex}'.");
-        }
-
-        AttestationData data = await validatorApi.ProduceAttestationData(parsedSlot, parsedCommitteeIndex, cancellationToken);
-        return ApiResults.SszOrJson(
-            ssz: () => ApiResults.Ssz(Types.AttestationData.Encode(data)),
-            json: () => ApiResults.Data(ToDto(data)));
+        if (ConvertItems<SyncCommitteeSubscriptionDto, SyncCommitteeSubscription>(items, "Subscription", FromDto, out SyncCommitteeSubscription[] subscriptions) is { } malformed) return malformed;
+        await syncCommitteeApi.SubscribeToSyncCommittees(subscriptions, cancellationToken);
+        return Results.Ok();
     }
 
-    /// <summary>beacon-APIs <c>submitPoolAttestationsV2</c>: from Electra the body is a list of <c>SingleAttestation</c>.</summary>
-    [HttpPost("/eth/v2/beacon/pool/attestations"), Negotiated]
-    public async Task<IResult> SubmitAttestations([FromHeader(Name = ResponseEnvelope.ConsensusVersionHeader)] string? consensusVersion,
-        [FromBody] SingleAttestationDto[] items, CancellationToken cancellationToken)
+    [HttpPost("/eth/v1/beacon/pool/sync_committees"), Negotiated]
+    public Task<IResult> SubmitSyncCommitteeMessages([FromBody] SyncCommitteeMessageDto[] items, CancellationToken cancellationToken) =>
+        SubmitWellFormed(items, "Sync committee message", FromDto, syncCommitteeApi.SubmitSyncCommitteeMessages, "Some sync committee messages were not published.", cancellationToken);
+
+    [HttpGet("/eth/v1/validator/sync_committee_contribution"), Negotiated]
+    public async Task<IResult> ProduceContribution([FromQuery(Name = "slot")] string? slot, [FromQuery(Name = "subcommittee_index")] string? subcommitteeIndex,
+        [FromQuery(Name = "beacon_block_root")] string? root, CancellationToken cancellationToken)
     {
-        if (consensusVersion is not ("electra" or "fulu" or "gloas"))
+        if (!TryParseUInt(slot, out ulong parsedSlot) || !TryParseUInt(subcommitteeIndex, out ulong parsedSubcommitteeIndex) || root is null || !HexConvert.TryParseHash(root, out Hash256? parsedRoot))
         {
-            return Invalid($"The {ResponseEnvelope.ConsensusVersionHeader} header must name electra or a later fork.");
+            return Invalid($"Invalid slot '{slot}', subcommittee index '{subcommitteeIndex}' or beacon block root '{root}'.");
         }
 
-        if (items.Length > BeaconNodeValidatorApi.MaxAttestationsPerRequest)
-            return Invalid($"At most {BeaconNodeValidatorApi.MaxAttestationsPerRequest} attestations may be submitted per request.");
+        SyncCommitteeContribution contribution = await syncCommitteeApi.ProduceSyncCommitteeContribution(parsedSlot, parsedSubcommitteeIndex, parsedRoot!, cancellationToken);
+        return ApiResults.Data(ToDto(contribution));
+    }
 
-        List<SingleAttestation> attestations = [with(items.Length)];
-        List<int> originalIndices = [with(items.Length)];
-        List<FailureDto> failures = [];
+    [HttpPost("/eth/v1/validator/contribution_and_proofs"), Negotiated]
+    public Task<IResult> SubmitContributionAndProofs([FromBody] SignedContributionAndProofDto[] items, CancellationToken cancellationToken) =>
+        SubmitWellFormed(items, "Contribution", FromDto, syncCommitteeApi.SubmitContributionAndProofs, "Some contributions were not published.", cancellationToken);
+
+    [HttpGet("/eth/v1/validator/{**path}")]
+    [HttpPost("/eth/v1/validator/{**path}")]
+    public static Task NotServed(HttpContext c) => Task.FromException(
+        new BeaconNodeApiException(BeaconNodeApiError.NotSupported, $"{c.Request.Method} {c.Request.Path} is not served by this node yet."));
+
+    /// <summary>Whether the <c>Eth-Consensus-Version</c> header names a fork whose bodies use the Electra containers.</summary>
+    /// <returns>The error response when it does not.</returns>
+    internal static IResult? RequireElectraBody(string? consensusVersion) => consensusVersion is "electra" or "fulu" or "gloas"
+        ? null
+        : Invalid($"The {ResponseEnvelope.ConsensusVersionHeader} header must name electra or a later fork.");
+
+    /// <summary>Converts each item of a JSON array.</summary>
+    /// <returns>The error response naming the first item <paramref name="fromDto"/> refuses.</returns>
+    public static IResult? ConvertItems<TDto, TItem>(TDto[] dtos, string itemName, Func<TDto?, TItem?> fromDto, out TItem[] items) where TItem : class
+    {
+        items = new TItem[dtos.Length];
         for (int i = 0; i < items.Length; i++)
         {
-            if (FromDto(items[i]) is { } attestation)
+            if (fromDto(dtos[i]) is not { } item) return Invalid($"{itemName} {i} is malformed.");
+            items[i] = item;
+        }
+
+        return null;
+    }
+
+    /// <summary>Submits the items of a JSON array that convert, so one malformed item does not hold back the others.</summary>
+    /// <returns>An empty 200 when nothing was malformed or refused, or a 400 naming each such item by its index in <paramref name="dtos"/>.</returns>
+    internal static async Task<IResult> SubmitWellFormed<TDto, TItem>(TDto[] dtos, string itemName, Func<TDto?, TItem?> fromDto,
+        Func<IReadOnlyList<TItem>, CancellationToken, ValueTask<IReadOnlyList<SubmissionFailure>>> submit, string message, CancellationToken cancellationToken) where TItem : class
+    {
+        List<TItem> items = [with(dtos.Length)];
+        List<int> originalIndices = [with(dtos.Length)];
+        List<FailureDto> failures = [];
+        for (int i = 0; i < dtos.Length; i++)
+        {
+            if (fromDto(dtos[i]) is { } item)
             {
-                attestations.Add(attestation);
+                items.Add(item);
                 originalIndices.Add(i);
             }
             else
             {
-                failures.Add(new FailureDto(i, $"Attestation {i} is malformed."));
+                failures.Add(new FailureDto(i, $"{itemName} {i} is malformed."));
             }
         }
 
-        if (attestations.Count > 0)
+        if (items.Count > 0)
         {
-            IReadOnlyList<SubmissionFailure> submissionFailures = await validatorApi.SubmitAttestations(attestations, cancellationToken);
-            foreach (SubmissionFailure failure in submissionFailures)
+            foreach (SubmissionFailure failure in await submit(items, cancellationToken))
                 failures.Add(new FailureDto(originalIndices[failure.Index], failure.Message));
         }
+
         if (failures.Count == 0) return Results.Ok();
         failures.Sort(static (left, right) => left.Index.CompareTo(right.Index));
-        IResult body = ApiResults.Json(new IndexedErrorDto(StatusCodes.Status400BadRequest, "Some attestations were not published.", [.. failures]));
+        IResult body = ApiResults.Json(new IndexedErrorDto(StatusCodes.Status400BadRequest, message, [.. failures]));
         return ApiResults.Write(c =>
         {
             c.Response.StatusCode = StatusCodes.Status400BadRequest;
@@ -106,12 +130,7 @@ internal sealed class ValidatorEndpoints(IBeaconNodeValidatorApi validatorApi)
         });
     }
 
-    [HttpGet("/eth/v1/validator/{**path}")]
-    [HttpPost("/eth/v1/validator/{**path}")]
-    public static Task NotServed(HttpContext c) => Task.FromException(
-        new BeaconNodeApiException(BeaconNodeApiError.NotSupported, $"{c.Request.Method} {c.Request.Path} is not served by this node yet."));
-
-    private static DutiesDto<TDto> ToDto<TDuty, TDto>(DutiesResult<TDuty> duties, Func<TDuty, TDto> toDto)
+    internal static DutiesDto<TDto> ToDto<TDuty, TDto>(DutiesResult<TDuty> duties, Func<TDuty, TDto> toDto)
     {
         TDto[] data = new TDto[duties.Duties.Count];
         for (int i = 0; i < data.Length; i++) data[i] = toDto(duties.Duties[i]);
@@ -125,22 +144,16 @@ internal sealed class ValidatorEndpoints(IBeaconNodeValidatorApi validatorApi)
         return strings;
     }
 
-    private static IResult Invalid(string message) => ApiResults.Error(StatusCodes.Status400BadRequest, message);
+    internal static IResult Invalid(string message) => ApiResults.Error(StatusCodes.Status400BadRequest, message);
 
-    private static bool TryParseUInt(string? value, out ulong result) => ulong.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out result);
+    internal static bool TryParseUInt(string? value, out ulong result) => ulong.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out result);
 
-    private static AttestationDataDto ToDto(AttestationData data) =>
+    internal static AttestationDataDto ToDto(AttestationData data) =>
         new(data.Slot.ToString(), data.Index.ToString(), data.BeaconBlockRoot!.ToString(), ToDto(data.Source!), ToDto(data.Target!));
 
     private static CheckpointDto ToDto(Checkpoint checkpoint) => new(checkpoint.Epoch.ToString(), checkpoint.Root!.ToString());
 
-    private static SingleAttestation? FromDto(SingleAttestationDto? dto) =>
-        dto is not null && TryParseUInt(dto.CommitteeIndex, out ulong committeeIndex) && TryParseUInt(dto.AttesterIndex, out ulong attesterIndex)
-            && FromDto(dto.Data) is { } data && HexConvert.TryParseSignature(dto.Signature, out BlsSignature signature)
-            ? new SingleAttestation { CommitteeIndex = committeeIndex, AttesterIndex = attesterIndex, Data = data, Signature = signature }
-            : null;
-
-    private static AttestationData? FromDto(AttestationDataDto? dto) =>
+    internal static AttestationData? FromDto(AttestationDataDto? dto) =>
         dto is not null && TryParseUInt(dto.Slot, out ulong slot) && TryParseUInt(dto.Index, out ulong index) && HexConvert.TryParseHash(dto.BeaconBlockRoot, out Hash256? root)
             && FromDto(dto.Source) is { } source && FromDto(dto.Target) is { } target
             ? new AttestationData { Slot = slot, Index = index, BeaconBlockRoot = root, Source = source, Target = target }
@@ -151,19 +164,50 @@ internal sealed class ValidatorEndpoints(IBeaconNodeValidatorApi validatorApi)
             ? new Checkpoint { Epoch = epoch, Root = root }
             : null;
 
-    private sealed record DutiesDto<TDuty>(
+    private static SyncCommitteeSubscription? FromDto(SyncCommitteeSubscriptionDto? dto)
+    {
+        if (dto?.SyncCommitteeIndices is null || !TryParseUInt(dto.ValidatorIndex, out ulong validatorIndex) || !TryParseUInt(dto.UntilEpoch, out ulong untilEpoch)) return null;
+        ulong[] positions = new ulong[dto.SyncCommitteeIndices.Length];
+        for (int i = 0; i < positions.Length; i++)
+        {
+            if (!TryParseUInt(dto.SyncCommitteeIndices[i], out positions[i])) return null;
+        }
+
+        return new SyncCommitteeSubscription(validatorIndex, positions, untilEpoch);
+    }
+
+    private static SyncCommitteeMessage? FromDto(SyncCommitteeMessageDto? dto) =>
+        dto is not null && TryParseUInt(dto.Slot, out ulong slot) && HexConvert.TryParseHash(dto.BeaconBlockRoot, out Hash256? root)
+            && TryParseUInt(dto.ValidatorIndex, out ulong validatorIndex) && HexConvert.TryParseSignature(dto.Signature, out BlsSignature signature)
+            ? new SyncCommitteeMessage { Slot = slot, BeaconBlockRoot = root, ValidatorIndex = validatorIndex, Signature = signature }
+            : null;
+
+    private static SignedContributionAndProof? FromDto(SignedContributionAndProofDto? dto) =>
+        dto?.Message is { } message && TryParseUInt(message.AggregatorIndex, out ulong aggregatorIndex) && FromDto(message.Contribution) is { } contribution
+            && HexConvert.TryParseSignature(message.SelectionProof, out BlsSignature selectionProof) && HexConvert.TryParseSignature(dto.Signature, out BlsSignature signature)
+            ? new SignedContributionAndProof
+            {
+                Message = new ContributionAndProof { AggregatorIndex = aggregatorIndex, Contribution = contribution, SelectionProof = selectionProof },
+                Signature = signature,
+            }
+            : null;
+
+    private static SyncCommitteeContribution? FromDto(SyncCommitteeContributionDto? dto) =>
+        dto is not null && TryParseUInt(dto.Slot, out ulong slot) && HexConvert.TryParseHash(dto.BeaconBlockRoot, out Hash256? root)
+            && TryParseUInt(dto.SubcommitteeIndex, out ulong subcommitteeIndex)
+            && HexConvert.TryParseBitVector(dto.AggregationBits, SyncCommitteeContribution.SubcommitteeSize, out BitArray? aggregationBits)
+            && HexConvert.TryParseSignature(dto.Signature, out BlsSignature signature)
+            ? new SyncCommitteeContribution { Slot = slot, BeaconBlockRoot = root, SubcommitteeIndex = subcommitteeIndex, AggregationBits = aggregationBits, Signature = signature }
+            : null;
+
+    private static SyncCommitteeContributionDto ToDto(SyncCommitteeContribution contribution) =>
+        new(contribution.Slot.ToString(), contribution.BeaconBlockRoot!.ToString(), contribution.SubcommitteeIndex.ToString(),
+            HexConvert.BitVectorToHex(contribution.AggregationBits!), contribution.Signature.ToString());
+
+    internal sealed record DutiesDto<TDuty>(
         [property: JsonPropertyName("dependent_root"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DependentRoot,
         [property: JsonPropertyName("execution_optimistic")] bool ExecutionOptimistic,
         [property: JsonPropertyName("data")] TDuty[] Data);
-
-    private sealed record AttesterDutyDto(
-        [property: JsonPropertyName("pubkey")] string PublicKey,
-        [property: JsonPropertyName("validator_index")] string ValidatorIndex,
-        [property: JsonPropertyName("committee_index")] string CommitteeIndex,
-        [property: JsonPropertyName("committee_length")] string CommitteeLength,
-        [property: JsonPropertyName("committees_at_slot")] string CommitteesAtSlot,
-        [property: JsonPropertyName("validator_committee_index")] string ValidatorCommitteeIndex,
-        [property: JsonPropertyName("slot")] string Slot);
 
     private sealed record ProposerDutyDto(
         [property: JsonPropertyName("pubkey")] string PublicKey,
@@ -182,10 +226,31 @@ internal sealed class ValidatorEndpoints(IBeaconNodeValidatorApi validatorApi)
         [property: JsonPropertyName("source")] CheckpointDto Source,
         [property: JsonPropertyName("target")] CheckpointDto Target);
 
-    internal sealed record SingleAttestationDto(
-        [property: JsonPropertyName("committee_index")] string CommitteeIndex,
-        [property: JsonPropertyName("attester_index")] string AttesterIndex,
-        [property: JsonPropertyName("data")] AttestationDataDto Data,
+    internal sealed record SyncCommitteeSubscriptionDto(
+        [property: JsonPropertyName("validator_index")] string ValidatorIndex,
+        [property: JsonPropertyName("sync_committee_indices")] string[] SyncCommitteeIndices,
+        [property: JsonPropertyName("until_epoch")] string UntilEpoch);
+
+    internal sealed record SyncCommitteeMessageDto(
+        [property: JsonPropertyName("slot")] string Slot,
+        [property: JsonPropertyName("beacon_block_root")] string BeaconBlockRoot,
+        [property: JsonPropertyName("validator_index")] string ValidatorIndex,
+        [property: JsonPropertyName("signature")] string Signature);
+
+    internal sealed record SyncCommitteeContributionDto(
+        [property: JsonPropertyName("slot")] string Slot,
+        [property: JsonPropertyName("beacon_block_root")] string BeaconBlockRoot,
+        [property: JsonPropertyName("subcommittee_index")] string SubcommitteeIndex,
+        [property: JsonPropertyName("aggregation_bits")] string AggregationBits,
+        [property: JsonPropertyName("signature")] string Signature);
+
+    internal sealed record ContributionAndProofDto(
+        [property: JsonPropertyName("aggregator_index")] string AggregatorIndex,
+        [property: JsonPropertyName("selection_proof")] string SelectionProof,
+        [property: JsonPropertyName("contribution")] SyncCommitteeContributionDto Contribution);
+
+    internal sealed record SignedContributionAndProofDto(
+        [property: JsonPropertyName("message")] ContributionAndProofDto Message,
         [property: JsonPropertyName("signature")] string Signature);
 
     private sealed record FailureDto(
