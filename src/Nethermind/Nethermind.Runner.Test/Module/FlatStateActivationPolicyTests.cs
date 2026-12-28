@@ -47,7 +47,8 @@ public class FlatStateActivationPolicyTests
         SnapSync = 256,
         MigrateFromPruningTrieState = 512,
         Migrating = 1024,
-        TreeSyncAllowed = 2048
+        TreeSyncAllowed = 2048,
+        FlatHasGenesis = 4096
     }
 
     public enum RepairOutcome
@@ -175,20 +176,13 @@ public class FlatStateActivationPolicyTests
     }
 
     // ImportFlatDb skips when patricia holds no state, so the import flag alone must not exempt a fresh node.
-    [TestCase(false, Description = "Fresh node")]
-    [TestCase(true, Description = "Import flag set, but patricia is empty")]
-    public void Fresh_flat_with_fast_sync_and_no_snap_is_refused(bool importFromPruning)
+    [TestCase(Flags.None, Description = "Fresh node")]
+    [TestCase(Flags.ImportFromPruningTrieState, Description = "Import flag set, but patricia is empty")]
+    [TestCase(Flags.FlatHasGenesis, Description = "Restart before the state sync")]
+    public void Fresh_flat_with_fast_sync_and_no_snap_is_refused(Flags flags)
     {
-        InvalidConfigurationException ex = Assert.Throws<InvalidConfigurationException>(() => CreatePolicy(
-            enabled: true,
-            importFromPruning: importFromPruning,
-            flatHasData: false,
-            patriciaHasData: false,
-            layout: FlatLayout.Flat,
-            availableMemoryBytes: 32.GiB,
-            logManager: LimboLogs.Instance,
-            fastSync: true,
-            snapSync: false))!;
+        InvalidConfigurationException ex = Assert.Throws<InvalidConfigurationException>(
+            () => CreateSetup(flags | Flags.Enabled | Flags.FastSync, FlatLayout.Flat, 32.GiB, LimboLogs.Instance))!;
 
         Assert.That(ex.Message, Does.Contain("SnapSync").And.Contain("FlatDb.Enabled"));
     }
@@ -217,6 +211,7 @@ public class FlatStateActivationPolicyTests
     }
 
     [TestCase(Flags.None, Description = "Fresh node")]
+    [TestCase(Flags.FlatHasGenesis, Description = "Restart before the state sync")]
     [TestCase(Flags.ImportFromPruningTrieState, Description = "Import flag set, but patricia is empty")]
     [TestCase(Flags.WipedForSync | Flags.PatriciaHasData, Description = "Resync in progress, with nodes staged on the trie store")]
     [TestCase(Flags.Repaired | Flags.FlatHasData, Description = "Repaired flat")]
@@ -231,7 +226,7 @@ public class FlatStateActivationPolicyTests
     [Test]
     public void Xdc_tree_sync_refuses_unsupported_layouts_before_the_wipe(
         [Values(FlatLayout.PreimageFlat, FlatLayout.PreimageFlatV1, FlatLayout.FlatInTrie)] FlatLayout layout,
-        [Values(Flags.None, Flags.WipedForSync, Flags.Repaired | Flags.FlatHasData)] Flags flags)
+        [Values(Flags.None, Flags.FlatHasGenesis, Flags.WipedForSync, Flags.Repaired | Flags.FlatHasData)] Flags flags)
     {
         SpyFlatColumnsDb flatDb = new() { WasRepairedOnOpen = flags.HasFlag(Flags.Repaired) };
 
@@ -402,8 +397,8 @@ public class FlatStateActivationPolicyTests
         flatDbConfig.OnRepair.Returns(onRepair);
 
         flatDb ??= new() { WasRepairedOnOpen = flags.HasFlag(Flags.Repaired) };
-        if (flags.HasFlag(Flags.FlatHasData))
-            new RocksDbPersistence(flatDb, LimboLogs.Instance, NullTrieNodeLog.Instance).CreateWriteBatch(StateId.PreGenesis, new StateId(1, Keccak.Zero), WriteFlags.None).Dispose();
+        if ((flags & (Flags.FlatHasData | Flags.FlatHasGenesis)) != 0)
+            new RocksDbPersistence(flatDb, LimboLogs.Instance, NullTrieNodeLog.Instance).CreateWriteBatch(StateId.PreGenesis, new StateId(flags.HasFlag(Flags.FlatHasData) ? 1UL : 0UL, Keccak.Zero), WriteFlags.None).Dispose();
         if (flags.HasFlag(Flags.WipedForSync))
             MarkWipedForSync(flatDb);
         if (flags.HasFlag(Flags.FlatDataKeys))

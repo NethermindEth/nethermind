@@ -84,7 +84,8 @@ public sealed class FlatStateActivationPolicy(
         // its slot encoding from the pre-wipe DB, which a repair that dropped the metadata would resolve as raw.
         IColumnsDb<FlatDbColumns> db = flatDb.Value;
         IDb metadata = db.GetColumnDb(FlatDbColumns.Metadata);
-        bool flatHasData = BasePersistence.ReadCurrentState(metadata) != StateId.PreGenesis;
+        StateId flatState = BasePersistence.ReadCurrentState(metadata);
+        bool flatHasData = flatState != StateId.PreGenesis;
         // A DB wiped for a resync holds no state pointer until the sync completes; it is still the active backend.
         bool wipedForSync = BasePersistence.ReadWipedForSync(metadata);
 
@@ -180,8 +181,9 @@ public sealed class FlatStateActivationPolicy(
         {
             string? conflict = flatTreeSyncSupport.ConfigConflict;
 
-            // TreeSync holes only form during state sync. An already-synced flat node can keep serving.
-            if (existingFlat)
+            // TreeSync holes only form during state sync. An already-synced flat node can keep serving. One that holds
+            // only genesis, as while it still syncs headers, has its state sync ahead.
+            if (existingFlat && flatState.BlockNumber != 0)
             {
                 if (logger.IsWarn)
                     logger.Warn(conflict is null
