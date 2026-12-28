@@ -4,6 +4,7 @@
 using System;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.Tracing;
@@ -51,6 +52,33 @@ public partial struct EvmPooledMemory
     /// <param name="length">The length, which the caller must keep at most <see cref="uint.MaxValue"/> as well.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal ref byte GetActiveInitializedRange(ulong offset, ulong length) => ref GetActiveInitialized(offset, length);
+
+    /// <summary>Charges the memory setup and any folded instructions, setting Solidity's free memory pointer to 0x80.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryInitializeFreeMemoryPointer(ref ulong gas, ulong additionalGas)
+    {
+        const int End = 3 * WordSize;
+        if (Size != 0 || _initializedSize is > 0 and < End ||
+            _memory is not null || _inlineMemoryManager is not { BackingArray: null } manager)
+            return false;
+
+        Debug.Assert(End <= InlineCapacity);
+        ref byte start = ref manager.GetReference();
+        ulong cost = 3 * GasCostOf.VeryLow + ExpansionCost(0, 3) + additionalGas;
+        if (gas < cost) return false;
+
+        gas -= cost;
+        if (_initializedSize == 0)
+        {
+            Unsafe.InitBlockUnaligned(ref start, 0, End - WordSize);
+            _initializedSize = End;
+        }
+
+        Unsafe.InitBlockUnaligned(ref Unsafe.Add(ref start, End - WordSize), 0, WordSize);
+        Unsafe.Add(ref start, End - 1) = 0x80;
+        Size = End;
+        return true;
+    }
 
     private static byte[] RentLarge(int minLength, out ulong initializedSize)
     {

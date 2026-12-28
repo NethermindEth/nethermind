@@ -153,11 +153,40 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where TTracingInst : struct, IFlag
         where TCancelable : struct, IFlag
     {
-        if ((nuint)programCounter >= (nuint)stack.CodeLength)
+        nint pc = programCounter;
+        if ((nuint)pc >= (nuint)stack.CodeLength)
             return EvmExceptionType.None;
 
         Debug.Assert(Unsafe.AreSame(ref stack.Code, ref MemoryMarshal.GetReference(VmState.Env.CodeInfo.ExecutionCodeSpan)),
             "Dispatch must run over CodeInfo's own bytes, which carry the padding it may read into.");
+
+        ref EvmPooledMemory memory = ref VmState.Memory;
+        ref byte code = ref stack.Code;
+        nint opCodeCount = 0;
+
+        // PUSH1 0x80, PUSH1 0x40, MSTORE. The STOP padding makes the lookahead safe even for a truncated prefix.
+        if (typeof(TTracingInst) == typeof(OffFlag) && CarriesExecutionGas<TTracingInst>()
+            && Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref code, pc)) == 0x4060_8060
+            && Unsafe.Add(ref code, pc + 4) == (byte)Instruction.MSTORE
+            && stack.Head < EvmStack.MaxStackSize - 2)
+        {
+            // PUSH1 4, CALLDATASIZE, LT, PUSH2 d, JUMPI also peaks at two words. An untaken jump ignores d.
+            const ulong LengthCheckCost = 3 * GasCostOf.VeryLow + GasCostOf.Base + GasCostOf.JumpI;
+            const ulong IgnoreDestination = 0xff00_00ff_ffff_ffff;
+            ulong next = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref code, pc + 5));
+            bool skipLengthCheck = ((next & IgnoreDestination) == 0x5700_0061_1036_0460) & (stack.InputDataLength >= 4);
+            ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
+            if (memory.TryInitializeFreeMemoryPointer(ref gasLeft, skipLengthCheck ? LengthCheckCost : 0))
+            {
+                pc += 5;
+                opCodeCount = 3;
+                if (skipLengthCheck)
+                {
+                    pc += 8;
+                    opCodeCount += 5;
+                }
+            }
+        }
 
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers = _opcodeHandlers;
         Debug.Assert(handlers.Length == OpcodeTableSize,
@@ -176,12 +205,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     Gas = ref Unsafe.AsRef(in gas),
                     OpcodeHandlers = opcodeHandlers,
                     Vm = this,
-                    Memory = ref VmState.Memory,
+                    Memory = ref memory,
                 };
 
-                byte opcode = Unsafe.Add(ref stack.Code, programCounter);
+                byte opcode = Unsafe.Add(ref code, pc);
                 EvmExceptionType ordinaryExceptionType = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)(nint)opcodeHandlers[opcode])(
-                    ref stack, HandlerGas<TTracingInst>(ref gas), ref state, programCounter, 0);
+                    ref stack, HandlerGas<TTracingInst>(ref gas), ref state, pc, opCodeCount);
                 OpCodeCount += (int)state.OpCodeCount;
                 programCounter = state.FinalProgramCounter;
                 // The padding STOP is not an opcode of the code, so running off the end counts as under checked dispatch.
@@ -196,7 +225,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 Gas = ref Unsafe.AsRef(in gas),
                 OpcodeHandlers = opcodeHandlers,
                 Vm = this,
-                Memory = ref VmState.Memory,
+                Memory = ref memory,
                 // At or below zero once a runner ran a whole interval: the first taken jump then polls.
                 CancellationPollAt = CancellationPollInterval - opCodesSincePoll,
             };
@@ -204,8 +233,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             // The caller polled before entering the loop (RunFrameCode), and a runner that handed the frame back
             // carried its opcodes since then into the poll budget, so a frame polls the same number of times, at the
             // same opcodes, whether a runner ran part of it or not.
-            nint pc = programCounter;
-            nint opCodeCount = 0;
             EvmExceptionType exceptionType;
             while (true)
             {
