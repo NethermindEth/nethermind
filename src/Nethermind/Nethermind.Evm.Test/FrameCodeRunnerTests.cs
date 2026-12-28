@@ -251,6 +251,9 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
     [TestCase("608060405234801561001057600080fd5b50", 0, 41UL, EvmExceptionType.OutOfGas, 10)]
     [TestCase("608060405234801561001057600080fd5b50", 0, 42UL, EvmExceptionType.None, 10)]
     [TestCase("608060405234801561000d57615b50", 0, 42UL, EvmExceptionType.InvalidJumpDestination, 8)]
+    [TestCase("608060405234801561001057600080fd5b506004361061ffff57", 4, 62UL, EvmExceptionType.OutOfGas, 15)]
+    [TestCase("608060405234801561001057600080fd5b506004361061ffff57", 4, 63UL, EvmExceptionType.None, 15)]
+    [TestCase("608060405234801561001057600080fd5b506004361061ffff57", 3, 63UL, EvmExceptionType.InvalidJumpDestination, 15)]
     public void Initial_memory_setup_preserves_gas_and_opcode_count(
         string program, int inputLength, ulong gas, EvmExceptionType expected, int opCodes)
     {
