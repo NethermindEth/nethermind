@@ -36,7 +36,8 @@ public sealed class ReceiptMessageDecoder69(bool skipStateAndStatus = false) : R
         }
 
         ReadOnlySpan<byte> firstItem = ctx.DecodeByteArraySpan();
-        if (firstItem.Length == 1 && (firstItem[0] == 0 || firstItem[0] == 1))
+        if (firstItem.Length is >= 1 and <= 4 && firstItem[0] == 0) ThrowNonCanonicalStatusOrGas();
+        if (firstItem.Length == 1 && firstItem[0] == 1)
         {
             txReceipt.StatusCode = firstItem[0];
             txReceipt.GasUsedTotal = ctx.DecodeULong();
@@ -68,6 +69,10 @@ public sealed class ReceiptMessageDecoder69(bool skipStateAndStatus = false) : R
         [DoesNotReturn, StackTraceHidden]
         static void ThrowUnexpectedPostStateLength(int length)
             => throw new RlpReaderException($"Unexpected post-transaction state length {length}; expected 0 or {Hash256.Size} bytes");
+
+        [DoesNotReturn, StackTraceHidden]
+        static void ThrowNonCanonicalStatusOrGas()
+            => throw new RlpReaderException("Non-canonical receipt status or gas used: leading zero byte");
 
         [DoesNotReturn, StackTraceHidden]
         static void ThrowUnexpectedReceiptField()

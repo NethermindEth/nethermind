@@ -268,6 +268,25 @@ public class TimeoutCertificateManagerTests
         }
     }
 
+    [TestCase(5UL, 0UL, false, 1, TestName = "A re-signed timeout is not relayed")]
+    [TestCase(6UL, 0UL, false, 1, TestName = "A re-signed timeout for the next round is not relayed")]
+    [TestCase(5UL, 450UL, false, 2, TestName = "A timeout for another gap is relayed")]
+    [TestCase(5UL, 0UL, true, 2, TestName = "The node's own timeout is always sent")]
+    [TestCase(16UL, 0UL, false, 0, TestName = "A timeout for a far-ahead round is not relayed")]
+    public async Task HandleTimeoutVote_SecondTimeoutOfASigner_IsRelayedOnlyWhenNeeded(ulong round, ulong secondGap, bool isMine, int expectedRelays)
+    {
+        XdcConsensusContext ctx = new() { CurrentRound = 5 };
+        (XdcProtocolHandler peer, ISession peerSession) = XdcTestPeer.Create();
+        using XdcProtocolHandler _ = peer;
+        TimeoutCertificateManager tcManager = BuildTimeoutCertificateManager(ctx, SyncPeerPoolOf(peer));
+
+        await tcManager.HandleTimeoutVote(XdcTestHelper.BuildSignedTimeout(TestItem.PrivateKeyA, round, 0));
+        // Stands in for a second valid signature by the same key, which a random nonce would give.
+        await tcManager.HandleTimeoutVote(new Timeout(round, XdcTestHelper.BuildSignedTimeout(TestItem.PrivateKeyA, round + 1, 0).Signature, secondGap, isMine) { Signer = TestItem.AddressA });
+
+        peerSession.Received(expectedRelays).DeliverMessage(Arg.Any<TimeoutMsg>());
+    }
+
     [Test]
     public async Task HandleTimeoutVote_ThresholdReached_RetainsRecentTimeouts()
     {

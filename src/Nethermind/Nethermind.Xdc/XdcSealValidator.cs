@@ -109,7 +109,7 @@ internal class XdcSealValidator(
             error = "Invalid signer list on checkpoint block.";
             return false;
         }
-        if (!xdcHeader.ValidatorsAddress!.ListsAreEqual(masternodes))
+        if (!ValidatorsMatch(xdcHeader, masternodes))
         {
             error = "Validators does not match what's stored in snapshot minus its penalty.";
             return false;
@@ -122,6 +122,12 @@ internal class XdcSealValidator(
         error = null;
         return true;
     }
+
+    /// <summary>Whether the validators of an epoch switch header match <paramref name="masternodes"/>, in order from <c>TIPValidatorOrder</c>.</summary>
+    protected bool ValidatorsMatch(XdcBlockHeader xdcHeader, Address[] masternodes) =>
+        SpecProvider.GetXdcSpec(xdcHeader).IsTipValidatorOrderEnabled
+            ? xdcHeader.ValidatorsAddress!.Value.AsSpan().SequenceEqual(masternodes)
+            : xdcHeader.ValidatorsAddress!.ListsAreEqual(masternodes);
 
     protected virtual bool ValidateNonEpochFields(XdcBlockHeader xdcHeader, [NotNullWhen(false)] out string? error)
     {

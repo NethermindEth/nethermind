@@ -40,6 +40,7 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
     private readonly ISigner _signer;
     private readonly ILogger _logger;
     private readonly XdcPool<Timeout> _timeouts = new();
+    private readonly RelayFilter _relayFilter = new();
     private readonly ConcurrentDictionary<ulong, byte> _tcBuildStartedByRound = new();
 
     public TimeoutCertificateManager(
@@ -67,8 +68,10 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
 
     public Task HandleTimeoutVote(Timeout timeout)
     {
-        // XDPoSChain relays every verified timeout, including one for a round it then declines to pool.
-        BroadcastTimeout(timeout);
+        // As in XDPoSChain, relaying does not depend on pooling: a timeout for a nearby round is relayed but not pooled.
+        // A node whose head crosses an epoch boundary signs the round again for the new gap, so each gap counts apart.
+        if (timeout.IsMyVote || _relayFilter.TryAdmit(_consensusContext.CurrentRound, timeout.Round, timeout.Signer!, scope: timeout.GapNumber, timeout.Hash.ValueHash256))
+            BroadcastTimeout(timeout);
 
         if (timeout.Round != _consensusContext.CurrentRound)
         {

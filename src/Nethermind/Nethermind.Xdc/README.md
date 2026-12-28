@@ -386,6 +386,8 @@ Votes and timeouts are signed over the Keccak hash of their RLP encoding, and al
 
 Votes and timeouts are ignored entirely while the node is syncing (unless it is bootstrapping from genesis), and
 re-broadcast is deduplicated so a message is forwarded to a peer at most once.
+[`RelayFilter`](RelayFilter.cs) also forwards only one vote per signer and round, and one timeout per signer, round
+and gap number, for rounds within 10 of the current one.
 
 [`XdcP2PCapabilityResolver`](XdcP2PCapabilityResolver.cs) replaces the default resolver so the node advertises
 exactly `eth/100`, `eth/164` and `eth/165` — one per registered handler. A peer that shares no capability at all
@@ -591,6 +593,7 @@ on the block number *and* the consensus round.
 | `switchEpoch` | epoch | Epoch number corresponding to `switchBlock`, used to number V2 epochs |
 | `reward` | XDC | Per-epoch reward pool used before `TIPUpgradeReward` |
 | `foundationWalletAddr` | address | Receives 10% of every signer reward |
+| `newFoundationWalletAddr` | address | Replaces `foundationWalletAddr` from `TIPFoundationWallet`, which requires it |
 | `masternodeVotingContract` | address | Candidate list, stake and owner lookups |
 | `blockSignerContract` | address | Target of signing transactions |
 | `randomizeSMCBinary` | address | Randomize contract; fee-exempt |
@@ -617,6 +620,8 @@ on the block number *and* the consensus round.
 | `Gas2500xBlock` | Gas price floor and base fee raised to 2500× the default, 625 gwei |
 | `TIPProportionalReward` | Signers paid in proportion to the sign slots they signed; enables the per-role reward tiers |
 | `TIPBaseFeeBurn` | Base fee burned; the masternode owner receives only the tip |
+| `TIPFoundationWallet` | Foundation share of the epoch reward paid to `newFoundationWalletAddr`; not scheduled on any network |
+| `TIPValidatorOrder` | Epoch switch validators must be in the expected order, not only the same set; not scheduled on any network. On subnets, leave `TIPValidatorOrder` unset until all clients enforce validator order at the same height |
 
 Standard Ethereum forks use the usual `eip*Transition` parameters, set to the reference client's gates: the Berlin and
 Shanghai EIPs it ties to EIP-1559 activate at `eip1559Transition`, and Prague (EIP-2028, 2537, 2935, 7623, 7702) at
