@@ -164,7 +164,6 @@ public static partial class EvmInstructions
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void ShiftLeft(ulong v0, ulong v1, ulong v2, ulong v3, int shift, out UInt256 result)
     {
-        int bits = shift & 63;
         if ((shift & 128) != 0)
         {
             v3 = v1; v2 = v0; v1 = 0; v0 = 0;
@@ -174,13 +173,13 @@ public static partial class EvmInstructions
             v3 = v2; v2 = v1; v1 = v0; v0 = 0;
         }
 
-        if (bits != 0)
+        if ((shift & 63) != 0)
         {
-            int carry = -bits; // A 64-bit shift masks the count to six bits.
-            v3 = (v3 << bits) | (v2 >> carry);
-            v2 = (v2 << bits) | (v1 >> carry);
-            v1 = (v1 << bits) | (v0 >> carry);
-            v0 <<= bits;
+            int carry = -shift; // A 64-bit shift masks the count to six bits.
+            v3 = (v3 << shift) | (v2 >> carry);
+            v2 = (v2 << shift) | (v1 >> carry);
+            v1 = (v1 << shift) | (v0 >> carry);
+            v0 <<= shift;
         }
 
         result = new UInt256(v0, v1, v2, v3);
@@ -195,7 +194,6 @@ public static partial class EvmInstructions
     private static void ShiftRight(ulong v0, ulong v1, ulong v2, ulong v3, int shift, bool signed, out UInt256 result)
     {
         ulong fill = signed ? (ulong)((long)v3 >> 63) : 0;
-        int bits = shift & 63;
         if ((shift & 128) != 0)
         {
             v0 = v2; v1 = v3; v2 = fill; v3 = fill;
@@ -205,13 +203,13 @@ public static partial class EvmInstructions
             v0 = v1; v1 = v2; v2 = v3; v3 = fill;
         }
 
-        if (bits != 0)
+        if ((shift & 63) != 0)
         {
-            int carry = -bits; // A 64-bit shift masks the count to six bits.
-            v0 = (v0 >> bits) | (v1 << carry);
-            v1 = (v1 >> bits) | (v2 << carry);
-            v2 = (v2 >> bits) | (v3 << carry);
-            v3 = signed ? (ulong)((long)v3 >> bits) : v3 >> bits;
+            int carry = -shift; // A 64-bit shift masks the count to six bits.
+            v0 = (v0 >> shift) | (v1 << carry);
+            v1 = (v1 >> shift) | (v2 << carry);
+            v2 = (v2 >> shift) | (v3 << carry);
+            v3 = signed ? (ulong)((long)v3 >> shift) : v3 >> shift;
         }
 
         result = new UInt256(v0, v1, v2, v3);
