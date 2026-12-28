@@ -414,6 +414,22 @@ public class DebugModuleTests
     }
 
     [Test]
+    public async Task DebugGetRawHeader_WhenHeaderMissing_ReturnsPrunedHistoryErrorOnlyBelowServedFloor([Values] bool historyPruned)
+    {
+        _blockFinder.LowestServedBlock.Returns(historyPruned ? 2UL : 0UL);
+        _blockFinder.Head.Returns(Build.A.Block.WithNumber(5).TestObject);
+
+        using JsonRpcResponse response = await Request("debug_getRawHeader", "0x1");
+
+        Error error = RpcTest.AssertError(response);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error.Code, Is.EqualTo(historyPruned ? ErrorCodes.PrunedHistoryUnavailable : ErrorCodes.ResourceNotFound));
+            if (historyPruned) Assert.That(error.Message, Does.StartWith(ErrorMessages.PrunedHistoryUnavailable));
+        }
+    }
+
+    [Test]
     public void Debug_traceBlockByHash_missing_body_preserves_temporary_status(
         [Values] bool temporary, [Values] bool historyPruned)
     {
