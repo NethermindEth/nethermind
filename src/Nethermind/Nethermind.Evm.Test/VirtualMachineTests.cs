@@ -59,6 +59,7 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         // PUSH2 fuses with the following jump.
         new TestCaseData("61000556005b00", 21012UL, 4).SetName("Push2_Jump_taken"),
         new TestCaseData("60006100005700", 21016UL, 4).SetName("Push2_JumpI_not_taken_to_invalid_destination"),
+        new TestCaseData("608060405234801561000d57005b50", 21039UL, 9).SetName("Nonpayable_guard_falls_through_with_call_value"),
     ];
 
     // Untraced dispatch runs off the end into the zero padding that follows the code.
