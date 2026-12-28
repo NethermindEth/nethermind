@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics.Arm;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Extensions;
@@ -568,7 +569,11 @@ public partial struct EvmPooledMemory
     {
         Debug.Assert(offset <= uint.MaxValue);
         ulong end = offset + length;
-        if (end > Size || end > _initializedSize) return ref Unsafe.NullRef<byte>();
+        // Arm64 folds the two comparisons into CMP and CCMP with a single branch.
+        bool outside = ArmBase.Arm64.IsSupported
+            ? (end > Size) | (end > _initializedSize)
+            : end > Size || end > _initializedSize;
+        if (outside) return ref Unsafe.NullRef<byte>();
         return ref Unsafe.Add(ref GetBackingReference(), (nint)offset);
     }
 
