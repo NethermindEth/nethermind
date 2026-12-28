@@ -3,6 +3,7 @@
 
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
@@ -212,8 +213,8 @@ public static partial class EvmInstructions
     }
 
     /// <remarks>
-    /// Limbs lie in host order, most significant last. The scalar comparison stops at the first difference
-    /// from that end. In the vector masks, the highest differing bit outweighs all lower bits combined.
+    /// Limbs lie in host order, most significant last. The highest differing limb decides the result.
+    /// In the vector masks, its bit outweighs all lower bits combined.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool CompareWords<TOpMath>(ref ulong a, ref ulong b)
@@ -242,6 +243,24 @@ public static partial class EvmInstructions
                 gt = Vector256.GreaterThan(left, right).ExtractMostSignificantBits();
             }
             return lessThan ? lt > gt : gt > lt;
+        }
+
+        if (ArmBase.Arm64.IsSupported)
+        {
+            ulong x0 = a, y0 = b;
+            ulong x1 = Add(ref a, 1), y1 = Add(ref b, 1);
+            ulong x2 = Add(ref a, 2), y2 = Add(ref b, 2);
+            ulong bias = signed ? 1UL << 63 : 0;
+            ulong x3 = Add(ref a, 3) ^ bias, y3 = Add(ref b, 3) ^ bias;
+
+            // Select the highest differing limb. Keeping each side together lets the JIT use CSEL throughout.
+            ulong x = x1 == y1 ? x0 : x1;
+            x = x2 == y2 ? x : x2;
+            x = x3 == y3 ? x : x3;
+            ulong y = x1 == y1 ? y0 : y1;
+            y = x2 == y2 ? y : y2;
+            y = x3 == y3 ? y : y3;
+            return CompareLimb(x, y, lessThan);
         }
 
         // Limb layout: limb 3 is the most significant and the only one that carries the sign; the
