@@ -115,9 +115,10 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
             _deadline = _ownsDeadline ? new(_external, options.DeadlineClock) : options.DeadlineScope!.Current;
             if (engine is not null)
                 _ctsRegistration = (_deadline?.Token ?? _external).Register(static e => ((Engine)e!).Interrupt(), engine);
-            // The tracer expression and setup run user code, so the configured timeout already bounds them. A mux
-            // child with a malformed timeout arms nothing: the mux fails the request once every child has started.
-            if (!options.DeferTimeoutValidation && _deadline is { HasStarted: false })
+            // Ordinary traces bound setup with their execution timeout. Chain replay starts its shared deadline
+            // after setup, which still observes subscription cancellation and the worker startup guard.
+            if (!options.DeferTimeoutValidation && options.DeadlineScope?.DeferStartUntilSetupCompletes != true
+                && _deadline is { HasStarted: false })
             {
                 TimeSpan configuredTimeout = options.ParsedTimeout.Value ?? GethTraceDeadline.DefaultTimeout;
                 _deadline.Start(configuredTimeout > TimeSpan.Zero ? configuredTimeout : GethTraceDeadline.DefaultTimeout);

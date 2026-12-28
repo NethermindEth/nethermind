@@ -10,7 +10,9 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.Tracing;
 using Nethermind.Int256;
+using Nethermind.State;
 using Nethermind.State.OverridableEnv;
+using Nethermind.Trie;
 
 namespace Nethermind.JsonRpc.Modules.DebugModule;
 
@@ -23,7 +25,7 @@ internal sealed class TraceChainBlockExecutor(
         if (block.Transactions.Length == 0) return [];
         using Scope<GethStyleTracer.BlockProcessingComponents> scope = environment.BuildAndOverrideAtTarget(block.Header);
         BlockLogIndex logIndex = new();
-        GethTraceDeadlineScope cancellation = new() { External = token };
+        GethTraceDeadlineScope cancellation = new() { External = token, DeferStartUntilSetupCompletes = true };
         GethTraceOptions tracerOptions = effective with
         {
             DeadlineScope = cancellation,
@@ -34,7 +36,7 @@ internal sealed class TraceChainBlockExecutor(
         {
             inner = GethStyleTracer.CreateOptionsTracer(block.Header, tracerOptions, scope.Component.WorldState, specProvider, (_, _) => logIndex, token);
         }
-        catch (Exception exception) when (!token.IsCancellationRequested)
+        catch (Exception exception) when (!token.IsCancellationRequested && !IsReplayStateUnavailable(exception))
         {
             TraceChainTransaction?[] failed = new TraceChainTransaction?[block.Transactions.Length];
             failed[0] = new(block.Transactions[0].Hash!, null, exception.Message);
@@ -47,12 +49,28 @@ internal sealed class TraceChainBlockExecutor(
             scope.Component.BlockchainProcessor.Process(block, TraceProcessingOptions.ReadOnlyReplay,
                 TransactionTraceBoundary.WrapAt(tracer, block.Transactions[^1].Hash, block.Transactions.Length - 1), token);
         }
-        catch (Exception exception) when (!token.IsCancellationRequested && tracer.TransactionIndex >= 0)
+        catch (Exception exception) when (!token.IsCancellationRequested && tracer.TransactionIndex >= 0 && !IsReplayStateUnavailable(exception))
         {
             // Geth traceChain stops at the first failed transaction, preserving prior results and null tail entries.
             failure = tracer.TransactionTimedOut ? new TimeoutException("execution timeout") : exception;
         }
         return tracer.TakeResult(failure);
+    }
+
+    internal static bool IsReplayStateUnavailable(Exception? exception)
+    {
+        while (exception is not null)
+        {
+            if (exception is StateUnavailableException or MissingTrieNodeException) return true;
+            if (exception is AggregateException aggregate)
+            {
+                foreach (Exception cause in aggregate.InnerExceptions)
+                    if (IsReplayStateUnavailable(cause)) return true;
+                return false;
+            }
+            exception = exception.InnerException;
+        }
+        return false;
     }
 }
 

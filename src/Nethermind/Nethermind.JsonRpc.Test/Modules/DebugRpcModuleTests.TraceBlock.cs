@@ -23,6 +23,8 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Blocks;
+using Nethermind.Blockchain.Tracing;
+using Nethermind.Trie;
 using Nethermind.Consensus.Tracing;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
@@ -845,6 +847,31 @@ public partial class DebugRpcModuleTests
             using GethLikeJavaScriptTxTracer tracer = CreateDeadlineJavaScriptTracer(engine, chain, clock,
                 "{fault:function(){},setup:function(){advanceForTest();},result:function(){return {};}}", timeoutSeconds: 1);
         });
+    }
+
+    [Test]
+    public async Task TraceChain_JS_setup_does_not_arm_the_shared_deadline()
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
+        using Engine engine = new(Prague.Instance);
+        DeadlineExecution clock = new();
+        using GethTraceDeadline deadline = new(clock: clock);
+        GethTraceDeadlineScope scope = new() { Current = deadline, DeferStartUntilSetupCompletes = true };
+        Action advance = () =>
+        {
+            clock.Advance(0);
+            clock.Advance(0);
+        };
+        using (ScriptObject installer = (ScriptObject)engine.CreateTracer("{install:function(advance){globalThis.advanceForTest=advance;}}"))
+            installer.InvokeMethod("install", advance);
+
+        using GethLikeJavaScriptTxTracer tracer = CreateDeadlineJavaScriptTracer(engine, chain, clock,
+            "{fault:function(){},setup:function(){advanceForTest();},result:function(){return {};}}", scope: scope);
+        Assert.That(clock.Timers, Is.Empty);
+        deadline.Start(TimeSpan.FromSeconds(1));
+        clock.Advance(0);
+        clock.Advance(0);
+        Assert.Throws<GethTraceDeadlineException>(() => tracer.BuildResult().Dispose());
     }
 
     [Test]
@@ -4225,6 +4252,65 @@ public partial class DebugRpcModuleTests
         {
             response.Subscription.Abort();
         }
+    }
+
+    [TestCase("available")]
+    [TestCase("missing-node")]
+    [TestCase("wrapped-state")]
+    public async Task TraceChain_replay_releases_receipt_tracer_and_stops_when_state_is_missing(string state)
+    {
+        bool replaying = false;
+        BlockReceiptsTracer? receipts = null;
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .Build(builder => builder.AddDecorator<ITransactionProcessorAdapter>((_, inner) =>
+                new TraceChainStateProbe(inner, tracer =>
+                {
+                    if (!replaying || tracer is not BlockReceiptsTracer current || current.OtherTracer is not TransactionTraceBoundary) return;
+                    receipts = current;
+                    if (state == "missing-node") throw new MissingTrieNodeException("Missing replay node", null, TreePath.Empty, TestItem.KeccakA);
+                    if (state == "wrapped-state") throw new InvalidOperationException("Replay state unavailable", new StateNotRetainedException("State not retained"));
+                })));
+        ulong first = chain.BlockTree.Head!.Number;
+        ulong nonce = chain.WorldStateManager.GlobalStateReader.GetNonce(chain.BlockTree.Head.Header, TestItem.AddressB);
+        Block block = await chain.AddBlock(CreateDeadlineTransactions(nonce));
+        IDebugRpcModule module = chain.DebugRpcModule;
+        IJsonRpcDuplexClient client = Substitute.For<IJsonRpcDuplexClient>();
+        client.Id.Returns("tracechain-state-probe");
+        client.SendJsonRpcResult(Arg.Any<JsonRpcResult>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(0));
+        JsonRpcContext context = new(RpcEndpoint.Ws, client);
+        using PendingTraceChainResponse response = RpcTest.WithContext(context, () => (PendingTraceChainResponse)((IDebugSubscriptionRpcModule)module)
+            .debug_subscribe("traceChain", new BlockParameter(first), new BlockParameter(block.Number)));
+        RpcTest.ConfigureTraceChainRental(response.Subscription, module);
+        replaying = true;
+        try
+        {
+            response.TakeActivation().Activate();
+            await response.Subscription.Completion.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.That(receipts, Is.Not.Null);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(receipts!.IsTracingOnlyReceipts, Is.True);
+                Assert.That(receipts.OtherTracer, Is.SameAs(NullBlockTracer.Instance));
+                Assert.That(receipts.InnerTracer, Is.SameAs(NullTxTracer.Instance));
+            }
+            await client.Received(state == "available" ? 1 : 0).SendJsonRpcResult(Arg.Any<JsonRpcResult>(), Arg.Any<CancellationToken>());
+        }
+        finally
+        {
+            response.Subscription.Abort();
+        }
+    }
+
+    private sealed class TraceChainStateProbe(ITransactionProcessorAdapter inner, Action<ITxTracer> observe) : ITransactionProcessorAdapter
+    {
+        public TransactionResult Execute(Transaction transaction, ITxTracer tracer)
+        {
+            observe(tracer);
+            return inner.Execute(transaction, tracer);
+        }
+
+        public void SetBlockExecutionContext(in BlockExecutionContext context) => inner.SetBlockExecutionContext(context);
+        public void PrepareForInclusionCheck(Transaction transaction, ulong stateGasAvailable) => inner.PrepareForInclusionCheck(transaction, stateGasAvailable);
     }
 
     [Test]
