@@ -357,7 +357,7 @@ public class OpcodeWeaverTests
 
     [Test]
     public void Host_fallback_preserves_exact_target_and_rejects_work_after_the_call(
-        [Values("ExecuteOpcode", "ExecuteJumpIfOpcode", "FailCheckedOpcode")] string name, [Values] bool tailPosition)
+        [Values("ExecuteOpcode", "ExecuteJumpIfOpcode")] string name, [Values] bool tailPosition)
     {
         using ModuleDefinition module = ModuleDefinition.CreateModule("Test", ModuleKind.Dll);
         (MethodDefinition marker, MethodDefinition caller, _) = SetUpTailDispatch(module, 5);

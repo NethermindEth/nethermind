@@ -524,7 +524,26 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         // A failed check leaves through a tail call. Reporting it here would put a call into the
                         // handler, and RyuJIT then saves callee-saved registers on every path, including the one
                         // every checked opcode takes.
-                        return FailCheckedOpcode<TOpcode>(ref stack, gas, ref state, pc, opCodeCount);
+                        nint failure = (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&FailCheckedOpcode<TOpcode>;
+                        IL.EnsureLocal(in failure);
+
+                        IL.Emit.Ldarg(nameof(stack));
+                        IL.Emit.Ldarg(nameof(gas));
+                        IL.Emit.Ldarg(nameof(state));
+                        IL.Emit.Ldarg(nameof(pc));
+                        IL.Emit.Ldarg(nameof(opCodeCount));
+                        IL.Push(failure);
+                        IL.Emit.Tail();
+                        IL.Emit.Calli(new StandAloneMethodSig(
+                            CallingConventions.Standard,
+                            TypeRef.Type<EvmExceptionType>(),
+                            TypeRef.Type<EvmStack>().MakeByRefType(),
+                            TypeRef.Type<ulong>(),
+                            TypeRef.Type<DispatchState>().MakeByRefType(),
+                            TypeRef.Type<nint>(),
+                            TypeRef.Type<nint>()));
+                        IL.Emit.Ret();
+                        throw IL.Unreachable();
                     }
 
                 ChecksPassed:
