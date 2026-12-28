@@ -97,6 +97,11 @@ public sealed record MempoolTransaction(Transaction Transaction, ShardBlobNetwor
     public Address? PayerAddress { get; set; }
 
     /// <summary>
+    /// What the last accepted simulation of an EIP-8141 frame transaction relied on; <c>null</c> when it reported nothing.
+    /// </summary>
+    public FrameTxSimulationMetadata? SimulationMetadata { get; set; }
+
+    /// <summary>
     /// The maximum cost mempool admission priced this transaction at, released unchanged from
     /// <see cref="PayerAddress"/>'s exposure when the transaction leaves the pool. Recorded with no payer too,
     /// where it reserves nothing and only prices the sender's pending total.
