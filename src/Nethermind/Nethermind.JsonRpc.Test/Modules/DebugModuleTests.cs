@@ -2210,6 +2210,27 @@ public class DebugModuleTests
     }
 
     [Test]
+    public void TraceChain_registration_uses_headers_when_body_presence_is_known()
+    {
+        DebugRpcModule module = CreateTraceChainModule();
+        Block[] blocks = SetUpTraceChain();
+        BlockParameter start = new(0UL);
+        BlockParameter end = new(4UL);
+        _blockFinder.FindHeader(start).Returns(blocks[0].Header);
+        _blockFinder.FindHeader(end).Returns(blocks[4].Header);
+        _blockFinder.HasBlock(0, blocks[0].Hash!).Returns(true);
+        _blockFinder.HasBlock(4, blocks[4].Hash!).Returns(true);
+        _blockFinder.ClearReceivedCalls();
+        IJsonRpcDuplexClient client = Substitute.For<IJsonRpcDuplexClient>();
+        client.Id.Returns("header-only-registration");
+        using ResultWrapper<string> response = RpcTest.WithContext(new JsonRpcContext(RpcEndpoint.Ws, client),
+            () => ((IDebugSubscriptionRpcModule)module).debug_subscribe("traceChain", start, end));
+
+        Assert.That(response, Is.TypeOf<PendingTraceChainResponse>());
+        _blockFinder.DidNotReceive().FindBlock(Arg.Any<BlockParameter>());
+    }
+
+    [Test]
     public void TraceChain_missing_endpoint_preserves_lookup_error([Values] bool missingStart)
     {
         DebugRpcModule module = CreateTraceChainModule();

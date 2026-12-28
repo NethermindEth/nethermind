@@ -37,13 +37,13 @@ public partial class DebugRpcModule
         if (start.Type == BlockParameterType.BlockHash || end.Type == BlockParameterType.BlockHash)
             return ResultWrapper<string>.Fail("Invalid subscription parameters", ErrorCodes.InvalidParams);
 
-        SearchResult<Block> from = blockFinder.SearchForBlock(start);
+        SearchResult<BlockHeader> from = blockFinder.SearchForHeaderWithBody(start);
         if (from.IsError) return ResultWrapper<string>.Fail(from);
-        if (from.Object is not Block fromBlock)
+        if (from.Object is not BlockHeader fromBlock)
             return ResultWrapper<string>.Fail(BlockFinderExtensions.HeaderNotFound, ErrorCodes.ResourceNotFound);
-        SearchResult<Block> to = blockFinder.SearchForBlock(end);
+        SearchResult<BlockHeader> to = blockFinder.SearchForHeaderWithBody(end);
         if (to.IsError) return ResultWrapper<string>.Fail(to);
-        if (to.Object is not Block toBlock)
+        if (to.Object is not BlockHeader toBlock)
             return ResultWrapper<string>.Fail(BlockFinderExtensions.HeaderNotFound, ErrorCodes.ResourceNotFound);
         ulong first = fromBlock.Number;
         ulong last = toBlock.Number;
