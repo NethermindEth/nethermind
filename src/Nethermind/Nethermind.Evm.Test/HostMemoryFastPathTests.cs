@@ -224,6 +224,7 @@ public class HostMemoryFastPathTests
             yield return Case($"JUMP rejects a {bit + 1}-bit destination", Setup.Fresh, [PUSH32, .. destination.ToBigEndian(), JUMP, JUMPDEST]);
         }
         yield return Case("JUMPI with only bit 255 set", Setup.Fresh, [.. highCondition, PUSH1, 37, JUMPI, STOP, JUMPDEST]);
+        yield return Case("Taken JUMPI rejects a destination at 2^32 + 9", Setup.Fresh, [PUSH1, 1, PUSH5, 1, 0, 0, 0, 9, JUMPI, JUMPDEST]);
         yield return Case("JUMPI ignores a wide destination", Setup.Fresh, [PUSH0, PUSH32, .. WordA, JUMPI, STOP]);
         yield return Case("PUSH2 JUMP to bit 64", Setup.Fresh, [PUSH2, 0, 64, JUMP, .. new byte[60], JUMPDEST, STOP]);
         yield return Case("PUSH2 JUMPI with only bit 255 set", Setup.Fresh, [.. highCondition, PUSH2, 0, 38, JUMPI, STOP, JUMPDEST]);
@@ -278,6 +279,8 @@ public class HostMemoryFastPathTests
         byte[] callDataCopy = [PUSH1, 68, PUSH1, 61, PUSH0, CALLDATACOPY];
         yield return Fallbacks("CALLDATACOPY to the exact input boundary", Setup.DirtyInline, callDataCopy, 0, 3 + 3 + 2 + 12 + 9, input);
         yield return Fallbacks("CALLDATACOPY short of expansion gas", Setup.DirtyInline, callDataCopy, 1, 3 + 3 + 2 + 12 + 8, input);
+        yield return Fallbacks("CALLDATACOPY reaches the first quadratic memory charge", Setup.Fresh,
+            [PUSH1, 129, PUSH0, .. Push2(576), CALLDATACOPY], 0, 3 + 2 + 3 + 18 + 70, input);
         yield return Fallbacks("CALLDATACOPY requiring padding", Setup.DirtyInline, [PUSH1, 68, PUSH1, 62, PUSH0, CALLDATACOPY], 1, input: input);
         yield return Fallbacks("CALLDATACOPY leaving a gap", Setup.DirtyInline, [PUSH1, 68, PUSH0, PUSH1, 1, CALLDATACOPY], 1, input: input);
         yield return Fallbacks("CALLDATACOPY growing the backing", Setup.Fresh, [PUSH1, 129, PUSH0, .. Push2(896), CALLDATACOPY], 1, input: input);
