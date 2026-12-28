@@ -463,7 +463,7 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
         base.ReportActionEnd(gas, deploymentAddress, deployedCode);
 
         _ctx.To ??= deploymentAddress;
-        InvokeExit(gas, deployedCode, ownedOutput: _creationOutput);
+        InvokeExit(gas, deployedCode);
     }
 
     public override void ReportActionEnd(ulong gas, ReadOnlyMemory<byte> output)

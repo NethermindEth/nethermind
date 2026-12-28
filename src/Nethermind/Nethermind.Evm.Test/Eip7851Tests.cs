@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Prestate;
 using Nethermind.Blockchain.Tracing.ParityStyle;
@@ -20,6 +21,7 @@ using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
+using Nethermind.Serialization.Json;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
@@ -338,6 +340,34 @@ public class Eip7851Tests : VirtualMachineTestsBase
             Assert.That(receiptTracer.ReturnValue, Is.EqualTo(Delegation(EcdsaDisabled, NewDelegate)), "receipt return value");
             Assert.That(creation.Result.GasUsed, Is.EqualTo(Eip7851Constants.SetSelfDelegateAccessGas + GasCostOf.VeryLow + CodeDepositHandler.CalculateCost(spec, creation.Result.Code!.Length)), "gas used");
         }
+    }
+
+    [Test]
+    public void SetSelfDelegate_InNestedInitcode_TracesTheDepositedIndicator([Values] bool create2)
+    {
+        byte[] initCode = Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).Return(0, 0).Done;
+        Prepare factory = create2 ? Prepare.EvmCode.Create2(initCode, new byte[32], UInt256.Zero)
+            : Prepare.EvmCode.Create(initCode, UInt256.Zero);
+        (Block block, Transaction tx) = PrepareTx(Activation, 1_000_000, factory.STOP().Done);
+        IReleaseSpec spec = SpecProvider.GetSpec(block.Header);
+        using GethLikeBlockJavaScriptTracer tracer = new(TestState, spec, new GethTraceOptions
+        {
+            Tracer = """
+                {enter:function(){},exit:function(frame){this.output=toHex(frame.getOutput());},
+                 fault:function(){},result:function(){return this.output;}}
+                """
+        });
+        tracer.StartNewBlockTrace(block);
+        using (ITxTracer transactionTracer = tracer.StartNewTxTrace(tx))
+        {
+            _processor.Execute(tx, new BlockExecutionContext(block.Header, spec), transactionTracer);
+            tracer.EndTxTrace();
+        }
+        tracer.EndBlockTrace();
+
+        using GethLikeTxTrace trace = tracer.BuildResult().Single();
+        JsonElement output = JsonSerializer.SerializeToElement(trace.CustomTracerResult, EthereumJsonSerializer.JsonOptions);
+        Assert.That(output.GetString(), Is.EqualTo(Delegation(EcdsaDisabled, NewDelegate).ToHexString(true)));
     }
 
     [Test]
