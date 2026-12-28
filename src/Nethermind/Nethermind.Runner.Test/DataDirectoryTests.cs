@@ -123,6 +123,17 @@ public class DataDirectoryTests
             ExecutingDirectory, unknown ? string.Empty : UserDataDirectory, new ILogger(_logger));
     }
 
+    [Test]
+    public void Node_files_put_a_directory_in_use([Values] bool trusted)
+    {
+        const string staticNodesPath = "static-nodes.json";
+        const string trustedNodesPath = "trusted-nodes.json";
+        Directory.CreateDirectory(ConfiguredDataDirectory);
+        File.WriteAllText(Path.Combine(ConfiguredDataDirectory, trusted ? trustedNodesPath : staticNodesPath), "[]");
+
+        Assert.That(DataDirectory.IsInUse(DbPath, KeyStoreDirectory, staticNodesPath, trustedNodesPath, ConfiguredDataDirectory), Is.True);
+    }
+
     private string Resolve(string? dbPath, string keyStoreDirectory, string? dataDir = null) =>
         DataDirectory.Resolve(dataDir, dbPath, keyStoreDirectory, LogDirectory, ExecutingDirectory, UserDataDirectory, new ILogger(_logger));
 

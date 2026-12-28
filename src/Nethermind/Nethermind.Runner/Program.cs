@@ -148,11 +148,8 @@ async Task<int> ConfigureAsync(string[] args)
     AppDomain.CurrentDomain.ProcessExit += (_, _) => processExitSource?.Exit(ExitCodes.SigTerm);
     GlobalDiagnosticsContext.Set("version", ProductInfo.Version);
 
-    string? pluginsDirectory = parseResult.GetValue(BasicOptions.PluginsDirectory);
     PluginLoader pluginLoader = new(
-        // Not logged, because the masking configuration is not loaded yet; the plugin loader logs the directory used
-        string.IsNullOrWhiteSpace(pluginsDirectory) ? "plugins" : UserPath.Resolve(pluginsDirectory, "--plugins-dir", DatabaseDirectory.HasEntries,
-            PathUtils.ExecutingDirectory, Environment.CurrentDirectory, NullLogger.Instance),
+        PluginsDirectory.Resolve(parseResult.GetValue(BasicOptions.PluginsDirectory), PathUtils.ExecutingDirectory, Environment.CurrentDirectory),
         new RealFileSystem(),
         silent ? NullLogger.Instance : logger,
         NethermindPlugins.EmbeddedPlugins
@@ -583,19 +580,20 @@ void ResolveDataDirectory(string? path, string? dbDir, IInitConfig initConfig, I
 {
     // Earlier versions ignored Init.DataDir for the data, but not for the files that DiscoveryModule resolves against it
     bool keepInitDataDir = string.IsNullOrWhiteSpace(path) && !string.IsNullOrWhiteSpace(initConfig.DataDir);
-    // With --db-dir, the database does not depend on the data directory
-    string? dbPath = string.IsNullOrWhiteSpace(dbDir) ? initConfig.BaseDbPath : null;
-    Func<string, bool> holdsData = d => DataDirectory.HoldsData(dbPath, keyStoreConfig.KeyStoreDirectory, d);
+    // Earlier versions kept a database there even with --db-dir, if the --db-dir location held none,
+    // and the static and trusted node files even with the rest of the data next to the executable
+    Func<string, bool> isInUse = d => DataDirectory.IsInUse(initConfig.BaseDbPath, keyStoreConfig.KeyStoreDirectory, initConfig.StaticNodesPath, initConfig.TrustedNodesPath, d);
 
     if (!string.IsNullOrWhiteSpace(path))
-        path = UserPath.Resolve(path, "--data-dir", holdsData, PathUtils.ExecutingDirectory, Environment.CurrentDirectory, logger);
+        path = UserPath.Resolve(path, "--data-dir", isInUse, PathUtils.ExecutingDirectory, Environment.CurrentDirectory, logger);
     else if (!string.IsNullOrWhiteSpace(initConfig.DataDir))
-        initConfig.DataDir = UserPath.Resolve(initConfig.DataDir, "Init.DataDir", holdsData, PathUtils.ExecutingDirectory, Environment.CurrentDirectory, logger);
+        initConfig.DataDir = UserPath.Resolve(initConfig.DataDir, "Init.DataDir", isInUse, PathUtils.ExecutingDirectory, Environment.CurrentDirectory, logger);
 
     if (string.IsNullOrWhiteSpace(path))
     {
         StartRpc.KeepWorkingDirectorySecret(keyStoreConfig, jsonRpcConfig);
-        path = DataDirectory.Resolve(initConfig.DataDir, dbPath, keyStoreConfig.KeyStoreDirectory, initConfig.LogDirectory, PathUtils.ExecutingDirectory,
+        // With --db-dir, the database does not depend on the data directory
+        path = DataDirectory.Resolve(initConfig.DataDir, string.IsNullOrWhiteSpace(dbDir) ? initConfig.BaseDbPath : null, keyStoreConfig.KeyStoreDirectory, initConfig.LogDirectory, PathUtils.ExecutingDirectory,
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify), logger);
     }
 

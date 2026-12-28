@@ -299,6 +299,72 @@ public partial class RunnerProcessTests
     }
 
     [Test]
+    public async Task Database_under_the_previous_data_directory_is_kept_over_an_empty_db_dir()
+    {
+        // Earlier versions kept a database under the data directory if the --db-dir location held none
+        string name = $"data-{Guid.NewGuid():N}";
+        string dbPath = $"db-{Guid.NewGuid():N}";
+        string previous = Path.Combine(AppContext.BaseDirectory, name);
+        using TempPath workingDirectory = TempPath.GetTempDirectory();
+        using TempPath dbDirectory = TempPath.GetTempDirectory();
+        using TempPath keyStoreDirectory = TempPath.GetTempDirectory();
+        Directory.CreateDirectory(workingDirectory.Path);
+        Directory.CreateDirectory(Path.Combine(previous, dbPath, "entry"));
+
+        try
+        {
+            string output;
+            using (RunnerProcess runner = StartIsolatedNodeWith([], ["--data-dir", name, "--db-dir", dbDirectory.Path, "--Init.BaseDbPath", dbPath,
+                "--KeyStore.KeyStoreDirectory", keyStoreDirectory.Path], workingDirectory.Path))
+            {
+                await runner.WaitForOutputAsync("Initialization Completed");
+                output = runner.Output;
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                // The node adds its databases next to the entry created above
+                Assert.That(Directory.GetFileSystemEntries(Path.Combine(previous, dbPath)), Has.Length.GreaterThan(1), output);
+                Assert.That(Directory.Exists(Path.Combine(dbDirectory.Path, dbPath)), Is.False, output);
+            }
+        }
+        finally
+        {
+            Directory.Delete(previous, true);
+        }
+    }
+
+    [Test]
+    public async Task Relative_Init_DataDir_keeps_node_files_at_the_previous_location()
+    {
+        // Earlier versions resolved the static and trusted node files against Init.DataDir, even with the rest of the data next to the executable
+        string name = $"data-{Guid.NewGuid():N}";
+        string staticNodesPath = $"static-nodes-{Guid.NewGuid():N}.json";
+        string previous = Path.Combine(AppContext.BaseDirectory, name);
+        using TempPath workingDirectory = TempPath.GetTempDirectory();
+        Directory.CreateDirectory(workingDirectory.Path);
+        Directory.CreateDirectory(previous);
+        File.WriteAllText(Path.Combine(previous, staticNodesPath), "[]");
+
+        try
+        {
+            string output;
+            using (RunnerProcess runner = StartIsolatedNodeWith([], ["--Init.DataDir", name, "--Init.StaticNodesPath", staticNodesPath,
+                "--Init.BaseDbPath", $"db-{Guid.NewGuid():N}", "--KeyStore.KeyStoreDirectory", $"keystore-{Guid.NewGuid():N}"], workingDirectory.Path))
+            {
+                await runner.WaitForOutputAsync("Initialization Completed");
+                output = runner.Output;
+            }
+
+            Assert.That(File.Exists(Path.Combine(workingDirectory.Path, name, staticNodesPath)), Is.False, output);
+        }
+        finally
+        {
+            Directory.Delete(previous, true);
+        }
+    }
+
+    [Test]
     public async Task Unhandled_exception_reaches_the_console_and_the_log_file()
     {
         using TempPath dataDirectory = TempPath.GetTempDirectory();
