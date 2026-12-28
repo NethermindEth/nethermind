@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
@@ -67,6 +68,21 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     internal static nint PrepaidJumpHandler(bool conditional) => conditional
         ? (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecutePrepaidJump<OnFlag>
         : (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecutePrepaidJump<OffFlag>;
+
+    internal static nint SwapPopHandler =>
+        (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecuteSwapPop;
+
+    internal static nint PopsHandler(int count)
+    {
+        delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType> handler = count switch
+        {
+            2 => &RawCalliHelper.ExecutePops<EvmInstructions.Op2>,
+            3 => &RawCalliHelper.ExecutePops<EvmInstructions.Op3>,
+            4 => &RawCalliHelper.ExecutePops<EvmInstructions.Op4>,
+            _ => throw new ArgumentOutOfRangeException(nameof(count))
+        };
+        return (nint)handler;
+    }
 
     internal static nint SelectorLoadHandler(bool push0) => push0
         ? (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecuteSelectorLoad<OnFlag>
@@ -136,6 +152,25 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static EvmExceptionType FinishPlain(ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint cursor) =>
             TailDispatch(ref stack, gas, ref state, pc, state.OpCodeCount, (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)]);
+
+        /// <summary>Moves the top word down by the SWAP depth without copying the discarded word back.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType ExecuteSwapPop(ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint cursor)
+        {
+            nint depth = (nint)Unsafe.Add(ref stack.Code, pc) - (int)Instruction.SWAP1 + 1;
+            ref byte top = ref stack.PeekBytesByRefUnchecked();
+            Unsafe.WriteUnaligned(ref Unsafe.Subtract(ref top, depth * EvmStack.WordSize), Unsafe.ReadUnaligned<EvmWord>(ref top));
+            stack.Head--;
+            return TailDispatch(ref stack, gas, ref state, pc + 2, cursor + sizeof(nint), *(nint*)cursor);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType ExecutePops<TOpCount>(ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint cursor)
+            where TOpCount : struct, EvmInstructions.IOpCount
+        {
+            stack.Head -= TOpCount.Count;
+            return TailDispatch(ref stack, gas, ref state, pc + TOpCount.Count, cursor + sizeof(nint), *(nint*)cursor);
+        }
 
         /// <summary>Pushes the first four bytes of CALLDATALOAD(0), right-padded with zeros for short input.</summary>
         [MethodImpl(MethodImplOptions.NoInlining)]

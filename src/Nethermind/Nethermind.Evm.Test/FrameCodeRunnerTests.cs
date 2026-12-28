@@ -363,6 +363,17 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
     [TestCase("60016001101561000b57005b", 26UL)]
     [TestCase("600160ff1b6001101561000e57005b", 32UL)] // Compare bit 255 as unsigned.
     [TestCase("6001600160ff1b101561000e57005b", 32UL)]
+    [TestCase("5f602a1990505f5260205ff3", 26UL)] // SWAP1 POP returns NOT 42.
+    [TestCase("60015f196002909150035f5260205ff3", 35UL)] // SWAP1 SWAP2 POP SUB.
+    [TestCase("5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f602a199f508f5f5260205ff3", 59UL)] // SWAP16 POP DUP16.
+    [TestCase("60015f909150", 13UL)] // SWAP2 underflows.
+    [TestCase("60015f9050", 9UL)] // Out of gas at POP.
+    [TestCase("60905058", 7UL)] // The SWAP1 byte is PUSH1 data.
+    [TestCase("5f5f5f602a925050505f5260205ff3", 31UL)] // SWAP3 POP followed by two more POPs.
+    [TestCase("602a5f5f5f5050505f5260205ff3", 28UL)]
+    [TestCase("602a5f5f5f5f5f505050505058015f5260205ff3", 41UL)] // PC after five POPs.
+    [TestCase("5f5f505050", 10UL)] // The third POP underflows.
+    [TestCase("5f5f5f505050", 11UL)] // Out of gas at the third POP.
     [TestCase("6001600160a01b03", 14UL)] // Out of gas at SUB.
     [TestCase("602a196001600160401b0316", 23UL)] // Out of gas at AND.
     [TestCase("6001600160401b0316", 18UL)] // AND underflows after constructing the mask.
