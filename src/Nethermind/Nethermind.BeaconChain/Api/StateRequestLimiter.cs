@@ -200,6 +200,12 @@ internal sealed class StateRequestLimiter : IDisposable
         {
             // The idle bound or the total cap passed and the response was aborted; the permits are released as this method returns.
         }
+        finally
+        {
+            // The handler resumes apart from the deadline's callbacks, so it can return before the abort callback runs, and disposing
+            // the registration then drops it; abort here too, or the server would end a cut-off response as a complete one.
+            if (deadline.IsCancellationRequested && !clientAborted.IsCancellationRequested) c.Abort();
+        }
     }
 
     /// <summary>Forwards writes to the response body in chunks of at most <see cref="WriteChunkBytes"/> and reports each chunk as it starts and completes, so one huge write cannot look like a stall and a first write that never completes still arms the idle bound.</summary>

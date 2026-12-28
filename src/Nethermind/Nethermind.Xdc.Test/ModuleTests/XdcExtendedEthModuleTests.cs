@@ -6,6 +6,7 @@ using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Facade.Eth;
 using Nethermind.Int256;
@@ -33,6 +34,13 @@ public class XdcExtendedEthModuleTests
         string json = await RpcTest.TestSerializedRequest(module, "eth_getOwnerByCoinbase", TestItem.AddressA, BlockParameter.Latest);
         Assert.That(json, Does.Contain("result"));
         Assert.That(json, Does.Contain(TestItem.AddressC.ToString().ToLowerInvariant()));
+    }
+
+    [Test]
+    public async Task eth_blobBaseFee_returns_zero()
+    {
+        string json = await RpcTest.TestSerializedRequest<IXdcExtendedEthRpcModule>(CreateModule(), "eth_blobBaseFee");
+        Assert.That(json, Is.EqualTo("""{"jsonrpc":"2.0","result":"0x0","id":67}"""));
     }
 
     [Test]
@@ -90,41 +98,40 @@ public class XdcExtendedEthModuleTests
     [Test]
     public async Task eth_getTransactionAndReceiptProof_returns_valid_proof_for_known_transaction()
     {
-        Transaction tx = Build.A.Transaction.WithHash(TestItem.KeccakB).TestObject;
         TxReceipt receipt = Build.A.Receipt.WithTransactionHash(TestItem.KeccakB).TestObject;
-        IReleaseSpec releaseSpec = Substitute.For<IReleaseSpec>();
-        Hash256 receiptsRoot = ReceiptTrie.CalculateRoot(releaseSpec, [receipt], Rlp.GetDecoder<TxReceipt>()!);
-        Block block = Build.A.Block.WithTransactions(tx).WithReceiptsRoot(receiptsRoot).TestObject;
-        Hash256 blockHash = block.Hash!;
+        Hash256 receiptsRoot = ReceiptTrie.CalculateRoot(Substitute.For<IReleaseSpec>(), [receipt], Rlp.GetDecoder<TxReceipt>()!);
 
-        IReceiptFinder receiptFinder = Substitute.For<IReceiptFinder>();
-        receiptFinder.FindBlockHash(TestItem.KeccakB).Returns(blockHash);
-        receiptFinder.Get(block).Returns([receipt]);
+        (Block block, XdcTransactionAndReceiptProof proof) = await ProveSingleReceipt(receipt, receiptsRoot);
 
-        IBlockFinder blockFinder = Substitute.For<IBlockFinder>();
-        blockFinder.FindBlock(blockHash).Returns(block);
-
-        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
-        specProvider.GetSpec(block.Header).Returns(releaseSpec);
-
-        IXdcExtendedEthRpcModule module = CreateModule(
-            blockFinder: blockFinder,
-            receiptFinder: receiptFinder,
-            specProvider: specProvider);
-
-        ResultWrapper<XdcTransactionAndReceiptProof?> result = await module.eth_getTransactionAndReceiptProof(TestItem.KeccakB);
-
-        Assert.That(result.Data, Is.Not.Null);
-        XdcTransactionAndReceiptProof proof = result.Data!;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(proof.BlockHash, Is.EqualTo(blockHash));
+            Assert.That(proof.BlockHash, Is.EqualTo(block.Hash));
             Assert.That(proof.TxRoot, Is.EqualTo(block.Header.TxRoot));
             Assert.That(proof.ReceiptRoot, Is.EqualTo(receiptsRoot));
             Assert.That(proof.TxProofKeys, Has.Length.GreaterThan(0));
             Assert.That(proof.TxProofValues, Has.Length.EqualTo(proof.TxProofKeys.Length));
             Assert.That(proof.ReceiptProofKeys, Has.Length.GreaterThan(0));
             Assert.That(proof.ReceiptProofValues, Has.Length.EqualTo(proof.ReceiptProofKeys.Length));
+        }
+    }
+
+    // The header commits to a typed sign transaction's receipt as legacy, while the proof, as the reference's,
+    // is built of the receipt with its transaction's type.
+    [Test]
+    public async Task eth_getTransactionAndReceiptProof_returns_the_root_of_the_proven_trie_when_the_header_differs()
+    {
+        TxReceipt receipt = Build.A.Receipt.WithTransactionHash(TestItem.KeccakB).WithTxType(TxType.EIP1559).TestObject;
+        IReleaseSpec releaseSpec = Substitute.For<IReleaseSpec>();
+        Hash256 headerRoot = ReceiptTrie.CalculateRoot(releaseSpec, [new TxReceipt(receipt) { TxType = TxType.Legacy }], Rlp.GetDecoder<TxReceipt>()!);
+        Hash256 provenRoot = ReceiptTrie.CalculateRoot(releaseSpec, [receipt], Rlp.GetDecoder<TxReceipt>()!);
+
+        (_, XdcTransactionAndReceiptProof proof) = await ProveSingleReceipt(receipt, headerRoot, releaseSpec);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(provenRoot, Is.Not.EqualTo(headerRoot));
+            Assert.That(proof.ReceiptRoot, Is.EqualTo(provenRoot));
+            Assert.That(Keccak.Compute(Bytes.FromHexString(proof.ReceiptProofValues[0])), Is.EqualTo(proof.ReceiptRoot));
         }
     }
 
@@ -339,6 +346,34 @@ public class XdcExtendedEthModuleTests
             .Returns(x => { x[2] = account; return true; });
 
         return (stateReader, blockFinder, header);
+    }
+
+    private static async Task<(Block Block, XdcTransactionAndReceiptProof Proof)> ProveSingleReceipt(
+        TxReceipt receipt, Hash256 headerReceiptsRoot, IReleaseSpec? releaseSpec = null)
+    {
+        Transaction tx = Build.A.Transaction.WithHash(TestItem.KeccakB).TestObject;
+        Block block = Build.A.Block.WithTransactions(tx).WithReceiptsRoot(headerReceiptsRoot).TestObject;
+        Hash256 blockHash = block.Hash!;
+
+        IReceiptFinder receiptFinder = Substitute.For<IReceiptFinder>();
+        receiptFinder.FindBlockHash(TestItem.KeccakB).Returns(blockHash);
+        receiptFinder.Get(block).Returns([receipt]);
+
+        IBlockFinder blockFinder = Substitute.For<IBlockFinder>();
+        blockFinder.FindBlock(blockHash).Returns(block);
+
+        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
+        specProvider.GetSpec(block.Header).Returns(releaseSpec ?? Substitute.For<IReleaseSpec>());
+
+        IXdcExtendedEthRpcModule module = CreateModule(
+            blockFinder: blockFinder,
+            receiptFinder: receiptFinder,
+            specProvider: specProvider);
+
+        ResultWrapper<XdcTransactionAndReceiptProof?> result = await module.eth_getTransactionAndReceiptProof(TestItem.KeccakB);
+
+        Assert.That(result.Data, Is.Not.Null);
+        return (block, result.Data!);
     }
 
     /// <summary>Builds the module with substitutes for everything the caller does not pin down.</summary>

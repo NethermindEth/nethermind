@@ -81,7 +81,7 @@ public class ReceiptsRegenerationTests
             _chain.Container.Resolve<ILifetimeScope>(),
             [.. _chain.Container.Resolve<IEnumerable<IBlockValidationModule>>()]);
         _envSource = factory.Create(maxConcurrent: 2);
-        _regenerator = new ReceiptsRegenerator(_envSource, _chain.SpecProvider, _chain.EthereumEcdsa, _chain.PoSSwitcher, LimboLogs.Instance);
+        _regenerator = new ReceiptsRegenerator(_envSource, _chain.SpecProvider, ReceiptsRootCalculator.Instance, _chain.EthereumEcdsa, _chain.PoSSwitcher, LimboLogs.Instance);
     }
 
     [OneTimeTearDown]
@@ -104,8 +104,8 @@ public class ReceiptsRegenerationTests
         Assert.That(stored, Is.Not.Empty, "the scenario must produce at least one receipt");
 #pragma warning restore NUnit2045
 
-        Assert.That(_regenerator.TryRegenerate(block, out TxReceipt[] regenerated), Is.True);
-        AssertReceiptsMatch(stored, regenerated, block);
+        Assert.That(_regenerator.TryRegenerate(block, out TxReceipt[]? regenerated), Is.True);
+        AssertReceiptsMatch(stored, regenerated!, block);
     }
 
     // Storage does not persist the post-merge flag, so a queried block re-executes with it cleared; the regenerator
@@ -136,7 +136,7 @@ public class ReceiptsRegenerationTests
     }
 
     private ReceiptsRegenerator Regenerator(IPoSSwitcher poSSwitcher) => new(
-        _envSource, _chain.SpecProvider, _chain.EthereumEcdsa, poSSwitcher, LimboLogs.Instance);
+        _envSource, _chain.SpecProvider, ReceiptsRootCalculator.Instance, _chain.EthereumEcdsa, poSSwitcher, LimboLogs.Instance);
 
     private static PoSSwitcher RealSwitcher(IBlockTree blockTree) => new(
         new MergeConfig(),
@@ -176,15 +176,14 @@ public class ReceiptsRegenerationTests
 
         Block reloaded = new(postMerge.Header.Clone(), postMerge.Body);
         reloaded.Header.IsPostMerge = false;
-        reloaded.Header.TotalDifficulty = null;
 
 #pragma warning disable NUnit2045 // Each state transition must succeed before the following operation or state check.
-        Assert.That(regenerator.TryRegenerate(reloaded, out TxReceipt[] regenerated), Is.True,
+        Assert.That(regenerator.TryRegenerate(reloaded, out TxReceipt[]? regenerated), Is.True,
             "re-execution must read PREVRANDAO from the mix hash, not the zeroed difficulty");
 #pragma warning restore NUnit2045
-        Assert.That(ReceiptsRootCalculator.Instance.GetReceiptsRoot(regenerated, spec, reloaded.Header.ReceiptsRoot),
+        Assert.That(ReceiptsRootCalculator.Instance.GetReceiptsRoot(regenerated!, spec, reloaded.Header.ReceiptsRoot),
             Is.EqualTo(reloaded.Header.ReceiptsRoot));
-        Assert.That(regenerated[0].Logs[0].Data, Is.EqualTo(TestItem.KeccakB.BytesToArray()),
+        Assert.That(regenerated![0].Logs![0].Data, Is.EqualTo(TestItem.KeccakB.BytesToArray()),
             "the logged PREVRANDAO bytes must be the mix hash itself");
     }
 
@@ -234,6 +233,26 @@ public class ReceiptsRegenerationTests
         Assert.That(finder.Get(genesis), Is.Empty);
     }
 
+    // A chain can commit to receipts in a form the default root rule does not reproduce (XDC's typed sign
+    // transactions), so the regenerated receipts must be checked with the registered calculator.
+    [Test]
+    public async Task TryRegenerate_checks_the_root_with_the_injected_calculator()
+    {
+        Block stored = await AddBlock(BuildTransactions(Scenario.LegacyTransfer));
+        BlockHeader header = stored.Header.Clone();
+        header.ReceiptsRoot = TestItem.KeccakA;
+        Block block = stored.WithReplacedHeader(header);
+        IReceiptsRootCalculator calculator = Substitute.For<IReceiptsRootCalculator>();
+        calculator.GetReceiptsRoot(Arg.Any<TxReceipt[]>(), Arg.Any<IReceiptSpec>(), TestItem.KeccakA).Returns(TestItem.KeccakA);
+        ReceiptsRegenerator regenerator = new(_envSource, _chain.SpecProvider, calculator, _chain.EthereumEcdsa, _chain.PoSSwitcher, LimboLogs.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_regenerator.TryRegenerate(block, out _), Is.False);
+            Assert.That(regenerator.TryRegenerate(block, out _), Is.True);
+        }
+    }
+
     [Test]
     public void TryRegenerate_refuses_blocks_before_eip658()
     {
@@ -242,6 +261,7 @@ public class ReceiptsRegenerationTests
         ReceiptsRegenerator regenerator = new(
             Substitute.For<IShareableOverridableEnvSource<ReceiptsRegenerationEnv>>(),
             new TestSpecProvider(Frontier.Instance),
+            ReceiptsRootCalculator.Instance,
             Substitute.For<IEthereumEcdsa>(),
             NoPoS.Instance,
             LimboLogs.Instance);
@@ -260,6 +280,7 @@ public class ReceiptsRegenerationTests
         ReceiptsRegenerator refusing = new(
             Substitute.For<IShareableOverridableEnvSource<ReceiptsRegenerationEnv>>(),
             new TestSpecProvider(Frontier.Instance),
+            ReceiptsRootCalculator.Instance,
             Substitute.For<IEthereumEcdsa>(),
             NoPoS.Instance,
             LimboLogs.Instance);
@@ -280,6 +301,7 @@ public class ReceiptsRegenerationTests
         ReceiptsRegenerator regenerator = new(
             Substitute.For<IShareableOverridableEnvSource<ReceiptsRegenerationEnv>>(),
             new TestSpecProvider(Frontier.Instance),
+            ReceiptsRootCalculator.Instance,
             Substitute.For<IEthereumEcdsa>(),
             NoPoS.Instance,
             LimboLogs.Instance);
@@ -304,10 +326,10 @@ public class ReceiptsRegenerationTests
 
     private sealed class PrefetchRecordingReceiptFinder : IReceiptFinder
     {
-        public (ulong Number, ValueHash256 Hash)[] LastBlocks { get; private set; }
+        public (ulong Number, ValueHash256 Hash)[] LastBlocks { get; private set; } = null!;
         public bool? LastPrefetchBodies { get; private set; }
 
-        public Hash256 FindBlockHash(Hash256 txHash) => null;
+        public Hash256? FindBlockHash(Hash256 txHash) => null;
         public TxReceipt[] Get(Block block, bool recover = true, bool recoverSender = true) => [];
         public TxReceipt[] Get(Hash256 blockHash, bool recover = true) => [];
         public bool CanGetReceiptsByHash(ulong blockNumber) => true;
@@ -410,14 +432,14 @@ public class ReceiptsRegenerationTests
         // memory and would pass even with regeneration bypassed - which is exactly the bug this pins.
         ((PersistentReceiptStorage)chain.Container.Resolve<IReceiptStorage>()).ClearCache();
 
-        using ResultWrapper<IEnumerable<ReceiptForRpc>> receipts = chain.Container.Resolve<EthModuleFactory>().Create()
+        using ResultWrapper<IEnumerable<ReceiptForRpc>?> receipts = chain.Container.Resolve<EthModuleFactory>().Create()
             .eth_getBlockReceipts(new BlockParameter(block.Number));
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(receipts.Result.ResultType, Is.EqualTo(ResultType.Success));
             Assert.That(receipts.Data, Has.Exactly(1).Items, "eth_getBlockReceipts must not report a derived block as receipt-less");
-            Assert.That(receipts.Data.First().TransactionHash, Is.EqualTo(transfer.Hash));
+            Assert.That(receipts.Data!.First().TransactionHash, Is.EqualTo(transfer.Hash));
         }
     }
 
@@ -505,7 +527,7 @@ public class ReceiptsRegenerationTests
 
     private sealed class RecoverReceiptsBlockchain : BasicTestBlockchain
     {
-        public static new async Task<RecoverReceiptsBlockchain> Create(Action<ContainerBuilder> configure = null)
+        public static new async Task<RecoverReceiptsBlockchain> Create(Action<ContainerBuilder>? configure = null)
         {
             RecoverReceiptsBlockchain chain = new();
             await chain.Build(builder =>

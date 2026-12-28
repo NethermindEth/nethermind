@@ -16,7 +16,6 @@ using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
-using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
 using Nethermind.TxPool;
 using NSubstitute;
@@ -26,11 +25,12 @@ namespace Nethermind.Consensus.Test;
 
 public class InclusionListTxSourceTests
 {
+    private static IReleaseSpec FocilBogota => TestReleaseSpecs.FocilBogota;
     private static InclusionListTxSource CreateSource() => CreateSource(new TxValidator(MainnetSpecProvider.Instance.ChainId));
 
     private static InclusionListTxSource CreateSource(ITxValidator txValidator) => new(
         new EthereumEcdsa(MainnetSpecProvider.Instance.ChainId),
-        new CustomSpecProvider(((ForkActivation)0, Bogota.Instance)),
+        new CustomSpecProvider(((ForkActivation)0, FocilBogota)),
         txValidator,
         LimboLogs.Instance);
 
@@ -38,7 +38,7 @@ public class InclusionListTxSourceTests
 
     private static IEnumerable<Transaction> GetTransactions(
         InclusionListTxSource source,
-        PayloadAttributes payloadAttributes = null) =>
+        PayloadAttributes? payloadAttributes = null) =>
         source.GetTransactions(
             Build.A.BlockHeader.WithNumber(0).TestObject,
             Build.A.BlockHeader.WithNumber(1).TestObject,
@@ -63,7 +63,7 @@ public class InclusionListTxSourceTests
 
         Assert.That(GetTransactions(source, attrs), Is.Empty);
 
-        source.Set(il, Bogota.Instance);
+        source.Set(il, FocilBogota);
         Assert.That(
             GetTransactions(source, attrs).Select(t => t.Nonce),
             Is.EqualTo([1ul]));
@@ -82,8 +82,8 @@ public class InclusionListTxSourceTests
         PayloadAttributes attrsB = Attributes(ilB);
 
         // Build A supplies its IL, then build B supplies another before A consumes its list.
-        source.Set(ilA, Bogota.Instance);
-        source.Set(ilB, Bogota.Instance);
+        source.Set(ilA, FocilBogota);
+        source.Set(ilB, FocilBogota);
 
         using (Assert.EnterMultipleScope())
         {
@@ -99,7 +99,7 @@ public class InclusionListTxSourceTests
         byte[][] il = [];
         PayloadAttributes attrs = Attributes(il);
 
-        source.Set(il, Bogota.Instance);
+        source.Set(il, FocilBogota);
         Assert.That(GetTransactions(source, attrs), Is.Empty);
     }
 
@@ -109,12 +109,12 @@ public class InclusionListTxSourceTests
     public void Set_defers_sender_recovery_to_the_first_request()
     {
         CountingEcdsa ecdsa = new(new EthereumEcdsa(MainnetSpecProvider.Instance.ChainId));
-        InclusionListTxSource source = new(ecdsa, new CustomSpecProvider(((ForkActivation)0, Bogota.Instance)), new TxValidator(MainnetSpecProvider.Instance.ChainId), LimboLogs.Instance);
+        InclusionListTxSource source = new(ecdsa, new CustomSpecProvider(((ForkActivation)0, FocilBogota)), new TxValidator(MainnetSpecProvider.Instance.ChainId), LimboLogs.Instance);
         // A fresh signer, so the process-wide sender cache cannot answer before the counting ecdsa.
         Transaction tx = Build.A.Transaction.WithNonce(1).SignedAndResolved(Build.A.PrivateKey.TestObject).TestObject;
         byte[][] il = [Encode(tx)];
 
-        source.Set(il, Bogota.Instance);
+        source.Set(il, FocilBogota);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(ecdsa.Recoveries, Is.Zero);
@@ -150,7 +150,7 @@ public class InclusionListTxSourceTests
         byte[][] il = [Encode(normal), Encode(blob)];
         PayloadAttributes attrs = Attributes(il);
 
-        source.Set(il, Bogota.Instance);
+        source.Set(il, FocilBogota);
         Assert.That(
             GetTransactions(source, attrs).Select(t => t.Nonce),
             Is.EqualTo([1ul]));
@@ -176,7 +176,7 @@ public class InclusionListTxSourceTests
         byte[][] il = [Encode(normal), Encode(illFormed)];
         PayloadAttributes attrs = Attributes(il);
 
-        source.Set(il, Bogota.Instance);
+        source.Set(il, FocilBogota);
         Assert.That(
             GetTransactions(source, attrs).Select(t => t.Nonce),
             Is.EqualTo([1ul]));
@@ -197,7 +197,7 @@ public class InclusionListTxSourceTests
         byte[][] il = [Encode(normal), Encode(blobFrameTx), Encode(plainFrameTx)];
         PayloadAttributes attrs = Attributes(il);
 
-        source.Set(il, Bogota.Instance);
+        source.Set(il, FocilBogota);
         Assert.That(
             GetTransactions(source, attrs).Select(t => t.Nonce),
             Is.EquivalentTo([1ul, 3ul]));
@@ -210,7 +210,6 @@ public class InclusionListTxSourceTests
         Nonce = nonce,
         SenderAddress = TestItem.AddressC,
         Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 100_000, UInt256.Zero, default)],
-        FrameSignatures = [],
         GasPrice = 1.GWei,
         MaxFee = (UInt256)100_000 * 30.GWei,
         DecodedMaxFeePerGas = 30.GWei,
@@ -227,7 +226,7 @@ public class InclusionListTxSourceTests
         byte[][] il = [Encode(nonce1), Encode(nonce0)];
         PayloadAttributes attrs = Attributes(il);
 
-        source.Set(il, Bogota.Instance);
+        source.Set(il, FocilBogota);
         Assert.That(
             GetTransactions(source, attrs).Select(t => t.Nonce),
             Is.EqualTo([0ul, 1ul]));
@@ -244,7 +243,7 @@ public class InclusionListTxSourceTests
         byte[][] il = [Encode(b1), Encode(a1), Encode(b0)];
         PayloadAttributes attrs = Attributes(il);
 
-        source.Set(il, Bogota.Instance);
+        source.Set(il, FocilBogota);
         Assert.That(
             GetTransactions(source, attrs).Select(t => (t.SenderAddress, t.Nonce)),
             Is.EqualTo([
@@ -261,14 +260,14 @@ public class InclusionListTxSourceTests
         public int Recoveries;
         public ulong ChainId => inner.ChainId;
 
-        public Address RecoverAddress(Signature signature, in ValueHash256 message)
+        public Address? RecoverAddress(Signature signature, in ValueHash256 message)
         {
             Recoveries++;
             return inner.RecoverAddress(signature, in message);
         }
 
         public Signature Sign(PrivateKey privateKey, in ValueHash256 message) => inner.Sign(privateKey, in message);
-        public PublicKey RecoverPublicKey(Signature signature, in ValueHash256 message) => inner.RecoverPublicKey(signature, in message);
-        public CompressedPublicKey RecoverCompressedPublicKey(Signature signature, in ValueHash256 message) => inner.RecoverCompressedPublicKey(signature, in message);
+        public PublicKey? RecoverPublicKey(Signature signature, in ValueHash256 message) => inner.RecoverPublicKey(signature, in message);
+        public CompressedPublicKey? RecoverCompressedPublicKey(Signature signature, in ValueHash256 message) => inner.RecoverCompressedPublicKey(signature, in message);
     }
 }

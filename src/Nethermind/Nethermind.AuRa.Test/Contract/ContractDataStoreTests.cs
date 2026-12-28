@@ -79,7 +79,7 @@ public abstract class ContractDataStoreTests
     }
 
     [Test]
-    public void returns_data_from_getAll_on_non_consecutive_receipts_with_incremental_changes()
+    public async Task returns_data_from_getAll_on_non_consecutive_receipts_with_incremental_changes()
     {
         TestCase<Address> testCase = BuildTestCase<Address>();
         BlockHeader blockHeader = Build.A.BlockHeader.WithNumber(1).WithHash(TestItem.KeccakA).TestObject;
@@ -90,6 +90,7 @@ public abstract class ContractDataStoreTests
 
         testCase.ContractDataStore.GetItemsFromContractAtBlock(blockHeader);
         testCase.BlockTree.NewHeadBlock += Raise.EventWith(new BlockEventArgs(secondBlock));
+        await ((ContractDataStore<Address>)testCase.ContractDataStore).LatestRefreshTask;
 
         Assert.That(testCase.ContractDataStore.GetItemsFromContractAtBlock(secondBlock.Header), Is.EquivalentTo(expected.Cast<object>()));
     }
@@ -356,7 +357,7 @@ public abstract class ContractDataStoreTests
         StoreContext context = BuildStoreWithLogger();
         // invoke the subscribed handler directly, so that the substitute does not keep the raised event arguments
         EventHandler<BlockEventArgs> onNewHead = (EventHandler<BlockEventArgs>)context.BlockTree.ReceivedCalls()
-            .Single(static c => c.GetMethodInfo().Name == $"add_{nameof(IBlockTree.NewHeadBlock)}").GetArguments()[0];
+            .Single(static c => c.GetMethodInfo().Name == $"add_{nameof(IBlockTree.NewHeadBlock)}").GetArguments()[0]!;
         Block currentHead = firstHead;
         context.BlockTree.Head.Returns(_ => currentHead);
         using ManualResetEventSlim firstRefreshStarted = new();
@@ -429,7 +430,8 @@ public abstract class ContractDataStoreTests
 
     private sealed record StoreContext(ContractDataStore<Address> Store, IDataContract<Address> DataContract, IBlockTree BlockTree, IReceiptFinder ReceiptFinder, TestLogger Logger);
 
-    protected virtual TestCase<T> BuildTestCase<T>(IComparer<T> keyComparer = null, IComparer<T> valueComparer = null)
+    protected virtual TestCase<T> BuildTestCase<T>(IComparer<T>? keyComparer = null, IComparer<T>? valueComparer = null)
+        where T : notnull
     {
         IDataContract<T> dataContract = Substitute.For<IDataContract<T>>();
         dataContract.IncrementalChanges.Returns(true);
@@ -451,12 +453,12 @@ public abstract class ContractDataStoreTests
 
     public class TestCase<T>
     {
-        public IContractDataStore<T> ContractDataStore { get; set; }
+        public IContractDataStore<T> ContractDataStore { get; set; } = null!;
 
-        public IBlockTree BlockTree { get; set; }
+        public IBlockTree BlockTree { get; set; } = null!;
 
-        public IReceiptFinder ReceiptFinder { get; set; }
+        public IReceiptFinder ReceiptFinder { get; set; } = null!;
 
-        public IDataContract<T> DataContract { get; set; }
+        public IDataContract<T> DataContract { get; set; } = null!;
     }
 }

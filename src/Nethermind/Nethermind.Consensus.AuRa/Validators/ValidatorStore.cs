@@ -58,7 +58,7 @@ namespace Nethermind.Consensus.AuRa.Validators
                 ? GetLatestValidatorInfo()
                 : FindValidatorInfo(blockNumber.Value);
 
-        public PendingValidators PendingValidators
+        public PendingValidators? PendingValidators
         {
             get
             {
@@ -68,7 +68,7 @@ namespace Nethermind.Consensus.AuRa.Validators
             set => StorePendingValidators(value);
         }
 
-        private void StorePendingValidators(PendingValidators value)
+        private void StorePendingValidators(PendingValidators? value)
         {
             using ArrayPoolSpan<byte> rlp = PendingValidatorsDecoder.EncodeToArrayPoolSpan(value);
             _db.PutSpan(PendingValidatorsKey.Bytes, rlp);

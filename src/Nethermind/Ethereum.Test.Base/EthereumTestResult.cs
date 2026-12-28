@@ -26,7 +26,7 @@ namespace Ethereum.Test.Base
         }
 
         public EthereumTestResult(string? name, string? loadFailure)
-            : this(name, null, loadFailure)
+            : this(name, null, loadFailure!)
         {
         }
 

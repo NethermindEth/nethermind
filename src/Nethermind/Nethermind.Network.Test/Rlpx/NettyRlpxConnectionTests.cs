@@ -43,6 +43,30 @@ public class NettyRlpxConnectionTests
     }
 
     [Test]
+    public void Counts_each_return_to_writable()
+    {
+        EmbeddedChannel channel = new();
+        NettyRlpxConnection connection = new(channel, LimboLogs.Instance);
+
+        for (int drained = 1; drained <= 2; drained++)
+        {
+            _ = channel.WriteAsync(Unpooled.WrappedBuffer(new byte[channel.Configuration.WriteBufferHighWaterMark + 1]));
+            channel.RunPendingTasks();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(connection.IsWritable, Is.False, "Above the high watermark");
+                Assert.That(connection.WritableTransitions, Is.EqualTo(drained - 1), "Before draining");
+            }
+
+            channel.Flush();
+            channel.RunPendingTasks();
+            Assert.That(connection.WritableTransitions, Is.EqualTo(drained), "After draining");
+        }
+
+        channel.FinishAndReleaseAll();
+    }
+
+    [Test]
     public void Can_enable_snappy_only_with_outbound_splitter([Values] bool hasSplitter)
     {
         IChannel channel = Substitute.For<IChannel>();

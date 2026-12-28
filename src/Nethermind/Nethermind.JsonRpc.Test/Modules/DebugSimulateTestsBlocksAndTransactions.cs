@@ -83,6 +83,21 @@ public class DebugSimulateTestsBlocksAndTransactions : TracedSimulateTestsBase<G
     }
 
     [Test]
+    public async Task Test_debug_simulate_mux_reports_the_trace_data_limit()
+    {
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain();
+        chain.Container.Resolve<IJsonRpcConfig>().MaxBufferedTraceLogSize = 1;
+        SimulatePayload<TransactionForRpc> payload = EthRpcSimulateTestsBase.CreateGasProbePayload(50_000);
+
+        string serialized = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_simulateV1", payload, "latest",
+            new { tracer = "muxTracer", tracerConfig = new { callTracer = new { } } });
+
+        using JsonDocument document = JsonDocument.Parse(serialized);
+        int? code = document.RootElement.TryGetProperty("error", out JsonElement error) ? error.GetProperty("code").GetInt32() : null;
+        Assert.That(code, Is.EqualTo(ErrorCodes.ClientLimitExceededError), serialized);
+    }
+
+    [Test]
     public async Task TestTransferLogsAddress()
     {
         SimulatePayload<TransactionForRpc> payload = EthSimulateTestsBlocksAndTransactions.CreateTransferLogsAddressPayload();

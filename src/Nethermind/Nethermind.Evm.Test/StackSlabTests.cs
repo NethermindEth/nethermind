@@ -3282,7 +3282,7 @@ public class StackSlabTests : VirtualMachineTestsBase
             }
         }
 
-        static FrameTxContext FrameRun(FrameMode mode) => new(TestItem.AddressA, 0, [new TxFrame(mode, default, null, 1_000_000, UInt256.Zero, default)], [],
+        static FrameTxContext FrameRun(FrameMode mode) => new(TestItem.AddressA, 0, [new TxFrame(mode, default, null, 1_000_000, UInt256.Zero, default)],
             Build.A.Transaction.TestObject, default, default, default, default);
     }
 

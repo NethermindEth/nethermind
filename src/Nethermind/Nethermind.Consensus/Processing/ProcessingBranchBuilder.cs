@@ -128,15 +128,17 @@ internal sealed class ProcessingBranchBuilder(IBlockTree blockTree, IStateReader
 
             if (isTrace) TraceParentSearch(toBeProcessed);
 
-            toBeProcessed = _blockTree.FindParent(toBeProcessed.Header, BlockTreeLookupOptions.None);
+            Block? parentBlock = _blockTree.FindParent(toBeProcessed.Header, BlockTreeLookupOptions.None);
 
-            if (isTrace) TraceParentBlock(toBeProcessed);
+            if (isTrace) TraceParentBlock(parentBlock);
 
-            if (toBeProcessed is null)
+            if (parentBlock is null)
             {
                 if (_logger.IsDebug) DebugParentNotFound(suggestedBlock);
                 break;
             }
+
+            toBeProcessed = parentBlock;
 
             // We only walk back far enough to find a base block that still has state: those are the blocks
             // that actually need (re)processing. Blocks deeper than that already have state and must not be
@@ -158,7 +160,7 @@ internal sealed class ProcessingBranchBuilder(IBlockTree blockTree, IStateReader
             TraceBranchingPoint(branchingPoint);
         }
 
-        Hash256 stateRoot = branchingPoint?.StateRoot;
+        Hash256? stateRoot = branchingPoint?.StateRoot;
         if (isTrace) TraceStateRootLookup(stateRoot);
 
         if (blocksToBeAddedToMain.Count > 1)
@@ -177,7 +179,6 @@ internal sealed class ProcessingBranchBuilder(IBlockTree blockTree, IStateReader
                 $" Current branching point: " +
                 $"{branchingPoint.Number}," +
                 $" {branchingPoint.Hash} " +
-                $"TD: {branchingPoint.TotalDifficulty} " +
                 $"Processing conditions " +
                 $"notFoundTheBranchingPointYet {notFoundTheBranchingPointYet}, " +
                 $"hasState: {hasState}, " +
@@ -206,8 +207,8 @@ internal sealed class ProcessingBranchBuilder(IBlockTree blockTree, IStateReader
             => _logger.Trace($"Finding parent of {toBeProcessed.ToString(Block.Format.Short)}");
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        void TraceParentBlock(Block toBeProcessed)
-            => _logger.Trace($"Found parent {toBeProcessed?.ToString(Block.Format.Short)}");
+        void TraceParentBlock(Block? parentBlock)
+            => _logger.Trace($"Found parent {parentBlock?.ToString(Block.Format.Short)}");
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         void TraceStateRootLookup(Hash256? stateRoot)
@@ -232,15 +233,10 @@ internal sealed class ProcessingBranchBuilder(IBlockTree blockTree, IStateReader
     {
         /* a bit hacky way to get the invalid branch out of the processing loop */
         if (suggestedBlock.Number != 0 &&
-            !_blockTree.IsKnownBlock(suggestedBlock.Number - 1, suggestedBlock.ParentHash))
+            (suggestedBlock.ParentHash is null || !_blockTree.IsKnownBlock(suggestedBlock.Number - 1, suggestedBlock.ParentHash)))
         {
             if (_logger.IsDebug) LogUnknownParentBlock(suggestedBlock);
             return false;
-        }
-
-        if (suggestedBlock.Header.TotalDifficulty is null)
-        {
-            ThrowUnknownTotalDifficulty(suggestedBlock);
         }
 
         if (!options.ContainsFlag(ProcessingOptions.NoValidation) && suggestedBlock.Hash is null)
@@ -264,13 +260,6 @@ internal sealed class ProcessingBranchBuilder(IBlockTree blockTree, IStateReader
         [MethodImpl(MethodImplOptions.NoInlining)]
         void LogUnknownParentBlock(Block suggestedBlock)
             => _logger.Debug($"Skipping processing block {suggestedBlock.ToString(Block.Format.FullHashAndNumber)} with unknown parent");
-
-        [DoesNotReturn, StackTraceHidden]
-        void ThrowUnknownTotalDifficulty(Block suggestedBlock)
-        {
-            if (_logger.IsDebug) _logger.Debug($"Skipping processing block {suggestedBlock.ToString(Block.Format.FullHashAndNumber)} without total difficulty");
-            throw new InvalidOperationException("Block without total difficulty calculated was suggested for processing");
-        }
 
         [DoesNotReturn, StackTraceHidden]
         void ThrowUnknownBlockHash(Block suggestedBlock)

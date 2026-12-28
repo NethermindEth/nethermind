@@ -12,16 +12,15 @@ namespace Nethermind.Synchronization.Test.ParallelSync;
 
 public class SyncedTxGossipPolicyTests
 {
-    [TestCase(SyncMode.FastSync, ExpectedResult = false)]
     [TestCase(SyncMode.StateNodes, ExpectedResult = false)]
-    [TestCase(SyncMode.FastSync | SyncMode.StateNodes, ExpectedResult = false)]
+    [TestCase(SyncMode.Full | SyncMode.StateNodes, ExpectedResult = false)]
     [TestCase(SyncMode.FastHeaders, ExpectedResult = false)]
     [TestCase(SyncMode.BeaconHeaders, ExpectedResult = false)]
     [TestCase(SyncMode.FastHeaders | SyncMode.BeaconHeaders | SyncMode.StateNodes, ExpectedResult = false)]
     [TestCase(SyncMode.WaitingForBlock, ExpectedResult = true)]
     [TestCase(SyncMode.FastBodies | SyncMode.WaitingForBlock, ExpectedResult = true)]
     [TestCase(SyncMode.FastReceipts | SyncMode.WaitingForBlock, ExpectedResult = true)]
-    [TestCase(SyncMode.FastBodies | SyncMode.FastSync, ExpectedResult = false)]
+    [TestCase(SyncMode.FastBodies | SyncMode.Full, ExpectedResult = false)]
     [TestCase(SyncMode.Full, ExpectedResult = false)]
     [TestCase(SyncMode.DbLoad, ExpectedResult = false)]
     [TestCase(SyncMode.Disconnected, ExpectedResult = false)]
@@ -41,7 +40,6 @@ public class SyncedTxGossipPolicyTests
     [TestCase(SyncMode.FastReceipts, ExpectedResult = false)]
     [TestCase(SyncMode.FastBlockAccessLists, ExpectedResult = true)]
     [TestCase(SyncMode.FastBodies | SyncMode.FastBlockAccessLists, ExpectedResult = true)]
-    [TestCase(SyncMode.FastSync, ExpectedResult = true)]
     [TestCase(SyncMode.StateNodes, ExpectedResult = true)]
     [TestCase(SyncMode.BeaconHeaders, ExpectedResult = true)]
     [TestCase(SyncMode.UpdatingPivot, ExpectedResult = true)]
@@ -53,7 +51,7 @@ public class SyncedTxGossipPolicyTests
     [Test]
     public void Composite_reflects_sync_mode_transitions()
     {
-        MutableSelector selector = new(SyncMode.FastSync);
+        MutableSelector selector = new(SyncMode.StateNodes);
         SyncedTxGossipPolicy syncPolicy = new(selector);
         CompositeTxGossipPolicy composite = new(new FixedTxGossipPolicySource([syncPolicy]));
 
@@ -83,14 +81,14 @@ public class SyncedTxGossipPolicyTests
 
         Assert.That(composite.ShouldListenToGossipedTransactions, Is.True);
 
-        selector.Current = SyncMode.FastSync;
+        selector.Current = SyncMode.StateNodes;
         Assert.That(composite.ShouldListenToGossipedTransactions, Is.True);
     }
 
     [Test]
     public async Task WaitUntilMode_WillNotMissTransitionBeforeSubscription()
     {
-        MutableSelector selector = new(SyncMode.FastSync, static selector => selector.Current = SyncMode.Full);
+        MutableSelector selector = new(SyncMode.StateNodes, static selector => selector.Current = SyncMode.Full);
         using CancellationTokenSource cancellationTokenSource = new(TimeSpan.FromSeconds(1));
 
         await ((ISyncModeSelector)selector).WaitUntilMode(mode => mode == SyncMode.Full, cancellationTokenSource.Token);

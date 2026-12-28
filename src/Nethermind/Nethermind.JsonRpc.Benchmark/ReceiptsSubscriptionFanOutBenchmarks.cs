@@ -15,6 +15,7 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Timers;
+using Nethermind.Facade.Eth;
 using Nethermind.Facade.Filters;
 using Nethermind.Int256;
 using Nethermind.JsonRpc.Modules.Subscribe;
@@ -99,8 +100,8 @@ public class ReceiptsSubscriptionFanOutBenchmarks
         _filterStore = new FilterStore(new TimerFactory());
         _factory = new();
         IBlockTree blockTree = Substitute.For<IBlockTree>();
-        _factory.RegisterLogsSubscription(_monitor, _filterStore, blockTree, NullLogManager.Instance);
-        _factory.RegisterTransactionReceiptsSubscription(_monitor, blockTree, MainnetSpecProvider.Instance, NullLogManager.Instance);
+        _factory.RegisterLogsSubscription(_monitor, _filterStore, blockTree, NullLogManager.Instance, NullBlockTimestampMsProvider.Instance);
+        _factory.RegisterTransactionReceiptsSubscription(_monitor, blockTree, MainnetSpecProvider.Instance, NullLogManager.Instance, NullBlockTimestampMsProvider.Instance);
 
         bool isLogs = Kind == SubscriptionType.EthSubscription.Logs;
         bool same = Filters == FilterMode.Same;

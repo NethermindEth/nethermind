@@ -54,7 +54,7 @@ public class FilePasswordProviderTests
     {
         FilePasswordProvider passwordProvider = new(address => Path.Combine(TestDir, test.FileName));
 
-        SecureString password = passwordProvider.GetPassword(Address.Zero);
+        SecureString password = passwordProvider.GetPassword(Address.Zero)!;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(password.IsReadOnly(), Is.True);
@@ -77,9 +77,9 @@ public class FilePasswordProviderTests
             }
         });
 
-        SecureString password = passwordProvider.GetPassword(Address.Zero);
+        SecureString password = passwordProvider.GetPassword(Address.Zero)!;
         Assert.That(password, Is.EqualTo(null));
-        password = passwordProvider.GetPassword(Address.Zero);
+        password = passwordProvider.GetPassword(Address.Zero)!;
         Assert.That(password, Is.EqualTo(null));
     }
 
@@ -89,7 +89,7 @@ public class FilePasswordProviderTests
         BasePasswordProvider passwordProvider = new FilePasswordProvider(static a => string.Empty)
             .OrReadFromFile(Path.Combine(TestDir, _files[0].Name));
 
-        SecureString password = passwordProvider.GetPassword(Address.Zero);
+        SecureString password = passwordProvider.GetPassword(Address.Zero)!;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(password.IsReadOnly(), Is.True);
@@ -123,8 +123,8 @@ public class FilePasswordProviderTests
 
     public class FilePasswordProviderTest
     {
-        public string FileName { get; set; }
-        public string ExpectedPassword { get; set; }
+        public string FileName { get; set; } = null!;
+        public string ExpectedPassword { get; set; } = null!;
 
         public override string ToString() => string.Join("; ", ExpectedPassword);
     }

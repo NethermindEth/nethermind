@@ -21,13 +21,13 @@ namespace Nethermind.Facade;
 
 internal static class AccessListExecutor
 {
-    // Convergence loop: mirrors Geth's AccessList() — run with the current AL, discover touched
-    // slots, repeat until the AL stabilizes. Gas and error come from the final (warm) run, so
-    // cold-read overcounting is eliminated and OOG due to AL intrinsic cost is surfaced.
-    // Starts from the caller-supplied AL so user-provided entries are preserved and counted.
+    private const int MaxIterations = 32;
+
+    // Start with the caller's access list and add touched slots until the list stabilizes or MaxIterations is reached.
+    // On convergence, the final warm run reports gas and errors, including out-of-gas from the access list's intrinsic cost.
     internal static (CallOutput Output, EvmExceptionType Failure) Create(IWorldState nonceSource, BlockHeader header, Transaction tx, IReleaseSpec spec,
         IEthereumEcdsa ecdsa, ulong chainId, bool optimize, Func<ITxTracer, TransactionResult> run,
-        CancellationToken cancellationToken, int maxIterations = int.MaxValue)
+        CancellationToken cancellationToken)
     {
         // Loop-invariant: the addresses to filter from the discovered AL depend only on header
         // and tx, neither of which change between iterations. Compute once and reuse.
@@ -56,7 +56,7 @@ internal static class AccessListExecutor
         do
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (iterations++ == maxIterations)
+            if (iterations++ == MaxIterations)
                 return (new() { Error = "Access list did not converge within the iteration limit.", InputError = true }, default);
             accessTracer?.Reset();
             opcodeTracer?.Reset(previousAccessList);
@@ -103,7 +103,7 @@ internal static class AccessListExecutor
         int idx;
         if (!optimize)
         {
-            buffer[0] = header.GasBeneficiary;
+            buffer[0] = header.GasBeneficiary!;
             idx = 1;
         }
         else
@@ -113,10 +113,10 @@ internal static class AccessListExecutor
             // The nonce comes from the executing world state: the header's state root does not
             // reflect an unmerkleized override, so a nonce override would resolve to the wrong
             // CREATE address here.
-            UInt256 senderNonce = tx.IsContractCreation ? nonceSource.GetNonce(tx.SenderAddress) : UInt256.Zero;
-            buffer[0] = tx.SenderAddress;
+            UInt256 senderNonce = tx.IsContractCreation ? nonceSource.GetNonce(tx.SenderAddress!) : UInt256.Zero;
+            buffer[0] = tx.SenderAddress!;
             buffer[1] = tx.GetRecipient(senderNonce);
-            buffer[2] = header.GasBeneficiary;
+            buffer[2] = header.GasBeneficiary!;
             idx = 3;
 
             // Geth also excludes the authority of every EIP-7702 authorization it does not skip outright.

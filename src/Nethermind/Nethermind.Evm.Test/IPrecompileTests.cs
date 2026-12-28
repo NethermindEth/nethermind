@@ -10,5 +10,5 @@ public interface IPrecompileTests
 {
     static virtual IEnumerable<string> TestFiles() => [];
 
-    static virtual IEnumerable<(string file, IReleaseSpec spec)> TestFilesWithSpec() => [];
+    static virtual IEnumerable<(string file, IReleaseSpec? spec)> TestFilesWithSpec() => [];
 }

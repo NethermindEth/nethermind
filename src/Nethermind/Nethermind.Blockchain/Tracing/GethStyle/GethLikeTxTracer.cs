@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Text.Json;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Evm;
@@ -42,6 +43,20 @@ public abstract class GethLikeTxTracer : TxTracer, ITraceImplicitStop, ITraceOpe
     public sealed override bool IsTracingStack { get; protected set; }
     protected bool IsTracingFullMemory { get; }
     protected long CurrentRefund => _refundTracker?.Refund ?? 0;
+
+    private static readonly JsonEncodedText PrevRandaoJsonName = JsonEncodedText.Encode(nameof(Instruction.PREVRANDAO));
+
+    /// <summary>Whether the traced block is after the merge, where opcode 0x44 is <c>PREVRANDAO</c>.</summary>
+    /// <remarks>EIP-4399. The VM selects the value of 0x44 by the same header flag.</remarks>
+    internal bool IsPostMerge { get; set; }
+
+    /// <summary>Returns the name of <paramref name="opcode"/> at the fork of the traced block.</summary>
+    protected string GetOpcodeName(Instruction opcode) =>
+        opcode == Instruction.PREVRANDAO && IsPostMerge ? nameof(Instruction.PREVRANDAO) : OpcodeJsonNames.GetName(opcode);
+
+    /// <inheritdoc cref="GetOpcodeName"/>
+    protected JsonEncodedText GetOpcodeJsonName(Instruction opcode) =>
+        opcode == Instruction.PREVRANDAO && IsPostMerge ? PrevRandaoJsonName : OpcodeJsonNames.Get(opcode);
 
     public override void MarkAsSuccess(
         Address recipient, in GasConsumed gasSpent, byte[] output, LogEntry[] logs, Hash256? stateRoot = null) =>
@@ -123,8 +138,9 @@ public abstract class GethLikeTxTracer : TxTracer, ITraceImplicitStop, ITraceOpe
             EvmExceptionType.StackOverflow => StackOverflowError,
             EvmExceptionType.StackUnderflow when opcode is Instruction.DUPN or Instruction.SWAPN or Instruction.EXCHANGE =>
                 $"stack underflow ({stackHead} <=> {GetEip8024StackDepth(opcode, immediate)})",
-            // Geth rejects LOG and TSTORE while executing them; other writes fail in their gas function.
-            EvmExceptionType.StaticCallViolation when opcode is not (>= Instruction.LOG0 and <= Instruction.LOG4 or Instruction.TSTORE) =>
+            // Geth rejects LOG and TSTORE while executing them, and EIP-8565 VOUCH halts the same way; other writes fail
+            // in their gas function.
+            EvmExceptionType.StaticCallViolation when opcode is not (>= Instruction.LOG0 and <= Instruction.LOG4 or Instruction.TSTORE or Instruction.VOUCH) =>
                 "out of gas: write protection",
             _ => error.GetEvmExceptionDescription()
         };
@@ -227,7 +243,7 @@ public abstract class GethLikeTxTracer<TEntry>(GethTraceOptions options, long? d
         CurrentTraceEntry = CreateTraceEntry(opcode);
         CurrentTraceEntry.Depth = env.GetGethTraceDepth();
         CurrentTraceEntry.Gas = gas;
-        CurrentTraceEntry.Opcode = OpcodeJsonNames.GetName(opcode);
+        CurrentTraceEntry.Opcode = GetOpcodeName(opcode);
         CurrentTraceEntry.ProgramCounter = pc;
         CurrentTraceEntry.Refund = CurrentRefund != 0 ? CurrentRefund : null;
         _gasCostAlreadySetForCurrentOp = false;
@@ -340,10 +356,15 @@ public abstract class GethLikeTxTracer<TEntry>(GethTraceOptions options, long? d
     private byte[] GetReturnData(ReadOnlySpan<byte> returnData)
     {
         if (_lastReturnData is null || !returnData.SequenceEqual(_lastReturnData))
+        {
+            ChargeReturnDataSnapshot(returnData.Length);
             _lastReturnData = returnData.ToArray();
+        }
 
         return _lastReturnData;
     }
+
+    protected virtual void ChargeReturnDataSnapshot(int length) { }
 
     public override GethLikeTxTrace BuildResult()
     {

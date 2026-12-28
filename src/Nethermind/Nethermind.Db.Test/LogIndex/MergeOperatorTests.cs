@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Diagnostics.CodeAnalysis;
 using System;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -77,10 +78,10 @@ public class MergeOperatorTests
     public void FullMergeForward(string? existing, string[] operands, string expected)
     {
         LogIndexStorage.MergeOperator op = CreateOperator();
-        CreateEnumerator(Serialize(existing), operands.Select(Serialize).ToArray(), out RocksDbMergeEnumerator enumerator);
+        CreateEnumerator(Serialize(existing), operands.Select(static operand => Serialize(operand)).ToArray(), out RocksDbMergeEnumerator enumerator);
 
         byte[] key = GenerateKey(Address.Size, isBackward: false);
-        using ArrayPoolList<byte> merged = op.FullMerge(key, enumerator);
+        using ArrayPoolList<byte>? merged = op.FullMerge(key, enumerator);
         Assert.That(
             Deserialize(merged?.ToArray()),
             Is.EqualTo(expected.Split(',').Select(int.Parse).ToArray())
@@ -125,10 +126,10 @@ public class MergeOperatorTests
     public void FullMergeBackward(string? existing, string[] operands, string expected)
     {
         LogIndexStorage.MergeOperator op = CreateOperator();
-        CreateEnumerator(Serialize(existing), operands.Select(Serialize).ToArray(), out RocksDbMergeEnumerator enumerator);
+        CreateEnumerator(Serialize(existing), operands.Select(static operand => Serialize(operand)).ToArray(), out RocksDbMergeEnumerator enumerator);
 
         byte[] key = GenerateKey(Address.Size, isBackward: true);
-        ArrayPoolList<byte> merged = op.FullMerge(key, enumerator);
+        ArrayPoolList<byte>? merged = op.FullMerge(key, enumerator);
         Assert.That(
             Deserialize(merged?.ToArray()),
             Is.EqualTo(expected.Split(',').Select(int.Parse).ToArray())
@@ -146,10 +147,10 @@ public class MergeOperatorTests
     public void PartialMergeForward(string[] operands, string expected)
     {
         LogIndexStorage.MergeOperator op = CreateOperator();
-        CreateEnumerator(null, operands.Select(Serialize).ToArray(), out RocksDbMergeEnumerator enumerator);
+        CreateEnumerator(null, operands.Select(static operand => Serialize(operand)).ToArray(), out RocksDbMergeEnumerator enumerator);
 
         byte[] key = GenerateKey(Address.Size, isBackward: false);
-        using ArrayPoolList<byte> merged = op.PartialMerge(key, enumerator);
+        using ArrayPoolList<byte>? merged = op.PartialMerge(key, enumerator);
         Assert.That(
             Deserialize(merged?.ToArray()),
             Is.EqualTo(expected.Split(',').Select(int.Parse).ToArray())
@@ -167,10 +168,10 @@ public class MergeOperatorTests
     public void PartialMergeBackward(string[] operands, string expected)
     {
         LogIndexStorage.MergeOperator op = CreateOperator();
-        CreateEnumerator(null, operands.Select(Serialize).ToArray(), out RocksDbMergeEnumerator enumerator);
+        CreateEnumerator(null, operands.Select(static operand => Serialize(operand)).ToArray(), out RocksDbMergeEnumerator enumerator);
 
         byte[] key = GenerateKey(Address.Size, isBackward: true);
-        using ArrayPoolList<byte> merged = op.PartialMerge(key, enumerator);
+        using ArrayPoolList<byte>? merged = op.PartialMerge(key, enumerator);
         Assert.That(
             Deserialize(merged?.ToArray()),
             Is.EqualTo(expected.Split(',').Select(int.Parse).ToArray())
@@ -214,6 +215,7 @@ public class MergeOperatorTests
         .Concat(isBackward ? LogIndexStorage.Postfix.BackwardMerge : LogIndexStorage.Postfix.ForwardMerge)
         .ToArray();
 
+    [return: NotNullIfNotNull(nameof(input))]
     private static byte[]? Serialize(string? input) =>
         input is null ? null : Bytes.Concat(input.Split(',').Select(s => s.Trim()).Select(s => s switch
         {

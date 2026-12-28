@@ -36,7 +36,7 @@ public class BlockAccessListPrefixStateSeedSourceTests
     private static readonly byte[] CreatedCode = [0x60, 0x00, 0x00];
 
     // Block access indices: 0 is the system calls, i + 1 is transaction i, TransactionCount + 1 follows the transactions.
-    private static ReadOnlyBlockAccessList BuildAccessList(Hash256 wireHash = null) => new(
+    private static ReadOnlyBlockAccessList BuildAccessList(Hash256? wireHash = null) => new(
     [
         new ReadOnlyAccountChanges(Contract,
             [new ReadOnlySlotChanges(UInt256.One, [new StorageChange(1, 10), new StorageChange(3, 30), new StorageChange(TransactionCount + 1, 50)])],
@@ -57,11 +57,11 @@ public class BlockAccessListPrefixStateSeedSourceTests
     private static BlockAccessListReadOverlay OverlayBefore(int transactionIndex) =>
         new(new BlockAccessListPrefix(TestItem.KeccakA, BuildAccessList(), TransactionCount)) { TransactionIndex = (uint)transactionIndex };
 
-    private static Block BuildBlock(ulong number = ForkBlock, ReadOnlyBlockAccessList carried = null) =>
+    private static Block BuildBlock(ulong number = ForkBlock, ReadOnlyBlockAccessList? carried = null) =>
         Build.A.Block.WithNumber(number).WithTransactions(TransactionCount, Prague.Instance)
             .WithBlockAccessListHash(TestItem.KeccakA).WithBlockAccessList(carried).TestObject;
 
-    private static BlockAccessListPrefixStateSeedSource BuildSource(IBlockAccessListStore store, IPrefixStateSeedSource inner = null) =>
+    private static BlockAccessListPrefixStateSeedSource BuildSource(IBlockAccessListStore store, IPrefixStateSeedSource? inner = null) =>
         new(inner ?? NullPrefixStateSeedSource.Instance, store, new TestSpecProvider(Amsterdam.Instance), LimboLogs.Instance);
 
     [TestCase(0, false, 0, TestName = "TryGetStorage_BeforeTheFirstTransaction_IsNotSeeded")]
@@ -126,12 +126,12 @@ public class BlockAccessListPrefixStateSeedSourceTests
     {
         BlockAccessListReadOverlay overlay = OverlayBefore(2);
 
-        bool known = overlay.TryGetAccount(Created, null, out Account account);
+        bool known = overlay.TryGetAccount(Created, null, out Account? account);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(known, Is.True, "a transaction before the target created the account");
-            Assert.That(account.Nonce, Is.EqualTo(1ul), "the nonce the creating transaction left");
+            Assert.That(account!.Nonce, Is.EqualTo(1ul), "the nonce the creating transaction left");
             Assert.That(account.Balance, Is.EqualTo((UInt256)3), "the balance the creating transaction left");
             Assert.That(account.CodeHash, Is.EqualTo(Keccak.Compute(CreatedCode)), "the code hash comes from the code the list carries");
             Assert.That(account.StorageRoot, Is.EqualTo(IStateReadOverlay.NonEmptyStorageRoot), "an empty root would have the storage provider skip the slots written since");
@@ -143,7 +143,7 @@ public class BlockAccessListPrefixStateSeedSourceTests
     {
         BlockAccessListReadOverlay overlay = OverlayBefore(2);
 
-        bool known = overlay.TryGetCode(ValueKeccak.Compute(CreatedCode), out byte[] code);
+        bool known = overlay.TryGetCode(ValueKeccak.Compute(CreatedCode), out byte[]? code);
 
         using (Assert.EnterMultipleScope())
         {
@@ -166,7 +166,7 @@ public class BlockAccessListPrefixStateSeedSourceTests
     {
         BlockAccessListReadOverlay overlay = OverlayBefore(TransactionCount);
 
-        bool known = overlay.TryGetAccount(Drained, new Account(5), out Account account);
+        bool known = overlay.TryGetAccount(Drained, new Account(5), out Account? account);
 
         using (Assert.EnterMultipleScope())
         {
@@ -181,12 +181,12 @@ public class BlockAccessListPrefixStateSeedSourceTests
         BlockAccessListReadOverlay overlay = OverlayBefore(2);
         Account underlying = new(7, 100, TestItem.KeccakB, TestItem.KeccakC);
 
-        bool known = overlay.TryGetAccount(Contract, underlying, out Account account);
+        bool known = overlay.TryGetAccount(Contract, underlying, out Account? account);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(known, Is.True, "transaction 1, at block access index 2, changed the balance");
-            Assert.That(account.Balance, Is.EqualTo((UInt256)200), "the balance transaction 1 left");
+            Assert.That(account!.Balance, Is.EqualTo((UInt256)200), "the balance transaction 1 left");
             Assert.That(account.Nonce, Is.EqualTo(underlying.Nonce), "a field no transaction changed stays the parent's");
             Assert.That(account.CodeHash, Is.EqualTo(underlying.CodeHash), "a field no transaction changed stays the parent's");
             Assert.That(account.StorageRoot, Is.EqualTo(underlying.StorageRoot), "a real root is kept: only an empty one would hide the written slot");
@@ -200,13 +200,13 @@ public class BlockAccessListPrefixStateSeedSourceTests
         BlockAccessListReadOverlay overlay = OverlayBefore(1);
         Account underlying = underlyingHasStorage ? new Account(7, 100, TestItem.KeccakB, TestItem.KeccakC) : new Account(7, 100);
 
-        bool known = overlay.TryGetAccount(Contract, underlying, out Account account);
+        bool known = overlay.TryGetAccount(Contract, underlying, out Account? account);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(known, Is.EqualTo(expectedKnown), "the storage provider skips an account whose root is empty, so only that root is replaced");
-            if (known) Assert.That(account.StorageRoot, Is.EqualTo(IStateReadOverlay.NonEmptyStorageRoot), "the slot transaction 0 wrote must stay readable");
-            if (known) Assert.That(account.Balance, Is.EqualTo(underlying.Balance), "the balance change belongs to a later transaction");
+            if (known) Assert.That(account!.StorageRoot, Is.EqualTo(IStateReadOverlay.NonEmptyStorageRoot), "the slot transaction 0 wrote must stay readable");
+            if (known) Assert.That(account!.Balance, Is.EqualTo(underlying.Balance), "the balance change belongs to a later transaction");
         }
     }
 
@@ -256,7 +256,7 @@ public class BlockAccessListPrefixStateSeedSourceTests
         IBlockAccessListStore store = Substitute.For<IBlockAccessListStore>();
         Hash256 wireHash = matching ? TestItem.KeccakA : TestItem.KeccakB;
         Block block = BuildBlock(carried: stored ? null : BuildAccessList(matching ? wireHash : null));
-        store.Get(ForkBlock, block.Hash).Returns(stored ? BuildAccessList(wireHash) : null);
+        store.Get(ForkBlock, block.Hash!).Returns(stored ? BuildAccessList(wireHash) : null);
         BlockAccessListPrefixStateSeedSource seeds = BuildSource(store);
         StateReadOverlaySlot slot = new();
 
@@ -266,7 +266,7 @@ public class BlockAccessListPrefixStateSeedSourceTests
         {
             Assert.That(seeded, Is.EqualTo(expected), "only a list that hashes to the header's commitment is trusted");
             Assert.That(slot.Current is not null, Is.EqualTo(expected), "a refused seed leaves the slot disarmed");
-            Assert.That(seeds.TryOpenBlock(block, out ICoveredBlock covered), Is.EqualTo(expected), "a whole-block trace follows the same rule");
+            Assert.That(seeds.TryOpenBlock(block, out ICoveredBlock? covered), Is.EqualTo(expected), "a whole-block trace follows the same rule");
             covered?.Dispose();
         }
         slot.Disarm();
@@ -277,7 +277,7 @@ public class BlockAccessListPrefixStateSeedSourceTests
     {
         IBlockAccessListStore store = Substitute.For<IBlockAccessListStore>();
         Block block = BuildBlock(carried: BuildAccessList(TestItem.KeccakB));
-        store.Get(ForkBlock, block.Hash).Returns(BuildAccessList(TestItem.KeccakA));
+        store.Get(ForkBlock, block.Hash!).Returns(BuildAccessList(TestItem.KeccakA));
         StateReadOverlaySlot slot = new();
 
         bool seeded = BuildSource(store).TrySeed(block, 1, slot);
@@ -285,7 +285,7 @@ public class BlockAccessListPrefixStateSeedSourceTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(seeded, Is.True, "a stale list on the block must not hide the valid one in the store");
-            store.Received(1).Get(ForkBlock, block.Hash);
+            store.Received(1).Get(ForkBlock, block.Hash!);
         }
         slot.Disarm();
     }
@@ -295,19 +295,19 @@ public class BlockAccessListPrefixStateSeedSourceTests
     {
         IBlockAccessListStore store = Substitute.For<IBlockAccessListStore>();
         Block block = BuildBlock();
-        store.Get(ForkBlock, block.Hash).Returns(BuildAccessList(TestItem.KeccakA));
+        store.Get(ForkBlock, block.Hash!).Returns(BuildAccessList(TestItem.KeccakA));
         BlockAccessListPrefixStateSeedSource seeds = BuildSource(store);
         StateReadOverlaySlot slot = new();
 
         bool first = seeds.TrySeed(block, 1, slot);
         bool second = seeds.TrySeed(block, 3, slot);
-        bool opened = seeds.TryOpenBlock(block, out ICoveredBlock covered);
+        bool opened = seeds.TryOpenBlock(block, out ICoveredBlock? covered);
         covered?.Dispose();
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(first && second && opened, Is.True, "precondition: the stored list is valid");
-            store.Received(1).Get(ForkBlock, block.Hash);
+            store.Received(1).Get(ForkBlock, block.Hash!);
         }
         slot.Disarm();
     }
@@ -317,7 +317,7 @@ public class BlockAccessListPrefixStateSeedSourceTests
     {
         IBlockAccessListStore store = Substitute.For<IBlockAccessListStore>();
         Block block = BuildBlock();
-        store.Get(ForkBlock, block.Hash).Returns((ReadOnlyBlockAccessList)null, BuildAccessList(TestItem.KeccakA));
+        store.Get(ForkBlock, block.Hash!).Returns((ReadOnlyBlockAccessList?)null, BuildAccessList(TestItem.KeccakA));
         BlockAccessListPrefixStateSeedSource seeds = BuildSource(store);
         StateReadOverlaySlot slot = new();
 
@@ -328,7 +328,7 @@ public class BlockAccessListPrefixStateSeedSourceTests
         {
             Assert.That(beforeStored, Is.False, "precondition: with nothing stored the block is replayed");
             Assert.That(afterStored, Is.True, "a refusal is not cached, so a list written since is used on the next trace");
-            store.Received(2).Get(ForkBlock, block.Hash);
+            store.Received(2).Get(ForkBlock, block.Hash!);
         }
         slot.Disarm();
     }
@@ -338,7 +338,7 @@ public class BlockAccessListPrefixStateSeedSourceTests
     {
         IBlockAccessListStore store = Substitute.For<IBlockAccessListStore>();
         Block block = BuildBlock();
-        store.Get(ForkBlock, block.Hash).Returns(_ => throw new RlpReaderException("corrupt"), _ => BuildAccessList(TestItem.KeccakA));
+        store.Get(ForkBlock, block.Hash!).Returns(_ => throw new RlpReaderException("corrupt"), _ => BuildAccessList(TestItem.KeccakA));
         BlockAccessListPrefixStateSeedSource seeds = BuildSource(store);
         StateReadOverlaySlot slot = new();
 
@@ -359,7 +359,7 @@ public class BlockAccessListPrefixStateSeedSourceTests
     {
         IBlockAccessListStore store = Substitute.For<IBlockAccessListStore>();
         Block block = BuildBlock();
-        store.Get(ForkBlock, block.Hash).Returns(BuildAccessList(TestItem.KeccakA));
+        store.Get(ForkBlock, block.Hash!).Returns(BuildAccessList(TestItem.KeccakA));
         StateReadOverlaySlot slot = new();
 
         bool seeded = BuildSource(store).TrySeed(block, transactionIndex, slot);
@@ -387,7 +387,7 @@ public class BlockAccessListPrefixStateSeedSourceTests
         {
             Assert.That(seeds.Enabled, Is.True, "precondition: the chain's final spec carries access lists");
             Assert.That(seeds.TrySeed(block, 2, slot), Is.True, "a block before the fork is seeded by whatever sits underneath");
-            store.DidNotReceiveWithAnyArgs().Get(default, default);
+            store.DidNotReceiveWithAnyArgs().Get(default, default!);
         }
     }
 
@@ -435,7 +435,7 @@ public class BlockAccessListPrefixStateSeedSourceTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(seeded, Is.False, "without its access list the block is replayed, as before");
-            inner.DidNotReceiveWithAnyArgs().TrySeed(default, default, default);
+            inner.DidNotReceiveWithAnyArgs().TrySeed(default!, default, default!);
         }
     }
 
@@ -443,16 +443,16 @@ public class BlockAccessListPrefixStateSeedSourceTests
     public void CreateWorkerSeeds_ForEachTransaction_RePointsOneOverlay()
     {
         Block block = BuildBlock(carried: BuildAccessList(TestItem.KeccakA));
-        Assert.That(BuildSource(Substitute.For<IBlockAccessListStore>()).TryOpenBlock(block, out ICoveredBlock covered), Is.True, "precondition: the block's list is valid");
-        using ICoveredBlock coverage = covered;
+        Assert.That(BuildSource(Substitute.For<IBlockAccessListStore>()).TryOpenBlock(block, out ICoveredBlock? covered), Is.True, "precondition: the block's list is valid");
+        using ICoveredBlock coverage = covered!;
         IPrefixStateSeedSource worker = coverage.CreateWorkerSeeds();
         StateReadOverlaySlot slot = new();
 
         Assert.That(worker.TrySeed(block, 1, slot), Is.True, "precondition: the worker seeds its block");
-        IStateReadOverlay first = slot.Current;
+        IStateReadOverlay first = slot.Current!;
         bool firstKnown = first.TryGetStorage(Contract, UInt256.One, out UInt256 firstValue);
         Assert.That(worker.TrySeed(block, 3, slot), Is.True, "precondition: the worker seeds a later transaction");
-        bool laterKnown = slot.Current.TryGetStorage(Contract, UInt256.One, out UInt256 laterValue);
+        bool laterKnown = slot.Current!.TryGetStorage(Contract, UInt256.One, out UInt256 laterValue);
 
         using (Assert.EnterMultipleScope())
         {

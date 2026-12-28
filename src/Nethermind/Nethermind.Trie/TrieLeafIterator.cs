@@ -30,6 +30,7 @@ public ref struct TrieLeafIterator
     private readonly StackFrame[] _stack;
     private readonly ValueHash256 _startPath;
     private readonly ValueHash256 _endPath;
+    private readonly bool _endIsLastPath;
     private readonly bool _hasRange;
     private int _stackDepth;
     private TreePath _currentPath;
@@ -47,6 +48,7 @@ public ref struct TrieLeafIterator
         _stack = new StackFrame[MaxStackDepth];
         _startPath = startPath;
         _endPath = endPath;
+        _endIsLastPath = endPath == ValueKeccak.MaxValue;
         _hasRange = startPath != default || endPath != default;
         _stackDepth = 0;
         _currentPath = default;
@@ -94,7 +96,7 @@ public ref struct TrieLeafIterator
                     {
                         if (_currentPath.Path.CompareTo(_startPath) < 0) continue; // Before start, skip
 
-                        if (_currentPath.Path.CompareTo(_endPath) >= 0)
+                        if (IsPastEnd(_currentPath.Path))
                         {
                             // At or past end, stop iteration
                             _stackDepth = 0;
@@ -115,7 +117,7 @@ public ref struct TrieLeafIterator
                         // Range check for extension: skip if max path of subtree < start
                         if (_hasRange && childPath.ToUpperBoundPath() < _startPath) break;
                         // Range check: stop if min path of subtree >= end
-                        if (_hasRange && childPath.ToLowerBoundPath() >= _endPath)
+                        if (_hasRange && IsPastEnd(childPath.ToLowerBoundPath()))
                         {
                             _stackDepth = 0;
                             continue;
@@ -151,7 +153,7 @@ public ref struct TrieLeafIterator
                         TreePath childPath = frame.Path.Append(childIdx);
 
                         // Range check: stop if child's min path >= end
-                        if (_hasRange && childPath.ToLowerBoundPath() >= _endPath)
+                        if (_hasRange && IsPastEnd(childPath.ToLowerBoundPath()))
                         {
                             _stackDepth = 0;
                             foundChild = true; // Exit the outer loop cleanly
@@ -184,6 +186,11 @@ public ref struct TrieLeafIterator
         _currentPath = default;
         return false;
     }
+
+    /// <summary>Whether <paramref name="path"/> is at or past the exclusive end path.</summary>
+    /// <remarks>An end of <see cref="ValueKeccak.MaxValue"/> keeps that path, so a range can reach the last leaf.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private readonly bool IsPastEnd(in ValueHash256 path) => !_endIsLastPath && path >= _endPath;
 
     /// <summary>
     /// Get the starting child index for a branch node based on the start path.

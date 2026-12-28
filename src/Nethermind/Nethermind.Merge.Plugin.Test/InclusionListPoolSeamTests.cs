@@ -129,18 +129,19 @@ public class InclusionListPoolSeamTests
             .WithMaxPriorityFeePerGas(maxFee)
             .SignedAndResolved(ecdsa, SenderKey).TestObject;
 
-    /// <remarks>A frame transaction authenticates by its frame signatures, so it carries a sender rather than an
+    /// <remarks>A frame transaction authenticates by its frames, so it carries a sender rather than an
     /// outer signature.</remarks>
     private static Transaction FrameTxWithNonceKeys(UInt256[] nonceKeys)
     {
         Transaction tx = FrameTxTestFrames.FrameTx(
-            SenderKey.Address, [], FrameTxTestFrames.SelfVerify(FrameTxTestFrames.PrefixFrameGas));
+            SenderKey.Address, FrameTxTestFrames.SelfVerify(FrameTxTestFrames.PrefixFrameGas));
         tx.ChainId = PoolSpecProvider.ChainId;
         tx.Nonce = 0;
         tx.NonceKeys = nonceKeys;
         tx.GasLimit = 1_000_000;
         tx.GasPrice = 1.GWei;
         tx.DecodedMaxFeePerGas = 1.GWei;
+        tx.MaxFee = 1_000_000 * 1.GWei;
         tx.Hash = tx.CalculateHash();
         return tx;
     }

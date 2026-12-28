@@ -22,6 +22,8 @@ namespace Nethermind.Consensus.Tracing;
 internal sealed class GethLikeBlockMuxTracer : IBlockTracer<GethLikeTxTrace>, IDisposable
 {
     internal const string TracerName = "muxTracer";
+    private const int MaxChildren = 32;
+    private const int MaxJavaScriptChildren = 4;
     private const string CleanupExceptionKey = "MuxCleanupException";
     private static readonly JsonSerializerOptions _snapshotOptions = new(EthereumJsonSerializer.JsonOptions) { DictionaryKeyPolicy = null };
 
@@ -40,11 +42,26 @@ internal sealed class GethLikeBlockMuxTracer : IBlockTracer<GethLikeTxTrace>, ID
         _options = options;
         try
         {
-            foreach ((string name, JsonElement config) in ParseConfig(options.TracerConfig))
+            Dictionary<string, JsonElement> children = ParseConfig(options.TracerConfig);
+            int runtimeCount = options.JavaScriptRuntimeCount;
+            if (runtimeCount == 0)
             {
-                if (name.Length == 0)
-                    throw new InvalidDataException("SyntaxError: SyntaxError: (anonymous): Line 1:3 Unexpected token )");
-                IBlockTracer<GethLikeTxTrace> child = createChild(options with { Tracer = name, TracerConfig = config, JavaScriptBatch = null });
+                int count = 0;
+                CountChildren(children, ref count, ref runtimeCount);
+                runtimeCount = Math.Max(1, runtimeCount);
+            }
+
+            foreach ((string name, JsonElement config) in children)
+            {
+                // A malformed timeout must not hide errors constructing later mux children.
+                IBlockTracer<GethLikeTxTrace> child = createChild(options with
+                {
+                    Tracer = name,
+                    TracerConfig = config,
+                    JavaScriptBatch = null,
+                    JavaScriptRuntimeCount = runtimeCount,
+                    DeferTimeoutValidation = options.ParsedTimeout.Error is not null
+                });
                 _children.Add(name, child);
                 _composite.Add(child);
             }
@@ -53,6 +70,22 @@ internal sealed class GethLikeBlockMuxTracer : IBlockTracer<GethLikeTxTrace>, ID
         {
             DisposeAfterFailure(this, exception);
             throw;
+        }
+    }
+
+    private static void CountChildren(Dictionary<string, JsonElement> children, ref int count, ref int runtimeCount)
+    {
+        foreach ((string name, JsonElement config) in children)
+        {
+            if (name.Length == 0)
+                throw new InvalidDataException("SyntaxError: SyntaxError: (anonymous): Line 1:3 Unexpected token )");
+            if (++count > MaxChildren)
+                throw new InvalidDataException($"muxTracer supports at most {MaxChildren} children");
+
+            if (name == TracerName)
+                CountChildren(ParseConfig(config), ref count, ref runtimeCount);
+            else if (!GethLikeNativeTracerFactory.IsNativeTracer(name) && ++runtimeCount > MaxJavaScriptChildren)
+                throw new InvalidDataException($"muxTracer supports at most {MaxJavaScriptChildren} JavaScript tracers");
         }
     }
 

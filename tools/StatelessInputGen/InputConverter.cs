@@ -3,6 +3,7 @@
 
 using System.Buffers.Binary;
 using Nethermind.Core.Crypto;
+using Nethermind.Stateless.Execution;
 using Nethermind.Stateless.Execution.IO;
 using Spectre.Console;
 
@@ -39,7 +40,7 @@ internal static class InputConverter
             byte[] result = StatelessValidationResult.Encode(new StatelessValidationResult
             {
                 NewPayloadRequestRoot = Keccak.Compute(TrustedInput.BlockHeaderOf(trusted)),
-                IsSuccess = true,
+                IsSuccess = StatelessExecutor.SupportsTrustedExecution(trusted),
                 ChainId = TrustedInput.ChainIdOf(trusted),
                 SchemaId = TrustedInput.SchemaIdOf(trusted)
             });

@@ -107,7 +107,7 @@ public partial class NewPayloadRequest<TExecutionPayload>
         return request;
     }
 
-    public Block? ToBlock(bool requestsEnabled)
+    public Block? ToBlock(bool requestsEnabled, bool systemItemAllowance)
     {
         if (ExecutionPayload is null)
             return null;
@@ -119,7 +119,7 @@ public partial class NewPayloadRequest<TExecutionPayload>
             payload.ExecutionRequests = GetFlatEncodedRequests();
 
         // The block's own access list is checked by its hash against the one execution generates, so it needs no decode.
-        if (payload is ExecutionPayloadV4 { BlockAccessList: not null } payloadV4 && !payloadV4.TryDeferBlockAccessListDecode(out string? error))
+        if (payload is ExecutionPayloadV4 { BlockAccessList: not null } payloadV4 && !payloadV4.TryDeferBlockAccessListDecode(Eip7928Constants.MaxItems(payloadV4.GasLimit, systemItemAllowance), out string? error))
             throw new InvalidOperationException(error);
 
         Result<Block> result = payload.TryGetBlock();

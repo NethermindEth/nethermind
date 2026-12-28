@@ -55,7 +55,10 @@ public partial class NLogManager : ILogManager, IDisposable
             foreach (FileTarget target in allTargets.OfType<FileTarget>())
             {
                 string fileNameToUse = (target.Name == DefaultFileTargetName) ? logFileName : target.FileName.Render(LogEventInfo.CreateNullEvent());
+                bool archiveFollowsFileName = target.ArchiveFileName is null || ReferenceEquals(target.ArchiveFileName, target.FileName);
                 target.FileName = !Path.IsPathFullyQualified(fileNameToUse) ? Path.GetFullPath(Path.Combine(logDirectory, fileNameToUse)) : fileNameToUse;
+                // Without an archive file name, NLog 6 archives by moving on to a new active file, so the log file name would keep changing.
+                if (archiveFollowsFileName) target.ArchiveFileName = target.FileName;
             }
         }
     }
@@ -249,6 +252,10 @@ public partial class NLogManager : ILogManager, IDisposable
 
         return loggingRule;
     }
+
+    /// <summary>Waits until the asynchronous targets have written what is logged so far, for at most <paramref name="timeout"/>.</summary>
+    /// <remarks>The timeout does not cover the lock that NLog takes first, which a shutdown or a configuration change can hold for longer.</remarks>
+    public static void Flush(TimeSpan timeout) => LogManager.Flush(timeout);
 
     public static void Shutdown() => LogManager.Shutdown();
 

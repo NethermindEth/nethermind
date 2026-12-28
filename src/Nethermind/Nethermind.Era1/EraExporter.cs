@@ -227,12 +227,12 @@ public class EraExporter(
                             throw new EraException($"Could not find receipts for block {block.ToString(Block.Format.FullHashAndNumber)} {receiptStorage.GetHashCode()}");
                         }
 
-                        if (block.TotalDifficulty is null)
+                        if (blockTree.GetTotalDifficulty(block.Header) is not { } totalDifficulty)
                         {
                             throw new EraException($"Block {block.ToString(Block.Format.FullHashAndNumber)} does not have total difficulty specified");
                         }
 
-                        await eraWriter.Add(block, bodies.GetEncoded(0), receipts, cancellation);
+                        await eraWriter.Add(block, totalDifficulty, bodies.GetEncoded(0), receipts, cancellation);
                     }
                     finally
                     {

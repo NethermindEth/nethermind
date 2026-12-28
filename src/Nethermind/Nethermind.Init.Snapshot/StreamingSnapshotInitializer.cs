@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.IO.Abstractions;
+using Nethermind.Db;
 using Nethermind.Logging;
 
 namespace Nethermind.Init.Snapshot;
@@ -41,12 +42,12 @@ internal sealed class StreamingSnapshotInitializer(
         {
             // Neither deleted nor retried over, also when the source changed: the operator empties the database directory.
             if (_logger.IsError)
-                _logger.Error($"Snapshot streaming did not finish. {SnapshotDatabase.UnfinishedExtraction(dbPath)}");
+                _logger.Error($"Snapshot streaming did not finish. {SnapshotExtractionMarker.Description(dbPath)}");
             throw;
         }
 
         if (!verified)
-            throw new IOException($"The streamed snapshot did not pass its checksum verification. {SnapshotDatabase.UnfinishedExtraction(dbPath)}");
+            throw new IOException($"The streamed snapshot did not pass its checksum verification. {SnapshotExtractionMarker.Description(dbPath)}");
 
         // The marker goes first: a stop or a failed checkpoint write after it leaves a complete database, which the next
         // start keeps, rather than a complete database that every later start refuses.

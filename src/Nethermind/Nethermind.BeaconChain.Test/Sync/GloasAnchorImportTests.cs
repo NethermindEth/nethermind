@@ -48,7 +48,7 @@ public class GloasAnchorImportTests
         ManualTimestamper time = new(DateTime.UnixEpoch.AddSeconds(chain.Spec.GenesisTime + (ForkSlot + 1) * chain.Spec.SecondsPerSlot + 6));
         SlotClock clock = new(chain.Spec, time);
         ManualTimestamper columnTime = new(time.UtcNow.AddSeconds(earlyColumn ? -(long)chain.Spec.SecondsPerSlot : 0));
-        DataColumnSidecarPool columns = new();
+        DataColumnSidecarPool columns = BeaconTestServices.CreateDataColumnSidecarPool();
         ColumnGossipRouter router = new(chain.Spec, new SlotClock(chain.Spec, columnTime), LimboLogs.Instance, columns, store);
         ITopic topic = Substitute.For<ITopic>();
         topic.IsSubscribed.Returns(true);
@@ -91,7 +91,7 @@ public class GloasAnchorImportTests
         EnvelopeServingPeer peer = new("peer", ForkSlot + 2, byRoot: _ => [anchorBlock.Envelope],
             gloasColumnsByRoot: ids => delayedColumns && ++requests == 1 ? []
                 : [.. ids[0].Columns!.Select(c => DataColumnSidecarGloasTestFixture.BuildSidecar(c, ForkSlot, anchorBlock.Root))]);
-        IBeaconSyncPeerPool peers = Substitute.For<IBeaconSyncPeerPool>();
+        IBeaconPeerManager peers = Substitute.For<IBeaconPeerManager>();
         peers.GetBestPeers(Arg.Any<ulong>()).Returns(new IBeaconSyncPeer[] { peer });
         await using IContainer container = BeaconChainTestContainer.Builder(config: new BeaconChainConfig { CheckpointStateFile = files.StateFile })
             .AddSingleton(GloasCheckpointFiles.Spec)
@@ -217,7 +217,7 @@ public class GloasAnchorImportTests
     [Test]
     public void Justified_gloas_checkpoint_state_outlives_more_epoch_boundaries_than_the_boundary_tier_holds()
     {
-        (SignedGloasChain chain, SignedGloasChain.Block anchor) = CreateAnchor();
+        (SignedGloasChain chain, SignedGloasChain.Block anchor) = CreateAnchor(SignedGloasChain.WithAttesterSlashings());
         const ulong justifiedEpoch = 2;
         const ulong lastSlot = 12 * ForkSlot;
         TestLogger logger = new();
@@ -736,9 +736,9 @@ public class GloasAnchorImportTests
         Assert.Throws<ArgumentException>(() => CreateFactory(chain, gloas.PostState.Validators!, new SignedGloasChain.EnvelopeEngine(), chain.CreateStore(), new SlotClock(chain.Spec, Timestamper.Default)).Create(state, block, gloas.Root));
     }
 
-    private static (SignedGloasChain Chain, SignedGloasChain.Block Anchor) CreateAnchor()
+    private static (SignedGloasChain Chain, SignedGloasChain.Block Anchor) CreateAnchor(SignedGloasChain? chain = null)
     {
-        SignedGloasChain chain = new();
+        chain ??= new();
         return (chain, chain.Next(null, ForkSlot, full: false, 0xA1));
     }
 
@@ -771,7 +771,7 @@ public class GloasAnchorImportTests
     {
         PubkeyCache pubkeys = new();
         pubkeys.Build(validators);
-        return new BlockImporterFactory(chain.Spec, store, pubkeys, engine, new BeaconChainConfig(), logManager ?? LimboLogs.Instance, new DataColumnSidecarPool(), clock, new(),
+        return new BlockImporterFactory(chain.Spec, store, pubkeys, engine, new BeaconChainConfig(), logManager ?? LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), clock, new(),
             forkChoiceSnapshots: forkChoiceSnapshots);
     }
 
@@ -790,22 +790,21 @@ public class GloasAnchorImportTests
 
     private static BeaconSyncOrchestrator CreateOrchestrator(SignedGloasChain chain, BeaconChainStore store, IEngineDriver engine, SlotClock clock, ColumnGossipRouter? columnRouter = null)
     {
-        IBeaconSyncPeerPool pool = Substitute.For<IBeaconSyncPeerPool>();
-        return new BeaconSyncOrchestrator(
+        IBeaconPeerManager pool = Substitute.For<IBeaconPeerManager>();
+        BeaconSyncOrchestrator orchestrator = BeaconTestServices.CreateBeaconSyncOrchestrator(
             new BeaconChainConfig(),
             chain.Spec,
             store,
             Substitute.For<IBlockImporterFactory>(),
             engine,
             pool,
-            new RangeSync(pool, LimboLogs.Instance, new DataColumnSidecarPool(), chain.Spec, RangeSyncTests.ClockAtGenesis(chain.Spec)),
+            new RangeSync(pool, LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), chain.Spec, RangeSyncTests.ClockAtGenesis(chain.Spec)),
             clock,
-            new GossipRouter(chain.Spec, clock, LimboLogs.Instance),
+            BeaconTestServices.CreateGossipRouter(chain.Spec, clock),
             new BeaconChainStatusHolder(chain.Spec, Timestamper.Default),
             LimboLogs.Instance,
-            columnRouter: columnRouter)
-        {
-            GossipStarted = true,
-        };
+            columnRouter: columnRouter);
+        orchestrator.GossipStarted = true;
+        return orchestrator;
     }
 }

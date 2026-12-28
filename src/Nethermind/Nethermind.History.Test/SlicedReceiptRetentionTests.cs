@@ -21,6 +21,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Db;
 using Nethermind.Db.LogIndex;
 using Nethermind.Evm;
+using Nethermind.Facade.Eth;
 using Nethermind.Facade.Filters;
 using Nethermind.Facade.Filters.Topics;
 using Nethermind.Facade.Find;
@@ -82,8 +83,8 @@ public class SlicedReceiptRetentionTests
             Assert.That(tree.IsMainChain(orphan.Header), Is.False);
             Assert.That(tree.GetInfo(orphan.Number, orphan.Hash!).Info?.WasProcessed, Is.True);
             Assert.That(chain.ReceiptStorage.HasBlock(orphan.Number, orphan.Hash!), Is.False);
-            Assert.That(tree.FindBlock(orphan.Hash, BlockTreeLookupOptions.None), Is.Null);
-            Assert.That(tree.FindHeader(orphan.Hash, BlockTreeLookupOptions.None), Is.Not.Null);
+            Assert.That(tree.FindBlock(orphan.Hash!, BlockTreeLookupOptions.None), Is.Null);
+            Assert.That(tree.FindHeader(orphan.Hash!, BlockTreeLookupOptions.None), Is.Not.Null);
             Assert.That(retention.RetainsLogsFor([slicedAddress], orphan.Number, orphan.Number), Is.True,
                 "the address/height retention gate must report coverage to reproduce the false-empty result");
         }
@@ -115,7 +116,7 @@ public class SlicedReceiptRetentionTests
 
         // Filled in after the chain is built, since the sliced height is not known before then.
         List<int> indexedHits = [];
-        ILogIndexStorage logIndexStorage = null;
+        ILogIndexStorage? logIndexStorage = null;
         if (logIndexEnabled)
         {
             logIndexStorage = Substitute.For<ILogIndexStorage>();
@@ -172,7 +173,8 @@ public class SlicedReceiptRetentionTests
             testBlockchain.ReceiptStorage,
             LimboLogs.Instance,
             Substitute.For<IReceiptsRecovery>(),
-            testBlockchain.SpecProvider);
+            testBlockchain.SpecProvider,
+            NullBlockTimestampMsProvider.Instance);
 
         LogFilter filter = new(0, new BlockParameter(0UL), BlockParameter.Latest, new AddressFilter(slicedAddress), new SequenceTopicsFilter());
 
@@ -288,7 +290,8 @@ public class SlicedReceiptRetentionTests
             testBlockchain.ReceiptStorage,
             LimboLogs.Instance,
             Substitute.For<IReceiptsRecovery>(),
-            testBlockchain.SpecProvider);
+            testBlockchain.SpecProvider,
+            NullBlockTimestampMsProvider.Instance);
 
         LogFilter filter = new(0, new BlockParameter(blockNumber), new BlockParameter(blockNumber), new AddressFilter(address), new SequenceTopicsFilter());
 
@@ -343,6 +346,7 @@ public class SlicedReceiptRetentionTests
             LimboLogs.Instance,
             Substitute.For<IReceiptsRecovery>(),
             testBlockchain.SpecProvider,
+            NullBlockTimestampMsProvider.Instance,
             prunedLogsRetention: logsRetention);
 
         LogFilter slicedFilter = new(0, new BlockParameter(prunedBlockNumber), BlockParameter.Latest, new AddressFilter(slicedAddress), new SequenceTopicsFilter());
@@ -943,7 +947,7 @@ public class SlicedReceiptRetentionTests
     }
 
     private static async Task<BasicTestBlockchain> BuildBlockchain(
-        IHistoryConfig historyConfig, IFlatDbConfig flatDbConfig, ILogIndexStorage logIndexStorage = null, Action<ContainerBuilder> configure = null)
+        IHistoryConfig historyConfig, IFlatDbConfig flatDbConfig, ILogIndexStorage? logIndexStorage = null, Action<ContainerBuilder>? configure = null)
     {
         ISpecProvider specProvider = new TestSpecProvider(new ReleaseSpec { MinHistoryRetentionEpochs = 0 });
         IBlockProcessingQueue blockProcessingQueue = Substitute.For<IBlockProcessingQueue>();

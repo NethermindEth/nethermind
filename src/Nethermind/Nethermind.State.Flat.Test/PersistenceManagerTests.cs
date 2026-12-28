@@ -140,6 +140,35 @@ public class PersistenceManagerTests
     }
 
     [Test]
+    public void GetCurrentPersistedStateId_does_not_overwrite_the_state_of_a_persist_that_finished_meanwhile()
+    {
+        StateId persisted = CreateStateId(1, 1);
+        using Snapshot snapshot = CreateSnapshot(Block0, persisted);
+        _snapshotRepository.SetLastCommittedStateId(persisted);
+
+        bool persistDuringRead = true;
+        IPersistence.IPersistenceReader reader = Substitute.For<IPersistence.IPersistenceReader>();
+        reader.CurrentState.Returns(_ =>
+        {
+            if (persistDuringRead)
+            {
+                persistDuringRead = false;
+                _persistenceManager.FlushToPersistence(default);
+            }
+            return Block0;
+        });
+        _persistence.CreateReader().Returns(reader);
+
+        StateId duringPersist = _persistenceManager.GetCurrentPersistedStateId();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(duringPersist, Is.EqualTo(persisted));
+            Assert.That(_persistenceManager.GetCurrentPersistedStateId(), Is.EqualTo(persisted));
+        }
+    }
+
+    [Test]
     public void TryWriteOnPersistedState_writes_only_on_the_expected_state_and_never_waits_for_the_lock()
     {
         IPersistence.IPersistenceReader syncReader = Substitute.For<IPersistence.IPersistenceReader>();
@@ -2059,6 +2088,59 @@ public class PersistenceManagerTests
         }
     }
 
+    [Test]
+    public async Task Synchronous_lease_failure_preserves_the_write_result([Values] bool writeFails)
+    {
+        StateId from = CreateStateId(1);
+        StateId to = CreateStateId(2);
+        using Snapshot empty = CreateSnapshot(Block0, from);
+        PersistedSnapshot released = _tier.ConvertToPersistedBase(empty);
+        released.Dispose();
+        _snapshotRepository.RemovePersistedStatesUntil(to.BlockNumber);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(released.BlobRange.IsEmpty, Is.True);
+            Assert.That(released.TryAcquire(), Is.False);
+        }
+
+        using INodeRecordBuffer buffer = FlatTestHelpers.NewTestBuffer();
+        using Snapshot snapshot = CreateSnapshotToPersist(buffer, from, to);
+        using PersistedSnapshot persisted = _tier.ConvertToPersistedBase(snapshot);
+        ISnapshotRepository repository = Substitute.For<ISnapshotRepository>();
+        repository.LeaseBaseSnapshotsInRange(from, to).Returns(new PersistedSnapshotList(1) { released });
+        using PersistenceManager manager = CreatePersistenceManager(_persistence, repository);
+        InvalidOperationException failure = new("write failed");
+        _persistence.CreateWriteBatch(from, to).Returns(_ => writeFails ? throw failure : new FakeWriteBatch());
+
+        if (writeFails)
+            Assert.That(await Assert.ThrowsAsync<InvalidOperationException>(() => manager.WriteWithBlobReadAhead(persisted, Task.CompletedTask)), Is.SameAs(failure));
+        else
+            await manager.WriteWithBlobReadAhead(persisted, Task.CompletedTask);
+    }
+
+    [Test]
+    public async Task Blob_read_ahead_releases_the_base_leases_even_if_the_previous_drop_failed([Values] bool failed, [Values] bool writeFails)
+    {
+        StateId to = CreateStateId(1);
+        using INodeRecordBuffer buffer = FlatTestHelpers.NewTestBuffer();
+        using Snapshot snapshot = CreateSnapshotToPersist(buffer, Block0, to);
+        PersistedSnapshot persisted = _tier.ConvertToPersistedBase(snapshot);
+        using (persisted)
+        {
+            FakeWriteBatch batch = new();
+            if (writeFails) batch.ThrowOn(nameof(IPersistence.IWriteBatch.SetStorage), new InvalidOperationException("write failed"));
+            _persistence.CreateWriteBatch(Block0, to).Returns(batch);
+            Task previous = failed ? Task.FromException(new InvalidOperationException("previous drop failed")) : Task.CompletedTask;
+            if (writeFails)
+                Assert.Throws<InvalidOperationException>(() => _persistenceManager.WriteWithBlobReadAhead(persisted, previous));
+            else
+                await _persistenceManager.WriteWithBlobReadAhead(persisted, previous);
+        }
+
+        _snapshotRepository.RemovePersistedStatesUntil(to.BlockNumber + 1);
+        Assert.That(persisted.TryAcquire(), Is.False);
+    }
+
     // The first write, a middle one and one in the last loop; both persist paths call all three.
     private static readonly string[] FailingWrites =
     [
@@ -2183,17 +2265,45 @@ public class PersistenceManagerTests
         return reader.TryGetSlot(address, slot, ref value) ? value : null;
     }
 
-    private PersistenceManager CreatePersistenceManager(IPersistence persistence) => new(
+    private PersistenceManager CreatePersistenceManager(IPersistence persistence, ISnapshotRepository? repository = null) => new(
         _config,
         _tier.Resolve<ICompactionSchedule>(),
         _finalizedStateProvider,
         persistence,
-        _snapshotRepository,
+        repository ?? _snapshotRepository,
         NullStatePersistenceBarrier.Instance,
         LimboLogs.Instance,
         _persistedSnapshotCompactor,
         _tier.Loader,
         Substitute.For<IProcessExitSource>());
+
+    [Test]
+    public void Block_data_is_flushed_before_either_tier_is_persisted([Values] bool persistedTier)
+    {
+        IStatePersistenceBarrier barrier = Substitute.For<IStatePersistenceBarrier>();
+        using Snapshot snapshot = _resourcePool.CreateSnapshot(Block0, CreateStateId(1), ResourcePool.Usage.MainBlockProcessing);
+        using PersistedSnapshot persisted = _tier.ConvertToPersistedBase(snapshot);
+        using PersistenceManager persistenceManager = new(
+            _config,
+            _tier.Resolve<ICompactionSchedule>(),
+            _finalizedStateProvider,
+            _persistence,
+            _snapshotRepository,
+            barrier,
+            LimboLogs.Instance,
+            _persistedSnapshotCompactor,
+            _tier.Loader,
+            Substitute.For<IProcessExitSource>());
+
+        if (persistedTier) persistenceManager.PersistPersistedSnapshot(persisted);
+        else persistenceManager.PersistSnapshot(snapshot);
+
+        Received.InOrder(() =>
+        {
+            barrier.FlushDeferred();
+            _persistence.CreateWriteBatch(Block0, CreateStateId(1));
+        });
+    }
 
     [Test]
     public void PersistSnapshot_WithSelfDestructedAddresses_CallsSelfDestruct()
@@ -2960,6 +3070,42 @@ public class PersistenceManagerTests
         return (PersistenceManager.ConversionCandidate?)method.Invoke(_persistenceManager, [currentPersistedState]);
     }
 
+    [TestCase("ConvertCompactedRange", SnapshotTier.InMemoryCompacted)]
+    [TestCase("ConvertSingleBase", SnapshotTier.InMemoryBase)]
+    public async Task Conversion_flushes_block_data_before_the_snapshot_is_persisted(string conversion, SnapshotTier tier)
+    {
+        StateId target = CreateStateId(_config.CompactSize);
+        CreateSnapshot(Block0, target, compacted: false);
+        CreateSnapshot(Block0, target, compacted: true);
+        bool? persistedAtFlush = null;
+        IStatePersistenceBarrier barrier = Substitute.For<IStatePersistenceBarrier>();
+        barrier.When(static b => b.FlushDeferred())
+            .Do(_ => persistedAtFlush ??= _snapshotRepository.HasBasePersistedSnapshot(target));
+        using PersistenceManager manager = new(
+            _config,
+            _tier.Resolve<ICompactionSchedule>(),
+            _finalizedStateProvider,
+            _persistence,
+            _snapshotRepository,
+            barrier,
+            LimboLogs.Instance,
+            _persistedSnapshotCompactor,
+            _tier.Loader,
+            Substitute.For<IProcessExitSource>());
+        Assert.That(_snapshotRepository.TryLeaseInMemoryState(target, tier, out Snapshot? snapshot), Is.True);
+
+        System.Reflection.MethodInfo method = typeof(PersistenceManager).GetMethod(
+            conversion,
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        await (Task)method.Invoke(manager, [snapshot])!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(persistedAtFlush, Is.False);
+            Assert.That(_snapshotRepository.HasBasePersistedSnapshot(target), Is.True);
+        }
+    }
+
     private void InvokeConvertCompactedRange(Snapshot compacted)
     {
         // ConvertCompactedRange is private; reach it via reflection to unit-test the in-memory
@@ -3126,6 +3272,7 @@ public class PersistenceManagerTests
             public void SelfDestructRange(in ValueHash256 fromPath, in ValueHash256 toPath, in ValueHash256? keptAccount) => inner.SelfDestructRange(fromPath, toPath, keptAccount);
             public void DeleteStateTrieNodeRange(in ValueHash256 from, in ValueHash256 to) => inner.DeleteStateTrieNodeRange(from, to);
             public void DeleteStorageTrieNodeRange(in ValueHash256 addressHash, in ValueHash256 from, in ValueHash256 to) => inner.DeleteStorageTrieNodeRange(addressHash, from, to);
+            public void DeleteStorageTrieNodeRange(in ValueHash256 addressHash, in ValueHash256 from, in ValueHash256 to, Action? beforeDelete) => inner.DeleteStorageTrieNodeRange(addressHash, from, to, beforeDelete);
             public void SetMigrationCursor(in MigrationCursor? cursor) => inner.SetMigrationCursor(cursor);
             public void Abort() => inner.Abort();
             public void Dispose() => inner.Dispose();

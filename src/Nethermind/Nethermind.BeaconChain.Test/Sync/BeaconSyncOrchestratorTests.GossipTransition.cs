@@ -20,6 +20,7 @@ using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Libp2p.Protocols.Pubsub;
 using FakeTopic = Nethermind.BeaconChain.Test.P2P.Gossip.GossipDigestWindowTests.RecordingTopic;
 
 namespace Nethermind.BeaconChain.Test.Sync;
@@ -34,13 +35,14 @@ public partial class BeaconSyncOrchestratorTests
     {
         ulong startEpoch = (ulong)((long)MainnetBpo2Epoch + startEpochFromBoundary);
         ulong startSlot = startEpoch * Spec.SlotsPerEpoch + 2;
-        Harness harness = CreateHarness(anchorSlot: startSlot - 10, wallSlot: startSlot);
-        byte[] bpo1Digest = ForkDigest.Compute(Spec, MainnetBpo2Epoch - 1);
-        byte[] bpo2Digest = ForkDigest.Compute(Spec, MainnetBpo2Epoch);
         Dictionary<string, FakeTopic> topics = [];
         List<string> requested = [];
+        Func<string, ITopic> getTopic = id => { requested.Add(id); return topics[id] = new FakeTopic(recordMessages: false); };
+        Harness harness = CreateHarness(anchorSlot: startSlot - 10, wallSlot: startSlot, getTopic: getTopic);
+        ForkDigest bpo1Digest = ForkDigest.Compute(Spec, MainnetBpo2Epoch - 1);
+        ForkDigest bpo2Digest = ForkDigest.Compute(Spec, MainnetBpo2Epoch);
 
-        harness.Orchestrator.StartGossip(id => { requested.Add(id); return topics[id] = new FakeTopic(recordMessages: false); });
+        harness.Orchestrator.StartGossip(getTopic);
         for (ulong epoch = startEpoch; epoch <= MainnetBpo2Epoch + 3; epoch++)
         {
             if (epoch > startEpoch)
@@ -63,20 +65,20 @@ public partial class BeaconSyncOrchestratorTests
     public async Task Production_wiring_subscribes_both_routers_across_the_transition_window(ulong chainId, ulong boundary)
     {
         BeaconChainSpec spec = ExecutionSchedules.SpecForChainId(chainId);
-        await using IContainer container = BuildGossipContainer(chainId, spec, boundary - 1, out BeaconSyncOrchestrator orchestrator, out BeaconDiscovery discovery);
+        Dictionary<string, FakeTopic> topics = [];
+        await using IContainer container = BuildGossipContainer(chainId, spec, boundary - 1, topics, out BeaconSyncOrchestrator orchestrator, out BeaconDiscovery discovery);
         discovery.CreateDiscv5Services(IPAddress.Loopback);
         string[] sampledSubnets = SampledSubnetNames(discovery);
-        byte[] previous = ForkDigest.Compute(spec, boundary - 1);
-        byte[] next = ForkDigest.Compute(spec, boundary);
+        ForkDigest previous = ForkDigest.Compute(spec, boundary - 1);
+        ForkDigest next = ForkDigest.Compute(spec, boundary);
         bool gloas = boundary == spec.GloasForkEpoch;
-        Dictionary<string, FakeTopic> topics = [];
 
         orchestrator.StartGossip(id => topics[id] = new FakeTopic(recordMessages: false));
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(sampledSubnets, Has.Length.EqualTo(8), "a base-custody node samples 8 columns on 8 subnets");
-            foreach (byte[] digest in (byte[][])[previous, next])
+            foreach (ForkDigest digest in (ForkDigest[])[previous, next])
             {
                 Assert.That(IsSubscribed(topics, digest, GossipTopics.BeaconBlock), "both digests are live one epoch before the boundary");
                 Assert.That(SubscribedColumnSubnets(topics, digest), Is.EquivalentTo(sampledSubnets), "the column router subscribes every sampled subnet on each digest");
@@ -104,10 +106,10 @@ public partial class BeaconSyncOrchestratorTests
     public async Task A_stale_tick_does_not_undo_the_window_gossip_started_at()
     {
         const ulong bpo1Epoch = 412_672;
-        await using IContainer container = BuildGossipContainer(BlockchainIds.Mainnet, Spec, bpo1Epoch - 2, out BeaconSyncOrchestrator orchestrator, out BeaconDiscovery discovery);
-        discovery.CreateDiscv5Services(IPAddress.Loopback);
-        byte[] next = ForkDigest.Compute(Spec, bpo1Epoch);
         Dictionary<string, FakeTopic> topics = [];
+        await using IContainer container = BuildGossipContainer(BlockchainIds.Mainnet, Spec, bpo1Epoch - 2, topics, out BeaconSyncOrchestrator orchestrator, out BeaconDiscovery discovery);
+        discovery.CreateDiscv5Services(IPAddress.Loopback);
+        ForkDigest next = ForkDigest.Compute(Spec, bpo1Epoch);
         orchestrator.StartGossip(id => topics[id] = new FakeTopic(recordMessages: false));
         orchestrator.ReconcileGossipDigests(bpo1Epoch - 1);
 
@@ -121,11 +123,11 @@ public partial class BeaconSyncOrchestratorTests
     {
         const ulong fuluEpoch = 411_392;
         const ulong bpo1Epoch = 412_672;
-        await using IContainer container = BuildGossipContainer(BlockchainIds.Mainnet, Spec, bpo1Epoch - 2, out BeaconSyncOrchestrator orchestrator, out BeaconDiscovery discovery);
+        Dictionary<string, FakeTopic> topics = [];
+        await using IContainer container = BuildGossipContainer(BlockchainIds.Mainnet, Spec, bpo1Epoch - 2, topics, out BeaconSyncOrchestrator orchestrator, out BeaconDiscovery discovery);
         discovery.CreateDiscv5Services(IPAddress.Loopback);
         string[] sampledSubnets = SampledSubnetNames(discovery);
-        byte[][] digests = [ForkDigest.Compute(Spec, fuluEpoch), ForkDigest.Compute(Spec, bpo1Epoch), ForkDigest.Compute(Spec, MainnetBpo2Epoch)];
-        Dictionary<string, FakeTopic> topics = [];
+        ForkDigest[] digests = [ForkDigest.Compute(Spec, fuluEpoch), ForkDigest.Compute(Spec, bpo1Epoch), ForkDigest.Compute(Spec, MainnetBpo2Epoch)];
 
         orchestrator.StartGossip(id => topics[id] = new FakeTopic(recordMessages: false));
         foreach ((ulong epoch, bool[] live) in new (ulong, bool[])[]
@@ -153,9 +155,9 @@ public partial class BeaconSyncOrchestratorTests
     {
         ulong startEpoch = retryAtBoundary ? MainnetBpo2Epoch - 1 : MainnetBpo2Epoch + 3;
         ulong retrySlot = retryAtBoundary ? MainnetBpo2Epoch * Spec.SlotsPerEpoch : startEpoch * Spec.SlotsPerEpoch + 1;
-        await using IContainer container = BuildGossipContainer(BlockchainIds.Mainnet, Spec, startEpoch, out BeaconSyncOrchestrator orchestrator, out BeaconDiscovery discovery);
-        byte[][] live = retryAtBoundary ? [ForkDigest.Compute(Spec, MainnetBpo2Epoch - 1), ForkDigest.Compute(Spec, MainnetBpo2Epoch)] : [ForkDigest.Compute(Spec, MainnetBpo2Epoch)];
         Dictionary<string, FakeTopic> topics = [];
+        await using IContainer container = BuildGossipContainer(BlockchainIds.Mainnet, Spec, startEpoch, topics, out BeaconSyncOrchestrator orchestrator, out BeaconDiscovery discovery);
+        ForkDigest[] live = retryAtBoundary ? [ForkDigest.Compute(Spec, MainnetBpo2Epoch - 1), ForkDigest.Compute(Spec, MainnetBpo2Epoch)] : [ForkDigest.Compute(Spec, MainnetBpo2Epoch)];
 
         orchestrator.StartGossip(id => topics[id] = new FakeTopic(recordMessages: false));
         Assert.That(live.Select(d => (IsSubscribed(topics, d, GossipTopics.BeaconBlock), SubscribedColumnSubnets(topics, d).Length)), Is.All.EqualTo((true, 0)),
@@ -164,7 +166,7 @@ public partial class BeaconSyncOrchestratorTests
         discovery.CreateDiscv5Services(IPAddress.Loopback);
         await orchestrator.ProcessSlotAsync(retrySlot, CancellationToken.None);
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        foreach (byte[] digest in live)
+        foreach (ForkDigest digest in live)
         {
             Assert.That(SubscribedColumnSubnets(topics, digest), Is.EquivalentTo(SampledSubnetNames(discovery)), "the next slot tick starts the column subnets on every live digest");
         }
@@ -175,11 +177,11 @@ public partial class BeaconSyncOrchestratorTests
     {
         ulong startEpoch = MainnetBpo2Epoch + 3;
         ulong startSlot = startEpoch * Spec.SlotsPerEpoch + 1;
-        await using IContainer container = BuildGossipContainer(BlockchainIds.Mainnet, Spec, startEpoch, out BeaconSyncOrchestrator orchestrator, out BeaconDiscovery discovery);
+        Dictionary<string, FakeTopic> topics = [];
+        await using IContainer container = BuildGossipContainer(BlockchainIds.Mainnet, Spec, startEpoch, topics, out BeaconSyncOrchestrator orchestrator, out BeaconDiscovery discovery);
         LocalMetadataSource metadata = container.Resolve<LocalMetadataSource>();
         discovery.CreateDiscv5Services(IPAddress.Loopback);
         Attnets expected = AttestationSubnets.ComputeSubscribedSubnets(discovery.LocalCustody.NodeId, startEpoch);
-        Dictionary<string, FakeTopic> topics = [];
 
         await orchestrator.ProcessSlotAsync(startSlot, CancellationToken.None);
         using (Assert.EnterMultipleScope())
@@ -192,17 +194,18 @@ public partial class BeaconSyncOrchestratorTests
         await orchestrator.ProcessSlotAsync(startSlot + 1, CancellationToken.None);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        byte[] digest = ForkDigest.Compute(Spec, MainnetBpo2Epoch);
+        ForkDigest digest = ForkDigest.Compute(Spec, MainnetBpo2Epoch);
         Assert.That(GossipTopics.BeaconAttestationTopicNames.Where(name => IsSubscribed(topics, digest, name)),
             Is.EqualTo(GossipTopics.BeaconAttestationTopicNames.Where((_, subnet) => expected.Contains((ulong)subnet))), "the topics of the long-lived subnets are joined");
         Assert.That(metadata.Current.Attnets, Is.EqualTo(expected.ToBitArray()));
         Assert.That(discovery.LocalNodeRecord.GetObj<Attnets>("attnets"), Is.EqualTo(expected));
     }
 
-    private static IContainer BuildGossipContainer(ulong chainId, BeaconChainSpec spec, ulong startEpoch, out BeaconSyncOrchestrator orchestrator, out BeaconDiscovery discovery)
+    private static IContainer BuildGossipContainer(ulong chainId, BeaconChainSpec spec, ulong startEpoch, Dictionary<string, FakeTopic> topics, out BeaconSyncOrchestrator orchestrator, out BeaconDiscovery discovery)
     {
         ManualTimestamper timestamper = new(GossipDigestWindowTests.EpochStart(spec, startEpoch).AddSeconds(6));
-        IContainer container = BeaconChainTestContainer.Builder(chainId).AddSingleton<ITimestamper>(timestamper).AddSingleton<IEngineDriver>(new ScriptedEngine()).Build();
+        IContainer container = BeaconChainTestContainer.Builder(chainId).AddSingleton<ITimestamper>(timestamper).AddSingleton<IEngineDriver>(new ScriptedEngine())
+            .AddSingleton<IBeaconP2P>(new StubBeaconP2P(id => topics[id] = new FakeTopic(recordMessages: false))).Build();
         orchestrator = container.Resolve<BeaconSyncOrchestrator>();
         discovery = container.Resolve<BeaconDiscovery>();
         // As BeaconChainService stamps the schema before anything is stored.
@@ -218,16 +221,16 @@ public partial class BeaconSyncOrchestratorTests
         [.. new NodeColumnCustody(discovery.LocalCustody.NodeId, discovery.LocalCustody.CustodyGroupCount).SampledColumns
             .Select(CustodyGroups.ComputeSubnetForDataColumnSidecar).Distinct().Select(GossipTopics.DataColumnSidecarTopicName)];
 
-    private static bool IsSubscribed(Dictionary<string, FakeTopic> topics, byte[] digest, string name) =>
+    private static bool IsSubscribed(Dictionary<string, FakeTopic> topics, ForkDigest digest, string name) =>
         topics.TryGetValue(GossipTopics.Topic(digest, name), out FakeTopic? topic) && topic.IsSubscribed;
 
-    private static string[] SubscribedColumnSubnets(Dictionary<string, FakeTopic> topics, byte[] digest)
+    private static string[] SubscribedColumnSubnets(Dictionary<string, FakeTopic> topics, ForkDigest digest)
     {
         List<string> names = [];
         foreach ((string id, FakeTopic topic) in topics)
         {
-            if (topic.IsSubscribed && GossipTopics.TryParse(id, out byte[]? topicDigest, out string? name)
-                && topicDigest.AsSpan().SequenceEqual(digest) && GossipTopics.TryParseDataColumnSidecarTopicName(name, out _))
+            if (topic.IsSubscribed && GossipTopics.TryParse(id, out ForkDigest topicDigest, out string? name)
+                && topicDigest == digest && GossipTopics.TryParseDataColumnSidecarTopicName(name, out _))
             {
                 names.Add(name);
             }

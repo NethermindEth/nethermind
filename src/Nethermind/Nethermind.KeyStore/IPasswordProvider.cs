@@ -14,6 +14,6 @@ namespace Nethermind.KeyStore
         /// <summary>Key for the keyed registration that falls back to a console prompt when the password is not in config.</summary>
         public const string ConsoleFallback = "ConsoleFallbackPasswordProvider";
 
-        SecureString GetPassword(Address address);
+        SecureString? GetPassword(Address address);
     }
 }

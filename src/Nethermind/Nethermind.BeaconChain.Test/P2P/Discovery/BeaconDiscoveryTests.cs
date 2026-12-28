@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.BeaconChain.P2P.SyncCommittee;
 using System.Collections;
 using System.IO;
 using System.Net;
@@ -268,16 +269,8 @@ public class BeaconDiscoveryTests
             Assert.That(discovery.CreateBootNodes().Select(static node => node.Id), Is.EqualTo(new[] { bootnode.NodeId }),
                 "saved peers must not enter the ordinary bootnode bootstrap");
         }
-        using CancellationTokenSource stopCandidates = CancellationTokenSource.CreateLinkedTokenSource(token);
-        await using IAsyncEnumerator<BeaconPeerCandidate> candidates = discovery.DiscoverPeers(stopCandidates.Token).GetAsyncEnumerator(stopCandidates.Token);
-        Task<bool> nextCandidate = candidates.MoveNextAsync().AsTask();
-        bool offeredWithoutLiveAdmission = nextCandidate.IsCompleted;
-        await stopCandidates.CancelAsync();
-        try { await nextCandidate; }
-        catch (OperationCanceledException) when (stopCandidates.IsCancellationRequested) { }
-        Assert.That(offeredWithoutLiveAdmission, Is.False,
-            "unresponsive cached hints must not enter the dialing queue before live discovery admission");
 
+        // Snapshot the seeded table before live lookups can evict the unresponsive bootnode.
         discovery.PersistPeers();
         peerStorage.Received(1).StartBatch();
         peerStorage.Received(1).Commit();
@@ -285,6 +278,20 @@ public class BeaconDiscoveryTests
             records.Count() == 3 && records.Any(record => record.NodeId == TestItem.PrivateKeyA.PublicKey) &&
             records.Any(record => record.NodeId == TestItem.PrivateKeyE.PublicKey) &&
             records.Any(record => record.NodeId == TestItem.PrivateKeyF.PublicKey)));
+
+        using CancellationTokenSource stopCandidates = CancellationTokenSource.CreateLinkedTokenSource(token);
+        await using IAsyncEnumerator<BeaconPeerCandidate> candidates = discovery.DiscoverPeers(stopCandidates.Token).GetAsyncEnumerator(stopCandidates.Token);
+        // Configured bootnodes are dial candidates without liveness proof; only saved hints must wait for live admission.
+        string bootnodePeerId = BeaconDiscovery.DerivePeerId(bootnode.Enr!.GetObj<CompressedPublicKey>(EnrContentKey.SecP256k1)!);
+        Task<bool> nextCandidate = candidates.MoveNextAsync().AsTask();
+        while (nextCandidate is { IsCompletedSuccessfully: true, Result: true } && candidates.Current.PeerId == bootnodePeerId)
+            nextCandidate = candidates.MoveNextAsync().AsTask();
+        bool offeredWithoutLiveAdmission = nextCandidate.IsCompleted;
+        await stopCandidates.CancelAsync();
+        try { await nextCandidate; }
+        catch (OperationCanceledException) when (stopCandidates.IsCancellationRequested) { }
+        Assert.That(offeredWithoutLiveAdmission, Is.False,
+            "unresponsive cached hints must not enter the dialing queue before live discovery admission");
 
         static NetworkNode Saved(PrivateKey key, IPAddress ip, EnrForkId fork) =>
             new(new BeaconNodeRecordProvider(key, ip, tcpPort: 9000, udpPort: 9001, fork, custodyGroupCount: 4).Current.ToString());
@@ -306,7 +313,7 @@ public class BeaconDiscoveryTests
     }
 
     [Test]
-    public async Task Attnets_set_before_the_record_is_built_are_advertised_once_it_is()
+    public async Task Subnets_set_before_the_record_is_built_are_advertised_once_it_is()
     {
         using MemColumnsDb<BeaconChainDbColumns> columns = new();
         BeaconChainStore store = new(columns, BeaconChainSpec.Mainnet);
@@ -315,9 +322,34 @@ public class BeaconDiscoveryTests
         Attnets attnets = Attnets.None.With(5);
 
         discovery.UpdateLocalAttnets(attnets);
+        discovery.UpdateLocalSyncnets(Syncnets.None.With(1).With(3));
         discovery.CreateDiscv5Services(PublicIp);
 
+        using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(discovery.LocalNodeRecord.GetObj<Attnets>("attnets"), Is.EqualTo(attnets));
+        Assert.That(discovery.LocalNodeRecord.GetObj<Syncnets>("syncnets")?.ToBytes(), Is.EqualTo(new byte[] { 0b1010 }));
+    }
+
+    [Test]
+    public async Task Pending_attnets_that_fail_to_persist_leave_the_discv5_resources_to_dispose()
+    {
+        int sequenceWrites = 0;
+        using GatedEnrMetadata metadata = new(() =>
+        {
+            if (++sequenceWrites == 2) throw new IOException("sequence write failed");
+        });
+        using MemColumnsDb<BeaconChainDbColumns> memory = new();
+        IColumnsDb<BeaconChainDbColumns> columns = Substitute.For<IColumnsDb<BeaconChainDbColumns>>();
+        columns.GetColumnDb(Arg.Any<BeaconChainDbColumns>()).Returns(call => memory.GetColumnDb(call.Arg<BeaconChainDbColumns>()));
+        columns.GetColumnDb(BeaconChainDbColumns.Metadata).Returns(metadata);
+        BeaconDiscovery discovery = new(new BeaconChainConfig { Discv5Port = 0 }, BeaconChainSpec.Mainnet, BeaconTestServices.CreateBeaconChainStore(columns),
+            new RangeSyncTests.FixedIPResolver(PublicIp), Timestamper.Default, LimboLogs.Instance);
+        discovery.UpdateLocalAttnets(Attnets.None.With(5));
+
+        Assert.Throws<IOException>(() => discovery.CreateDiscv5Services(PublicIp));
+        await discovery.DisposeAsync();
+
+        Assert.Throws<ArgumentException>(() => discovery.UpdateLocalAttnets(Attnets.None.With(6)), "disposal must zero the node key the record is signed with");
     }
 
     [Test]
@@ -576,6 +608,30 @@ public class BeaconDiscoveryTests
     }
 
     [Test]
+    public void Discovery_filters_unspecified_and_broadcast_addresses_even_when_private_peers_are_allowed(
+        [Values("0.0.0.0", "255.255.255.255", "::", "::ffff:0.0.0.0")] string address)
+    {
+        IPAddress ip = IPAddress.Parse(address);
+        NodeRecord record = new();
+        record.SetEntry(new SecP256k1Entry(TestItem.PrivateKeyA.CompressedPublicKey));
+        record.SetEntry(new Eth2Entry(TestForkId.Encode()));
+        if (ip.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            record.SetEntry(new Ip6Entry(ip));
+            record.SetEntry(new Tcp6Entry(9000));
+        }
+        else
+        {
+            record.SetEntry(new IpEntry(ip));
+            record.SetEntry(new TcpEntry(9000));
+        }
+        new NodeRecordSigner(new Ecdsa(), TestItem.PrivateKeyA).Sign(record);
+
+        Assert.That(BeaconDiscovery.TryCreateCandidate(NodeRecord.FromEnrString(record.ToString()), CurrentDigest, null,
+            out _, allowNonRoutable: true), Is.False);
+    }
+
+    [Test]
     public void Next_fork_mismatch_changes_preference_without_rejecting_a_current_peer([Values] bool matching)
     {
         BeaconNodeRecordProvider provider = new(TestItem.PrivateKeyA, PublicIp, 9000, 9001, TestForkId, 4, matching ? NextDigest : ForeignDigest);
@@ -760,9 +816,9 @@ public class BeaconDiscoveryTests
     [Test]
     public void Local_enr_advertises_the_zero_nfd_default_once_nothing_is_scheduled()
     {
-        EnrForkId forkId = EnrForkId.Compute(BeaconChainSpec.Mainnet, 419072ul);
+        EnrForkId forkId = EnrForkId.Compute(BeaconChainSpec.Mainnet, 505600ul);
         BeaconNodeRecordProvider provider = new(TestItem.PrivateKeyA, PublicIp, tcpPort: 9000, udpPort: 9001, forkId, custodyGroupCount: 4,
-            EnrForkId.NextForkDigest(BeaconChainSpec.Mainnet, 419072ul));
+            EnrForkId.NextForkDigest(BeaconChainSpec.Mainnet, 505600ul));
 
         Assert.That(provider.Current.GetObj<byte[]>("nfd"), Is.EqualTo(NfdEntry.NoneScheduled));
 
@@ -824,7 +880,8 @@ public class BeaconDiscoveryTests
     [TestCase(364032ul, "0x06000000", 411392ul)] // electra: next is fulu; BPO schedule not yet in effect
     [TestCase(411392ul, "0x06000000", 412672ul)] // fulu: next digest change is BPO1, version stays fulu
     [TestCase(412672ul, "0x06000000", 419072ul)] // BPO1: next digest change is BPO2
-    [TestCase(419072ul, "0x06000000", ulong.MaxValue)] // beyond BPO2 nothing is scheduled
+    [TestCase(419072ul, "0x07000000", 505600ul)] // BPO2: next is gloas
+    [TestCase(505600ul, "0x07000000", ulong.MaxValue)] // beyond gloas nothing is scheduled
     [TestCase(272640ul, "0x90000075", 274176ul, true)]
     [TestCase(274176ul, "0x90000075", 275712ul, true)]
     [TestCase(275712ul, "0x90000076", 353024ul, true)]
@@ -836,7 +893,7 @@ public class BeaconDiscoveryTests
 
         Assert.That(EnrForkId.TryDecode(forkId.Encode(), out EnrForkId? decoded), Is.True);
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(forkId.ForkDigest, Is.EqualTo(ForkDigest.Compute(spec, epoch)));
+        Assert.That(forkId.ForkDigest, Is.EqualTo(ForkDigest.Compute(spec, epoch).ToArray()));
         Assert.That(forkId.NextForkVersion, Is.EqualTo(Bytes.FromHexString(expectedNextVersion)));
         Assert.That(forkId.NextForkEpoch, Is.EqualTo(expectedNextEpoch));
         Assert.That(decoded, Is.EqualTo(forkId));
@@ -888,7 +945,7 @@ public class BeaconDiscoveryTests
         TestContext.Progress.WriteLine($"Local ENR: {discovery.LocalNodeRecord}");
 
         ulong currentEpoch = BeaconChainSpec.Mainnet.GetEpoch(BeaconChainSpec.Mainnet.GetSlotAtTime(Timestamper.Default.UnixTime.Seconds));
-        byte[] currentDigest = ForkDigest.Compute(BeaconChainSpec.Mainnet, currentEpoch);
+        byte[] currentDigest = ForkDigest.Compute(BeaconChainSpec.Mainnet, currentEpoch).ToArray();
         List<BeaconPeerCandidate> candidates = [];
         try
         {

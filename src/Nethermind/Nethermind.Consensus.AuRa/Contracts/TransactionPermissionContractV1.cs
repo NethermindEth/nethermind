@@ -18,7 +18,7 @@ namespace Nethermind.Consensus.AuRa.Contracts
             new AbiSignature("allowedTxTypes").With(AbiType.Address).Returns(AbiType.UInt32);
 
         protected override (ITransactionPermissionContract.TxPermissions, bool) CallAllowedTxTypes(BlockHeader parentHeader, Transaction tx, out bool toIsContract) =>
-            ((ITransactionPermissionContract.TxPermissions)Constant.Call(parentHeader, AllowedTxTypesFunction, tx.SenderAddress, tx.To ?? Address.Zero, out toIsContract), true);
+            ((ITransactionPermissionContract.TxPermissions)Constant.Call(parentHeader, AllowedTxTypesFunction, tx.SenderAddress!, tx.To ?? Address.Zero, out toIsContract), true);
 
         public override UInt256 Version => UInt256.One;
     }

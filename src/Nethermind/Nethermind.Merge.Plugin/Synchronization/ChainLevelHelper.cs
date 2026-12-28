@@ -2,10 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Collections.Generic;
-using System.Runtime.InteropServices;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Core.Collections;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Logging;
@@ -14,7 +13,7 @@ namespace Nethermind.Merge.Plugin.Synchronization;
 
 public interface IChainLevelHelper
 {
-    BlockHeader[]? GetNextHeaders(int maxCount, long maxHeaderNumber, int skipLastBlockCount = 0);
+    BlockHeader[]? GetNextHeaders(int maxCount, int skipLastBlockCount = 0);
 }
 
 public class ChainLevelHelper(
@@ -54,7 +53,7 @@ public class ChainLevelHelper(
         }
     }
 
-    public BlockHeader[]? GetNextHeaders(int maxCount, long maxHeaderNumber, int skipLastBlockCount = 0)
+    public BlockHeader[]? GetNextHeaders(int maxCount, int skipLastBlockCount = 0)
     {
         (ulong? startingPoint, Hash256? startingPointBlockHash) = GetStartingPoint();
         if (startingPoint is null)
@@ -67,7 +66,7 @@ public class ChainLevelHelper(
         if (_logger.IsTrace) _logger.Trace($"ChainLevelHelper.GetNextHeaders - starting point is {startingPoint}");
 
         int effectiveMax = maxCount + skipLastBlockCount;
-        List<BlockHeader> headers = [with(effectiveMax)];
+        using ArrayPoolListRef<BlockHeader> headers = new(effectiveMax);
         int i = 0;
 
         while (i < effectiveMax)
@@ -111,30 +110,9 @@ public class ChainLevelHelper(
                 break;
             }
 
-            if (beaconMainChainBlock.IsBeaconInfo)
-            {
-                if (beaconMainChainBlock.TotalDifficulty != 0)
-                {
-                    newHeader.TotalDifficulty = beaconMainChainBlock.TotalDifficulty;
-                }
-                else if (headers.Count > 0 && headers[^1].TotalDifficulty is not null)
-                {
-                    // The beacon header may not have the total difficulty available since it is downloaded
-                    // backwards and final total difficulty may not be known early on. But this is still needed
-                    // in order to know if a block is a terminal block.
-                    // The first header should be a processed header, so the TD should be correct.
-                    newHeader.TotalDifficulty = headers[^1].TotalDifficulty + newHeader.Difficulty;
-                }
-                else
-                {
-                    if (_logger.IsWarn)
-                        _logger.Warn($"ChainLevelHelper - Unable to determine total difficulty. This is not expected. Header: {newHeader.ToString(BlockHeader.Format.FullHashAndNumber)}");
-                    newHeader.TotalDifficulty = null;
-                }
-            }
             if (_logger.IsTrace)
                 _logger.Trace(
-                    $"ChainLevelHelper - A new block header {newHeader.ToString(BlockHeader.Format.FullHashAndNumber)}, header TD {newHeader.TotalDifficulty}");
+                    $"ChainLevelHelper - A new block header {newHeader.ToString(BlockHeader.Format.FullHashAndNumber)}");
             headers.Add(newHeader);
             ++i;
             if (i >= effectiveMax)
@@ -150,7 +128,7 @@ public class ChainLevelHelper(
         }
         else
         {
-            CollectionsMarshal.SetCount(headers, toTake);
+            headers.Truncate(toTake);
         }
 
         return headers.ToArray();
@@ -184,7 +162,7 @@ public class ChainLevelHelper(
             return (anchorNumber, anchorHash);
         }
 
-        BlockInfo? parentBlockInfo = null;
+        BlockInfo? parentBlockInfo;
         Hash256 currentHash = beaconMainChainBlock.BlockHash;
         // in normal situation we will have one iteration of this loop, in some cases a few. Thanks to that we don't need to add extra pointer to manage forward syncing
         do

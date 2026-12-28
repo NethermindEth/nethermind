@@ -13,6 +13,7 @@ using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core;
+using Nethermind.Crypto;
 using Nethermind.Db;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -48,8 +49,9 @@ public class BlockStore : IBlockStore, IClearableCache
         if (deferredWriter is { Enabled: true })
         {
             _pending = new DeferredWriteOverlay<Block>(deferredWriter, WriteBlock);
-            (persistenceBarrier ?? NullStatePersistenceBarrier.Instance).RegisterFlush(() => _blockDb.Flush(onlyWal: true));
         }
+
+        persistenceBarrier?.RegisterBlockBodyFlush(() => _blockDb.Flush(onlyWal: true));
     }
 
     public void SetMetadata(byte[] key, byte[] value) => _blockDb.Set(key, value);
@@ -209,24 +211,9 @@ public class BlockStore : IBlockStore, IClearableCache
         return block;
     }
 
-    public byte[]? GetRlp(ulong blockNumber, Hash256 blockHash)
-    {
-        // Bytes are needed here, so encode the snapshot on demand - paid only on a rare read of a still-pending block.
-        if (_pending is not null && _pending.TryGet(blockHash, out Block? pendingBlock))
-        {
-            return _blockDecoder.Encode(pendingBlock);
-        }
-
-        Span<byte> dbKey = stackalloc byte[40];
-        KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber, blockHash, dbKey);
-        byte[] b = _blockDb.Get(dbKey);
-        if (b is not null) return b;
-        return _blockDb.Get(blockHash);
-    }
-
     /// <inheritdoc/>
     /// <remarks>Reads the number-prefixed keys in one batch. Pending blocks are taken before the batch, as
-    /// <see cref="GetRlp"/> does, so a block whose write lands during the batch is not missed. A block missing from the
+    /// <see cref="GetOwnedRlp"/> does, so a block whose write lands during the batch is not missed. A block missing from the
     /// batch is read under its bare hash, as a database predating the block-number prefix stores it.</remarks>
     public void GetRlps(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks, PooledSegmentedBuffer destination, Span<ReadOnlyMemory<byte>?> rlps)
     {
@@ -238,7 +225,8 @@ public class BlockStore : IBlockStore, IClearableCache
             {
                 if (_pending.TryGet(in blocks[i].Hash, out Block? pendingBlock))
                 {
-                    pending.Add((i, destination.Add(_blockDecoder.Encode(pendingBlock))));
+                    using ArrayPoolSpan<byte> rlp = _blockDecoder.EncodeToArrayPoolSpan(pendingBlock);
+                    pending.Add((i, destination.Add(rlp)));
                 }
             }
         }
@@ -253,7 +241,9 @@ public class BlockStore : IBlockStore, IClearableCache
         foreach ((int index, ReadOnlyMemory<byte> rlp) in pending.AsSpan()) rlps[index] = rlp;
         for (int i = 0; i < rlps.Length; i++)
         {
-            if (rlps[i] is null && _blockDb.Get(blocks[i].Hash.Bytes) is { Length: > 0 } rlp) rlps[i] = destination.Add(rlp);
+            if (rlps[i] is not null) continue;
+            using MemoryManager<byte>? rlp = ReadBlockMemory(_blockDb, blocks[i].Hash.Bytes);
+            if (rlp is not null) rlps[i] = destination.Add(rlp.Memory.Span);
         }
     }
 
@@ -266,6 +256,7 @@ public class BlockStore : IBlockStore, IClearableCache
     /// <inheritdoc/>
     public MemoryManager<byte>? GetOwnedRlp(ulong blockNumber, Hash256 blockHash)
     {
+        // Bytes are needed here, so encode the snapshot on demand - paid only on a rare read of a still-pending block.
         if (_pending is not null && _pending.TryGet(blockHash, out Block? pendingBlock))
         {
             return ArrayMemoryManager.From(_blockDecoder.Encode(pendingBlock));
@@ -284,7 +275,7 @@ public class BlockStore : IBlockStore, IClearableCache
     public ReceiptRecoveryBlock? GetReceiptRecoveryBlock(ulong blockNumber, Hash256 blockHash)
     {
         ValueHash256 cacheKey = blockHash.ValueHash256;
-        if (_blockCache.TryGet(in cacheKey, out Block? cachedBlock))
+        if (_blockCache.TryGet(in cacheKey, out Block? cachedBlock) && cachedBlock is not null)
         {
             return new ReceiptRecoveryBlock(cachedBlock);
         }
@@ -365,8 +356,9 @@ public class BlockStore : IBlockStore, IClearableCache
 
     public void Cache(Block block)
     {
-        ValueHash256 cacheKey = block.Hash.ValueHash256;
-        Block cachedBlock = _pending is not null && _pending.TryGet(block.Hash!, out Block? pendingBlock)
+        Hash256 blockHash = block.GetOrCalculateHash();
+        ValueHash256 cacheKey = blockHash.ValueHash256;
+        Block cachedBlock = _pending is not null && _pending.TryGet(blockHash, out Block? pendingBlock)
             ? pendingBlock
             // Cache a sanitized copy to avoid retaining large BAL/account-change structures without mutating
             // the original block, which downstream consumers may still use and dispose.

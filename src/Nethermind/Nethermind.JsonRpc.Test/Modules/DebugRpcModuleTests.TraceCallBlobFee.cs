@@ -249,7 +249,7 @@ public partial class DebugRpcModuleTests
         [Values] bool overrideBlobFee)
     {
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
-            .WithConfig(new JsonRpcConfig { EnableTracingStreamMode = streamMode })
+            .WithConfig(new JsonRpcConfig { EnableInlineJsTracers = true, EnableTracingStreamMode = streamMode })
             .Build(new TestSpecProvider(Cancun.Instance));
         chain.BlockTree.Head!.Header.ExcessBlobGas = overrideBlobFee ? 0UL : 7_500_000UL;
         string response = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceCall",
@@ -361,7 +361,7 @@ public partial class DebugRpcModuleTests
             BlobVersionedHashes = [new byte[32]],
             AccessList = withAccessList ? new AccessListForRpc() : null
         };
-        request.BlobVersionedHashes[0][0] = 1;
+        request.BlobVersionedHashes[0]![0] = 1;
 
         string? error = chain.DebugRpcModule.debug_traceCall(request).Result.Error;
         (bool, ulong?, IReleaseSpec?, UInt256?)[] expectedConversions = beforeFork ? []

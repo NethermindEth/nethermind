@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Core.Extensions;
+using Nethermind.Logging;
 
 namespace Nethermind.OpcodeTracing.Plugin;
 
@@ -93,9 +94,10 @@ public sealed record TraceConfiguration
     /// </summary>
     /// <param name="config">The plugin configuration.</param>
     /// <param name="currentChainTip">The current chain tip block number.</param>
+    /// <param name="dataDirectory">The data directory a relative output directory is resolved against.</param>
     /// <returns>A validated trace configuration.</returns>
     /// <exception cref="InvalidOperationException">Thrown when configuration is invalid.</exception>
-    public static TraceConfiguration FromConfig(IOpcodeTracingConfig config, ulong currentChainTip)
+    public static TraceConfiguration FromConfig(IOpcodeTracingConfig config, ulong currentChainTip, string? dataDirectory)
     {
         ArgumentNullException.ThrowIfNull(config);
 
@@ -105,7 +107,7 @@ public sealed record TraceConfiguration
 
         TraceConfiguration traceConfig = new(
             config.Enabled,
-            config.OutputDirectory,
+            config.OutputDirectory.GetApplicationResourcePath(dataDirectory),
             config.StartBlock,
             config.EndBlock,
             config.RecentBlocks,

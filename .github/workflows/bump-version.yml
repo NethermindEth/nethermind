@@ -46,6 +46,7 @@ jobs:
         if: steps.version.outputs.needs_update == 'true'
         env:
           GH_TOKEN: ${{ steps.gh-app.outputs.token }}
+          CURRENT_VERSION: ${{ steps.version.outputs.current_version }}
         run: |
           timestamp=$(date +%s)
           head_branch="chore/bump-version-${{ steps.version.outputs.new_version }}-$timestamp"
@@ -57,6 +58,6 @@ jobs:
           git push origin $head_branch
           gh pr create -B master -H $head_branch \
             -t "Bump up the version to ${{ steps.version.outputs.new_version }}" \
-            -b "Automated version bump-up from ${{ steps.version.outputs.current_version }} to ${{ steps.version.outputs.new_version }}" \
+            -b "Automated version bump-up from $CURRENT_VERSION to ${{ steps.version.outputs.new_version }}" \
             -l "version bump" \
             -r "kamilchodola,stdevMac,LukaszRozmej"

@@ -10,7 +10,6 @@ using Nethermind.Kademlia;
 using Nethermind.Logging;
 using Nethermind.Network.Discovery;
 using Nethermind.Network.Discovery.Kademlia;
-using Nethermind.Network.Enr;
 using Nethermind.Stats.Model;
 
 namespace Nethermind.Bootnode;
@@ -66,8 +65,8 @@ internal sealed class BootnodeDiscoveryV5NodeSource(
         finally
         {
             kademlia.OnNodeAdded -= Handler;
+            // Completing the channel here would fail a write that passed its cancellation check just before.
             await disposeCts.CancelAsync();
-            channel.Writer.TryComplete();
             try
             {
                 await discoverTask;

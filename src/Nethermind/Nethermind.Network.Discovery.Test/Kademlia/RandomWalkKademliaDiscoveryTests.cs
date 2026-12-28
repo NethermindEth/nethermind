@@ -12,6 +12,8 @@ using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Core;
 using Nethermind.Kademlia;
+using Nethermind.Logging;
+using Nethermind.Logging.Microsoft;
 using Nethermind.Network.Discovery.Kademlia;
 using NUnit.Framework;
 
@@ -77,6 +79,36 @@ public class RandomWalkKademliaDiscoveryTests
             Assert.That(nodes, Is.EqualTo(new[] { 1, 2, 1, 2 }));
             Assert.That(stopwatch.Elapsed, Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(950)));
         }
+    }
+
+    /// <summary>A lookup still writing when the stream is torn down is cancelled, not failed by a closed channel.</summary>
+    [Test]
+    [CancelAfter(10000)]
+    public async Task DiscoverNodes_should_not_log_an_error_when_cancelled_with_a_full_channel(CancellationToken token)
+    {
+        TestErrorLogManager logManager = new();
+        TestKademlia kademlia = new();
+        RandomWalkKademliaDiscovery<int, int, int> discovery = new(kademlia, new RoutingTableStub(), IntKeyOperator.Instance,
+            Int32KademliaDistance.Instance, new KademliaConfig<int> { CurrentNodeId = 0 }, new NethermindLoggerFactory(logManager));
+        using CancellationTokenSource consumer = CancellationTokenSource.CreateLinkedTokenSource(token);
+        IAsyncEnumerator<int> nodes = discovery.DiscoverNodes(3, 1, consumer.Token).GetAsyncEnumerator(token);
+        Assert.That(await nodes.MoveNextAsync(), Is.True);
+        // One node is held and one is buffered, so the other writes wait for space.
+        await Task.Delay(100, token);
+
+        // The newest callback runs first, so the stream is torn down before the waiting writes are cancelled.
+        TaskCompletionSource cancelling = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using CancellationTokenRegistration registration = kademlia.LookupToken.Register(() =>
+        {
+            cancelling.SetResult();
+            Thread.Sleep(200);
+        });
+        Task cancel = Task.Run(consumer.Cancel, token);
+        await cancelling.Task.WaitAsync(token);
+        await nodes.DisposeAsync();
+        await cancel;
+
+        Assert.That(logManager.Errors, Is.Empty);
     }
 
     [TestCase(400, new[] { 600 })]
@@ -405,6 +437,7 @@ public class RandomWalkKademliaDiscoveryTests
 
         public int LookupNodesCalls => _lookupNodesCalls;
         public int? LastMaxResults { get; private set; }
+        public CancellationToken LookupToken { get; private set; }
 
         /// <summary>Called with the one-based ordinal of each started lookup.</summary>
         public Action<int>? OnLookup { get; init; }
@@ -422,6 +455,7 @@ public class RandomWalkKademliaDiscoveryTests
         public IAsyncEnumerable<int> LookupNodes(int key, CancellationToken token, int? maxResults = null)
         {
             LastMaxResults = maxResults;
+            LookupToken = token;
             int lookup = Interlocked.Increment(ref _lookupNodesCalls);
             OnLookup?.Invoke(lookup);
             return CreateAsyncEnumerable(token, 1, 2);

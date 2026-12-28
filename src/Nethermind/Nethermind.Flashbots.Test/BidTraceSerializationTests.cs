@@ -33,7 +33,7 @@ namespace Nethermind.Flashbots.Test
                 }
                 """;
 
-            BidTrace trace = _serializer.Deserialize<BidTrace>(fullKeyJson);
+            BidTrace trace = _serializer.Deserialize<BidTrace>(fullKeyJson)!;
 
             using (Assert.EnterMultipleScope())
             {

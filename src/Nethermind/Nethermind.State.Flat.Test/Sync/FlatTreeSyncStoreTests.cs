@@ -11,6 +11,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Db;
 using Nethermind.Init.Modules;
 using Nethermind.Int256;
+using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
@@ -93,6 +94,13 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
         return ValueKeccak.Compute(slotBytes);
     }
 
+    private static UInt256 SlotWithFirstNibble(int nibble)
+    {
+        UInt256 slot = 0;
+        while (SlotPath(slot).Bytes[0] >> 4 != nibble) slot++;
+        return slot;
+    }
+
     /// <summary>Whether a new reader of the persistence under test finds the slot.</summary>
     private bool HasSlot(Address address, in UInt256 slot) => HasSlot(ValueKeccak.Compute(address.Bytes), SlotPath(slot));
 
@@ -109,7 +117,7 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
     {
         using FlatTestContainer container = CreateContainer(_persistence);
         FlatTreeSyncStore store = container.Resolve<FlatTreeSyncStore>();
-        (TreePath path, byte[] data) = Leaf(TestItem.KeccakA, depth: 2, Rlp.Encode(new Account(1, 1)));
+        (TreePath path, byte[] data) = LeafAt(TestItem.KeccakA, depth: 2, Rlp.Encode(new Account(1, 1)));
         ValueHash256 hash = ValueKeccak.Compute(data);
         ValueHash256 staleHash = ValueKeccak.Compute([0xc0]);
 
@@ -140,7 +148,7 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
     [Test]
     public void NodeExistsOrRemoveMismatchedNode_rechecks_and_removes_only_a_persistent_mismatch()
     {
-        (TreePath path, byte[] data) = Leaf(TestItem.KeccakA, depth: 2, Rlp.Encode(new Account(1, 1)));
+        (TreePath path, byte[] data) = LeafAt(TestItem.KeccakA, depth: 2, Rlp.Encode(new Account(1, 1)));
         ValueHash256 hash = ValueKeccak.Compute(data);
         ValueHash256 staleHash = ValueKeccak.Compute([0xc0]);
         using (FlatTestContainer container = CreateContainer(_persistence))
@@ -418,6 +426,304 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
         }
     }
 
+    private static readonly byte[] Leaf = Bytes.FromHexString("f838a120290decd9548b62a8d60345a988386fc84ba6bc95484008f6362f93160ef3e5639594654f75e491acf8c380d2a6906e67e2e56813665e");
+
+    private static byte[] ExtensionWithKey123() => Bytes.FromHexString("e4821123a0" + new string('1', 64));
+
+    private static byte[] BranchWithChildren(params int[] nibbles)
+    {
+        string items = string.Concat(Enumerable.Range(0, 17).Select(i => nibbles.Contains(i) ? "a0" + new string('1', 64) : "80"));
+        int length = items.Length / 2;
+        return Bytes.FromHexString((length < 56 ? $"{0xc0 + length:x2}" : $"f8{length:x2}") + items);
+    }
+
+    private void WriteStorageNodes(Hash256 address, params string[] paths) => WriteStorageNodes(address, Leaf, paths);
+
+    private void WriteStorageNodes(Hash256 address, byte[] rlp, params string[] paths)
+    {
+        using IPersistence.IWriteBatch writeBatch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync);
+        foreach (string path in paths)
+        {
+            writeBatch.SetStorageTrieNode(address, TreePath.FromHexString(path), rlp);
+        }
+    }
+
+    [Test]
+    public void InvalidateNode_drops_the_stored_node_at_its_path_and_keeps_its_children()
+    {
+        Hash256 address = Keccak.Compute(TestItem.AddressA.Bytes);
+        WriteStorageNodes(address, "", "0a");
+        FlatTreeSyncStore store = NewStore(_persistence);
+        ValueHash256 leafHash = ValueKeccak.Compute(Leaf);
+        byte[] branch = BranchWithChildren(0, 1);
+
+        Invalidate(store, address, "", branch);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(store.NodeExists(address, TreePath.Empty, leafHash), Is.False);
+            Assert.That(store.NodeExists(address, TreePath.FromHexString("0a"), leafHash), Is.True);
+        }
+    }
+
+    [Test]
+    public void InvalidateNode_keeps_the_stored_node_when_it_is_the_received_node()
+    {
+        Hash256 address = Keccak.Compute(TestItem.AddressA.Bytes);
+        WriteStorageNodes(address, "");
+        FlatTreeSyncStore store = NewStore(_persistence);
+        ValueHash256 leafHash = ValueKeccak.Compute(Leaf);
+
+        Invalidate(store, address, "", Leaf);
+
+        Assert.That(store.NodeExists(address, TreePath.Empty, leafHash), Is.True);
+    }
+
+    [Test]
+    public void SaveNode_after_InvalidateNode_deletes_only_below_children_the_replaced_node_had()
+    {
+        Address account = TestItem.AddressA;
+        Hash256 address = Keccak.Compute(account.Bytes);
+        WriteStorageNodes(address, BranchWithChildren(0, 1), "");
+        UInt256 droppedSlot = SlotWithFirstNibble(1);
+        UInt256 untouchedSlot = SlotWithFirstNibble(5);
+        WriteSlots((account, droppedSlot, [0x01]), (account, untouchedSlot, [0x02]));
+        FlatTreeSyncStore store = NewStore(_persistence);
+        byte[] branch = BranchWithChildren(0);
+        ValueHash256 branchHash = ValueKeccak.Compute(branch);
+
+        Invalidate(store, address, "", branch);
+        store.SaveNode(address, TreePath.Empty, branchHash, branch);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(HasSlot(account, droppedSlot), Is.False);
+            Assert.That(HasSlot(account, untouchedSlot), Is.True);
+            Assert.That(store.NodeExists(address, TreePath.Empty, branchHash), Is.True);
+        }
+    }
+
+    [Test]
+    public void SaveNode_after_two_different_received_nodes_deletes_below_every_empty_child()
+    {
+        Address account = TestItem.AddressA;
+        Hash256 address = Keccak.Compute(account.Bytes);
+        WriteStorageNodes(address, BranchWithChildren(0, 1), "");
+        UInt256 slot = SlotWithFirstNibble(5);
+        WriteSlots((account, slot, [0x02]));
+        FlatTreeSyncStore store = NewStore(_persistence);
+        byte[] interrupted = BranchWithChildren(0, 5);
+        byte[] branch = BranchWithChildren(0);
+        ValueHash256 branchHash = ValueKeccak.Compute(branch);
+
+        Invalidate(store, address, "", interrupted);
+        Invalidate(store, address, "", branch);
+        store.SaveNode(address, TreePath.Empty, branchHash, branch);
+
+        Assert.That(HasSlot(account, slot), Is.False);
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void Extension_drops_the_stored_nodes_inside_its_key(bool invalidate)
+    {
+        Hash256 address = Keccak.Compute(TestItem.AddressA.Bytes);
+        WriteStorageNodes(address, "1", "12", "123");
+        FlatTreeSyncStore store = NewStore(_persistence);
+        byte[] extension = ExtensionWithKey123();
+        ValueHash256 leafHash = ValueKeccak.Compute(Leaf);
+
+        if (invalidate) Invalidate(store, address, "", extension);
+        else store.SaveNode(address, TreePath.Empty, ValueKeccak.Compute(extension), extension);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(store.NodeExists(address, TreePath.FromHexString("1"), leafHash), Is.False);
+            Assert.That(store.NodeExists(address, TreePath.FromHexString("12"), leafHash), Is.False);
+            Assert.That(store.NodeExists(address, TreePath.FromHexString("123"), leafHash), Is.True);
+        }
+    }
+
+    private static readonly ValueHash256 KeyUnderP7 = new("0x17abaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+
+    private static byte[] RlpList(byte[] first, byte[] second)
+    {
+        int contentLength = first.Length + second.Length;
+        byte[] result = new byte[Rlp.LengthOfSequence(contentLength)];
+        int position = Rlp.StartSequence(result, 0, contentLength);
+        first.CopyTo(result, position);
+        second.CopyTo(result, position + first.Length);
+        return result;
+    }
+
+    private static byte[] LeafRlp(byte[] hexPrefixedKey, byte[] value) => RlpList(Rlp.Encode(hexPrefixedKey), Rlp.Encode(value));
+
+    private static byte[] RootLeaf(in ValueHash256 key, byte[] value) => LeafRlp([0x20, .. key.Bytes], value);
+
+    private static byte[] LeafBelow17(in ValueHash256 key, byte[] value) => LeafRlp([0x20, .. key.Bytes[1..]], value);
+
+    private static byte[] ExtensionWithKey17(in ValueHash256 child) => RlpList(Rlp.Encode(new byte[] { 0x00, 0x17 }), Rlp.Encode(child.Bytes));
+
+    private bool HasFlatEntry(Hash256? address, in ValueHash256 key)
+    {
+        using IPersistence.IPersistenceReader reader = _persistence.CreateReader();
+        UInt256 value = default;
+        return address is null ? reader.GetAccountRaw(key) is not null : reader.TryGetStorageRaw(address.ValueHash256, key, ref value);
+    }
+
+    private static void Save(FlatTreeSyncStore store, Hash256? address, string path, byte[] rlp) =>
+        store.SaveNode(address, path.Length == 0 ? TreePath.Empty : TreePath.FromHexString(path), ValueKeccak.Compute(rlp), rlp);
+
+    private static void Invalidate(FlatTreeSyncStore store, Hash256? address, string path, byte[] rlp)
+    {
+        TreePath treePath = path.Length == 0 ? TreePath.Empty : TreePath.FromHexString(path);
+        TrieNode node = new(NodeType.Unknown, rlp);
+        node.ResolveNode(NullTrieNodeResolver.Instance, treePath);
+        store.InvalidateNode(address, treePath, ValueKeccak.Compute(rlp), node);
+    }
+
+    public enum StaleEntryWriter { StorageLeaf, AccountLeaf, StorageExtension }
+
+    [Test]
+    public void Received_node_seen_again_after_its_path_was_emptied_deletes_below_every_child_it_lacks([Values] StaleEntryWriter writer)
+    {
+        Hash256? address = writer == StaleEntryWriter.AccountLeaf ? null : Keccak.Compute(TestItem.AddressA.Bytes);
+        byte[] stored = BranchWithChildren(0, 1);
+        using (IPersistence.IWriteBatch writeBatch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync))
+        {
+            if (address is null) writeBatch.SetStateTrieNode(TreePath.FromHexString("1"), stored);
+            else writeBatch.SetStorageTrieNode(address, TreePath.FromHexString("1"), stored);
+        }
+
+        FlatTreeSyncStore store = NewStore(_persistence);
+        byte[] received = BranchWithChildren(0);
+        Invalidate(store, address, "1", received);
+
+        byte[] value = address is null ? AccountDecoder.Instance.Encode(Build.An.Account.WithBalance(1).TestObject) : Rlp.Encode(new byte[] { 0x01 });
+        switch (writer)
+        {
+            case StaleEntryWriter.StorageExtension:
+                byte[] leaf = LeafBelow17(KeyUnderP7, value);
+                Save(store, address, "17", leaf);
+                Save(store, address, "", ExtensionWithKey17(ValueKeccak.Compute(leaf)));
+                break;
+            default:
+                Save(store, address, "", RootLeaf(KeyUnderP7, value));
+                break;
+        }
+
+        Assert.That(HasFlatEntry(address, KeyUnderP7), Is.True, "guards the premise: the interrupted round wrote the entry under 1.7");
+
+        byte[] root = BranchWithChildren(1);
+        Invalidate(store, address, "", root);
+        Invalidate(store, address, "1", received);
+        Save(store, address, "1", received);
+        Save(store, address, "", root);
+
+        Assert.That(HasFlatEntry(address, KeyUnderP7), Is.False);
+    }
+
+    [Test]
+    public void InvalidateNode_with_a_leaf_drops_the_stored_subtree_at_its_path([Values] bool storage, [Values] bool storedIsSameLeaf)
+    {
+        Hash256? address = storage ? Keccak.Compute(TestItem.AddressA.Bytes) : null;
+        byte[] key = [0x20, .. KeyUnderP7.Bytes[1..]];
+        byte[] stored = storedIsSameLeaf ? LeafRlp(key, Rlp.Encode(new byte[] { 0x02 })) : BranchWithChildren(0xa);
+        using (IPersistence.IWriteBatch writeBatch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync))
+        {
+            foreach ((string path, byte[] rlp) in new[] { ("1", stored), ("1a", Leaf) })
+            {
+                if (address is null) writeBatch.SetStateTrieNode(TreePath.FromHexString(path), rlp);
+                else writeBatch.SetStorageTrieNode(address, TreePath.FromHexString(path), rlp);
+            }
+        }
+
+        FlatTreeSyncStore store = NewStore(_persistence);
+        byte[] leaf = LeafRlp(key, Rlp.Encode(new byte[] { 0x01 }));
+        Invalidate(store, address, "1", leaf);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(store.NodeExists(address, TreePath.FromHexString("1"), ValueKeccak.Compute(stored)), Is.False);
+            Assert.That(store.NodeExists(address, TreePath.FromHexString("1a"), ValueKeccak.Compute(Leaf)), Is.EqualTo(storedIsSameLeaf));
+        }
+    }
+
+    [Test]
+    public void InvalidateNode_with_a_leaf_drops_stored_descendants_when_its_own_path_is_empty([Values] bool storage)
+    {
+        Hash256? address = storage ? Keccak.Compute(TestItem.AddressA.Bytes) : null;
+        using (IPersistence.IWriteBatch writeBatch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync))
+        {
+            if (address is null) writeBatch.SetStateTrieNode(TreePath.FromHexString("1a"), Leaf);
+            else writeBatch.SetStorageTrieNode(address, TreePath.FromHexString("1a"), Leaf);
+        }
+
+        FlatTreeSyncStore store = NewStore(_persistence);
+        byte[] key = [0x20, .. KeyUnderP7.Bytes[1..]];
+        Invalidate(store, address, "1", LeafRlp(key, Rlp.Encode(new byte[] { 0x01 })));
+
+        Assert.That(store.NodeExists(address, TreePath.FromHexString("1a"), ValueKeccak.Compute(Leaf)), Is.False);
+    }
+
+    [Test]
+    public void Replaced_nodes_stay_bounded_over_interrupted_rounds()
+    {
+        Hash256 address = Keccak.Compute(TestItem.AddressA.Bytes);
+        FlatTreeSyncStore store = new(_persistence, Substitute.For<IPersistenceManager>(), LimboLogs.Instance, null, null, new FlatSyncState()) { MaxReplacedNodes = 4 };
+        byte[] stored = BranchWithChildren(0, 1);
+        byte[] received = BranchWithChildren(0);
+
+        for (int round = 0; round < 10; round++)
+        {
+            string path = round.ToString("x");
+            WriteStorageNodes(address, stored, path);
+            Invalidate(store, address, path, received);
+            Assert.That(store.ReplacedNodeCount, Is.LessThanOrEqualTo(4));
+        }
+
+        ValueHash256 slot = new("0x91abaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        using (IPersistence.IWriteBatch writeBatch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync))
+        {
+            writeBatch.SetStorageRawEncoded(address.ValueHash256, slot, Rlp.Encode(new byte[] { 0x01 }));
+        }
+
+        Assert.That(HasFlatEntry(address, slot), Is.True, "guards the premise");
+        Save(store, address, "9", received);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(store.ReplacedNodeCount, Is.EqualTo(4));
+            Assert.That(HasFlatEntry(address, slot), Is.False, "a path past the bound falls back to deleting outside the saved children");
+        }
+    }
+
+    [Test]
+    public void EnsureStorageEmpty_deletes_storage_trie_nodes()
+    {
+        Hash256 address = Keccak.Compute(TestItem.AddressA.Bytes);
+        byte[] node = [0xc2, 0x80, 0x80];
+        ValueHash256 nodeHash = ValueKeccak.Compute(node);
+        using (IPersistence.IWriteBatch writeBatch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync))
+        {
+            writeBatch.SetStorageTrieNode(address, TreePath.Empty, node);
+            writeBatch.SetStorageTrieNode(address, TreePath.FromHexString("0a"), node);
+            writeBatch.SetStorageTrieNode(address, TreePath.FromHexString("0a1b2c3d4e5f60718293"), node);
+        }
+
+        FlatTreeSyncStore store = NewStore(_persistence);
+        Assert.That(store.NodeExists(address, TreePath.FromHexString("0a1b2c3d4e5f60718293"), nodeHash), Is.True);
+
+        store.EnsureStorageEmpty(address);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(store.NodeExists(address, TreePath.Empty, nodeHash), Is.False);
+            Assert.That(store.NodeExists(address, TreePath.FromHexString("0a"), nodeHash), Is.False);
+            Assert.That(store.NodeExists(address, TreePath.FromHexString("0a1b2c3d4e5f60718293"), nodeHash), Is.False);
+        }
+    }
+
     [Test]
     public void SaveNode_deletes_the_storage_of_accounts_the_new_state_node_no_longer_covers()
     {
@@ -510,6 +816,53 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
         }
     }
 
+    private static readonly ValueHash256 KeyUnderP8 = new("0x18ccaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+
+    private static byte[] AccountLeafBelow1(in ValueHash256 key, UInt256 balance) =>
+        LeafRlp([(byte)(0x30 | (key.Bytes[0] & 0x0f)), .. key.Bytes[1..]], AccountDecoder.Instance.Encode(Build.An.Account.WithBalance(balance).TestObject));
+
+    public enum WrittenUnderTheLeaf { Nothing, AnotherAccountLeaf, AnotherAccountStorage, ItsOwnStorage }
+
+    [Test]
+    public void SaveNode_compares_a_state_leaf_with_the_one_InvalidateNode_took_out_over_rounds_and_past_the_bound(
+        [Values(0, 16_384)] int maxReplacedNodes, [Values] WrittenUnderTheLeaf writtenUnder)
+    {
+        using (IPersistence.IWriteBatch writeBatch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync))
+        {
+            writeBatch.SetStateTrieNode(TreePath.FromHexString("1"), AccountLeafBelow1(KeyUnderP7, 1));
+        }
+
+        FakeWriteBatch batch = new();
+        BatchRecordingPersistence persistence = new(_persistence, batch) { Recording = false };
+        FlatTreeSyncStore store = new(persistence, Substitute.For<IPersistenceManager>(), LimboLogs.Instance, null, null, new FlatSyncState()) { MaxReplacedNodes = maxReplacedNodes };
+
+        // A round takes out the stored leaf of the account and moves on to another root before saving the new one.
+        Invalidate(store, null, "1", AccountLeafBelow1(KeyUnderP7, 2));
+        byte[] slotLeaf = RootLeaf(KeyUnderP7, Rlp.Encode(new byte[] { 0x01 }));
+        switch (writtenUnder)
+        {
+            case WrittenUnderTheLeaf.AnotherAccountLeaf:
+                Save(store, null, "18", LeafRlp([0x20, .. KeyUnderP8.Bytes[1..]], AccountDecoder.Instance.Encode(Build.An.Account.WithBalance(1).TestObject)));
+                break;
+            case WrittenUnderTheLeaf.AnotherAccountStorage:
+                Save(store, new Hash256(KeyUnderP8), "", slotLeaf);
+                break;
+            case WrittenUnderTheLeaf.ItsOwnStorage:
+                Save(store, new Hash256(KeyUnderP7), "", slotLeaf);
+                break;
+        }
+
+        // A later round receives the leaf again, with nothing stored at its path.
+        byte[] leaf = AccountLeafBelow1(KeyUnderP7, 3);
+        Invalidate(store, null, "1", leaf);
+        persistence.Recording = true;
+        Save(store, null, "1", leaf);
+
+        bool somethingElseUnderTheLeaf = writtenUnder is WrittenUnderTheLeaf.AnotherAccountLeaf or WrittenUnderTheLeaf.AnotherAccountStorage;
+        Assert.That(batch.SelfDestructRangeCalls, somethingElseUnderTheLeaf ? Is.Not.Empty : Is.Empty,
+            "the storage of the leaf account is read only when the path may hold something else");
+    }
+
     public enum SavedBeforeTheLeaf
     {
         Nothing,
@@ -519,6 +872,44 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
         StateNodeBelowTheLeaf,
         LeafOfAnotherAccountAbove,
         LeafOfTheLeafAccountBelow,
+    }
+
+    [Test]
+    public void SaveNode_compares_a_state_leaf_with_the_one_InvalidateNode_took_out_until_a_state_node_or_another_account_is_saved_under_it(
+        [Values(0, 16_384)] int maxReplacedNodes, [Values] SavedBeforeTheLeaf saved)
+    {
+        bool selfDestructsTheRange = saved is SavedBeforeTheLeaf.StorageOfAnotherAccount or SavedBeforeTheLeaf.StateNodeBelowTheLeaf
+            or SavedBeforeTheLeaf.LeafOfAnotherAccountAbove or SavedBeforeTheLeaf.LeafOfTheLeafAccountBelow;
+        Hash256 held = new("0xa000000000000000000000000000000000000000000000000000000000000001");
+        Hash256 other = new("0xa000000000000000000000000000000000000000000000000000000000000002");
+        (TreePath leafPath, byte[] storedLeaf) = LeafAt(held, depth: 1, Rlp.Encode(new Account(1, 1)));
+        using (IPersistence.IWriteBatch writeBatch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync))
+        {
+            writeBatch.SetStateTrieNode(leafPath, storedLeaf);
+        }
+
+        FakeWriteBatch batch = new();
+        BatchRecordingPersistence persistence = new(_persistence, batch) { Recording = false };
+        FlatTreeSyncStore store = new(persistence, Substitute.For<IPersistenceManager>(), LimboLogs.Instance, null, null, new FlatSyncState()) { MaxReplacedNodes = maxReplacedNodes };
+        (_, byte[] newLeaf) = LeafAt(held, depth: 1, Rlp.Encode(new Account(1, 2)));
+        Invalidate(store, null, "a", newLeaf);
+
+        switch (saved)
+        {
+            case SavedBeforeTheLeaf.StorageOfTheLeafAccount: SaveSlotLeaf(store, held); break;
+            case SavedBeforeTheLeaf.LeafOfTheLeafAccountAbove: SaveAccountLeaf(store, held, depth: 0); break;
+            case SavedBeforeTheLeaf.StorageOfAnotherAccount: SaveSlotLeaf(store, other); break;
+            case SavedBeforeTheLeaf.StateNodeBelowTheLeaf: SaveAccountLeaf(store, other, depth: 2); break;
+            case SavedBeforeTheLeaf.LeafOfAnotherAccountAbove: SaveAccountLeaf(store, other, depth: 0); break;
+            case SavedBeforeTheLeaf.LeafOfTheLeafAccountBelow: SaveAccountLeaf(store, held, depth: 2); break;
+        }
+
+        // A later round receives the leaf again, with nothing stored at its path.
+        Invalidate(store, null, "a", newLeaf);
+        persistence.Recording = true;
+        store.SaveNode(null, leafPath, ValueKeccak.Compute(newLeaf), newLeaf);
+
+        Assert.That(batch.SelfDestructRangeCalls, selfDestructsTheRange ? Is.Not.Empty : Is.Empty);
     }
 
     [TestCase(SavedBeforeTheLeaf.Nothing, false)]
@@ -542,7 +933,7 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
         FakeWriteBatch batch = new();
         using FlatTestContainer recording = CreateContainer(new BatchRecordingPersistence(_persistence, batch));
         FlatTreeSyncStore store = recording.Resolve<FlatTreeSyncStore>();
-        (_, byte[] newLeaf) = Leaf(held, depth: 1, Rlp.Encode(new Account(1, 2)));
+        (_, byte[] newLeaf) = LeafAt(held, depth: 1, Rlp.Encode(new Account(1, 2)));
         store.RemoveMismatchedNode(null, leafPath, ValueKeccak.Compute(newLeaf));
         // The recording batch keeps the removal from the db.
         using (IPersistence.IWriteBatch dbBatch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL))
@@ -564,6 +955,47 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
         store.SaveNode(null, leafPath, ValueKeccak.Compute(newLeaf), newLeaf);
 
         Assert.That(batch.SelfDestructRangeCalls, selfDestructsTheRange ? Is.Not.Empty : Is.Empty);
+    }
+
+    [TestCase(1, true)]
+    [TestCase(2, false)]
+    public void SaveNode_deletes_the_whole_range_of_a_state_leaf_whose_removed_leaf_was_dropped_past_the_bound(int maxRemovedLeaves, bool oldestDropped)
+    {
+        FakeWriteBatch batch = new();
+        BatchRecordingPersistence persistence = new(_persistence, batch) { Recording = false };
+        FlatTreeSyncStore store = new(persistence, Substitute.For<IPersistenceManager>(), LimboLogs.Instance, null, null, new FlatSyncState()) { MaxReplacedNodes = 0, MaxRemovedLeaves = maxRemovedLeaves };
+        byte[] oldest = InvalidateStoredLeaf(store, 0);
+        byte[] newest = InvalidateStoredLeaf(store, 1);
+
+        // A later round receives both leaves again, with nothing stored at their paths.
+        Invalidate(store, null, LeafPaths[0], oldest);
+        Invalidate(store, null, LeafPaths[1], newest);
+        persistence.Recording = true;
+        Save(store, null, LeafPaths[0], oldest);
+        Assert.That(batch.SelfDestructRangeCalls, oldestDropped ? Is.Not.Empty : Is.Empty, "the oldest removed leaf");
+        int callsAfterOldest = batch.SelfDestructRangeCalls.Count;
+
+        Save(store, null, LeafPaths[1], newest);
+        Assert.That(batch.SelfDestructRangeCalls, Has.Count.EqualTo(callsAfterOldest), "the newest removed leaf");
+    }
+
+    [Test]
+    public void SaveNode_compares_a_state_leaf_with_its_removed_leaf_when_a_leaf_removed_after_it_was_saved_before_the_bound_was_reached()
+    {
+        FakeWriteBatch batch = new();
+        BatchRecordingPersistence persistence = new(_persistence, batch) { Recording = false };
+        FlatTreeSyncStore store = new(persistence, Substitute.For<IPersistenceManager>(), LimboLogs.Instance, null, null, new FlatSyncState()) { MaxReplacedNodes = 0, MaxRemovedLeaves = 2 };
+        byte[] first = InvalidateStoredLeaf(store, 0);
+        byte[] saved = InvalidateStoredLeaf(store, 1);
+        Save(store, null, LeafPaths[1], saved);
+        InvalidateStoredLeaf(store, 2);
+
+        // A later round receives the first leaf again, with nothing stored at its path.
+        Invalidate(store, null, LeafPaths[0], first);
+        persistence.Recording = true;
+        Save(store, null, LeafPaths[0], first);
+
+        Assert.That(batch.SelfDestructRangeCalls, Is.Empty);
     }
 
     public enum SavedUnderRemovedBranch
@@ -671,6 +1103,54 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
         Assert.That(batch.SelfDestructRangeCalls, Is.Empty);
     }
 
+    [Test]
+    public void InvalidateNode_compacts_the_removed_leaf_order_past_twice_the_bound_keeping_the_kept_leaves_in_order()
+    {
+        FakeWriteBatch batch = new();
+        BatchRecordingPersistence persistence = new(_persistence, batch) { Recording = false };
+        FlatTreeSyncStore store = new(persistence, Substitute.For<IPersistenceManager>(), LimboLogs.Instance, null, null, new FlatSyncState()) { MaxReplacedNodes = 0, MaxRemovedLeaves = 2 };
+        byte[] oldest = InvalidateStoredLeaf(store, 0);
+        for (int i = 1; i <= 3; i++)
+        {
+            Save(store, null, LeafPaths[i], InvalidateStoredLeaf(store, i));
+        }
+
+        Assert.That(store.RemovedLeafRecordCount, Is.EqualTo(4), "one record kept and three no longer kept");
+        byte[] newer = InvalidateStoredLeaf(store, 4);
+        Assert.That(store.RemovedLeafRecordCount, Is.EqualTo(2), "only the records of the two kept leaves");
+
+        // Past the bound, the oldest kept leaf is dropped first, so the compacted order kept it ahead of the newer one.
+        InvalidateStoredLeaf(store, 5);
+        Invalidate(store, null, LeafPaths[0], oldest);
+        Invalidate(store, null, LeafPaths[4], newer);
+        persistence.Recording = true;
+        Save(store, null, LeafPaths[0], oldest);
+        Assert.That(batch.SelfDestructRangeCalls, Is.Not.Empty, "the dropped oldest leaf");
+        int callsAfterOldest = batch.SelfDestructRangeCalls.Count;
+
+        Save(store, null, LeafPaths[4], newer);
+        Assert.That(batch.SelfDestructRangeCalls, Has.Count.EqualTo(callsAfterOldest), "the kept newer leaf");
+    }
+
+    private static readonly string[] LeafPaths = ["a", "b", "c", "d", "e", "f"];
+
+    private static readonly Hash256[] LeafAccounts = LeafPaths.Select(static path => new Hash256($"0x{path}{new string('0', 62)}1")).ToArray();
+
+    /// <summary>Stores a leaf of <see cref="LeafAccounts"/>[<paramref name="index"/>] at its path and invalidates it with a new one.</summary>
+    /// <returns>The RLP of the new leaf.</returns>
+    private byte[] InvalidateStoredLeaf(FlatTreeSyncStore store, int index)
+    {
+        (TreePath path, byte[] storedLeaf) = LeafAt(LeafAccounts[index], depth: 1, Rlp.Encode(new Account(1, 1)));
+        using (IPersistence.IWriteBatch writeBatch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync))
+        {
+            writeBatch.SetStateTrieNode(path, storedLeaf);
+        }
+
+        (_, byte[] newLeaf) = LeafAt(LeafAccounts[index], depth: 1, Rlp.Encode(new Account(1, 2)));
+        Invalidate(store, null, LeafPaths[index], newLeaf);
+        return newLeaf;
+    }
+
     /// <summary>The children of the branch at the path whose ranges [from, to] covers.</summary>
     private static IEnumerable<int> ChildrenIn(TreePath path, ValueHash256 from, ValueHash256 to)
     {
@@ -748,20 +1228,23 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
     private static void SaveRootAccountLeaf(FlatTreeSyncStore store, Address address) =>
         SaveAccountLeaf(store, Keccak.Compute(address.Bytes), depth: 0);
 
+    private static FlatTreeSyncStore NewStore(IPersistence persistence) =>
+        new(persistence, Substitute.For<IPersistenceManager>(), LimboLogs.Instance, historyPivotSeeder: null, trieVerifier: null, new FlatSyncState());
+
     private static void SaveAccountLeaf(FlatTreeSyncStore store, Hash256 account, int depth)
     {
-        (TreePath path, byte[] rlp) = Leaf(account, depth, Rlp.Encode(new Account(1, 1)));
+        (TreePath path, byte[] rlp) = LeafAt(account, depth, Rlp.Encode(new Account(1, 1)));
         store.SaveNode(null, path, ValueKeccak.Compute(rlp), rlp);
     }
 
     private static void SaveSlotLeaf(FlatTreeSyncStore store, Hash256 account)
     {
-        (_, byte[] rlp) = Leaf(TestItem.KeccakA, depth: 0, Rlp.Encode(new byte[] { 0x01 }));
+        (_, byte[] rlp) = LeafAt(TestItem.KeccakA, depth: 0, Rlp.Encode(new byte[] { 0x01 }));
         store.SaveNode(account, TreePath.Empty, ValueKeccak.Compute(rlp), rlp);
     }
 
     /// <summary>The leaf of the key at the depth, and its path.</summary>
-    private static (TreePath Path, byte[] Rlp) Leaf(Hash256 key, int depth, byte[] value)
+    private static (TreePath Path, byte[] Rlp) LeafAt(Hash256 key, int depth, byte[] value)
     {
         byte[] nibbles = Nibbles.BytesToNibbleBytes(key.Bytes);
         TreePath path = TreePath.Empty.Append(nibbles.AsSpan(0, depth));
@@ -786,6 +1269,76 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
         public void FinalizeSync(BlockHeader pivotHeader) { }
 
         public ITreeSyncVerificationContext CreateVerificationContext(byte[] rootNodeData) => null!;
+    }
+
+    [Test]
+    public void PublishVerifiedRoot_exposes_an_immutable_read_only_state_without_advancing_the_boundary([Values] bool releaseBeforeFinalizing)
+    {
+        IFlatDbManager inner = Substitute.For<IFlatDbManager>();
+        using FlatTestContainer container = new(loadPersistedTier: false, configure: builder => builder
+            .AddSingleton<IPersistence>(_persistence)
+            .AddSingleton<IFlatDbManager>(inner)
+            .AddDecorator<IFlatDbManager, SyncStateFlatDbManager>());
+        FlatTreeSyncStore store = container.Resolve<FlatTreeSyncStore>();
+        IFlatDbManager manager = container.Resolve<IFlatDbManager>();
+        FlatSyncState syncState = container.Resolve<FlatSyncState>();
+        BlockHeader first = SaveGapRoot(1);
+        StateId firstId = new(first);
+
+        Assert.That(store.HasStagedRoot(first), Is.True);
+        store.PublishVerifiedRoot(first);
+        using ReadOnlySnapshotBundle firstReader = manager.GatherReadOnlySnapshotBundle(firstId);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(manager.HasStateForBlock(firstId), Is.True);
+            Assert.That(manager.HasStateForBlock(firstId, ResourcePool.Usage.ReadOnlyProcessingEnv), Is.True);
+            Assert.That(manager.HasStateForBlock(firstId, ResourcePool.Usage.MainBlockProcessing), Is.False);
+        }
+
+        BlockHeader second = SaveGapRoot(2);
+        StateId secondId = new(second);
+        store.PublishVerifiedRoot(second);
+        using SnapshotBundle secondReader = manager.GatherSnapshotBundle(secondId, ResourcePool.Usage.ReadOnlyProcessingEnv);
+        using IPersistence.IPersistenceReader persistedReader = _persistence.CreateReader();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(firstReader.GetAccount(TestItem.AddressA)?.Balance, Is.EqualTo((UInt256)1));
+            Assert.That(secondReader.GetAccount(TestItem.AddressA)?.Balance, Is.EqualTo((UInt256)2));
+            Assert.That(manager.HasStateForBlock(firstId), Is.False);
+            Assert.That(manager.HasStateForBlock(secondId), Is.True);
+            Assert.That(persistedReader.CurrentState, Is.EqualTo(StateId.PreGenesis));
+        }
+
+        if (releaseBeforeFinalizing) store.ReleaseVerifiedRoot();
+        else store.FinalizeSync(second);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(syncState.HasState(secondId), Is.False);
+            Assert.That(firstReader.GetAccount(TestItem.AddressA)?.Balance, Is.EqualTo((UInt256)1));
+            Assert.That(secondReader.GetAccount(TestItem.AddressA)?.Balance, Is.EqualTo((UInt256)2));
+        }
+
+        BlockHeader SaveGapRoot(uint balance)
+        {
+            (TreePath path, byte[] rlp) = LeafAt(Keccak.Compute(TestItem.AddressA.Bytes), 0, Rlp.Encode(new Account(1, balance)));
+            Hash256 root = Keccak.Compute(rlp);
+            store.SaveNode(null, path, root, rlp);
+            return Build.A.BlockHeader.WithNumber(balance).WithStateRoot(root).TestObject;
+        }
+    }
+
+    [Test]
+    public void PublishVerifiedRoot_rejects_a_root_that_is_not_staged()
+    {
+        using FlatTestContainer container = CreateContainer(_persistence);
+        FlatTreeSyncStore store = container.Resolve<FlatTreeSyncStore>();
+        BlockHeader pivot = Build.A.BlockHeader.WithStateRoot(TestItem.KeccakA).TestObject;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(store.HasStagedRoot(pivot), Is.False);
+            Assert.Throws<InvalidOperationException>(() => store.PublishVerifiedRoot(pivot));
+        }
     }
 
     [Test]
@@ -852,6 +1405,9 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
 
     private sealed class BatchRecordingPersistence(IPersistence inner, FakeWriteBatch batch) : IPersistence
     {
+        /// <summary>Whether write batches go to the recording batch; when not, they go to the inner persistence.</summary>
+        public bool Recording { get; set; } = true;
+
         public int ReaderCount { get; private set; }
         public int WriteBatchCount { get; private set; }
 
@@ -864,7 +1420,7 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
         public IPersistence.IWriteBatch CreateWriteBatch(in StateId from, in StateId to, WriteFlags flags = WriteFlags.None)
         {
             WriteBatchCount++;
-            return batch;
+            return Recording ? batch : inner.CreateWriteBatch(from, to, flags);
         }
 
         public void Flush() => inner.Flush();

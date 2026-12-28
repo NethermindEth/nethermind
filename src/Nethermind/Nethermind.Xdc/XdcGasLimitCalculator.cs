@@ -12,8 +12,12 @@ internal class XdcGasLimitCalculator(ISpecProvider specProvider, IBlocksConfig b
 {
     private readonly TargetAdjustedGasLimitCalculator targetAdjustedGasLimitCalculator = new(specProvider, blocksConfig);
 
-    public ulong GetGasLimit(BlockHeader parentHeader, ulong? targetGasLimit = null) =>
-        specProvider.GetXdcSpec(parentHeader.Number + 1).IsDynamicGasLimitBlock
-            ? targetAdjustedGasLimitCalculator.GetGasLimit(parentHeader, targetGasLimit)
-            : blocksConfig.TargetBlockGasLimit ?? XdcConstants.DefaultTargetGasLimit;
+    public ulong GetGasLimit(BlockHeader parentHeader, ulong? targetGasLimit = null)
+    {
+        if (specProvider.GetXdcSpec(parentHeader.Number + 1).IsDynamicGasLimitBlock)
+            return targetAdjustedGasLimitCalculator.GetGasLimit(parentHeader, targetGasLimit);
+
+        ulong target = blocksConfig.TargetBlockGasLimit ?? XdcConstants.DefaultTargetGasLimit;
+        return parentHeader.Number == 0 ? target : targetAdjustedGasLimitCalculator.GetGasLimit(parentHeader, target);
+    }
 }

@@ -28,3 +28,16 @@ public interface IBatchMessageHandler<TMessage, TResourceId> : IMessageHandler<T
     /// <param name="resourceIds">Resource identifiers valid only for the duration of this call; copy them before deferring work.</param>
     void HandleMessages(ReadOnlySpan<TResourceId> resourceIds);
 }
+
+/// <summary>Handles a batch of resources together with the request-generation token for each resource.</summary>
+/// <remarks>
+/// Retry-aware handlers use the tokens to preserve the identity of the request attempt that admitted each resource.
+/// Implementations that do not need that identity can continue implementing <see cref="IBatchMessageHandler{TMessage, TResourceId}"/> only.
+/// </remarks>
+public interface IGenerationAwareBatchMessageHandler<TMessage, TResourceId> : IBatchMessageHandler<TMessage, TResourceId>
+{
+    /// <summary>Handles resources with the generation under which each request was admitted.</summary>
+    /// <param name="resourceIds">Resource identifiers valid for the duration of this call.</param>
+    /// <param name="requestGenerations">The matching request-generation token for each resource.</param>
+    void HandleMessages(ReadOnlySpan<TResourceId> resourceIds, ReadOnlySpan<long> requestGenerations);
+}

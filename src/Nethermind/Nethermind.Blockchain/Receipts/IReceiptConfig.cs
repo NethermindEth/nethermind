@@ -43,6 +43,12 @@ public interface IReceiptConfig : IConfig
     [ConfigItem(Description = "The number of recent blocks to maintain transaction index for. `0` to never remove indices, `18446744073709551615` to never index.", DefaultValue = "2350000")]
     ulong? TxLookupLimit { get; set; }
 
+    [ConfigItem(Description = "The number of recent blocks whose decoded receipts are kept in memory, so that reading them again neither reads nor decodes them. The supported minimum is 1. Values below 1 use one entry. Processed blocks are added as they are stored.", DefaultValue = "128")]
+    int ReceiptsCacheSize => 128;
+
+    [ConfigItem(Description = "The number of transaction locations (block number and hash by transaction hash) kept in memory, so that a lookup by transaction hash of a recent transaction does not read the transaction index. Positive values are rounded up to a power of two with a minimum of 8 slots. Set `0` to disable. The cache is also disabled when `TxLookupLimit` is `ulong.MaxValue`.", DefaultValue = "65536")]
+    int TxLookupCacheSize => 65536;
+
     [ConfigItem(Description = "Whether receipt, canonical transaction-index, block-body, and block-access-list writes are persisted by a background writer instead of synchronously on the block-processing and engine API paths. Reads are served from an in-memory overlay until flushed, and a state-persistence barrier makes a block's data durable before its state, so an unclean shutdown never leaves persisted state without it.", DefaultValue = "true")]
     bool DeferredPersistence { get; set; }
 

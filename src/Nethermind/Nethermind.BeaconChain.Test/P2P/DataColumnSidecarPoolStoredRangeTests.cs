@@ -43,7 +43,7 @@ public class DataColumnSidecarPoolStoredRangeTests
             .Select(static i => (First + (ulong)i, (Hash256?)RootAt(First + (ulong)i)))];
 
         store.ApplyCanonicalIndexChanges(canonical, Last);
-        DataColumnSidecarPool pool = new(store: store);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(store: store);
         for (ulong slot = First; slot <= Last; slot++)
         {
             foreach (ulong column in Sampled)
@@ -61,7 +61,7 @@ public class DataColumnSidecarPoolStoredRangeTests
 
     private static DataColumnSidecarPool Restart(BeaconChainStore store, SlotClock? clock = null)
     {
-        DataColumnSidecarPool restarted = new(store: store, clock: clock);
+        DataColumnSidecarPool restarted = BeaconTestServices.CreateDataColumnSidecarPool(store: store, clock: clock);
         restarted.SeedCompletelyServableFloor(store.GetCanonicalIndexTopSlot()).Wait();
         return restarted;
     }
@@ -220,7 +220,7 @@ public class DataColumnSidecarPoolStoredRangeTests
             };
         }
 
-        DataColumnSidecarPool restarted = new(store: store);
+        DataColumnSidecarPool restarted = BeaconTestServices.CreateDataColumnSidecarPool(store: store);
         Task check = restarted.SeedCompletelyServableFloor(store.GetCanonicalIndexTopSlot());
         ulong? whilePending = null;
         if (readWhilePending)
@@ -250,7 +250,7 @@ public class DataColumnSidecarPoolStoredRangeTests
             entered.Set();
             release.Wait(Wait);
         };
-        DataColumnSidecarPool restarted = new(store: store);
+        DataColumnSidecarPool restarted = BeaconTestServices.CreateDataColumnSidecarPool(store: store);
         Task check = restarted.SeedCompletelyServableFloor(Last);
         try
         {

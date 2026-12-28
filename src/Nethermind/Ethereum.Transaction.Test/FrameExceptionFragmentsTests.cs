@@ -104,6 +104,25 @@ public class FrameExceptionFragmentsTests
     public void FeeOverflow_CoversBothWordingsOfTheLengthGuard(string message) =>
         Assert.That(Covers(FrameExceptionFragments.FeeOverflow, message), Is.True);
 
+    [TestCase("TransactionException.GASPRICE_OVERFLOW")]
+    [TestCase("TransactionException.PRIORITY_OVERFLOW")]
+    [TestCase("TransactionException.TYPE_6_INVALID_FRAME_FORMAT")]
+    public void EngineMapping_LabelsTheFeeCapRejection(string label) =>
+        Assert.That(BlockchainTestBase.MapValidationErrorsToEestExceptions(FrameTxValidation.FeeTooHigh), Does.Contain(label));
+
+    [Test]
+    public void Format_CoversTheFeeCapRejection()
+    {
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Covers(FrameExceptionFragments.Format, FrameTxValidation.FeeTooHigh), Is.True);
+            Assert.That(Covers(FrameExceptionFragments.Execution, FrameTxValidation.FeeTooHigh), Is.False);
+        }
+    }
+
+    // A proof frame's claim is verified as the transaction executes, so the fixtures file one that does
+    // not hold under the execution label (EIP-8141).
+    [TestCase(FrameTxValidation.ProofClaimDoesNotHold)]
     // The validation-prefix wordings reach only the mempool admission simulator, so no fixture
     // produces them; they are pinned so a reword of that path does not slip past the set.
     [TestCase("VERIFY frame reverted")]
@@ -176,7 +195,7 @@ public class FrameExceptionFragmentsTests
     }
 
     /// <summary>One frame, <c>[mode, flags, target, limits, value, data]</c>, with the encoded items the caller supplies.</summary>
-    private static byte[] OneFrame(byte[] mode = null, byte[] limits = null, byte[] data = null) =>
+    private static byte[] OneFrame(byte[]? mode = null, byte[]? limits = null, byte[]? data = null) =>
         RlpTestHelper.EncodeSequence(new byte[][]
         {
             RlpTestHelper.EncodeSequence(
@@ -222,7 +241,6 @@ public class FrameExceptionFragmentsTests
         (string Name, string[] Set)[] sets =
         [
             ("Format", FrameExceptionFragments.Format),
-            ("Signature", FrameExceptionFragments.Signature),
             ("Execution", FrameExceptionFragments.Execution),
         ];
 
@@ -239,10 +257,10 @@ public class FrameExceptionFragmentsTests
     }
 
     [TestCaseSource(nameof(DisjointnessCases))]
-    public void Sets_StayPairwiseDisjoint(string[] owner, string[] other)
+    public void Sets_StayDisjoint(string[] owner, string[] other)
     {
-        // A fixture naming one label has to fail when the client rejects for one of the other two,
-        // so no set may hold a fragment broad enough to catch another's messages.
+        // A fixture naming one label has to fail when the client rejects for the other, so neither
+        // set may hold a fragment broad enough to catch the other's messages.
         using (Assert.EnterMultipleScope())
         {
             foreach (string message in owner)

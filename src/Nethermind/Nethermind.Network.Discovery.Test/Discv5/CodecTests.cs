@@ -388,7 +388,7 @@ public class CodecTests
     }
 
     private static string[] InvalidEnrKinds =>
-        ["oversized", "scalar", "empty-record", "missing-sequence", "missing-value", "eth-scalar", "eth-flat", "eth-empty", "signature",
+        ["oversized", "scalar", "empty-record", "missing-sequence", "missing-value", "eth-scalar", "eth-flat", "eth-empty",
             "truncated-sequence", "truncated-port", "truncated-fork-id", "truncated-long-prefix", "truncated-long-value", "truncated-large-length",
             "truncated-five-byte-length"];
 
@@ -414,11 +414,6 @@ public class CodecTests
                 _ => RlpTestHelper.EncodeSequence()
             };
             invalidRecord = RlpTestHelper.EncodeSequence(Rlp.Encode(new byte[64]), Rlp.Encode(1), Rlp.Encode("eth"u8), eth);
-        }
-        if (invalidKind == "signature")
-        {
-            invalidRecord = (byte[])expectedRecord.ToRlpBytes().Clone();
-            invalidRecord[5] ^= 1;
         }
         if (invalidKind.StartsWith("truncated-", StringComparison.Ordinal))
         {

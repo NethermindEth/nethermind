@@ -36,8 +36,8 @@ public class PatriciaTreeBulkSetterTests
         using MemDb db = new();
         RawScopedTrieStore backing = new(db);
         PatriciaTree initial = new(backing, LimboLogs.Instance);
-        List<(Hash256 key, byte[] value)> items = GenRandomOfLength(4096);
-        foreach ((Hash256 key, byte[] value) in items) initial.Set(key.Bytes, value);
+        List<(Hash256 key, byte[]? value)> items = GenRandomOfLength(4096);
+        foreach ((Hash256 key, byte[]? value) in items) initial.Set(key.Bytes, value!);
         initial.Commit();
 
         ConcurrentBag<int> observedBudgets = [];
@@ -71,7 +71,7 @@ public class PatriciaTreeBulkSetterTests
             if (operation != ParallelTrieOperation.BulkSet) tree.Set(key.Bytes, [42]);
         }
 
-        using ParallelUnbalancedWork.WorkerScope outer = concurrency == 0 ? null : ParallelUnbalancedWork.BeginWorkerScope(concurrency);
+        using ParallelUnbalancedWork.WorkerScope? outer = concurrency == 0 ? null : ParallelUnbalancedWork.BeginWorkerScope(concurrency);
         observing = true;
         if (operation == ParallelTrieOperation.BulkSet) tree.BulkSet(entries);
         else if (operation == ParallelTrieOperation.UpdateRootHash) tree.UpdateRootHash(canBeParallel: true);
@@ -97,12 +97,12 @@ public class PatriciaTreeBulkSetterTests
         ICappedArrayPool pool = Substitute.For<ICappedArrayPool>();
         pool.Rent(Arg.Any<int>()).Returns(call =>
         {
-            observedScopes.Add(ParallelUnbalancedWork.WorkerScope.Current);
+            observedScopes.Add(ParallelUnbalancedWork.WorkerScope.Current!);
             return new CappedArray<byte>(new byte[call.Arg<int>()]);
         });
         PatriciaTree tree = new(new RawScopedTrieStore(db), Keccak.EmptyTreeHash, true, LimboLogs.Instance, pool);
         tree.Set(Keccak.EmptyTreeHash.Bytes, [42]);
-        using ParallelUnbalancedWork.WorkerScope outer = inheritedScope ? ParallelUnbalancedWork.BeginWorkerScope(2) : null;
+        using ParallelUnbalancedWork.WorkerScope? outer = inheritedScope ? ParallelUnbalancedWork.BeginWorkerScope(2) : null;
 
         tree.UpdateRootHash(canBeParallel);
 
@@ -124,8 +124,8 @@ public class PatriciaTreeBulkSetterTests
         if (Core.Cpu.RuntimeInformation.IsSingleProcessor) Assert.Ignore("Requires parallel trie work.");
 
         using MemDb db = new();
-        (Hash256 root, List<(Hash256 key, byte[] value)> updates) = OnNewThread(() => CreatePrefixedTree(db, scheme));
-        (Hash256 key, byte[] value) write = updates[0];
+        (Hash256 root, List<(Hash256 key, byte[]? value)> updates) = OnNewThread(() => CreatePrefixedTree(db, scheme));
+        (Hash256 key, byte[]? value) write = updates[0];
         Hash256 expected = OnNewThread(() => SetOneByOne(CreateTree(db, scheme, root), [write]));
 
         (Exception failure, Hash256 actual) = OnNewThread(() =>
@@ -134,7 +134,7 @@ public class PatriciaTreeBulkSetterTests
             // A budget of one runs every job on this thread, so the job that throws hands its stack back here.
             using (ParallelUnbalancedWork.BeginWorkerScope(1))
             {
-                failed = TryBulkSet(CreateTree(db, scheme, root, missingDepth: MissingDepth), updates);
+                failed = TryBulkSet(CreateTree(db, scheme, root, missingDepth: MissingDepth), updates)!;
             }
 
             return (failed, SetOneByOne(CreateTree(db, scheme, root), [write]));
@@ -154,7 +154,7 @@ public class PatriciaTreeBulkSetterTests
         if (Core.Cpu.RuntimeInformation.IsSingleProcessor) Assert.Ignore("Requires parallel trie work.");
 
         using MemDb db = new();
-        (Hash256 root, List<(Hash256 key, byte[] value)> updates) = OnNewThread(() => CreatePrefixedTree(db, scheme, rootMissingNibble7 ? 7 : -1));
+        (Hash256 root, List<(Hash256 key, byte[]? value)> updates) = OnNewThread(() => CreatePrefixedTree(db, scheme, rootMissingNibble7 ? 7 : -1));
         Hash256 expected = OnNewThread(() => SetOneByOne(CreateTree(db, scheme, root), updates));
 
         using Rendezvous failingJobs = new();
@@ -170,7 +170,7 @@ public class PatriciaTreeBulkSetterTests
         };
         worker.Start();
 
-        (Exception failure, Exception laterFailure, Hash256 actual) result;
+        (Exception failure, Exception? laterFailure, Hash256 actual) result;
         try
         {
             result = OnNewThread(() =>
@@ -180,11 +180,11 @@ public class PatriciaTreeBulkSetterTests
                     // Each thread's job reaches a missing node before either throws, so both threads end up with a failed job.
                     PatriciaTree failing = CreateTree(db, scheme, root, missingDepth: MissingDepth,
                         onLoad: path => { if (path.Length >= MissingDepth) failingJobs.Arrive(); });
-                    Exception failed = TryBulkSet(failing, updates);
+                    Exception failed = TryBulkSet(failing, updates)!;
 
                     // An unrelated tree on the same threads; each of them takes a job before either goes on.
                     PatriciaTree later = CreateTree(db, scheme, root, onLoad: path => { if (path.Length >= 1) laterJobs.Arrive(); });
-                    Exception laterFailed = TryBulkSet(later, updates);
+                    Exception? laterFailed = TryBulkSet(later, updates);
                     if (laterFailed is null) later.UpdateRootHash();
                     return (failed, laterFailed, later.RootHash);
                 }
@@ -213,11 +213,11 @@ public class PatriciaTreeBulkSetterTests
     /// nibbles, so a bulk set of them runs in parallel, and one entry per depth-2 node, so each job writes it with a single walk
     /// from that node.
     /// </summary>
-    private static (Hash256 root, List<(Hash256 key, byte[] value)> updates) CreatePrefixedTree(MemDb db, INodeStorage.KeyScheme scheme, int missingFirstNibble = -1)
+    private static (Hash256 root, List<(Hash256 key, byte[]? value)> updates) CreatePrefixedTree(MemDb db, INodeStorage.KeyScheme scheme, int missingFirstNibble = -1)
     {
         Random rng = new(1);
         PatriciaTree tree = CreateTree(db, scheme, Keccak.EmptyTreeHash);
-        List<(Hash256 key, byte[] value)> updates = [];
+        List<(Hash256 key, byte[]? value)> updates = [];
         for (int prefix = 0; prefix < 256; prefix++)
         {
             if (prefix >> 4 == missingFirstNibble) continue;
@@ -226,7 +226,7 @@ public class PatriciaTreeBulkSetterTests
                 byte[] key = new byte[32];
                 rng.NextBytes(key);
                 key[0] = (byte)prefix;
-                tree.Set(key, MakeRandomValue(rng, canBeNull: false));
+                tree.Set(key, MakeRandomValue(rng, canBeNull: false)!);
                 if (i == 0 && (prefix & 0xf) < 9) updates.Add((new Hash256(key), MakeRandomValue(rng, canBeNull: false)));
             }
         }
@@ -235,20 +235,20 @@ public class PatriciaTreeBulkSetterTests
         return (tree.RootHash, updates);
     }
 
-    private static PatriciaTree CreateTree(MemDb db, INodeStorage.KeyScheme scheme, Hash256 root, int missingDepth = int.MaxValue, Action<TreePath> onLoad = null) =>
-        new(new FailingTrieStore(new RawScopedTrieStore(new NodeStorage(db, scheme)), missingDepth, onLoad), root, true, LimboLogs.Instance);
+    private static PatriciaTree CreateTree(MemDb db, INodeStorage.KeyScheme scheme, Hash256 root, int missingDepth = int.MaxValue, Action<TreePath>? onLoad = null) =>
+        new(new FailingTrieStore(new RawScopedTrieStore(new NodeStorage(db, scheme)), missingDepth, onLoad!), root, true, LimboLogs.Instance);
 
-    private static Hash256 SetOneByOne(PatriciaTree tree, List<(Hash256 key, byte[] value)> items)
+    private static Hash256 SetOneByOne(PatriciaTree tree, List<(Hash256 key, byte[]? value)> items)
     {
-        foreach ((Hash256 key, byte[] value) in items) tree.Set(key.Bytes, value);
+        foreach ((Hash256 key, byte[]? value) in items) tree.Set(key.Bytes, value!);
         tree.UpdateRootHash();
         return tree.RootHash;
     }
 
-    private static Exception TryBulkSet(PatriciaTree tree, List<(Hash256 key, byte[] value)> items)
+    private static Exception? TryBulkSet(PatriciaTree tree, List<(Hash256 key, byte[]? value)> items)
     {
         using ArrayPoolListRef<PatriciaTree.BulkSetEntry> entries = new(items.Count);
-        foreach ((Hash256 key, byte[] value) in items) entries.Add(new PatriciaTree.BulkSetEntry(key, value));
+        foreach ((Hash256 key, byte[]? value) in items) entries.Add(new PatriciaTree.BulkSetEntry(key, value));
         try
         {
             tree.BulkSet(entries);
@@ -263,8 +263,8 @@ public class PatriciaTreeBulkSetterTests
     /// <summary>Runs <paramref name="func"/> on a thread of its own, which no earlier trie write has used.</summary>
     private static T OnNewThread<T>(Func<T> func)
     {
-        T result = default;
-        ExceptionDispatchInfo failure = null;
+        T? result = default;
+        ExceptionDispatchInfo? failure = null;
         Thread thread = new(() =>
         {
             try
@@ -279,7 +279,7 @@ public class PatriciaTreeBulkSetterTests
         thread.Start();
         thread.Join();
         failure?.Throw();
-        return result;
+        return result!;
     }
 
     public static IEnumerable<TestCaseData> NewBranchesGen()
@@ -296,7 +296,7 @@ public class PatriciaTreeBulkSetterTests
         yield return new TestCaseData(GenRandomOfLength(100)).SetName("100");
         yield return new TestCaseData(GenRandomOfLength(1000)).SetName("1000");
 
-        yield return new TestCaseData(new List<(Hash256 key, byte[] value)>()
+        yield return new TestCaseData(new List<(Hash256 key, byte[]? value)>()
         {
             (new Hash256("0000000000000000000000000000000000000000000000000000000000000000"), MakeRandomValue(rng)),
             (new Hash256("1000000000000000000000000000000000000000000000000000000000000000"), MakeRandomValue(rng)),
@@ -316,7 +316,7 @@ public class PatriciaTreeBulkSetterTests
             (new Hash256("f000000000000000000000000000000000000000000000000000000000000000"), MakeRandomValue(rng)),
         }).SetName("top level branch");
 
-        yield return new TestCaseData(new List<(Hash256 key, byte[] value)>()
+        yield return new TestCaseData(new List<(Hash256 key, byte[]? value)>()
         {
             (new Hash256("a000000000000000000000000000000000000000000000000000000000000000"), MakeRandomValue(rng)),
             (new Hash256("a100000000000000000000000000000000000000000000000000000000000000"), MakeRandomValue(rng)),
@@ -336,7 +336,7 @@ public class PatriciaTreeBulkSetterTests
             (new Hash256("af00000000000000000000000000000000000000000000000000000000000000"), MakeRandomValue(rng)),
         }).SetName("second level branch");
 
-        yield return new TestCaseData(new List<(Hash256 key, byte[] value)>()
+        yield return new TestCaseData(new List<(Hash256 key, byte[]? value)>()
         {
             (new Hash256("a000000000000000000000000000000000000000000000000000000000000000"), MakeRandomValue(rng)),
             (new Hash256("a100000000000000000000000000000000000000000000000000000000000000"), MakeRandomValue(rng)),
@@ -345,7 +345,7 @@ public class PatriciaTreeBulkSetterTests
             (new Hash256("f200000000000000000000000000000000000000000000000000000000000000"), MakeRandomValue(rng)),
         }).SetName("multi last hex");
 
-        yield return new TestCaseData(new List<(Hash256 key, byte[] value)>()
+        yield return new TestCaseData(new List<(Hash256 key, byte[]? value)>()
         {
             (new Hash256("aaaa000000000000000000000000000000000000000000000000000000000000"), MakeRandomValue(rng)),
             (new Hash256("aaaadddd00000000000000000000000000000000000000000000000000000000"), MakeRandomValue(rng)),
@@ -355,7 +355,7 @@ public class PatriciaTreeBulkSetterTests
             (new Hash256("cccc000000000000000000000000000000000000000000000000000000000000"), MakeRandomValue(rng)),
         }).SetName("deep value");
 
-        yield return new TestCaseData(new List<(Hash256 key, byte[] value)>()
+        yield return new TestCaseData(new List<(Hash256 key, byte[]? value)>()
         {
             (new Hash256("3333333333333333333333333333333333333333333333333333333333333333"), MakeRandomValue(rng)),
             (new Hash256("3333333332222222222222222222222222222222222222222222222222222222"), MakeRandomValue(rng)),
@@ -366,20 +366,20 @@ public class PatriciaTreeBulkSetterTests
     {
         Random rng = new(0);
 
-        yield return new TestCaseData(new List<(Hash256 key, byte[] value)>()).SetName("baseline");
+        yield return new TestCaseData(new List<(Hash256 key, byte[]? value)>()).SetName("baseline");
 
-        yield return new TestCaseData(new List<(Hash256 key, byte[] value)>()
+        yield return new TestCaseData(new List<(Hash256 key, byte[]? value)>()
         {
             (new Hash256("3333333333333333333333333333333333333333333333333333333333333333"), MakeRandomValue(rng)),
         }).SetName("one long leaf");
 
-        yield return new TestCaseData(new List<(Hash256 key, byte[] value)>()
+        yield return new TestCaseData(new List<(Hash256 key, byte[]? value)>()
         {
             (new Hash256("3333333333333333333333333333333333333333333333333333333333333333"), MakeRandomValue(rng)),
             (new Hash256("3322222222222222222222222222222222222222222222222222222222222222"), MakeRandomValue(rng)),
         }).SetName("one extension");
 
-        yield return new TestCaseData(new List<(Hash256 key, byte[] value)>()
+        yield return new TestCaseData(new List<(Hash256 key, byte[]? value)>()
         {
             (new Hash256("3333333332222222222222222222222222222222222222222222222222222222"), MakeRandomValue(rng)),
             (new Hash256("3333333333333333333333333333333333333333333333333333333333333333"), MakeRandomValue(rng)),
@@ -400,25 +400,25 @@ public class PatriciaTreeBulkSetterTests
                 yield return new TestCaseData(existingData.Arguments[0], testCaseData.Arguments[0]).SetName(existingData.TestName + " and " + testCaseData.TestName);
             }
 
-            List<(Hash256 key, byte[] value)> originalSet = (List<(Hash256 key, byte[] value)>)existingData.Arguments[0];
-            List<(Hash256 key, byte[] value)> removal = originalSet.Select((kv) => (kv.key, (byte[])null)).ToList();
+            List<(Hash256 key, byte[]? value)> originalSet = (List<(Hash256 key, byte[]? value)>)existingData.Arguments[0]!;
+            List<(Hash256 key, byte[]? value)> removal = originalSet.Select((kv) => (kv.key, (byte[]?)null)).ToList();
             yield return new TestCaseData(existingData.Arguments[0], removal).SetName(existingData.TestName + " and remove self completely ");
         }
 
         yield return new TestCaseData(
-            new List<(Hash256 key, byte[] value)>()
+            new List<(Hash256 key, byte[]? value)>()
             {
                 (new Hash256("aaaa000000000000000000000000000000000000000000000000000000000000"), MakeRandomValue(rng)),
                 (new Hash256("aaaadddd00000000000000000000000000000000000000000000000000000000"), MakeRandomValue(rng)),
             },
-            new List<(Hash256 key, byte[] value)>()
+            new List<(Hash256 key, byte[]? value)>()
             {
                 (new Hash256("aaaadddd00000000000000000000000000000000000000000000000000000000"), null),
             }
         ).SetName("simple delete");
 
         yield return new TestCaseData(
-            new List<(Hash256 key, byte[] value)>()
+            new List<(Hash256 key, byte[]? value)>()
             {
                 (new Hash256("aaaa000000000000000000000000000000000000000000000000000000000000"), MakeRandomValue(rng)),
                 (new Hash256("aaaadddd00000000000000000000000000000000000000000000000000000000"), MakeRandomValue(rng)),
@@ -427,7 +427,7 @@ public class PatriciaTreeBulkSetterTests
                 (new Hash256("cccccccc00000000000000000000000000000000000000000000000000000000"), MakeRandomValue(rng)),
                 (new Hash256("cccc000000000000000000000000000000000000000000000000000000000000"), MakeRandomValue(rng))
             },
-            new List<(Hash256 key, byte[] value)>()
+            new List<(Hash256 key, byte[]? value)>()
             {
                 (new Hash256("aaaadddd00000000000000000000000000000000000000000000000000000000"), MakeRandomValue(rng)),
                 (new Hash256("bbbbeeee00000000000000000000000000000000000000000000000000000000"), MakeRandomValue(rng)),
@@ -436,7 +436,7 @@ public class PatriciaTreeBulkSetterTests
         ).SetName("replace");
 
         yield return new TestCaseData(
-            new List<(Hash256 key, byte[] value)>()
+            new List<(Hash256 key, byte[]? value)>()
             {
                 (new Hash256("aaaa000000000000000000000000000000000000000000000000000000000000"), MakeRandomValue(rng)),
                 (new Hash256("aaaadddd00000000000000000000000000000000000000000000000000000000"), MakeRandomValue(rng)),
@@ -445,7 +445,7 @@ public class PatriciaTreeBulkSetterTests
                 (new Hash256("cccccccc00000000000000000000000000000000000000000000000000000000"), MakeRandomValue(rng)),
                 (new Hash256("cccc000000000000000000000000000000000000000000000000000000000000"), MakeRandomValue(rng))
             },
-            new List<(Hash256 key, byte[] value)>()
+            new List<(Hash256 key, byte[]? value)>()
             {
                 (new Hash256("aaaadddd00000000000000000000000000000000000000000000000000000000"), MakeRandomValue(rng)),
                 (new Hash256("bbbbeeee00000000000000000000000000000000000000000000000000000000"), MakeRandomValue(rng)),
@@ -453,7 +453,7 @@ public class PatriciaTreeBulkSetterTests
             }
         ).SetName("replace");
 
-        List<(Hash256 key, byte[] value)> reappliedEntry =
+        List<(Hash256 key, byte[]? value)> reappliedEntry =
             [
                 (new Hash256("abaa000000000000000000000000000000000000000000000000000000000000"), MakeRandomValue(rng, canBeNull: false)),
                 (new Hash256("aaaadddd00000000000000000000000000000000000000000000000000000000"), MakeRandomValue(rng, canBeNull: false)),
@@ -470,19 +470,19 @@ public class PatriciaTreeBulkSetterTests
             yield return new TestCaseData(GenRandomOfLength(1000, i), GenRandomOfLength(1000, i * 2)).SetName($"random {i}");
         }
 
-        List<(Hash256 key, byte[] value)> list = GenRandomOfLength(100);
-        List<(Hash256 key, byte[] value)> eraseList = list.Select<(Hash256 key, byte[] value), (Hash256 key, byte[] value)>((k) => (k.key, null)).ToList();
+        List<(Hash256 key, byte[]? value)> list = GenRandomOfLength(100);
+        List<(Hash256 key, byte[]? value)> eraseList = list.Select<(Hash256 key, byte[]? value), (Hash256 key, byte[]? value)>((k) => (k.key, null)).ToList();
 
         yield return new TestCaseData(GenRandomOfLength(100), eraseList).SetName("delete");
 
         yield return new TestCaseData(
-            new List<(Hash256 key, byte[] value)>()
+            new List<(Hash256 key, byte[]? value)>()
             {
                 (new Hash256("aaaa000000000000000000000000000000000000000000000000000000000000"), [1]),
                 (new Hash256("aaaabbbb00000000000000000000000000000000000000000000000000000000"), [1]),
                 (new Hash256("aaaacccc00000000000000000000000000000000000000000000000000000000"), [1]),
             },
-            new List<(Hash256 key, byte[] value)>()
+            new List<(Hash256 key, byte[]? value)>()
             {
                 (new Hash256("aaaabbbb00000000000000000000000000000000000000000000000000000000"), [2]),
                 (new Hash256("aaaacccc00000000000000000000000000000000000000000000000000000000"), [1]),
@@ -491,7 +491,7 @@ public class PatriciaTreeBulkSetterTests
 
     }
 
-    static byte[] MakeRandomValue(Random rng, bool canBeNull = true)
+    static byte[]? MakeRandomValue(Random rng, bool canBeNull = true)
     {
         if (canBeNull && rng.NextDouble() < 0.05)
         {
@@ -506,10 +506,10 @@ public class PatriciaTreeBulkSetterTests
         return randData;
     }
 
-    internal static List<(Hash256 key, byte[] value)> GenRandomOfLength(int itemCount, int seed = 0)
+    internal static List<(Hash256 key, byte[]? value)> GenRandomOfLength(int itemCount, int seed = 0)
     {
         Random rng = new(seed);
-        List<(Hash256 key, byte[] value)> items = [];
+        List<(Hash256 key, byte[]? value)> items = [];
 
         for (int i = 0; i < itemCount; i++)
         {
@@ -526,7 +526,7 @@ public class PatriciaTreeBulkSetterTests
 
 #pragma warning disable CS0162 // Unreachable code detected
     [TestCaseSource(nameof(BulkSetTestGen))]
-    public void BulkSet(List<(Hash256 key, byte[] value)> existingItems, List<(Hash256 key, byte[] value)> items)
+    public void BulkSet(List<(Hash256 key, byte[]? value)> existingItems, List<(Hash256 key, byte[]? value)> items)
     {
         const bool recordDump = true;
         (Hash256 root, TimeSpan baselineTime, long baselineWriteCount, string originalDump) = CalculateBaseline(existingItems, items, recordDump);
@@ -539,15 +539,15 @@ public class PatriciaTreeBulkSetterTests
             PatriciaTree pTree = new(trieStore, LimboLogs.Instance);
             pTree.RootHash = Keccak.EmptyTreeHash;
 
-            foreach ((Hash256 key, byte[] value) existingItem in existingItems)
+            foreach ((Hash256 key, byte[]? value) existingItem in existingItems)
             {
-                pTree.Set(existingItem.key.Bytes, existingItem.value);
+                pTree.Set(existingItem.key.Bytes, existingItem.value!);
             }
 
             pTree.Commit();
 
             using ArrayPoolListRef<PatriciaTree.BulkSetEntry> entries = new(items.Count);
-            foreach ((Hash256 key, byte[] value) valueTuple in items)
+            foreach ((Hash256 key, byte[]? value) valueTuple in items)
             {
                 entries.Add(new PatriciaTree.BulkSetEntry(valueTuple.key, valueTuple.value));
             }
@@ -583,7 +583,7 @@ public class PatriciaTreeBulkSetterTests
     }
 
     [TestCaseSource(nameof(BulkSetTestGen))]
-    public void BulkSetRootHashUpdated(List<(Hash256 key, byte[] value)> existingItems, List<(Hash256 key, byte[] value)> items)
+    public void BulkSetRootHashUpdated(List<(Hash256 key, byte[]? value)> existingItems, List<(Hash256 key, byte[]? value)> items)
     {
         const bool recordDump = true;
         (Hash256 root, TimeSpan baselineTime, long baselineWriteCount, string originalDump) = CalculateBaseline(existingItems, items, recordDump);
@@ -593,15 +593,15 @@ public class PatriciaTreeBulkSetterTests
         PatriciaTree pTree = new(trieStore, LimboLogs.Instance);
         pTree.RootHash = Keccak.EmptyTreeHash;
 
-        foreach ((Hash256 key, byte[] value) existingItem in existingItems)
+        foreach ((Hash256 key, byte[]? value) existingItem in existingItems)
         {
-            pTree.Set(existingItem.key.Bytes, existingItem.value);
+            pTree.Set(existingItem.key.Bytes, existingItem.value!);
         }
 
         pTree.UpdateRootHash();
 
         using ArrayPoolListRef<PatriciaTree.BulkSetEntry> entries = new(items.Count);
-        foreach ((Hash256 key, byte[] value) valueTuple in items)
+        foreach ((Hash256 key, byte[]? value) valueTuple in items)
         {
             entries.Add(new PatriciaTree.BulkSetEntry(valueTuple.key, valueTuple.value));
         }
@@ -612,7 +612,7 @@ public class PatriciaTreeBulkSetterTests
     }
 
     [TestCaseSource(nameof(BulkSetTestGen))]
-    public void BulkSetPreSorted(List<(Hash256 key, byte[] value)> existingItems, List<(Hash256 key, byte[] value)> items)
+    public void BulkSetPreSorted(List<(Hash256 key, byte[]? value)> existingItems, List<(Hash256 key, byte[]? value)> items)
     {
         const bool recordDump = false;
         (Hash256 root, TimeSpan baselineTime, long baselineWriteCount, string originalDump) = CalculateBaseline(existingItems, items, recordDump);
@@ -625,16 +625,16 @@ public class PatriciaTreeBulkSetterTests
             PatriciaTree pTree = new(trieStore, LimboLogs.Instance);
             pTree.RootHash = Keccak.EmptyTreeHash;
 
-            foreach ((Hash256 key, byte[] value) existingItem in existingItems)
+            foreach ((Hash256 key, byte[]? value) existingItem in existingItems)
             {
-                pTree.Set(existingItem.key.Bytes, existingItem.value);
+                pTree.Set(existingItem.key.Bytes, existingItem.value!);
             }
 
             pTree.Commit();
 
 
             using ArrayPoolListRef<PatriciaTree.BulkSetEntry> entries = new(items.Count);
-            foreach ((Hash256 key, byte[] value) valueTuple in items)
+            foreach ((Hash256 key, byte[]? value) valueTuple in items)
             {
                 entries.Add(new PatriciaTree.BulkSetEntry(valueTuple.key, valueTuple.value));
             }
@@ -668,7 +668,7 @@ public class PatriciaTreeBulkSetterTests
     }
 
     [TestCaseSource(nameof(BulkSetTestGen))]
-    public void BulkSetOneByOne(List<(Hash256 key, byte[] value)> existingItems, List<(Hash256 key, byte[] value)> items)
+    public void BulkSetOneByOne(List<(Hash256 key, byte[]? value)> existingItems, List<(Hash256 key, byte[]? value)> items)
     {
         const bool recordDump = false;
         (Hash256 root, TimeSpan baselineTime, long baselineWriteCount, string originalDump) = CalculateBaseline(existingItems, items, recordDump);
@@ -683,16 +683,16 @@ public class PatriciaTreeBulkSetterTests
             PatriciaTree pTree = new(trieStore, LimboLogs.Instance);
             pTree.RootHash = Keccak.EmptyTreeHash;
 
-            foreach ((Hash256 key, byte[] value) existingItem in existingItems)
+            foreach ((Hash256 key, byte[]? value) existingItem in existingItems)
             {
-                pTree.Set(existingItem.key.Bytes, existingItem.value);
+                pTree.Set(existingItem.key.Bytes, existingItem.value!);
             }
 
             pTree.Commit();
 
 
             long sw = Stopwatch.GetTimestamp();
-            foreach ((Hash256 key, byte[] value) valueTuple in items)
+            foreach ((Hash256 key, byte[]? value) valueTuple in items)
             {
                 using ArrayPoolListRef<PatriciaTree.BulkSetEntry> entries = new(items.Count);
                 entries.Add(new PatriciaTree.BulkSetEntry(valueTuple.key, valueTuple.value));
@@ -723,7 +723,7 @@ public class PatriciaTreeBulkSetterTests
         Assert.That(writeCount, Is.LessThanOrEqualTo(baselineWriteCount));
     }
 
-    private static (Hash256, TimeSpan, long, string originalDump) CalculateBaseline(List<(Hash256 key, byte[] value)> existingItems, List<(Hash256 key, byte[] value)> items, bool recordDump)
+    private static (Hash256, TimeSpan, long, string originalDump) CalculateBaseline(List<(Hash256 key, byte[]? value)> existingItems, List<(Hash256 key, byte[]? value)> items, bool recordDump)
     {
         Hash256 root;
         String originalDump = "";
@@ -735,15 +735,15 @@ public class PatriciaTreeBulkSetterTests
             PatriciaTree pTree = new(trieStore, LimboLogs.Instance);
             pTree.RootHash = Keccak.EmptyTreeHash;
 
-            foreach ((Hash256 key, byte[] value) existingItem in existingItems)
+            foreach ((Hash256 key, byte[]? value) existingItem in existingItems)
             {
-                pTree.Set(existingItem.key.Bytes, existingItem.value);
+                pTree.Set(existingItem.key.Bytes, existingItem.value!);
             }
             pTree.Commit();
 
             long sw = Stopwatch.GetTimestamp();
 
-            foreach ((Hash256 key, byte[] value) valueTuple in items) pTree.Set(valueTuple.key.Bytes, valueTuple.value);
+            foreach ((Hash256 key, byte[]? value) valueTuple in items) pTree.Set(valueTuple.key.Bytes, valueTuple.value!);
 
             pTree.Commit();
 
@@ -1007,21 +1007,21 @@ public class PatriciaTreeBulkSetterTests
             TrieNode node = baseTrieStore.FindCachedOrUnknown(in path, hash);
             if (hash != Keccak.EmptyTreeHash)
             {
-                byte[] rlp = LoadRlp(path, hash);
+                byte[] rlp = LoadRlp(path, hash)!;
                 Assert.That(Keccak.Compute(rlp), Is.EqualTo(hash));
             }
             return node;
         }
 
-        public byte[] LoadRlp(in TreePath path, Hash256 hash, ReadFlags flags = ReadFlags.None) => baseTrieStore.LoadRlp(in path, hash, flags);
+        public byte[]? LoadRlp(in TreePath path, Hash256 hash, ReadFlags flags = ReadFlags.None) => baseTrieStore.LoadRlp(in path, hash, flags);
 
-        public byte[] TryLoadRlp(in TreePath path, Hash256 hash, ReadFlags flags = ReadFlags.None) => baseTrieStore.TryLoadRlp(in path, hash, flags);
+        public byte[]? TryLoadRlp(in TreePath path, Hash256 hash, ReadFlags flags = ReadFlags.None) => baseTrieStore.TryLoadRlp(in path, hash, flags);
 
-        public ITrieNodeResolver GetStorageTrieNodeResolver(Hash256 address) => baseTrieStore.GetStorageTrieNodeResolver(address);
+        public ITrieNodeResolver GetStorageTrieNodeResolver(Hash256? address) => baseTrieStore.GetStorageTrieNodeResolver(address);
 
         public INodeStorage.KeyScheme Scheme => baseTrieStore.Scheme;
 
-        public ICommitter BeginCommit(TrieNode root, WriteFlags writeFlags = WriteFlags.None) => baseTrieStore.BeginCommit(root, writeFlags);
+        public ICommitter BeginCommit(TrieNode? root, WriteFlags writeFlags = WriteFlags.None) => baseTrieStore.BeginCommit(root, writeFlags);
     }
 
     /// <summary>Holds each thread at its first arrival until a second thread arrives.</summary>
@@ -1054,7 +1054,7 @@ public class PatriciaTreeBulkSetterTests
     {
         public TrieNode FindCachedOrUnknown(in TreePath path, Hash256 hash) => baseTrieStore.FindCachedOrUnknown(in path, hash);
 
-        public byte[] LoadRlp(in TreePath path, Hash256 hash, ReadFlags flags = ReadFlags.None)
+        public byte[]? LoadRlp(in TreePath path, Hash256 hash, ReadFlags flags = ReadFlags.None)
         {
             onLoad?.Invoke(path);
             return path.Length < missingDepth
@@ -1062,13 +1062,13 @@ public class PatriciaTreeBulkSetterTests
                 : throw new MissingTrieNodeException($"Node {hash} at {path} is missing.", null, path, hash);
         }
 
-        public byte[] TryLoadRlp(in TreePath path, Hash256 hash, ReadFlags flags = ReadFlags.None) =>
+        public byte[]? TryLoadRlp(in TreePath path, Hash256 hash, ReadFlags flags = ReadFlags.None) =>
             path.Length < missingDepth ? baseTrieStore.TryLoadRlp(in path, hash, flags) : null;
 
-        public ITrieNodeResolver GetStorageTrieNodeResolver(Hash256 address) => baseTrieStore.GetStorageTrieNodeResolver(address);
+        public ITrieNodeResolver GetStorageTrieNodeResolver(Hash256? address) => baseTrieStore.GetStorageTrieNodeResolver(address);
 
         public INodeStorage.KeyScheme Scheme => baseTrieStore.Scheme;
 
-        public ICommitter BeginCommit(TrieNode root, WriteFlags writeFlags = WriteFlags.None) => baseTrieStore.BeginCommit(root, writeFlags);
+        public ICommitter BeginCommit(TrieNode? root, WriteFlags writeFlags = WriteFlags.None) => baseTrieStore.BeginCommit(root, writeFlags);
     }
 }

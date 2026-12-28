@@ -93,6 +93,15 @@ public class RpcModuleProviderTests
     }
 
     [Test]
+    public void Log_scans_are_rented_from_the_exclusive_pool(
+        [Values(nameof(IEthRpcModule.eth_getLogs), nameof(IEthRpcModule.eth_getFilterLogs))] string methodName)
+    {
+        _moduleProvider.Register(new SingletonModulePool<IEthRpcModule>(Substitute.For<IEthRpcModule>(), true));
+
+        Assert.That(_moduleProvider.Resolve(methodName)!.ReadOnly, Is.False);
+    }
+
+    [Test]
     public void Returns_politely_when_no_method_found()
     {
         SingletonModulePool<INetRpcModule> pool = new(Substitute.For<INetRpcModule>(), true);
@@ -514,6 +523,54 @@ public class RpcModuleProviderTests
             {
                 provider.Return(nameof(ITraceRpcModule.trace_block), module);
             }
+        }
+    }
+
+    [Test]
+    public async Task Preloading_subscribe_module_does_not_construct_module_provider_recursively()
+    {
+        using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule(new JsonRpcConfig { PreloadRpcModules = true }))
+            .AddSingleton(Substitute.For<ISubscriptionManager>())
+            .RegisterBoundedJsonRpcModule<ISubscribeRpcModule, AutoRpcModuleFactory<ISubscribeRpcModule>>(2, new JsonRpcConfig().Timeout)
+            .AddScoped<ISubscribeRpcModule, SubscribeRpcModule>()
+            .Build();
+
+        IRpcModuleProvider provider = container.Resolve<IRpcModuleProvider>();
+
+        Assert.That(await provider.Rent("eth_subscribe", false), Is.InstanceOf<SubscribeRpcModule>());
+    }
+
+    [Test]
+    public async Task Preloaded_subscribe_module_checks_admin_for_peer_events_after_caller_scope_is_disposed([Values] bool adminOnEndpoint)
+    {
+        ISubscriptionManager manager = Substitute.For<ISubscriptionManager>();
+        IJsonRpcDuplexClient client = Substitute.For<IJsonRpcDuplexClient>();
+        manager.AddSubscription(client, SubscriptionType.AdminSubscription.PeerEvents, null).Returns("subscription");
+        using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule(new JsonRpcConfig { PreloadRpcModules = true }))
+            .AddSingleton(manager)
+            .RegisterBoundedJsonRpcModule<ISubscribeRpcModule, AutoRpcModuleFactory<ISubscribeRpcModule>>(2, new JsonRpcConfig().Timeout)
+            .AddScoped<ISubscribeRpcModule, SubscribeRpcModule>()
+            .Build();
+
+        IRpcModuleProvider provider;
+        using (ILifetimeScope caller = container.BeginLifetimeScope())
+        {
+            provider = caller.Resolve<IRpcModuleProvider>();
+        }
+
+        SubscribeRpcModule module = (SubscribeRpcModule)await provider.Rent("eth_subscribe", false);
+        string[] modules = adminOnEndpoint ? [ModuleType.Eth, ModuleType.Admin] : [ModuleType.Eth];
+        module.Context = new JsonRpcContext(RpcEndpoint.Ws, client, new JsonRpcUrl("ws", "localhost", 8546, RpcEndpoint.Ws, isAuthenticated: false, modules));
+
+        ResultWrapper<string> result = module.eth_subscribe(SubscriptionType.AdminSubscription.PeerEvents);
+        provider.Return("eth_subscribe", module);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result.ResultType, Is.EqualTo(adminOnEndpoint ? ResultType.Success : ResultType.Failure));
+            manager.Received(adminOnEndpoint ? 1 : 0).AddSubscription(client, SubscriptionType.AdminSubscription.PeerEvents, null);
         }
     }
 

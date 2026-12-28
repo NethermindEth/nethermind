@@ -48,7 +48,7 @@ namespace Nethermind.Synchronization.Peers
             {
                 Match match = _openEthereumVersionRegex.Match(clientId);
 
-                if (match.Success && Version.TryParse(match.Groups["mainVersion"].Value, out Version version))
+                if (match.Success && Version.TryParse(match.Groups["mainVersion"].Value, out Version? version))
                 {
                     int.TryParse(match.Groups["rc"].Value, out releaseCandidate);
                     return version;

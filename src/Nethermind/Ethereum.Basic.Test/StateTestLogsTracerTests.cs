@@ -64,7 +64,7 @@ public class StateTestLogsTracerTests
         blockTracer.StartNewTxTrace(tx);
         ReportFailedAssert(blockTracer);
         blockTracer.EndTxTrace();
-        LogEntry[] receiptLogs = blockTracer.LastReceipt.Logs;
+        LogEntry[] receiptLogs = blockTracer.LastReceipt.Logs!;
 
         StateTestLogsTracer logsTracer = new();
         RecordingFrameTracer caller = new();
@@ -87,10 +87,10 @@ public class StateTestLogsTracerTests
     {
         RecordingFrameTracer caller = new(tracesReceipts);
         ITxTracer callerTracer = wrapped ? new WrappingTracer(caller) : caller;
-        IFrameTxReceiptTracer frameTracer = new StateTestLogsTracer().Wrap(callerTracer) as IFrameTxReceiptTracer;
+        IFrameTxReceiptTracer? frameTracer = new StateTestLogsTracer().Wrap(callerTracer) as IFrameTxReceiptTracer;
 
         Assert.That(frameTracer, Is.Not.Null);
-        frameTracer.ReportFrameEnd(2, EvmExceptionType.Revert);
+        frameTracer!.ReportFrameEnd(2, EvmExceptionType.Revert);
         frameTracer.ReportFramesRolledBack(1, 2);
         frameTracer.ReportFrameTxReceipt(TestItem.AddressC, FrameReceipts());
 
@@ -123,10 +123,10 @@ public class StateTestLogsTracerTests
 
         public override bool IsTracingReceipt => tracesReceipts;
 
-        public override void MarkAsSuccess(Address recipient, in GasConsumed gasSpent, byte[] output, LogEntry[] logs, Hash256 stateRoot = null) =>
+        public override void MarkAsSuccess(Address recipient, in GasConsumed gasSpent, byte[] output, LogEntry[] logs, Hash256? stateRoot = null) =>
             Events.Add("success");
 
-        public override void MarkAsFailed(Address recipient, in GasConsumed gasSpent, byte[] output, string error, Hash256 stateRoot = null) =>
+        public override void MarkAsFailed(Address recipient, in GasConsumed gasSpent, byte[] output, string? error, Hash256? stateRoot = null) =>
             Events.Add("failed");
 
         public void ReportFrameTxReceipt(Address payer, TxFrameReceipt[] frameReceipts) => Events.Add($"receipt {frameReceipts.Length}");

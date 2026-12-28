@@ -10,6 +10,8 @@ using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Test.Builders;
+using Nethermind.Stats.Model;
 using Nethermind.Kademlia;
 using Nethermind.Network.Discovery.Kademlia;
 using NSubstitute;
@@ -77,6 +79,39 @@ public class KademliaTests
         Assert.That(nodeRemovedTriggered, Is.EqualTo(1));
     }
 
+    [Test]
+    public void AddOrRefresh_MovesAnEntryToAConfirmedEndpointWithoutAnEndpointCheck()
+    {
+        IKademliaMessageSender<PublicKey, Node> sender = Substitute.For<IKademliaMessageSender<PublicKey, Node>>();
+        using IContainer container = new ContainerBuilder()
+            .AddModule(new KademliaModule<PublicKey, Node, ValueHash256>())
+            .AddSingleton<ITimestamper>(new ManualTimestamper(new System.DateTime(2025, 5, 13, 21, 0, 0, System.DateTimeKind.Utc)))
+            .AddSingleton<IKademliaDistance<ValueHash256>>(ValueHash256KademliaDistance.Instance)
+            .AddSingleton<IKeyOperator<PublicKey, Node, ValueHash256>>(new PublicKeyKeyOperator())
+            .AddSingleton(new KademliaConfig<Node>
+            {
+                CurrentNodeId = new Node(TestItem.PublicKeyA, "192.168.1.1", 30303),
+                KSize = 5,
+                Beta = 0,
+                AreSameEndpoint = static (first, second) => first.DiscoveryAddress.Equals(second.DiscoveryAddress),
+                MergeOnRefresh = static (incoming, _) => incoming,
+            })
+            .AddSingleton(sender)
+            .AddSingleton<Nethermind.Kademlia.Kademlia<PublicKey, Node, ValueHash256>>()
+            .Build();
+        Nethermind.Kademlia.Kademlia<PublicKey, Node, ValueHash256> kad = container.Resolve<Nethermind.Kademlia.Kademlia<PublicKey, Node, ValueHash256>>();
+        Node confirmed = new(TestItem.PublicKeyB, "192.168.1.7", 30303);
+
+        kad.AddOrRefresh(new Node(TestItem.PublicKeyB, "192.168.1.2", 30303));
+        kad.AddOrRefresh(confirmed);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(kad.IterateNodes().Single(node => node.Id.Equals(TestItem.PublicKeyB)).DiscoveryAddress, Is.EqualTo(confirmed.DiscoveryAddress));
+            Assert.That(sender.ReceivedCalls(), Is.Empty);
+        }
+    }
+
     /// <summary>Guards the wiring both discv4 and discv5 rely on, as they share this module.</summary>
     [Test]
     public void ShouldResolveRandomWalkDiscovery()
@@ -114,7 +149,7 @@ public class KademliaTests
             .Ping(Arg.Any<ValueHash256>(), Arg.Any<CancellationToken>())
             .Returns(async call =>
             {
-                pingStarted.SetResult();
+                pingStarted.TrySetResult();
                 return await pingSource.Task.WaitAsync(call.Arg<CancellationToken>());
             });
 
@@ -123,6 +158,7 @@ public class KademliaTests
             KSize = 5,
             Beta = 0,
             RefreshPingDelay = TimeSpan.Zero,
+            NodeRequestFailureThreshold = 1,
         });
         Nethermind.Kademlia.Kademlia<ValueHash256, ValueHash256, ValueHash256> kad = container.Resolve<Nethermind.Kademlia.Kademlia<ValueHash256, ValueHash256, ValueHash256>>();
 

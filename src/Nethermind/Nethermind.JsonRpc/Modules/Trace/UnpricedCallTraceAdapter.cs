@@ -38,8 +38,7 @@ internal sealed class UnpricedCallTraceAdapter(ITransactionProcessor transaction
         if (unpricedGas) header.BaseFeePerGas = UInt256.Zero;
         if (unpricedBlobs)
         {
-            transactionProcessor.SetBlockExecutionContext(BlockExecutionContext.WithPrevRandaoAndBlobBaseFee(
-                header, _blockExecutionContext.Spec, _blockExecutionContext.PrevRandao, UInt256.Zero));
+            transactionProcessor.SetBlockExecutionContext(_blockExecutionContext.With(_blockExecutionContext.PrevRandao, UInt256.Zero));
         }
 
         try
