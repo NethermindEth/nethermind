@@ -17,12 +17,12 @@ using NUnit.Framework;
 namespace Nethermind.Evm.Test;
 
 /// <summary>
-/// SHL, SHR and SUB through the interpreter with a tracer that does not trace instructions, so dispatch runs the
+/// SHL, SHR, SAR and SUB through the interpreter with a tracer that does not trace instructions, so dispatch runs the
 /// untraced handlers a node runs (the VM tests use TestAllTracerWithOutput, which selects the traced ones).
 /// </summary>
 public class UntracedShiftSubtractTests : VirtualMachineTestsBase
 {
-    // SHL and SHR arrive with Constantinople (EIP-145).
+    // SHL, SHR and SAR arrive with Constantinople (EIP-145).
     protected override ulong BlockNumber => 1;
 
     protected override ISpecProvider SpecProvider => new CustomSpecProvider(
@@ -90,13 +90,14 @@ public class UntracedShiftSubtractTests : VirtualMachineTestsBase
         List<(Instruction Op, UInt256 First, UInt256 Second, UInt256 Expected)> cases = [];
         foreach (UInt256 value in Values())
         {
+            BigInteger x = (BigInteger)value;
+            BigInteger signed = x >= (BigInteger.One << 255) ? x - (BigInteger.One << 256) : x;
             foreach (UInt256 amount in Amounts())
             {
-                BigInteger x = (BigInteger)value;
-                bool big = !amount.IsUint64 || amount.u0 >= 256;
-                int n = big ? 0 : (int)amount.u0;
-                cases.Add((Instruction.SHL, amount, value, big ? UInt256.Zero : (UInt256)((x << n) & Mask)));
-                cases.Add((Instruction.SHR, amount, value, big ? UInt256.Zero : (UInt256)(x >> n)));
+                int n = (int)BigInteger.Min((BigInteger)amount, 256);
+                cases.Add((Instruction.SHL, amount, value, (UInt256)((x << n) & Mask)));
+                cases.Add((Instruction.SHR, amount, value, (UInt256)(x >> n)));
+                cases.Add((Instruction.SAR, amount, value, (UInt256)((signed >> n) & Mask)));
             }
         }
 
