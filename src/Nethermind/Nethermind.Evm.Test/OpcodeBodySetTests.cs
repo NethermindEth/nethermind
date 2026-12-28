@@ -120,6 +120,7 @@ public class OpcodeBodySetTests
 
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(set.Bodies[(int)Instruction.KECCAK256].HasUntracedFastPath, Is.True);
             Assert.That(set.Bodies[(int)Instruction.CALLDATALOAD].HasUntracedFastPath, Is.True);
             Assert.That(set.Bodies[(int)Instruction.CALLDATALOAD].UsesVm, Is.False);
             Assert.That(set.Bodies[(int)Instruction.MLOAD].HasUntracedFastPath, Is.True);

@@ -7,6 +7,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Int256;
@@ -67,7 +68,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// <summary>Whether untraced dispatch tries <see cref="TryExecuteFast"/> before it hands the opcode to the plain handler.</summary>
         static virtual bool HasUntracedFastPath => false;
 
-        /// <summary>Runs the opcode's common case without an out-of-line call.</summary>
+        /// <summary>Runs the opcode's common case without entering the plain handler.</summary>
         /// <returns>
         /// <see langword="true"/> once the whole opcode has run; <see langword="false"/>, having changed nothing, when
         /// the case is not a common one, including every case that faults.
@@ -184,7 +185,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         if (spec.CLZEnabled)
             lookup[(int)Instruction.CLZ] = OpcodeHandler<CountLeadingZerosOpcode<TBodyTracing>, TTracingInst, TCancelable>();
 
-        lookup[(int)Instruction.KECCAK256] = OpcodeHandler<KeccakOpcode<TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.KECCAK256] = fastPaths && typeof(TTracingInst) == typeof(OffFlag)
+            ? OpcodeHandler<KeccakOpcode, TTracingInst, TCancelable>()
+            : OpcodeHandler<KeccakOpcode<TBodyTracing>, TTracingInst, TCancelable>();
 
         lookup[(int)Instruction.ADDRESS] = OpcodeHandler<EnvAddressOpcode<EvmInstructions.OpAddress<TGasPolicy>, TBodyTracing>, TTracingInst, TCancelable>();
 
@@ -1154,6 +1157,48 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             EvmInstructions.InstructionKeccak256<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
+    }
+
+    [SkipLocalsInit]
+    private readonly struct KeccakOpcode : IOpcodeBody
+    {
+        public static ulong? TraceGasCost => KeccakOpcode<OffFlag>.TraceGasCost;
+        public static int? TraceStackInputs => KeccakOpcode<OffFlag>.TraceStackInputs;
+        public static bool HasUntracedFastPath
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => !EvmPooledMemory.IsSwizzled && typeof(TGasPolicy) == typeof(GasPolicy.EthereumGasPolicy);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryExecuteFast(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state)
+        {
+            if (stack.Head < 2) return false;
+
+            ref UInt256 offset = ref Unsafe.As<byte, UInt256>(ref stack.PeekBytesByRefUnchecked());
+            ref UInt256 length = ref Unsafe.Subtract(ref offset, 1);
+            ulong count = length.u0;
+            // Subtract one word so 32 and 64 become 0 and 32. Mask out their only differing bit.
+            ulong invalid = unchecked(count - EvmStack.WordSize) & ~(ulong)EvmStack.WordSize;
+            invalid |= offset.u1 | offset.u2 | offset.u3 | (offset.u0 >> 32) | length.u1 | length.u2 | length.u3;
+            if (invalid != 0) return false;
+
+            ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
+            ulong cost = GasCostOf.Sha3 + GasCostOf.Sha3Word * (count / EvmStack.WordSize);
+            if (gasLeft < cost) return false;
+
+            ref byte source = ref state.Memory.GetActiveInitializedRange(offset.u0, count);
+            if (Unsafe.IsNullRef(ref source)) return false;
+
+            gasLeft -= cost;
+            KeccakCache.ComputeTo(MemoryMarshal.CreateReadOnlySpan(ref source, (int)count), out ValueHash256 hash);
+            Unsafe.WriteUnaligned(ref Unsafe.As<UInt256, byte>(ref length), Unsafe.As<ValueHash256, EvmWord>(ref hash).ByteSwap());
+            stack.Head--;
+            return true;
+        }
+
+        public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
+            KeccakOpcode<OffFlag>.Execute(ref stack, ref gas, vm, ref programCounter);
     }
 
     [SkipLocalsInit]
