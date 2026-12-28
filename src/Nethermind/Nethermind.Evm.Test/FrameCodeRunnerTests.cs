@@ -223,6 +223,8 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
         "600160026003" + "88",
         // KECCAK256 over memory, then the hash returned.
         "6020600020" + "5f526020" + "5ff3",
+        "608060405260605ff3", // Set the free memory pointer and return all three words.
+        "602a60806040525f5260605ff3", // Hand back at the same prefix with a live stack word.
         // REVERT with data.
         "602a5f526020" + "5ffd",
     ];
@@ -240,6 +242,27 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
         Assert.That(stepped, Is.EqualTo(interpreted), "a runner that ran opcodes and handed back must leave the interpreter's state");
     }
 
+    [TestCase("6080604052", 0, 17UL, EvmExceptionType.OutOfGas, 3)]
+    [TestCase("6080604052", 0, 18UL, EvmExceptionType.None, 3)]
+    [TestCase("60806040526004361061ffff57", 4, 38UL, EvmExceptionType.OutOfGas, 8)]
+    [TestCase("60806040526004361061ffff57", 4, 39UL, EvmExceptionType.None, 8)]
+    [TestCase("60806040526004361061ffff57", 3, 39UL, EvmExceptionType.InvalidJumpDestination, 8)]
+    public void Initial_memory_setup_preserves_gas_and_opcode_count(
+        string program, int inputLength, ulong gas, EvmExceptionType expected, int opCodes)
+    {
+        byte[] code = Bytes.FromHexString(program);
+        byte[] input = new byte[inputLength];
+        Outcome interpreted = Run(code, gas: gas, input: input, bare: true);
+        _runner.Inner = new CheckedSteppingRunner(1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(interpreted.Exception, Is.EqualTo(expected));
+            Assert.That(interpreted.OpCodes, Is.EqualTo(opCodes));
+            Assert.That(Run(code, gas: gas, input: input), Is.EqualTo(interpreted));
+        }
+    }
+
     [Test]
     public void A_stepping_runner_also_runs_called_frames_exactly([Values(1, 3, 17)] int steps)
     {
@@ -254,6 +277,7 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
     [
         "5b600056",         // JUMPDEST PUSH1 0 JUMP
         "5b6001600057",     // JUMPDEST PUSH1 1 PUSH1 0 JUMPI
+        "60806040525b600556", // Set the free memory pointer before a jump loop.
         "5b61000056",       // JUMPDEST PUSH2 0 JUMP
     ];
 
