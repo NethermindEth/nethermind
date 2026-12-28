@@ -9,6 +9,7 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Db;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State;
@@ -101,6 +102,33 @@ public class XdcFlatTreeSyncStoreTests
         {
             Assert.That(seeder.Calls, Is.EqualTo(new[] { (pivot, StateId.PreGenesis) }), "seeded pivot and the state pointer at that time");
             Assert.That(BasePersistence.ReadCurrentState(metadata), Is.EqualTo(pivot), "state pointer after the import");
+        }
+    }
+
+    // A restart that finds the whole trie staged saves no node, so only finalizing can wipe what an interrupted import left.
+    [Test]
+    public void Finalizing_after_a_restart_wipes_what_an_interrupted_import_left()
+    {
+        using SnapshotableMemColumnsDb<FlatDbColumns> columnsDb = new();
+        IPersistence persistence = new RocksDbPersistence(columnsDb, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        NodeStorage nodeStorage = new(new MemDb());
+        using FlatSyncState syncState = new();
+        Hash256 root = SaveSingleAccountState(CreateStore(nodeStorage, persistence, syncState));
+        using (IPersistence.IWriteBatch leftover = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL))
+        {
+            leftover.SetStorage(TestItem.AddressB, 1, 7);
+        }
+
+        BlockHeader pivot = Build.A.BlockHeader.WithNumber(7).WithStateRoot(root).TestObject;
+        CreateStore(nodeStorage, persistence, syncState).FinalizeSync(pivot);
+
+        using IPersistence.IPersistenceReader reader = persistence.CreateReader();
+        UInt256 slot = 0;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reader.TryGetSlot(TestItem.AddressB, 1, ref slot), Is.False, "slot left by the interrupted import");
+            Assert.That(reader.GetAccount(TestItem.AddressA), Is.Not.Null, "imported account");
+            Assert.That(BasePersistence.ReadCurrentState(columnsDb.GetColumnDb(FlatDbColumns.Metadata)), Is.EqualTo(new StateId(pivot)), "state pointer");
         }
     }
 
