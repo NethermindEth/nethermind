@@ -34,6 +34,7 @@ using Nethermind.Core.Test.Modules;
 using Nethermind.Core.Threading;
 using Nethermind.Crypto;
 using Nethermind.Evm;
+using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
@@ -1720,6 +1721,50 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
     }
 }
 
+[TestFixture(2047, false)]
+[TestFixture(2048, true)]
+public class PrewarmerBasicBlockTests(int opCodes, bool expectProgram) : PrewarmerHandoffTestBase(Osaka.Instance)
+{
+    private readonly byte[] _code = Bytes.FromHexString(string.Concat(Enumerable.Repeat("5f50", 1024)))[..opCodes];
+
+    public override void Setup() => Initialize(handoff: true, static builder => builder
+        .AddSingleton<ICodeCache>(new StaticCodeCache(64))
+        .Intercept<IBlocksConfig>(config =>
+        {
+            config.EnableBasicBlockRunner = true;
+            config.PreWarmStateConcurrency = 3;
+        }));
+
+    protected override void DeployGenesis(IWorldState worldState)
+    {
+        worldState.CreateAccount(TestItem.AddressE, 0);
+        worldState.InsertCode(TestItem.AddressE, _code, Spec);
+    }
+
+    [Test]
+    public void Warming_publishes_a_program_at_the_threshold_before_block_execution()
+    {
+        Block block = BuildBlock(
+            Transfer(TestItem.PrivateKeyA, 0, TestItem.AddressD, 1.Wei),
+            Transfer(TestItem.PrivateKeyB, 0, TestItem.AddressD, 1.Wei),
+            Call(TestItem.PrivateKeyC, 0, TestItem.AddressE));
+        ICodeCache cache = ProcessingScope.Resolve<ICodeCache>();
+        ValueHash256 hash = ValueKeccak.Compute(_code);
+
+        RunPreWarmCaches(PreWarmer, block);
+        object? prepared = cache.Get(hash)?.FrameCodeRunnerState;
+        Assert.That(prepared, Is.Not.Null);
+        Assert.That(prepared is BasicBlockProgram { Handlers.Length: > 0 }, Is.EqualTo(expectProgram));
+
+        Run run = Process(block, adapter: null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(run.Receipts[2].GasUsed, Is.EqualTo(GasCostOf.Transaction + (ulong)opCodes * GasCostOf.Base));
+            Assert.That(cache.Get(hash)?.FrameCodeRunnerState, Is.SameAs(prepared));
+        }
+    }
+}
+
 public abstract class PrewarmerHandoffTestBase(IReleaseSpec spec)
 {
     protected IReleaseSpec Spec { get; } = spec;
@@ -1796,7 +1841,7 @@ public abstract class PrewarmerHandoffTestBase(IReleaseSpec spec)
     protected PrewarmerTxAdapter ProductionAdapter => (PrewarmerTxAdapter)ProcessingScope.Resolve<ITransactionProcessorAdapter>();
 
     [SetUp]
-    public void Setup() => Initialize(handoff: true);
+    public virtual void Setup() => Initialize(handoff: true);
 
     /// <param name="configure">Registrations made after the production ones, as a plugin's would be.</param>
     protected void Initialize(bool handoff, Action<ContainerBuilder>? configure = null)

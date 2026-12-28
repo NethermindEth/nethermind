@@ -8,6 +8,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
@@ -282,10 +283,11 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Basic_blocks_activate_after_2048_interpreted_opcodes_and_reuse_the_program()
+    public void Basic_blocks_activate_after_2048_interpreted_opcodes_and_reuse_the_program([Values] bool prewarming)
     {
         CodeInfo code = new(Bytes.FromHexString(string.Concat(Enumerable.Repeat("5f50", 1023)) + "00"));
-        BlockRunnerProbe probe = new(new BasicBlockRunner());
+        if (prewarming) code.StampCodeHash(ValueKeccak.Compute(code.CodeSpan));
+        BlockRunnerProbe probe = new(prewarming ? BasicBlockRunner.ForBlockProcessing(prewarming: true) : new BasicBlockRunner());
         _runner.Inner = probe;
 
         Outcome first = Run(code, Spec, new());
@@ -297,12 +299,36 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
             // The first PUSH0 runs out of gas, contributing exactly one more interpreted opcode.
             Assert.That(Run(code, Spec, new(), gas: 1).OpCodes, Is.EqualTo(1));
             Assert.That(probe.Result, Is.EqualTo(FrameCodeRunner<EthereumGasPolicy>.DeclinedReportingOpcodes));
+            object? prepared = code.FrameCodeRunnerState;
+            Assert.That(prepared is BasicBlockProgram, Is.EqualTo(prewarming));
+            if (prewarming)
+            {
+                probe = new(BasicBlockRunner.ForBlockProcessing(prewarming: false));
+                _runner.Inner = probe;
+            }
+
             Assert.That(Run(code, Spec, new()), Is.EqualTo(first));
             Assert.That(probe.Result, Is.EqualTo(EvmExceptionType.Stop));
             object? program = code.FrameCodeRunnerState;
             Assert.That(program, Is.TypeOf<BasicBlockProgram>());
+            if (prewarming) Assert.That(program, Is.SameAs(prepared));
             Assert.That(Run(code, Spec, new()), Is.EqualTo(first));
             Assert.That(code.FrameCodeRunnerState, Is.SameAs(program));
+        }
+    }
+
+    [Test]
+    public void Block_workers_do_not_prepare_uncached_code([Values] bool prewarming)
+    {
+        CodeInfo code = new(Bytes.FromHexString(string.Concat(Enumerable.Repeat("5f50", 1024))));
+        _runner.Inner = BasicBlockRunner.ForBlockProcessing(prewarming);
+
+        Outcome expected = Run(code, Spec, new(), bare: true);
+        Outcome actual = Run(code, Spec, new());
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(actual, Is.EqualTo(expected));
+            Assert.That(code.FrameCodeRunnerState, Is.Null);
         }
     }
 
@@ -348,7 +374,8 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
     private sealed class BlockRunnerProbe(BasicBlockRunner runner) : FrameCodeRunner<EthereumGasPolicy>
     {
         public BlockRunnerProbe() : this(new BasicBlockRunner(0)) { }
-        protected internal override void OnInterpreted(CodeInfo codeInfo, int opCodes) => runner.OnInterpreted(codeInfo, opCodes);
+        internal override void ReportInterpreted(CodeInfo codeInfo, int opCodes, OpcodeBodySet bodies) =>
+            runner.ReportInterpreted(codeInfo, opCodes, bodies);
         public EvmExceptionType Result { get; private set; }
 
         protected internal override EvmExceptionType Run(VirtualMachine<EthereumGasPolicy> vm, CodeInfo codeInfo, OpcodeBodySet bodies,

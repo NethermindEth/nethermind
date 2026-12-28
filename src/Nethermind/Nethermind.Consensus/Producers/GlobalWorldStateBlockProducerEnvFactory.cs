@@ -21,9 +21,12 @@ namespace Nethermind.Consensus.Producers
         IBlockProducerTxSourceFactory txSourceFactory)
         : IMainStateBlockProducerEnvFactory
     {
+        private readonly BasicBlockRunnerModule _runnerModule = rootLifetime.Resolve<BasicBlockRunnerModule>();
+
         protected IWorldStateManager WorldStateManager => worldStateManager;
 
         protected virtual ContainerBuilder ConfigureBuilder(ContainerBuilder builder) => builder
+            .AddModule(_runnerModule)
             .AddScoped(txSourceFactory.Create())
             .AddScoped<TransactionProcessorAdapterFactory>(CreateBuildUpAdapter)
             .AddScoped<IBlockProcessor.IBlockTransactionsExecutor, BlockProcessor.BlockProductionTransactionsExecutor>()

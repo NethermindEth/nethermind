@@ -75,7 +75,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         int before = OpCodeCount;
         result = RunDispatchLoop<OffFlag, TCancelable>(ref stack, ref gas, ref programCounter, HandedBackSincePoll<TCancelable>(opCodesSincePoll));
-        runner.OnInterpreted(codeInfo, OpCodeCount - before);
+        runner.ReportInterpreted(codeInfo, OpCodeCount - before, _frameCodeBodies);
         return result;
     }
 
