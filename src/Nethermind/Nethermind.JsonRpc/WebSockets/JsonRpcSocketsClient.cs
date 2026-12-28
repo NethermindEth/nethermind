@@ -161,6 +161,10 @@ public class JsonRpcSocketsClient<TStream> : SocketClient<TStream>, IJsonRpcDupl
             // would hide a client reset from disconnect filters.
             ExceptionDispatchInfo.Throw(failure);
         }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && IsClosed && _sendLock.Failure is null)
+        {
+            // Disposing this client ends its receive loop without a transport error.
+        }
         finally
         {
             // Only after the workers finish: a client that closes its send side still waits for the pending responses.
@@ -228,6 +232,7 @@ public class JsonRpcSocketsClient<TStream> : SocketClient<TStream>, IJsonRpcDupl
                 connectionToken = _sendFailure.Token;
             }
             // Subscription cancellation may stop a queued message, but must not truncate one already started.
+            cancellationToken.ThrowIfCancellationRequested();
             long responseSize = await SocketJsonRpcResponseWriter.WriteMessageAsync(_stream, _sendLock, response, connectionToken);
             return (int)responseSize;
         }

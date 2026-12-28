@@ -4162,7 +4162,7 @@ public partial class DebugRpcModuleTests
     [TestCase("{fault:function(){},result:function(ctx){if(ctx.txIndex==1)throw new Error('chain failure');return {index:ctx.txIndex};}}", true, null, null, 1)]
     [TestCase("{fault:function(){},result:function(ctx){if(ctx.txIndex==1)throw new Error('chain failure');return {index:ctx.txIndex};}}", true, null, null, 2)]
     [TestCase(null, false, null, null, 0, 2, false)]
-    [TestCase(null, false, null, null, 0, 4, true)]
+    [TestCase(null, true, null, "Trace data exceeds the limit of 1 bytes.", 0, 4, true)]
     public async Task TraceChain_real_block_matches_block_trace(string? tracer, bool tracerError, string? timeout = null, string? firstError = null, int muxDepth = 0, int limit = 0, bool capBufferedTrace = false)
     {
         DeadlineExecution clock = new() { DeliverOnlyAtTarget = true };
@@ -4244,7 +4244,7 @@ public partial class DebugRpcModuleTests
                     Assert.That(JToken.DeepEquals(actual, expected), Is.True, notification);
                     if (tracer is null && limit > 0)
                         foreach (JToken transaction in actual)
-                            Assert.That((JArray)transaction["result"]!["structLogs"]!, Has.Count.EqualTo(capBufferedTrace ? 1 : limit));
+                            Assert.That((JArray)transaction["result"]!["structLogs"]!, Has.Count.EqualTo(limit));
                 }
             }
         }
@@ -4257,7 +4257,8 @@ public partial class DebugRpcModuleTests
     [TestCase("available")]
     [TestCase("missing-node")]
     [TestCase("wrapped-state")]
-    public async Task TraceChain_replay_releases_receipt_tracer_and_stops_when_state_is_missing(string state)
+    [TestCase("worker-overload")]
+    public async Task TraceChain_replay_releases_receipt_tracer_and_stops_on_replay_failure(string state)
     {
         bool replaying = false;
         BlockReceiptsTracer? receipts = null;
@@ -4267,6 +4268,7 @@ public partial class DebugRpcModuleTests
                 {
                     if (!replaying || tracer is not BlockReceiptsTracer current || current.OtherTracer is not TransactionTraceBoundary) return;
                     receipts = current;
+                    if (state == "worker-overload") throw new Nethermind.Core.Exceptions.ConcurrencyLimitReachedException("Worker unavailable");
                     if (state == "missing-node") throw new MissingTrieNodeException("Missing replay node", null, TreePath.Empty, TestItem.KeccakA);
                     if (state == "wrapped-state") throw new InvalidOperationException("Replay state unavailable", new StateNotRetainedException("State not retained"));
                 })));

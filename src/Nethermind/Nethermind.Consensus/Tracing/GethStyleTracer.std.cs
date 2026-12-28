@@ -737,7 +737,7 @@ public partial class GethStyleTracer(
         }
     }
 
-    private static bool WantsLogIndex(GethTraceOptions options)
+    internal static bool WantsLogIndex(GethTraceOptions options)
     {
         if (options.Tracer == GethLikeBlockMuxTracer.TracerName)
         {

@@ -6,10 +6,12 @@ using System.Threading;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Consensus.Tracing;
 using Nethermind.Core;
+using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.Tracing;
 using Nethermind.Int256;
+using Nethermind.JsonRpc.Exceptions;
 using Nethermind.State;
 using Nethermind.State.OverridableEnv;
 using Nethermind.Trie;
@@ -24,7 +26,6 @@ internal sealed class TraceChainBlockExecutor(
     {
         if (block.Transactions.Length == 0) return [];
         using Scope<GethStyleTracer.BlockProcessingComponents> scope = environment.BuildAndOverrideAtTarget(block.Header);
-        BlockLogIndex logIndex = new();
         GethTraceDeadlineScope cancellation = new() { External = token, DeferStartUntilSetupCompletes = true };
         GethTraceOptions tracerOptions = effective with
         {
@@ -34,9 +35,21 @@ internal sealed class TraceChainBlockExecutor(
         IBlockTracer<GethLikeTxTrace> inner;
         try
         {
-            inner = GethStyleTracer.CreateOptionsTracer(block.Header, tracerOptions, scope.Component.WorldState, specProvider, (_, _) => logIndex, token);
+            if (string.IsNullOrEmpty(tracerOptions.Tracer))
+            {
+                inner = new GethLikeBlockMemoryTracer(tracerOptions, specProvider)
+                {
+                    MaxRetainedBytes = tracerOptions.Limit > 0 ? tracerOptions.Limit : null
+                };
+            }
+            else
+            {
+                BlockLogIndex? logIndex = GethStyleTracer.WantsLogIndex(tracerOptions) ? new() : null;
+                inner = GethStyleTracer.CreateOptionsTracer(block.Header, tracerOptions, scope.Component.WorldState, specProvider,
+                    logIndex is null ? null : (_, _) => logIndex, token);
+            }
         }
-        catch (Exception exception) when (!token.IsCancellationRequested && !IsReplayStateUnavailable(exception))
+        catch (Exception exception) when (!token.IsCancellationRequested && !MustStopReplay(exception))
         {
             TraceChainTransaction?[] failed = new TraceChainTransaction?[block.Transactions.Length];
             failed[0] = new(block.Transactions[0].Hash!, null, exception.Message);
@@ -49,7 +62,7 @@ internal sealed class TraceChainBlockExecutor(
             scope.Component.BlockchainProcessor.Process(block, TraceProcessingOptions.ReadOnlyReplay,
                 TransactionTraceBoundary.WrapAt(tracer, block.Transactions[^1].Hash, block.Transactions.Length - 1), token);
         }
-        catch (Exception exception) when (!token.IsCancellationRequested && tracer.TransactionIndex >= 0 && !IsReplayStateUnavailable(exception))
+        catch (Exception exception) when (!token.IsCancellationRequested && tracer.TransactionIndex >= 0 && !MustStopReplay(exception))
         {
             // Geth traceChain stops at the first failed transaction, preserving prior results and null tail entries.
             failure = tracer.TransactionTimedOut ? new TimeoutException("execution timeout") : exception;
@@ -57,15 +70,15 @@ internal sealed class TraceChainBlockExecutor(
         return tracer.TakeResult(failure);
     }
 
-    internal static bool IsReplayStateUnavailable(Exception? exception)
+    internal static bool MustStopReplay(Exception? exception)
     {
         while (exception is not null)
         {
-            if (exception is StateUnavailableException or MissingTrieNodeException) return true;
+            if (exception is StateUnavailableException or MissingTrieNodeException or ConcurrencyLimitReachedException or LimitExceededException) return true;
             if (exception is AggregateException aggregate)
             {
                 foreach (Exception cause in aggregate.InnerExceptions)
-                    if (IsReplayStateUnavailable(cause)) return true;
+                    if (MustStopReplay(cause)) return true;
                 return false;
             }
             exception = exception.InnerException;
@@ -145,7 +158,7 @@ internal sealed class TraceChainBlockTracer(Block block, IBlockTracer<GethLikeTx
         if (cancellation is not null) cancellation.Current = null;
         try
         {
-            if (!_transferred)
+            if (!_transferred && inner is not GethLikeBlockMuxTracer)
                 foreach (GethLikeTxTrace trace in inner.BuildResult()) trace.Dispose();
         }
         finally
