@@ -8,6 +8,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Evm.CodeAnalysis;
@@ -17,6 +18,7 @@ using Nethermind.Evm.Tracing;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Specs;
+using Nethermind.Specs.Forks;
 using NUnit.Framework;
 
 namespace Nethermind.Evm.Test;
@@ -77,16 +79,19 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
         return tracer.PollCount;
     }
 
-    private Outcome Run(byte[] code, UntracedTracer tracer, ulong gas, byte[]? input, bool bare)
+    private Outcome Run(byte[] code, UntracedTracer tracer, ulong gas, byte[]? input, bool bare) =>
+        Run(new CodeInfo(code), Spec, tracer, gas, input, bare);
+
+    private Outcome Run(CodeInfo code, IReleaseSpec spec, UntracedTracer tracer, ulong gas = 1_000_000, byte[]? input = null, bool bare = false)
     {
         EthereumVirtualMachine machine = bare ? _bare : Machine;
         if (!TestState.AccountExists(Recipient)) TestState.CreateAccount(Recipient, UInt256.Zero);
-        using ExecutionEnvironment environment = ExecutionEnvironment.Rent(new CodeInfo(code), Recipient, Sender, Recipient, 0, UInt256.Zero, input ?? ReadOnlyMemory<byte>.Empty);
+        using ExecutionEnvironment environment = ExecutionEnvironment.Rent(code, Recipient, Sender, Recipient, 0, UInt256.Zero, input ?? ReadOnlyMemory<byte>.Empty);
         using StackAccessTracker accessTracker = new();
         Snapshot snapshot = TestState.TakeSnapshot();
         using VmState<EthereumGasPolicy> state = VmState<EthereumGasPolicy>.RentTopLevel(
             EthereumGasPolicy.FromULong(gas), ExecutionType.TRANSACTION, environment, in accessTracker, in snapshot);
-        machine.SetBlockExecutionContext(new BlockExecutionContext(Build.A.BlockHeader.WithNumber(BlockNumber).WithTimestamp(Timestamp).TestObject, Spec));
+        machine.SetBlockExecutionContext(new BlockExecutionContext(Build.A.BlockHeader.WithNumber(BlockNumber).WithTimestamp(Timestamp).TestObject, spec));
         machine.SetTxExecutionContext(new TxExecutionContext(Sender, CodeInfoRepository, null, UInt256.Zero));
         try
         {
@@ -243,14 +248,79 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
         Assert.That(stepped, Is.EqualTo(interpreted), "a runner that ran opcodes and handed back must leave the interpreter's state");
     }
 
-    private sealed class BlockRunnerProbe : FrameCodeRunner<EthereumGasPolicy>
+    [Test]
+    public void Basic_blocks_activate_after_2048_interpreted_opcodes_and_reuse_the_program()
     {
-        private readonly BasicBlockRunner _runner = new(0);
+        CodeInfo code = new(Bytes.FromHexString(string.Concat(Enumerable.Repeat("5f50", 1023)) + "00"));
+        BlockRunnerProbe probe = new(new BasicBlockRunner());
+        _runner.Inner = probe;
+
+        Outcome first = Run(code, Spec, new());
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first.OpCodes, Is.EqualTo(2047));
+            Assert.That(probe.Result, Is.EqualTo(FrameCodeRunner<EthereumGasPolicy>.DeclinedReportingOpcodes));
+
+            // The first PUSH0 runs out of gas, contributing exactly one more interpreted opcode.
+            Assert.That(Run(code, Spec, new(), gas: 1).OpCodes, Is.EqualTo(1));
+            Assert.That(probe.Result, Is.EqualTo(FrameCodeRunner<EthereumGasPolicy>.DeclinedReportingOpcodes));
+            Assert.That(Run(code, Spec, new()), Is.EqualTo(first));
+            Assert.That(probe.Result, Is.EqualTo(EvmExceptionType.Stop));
+            object? program = code.FrameCodeRunnerState;
+            Assert.That(program, Is.TypeOf<BasicBlockProgram>());
+            Assert.That(Run(code, Spec, new()), Is.EqualTo(first));
+            Assert.That(code.FrameCodeRunnerState, Is.SameAs(program));
+        }
+    }
+
+    [Test]
+    public void Basic_blocks_respect_the_current_fork_on_cached_code()
+    {
+        CodeInfo code = new(Bytes.FromHexString("5f5f0100")); // PUSH0 PUSH0 ADD STOP
+        BlockRunnerProbe probe = new();
+        _runner.Inner = probe;
+        Outcome osaka = Run(code, Spec, new());
+        object? program = code.FrameCodeRunnerState;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(program, Is.TypeOf<BasicBlockProgram>());
+            Assert.That(Run(code, new Osaka { IsEip7979Enabled = true }, new()), Is.EqualTo(osaka));
+            Assert.That(probe.Result, Is.EqualTo(FrameCodeRunner<EthereumGasPolicy>.Declined));
+            Assert.That(code.FrameCodeRunnerState, Is.SameAs(program));
+            Assert.That(Run(code, Paris.Instance, new()).Exception, Is.EqualTo(EvmExceptionType.BadInstruction));
+            Assert.That(Run(code, Spec, new()), Is.EqualTo(osaka));
+        }
+    }
+
+    [Test]
+    public void Basic_blocks_leave_another_runners_code_state_untouched()
+    {
+        CodeInfo code = new(Bytes.FromHexString("5f5f0100"));
+        CodeStateRunner owner = new();
+        _runner.Inner = owner;
+        Outcome original = Run(code, Spec, new());
+        BlockRunnerProbe probe = new();
+        _runner.Inner = probe;
+
+        Outcome actual = Run(code, Spec, new());
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(actual, Is.EqualTo(original));
+            Assert.That(probe.Result, Is.EqualTo(FrameCodeRunner<EthereumGasPolicy>.Declined));
+            Assert.That(code.FrameCodeRunnerState, Is.SameAs(owner.Seen.Single().Kept));
+        }
+    }
+
+    private sealed class BlockRunnerProbe(BasicBlockRunner runner) : FrameCodeRunner<EthereumGasPolicy>
+    {
+        public BlockRunnerProbe() : this(new BasicBlockRunner(0)) { }
+        protected internal override void OnInterpreted(CodeInfo codeInfo, int opCodes) => runner.OnInterpreted(codeInfo, opCodes);
         public EvmExceptionType Result { get; private set; }
 
         protected internal override EvmExceptionType Run(VirtualMachine<EthereumGasPolicy> vm, CodeInfo codeInfo, OpcodeBodySet bodies,
             scoped ref EvmStack stack, scoped ref EthereumGasPolicy gas, ref nint programCounter, ref int opCodesSincePoll, FrameRunFlags flags) =>
-            Result = _runner.Run(vm, codeInfo, bodies, ref stack, ref gas, ref programCounter, ref opCodesSincePoll, flags);
+            Result = runner.Run(vm, codeInfo, bodies, ref stack, ref gas, ref programCounter, ref opCodesSincePoll, flags);
     }
 
     [Test]
