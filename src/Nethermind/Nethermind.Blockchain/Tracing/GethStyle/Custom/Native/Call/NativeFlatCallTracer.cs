@@ -3,11 +3,10 @@
 
 using System;
 using System.Buffers;
-using System.Collections.Generic;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Text.Json;
 using Nethermind.Blockchain.Tracing.ParityStyle;
+using Nethermind.Core.Collections;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
@@ -165,8 +164,8 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
             if (!root.CallsSpan.IsEmpty)
             {
                 // Preorder walk: path holds the trace address of the current frame, parents its ancestors.
-                List<NativeCallTracerCallFrame> parents = [];
-                List<int> path = [];
+                using ArrayPoolListRef<NativeCallTracerCallFrame> parents = new(0);
+                using ArrayPoolListRef<int> path = new(0);
                 NativeCallTracerCallFrame parent = root;
                 int next = 0;
                 while (true)
@@ -176,7 +175,7 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
                     {
                         NativeCallTracerCallFrame child = calls[next];
                         path.Add(next);
-                        WriteFrame(writer, child, CollectionsMarshal.AsSpan(path), child.CallsSpan.Length);
+                        WriteFrame(writer, child, path.AsSpan(), child.CallsSpan.Length);
                         parents.Add(parent);
                         parent = child;
                         next = 0;

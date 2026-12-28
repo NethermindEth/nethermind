@@ -2,14 +2,18 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Ethereum.Test.Base;
+using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.IO;
+using Nethermind.Specs;
+using Nethermind.Specs.Forks;
 using NUnit.Framework;
 
 namespace Ethereum.Blockchain.Pyspec.Test;
@@ -25,6 +29,7 @@ public class PyspecLoaderTests
     [SetUp]
     public void SetUp()
     {
+        ForkAliases.Set([]);
         _testChunk = Environment.GetEnvironmentVariable("TEST_CHUNK")!;
         Environment.SetEnvironmentVariable("TEST_CHUNK", null);
         _directory = TempPath.GetTempDirectory(Path.Combine(TestContext.CurrentContext.WorkDirectory, Guid.NewGuid().ToString()));
@@ -50,8 +55,86 @@ public class PyspecLoaderTests
     [TearDown]
     public void TearDown()
     {
+        ForkAliases.Set([]);
         Environment.SetEnvironmentVariable("TEST_CHUNK", _testChunk);
         _directory?.Dispose();
+    }
+
+    [Test]
+    public void Focil_archive_alias_resolves_Bogota_to_Eip7805Prototype()
+    {
+        PyspecTestRef testRef = (PyspecTestRef)PyspecBogotaEngineBlockchainTestFixture.LoadTests().First().Arguments[0]!;
+        BlockchainTest test = PyspecLoader.LoadTest<BlockchainTest>(testRef);
+
+#pragma warning disable NUnit2045
+        Assert.That(testRef.ForkAliases, Is.Not.Null);
+        Assert.That(test.Network, Is.Not.Null);
+#pragma warning restore NUnit2045
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(testRef.ForkAliases!.TryGetValue("Bogota", out string? alias), Is.True);
+            Assert.That(alias, Is.EqualTo("Eip7805Prototype"));
+            Assert.That(SpecNameParser.Parse(test.Network!.Name), Is.SameAs(Eip7805Prototype.Instance));
+            Assert.That(test.Network.IsEip7805Enabled, Is.True);
+        }
+    }
+
+    [Test]
+    public void Ordinary_Bogota_resolves_without_Eip7805()
+    {
+        IReleaseSpec spec = SpecNameParser.Parse(ForkAliases.Resolve("Bogota"));
+
+        Assert.That(spec, Is.SameAs(Bogota.Instance));
+        Assert.That(spec.IsEip7805Enabled, Is.False);
+    }
+
+    [Test]
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Discovery_order_does_not_change_archive_specific_fork_aliases(bool focilFirst)
+    {
+        File.WriteAllText(_file, """
+            {
+              "sample": {
+                "network": "Bogota",
+                "lastblockhash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+                "pre": {},
+                "blocks": []
+              }
+            }
+            """);
+
+        FrozenDictionary<string, string> ordinaryAliases = FrozenDictionary<string, string>.Empty;
+        FrozenDictionary<string, string> focilAliases = new Dictionary<string, string> { ["Bogota"] = "Eip7805Prototype" }.ToFrozenDictionary();
+        TestCaseData[] focilCases;
+        TestCaseData[] ordinaryCases;
+        if (focilFirst)
+        {
+            focilCases = [.. PyspecLoader.LoadCases<BlockchainTest>(_strategy, "blockchain_tests", focilAliases)];
+            ordinaryCases = [.. PyspecLoader.LoadCases<BlockchainTest>(_strategy, "blockchain_tests", ordinaryAliases)];
+        }
+        else
+        {
+            ordinaryCases = [.. PyspecLoader.LoadCases<BlockchainTest>(_strategy, "blockchain_tests", ordinaryAliases)];
+            focilCases = [.. PyspecLoader.LoadCases<BlockchainTest>(_strategy, "blockchain_tests", focilAliases)];
+        }
+
+        PyspecTestRef focil = (PyspecTestRef)focilCases.Single().Arguments[0]!;
+        PyspecTestRef ordinary = (PyspecTestRef)ordinaryCases.Single().Arguments[0]!;
+
+        BlockchainTest focilTest = PyspecLoader.LoadTest<BlockchainTest>(focil);
+        BlockchainTest ordinaryTest = PyspecLoader.LoadTest<BlockchainTest>(ordinary);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(focil.ForkAliases, Is.SameAs(focilAliases));
+            Assert.That(ordinary.ForkAliases, Is.SameAs(ordinaryAliases));
+            Assert.That(focilTest.Network, Is.SameAs(Eip7805Prototype.Instance));
+            Assert.That(ordinaryTest.Network, Is.SameAs(Bogota.Instance));
+            Assert.That(focilTest.ForkName, Is.EqualTo("Bogota"));
+            Assert.That(ordinaryTest.ForkName, Is.EqualTo("Bogota"));
+        }
     }
 
     [TestCase(true, "FileNotFoundException")]

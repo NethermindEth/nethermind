@@ -116,12 +116,14 @@ public sealed class SyncCommitteeApi(
     /// </remarks>
     public ValueTask<IReadOnlyList<SubmissionFailure>> SubmitSyncCommitteeMessages(IReadOnlyList<SyncCommitteeMessage> messages, CancellationToken cancellationToken)
     {
+        if (messages.Count > Presets.SyncCommitteeSize) throw ValidatorApiHead.InvalidRequest($"At most {Presets.SyncCommitteeSize} sync committee messages may be submitted at once.");
         foreach (SyncCommitteeMessage message in messages) apiHead.RefuseGloas(spec.GetEpoch(message.Slot));
         apiHead.RequireHeadState();
 
         List<SubmissionFailure> failures = [];
         for (int i = 0; i < messages.Count; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             SyncCommitteeCheck check = syncCommitteeValidator.CheckMessage(messages[i], subnet: null);
             if ((check.Refusal ?? Publish(messages[i], check.Subnets)) is { } refusal) failures.Add(new SubmissionFailure(i, refusal));
         }
@@ -162,6 +164,7 @@ public sealed class SyncCommitteeApi(
     /// </remarks>
     public ValueTask<IReadOnlyList<SubmissionFailure>> SubmitContributionAndProofs(IReadOnlyList<SignedContributionAndProof> contributions, CancellationToken cancellationToken)
     {
+        if (contributions.Count > Presets.SyncCommitteeSize) throw ValidatorApiHead.InvalidRequest($"At most {Presets.SyncCommitteeSize} contributions may be submitted at once.");
         foreach (SignedContributionAndProof contribution in contributions)
         {
             if (contribution.Message?.Contribution is { } contributed) apiHead.RefuseGloas(spec.GetEpoch(contributed.Slot));
@@ -176,6 +179,7 @@ public sealed class SyncCommitteeApi(
         List<SubmissionFailure> failures = [];
         for (int i = 0; i < contributions.Count; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             SignedContributionAndProof contribution = contributions[i];
             SyncCommitteeCheck check = syncCommitteeValidator.CheckContribution(contribution);
             string? refusal = check switch
@@ -196,12 +200,20 @@ public sealed class SyncCommitteeApi(
     {
         SyncCommitteeContribution contribution = signed.Message!.Contribution!;
         (ulong, ulong, ulong) held = (contribution.Slot, signed.Message.AggregatorIndex, contribution.SubcommitteeIndex);
+        byte[]? unpublished = null;
+        if (seen && !_unpublished.TryGetValue(held, out unpublished)) return null;
+
         byte[] compressed = Snappy.CompressToArray(SignedContributionAndProof.Encode(signed));
-        if (seen && !(_unpublished.TryGetValue(held, out byte[]? unpublished) && unpublished.AsSpan().SequenceEqual(compressed))) return null;
+        if (unpublished is not null)
+        {
+            // Claimed, so that an overlapping retry of the same contribution does not publish it too.
+            if (!unpublished.AsSpan().SequenceEqual(compressed) || !_unpublished.TryRemove(new(held, unpublished))) return null;
+            // The gossip checks of a retry stop at the duplicate, before the slot, which peers still check.
+            if (GossipRules.CurrentSlotRefusal(slotClock, contribution.Slot) is not null) return $"Slot {contribution.Slot} has passed.";
+        }
 
         string? refusal = apiHead.Publish(GossipTopics.Topic(ForkDigest.Compute(spec, spec.GetEpoch(contribution.Slot)), GossipTopics.SyncCommitteeContributionAndProof), compressed, "contribution");
-        if (refusal is null) _unpublished.TryRemove(held, out _);
-        else _unpublished[held] = compressed;
+        if (refusal is not null) _unpublished[held] = compressed;
         return refusal;
     }
 

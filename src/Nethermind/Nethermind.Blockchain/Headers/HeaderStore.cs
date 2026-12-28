@@ -53,10 +53,10 @@ public class HeaderStore : IHeaderStore, IClearableCache, IStackIndependentBlock
         if (deferredWriter is { Enabled: true })
         {
             _pending = new DeferredWriteOverlay<BlockHeader>(deferredWriter, WriteHeader);
-            IStatePersistenceBarrier barrier = persistenceBarrier ?? NullStatePersistenceBarrier.Instance;
-            barrier.RegisterFlush(() => headerDb.Flush(onlyWal: true));
-            barrier.RegisterFlush(() => blockNumberDb.Flush(onlyWal: true));
         }
+
+        persistenceBarrier?.RegisterFlush(() => headerDb.Flush(onlyWal: true));
+        persistenceBarrier?.RegisterFlush(() => blockNumberDb.Flush(onlyWal: true));
     }
 
     public void Insert(BlockHeader header) => WriteHeader(header.Number, header.Hash!, header);

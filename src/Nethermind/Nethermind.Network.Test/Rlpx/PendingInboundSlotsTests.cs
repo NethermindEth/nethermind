@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Net;
+using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Logging;
 using Nethermind.Network.P2P;
@@ -66,6 +67,43 @@ public class PendingInboundSlotsTests
             Assert.That(slots.Count, Is.EqualTo(1));
             slots.Release(source, false);
             Assert.That(slots.Count, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task Release_racing_another_release_returns_only_once_the_slot_is_free()
+    {
+        const int count = 5_000;
+        PendingInboundSlots[] slots = new PendingInboundSlots[count];
+        PendingInboundAdmission[] admissions = new PendingInboundAdmission[count];
+        PendingInboundSlots.Source source = Source("192.0.2.1");
+        IRlpxConnection connection = Substitute.For<IRlpxConnection>();
+        TaskCompletionSource close = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        for (int i = 0; i < count; i++)
+        {
+            slots[i] = new PendingInboundSlots(1, 1);
+            slots[i].TryReserve(source, false, out _);
+            Session session = new(30303, connection, NullDisconnectsAnalyzer.Instance, LimboLogs.Instance);
+            admissions[i] = new PendingInboundAdmission(slots[i], session, close.Task, false, source);
+        }
+
+        // Both threads release the same slots in the same order. The one behind has less to do, so it keeps catching up.
+        using Barrier start = new(2);
+        Task<int> other = Task.Run(ReleaseAll);
+        int heldAfterRelease = ReleaseAll() + await other;
+        Assert.That(heldAfterRelease, Is.Zero);
+
+        int ReleaseAll()
+        {
+            start.SignalAndWait();
+            int held = 0;
+            for (int i = 0; i < count; i++)
+            {
+                admissions[i].Release();
+                held += slots[i].Count;
+            }
+
+            return held;
         }
     }
 

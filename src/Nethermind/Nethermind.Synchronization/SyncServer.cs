@@ -23,6 +23,7 @@ using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Threading;
 using Nethermind.Db;
@@ -256,14 +257,23 @@ namespace Nethermind.Synchronization
                 Block? parent = block.ParentHash is null ? null : _blockTree.FindBlock(block.ParentHash);
                 if (parent is not null)
                 {
-                    if (!_blockValidator.ValidateSuggestedBlock(block, parent.Header, out _))
+                    bool aheadOfClock = false;
+                    if (!_blockValidator.ValidateSuggestedBlock(block, parent.Header, out string? error))
                     {
-                        ThrowOnInvalidBlock(block, nodeWhoSentTheBlock);
+                        aheadOfClock = error == BlockErrorMessages.FutureSealParameters;
+                        if (!aheadOfClock) ThrowOnInvalidBlock(block, nodeWhoSentTheBlock);
                     }
 
                     if (!ValidateSeal(block, nodeWhoSentTheBlock))
                     {
                         ThrowOnInvalidBlock(block, nodeWhoSentTheBlock);
+                    }
+
+                    if (aheadOfClock)
+                    {
+                        // The hash stays in _recentlySuggested, so repeated announcements are not validated again. Forward sync imports the block later.
+                        if (_logger.IsDebug) _logger.Debug($"Peer {nodeWhoSentTheBlock:hide} sent block {block.ToString(Block.Format.Short)} that is ahead of the local clock.");
+                        return;
                     }
 
                     PeerInfo? servingPeer = _pool.GetPeer(nodeWhoSentTheBlock.Node);

@@ -246,6 +246,19 @@ namespace Nethermind.Synchronization.Blocks
 
                     if (!IsValidDownloadedBlock(currentBlock, entry.ParentHeader, out string? errorMessage))
                     {
+                        if (errorMessage == BlockErrorMessages.FutureSealParameters)
+                        {
+                            if (_logger.IsDebug) _logger.Debug($"Block {currentBlock.Header.ToString(BlockHeader.Format.Short)} is ahead of the local clock, retrying later");
+
+                            for (int i = blockIndex; i < satisfiedEntry.Count; i++)
+                            {
+                                _downloadRequests.TryAdd(satisfiedEntry[i].Header.Hash!, satisfiedEntry[i]);
+                            }
+
+                            _forwardHeaderProvider.OnBlockAheadOfClock();
+                            return null;
+                        }
+
                         PeerInfo? peer = entry.PeerInfo;
                         if (_logger.IsDebug) _logger.Debug($"Invalid downloaded block from {peer:hide}, {errorMessage:hide}");
 

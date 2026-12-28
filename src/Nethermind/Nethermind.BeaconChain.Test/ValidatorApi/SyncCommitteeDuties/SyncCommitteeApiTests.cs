@@ -134,6 +134,8 @@ public class SyncCommitteeApiTests
 
         // Seen on gossip first, which a local submission does not count against it.
         MessageValidity gossiped = await Deliver(node, GossipTopics.SyncCommitteeTopicNames[0], SyncCommitteeMessage.Encode(everySubnet));
+        BeaconNodeApiError? oversized = await Refusal(() => node.SyncCommittee.SubmitSyncCommitteeMessages([.. Enumerable.Repeat(submitted, Presets.SyncCommitteeSize + 1)], CancellationToken.None).AsTask());
+        await Assert.ThrowsAsync<OperationCanceledException>(() => node.SyncCommittee.SubmitSyncCommitteeMessages([submitted], new CancellationToken(canceled: true)).AsTask());
         IReadOnlyList<SubmissionFailure> failures = await node.SyncCommittee.SubmitSyncCommitteeMessages([everySubnet, submitted], CancellationToken.None);
         SyncCommitteeContribution first = await node.SyncCommittee.ProduceSyncCommitteeContribution(HeadSlot, 0, HeadRoot, CancellationToken.None);
         SyncCommitteeContribution second = await node.SyncCommittee.ProduceSyncCommitteeContribution(HeadSlot, 1, HeadRoot, CancellationToken.None);
@@ -152,6 +154,7 @@ public class SyncCommitteeApiTests
         Hash256 signingRoot = SyncCommitteeSigningRoot(state, HeadSlot, HeadRoot);
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(gossiped, Is.EqualTo(MessageValidity.Accepted));
+        Assert.That(oversized, Is.EqualTo(BeaconNodeApiError.InvalidRequest), "a batch larger than the committee is refused unchecked");
         Assert.That(failures.Select(static failure => failure.Index), Is.EqualTo(accepted ? Array.Empty<int>() : [1]));
         if (!accepted) Assert.That(failures[0].Message, Does.Contain(refusal));
         Assert.That(node.Published, Is.EqualTo(published));
@@ -302,6 +305,8 @@ public class SyncCommitteeApiTests
         int nonAggregator = SubcommitteeZeroSelection.Value.NonAggregator;
         SignedContributionAndProof notSelected = Signed(state, nonAggregator, Contribution(state, 0, 3));
 
+        BeaconNodeApiError? oversized = await Refusal(() => node.SyncCommittee.SubmitContributionAndProofs([.. Enumerable.Repeat(accepted, Presets.SyncCommitteeSize + 1)], CancellationToken.None).AsTask());
+        await Assert.ThrowsAsync<OperationCanceledException>(() => node.SyncCommittee.SubmitContributionAndProofs([accepted], new CancellationToken(canceled: true)).AsTask());
         IReadOnlyList<SubmissionFailure> failures = await node.SyncCommittee.SubmitContributionAndProofs([accepted, sameAggregator, notSelected], CancellationToken.None);
         SyncCommitteeContribution? bestOfOne = node.SyncPool.GetBestContribution(HeadSlot, HeadRoot, 0);
         SyncCommitteeContribution better = Contribution(state, 0, 2, 3);
@@ -311,6 +316,7 @@ public class SyncCommitteeApiTests
         SyncCommitteeContribution? pruned = node.SyncPool.GetBestContribution(HeadSlot, HeadRoot, 0);
 
         using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(oversized, Is.EqualTo(BeaconNodeApiError.InvalidRequest), "a batch larger than the committee is refused unchecked");
         Assert.That(failures.Select(static failure => (failure.Index, failure.Message)), Is.EqualTo(new[] { (2, $"The selection proof does not select validator {nonAggregator} as an aggregator.") }),
             "a contribution the network has is no failure");
         Assert.That(node.Published, Is.EqualTo(new[]
@@ -321,7 +327,7 @@ public class SyncCommitteeApiTests
     }
 
     [Test]
-    public async Task Contribution_accepted_but_not_published_is_published_when_submitted_again()
+    public async Task Contribution_accepted_but_not_published_is_published_when_submitted_again_within_its_slot([Values] bool slotPassed)
     {
         using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
         BeaconStateFulu state = SyncCommitteeHeadState(HeadSlot);
@@ -333,6 +339,9 @@ public class SyncCommitteeApiTests
         IReadOnlyList<SubmissionFailure> failed = await node.SyncCommittee.SubmitContributionAndProofs([contribution], CancellationToken.None);
         IReadOnlyList<SubmissionFailure> failedAgain = await node.SyncCommittee.SubmitContributionAndProofs([contribution], CancellationToken.None);
         node.PublishFails = false;
+        if (slotPassed) node.Clock.Add(TimeSpan.FromSeconds(node.Spec.SecondsPerSlot));
+        IReadOnlyList<SubmissionFailure>? overlapping = null;
+        node.BeforeNextPublish = () => overlapping = node.SyncCommittee.SubmitContributionAndProofs([contribution], CancellationToken.None).Result;
         IReadOnlyList<SubmissionFailure> retried = await node.SyncCommittee.SubmitContributionAndProofs([otherOfTheAggregator, contribution], CancellationToken.None);
         IReadOnlyList<SubmissionFailure> again = await node.SyncCommittee.SubmitContributionAndProofs([contribution], CancellationToken.None);
 
@@ -340,9 +349,10 @@ public class SyncCommitteeApiTests
         SubmissionFailure notPublished = new(0, "The contribution was not published: no peers on the topic");
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That((failed, failedAgain), Is.EqualTo((new[] { notPublished }, new[] { notPublished })));
-        Assert.That((retried, again), Is.EqualTo((Array.Empty<SubmissionFailure>(), Array.Empty<SubmissionFailure>())));
-        Assert.That(node.Published, Is.EqualTo(new[] { (topic, Snappy.CompressToArray(SignedContributionAndProof.Encode(contribution))) }),
-            "only the contribution accepted is published, once; another of its aggregator is seen");
+        Assert.That(overlapping, Is.EqualTo(slotPassed ? null : Array.Empty<SubmissionFailure>()), "a retry overlapping the publication of another is no failure");
+        Assert.That((retried, again), Is.EqualTo((slotPassed ? [new(1, $"Slot {HeadSlot} has passed.")] : Array.Empty<SubmissionFailure>(), Array.Empty<SubmissionFailure>())));
+        Assert.That(node.Published, Is.EqualTo(slotPassed ? [] : new[] { (topic, Snappy.CompressToArray(SignedContributionAndProof.Encode(contribution))) }),
+            "only the contribution accepted is published, once and within its slot, even by overlapping retries; another of its aggregator is seen");
     }
 
     [Test]

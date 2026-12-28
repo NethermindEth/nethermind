@@ -220,7 +220,8 @@ public sealed class BlockImporter : IBlockImporter
         }
 
         _runner.PayloadInvalidated = store.DeleteExecutionPayloadEnvelope;
-        foreach ((Hash256 root, ulong slot) in store.StoredBlocksForPruning(anchorBlock.Slot))
+        using ArrayPoolList<(Hash256 Root, ulong Slot)> storedBlocks = store.StoredBlocksForPruning(anchorBlock.Slot);
+        foreach ((Hash256 root, ulong slot) in storedBlocks)
         {
             _unfinalized[root] = slot;
         }

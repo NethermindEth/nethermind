@@ -140,7 +140,8 @@ public class GethLikeBlockJavaScriptTracer : BlockTracerBase<GethLikeTxTrace, Ge
             }
             return _currentTxTracer = new GethLikeJavaScriptTxTracer(_worker, _db, _ctx, _options, _spec.IsPrecompile)
             {
-                IsFrameTransaction = isFrameTransaction
+                IsFrameTransaction = isFrameTransaction,
+                IsEip8565Enabled = _spec.IsEip8565Enabled
             };
         }
         _runtime ??= new TracerRuntime(_options.JavaScriptRuntimeCount);
@@ -149,7 +150,8 @@ public class GethLikeBlockJavaScriptTracer : BlockTracerBase<GethLikeTxTrace, Ge
         {
             return _currentTxTracer = new GethLikeJavaScriptTxTracer(engine, _db, _ctx, _options)
             {
-                IsFrameTransaction = isFrameTransaction
+                IsFrameTransaction = isFrameTransaction,
+                IsEip8565Enabled = _spec.IsEip8565Enabled
             };
         }
         catch

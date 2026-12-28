@@ -569,7 +569,7 @@ namespace Nethermind.TxPool
                 Transaction tx = mempoolTx.Transaction;
                 bool keyed = KeyedNonceManager.UsesKeyedNonce(tx);
                 if (!keyed && accountNonceBlocked) continue;
-                if (tx.CanPayBaseFee(baseFee, spec) && IsNonceReady(tx, accountNonce, state)) return true;
+                if (mempoolTx.CanPayBaseFee(baseFee, spec) && IsNonceReady(tx, accountNonce, state)) return true;
 
                 // An entry under the account nonce is stale rather than blocking: it awaits a head change the
                 // pool has not processed yet, and the next entry may sit exactly at the nonce.
@@ -598,7 +598,7 @@ namespace Nethermind.TxPool
                 if (bucket.Length == 1)
                 {
                     Transaction tx = bucket[0].Transaction;
-                    if (tx.CanPayBaseFee(baseFee, spec) && (KeyedNonceManager.UsesKeyedNonce(tx)
+                    if (bucket[0].CanPayBaseFee(baseFee, spec) && (KeyedNonceManager.UsesKeyedNonce(tx)
                             ? IsKeyedNonceCurrent(tx, state)
                             : tx.Nonce == accounts.GetNonce(sender)))
                     {
@@ -1020,9 +1020,10 @@ namespace Nethermind.TxPool
                         bool revalidationRequired;
                         bool reorganised = args.PreviousBlock is not null || _rewoundHeaders.Count > 0;
                         bool extendsPreviousHead = !reorganised && args.Block.ParentHash == _lastBlockHash && _lastBlockNumber + 1 == args.Block.Number;
-                        (BlockHeader Head, List<Hash256> Hashes)? unreferenceable = CollectUnreferenceableRecentRootTransactions(extendsPreviousHead);
+                        (BlockHeader Head, ArrayPoolList<Hash256> Hashes)? unreferenceable = CollectUnreferenceableRecentRootTransactions(extendsPreviousHead);
+                        using ArrayPoolList<Hash256>? unreferenceableHashes = unreferenceable?.Hashes;
                         // Read from the database before the lock, so submissions are not held up by it.
-                        List<Block>? rewound = LoadCompletedRewind(args.Block);
+                        using ArrayPoolList<Block>? rewound = LoadCompletedRewind(args.Block);
                         _newHeadLock.EnterWriteLock();
                         try
                         {
@@ -1226,7 +1227,7 @@ namespace Nethermind.TxPool
         /// below the lowest of them, the last of that update, re-adds every sender's nonces in ascending order. A head
         /// skipped while syncing leaves them for a later head; there, nonces the chain has passed are rejected again.</remarks>
         /// <returns><c>null</c> while the rewind is incomplete or there is none.</returns>
-        private List<Block>? LoadCompletedRewind(Block head)
+        private ArrayPoolList<Block>? LoadCompletedRewind(Block head)
         {
             if (_rewoundHeaders.Count == 0) return null;
 
@@ -1234,7 +1235,7 @@ namespace Nethermind.TxPool
             if (head.Number + 1 < _rewoundHeaders[0].Number) return null;
 
             // At most Reorganization.MaxDepth bodies, as the pending headers are capped.
-            List<Block> blocks = [with(_rewoundHeaders.Count)];
+            ArrayPoolList<Block> blocks = [with(_rewoundHeaders.Count)];
             foreach (BlockHeader header in _rewoundHeaders)
             {
                 if (TryFindRemovedBlock(header) is { } block)
@@ -1266,7 +1267,7 @@ namespace Nethermind.TxPool
             }
         }
 
-        private void ReAddRewoundTransactions(List<Block>? rewound)
+        private void ReAddRewoundTransactions(ArrayPoolList<Block>? rewound)
         {
             if (rewound is null) return;
 
@@ -1449,7 +1450,7 @@ namespace Nethermind.TxPool
         /// and a pending tuple naming that slot was admitted against the same write, while any other tuple aliasing those
         /// cells is already out of the window. Any other head rereads every recorded entry, which covers a rollback on the
         /// abandoned branch as well as a write on the new one.</remarks>
-        private (BlockHeader Head, List<Hash256> Hashes)? CollectUnreferenceableRecentRootTransactions(bool extendsPreviousHead)
+        private (BlockHeader Head, ArrayPoolList<Hash256> Hashes)? CollectUnreferenceableRecentRootTransactions(bool extendsPreviousHead)
         {
             if (_recentRootDependencies.Count == 0
                 || !_headInfo.TryGetHeadState(out BlockHeader? head, out IReadOnlyStateProvider? state))
@@ -1457,7 +1458,7 @@ namespace Nethermind.TxPool
                 return null;
             }
 
-            List<Hash256> unreferenceable = [];
+            ArrayPoolList<Hash256> unreferenceable = new(0);
             if (head.SlotNumber is not ulong headSlot
                 || !_specProvider.GetSpec(head).IsEip8272Enabled
                 || state.GetCodeHash(Eip8272Constants.RecentRootAddress) != Eip8272Constants.RecentRootCodeHash)
@@ -1479,9 +1480,9 @@ namespace Nethermind.TxPool
         /// <summary>Evicts the transactions <see cref="CollectUnreferenceableRecentRootTransactions"/> collected.</summary>
         /// <remarks>Every failure, age included, can reverse with a reorg to an earlier slot, so the hash is released
         /// for resubmission. A hash the pool no longer holds only loses its dependency record.</remarks>
-        private void EvictUnreferenceableRecentRootTransactions((BlockHeader Head, List<Hash256> Hashes)? unreferenceable)
+        private void EvictUnreferenceableRecentRootTransactions((BlockHeader Head, ArrayPoolList<Hash256> Hashes)? unreferenceable)
         {
-            if (unreferenceable is not (BlockHeader head, List<Hash256> hashes))
+            if (unreferenceable is not (BlockHeader head, ArrayPoolList<Hash256> hashes))
             {
                 return;
             }
@@ -2267,12 +2268,17 @@ namespace Nethermind.TxPool
             try
             {
                 bool eip1559Enabled = headSpec.IsEip1559Enabled;
-                UInt256 effectiveGasPrice = tx.Transaction.CalculateEffectiveGasPrice(eip1559Enabled, _headInfo.CurrentBaseFee);
+                UInt256 effectiveGasPrice = tx.CalculateEffectiveGasPrice(eip1559Enabled, _headInfo.CurrentBaseFee, _headInfo.CurrentFeePerBlobGas, headSpec);
 
                 relevantPool.TryGetBucketsWorstValue(tx.SenderAddress!, out MempoolTransaction? worstTx);
                 tx.GasBottleneck = (worstTx is null || effectiveGasPrice <= worstTx.GasBottleneck)
                     ? effectiveGasPrice
                     : worstTx.GasBottleneck;
+
+                if (tx.CarriesBlobs && tx.SupportsFrames && FrameTxValidation.TryCalculateGasBudget(tx.Transaction, headSpec, out _, out _, out ulong maxGas))
+                {
+                    tx.FrameMaxGas = maxGas;
+                }
 
                 // The blob pool holds the light record; the full transaction rides along for it to store.
                 MempoolTransaction? fullBlobTx = tx.CarriesBlobs ? tx with { NetworkWrapper = state.NetworkWrapper } : null;
@@ -2487,6 +2493,7 @@ namespace Nethermind.TxPool
             UInt256 cumulativeCost = 0;
             IReleaseSpec headSpec = _specProvider.GetCurrentHeadSpec();
             bool isEip1559 = headSpec.IsEip1559Enabled;
+            UInt256 feePerBlobGas = _headInfo.CurrentFeePerBlobGas;
             bool evictNextTxs = false;
             int invalidatedByFork = 0;
 
@@ -2523,7 +2530,7 @@ namespace Nethermind.TxPool
                         {
                             // Only what is retained stays a liability for the sender's other transactions.
                             cumulativeCost = keyedCumulativeCost;
-                            UInt256 keyedBottleneck = tx.Transaction.CalculateEffectiveGasPrice(isEip1559, _headInfo.CurrentBaseFee);
+                            UInt256 keyedBottleneck = tx.CalculateEffectiveGasPrice(isEip1559, _headInfo.CurrentBaseFee, feePerBlobGas, headSpec);
                             if (tx.GasBottleneck != keyedBottleneck)
                             {
                                 updateTx(transactions, tx, keyedBottleneck, lastElement);
@@ -2567,15 +2574,15 @@ namespace Nethermind.TxPool
                     }
 
                     // it is not affecting non-blob txs - for them MaxFeePerBlobGas is null, so check is skipped
-                    if (tx.Transaction.IsBelowBlobBaseFee(_headInfo.CurrentFeePerBlobGas))
+                    if (tx.Transaction.IsBelowBlobBaseFee(feePerBlobGas))
                     {
                         gasBottleneck = UInt256.Zero;
                     }
                     else if (tx.Nonce == currentNonce + (ulong)i)
                     {
                         UInt256 effectiveGasPrice =
-                            tx.Transaction.CalculateEffectiveGasPrice(isEip1559,
-                                _headInfo.CurrentBaseFee);
+                            tx.CalculateEffectiveGasPrice(isEip1559,
+                                _headInfo.CurrentBaseFee, feePerBlobGas, headSpec);
 
                         // Short-circuits for a frame tx, so its payer-funded cost is left out of the running
                         // total the sender's other transactions are measured against.

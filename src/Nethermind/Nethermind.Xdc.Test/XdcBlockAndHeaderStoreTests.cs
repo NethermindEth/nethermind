@@ -1,12 +1,16 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Autofac;
+using Autofac.Builder;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Db;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Xdc.RLP;
 using NUnit.Framework;
 
@@ -36,6 +40,27 @@ internal class XdcBlockAndHeaderStoreTests
     [Test]
     public void XdcHeaderStore_ShouldInheritFromHeaderStore() =>
         Assert.That(_headerStore, Is.InstanceOf<HeaderStore>());
+
+    [Test]
+    public void Persistence_barrier_makes_blocks_durable()
+    {
+        TestMemDb headers = new(), numbers = new(), blocks = new();
+        StatePersistenceBarrier barrier = new();
+        using IContainer container = new ContainerBuilder()
+            .AddModule(new XdcModule())
+            .AddKeyedSingleton<IDb>(DbNames.Headers, headers)
+            .AddKeyedSingleton<IDb>(DbNames.BlockNumbers, numbers)
+            .AddKeyedSingleton<IDb>(DbNames.Blocks, blocks)
+            .AddSingleton<IHeaderDecoder>(new XdcHeaderDecoder())
+            .AddSingleton<IStatePersistenceBarrier>(barrier)
+            .Build(ContainerBuildOptions.IgnoreStartableComponents);
+        container.Resolve<IHeaderStore>();
+        container.Resolve<IBlockStore>();
+
+        barrier.FlushDeferred();
+
+        Assert.That(new[] { headers.FlushCount, numbers.FlushCount, blocks.FlushCount }, Is.All.EqualTo(1));
+    }
 
     [Test]
     public void XdcHeaderStore_InsertAndGetHeader_ShouldWorkCorrectly()

@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using Nethermind.Blockchain;
+using Nethermind.Core.Collections;
 using Nethermind.Stats;
 
 namespace Nethermind.Synchronization.Peers.AllocationStrategies
@@ -55,7 +56,7 @@ namespace Nethermind.Synchronization.Peers.AllocationStrategies
         public PeerInfo? Allocate(PeerInfo? currentPeer, IEnumerable<PeerInfo> peers, INodeStatsManager nodeStatsManager, IBlockTree blockTree)
         {
             long nullSpeed = _priority ? -1 : long.MaxValue;
-            List<PeerInfo> peersAsList = peers.ToList();
+            using ArrayPoolList<PeerInfo> peersAsList = new(0, peers);
             if (!_priority && _speedType == TransferSpeedType.Headers)
                 return AllocateSlowHeader(currentPeer, peersAsList, nodeStatsManager);
 
@@ -130,7 +131,7 @@ namespace Nethermind.Synchronization.Peers.AllocationStrategies
             return currentPeer ?? bestPeer.Info;
         }
 
-        private PeerInfo? AllocateSlowHeader(PeerInfo? currentPeer, List<PeerInfo> peers, INodeStatsManager stats)
+        private PeerInfo? AllocateSlowHeader(PeerInfo? currentPeer, ArrayPoolList<PeerInfo> peers, INodeStatsManager stats)
         {
             if (peers.Count == 0) return currentPeer;
             int allocation = Interlocked.Increment(ref _slowHeaderAllocations) & int.MaxValue;

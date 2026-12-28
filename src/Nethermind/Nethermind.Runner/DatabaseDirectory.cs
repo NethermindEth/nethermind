@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.IO;
-using System.Linq;
 using Nethermind.Logging;
 
 namespace Nethermind.Runner;
@@ -15,6 +14,7 @@ internal static class DatabaseDirectory
     /// <param name="dbDir">The <c>--db-dir</c> value.</param>
     /// <param name="configured">The configured <c>Init.BaseDbPath</c>, before <c>--data-dir</c> is applied.</param>
     /// <param name="resolved">The database path after <c>--data-dir</c> is applied.</param>
+    /// <param name="dataDirPassed">Whether <c>--data-dir</c> was passed.</param>
     /// <param name="logger">Receives a warning when an existing database is kept at the previous location.</param>
     /// <remarks>
     /// <c>--db-dir</c> is the parent directory of the configured path (bundled configs use <c>nethermind_db/&lt;network&gt;</c>),
@@ -23,12 +23,16 @@ internal static class DatabaseDirectory
     /// Earlier versions applied <c>--db-dir</c> to <paramref name="resolved"/>, so a node run with both options kept its database
     /// under the data directory. If that previous location holds a database and the <c>--db-dir</c> location does not,
     /// the previous location is kept and a warning is logged, so the node does not start over with an empty database.
+    /// Without <c>--data-dir</c>, earlier versions already used the <c>--db-dir</c> location, so no previous location is kept.
     /// </remarks>
-    public static string Resolve(string? dbDir, string? configured, string resolved, ILogger logger)
+    public static string Resolve(string? dbDir, string configured, string resolved, bool dataDirPassed, ILogger logger)
     {
         if (string.IsNullOrWhiteSpace(dbDir)) return resolved;
 
-        string path = configured!.GetApplicationResourcePath(dbDir);
+        string path = configured.GetApplicationResourcePath(dbDir);
+
+        if (!dataDirPassed) return path;
+
         string previous = resolved.GetApplicationResourcePath(dbDir);
 
         if (path == previous || !HasEntries(previous) || HasEntries(path)) return path;
@@ -38,5 +42,12 @@ internal static class DatabaseDirectory
         return previous;
     }
 
-    private static bool HasEntries(string path) => Directory.Exists(path) && Directory.EnumerateFileSystemEntries(path).Any();
+    internal static bool HasEntries(string path)
+    {
+        if (!Directory.Exists(path)) return false;
+
+        foreach (string _ in Directory.EnumerateFileSystemEntries(path)) return true;
+
+        return false;
+    }
 }
