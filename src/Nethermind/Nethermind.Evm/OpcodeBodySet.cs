@@ -107,16 +107,19 @@ public sealed class OpcodeBody
 public sealed class OpcodeBodySet
 {
     private static int s_ids;
+    private readonly OpcodeBody[] _bodies;
 
     internal OpcodeBodySet(OpcodeBody[] bodies, bool usesCallDestinations)
     {
-        Bodies = bodies;
+        _bodies = bodies;
         UsesCallDestinations = usesCallDestinations;
         Id = Interlocked.Increment(ref s_ids);
     }
 
     /// <summary>256 entries, indexed by opcode.</summary>
-    public IReadOnlyList<OpcodeBody> Bodies { get; }
+    public IReadOnlyList<OpcodeBody> Bodies => _bodies;
+
+    internal OpcodeBody this[Instruction instruction] => _bodies[(byte)instruction];
 
     /// <summary>
     /// Whether the table follows EIP-7979 call destinations (subroutines), which change how PUSH and the jumps run;

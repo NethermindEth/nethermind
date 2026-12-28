@@ -1,0 +1,177 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Runtime.CompilerServices;
+using Nethermind.Evm.CodeAnalysis;
+using Nethermind.Evm.GasPolicy;
+using Nethermind.Specs.Forks;
+using NUnit.Framework;
+
+namespace Nethermind.Evm.Test;
+
+[TestFixture]
+[Parallelizable(ParallelScope.All)]
+public class BasicBlockProgramTests
+{
+    private static readonly OpcodeBodySet _bodies = VirtualMachine<EthereumGasPolicy>.GetOpcodeBodySet(Osaka.Instance);
+    private static readonly nint _finish = VirtualMachine<EthereumGasPolicy>.FinishRunHandler;
+    private static readonly nint _finishPlain = VirtualMachine<EthereumGasPolicy>.FinishPlainHandler;
+
+    private static BasicBlockProgram Build(byte[] code, int start = 0) =>
+        BasicBlockProgram.Build(new CodeInfo(code), _bodies, start, _finish, _finishPlain);
+
+    [Test]
+    public void Resume_and_gas_split_produce_independent_terminated_streams()
+    {
+        byte[] code = [0x00, 0x60, 0x5b, 0x61, 0x56, 0x5b, 0x01, 0x5a, 0x58, 0x5f, 0x7f];
+        BasicBlockProgram program = Build(code, 1);
+        ushort[] index = new ushort[code.Length + CodeInfo.ExecutionPadding];
+        index[1] = 1;
+        index[8] = 2;
+        static nint Handler(Instruction op) => _bodies.Bodies[(byte)op].Prepaid;
+        nint[] expected =
+        [
+            Handler(Instruction.PUSH1), Handler(Instruction.PUSH2), Handler(Instruction.ADD), Handler(Instruction.GAS), _finish,
+            Handler(Instruction.PC), Handler(Instruction.PUSH0), Handler(Instruction.PUSH32), _finishPlain
+        ];
+        Assert.That(FixedRun.TryBuild(code, 8, _bodies, stackalloc nint[FixedRun.MaxCount], out _, out FixedRun suffix), Is.True);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Unsafe.SizeOf<BasicBlockProgram.Entry>(), Is.EqualTo(16));
+            Assert.That(_finishPlain, Is.Not.EqualTo(_finish));
+            Assert.That(program.BodySetId, Is.EqualTo(_bodies.Id));
+            Assert.That(program.Index, Is.EqualTo(index));
+            Assert.That(program.Handlers, Is.EqualTo(expected));
+            Assert.That(program.Handlers, Has.None.EqualTo((nint)0));
+            Assert.That(program.Entries[0], Is.EqualTo(default(BasicBlockProgram.Entry)));
+            Assert.That(program.Entries[1].Offset, Is.Zero);
+            Assert.That(program.Entries[2].Offset, Is.EqualTo(5));
+            Assert.That(program.Entries[2].Count, Is.EqualTo(suffix.Count));
+            Assert.That(suffix.End, Is.EqualTo(code.Length + 32));
+        }
+    }
+
+    [Test]
+    public void Admission_on_resume_also_covers_future_frame_entries([Values] bool shortTail)
+    {
+        byte[] tail = shortTail ? [0x50, 0x00] : [0x50, 0x58, 0x58, 0x01, 0x00];
+        BasicBlockProgram program = Build([0x5f, 0x5f, 0x5f, 0x5f, 0x60, 0x80, 0x5a, (byte)Instruction.STATICCALL, .. tail], 8);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(program.Index[0], Is.Not.Zero);
+            Assert.That(program.Index[8], Is.EqualTo(shortTail ? 0 : 1));
+        }
+    }
+
+    [Test]
+    public void Constant_jump_follows_the_taken_edge_once_and_only_jumpi_falls_through(
+        [Range(1, 4)] int width, [Values(Instruction.JUMP, Instruction.JUMPI)] Instruction jump)
+    {
+        byte[] code = new byte[17];
+        code[0] = (byte)((int)Instruction.PUSH0 + width);
+        code[width] = 10;
+        code[width + 1] = (byte)jump;
+        code.AsSpan(width + 2, 3).Fill((byte)Instruction.PC);
+        // JUMPDEST, PUSH0, PUSH0, ADD, PUSH1 10, JUMP back to the same marker.
+        new byte[] { 0x5b, 0x5f, 0x5f, 0x01, 0x60, 10, 0x56 }.CopyTo(code, 10);
+        BasicBlockProgram program = Build(code);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(program.Index[width + 2] != 0, Is.EqualTo(jump == Instruction.JUMPI));
+            Assert.That(program.Index[10], Is.Zero);
+            Assert.That(program.Index[11], Is.Not.Zero);
+            Assert.That(program.Entries, Has.Length.EqualTo(jump == Instruction.JUMPI ? 3 : 2));
+        }
+    }
+
+    [Test]
+    public void An_invalid_constant_target_in_push_data_leaves_the_conditional_fallthrough()
+    {
+        BasicBlockProgram program = Build([0x61, 0, 9, 0x57, 0x58, 0x58, 1, 0, 0x60, 0x5b, 0x58, 0x58, 1]);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(program.Index[4], Is.Not.Zero);
+            Assert.That(program.Index[10], Is.Zero);
+        }
+    }
+
+    [Test]
+    public void A_computed_jump_includes_only_legal_markers()
+    {
+        BasicBlockProgram program = Build([0x56, 0x60, 0x5b, 0x58, 0x58, 1, 0, 0x5b, 0x5b, 0x58, 0x58, 1]);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(program.Index[3], Is.Zero);
+            Assert.That(program.Index[9], Is.Not.Zero);
+        }
+    }
+
+    [Test]
+    public void Memory_setup_can_resume_after_each_guard([Values] bool nonpayable)
+    {
+        byte[] guard = nonpayable ? [0x34, 0x80, 0x15, 0x61, 0, 13, 0x57, 0, 0x5b, 0x50] : [];
+        BasicBlockProgram program = Build([0x60, 0x80, 0x60, 0x40, 0x52, .. guard, 0x60, 4, 0x36, 0x10, 0x61, 0, 0, 0x57, 0x58, 0x58, 1]);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(program.Index[5], Is.Not.Zero);
+            if (nonpayable) Assert.That(program.Index[15], Is.Not.Zero);
+            Assert.That(program.Index[13 + guard.Length], Is.Not.Zero);
+        }
+    }
+
+    [TestCase(Instruction.MUL, Instruction.ADD, false)]
+    [TestCase(Instruction.EXTCODESIZE, Instruction.ISZERO, false)]
+    [TestCase(Instruction.EXTCODESIZE, Instruction.GT, true)]
+    [TestCase(Instruction.EXTCODESIZE, Instruction.EQ, true)]
+    public void Plain_pairs_resume_at_each_possible_successor(Instruction first, Instruction second, bool conditional)
+    {
+        BasicBlockProgram program = Build([(byte)first, (byte)second, 0x58, 0x58, 1]);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(program.Index[1] != 0, Is.EqualTo(conditional));
+            Assert.That(program.Index[2], Is.Not.Zero);
+        }
+    }
+
+    [Test]
+    public void Extended_stack_operations_skip_the_immediate([Values(Instruction.DUPN, Instruction.SWAPN, Instruction.EXCHANGE)] Instruction op)
+    {
+        OpcodeBodySet bodies = VirtualMachine<EthereumGasPolicy>.GetOpcodeBodySet(new Osaka { IsEip8024Enabled = true });
+        CodeInfo code = new(new byte[] { (byte)op, 1, 0x58, 0x58, 1 });
+        BasicBlockProgram program = BasicBlockProgram.Build(code, bodies, 0, _finish, _finishPlain);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(program.Index[1], Is.Zero);
+            Assert.That(program.Index[2], Is.Not.Zero);
+        }
+    }
+
+    [TestCase(3, 512)]
+    [TestCase(31, 128)]
+    public void Bounds_headers_and_handler_slots(int width, int runs)
+    {
+        byte[] code = new byte[BasicBlockProgram.MaxCodeLength];
+        Array.Fill(code, (byte)Instruction.PC);
+        for (int i = width - 1; i < code.Length; i += width) code[i] = (byte)Instruction.GAS;
+        BasicBlockProgram program = Build(code);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(program.Entries, Has.Length.EqualTo(runs + 1));
+            Assert.That(program.Handlers, Has.Length.EqualTo((width + 1) * runs));
+        }
+    }
+
+    [Test]
+    public void No_dense_index_for_short_runs_or_oversized_code([Values] bool oversized)
+    {
+        byte[] code = new byte[BasicBlockProgram.MaxCodeLength + (oversized ? 1 : 0)];
+        code.AsSpan(0, oversized ? 3 : 2).Fill((byte)Instruction.PC);
+        BasicBlockProgram program = Build(code);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(program.Index, Is.Empty);
+            Assert.That(program.Handlers, Is.Empty);
+        }
+    }
+}
