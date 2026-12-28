@@ -5,6 +5,7 @@ using System;
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.GasPolicy;
@@ -19,6 +20,8 @@ public static class Eip8141DefaultCode
 {
     /// <summary>The bytes <c>0x19 0x00</c> that open the preimage of a call message.</summary>
     private const int CallMessagePrefixLength = 2;
+
+    private const int MaxStackCallMessagePreimageLength = 256;
 
     /// <summary><c>row_slot(account, key_id(key))</c>: the storage slot of <see cref="Eip8141Constants.KeystoreAddress"/> holding the
     /// row of <paramref name="account"/> for <paramref name="key"/>.</summary>
@@ -39,12 +42,27 @@ public static class Eip8141DefaultCode
     }
 
     /// <summary><c>call_msg_40(account, data)</c>: <c>shake256(0x19 0x00 || account || data, 40)</c>.</summary>
+    [SkipLocalsInit]
     public static void ComputeCallMessage(Address account, ReadOnlySpan<byte> data, Span<byte> msg40)
     {
-        byte[] preimage = new byte[CallMessagePrefixLength + Address.Size + data.Length];
+        int length = CallMessagePrefixLength + Address.Size + data.Length;
+        if (length <= MaxStackCallMessagePreimageLength)
+        {
+            Span<byte> buffer = stackalloc byte[MaxStackCallMessagePreimageLength];
+            HashCallMessage(account, data, buffer[..length], msg40);
+            return;
+        }
+
+        using ArrayPoolSpan<byte> pooled = new(length);
+        HashCallMessage(account, data, pooled, msg40);
+    }
+
+    private static void HashCallMessage(Address account, ReadOnlySpan<byte> data, Span<byte> preimage, Span<byte> msg40)
+    {
         preimage[0] = 0x19;
-        account.Bytes.CopyTo(preimage.AsSpan(CallMessagePrefixLength));
-        data.CopyTo(preimage.AsSpan(CallMessagePrefixLength + Address.Size));
+        preimage[1] = 0x00;
+        account.Bytes.CopyTo(preimage[CallMessagePrefixLength..]);
+        data.CopyTo(preimage[(CallMessagePrefixLength + Address.Size)..]);
         KeccakHash.ComputeShake256(preimage, msg40[..FrameTxSigHash.WideLength]);
     }
 

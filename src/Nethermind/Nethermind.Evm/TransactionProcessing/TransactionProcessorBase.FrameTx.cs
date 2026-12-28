@@ -902,6 +902,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         }
 
         if (spec.IsEip7851Enabled && spec.IsEip8141Enabled
+            && (IsDefaultCodeCall(frame.Data.Span) || (!frame.Data.IsEmpty && frame.Data.Span[0] == Eip8141Constants.SetDelegateSelector))
             && _codeInfoRepository.GetPrecompile(resolvedTarget, spec) is null
             && RunsDefaultCode(resolvedTarget, spec, out bool targetUsesKeystore))
         {
