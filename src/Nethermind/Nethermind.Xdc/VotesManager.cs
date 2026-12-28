@@ -299,16 +299,7 @@ internal class VotesManager : IVotesManager, IDisposable
         if (!_qcBuildStartedByRound.TryAdd(round, 0))
             return Task.CompletedTask;
 
-        try
-        {
-            OnVotePoolThresholdReached(validSignatures, sampleVote);
-        }
-        catch
-        {
-            // Lets the next vote of the round try again
-            _qcBuildStartedByRound.TryRemove(round, out _);
-            throw;
-        }
+        OnVotePoolThresholdReached(validSignatures, sampleVote);
         return Task.CompletedTask;
     }
 

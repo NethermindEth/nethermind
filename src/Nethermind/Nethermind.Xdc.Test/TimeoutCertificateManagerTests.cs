@@ -297,6 +297,21 @@ public class TimeoutCertificateManagerTests
         }
     }
 
+    // Rounds that end with a QC build no TC, so timeouts below the quorum must not wait for one to be dropped.
+    [TestCase(11UL, 1)]
+    [TestCase(12UL, 0)]
+    public async Task HandleTimeoutVote_RoundAdvancesWithoutTc_DropsTimeoutsPastRetention(ulong newRound, int expectedCount)
+    {
+        Address[] masternodes = [TestItem.AddressA, TestItem.AddressB, TestItem.AddressC];
+        XdcConsensusContext context = new() { CurrentRound = 1 };
+        TimeoutCertificateManager manager = BuildPoolingManager(context, masternodes, masternodes);
+        await manager.HandleTimeoutVote(XdcTestHelper.BuildSignedTimeout(TestItem.PrivateKeyA, 1, 0));
+
+        context.SetNewRound(newRound);
+
+        Assert.That(manager.GetReceivedTimeouts(), Has.Count.EqualTo(expectedCount));
+    }
+
     // As in XDPoSChain, a TC formed from the local pool is announced with a SyncInfo, so peers that missed timeouts advance too.
     [Test]
     public async Task HandleTimeoutVote_ThresholdReached_BroadcastsSyncInfoWithNewTc()

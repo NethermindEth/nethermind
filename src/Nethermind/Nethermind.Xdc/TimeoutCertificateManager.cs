@@ -63,6 +63,8 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
         this._signer = signer;
         _logger = logManager.GetClassLogger<TimeoutCertificateManager>();
         _timeoutTimer.TimeoutElapsed += (s, e) => OnCountdownTimer();
+        // Every round advance cleans the pool, as a QC can keep advancing the round without a timeout certificate
+        _consensusContext.NewRoundSetEvent += (s, e) => CleanupTimeouts(e.NewRound - 1);
     }
 
     public Task HandleTimeoutVote(Timeout timeout)
@@ -165,8 +167,6 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
             _logger.Info($"Timeout certificate for round {timeoutCertificate.Round} received. Advancing round to {timeoutCertificate.Round + 1}.");
             _consensusContext.SetNewRound(timeoutCertificate.Round + 1);
         }
-
-        CleanupTimeouts(timeoutCertificate.Round);
     }
 
     private void CleanupTimeouts(ulong round)

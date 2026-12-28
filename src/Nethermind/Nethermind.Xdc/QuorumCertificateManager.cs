@@ -27,9 +27,6 @@ internal class QuorumCertificateManager : IQuorumCertificateManager, IDisposable
     private readonly ILogger _logger;
     private readonly ISpecProvider _specProvider;
     private readonly object _commitLock = new();
-    private readonly object _publishLock = new();
-    // The latest committed block whose fork choice is not written yet; guarded by _commitLock
-    private PendingCommit? _pendingCommit;
     private static readonly VoteDecoder _voteDecoder = new();
 
     public QuorumCertificateManager(
@@ -69,7 +66,7 @@ internal class QuorumCertificateManager : IQuorumCertificateManager, IDisposable
         IXdcReleaseSpec spec = _specProvider.GetXdcSpec(proposedBlockHeader, _context.CurrentRound);
 
         QuorumCertificate? parentQc = null;
-        PendingCommit? commit = null;
+        XdcBlockHeader? grandParent = null;
 
         //Can only look for a QC in proposed block after the switch block
         if (proposedBlockHeader.Number > spec.SwitchBlock)
@@ -77,10 +74,10 @@ internal class QuorumCertificateManager : IQuorumCertificateManager, IDisposable
             parentQc = proposedBlockHeader.ExtraConsensusData?.QuorumCert
                 ?? throw new BlockchainException("QC is targeting a block without required consensus data.");
 
-            if (FindCommitTarget(proposedBlockHeader, proposedBlockHeader.ExtraConsensusData.BlockRound) is var (parent, grandParent))
-                commit = new PendingCommit(grandParent, parent, proposedBlockHeader, qc);
+            grandParent = FindCommitTarget(proposedBlockHeader, proposedBlockHeader.ExtraConsensusData.BlockRound);
         }
 
+        bool committed = false;
         lock (_commitLock)
         {
             if (qc.ProposedBlockInfo.Round > _context.HighestQC.ProposedBlockInfo.Round)
@@ -89,45 +86,23 @@ internal class QuorumCertificateManager : IQuorumCertificateManager, IDisposable
             if (parentQc is not null && (_context.LockQC is null || parentQc.ProposedBlockInfo.Round > _context.LockQC.ProposedBlockInfo.Round))
                 _context.LockQC = parentQc;
 
-            if (commit is not null && TryCommitBlock(commit.Block))
-                _pendingCommit = commit;
+            if (grandParent is not null)
+                committed = TryCommitBlock(grandParent);
         }
 
-        PublishPendingCommit();
+        if (committed)
+        {
+            XdcBlockHeader parent = (XdcBlockHeader)_blockTree.FindHeader(proposedBlockHeader.ParentHash!)!;
+            _ = _forensicsProcessor.ForensicsMonitoring([parent, proposedBlockHeader], qc);
+
+            _blockTree.ForkChoiceUpdated(grandParent!.Hash, grandParent.Hash);
+        }
 
         if (qc.ProposedBlockInfo.Round >= _context.CurrentRound)
             _context.SetNewRound(qc.ProposedBlockInfo.Round + 1);
     }
 
-    /// <summary>Writes the fork choice of the latest committed block, unless that is already done.</summary>
-    /// <remarks>
-    /// The commit stays pending if this throws, so the next certificate tries again, even one that commits nothing itself.
-    /// </remarks>
-    private void PublishPendingCommit()
-    {
-        lock (_publishLock)
-        {
-            PendingCommit? pending;
-            lock (_commitLock)
-            {
-                pending = _pendingCommit;
-            }
-
-            if (pending is null) return;
-
-            _ = _forensicsProcessor.ForensicsMonitoring([pending.Parent, pending.Proposed], pending.Certificate);
-            _blockTree.ForkChoiceUpdated(pending.Block.Hash, pending.Block.Hash);
-
-            lock (_commitLock)
-            {
-                // A newer block can be committed during the write
-                if (ReferenceEquals(_pendingCommit, pending))
-                    _pendingCommit = null;
-            }
-        }
-    }
-
-    private (XdcBlockHeader Parent, XdcBlockHeader GrandParent)? FindCommitTarget(XdcBlockHeader proposedBlockHeader, ulong proposedRound)
+    private XdcBlockHeader? FindCommitTarget(XdcBlockHeader proposedBlockHeader, ulong proposedRound)
     {
         IXdcReleaseSpec spec = _specProvider.GetXdcSpec(proposedBlockHeader);
 
@@ -175,7 +150,7 @@ internal class QuorumCertificateManager : IQuorumCertificateManager, IDisposable
             return null;
         }
 
-        return (parentHeader, grandParentHeader);
+        return grandParentHeader;
     }
 
     private bool TryCommitBlock(XdcBlockHeader grandParentHeader)
@@ -327,6 +302,4 @@ internal class QuorumCertificateManager : IQuorumCertificateManager, IDisposable
     }
 
     public void Dispose() => _blockTree.OnUpdateMainChain -= OnUpdateMainChain;
-
-    private sealed record PendingCommit(XdcBlockHeader Block, XdcBlockHeader Parent, XdcBlockHeader Proposed, QuorumCertificate Certificate);
 }

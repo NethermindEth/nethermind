@@ -180,7 +180,7 @@ pools are pruned to a short window of recent rounds.
 1. raises `HighestQC` if the QC's round is higher;
 2. raises `LockQC` to the proposed block's *parent* QC;
 3. applies the 3-chain rule and, on success, updates `HighestCommitBlock` and calls
-   `IBlockTree.ForkChoiceUpdated`; if that call fails, the next certificate repeats it;
+   `IBlockTree.ForkChoiceUpdated`;
 4. advances the round to `qc.Round + 1`.
 
 It is also invoked for every processed header as the main chain advances, which is how a syncing node rebuilds
