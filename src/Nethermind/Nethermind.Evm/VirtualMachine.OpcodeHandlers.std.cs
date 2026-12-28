@@ -33,6 +33,15 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             || (!TOpcode.HasCheckedBody && !TOpcode.ReportsOwnUnderflow && (TOpcode.StackInputs > 0 || (TContinuable.IsActive && TOpcode.TraceStackInputs is not null)))
             || (TOpcode.HasCheckedBody && !CarriesExecutionGas<TTracingInst>() && TOpcode.StackInputs > 0));
 
+    // A short GAS, a fallthrough marker or a fused MUL ADD can end a run without entering a prepaid handler.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool NeedsContinuation<TOpcode, TCancelable>()
+        where TOpcode : struct, IOpcodeBody
+        where TCancelable : struct, IFlag =>
+        TOpcode.MayJump || (typeof(TCancelable) == typeof(BlockFlag) && (!TOpcode.HasCheckedBody ||
+            typeof(TOpcode) == typeof(GasOpcode<OffFlag>) || typeof(TOpcode) == typeof(JumpDestOpcode) ||
+            typeof(TOpcode) == typeof(Math2Opcode<EvmInstructions.OpMul, OffFlag>)));
+
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
         OpcodeHandler<TOpcode, TTracingInst, TCancelable>()
         where TOpcode : struct, IOpcodeBody
@@ -46,7 +55,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 ? TOpcode.MayJump
                     ? AsTableEntry(&RawCalliHelper.ExecuteOpcode<TOpcode, OffFlag, TCancelable, OnFlag>)
                     : AsTableEntry(&RawCalliHelper.ExecuteOpcode<TOpcode, OffFlag, OffFlag, OnFlag>)
-                : TOpcode.MayJump
+                : NeedsContinuation<TOpcode, TCancelable>()
                     ? AsTableEntry(&RawCalliHelper.ExecuteOpcode<TOpcode, TTracingInst, TCancelable, OnFlag>)
                     : AsTableEntry(&RawCalliHelper.ExecuteOpcode<TOpcode, TTracingInst, OffFlag, OnFlag>);
         if (TOpcode.HasUntracedFastPath && CarriesExecutionGas<TTracingInst>()
@@ -101,7 +110,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where TOpcode : struct, IOpcodeBody
         where TTracingInst : struct, IFlag
         where TCancelable : struct, IFlag =>
-        TOpcode.MayJump
+        TOpcode.MayJump || typeof(TCancelable) == typeof(BlockFlag)
             ? AsTableEntry(&RawCalliHelper.ExecuteOpcode<TOpcode, TTracingInst, TCancelable, OnFlag>)
             : AsTableEntry(&RawCalliHelper.ExecuteOpcode<TOpcode, TTracingInst, OffFlag, OnFlag>);
 
@@ -153,7 +162,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where TTracingInst : struct, IFlag
         where TCancelable : struct, IFlag
     {
-        lookup[(int)Instruction.MUL] = NarrowArithmeticHandler<EvmInstructions.OpMul>();
+        if (typeof(TCancelable) != typeof(BlockFlag))
+            lookup[(int)Instruction.MUL] = NarrowArithmeticHandler<EvmInstructions.OpMul>();
         RecordBody<Math2Opcode<EvmInstructions.OpMul, OffFlag>>((nint)lookup[(int)Instruction.MUL], OpcodeFlow.Continues);
         lookup[(int)Instruction.DIV] = NarrowArithmeticHandler<EvmInstructions.OpDiv>();
         RecordBody<Math2Opcode<EvmInstructions.OpDiv, OffFlag>>((nint)lookup[(int)Instruction.DIV], OpcodeFlow.Continues);

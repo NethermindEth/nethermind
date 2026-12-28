@@ -49,11 +49,11 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
     }
 
     /// <summary>Results and receipts without instruction tracing; optionally cancelable, counting the machine's polls.</summary>
-    private sealed class UntracedTracer(bool cancelable = false, int cancelAtPoll = int.MaxValue) : TestAllTracerWithOutput, ITxTracer
+    private sealed class UntracedTracer(bool cancelable = false, int cancelAtPoll = int.MaxValue, bool traceActions = false) : TestAllTracerWithOutput, ITxTracer
     {
         public int PollCount { get; private set; }
 
-        public override bool IsTracingActions => false;
+        public override bool IsTracingActions => traceActions;
         public override bool IsTracingInstructions => false;
         public override bool IsTracingStack => false;
         public override bool IsTracingMemory => false;
@@ -241,6 +241,74 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
         Outcome stepped = Run(code);
 
         Assert.That(stepped, Is.EqualTo(interpreted), "a runner that ran opcodes and handed back must leave the interpreter's state");
+    }
+
+    private sealed class BlockRunnerProbe : FrameCodeRunner<EthereumGasPolicy>
+    {
+        private readonly BasicBlockRunner _runner = new(0);
+        public EvmExceptionType Result { get; private set; }
+
+        protected internal override EvmExceptionType Run(VirtualMachine<EthereumGasPolicy> vm, CodeInfo codeInfo, OpcodeBodySet bodies,
+            scoped ref EvmStack stack, scoped ref EthereumGasPolicy gas, ref nint programCounter, ref int opCodesSincePoll, FrameRunFlags flags) =>
+            Result = _runner.Run(vm, codeInfo, bodies, ref stack, ref gas, ref programCounter, ref opCodesSincePoll, flags);
+    }
+
+    [Test]
+    public void Basic_blocks_finish_eligible_frames_and_decline_action_tracing([Values] bool traceActions)
+    {
+        byte[] code = Bytes.FromHexString("600260030100"); // PUSH1 2 PUSH1 3 ADD STOP
+        BlockRunnerProbe probe = new();
+        _runner.Inner = probe;
+        Outcome interpreted = Run(code, new UntracedTracer(traceActions: traceActions), 9, null, bare: true);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Run(code, new UntracedTracer(traceActions: traceActions), 9, null, bare: false), Is.EqualTo(interpreted));
+            Assert.That(probe.Result, Is.EqualTo(traceActions ? FrameCodeRunner<EthereumGasPolicy>.Declined : EvmExceptionType.Stop));
+        }
+    }
+
+    [TestCase("5a6007600201015f5260205ff3", 27UL)] // GAS first, then return GAS + 9.
+    [TestCase("600760025a01015f5260205ff3", 7UL)] // Out of gas at GAS.
+    [TestCase("600760025a01015f5260205ff3", 8UL)] // Out of gas at the following ADD.
+    [TestCase("600760025a01015f5260205ff3", 27UL)] // GAS after two pushes, then return GAS + 9.
+    [TestCase("600160020188", 12UL)] // DUP9 underflows after the addition.
+    [TestCase("60016002017f5b50", 12UL)] // Truncated PUSH32, with a marker in its data.
+    [TestCase("615b50610102015f5260205ff3", 22UL)] // Two standalone PUSH2s, ADD and return.
+    [TestCase("60026003015f525f516004015f5260205ff3", 38UL)] // Resume arithmetic after MSTORE and MLOAD.
+    [TestCase("6001600201610009565b5b", 20UL)] // Cannot pay for the landed marker.
+    [TestCase("6001600201610009565b5b", 21UL)] // Cannot pay for the following marker.
+    [TestCase("6001600201610009565b5b", 22UL)]
+    [TestCase("5f805061ffff5700", 20UL)] // Untaken JUMPI ignores its invalid target.
+    public void Basic_blocks_match_the_interpreter_across_exits(string program, ulong gas)
+    {
+        byte[] code = Bytes.FromHexString(program);
+        Outcome interpreted = Run(code, gas: gas, bare: true);
+        _runner.Inner = new BasicBlockRunner(0);
+
+        Assert.That(Run(code, gas: gas), Is.EqualTo(interpreted));
+    }
+
+    [Test]
+    public void Basic_blocks_preserve_peak_depth_and_poll_at_the_landed_marker([Values(1016, 1017, 1023, 1024)] int depth)
+    {
+        // DUP2 ADD SWAP1 POP needs a spare slot despite shrinking the stack. The marker is opcode depth + 7.
+        string pushes = string.Concat(Enumerable.Repeat("5f", depth));
+        byte[] code = Bytes.FromHexString(pushes + $"8101905061{depth + 8:x4}565b00");
+        Outcome interpreted = Run(code, cancelable: true, bare: true);
+        _runner.Inner = new BasicBlockRunner(0);
+
+        Assert.That(Run(code, cancelable: true), Is.EqualTo(interpreted));
+    }
+
+    [Test]
+    public void Basic_blocks_poll_on_repeated_backward_jumps()
+    {
+        byte[] code = Bytes.FromHexString("5b5f5f015061000056"); // JUMPDEST PUSH0 PUSH0 ADD POP PUSH2 0 JUMP
+        int interpreted = RunCancelled(code, 3, bare: true);
+        _runner.Inner = new BasicBlockRunner(0);
+
+        Assert.That(RunCancelled(code, 3), Is.EqualTo(interpreted));
     }
 
     [TestCase("6080604052", 0, 17UL, EvmExceptionType.OutOfGas, 3)]
