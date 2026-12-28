@@ -221,7 +221,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
     }
 
-    /// <summary>Runs Solidity's memory setup and an optional entry guard, or returns the original PC and zero opcodes.</summary>
+    /// <summary>Runs Solidity's memory setup and optional entry guards, or returns the original PC and zero opcodes.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static (nint Pc, nint OpCodeCount) RunMemorySetup<TCancelable>(
         nint pc, scoped ref EvmStack stack, scoped ref DispatchState state)
@@ -235,15 +235,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         ulong additionalGas;
         ulong next = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref code, pc + 5));
 
-        // PUSH1 4, CALLDATASIZE, LT, PUSH2 d, JUMPI. An untaken jump ignores d.
-        if ((next & 0xff00_00ff_ffff_ffff) == 0x5700_0061_1036_0460 && stack.InputDataLength >= 4)
-        {
-            successor = pc + 13;
-            count = 8;
-            additionalGas = 3 * GasCostOf.VeryLow + GasCostOf.Base + GasCostOf.JumpI;
-        }
         // CALLVALUE, DUP1, ISZERO, PUSH2 d, JUMPI to JUMPDEST, POP. The marker is the ninth opcode.
-        else if ((next & 0x00ff_0000_ffff_ffff) == 0x0057_0000_6115_8034
+        if ((next & 0x00ff_0000_ffff_ffff) == 0x0057_0000_6115_8034
             && (!TCancelable.IsActive || state.CancellationPollAt > 9) && stack.Head < EvmStack.MaxStackSize - 3
             && state.Vm.VmState.Env.Value.IsZero)
         {
@@ -256,6 +249,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 return (pc, 0);
 
             successor = destination + 2;
+            next = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref code, successor));
             count = 10;
             additionalGas = 2 * GasCostOf.Base + 3 * GasCostOf.VeryLow + GasCostOf.JumpI + GasCostOf.JumpDest;
         }
@@ -264,6 +258,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             successor = pc + 5;
             count = 3;
             additionalGas = 0;
+        }
+
+        // PUSH1 4, CALLDATASIZE, LT, PUSH2 d, JUMPI. An untaken jump ignores d.
+        if ((next & 0xff00_00ff_ffff_ffff) == 0x5700_0061_1036_0460 && stack.InputDataLength >= 4)
+        {
+            successor += 8;
+            count += 5;
+            additionalGas += 3 * GasCostOf.VeryLow + GasCostOf.Base + GasCostOf.JumpI;
         }
 
         ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref state.Gas).Value;
