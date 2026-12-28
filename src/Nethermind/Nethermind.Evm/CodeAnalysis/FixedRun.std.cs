@@ -90,6 +90,13 @@ internal readonly struct FixedRun(int start, int end, ulong cost, ushort count, 
                 emitted -= 4;
                 handlers[emitted++] = Host.MaskHandler(maskWidth, and: false);
             }
+            // PUSH0 or PUSH1 0, CALLDATALOAD, PUSH1 224, SHR.
+            else if (op == Instruction.SHR && ((suffix & uint.MaxValue) == 0x5f35_601c
+                || (suffix & uint.MaxValue) == 0x6035_601c && code[pc - 4] == 0) && code[pc - 1] == 224)
+            {
+                emitted -= 3;
+                handlers[emitted++] = Host.SelectorLoadHandler(code[pc - 4] == (byte)Instruction.PUSH0);
+            }
             else
             {
                 if (maskWidth != 0 && op == Instruction.AND)

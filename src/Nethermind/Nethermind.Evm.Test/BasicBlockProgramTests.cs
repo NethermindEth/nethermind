@@ -167,11 +167,32 @@ public class BasicBlockProgramTests
     }
 
     [Test]
-    public void Mask_requires_an_enabled_shift()
+    public void Selector_load_keeps_the_temporary_shift_slot([Values] bool push0)
+    {
+        byte[] zero = push0 ? [0x5f] : [0x60, 0];
+        BasicBlockProgram program = Build([.. zero, 0x35, 0x60, 224, 0x1c]);
+        BasicBlockProgram.Entry entry = program.Entries[1];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(program.Handlers, Is.EqualTo(new[] { VirtualMachine<EthereumGasPolicy>.SelectorLoadHandler(push0), _finishPlain }));
+            Assert.That(((int)entry.Count, entry.Cost), Is.EqualTo((4, push0 ? 11UL : 12UL)));
+            Assert.That(entry.CanEnter(1022, entry.Cost), Is.True);
+            Assert.That(entry.CanEnter(1023, entry.Cost), Is.False);
+        }
+    }
+
+    [TestCase(new byte[] { 0x60, 0x5f, 0x35, 0x60, 224, 0x1c })] // PUSH1 95.
+    [TestCase(new byte[] { 0x5f, 0x35, 0x60, 223, 0x1c })]
+    [TestCase(new byte[] { 0x58, 0x58, 0x63, 0x5f, 0x35, 0x60, 224, 0x1c })] // PUSH4 data.
+    public void Selector_load_requires_exact_instructions(byte[] code) =>
+        Assert.That(Build(code).Handlers, Has.Length.EqualTo(5));
+
+    [TestCase(new byte[] { 0x60, 1, 0x60, 1, 0x60, 160, 0x1b, 0x03 })]
+    [TestCase(new byte[] { 0x60, 0, 0x35, 0x60, 224, 0x1c })]
+    public void Fusion_requires_an_enabled_shift(byte[] code)
     {
         OpcodeBodySet byzantium = VirtualMachine<EthereumGasPolicy>.GetOpcodeBodySet(Byzantium.Instance);
-        CodeInfo code = new(new byte[] { 0x60, 1, 0x60, 1, 0x60, 160, 0x1b, 0x03 });
-        BasicBlockProgram program = BasicBlockProgram.Build(code, byzantium, 0);
+        BasicBlockProgram program = BasicBlockProgram.Build(new CodeInfo(code), byzantium, 0);
         Assert.That(((int)program.Entries[1].Count, program.Handlers.Length), Is.EqualTo((3, 4)));
     }
 
