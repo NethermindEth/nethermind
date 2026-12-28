@@ -46,6 +46,7 @@ public class BasicBlockProgramTests
             Assert.That(program.Handlers, Has.None.EqualTo((nint)0));
             Assert.That(program.Entries[0], Is.EqualTo(default(BasicBlockProgram.Entry)));
             Assert.That(program.Entries[1].Offset, Is.Zero);
+            Assert.That(program.Entries[1].HandlerCount, Is.EqualTo(5));
             Assert.That(program.Entries[2].Offset, Is.EqualTo(5));
             Assert.That(program.Entries[2].Count, Is.EqualTo(suffix.Count));
             Assert.That(suffix.End, Is.EqualTo(code.Length + 32));
@@ -120,6 +121,7 @@ public class BasicBlockProgramTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(entry.Count, Is.EqualTo(5 * included + 1));
+            Assert.That(entry.HandlerCount, Is.EqualTo(1));
             Assert.That(entry.Cost, Is.EqualTo((ulong)(22 * included + 1)));
             Assert.That(entry.CanEnter(0, entry.Cost), Is.False);
             Assert.That(entry.CanEnter(1, entry.Cost), Is.True);
@@ -161,6 +163,7 @@ public class BasicBlockProgramTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(program.Entries[1].Count, Is.EqualTo(FixedRun.MaxCount));
+            Assert.That(program.Entries[1].HandlerCount, Is.EqualTo(prefix.Length + 2));
             Assert.That(program.Handlers[prefix.Length], Is.EqualTo(VirtualMachine<EthereumGasPolicy>.MaskHandler(64, and: false)));
             Assert.That(program.Handlers[program.Entries[2].Offset], Is.EqualTo(_bodies[Instruction.AND].Prepaid));
         }
@@ -328,6 +331,7 @@ public class BasicBlockProgramTests
 
     [TestCase(3, 512)]
     [TestCase(31, 128)]
+    [TestCase(FixedRun.MaxCount, 31)]
     public void Bounds_headers_and_handler_slots(int width, int runs)
     {
         byte[] code = new byte[BasicBlockProgram.MaxCodeLength];
@@ -337,6 +341,7 @@ public class BasicBlockProgramTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(program.Entries, Has.Length.EqualTo(runs + 1));
+            Assert.That(program.Entries[1].HandlerCount, Is.EqualTo(width + 1));
             Assert.That(program.Handlers, Has.Length.EqualTo((width + 1) * runs));
         }
     }

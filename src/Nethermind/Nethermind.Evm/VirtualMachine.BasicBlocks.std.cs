@@ -38,16 +38,42 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     {
         public bool HasHooks => opcodeHooks;
         private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? _blocks;
+        private PrecodeStubResolver.ResolvedSlot? _blocksResolved;
 
-        public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] GetBlockHandlers(IReleaseSpec spec) =>
-            Volatile.Read(ref _blocks) ?? BuildBlockHandlers(spec);
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] GetBlockHandlers(
+            IReleaseSpec spec, BasicBlockProgram program)
+        {
+            delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? handlers = Volatile.Read(ref _blocks);
+            if (handlers is null) return PrepareBlockHandlers(spec, program);
+            if (PrecodeStubResolver.IsSupported)
+            {
+                // The table and each program retain one handler buffer for their entire lifetime.
+                int version = PrecodeStubResolver.VerifiedVersion;
+                if (!PrecodeStubResolver.ResolvedSlot.IsCurrent(Volatile.Read(ref _blocksResolved), version)
+                    || !PrecodeStubResolver.ResolvedSlot.IsCurrent(Volatile.Read(ref program.Resolved), version))
+                    return PrepareBlockHandlers(spec, program);
+            }
+            return handlers;
+        }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] BuildBlockHandlers(IReleaseSpec spec)
+        private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] PrepareBlockHandlers(
+            IReleaseSpec spec, BasicBlockProgram program)
         {
-            delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers =
-                GenerateOpcodeHandlers<OffFlag, BlockFlag>(spec);
-            Volatile.Write(ref _blocks, handlers);
+            delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? handlers = Volatile.Read(ref _blocks);
+            if (handlers is null)
+            {
+                EnsureOpcodeStubResolverInitialized();
+                handlers = GenerateOpcodeHandlers<OffFlag, BlockFlag>(spec);
+                handlers = Interlocked.CompareExchange(ref _blocks, handlers, null) ?? handlers;
+            }
+
+            if (PrecodeStubResolver.IsSupported)
+            {
+                PrecodeStubResolver.ResolveIfNeeded(ref _blocksResolved, handlers, tracksPendingStubs: true);
+                PrecodeStubResolver.ResolveIfNeeded(ref program.Resolved, program);
+            }
             return handlers;
         }
     }
@@ -99,9 +125,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         Debug.Assert(CanRunBasicBlocks && program.BodySetId == _frameCodeBodies?.Id);
         Debug.Assert(_cachedOpcodeTable is not null);
         bool cancelable = (flags & FrameRunFlags.Cancelable) != 0;
-        // All four buffers are immutable. The pointers stay within this invocation, including tail transfers.
+        // The resolver can replace only aligned handler addresses. All four buffers stay pinned across tail calls.
         fixed (delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>* handlers =
-            &_cachedOpcodeTable.GetBlockHandlers(Spec)[0])
+            &_cachedOpcodeTable.GetBlockHandlers(Spec, program)[0])
         fixed (ushort* index = &MemoryMarshal.GetArrayDataReference(program.Index))
         fixed (BasicBlockProgram.Entry* entries = &MemoryMarshal.GetArrayDataReference(program.Entries))
         fixed (nint* stream = &MemoryMarshal.GetArrayDataReference(program.Handlers))

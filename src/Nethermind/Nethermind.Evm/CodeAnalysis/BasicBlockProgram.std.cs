@@ -18,12 +18,13 @@ internal sealed class BasicBlockProgram
     private const int MaxHandlers = 4096;
     private const int MinRunLength = 3;
 
-    public readonly struct Entry(FixedRun run, int offset)
+    public readonly struct Entry(FixedRun run, int offset, int handlerCount)
     {
         public readonly ulong Cost = run.Cost;
         public readonly ushort Need = run.Need;
         public readonly ushort Limit = checked((ushort)(EvmStack.MaxStackSize - 1 - run.Peak - run.Need));
-        public readonly ushort Count = run.Count;
+        public readonly byte Count = checked((byte)run.Count);
+        public readonly byte HandlerCount = checked((byte)handlerCount);
         public readonly ushort Offset = checked((ushort)offset);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -34,6 +35,7 @@ internal sealed class BasicBlockProgram
     public ushort[] Index { get; }
     public Entry[] Entries { get; }
     public nint[] Handlers { get; }
+    internal PrecodeStubResolver.ResolvedSlot? Resolved;
 
     private BasicBlockProgram(int bodySetId, ushort[] index, Entry[] entries, nint[] handlers) =>
         (BodySetId, Index, Entries, Handlers) = (bodySetId, index, entries, handlers);
@@ -153,7 +155,7 @@ internal sealed class BasicBlockProgram
                         exits.Add((handlers.Count, run.End));
                         handlers.Add(0); // Bind the successor once every run has an ordinal.
                     }
-                    entries.Add(new Entry(run, startOffset));
+                    entries.Add(new Entry(run, startOffset, emitted + 1));
                 }
             }
 
