@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics.X86;
 using InlineIL;
 using Nethermind.Core;
 
@@ -493,7 +494,13 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     Unsafe.SkipInit(out TGasPolicy localGas);
                     bool failed;
                     bool fixedGas = TOpcode.FixedGasCost != ulong.MaxValue;
-                    if (fixedGas)
+                    if (X86Base.X64.IsSupported && fixedGas)
+                    {
+                        // Testing the stack first lets x64 reuse the head in the body. FailCheckedOpcode still charges gas first.
+                        if (!CheckedStackFits<TOpcode>(in stack)) goto CheckFailed;
+                        failed = gas < TOpcode.FixedGasCost;
+                    }
+                    else if (fixedGas)
                     {
                         long stackBounds = 0;
                         if (TOpcode.StackInputs > 0)
@@ -508,7 +515,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         failed = !TOpcode.TryConsumeGas(ref localGas) || !CheckedStackFits<TOpcode>(in stack);
                     }
 
-                    if (failed)
+                    if (!failed) goto ChecksPassed;
+
+                CheckFailed:
                     {
                         // A failed check leaves through a tail call. Reporting it here would put a call into the
                         // handler, and RyuJIT then saves callee-saved registers on every path, including the one
@@ -535,6 +544,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         throw IL.Unreachable();
                     }
 
+                ChecksPassed:
                     if (fixedGas)
                         LoadFixedGas(out localGas, gas - TOpcode.FixedGasCost);
 

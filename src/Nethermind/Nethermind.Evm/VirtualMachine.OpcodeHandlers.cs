@@ -1964,6 +1964,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<GasPolicy.BaseGasCost>(ref gas);
+        public static ulong FixedGasCost => GasPolicy.BaseGasCost.GasCost;
         public static ulong? TraceGasCost => GasPolicy.BaseGasCost.GasCost;
         public static int StackGrowth => 1;
 

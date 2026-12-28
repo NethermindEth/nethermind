@@ -542,6 +542,22 @@ public class HostMemoryFastPathTests
         }
     }
 
+    [Test]
+    public void Gas_pushes_the_execution_balance_after_its_own_charge([Values(2UL, 3UL, ulong.MaxValue)] ulong gas)
+    {
+        EthereumGasPolicy initial = SentinelPolicy(gas, outOfGas: false);
+        Outcome outcome = new Harness(StateGasSpec).Run([GAS, STOP], initial, Table.NoTrace, Setup.Fresh);
+        ulong remaining = gas - GasCostOf.Base;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(outcome.Exception, Is.EqualTo(EvmExceptionType.Stop));
+            Assert.That(outcome.Policy, Is.EqualTo(initial with { Value = remaining }));
+            Assert.That(outcome.Head, Is.EqualTo((nint)1));
+            Assert.That(new UInt256(Convert.FromHexString(outcome.Stack), isBigEndian: false), Is.EqualTo((UInt256)remaining));
+        }
+    }
+
     [TestCase(EvmStack.MaxStackSize - 2, EvmExceptionType.Stop, EvmStack.MaxStackSize - 1, 2)]
     [TestCase(EvmStack.MaxStackSize - 1, EvmExceptionType.StackOverflow, EvmStack.MaxStackSize - 1, 1)]
     public void Fixed_stack_growth_checks_the_strict_upper_boundary(int depth, EvmExceptionType exception, int head, int opCodeCount)
