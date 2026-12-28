@@ -421,6 +421,22 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
     }
 
     [Test]
+    public void Basic_blocks_keep_pc_and_gas_after_calldata_load([Values(0, 1, 2, 32, 33, 34)] int length)
+    {
+        // Load at offset one and return the gas, PC and word in three consecutive slots.
+        byte[] code = Bytes.FromHexString("600135585a5f5260205260405260605ff3");
+        byte[] input = Bytes.FromHexString("ff800102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20")[..length];
+        Outcome interpreted = Run(code, gas: 41, input: input, bare: true);
+        _runner.Inner = new BasicBlockRunner(0);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(interpreted.Exception, Is.EqualTo(EvmExceptionType.None));
+            Assert.That(Run(code, gas: 41, input: input), Is.EqualTo(interpreted));
+        }
+    }
+
+    [Test]
     public void Basic_blocks_load_a_right_padded_selector_before_a_chain([Values] bool push0, [Range(0, 5)] int length)
     {
         string load = push0 ? "5f3560e01c" : "60003560e01c";
