@@ -566,25 +566,22 @@ public class GethStyleTracerTests
     }
 
     [Test]
-    public void Execution_deadline_pause_requires_delivered_expiry([Values] bool deliver)
+    public void Execution_deadline_pause_does_not_hide_due_expiry([Values(0, 1)] int ticks, [Values] bool deliver)
     {
         DeadlineClock clock = new();
         using GethTraceDeadline deadline = new(clock: clock);
-        deadline.Start(TimeSpan.Zero);
-        if (deliver) clock.Advance(TimeSpan.Zero);
-        if (deliver) Assert.Throws<GethTraceDeadlineException>(deadline.Pause);
-        else
+        TimeSpan duration = TimeSpan.FromTicks(ticks);
+        deadline.Start(duration);
+        if (deliver) clock.Advance(duration);
+        else clock.Elapse(duration);
+
+        using (Assert.EnterMultipleScope())
         {
-            Assert.That(deadline.Pause, Throws.Nothing);
-            Assert.That(deadline.Expired, Is.False);
-            deadline.Resume();
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(deadline.Expired, Is.False);
-                Assert.That(clock.Timers[0].Due, Is.EqualTo(TimeSpan.Zero));
-            }
-            clock.Advance(TimeSpan.Zero);
+            Assert.That(deadline.Expired, Is.EqualTo(deliver));
+            Assert.Throws<GethTraceDeadlineException>(deadline.Pause);
         }
+        deadline.Resume();
+        clock.Advance(TimeSpan.Zero);
         Assert.That(deadline.Expired, Is.True);
     }
 
@@ -596,7 +593,11 @@ public class GethStyleTracerTests
         GethTraceDeadline deadline = new(clock: clock);
         deadline.Start(TimeSpan.FromSeconds(seconds));
         CancellationToken token = deadline.Token;
-        if (paused) deadline.Pause();
+        if (paused)
+        {
+            if (seconds > 0) deadline.Pause();
+            else Assert.Throws<GethTraceDeadlineException>(deadline.Pause);
+        }
         deadline.Dispose();
         deadline.Dispose();
         int changes = clock.Timers[0].ChangeCount;
@@ -660,9 +661,11 @@ public class GethStyleTracerTests
             Timers.Add(timer);
             return timer;
         }
+        internal void Elapse(TimeSpan elapsed) => _timestamp += elapsed.Ticks;
+
         internal void Advance(TimeSpan elapsed)
         {
-            _timestamp += elapsed.Ticks;
+            Elapse(elapsed);
             foreach (DeadlineTimer timer in Timers) timer.Fire();
         }
     }

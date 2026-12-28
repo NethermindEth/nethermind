@@ -386,6 +386,8 @@ Votes and timeouts are signed over the Keccak hash of their RLP encoding, and al
 
 Votes and timeouts are ignored entirely while the node is syncing (unless it is bootstrapping from genesis), and
 re-broadcast is deduplicated so a message is forwarded to a peer at most once.
+[`RelayFilter`](RelayFilter.cs) also forwards only one vote per signer and round, and one timeout per signer, round
+and gap number, for rounds within 10 of the current one.
 
 [`XdcP2PCapabilityResolver`](XdcP2PCapabilityResolver.cs) replaces the default resolver so the node advertises
 exactly `eth/100`, `eth/164` and `eth/165` — one per registered handler. A peer that shares no capability at all
