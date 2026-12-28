@@ -129,9 +129,9 @@ public class XdcBlockHeader(
     public override BlockHeader CloneForProcessing()
     {
         XdcBlockHeader header = new(
-            ParentHash,
-            UnclesHash,
-            Beneficiary,
+            ParentHash!,
+            UnclesHash!,
+            Beneficiary!,
             Difficulty,
             Number,
             GasLimit,
@@ -170,9 +170,9 @@ public class XdcBlockHeader(
     public static XdcBlockHeader FromBlockHeader(BlockHeader src)
     {
         XdcBlockHeader x = new(
-            src.ParentHash,
-            src.UnclesHash,
-            src.Beneficiary,
+            src.ParentHash!,
+            src.UnclesHash!,
+            src.Beneficiary!,
             src.Difficulty,
             src.Number,
             src.GasLimit,

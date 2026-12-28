@@ -14,6 +14,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain.Tracing;
+using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Consensus.Tracing;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.IO;
@@ -407,6 +408,66 @@ public class OrderedTraceEmitterTests
     }
 
     [Test]
+    public async Task GethLikeTraceStream_RunCancellationStopsOutput([Values] bool serializeAhead, [Values] bool alreadyCancelled)
+    {
+        Pipe pipe = new(new PipeOptions(pauseWriterThreshold: 1, resumeWriterThreshold: 1));
+        using CancellationTokenSource stop = new();
+        using CancellationTokenSource testWait = new(Timeout);
+        using Utf8JsonWriter writer = new(pipe.Writer, new JsonWriterOptions { SkipValidation = true });
+        GethLikeTraceStream stream = GethLikeTraceStream.Rent(writer, pipe.Writer, CancellationToken.None);
+        stream.OnBlockStart(stop.Token, serializedAhead: serializeAhead);
+        writer.WriteStartArray();
+        byte[] element = Encoding.UTF8.GetBytes("\"" + new string('a', 16 * 1024) + "\"");
+        void Write()
+        {
+            if (serializeAhead) stream.WriteSerialized(new ReadOnlySequence<byte>(element));
+            else stream.Write([new GethLikeTxTrace()]);
+        }
+
+        Task? writing = null;
+        try
+        {
+            if (alreadyCancelled)
+            {
+                stop.Cancel();
+                Assert.Catch<OperationCanceledException>(Write);
+                Assert.That(writer.BytesCommitted + writer.BytesPending, Is.EqualTo(1), "no element was written");
+            }
+            else
+            {
+                writing = Task.Run(Write);
+                // A flush has published bytes, but withholding AdvanceTo keeps the writer blocked.
+                ReadResult read = await pipe.Reader.ReadAsync(testWait.Token);
+                try
+                {
+                    Assert.That(writing.IsCompleted, Is.False);
+                    stop.Cancel();
+                    await Assert.CatchAsync<OperationCanceledException>(() => writing.WaitAsync(Timeout));
+                }
+                finally { pipe.Reader.AdvanceTo(read.Buffer.End); }
+            }
+        }
+        finally
+        {
+            try
+            {
+                if (writing is { IsCompleted: false })
+                {
+                    pipe.Writer.CancelPendingFlush();
+                    await writing.WaitAsync(Timeout);
+                }
+            }
+            finally
+            {
+                stream.Return();
+                writer.Dispose();
+                await pipe.Writer.CompleteAsync();
+                await pipe.Reader.CompleteAsync();
+            }
+        }
+    }
+
+    [Test]
     public void TraceStreamOutput_WhenCancelled_WritesNothingMore()
     {
         ArrayBufferWriter<byte> output = new();
@@ -677,7 +738,7 @@ public class OrderedTraceEmitterTests
     {
         private int _disposed;
 
-        public Action OnDispose { get; init; }
+        public Action OnDispose { get; init; } = null!;
 
         public void Dispose()
         {
@@ -693,13 +754,13 @@ public class OrderedTraceEmitterTests
         private readonly bool _serializeAhead;
         private readonly bool _throughOutput;
         private TraceStreamOutput _streamOutput;
-        private readonly Action<int> _beforeWrite;
-        private readonly Action<int> _beforeSerialize;
+        private readonly Action<int>? _beforeWrite;
+        private readonly Action<int>? _beforeSerialize;
         private int _writing;
         private int _overlapping;
         private int _emptyWrites;
 
-        public RecordingStream(bool serializeAhead, Action<int> beforeWrite = null, Action<int> beforeSerialize = null, bool throughOutput = false)
+        public RecordingStream(bool serializeAhead, Action<int>? beforeWrite = null, Action<int>? beforeSerialize = null, bool throughOutput = false)
         {
             _serializeAhead = serializeAhead;
             _beforeWrite = beforeWrite;

@@ -168,7 +168,7 @@ namespace Nethermind.Evm.Test
         public void Cached_frame_restores_access_by_the_tracing_of_each_parent([Values] bool firstParentTracesAccess, [Values] bool parentsShareTrackedState)
         {
             VmState<EthereumGasPolicy>[] frameCache = new VmState<EthereumGasPolicy>[1];
-            VmState<EthereumGasPolicy> cachedFrame = null;
+            VmState<EthereumGasPolicy>? cachedFrame = null;
             List<object> trackedStates = [];
             foreach (bool tracesAccess in new[] { firstParentTracesAccess, !firstParentTracesAccess })
             {
@@ -315,8 +315,8 @@ namespace Nethermind.Evm.Test
             });
 
         private static VmStateScope CreateEvmStateScope(
-            VmState<EthereumGasPolicy> parentVmState = null,
-            VmState<EthereumGasPolicy>[] frameCache = null,
+            VmState<EthereumGasPolicy>? parentVmState = null,
+            VmState<EthereumGasPolicy>[]? frameCache = null,
             bool isTracingAccess = false) =>
             new(parentVmState is null
                 ? VmState<EthereumGasPolicy>.RentTopLevel(EthereumGasPolicy.FromULong(10000),
@@ -346,7 +346,7 @@ namespace Nethermind.Evm.Test
                     Snapshot.Empty));
 
         private static ExecutionEnvironment RentExecutionEnvironment() =>
-            ExecutionEnvironment.Rent(null, null, null, null, 0, default, default);
+            ExecutionEnvironment.Rent(null!, null!, null!, null, 0, default, default);
 
         // VmState.Dispose only releases its ExecutionEnvironment for non-top-level frames; the
         // top-level Env is caller-owned and otherwise leaks. Bundle both so tests dispose cleanly.

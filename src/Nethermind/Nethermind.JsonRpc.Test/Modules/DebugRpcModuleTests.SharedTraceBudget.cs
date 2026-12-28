@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO.Pipelines;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -66,7 +67,11 @@ public partial class DebugRpcModuleTests
         [Values] bool filtered, [Values("reset", "before", "after")] string expiry) =>
         AssertBufferedDeadlineRoute(indexed: false, filtered, expiry, byHash: false, raw: true);
 
-    private static async Task AssertBufferedDeadlineRoute(bool indexed, bool filtered, string expiry, bool byHash, bool raw = false)
+    [Test]
+    public Task Indexed_streaming_worker_enforces_noop_deadline([Values] bool byHash) =>
+        AssertBufferedDeadlineRoute(indexed: true, filtered: false, expiry: "before", byHash, streamed: true);
+
+    private static async Task AssertBufferedDeadlineRoute(bool indexed, bool filtered, string expiry, bool byHash, bool raw = false, bool streamed = false)
     {
         using SnapshotableMemColumnsDb<FlatHistoryColumns> columns = new();
         TransactionChangesetIndex index = new(columns, new FlatDbConfig { HistoryTransactionIndexEnabled = true });
@@ -88,7 +93,7 @@ public partial class DebugRpcModuleTests
         Block block = await chain.AddBlock(CreateDeadlineTransactions(nonce));
         if (indexed) IndexThroughTheCapture(chain, index, block, parent);
         clock.Enabled = true;
-        clock.Target = nonce + (filtered ? 2UL : 1UL);
+        clock.Target = nonce + (streamed ? 0UL : filtered ? 2UL : 1UL);
         clock.Prefix = filtered;
         clock.Expiry = expiry;
         clock.Cancel = () => probe.Cancel!();
@@ -108,6 +113,25 @@ public partial class DebugRpcModuleTests
         ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> result;
         try
         {
+            if (streamed)
+            {
+                string method = byHash ? "debug_traceBlockByHash" : "debug_traceBlockByNumber";
+                object selector = byHash ? block.Hash! : block.Number;
+                string responseJson = await RpcTest.TestSerializedRequest(WithDeadlineClock(chain.DebugRpcModule, clock), method, selector,
+                    new { tracer = "noopTracer", timeout = "1s", streamMode = true });
+                JToken json = JToken.Parse(responseJson);
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(probe.StreamAttempts, Is.EqualTo(1));
+                    Assert.That(probe.StreamWorkerCalls, Is.GreaterThan(0), "sequential fallback cannot witness a worker deadline");
+                    Assert.That((int?)json["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidInput), responseJson);
+                    Assert.That((string?)json["error"]?["message"], Is.EqualTo("execution timeout"), responseJson);
+                    Assert.That(json["result"], Is.Null, responseJson);
+                    Assert.That(clock.Timers, Is.Not.Empty);
+                    Assert.That(clock.Timers.TrueForAll(timer => timer.Disposed), Is.True);
+                }
+                return;
+            }
             if (expiry == "external")
             {
                 Assert.Catch<OperationCanceledException>(() => Trace());
@@ -235,6 +259,7 @@ public partial class DebugRpcModuleTests
         internal int Completed;
         internal int StreamAttempts;
         internal int StreamCompleted;
+        internal int StreamWorkerCalls;
         internal Action? Cancel;
     }
 
@@ -254,7 +279,11 @@ public partial class DebugRpcModuleTests
             Func<IWorldState, IBlockTracer<TTrace>>? afterTransactions, IParallelTraceStream<TTrace> stream, CancellationToken token)
         {
             probe.StreamAttempts++;
-            bool completed = inner.TryStream(block, parent, forTransaction, afterTransactions, stream, token);
+            bool completed = inner.TryStream(block, parent, (state, hash) =>
+            {
+                Interlocked.Increment(ref probe.StreamWorkerCalls);
+                return forTransaction(state, hash);
+            }, afterTransactions, stream, token);
             if (completed) probe.StreamCompleted++;
             return completed;
         }
@@ -895,6 +924,7 @@ public partial class DebugRpcModuleTests
         // reads. The third holds its trace until the fourth has traced too, so the fourth does not fit beside it.
         overlap.Held = block.Transactions[2].Hash;
         overlap.Other = block.Transactions[3].Hash;
+        overlap.HeldMayStart.Reset();
         using ResultWrapper<IEnumerable<ParityTxTraceFromStore>> result = calls.Chain.TraceRpcModule.trace_filter(new TraceFilterForRpc
         {
             FromBlock = new BlockParameter(block.Number),
@@ -909,6 +939,26 @@ public partial class DebugRpcModuleTests
         bool stalled;
         try
         {
+            // The third is traced only once the second is written and has given back its charge, which the first flush
+            // shows: charged beside the second, the third fails, and the block stops before the fourth is traced.
+            using (CancellationTokenSource flushExpiry = new(TimeSpan.FromSeconds(10)))
+            {
+                ReadResult flushed;
+                try
+                {
+                    flushed = await pipe.Reader.ReadAsync(flushExpiry.Token);
+                }
+                catch (OperationCanceledException) when (flushExpiry.IsCancellationRequested)
+                {
+                    throw new AssertionException("precondition: the response flushes the first two traces");
+                }
+
+                string flushedText = Encoding.UTF8.GetString(flushed.Buffer);
+                pipe.Reader.AdvanceTo(flushed.Buffer.Start);
+                Assert.That(flushedText, Does.Contain(block.Transactions[1].Hash!.ToString()), "precondition: the first flush holds the second trace");
+            }
+
+            overlap.HeldMayStart.Set();
             fourthTraced = overlap.OtherStarted.Wait(TimeSpan.FromSeconds(10));
             permitsFree = TakeEveryPermit(budget, TimeSpan.FromSeconds(5));
             stalled = !writing.IsCompleted;
@@ -1012,11 +1062,13 @@ public partial class DebugRpcModuleTests
     {
         public Hash256? Held { get; set; }
         public Hash256? Other { get; set; }
+        public ManualResetEventSlim HeldMayStart { get; } = new(initialState: true);
+        public ManualResetEventSlim HeldExecuted { get; } = new();
         public ManualResetEventSlim OtherStarted { get; } = new();
         public ManualResetEventSlim OtherFinished { get; } = new();
     }
 
-    /// <summary>Holds <see cref="OverlappingTraces.Held"/>, executed with its trace kept, until <see cref="OverlappingTraces.Other"/> is executed too.</summary>
+    /// <summary>Starts <see cref="OverlappingTraces.Held"/> once <see cref="OverlappingTraces.HeldMayStart"/> is set and holds it, executed with its trace kept, until <see cref="OverlappingTraces.Other"/> is executed too.</summary>
     private sealed class OverlappingAdapter(ITransactionProcessorAdapter inner, OverlappingTraces overlap) : ITransactionProcessorAdapter
     {
         public TransactionResult Execute(Transaction transaction, ITxTracer tracer)
@@ -1024,6 +1076,7 @@ public partial class DebugRpcModuleTests
             if (overlap.Held is null) return inner.Execute(transaction, tracer);
             if (transaction.Hash == overlap.Other)
             {
+                if (!overlap.HeldExecuted.Wait(TimeSpan.FromSeconds(10))) throw new AssertionException("precondition: the held transaction is traced before the other one starts");
                 overlap.OtherStarted.Set();
                 try
                 {
@@ -1035,7 +1088,9 @@ public partial class DebugRpcModuleTests
                 }
             }
 
+            if (transaction.Hash == overlap.Held) overlap.HeldMayStart.Wait(TimeSpan.FromSeconds(10));
             TransactionResult result = inner.Execute(transaction, tracer);
+            if (transaction.Hash == overlap.Held) overlap.HeldExecuted.Set();
             if (transaction.Hash == overlap.Held && overlap.OtherStarted.Wait(TimeSpan.FromSeconds(10)))
                 overlap.OtherFinished.Wait(TimeSpan.FromMilliseconds(500));
             return result;

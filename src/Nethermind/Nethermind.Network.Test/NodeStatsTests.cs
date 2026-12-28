@@ -15,8 +15,8 @@ namespace Nethermind.Network.Test;
 [Parallelizable(ParallelScope.Self)]
 public class NodeStatsTests
 {
-    private INodeStats _nodeStats;
-    private Node _node;
+    private INodeStats _nodeStats = null!;
+    private Node _node = null!;
 
     [SetUp]
     public void Initialize() => _node = new Node(TestItem.PublicKeyA, "192.1.1.1", 3333);

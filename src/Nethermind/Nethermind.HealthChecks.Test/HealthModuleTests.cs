@@ -185,7 +185,7 @@ namespace Nethermind.HealthChecks.Test
                 TimeSpan.FromSeconds(1),
                 lifetime,
                 provider.GetRequiredService<ILogger<HealthUiCollectorHostedService>>());
-            Task stopTask = null;
+            Task? stopTask = null;
 
             try
             {
@@ -270,7 +270,7 @@ namespace Nethermind.HealthChecks.Test
         [TestCase(null, false)]
         [TestCase(" ", false)]
         [TestCase("http://localhost:3/hook", true)]
-        public async Task Ui_sends_webhooks_only_to_a_configured_uri(string webhooksUri, bool sent)
+        public async Task Ui_sends_webhooks_only_to_a_configured_uri(string? webhooksUri, bool sent)
         {
             INodeHealthService nodeHealthService = Substitute.For<INodeHealthService>();
             nodeHealthService.CheckHealth().Returns(CreateResult(false, "Failed"));
@@ -336,9 +336,9 @@ namespace Nethermind.HealthChecks.Test
             Messages = [(description, description)]
         };
 
-        private static ServiceProvider CreateUiServices(INodeHealthService nodeHealthService, IHealthCheckFailureNotifier notifier = null,
-            IHealthCheckReportCollector httpCollector = null, JsonRpcConfig jsonRpcConfig = null, IJsonRpcUrlCollection urlCollection = null,
-            HealthChecksConfig healthChecksConfig = null, HttpMessageHandler webhookHandler = null, ILogManager logManager = null)
+        private static ServiceProvider CreateUiServices(INodeHealthService nodeHealthService, IHealthCheckFailureNotifier? notifier = null,
+            IHealthCheckReportCollector? httpCollector = null, JsonRpcConfig? jsonRpcConfig = null, IJsonRpcUrlCollection? urlCollection = null,
+            HealthChecksConfig? healthChecksConfig = null, HttpMessageHandler? webhookHandler = null, ILogManager? logManager = null)
         {
             ServiceCollection services = new();
             services.AddLogging();
@@ -368,7 +368,7 @@ namespace Nethermind.HealthChecks.Test
             services.AddSingleton(new DbContextOptionsBuilder<HealthChecksDb>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
             if (httpCollector is not null)
             {
-                object key = services.Single(descriptor => descriptor.IsKeyedService && descriptor.ServiceType == typeof(IHealthCheckReportCollector)).ServiceKey;
+                object key = services.Single(descriptor => descriptor.IsKeyedService && descriptor.ServiceType == typeof(IHealthCheckReportCollector)).ServiceKey!;
                 services.AddKeyedSingleton(key, httpCollector);
             }
             services.AddHttpClient("health-checks").ConfigurePrimaryHttpMessageHandler(() => new RejectHttpHandler());

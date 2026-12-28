@@ -29,10 +29,10 @@ public class ZeroNettyFrameDecoderTests
     private const int LongFrameSize = 48;
     private const int ShortFrameSize = 32;
 
-    private byte[] _frame;
-    private byte[] _shortFrame;
-    private IFrameCipher _frameCipher;
-    private FrameMacProcessor _macProcessor;
+    private byte[] _frame = null!;
+    private byte[] _shortFrame = null!;
+    private IFrameCipher _frameCipher = null!;
+    private FrameMacProcessor _macProcessor = null!;
 
     [SetUp]
     public void Setup()
@@ -163,7 +163,7 @@ public class ZeroNettyFrameDecoderTests
         outboundMac.AddMac(header.AsSpan(0, Frame.HeaderSize), header.AsSpan(Frame.HeaderSize, Frame.MacSize), true);
         EmbeddedChannel channel = new(new ZeroFrameDecoder(new FrameCipher(b.AesSecret), inboundMac));
         IByteBufferAllocator allocator = Substitute.For<IByteBufferAllocator>();
-        IByteBuffer frameBuffer = null;
+        IByteBuffer? frameBuffer = null;
         allocator.Buffer(Arg.Any<int>()).Returns(call => frameBuffer = detector.Allocator.Buffer(call.Arg<int>()));
         channel.Configuration.Allocator = allocator;
         try
@@ -181,7 +181,7 @@ public class ZeroNettyFrameDecoderTests
                 channel.WriteInbound(detector.Allocator.Buffer(64 * 1024).WriteZero(64 * 1024));
                 using (Assert.EnterMultipleScope())
                 {
-                    Assert.That(frameBuffer.Capacity, Is.GreaterThan(64 * 1024).And.LessThanOrEqualTo(128 * 1024));
+                    Assert.That(frameBuffer!.Capacity, Is.GreaterThan(64 * 1024).And.LessThanOrEqualTo(128 * 1024));
                     Assert.That(frameBuffer.WriterIndex, Is.EqualTo(Frame.HeaderSize + 64 * 1024));
                 }
             }
@@ -526,7 +526,7 @@ public class ZeroNettyFrameDecoderTests
         frame[Frame.HeaderSize + Frame.MacSize] ^= 0xff; // first byte of the frame ciphertext
 
         IByteBuffer input = ReferenceCountUtil.ReleaseLater(Unpooled.WrappedBuffer(frame));
-        return decoder.Decode(input, throwOnCorruptedFrames);
+        return decoder.Decode(input, throwOnCorruptedFrames)!;
     }
 
     private void Test(string frame, Delivery delivery, string expectedOutput)
@@ -560,19 +560,19 @@ public class ZeroNettyFrameDecoderTests
     private static IByteBuffer DeliverAllAtOnce(byte[] frame, IByteBuffer input, ZeroFrameDecoderTestWrapper zeroFrameDecoderTestWrapper)
     {
         input.WriteBytes(frame);
-        return zeroFrameDecoderTestWrapper.Decode(input);
+        return zeroFrameDecoderTestWrapper.Decode(input)!;
     }
 
     private static IByteBuffer DeliverAllAtOnceFollowedByACorruptedHeader(byte[] frame, IByteBuffer input, ZeroFrameDecoderTestWrapper zeroFrameDecoderTestWrapper)
     {
         byte[] corruptedHeader = new byte[32];
         input.WriteBytes(Bytes.Concat(frame, corruptedHeader));
-        return zeroFrameDecoderTestWrapper.Decode(input, false);
+        return zeroFrameDecoderTestWrapper.Decode(input, false)!;
     }
 
     private static IByteBuffer DeliverByteByByte(byte[] frame, IByteBuffer input, ZeroFrameDecoderTestWrapper zeroFrameDecoderTestWrapper)
     {
-        IByteBuffer result = null;
+        IByteBuffer? result = null;
         for (int i = 0; i < frame.Length; i++)
         {
             input.WriteByte(frame[i]);
@@ -583,12 +583,12 @@ public class ZeroNettyFrameDecoderTests
             }
         }
 
-        return result;
+        return result!;
     }
 
     private static IByteBuffer DeliverBlockByBlock(byte[] frame, IByteBuffer input, ZeroFrameDecoderTestWrapper zeroFrameDecoderTestWrapper)
     {
-        IByteBuffer result = null;
+        IByteBuffer? result = null;
         for (int i = 0; i < frame.Length; i += 16)
         {
             input.WriteBytes(frame.Slice(i, 16));
@@ -599,6 +599,6 @@ public class ZeroNettyFrameDecoderTests
             }
         }
 
-        return result;
+        return result!;
     }
 }

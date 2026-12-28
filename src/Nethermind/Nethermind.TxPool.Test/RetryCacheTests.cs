@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Diagnostics.CodeAnalysis;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
@@ -27,7 +28,7 @@ public class RetryCacheTests
         public readonly int Value = value;
         public bool Equals(ResourceId other) => Value == other.Value;
         public bool Equals(in ResourceId other) => Value == other.Value;
-        public override bool Equals(object obj) => obj is ResourceId other && Equals(other);
+        public override bool Equals([NotNullWhen(true)] object? obj) => obj is ResourceId other && Equals(other);
         public override int GetHashCode() => Value;
         public long GetHashCode64() => Value * unchecked((long)0x9E3779B97F4A7C15UL);
         public static implicit operator ResourceId(int value) => new(value);
@@ -44,7 +45,7 @@ public class RetryCacheTests
         public readonly int Value = value;
         public bool Equals(CollisionResourceId other) => Value == other.Value;
         public bool Equals(in CollisionResourceId other) => Value == other.Value;
-        public override bool Equals(object obj) => obj is CollisionResourceId other && Equals(other);
+        public override bool Equals([NotNullWhen(true)] object? obj) => obj is CollisionResourceId other && Equals(other);
         public override int GetHashCode() => 0;
         public long GetHashCode64() => 0;
     }
@@ -90,7 +91,7 @@ public class RetryCacheTests
         public readonly int Value = value;
         public bool Equals(BlockingResourceId other) => Value == other.Value;
         public bool Equals(in BlockingResourceId other) => Value == other.Value;
-        public override bool Equals(object obj) => obj is BlockingResourceId other && Equals(other);
+        public override bool Equals([NotNullWhen(true)] object? obj) => obj is BlockingResourceId other && Equals(other);
         public override int GetHashCode() => Value;
         public long GetHashCode64() => state.GetHashCode64(Value);
     }
@@ -115,7 +116,7 @@ public class RetryCacheTests
         private int _handleMessageCallCount;
         public int HandleMessageCallCount => Volatile.Read(ref _handleMessageCallCount);
         public bool WasCalled => HandleMessageCallCount > 0;
-        public Action<ResourceRequestMessage> OnHandleMessage { get; set; }
+        public Action<ResourceRequestMessage>? OnHandleMessage { get; set; }
 
         public virtual void HandleMessage(ResourceRequestMessage message)
         {
@@ -132,7 +133,7 @@ public class RetryCacheTests
         private readonly List<int> _batchResourceValues = [];
         private readonly List<long> _batchRequestGenerations = [];
         private int _handleMessagesCallCount;
-        public BatchCallback OnBatch { get; set; }
+        public BatchCallback? OnBatch { get; set; }
 
         public int HandleMessagesCallCount => Volatile.Read(ref _handleMessagesCallCount);
 
@@ -184,13 +185,13 @@ public class RetryCacheTests
 
     private sealed class ValueEqualBatchTestHandler : BatchTestHandler
     {
-        public override bool Equals(object obj) => obj is ValueEqualBatchTestHandler;
+        public override bool Equals(object? obj) => obj is ValueEqualBatchTestHandler;
         public override int GetHashCode() => 0;
     }
 
-    private CancellationTokenSource _cancellationTokenSource;
-    private RetryCache<ResourceRequestMessage, ResourceId> _cache;
-    private ManualTimeProvider _timeProvider;
+    private CancellationTokenSource _cancellationTokenSource = null!;
+    private RetryCache<ResourceRequestMessage, ResourceId> _cache = null!;
+    private ManualTimeProvider _timeProvider = null!;
 
     // Short cache timeout so retries fire quickly (~600ms); generous assertion timeout for slow CI
     private const int CacheTimeoutMs = 500;
@@ -2841,7 +2842,7 @@ public class RetryCacheTests
             Assert.That(bag.Add(new TestHandler(), 3, generation, out _), Is.EqualTo(HandlerBagAddResult.Added));
             Assert.That(bag.TryTakeSpecific(generation, first), Is.True);
             Assert.That(bag.Add(new TestHandler(), 3, generation, out _), Is.EqualTo(HandlerBagAddResult.Added));
-            Assert.That(bag.Add(new TestHandler(), 3, generation, out IMessageHandler<ResourceRequestMessage> displaced),
+            Assert.That(bag.Add(new TestHandler(), 3, generation, out IMessageHandler<ResourceRequestMessage>? displaced),
                 Is.EqualTo(HandlerBagAddResult.Added));
             Assert.That(displaced, Is.Not.Null);
             Assert.That(bag.Add(displaced!, 3, generation, out _), Is.EqualTo(HandlerBagAddResult.Full));
@@ -2888,7 +2889,7 @@ public class RetryCacheTests
                 Assert.That(bag.Add(handlers[count], handlers.Length, generation, out _), Is.EqualTo(HandlerBagAddResult.Added));
             }
             List<IMessageHandler<ResourceRequestMessage>> remaining = TakeAll(bag, generation);
-            remaining.Add(taken);
+            remaining.Add(taken!);
             Assert.That(remaining, Is.EquivalentTo(handlers));
             bag.Reset();
         }
@@ -2948,13 +2949,13 @@ public class RetryCacheTests
     /// <summary>A peer handler that runs <see cref="ReadingId"/> once, the next time its identity is read.</summary>
     private sealed class IdHookPeerHandler(PublicKey id) : TestHandler, ITxPoolPeer
     {
-        public Action ReadingId { get; set; }
+        public Action? ReadingId { get; set; }
 
         public PublicKey Id
         {
             get
             {
-                Action hook = ReadingId;
+                Action? hook = ReadingId;
                 ReadingId = null;
                 hook?.Invoke();
                 return id;
@@ -3425,7 +3426,7 @@ public class RetryCacheTests
         cache.Announced(0, source);
         RetryRequestToken<ResourceId>[] tokens = new RetryRequestToken<ResourceId>[1];
         cache.CaptureRequestTokens(new ResourceId[] { 0 }, source, tokens);
-        object progress = cache.CaptureUsefulProgress(source, tokens[0]);
+        object? progress = cache.CaptureUsefulProgress(source, tokens[0]);
         Assert.That(progress, Is.Not.Null);
         cache.Received(0);
         cache.RecordUsefulProgress(progress, tokens[0]);
@@ -3467,7 +3468,7 @@ public class RetryCacheTests
             cache.Announced(resource, source);
             RetryRequestToken<ResourceId>[] tokens = new RetryRequestToken<ResourceId>[1];
             cache.CaptureRequestTokens(new ResourceId[] { resource }, source, tokens);
-            object progress = cache.CaptureUsefulProgress(source, tokens[0]);
+            object? progress = cache.CaptureUsefulProgress(source, tokens[0]);
             Assert.That(progress, Is.Not.Null);
             cache.Received(resource);
             cache.RecordUsefulProgress(progress, tokens[0]);
@@ -3485,7 +3486,7 @@ public class RetryCacheTests
         AddLocallyDeferred(cache, source, 1, 1);
         RetryRequestToken<ResourceId>[] tokens = new RetryRequestToken<ResourceId>[1];
         cache.CaptureRequestTokens(new ResourceId[] { 0 }, source, tokens);
-        object progress = cache.CaptureUsefulProgress(source, tokens[0]);
+        object? progress = cache.CaptureUsefulProgress(source, tokens[0]);
         Assert.That(progress, Is.Not.Null);
         cache.Received(0);
         cache.RecordUsefulProgress(progress, tokens[0]);
@@ -3587,13 +3588,13 @@ public class RetryCacheTests
     private sealed class HookedClock : TimeProvider
     {
         private readonly ManualTimeProvider _clock = new();
-        private Action _onNextTimestamp;
+        private Action? _onNextTimestamp;
 
         public void Advance(TimeSpan elapsed) => _clock.Advance(elapsed);
         public void OnNextTimestamp(Action action) => Volatile.Write(ref _onNextTimestamp, action);
         public override long TimestampFrequency => _clock.TimestampFrequency;
         public override DateTimeOffset GetUtcNow() => _clock.GetUtcNow();
-        public override ITimer CreateTimer(TimerCallback callback, object state, TimeSpan dueTime, TimeSpan period) =>
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
             _clock.CreateTimer(callback, state, dueTime, period);
 
         public override long GetTimestamp()
@@ -3729,9 +3730,9 @@ public class RetryCacheTests
         }
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(parked.Value.References, Is.EqualTo(1));
+            Assert.That(parked!.Value.References, Is.EqualTo(1));
             Assert.That(parked.Value.Associations, Is.Zero);
-            Assert.That(ready.Value.Ready, Is.True);
+            Assert.That(ready!.Value.Ready, Is.True);
             Assert.That(_cache.ReadyPeers, Is.EqualTo(1));
             Assert.That(_cache.PooledPeerStates, Is.Zero);
         }
@@ -3745,7 +3746,7 @@ public class RetryCacheTests
             Assert.That(_cache.IndexedPeers, Is.Zero);
             Assert.That(_cache.ReadyPeers, Is.Zero);
             Assert.That(_cache.FuturePeers, Is.Zero);
-            Assert.That(pooled.Value.Identity, Is.Null, "a pooled state does not keep its last peer alive");
+            Assert.That(pooled!.Value.Identity, Is.Null, "a pooled state does not keep its last peer alive");
             Assert.That(pooled.Value.References, Is.Zero);
             Assert.That(pooled.Value.Associations, Is.Zero);
             Assert.That(pooled.Value.Ready, Is.False);
@@ -3757,7 +3758,7 @@ public class RetryCacheTests
         Assert.That(reused, Is.Not.Null);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(reused.Value.Node, Is.SameAs(pooled.Value.Node), "the new peer takes the pooled state");
+            Assert.That(reused!.Value.Node, Is.SameAs(pooled.Value.Node), "the new peer takes the pooled state");
             Assert.That(reused.Value.Identity, Is.SameAs(next));
             Assert.That(reused.Value.Sequence, Is.GreaterThan(Math.Max(parked.Value.Sequence, ready.Value.Sequence)),
                 "a reused state is ordered after every earlier peer, like a new one");
@@ -3805,8 +3806,8 @@ public class RetryCacheTests
         }
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(smallState.Value.AssociationCapacity, Is.EqualTo(1024));
-            Assert.That(largeState.Value.AssociationCapacity, Is.GreaterThan(1024));
+            Assert.That(smallState!.Value.AssociationCapacity, Is.EqualTo(1024));
+            Assert.That(largeState!.Value.AssociationCapacity, Is.GreaterThan(1024));
         }
 
         for (int i = 0; i <= 1024; i++) cache.Received(i);
@@ -3968,7 +3969,7 @@ public class RetryCacheTests
         Assert.That(bag.TryTakeSpecific(first, handlers[0]), Is.True);
         bool fullAfterSelection = bag.IsFull(4, first);
         Assert.That(fullAfterSelection, Is.False);
-        HandlerBagAddResult replaced = bag.Add(handlers[4], 4, first, out IMessageHandler<ResourceRequestMessage> displaced);
+        HandlerBagAddResult replaced = bag.Add(handlers[4], 4, first, out IMessageHandler<ResourceRequestMessage>? displaced);
         Assert.That(replaced, Is.EqualTo(HandlerBagAddResult.Added));
         using (Assert.EnterMultipleScope())
         {
@@ -4083,7 +4084,7 @@ public class RetryCacheTests
         RetryRequestToken<ResourceId>[] tokens = [default];
         cache.CaptureRequestTokens([resource], source, tokens);
         cache.CompleteRequest(tokens[0].Confirmation, sent: true);
-        object progress = cache.CaptureUsefulProgress(source, tokens[0]);
+        object? progress = cache.CaptureUsefulProgress(source, tokens[0]);
         Assert.That(progress, Is.Not.Null);
         cache.Received(resource);
         cache.RecordUsefulProgress(progress, tokens[0]);

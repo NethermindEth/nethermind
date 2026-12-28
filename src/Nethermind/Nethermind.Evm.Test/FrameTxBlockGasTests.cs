@@ -25,10 +25,10 @@ namespace Nethermind.Evm.Test;
 [TestFixture]
 public class FrameTxBlockGasTests
 {
-    private ISpecProvider _specProvider;
-    private ITransactionProcessor _processor;
-    private IWorldState _state;
-    private IDisposable _closer;
+    private ISpecProvider _specProvider = null!;
+    private ITransactionProcessor _processor = null!;
+    private IWorldState _state = null!;
+    private IDisposable _closer = null!;
     private IReleaseSpec Spec => _specProvider.GenesisSpec;
 
     private static readonly Address Sender = TestItem.AddressA;

@@ -5,6 +5,7 @@ using System;
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Reflection;
 using System.Threading;
@@ -1017,7 +1018,7 @@ public partial class StorageProviderTests(bool useFlat)
     private static int GetEntriesInUse(object dictionary)
     {
         Type type = dictionary.GetType();
-        FieldInfo countField = type.GetField("_count", BindingFlags.Instance | BindingFlags.NonPublic);
+        FieldInfo? countField = type.GetField("_count", BindingFlags.Instance | BindingFlags.NonPublic);
         while (countField is null)
         {
             type = type.BaseType!;
@@ -2741,7 +2742,7 @@ public partial class StorageProviderTests(bool useFlat)
         WorldState provider = BuildStorageProvider(ctx);
         StorageCell cell = new(TestItem.AddressA, 1);
 
-        BlockHeader baseBlock = null;
+        BlockHeader? baseBlock = null;
         using (provider.BeginScope(baseBlock))
         {
             provider.CreateAccountIfNotExists(TestItem.AddressA, 100);
@@ -2795,7 +2796,7 @@ public partial class StorageProviderTests(bool useFlat)
         WorldState provider = BuildStorageProvider(ctx);
         StorageCell cell = new(TestItem.AddressA, 1);
 
-        BlockHeader baseBlock = null;
+        BlockHeader? baseBlock = null;
         using (provider.BeginScope(baseBlock))
         {
             provider.CreateAccountIfNotExists(TestItem.AddressA, 100);
@@ -2863,7 +2864,7 @@ public partial class StorageProviderTests(bool useFlat)
         using Context ctx = new(useFlat, setInitialState: false, trackWrittenData: true);
         WorldState provider = BuildStorageProvider(ctx);
 
-        BlockHeader baseBlock = null;
+        BlockHeader? baseBlock = null;
         using (provider.BeginScope(baseBlock))
         {
             provider.CreateAccountIfNotExists(TestItem.AddressA, 100);
@@ -2876,9 +2877,9 @@ public partial class StorageProviderTests(bool useFlat)
             baseBlock = Build.A.BlockHeader.WithStateRoot(provider.StateRoot).TestObject;
         }
 
-        Hash256 originalStateRoot = baseBlock.StateRoot;
+        Hash256 originalStateRoot = baseBlock.StateRoot!;
 
-        ctx.WrittenData.Clear();
+        ctx.WrittenData!.Clear();
 
         using (provider.BeginScope(baseBlock))
         {
@@ -2928,7 +2929,7 @@ public partial class StorageProviderTests(bool useFlat)
         using Context ctx = new(useFlat, setInitialState: false, trackWrittenData: true);
         WorldState provider = BuildStorageProvider(ctx);
 
-        BlockHeader baseBlock = null;
+        BlockHeader? baseBlock = null;
         using (provider.BeginScope(baseBlock))
         {
             provider.CreateAccountIfNotExists(TestItem.AddressA, 100);
@@ -2941,7 +2942,7 @@ public partial class StorageProviderTests(bool useFlat)
             baseBlock = Build.A.BlockHeader.WithStateRoot(provider.StateRoot).TestObject;
         }
 
-        ctx.WrittenData.Clear();
+        ctx.WrittenData!.Clear();
 
         using (provider.BeginScope(baseBlock))
         {
@@ -2975,7 +2976,7 @@ public partial class StorageProviderTests(bool useFlat)
         using Context ctx = new(useFlat, setInitialState: false);
         WorldState provider = BuildStorageProvider(ctx);
 
-        BlockHeader baseBlock = null;
+        BlockHeader? baseBlock = null;
         using (provider.BeginScope(baseBlock))
         {
             provider.CreateAccountIfNotExists(TestItem.AddressA, 100);
@@ -3326,7 +3327,7 @@ public partial class StorageProviderTests(bool useFlat)
         using Context ctx = new(useFlat, setInitialState: false);
         IWorldState worldState = ctx.StateProvider;
 
-        Hash256 stateRoot = null;
+        Hash256? stateRoot = null;
 
         using (IDisposable _ = worldState.BeginScope(IWorldState.PreGenesis))
         {
@@ -3488,7 +3489,7 @@ public partial class StorageProviderTests(bool useFlat)
             worldState.Set(written, (UInt256)5);
             worldState.Commit(London.Instance, commitRoots: false);
 
-            ctx.WrittenData.Clear();
+            ctx.WrittenData!.Clear();
             worldState.Commit(London.Instance);
             worldState.CommitTree(2);
             worldState.Get(stale, out UInt256 staleValue);
@@ -3560,14 +3561,14 @@ public partial class StorageProviderTests(bool useFlat)
     internal class Context : IDisposable
     {
         public WorldState StateProvider { get; }
-        internal WrittenData WrittenData = null;
-        private readonly IContainer _container;
-        private readonly IDisposable _initialScope;
+        internal WrittenData? WrittenData = null;
+        private readonly IContainer _container = null!;
+        private readonly IDisposable _initialScope = null!;
 
         public readonly Address Address1 = new(Keccak.Compute("1"));
         public readonly Address Address2 = new(Keccak.Compute("2"));
 
-        public Context(bool useFlat, PreBlockCaches preBlockCaches = null, bool setInitialState = true, bool trackWrittenData = false)
+        public Context(bool useFlat, PreBlockCaches? preBlockCaches = null, bool setInitialState = true, bool trackWrittenData = false)
         {
             IWorldStateScopeProvider scopeProvider;
             if (useFlat)
@@ -3638,13 +3639,13 @@ public partial class StorageProviderTests(bool useFlat)
     private class WritesInterceptor(IWorldStateScopeProvider scopeProvider, WrittenData writtenData) : IWorldStateScopeProvider
     {
 
-        public bool HasRoot(BlockHeader baseBlock) => scopeProvider.HasRoot(baseBlock);
+        public bool HasRoot(BlockHeader? baseBlock) => scopeProvider.HasRoot(baseBlock);
 
         public bool HasStateForTargetBlock(BlockHeader targetBlock) => scopeProvider.HasStateForTargetBlock(targetBlock);
 
-        public bool TryBeginScopeAtTarget(BlockHeader targetBlock, LocalMetrics metrics, out IWorldStateScopeProvider.IScope scope)
+        public bool TryBeginScopeAtTarget(BlockHeader targetBlock, LocalMetrics metrics, [NotNullWhen(true)] out IWorldStateScopeProvider.IScope? scope)
         {
-            if (!scopeProvider.TryBeginScopeAtTarget(targetBlock, metrics, out IWorldStateScopeProvider.IScope baseScope))
+            if (!scopeProvider.TryBeginScopeAtTarget(targetBlock, metrics, out IWorldStateScopeProvider.IScope? baseScope))
             {
                 scope = null;
                 return false;
@@ -3654,7 +3655,7 @@ public partial class StorageProviderTests(bool useFlat)
             return true;
         }
 
-        public bool TryBeginScope(BlockHeader baseBlock, LocalMetrics metrics, out IWorldStateScopeProvider.IScope scope)
+        public bool TryBeginScope(BlockHeader? baseBlock, LocalMetrics metrics, [NotNullWhen(true)] out IWorldStateScopeProvider.IScope? scope)
         {
             scope = new ScopeDecorator(scopeProvider.BeginScope(baseBlock, metrics), writtenData);
             return true;
@@ -3668,11 +3669,11 @@ public partial class StorageProviderTests(bool useFlat)
 
             public void UpdateRootHash() => baseScope.UpdateRootHash();
 
-            public Account Get(Address address) => baseScope.Get(address);
+            public Account? Get(Address address) => baseScope.Get(address);
 
-            public void HintGet(Address address, Account account) => baseScope.HintGet(address, account);
+            public void HintGet(Address address, Account? account) => baseScope.HintGet(address, account);
 
-            public Task HintBal(ReadOnlyBlockAccessList bal, IWorldStateScopeProvider.IAsyncBalReaderSink sink = null)
+            public Task HintBal(ReadOnlyBlockAccessList bal, IWorldStateScopeProvider.IAsyncBalReaderSink? sink = null)
                 => baseScope.HintBal(bal, sink);
 
             public void ApplyBal(ReadOnlyBlockAccessList bal, CancellationToken cancellationToken)
@@ -3703,7 +3704,7 @@ public partial class StorageProviderTests(bool useFlat)
                 remove => writeBatch.OnAccountUpdated -= value;
             }
 
-            public void Set(Address key, Account account) => writeBatch.Set(key, account);
+            public void Set(Address key, Account? account) => writeBatch.Set(key, account);
 
             public IWorldStateScopeProvider.IStorageWriteBatch CreateStorageWriteBatch(Address key, int estimatedEntries)
             {

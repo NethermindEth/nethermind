@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BenchmarkDotNet" />
+    <PackageReference Include="BouncyCastle.Cryptography" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Nethermind.PQ.Ethereum/Nethermind.PQ.Ethereum.csproj" />
+    <ProjectReference Include="../Nethermind.PQ/Nethermind.PQ.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="../Nethermind.PQ.Test/Data/LeanVm*" Link="Data/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

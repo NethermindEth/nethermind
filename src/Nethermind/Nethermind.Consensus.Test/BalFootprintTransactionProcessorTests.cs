@@ -423,7 +423,7 @@ public class BalFootprintRecordingTests(IReleaseSpec spec) : PrewarmerHandoffTes
         Assert.That(footprint, Is.Not.Null);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(footprint.StorageWrites, Is.EqualTo(1));
+            Assert.That(footprint!.StorageWrites, Is.EqualTo(1));
             Assert.That(footprint.Effects.ToArray(), Has.Some.Matches<StateEffect>(effect =>
                 effect.Kind == EffectKind.SetStorage && effect.Address == DoubleWriter && effect.Value == 2 && effect.ChangesReadSlot));
         }

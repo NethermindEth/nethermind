@@ -1382,7 +1382,7 @@ namespace Nethermind.Synchronization.SnapSync
             }
             bool unknownEligible = Recovery.CanPrepare(true, true);
             Interlocked.Increment(ref _activeStorageRequests);
-            List<StorageRange> disposed = [];
+            using ArrayPoolListRef<StorageRange> disposed = new(0);
             StorageRange? selected = null;
             lock (_accountRefreshLock)
             {

@@ -61,7 +61,7 @@ internal class LoadedRecordBufferTests
 
         public bool TryLoad<TArg>(in TreePath path, in ValueHash256 hash, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
         {
-            if (!_nodes.TryGetValue(path, out byte[] node)) return false;
+            if (!_nodes.TryGetValue(path, out byte[]? node)) return false;
 
             action(node, arg);
             return true;

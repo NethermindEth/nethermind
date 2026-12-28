@@ -12,6 +12,7 @@ using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Test.Crypto;
 using Nethermind.BeaconChain.Test.Engine;
 using Nethermind.BeaconChain.Test.P2P;
+using Nethermind.BeaconChain.Test.P2P.Gossip;
 using Nethermind.BeaconChain.Test.StateTransition;
 using Nethermind.BeaconChain.Test.Sync;
 using Nethermind.BeaconChain.Types;
@@ -177,7 +178,7 @@ public class ForkChoiceRunnerTests
         runner.OnFastConfirmation(runner.TimeMilliseconds);
         bool missed = timing == ConfirmationTiming.MissedSlot;
         TickToSlot(runner, missed ? 3UL : 2UL);
-        ulong deadline = chain.Spec.SecondsPerSlot * 1000 * GloasTiming.AttestationDueBps / Presets.BasisPoints;
+        ulong deadline = chain.Spec.GetSlotComponentMilliseconds(GloasTiming.AttestationDueBps);
         ulong delay = timing == ConfirmationTiming.NextSlot ? chain.Spec.SecondsPerSlot * 1000 : missed ? 0 : deadline;
         runner.OnFastConfirmation(runner.TimeMilliseconds + delay);
         runner.OnFastConfirmation(runner.TimeMilliseconds);
@@ -186,6 +187,23 @@ public class ForkChoiceRunnerTests
         Assert.That(runner.FastConfirmation.PreviousSlotHead, Is.EqualTo(chain.AnchorRoot));
         Assert.That(runner.FastConfirmation.CurrentSlotHead, Is.EqualTo(missed ? block.Root : chain.AnchorRoot));
         Assert.That(runner.ConfirmedRoot, Is.EqualTo(runner.FinalizedCheckpoint.Root));
+    }
+
+    [Test]
+    public void Fast_confirmation_observes_a_slot_just_before_the_rounded_deadline()
+    {
+        (UnsignedChain chain, ForkChoiceRunner runner) = CreateRunner();
+        TickToSlot(runner, 1);
+        UnsignedChain.ChainBlock block = chain.Extend(chain.AnchorRoot, 1, 1);
+        ImportWithBodyReplay(runner, block);
+        runner.OnFastConfirmation(runner.TimeMilliseconds);
+        TickToSlot(runner, 2);
+        ulong deadline = chain.Spec.GetSlotComponentMilliseconds(GloasTiming.AttestationDueBps);
+        runner.OnFastConfirmation(runner.TimeMilliseconds + deadline - 1);
+
+        using IDisposable assertions = Assert.EnterMultipleScope();
+        Assert.That(runner.FastConfirmation.PreviousSlotHead, Is.EqualTo(block.Root));
+        Assert.That(runner.FastConfirmation.CurrentSlotHead, Is.EqualTo(block.Root));
     }
 
     [TestCase(0ul, 0ul, true, TestName = "same_epoch_is_ok")]
@@ -1180,6 +1198,23 @@ public class ForkChoiceRunnerTests
         else
             Assert.That(slash, Throws.Nothing);
         Assert.That(Weight(runner, chain.First.Root), Is.EqualTo(forged ? weightBefore : weightBefore - SharedSigners * EffectiveBalance));
+    }
+
+    // specs/gloas/fork-choice.md on_block (EIP-8560): assert len(block.body.attester_slashings) == 0.
+    [Test]
+    public void Gloas_block_with_an_attester_slashing_is_refused_only_when_EIP_8560_is_enforced([Values] bool enforced)
+    {
+        ForkCrossingChain chain = ForkCrossingChain.Instance;
+        PubkeyCache pubkeys = new();
+        pubkeys.Build(chain.AnchorState.Validators!);
+        ForkChoiceRunner runner = TickToSlot(new ForkChoiceRunner(chain.Spec with { EnforceEip8560 = enforced }, chain.AnchorState, chain.AnchorBlock, chain, pubkeys, chain),
+            GloasTestFixtures.BoundarySlot + 1);
+        SignedBeaconBlockGloas.Decode(SignedBeaconBlockGloas.Encode(chain.First.Block), out SignedBeaconBlockGloas block);
+        block.Message!.Body!.AttesterSlashings = [GossipMessageValidatorTests.GloasSlashing([1, 2], [2, 3], secondSource: 2, secondTarget: 3)];
+
+        Assert.That(() => runner.OnBlock(block, chain.First.PostState), enforced
+            ? Throws.TypeOf<ForkChoiceException>().With.Message.Contains("EIP-8560")
+            : Throws.Nothing);
     }
 
     [Test]

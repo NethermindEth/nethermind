@@ -18,7 +18,7 @@ namespace Nethermind.Network.Test;
 public class MessageQueueTests
 {
     private readonly List<GetBlockHeadersMessage> _recordedSends = [];
-    private MessageQueue<GetBlockHeadersMessage, IOwnedReadOnlyList<BlockHeader>> _queue;
+    private MessageQueue<GetBlockHeadersMessage, IOwnedReadOnlyList<BlockHeader>> _queue = null!;
 
     [SetUp]
     public void Setup()

@@ -406,6 +406,7 @@ public class SnapshotRepository : ISnapshotRepository, IDisposable
 
         ulong batchStart = canonicalBlock + 1;
         int totalPruned = 0;
+        using ArrayPoolList<PersistedSnapshot> removed = new(0);
 
         while (batchStart <= maxBlock)
         {
@@ -434,7 +435,7 @@ public class SnapshotRepository : ISnapshotRepository, IDisposable
                 foreach (StateId stateId in persisted)
                 {
                     if (!CanReachState(stateId, canonicalStateId)
-                        && RemovePersistedStateExact(stateId))
+                        && RemovePersistedStateExact(stateId, removed))
                     {
                         totalPruned++;
                     }
@@ -443,6 +444,8 @@ public class SnapshotRepository : ISnapshotRepository, IDisposable
 
             batchStart = batchEnd + 1;
         }
+
+        ReclaimRemoved(removed);
 
         if (totalPruned > 0 && _logger.IsInfo)
         {
@@ -500,16 +503,18 @@ public class SnapshotRepository : ISnapshotRepository, IDisposable
         // same way. Batched like the other prunes so a long-finality tier is never materialized in one
         // range; GetLastSnapshotId folds in the persisted tips.
         ulong maxBlock = GetLastSnapshotId()?.BlockNumber ?? 0;
+        using ArrayPoolList<PersistedSnapshot> removed = new(0);
         for (ulong batchStart = 0; batchStart <= maxBlock;)
         {
             ulong batchEnd = Math.Min(batchStart + PruneBatchSize - 1, maxBlock);
             using ArrayPoolList<StateId> persisted = GetPersistedStatesInRange(batchStart, batchEnd);
             foreach (StateId stateId in persisted)
             {
-                if (!reachable.Contains(stateId) && RemovePersistedStateExact(stateId)) totalPruned++;
+                if (!reachable.Contains(stateId) && RemovePersistedStateExact(stateId, removed)) totalPruned++;
             }
             batchStart = batchEnd + 1;
         }
+        ReclaimRemoved(removed);
 
         // Only ids whose snapshot is gone: one registered for a snapshot added during this pass must stay,
         // or that snapshot becomes invisible to every ordered-set reader and is never released.
@@ -755,10 +760,12 @@ public class SnapshotRepository : ISnapshotRepository, IDisposable
     /// </summary>
     public void RemovePersistedStatesUntil(ulong blockNumber)
     {
-        _base.PruneBefore(blockNumber);
-        _smallCompacted.PruneBefore(blockNumber);
-        _largeCompacted.PruneBefore(blockNumber);
-        _compactSized.PruneBefore(blockNumber);
+        using ArrayPoolList<PersistedSnapshot> removed = new(0);
+        _base.PruneBefore(blockNumber, removed);
+        _smallCompacted.PruneBefore(blockNumber, removed);
+        _largeCompacted.PruneBefore(blockNumber, removed);
+        _compactSized.PruneBefore(blockNumber, removed);
+        ReclaimRemoved(removed);
 
         using Lock.Scope scope = _finalityCacheLock.EnterScope();
         PruneFinalityCachesBefore(blockNumber);
@@ -800,6 +807,7 @@ public class SnapshotRepository : ISnapshotRepository, IDisposable
         bool ancestryVerified = false;
         int totalPruned = 0;
         using PooledSet<StateId> pruned = [];
+        using ArrayPoolList<PersistedSnapshot> removed = new(0);
         // Batched like RemoveSiblingAndDescendents: one unbounded range over a long-finality gap would
         // build a LOH-sized dedupe set on every block.
         ulong batchStart = firstBlock;
@@ -811,7 +819,8 @@ public class SnapshotRepository : ISnapshotRepository, IDisposable
             batchStart = batchEnd + 1;
         }
 
-        int descendantsPruned = pruned.Count == 0 ? 0 : RemoveDescendantsOf(pruned);
+        int descendantsPruned = pruned.Count == 0 ? 0 : RemoveDescendantsOf(pruned, removed);
+        ReclaimRemoved(removed);
         if (totalPruned > 0 && _logger.IsInfo)
             _logger.Info($"Pruned {totalPruned} finalized non-canonical persisted state(s) at or below block {finalizedBlock} and {descendantsPruned} of their descendant(s).");
 
@@ -844,7 +853,7 @@ public class SnapshotRepository : ISnapshotRepository, IDisposable
                     continue;
                 }
 
-                if (RemovePersistedStateExact(state))
+                if (RemovePersistedStateExact(state, removed))
                 {
                     totalPruned++;
                     pruned.Add(state);
@@ -870,10 +879,10 @@ public class SnapshotRepository : ISnapshotRepository, IDisposable
         }
     }
 
-    private int RemoveDescendantsOf(PooledSet<StateId> removed)
+    private int RemoveDescendantsOf(PooledSet<StateId> pruned, ArrayPoolList<PersistedSnapshot> removed)
     {
         ulong firstBlock = ulong.MaxValue;
-        foreach (StateId state in removed) firstBlock = Math.Min(firstBlock, state.BlockNumber);
+        foreach (StateId state in pruned) firstBlock = Math.Min(firstBlock, state.BlockNumber);
         ulong maxBlock = GetLastSnapshotId()?.BlockNumber ?? 0;
 
         int totalRemoved = 0;
@@ -889,14 +898,14 @@ public class SnapshotRepository : ISnapshotRepository, IDisposable
 
             foreach (StateId state in states)
             {
-                if (removed.Contains(state)) continue;
+                if (pruned.Contains(state)) continue;
 
-                if (!BuildsOnlyOnRemovedStates(state, removed)) continue;
+                if (!BuildsOnlyOnRemovedStates(state, pruned)) continue;
 
-                removed.Add(state);
+                pruned.Add(state);
                 RemoveAndReleaseInMemoryKnownState(state, SnapshotTier.InMemoryCompacted);
                 RemoveAndReleaseInMemoryKnownState(state, SnapshotTier.InMemoryBase);
-                RemovePersistedStateExact(state);
+                RemovePersistedStateExact(state, removed);
                 totalRemoved++;
             }
 
@@ -974,11 +983,24 @@ public class SnapshotRepository : ISnapshotRepository, IDisposable
 
     /// <summary>
     /// Remove the persisted snapshot(s) at exactly <paramref name="toState"/> from every bucket it
-    /// appears in, releasing their leases. Returns <c>true</c> when anything was removed.
+    /// appears in, handing their leases over to <paramref name="removed"/>. Returns <c>true</c> when anything was removed.
     /// </summary>
+    /// <remarks>The caller passes <paramref name="removed"/> to <see cref="ReclaimRemoved"/>, once for a whole pass.</remarks>
     // `|` (not `||`): every bucket must be attempted — a `To` can appear in more than one.
-    public bool RemovePersistedStateExact(in StateId toState) =>
-        _base.RemoveExact(toState) | _smallCompacted.RemoveExact(toState) | _largeCompacted.RemoveExact(toState) | _compactSized.RemoveExact(toState);
+    internal bool RemovePersistedStateExact(in StateId toState, ArrayPoolList<PersistedSnapshot> removed) =>
+        _base.RemoveExact(toState, removed) | _smallCompacted.RemoveExact(toState, removed)
+        | _largeCompacted.RemoveExact(toState, removed) | _compactSized.RemoveExact(toState, removed);
+
+    /// <summary>
+    /// Releases the snapshots taken out of the buckets, which reclaims their space, once the removal of their catalog
+    /// rows is durable.
+    /// </summary>
+    internal void ReclaimRemoved(ArrayPoolList<PersistedSnapshot> removed)
+    {
+        if (removed.Count == 0) return;
+        _catalog.Sync();
+        foreach (PersistedSnapshot snapshot in removed) snapshot.Dispose();
+    }
 
     public bool HasBasePersistedSnapshot(in StateId stateId) => _base.ContainsKey(stateId);
 

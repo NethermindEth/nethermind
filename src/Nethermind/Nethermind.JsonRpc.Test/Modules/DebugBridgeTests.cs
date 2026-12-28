@@ -199,9 +199,9 @@ public class DebugBridgeTests
             _ => 1
         };
         pointers.LowestInsertedBlockAccessListBlockNumber = lowestAccessList;
-        ((ActivatedSyncFeed<BodiesSyncBatch?>)container.Resolve<ISyncFeed<BodiesSyncBatch?>>()).InitializeFeed();
-        ((ActivatedSyncFeed<ReceiptsSyncBatch?>)container.Resolve<ISyncFeed<ReceiptsSyncBatch?>>()).InitializeFeed();
-        ((ActivatedSyncFeed<BlockAccessListsSyncBatch?>)container.Resolve<ISyncFeed<BlockAccessListsSyncBatch?>>()).InitializeFeed();
+        container.Resolve<IBarrierSyncFeed<BodiesSyncBatch>>().InitializeFeed();
+        container.Resolve<IBarrierSyncFeed<ReceiptsSyncBatch>>().InitializeFeed();
+        container.Resolve<IBarrierSyncFeed<BlockAccessListsSyncBatch>>().InitializeFeed();
         ISyncProgressResolver progress = container.Resolve<ISyncProgressResolver>();
         using (Assert.EnterMultipleScope())
         {
@@ -1243,7 +1243,6 @@ public class DebugBridgeTests
             ReceiptsRootCalculator.Instance,
             Substitute.For<ISyncModeSelector>(),
             Substitute.For<IBadBlockStore>(),
-            Substitute.For<IBlockStore>(),
             worldStateManager,
             logManager, new BlockTreeMutationLock(), pauseControl, processingQueue, new BlockProcessingTracker(),
             Substitute.For<ISyncProgressResolver>(), Substitute.For<ISyncPointers>(), Substitute.For<ITxPool>());
@@ -1319,7 +1318,6 @@ public class DebugBridgeTests
             calculator,
             Substitute.For<ISyncModeSelector>(),
             Substitute.For<IBadBlockStore>(),
-            Substitute.For<IBlockStore>(),
             Substitute.For<IWorldStateManager>(),
             LimboLogs.Instance, new BlockTreeMutationLock(), Substitute.For<IBlockProcessingPauseControl>(),
             Substitute.For<IBlockProcessingQueue>(), new BlockProcessingTracker(),

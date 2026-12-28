@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using BenchmarkDotNet.Attributes;
@@ -20,10 +21,10 @@ public class Vector256FieldPackingBenchmarks
 {
     private const int Count = 16 * 1024;
 
-    private PaddedKey[] _padded;
-    private PackedKey[] _packed;
-    private Dictionary<PaddedKey, int> _paddedMap;
-    private Dictionary<PackedKey, int> _packedMap;
+    private PaddedKey[] _padded = null!;
+    private PackedKey[] _packed = null!;
+    private Dictionary<PaddedKey, int> _paddedMap = null!;
+    private Dictionary<PackedKey, int> _packedMap = null!;
 
     [GlobalSetup]
     public void Setup()
@@ -103,7 +104,7 @@ public class Vector256FieldPackingBenchmarks
     {
         private readonly Vector256<byte> _value = value;
         public bool Equals(PaddedHash other) => _value == other._value;
-        public override bool Equals(object obj) => obj is PaddedHash other && Equals(other);
+        public override bool Equals([NotNullWhen(true)] object? obj) => obj is PaddedHash other && Equals(other);
         public override int GetHashCode() => (int)_value.AsUInt64().GetElement(0);
     }
 
@@ -112,7 +113,7 @@ public class Vector256FieldPackingBenchmarks
     {
         private readonly Vector256<byte> _value = value;
         public bool Equals(PackedHash other) => _value == other._value;
-        public override bool Equals(object obj) => obj is PackedHash other && Equals(other);
+        public override bool Equals([NotNullWhen(true)] object? obj) => obj is PackedHash other && Equals(other);
         public override int GetHashCode() => (int)_value.AsUInt64().GetElement(0);
     }
 
@@ -121,7 +122,7 @@ public class Vector256FieldPackingBenchmarks
         private readonly PaddedHash _hash = hash;
         private readonly int _length = length;
         public bool Equals(PaddedKey other) => _length == other._length && _hash.Equals(other._hash);
-        public override bool Equals(object obj) => obj is PaddedKey other && Equals(other);
+        public override bool Equals([NotNullWhen(true)] object? obj) => obj is PaddedKey other && Equals(other);
         public override int GetHashCode() => _hash.GetHashCode() ^ _length;
     }
 
@@ -130,7 +131,7 @@ public class Vector256FieldPackingBenchmarks
         private readonly PackedHash _hash = hash;
         private readonly int _length = length;
         public bool Equals(PackedKey other) => _length == other._length && _hash.Equals(other._hash);
-        public override bool Equals(object obj) => obj is PackedKey other && Equals(other);
+        public override bool Equals([NotNullWhen(true)] object? obj) => obj is PackedKey other && Equals(other);
         public override int GetHashCode() => _hash.GetHashCode() ^ _length;
     }
 }
