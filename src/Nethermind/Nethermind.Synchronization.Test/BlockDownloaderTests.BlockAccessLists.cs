@@ -464,9 +464,8 @@ public partial class BlockDownloaderTests
         }
     }
 
-    [TestCase(false)]
-    [TestCase(true)]
-    public async Task Checks_a_block_above_the_first_header_window_after_wake_up_once_a_window_covers_it(bool abandoned)
+    [Test]
+    public async Task Checks_a_block_above_the_first_header_window_after_wake_up_once_a_window_covers_it([Values] bool abandoned)
     {
         await using IContainer container = CreateNodeWithStateAhead(out Hash256[] hashes, (ValidBlock, TestItem.KeccakA), (InvalidBlock, TestItem.KeccakA));
         Context ctx = container.Resolve<Context>();
