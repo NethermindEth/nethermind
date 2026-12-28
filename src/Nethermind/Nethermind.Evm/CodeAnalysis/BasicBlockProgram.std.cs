@@ -41,43 +41,24 @@ internal sealed class BasicBlockProgram
         (BodySetId, Index, Entries, Handlers) = (bodySetId, index, entries, handlers);
 
     /// <summary>Follows reachable successors from an offered PC, sharing headers across joins and back edges.</summary>
+    [SkipLocalsInit]
     public static BasicBlockProgram Build(CodeInfo codeInfo, OpcodeBodySet bodies, int start)
     {
         if (bodies.UsesCallDestinations || codeInfo.CodeLength > MaxCodeLength || (uint)start >= (uint)codeInfo.CodeLength)
             return new(bodies.Id, [], [default], []);
 
         ReadOnlySpan<byte> code = codeInfo.CodeSpan;
-        Span<nint> buffer = stackalloc nint[FixedRun.MaxCount];
+        Span<nint> buffer = stackalloc nint[FixedRun.MaxCount + 1];
         Span<ulong> visited = stackalloc ulong[(code.Length + 63) / 64];
         visited.Clear();
-        using ArrayPoolListRef<int> pending = new(8);
+        using BlockStarts pending = new(start);
         using ArrayPoolListRef<Entry> entries = new(16, startingCount: 1);
-        using ArrayPoolListRef<(int Offset, int Pc)> exits = new(16);
         using ArrayPoolListRef<nint> handlers = new(64);
         ushort[]? index = null;
-        // A frame can become hot just before a child call. Visit its resume PC first, then cover future entries too.
-        if (start != 0) pending.Add(0);
-        pending.Add(start);
-        long[]? dynamicTargets = null;
-        int wordIndex = 0;
-        ulong destinations = 0;
+        int lastExit = 0;
 
-        while (entries.Count <= MaxRuns && handlers.Count + MinRunLength < MaxHandlers)
+        while (entries.Count <= MaxRuns && handlers.Count + MinRunLength < MaxHandlers && pending.TryTake(out int pc))
         {
-            int pc;
-            if (pending.Count != 0)
-                pc = pending.RemoveLast();
-            else
-            {
-                // Spend only the remaining budget on possible destinations of computed jumps.
-                if (dynamicTargets is null) break;
-                while (destinations == 0 && wordIndex < dynamicTargets.Length)
-                    destinations = (ulong)dynamicTargets[wordIndex++];
-                if (destinations == 0) break;
-                pc = ((wordIndex - 1) << 6) + BitOperations.TrailingZeroCount(destinations) + 1;
-                destinations &= destinations - 1;
-            }
-
             if ((uint)pc >= (uint)code.Length) continue;
             ref ulong word = ref visited[pc >> 6];
             ulong bit = 1UL << pc;
@@ -111,7 +92,7 @@ internal sealed class BasicBlockProgram
                             pending.Add(taken + 1);
                     }
                 }
-                else dynamicTargets ??= codeInfo.JumpDestinationBitmap;
+                else pending.FollowComputedJumps(codeInfo);
             }
 
             if (hasRun)
@@ -127,7 +108,6 @@ internal sealed class BasicBlockProgram
                     index ??= new ushort[code.Length + CodeInfo.ExecutionPadding];
                     index[run.Start] = (ushort)entries.Count;
                     int startOffset = handlers.Count;
-                    handlers.AddRange(buffer[..emitted]);
                     if (link)
                     {
                         int extra = 0;
@@ -141,30 +121,32 @@ internal sealed class BasicBlockProgram
                                 pc += FixedRun.SelectorBytes;
                                 extra++;
                             }
-                            handlers.Add(greater ? Host.GreaterSelectorHandler : Host.SelectorHandler(extra != 0));
-                            handlers.Add(extra == 0 ? taken : extra + 1);
+                            buffer[emitted] = greater ? Host.GreaterSelectorHandler : Host.SelectorHandler(extra != 0);
+                            buffer[emitted + 1] = extra == 0 ? taken : extra + 1;
                         }
                         else
                         {
-                            handlers.Add(invertedLt ? Host.InvertedLtHandler : Host.PrepaidJumpHandler(conditional));
-                            handlers.Add(taken);
+                            buffer[emitted] = invertedLt ? Host.InvertedLtHandler : Host.PrepaidJumpHandler(conditional);
+                            buffer[emitted + 1] = taken;
                         }
                         run = run.WithJump(conditional, extra);
                     }
                     else
                     {
-                        exits.Add((handlers.Count, run.End));
-                        handlers.Add(0); // Bind the successor once every run has an ordinal.
+                        // Until all PCs have ordinals, each unbound terminal links to the previous one.
+                        // The padded PC fits in 16 bits. Offset zero can never be a standalone terminal.
+                        buffer[emitted] = (lastExit << 16) | run.End;
+                        lastExit = startOffset + emitted;
                     }
+                    handlers.AddRange(buffer[..slots]);
                     entries.Add(new Entry(run, startOffset, emitted + 1));
                 }
             }
 
-            if (conditional) pending.Add(pc + 1);
-            if (jump) continue;
-            if (hasRun)
+            if (jump || hasRun)
             {
-                if (pc < code.Length) pending.Add(pc);
+                if (!jump) pending.ContinueAt(pc);
+                else if (conditional) pending.ContinueAt(pc + 1);
                 continue;
             }
 
@@ -183,14 +165,65 @@ internal sealed class BasicBlockProgram
             else if (op == Instruction.MUL && next == (byte)Instruction.ADD
                 || op == Instruction.EXTCODESIZE && next == (byte)Instruction.ISZERO)
                 pc++;
-            pending.Add(pc + 1);
+            pending.ContinueAt(pc + 1);
         }
 
         if (index is null) return new(bodies.Id, [], [default], []);
         nint[] stream = handlers.ToArray();
-        foreach ((int offset, int nextPc) in exits.AsSpan())
-            stream[offset] = index[nextPc] == 0 ? Host.FinishPlainHandler : Host.FinishRunHandler;
+        while (lastExit != 0)
+        {
+            int link = (int)stream[lastExit];
+            stream[lastExit] = index[link & 0xffff] == 0 ? Host.FinishPlainHandler : Host.FinishRunHandler;
+            lastExit = link >> 16;
+        }
         return new(bodies.Id, index, entries.ToArray(), stream);
+    }
+
+    /// <summary>Visits the fallthrough first, then known branches and finally possible computed destinations.</summary>
+    private ref struct BlockStarts
+    {
+        private ArrayPoolListRef<int> _pending;
+        private int _next;
+        private long[]? _targets;
+        private int _wordIndex;
+        private ulong _destinations;
+
+        public BlockStarts(int start)
+        {
+            _pending = new(0);
+            _next = start;
+            // A frame can become hot just before a child call. Cover future entries after its resume PC.
+            if (start != 0) Add(0);
+        }
+
+        public void ContinueAt(int pc) => _next = pc;
+
+        // Keep the pooled list's growth path out of each branch decoder.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public void Add(int pc) => _pending.Add(pc);
+
+        public void FollowComputedJumps(CodeInfo info) => _targets ??= info.JumpDestinationBitmap;
+
+        public bool TryTake(out int pc)
+        {
+            pc = _next >= 0 ? _next : TakeBranch();
+            _next = -1;
+            return pc >= 0;
+        }
+
+        private int TakeBranch()
+        {
+            if (_pending.Count != 0) return _pending.RemoveLast();
+            if (_targets is null) return -1;
+            while (_destinations == 0 && _wordIndex < _targets.Length)
+                _destinations = (ulong)_targets[_wordIndex++];
+            if (_destinations == 0) return -1;
+            int pc = ((_wordIndex - 1) << 6) + BitOperations.TrailingZeroCount(_destinations) + 1;
+            _destinations &= _destinations - 1;
+            return pc;
+        }
+
+        public void Dispose() => _pending.Dispose();
     }
 
     private static bool TryReadSelector(CodeInfo info, ReadOnlySpan<byte> code, int pc, out int successor)
