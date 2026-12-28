@@ -378,6 +378,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         lookup[(int)Instruction.INVALID] = TerminatingOpcodeHandler<InvalidOpcode, TTracingInst, TCancelable>();
 
+        if (fastPaths && !opcodeHooks && !SpecFlags.Eip7979(spec))
+            ConfigureFastJumps<TTracingInst, TCancelable>(lookup);
+
         ConfigureBuildHandlers<TTracingInst, TCancelable>(lookup, spec);
 
         // Only NativeAOT has fat function pointers.
@@ -389,6 +392,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         return lookup;
     }
+
+    static partial void ConfigureFastJumps<TTracingInst, TCancelable>(
+        delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] lookup)
+        where TTracingInst : struct, IFlag
+        where TCancelable : struct, IFlag;
 
     /// <summary>Replaces entries of a freshly built table with handlers that only this build carries.</summary>
     static partial void ConfigureBuildHandlers<TTracingInst, TCancelable>(
