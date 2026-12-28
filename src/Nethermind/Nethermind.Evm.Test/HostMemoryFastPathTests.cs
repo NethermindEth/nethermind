@@ -267,7 +267,11 @@ public class HostMemoryFastPathTests
         // The MLOAD grows memory past its inline tier, so it falls back; the copies differ only in length.
         yield return Fallbacks("MCOPY of 1 KiB", Setup.Fresh, [.. Push2(2048), MLOAD, .. Push2(1024), PUSH1, 0, PUSH1, 0, MCOPY], 1);
         yield return Fallbacks("MCOPY of 1025 bytes", Setup.Fresh, [.. Push2(2048), MLOAD, .. Push2(1025), PUSH1, 0, PUSH1, 0, MCOPY], 2);
-        yield return Fallbacks("MCOPY of nothing", Setup.Fresh, [.. twoWords, PUSH1, 0, PUSH1, 0, PUSH1, 0, MCOPY], 1);
+        yield return Fallbacks("MCOPY of nothing", Setup.Fresh, [.. twoWords, PUSH1, 0, PUSH1, 0, PUSH1, 0, MCOPY], 0);
+        byte[] emptyCopy = [PUSH1, 0, PUSH32, .. WordA, PUSH32, .. WordB, MCOPY];
+        yield return Fallbacks("Empty MCOPY ignores wide offsets", Setup.Fresh, emptyCopy, 0, gas: 3 + 3 + 3 + 3);
+        yield return Fallbacks("Empty MCOPY short of gas", Setup.Fresh, emptyCopy, 1, gas: 3 + 3 + 3 + 2);
+        yield return Fallbacks("MCOPY length with only bit 255 set", Setup.Fresh, [PUSH32, 0x80, .. new byte[31], PUSH0, PUSH0, MCOPY], 1);
         yield return Fallbacks("MCOPY reading past the active size", Setup.Fresh, [.. twoWords, PUSH1, 32, PUSH1, 48, PUSH1, 0, MCOPY], 1);
         yield return Fallbacks("MCOPY writing past the active size", Setup.Fresh, [.. twoWords, PUSH1, 32, PUSH1, 0, PUSH1, 48, MCOPY], 1);
         yield return Fallbacks("MCOPY past the initialized size", Setup.GrownDirtyArray, [.. twoWords, PUSH1, 32, PUSH1, 0, PUSH1, 64, MCOPY], 1);

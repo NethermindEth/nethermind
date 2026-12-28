@@ -9,6 +9,7 @@ using System.Runtime.InteropServices;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
+using Nethermind.Int256;
 
 namespace Nethermind.Evm;
 
@@ -2080,26 +2081,41 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if (stack.Head < 3)
                 return false;
 
-            ref byte top = ref stack.PeekBytesByRefUnchecked();
-            ref ulong destination = ref Unsafe.As<byte, ulong>(ref top);
-            ref ulong source = ref Unsafe.As<byte, ulong>(ref Unsafe.Subtract(ref top, EvmStack.WordSize));
-            ref ulong length = ref Unsafe.As<byte, ulong>(ref Unsafe.Subtract(ref top, 2 * EvmStack.WordSize));
-            ulong high = Unsafe.Add(ref destination, 1) | Unsafe.Add(ref destination, 2) | Unsafe.Add(ref destination, 3) | (destination >> 32)
-                | Unsafe.Add(ref source, 1) | Unsafe.Add(ref source, 2) | Unsafe.Add(ref source, 3) | (source >> 32)
-                | Unsafe.Add(ref length, 1) | Unsafe.Add(ref length, 2) | Unsafe.Add(ref length, 3);
-            ulong count = length;
+            ref UInt256 destination = ref Unsafe.As<byte, UInt256>(ref stack.PeekBytesByRefUnchecked());
+            ref UInt256 source = ref Unsafe.Subtract(ref destination, 1);
+            ref UInt256 length = ref Unsafe.Subtract(ref destination, 2);
+            ulong count = length.u0;
+            if (count > MaxFastLength) return false;
+
             ulong cost = GasCostOf.VeryLow + GasCostOf.VeryLow * ((count + 31) / 32);
-            if (high != 0 || count - 1 >= MaxFastLength || gasLeft < cost)
-                return false;
+            if (gasLeft < cost) return false;
 
-            ref byte from = ref memory.GetActiveInitializedRange(source, count);
-            ref byte to = ref memory.GetActiveInitializedRange(destination, count);
-            if (Unsafe.IsNullRef(ref from) || Unsafe.IsNullRef(ref to))
-                return false;
+            // A zero length ignores both offsets, even when they do not fit a native word.
+            ulong lengthHigh = length.u1 | length.u2 | length.u3;
+            if ((count | lengthHigh) != 0)
+            {
+                ulong src = source.u0;
+                ulong dst = destination.u0;
+                // Array offsets fit in 31 bits, so the end of either range fits in 32.
+                ulong high = lengthHigh | destination.u1 | destination.u2 | destination.u3
+                    | source.u1 | source.u2 | source.u3 | ((src | dst) >> 31);
+                if (high != 0) return false;
 
-            // Overlapping ranges copy as MCOPY specifies: as if through an intermediate buffer.
-            MemoryMarshal.CreateReadOnlySpan(ref from, (int)count).CopyTo(MemoryMarshal.CreateSpan(ref to, (int)count));
-            gasLeft -= cost;
+                // Active and initialized memory are both prefixes. Checking the later range covers both.
+                ref byte start = ref memory.GetActiveInitializedRange(0, Math.Max(src, dst) + count);
+                if (Unsafe.IsNullRef(ref start)) return false;
+
+                gasLeft -= cost;
+                ref byte from = ref Unsafe.Add(ref start, (nint)src);
+                ref byte to = ref Unsafe.Add(ref start, (nint)dst);
+                // Overlapping ranges copy as MCOPY specifies: as if through an intermediate buffer.
+                MemoryMarshal.CreateReadOnlySpan(ref from, (int)count).CopyTo(MemoryMarshal.CreateSpan(ref to, (int)count));
+            }
+            else
+            {
+                gasLeft -= GasCostOf.VeryLow;
+            }
+
             stack.Head -= 3;
             return true;
         }
