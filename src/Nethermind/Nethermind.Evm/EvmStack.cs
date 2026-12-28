@@ -1120,16 +1120,22 @@ public ref partial struct EvmStack
 
         // Build the full 32-byte value in a register and emit a single vector store;
         // zero-then-overwrite would be two stores.
-        ushort immediate = Unsafe.ReadUnaligned<ushort>(ref value);
-        ulong word = X86Base.X64.IsSupported
-            ? BinaryPrimitives.ReverseEndianness(immediate)
-            : Bytes.Bswap64((ulong)immediate << 48);
+        ulong word = ReadPush2(ref value);
         if (Vector128.IsHardwareAccelerated)
             head = CreateAcceleratedWordFromUInt64(word);
         else
             WriteScalarWordFromUInt64(ref head, word);
 
         return EvmExceptionType.None;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static ulong ReadPush2(ref byte value)
+    {
+        ushort immediate = Unsafe.ReadUnaligned<ushort>(ref value);
+        return X86Base.X64.IsSupported
+            ? BinaryPrimitives.ReverseEndianness(immediate)
+            : Bytes.Bswap64((ulong)immediate << 48);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -909,7 +908,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             nint head = stack.Head;
             ulong pushCost = TPush2.IsActive ? GasCostOf.VeryLow : 0;
             ulong cost;
-            uint destination;
+            ulong destination;
             if (TPush2.IsActive)
             {
                 // Even an elided destination needs room for the temporary push.
@@ -920,7 +919,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     if (next != (byte)Instruction.JUMP)
                     {
                         if (gas < GasCostOf.VeryLow) goto Plain;
-                        _ = stack.PushUInt64<OffFlag, OffFlag>(ReadPush2(ref stack, pc));
+                        _ = stack.PushUInt64<OffFlag, OffFlag>(EvmStack.ReadPush2(ref Unsafe.Add(ref stack.Code, pc + 1)));
                         return TailDispatch(ref stack, gas - GasCostOf.VeryLow, ref state, pc + 3, opCodeCount + 1,
                             (nint)state.OpcodeHandlers[next]);
                     }
@@ -948,17 +947,17 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref readonly UInt256 word = ref Unsafe.As<byte, UInt256>(ref slot);
             ulong low = word.u0;
             if (((low >> 32) | word.u1 | word.u2 | word.u3) != 0) goto Plain;
-            destination = (uint)low;
+            destination = low;
             goto Taken;
 
         Immediate:
-            destination = ReadPush2(ref stack, pc);
+            destination = EvmStack.ReadPush2(ref Unsafe.Add(ref stack.Code, pc + 1));
 
         Taken:
             if (gas < cost) goto Plain;
             // Keep both guards in the handler so the JIT can branch directly on the bitmap test.
             long[] bitmap = stack.JumpDestinationBitmap;
-            uint index = destination >> 6;
+            uint index = (uint)destination >> 6;
             if (index >= (uint)bitmap.Length) goto Plain;
             if ((bitmap[index] & (1L << (int)destination)) == 0) goto Plain;
 
@@ -989,9 +988,5 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     : &ExecuteOpcode<JumpOpcode<OffFlag>, OffFlag, TCancelable, OnFlag>;
             return TailDispatch(ref stack, gas, ref state, pc, opCodeCount, (nint)plain);
         }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static ushort ReadPush2(ref EvmStack stack, nint pc) =>
-            BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref stack.Code, pc + 1)));
     }
 }
