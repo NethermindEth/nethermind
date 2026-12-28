@@ -200,13 +200,17 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         lookup[(int)Instruction.CALLDATASIZE] = OpcodeHandler<EnvUInt32Opcode<EvmInstructions.OpCallDataSize<TGasPolicy>, TBodyTracing>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.CALLDATACOPY] = OpcodeHandler<CallDataCopyOpcode<TBodyTracing>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.CODESIZE] = OpcodeHandler<CodeSizeOpcode<TBodyTracing>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.CODECOPY] = OpcodeHandler<CodeCopyOpcode<TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.CODECOPY] = fastPaths && typeof(TTracingInst) == typeof(OffFlag)
+            ? OpcodeHandler<CodeCopyOpcode<TBodyTracing, OnFlag>, TTracingInst, TCancelable>()
+            : OpcodeHandler<CodeCopyOpcode<TBodyTracing, OffFlag>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.GASPRICE] = OpcodeHandler<BlkUInt256Opcode<EvmInstructions.OpGasPrice<TGasPolicy>, TBodyTracing>, TTracingInst, TCancelable>();
 
         if (spec.ReturnDataOpcodesEnabled)
         {
             lookup[(int)Instruction.RETURNDATASIZE] = OpcodeHandler<ReturnDataSizeOpcode<TBodyTracing>, TTracingInst, TCancelable>();
-            lookup[(int)Instruction.RETURNDATACOPY] = OpcodeHandler<ReturnDataCopyOpcode<TBodyTracing>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.RETURNDATACOPY] = fastPaths && typeof(TTracingInst) == typeof(OffFlag)
+                ? OpcodeHandler<ReturnDataCopyOpcode<TBodyTracing, OnFlag>, TTracingInst, TCancelable>()
+                : OpcodeHandler<ReturnDataCopyOpcode<TBodyTracing, OffFlag>, TTracingInst, TCancelable>();
         }
 
         lookup[(int)Instruction.BLOCKHASH] = spec.IsEip7709Enabled
@@ -1482,11 +1486,58 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 : EvmInstructions.InstructionCodeSize<TGasPolicy, TTracingInst>(ref stack, ref gas);
     }
 
+    /// <summary>Copies one complete word into active, initialized memory. Partial reads keep each opcode's own behavior.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryCopyWord(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state, bool returnData)
+    {
+        const ulong Cost = GasCostOf.VeryLow + GasCostOf.Memory;
+        ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
+        if (stack.Head < 3 || gasLeft < Cost) return false;
+
+        ref UInt256 destination = ref Unsafe.As<byte, UInt256>(ref stack.PeekBytesByRefUnchecked());
+        ref UInt256 source = ref Unsafe.Subtract(ref destination, 1);
+        ref UInt256 length = ref Unsafe.Subtract(ref destination, 2);
+        ulong high = length.u1 | length.u2 | length.u3 | (length.u0 ^ EvmStack.WordSize)
+            | source.u1 | source.u2 | source.u3
+            | destination.u1 | destination.u2 | destination.u3 | ((source.u0 | destination.u0) >> 32);
+        if (high != 0) return false;
+
+        ulong sourceLength = returnData ? (ulong)state.Vm.ReturnDataBuffer.Length : (ulong)stack.CodeLength;
+        if (source.u0 + EvmStack.WordSize > sourceLength) return false;
+        ref byte to = ref state.Memory.GetActiveInitializedWord(destination.u0);
+        if (Unsafe.IsNullRef(ref to)) return false;
+
+        ref byte start = ref stack.Code;
+        if (returnData)
+        {
+            VirtualMachine<TGasPolicy> vm = state.Vm;
+            if (vm._returnDataScratch.GetRetainedSource(vm.ReturnDataBuffer) is not { } array) return false;
+            start = ref MemoryMarshal.GetArrayDataReference(array);
+        }
+
+        ref byte from = ref Unsafe.Add(ref start, (nint)source.u0);
+        MemoryMarshal.CreateReadOnlySpan(ref from, EvmStack.WordSize).CopyTo(MemoryMarshal.CreateSpan(ref to, EvmStack.WordSize));
+        gasLeft -= Cost;
+        stack.Head -= 3;
+        return true;
+    }
+
     [SkipLocalsInit]
-    private readonly struct CodeCopyOpcode<TTracingInst> : IOpcodeBody where TTracingInst : struct, IFlag
+    private readonly struct CodeCopyOpcode<TTracingInst, TFast> : IOpcodeBody
+        where TTracingInst : struct, IFlag
+        where TFast : struct, IFlag
     {
         public static ulong? TraceGasCost => GasPolicy.VeryLowGasCost.GasCost;
         public static int StackInputs => 3;
+        public static bool HasUntracedFastPath
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => TFast.IsActive && !TTracingInst.IsActive && !EvmPooledMemory.IsSwizzled && typeof(TGasPolicy) == typeof(GasPolicy.EthereumGasPolicy);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryExecuteFast(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state) =>
+            TryCopyWord(ref stack, ref gas, ref state, returnData: false);
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             EvmInstructions.InstructionCodeCopy<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
@@ -1545,10 +1596,21 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     }
 
     [SkipLocalsInit]
-    private readonly struct ReturnDataCopyOpcode<TTracingInst> : IOpcodeBody where TTracingInst : struct, IFlag
+    private readonly struct ReturnDataCopyOpcode<TTracingInst, TFast> : IOpcodeBody
+        where TTracingInst : struct, IFlag
+        where TFast : struct, IFlag
     {
         public static ulong? TraceGasCost => GasPolicy.VeryLowGasCost.GasCost;
         public static int StackInputs => 3;
+        public static bool HasUntracedFastPath
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => TFast.IsActive && !TTracingInst.IsActive && !EvmPooledMemory.IsSwizzled && typeof(TGasPolicy) == typeof(GasPolicy.EthereumGasPolicy);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryExecuteFast(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state) =>
+            TryCopyWord(ref stack, ref gas, ref state, returnData: true);
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             EvmInstructions.InstructionReturnDataCopy<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);

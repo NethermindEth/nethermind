@@ -117,6 +117,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             return (nint)RawOpcodeHandler<KeccakOpcode<OffFlag>, TTracingInst, TCancelable>();
         if (typeof(TOpcode) == typeof(CallDataLoadOpcode<OffFlag, OnFlag>))
             return (nint)RawOpcodeHandler<CallDataLoadOpcode<OffFlag, OffFlag>, TTracingInst, TCancelable>();
+        if (typeof(TOpcode) == typeof(CodeCopyOpcode<OffFlag, OnFlag>))
+            return (nint)RawOpcodeHandler<CodeCopyOpcode<OffFlag, OffFlag>, TTracingInst, TCancelable>();
+        if (typeof(TOpcode) == typeof(ReturnDataCopyOpcode<OffFlag, OnFlag>))
+            return (nint)RawOpcodeHandler<ReturnDataCopyOpcode<OffFlag, OffFlag>, TTracingInst, TCancelable>();
         if (typeof(TOpcode) == typeof(MLoadOpcode<OffFlag, OnFlag>))
             return (nint)RawOpcodeHandler<MLoadOpcode<OffFlag, OffFlag>, TTracingInst, TCancelable>();
         if (typeof(TOpcode) == typeof(MStoreOpcode<OffFlag, OnFlag>))

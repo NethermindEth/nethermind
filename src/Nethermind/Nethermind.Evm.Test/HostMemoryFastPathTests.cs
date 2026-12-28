@@ -23,7 +23,7 @@ using DispatchState = Nethermind.Evm.VirtualMachine<Nethermind.Evm.GasPolicy.Eth
 
 namespace Nethermind.Evm.Test;
 
-/// <summary>Runs bytecode through the host's untraced tables, whose KECCAK256, MLOAD, MSTORE, MSTORE8 and MCOPY try a fast path first.</summary>
+/// <summary>Runs bytecode through the host's untraced dispatch tables with and without fast paths.</summary>
 /// <remarks>
 /// Each run is compared with a plain untraced table built without fast paths and with the traced table: the fault, gas
 /// left, program counter, stack, memory, its size and the opcode count must agree. The cases sit where a fast path
@@ -42,6 +42,8 @@ public class HostMemoryFastPathTests
     private const byte MOD = (byte)Instruction.MOD;
     private const byte KECCAK256 = (byte)Instruction.KECCAK256;
     private const byte CALLDATALOAD = (byte)Instruction.CALLDATALOAD;
+    private const byte CODECOPY = (byte)Instruction.CODECOPY;
+    private const byte RETURNDATACOPY = (byte)Instruction.RETURNDATACOPY;
     private const byte POP = (byte)Instruction.POP;
     private const byte MLOAD = (byte)Instruction.MLOAD;
     private const byte MSTORE = (byte)Instruction.MSTORE;
@@ -196,6 +198,15 @@ public class HostMemoryFastPathTests
             yield return Case("MLOAD at the end of the code", setup, [.. twoWords, PUSH1, 0, MLOAD]);
         }
 
+        yield return Case("CODECOPY unaligned word", Setup.Fresh, [.. twoWords, PUSH1, 32, PUSH1, 1, PUSH1, 1, CODECOPY, STOP]);
+        foreach (byte source in (byte[])[7, 8, 39])
+            yield return Case($"CODECOPY source {source} of 39 bytes", Setup.ActiveWord, [PUSH1, 32, PUSH1, source, PUSH0, CODECOPY, STOP, .. WordA]);
+        yield return Case("CODECOPY high source limb", Setup.ActiveWord, [PUSH1, 32, PUSH32, 1, .. new byte[31], PUSH0, CODECOPY, STOP]);
+        yield return Case("CODECOPY high destination bits", Setup.ActiveWord, [PUSH1, 32, PUSH0, PUSH5, 1, 0, 0, 0, 0, CODECOPY, STOP, .. WordA]);
+        yield return Case("CODECOPY high length limb", Setup.ActiveWord, [PUSH32, 1, .. new byte[30], 32, PUSH0, PUSH0, CODECOPY, STOP]);
+        yield return Case("CODECOPY with two operands", Setup.ActiveWord, [PUSH0, PUSH0, CODECOPY]);
+        yield return Case("RETURNDATACOPY from empty output", Setup.ActiveWord, [PUSH1, 32, PUSH0, PUSH0, RETURNDATACOPY, STOP]);
+
         byte[] highCondition = [PUSH32, 0x80, .. new byte[31]];
         yield return Case("JUMP to bit 63", Setup.Fresh, [PUSH1, 63, JUMP, .. new byte[60], JUMPDEST, STOP]);
         // Narrowing the destination or its bitmap word index to uint can alias the marker at byte 34.
@@ -238,9 +249,30 @@ public class HostMemoryFastPathTests
         Assert.That(mismatches, Is.Empty);
     }
 
+    [Test]
+    public void Retained_return_source_requires_the_same_backing_and_offset()
+    {
+        ReturnDataScratch scratch = new();
+        byte[] output = scratch.Stage([.. WordA, .. WordB], allowReuse: true);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(scratch.GetRetainedSource(output.AsMemory(0, 32)), Is.SameAs(output));
+            Assert.That(scratch.GetRetainedSource(output.AsMemory(1, 32)), Is.Null);
+            Assert.That(scratch.GetRetainedSource(output[..32]), Is.Null);
+        }
+    }
+
     private static IEnumerable<TestCaseData> FallbackCases()
     {
         byte[] twoWords = [PUSH32, .. WordA, PUSH1, 0, MSTORE, PUSH32, .. WordB, PUSH1, 32, MSTORE];
+        byte[] copy = [PUSH1, 32, PUSH1, 7, PUSH0, CODECOPY, STOP, .. WordA];
+        yield return Fallbacks("CODECOPY to the exact code boundary", Setup.ActiveWord, copy, 0, gas: 3 + 3 + 2 + 6);
+        yield return Fallbacks("CODECOPY short of gas", Setup.ActiveWord, copy, 1, gas: 3 + 3 + 2 + 5);
+        yield return Fallbacks("CODECOPY into uninitialized memory", Setup.GrownDirtyArray, copy, 1);
+        yield return Fallbacks("CODECOPY requiring padding", Setup.ActiveWord, [PUSH1, 32, PUSH1, 8, PUSH0, CODECOPY, STOP, .. WordA], 1);
+        yield return Fallbacks("RETURNDATACOPY past the current output", Setup.ActiveWord, [PUSH1, 32, PUSH0, PUSH0, RETURNDATACOPY], 1);
+
         foreach (byte length in (byte[])[32, 64])
         {
             byte[] hash = [.. twoWords, PUSH1, length, PUSH1, 0, KECCAK256];
@@ -420,7 +452,7 @@ public class HostMemoryFastPathTests
             Assert.That(plainNoTraceCancelable.Length, Is.EqualTo(expectedTableLength));
             Assert.That(traced.Length, Is.EqualTo(expectedTableLength));
 
-            foreach (byte opcode in (byte[])[MLOAD, MSTORE, MSTORE8, MCOPY, CALLDATALOAD, KECCAK256, JUMP, JUMPI, PUSH2, MUL, DIV, MOD])
+            foreach (byte opcode in (byte[])[MLOAD, MSTORE, MSTORE8, MCOPY, CALLDATALOAD, CODECOPY, RETURNDATACOPY, KECCAK256, JUMP, JUMPI, PUSH2, MUL, DIV, MOD])
             {
                 nint cachedNoTraceEntry = (nint)noTrace[opcode];
                 nint rawNoTraceEntry = (nint)rawNoTrace[opcode];
@@ -1063,9 +1095,10 @@ public class HostMemoryFastPathTests
             {
                 handlers = (delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[])handlers.Clone();
                 Assert.That(table, Is.EqualTo(Table.NoTrace));
-                foreach (byte op in (byte[])[KECCAK256, MLOAD, MSTORE, MSTORE8, MCOPY])
+                foreach (byte op in (byte[])[KECCAK256, CODECOPY, RETURNDATACOPY, MLOAD, MSTORE, MSTORE8, MCOPY])
                 {
                     if (op == MCOPY && !_vm.Spec.MCopyIncluded) continue;
+                    if (op == RETURNDATACOPY && !_vm.Spec.ReturnDataOpcodesEnabled) continue;
                     handlers[op] =
                         (delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>)(
                             delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&ObserveProductionFallback;
