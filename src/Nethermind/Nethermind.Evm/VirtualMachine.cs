@@ -160,6 +160,11 @@ internal struct ReturnDataScratch
 
     internal int RetainedLength => _retained.Length;
 
+    /// <summary>Returns the retained array when the current output starts at its first byte.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal byte[]? GetRetainedSource(ReadOnlyMemory<byte> data) =>
+        _retained is { } retained && data[..0].Equals(retained.AsMemory(0, 0)) ? retained : null;
+
     /// <param name="laidOut">Whether <paramref name="returnData"/> is swizzled memory, which this then copies out in natural order.</param>
     internal byte[] Stage(ReadOnlySpan<byte> returnData, bool allowReuse, bool laidOut = false)
     {
