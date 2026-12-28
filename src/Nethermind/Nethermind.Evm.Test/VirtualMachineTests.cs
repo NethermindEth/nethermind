@@ -169,6 +169,16 @@ public class VirtualMachineTests : VirtualMachineTestsBase
     }
 
     [Test]
+    public void Missing_blockhash_pushes_a_full_zero_word_to_the_tracer()
+    {
+        byte[] code = Prepare.EvmCode.PushData(UInt256.MaxValue).Op(Instruction.BLOCKHASH).Done;
+        StackPushTracer tracer = Execute(new StackPushTracer(), code);
+
+        Assert.That(tracer.Pushes, Has.Count.EqualTo(2));
+        Assert.That(tracer.Pushes[1], Is.EqualTo(new byte[32]));
+    }
+
+    [Test]
     public void Explicit_fork_activation_does_not_leak_into_later_PrepareTx_calls()
     {
         ForkActivation explicitActivation = MainnetSpecProvider.CancunActivation;
