@@ -85,6 +85,10 @@ namespace Nethermind.Synchronization.Blocks
         private int HeaderLookupSize => Math.Min(_maxTxInBuffer / (_estimateTxPerBlock + _estimateAccessListKbPerBlock), MaxHeaderLookup);
 
         private readonly ConcurrentDictionary<Hash256, BlockEntry> _downloadRequests = new();
+
+        // Entries kept while the feed sleeps can be on a branch that is abandoned by the time it wakes up.
+        private volatile bool _hasEntriesKeptAsleep;
+
         public int DownloadRequestBufferSize => _downloadRequests.Count;
         private SemaphoreSlim _requestLock = new(1);
 
@@ -292,8 +296,9 @@ namespace Nethermind.Synchronization.Blocks
 
                 // Should only happen because of a lot of reorg
                 // or if the `HeaderLookupSize` become smaller significantly.
-                if (_downloadRequests.Count > headers.Count * 2)
+                if (_hasEntriesKeptAsleep || _downloadRequests.Count > headers.Count * 2)
                 {
+                    _hasEntriesKeptAsleep = false;
                     PruneRequestMap(headers!);
                 }
 
@@ -326,6 +331,8 @@ namespace Nethermind.Synchronization.Blocks
                 // Withholding required data drops the peer, which can put the feed to sleep before the block gets its verdict.
                 if (kv.Value is not { IsRequiredDataUnserved: true, Block: not null }) _downloadRequests.TryRemove(kv);
             }
+
+            _hasEntriesKeptAsleep = !_downloadRequests.IsEmpty;
         }
 
         private bool IsValidDownloadedBlock(Block block, BlockHeader parent, out string? errorMessage)
