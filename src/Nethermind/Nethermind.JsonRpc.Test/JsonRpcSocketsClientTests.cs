@@ -238,7 +238,7 @@ public class JsonRpcSocketsClientTests
                 [new TraceChainTransaction(TestItem.KeccakB, new GethLikeTxTrace { Gas = 21_000 }, null)]), token));
         manager.AddSubscription(subscription);
         IRpcModule rented = Substitute.For<IRpcModule>();
-        subscription.ConfigureRental(Substitute.For<IExclusiveRpcModulePool>(), returned =>
+        subscription.ConfigureRental(new UnusedRentalPool(), returned =>
         {
             Assert.That(returned, Is.SameAs(rented));
             released.SetResult();
@@ -354,6 +354,12 @@ public class JsonRpcSocketsClientTests
         Assert.That(pending.ReturnCount, Is.EqualTo(1));
     }
 
+    private sealed class UnusedRentalPool : IExclusiveRpcModulePool
+    {
+        public bool SupportsExclusiveRental => true;
+        public ValueTask<IRpcModule> RentExclusive(CancellationToken cancellationToken) => throw new NotSupportedException();
+    }
+
     private sealed class PendingChainFixture : IDisposable
     {
         internal IJsonRpcDuplexClient Client { get; } = Substitute.For<IJsonRpcDuplexClient>();
@@ -375,7 +381,7 @@ public class JsonRpcSocketsClientTests
             });
             Manager.AddSubscription(subscription);
             Response = new PendingTraceChainResponse(subscription) { Data = subscription.Id, Id = 1 };
-            subscription.ConfigureRental(Substitute.For<IExclusiveRpcModulePool>(), ReturnRental);
+            subscription.ConfigureRental(new UnusedRentalPool(), ReturnRental);
             if (attachLease) AttachLease();
         }
 
@@ -1131,14 +1137,20 @@ public class JsonRpcSocketsClientTests
             Assert.That(queued.IsCompleted, Is.False);
             Assert.That(writer.IsCompleted, Is.False);
         }
-        if (cancelWaiter) cancellation.Cancel();
-        sendLock.Release();
         if (cancelWaiter)
-            Assert.CatchAsync<OperationCanceledException>(async () => await queued.WaitAsync(TimeSpan.FromSeconds(5)));
-        else
-            Assert.ThrowsAsync<ObjectDisposedException>(async () => await queued.WaitAsync(TimeSpan.FromSeconds(5)));
-        Assert.That(writer.IsCompleted, Is.True);
-        Assert.ThrowsAsync<ObjectDisposedException>(async () => await sendLock.WaitAsync(CancellationToken.None));
+        {
+            cancellation.Cancel();
+            await Assert.CatchAsync<OperationCanceledException>(async () => await queued.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.That(writer.IsCompleted, Is.False);
+        }
+        sendLock.Release();
+        if (!cancelWaiter)
+            await Assert.ThrowsAsync<ObjectDisposedException>(async () => await queued.WaitAsync(TimeSpan.FromSeconds(5)));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(writer.IsCompleted, Is.True);
+            await Assert.ThrowsAsync<ObjectDisposedException>(async () => await sendLock.WaitAsync(CancellationToken.None));
+        }
     }
 
     [Test]
