@@ -75,7 +75,6 @@ public sealed partial class KademliaAdapter(
     private const int MaxSentChallenges = 4_096;
     private const int MaxPendingRequests = 4_096;
     private const int MaxResponseHandlers = 1_024;
-    private const int PacketWorkerCount = 4;
     private static readonly TimeSpan SentChallengeTtl = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan ChallengeRateLimitWindow = TimeSpan.FromMilliseconds(100);
     private const int ChallengeRateLimitBurstPerIp = 16;
@@ -226,10 +225,10 @@ public sealed partial class KademliaAdapter(
         if (_registrar is not null) kademlia.Value.OnNodeRemoved += RemoveAdvertisements;
         try
         {
-            Task[] workers = new Task[PacketWorkerCount];
+            Task[] workers = new Task[DiscoveryV5Transport.WorkerCount];
             for (int i = 0; i < workers.Length; i++)
             {
-                workers[i] = RunPacketWorkerAsync(token);
+                workers[i] = RunPacketWorkerAsync(i, token);
             }
 
             await Task.WhenAll(workers);
@@ -240,14 +239,15 @@ public sealed partial class KademliaAdapter(
         }
     }
 
-    private async Task RunPacketWorkerAsync(CancellationToken token)
+    private async Task RunPacketWorkerAsync(int worker, CancellationToken token)
     {
         try
         {
-            await foreach (PooledUdpReceiveResult result in transport.ReadMessagesAsync(token))
+            await foreach (PooledUdpReceiveResult result in transport.ReadMessagesAsync(worker, token))
             {
                 try
                 {
+                    token.ThrowIfCancellationRequested();
                     await HandlePacket(result, token);
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)

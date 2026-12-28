@@ -18,10 +18,25 @@ namespace Nethermind.Network.Discovery.Discv5;
 /// </remarks>
 public sealed class DiscoveryV5Transport(ILogManager logManager)
 {
+    internal const int WorkerCount = 4;
     private const int MaxMessagesBuffered = 1024;
 
     private readonly ILogger _logger = logManager.GetClassLogger<DiscoveryV5Transport>();
-    private readonly Channel<PooledUdpReceiveResult> _inboundQueue = Channel.CreateBounded<PooledUdpReceiveResult>(MaxMessagesBuffered);
+    private readonly Channel<PooledUdpReceiveResult>[] _inboundQueues = CreateQueues();
+    private int _buffered;
+
+    private static Channel<PooledUdpReceiveResult>[] CreateQueues()
+    {
+        Channel<PooledUdpReceiveResult>[] queues = new Channel<PooledUdpReceiveResult>[WorkerCount];
+        for (int i = 0; i < queues.Length; i++)
+        {
+            queues[i] = Channel.CreateUnbounded<PooledUdpReceiveResult>();
+        }
+        return queues;
+    }
+
+    // A follow-up packet must not replace the challenge while its handshake is being verified.
+    internal static int GetWorker(IPEndPoint endpoint) => (int)((uint)endpoint.GetHashCode() % WorkerCount);
 
     private IDatagramSocket? _socket;
     private int _activeReaders;
@@ -44,12 +59,15 @@ public sealed class DiscoveryV5Transport(ILogManager logManager)
         }
 
         int size = result.Buffer.Length;
-        if (_inboundQueue.Writer.TryWrite(result))
+        // Keep one shared limit so a burst from one endpoint cannot increase total buffering.
+        if (Interlocked.Increment(ref _buffered) <= MaxMessagesBuffered &&
+            _inboundQueues[GetWorker(result.RemoteEndPoint)].Writer.TryWrite(result))
         {
             if (_logger.IsTrace) _logger.Trace($"Queued discv5 UDP packet from {result.RemoteEndPoint:hide}, bytes: {size}.");
             return;
         }
 
+        Interlocked.Decrement(ref _buffered);
         result.Dispose();
         Interlocked.Increment(ref Metrics.DiscoveryV5MessagesDropped);
         if (_logger.IsTrace) _logger.Trace("Skipping discovery v5 message as inbound buffer is full or closed");
@@ -94,13 +112,16 @@ public sealed class DiscoveryV5Transport(ILogManager logManager)
             _logger.TraceError($"Failed to send discv5 UDP packet to {failedDestination:hide}", SensitiveLogMasking.Enabled ? null : exception);
     }
 
-    internal async IAsyncEnumerable<PooledUdpReceiveResult> ReadMessagesAsync([EnumeratorCancellation] CancellationToken token = default)
+    internal async IAsyncEnumerable<PooledUdpReceiveResult> ReadMessagesAsync(int worker, [EnumeratorCancellation] CancellationToken token = default)
     {
         Interlocked.Increment(ref _activeReaders);
         try
         {
-            await foreach (PooledUdpReceiveResult result in _inboundQueue.Reader.ReadAllAsync(token))
+            // Start every worker even if the first queue is already busy.
+            await Task.Yield();
+            await foreach (PooledUdpReceiveResult result in _inboundQueues[worker].Reader.ReadAllAsync(token))
             {
+                Interlocked.Decrement(ref _buffered);
                 yield return result;
             }
         }
@@ -115,7 +136,7 @@ public sealed class DiscoveryV5Transport(ILogManager logManager)
 
     public void Close()
     {
-        _inboundQueue.Writer.TryComplete();
+        foreach (Channel<PooledUdpReceiveResult> queue in _inboundQueues) queue.Writer.TryComplete();
         if (Volatile.Read(ref _activeReaders) == 0)
         {
             ReleaseQueuedPackets();
@@ -124,9 +145,13 @@ public sealed class DiscoveryV5Transport(ILogManager logManager)
 
     private void ReleaseQueuedPackets()
     {
-        while (_inboundQueue.Reader.TryRead(out PooledUdpReceiveResult? result))
+        foreach (Channel<PooledUdpReceiveResult> queue in _inboundQueues)
         {
-            result.Dispose();
+            while (queue.Reader.TryRead(out PooledUdpReceiveResult? result))
+            {
+                Interlocked.Decrement(ref _buffered);
+                result.Dispose();
+            }
         }
     }
 }

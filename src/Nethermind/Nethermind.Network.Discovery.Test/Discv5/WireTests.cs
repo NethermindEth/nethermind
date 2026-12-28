@@ -178,6 +178,31 @@ public class WireTests
     }
 
     [Test]
+    [CancelAfter(10_000)]
+    public async Task Packet_following_registration_handshake_uses_the_new_session(CancellationToken token)
+    {
+        await using TestPeer advertiser = CreatePeer(TestItem.PrivateKeyA, IPEndPoint.Parse("127.0.0.1:10000"), topics: true);
+        await using TestPeer registrar = CreatePeer(TestItem.PrivateKeyB, IPEndPoint.Parse("127.0.0.1:10001"), topics: true);
+        using RegTopicMsg registration = new([1], TestItem.KeccakA, advertiser.NodeRecordProvider.Current, default, []);
+        using TalkReqMsg next = new(new RequestId(2, 1), default, default);
+        byte[] challenge = await RequestChallenge(advertiser, registrar, registration, 1);
+        byte[] handshake = EncodeHandshake(advertiser, registration, challenge, out Session session);
+        using (session)
+        {
+            byte[] ordinary = advertiser.PacketCodec.EncodeOrdinary(TestItem.PublicKeyB, session.WriteKey, next, new byte[PacketCodec.NonceSize]);
+            Task workers = registrar.Adapter.RunAsync(token);
+            registrar.Transport.Receive(PooledUdpReceiveResult.Copy(handshake, advertiser.Endpoint));
+            registrar.Transport.Receive(PooledUdpReceiveResult.Copy(ordinary, advertiser.Endpoint));
+            registrar.Transport.Close();
+            await workers;
+
+            AssertResponse<RegConfirmationMsg>(advertiser, registrar, session, registration.RequestId);
+            AssertTalkResponse(advertiser, registrar, session, next.RequestId);
+            Assert.That(registrar.Outbound.Sent, Is.Empty);
+        }
+    }
+
+    [Test]
     public async Task Inbound_findnode_walks_each_distance_once([Values(1, 257)] int count)
     {
         await using TestPeer initiator = CreatePeer(TestItem.PrivateKeyA, IPEndPoint.Parse("127.0.0.1:10000"));
@@ -560,6 +585,9 @@ public class WireTests
     }
 
     private static void AssertTalkResponse(TestPeer initiator, TestPeer recipient, Session session, RequestId requestId)
+        => AssertResponse<TalkRespMsg>(initiator, recipient, session, requestId);
+
+    private static void AssertResponse<T>(TestPeer initiator, TestPeer recipient, Session session, RequestId requestId) where T : Discv5Message
     {
         Packet packet;
         using (Assert.EnterMultipleScope())
@@ -573,7 +601,7 @@ public class WireTests
             using (message)
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(message, Is.TypeOf<TalkRespMsg>());
+                Assert.That(message, Is.TypeOf<T>());
                 Assert.That(message.RequestId, Is.EqualTo(requestId));
             }
         }
@@ -2637,19 +2665,21 @@ public class WireTests
         using (session)
         {
             time.Advance(TimeSpan.FromMilliseconds(100));
-            Task draining = Drain(recipient, token);
+            Task draining = recipient.Adapter.RunAsync(token);
             QueueChallengeRequests(initiator, transport, challenges, sources);
             transport.Receive(PooledUdpReceiveResult.Copy(handshake, initiator.Endpoint));
             transport.Close();
             await draining;
-            for (int index = 0; index < challenges; index++)
+            Assert.That(recipient.Outbound.Sent, Has.Count.EqualTo(challenges + 1));
+            for (int index = 0; index <= challenges; index++)
             {
-                Packet packet;
-                using (Assert.EnterMultipleScope())
+                Assert.That(recipient.Outbound.Sent.TryDequeue(out (byte[] Data, IPEndPoint Destination) sent), Is.True);
+                if (sent.Destination.Equals(initiator.Endpoint))
                 {
-                    Assert.That(recipient.Outbound.Sent.TryDequeue(out (byte[] Data, IPEndPoint Destination) sent), Is.True);
-                    Assert.That(initiator.PacketCodec.TryDecode(sent.Data, out packet), Is.True);
+                    recipient.Outbound.Sent.Enqueue(sent);
+                    continue;
                 }
+                Assert.That(initiator.PacketCodec.TryDecode(sent.Data, out Packet packet), Is.True);
                 using (packet) Assert.That(packet.Flag, Is.EqualTo(PacketFlag.WhoAreYou));
             }
             AssertTalkResponse(initiator, recipient, session, request.RequestId);
@@ -2677,12 +2707,4 @@ public class WireTests
         ChallengeLimiter = new(512, TimeSpan.FromMilliseconds(100), time),
         SourceLimiter = new(32, 8192, TimeSpan.FromMilliseconds(100), time)
     };
-
-    private static async Task Drain(TestPeer peer, CancellationToken token)
-    {
-        await foreach (PooledUdpReceiveResult packet in peer.Transport.ReadMessagesAsync(token))
-        {
-            using (packet) await peer.Adapter.HandlePacket(packet, token);
-        }
-    }
 }

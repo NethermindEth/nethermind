@@ -914,7 +914,7 @@ public class DiscoveryV5AppTests
         DiscoveryV5Transport transport = discv5Scope!.Resolve<DiscoveryV5Transport>();
         await transport.SendAsync(data, remote, CancellationToken.None);
         await using IAsyncEnumerator<PooledUdpReceiveResult> enumerator = transport
-            .ReadMessagesAsync(cancellationSource.Token)
+            .ReadMessagesAsync(DiscoveryV5Transport.GetWorker(remote), cancellationSource.Token)
             .GetAsyncEnumerator(cancellationSource.Token);
         discoveryApp.Receive(PooledUdpReceiveResult.Copy(data, remote));
 
