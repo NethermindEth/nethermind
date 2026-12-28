@@ -95,13 +95,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SIGNATURE: ${{ needs.classify.outputs.signature }}
         run: |
-          same=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=master-red-$SIGNATURE&per_page=100" \
-            --jq "[.artifacts[] | select(.workflow_run.id < $GITHUB_RUN_ID and .expired == false)] | length")
-          if [ "$same" -ne 0 ]; then
+          first=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=master-red-$SIGNATURE&per_page=100" \
+            --jq "[.artifacts[] | select(.expired == false)] | min_by(.id).workflow_run.id // $GITHUB_RUN_ID")
+          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && [ "$first" != "$GITHUB_RUN_ID" ]; then
             echo "Another run already works on this failure"
             exit 0
           fi
-          runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=failure-evidence&per_page=100" \
+          runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=master-red-attempt&per_page=100" \
             --jq "[.artifacts[] | select(.workflow_run.id != $GITHUB_RUN_ID and (.created_at | startswith(\"$(date -u +%F)\")))] | length" | awk '{ n += $1 } END { print n + 0 }')
           [ "$runs" -lt 3 ] && echo "ok=true" >> "$GITHUB_OUTPUT" || echo "Daily limit reached"
 
@@ -122,6 +122,12 @@ jobs:
         with:
           name: failure-evidence
           path: ${{ runner.temp }}/claude
+
+      - uses: ./.github/actions/upload-artifact
+        with:
+          name: master-red-attempt
+          path: ${{ runner.temp }}/claude/failures.json
+          retention-days: 1
 
       - name: Keep the original test list outside the editor's directory
         run: |
