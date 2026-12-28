@@ -344,6 +344,41 @@ public class BasicBlockProgramTests
         }
     }
 
+    [Test]
+    public void The_last_run_can_finish_in_the_padding_of_maximum_length_code()
+    {
+        byte[] code = new byte[BasicBlockProgram.MaxCodeLength];
+        int start = code.Length - 6;
+        new byte[] { 0x58, 0x58, 0x5a, 0x58, 0x58, 0x7f }.CopyTo(code, start);
+        BasicBlockProgram program = Build(code, start);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(program.Handlers[3], Is.EqualTo(_finish));
+            Assert.That(program.Handlers[^1], Is.EqualTo(_finishPlain));
+        }
+    }
+
+    [Test]
+    public void The_run_budget_covers_fallthrough_before_deferred_targets()
+    {
+        byte[] code = new byte[2048];
+        new byte[] { 0x61, 0x07, 0xfc, 0x57 }.CopyTo(code, 0);
+        for (int i = 4; i < 4 + 3 * 512; i += 3)
+        {
+            code[i] = code[i + 1] = (byte)Instruction.PC;
+            code[i + 2] = (byte)Instruction.GAS;
+        }
+        new byte[] { 0x5b, 0x58, 0x58, 0x58 }.CopyTo(code, 0x7fc);
+        BasicBlockProgram program = Build(code);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(program.Index[4], Is.EqualTo(1));
+            Assert.That(program.Index[4 + 3 * 511], Is.EqualTo(512));
+            Assert.That(program.Index[0x7fd], Is.Zero);
+            Assert.That(program.Handlers[^1], Is.EqualTo(_finishPlain));
+        }
+    }
+
     [TestCase(3, 512)]
     [TestCase(31, 128)]
     [TestCase(FixedRun.MaxCount, 31)]
