@@ -73,7 +73,7 @@ Before creating a pull request:
   ```bash
   dotnet format whitespace src/Nethermind/ --folder
   ```
-- Follow the [pull_request_template.md](.github/pull_request_template.md) format: link the resolved issue, if any, and fill in the Changes section. PR labels come from the conventional-commit title and the changed paths (see [git.md](./.agents/rules/git.md)).
+- Follow the [pull_request_template.md](.github/pull_request_template.md) format: link the resolved issue, if any, and fill in the Changes section. PR labels come from the conventional-commit title and the changed paths (see [git.md](./.agents/rules/git.md) and [github-workflows.md](./.agents/rules/github-workflows.md)).
 
 ## Agent declaration
 
