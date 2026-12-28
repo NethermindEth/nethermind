@@ -47,7 +47,7 @@ public abstract partial class BlockchainTestBase
 
         ISpecProvider specProvider = CreateEngineReorgSpecProvider(test);
         specProvider.UpdateMergeTransitionInfo(0, 0);
-        if (test.Network.IsEip4844Enabled || test.NetworkAfterTransition?.IsEip4844Enabled is true)
+        if (test.Network!.IsEip4844Enabled || test.NetworkAfterTransition?.IsEip4844Enabled is true)
         {
             await KzgPolynomialCommitments.InitializeAsync();
         }

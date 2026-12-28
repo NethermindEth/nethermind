@@ -431,12 +431,16 @@ public partial class GossipRouterTests
         ForkDigest gloasDigest = ForkDigest.Compute(spec, spec.GloasForkEpoch);
         string[] names = [GossipTopics.BeaconAttestationTopicNames[3], GossipTopics.BeaconAttestationTopicNames[5]];
         Dictionary<string, FakeTopic> topics = [];
-        GossipRouter router = BeaconTestServices.CreateGossipRouter(spec, new SlotClock(spec, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot - 1))), getTopic: id => topics[id] = new FakeTopic());
+        bool fails = false;
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(spec, new SlotClock(spec, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot - 1))), getTopic: Create);
 
         router.JoinTopic(names[0]);
         router.SubscribeDigest(fuluDigests[0]);
         router.JoinTopic(names[1]);
         router.JoinTopic(names[1]);
+        fails = true;
+        Assert.That(() => router.SubscribeDigest(fuluDigests[1]), Throws.InvalidOperationException);
+        fails = false;
         router.SubscribeDigest(fuluDigests[1]);
         router.SubscribeDigest(gloasDigest);
         bool[] joined = Subscribed();
@@ -446,13 +450,57 @@ public partial class GossipRouterTests
         bool[] afterRotation = Subscribed();
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(joined, Is.EqualTo(new[] { true, true, true, true }), "joined before the first digest, after it, and on a later digest");
+        Assert.That(joined, Is.EqualTo(new[] { true, true, true, true }), "joined before the first digest, after it, and on a later digest whose first subscription threw");
+        Assert.That(topics.Values.Select(static topic => topic.Subscriptions), Is.All.EqualTo(1), "a repeated join subscribes no topic twice");
         Assert.That(afterLeaving, Is.EqualTo(new[] { false, true, false, true }));
         Assert.That(afterRotation, Is.EqualTo(new[] { false, false, false, true }));
         Assert.That(topics.Keys, Has.None.AnyOf(names.Select(name => GossipTopics.Topic(gloasDigest, name)).ToArray()), "not joined on a Gloas digest");
         Assert.That(names.Select(router.IsTopicJoined), Is.EqualTo(new[] { false, true }));
 
+        FakeTopic Create(string id)
+        {
+            if (fails && names.Any(id.Contains)) throw new InvalidOperationException();
+            FakeTopic topic = new();
+            topics.Add(id, topic);
+            return topic;
+        }
+
         bool[] Subscribed() => [.. fuluDigests.SelectMany(digest => names.Select(name => topics.TryGetValue(GossipTopics.Topic(digest, name), out FakeTopic? topic) && topic.IsSubscribed))];
+    }
+
+    [Test]
+    public void Topic_handler_gets_the_messages_of_its_topic_while_it_is_joined_and_not_those_of_a_Gloas_digest([Values] bool gloasTopic)
+    {
+        const string name = "handled_topic";
+        RecordingTopicHandler handler = new();
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(BeaconChainSpec.Sepolia, new SlotClock(BeaconChainSpec.Sepolia, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot - 1))));
+
+        router.Handle(name, gloasTopic, Snappy.CompressToArray([0]));
+        router.JoinTopic(name, handler);
+        router.Handle(name, gloasTopic, Snappy.CompressToArray([1]));
+        router.LeaveTopic(name);
+        router.Handle(name, gloasTopic, Snappy.CompressToArray([2]));
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(handler.Checked, Is.EqualTo(gloasTopic ? Array.Empty<string>() : ["message 1"]));
+        Assert.That(router.GetDropCount(GossipDropReason.UnjoinedSubnet), Is.EqualTo(gloasTopic ? 3 : 2));
+    }
+
+    private sealed class RecordingTopicHandler : IGossipMessageHandler<string>
+    {
+        public List<string> Checked { get; } = [];
+
+        public int MaxSize => 1;
+
+        public string Decode(ReadOnlySpan<byte> payload, string topic) => $"message {payload[0]}";
+
+        public GossipCheck? Check(string message, PeerId? source)
+        {
+            Checked.Add(message);
+            return GossipCheck.Settle(MessageValidity.Accepted);
+        }
+
+        public bool Handle(string message, GossipVerdict verdict) => true;
     }
 
     public enum EnvelopeCase
@@ -487,7 +535,7 @@ public partial class GossipRouterTests
 
     // validate_execution_payload_envelope_gossip (gloas/p2p-interface.md), in the router's order; an envelope that passes, or whose
     // block is not held yet, is raised for the import pipeline, which checks the signature.
-    [TestCase(EnvelopeCase.RequestsOverLimit, MessageValidity.Rejected, GossipDropReason.LimitExceeded, false)]
+    [TestCase(EnvelopeCase.RequestsOverLimit, MessageValidity.Rejected, GossipDropReason.InvalidSsz, false)]
     [TestCase(EnvelopeCase.SeenForBlockAndBuilder, MessageValidity.Ignored, GossipDropReason.Duplicate, false)]
     [TestCase(EnvelopeCase.SeenForBlockFromAnotherBuilder, MessageValidity.Ignored, null, true)]
     [TestCase(EnvelopeCase.PreGloasSlotNotHeld, MessageValidity.Ignored, GossipDropReason.InvalidField, false)]
@@ -508,7 +556,7 @@ public partial class GossipRouterTests
     [TestCase(EnvelopeCase.GasLimitMismatch, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
     [TestCase(EnvelopeCase.BlockHashMismatch, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
     [TestCase(EnvelopeCase.ExecutionRequestsRootMismatch, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
-    [TestCase(EnvelopeCase.TooManyWithdrawals, MessageValidity.Rejected, GossipDropReason.LimitExceeded, false)]
+    [TestCase(EnvelopeCase.TooManyWithdrawals, MessageValidity.Rejected, GossipDropReason.InvalidSsz, false)]
     [TestCase(EnvelopeCase.MaxWithdrawals, MessageValidity.Ignored, null, true)]
     [TestCase(EnvelopeCase.EmptyTransaction, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
     [TestCase(EnvelopeCase.NonEmptyTransactions, MessageValidity.Ignored, null, true)]
@@ -915,8 +963,14 @@ public partial class GossipRouterTests
         public event Action<PeerId, byte[]>? OnMessage;
 
         public bool IsSubscribed { get; private set; }
+        public int Subscriptions { get; private set; }
         public bool HasHandlers => OnMessage is not null;
-        public void Subscribe() => IsSubscribed = true;
+        public void Subscribe()
+        {
+            IsSubscribed = true;
+            Subscriptions++;
+        }
+
         public void Unsubscribe() => IsSubscribed = false;
         public void Publish(byte[] value) { }
         public void Publish(IMessage value) { }

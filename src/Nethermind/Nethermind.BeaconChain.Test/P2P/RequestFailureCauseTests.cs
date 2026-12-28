@@ -224,7 +224,7 @@ public class RequestFailureCauseTests
 
     }
 
-    // Consensus-specs v1.7.0-beta.2 req/resp requesting side: the requester MUST NOT make more than MAX_CONCURRENT_REQUESTS concurrent requests with the same protocol ID.
+    // Consensus-specs v1.7.1 req/resp requesting side: the requester MUST NOT make more than MAX_CONCURRENT_REQUESTS concurrent requests with the same protocol ID.
     [Test]
     [CancelAfter(30_000)]
     public async Task Request_slots_preserve_protocol_bounds_and_cancelled_channel_ownership([Values] SlotCancellation cancellation, CancellationToken token)

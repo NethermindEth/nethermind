@@ -597,13 +597,13 @@ public class RoundTrips
             "6369706865720000000000000000000000000000000000000000000000000000"); // Contents of the second argument, `"cipher"`
     }
 
-    private static TestCaseData Case<T>(AbiSignature<T> signature, T value, string encoding, string label = null) =>
+    private static TestCaseData Case<T>(AbiSignature<T> signature, T value, string encoding, string? label = null) =>
         new TestCaseData(signature, value, encoding).SetArgDisplayNames(label is null ? [signature.ToString()] : [signature.ToString(), label]);
 
     private static TestCaseData IntegerCase<T>(Abi<T> abi, T value, string word)
     {
         AbiSignature<T> signature = new AbiSignature("f").With(abi);
-        return Case(signature, value, Convert.ToHexStringLower(signature.MethodId) + word, value.ToString());
+        return Case(signature, value, Convert.ToHexStringLower(signature.MethodId) + word, value!.ToString());
     }
 
     private static byte[] Repeat(byte value, int count) => Enumerable.Repeat(value, count).ToArray();

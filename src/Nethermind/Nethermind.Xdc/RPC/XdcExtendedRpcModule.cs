@@ -182,7 +182,9 @@ internal sealed class XdcExtendedRpcModule(
         Add("Shanghai", spec.IsEip3855Enabled);
         Add("SpuriousDragon", spec.IsEip155Enabled);
         Add("TIP2019", At(parameters.TIP2019Block));
+        Add("TIPBaseFeeBurn", At(parameters.TipBaseFeeBurn));
         Add("TIPFixedReward", At(parameters.TipUpgradeReward));
+        Add("TIPFoundationWallet", At(parameters.TipFoundationWallet));
         Add("TIPIncreaseMasternodes", At(parameters.TipIncreaseMasternodesBlock));
         Add("TIPNoHalvingMNReward", At(parameters.TipNoHalvingMNRewardBlock));
         Add("TIPProportionalReward", At(parameters.TipProportionalReward));
@@ -190,6 +192,7 @@ internal sealed class XdcExtendedRpcModule(
         Add("TIPSigning", At(parameters.TipSigningBlock));
         Add("TIPTRC21Fee", At(parameters.TipTrc21Fee));
         Add("TIPUpgradePenalty", At(parameters.TipUpgradePenalty));
+        Add("TIPValidatorOrder", At(parameters.TipValidatorOrder));
         Add("TIPXDCX", At(parameters.TipXDCX));
         Add("TIPXDCXCancellationFee", At(parameters.TipXDCXCancellationFeeBlock));
         Add("TIPXDCXLending", At(parameters.TipXDCXLendingBlock));

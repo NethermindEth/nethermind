@@ -36,9 +36,9 @@ public class EngineApiProxyTests
     private const string ProxyEcEndpoint = "http://nethermind-el:8551";
     private const string NethermindNetworkAlias = "nethermind-el";
 
-    private INetwork _network;
-    private IContainer _nethermindContainer;
-    private IContainer _proxyContainer;
+    private INetwork _network = null!;
+    private IContainer _nethermindContainer = null!;
+    private IContainer _proxyContainer = null!;
 
     [TearDown]
     public async Task TearDown()
@@ -47,18 +47,18 @@ public class EngineApiProxyTests
         {
             await _proxyContainer.WriteDiagnosticLogsAsync("EngineApiProxy");
             await _proxyContainer.DisposeAsync();
-            _proxyContainer = null;
+            _proxyContainer = null!;
         }
         if (_nethermindContainer is not null)
         {
             await _nethermindContainer.WriteDiagnosticLogsAsync("Nethermind");
             await _nethermindContainer.DisposeAsync();
-            _nethermindContainer = null;
+            _nethermindContainer = null!;
         }
         if (_network is not null)
         {
             await _network.DeleteAsync();
-            _network = null;
+            _network = null!;
         }
     }
 
@@ -138,8 +138,8 @@ public class EngineApiProxyTests
         using HttpClient proxyClient = await CreateAuthenticatedProxyClientAsync();
 
         JsonNode latestBlock = await Utils.SendEngineRequestAsync(proxyClient, "eth_getBlockByNumber", "latest", false);
-        string parentHash = latestBlock["hash"].GetValue<string>();
-        long parentTimestamp = Convert.ToInt64(latestBlock["timestamp"].GetValue<string>().Substring(2), 16);
+        string parentHash = latestBlock["hash"]!.GetValue<string>();
+        long parentTimestamp = Convert.ToInt64(latestBlock["timestamp"]!.GetValue<string>().Substring(2), 16);
         long newTimestamp = Math.Max(SepoliaCancunTimestamp, parentTimestamp + 12);
 
         object forkchoiceState = new
@@ -161,8 +161,8 @@ public class EngineApiProxyTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(fcuResult["payloadStatus"]["status"].GetValue<string>(), Is.EqualTo("VALID"));
-            Assert.That(fcuResult["payloadStatus"]["latestValidHash"].GetValue<string>(), Is.EqualTo(parentHash));
+            Assert.That(fcuResult["payloadStatus"]!["status"]!.GetValue<string>(), Is.EqualTo("VALID"));
+            Assert.That(fcuResult["payloadStatus"]!["latestValidHash"]!.GetValue<string>(), Is.EqualTo(parentHash));
             Assert.That(fcuResult["payloadId"], Is.Null, "Merged mode hides payloadId from CL even when EL produced one");
         }
     }
@@ -209,9 +209,9 @@ public class EngineApiProxyTests
             BaseAddress = new Uri($"http://{_proxyContainer.Hostname}:{_proxyContainer.GetMappedPublicPort(ProxyPort)}")
         };
 
-        JsonNode error = await SendRawJsonRpcAndReturnErrorAsync(proxyClient, "eth_blockNumber");
+        JsonNode? error = await SendRawJsonRpcAndReturnErrorAsync(proxyClient, "eth_blockNumber");
         Assert.That(error, Is.Not.Null, "proxy must return a structured JSON-RPC error when the EL is unreachable");
-        Assert.That(error["code"].GetValue<int>(), Is.EqualTo(-32603));
+        Assert.That(error!["code"]!.GetValue<int>(), Is.EqualTo(-32603));
     }
 
     private async Task StartNethermindAndProxyAsync(
@@ -278,7 +278,7 @@ public class EngineApiProxyTests
         return Utils.CreateEngineHttpClient(proxyUrl, jwtRead.Stdout.Trim());
     }
 
-    private static async Task<JsonNode> SendRawJsonRpcAndReturnErrorAsync(HttpClient client, string method, params object[] parameters)
+    private static async Task<JsonNode?> SendRawJsonRpcAndReturnErrorAsync(HttpClient client, string method, params object[] parameters)
     {
         var request = new
         {
@@ -290,7 +290,7 @@ public class EngineApiProxyTests
         StringContent content = new(JsonSerializer.Serialize(request), Encoding.UTF8, "application/json");
         HttpResponseMessage response = await client.PostAsync("", content);
         string body = await response.Content.ReadAsStringAsync();
-        JsonNode json = JsonNode.Parse(body);
+        JsonNode? json = JsonNode.Parse(body);
         return json?["error"];
     }
 }

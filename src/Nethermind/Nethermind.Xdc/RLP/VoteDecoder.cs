@@ -13,7 +13,7 @@ public sealed class VoteDecoder : RlpDecoder<Vote>
 {
     private static readonly XdcBlockInfoDecoder _xdcBlockInfoDecoder = new();
 
-    protected override Vote DecodeInternal(ref RlpReader decoderContext, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+    protected override Vote? DecodeInternal(ref RlpReader decoderContext, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
     {
         if (decoderContext.TryReadEmptySequence())
         {
@@ -22,8 +22,8 @@ public sealed class VoteDecoder : RlpDecoder<Vote>
 
         RlpReader fields = decoderContext.EnterSequence(out int itemLength);
 
-        BlockRoundInfo proposedBlockInfo = _xdcBlockInfoDecoder.Decode(ref fields, rlpBehaviors);
-        Signature signature = null;
+        BlockRoundInfo? proposedBlockInfo = _xdcBlockInfoDecoder.Decode(ref fields, rlpBehaviors);
+        Signature? signature = null;
         if ((rlpBehaviors & RlpBehaviors.ForSealing) != RlpBehaviors.ForSealing)
         {
             signature = fields.DecodeSignature();
@@ -31,7 +31,7 @@ public sealed class VoteDecoder : RlpDecoder<Vote>
         ulong gapNumber = fields.DecodeULong();
 
         decoderContext.ExitSequence(in fields, itemLength, rlpBehaviors);
-        return new Vote(proposedBlockInfo, gapNumber, signature);
+        return new Vote(proposedBlockInfo!, gapNumber, signature);
     }
 
     public override void Encode(ref RlpWriter writer, Vote item, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
@@ -46,7 +46,7 @@ public sealed class VoteDecoder : RlpDecoder<Vote>
         if ((rlpBehaviors & RlpBehaviors.ForSealing) != RlpBehaviors.ForSealing)
         {
             Span<byte> sigBuffer = stackalloc byte[Signature.Size];
-            item.Signature.WriteBytesWithRecoveryTo(sigBuffer);
+            item.Signature!.WriteBytesWithRecoveryTo(sigBuffer);
             writer.Encode(sigBuffer);
         }
         writer.Encode(item.GapNumber);

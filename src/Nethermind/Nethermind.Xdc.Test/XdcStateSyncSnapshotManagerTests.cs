@@ -73,7 +73,7 @@ internal class XdcStateSyncSnapshotManagerTests
         XdcBlockHeader[]? result = manager.GetGapBlocks(pivotHeader);
         Assert.That(result, Is.Not.Null);
 
-        int[] resultNumbers = result.Select(r => (int)r.Number).ToArray();
+        int[] resultNumbers = result!.Select(r => (int)r.Number).ToArray();
 
         Assert.That(resultNumbers, Is.EqualTo(expectedGapBlockNumbers));
     }
@@ -122,7 +122,7 @@ internal class XdcStateSyncSnapshotManagerTests
 
         XdcBlockHeader[]? result = manager.GetGapBlocks(pivotHeader);
         Assert.That(result, Is.Not.Null);
-        int[] resultNumbers = result.Select(r => (int)r.Number).ToArray();
+        int[] resultNumbers = result!.Select(r => (int)r.Number).ToArray();
 
         Assert.That(resultNumbers, Is.EqualTo(expectedGapBlockNumbers));
         snapshotManager.Received(1).StoreSnapshot(Arg.Is<Snapshot>(s =>

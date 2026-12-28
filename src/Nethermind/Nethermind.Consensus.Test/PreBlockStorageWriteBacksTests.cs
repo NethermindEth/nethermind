@@ -140,7 +140,7 @@ public class PreBlockStorageWriteBacksTests
         Assert.That(() => reader.Wait(timeout.Token), Throws.InstanceOf<AggregateException>().With.InnerException.TypeOf(expected));
     }
 
-    private static PreBlockStorageWriteBacks Create(Block block, GasValidationResultSlot[] gasResults, int[] order = null,
+    private static PreBlockStorageWriteBacks Create(Block block, GasValidationResultSlot[] gasResults, int[]? order = null,
         bool createdHasCode = false, CancellationToken rejection = default, CancellationToken cancellation = default, ulong createdBalance = 1)
     {
         IWorldState parent = Substitute.For<IWorldState>();
@@ -155,7 +155,7 @@ public class PreBlockStorageWriteBacksTests
             return true;
         });
 
-        return PreBlockStorageWriteBacks.TryCreate(block, parent, order ?? [0, 1, 2], gasResults, new object(), static _ => null, cancellation, rejection);
+        return PreBlockStorageWriteBacks.TryCreate(block, parent, order ?? [0, 1, 2], gasResults, new object(), static _ => null, cancellation, rejection)!;
     }
 
     /// <param name="earlierCreates">Whether the factory creates before the candidate, at index 1, rather than after it.</param>

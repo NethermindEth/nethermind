@@ -28,7 +28,7 @@ public class MainProcessingModuleTests
             .AddModule(new TestNethermindModule(new BlocksConfig { PrecompileCacheMaxKilobytes = maxKilobytes }))
             .Build();
 
-        ICodeInfoRepository repository = (ctx.Resolve<IMainProcessingContext>() as MainProcessingContext)
+        ICodeInfoRepository repository = (ctx.Resolve<IMainProcessingContext>() as MainProcessingContext)!
             .LifetimeScope
             .Resolve<ICodeInfoRepository>();
 
@@ -44,7 +44,7 @@ public class MainProcessingModuleTests
             .AddSingleton<ICodeCache>(rootCodeCache)
             .Build();
 
-        ILifetimeScope mainScope = (ctx.Resolve<IMainProcessingContext>() as MainProcessingContext).LifetimeScope;
+        ILifetimeScope mainScope = (ctx.Resolve<IMainProcessingContext>() as MainProcessingContext)!.LifetimeScope;
         BlockCodeCache blockCodeCache = mainScope.Resolve<BlockCodeCache>();
         byte[] bytecode = Guid.NewGuid().ToByteArray();
         ValueHash256 codeHash = ValueKeccak.Compute(bytecode);

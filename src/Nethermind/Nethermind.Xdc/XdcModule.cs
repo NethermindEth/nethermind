@@ -122,6 +122,7 @@ public class XdcModule : Module
             .AddSingleton<IXdcConsensusContext, XdcConsensusContext>()
             .AddDatabase(XdcRocksDbConfigFactory.XdcSnapshotDbName)
             .AddDatabase(XdcRocksDbConfigFactory.XdcRewardsDbName)
+            .AddDatabase(XdcRocksDbConfigFactory.XdcVotesDbName, static settings => settings.PersistRepairMarkerUntilAcknowledged = true)
             .AddSingleton<IPenaltyHandler, PenaltyHandler>()
             .AddSingleton<ITimeoutTimer, TimeoutTimer>()
             .AddSingleton<ISyncInfoManager, SyncInfoManager>()

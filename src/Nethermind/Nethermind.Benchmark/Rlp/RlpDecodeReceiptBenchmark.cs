@@ -21,8 +21,8 @@ namespace Nethermind.Benchmarks.Rlp
         private static readonly ReceiptMessageDecoder MessageDecoder = new();
         private static readonly ReceiptStorageDecoder StorageDecoder = new();
 
-        private byte[] _message;
-        private byte[] _storage;
+        private byte[] _message = null!;
+        private byte[] _storage = null!;
 
         private readonly TxReceipt[] _scenarios =
         [
@@ -49,40 +49,40 @@ namespace Nethermind.Benchmarks.Rlp
         [Benchmark(OperationsPerInvoke = Batch)]
         public TxReceipt Message()
         {
-            TxReceipt receipt = null;
+            TxReceipt? receipt = null;
             for (int i = 0; i < Batch; i++)
             {
                 RlpReader reader = new(_message);
-                receipt = MessageDecoder.Decode(ref reader);
+                receipt = MessageDecoder.Decode(ref reader)!;
             }
 
-            return receipt;
+            return receipt!;
         }
 
         [Benchmark(OperationsPerInvoke = Batch)]
         public TxReceipt Storage()
         {
-            TxReceipt receipt = null;
+            TxReceipt? receipt = null;
             for (int i = 0; i < Batch; i++)
             {
                 RlpReader reader = new(_storage);
-                receipt = StorageDecoder.Decode(ref reader, RlpBehaviors.Storage);
+                receipt = StorageDecoder.Decode(ref reader, RlpBehaviors.Storage)!;
             }
 
-            return receipt;
+            return receipt!;
         }
 
         /// <remarks>Touches no RLP code: when this row moves between runs, the run drifted.</remarks>
         [Benchmark(OperationsPerInvoke = Batch)]
         public Hash256 Control()
         {
-            Hash256 hash = null;
+            Hash256? hash = null;
             for (int i = 0; i < Batch; i++)
             {
                 hash = Keccak.Compute(_message);
             }
 
-            return hash;
+            return hash!;
         }
     }
 }

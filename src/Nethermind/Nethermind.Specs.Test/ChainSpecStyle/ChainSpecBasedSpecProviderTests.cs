@@ -47,6 +47,33 @@ public class ChainSpecBasedSpecProviderTests
         return new ChainSpecLoader(new EthereumJsonSerializer(), LimboLogs.Instance).Load(stream);
     }
 
+    [Test]
+    public void Named_release_name_is_not_reset_by_later_BPO_or_EIP_transitions()
+    {
+        ChainSpec chainSpec = new()
+        {
+            BogotaTimestamp = 10,
+            AmsterdamTimestamp = 40,
+            Parameters = new ChainParameters
+            {
+                Eip4844TransitionTimestamp = 1,
+                BogotaTransitionTimestamp = 10,
+                Eip7805TransitionTimestamp = 20,
+                Eip7928TransitionTimestamp = 40,
+                BlobSchedule = [new BlobScheduleSettings { Timestamp = 30, Target = 3, Max = 6 }],
+            },
+        };
+        ChainSpecBasedSpecProvider provider = new(chainSpec);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(10)).Name, Is.EqualTo("Bogota"));
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(30)).Name, Is.EqualTo("Bogota"));
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(30)).IsEip7805Enabled, Is.True);
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(40)).Name, Is.EqualTo("Amsterdam"));
+        }
+    }
+
     private static ChainSpec LoadGethGenesisWithBlobSchedule(string forkTimestamps, string blobSchedule)
     {
         string genesisJson = $$"""
@@ -1028,6 +1055,7 @@ public class ChainSpecBasedSpecProviderTests
             Parameters = new ChainParameters
             {
                 Eip8141TransitionTimestamp = eip8141Timestamp,
+                Eip8246TransitionTimestamp = eip8141Timestamp,
                 Eip7843TransitionTimestamp = eip8141Timestamp,
                 Eip8250TransitionTimestamp = eip8250Timestamp,
                 Eip8272TransitionTimestamp = eip8272Timestamp,
@@ -1055,6 +1083,29 @@ public class ChainSpecBasedSpecProviderTests
             Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(eip8037Timestamp - 1)).IsEip8037Enabled, Is.False);
             Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(eip8037Timestamp)).IsEip8037Enabled, Is.True);
         }
+    }
+
+    [TestCase(null, null, true)]
+    [TestCase(10ul, null, false)]
+    [TestCase(null, 10ul, false)]
+    [TestCase(10ul, 10ul, false)]
+    public void Eip8141_without_eip4758_or_eip8246_is_rejected(ulong? eip4758, ulong? eip8246, bool rejected)
+    {
+        ChainSpec chainSpec = new()
+        {
+            Parameters = new ChainParameters
+            {
+                Eip8141TransitionTimestamp = 10,
+                Eip4758TransitionTimestamp = eip4758,
+                Eip8246TransitionTimestamp = eip8246,
+            },
+            EngineChainSpecParametersProvider = TestChainSpecParametersProvider.NethDev
+        };
+
+        Action build = () => _ = new ChainSpecBasedSpecProvider(chainSpec);
+
+        if (rejected) Assert.That(build, Throws.InvalidOperationException);
+        else Assert.That(build, Throws.Nothing);
     }
 
     [TestCase(99ul, false)]
@@ -1142,6 +1193,25 @@ public class ChainSpecBasedSpecProviderTests
             Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(eip8483Timestamp - 1)).IsEip8483Enabled, Is.False);
             Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(eip8483Timestamp)).IsEip8483Enabled, Is.True);
             Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(eip8483Timestamp)).RequestsEnabled, Is.True);
+        }
+    }
+
+    [Test]
+    public void Eip8565_activates_only_at_its_transition_timestamp()
+    {
+        const ulong eip8565Timestamp = 70;
+        ChainSpec chainSpec = new()
+        {
+            Parameters = new ChainParameters { Eip8565TransitionTimestamp = eip8565Timestamp },
+            EngineChainSpecParametersProvider = TestChainSpecParametersProvider.NethDev
+        };
+
+        ChainSpecBasedSpecProvider provider = new(chainSpec);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(eip8565Timestamp - 1)).IsEip8565Enabled, Is.False);
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(eip8565Timestamp)).IsEip8565Enabled, Is.True);
         }
     }
 

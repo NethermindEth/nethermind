@@ -15,7 +15,6 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Evm.State;
-using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Test;
@@ -53,7 +52,7 @@ public class XdcMasternodeEthModuleTests
     private IMintedRecordContract _mintedRecordContract = null!;
     private IRewardsStore _rewardsStore = null!;
     private IReadOnlyTxProcessingEnvFactory _txProcessingEnvFactory = null!;
-    private ITransactionProcessor _transactionProcessor = null!;
+    private IReadOnlyTxProcessorSource _txProcessorSource = null!;
     private IWorldState _worldState = null!;
     private IXdcReleaseSpec _spec = null!;
     private XdcMasternodeEthModule _module = null!;
@@ -69,8 +68,10 @@ public class XdcMasternodeEthModuleTests
         _mintedRecordContract = Substitute.For<IMintedRecordContract>();
         _rewardsStore = Substitute.For<IRewardsStore>();
         _worldState = Substitute.For<IWorldState>();
-        _transactionProcessor = Substitute.For<ITransactionProcessor>();
-        _txProcessingEnvFactory = CreateProcessingEnvFactory(_worldState, _transactionProcessor);
+        _txProcessorSource = Substitute.For<IReadOnlyTxProcessorSource>();
+        SetWorldState(_worldState);
+        _txProcessingEnvFactory = Substitute.For<IReadOnlyTxProcessingEnvFactory>();
+        _txProcessingEnvFactory.Create().Returns(_txProcessorSource);
 
         _spec = XdcTestHelper.CreateXdcReleaseSpec(epochLength: EpochLength, maxMasternodes: 3);
         _spec.MergeSignRange = MergeSignRange;
@@ -342,7 +343,7 @@ public class XdcMasternodeEthModuleTests
             AddCheckpoint(number / EpochLength, number, 0, masternodes: [MasternodeOfCheckpoint(number)]);
         }
 
-        _votingContract.GetCandidates(_transactionProcessor, Arg.Any<BlockHeader>()).Returns([TestItem.AddressF]);
+        _votingContract.GetCandidates(_worldState).Returns([TestItem.AddressF]);
 
         XdcMasternodeEthModule module = CreateModule(new SubnetMasternodeRpcEpochs());
         ResultWrapper<XdcCandidatesResult> result = module.eth_getCandidates(
@@ -380,8 +381,8 @@ public class XdcMasternodeEthModuleTests
             SetHead(headNumber, round: headNumber + 3 * EpochLength);
         }
 
-        _votingContract.GetCandidates(_transactionProcessor, Arg.Any<BlockHeader>()).Returns([TestItem.AddressA]);
-        _votingContract.GetCandidateStake(_transactionProcessor, Arg.Any<BlockHeader>(), TestItem.AddressA).Returns((UInt256)300);
+        _votingContract.GetCandidates(_worldState).Returns([TestItem.AddressA]);
+        _votingContract.GetCandidateStake(_worldState, TestItem.AddressA).Returns((UInt256)300);
 
         XdcMasternodeEthModule module = CreateModule(new SubnetMasternodeRpcEpochs());
         XdcEpochParameter? epoch = requestedEpoch is null ? null : ParseEpoch(requestedEpoch.Value.ToString());
@@ -583,16 +584,14 @@ public class XdcMasternodeEthModuleTests
         return epoch;
     }
 
-    private static IReadOnlyTxProcessingEnvFactory CreateProcessingEnvFactory(IWorldState worldState, ITransactionProcessor transactionProcessor)
+    /// <summary>Serves <paramref name="worldState"/> for <paramref name="stateHeader"/>, or for every header when it is omitted.</summary>
+    private void SetWorldState(IWorldState worldState, BlockHeader? stateHeader = null)
     {
         IReadOnlyTxProcessingScope scope = Substitute.For<IReadOnlyTxProcessingScope>();
         scope.WorldState.Returns(worldState);
-        scope.TransactionProcessor.Returns(transactionProcessor);
-        IReadOnlyTxProcessorSource source = Substitute.For<IReadOnlyTxProcessorSource>();
-        source.TryBuild(Arg.Any<BlockHeader>(), out Arg.Any<IReadOnlyTxProcessingScope?>()).Returns(call => call.Succeed(1, scope));
-        IReadOnlyTxProcessingEnvFactory factory = Substitute.For<IReadOnlyTxProcessingEnvFactory>();
-        factory.Create().Returns(source);
-        return factory;
+        _txProcessorSource
+            .TryBuild(Arg.Is<BlockHeader>(h => stateHeader == null || h == stateHeader), out Arg.Any<IReadOnlyTxProcessingScope?>())
+            .Returns(call => call.Succeed(1, scope));
     }
 
     private XdcBlockHeader CheckpointOf(ulong epochNumber)
@@ -700,14 +699,17 @@ public class XdcMasternodeEthModuleTests
 
     private void SetCandidates(BlockHeader stateHeader, params (Address Address, UInt256 Stake)[] candidates)
     {
+        IWorldState worldState = Substitute.For<IWorldState>();
+        SetWorldState(worldState, stateHeader);
+
         Address[] addresses = new Address[candidates.Length];
         for (int i = 0; i < candidates.Length; i++)
         {
             addresses[i] = candidates[i].Address;
-            _votingContract.GetCandidateStake(_transactionProcessor, stateHeader, candidates[i].Address)
+            _votingContract.GetCandidateStake(worldState, candidates[i].Address)
                 .Returns(candidates[i].Stake);
         }
 
-        _votingContract.GetCandidates(_transactionProcessor, stateHeader).Returns(addresses);
+        _votingContract.GetCandidates(worldState).Returns(addresses);
     }
 }

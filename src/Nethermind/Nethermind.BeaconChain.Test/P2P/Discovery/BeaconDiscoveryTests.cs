@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.BeaconChain.P2P.SyncCommittee;
 using System.Collections;
 using System.IO;
 using System.Net;
@@ -312,7 +313,7 @@ public class BeaconDiscoveryTests
     }
 
     [Test]
-    public async Task Attnets_set_before_the_record_is_built_are_advertised_once_it_is()
+    public async Task Subnets_set_before_the_record_is_built_are_advertised_once_it_is()
     {
         using MemColumnsDb<BeaconChainDbColumns> columns = new();
         BeaconChainStore store = new(columns, BeaconChainSpec.Mainnet);
@@ -321,9 +322,12 @@ public class BeaconDiscoveryTests
         Attnets attnets = Attnets.None.With(5);
 
         discovery.UpdateLocalAttnets(attnets);
+        discovery.UpdateLocalSyncnets(Syncnets.None.With(1).With(3));
         discovery.CreateDiscv5Services(PublicIp);
 
+        using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(discovery.LocalNodeRecord.GetObj<Attnets>("attnets"), Is.EqualTo(attnets));
+        Assert.That(discovery.LocalNodeRecord.GetObj<Syncnets>("syncnets")?.ToBytes(), Is.EqualTo(new byte[] { 0b1010 }));
     }
 
     [Test]

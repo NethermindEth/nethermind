@@ -15,11 +15,11 @@ namespace Nethermind.Facade.Test
 {
     public class TxPoolBridgeTests
     {
-        private ITxSender _txSender;
-        private ITxPool _txPool;
-        private ITxSigner _txSigner;
-        private INonceManager _nonceManager;
-        private IEthereumEcdsa _ecdsa;
+        private ITxSender _txSender = null!;
+        private ITxPool _txPool = null!;
+        private ITxSigner _txSigner = null!;
+        private INonceManager _nonceManager = null!;
+        private IEthereumEcdsa _ecdsa = null!;
 
         [SetUp]
         public void SetUp()
@@ -43,7 +43,7 @@ namespace Nethermind.Facade.Test
         [Test]
         public void get_transaction_returns_null_when_transaction_not_found()
         {
-            _txPool.TryGetPendingTransaction(TestItem.KeccakA, out MempoolTransaction tx);
+            _txPool.TryGetPendingTransaction(TestItem.KeccakA, out MempoolTransaction? tx);
             Assert.That(tx, Is.Null);
         }
     }

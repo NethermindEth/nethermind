@@ -37,7 +37,7 @@ public class EngineReorgHarnessTests : BlockchainTestBase
             node = int.TryParse(segment, out int index) ? node[index]! : node[segment]!;
         node[property] = value;
 
-        AssertionException exception = await Assert.CatchAsync<AssertionException>(() => RunEngineReorgTest(Load(fixture)));
+        AssertionException exception = (await Assert.CatchAsync<AssertionException>(() => RunEngineReorgTest(Load(fixture))))!;
 
         Assert.That(exception.Message, Does.Contain(message));
     }

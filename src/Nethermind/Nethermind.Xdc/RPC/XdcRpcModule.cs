@@ -60,13 +60,13 @@ internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, I
 
     public ResultWrapper<ulong[]> XDPoS_getEpochNumbersBetween(ulong begin, ulong end)
     {
-        BlockHeader beginHeader = tree.FindHeader(begin);
+        BlockHeader? beginHeader = tree.FindHeader(begin);
         if (beginHeader is null)
         {
             return ResultWrapper<ulong[]>.Fail($"illegal begin block number {begin}");
         }
 
-        BlockHeader endHeader = tree.FindHeader(end);
+        BlockHeader? endHeader = tree.FindHeader(end);
         if (endHeader is null)
         {
             return ResultWrapper<ulong[]>.Fail($"illegal end block number {end}");
@@ -87,7 +87,7 @@ internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, I
             return ResultWrapper<ulong[]>.Fail("Headers are not XDC block headers");
         }
 
-        EpochSwitchInfo[] epochSwitchInfos = epochSwitchManager.GetEpochSwitchInfoBetween(xdcBeginHeader, xdcEndHeader);
+        EpochSwitchInfo[]? epochSwitchInfos = epochSwitchManager.GetEpochSwitchInfoBetween(xdcBeginHeader, xdcEndHeader);
         if (epochSwitchInfos is null)
         {
             return ResultWrapper<ulong[]>.Fail("Failed to get epoch switch info");
@@ -344,7 +344,7 @@ internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, I
             return ResultWrapper<AccountRewardResponse>.Fail("Headers are not XDC block headers");
         }
 
-        EpochSwitchInfo[] epochSwitchInfos = epochSwitchManager.GetEpochSwitchInfoBetween(xdcBeginHeader, xdcEndHeader);
+        EpochSwitchInfo[]? epochSwitchInfos = epochSwitchManager.GetEpochSwitchInfoBetween(xdcBeginHeader, xdcEndHeader);
         if (epochSwitchInfos is null)
         {
             return ResultWrapper<AccountRewardResponse>.Fail("Failed to get epoch switch info");
@@ -395,7 +395,7 @@ internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, I
 
     public ResultWrapper<Address[]> XDPoS_getSigners(BlockParameter blockParam)
     {
-        BlockHeader header;
+        BlockHeader? header;
 
         if (blockParam is null || blockParam.Type == BlockParameterType.Latest)
         {
@@ -433,7 +433,7 @@ internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, I
 
     public ResultWrapper<Address[]> XDPoS_getSignersAtHash(BlockParameter blockParam)
     {
-        BlockHeader header;
+        BlockHeader? header;
         if (blockParam is null || blockParam.Type == BlockParameterType.Latest)
         {
             header = tree.Head?.Header;
@@ -468,7 +468,7 @@ internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, I
 
     public ResultWrapper<PublicApiSnapshot> XDPoS_getSnapshot(BlockParameter blockParam)
     {
-        BlockHeader header;
+        BlockHeader? header;
 
         if (blockParam is null || blockParam.Type == BlockParameterType.Latest)
         {
@@ -510,7 +510,7 @@ internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, I
 
     public ResultWrapper<PublicApiSnapshot> XDPoS_getSnapshotAtHash(BlockParameter blockParam)
     {
-        BlockHeader header;
+        BlockHeader? header;
         if (blockParam is null || blockParam.Type == BlockParameterType.Latest)
         {
             header = tree.Head?.Header;
@@ -549,7 +549,7 @@ internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, I
 
     public ResultWrapper<V2BlockInfo> XDPoS_getV2BlockByHash(BlockParameter blockParam)
     {
-        BlockHeader header;
+        BlockHeader? header;
         if (blockParam is null || blockParam.Type == BlockParameterType.Latest)
         {
             header = tree.Head?.Header;

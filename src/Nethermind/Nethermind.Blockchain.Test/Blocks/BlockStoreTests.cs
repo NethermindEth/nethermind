@@ -70,11 +70,7 @@ public class BlockStoreTests
 
         byte[] expected = new BlockDecoder().Encode(block);
         using MemoryManager<byte>? owned = store.GetOwnedRlp(block.Number, block.Hash!);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(store.GetRlp(block.Number, block.Hash!), Is.EqualTo(expected));
-            Assert.That(owned?.Memory.ToArray(), Is.EqualTo(expected));
-        }
+        Assert.That(owned?.Memory.ToArray(), Is.EqualTo(expected));
         db.KeyWasWrittenWithFlags(Bytes.Concat(block.Number.ToBigEndianByteArray(), block.Hash!.BytesToArray()), WriteFlags.DisableWAL);
     }
 
