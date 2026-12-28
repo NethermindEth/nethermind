@@ -309,6 +309,27 @@ public class OpcodeWeaverTests
 
         TailDispatchRewriter.Rewrite(marker.DeclaringType);
 
+        Assert.That(caller.DeclaringType.Methods, Does.Not.Contain(marker));
+        AssertTailDispatch(caller, call);
+    }
+
+    [Test]
+    public void Prepaid_handler_tail_calls_the_next_entry_in_the_woven_assembly()
+    {
+        using ModuleDefinition module = ModuleDefinition.ReadModule(typeof(VirtualMachine<>).Assembly.Location);
+        TypeDefinition dispatch = module.GetType("Nethermind.Evm.VirtualMachine`1").NestedTypes.Single(t => t.Name == "RawCalliHelper");
+        MethodDefinition handler = dispatch.Methods.Single(m => m.Name == "ExecutePrepaid");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(dispatch.Methods.Select(m => m.Name), Does.Not.Contain("TailDispatch"));
+            Assert.That(handler.Parameters, Has.Count.EqualTo(5));
+        }
+        AssertTailDispatch(handler, handler.Body.Instructions.Single(i => i.OpCode == OpCodes.Tail));
+    }
+
+    private static void AssertTailDispatch(MethodDefinition caller, CilInstruction call)
+    {
         using (Assert.EnterMultipleScope())
         {
             Assert.That(call.OpCode, Is.EqualTo(OpCodes.Tail));
@@ -321,7 +342,6 @@ public class OpcodeWeaverTests
             Assert.That(signature.Parameters.Count, Is.EqualTo(caller.Parameters.Count));
             for (int i = 0; i < caller.Parameters.Count; i++)
                 Assert.That(signature.Parameters[i].ParameterType.FullName, Is.EqualTo(caller.Parameters[i].ParameterType.FullName));
-            Assert.That(caller.DeclaringType.Methods, Does.Not.Contain(marker));
         }
     }
 

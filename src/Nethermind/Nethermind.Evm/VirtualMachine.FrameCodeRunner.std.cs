@@ -159,7 +159,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         private static OpcodeBody Describe(OpcodeFlow flow) => new(typeof(TOpcode),
             (nint)(delegate*<ref EvmStack, ref TGasPolicy, VirtualMachine<TGasPolicy>, ref nint, EvmExceptionType>)&TOpcode.Execute, flow, typeof(TOpcode) != typeof(BadInstructionOpcode),
             TOpcode.HasCheckedBody, TOpcode.UsesVm, TOpcode.ChargesFixedGas, TOpcode.MayJump, TOpcode.HasUntracedFastPath,
-            TOpcode.StackInputs, TOpcode.StackGrowth, TOpcode.HasCheckedBody ? MeasureFixedGas() : 0);
+            TOpcode.StackInputs, TOpcode.StackGrowth, TOpcode.HasCheckedBody ? MeasureFixedGas() : 0)
+        {
+            Prepaid = flow == OpcodeFlow.Continues ? GetPrepaidHandler<TOpcode>() : 0
+        };
 
         /// <summary>What the body's gas check charges, from a probe with ample gas.</summary>
         private static ulong MeasureFixedGas()
