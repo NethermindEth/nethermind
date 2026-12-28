@@ -32,6 +32,13 @@ internal sealed class EvmFrameMemory : MemoryManager<byte>
 
     internal byte[]? BackingArray => _backingArray;
 
+    /// <summary>Returns the first byte of the current backing store.</summary>
+    /// <remarks>Pinning an inline view can replace the backing without growing the frame.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ref byte GetReference() => ref _backingArray is { } array
+        ? ref MemoryMarshal.GetArrayDataReference(array)
+        : ref Unsafe.As<uint, byte>(ref _inlineMemory[0]);
+
     public override Span<byte> GetSpan()
         => _backingArray is null ? MemoryMarshal.AsBytes((Span<uint>)_inlineMemory) : _backingArray;
 
