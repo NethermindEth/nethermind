@@ -315,9 +315,9 @@ internal sealed class LightClientStore
         if (hasFinality)
         {
             Hash256 finalizedRoot;
-            if (finalizedSlot == 0)
+            if (IsEmptyHeader(finalized))
             {
-                Require(IsEmptyHeader(finalized), "Genesis finality requires an empty finalized header.");
+                // The state holds a zero root as its finalized checkpoint until the first epoch is finalized.
                 finalizedRoot = Hash256.Zero;
             }
             else

@@ -36,14 +36,14 @@ public class RpcModuleTests
     private const ulong FinalizedBlockNumber = 98;
     private const ulong HeadBlockNumber = 100;
 
-    private IBlockTree _blockTree;
-    private ISnapshotManager _snapshotManager;
-    private ISpecProvider _specProvider;
-    private IEpochSwitchManager _epochSwitchManager;
-    private IVotesManager _votesManager;
-    private ITimeoutCertificateManager _timeoutCertificateManager;
-    private IRewardsStore _rewardsStore;
-    private XdcRpcModule _rpcModule;
+    private IBlockTree _blockTree = null!;
+    private ISnapshotManager _snapshotManager = null!;
+    private ISpecProvider _specProvider = null!;
+    private IEpochSwitchManager _epochSwitchManager = null!;
+    private IVotesManager _votesManager = null!;
+    private ITimeoutCertificateManager _timeoutCertificateManager = null!;
+    private IRewardsStore _rewardsStore = null!;
+    private XdcRpcModule _rpcModule = null!;
 
 
     private EpochSwitchInfo[] GenerateEpochSwitchInfos(ulong begin, ulong end, ulong switchEpoch, ulong epochLength)
@@ -1463,7 +1463,7 @@ public class RpcModuleTests
             Assert.That(epochReward.Address, Is.EqualTo(validator));
             Assert.That(epochReward.AccountStatus, Is.EqualTo(expectedStatus));
             Assert.That(epochReward.AccountReward, Is.EqualTo(UInt256.Parse("57000000000000000000")));
-            Assert.That(epochReward.DelegatedReward[owner.ToString()], Is.EqualTo(UInt256.Parse("51300000000000000000")));
+            Assert.That(epochReward.DelegatedReward![owner.ToString()], Is.EqualTo(UInt256.Parse("51300000000000000000")));
             Assert.That(epochReward.DelegatedReward![foundation.ToString()], Is.EqualTo(UInt256.Parse("5700000000000000000")));
         }
     }

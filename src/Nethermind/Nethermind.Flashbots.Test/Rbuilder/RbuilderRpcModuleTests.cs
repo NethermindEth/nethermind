@@ -26,9 +26,9 @@ namespace Nethermind.Flashbots.Test.Rbuilder;
 
 public class RbuilderRpcModuleTests
 {
-    private IRbuilderRpcModule _rbuilderRpcModule;
-    private IWorldStateManager _worldStateManager;
-    private IContainer _container;
+    private IRbuilderRpcModule _rbuilderRpcModule = null!;
+    private IWorldStateManager _worldStateManager = null!;
+    private IContainer _container = null!;
 
     [SetUp]
     public void Setup()

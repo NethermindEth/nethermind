@@ -91,6 +91,8 @@ public sealed class SnapshotCatalog([KeyFilter(DbNames.PersistedSnapshotCatalog)
         return removed;
     }
 
+    public void Sync() => _db.SyncWal();
+
     /// <summary>
     /// Streams catalog entries lazily (unordered). The catalog carries no version of its own; the on-disk
     /// format is identified by each snapshot's last byte and validated by the loader.

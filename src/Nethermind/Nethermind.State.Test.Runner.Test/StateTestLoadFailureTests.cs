@@ -76,7 +76,7 @@ public class StateTestLoadFailureTests
         GeneralStateTest test = LoadTest(txBytes);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(test.Transaction.SenderAddress,
+            Assert.That(test.Transaction!.SenderAddress,
                 signatureSurvivesDecoding ? Is.Null : Is.EqualTo(Address.Zero));
             Assert.That(new UInt256(test.Transaction.Signature!.RAsSpan, true),
                 Is.EqualTo(signatureSurvivesDecoding ? Secp256k1N : UInt256.One),
@@ -93,7 +93,7 @@ public class StateTestLoadFailureTests
         Assert.That(rejectedResult.StateRoot, Is.Not.Null);
 
         GeneralStateTest unrecoverable = LoadTest(PinnedUnrecoverableSignatureTxBytes());
-        Assert.That(unrecoverable.Transaction.SenderAddress, Is.Null);
+        Assert.That(unrecoverable.Transaction!.SenderAddress, Is.Null);
         unrecoverable.PostHash = rejectedResult.StateRoot;
         EthereumTestResult result = await runner.RunSingleTestAsync(unrecoverable);
 

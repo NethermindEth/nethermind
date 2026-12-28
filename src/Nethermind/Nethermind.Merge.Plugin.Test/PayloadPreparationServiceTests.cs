@@ -725,6 +725,36 @@ public class PayloadPreparationServiceTests
         }
     }
 
+    /// <summary>A cancelled build reads the state until its next cancellation check, so the state must not be closed before it returns.</summary>
+    [Test]
+    [CancelAfter(30000)]
+    public async Task Stop_cancels_and_waits_for_a_running_build([Values] bool emptyBlockPending, [Values] bool cancelledBefore)
+    {
+        Block block = Build.A.Block.WithNumber(1).TestObject;
+        TaskCompletionSource<Block?> build = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<CancellationToken> buildToken = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        IBlockProducer producer = Substitute.For<IBlockProducer>();
+        if (!emptyBlockPending) BuildCall(producer, IBlockProducer.Flags.PrepareEmptyBlock).Returns(block);
+        BuildCall(producer, emptyBlockPending ? IBlockProducer.Flags.PrepareEmptyBlock : IBlockProducer.Flags.None, t => buildToken.TrySetResult(t))
+            .Returns(build.Task);
+        using TestPayloadPreparationService service = CreateService(producer);
+
+        string payloadId = service.StartPreparingPayload(ParentHeader, Attributes);
+        CancellationToken token = await buildToken.Task.WaitAsync(WaitTimeout);
+        if (cancelledBefore) service.CancelBlockProduction(payloadId);
+        Task stop = service.StopAsync();
+        bool cancelled = token.IsCancellationRequested;
+        bool stoppedDuringBuild = await Task.WhenAny(stop, Task.Delay(200)) == stop;
+        build.SetResult(block);
+        await stop.WaitAsync(WaitTimeout);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(cancelled, Is.True);
+            Assert.That(stoppedDuringBuild, Is.False);
+        }
+    }
+
     [Test]
     [CancelAfter(30000)]
     public async Task Dispose_before_publishing_the_context_leaves_nothing_stored()

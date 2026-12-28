@@ -30,7 +30,11 @@ internal sealed class SignedGloasChain(IBeaconStateHasher? hasher = null)
     // The importer hashes incrementally, so a test of its roots passes a full hasher to compare against.
     private readonly IBeaconStateHasher _hasher = hasher ?? new CachedBeaconStateHasher();
 
-    public BeaconChainSpec Spec => ForkCrossingChain.Instance.Spec;
+    public BeaconChainSpec Spec { get; init; } = ForkCrossingChain.Instance.Spec;
+
+    /// <summary>A chain whose nodes opt out of EIP-8560, so Gloas attester slashings still take effect.</summary>
+    public static SignedGloasChain WithAttesterSlashings() => new() { Spec = ForkCrossingChain.Instance.Spec with { EnforceEip8560 = false } };
+
     /// <summary>Copy the shared anchor so importer mutation cannot contaminate other cases.</summary>
     public BeaconStateFulu AnchorState { get; } = ForkCrossingChain.Instance.AnchorState.Clone();
     public SignedBeaconBlock AnchorBlock { get; } = new() { Message = ForkCrossingChain.Instance.AnchorBlock, Signature = default };

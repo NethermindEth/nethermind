@@ -265,10 +265,10 @@ public class IncludedBlobLocationsTests
         {
             for (int position = 0; position < txs.Length; position++)
             {
-                byte[][] hashes = txs[position].BlobVersionedHashes;
+                byte[]?[]? hashes = txs[position].BlobVersionedHashes!;
                 for (int blobIndex = 0; blobIndex < hashes.Length; blobIndex++)
                 {
-                    recorded[(Seed(hashes[blobIndex]), new IncludedBlobLocation(height, position, blobIndex))] = true;
+                    recorded[(Seed(hashes[blobIndex]!), new IncludedBlobLocation(height, position, blobIndex))] = true;
                 }
             }
         }

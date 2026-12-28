@@ -2,10 +2,6 @@
 
   <Import Project="../tests.props" />
 
-  <PropertyGroup>
-    <Nullable>annotations</Nullable>
-  </PropertyGroup>
-
   <ItemGroup>
     <PackageReference Include="NSubstitute" />
   </ItemGroup>

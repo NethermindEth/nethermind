@@ -27,7 +27,7 @@ internal sealed class ConfigEndpoints(BeaconChainSpec spec, ConfigSpecOverrides 
     }
 
     /// <remarks>
-    /// Every key of the consensus-specs v1.7.0-beta.4 mainnet <c>config.yaml</c> and of the presets of phase0 to gloas, as the beacon-APIs
+    /// Every key of the consensus-specs v1.7.1 mainnet <c>config.yaml</c> and of the presets of phase0 to gloas, as the beacon-APIs
     /// <c>getSpec</c> asks for: numbers as decimal strings, <c>0x</c> values as hex, schedules as arrays. The mainnet
     /// values come from <see cref="SpecValues.Mainnet"/> and the network's own replace them, those of <see cref="ConfigSpecOverrides"/> last, and the constants of the specs'
     /// Constants tables come from <see cref="SpecConstants.All"/>. <c>SECONDS_PER_SLOT</c>, which that config

@@ -19,7 +19,7 @@ namespace Ethereum.KeyAddress.Test
     [Parallelizable(ParallelScope.All)]
     public class KeyAddressTests
     {
-        private IEthereumEcdsa _ecdsa;
+        private IEthereumEcdsa _ecdsa = null!;
 
         [OneTimeSetUp]
         public void SetUp()
@@ -47,7 +47,7 @@ namespace Ethereum.KeyAddress.Test
         {
             Hash256 messageHash = Keccak.Compute(message);
             Signature sig = new(sigHex);
-            Address recovered = _ecdsa.RecoverAddress(sig, messageHash);
+            Address recovered = _ecdsa.RecoverAddress(sig, messageHash)!;
             Address address = new(addressHex);
 
             // TODO: check - at the moment they are failing when running in the test mode but not in Debug
@@ -72,7 +72,7 @@ namespace Ethereum.KeyAddress.Test
 
             Assert.That(actualAddress, Is.EqualTo(expectedAddress), "address vs address from private key");
 
-            Address recoveredActualAddress = _ecdsa.RecoverAddress(actualSig, Keccak.OfAnEmptyString);
+            Address recoveredActualAddress = _ecdsa.RecoverAddress(actualSig, Keccak.OfAnEmptyString)!;
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(recoveredActualAddress, Is.EqualTo(actualAddress));
@@ -81,25 +81,25 @@ namespace Ethereum.KeyAddress.Test
                 Assert.That(actualSigHex, Is.EqualTo(expectedSigHex), "expected vs actual signature hex");
             }
 
-            Address recovered = _ecdsa.RecoverAddress(expectedSig, Keccak.OfAnEmptyString);
+            Address recovered = _ecdsa.RecoverAddress(expectedSig, Keccak.OfAnEmptyString)!;
             Assert.That(recovered, Is.EqualTo(expectedAddress));
         }
 
         private class SigOfEmptyString
         {
-            public string V { get; set; }
-            public string R { get; set; }
-            public string S { get; set; }
+            public string V { get; set; } = null!;
+            public string R { get; set; } = null!;
+            public string S { get; set; } = null!;
         }
 
         private class KeyAddressTestJson
         {
             [JsonPropertyName("sig_of_emptystring")]
-            public SigOfEmptyString Signature { get; set; }
+            public SigOfEmptyString Signature { get; set; } = null!;
 
-            public string Seed { get; set; }
-            public string Key { get; set; }
-            public string Addr { get; set; }
+            public string Seed { get; set; } = null!;
+            public string Key { get; set; } = null!;
+            public string Addr { get; set; } = null!;
         }
 
         public class KeyAddressTest(string seed, string key, string address, UInt256 r, UInt256 s, byte v)

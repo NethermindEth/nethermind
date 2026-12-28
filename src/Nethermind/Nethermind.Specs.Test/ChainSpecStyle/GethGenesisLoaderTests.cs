@@ -15,6 +15,7 @@ using Nethermind.Consensus.Ethash;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
 using Nethermind.Core.ExecutionRequest;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
@@ -473,6 +474,11 @@ public class GethGenesisLoaderTests
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, \"byzantiumBlock\": 0, \"constantinopleBlock\": 0, \"petersburgBlock\": 0, \"istanbulBlock\": 0, \"berlinBlock\": 0, \"londonBlock\": 0, \"shanghaiTime\": 20, \"cancunTime\": 20, \"eip8483PrototypeTime\": 10", "Shanghai (EIP-3855) enabled at timestamp 20, but EIP-8483 enabled at timestamp 10")]
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"cancunTime\": 10, \"eip8483PrototypeTime\": 10", null)]
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"bpo2Time\": 20, \"amsterdamTime\": 10", "bpo2Time enabled at timestamp 20, but amsterdamTime enabled at timestamp 10")]
+    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"amsterdamTime\": 0, \"eip7805PrototypeTime\": 10, \"bpo3Time\": 20", null)]
+    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"amsterdamTime\": 20, \"eip7805PrototypeTime\": 10", "eip7805PrototypeTime enabled at timestamp 10, but amsterdamTime enabled at timestamp 20")]
+    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"eip7805PrototypeTime\": 10", "eip7805PrototypeTime enabled, but amsterdamTime is not enabled")]
+    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"amsterdamTime\": 20, \"eip7805PrototypeTime\": 20", null)]
+    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"amsterdamTime\": 20, \"eip7805PrototypeTime\": 30", null)]
     public void Fork_schedule_must_follow_geth_order(string config, string? expectedError)
     {
         string json = $$"""{ "config": { "chainId": 1, {{config}} }, "difficulty": "0x1", "gasLimit": "0x8000000", "alloc": {} }""";
@@ -623,15 +629,15 @@ public class GethGenesisLoaderTests
         }
     }
 
-    // Two devnet fixture lines both call their fork Bogota while meaning different things by it, so a
-    // genesis says which it means by the label it carries: bogotaTime is inclusion lists, and frame
-    // transactions have their own. Neither may drag the other's EIP in — they sit on different
-    // engine_newPayload versions, and the frame-transaction predeploy shifts every EIP-7928 access list.
-    [TestCase("bogotaTime", true, false)]
+    // Bogota is the ordinary Amsterdam-compatible consensus fork. Prototype labels activate their
+    // additional EIPs independently.
+    [TestCase("bogotaTime", false, false)]
+    [TestCase("eip7805PrototypeTime", true, false)]
     [TestCase("eip8141PrototypeTime", false, true)]
     public void Genesis_fork_label_picks_one_of_the_two_amsterdam_successors(string label, bool eip7805, bool eip8141)
     {
-        ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"{label}\": 15");
+        string amsterdam = eip7805 ? ", \"amsterdamTime\": 15" : string.Empty;
+        ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}{amsterdam}, \"{label}\": 15");
 
         using (Assert.EnterMultipleScope())
         {
@@ -648,6 +654,21 @@ public class GethGenesisLoaderTests
             Assert.That(before.IsEip8141Enabled, Is.False);
             Assert.That(after.IsEip7805Enabled, Is.EqualTo(eip7805));
             Assert.That(after.IsEip8141Enabled, Is.EqualTo(eip8141));
+        }
+    }
+
+    [Test]
+    public void Eip8141PrototypeTime_schedules_eip4758_with_frame_transactions()
+    {
+        ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"eip8141PrototypeTime\": 15, \"eip4758PrototypeTime\": 15");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chainSpec.Parameters.Eip8141TransitionTimestamp, Is.EqualTo(15));
+            Assert.That(chainSpec.Parameters.Eip4758TransitionTimestamp, Is.EqualTo(15));
+            Assert.That(LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"eip8141PrototypeTime\": 15").Parameters.Eip4758TransitionTimestamp, Is.EqualTo(15));
+            Assert.That(() => LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"eip8141PrototypeTime\": 15, \"eip4758PrototypeTime\": 20"),
+                Throws.TypeOf<InvalidDataException>().With.InnerException.TypeOf<InvalidConfigurationException>());
         }
     }
 
@@ -1292,7 +1313,7 @@ public class GethGenesisLoaderTests
     [Test]
     public void LoadParameters_maps_all_fork_eips()
     {
-        static bool SharesNoEipWithAnotherLabel(ForkActivationInfo fork) => fork.Fork is not BogotaDevnet2;
+        static bool SharesNoEipWithAnotherLabel(ForkActivationInfo fork) => fork.Fork is not Eip4758Prototype;
         List<ForkActivationInfo> forks = [.. DiscoverGethForks().Where(SharesNoEipWithAnotherLabel)];
         Assert.That(forks, Is.Not.Empty);
 
@@ -1388,10 +1409,27 @@ public class GethGenesisLoaderTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(chainSpec.Parameters.Eip8253TransitionTimestamp, Is.EqualTo(26));
-            Assert.That(chainSpec.Parameters.Eip4758TransitionTimestamp, Is.EqualTo(26));
+            Assert.That(chainSpec.Parameters.Eip4758TransitionTimestamp, Is.Null);
             Assert.That(chainSpec.Parameters.Eip8298TransitionTimestamp, Is.EqualTo(26));
             Assert.That(chainSpec.Parameters.Eip8151TransitionTimestamp, Is.EqualTo(26));
             Assert.That(chainSpec.Parameters.Eip8141TransitionTimestamp, Is.Null);
+        }
+    }
+
+    [Test]
+    public void BogotaTime_schedules_a_timestamp_without_enabling_Eip7805()
+    {
+        ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"bogotaTime\": 26, \"terminalTotalDifficulty\": \"0x0\"");
+        ChainSpecBasedSpecProvider provider = new(chainSpec);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chainSpec.Parameters.BogotaTransitionTimestamp, Is.EqualTo(26));
+            Assert.That(chainSpec.BogotaTimestamp, Is.EqualTo(26));
+            Assert.That(provider.TransitionActivations, Does.Contain(new ForkActivation(0, 26)));
+            Assert.That(provider.TransitionActivations.Count(static activation => activation.Timestamp == 26), Is.EqualTo(1));
+            Assert.That(provider.GetSpec(new ForkActivation(0, 26)).IsEip7805Enabled, Is.False);
+            Assert.That(provider.GetSpec(new ForkActivation(0, 26)).Name, Is.EqualTo("Bogota"));
         }
     }
 

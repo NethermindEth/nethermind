@@ -82,7 +82,7 @@ namespace Nethermind.Evm.Test.Tracing
 
             sut.ReportAccess(accessedAddresses, []);
 
-            Assert.That(sut.AccessList.Select(static a => a.Address).ToArray(), Is.EquivalentTo(expected));
+            Assert.That(sut.AccessList!.Select(static a => a.Address).ToArray(), Is.EquivalentTo(expected));
         }
 
         [Test]
@@ -94,7 +94,7 @@ namespace Nethermind.Evm.Test.Tracing
 
             sut.ReportAccess(accessedAddresses, accessedStorageCells);
 
-            Assert.That(sut.AccessList.Select(static x => x.Address).ToArray(), Is.EquivalentTo(new[] { TestItem.AddressA, TestItem.AddressB }));
+            Assert.That(sut.AccessList!.Select(static x => x.Address).ToArray(), Is.EquivalentTo(new[] { TestItem.AddressA, TestItem.AddressB }));
         }
 
         [Test]
@@ -106,7 +106,7 @@ namespace Nethermind.Evm.Test.Tracing
 
             sut.ReportAccess(accessedAddresses, accessedStorageCells);
 
-            Assert.That(sut.AccessList.Select(static x => x.StorageKeys), Has.Exactly(1).Contains(new UInt256(1)));
+            Assert.That(sut.AccessList!.Select(static x => x.StorageKeys), Has.Exactly(1).Contains(new UInt256(1)));
         }
 
         [Test]

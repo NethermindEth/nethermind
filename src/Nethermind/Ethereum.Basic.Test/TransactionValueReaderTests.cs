@@ -97,7 +97,7 @@ public class TransactionValueReaderTests
     }
 
     private static UInt256[] ReadValues(string valueJson) =>
-        JsonSerializer.Deserialize<TransactionJson>($"{{\"value\": {valueJson}}}", EthereumJsonSerializer.JsonOptions).Value;
+        JsonSerializer.Deserialize<TransactionJson>($"{{\"value\": {valueJson}}}", EthereumJsonSerializer.JsonOptions)!.Value!;
 
     private static void ReadUnterminatedList()
     {

@@ -36,7 +36,9 @@ internal sealed class GethTraceDeadline : IDisposable
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            _duration = duration;
+            // Subtracting the elapsed time from a duration near TimeSpan.MinValue overflows, and Tick runs on a timer
+            // thread, where an unhandled exception ends the process.
+            _duration = duration > TimeSpan.Zero ? duration : TimeSpan.Zero;
             _started = _clock.GetTimestamp();
             // Geth's traceTx watcher delivers even an already-expired deadline asynchronously.
             _timer ??= _clock.CreateTimer(static state => ((GethTraceDeadline)state!).Tick(), this,

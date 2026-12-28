@@ -212,10 +212,10 @@ public class WalletTests
 
             bool signed = ctx.Wallet.TrySignTransaction(tx, chainId);
             Assert.That(signed, Is.True, $"wallet should sign tx for unlocked account {signerAddress}");
-            Address recovered = ecdsa.RecoverAddress(tx);
+            Address recovered = ecdsa.RecoverAddress(tx)!;
             Assert.That(recovered, Is.EqualTo(signerAddress), $"{i}");
             Console.WriteLine(tx.Signature);
-            Assert.That(tx.Signature.ChainId, Is.EqualTo(chainId), "chainId");
+            Assert.That(tx.Signature!.ChainId, Is.EqualTo(chainId), "chainId");
         }
     }
 
@@ -285,7 +285,7 @@ public class WalletTests
         keyStore.DeleteKey(TestItem.AddressD);
         bool isUnlocked = wallet.IsUnlocked(equalCopy);
         bool hasKey = wallet.HasKey(equalCopy);
-        bool signed = wallet.TrySign(TestItem.KeccakA.ValueHash256, equalCopy, out Signature signature);
+        bool signed = wallet.TrySign(TestItem.KeccakA.ValueHash256, equalCopy, out Signature? signature);
         bool locked = wallet.LockAccount(equalCopy);
         bool isUnlockedAfterLock = wallet.IsUnlocked(TestItem.AddressD);
         bool hasKeyAfterLock = wallet.HasKey(TestItem.AddressD);

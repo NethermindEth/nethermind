@@ -48,7 +48,7 @@ public class EngineRpcErrorTests
     // Surrounding whitespace is tolerated, matching how the sibling version fields are parsed.
     [TestCase("""{"errorCode": " -32602 "}""", ExpectedResult = InvalidParams, TestName = "Padded error code")]
     public int? Fixture_error_code_is_parsed(string json) =>
-        JsonToEthereumTest.ParseErrorCode(_serializer.Deserialize<TestEngineNewPayloadsJson>(json));
+        JsonToEthereumTest.ParseErrorCode(_serializer.Deserialize<TestEngineNewPayloadsJson>(json)!);
 
     // A rejection reports the error as the client gave it, its data included, so the consumer can tell the causes apart.
     [TestCase(null, ExpectedResult = "-32602: Invalid params", TestName = "No data")]
@@ -66,6 +66,6 @@ public class EngineRpcErrorTests
 
     [Test]
     public void Unparsable_error_code_is_not_silently_ignored() =>
-        Assert.That(() => JsonToEthereumTest.ParseErrorCode(_serializer.Deserialize<TestEngineNewPayloadsJson>("""{"errorCode": "not-a-code"}""")),
+        Assert.That(() => JsonToEthereumTest.ParseErrorCode(_serializer.Deserialize<TestEngineNewPayloadsJson>("""{"errorCode": "not-a-code"}""")!),
             Throws.TypeOf<FormatException>());
 }
