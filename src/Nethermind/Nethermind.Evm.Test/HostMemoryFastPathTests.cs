@@ -23,7 +23,7 @@ using DispatchState = Nethermind.Evm.VirtualMachine<Nethermind.Evm.GasPolicy.Eth
 
 namespace Nethermind.Evm.Test;
 
-/// <summary>Runs bytecode through the host's untraced tables, whose MLOAD, MSTORE, MSTORE8 and MCOPY try a fast path first.</summary>
+/// <summary>Runs bytecode through the host's untraced tables, whose KECCAK256, MLOAD, MSTORE, MSTORE8 and MCOPY try a fast path first.</summary>
 /// <remarks>
 /// Each run is compared with a plain untraced table built without fast paths and with the traced table: the fault, gas
 /// left, program counter, stack, memory, its size and the opcode count must agree. The cases sit where a fast path
@@ -89,10 +89,6 @@ public class HostMemoryFastPathTests
     [ThreadStatic] private static ulong _capturedGas;
     [ThreadStatic] private static nint _capturedPc;
     [ThreadStatic] private static nint _capturedOpCodeCount;
-    [ThreadStatic] private static nint _fastLoad;
-    [ThreadStatic] private static nint _fastStore;
-    [ThreadStatic] private static nint _fastStoreByte;
-    [ThreadStatic] private static nint _fastCopy;
 
     private static readonly unsafe delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] CaptureTable = CreateCaptureTable();
 
@@ -170,6 +166,11 @@ public class HostMemoryFastPathTests
             yield return Case("MSTORE8 then MLOAD across it", setup, [PUSH1, 0xa5, PUSH1, 40, MSTORE8, PUSH1, 9, MLOAD, PUSH1, 40, MLOAD, MSIZE, STOP]);
             yield return Case("MSTORE8 inside active memory", setup, [.. twoWords, PUSH1, 0xab, PUSH1, 0, MSTORE8, PUSH1, 0xcd, PUSH1, 31, MSTORE8, PUSH1, 0xef, PUSH1, 63, MSTORE8, PUSH1, 0, MLOAD, PUSH1, 32, MLOAD, STOP]);
 
+            yield return Case("KECCAK256 of unaligned and repeated words", setup,
+                [.. twoWords, PUSH1, 32, PUSH1, 1, KECCAK256, .. Repeated(2, PUSH1, 64, PUSH1, 0, KECCAK256), STOP]);
+            yield return Case("KECCAK256 across the end of active memory", setup,
+                [.. twoWords, PUSH1, 64, PUSH1, 1, KECCAK256, MSIZE, STOP]);
+
             // MCOPY inside active memory, overlapping either way, up to and past its end, and longer than the fast path takes.
             yield return Case("MCOPY of 2 KiB", setup, [.. Push2(4096), MLOAD, .. Push2(2048), PUSH1, 0, .. Push2(2048), MCOPY, PUSH1, 0, MLOAD, MSIZE, STOP]);
             yield return Case("MCOPY of 1 KiB", setup, [PUSH32, .. WordA, .. Push2(1000), MSTORE, .. Push2(4096), MLOAD, .. Push2(1024), PUSH1, 0, .. Push2(1024), MCOPY, .. Push2(2024), MLOAD, MSIZE, STOP]);
@@ -246,6 +247,23 @@ public class HostMemoryFastPathTests
     private static IEnumerable<TestCaseData> FallbackCases()
     {
         byte[] twoWords = [PUSH32, .. WordA, PUSH1, 0, MSTORE, PUSH32, .. WordB, PUSH1, 32, MSTORE];
+        foreach (byte length in (byte[])[32, 64])
+        {
+            byte[] hash = [.. twoWords, PUSH1, length, PUSH1, 0, KECCAK256];
+            ulong gas = 2 * 12 + 3 + 3 + (length == 32 ? 36UL : 42UL);
+            yield return Fallbacks($"KECCAK256 of {length} bytes", Setup.Fresh, hash, 0, gas);
+            yield return Fallbacks($"KECCAK256 of {length} bytes short of gas", Setup.Fresh, hash, 1, gas - 1);
+        }
+        yield return Fallbacks("KECCAK256 past initialized memory", Setup.GrownDirtyArray, [PUSH1, 32, PUSH0, KECCAK256], 1);
+        yield return Fallbacks("KECCAK256 past active memory", Setup.ActiveWord, [PUSH1, 64, PUSH0, KECCAK256], 1);
+        foreach (byte length in (byte[])[0, 31, 33, 63, 65, 96])
+            yield return Fallbacks($"KECCAK256 of {length} bytes", Setup.Fresh, [.. twoWords, PUSH1, length, PUSH0, KECCAK256], 1);
+        yield return Fallbacks("KECCAK256 of nothing at a wide offset", Setup.ActiveWord, [PUSH0, PUSH32, .. WordA, KECCAK256], 1);
+        yield return Fallbacks("KECCAK256 at 2^32", Setup.ActiveWord, [PUSH1, 32, PUSH5, 1, 0, 0, 0, 0, KECCAK256], 1);
+        yield return Fallbacks("KECCAK256 with a wide offset", Setup.ActiveWord, [PUSH1, 32, PUSH32, 1, .. new byte[31], KECCAK256], 1);
+        yield return Fallbacks("KECCAK256 with a wide length", Setup.ActiveWord, [PUSH32, 1, .. new byte[30], 32, PUSH0, KECCAK256], 1);
+        yield return Fallbacks("KECCAK256 with one operand", Setup.ActiveWord, [PUSH0, KECCAK256], 1);
+
         // The two stores grow fresh memory within its initialized inline tier.
         yield return Fallbacks("Stores growing fresh memory", Setup.Fresh, twoWords, 0);
         // A reused frame initializes nothing, so the first store at 0 extends the initialized prefix without a gap.
@@ -412,7 +430,7 @@ public class HostMemoryFastPathTests
             Assert.That(plainNoTraceCancelable.Length, Is.EqualTo(expectedTableLength));
             Assert.That(traced.Length, Is.EqualTo(expectedTableLength));
 
-            foreach (byte opcode in (byte[])[MLOAD, MSTORE, MSTORE8, MCOPY, CALLDATALOAD, JUMP, JUMPI, PUSH2, MUL, DIV, MOD])
+            foreach (byte opcode in (byte[])[MLOAD, MSTORE, MSTORE8, MCOPY, CALLDATALOAD, KECCAK256, JUMP, JUMPI, PUSH2, MUL, DIV, MOD])
             {
                 nint cachedNoTraceEntry = (nint)noTrace[opcode];
                 nint rawNoTraceEntry = (nint)rawNoTrace[opcode];
@@ -926,14 +944,16 @@ public class HostMemoryFastPathTests
 
     /// <summary>Runs the production fast handler for one opcode and reports whether it fell back to the plain handler.</summary>
     /// <remarks>
-    /// Invokes <paramref name="fastHandler"/> against a sentinel <see cref="DispatchState.Gas"/> and a capture
-    /// continuation table. Fast paths keep gas local and never touch <see cref="DispatchState.Gas"/>, whereas all four
+    /// Invokes the original table entry against a sentinel <see cref="DispatchState.Gas"/> and a capture
+    /// continuation table. Fast paths keep gas local and never touch <see cref="DispatchState.Gas"/>, whereas the
     /// plain memory handlers synchronize scalar gas into <see cref="DispatchState.Gas"/> before executing (or via
     /// <c>ExitOpcode</c> on fault), so an overwritten sentinel or direct return observes a real production fallback.
     /// </remarks>
     private static unsafe EvmExceptionType ObserveProductionFallback(
-        nint fastHandler, ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount)
+        ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount)
     {
+        byte op = Unsafe.Add(ref stack.Code, pc);
+        nint fastHandler = (nint)state.Vm.GetOpcodeHandlers<OffFlag, OffFlag>()[op];
         ulong sentinel = gas == ulong.MaxValue ? ulong.MaxValue - 1 : gas + 1;
         EthereumGasPolicy scratchGas = state.Gas;
         scratchGas.Value = sentinel;
@@ -971,22 +991,6 @@ public class HostMemoryFastPathTests
         return ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)(nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, _capturedPc)])(
             ref stack, _capturedGas, ref state, _capturedPc, _capturedOpCodeCount);
     }
-
-    private static unsafe EvmExceptionType ObserveLoadHandler(
-        ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount) =>
-        ObserveProductionFallback(_fastLoad, ref stack, gas, ref state, pc, opCodeCount);
-
-    private static unsafe EvmExceptionType ObserveStoreHandler(
-        ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount) =>
-        ObserveProductionFallback(_fastStore, ref stack, gas, ref state, pc, opCodeCount);
-
-    private static unsafe EvmExceptionType ObserveStoreByteHandler(
-        ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount) =>
-        ObserveProductionFallback(_fastStoreByte, ref stack, gas, ref state, pc, opCodeCount);
-
-    private static unsafe EvmExceptionType ObserveCopyHandler(
-        ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount) =>
-        ObserveProductionFallback(_fastCopy, ref stack, gas, ref state, pc, opCodeCount);
 
     /// <summary>Runs code through the dispatch tables of one virtual machine and one aligned stack.</summary>
     private sealed unsafe class Harness
@@ -1068,24 +1072,13 @@ public class HostMemoryFastPathTests
             if (countFallbacks)
             {
                 handlers = (delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[])handlers.Clone();
-                _fastLoad = (nint)handlers[MLOAD];
-                _fastStore = (nint)handlers[MSTORE];
-                _fastStoreByte = (nint)handlers[MSTORE8];
-                handlers[MLOAD] =
-                    (delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>)(
-                        delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&ObserveLoadHandler;
-                handlers[MSTORE] =
-                    (delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>)(
-                        delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&ObserveStoreHandler;
-                handlers[MSTORE8] =
-                    (delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>)(
-                        delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&ObserveStoreByteHandler;
-                if (_vm.Spec.MCopyIncluded)
+                Assert.That(table, Is.EqualTo(Table.NoTrace));
+                foreach (byte op in (byte[])[KECCAK256, MLOAD, MSTORE, MSTORE8, MCOPY])
                 {
-                    _fastCopy = (nint)handlers[MCOPY];
-                    handlers[MCOPY] =
+                    if (op == MCOPY && !_vm.Spec.MCopyIncluded) continue;
+                    handlers[op] =
                         (delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>)(
-                            delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&ObserveCopyHandler;
+                            delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&ObserveProductionFallback;
                 }
                 _fallbacks = 0;
             }

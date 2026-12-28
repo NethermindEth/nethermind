@@ -113,6 +113,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where TTracingInst : struct, IFlag
         where TCancelable : struct, IFlag
     {
+        if (typeof(TOpcode) == typeof(KeccakOpcode))
+            return (nint)RawOpcodeHandler<KeccakOpcode<OffFlag>, TTracingInst, TCancelable>();
         if (typeof(TOpcode) == typeof(CallDataLoadOpcode<OffFlag, OnFlag>))
             return (nint)RawOpcodeHandler<CallDataLoadOpcode<OffFlag, OffFlag>, TTracingInst, TCancelable>();
         if (typeof(TOpcode) == typeof(MLoadOpcode<OffFlag, OnFlag>))
