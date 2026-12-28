@@ -1603,10 +1603,19 @@ public class DebugModuleTests
         }
         using ResultWrapper<bool> removed = RpcTest.WithContext(context, () => ((IDebugSubscriptionRpcModule)module).debug_unsubscribe(response.Data));
         Assert.That(removed.Data, Is.True, "completed subscriptions remain explicitly unsubscribable");
+        foreach (string missingId in new[] { response.Data, "unknown-subscription" })
+        {
+            using ResultWrapper<bool> missing = RpcTest.WithContext(context, () => ((IDebugSubscriptionRpcModule)module).debug_unsubscribe(missingId));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(missing.ErrorCode, Is.EqualTo(ErrorCodes.ResourceNotFound));
+                Assert.That(missing.Result.Error, Is.EqualTo(ErrorMessages.SubscriptionNotFound));
+            }
+        }
     }
 
     [Test]
-    public async Task TraceChain_applies_buffered_tracer_policy_before_replay()
+    public async Task TraceChain_applies_buffered_tracer_policy_before_replay([Values(null, "callTracer", "muxTracer", "opcountTracer")] string? tracer)
     {
         JsonRpcConfig config = new()
         {
@@ -1621,19 +1630,26 @@ public class DebugModuleTests
         client.Id.Returns("policy-client");
         JsonRpcContext context = new(RpcEndpoint.Ws, client);
         GethTraceOptions effective = GethTraceOptions.Default;
+        int replayed = 0;
         module.TraceChainReplay = (block, _, options, _) =>
         {
+            replayed++;
             effective = options;
+            options.NativeTraceDataBudget?.Add(config.MaxBufferedTraceLogSize);
+            options.JavaScriptResultBudget?.Add(config.MaxBufferedTraceLogSize);
             return ChainTraces(block);
         };
         using PendingTraceChainResponse response = RpcTest.WithContext(context, () => (PendingTraceChainResponse)((IDebugSubscriptionRpcModule)module)
-            .debug_subscribe("traceChain", new BlockParameter(0UL), new BlockParameter(1UL), new TraceChainOptions { Limit = 2 }));
+            .debug_subscribe("traceChain", new BlockParameter(0UL), new BlockParameter(4UL), new TraceChainOptions { Tracer = tracer, Limit = 2 }));
         RpcTest.ConfigureTraceChainRental(response.Subscription, module);
         response.TakeActivation().Activate();
         await response.Subscription.Completion.WaitAsync(TimeSpan.FromSeconds(5));
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(replayed, Is.EqualTo(4));
             Assert.That(effective.OpcodeStepLimit, Is.EqualTo(2));
+            Assert.That(effective.NativeTraceDataBudget?.Used, Is.EqualTo(tracer is "callTracer" or "muxTracer" ? 1234L : (long?)null));
+            Assert.That(effective.JavaScriptResultBudget?.Used, Is.EqualTo(tracer is "muxTracer" or "opcountTracer" ? 1234L : (long?)null));
             Assert.That(effective.Limit, Is.EqualTo(1234));
             Assert.That(effective.JavaScriptMaxCollectionLength, Is.EqualTo(100));
             Assert.That(effective.JavaScriptMaxJsonParseLength, Is.EqualTo(200));
@@ -1765,7 +1781,7 @@ public class DebugModuleTests
             otherClient.Id.Returns("other-client");
             JsonRpcContext otherContext = new(RpcEndpoint.Ws, otherClient);
             using JsonRpcResponse denied = await service.SendRequestAsync(RpcTest.BuildJsonRequest("debug_unsubscribe", id), otherContext);
-            Assert.That(RpcTest.AssertSuccess<bool>(denied), Is.False);
+            Assert.That(RpcTest.AssertError(denied).Code, Is.EqualTo(ErrorCodes.ResourceNotFound));
             if (finish == "disconnect") client.Closed += Raise.Event<EventHandler>(client, EventArgs.Empty);
             else if (finish is "unsubscribe" or "callback")
             {
@@ -2395,6 +2411,51 @@ public class DebugModuleTests
         inner.Received(failAt < 0 ? 3 : failAt + 1).StartNewTxTrace(Arg.Any<Transaction>());
         foreach (IDisposable resource in resources) resource.DidNotReceive().Dispose();
         foreach (TraceChainTransaction? trace in result) trace?.Result?.Dispose();
+        foreach (IDisposable resource in resources) resource.Received(1).Dispose();
+    }
+
+    [Test]
+    public void TraceChain_result_construction_timeout_disposes_failed_result([Values(0, 1)] int failAt)
+    {
+        Block block = Build.A.Block.WithTransactions(
+            Build.A.Transaction.WithHash(TestItem.KeccakA).TestObject,
+            Build.A.Transaction.WithHash(TestItem.KeccakB).TestObject,
+            Build.A.Transaction.WithHash(TestItem.KeccakC).TestObject).TestObject;
+        ManualTimeProvider clock = new();
+        List<GethLikeTxTrace> traces = [];
+        List<IDisposable> resources = [];
+        IBlockTracer<GethLikeTxTrace> inner = Substitute.For<IBlockTracer<GethLikeTxTrace>>();
+        inner.BuildResult().Returns(traces);
+        inner.When(t => t.EndTxTrace()).Do(_ =>
+        {
+            IDisposable resource = Substitute.For<IDisposable>();
+            resources.Add(resource);
+            traces.Add(new GethLikeTxTrace(resource));
+            if (traces.Count - 1 == failAt) clock.AdvanceAndFireDueTimers(TimeSpan.FromHours(1));
+        });
+        TraceChainTransaction?[] result;
+        using (TraceChainBlockTracer tracer = new(block, inner, new TraceChainOptions { Timeout = "1h", DeadlineClock = clock }))
+        {
+            for (int index = 0; index <= failAt; index++)
+            {
+                using ITxTracer transactionTracer = tracer.StartNewTxTrace(block.Transactions[index]);
+                if (index == failAt)
+                    Assert.Throws<OperationCanceledException>(tracer.EndTxTrace);
+                else
+                    tracer.EndTxTrace();
+            }
+            Assert.That(tracer.TransactionTimedOut, Is.True);
+            result = tracer.TakeResult(new TimeoutException("execution timeout"));
+        }
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result[failAt]!.Error, Is.EqualTo("execution timeout"));
+            Assert.That(result[failAt]!.Result, Is.Null);
+            Assert.That(result.Skip(failAt + 1), Is.All.Null);
+        }
+        resources[failAt].Received(1).Dispose();
+        for (int index = 0; index < failAt; index++) resources[index].DidNotReceive().Dispose();
+        foreach (TraceChainTransaction? transaction in result) transaction?.Result?.Dispose();
         foreach (IDisposable resource in resources) resource.Received(1).Dispose();
     }
 

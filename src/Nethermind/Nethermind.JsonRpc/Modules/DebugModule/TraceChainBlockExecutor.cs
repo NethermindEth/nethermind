@@ -92,6 +92,7 @@ internal sealed class TraceChainBlockTracer(Block block, IBlockTracer<GethLikeTx
     {
         _transactionCancellation?.Token.ThrowIfCancellationRequested();
         inner.EndTxTrace();
+        _transactionCancellation?.Token.ThrowIfCancellationRequested();
         _transactionCancellation?.Dispose();
         _transactionCancellation = null;
         if (cancellation is not null) cancellation.Current = null;
@@ -108,7 +109,10 @@ internal sealed class TraceChainBlockTracer(Block block, IBlockTracer<GethLikeTx
         int index = 0;
         foreach (GethLikeTxTrace trace in inner.BuildResult())
         {
-            result[index] = new(block.Transactions[index].Hash!, trace, null);
+            if (failure is not null && index >= TransactionIndex)
+                trace.Dispose();
+            else
+                result[index] = new(block.Transactions[index].Hash!, trace, null);
             index++;
         }
         if (failure is not null)

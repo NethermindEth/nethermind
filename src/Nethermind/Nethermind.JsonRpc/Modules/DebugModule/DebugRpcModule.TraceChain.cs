@@ -44,7 +44,7 @@ public partial class DebugRpcModule
         if (first >= last)
             return ResultWrapper<string>.Fail($"end block (#{last}) needs to come after start block (#{first})", ErrorCodes.InvalidInput);
 
-        GethTraceOptions effective = WithBufferedLimit(WithOpcodeStepLimit(requested));
+        GethTraceOptions effective = WithOpcodeStepLimit(requested);
         TraceChainSubscription pending = new(client, TraceChainSubscriptions, _logger,
             (sink, token) => TraceChainAsync(sink, first, last, options ?? new TraceChainOptions(), effective, token));
         try
@@ -63,7 +63,9 @@ public partial class DebugRpcModule
     ResultWrapper<bool> IDebugSubscriptionRpcModule.debug_unsubscribe(string subscriptionId)
     {
         IJsonRpcDuplexClient? client = JsonRpcContext.Current?.DuplexClient;
-        return ResultWrapper<bool>.Success(client is not null && TraceChainSubscriptions?.RemoveSubscription(client, subscriptionId) == true);
+        return client is not null && TraceChainSubscriptions?.RemoveSubscription(client, subscriptionId) == true
+            ? ResultWrapper<bool>.Success(true)
+            : ResultWrapper<bool>.Fail(ErrorMessages.SubscriptionNotFound, ErrorCodes.ResourceNotFound, isTemporary: true);
     }
 
     private static async Task TraceChainAsync(TraceChainSubscription sink, ulong first, ulong last, TraceChainOptions options, GethTraceOptions effective, CancellationToken token)
@@ -83,7 +85,7 @@ public partial class DebugRpcModule
         using ResultWrapper<string>? stateError = CheckTraceBaseState<string>(block.Header);
         if (stateError is not null) throw new InvalidOperationException(stateError.Result.Error);
 
-        TraceChainTransaction?[] traces = TraceChainReplay!(block, options, effective, token);
+        TraceChainTransaction?[] traces = TraceChainReplay!(block, options, WithBufferedLimit(effective), token);
         return new TraceChainBlock(number, block.Hash!, traces);
     }
 }
