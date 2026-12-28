@@ -8,7 +8,6 @@ using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Evm.GasPolicy;
 using static System.Runtime.CompilerServices.Unsafe;
-using static Nethermind.Evm.VirtualMachineStatics;
 
 namespace Nethermind.Evm;
 
@@ -328,6 +327,7 @@ public static partial class EvmInstructions
     public struct OpSDiv : IOpMath2Param
     {
         static ulong IGasCost.GasCost => GasCostOf.Low;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void Operation(in UInt256 a, in UInt256 b, out UInt256 result)
         {
             if (b.IsZero)
@@ -335,10 +335,10 @@ public static partial class EvmInstructions
                 // Division by zero: result is zero.
                 result = default;
             }
-            else if (As<UInt256, Int256>(ref AsRef(in b)) == Int256.MinusOne && a == P255)
+            else if (b == UInt256.MaxValue && (a.u0 | a.u1 | a.u2 | (a.u3 ^ (1UL << 63))) == 0)
             {
-                // Special overflow case: when a equals P255 (a specific constant) and divisor is -1.
-                result = P255;
+                // The signed overflow case -2^255 / -1 wraps to the dividend.
+                result = a;
             }
             else
             {
