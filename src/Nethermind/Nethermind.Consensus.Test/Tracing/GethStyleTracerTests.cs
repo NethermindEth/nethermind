@@ -434,6 +434,20 @@ public class GethStyleTracerTests
     }
 
     [Test]
+    public void Pausing_a_due_deadline_cannot_hide_expiry_from_a_queued_watcher()
+    {
+        DeadlineClock clock = new();
+        using GethTraceDeadline deadline = new(clock: clock);
+        deadline.Start(TimeSpan.FromTicks(1));
+        clock.Elapse(TimeSpan.FromTicks(1));
+
+        Assert.That(deadline.Expired, Is.False, "the watcher has not been delivered");
+        Assert.Throws<GethTraceDeadlineException>(deadline.Pause);
+        clock.Advance(TimeSpan.Zero);
+        Assert.That(deadline.Expired, Is.True);
+    }
+
+    [Test]
     public void Buffered_nonpositive_deadline_depends_on_watcher_delivery(
         [Values(0, -1)] int seconds, [Values] bool deliver)
     {
@@ -498,9 +512,11 @@ public class GethStyleTracerTests
             Timers.Add(timer);
             return timer;
         }
+        internal void Elapse(TimeSpan elapsed) => _timestamp += elapsed.Ticks;
+
         internal void Advance(TimeSpan elapsed)
         {
-            _timestamp += elapsed.Ticks;
+            Elapse(elapsed);
             foreach (DeadlineTimer timer in Timers) timer.Fire();
         }
     }
