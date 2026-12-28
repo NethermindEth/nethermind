@@ -135,11 +135,18 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     private static void ThrowUnsupportedTerminatingFastPath<TOpcode>() =>
         throw new InvalidOperationException($"Terminating opcode body {typeof(TOpcode).Name} cannot use an untraced fast path.");
 
-    static partial void ConfigureFastJumps<TTracingInst, TCancelable>(
+    static partial void ConfigureFastHandlers<TTracingInst, TCancelable>(
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] lookup)
         where TTracingInst : struct, IFlag
         where TCancelable : struct, IFlag
     {
+        lookup[(int)Instruction.MUL] = AsTableEntry(&RawCalliHelper.ExecuteNarrowArithmetic<EvmInstructions.OpMul>);
+        RecordBody<Math2Opcode<EvmInstructions.OpMul, OffFlag>>((nint)lookup[(int)Instruction.MUL], OpcodeFlow.Continues);
+        lookup[(int)Instruction.DIV] = AsTableEntry(&RawCalliHelper.ExecuteNarrowArithmetic<EvmInstructions.OpDiv>);
+        RecordBody<Math2Opcode<EvmInstructions.OpDiv, OffFlag>>((nint)lookup[(int)Instruction.DIV], OpcodeFlow.Continues);
+        lookup[(int)Instruction.MOD] = AsTableEntry(&RawCalliHelper.ExecuteNarrowArithmetic<EvmInstructions.OpMod>);
+        RecordBody<Math2Opcode<EvmInstructions.OpMod, OffFlag>>((nint)lookup[(int)Instruction.MOD], OpcodeFlow.Continues);
+
         // Only JUMP needs a dedicated action-tracing handler for stack underflow.
         if (typeof(TTracingInst) == typeof(OffFlag))
         {

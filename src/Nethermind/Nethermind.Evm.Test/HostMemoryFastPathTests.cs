@@ -36,7 +36,10 @@ public class HostMemoryFastPathTests
 {
     private const byte STOP = (byte)Instruction.STOP;
     private const byte ADD = (byte)Instruction.ADD;
+    private const byte MUL = (byte)Instruction.MUL;
     private const byte SUB = (byte)Instruction.SUB;
+    private const byte DIV = (byte)Instruction.DIV;
+    private const byte MOD = (byte)Instruction.MOD;
     private const byte KECCAK256 = (byte)Instruction.KECCAK256;
     private const byte CALLDATALOAD = (byte)Instruction.CALLDATALOAD;
     private const byte POP = (byte)Instruction.POP;
@@ -206,6 +209,14 @@ public class HostMemoryFastPathTests
         yield return Case("PUSH2 JUMPI with only bit 255 set", Setup.Fresh, [.. highCondition, PUSH2, 0, 38, JUMPI, STOP, JUMPDEST]);
         yield return Case("PUSH2 JUMPI ignores an invalid target", Setup.Fresh, [PUSH1, 42, PUSH0, PUSH2, 0xff, 0xff, JUMPI, STOP]);
         yield return Case("PUSH2 JUMPI without a condition", Setup.Fresh, [PUSH2, 0, 4, JUMPI, JUMPDEST]);
+
+        foreach (byte op in (byte[])[MUL, DIV, MOD])
+        {
+            yield return Case($"Narrow {(Instruction)op}", Setup.Fresh, [PUSH1, 7, PUSH1, 23, op, GAS]);
+            yield return Case($"Wide {(Instruction)op}", Setup.Fresh, [PUSH1, 7, .. highCondition, op, GAS]);
+            yield return Case($"{(Instruction)op} with one operand", Setup.Fresh, [PUSH0, op]);
+        }
+        yield return Case("Narrow MUL followed by ADD", Setup.Fresh, [PUSH1, 7, PUSH1, 8, PUSH1, 9, MUL, ADD, GAS]);
 
         const int full = EvmStack.MaxStackSize - 1;
         foreach (byte jump in (byte[])[JUMP, JUMPI])
@@ -387,7 +398,7 @@ public class HostMemoryFastPathTests
             Assert.That(plainNoTraceCancelable.Length, Is.EqualTo(expectedTableLength));
             Assert.That(traced.Length, Is.EqualTo(expectedTableLength));
 
-            foreach (byte opcode in (byte[])[MLOAD, MSTORE, MSTORE8, MCOPY, CALLDATALOAD, JUMP, JUMPI, PUSH2])
+            foreach (byte opcode in (byte[])[MLOAD, MSTORE, MSTORE8, MCOPY, CALLDATALOAD, JUMP, JUMPI, PUSH2, MUL, DIV, MOD])
             {
                 nint cachedNoTraceEntry = (nint)noTrace[opcode];
                 nint rawNoTraceEntry = (nint)rawNoTrace[opcode];
