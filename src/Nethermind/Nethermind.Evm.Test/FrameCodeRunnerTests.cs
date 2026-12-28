@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
@@ -246,6 +247,38 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
         Outcome stepped = Run(code);
 
         Assert.That(stepped, Is.EqualTo(interpreted), "a runner that ran opcodes and handed back must leave the interpreter's state");
+    }
+
+    [Test]
+    public Task Basic_blocks_resolve_only_handler_slots_in_the_live_program() =>
+        PrecodeStubResolverTests.RunInFreshProcess<FrameCodeRunnerTests>(nameof(ResolveBlockHandlers));
+
+    internal void ResolveBlockHandlers()
+    {
+        PrecodeStubResolverTests.AssumeOptimizedLiveResolution();
+        // PUSH1 3, PUSH1 4, ADD, PUSH2 9, JUMP to the store and return.
+        CodeInfo code = new(Bytes.FromHexString("6003600401610009565b5f5260205ff3"));
+        Outcome expected = Run(code, Spec, new(), bare: true);
+        _runner.Inner = new BasicBlockRunner(0);
+        nint raw = VirtualMachine<EthereumGasPolicy>.GetOpcodeBodySet(Spec)[Instruction.ADD].Prepaid;
+        Assert.That(Run(code, Spec, new()), Is.EqualTo(expected));
+        BasicBlockProgram program = code.FrameCodeRunnerState as BasicBlockProgram
+            ?? throw new AssertionException("Expected a published basic block program.");
+
+        // MethodLoadVerbose arrives asynchronously. Each frame refreshes the same physical stream.
+        bool Resolved()
+        {
+            Run(code, Spec, new());
+            return program.Handlers[2] != raw && PrecodeStubResolver.IsVerifiedFinalTier(program.Handlers[2]);
+        }
+
+        Assert.That(Resolved, Is.True.After(5000, 10));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(program.Handlers[2], Is.EqualTo(PrecodeStubResolver.ResolveEntry(raw)));
+            Assert.That(program.Handlers[4], Is.EqualTo((nint)10));
+            Assert.That(Run(code, Spec, new()), Is.EqualTo(expected));
+        }
     }
 
     [Test]
