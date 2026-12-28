@@ -19,6 +19,8 @@ using Nethermind.Logging.Microsoft;
 using Nethermind.Network.Discovery.Kademlia;
 using NSubstitute;
 using NUnit.Framework;
+using ILogger = Microsoft.Extensions.Logging.ILogger;
+using LogLevel = Microsoft.Extensions.Logging.LogLevel;
 
 namespace Nethermind.Network.Discovery.Test.Kademlia;
 
