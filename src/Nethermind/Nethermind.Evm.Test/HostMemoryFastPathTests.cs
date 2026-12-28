@@ -42,6 +42,7 @@ public class HostMemoryFastPathTests
     private const byte MOD = (byte)Instruction.MOD;
     private const byte KECCAK256 = (byte)Instruction.KECCAK256;
     private const byte CALLDATALOAD = (byte)Instruction.CALLDATALOAD;
+    private const byte CALLDATACOPY = (byte)Instruction.CALLDATACOPY;
     private const byte CODECOPY = (byte)Instruction.CODECOPY;
     private const byte RETURNDATACOPY = (byte)Instruction.RETURNDATACOPY;
     private const byte POP = (byte)Instruction.POP;
@@ -204,6 +205,8 @@ public class HostMemoryFastPathTests
             yield return Case("MLOAD at the end of the code", setup, [.. twoWords, PUSH1, 0, MLOAD]);
         }
 
+        yield return Case("CALLDATACOPY from empty input", Setup.ActiveWord, [PUSH1, 32, PUSH0, PUSH0, CALLDATACOPY, STOP]);
+        yield return Case("CALLDATACOPY with two operands", Setup.ActiveWord, [PUSH0, PUSH0, CALLDATACOPY]);
         yield return Case("CODECOPY unaligned word", Setup.Fresh, [.. twoWords, PUSH1, 32, PUSH1, 1, PUSH1, 1, CODECOPY, STOP]);
         foreach (byte source in (byte[])[7, 8, 39])
             yield return Case($"CODECOPY source {source} of 39 bytes", Setup.ActiveWord, [PUSH1, 32, PUSH1, source, PUSH0, CODECOPY, STOP, .. WordA]);
@@ -277,6 +280,20 @@ public class HostMemoryFastPathTests
     private static IEnumerable<TestCaseData> FallbackCases()
     {
         byte[] twoWords = [PUSH32, .. WordA, PUSH1, 0, MSTORE, PUSH32, .. WordB, PUSH1, 32, MSTORE];
+        byte[] input = [.. WordA, .. WordB, .. WordA, .. WordB, 1];
+        byte[] callDataCopy = [PUSH1, 68, PUSH1, 61, PUSH0, CALLDATACOPY];
+        yield return Fallbacks("CALLDATACOPY to the exact input boundary", Setup.DirtyInline, callDataCopy, 0, 3 + 3 + 2 + 12 + 9, input);
+        yield return Fallbacks("CALLDATACOPY short of expansion gas", Setup.DirtyInline, callDataCopy, 1, 3 + 3 + 2 + 12 + 8, input);
+        yield return Fallbacks("CALLDATACOPY requiring padding", Setup.DirtyInline, [PUSH1, 68, PUSH1, 62, PUSH0, CALLDATACOPY], 1, input: input);
+        yield return Fallbacks("CALLDATACOPY leaving a gap", Setup.DirtyInline, [PUSH1, 68, PUSH0, PUSH1, 1, CALLDATACOPY], 1, input: input);
+        yield return Fallbacks("CALLDATACOPY growing the backing", Setup.Fresh, [PUSH1, 129, PUSH0, .. Push2(896), CALLDATACOPY], 1, input: input);
+        yield return Fallbacks("CALLDATACOPY after initial MSTORE", Setup.DirtyInline,
+            [PUSH1, 0x80, PUSH1, 0x40, MSTORE, PUSH1, 129, PUSH0, PUSH1, 96, CALLDATACOPY], 0, input: input);
+        yield return Fallbacks("CALLDATACOPY of zero bytes", Setup.ActiveWord, [PUSH0, PUSH0, PUSH0, CALLDATACOPY], 1, input: input);
+        yield return Fallbacks("CALLDATACOPY at 2^32", Setup.ActiveWord, [PUSH1, 1, PUSH0, PUSH5, 1, 0, 0, 0, 0, CALLDATACOPY], 1, input: input);
+        yield return Fallbacks("CALLDATACOPY with high source limb", Setup.ActiveWord, [PUSH1, 1, PUSH32, 1, .. new byte[31], PUSH0, CALLDATACOPY], 1, input: input);
+        yield return Fallbacks("CALLDATACOPY with high length limb", Setup.ActiveWord, [PUSH32, 1, .. new byte[30], 1, PUSH0, PUSH0, CALLDATACOPY], 1, input: input);
+
         byte[] copy = [PUSH1, 32, PUSH1, 7, PUSH0, CODECOPY, STOP, .. WordA];
         yield return Fallbacks("CODECOPY to the exact code boundary", Setup.ActiveWord, copy, 0, gas: 3 + 3 + 2 + 6);
         yield return Fallbacks("CODECOPY short of gas", Setup.ActiveWord, copy, 1, gas: 3 + 3 + 2 + 5);
@@ -349,12 +366,12 @@ public class HostMemoryFastPathTests
 
     /// <summary>Pins which cases the production fast paths finish themselves, by observing entries into the plain handlers.</summary>
     [TestCaseSource(nameof(FallbackCases))]
-    public void Fast_paths_fall_back_only_outside_their_common_case(byte[] code, Setup setup, int fallbacks, ulong gas)
+    public void Fast_paths_fall_back_only_outside_their_common_case(byte[] code, Setup setup, int fallbacks, ulong gas, byte[]? input)
     {
-        Harness harness = new();
-        Outcome plain = harness.Run(code, gas, Table.PlainNoTrace, setup);
-        Outcome fast = harness.Run(code, gas, Table.NoTrace, setup);
-        Outcome counted = harness.Run(code, gas, Table.NoTrace, setup, countFallbacks: true);
+        using Harness harness = new();
+        Outcome plain = harness.Run(code, gas, Table.PlainNoTrace, setup, input);
+        Outcome fast = harness.Run(code, gas, Table.NoTrace, setup, input);
+        Outcome counted = harness.Run(code, gas, Table.NoTrace, setup, input, countFallbacks: true);
 
         using (Assert.EnterMultipleScope())
         {
@@ -470,7 +487,7 @@ public class HostMemoryFastPathTests
             Assert.That(plainNoTraceCancelable.Length, Is.EqualTo(expectedTableLength));
             Assert.That(traced.Length, Is.EqualTo(expectedTableLength));
 
-            foreach (byte opcode in (byte[])[MLOAD, MSTORE, MSTORE8, MCOPY, CALLDATALOAD, CODECOPY, RETURNDATACOPY, KECCAK256, JUMP, JUMPI, PUSH2, MUL, DIV, MOD])
+            foreach (byte opcode in (byte[])[MLOAD, MSTORE, MSTORE8, MCOPY, CALLDATALOAD, CALLDATACOPY, CODECOPY, RETURNDATACOPY, KECCAK256, JUMP, JUMPI, PUSH2, MUL, DIV, MOD])
             {
                 nint cachedNoTraceEntry = (nint)noTrace[opcode];
                 nint rawNoTraceEntry = (nint)rawNoTrace[opcode];
@@ -869,6 +886,7 @@ public class HostMemoryFastPathTests
                 case < 89: code.AddRange([PUSH1, (byte)random.Next(0, Math.Max(1, code.Count + 4)), random.Next(2) == 0 ? JUMP : JUMPI]); break;
                 case < 91: code.Add(GAS); break;
                 case < 93: code.AddRange([PUSH1, (byte)random.Next(0, 100), CALLDATALOAD]); break;
+                case < 94: PushLength(code, random); PushOffset(code, random); PushOffset(code, random); code.Add(CALLDATACOPY); break;
                 case < 96: code.Add(PUSH0); break;
                 case < 99: PushValue(code, random); break;
                 default: code.Add(STOP); break;
@@ -953,8 +971,8 @@ public class HostMemoryFastPathTests
     private static TestCaseData Case(string name, Setup setup, byte[] code) =>
         new TestCaseData(code, setup).SetName($"{{m}}({name}, {setup})");
 
-    private static TestCaseData Fallbacks(string name, Setup setup, byte[] code, int fallbacks, ulong gas = AmpleGas) =>
-        new TestCaseData(code, setup, fallbacks, gas).SetName($"{{m}}({name})");
+    private static TestCaseData Fallbacks(string name, Setup setup, byte[] code, int fallbacks, ulong gas = AmpleGas, byte[]? input = null) =>
+        new TestCaseData(code, setup, fallbacks, gas, input).SetName($"{{m}}({name})");
 
     private static byte[] Push2(ushort value) => [PUSH2, (byte)(value >> 8), (byte)value];
 
@@ -1113,7 +1131,7 @@ public class HostMemoryFastPathTests
             {
                 handlers = (delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[])handlers.Clone();
                 Assert.That(table, Is.EqualTo(Table.NoTrace));
-                foreach (byte op in (byte[])[KECCAK256, CODECOPY, RETURNDATACOPY, MLOAD, MSTORE, MSTORE8, MCOPY])
+                foreach (byte op in (byte[])[KECCAK256, CALLDATACOPY, CODECOPY, RETURNDATACOPY, MLOAD, MSTORE, MSTORE8, MCOPY])
                 {
                     if (op == MCOPY && !_vm.Spec.MCopyIncluded) continue;
                     if (op == RETURNDATACOPY && !_vm.Spec.ReturnDataOpcodesEnabled) continue;

@@ -592,10 +592,14 @@ public partial struct EvmPooledMemory
     /// </remarks>
     [Experimental("NMEVM0001")]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public ulong GetWordOverwriteCost(ulong offset)
+    public ulong GetWordOverwriteCost(ulong offset) => GetRangeOverwriteCost(offset, WordSize);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ulong GetRangeOverwriteCost(ulong offset, ulong length)
     {
-        Debug.Assert(offset <= uint.MaxValue);
-        ulong end = offset + WordSize;
+        Debug.Assert(offset <= uint.MaxValue && length is > 0 and <= uint.MaxValue);
+        Debug.Assert(!IsSwizzled || (length & GroupMask) == 0);
+        ulong end = offset + length;
         ulong initializedSize = _initializedSize;
         if ((end > initializedSize && (offset > initializedSize || end > GetBackingCapacity())) ||
             (IsSwizzled && (offset & GroupMask) != 0))
@@ -617,13 +621,17 @@ public partial struct EvmPooledMemory
     /// </remarks>
     [Experimental("NMEVM0001")]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public ref byte CommitWordOverwrite(ulong offset)
+    public ref byte CommitWordOverwrite(ulong offset) => ref CommitRangeOverwrite(offset, WordSize);
+
+    /// <summary>Marks exactly the bytes to be written as initialized after charging <see cref="GetRangeOverwriteCost"/>.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ref byte CommitRangeOverwrite(ulong offset, ulong length)
     {
-        ulong end = offset + WordSize;
+        ulong end = offset + length;
         if (end > Size) Size = (end + (WordSize - 1UL)) & ~(WordSize - 1UL);
         if (end > _initializedSize) _initializedSize = end;
         // The offset rederived rather than held through the updates, where it would take a callee-saved register.
-        return ref Unsafe.Add(ref GetBackingReference(), (nint)(end - WordSize));
+        return ref Unsafe.Add(ref GetBackingReference(), (nint)(end - length));
     }
 
     /// <summary>Charges a first MSTORE at the Solidity free memory pointer and clears the uninitialized words below it.</summary>
