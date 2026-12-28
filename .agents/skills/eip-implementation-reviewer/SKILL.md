@@ -14,7 +14,7 @@ Cross-references implementation diff against EIP spec text. **Only report findin
 EIP-XXXX Review:
 - [ ] Step 1: Fetch EIP spec + prerequisites
 - [ ] Step 2: Map diff to spec requirements
-- [ ] Step 3: Parallel checks (A: fidelity, B: tests, C: interactions)
+- [ ] Step 3: Parallel checks (A: fidelity, B: tests, C: interactions, D: pattern completeness)
 - [ ] Step 4: Score + report
 ```
 
@@ -36,7 +36,7 @@ Classify each as **MUST** (violation = finding) or **SHOULD** (advisory only). W
 
 If diff not provided: `git diff $(git merge-base HEAD origin/master) HEAD`
 
-Check for prior work: `git log --all --oneline --grep="IsEip{number}"` — diff may be part 2 of N.
+Check for prior work: `git log --all --oneline -i -E --grep="eip-?{number}"` — diff may be part 2 of N.
 
 Map each changed code section to a spec requirement. Flag:
 
@@ -71,9 +71,9 @@ Launch up to 4 sub-checks with the EIP spec text and diff.
 
 See `../references/eip/common-pitfalls.md` for general patterns.
 
-### D: Pattern Completeness (mandatory — must appear in report)
+### D: Pattern Completeness
 
-This check is **not optional**. You must include a pattern checklist table in your report.
+Include a pattern checklist table in your report, so that skipped items are visible.
 
 1. Read `../references/eip/implementation-patterns.md`
 2. Identify which patterns apply to this EIP (new opcode, new header field, new tx type, etc.)
