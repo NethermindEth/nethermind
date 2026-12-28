@@ -580,9 +580,11 @@ void ResolveDataDirectory(string? path, string? dbDir, IInitConfig initConfig, I
 {
     // Earlier versions ignored Init.DataDir for the data, but not for the files that DiscoveryModule resolves against it
     bool keepInitDataDir = string.IsNullOrWhiteSpace(path) && !string.IsNullOrWhiteSpace(initConfig.DataDir);
-    // Earlier versions kept a database there even with --db-dir, if the --db-dir location held none,
+    // Earlier versions kept a database there even with --db-dir, if --data-dir was passed and the --db-dir location held none,
     // and the static and trusted node files even with the rest of the data next to the executable
-    string? dataDirDbPath = string.IsNullOrWhiteSpace(dbDir) || !DataDirectory.HoldsData(initConfig.BaseDbPath, dbDir) ? initConfig.BaseDbPath : null;
+    string? dataDirDbPath = string.IsNullOrWhiteSpace(dbDir) || (!string.IsNullOrWhiteSpace(path) && !DataDirectory.HoldsData(initConfig.BaseDbPath, dbDir))
+        ? initConfig.BaseDbPath
+        : null;
     Func<string, bool> isInUse = d => DataDirectory.IsInUse(dataDirDbPath, keyStoreConfig.KeyStoreDirectory, initConfig.StaticNodesPath, initConfig.TrustedNodesPath, d);
 
     if (!string.IsNullOrWhiteSpace(path))

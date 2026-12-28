@@ -370,22 +370,27 @@ public partial class RunnerProcessTests
     }
 
     [Test]
-    public async Task Relative_Init_DataDir_keeps_node_files_at_the_previous_location()
+    public async Task Relative_Init_DataDir_keeps_node_files_at_the_previous_location([Values] bool emptyDbDir)
     {
         // Earlier versions resolved the static and trusted node files against Init.DataDir, even with the rest of the data next to the executable
         string name = $"data-{Guid.NewGuid():N}";
+        string dbPath = $"db-{Guid.NewGuid():N}";
         string staticNodesPath = $"static-nodes-{Guid.NewGuid():N}.json";
         string previous = Path.Combine(AppContext.BaseDirectory, name);
         using TempPath workingDirectory = TempPath.GetTempDirectory();
+        using TempPath dbDirectory = TempPath.GetTempDirectory();
         Directory.CreateDirectory(workingDirectory.Path);
         Directory.CreateDirectory(previous);
         File.WriteAllText(Path.Combine(previous, staticNodesPath), "[]");
+        // Without --data-dir, the database is at the --db-dir location even if it holds none, so one under Init.DataDir does not count
+        if (emptyDbDir) Directory.CreateDirectory(Path.Combine(workingDirectory.Path, name, dbPath, "entry"));
 
         try
         {
             string output;
             using (RunnerProcess runner = StartIsolatedNodeWith([], ["--Init.DataDir", name, "--Init.StaticNodesPath", staticNodesPath,
-                "--Init.BaseDbPath", $"db-{Guid.NewGuid():N}", "--KeyStore.KeyStoreDirectory", $"keystore-{Guid.NewGuid():N}"], workingDirectory.Path))
+                "--Init.BaseDbPath", dbPath, "--KeyStore.KeyStoreDirectory", $"keystore-{Guid.NewGuid():N}",
+                .. emptyDbDir ? ["--db-dir", dbDirectory.Path] : Array.Empty<string>()], workingDirectory.Path))
             {
                 await runner.WaitForOutputAsync("Initialization Completed");
                 output = runner.Output;
