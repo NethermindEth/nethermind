@@ -160,34 +160,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         Debug.Assert(Unsafe.AreSame(ref stack.Code, ref MemoryMarshal.GetReference(VmState.Env.CodeInfo.ExecutionCodeSpan)),
             "Dispatch must run over CodeInfo's own bytes, which carry the padding it may read into.");
 
-        ref EvmPooledMemory memory = ref VmState.Memory;
-        ref byte code = ref stack.Code;
-        nint opCodeCount = 0;
-
-        // PUSH1 0x80, PUSH1 0x40, MSTORE. The STOP padding makes the lookahead safe even for a truncated prefix.
-        if (typeof(TTracingInst) == typeof(OffFlag) && CarriesExecutionGas<TTracingInst>()
-            && Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref code, pc)) == 0x4060_8060
-            && Unsafe.Add(ref code, pc + 4) == (byte)Instruction.MSTORE
-            && stack.Head < EvmStack.MaxStackSize - 2)
-        {
-            // PUSH1 4, CALLDATASIZE, LT, PUSH2 d, JUMPI also peaks at two words. An untaken jump ignores d.
-            const ulong LengthCheckCost = 3 * GasCostOf.VeryLow + GasCostOf.Base + GasCostOf.JumpI;
-            const ulong IgnoreDestination = 0xff00_00ff_ffff_ffff;
-            ulong next = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref code, pc + 5));
-            bool skipLengthCheck = ((next & IgnoreDestination) == 0x5700_0061_1036_0460) & (stack.InputDataLength >= 4);
-            ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
-            if (memory.TryInitializeFreeMemoryPointer(ref gasLeft, skipLengthCheck ? LengthCheckCost : 0))
-            {
-                pc += 5;
-                opCodeCount = 3;
-                if (skipLengthCheck)
-                {
-                    pc += 8;
-                    opCodeCount += 5;
-                }
-            }
-        }
-
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers = _opcodeHandlers;
         Debug.Assert(handlers.Length == OpcodeTableSize,
             "Every dispatch table must carry one entry per opcode byte.");
@@ -197,38 +169,24 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         // CodeInfo.ExecutionCodeSpan, and a byte is a valid index into the 256-entry table.
         fixed (delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>* opcodeHandlers = &handlers[0])
         {
-            if (!TCancelable.IsActive)
-            {
-                DispatchState state = new()
-                {
-                    // Safety: the tail-call chain is fully contained in this invocation, so the reference cannot outlive gas.
-                    Gas = ref Unsafe.AsRef(in gas),
-                    OpcodeHandlers = opcodeHandlers,
-                    Vm = this,
-                    Memory = ref memory,
-                };
-
-                byte opcode = Unsafe.Add(ref code, pc);
-                EvmExceptionType ordinaryExceptionType = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)(nint)opcodeHandlers[opcode])(
-                    ref stack, HandlerGas<TTracingInst>(ref gas), ref state, pc, opCodeCount);
-                OpCodeCount += (int)state.OpCodeCount;
-                programCounter = state.FinalProgramCounter;
-                // The padding STOP is not an opcode of the code, so running off the end counts as under checked dispatch.
-                if (HaltedInPadding<TTracingInst>(ordinaryExceptionType, programCounter, stack.CodeLength))
-                    OpCodeCount--;
-                return ordinaryExceptionType;
-            }
-
-            DispatchState cancelableState = new()
+            DispatchState state = new()
             {
                 // Safety: the tail-call chain is fully contained in this invocation, so the reference cannot outlive gas.
                 Gas = ref Unsafe.AsRef(in gas),
                 OpcodeHandlers = opcodeHandlers,
                 Vm = this,
-                Memory = ref memory,
+                Memory = ref VmState.Memory,
                 // At or below zero once a runner ran a whole interval: the first taken jump then polls.
-                CancellationPollAt = CancellationPollInterval - opCodesSincePoll,
+                CancellationPollAt = TCancelable.IsActive ? CancellationPollInterval - opCodesSincePoll : 0,
             };
+
+            nint opCodeCount = 0;
+            // PUSH1 0x80, PUSH1 0x40, MSTORE. The STOP padding makes the lookahead safe even for a truncated prefix.
+            if (typeof(TTracingInst) == typeof(OffFlag) && CarriesExecutionGas<TTracingInst>()
+                && Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref stack.Code, pc)) == 0x4060_8060)
+            {
+                (pc, opCodeCount) = RunMemorySetup<TCancelable>(pc, ref stack, ref state);
+            }
 
             // The caller polled before entering the loop (RunFrameCode), and a runner that handed the frame back
             // carried its opcodes since then into the poll budget, so a frame polls the same number of times, at the
@@ -237,29 +195,79 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             while (true)
             {
                 byte opcode = Unsafe.Add(ref stack.Code, pc);
-                exceptionType = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)(nint)opcodeHandlers[opcode])(
-                    ref stack, HandlerGas<TTracingInst>(ref gas), ref cancelableState, pc, opCodeCount);
+                exceptionType = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)(nint)state.OpcodeHandlers[opcode])(
+                    ref stack, HandlerGas<TTracingInst>(ref state.Gas), ref state, pc, opCodeCount);
 
                 // A poll unwind is the only successful return with a spent budget and a successor.
-                if (exceptionType != EvmExceptionType.None ||
-                    cancelableState.OpCodeCount < cancelableState.CancellationPollAt ||
-                    (nuint)cancelableState.FinalProgramCounter >= (nuint)stack.CodeLength)
+                if (!TCancelable.IsActive || exceptionType != EvmExceptionType.None ||
+                    state.OpCodeCount < state.CancellationPollAt ||
+                    (nuint)state.FinalProgramCounter >= (nuint)stack.CodeLength)
                     break;
 
                 if (_txTracer.IsCancelled)
                     ThrowOperationCanceledException();
 
-                pc = cancelableState.FinalProgramCounter;
-                opCodeCount = cancelableState.OpCodeCount;
-                cancelableState.CancellationPollAt = opCodeCount + CancellationPollInterval;
+                pc = state.FinalProgramCounter;
+                opCodeCount = state.OpCodeCount;
+                state.CancellationPollAt = opCodeCount + CancellationPollInterval;
             }
 
-            OpCodeCount += (int)cancelableState.OpCodeCount;
-            programCounter = cancelableState.FinalProgramCounter;
+            OpCodeCount += (int)state.OpCodeCount;
+            programCounter = state.FinalProgramCounter;
+            // The padding STOP is not an opcode of the code, so running off the end counts as under checked dispatch.
             if (HaltedInPadding<TTracingInst>(exceptionType, programCounter, stack.CodeLength))
                 OpCodeCount--;
             return exceptionType;
         }
+    }
+
+    /// <summary>Runs Solidity's memory setup and an optional entry guard, or returns the original PC and zero opcodes.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (nint Pc, nint OpCodeCount) RunMemorySetup<TCancelable>(
+        nint pc, scoped ref EvmStack stack, scoped ref DispatchState state)
+        where TCancelable : struct, IFlag
+    {
+        ref byte code = ref stack.Code;
+        if (Unsafe.Add(ref code, pc + 4) != (byte)Instruction.MSTORE || stack.Head >= EvmStack.MaxStackSize - 2) return (pc, 0);
+
+        nint successor;
+        nint count;
+        ulong additionalGas;
+        ulong next = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref code, pc + 5));
+
+        // PUSH1 4, CALLDATASIZE, LT, PUSH2 d, JUMPI. An untaken jump ignores d.
+        if ((next & 0xff00_00ff_ffff_ffff) == 0x5700_0061_1036_0460 && stack.InputDataLength >= 4)
+        {
+            successor = pc + 13;
+            count = 8;
+            additionalGas = 3 * GasCostOf.VeryLow + GasCostOf.Base + GasCostOf.JumpI;
+        }
+        // CALLVALUE, DUP1, ISZERO, PUSH2 d, JUMPI to JUMPDEST, POP. The marker is the ninth opcode.
+        else if ((next & 0x00ff_0000_ffff_ffff) == 0x0057_0000_6115_8034
+            && (!TCancelable.IsActive || state.CancellationPollAt > 9) && stack.Head < EvmStack.MaxStackSize - 3
+            && state.Vm.VmState.Env.Value.IsZero)
+        {
+            const ushort JumpDestPop = (byte)Instruction.JUMPDEST | ((byte)Instruction.POP << 8);
+            nint destination = (nint)EvmStack.ReadPush2(ref Unsafe.Add(ref code, pc + 9));
+            long[] bitmap = stack.JumpDestinationBitmap;
+            uint index = (uint)destination >> 6;
+            if (index >= (uint)bitmap.Length || (bitmap[index] & (1L << (int)destination)) == 0
+                || Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref code, destination)) != JumpDestPop)
+                return (pc, 0);
+
+            successor = destination + 2;
+            count = 10;
+            additionalGas = 2 * GasCostOf.Base + 3 * GasCostOf.VeryLow + GasCostOf.JumpI + GasCostOf.JumpDest;
+        }
+        else
+        {
+            successor = pc + 5;
+            count = 3;
+            additionalGas = 0;
+        }
+
+        ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref state.Gas).Value;
+        return state.Memory.TryInitializeFreeMemoryPointer(ref gasLeft, additionalGas) ? (successor, count) : (pc, 0);
     }
 
     /// <summary>The dispatch handlers, each of which ends in a tail call through the opcode table.</summary>
