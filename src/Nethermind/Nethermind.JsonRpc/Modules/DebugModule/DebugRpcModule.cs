@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Diagnostics.CodeAnalysis;
 using System;
 using System.Buffers;
 using System.IO;
@@ -475,6 +476,7 @@ public partial class DebugRpcModule(
         }
     }
 
+    [return: NotNullIfNotNull(nameof(options))]
     private static GethTraceOptions? WithOpcodeStepLimit(GethTraceOptions? options) =>
         options is { Limit: > 0 } ? options with { OpcodeStepLimit = options.Limit, Limit = 0 } : options;
 
