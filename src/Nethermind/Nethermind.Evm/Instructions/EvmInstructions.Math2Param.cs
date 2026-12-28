@@ -61,7 +61,7 @@ public static partial class EvmInstructions
 
     /// <summary>Executes MUL and adds the product directly to the accumulator of a following ADD.</summary>
     /// <remarks>
-    /// Dispatch must charge MUL, check for two operands and confirm that ADD follows. If ADD has no
+    /// Dispatch must charge MUL and check for two operands. If a following ADD has no
     /// accumulator or not enough gas, the product is stored and ordinary dispatch executes ADD.
     /// </remarks>
     [SkipLocalsInit]
@@ -72,7 +72,7 @@ public static partial class EvmInstructions
         ref UInt256 factor = ref As<byte, UInt256>(ref slot);
         ref UInt256 source = ref Add(ref factor, 1);
         UInt256.Multiply(in source, in factor, out UInt256 product);
-        if (stack.Head >= 2 && gas >= GasCost<OpAdd>())
+        if ((Instruction)Add(ref stack.Code, pc) == Instruction.ADD && stack.Head >= 2 && gas >= GasCost<OpAdd>())
         {
             ref UInt256 accumulator = ref As<byte, UInt256>(ref stack.Pop1Peek32BytesUnchecked());
             UInt256.Add(in accumulator, in product, out accumulator);
