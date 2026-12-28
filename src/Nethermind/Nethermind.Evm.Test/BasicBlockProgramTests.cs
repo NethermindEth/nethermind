@@ -138,6 +138,29 @@ public class BasicBlockProgramTests
     }
 
     [Test]
+    public void Mask_fusion_stops_at_the_run_boundary()
+    {
+        byte[] prefix = new byte[FixedRun.MaxCount - 5];
+        Array.Fill(prefix, (byte)Instruction.PC);
+        BasicBlockProgram program = Build([.. prefix, 0x60, 1, 0x60, 1, 0x60, 64, 0x1b, 0x03, 0x16, 0x58, 0x58]);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(program.Entries[1].Count, Is.EqualTo(FixedRun.MaxCount));
+            Assert.That(program.Handlers[prefix.Length], Is.EqualTo(VirtualMachine<EthereumGasPolicy>.MaskHandler(64, and: false)));
+            Assert.That(program.Handlers[program.Entries[2].Offset], Is.EqualTo(_bodies[Instruction.AND].Prepaid));
+        }
+    }
+
+    [Test]
+    public void Mask_requires_an_enabled_shift()
+    {
+        OpcodeBodySet byzantium = VirtualMachine<EthereumGasPolicy>.GetOpcodeBodySet(Byzantium.Instance);
+        CodeInfo code = new(new byte[] { 0x60, 1, 0x60, 1, 0x60, 160, 0x1b, 0x03 });
+        BasicBlockProgram program = BasicBlockProgram.Build(code, byzantium, 0);
+        Assert.That(((int)program.Entries[1].Count, program.Handlers.Length), Is.EqualTo((3, 4)));
+    }
+
+    [Test]
     public void Gas_ends_the_charge_even_before_a_validated_jump()
     {
         BasicBlockProgram program = Build([0x5f, 0x50, 0x5a, 0x61, 0, 7, 0x57, 0x5b]);

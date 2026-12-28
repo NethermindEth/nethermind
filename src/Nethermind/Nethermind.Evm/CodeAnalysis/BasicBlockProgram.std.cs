@@ -113,7 +113,7 @@ internal sealed class BasicBlockProgram
                 bool link = push2Jump && taken != 0 && run.Count <= FixedRun.MaxCount - 3
                     && (Instruction)code[last] is not (Instruction.GAS or Instruction.JUMPDEST);
                 bool selector = link && conditional && run.EndsInSelector;
-                int emitted = selector ? run.Count - 3 : run.Count;
+                int emitted = selector ? run.Emitted - 3 : run.Emitted;
                 int slots = emitted + (link ? 2 : 1);
                 if ((link || run.Count >= MinRunLength) && handlers.Count + slots <= MaxHandlers)
                 {
