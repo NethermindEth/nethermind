@@ -28,21 +28,14 @@ public static class EvmCalculations
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ulong Div32Ceiling(ulong result, out bool outOfGas)
     {
-        ulong rem = result & 31;
-        result >>= 5;
-        if (rem > 0)
-        {
-            result++;
-        }
-
-        if (result > uint.MaxValue)
+        if (result > (ulong)uint.MaxValue << 5)
         {
             outOfGas = true;
             return 0;
         }
 
         outOfGas = false;
-        return result;
+        return (result + 31) >> 5;
     }
 
     [DoesNotReturn, StackTraceHidden]

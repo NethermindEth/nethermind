@@ -224,11 +224,25 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
     [TestCase(33UL, 2UL)]
     [TestCase(64UL, 2UL)]
     [TestCase((ulong)int.MaxValue, (ulong)(int.MaxValue / 32 + 1))]
+    [TestCase(32UL * uint.MaxValue - 1, (ulong)uint.MaxValue)]
+    [TestCase(32UL * uint.MaxValue, (ulong)uint.MaxValue)]
     public void Div32Ceiling(ulong input, ulong expectedResult)
     {
         ulong result = EvmCalculations.Div32Ceiling(input);
         TestContext.Out.WriteLine($"Memory cost (gas): {result}");
         Assert.That(result, Is.EqualTo(expectedResult));
+    }
+
+    [Test]
+    public void Div32Ceiling_rejects_more_than_uint_max_words([Values(32UL * uint.MaxValue + 1, ulong.MaxValue)] ulong input)
+    {
+        ulong result = EvmCalculations.Div32Ceiling(input, out bool outOfGas);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(outOfGas, Is.True);
+            Assert.That(result, Is.Zero);
+        }
     }
 
     private const ulong MaxCodeSize = CodeSizeConstants.MaxCodeSizeEip170;
