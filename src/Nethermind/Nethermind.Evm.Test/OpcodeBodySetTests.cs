@@ -123,6 +123,7 @@ public class OpcodeBodySetTests
             Assert.That(set.Bodies[(int)Instruction.KECCAK256].HasUntracedFastPath, Is.True);
             Assert.That(set.Bodies[(int)Instruction.CALLDATALOAD].HasUntracedFastPath, Is.True);
             Assert.That(set.Bodies[(int)Instruction.CALLDATALOAD].UsesVm, Is.False);
+            Assert.That(set.Bodies[(int)Instruction.CALLDATACOPY].HasUntracedFastPath, Is.True);
             Assert.That(set.Bodies[(int)Instruction.CODECOPY].HasUntracedFastPath, Is.True);
             Assert.That(set.Bodies[(int)Instruction.RETURNDATACOPY].HasUntracedFastPath, Is.EqualTo(spec.ReturnDataOpcodesEnabled));
             Assert.That(set.Bodies[(int)Instruction.MLOAD].HasUntracedFastPath, Is.True);
