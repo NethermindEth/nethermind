@@ -358,7 +358,7 @@ public class Eip7851Tests : VirtualMachineTestsBase
                 """
         });
         tracer.StartNewBlockTrace(block);
-        using (ITxTracer transactionTracer = tracer.StartNewTxTrace(tx))
+        using (ITxTracer transactionTracer = ((IBlockTracer)tracer).StartNewTxTrace(tx))
         {
             _processor.Execute(tx, new BlockExecutionContext(block.Header, spec), transactionTracer);
             tracer.EndTxTrace();
