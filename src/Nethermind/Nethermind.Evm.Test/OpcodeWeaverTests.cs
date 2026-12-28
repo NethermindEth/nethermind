@@ -356,6 +356,47 @@ public class OpcodeWeaverTests
     }
 
     [Test]
+    public void Host_fallback_preserves_exact_target_and_rejects_work_after_the_call(
+        [Values("ExecuteOpcode", "ExecuteJumpIfOpcode", "FailCheckedOpcode")] string name, [Values] bool tailPosition)
+    {
+        using ModuleDefinition module = ModuleDefinition.CreateModule("Test", ModuleKind.Dll);
+        (MethodDefinition marker, MethodDefinition caller, _) = SetUpTailDispatch(module, 5);
+        MethodDefinition template = marker.DeclaringType.Methods.Single(m => m.Name == "ExecuteOpcode");
+        if (name != template.Name)
+        {
+            template = new MethodCloner(template, _ => { }).Clone(name);
+            marker.DeclaringType.Methods.Add(template);
+        }
+        template.GenericParameters.Add(new GenericParameter("T", template));
+        GenericInstanceMethod target = new(template) { GenericArguments = { module.TypeSystem.Int32 } };
+
+        ILProcessor il = caller.Body.GetILProcessor();
+        CilInstruction first = caller.Body.Instructions[0];
+        foreach (ParameterDefinition parameter in caller.Parameters)
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg, parameter));
+        CilInstruction call = il.Create(OpCodes.Call, target);
+        il.InsertBefore(first, call);
+        if (!tailPosition) il.InsertBefore(first, il.Create(OpCodes.Neg));
+        il.InsertBefore(first, il.Create(OpCodes.Ret));
+
+        if (!tailPosition)
+        {
+            Assert.That(() => TailDispatchRewriter.Rewrite(marker.DeclaringType), Throws.TypeOf<WeavingException>());
+            return;
+        }
+
+        TailDispatchRewriter.Rewrite(marker.DeclaringType);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(call.OpCode, Is.EqualTo(OpCodes.Tail));
+            Assert.That(call.Next.OpCode, Is.EqualTo(OpCodes.Call));
+            Assert.That(call.Next.Operand, Is.SameAs(target));
+            Assert.That(call.Next.Next.OpCode, Is.EqualTo(OpCodes.Ret));
+        }
+    }
+
+    [Test]
     public void Tail_dispatch_rejects_unsupported_parameter_counts([Values(4, 6, 7)] int parameterCount)
     {
         using ModuleDefinition module = ModuleDefinition.CreateModule("Test", ModuleKind.Dll);

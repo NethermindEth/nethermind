@@ -41,10 +41,19 @@ internal static class TailDispatchRewriter
                 for (int i = 0; i < method.Body.Instructions.Count; i++)
                 {
                     Instruction instruction = method.Body.Instructions[i];
-                    if (instruction.Operand is not MethodReference reference || reference.Name != marker.Name
+                    if (instruction.Operand is not MethodReference reference
                         || reference.DeclaringType.GetElementType().FullName != dispatch.FullName) continue;
-                    if (reference.Resolve() != marker || instruction.OpCode != OpCodes.Call
-                        || method.DeclaringType != dispatch || !MatchesHandler(marker, method)
+
+                    // The host can call a known fallback directly. Preserve its constructed type arguments and
+                    // enforce the same tail position as an indirect transfer through the dispatch table.
+                    bool direct = template.Parameters.Count == 5 && method.DeclaringType == dispatch
+                        && instruction.OpCode == OpCodes.Call
+                        && reference.Name is "ExecuteOpcode" or "ExecuteJumpIfOpcode" or "FailCheckedOpcode";
+                    if (!direct && reference.Name != marker.Name) continue;
+                    MethodDefinition target = reference.Resolve();
+                    if (target is null || target.DeclaringType != dispatch
+                        || (direct ? !MatchesHandler(marker, target) : target != marker)
+                        || instruction.OpCode != OpCodes.Call || method.DeclaringType != dispatch || !MatchesHandler(marker, method)
                         || method.Body.HasExceptionHandlers || !ReturnsCallResult(instruction.Next))
                         throw new WeavingException($"Unsupported tail dispatch use in {method.FullName}.");
 
@@ -56,17 +65,25 @@ internal static class TailDispatchRewriter
                         simplified = true;
                     }
 
-                    // Use the call site's constructed types, including its enclosing gas-policy argument.
-                    CallSite signature = new(reference.ReturnType) { CallingConvention = MethodCallingConvention.Default };
-                    for (int parameter = 0; parameter < reference.Parameters.Count - 1; parameter++)
-                        signature.Parameters.Add(new ParameterDefinition(reference.Parameters[parameter].ParameterType));
+                    Instruction call;
+                    if (direct)
+                    {
+                        call = il.Create(OpCodes.Call, reference);
+                    }
+                    else
+                    {
+                        // Use the call site's constructed types, including its enclosing gas-policy argument.
+                        CallSite signature = new(reference.ReturnType) { CallingConvention = MethodCallingConvention.Default };
+                        for (int parameter = 0; parameter < reference.Parameters.Count - 1; parameter++)
+                            signature.Parameters.Add(new ParameterDefinition(reference.Parameters[parameter].ParameterType));
+                        call = il.Create(OpCodes.Calli, signature);
+                        rewritten++;
+                    }
                     instruction.OpCode = OpCodes.Tail;
                     instruction.Operand = null;
-                    Instruction call = il.Create(OpCodes.Calli, signature);
                     il.InsertAfter(instruction, call);
                     il.InsertAfter(call, il.Create(OpCodes.Ret));
                     i += 2;
-                    rewritten++;
                 }
 
                 if (simplified) method.Body.OptimizeMacros();
