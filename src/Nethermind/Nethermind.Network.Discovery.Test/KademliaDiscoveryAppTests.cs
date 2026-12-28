@@ -2,11 +2,19 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Config;
+using Nethermind.Core.Crypto;
+using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
+using Nethermind.Kademlia;
 using Nethermind.Logging;
 using Nethermind.Network.Config;
+using Nethermind.Network.Discovery.Kademlia;
+using Nethermind.Stats.Model;
+using NSubstitute;
 using NUnit.Framework;
 using System;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -95,6 +103,45 @@ public class KademliaDiscoveryAppTests
         Assert.That(app.Started.Task.IsCompleted, Is.False);
     }
 
+    [Test]
+    public async Task StopAsync_WaitsForLookupsButNotForTheirConsumer()
+    {
+        await using TestKademliaDiscoveryApp app = new();
+        EndlessNodeSource nodeSource = new();
+        app.UseNodeSource(nodeSource);
+        await app.StartAsync();
+        await using IAsyncEnumerator<Node> nodes = app.DiscoverNodes(CancellationToken.None).GetAsyncEnumerator();
+        Assert.That(await nodes.MoveNextAsync(), Is.True);
+
+        await app.StopAsync().WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.That(nodeSource.Ended, Is.True);
+    }
+
+    private sealed class EndlessNodeSource : IKademliaNodeSource
+    {
+        private volatile bool _ended;
+
+        public bool Ended => _ended;
+
+        public async IAsyncEnumerable<Node> DiscoverNodes([EnumeratorCancellation] CancellationToken token)
+        {
+            try
+            {
+                while (true)
+                {
+                    yield return new Node(TestItem.PublicKeyA, "8.8.4.4", 30303);
+                }
+            }
+            finally
+            {
+                // Time for a stop that does not wait for this source to finish first.
+                await Task.Delay(100, CancellationToken.None);
+                _ended = true;
+            }
+        }
+    }
+
     private sealed class TestKademliaDiscoveryApp(
         bool throwOnStop = false,
         bool pauseInitialization = false) : KademliaDiscoveryApp(
@@ -115,6 +162,9 @@ public class KademliaDiscoveryAppTests
         public int StopAsyncCoreCalls { get; private set; }
 
         public int DisposeAsyncCoreCalls { get; private set; }
+
+        public void UseNodeSource(IKademliaNodeSource nodeSource)
+            => UseKademliaServices(nodeSource, Substitute.For<IKademlia<PublicKey, Node>>());
 
         public void ActivateChannel() => OnChannelActivated();
 

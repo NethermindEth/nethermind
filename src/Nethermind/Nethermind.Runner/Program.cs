@@ -78,15 +78,16 @@ Option<string>[] deprecatedOptions =
     BasicOptions.PluginsDirectory
 ];
 
-AppDomain.CurrentDomain.UnhandledException += (sender, e) =>
+CrashReporter crashReporter = new();
+AppDomain.CurrentDomain.UnhandledException += (sender, e) => crashReporter.Report(reason =>
 {
     ILogger criticalLogger = GetCriticalLogger();
 
     if (e.ExceptionObject is Exception ex)
-        LogCriticalException(criticalLogger, $"{unhandledError}.", ex);
+        LogCriticalException(criticalLogger, reason is null ? $"{unhandledError}." : $"{unhandledError}. {reason}", ex);
     else
         criticalLogger.Error($"{unhandledError}: {e.ExceptionObject:hide}");
-};
+});
 
 try
 {
