@@ -433,6 +433,32 @@ public partial class BlockDownloaderTests
     }
 
     [Test]
+    public async Task Drops_a_block_kept_while_asleep_when_the_feed_wakes_up_on_another_branch()
+    {
+        await using IContainer container = CreateNodeWithStateAhead(out _, (ValidBlock, TestItem.KeccakA));
+        Context ctx = container.Resolve<Context>();
+        BlockDownloader downloader = ctx.ForwardSyncFeedComponent.BlockDownloader;
+        PeerInfo peer = CreateBlockAccessListsPeer(1);
+
+        await ServeBodies(downloader, peer, ValidBlock);
+        (await AnswerAccessLists(downloader, peer, [null]))?.Dispose();
+        downloader.PruneDownloadBuffer();
+        Assert.That(downloader.DownloadRequestBufferSize, Is.EqualTo(1));
+
+        BlockHeader genesis = ctx.BlockTree.Genesis!;
+        BlockHeader otherBranch = Build.A.BlockHeader.WithParent(genesis).WithDifficulty(0).WithExtraData([1]).TestObject;
+        container.Resolve<IForwardHeaderProvider>().GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult<IOwnedReadOnlyList<BlockHeader?>?>(new ArrayPoolList<BlockHeader?>(2, [genesis, otherBranch])));
+        using BlocksRequest? request = await downloader.PrepareRequest(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(request!.BodiesRequests, Is.EqualTo(new[] { otherBranch }));
+            Assert.That(downloader.DownloadRequestBufferSize, Is.EqualTo(1));
+        }
+    }
+
+    [Test]
     public async Task Marks_an_invalid_block_whose_receipts_are_not_served()
     {
         byte[] accessList = BlockAccessListEncodings.Canonical;
