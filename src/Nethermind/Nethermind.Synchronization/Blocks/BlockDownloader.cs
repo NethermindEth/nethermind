@@ -274,9 +274,8 @@ namespace Nethermind.Synchronization.Blocks
 
                 // Should only happen because of a lot of reorg
                 // or if the `HeaderLookupSize` become smaller significantly.
-                if (_hasEntriesKeptAsleep || _downloadRequests.Count > headers.Count * 2)
+                if (Interlocked.Exchange(ref _hasEntriesKeptAsleep, false) || _downloadRequests.Count > headers.Count * 2)
                 {
-                    _hasEntriesKeptAsleep = false;
                     PruneRequestMap(headers!);
                 }
 
