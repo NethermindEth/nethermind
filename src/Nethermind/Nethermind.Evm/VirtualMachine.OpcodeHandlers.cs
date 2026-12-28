@@ -2168,12 +2168,22 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static ulong? TraceGasCost => GasPolicy.VeryLowGasCost.GasCost;
         public static int StackGrowth => 1;
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter)
         {
             if (!HasCheckedBody)
                 return EvmInstructions.InstructionPush<TGasPolicy, TOpCount, TTracingInst>(ref stack, ref gas, ref programCounter);
 
-            _ = TOpCount.Push<TTracingInst, OffFlag, OffFlag>(ref stack, programCounter);
+            if (DispatchFlags.UntracedFastPaths && TOpCount.Count is 3 or 5 or 6 or 7)
+            {
+                // Execution padding makes the full load safe even for a truncated PUSH. Discard any following code.
+                ulong word = Bytes.Bswap64(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref stack.Code, programCounter)));
+                _ = stack.PushUInt64<OffFlag, OffFlag>(word >> ((sizeof(ulong) - TOpCount.Count) * 8));
+            }
+            else
+            {
+                _ = TOpCount.Push<TTracingInst, OffFlag, OffFlag>(ref stack, programCounter);
+            }
             programCounter += TOpCount.Count;
             return EvmExceptionType.None;
         }

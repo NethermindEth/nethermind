@@ -496,6 +496,29 @@ public class HostMemoryFastPathTests
     }
 
     [Test]
+    public void Truncated_push_zero_pads_missing_immediate_bytes([Values(3, 5, 6, 7)] int width, [Values] bool hasData)
+    {
+        byte opcode = (byte)(PUSH0 + width);
+        byte[] code = hasData ? [opcode, 0xab, 0xcd] : [opcode];
+        byte[] expected = new byte[EvmStack.WordSize];
+        if (hasData)
+        {
+            expected[width - 1] = 0xab;
+            expected[width - 2] = 0xcd;
+        }
+
+        Outcome outcome = new Harness().Run(code, GasCostOf.VeryLow, Table.NoTrace, Setup.Fresh);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(outcome.Exception, Is.EqualTo(EvmExceptionType.None));
+            Assert.That(outcome.Stack, Is.EqualTo(Convert.ToHexString(expected)));
+            Assert.That(outcome.GasLeft, Is.Zero);
+            Assert.That(outcome.OpCodeCount, Is.EqualTo((nint)1));
+        }
+    }
+
+    [Test]
     public void Fixed_dispatch_stops_at_the_first_unaffordable_opcode()
     {
         Harness harness = new();
