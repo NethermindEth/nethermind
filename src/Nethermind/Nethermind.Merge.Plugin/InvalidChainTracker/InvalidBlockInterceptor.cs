@@ -27,7 +27,7 @@ public class InvalidBlockInterceptor(
 
     private bool TrackValidationResult(BlockHeader header, bool result, string? error)
     {
-        if (error == BlockErrorMessages.FutureSealParameters) return result;
+        if (UntrackedValidation.IsActive || error == BlockErrorMessages.FutureSealParameters) return result;
         if (!result)
         {
             if (_logger.IsTrace) _logger.Trace($"Intercepted a bad header {header}");
@@ -48,6 +48,7 @@ public class InvalidBlockInterceptor(
     public bool ValidateSuggestedBlock(Block block, BlockHeader parent, [NotNullWhen(false)] out string? error, bool validateHashes = true)
     {
         bool result = blockValidator.ValidateSuggestedBlock(block, parent, out error, validateHashes);
+        if (UntrackedValidation.IsActive) return result;
         if (!result)
         {
             if (_logger.IsTrace) _logger.Trace($"Intercepted a bad block {block}");

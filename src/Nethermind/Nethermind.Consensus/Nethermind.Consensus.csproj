@@ -14,6 +14,7 @@
     <InternalsVisibleTo Include="Nethermind.Blockchain.Test" />
     <InternalsVisibleTo Include="Nethermind.Merge.Plugin" />
     <InternalsVisibleTo Include="Nethermind.JsonRpc" />
+    <InternalsVisibleTo Include="Nethermind.Synchronization" />
     <PackageReference Include="Collections.Pooled" />
   </ItemGroup>
 
