@@ -78,8 +78,11 @@ internal class QuorumCertificateManager : IQuorumCertificateManager, IDisposable
         }
 
         bool committed = false;
+        BlockRoundInfo? previousCommitBlock;
         lock (_commitLock)
         {
+            previousCommitBlock = _context.HighestCommitBlock;
+
             if (qc.ProposedBlockInfo.Round > _context.HighestQC.ProposedBlockInfo.Round)
                 _context.HighestQC = qc;
 
@@ -95,7 +98,20 @@ internal class QuorumCertificateManager : IQuorumCertificateManager, IDisposable
             XdcBlockHeader parent = (XdcBlockHeader)_blockTree.FindHeader(proposedBlockHeader.ParentHash!)!;
             _ = _forensicsProcessor.ForensicsMonitoring([parent, proposedBlockHeader], qc);
 
-            _blockTree.ForkChoiceUpdated(grandParent!.Hash, grandParent.Hash);
+            try
+            {
+                _blockTree.ForkChoiceUpdated(grandParent!.Hash, grandParent.Hash);
+            }
+            catch
+            {
+                // Lets a retry commit the block again, unless a newer one was committed meanwhile
+                lock (_commitLock)
+                {
+                    if (_context.HighestCommitBlock?.Hash == grandParent!.Hash)
+                        _context.HighestCommitBlock = previousCommitBlock;
+                }
+                throw;
+            }
         }
 
         if (qc.ProposedBlockInfo.Round >= _context.CurrentRound)

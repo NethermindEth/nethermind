@@ -199,7 +199,8 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
         }
 
         IXdcReleaseSpec spec = _specProvider.GetXdcSpec(xdcHeader, timeoutCertificate.Round);
-        if (!ISnapshotManager.IsPlausibleGapNumber(timeoutCertificate.GapNumber, xdcHeader.Number, spec))
+        if (timeoutCertificate.GapNumber > xdcHeader.Number
+            || !ISnapshotManager.IsPlausibleGapNumber(timeoutCertificate.GapNumber, xdcHeader.Number, spec))
         {
             errorMessage = $"Gap number {timeoutCertificate.GapNumber} cannot back a timeout certificate near head #{xdcHeader.Number}";
             return false;

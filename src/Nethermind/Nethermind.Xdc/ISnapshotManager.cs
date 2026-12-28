@@ -23,7 +23,7 @@ public interface ISnapshotManager : IDisposable
     /// The gap number selects the snapshot a message is verified against, before its signatures are checked, so it is
     /// bounded first. A message for a block near the head is backed by a gap block at most two epochs and a gap below
     /// it, which three epochs cover; 0 is the gap of an epoch that starts within the first gap of the chain.
-    /// Mirrors XinFinOrg/XDPoSChain#2921.
+    /// Mirrors XinFinOrg/XDPoSChain#2921 and XinFinOrg/XDPoSChain#3139.
     /// </remarks>
     static bool IsPlausibleGapNumber(ulong gapNumber, ulong headNumber, IXdcReleaseSpec spec)
     {

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.IO;
 using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
@@ -290,7 +291,7 @@ public class QuorumCertificateManagerTest
 
 
     [Test]
-    public void CommitCertificate_RoundsAreContinuous_GrandParentHeaderIsFinalized()
+    public void CommitCertificate_RoundsAreContinuous_GrandParentHeaderIsFinalized([Values] bool firstForkChoiceUpdateFails)
     {
         IEpochSwitchManager epochSwitchManager = Substitute.For<IEpochSwitchManager>();
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
@@ -327,9 +328,20 @@ public class QuorumCertificateManagerTest
             Substitute.For<ILogManager>(),
             Substitute.For<IForensicsProcessor>());
         QuorumCertificate qc = Build.A.QuorumCertificate().WithBlockInfo(new BlockRoundInfo(targetHeader.Hash!, 3, 6)).TestObject;
+
+        if (firstForkChoiceUpdateFails)
+        {
+            blockTree.When(t => t.ForkChoiceUpdated(grandParentHeader.Hash, grandParentHeader.Hash)).Do(Callback.FirstThrow(new IOException()));
+            Assert.That(() => quorumCertificateManager.CommitCertificate(qc), Throws.TypeOf<IOException>());
+        }
+
         quorumCertificateManager.CommitCertificate(qc);
 
-        Assert.That(context.HighestCommitBlock.Hash, Is.EqualTo(grandParentHeader.Hash));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(context.HighestCommitBlock.Hash, Is.EqualTo(grandParentHeader.Hash));
+            blockTree.Received(firstForkChoiceUpdateFails ? 2 : 1).ForkChoiceUpdated(grandParentHeader.Hash, grandParentHeader.Hash);
+        }
     }
 
     [Test]

@@ -57,11 +57,11 @@ public class TimeoutCertificateManagerTests
     }
 
     // headNumber=3000, epoch=900, gap=450
-    [TestCase(2250UL, true)]
-    [TestCase(450UL, true)]
+    [TestCase(2250UL, true, TestName = "VerifyTC_LatestGapNumber_LooksUpSnapshot")]
+    [TestCase(450UL, true, TestName = "VerifyTC_GapNumberWithinThreeEpochs_LooksUpSnapshot")]
     [TestCase(2251UL, false, TestName = "VerifyTC_GapNumberNotAGapBlock_SkipsSnapshotLookup")]
     [TestCase(0UL, false, TestName = "VerifyTC_GapNumberTooFarBelowHead_SkipsSnapshotLookup")]
-    [TestCase(5850UL, false, TestName = "VerifyTC_GapNumberTooFarAboveHead_SkipsSnapshotLookup")]
+    [TestCase(3150UL, false, TestName = "VerifyTC_GapNumberAboveHead_SkipsSnapshotLookup")]
     public void VerifyTC_SnapshotMissing_ReturnsFalse(ulong gapNumber, bool expectedLookup)
     {
         TimeoutCertificate tc = new(1, [TestItem.RandomSignatureA], gapNumber);
