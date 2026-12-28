@@ -225,6 +225,37 @@ public partial class FrameTxFloodMeasurement
         Assert.That(error!.Message, Does.Contain("was capped"));
     }
 
+    [Test]
+    [Category(CostSuite)]
+    public async Task Consecutive_floods_never_repeat_a_proof_chain()
+    {
+        await BuildChain("signature-stuffed", 100_000, configuredBudget: 100_000);
+        int submitted = 0;
+        HashSet<string> chains = [];
+
+        for (int flood = 0; flood < 2; flood++)
+        {
+            MeasureUnderFloodGeneric(
+                offeredRate: 1_000,
+                warmup: static () => { },
+                measure: static window => { Thread.Sleep(window); return []; },
+                submit: tx =>
+                {
+                    submitted++;
+                    chains.Add(Convert.ToHexString(tx.Frames![0].Data.Span));
+                    return AcceptTxResult.FrameSimulationFailed;
+                },
+                window: TimeSpan.FromMilliseconds(300));
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(submitted, Is.InRange(2, _proofChains.Length), "the floods must neither be empty nor use up the rotation");
+            Assert.That(chains, Has.Count.EqualTo(submitted),
+                "a flood reused signatures an earlier one had just put in the signer cache, so it would time lookups instead of recoveries");
+        }
+    }
+
     /// <summary>Open-loop submitter that owns its thread and its cancellation.</summary>
     /// <remarks><see cref="Run{T}"/> is the only way to start it and stops it on every exit path, so the thread
     /// cannot outlive the caller's window however that window ends. It runs once, and the caller that constructed
@@ -385,7 +416,6 @@ public partial class FrameTxFloodMeasurement
         Action? onWindowStart = null, Func<Transaction, AcceptTxResult>? submit = null, TimeSpan? window = null, int poolSize = FloodPoolSize, Action? onWindowEnd = null)
     {
         _floodTxs = BuildFloodTransactions(_saltCursor, poolSize);
-        _saltCursor += poolSize;
 
         using FloodGenerator generator = new(
             submit ?? (tx => _chain.TxPool.SubmitTx(tx, TxHandlingOptions.None)), _floodTxs, offeredRate);
@@ -415,6 +445,9 @@ public partial class FrameTxFloodMeasurement
             // accounting the rows assert on.
             Assert.That(generator.Stop(), Is.True,
                 "the generator did not stop, so its counters would be read while it still writes them");
+            // By the submissions, not the pool size: a whole-pool step can wrap the proof chains to just behind the
+            // previous start, and the next flood would then find its signers still cached.
+            _saltCursor += generator.Submitted;
             onWindowEnd?.Invoke();
 
             int submittedInWindow = generator.Submitted - submittedAtStart;

@@ -556,10 +556,10 @@ public partial class FrameTxFloodMeasurement
 
         int spamCount = PoolSizeFor(spamRate, span);
         Transaction[] spam = BuildFloodTransactions(_saltCursor, spamCount);
-        _saltCursor += spamCount;
         using FloodGenerator spamGenerator = new(tx => outcome.RecordSpam(_chain.TxPool.SubmitTx(tx, TxHandlingOptions.None)), spam, spamRate);
         start = Stopwatch.GetTimestamp();
         honestGenerator.Run(() => spamGenerator.Run(() => { Slots(); return 0; }));
+        _saltCursor += spamGenerator.Submitted;
         outcome.Finish(Stopwatch.GetElapsedTime(start), honestGenerator.MaxLagUs, spamGenerator.MaxLagUs);
         return outcome;
     }
