@@ -3,7 +3,7 @@
 
 using System;
 using System.IO;
-using System.Reflection;
+using BindingFlags = System.Reflection.BindingFlags;
 using Autofac;
 using Nethermind.Api;
 using Nethermind.Blockchain;
