@@ -407,6 +407,8 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
     [TestCase("602a5f5f5f5f5f505050505058015f5260205ff3", 41UL)] // PC after five POPs.
     [TestCase("5f5f505050", 10UL)] // The third POP underflows.
     [TestCase("5f5f5f505050", 11UL)] // Out of gas at the third POP.
+    [TestCase("6003600560070201", 16UL)] // The multiply succeeds but the addition lacks gas.
+    [TestCase("600560070201", 14UL)] // The accumulator is missing.
     [TestCase("6001600160a01b03", 14UL)] // Out of gas at SUB.
     [TestCase("602a196001600160401b0316", 23UL)] // Out of gas at AND.
     [TestCase("6001600160401b0316", 18UL)] // AND underflows after constructing the mask.
@@ -476,6 +478,13 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
         [Values(Instruction.MUL, Instruction.DIV, Instruction.MOD)] Instruction op,
         [Values("6000602a", "6005602a", "67fffffffffffffffe67ffffffffffffffff", "68010000000000000000602a", "600368010000000000000000")] string operands) =>
         AssertWordPcAndGas($"{operands}{(byte)op:x2}", 46);
+
+    [TestCase("67ffffffffffffffff67ffffffffffffffff67ffffffffffffffff")] // Each operand fills its low limb.
+    [TestCase("68010000000000000000" + "68010000000000000000" + "67ffffffffffffffff")] // Carry into bit 128.
+    [TestCase("60026003680100000000000000")]
+    [TestCase("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff60016001")] // Wrap at bit 256.
+    public void Basic_blocks_multiply_into_the_accumulator(string operands) =>
+        AssertWordPcAndGas(operands + "0201", 52);
 
     private void AssertWordPcAndGas(string expression, ulong gas, byte[]? input = null)
     {

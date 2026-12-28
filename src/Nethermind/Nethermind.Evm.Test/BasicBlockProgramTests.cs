@@ -317,7 +317,24 @@ public class BasicBlockProgramTests
         }
     }
 
-    [TestCase(Instruction.MUL, Instruction.ADD, false)]
+    [Test]
+    public void Multiply_add_requires_three_operands_and_stops_at_a_run_boundary([Values] bool split)
+    {
+        byte[] prefix = new byte[split ? FixedRun.MaxCount - 1 : 0];
+        Array.Fill(prefix, (byte)Instruction.PC);
+        BasicBlockProgram program = Build([.. prefix, 0x02, 0x01, 0x58, 0x58]);
+        nint[] expected = split
+            ? [_bodies[Instruction.MUL].Prepaid, _finish, _bodies[Instruction.ADD].Prepaid]
+            : [VirtualMachine<EthereumGasPolicy>.MultiplyAddHandler];
+        BasicBlockProgram.Entry entry = program.Entries[1];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(program.Handlers.AsSpan(prefix.Length, expected.Length).ToArray(), Is.EqualTo(expected));
+            if (!split)
+                Assert.That(((int)entry.Need, (int)entry.Count, entry.Cost), Is.EqualTo((3, 4, 12UL)));
+        }
+    }
+
     [TestCase(Instruction.EXTCODESIZE, Instruction.ISZERO, false)]
     [TestCase(Instruction.EXTCODESIZE, Instruction.GT, true)]
     [TestCase(Instruction.EXTCODESIZE, Instruction.EQ, true)]

@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Evm.GasPolicy;
+using Nethermind.Int256;
 
 namespace Nethermind.Evm;
 
@@ -27,8 +29,48 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         return handler;
     }
 
+    internal static nint MultiplyAddHandler =>
+        (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecuteMultiplyAdd<OffFlag>;
+
     private static partial class RawCalliHelper
     {
+        [SkipLocalsInit]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType ExecuteMultiplyAdd<TWide>(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint cursor)
+            where TWide : struct, IFlag
+        {
+            ref byte slot = ref Unsafe.Add(ref stack.StackBase, (stack.Head - 3) * EvmStack.WordSize);
+            ref UInt256 accumulator = ref Unsafe.As<byte, UInt256>(ref slot);
+            ref UInt256 right = ref Unsafe.Add(ref accumulator, 1);
+            ref UInt256 left = ref Unsafe.Add(ref accumulator, 2);
+            nint next;
+            if (TWide.IsActive || (right.u1 | right.u2 | right.u3 | left.u1 | left.u2 | left.u3 | accumulator.u1 | accumulator.u2 | accumulator.u3) == 0)
+            {
+                if (TWide.IsActive)
+                {
+                    UInt256.Multiply(in left, in right, out UInt256 product);
+                    UInt256.Add(in accumulator, in product, out accumulator);
+                }
+                else
+                {
+                    // The largest sum is 2^128 - 2^64. The accumulator's upper half is already zero.
+                    Unsafe.WriteUnaligned(ref slot, Math.BigMul(left.u0, right.u0) + accumulator.u0);
+                }
+
+                stack.Head -= 2;
+                pc += 2;
+                next = *(nint*)cursor;
+                cursor += sizeof(nint);
+            }
+            else
+            {
+                next = (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&ExecuteMultiplyAdd<OnFlag>;
+            }
+
+            return TailDispatch(ref stack, gas, ref state, pc, cursor, next);
+        }
+
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static EvmExceptionType ExecutePrepaidArithmetic<TOpMath>(
             ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint cursor)
