@@ -29,7 +29,7 @@ public class FixedRunTests
     {
         FixedRun run = Build([(byte)Instruction.STOP, (byte)Instruction.POP, (byte)Instruction.SWAP16, (byte)Instruction.DUP2,
             (byte)Instruction.PUSH0, (byte)Instruction.PUSH2, (byte)Instruction.JUMPDEST, (byte)Instruction.JUMPI, (byte)Instruction.ADD], 1);
-        BasicBlockProgram.Entry entry = new(run, 0);
+        BasicBlockProgram.Entry entry = new(run, 0, run.Emitted + 1);
 
         using (Assert.EnterMultipleScope())
         {
