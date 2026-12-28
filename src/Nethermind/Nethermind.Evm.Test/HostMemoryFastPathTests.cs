@@ -213,6 +213,11 @@ public class HostMemoryFastPathTests
         yield return Case("CODECOPY with two operands", Setup.ActiveWord, [PUSH0, PUSH0, CODECOPY]);
         yield return Case("RETURNDATACOPY from empty output", Setup.ActiveWord, [PUSH1, 32, PUSH0, PUSH0, RETURNDATACOPY, STOP]);
 
+        yield return Case("MSTORE clearing the initial two words", Setup.DirtyInline,
+            [PUSH1, 0x80, PUSH1, 0x40, MSTORE, PUSH0, MLOAD, PUSH1, 32, MLOAD, MSIZE, STOP]);
+        yield return Case("MSTORE preserving the first word before a gap", Setup.DirtyInline,
+            [PUSH32, .. WordA, PUSH0, MSTORE, PUSH1, 0x80, PUSH1, 0x40, MSTORE, STOP]);
+
         byte[] highCondition = [PUSH32, 0x80, .. new byte[31]];
         yield return Case("JUMP to bit 63", Setup.Fresh, [PUSH1, 63, JUMP, .. new byte[60], JUMPDEST, STOP]);
         // Narrowing the destination or its bitmap word index to uint can alias the marker at byte 34.
@@ -306,6 +311,9 @@ public class HostMemoryFastPathTests
         yield return Fallbacks("MLOAD inside the chunk the slow path zeroed", Setup.GrownDirtyArray, [.. twoWords, PUSH1, 33, MLOAD, PUSH1, 224, MLOAD], 1);
         yield return Fallbacks("MLOAD at 2^32", Setup.Fresh, [.. twoWords, PUSH5, 1, 0, 0, 0, 0, MLOAD], 1);
         yield return Fallbacks("MLOAD short of gas", Setup.Fresh, [PUSH1, 0, MLOAD], 1, gas: 5);
+        byte[] initialStore = [PUSH1, 0x80, PUSH1, 0x40, MSTORE];
+        yield return Fallbacks("Initial MSTORE at 64 in reused memory", Setup.DirtyInline, initialStore, 0, gas: 3 + 3 + 3 + 9);
+        yield return Fallbacks("Initial MSTORE at 64 short of gas", Setup.DirtyInline, initialStore, 1, gas: 3 + 3 + 3 + 8);
         yield return Fallbacks("MSTORE leaving a gap in reused memory", Setup.DirtyInline, [PUSH1, 1, PUSH1, 0x80, MSTORE], 1);
         yield return Fallbacks("MSTORE leaving a gap in fresh memory", Setup.Fresh, [PUSH1, 1, PUSH1, 0x80, MSTORE], 0);
         yield return Fallbacks("MSTORE of the last inline word", Setup.Fresh, [PUSH1, 1, PUSH2, 0x03, 0xe0, MSTORE], 0);
