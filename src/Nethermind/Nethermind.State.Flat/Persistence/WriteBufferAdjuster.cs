@@ -14,7 +14,7 @@ internal class WriteBufferAdjuster(IColumnsDb<FlatDbColumns> db, long writeBuffe
 
     internal static long MaxWriteBufferSize(FlatDbColumns column) => column switch
     {
-        FlatDbColumns.Account => 32 * MemorySizes.MiB,
+        FlatDbColumns.Account => 64 * MemorySizes.MiB, // holds the state trie nodes too when they are colocated
         FlatDbColumns.Storage => 64 * MemorySizes.MiB,
         FlatDbColumns.StateNodes => 64 * MemorySizes.MiB,
         FlatDbColumns.StateTopNodes => 64 * MemorySizes.MiB,
