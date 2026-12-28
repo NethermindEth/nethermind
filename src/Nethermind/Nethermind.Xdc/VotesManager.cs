@@ -25,6 +25,7 @@ using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Xdc.RLP;
 
@@ -69,6 +70,7 @@ internal class VotesManager : IVotesManager, IDisposable
 
     // null means "never voted"; ulong.MaxValue is a valid round so null is the correct sentinel.
     private ulong? _highestVotedRound = null;
+    private readonly Lock _highestVotedRoundLock = new();
 
     private const string VotedRoundUnknownMessage =
         $"The highest voted round in the {XdcRocksDbConfigFactory.XdcVotesDbName} database cannot be read. The node keeps syncing but does not vote. " +
@@ -156,7 +158,11 @@ internal class VotesManager : IVotesManager, IDisposable
         // node gives up its vote in this round.
         try
         {
-            SaveHighestVotedRound(blockInfo.Round);
+            if (!TrySaveHighestVotedRound(blockInfo.Round))
+            {
+                if (_logger.IsDebug) _logger.Debug($"Not voting in round {blockInfo.Round}: already voted in this or a higher round.");
+                return Task.CompletedTask;
+            }
         }
         catch
         {
@@ -189,12 +195,24 @@ internal class VotesManager : IVotesManager, IDisposable
             : throw new InvalidDataException($"Expected {sizeof(ulong)} bytes, found {stored.Length}.");
     }
 
-    private void SaveHighestVotedRound(ulong round)
+    /// <remarks>
+    /// Votes for different rounds can be cast concurrently, so the check and the write are one step. Otherwise a
+    /// delayed lower round could overwrite a higher one.
+    /// </remarks>
+    /// <returns><c>false</c> if this or a higher round is already stored.</returns>
+    private bool TrySaveHighestVotedRound(ulong round)
     {
         Span<byte> value = stackalloc byte[sizeof(ulong)];
         BinaryPrimitives.WriteUInt64BigEndian(value, round);
-        _votesDb.PutSpan(HighestVotedRoundKey, value);
-        _highestVotedRound = round;
+        lock (_highestVotedRoundLock)
+        {
+            if (round <= _highestVotedRound)
+                return false;
+
+            _votesDb.PutSpan(HighestVotedRoundKey, value);
+            _highestVotedRound = round;
+            return true;
+        }
     }
 
     public Task HandleVote(Vote vote) => HandleVote(vote, relay: false);
@@ -306,10 +324,16 @@ internal class VotesManager : IVotesManager, IDisposable
 
     public bool VerifyVotingRules(Hash256 blockHash, ulong blockNumber, ulong roundNumber, QuorumCertificate qc, [NotNullWhen(false)] out string? error)
     {
-        // _highestVotedRound is null until a vote is cast; once set, any round <= it is rejected.
-        if (_highestVotedRound.HasValue && _ctx.CurrentRound <= _highestVotedRound.Value)
+        ulong? highestVotedRound;
+        lock (_highestVotedRoundLock)
         {
-            error = $"Already voted at round {_highestVotedRound.Value}, current round {_ctx.CurrentRound}";
+            highestVotedRound = _highestVotedRound;
+        }
+
+        // highestVotedRound is null until a vote is cast; once set, any round <= it is rejected.
+        if (highestVotedRound.HasValue && _ctx.CurrentRound <= highestVotedRound.Value)
+        {
+            error = $"Already voted at round {highestVotedRound.Value}, current round {_ctx.CurrentRound}";
             return false;
         }
 
