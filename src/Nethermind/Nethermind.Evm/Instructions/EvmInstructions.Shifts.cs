@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using Nethermind.Core;
 using Nethermind.Evm.GasPolicy;
 using static System.Runtime.CompilerServices.Unsafe;
@@ -72,21 +74,8 @@ public static partial class EvmInstructions
         if (TCheckDepth.IsActive && !stack.EnsureDepth(2)) goto StackUnderflow;
         ref byte topRef = ref stack.Pop1Peek32BytesUnchecked();
         ref UInt256 a = ref As<byte, UInt256>(ref Add(ref topRef, EvmStack.WordSize));
-
-        // Direct limb access avoids the full 256-bit vector compare the JIT emits for `a >= 256`.
-        if (!a.IsUint64 || a.u0 >= 256)
-        {
-            EvmStack.WriteUInt256ToSlot(ref topRef, in UInt256.Zero);
-            if (TTracingInst.IsActive) stack.ReportPushWord(ref topRef);
-            return EvmExceptionType.None;
-        }
-
-        // Perform the shift operation using the specific implementation.
-        if (a.u0 != 0)
-        {
-            ref UInt256 value = ref As<byte, UInt256>(ref topRef);
-            TOpShift.Operation(in a, in value, out value);
-        }
+        ref UInt256 value = ref As<byte, UInt256>(ref topRef);
+        TOpShift.Operation(in a, in value, out value);
         if (TTracingInst.IsActive) stack.ReportPushWord(ref topRef);
         return EvmExceptionType.None;
         // Jump forward to be unpredicted by the branch predictor.
@@ -126,13 +115,7 @@ public static partial class EvmInstructions
         if (TCheckDepth.IsActive && !stack.EnsureDepth(2)) return EvmExceptionType.StackUnderflow;
         ref byte slot = ref stack.Pop1Peek32BytesUnchecked(out UInt256 shift);
         ref UInt256 value = ref As<byte, UInt256>(ref slot);
-        if (!shift.IsUint64 || shift.u0 >= 256)
-            value = (long)value.u3 < 0 ? UInt256.MaxValue : UInt256.Zero;
-        else if (shift.u0 != 0)
-        {
-            ref Int256 signed = ref As<UInt256, Int256>(ref value);
-            signed.RightShift((int)shift.u0, out signed);
-        }
+        Shift(in shift, in value, Instruction.SAR, out value);
         if (TTracingInst.IsActive) stack.ReportPushWord(ref slot);
         return EvmExceptionType.None;
     }
@@ -150,16 +133,8 @@ public static partial class EvmInstructions
         /// <param name="b">The value to be shifted.</param>
         /// <param name="result">The result of the left shift operation.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static void Operation(in UInt256 a, in UInt256 b, out UInt256 result)
-        {
-            if (!a.IsUint64 || a.u0 >= 256)
-            {
-                result = default;
-                return;
-            }
-
-            ShiftLeft(b.u0, b.u1, b.u2, b.u3, (int)a.u0, out result);
-        }
+        public static void Operation(in UInt256 a, in UInt256 b, out UInt256 result) =>
+            Shift(in a, in b, Instruction.SHL, out result);
     }
 
     /// <summary>
@@ -175,16 +150,8 @@ public static partial class EvmInstructions
         /// <param name="b">The value to be shifted.</param>
         /// <param name="result">The result of the right shift operation.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static void Operation(in UInt256 a, in UInt256 b, out UInt256 result)
-        {
-            if (!a.IsUint64 || a.u0 >= 256)
-            {
-                result = default;
-                return;
-            }
-
-            ShiftRight(b.u0, b.u1, b.u2, b.u3, (int)a.u0, out result);
-        }
+        public static void Operation(in UInt256 a, in UInt256 b, out UInt256 result) =>
+            Shift(in a, in b, Instruction.SHR, out result);
     }
 
     /// <summary>Logical left shift of a 256-bit value by <paramref name="shift"/> in [0, 255].</summary>
@@ -197,24 +164,19 @@ public static partial class EvmInstructions
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void ShiftLeft(ulong v0, ulong v1, ulong v2, ulong v3, int shift, out UInt256 result)
     {
-        int words = shift >> 6;
         int bits = shift & 63;
-        if (words == 1)
-        {
-            v3 = v2; v2 = v1; v1 = v0; v0 = 0;
-        }
-        else if (words == 2)
+        if ((shift & 128) != 0)
         {
             v3 = v1; v2 = v0; v1 = 0; v0 = 0;
         }
-        else if (words == 3)
+        if ((shift & 64) != 0)
         {
-            v3 = v0; v2 = 0; v1 = 0; v0 = 0;
+            v3 = v2; v2 = v1; v1 = v0; v0 = 0;
         }
 
         if (bits != 0)
         {
-            int carry = 64 - bits;
+            int carry = -bits; // A 64-bit shift masks the count to six bits.
             v3 = (v3 << bits) | (v2 >> carry);
             v2 = (v2 << bits) | (v1 >> carry);
             v1 = (v1 << bits) | (v0 >> carry);
@@ -224,38 +186,111 @@ public static partial class EvmInstructions
         result = new UInt256(v0, v1, v2, v3);
     }
 
-    /// <summary>Logical right shift of a 256-bit value by <paramref name="shift"/> in [0, 255].</summary>
+    /// <summary>Right shift of a 256-bit value by <paramref name="shift"/> in [0, 255].</summary>
     /// <remarks>
     /// Limb 0 is the least significant. Inline for the same reason as <see cref="ShiftLeft"/>, and equally safe to
     /// write over the slot the limbs came from.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void ShiftRight(ulong v0, ulong v1, ulong v2, ulong v3, int shift, out UInt256 result)
+    private static void ShiftRight(ulong v0, ulong v1, ulong v2, ulong v3, int shift, bool signed, out UInt256 result)
     {
-        int words = shift >> 6;
+        ulong fill = signed ? (ulong)((long)v3 >> 63) : 0;
         int bits = shift & 63;
-        if (words == 1)
+        if ((shift & 128) != 0)
         {
-            v0 = v1; v1 = v2; v2 = v3; v3 = 0;
+            v0 = v2; v1 = v3; v2 = fill; v3 = fill;
         }
-        else if (words == 2)
+        if ((shift & 64) != 0)
         {
-            v0 = v2; v1 = v3; v2 = 0; v3 = 0;
-        }
-        else if (words == 3)
-        {
-            v0 = v3; v1 = 0; v2 = 0; v3 = 0;
+            v0 = v1; v1 = v2; v2 = v3; v3 = fill;
         }
 
         if (bits != 0)
         {
-            int carry = 64 - bits;
+            int carry = -bits; // A 64-bit shift masks the count to six bits.
             v0 = (v0 >> bits) | (v1 << carry);
             v1 = (v1 >> bits) | (v2 << carry);
             v2 = (v2 >> bits) | (v3 << carry);
-            v3 >>= bits;
+            v3 = signed ? (ulong)((long)v3 >> bits) : v3 >> bits;
         }
 
         result = new UInt256(v0, v1, v2, v3);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Shift(in UInt256 shift, in UInt256 value, Instruction op, out UInt256 result)
+    {
+        if (Avx2.IsSupported)
+        {
+            Vector256<ulong> shifted = ShiftVector(
+                BitCast<UInt256, Vector256<ulong>>(value), BitCast<UInt256, Vector256<ulong>>(shift), op);
+            result = BitCast<Vector256<ulong>, UInt256>(shifted);
+            return;
+        }
+
+        ulong amount = shift.u0;
+        if (((amount >> 8) | shift.u1 | shift.u2 | shift.u3) != 0)
+        {
+            ulong fill = op == Instruction.SAR ? (ulong)((long)value.u3 >> 63) : 0;
+            result = new UInt256(fill, fill, fill, fill);
+        }
+        else if (op == Instruction.SHL)
+        {
+            ShiftLeft(value.u0, value.u1, value.u2, value.u3, (int)amount, out result);
+        }
+        else
+        {
+            ShiftRight(value.u0, value.u1, value.u2, value.u3, (int)amount, op == Instruction.SAR, out result);
+        }
+    }
+
+    /// <summary>Shifts four limbs together, using the neighboring limb for bits that cross a word boundary.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<ulong> ShiftVector(Vector256<ulong> value, Vector256<ulong> shift, Instruction op)
+    {
+        // Saturate to four whole limbs if any bit above the low byte is set.
+        Vector256<ulong> highBits = ~Vector256.CreateScalar(255UL);
+        uint low = shift.AsUInt32().ToScalar();
+        uint amount = Avx.TestZ(shift, highBits) ? low : 256;
+        bool left = op == Instruction.SHL;
+        Vector256<ulong> fill = op == Instruction.SAR
+            ? Avx2.Permute4x64(Avx2.CompareGreaterThan(Vector256<long>.Zero, value.AsInt64()).AsUInt64(), 0xff)
+            : Vector256<ulong>.Zero;
+
+        Vector256<ulong> main;
+        Vector256<ulong> adjacent;
+        if (Avx512F.VL.IsSupported)
+        {
+            // The low three index bits select a limb from value (0..3) or fill (4..7).
+            // Subtracting for SHL wraps negative indices into the fill half.
+            long words = amount >> 6;
+            Vector256<ulong> indices = Vector256<ulong>.Indices + Vector256.Create((ulong)(left ? -words : words));
+            main = Avx512F.VL.PermuteVar4x64x2(value, indices, fill);
+            adjacent = left ? Avx512F.VL.AlignRight64(main, fill, 3) : Avx512F.VL.AlignRight64(fill, main, 1);
+        }
+        else
+        {
+            // AVX2 permutes pairs of 32-bit lanes. Replace wrapped lanes with zero or sign bits.
+            int offset = (int)(amount >> 6) * 2;
+            Vector256<int> indices = Vector256<int>.Indices + Vector256.Create(left ? -offset : offset);
+            Vector256<int> valid = left
+                ? Avx2.CompareGreaterThan(indices, Vector256.Create(-1))
+                : Avx2.CompareGreaterThan(Vector256.Create(8), indices);
+            Vector256<int> words = Avx2.PermuteVar8x32(value.AsInt32(), indices);
+            main = op == Instruction.SAR
+                ? Avx2.BlendVariable(fill.AsInt32(), words, valid).AsUInt64()
+                : (words & valid).AsUInt64();
+            adjacent = left
+                ? Avx2.Blend(Avx2.Permute4x64(main, 0x90).AsUInt32(), fill.AsUInt32(), 0x03).AsUInt64()
+                : Avx2.Blend(Avx2.Permute4x64(main, 0xf9).AsUInt32(), fill.AsUInt32(), 0xc0).AsUInt64();
+        }
+
+        // A vector shift by 64 produces zero, so exact limb shifts take no carry from the adjacent limb.
+        uint bits = amount & 63;
+        Vector128<ulong> count = Vector128.CreateScalar(bits).AsUInt64();
+        Vector128<ulong> carry = Vector128.CreateScalar(64 - bits).AsUInt64();
+        return left
+            ? Avx2.ShiftLeftLogical(main, count) | Avx2.ShiftRightLogical(adjacent, carry)
+            : Avx2.ShiftRightLogical(main, count) | Avx2.ShiftLeftLogical(adjacent, carry);
     }
 }

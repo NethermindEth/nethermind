@@ -103,12 +103,13 @@ public class OpcodeBodySetTests
     }
 
     [Test]
-    public void Describes_the_shifts_from_constantinople()
+    public void Describes_the_shifts_from_constantinople([Values(Instruction.SHL, Instruction.SHR, Instruction.SAR)] Instruction shift)
     {
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(Of(Byzantium.Instance).Bodies[(int)Instruction.SHL].IsDefined, Is.False);
-            Assert.That(Of(Constantinople.Instance).Bodies[(int)Instruction.SHL].IsDefined, Is.True);
+            Assert.That(Of(Byzantium.Instance).Bodies[(int)shift].IsDefined, Is.False);
+            Assert.That(Of(Constantinople.Instance).Bodies[(int)shift].IsDefined, Is.True);
+            Assert.That(Of(Constantinople.Instance).Bodies[(int)shift].HasCheckedBody, Is.True);
         }
     }
 
