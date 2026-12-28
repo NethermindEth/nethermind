@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -9,6 +10,7 @@ using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.GasPolicy;
+using Nethermind.Int256;
 
 namespace Nethermind.Evm;
 
@@ -57,6 +59,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     internal static nint PrepaidJumpHandler(bool conditional) => conditional
         ? (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecutePrepaidJump<OnFlag>
         : (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecutePrepaidJump<OffFlag>;
+
+    internal static nint SelectorHandler(bool multiple) => multiple
+        ? (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecuteSelectors<OnFlag>
+        : (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecuteSelectors<OffFlag>;
 
     internal EvmExceptionType RunBasicBlocks(BasicBlockProgram program, scoped ref EvmStack stack, scoped ref TGasPolicy gas,
         ref nint programCounter, FrameRunFlags flags)
@@ -118,6 +124,58 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static EvmExceptionType FinishPlain(ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint cursor) =>
             TailDispatch(ref stack, gas, ref state, pc, state.OpCodeCount, (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)]);
+
+        /// <summary>Tests consecutive DUP1 PUSH4 EQ PUSH2 JUMPI arms without materializing their temporaries.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType ExecuteSelectors<TMultiple>(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint cursor)
+            where TMultiple : struct, IFlag
+        {
+            ref byte slot = ref Unsafe.Add(ref stack.StackBase, (stack.Head - 1) * EvmStack.WordSize);
+            ref readonly UInt256 selector = ref Unsafe.As<byte, UInt256>(ref slot);
+            nint count = state.OpCodeCount;
+            if (TMultiple.IsActive)
+            {
+                nint remaining = *(nint*)cursor;
+                ulong low = selector.u0;
+                if (((low >> 32) | selector.u1 | selector.u2 | selector.u3) != 0)
+                {
+                    pc += remaining * FixedRun.SelectorBytes;
+                    goto Miss;
+                }
+
+                uint key = BinaryPrimitives.ReverseEndianness((uint)low);
+                while (key != Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref stack.Code, pc + 2)))
+                {
+                    pc += FixedRun.SelectorBytes;
+                    if (--remaining == 0) goto Miss;
+                }
+
+                // A multi-arm charge reserves every comparison but only one taken marker.
+                remaining--;
+                gas += (ulong)remaining * FixedRun.SelectorGas;
+                count -= remaining * FixedRun.SelectorOps;
+                pc = (nint)EvmStack.ReadPush2(ref Unsafe.Add(ref stack.Code, pc + 8)) + 1;
+            }
+            else
+            {
+                uint key = BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref stack.Code, pc + 2)));
+                if (((selector.u0 ^ key) | selector.u1 | selector.u2 | selector.u3) != 0)
+                {
+                    pc += FixedRun.SelectorBytes;
+                    goto Miss;
+                }
+                pc = *(nint*)cursor;
+            }
+
+            if (count >= state.CancellationPollAt)
+                return ExitOpcode(ref state, true, gas, pc, count, EvmExceptionType.None);
+            return TailDispatch(ref stack, gas, ref state, pc, count, NextHandler<BlockFlag>(ref stack, ref state, pc));
+
+        Miss:
+            return TailDispatch(ref stack, gas + GasCostOf.JumpDest, ref state, pc, count - 1,
+                NextHandler<BlockFlag>(ref stack, ref state, pc));
+        }
 
         /// <summary>Transfers to the successor of a prevalidated PUSH2 jump.</summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
