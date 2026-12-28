@@ -26,7 +26,7 @@ public class XdcHeaderValidator(
 {
     private const ulong AllowedFutureBlockTimeSeconds = 15;
 
-    protected override bool Validate<TOrphaned>(BlockHeader header, BlockHeader parent, bool isUncle, out string? error, bool validateHash)
+    protected override bool Validate<TOrphaned>(BlockHeader header, BlockHeader? parent, bool isUncle, out string? error, bool validateHash)
     {
         ArgumentNullException.ThrowIfNull(parent);
         if (header is not XdcBlockHeader xdcHeader)
@@ -151,14 +151,14 @@ public class XdcHeaderValidator(
         return base.Validate1559(header, parent, spec, ref error);
     }
 
-    protected override bool ValidateTotalDifficulty(BlockHeader header, BlockHeader parent, ref string? error)
+    protected override bool ValidateDifficulty(BlockHeader header, BlockHeader parent, ref string? error)
     {
         if (header.Difficulty != 1)
         {
             error = "Difficulty must be 1.";
             return false;
         }
-        return base.ValidateTotalDifficulty(header, parent, ref error);
+        return base.ValidateDifficulty(header, parent, ref error);
     }
 
     protected override bool ValidateTimestamp(BlockHeader header, BlockHeader parent, ref string? error)
@@ -184,7 +184,7 @@ public class XdcHeaderValidator(
 
     protected override bool ValidateBlobGasFields(BlockHeader header, IReleaseSpec spec, ref string? error) => true;
 
-    protected override bool ValidateExcessBlobGas(BlockHeader header, BlockHeader parent, IReleaseSpec spec, ref string? error) => true;
+    protected override bool ValidateExcessBlobGas(BlockHeader header, BlockHeader? parent, IReleaseSpec spec, ref string? error) => true;
 
     // XDC headers omit withdrawals and beacon roots even when the spec enables EIP-4895/4788.
     protected override bool ValidateWithdrawalsRoot(BlockHeader header, IReleaseSpec spec, ref string? error) => true;

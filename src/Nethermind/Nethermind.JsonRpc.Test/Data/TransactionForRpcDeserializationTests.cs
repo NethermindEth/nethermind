@@ -52,7 +52,7 @@ public class TransactionForRpcDeserializationTests
         TransactionForRpc rpc = _serializer.Deserialize<TransactionForRpc>(
             $$"""{ {{frameFields}}"maxFeePerBlobGas":"0x1"{{hashFields}}}""")!;
         Assert.That(rpc, Is.TypeOf(frame ? typeof(FrameTransactionForRpc) : typeof(BlobTransactionForRpc)));
-        byte[][]? decodedHashes = frame ? ((FrameTransactionForRpc)rpc).BlobVersionedHashes : ((BlobTransactionForRpc)rpc).BlobVersionedHashes;
+        byte[]?[]? decodedHashes = frame ? ((FrameTransactionForRpc)rpc).BlobVersionedHashes : ((BlobTransactionForRpc)rpc).BlobVersionedHashes;
 
         if (kind is "missing" or "null" or "cleared") Assert.That(decodedHashes, Is.Null);
         else if (kind is "empty" or "replaced") Assert.That(decodedHashes, Is.Empty);

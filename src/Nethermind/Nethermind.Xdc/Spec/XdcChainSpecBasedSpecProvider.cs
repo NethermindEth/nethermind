@@ -67,7 +67,10 @@ public class XdcChainSpecBasedSpecProvider(ChainSpec chainSpec,
         releaseSpec.SwitchEpoch = chainSpecEngineParameters.SwitchEpoch;
         releaseSpec.SwitchBlock = chainSpecEngineParameters.SwitchBlock;
         releaseSpec.V2Configs = chainSpecEngineParameters.V2Configs;
-        releaseSpec.FoundationWallet = chainSpecEngineParameters.FoundationWalletAddr;
+        releaseSpec.FoundationWallet = chainSpecEngineParameters.TipFoundationWallet <= releaseStartBlock
+            && chainSpecEngineParameters.NewFoundationWalletAddr is { } newFoundationWallet
+                ? newFoundationWallet
+                : chainSpecEngineParameters.FoundationWalletAddr;
         releaseSpec.Reward = chainSpecEngineParameters.Reward;
         releaseSpec.MasternodeVotingContract = chainSpecEngineParameters.MasternodeVotingContract;
         releaseSpec.BlockSignerContract = chainSpecEngineParameters.BlockSignerContract;
@@ -76,6 +79,8 @@ public class XdcChainSpecBasedSpecProvider(ChainSpec chainSpec,
         releaseSpec.ObserverReward = chainSpecEngineParameters.ObserverReward;
 
         releaseSpec.IsTipTrc21FeeEnabled = (chainSpecEngineParameters.TipTrc21Fee ?? ulong.MaxValue) <= releaseStartBlock;
+        releaseSpec.IsTipBaseFeeBurnEnabled = (chainSpecEngineParameters.TipBaseFeeBurn ?? ulong.MaxValue) <= releaseStartBlock;
+        releaseSpec.IsTipValidatorOrderEnabled = (chainSpecEngineParameters.TipValidatorOrder ?? ulong.MaxValue) <= releaseStartBlock;
         releaseSpec.IsBlackListingEnabled = (chainSpecEngineParameters.BlackListHFNumber ?? ulong.MaxValue) <= releaseStartBlock;
         releaseSpec.IsTIP2019 = chainSpecEngineParameters.TIP2019Block <= releaseStartBlock;
         releaseSpec.IsTIPXDCXMiner = (chainSpecEngineParameters.TipXDCX ?? ulong.MaxValue) <= releaseStartBlock && releaseStartBlock < (chainSpecEngineParameters.TIPXDCXMinerDisable ?? ulong.MaxValue);
@@ -98,6 +103,11 @@ public class XdcChainSpecBasedSpecProvider(ChainSpec chainSpec,
         releaseSpec.XDCXLendingAddressBinary = chainSpecEngineParameters.XDCXLendingAddressBinary;
         releaseSpec.XDCXAddressBinary = chainSpecEngineParameters.XDCXAddressBinary;
         releaseSpec.TradingStateAddressBinary = chainSpecEngineParameters.TradingStateAddressBinary;
+
+        releaseSpec.TRC21IssuerSMC = chainSpecEngineParameters.TRC21IssuerSMC;
+        releaseSpec.XDCXListingSMC = chainSpecEngineParameters.XDCXListingSMC;
+        releaseSpec.RelayerRegistrationSMC = chainSpecEngineParameters.RelayerRegistrationSMC;
+        releaseSpec.LendingRegistrationSMC = chainSpecEngineParameters.LendingRegistrationSMC;
 
         releaseSpec.RangeReturnSigner = chainSpecEngineParameters.RangeReturnSigner;
 

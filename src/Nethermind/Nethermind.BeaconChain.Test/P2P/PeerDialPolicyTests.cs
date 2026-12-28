@@ -60,7 +60,7 @@ public class PeerDialPolicyTests
         }
     }
 
-    /// <summary>consensus-specs v1.7.0-beta.2 networking Status: proven finalized conflicts are disconnected; unknown checkpoints are kept.</summary>
+    /// <summary>consensus-specs v1.7.1 networking Status: proven finalized conflicts are disconnected; unknown checkpoints are kept.</summary>
     [TestCase(LocalEpoch, 2, -1, 0, ExpectedResult = true, TestName = "Our finalized epoch with another root conflicts")]
     [TestCase(LocalEpoch, 1, -1, 0, ExpectedResult = false, TestName = "Our finalized checkpoint does not conflict")]
     [TestCase(LocalEpoch + 1, 2, -1, 0, ExpectedResult = false, TestName = "A finalized epoch past ours is unprovable")]

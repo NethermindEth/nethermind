@@ -34,7 +34,7 @@ public class StateTestTxTracerTest : GethLikeTracerTestsBase
     protected override ulong Timestamp => MainnetSpecProvider.AmsterdamBlockTimestamp;
     protected override ISpecProvider SpecProvider => _specProvider;
 
-    private StateTestTxTracer tracer;
+    private StateTestTxTracer tracer = null!;
 
     [SetUp]
     public void StateTestTxTracerSetUp() => tracer = new StateTestTxTracer(standardIntrinsicGas: 0, destroyRefund: 0);
@@ -185,8 +185,8 @@ public class StateTestTxTracerTest : GethLikeTracerTestsBase
             contractCreation: true,
             collision: true);
         using StateTestTxTracer collisionTracer = new(
-            IntrinsicGasCalculator.Calculate(test.Transaction, test.Fork).Standard,
-            (long)test.Fork.GasCosts.DestroyRefund);
+            IntrinsicGasCalculator.Calculate(test.Transaction!, test.Fork!).Standard,
+            (long)test.Fork!.GasCosts.DestroyRefund);
 
         // 100,000 gas limit minus the 53,058 creation intrinsic gas.
         await AssertTraceGas(test, 46_942, collisionTracer);

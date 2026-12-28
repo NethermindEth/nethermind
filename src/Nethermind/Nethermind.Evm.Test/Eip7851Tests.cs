@@ -8,6 +8,7 @@ using System.Text.Json;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Prestate;
+using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
@@ -41,10 +42,11 @@ public class Eip7851Tests : VirtualMachineTestsBase
     private static readonly Address Enclosing = new("0x00000000000000000000000000000000000c0de1");
     private static readonly PrivateKey AuthorityKey = TestItem.PrivateKeyE;
     private bool _eip7851Enabled = true;
+    private bool _eip8298Enabled;
 
     protected override ulong BlockNumber => MainnetSpecProvider.ParisBlockNumber;
     protected override ulong Timestamp => MainnetSpecProvider.BogotaBlockTimestamp;
-    protected override ISpecProvider SpecProvider => new TestSpecProvider(new OverridableReleaseSpec(Bogota.Instance) { IsEip7851Enabled = _eip7851Enabled });
+    protected override ISpecProvider SpecProvider => new TestSpecProvider(new OverridableReleaseSpec(Bogota.Instance) { IsEip7851Enabled = _eip7851Enabled, IsEip8298Enabled = _eip8298Enabled });
 
     // Disable access tracing so cold/warm account access is charged per EIP-2929.
     protected override TestAllTracerWithOutput CreateTracer() => new() { IsTracingAccess = false };
@@ -53,6 +55,7 @@ public class Eip7851Tests : VirtualMachineTestsBase
     public override void Setup()
     {
         _eip7851Enabled = true;
+        _eip8298Enabled = false;
         base.Setup();
     }
 
@@ -119,8 +122,6 @@ public class Eip7851Tests : VirtualMachineTestsBase
         RegularContract,
         /// <summary>The delegated account reached through STATICCALL.</summary>
         StaticContext,
-        /// <summary>Initcode, whose account has no code yet.</summary>
-        AccountUnderConstruction,
         /// <summary>The delegated account naming the zero delegate, which would restore ECDSA authority.</summary>
         ZeroDelegate,
     }
@@ -129,7 +130,6 @@ public class Eip7851Tests : VirtualMachineTestsBase
     [TestCase(HaltScenario.DelegatedAccount, true)]
     [TestCase(HaltScenario.RegularContract, false)]
     [TestCase(HaltScenario.StaticContext, false)]
-    [TestCase(HaltScenario.AccountUnderConstruction, false)]
     [TestCase(HaltScenario.ZeroDelegate, false)]
     public void SetSelfDelegate_HaltsOutsideAWritableDelegation(HaltScenario scenario, bool succeeds)
     {
@@ -141,11 +141,9 @@ public class Eip7851Tests : VirtualMachineTestsBase
         {
             HaltScenario.DelegatedAccount or HaltScenario.ZeroDelegate => Prepare.EvmCode.Call(Helper, 50_000),
             HaltScenario.RegularContract => Prepare.EvmCode.Call(Wallet, 50_000),
-            HaltScenario.StaticContext => Prepare.EvmCode.StaticCall(Helper, 50_000),
-            _ => Prepare.EvmCode.Create(walletCode, UInt256.Zero),
+            _ => Prepare.EvmCode.StaticCall(Helper, 50_000),
         };
 
-        // CREATE forwards all but 1/64 of its gas, which the halt burns, and pays EIP-8037 state gas up front.
         TestAllTracerWithOutput result = Execute(Activation, 1_000_000UL, outer.MSTORE(0).Return(32, 0).Done);
 
         using (Assert.EnterMultipleScope())
@@ -154,6 +152,281 @@ public class Eip7851Tests : VirtualMachineTestsBase
             Assert.That(Word(result, 0).IsZero, Is.EqualTo(!succeeds), "call result");
             AssertCode(Helper, succeeds ? Delegation(EcdsaDisabled, NewDelegate) : delegation);
             AssertCode(Wallet, walletCode);
+        }
+    }
+
+    public enum Creation { Create, Create2, Transaction }
+
+    [Test]
+    public void SetSelfDelegate_InInitcode_DepositsTheIndicatorAsTheCreatedCode([Values] Creation creation)
+    {
+        byte[] initCode = Prepare.EvmCode.PushData(0xaa).PushData(0).Op(Instruction.SSTORE).SETSELFDELEGATE(NewDelegate)
+            .PushData(0xbb).PushData(0).Op(Instruction.SSTORE).Done;
+        byte[] indicator = Delegation(EcdsaDisabled, NewDelegate);
+        Address created;
+
+        if (creation == Creation.Transaction)
+        {
+            (Block block, Transaction tx) = PrepareInitTx(Activation, 1_000_000, initCode);
+            TestAllTracerWithOutput tracer = CreateTracer();
+            _processor.Execute(tx, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), tracer);
+            created = ContractAddress.From(tx.SenderAddress!, 0);
+            Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Success), tracer.Error);
+        }
+        else
+        {
+            Prepare factory = creation == Creation.Create
+                ? Prepare.EvmCode.Create(initCode, UInt256.Zero)
+                : Prepare.EvmCode.Create2(initCode, new byte[32], UInt256.Zero);
+            TestAllTracerWithOutput result = Execute(Activation, 1_000_000UL, factory
+                .Op(Instruction.DUP1).MSTORE(0)
+                .Op(Instruction.EXTCODEHASH).MSTORE(32)
+                .Return(64, 0).Done);
+            created = new Address(result.ReturnValue.AsSpan(12, Address.Size));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), result.Error);
+                Assert.That(created, Is.Not.EqualTo(Address.Zero), "created address");
+                Assert.That(result.ReturnValue.AsSpan(32, 32).ToArray(), Is.EqualTo(Keccak.Compute(indicator).BytesToArray()), "code hash inside the transaction");
+            }
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            AssertCode(created, indicator);
+            AssertStorage(new StorageCell(created, UInt256.Zero), 0xaa);
+        }
+    }
+
+    [Test]
+    public void SetSelfDelegate_FromALibraryInInitcode_DepositsTheIndicatorUnlessTheInitcodeReturnsCode([Values] Creation creation, [Values] bool returnsCode)
+    {
+        Deploy(Helper, Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).Done);
+        Prepare initCode = Prepare.EvmCode.DelegateCall(Helper, 50_000).MSTORE(0);
+        initCode = returnsCode ? initCode.Return(1, 31) : initCode.STOP();
+        Address created;
+
+        if (creation == Creation.Transaction)
+        {
+            (Block block, Transaction tx) = PrepareInitTx(Activation, 1_000_000, initCode.Done);
+            TestAllTracerWithOutput tracer = CreateTracer();
+            _processor.Execute(tx, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), tracer);
+            created = ContractAddress.From(tx.SenderAddress!, 0);
+            Assert.That(tracer.StatusCode, Is.EqualTo(returnsCode ? StatusCode.Failure : StatusCode.Success), tracer.Error);
+            if (returnsCode) Assert.That(tracer.Error, Is.EqualTo(nameof(EvmExceptionType.InvalidCode)));
+        }
+        else
+        {
+            Prepare factory = creation == Creation.Create
+                ? Prepare.EvmCode.Create(initCode.Done, UInt256.Zero)
+                : Prepare.EvmCode.Create2(initCode.Done, new byte[32], UInt256.Zero);
+            TestAllTracerWithOutput result = Execute(Activation, 1_000_000UL, factory
+                .Op(Instruction.DUP1).MSTORE(0)
+                .Op(Instruction.EXTCODEHASH).MSTORE(32)
+                .Return(64, 0).Done);
+            Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), result.Error);
+            Address returned = new(result.ReturnValue.AsSpan(12, Address.Size));
+            Assert.That(returned, returnsCode ? Is.EqualTo(Address.Zero) : Is.Not.EqualTo(Address.Zero), "created address");
+            if (!returnsCode)
+                Assert.That(result.ReturnValue.AsSpan(32, 32).ToArray(), Is.EqualTo(Keccak.Compute(Delegation(EcdsaDisabled, NewDelegate)).BytesToArray()), "code hash inside the transaction");
+            created = creation == Creation.Create
+                ? ContractAddress.From(Recipient, 0)
+                : ContractAddress.From(Recipient, new byte[32], initCode.Done);
+        }
+
+        AssertCode(created, returnsCode ? [] : Delegation(EcdsaDisabled, NewDelegate));
+    }
+
+    [Test]
+    public void SetSelfDelegate_FromLibrariesInInitcode_DepositsTheLastIndicatorNotReverted([Values] bool lastReverts)
+    {
+        Address first = TestItem.AddressD;
+        Address reverting = new("0x00000000000000000000000000000000000c0de2");
+        Deploy(Helper, Prepare.EvmCode.SETSELFDELEGATE(first).Done);
+        Deploy(Wallet, Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).Done);
+        Deploy(reverting, Prepare.EvmCode.DelegateCall(Wallet, 50_000).Op(Instruction.POP).Revert(0, 0).Done);
+        byte[] initCode = Prepare.EvmCode
+            .DelegateCall(Helper, 50_000).Op(Instruction.POP)
+            .DelegateCall(lastReverts ? reverting : Wallet, 100_000).Op(Instruction.POP)
+            .STOP().Done;
+
+        TestAllTracerWithOutput result = Execute(Activation, 1_000_000UL, Prepare.EvmCode
+            .Create(initCode, UInt256.Zero)
+            .Op(Instruction.DUP1).MSTORE(0)
+            .Op(Instruction.EXTCODEHASH).MSTORE(32)
+            .Return(64, 0).Done);
+        Address created = new(result.ReturnValue.AsSpan(12, Address.Size));
+        byte[] indicator = Delegation(EcdsaDisabled, lastReverts ? first : NewDelegate);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), result.Error);
+            Assert.That(created, Is.Not.EqualTo(Address.Zero), "created address");
+            Assert.That(result.ReturnValue.AsSpan(32, 32).ToArray(), Is.EqualTo(Keccak.Compute(indicator).BytesToArray()), "code hash inside the transaction");
+            AssertCode(created, indicator);
+        }
+    }
+
+    [Test]
+    public void SetSelfDelegate_InAContractCreatedEarlierInTheTransaction_Halts([Values] bool fromALibrary)
+    {
+        Deploy(Helper, Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).Done);
+        byte[] runtime = fromALibrary
+            ? Prepare.EvmCode.DelegateCall(Helper, 50_000).MSTORE(0).Return(32, 0).Done
+            : Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).Done;
+        byte[] initCode = Prepare.EvmCode.ForInitOf(runtime).Done;
+        byte[] salt = new byte[32];
+        Address created = ContractAddress.From(Recipient, salt, initCode);
+
+        Prepare caller = Prepare.EvmCode
+            .Create2(initCode, salt, UInt256.Zero).POP()
+            .Call(created, 200_000).MSTORE(0);
+        if (fromALibrary) caller = caller.PushData(32).PushData(0).PushData(32).Op(Instruction.RETURNDATACOPY);
+
+        TestAllTracerWithOutput result = Execute(Activation, 1_000_000UL, caller.Return(64, 0).Done);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), result.Error);
+            Assert.That(Word(result, 0), Is.EqualTo(fromALibrary ? UInt256.One : UInt256.Zero), "call result");
+            if (fromALibrary)
+                Assert.That(Word(result, 1), Is.EqualTo(UInt256.Zero), "library call result");
+            AssertCode(created, runtime);
+        }
+    }
+
+    [Test]
+    public void SetSelfDelegate_InAccountCreatedAndSelfDestructedInTheTransaction_DoesNotKeepTheAccount([Values] bool selfDestructs)
+    {
+        Deploy(Helper, Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).Done);
+        Prepare walletCode = Prepare.EvmCode.DelegateCall(Helper, 50_000).POP();
+        Deploy(Wallet, selfDestructs ? walletCode.PushData(Recipient).Op(Instruction.SELFDESTRUCT).Done : walletCode.STOP().Done);
+        byte[] initCode = Prepare.EvmCode.SETSELFDELEGATE(Wallet).Done;
+        byte[] salt = new byte[32];
+        Address created = ContractAddress.From(Recipient, salt, initCode);
+
+        TestAllTracerWithOutput result = Execute(Activation, 1_000_000UL, Prepare.EvmCode
+            .Create2(initCode, salt, UInt256.Zero).POP()
+            .Call(created, 200_000).POP()
+            .STOP().Done);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), result.Error);
+            Assert.That(TestState.AccountExists(created), Is.EqualTo(!selfDestructs), "account exists");
+            AssertCode(created, selfDestructs ? [] : Delegation(EcdsaDisabled, NewDelegate));
+        }
+    }
+
+    [Test]
+    public void SetSelfDelegate_InInitcode_TracesTheDepositedIndicatorAndItsGas()
+    {
+        byte[] initCode = Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).Done;
+        (Block block, Transaction tx) = PrepareInitTx(Activation, 1_000_000, initCode);
+        IReleaseSpec spec = SpecProvider.GetSpec(block.Header);
+        ParityLikeTxTracer parityTracer = new(block, tx, ParityTraceTypes.Trace);
+        TestAllTracerWithOutput receiptTracer = CreateTracer();
+
+        _processor.Execute(tx, new BlockExecutionContext(block.Header, spec), new CompositeTxTracer(parityTracer, receiptTracer));
+
+        ParityTraceAction creation = parityTracer.BuildResult().Action!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receiptTracer.StatusCode, Is.EqualTo(StatusCode.Success), receiptTracer.Error);
+            Assert.That(creation.Error, Is.Null, "error");
+            Assert.That(creation.Result!.Code, Is.EqualTo(Delegation(EcdsaDisabled, NewDelegate)), "created code");
+            Assert.That(receiptTracer.ReturnValue, Is.EqualTo(Delegation(EcdsaDisabled, NewDelegate)), "receipt return value");
+            Assert.That(creation.Result.GasUsed, Is.EqualTo(Eip7851Constants.SetSelfDelegateAccessGas + GasCostOf.VeryLow + CodeDepositHandler.CalculateCost(spec, creation.Result.Code!.Length)), "gas used");
+        }
+    }
+
+    [Test]
+    public void SetSelfDelegate_FromALibraryInInitcodeThatReturnsCode_TracesTheFailedDeposit()
+    {
+        Deploy(Helper, Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).Done);
+        byte[] initCode = Prepare.EvmCode.DelegateCall(Helper, 50_000).MSTORE(0).Return(1, 31).Done;
+        (Block block, Transaction tx) = PrepareInitTx(Activation, 1_000_000, initCode);
+        ParityLikeTxTracer parityTracer = new(block, tx, ParityTraceTypes.Trace);
+
+        _processor.Execute(tx, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), parityTracer);
+
+        ParityTraceAction creation = parityTracer.BuildResult().Action!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(creation.Error, Is.Not.Null, "error");
+            Assert.That(creation.Result, Is.Null, "result");
+        }
+    }
+
+    [Test]
+    public void SetSelfDelegate_InInitcodeOfACreationTransactionWithEip8298_ChargesTheDepositAndTracesTheIndicator()
+    {
+        _eip8298Enabled = true;
+        byte[] indicator = Delegation(EcdsaDisabled, NewDelegate);
+        (Block baselineBlock, Transaction baselineTx) = PrepareInitTx(Activation, 1_000_000, Prepare.EvmCode.PushData(NewDelegate).STOP().Done);
+        TestAllTracerWithOutput baseline = CreateTracer();
+        _processor.Execute(baselineTx, new BlockExecutionContext(baselineBlock.Header, SpecProvider.GetSpec(baselineBlock.Header)), baseline);
+        Setup();
+        _eip8298Enabled = true;
+
+        (Block block, Transaction tx) = PrepareInitTx(Activation, 1_000_000, Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).Done);
+        IReleaseSpec spec = SpecProvider.GetSpec(block.Header);
+        ParityLikeTxTracer parityTracer = new(block, tx, ParityTraceTypes.Trace);
+        TestAllTracerWithOutput receiptTracer = CreateTracer();
+
+        _processor.Execute(tx, new BlockExecutionContext(block.Header, spec), new CompositeTxTracer(parityTracer, receiptTracer));
+
+        ParityTraceAction creation = parityTracer.BuildResult().Action!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(baseline.StatusCode, Is.EqualTo(StatusCode.Success), baseline.Error);
+            Assert.That(receiptTracer.StatusCode, Is.EqualTo(StatusCode.Success), receiptTracer.Error);
+            Assert.That(receiptTracer.GasSpent - baseline.GasSpent,
+                Is.EqualTo(Eip7851Constants.SetSelfDelegateAccessGas + CodeDepositHandler.CalculateCost(spec, indicator.Length) + GasCostOf.TxDataNonZeroEip2028 - GasCostOf.TxDataZero), "gas spent");
+            AssertCode(ContractAddress.From(tx.SenderAddress!, 0), indicator);
+            Assert.That(creation.Error, Is.Null, "error");
+            Assert.That(creation.Result!.Code, Is.EqualTo(indicator), "created code");
+            Assert.That(creation.Result.GasUsed, Is.EqualTo(Eip7851Constants.SetSelfDelegateAccessGas + GasCostOf.VeryLow + CodeDepositHandler.CalculateCost(spec, indicator.Length)), "gas used");
+        }
+    }
+
+    [Test]
+    public void SetSelfDelegate_FromALibraryInInitcodeThatReturnsCodeWithEip8298_FailsTheCreationTransaction()
+    {
+        _eip8298Enabled = true;
+        Deploy(Helper, Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).Done);
+        byte[] initCode = Prepare.EvmCode.DelegateCall(Helper, 50_000).MSTORE(0).Return(1, 31).Done;
+        (Block block, Transaction tx) = PrepareInitTx(Activation, 1_000_000, initCode);
+        ParityLikeTxTracer parityTracer = new(block, tx, ParityTraceTypes.Trace);
+        TestAllTracerWithOutput receiptTracer = CreateTracer();
+
+        _processor.Execute(tx, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), new CompositeTxTracer(parityTracer, receiptTracer));
+
+        ParityTraceAction creation = parityTracer.BuildResult().Action!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receiptTracer.StatusCode, Is.EqualTo(StatusCode.Failure), receiptTracer.Error);
+            Assert.That(receiptTracer.Error, Is.EqualTo(nameof(EvmExceptionType.InvalidCode)), "receipt error");
+            AssertCode(ContractAddress.From(tx.SenderAddress!, 0), []);
+            Assert.That(creation.Error, Is.Not.Null, "error");
+            Assert.That(creation.Result, Is.Null, "result");
+        }
+    }
+
+    [Test]
+    public void SetSelfDelegate_InInitcode_ChargesTheDepositInPlaceOfTheWrite()
+    {
+        TestAllTracerWithOutput baseline = Execute(Activation, 1_000_000UL, Prepare.EvmCode
+            .Create(Prepare.EvmCode.PushData(NewDelegate).STOP().Done, UInt256.Zero).Done);
+        TestAllTracerWithOutput result = Execute(Activation, 1_000_000UL, Prepare.EvmCode
+            .Create(Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).Done, UInt256.Zero).Done);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(baseline.StatusCode, Is.EqualTo(StatusCode.Success), baseline.Error);
+            Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), result.Error);
+            Assert.That(result.GasSpent - baseline.GasSpent,
+                Is.EqualTo(Eip7851Constants.SetSelfDelegateAccessGas + CodeDepositHandler.CalculateCost(Spec, Delegation(EcdsaDisabled, NewDelegate).Length)));
         }
     }
 
@@ -402,7 +675,7 @@ public class Eip7851Tests : VirtualMachineTestsBase
         using GethLikeTxTrace trace = tracer.BuildResult();
         if (diffMode)
         {
-            Dictionary<AddressAsKey, NativePrestateTracerAccount> post = ((NativePrestateTracerDiffMode)trace.CustomTracerResult!.Value).post;
+            Dictionary<AddressAsKey, NativePrestateTracerAccount> post = ((NativePrestateTracerDiffMode)trace.CustomTracerResult!.Value).post!;
             Assert.That(post[Recipient].Code.ToArray(), Is.EqualTo(Delegation(EcdsaDisabled, NewDelegate)), "written delegation in post state");
             return;
         }

@@ -256,8 +256,6 @@ internal static partial class JsonRpcGenerator
     // Namespaces a plugin registers only under a condition, with the page that explains it (Markdown only)
     private static readonly Dictionary<string, (string Text, string? Link)> _namespaceRequirements = new(StringComparer.Ordinal)
     {
-        // CliquePlugin.Enabled
-        ["clique"] = ("The `clique` methods are registered by the Clique plugin, which loads only when the chain specification's seal engine is `Clique`.", null),
         // Flashbots.Enabled registers FlashbotsModule
         ["flashbots"] = ("The `flashbots` methods are registered by the Flashbots plugin, which loads only when `Flashbots.Enabled` is `true`.", null),
         // LogIndexStorage.Enabled is LogIndexConfig.Enabled; LogIndexRpcModule.logIndex_blockNumbers checks it
@@ -267,7 +265,7 @@ internal static partial class JsonRpcGenerator
             "See [Otterscan](../otterscan.md#enable)."),
         ["rbuilder"] = ("The `rbuilder` methods are registered by the Flashbots plugin, which loads only when `Flashbots.Enabled` is `true`.", null),
         // MergePlugin.MergeEnabled registers ITestingRpcModule
-        ["testing"] = ("The `testing` methods are registered by the Merge plugin, which loads only when `Merge.Enabled` is `true` (the default) and the chain specification's seal engine is `BeaconChain`, `Clique`, or `Ethash`.", null),
+        ["testing"] = ("The `testing` methods are registered by the Merge plugin, which loads only when `Merge.Enabled` is `true` (the default) and the chain specification's seal engine is `BeaconChain` or `Ethash`.", null),
         // TrustedInputPlugin.Enabled
         ["trustedinput"] = ("The `trustedinput` methods are registered by the TrustedInput plugin, which loads only when `TrustedInput.Enabled` is `true`.", null),
     };

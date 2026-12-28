@@ -237,7 +237,10 @@ public static class BaseFlatPersistence
             byte[] start = new byte[AccountKeyLength];
             startKey.Bytes[..AccountKeyLength].CopyTo(start);
 
-            byte[] end = new byte[AccountKeyLength];
+            // An account key is the first 20 bytes of a 32-byte path. An end whose last 12 bytes are not zero, such as
+            // ValueKeccak.MaxValue, is above the key made of its own first 20 bytes, so that key stays in the range.
+            bool keepsEndPrefix = endKey.Bytes[AccountKeyLength..].ContainsAnyExcept((byte)0);
+            byte[] end = new byte[keepsEndPrefix ? AccountKeyLength + 1 : AccountKeyLength];
             endKey.Bytes[..AccountKeyLength].CopyTo(end);
 
             return new AccountIterator(state.GetViewBetween(start, end));
@@ -420,15 +423,24 @@ public static class BaseFlatPersistence
             BasePersistence.DeleteMatchingKeys(stateSnap, state, firstKey, lastKey, AccountKeyLength, flags);
         }
 
+        public void DeleteStorageRange(in ValueHash256 addressHash, in ValueHash256 fromPath, in ValueHash256 toPath) =>
+            ScanStorageRange(addressHash, fromPath, toPath, storage);
+
+        /// <inheritdoc cref="BasePersistence.IHashedFlatWriteBatch.IsStorageRangeEmpty"/>
+        public bool IsStorageRangeEmpty(in ValueHash256 addressHash, in ValueHash256 fromPath, in ValueHash256 toPath) =>
+            !ScanStorageRange(addressHash, fromPath, toPath, batch: null);
+
+        /// <param name="batch">Where the deletes go; null only probes.</param>
+        /// <returns>Whether a slot in the range was found.</returns>
         [SkipLocalsInit]
-        public void DeleteStorageRange(in ValueHash256 addressHash, in ValueHash256 fromPath, in ValueHash256 toPath)
+        private bool ScanStorageRange(in ValueHash256 addressHash, in ValueHash256 fromPath, in ValueHash256 toPath, IWriteBatch? batch)
         {
             Span<byte> firstKey = stackalloc byte[StorageKeyLength];
             Span<byte> lastKey = stackalloc byte[StorageKeyLength + 1];
             EncodeStorageKey(firstKey, addressHash, fromPath, fullAddressStorageKey);
             EncodeStorageKey(lastKey[..StorageKeyLength], addressHash, toPath, fullAddressStorageKey);
             lastKey[StorageKeyLength] = 0;
-            BasePersistence.DeleteMatchingKeys(storageSnap, storage, firstKey, lastKey,
+            return BasePersistence.DeleteMatchingKeys(storageSnap, batch, firstKey, lastKey,
                 StoragePrefixLength(fullAddressStorageKey) + StorageSlotKeySize, StorageAddressSuffix(addressHash, fullAddressStorageKey), flags);
         }
     }

@@ -10,7 +10,6 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Threading;
 using Nethermind.Core.Specs;
-using Nethermind.Int256;
 using Nethermind.Merge.Plugin.Data;
 using Nethermind.State.Proofs;
 using ValidationResult = Nethermind.Merge.Plugin.Data.ValidationResult;
@@ -74,7 +73,7 @@ internal sealed class ExecutionPayloadPreparation : IDisposable, ExecutionPayloa
         }
     }
 
-    public Result<Block> TryGetBlock(UInt256? totalDifficulty = null)
+    public Result<Block> TryGetBlock()
     {
         using ParallelUnbalancedWork.WorkerScope workers = Workers.Enter();
         Result<Transaction[]> transactions = _payload.TryGetTransactions();
@@ -84,11 +83,11 @@ internal sealed class ExecutionPayloadPreparation : IDisposable, ExecutionPayloa
             return transactions.Error;
         }
 
-        if (_txRootWork is null) return _payload.TryGetBlock(totalDifficulty);
+        if (_txRootWork is null) return _payload.TryGetBlock();
 
         // Let block construction compute the withdrawals root before joining the transaction trie worker.
         _payload.PendingRoot = this;
-        try { return _payload.TryGetBlock(totalDifficulty); }
+        try { return _payload.TryGetBlock(); }
         finally { _payload.PendingRoot = null; }
     }
 

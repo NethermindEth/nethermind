@@ -234,8 +234,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         bool inBatch = false;
         StackAccessTracker batchTracker = default;
         FrameCheckpoint batchStart = new(
-            Snapshot.Empty, Index: 0, Refund: 0, StateGas: 0, Journal: 0,
-            Destroys: accessTracker.DestroyList.TakeSnapshot());
+            Snapshot.Empty, Index: 0, Refund: 0, StateGas: 0, Journal: 0, Destroys: 0);
 
         FrameCheckpoint prefixEnd = new(
             txSnapshot, Index: -1, Refund: 0, StateGas: 0, Journal: 0,
@@ -257,7 +256,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
                 inBatch = true;
                 batchStart = new FrameCheckpoint(
                     WorldState.TakeSnapshot(), Index: i, Refund: refundCounter, StateGas: totalFrameStateGasUsed,
-                    Journal: frameContext.FrameJournalCheckpoint, Destroys: accessTracker.DestroyList.TakeSnapshot());
+                    Journal: frameContext.FrameJournalCheckpoint, Destroys: 0);
                 batchTracker = accessTracker;
                 batchTracker.TakeSnapshot();
             }
@@ -594,7 +593,6 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             FinalizeTransientCreates(WorldState, in accessTracker, opts.HasFlag(ExecutionOptions.Commit) && !opts.HasFlag(ExecutionOptions.Restore));
         }
 
-        // EIP-6780: finalize committed frames' self-destructs.
         if (accessTracker.DestroyList.Count > 0)
         {
             bool commitDestroys = opts.HasFlag(ExecutionOptions.Commit) && !opts.HasFlag(ExecutionOptions.Restore);
@@ -648,7 +646,8 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
 
     /// <summary>Simulates a frame transaction's validation prefix against read-only head state for mempool
     /// admission, resolving the payer under the <c>MAX_VERIFY_GAS</c> bound.</summary>
-    /// <remarks>Nonce equality is deliberately not required: the prefix never reads the account nonce.</remarks>
+    /// <remarks>Nonce equality is deliberately not required: only a deploy frame reads the account nonce, which it requires
+    /// to be zero together with the transaction nonce.</remarks>
     private TransactionResult SimulateFrameValidationPrefix(Transaction tx, ITxTracer tracer, ExecutionOptions opts, BlockHeader header, IReleaseSpec spec)
     {
         Address sender = tx.SenderAddress!;
@@ -688,6 +687,16 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
                 if (isDeployFrame && WorldState.IsContract(sender))
                 {
                     return TransactionResult.ErrorType.MalformedTransaction.WithDetail("deploy frame targets an already-deployed tx.sender");
+                }
+
+                if (isDeployFrame && tx.Nonce != 0)
+                {
+                    return TransactionResult.ErrorType.MalformedTransaction.WithDetail("deploy frame requires a zero transaction nonce");
+                }
+
+                if (isDeployFrame && WorldState.GetNonce(sender) != 0)
+                {
+                    return TransactionResult.ErrorType.MalformedTransaction.WithDetail("deploy frame requires a zero tx.sender account nonce");
                 }
 
                 frameContext.CurrentFrameIndex = i;
@@ -1109,14 +1118,17 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             return new TransactionSubstate(EvmExceptionType.OutOfGas, isTracingInstructions);
         }
 
-        bool provesSigHash = frame.ProvesSigHash;
-        ValueHash256 sigHash = provesSigHash ? frameContext.SigHash : default;
-        ReadOnlySpan<byte> key = frame.GetProofKey();
-        ReadOnlySpan<byte> msg = provesSigHash ? sigHash.Bytes : frame.GetProofMsg();
+        ReadOnlySpan<byte> claim = frame.GetClaim();
+        int keyEnd = TxFrame.ClaimHeaderLength + claim[0];
+        Span<byte> resolved = stackalloc byte[TxFrame.MaxClaimLength];
+        frameContext.ResolveClaim(claim, resolved);
+        ReadOnlySpan<byte> key = resolved[TxFrame.ClaimHeaderLength..keyEnd];
+        ReadOnlySpan<byte> msg = resolved[keyEnd..claim.Length];
 
         // A signer recovered ahead of execution, never in the guest, settles the secp256k1 verifier without running it.
         if (!ZkEvmFlag.IsActive && !isTracing && verifier == Eip8141Constants.Secp256k1VerifierAddress && frame.HasSecp256k1Recovery()
-            && frame.TryGetSecp256k1Recovery(provesSigHash ? sigHash : new ValueHash256(msg), out Address? signer))
+            && key.Length == Hash256.Size && msg.Length == Hash256.Size
+            && frame.TryGetSecp256k1Recovery(new ValueHash256(msg), out Address? signer))
         {
             return key[(Hash256.Size - Address.Size)..].SequenceEqual(signer.Bytes)
                    && key[..(Hash256.Size - Address.Size)].IndexOfAnyExcept((byte)0) < 0
@@ -1129,13 +1141,13 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             : new TransactionSubstate(EvmExceptionType.PrecompileFailure, isTracingInstructions);
     }
 
-    /// <summary>A proof frame's <c>key || msg || proof</c>, the canonical signature hash standing in for a zero <c>msg</c>.</summary>
+    /// <summary>A proof frame's resolved claim followed by its proof, the calldata of its verifier.</summary>
     private static ReadOnlyMemory<byte> ResolveClaimInput(TxFrame frame, FrameTxContext frameContext)
     {
         if (!frame.ProvesSigHash) return frame.Data;
 
         byte[] input = frame.Data.ToArray();
-        frameContext.SigHash.Bytes.CopyTo(input.AsSpan(Hash256.Size));
+        frameContext.ResolveClaim(frame.GetClaim(), input);
         return input;
     }
 
@@ -1262,17 +1274,17 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
 }
 
 /// <summary>A point in the frame loop a later failure can unwind the transaction to.</summary>
-/// <remarks>The six members are only meaningful together: restoring <see cref="Snapshot"/> without
+/// <remarks>The members other than <see cref="Destroys"/> are only meaningful together: restoring <see cref="Snapshot"/> without
 /// <see cref="Journal"/> would leave the frame journal indexing past its truncated end, and unwinding to it
 /// would throw. Holding them as one value is what stops the two checkpoints the loop keeps from drifting.
 /// The batch's <see cref="StackAccessTracker"/> copy stays outside: it carries its own snapshot/restore pair,
-/// and the prefix-end checkpoint has no counterpart to it.</remarks>
+/// which also restores the destroy list, so only the prefix-end checkpoint reads <see cref="Destroys"/>.</remarks>
 /// <param name="Snapshot">World-state snapshot taken at the checkpoint.</param>
 /// <param name="Index">Index of the last frame whose effects the checkpoint includes.</param>
 /// <param name="Refund">The EIP-3529 refund counter at the checkpoint.</param>
 /// <param name="StateGas">Accumulated frame state gas at the checkpoint.</param>
 /// <param name="Journal">The frame journal position at the checkpoint.</param>
-/// <param name="Destroys">The EIP-6780 destroy-list position at the checkpoint.</param>
+/// <param name="Destroys">The EIP-6780 destroy-list position at the checkpoint; unused by the batch checkpoint.</param>
 file readonly record struct FrameCheckpoint(
     Snapshot Snapshot,
     int Index,

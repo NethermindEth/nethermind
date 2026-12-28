@@ -275,6 +275,12 @@ public partial class RangeSyncTests
 
     internal sealed class FixedIPResolver(IPAddress ip) : IIPResolver
     {
+        public event EventHandler<IIPResolver.NethermindIp>? Resolved
+        {
+            add { }
+            remove { }
+        }
+
         public ValueTask<IIPResolver.NethermindIp> Resolve(CancellationToken cancellationToken = default) =>
             new(new IIPResolver.NethermindIp(ip, ip));
     }

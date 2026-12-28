@@ -55,6 +55,23 @@ public class WitnessGeneratingWorldState(
         _transientDeployed.Clear();
     }
 
+    /// <summary>Fails when the state trie at <paramref name="baseBlock"/>, which the witness walks, is not available.</summary>
+    /// <remarks>
+    /// A state backend can serve a block's values without its trie. Executing there cannot compute state roots, and
+    /// the witness would carry nodes of another state.
+    /// </remarks>
+    /// <param name="baseBlock">The state the witness walks.</param>
+    /// <param name="witnessedBlock">The block the witness is requested for, named in the error.</param>
+    /// <exception cref="StateNotRetainedException">The trie at <paramref name="baseBlock"/> is not available.</exception>
+    internal void ThrowIfTrieUnavailable(BlockHeader baseBlock, ulong witnessedBlock)
+    {
+        if (!trieStore.HasRoot(baseBlock.StateRoot!, baseBlock.Number))
+        {
+            throw new StateNotRetainedException(
+                $"Execution witness of block {witnessedBlock} is not available: the state trie of block {baseBlock.Number} is not retained");
+        }
+    }
+
     public Witness GetWitness(BlockHeader parentHeader)
     {
         CollectingSink sink = new();
@@ -191,7 +208,8 @@ public class WitnessGeneratingWorldState(
         // Storage tries often share subtrees, so look up first rather than copy a node that is already held.
         public void Add(in TreePath path, TrieNode node)
         {
-            if (!Nodes.ContainsKey(node.Keccak!)) Nodes.TryAdd(node.Keccak!, node.FullRlp.ToArray());
+            if (!Nodes.ContainsKey(node.Keccak!))
+                Nodes.TryAdd(node.Keccak!, node.FullRlp.ToArray() ?? throw new InvalidOperationException($"Witness node {node.Keccak} has no RLP."));
         }
     }
 

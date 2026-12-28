@@ -30,7 +30,7 @@ public class MonitoringServiceTests
     {
         // The probed port is released before the server binds it, so retry on a fresh port if another process takes it in between.
         int port = 0;
-        IContainer container = null;
+        IContainer? container = null;
         for (int attempt = 0; attempt < 3 && container is null; attempt++)
         {
             port = GetFreePort();
@@ -51,7 +51,7 @@ public class MonitoringServiceTests
             Assert.That(container, Is.Not.Null, "metrics server did not start");
             Assert.That(await ServesMetrics(port), Is.True);
         }
-        await container.DisposeAsync();
+        await container!.DisposeAsync();
 
         using TcpListener reboundListener = new(IPAddress.Loopback, port);
         Assert.DoesNotThrow(() => reboundListener.Start());
@@ -198,7 +198,7 @@ public class MonitoringServiceTests
         private static readonly string[] IsolatedAssemblies =
             [typeof(Prometheus.Metrics).Assembly.GetName().Name!, typeof(MetricsController).Assembly.GetName().Name!];
 
-        protected override Assembly Load(AssemblyName assemblyName) =>
+        protected override Assembly? Load(AssemblyName assemblyName) =>
             Array.IndexOf(IsolatedAssemblies, assemblyName.Name) >= 0
                 ? LoadFromAssemblyPath(Path.Join(AppContext.BaseDirectory, assemblyName.Name + ".dll"))
                 : null;
@@ -220,7 +220,7 @@ public class MonitoringServiceTests
         await container.Resolve<IMonitoringService>().StartAsync();
         using TcpClient client = await gateway.AcceptTcpClientAsync(cancellationToken);
         using StreamReader reader = new(client.GetStream());
-        string line = await reader.ReadLineAsync(cancellationToken);
+        string line = (await reader.ReadLineAsync(cancellationToken))!;
         await client.GetStream().WriteAsync("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray(), cancellationToken);
 
         Assert.That(line, Does.Contain("/nethermind_group/validators "));
@@ -244,7 +244,7 @@ public class MonitoringServiceTests
     [TestCase("user:pass-word@gateway:9091", "fallback")]
     [TestCase("not a url", "fallback")]
     [TestCase(null, "fallback")]
-    public void Group_is_taken_only_from_the_last_path_segment_of_the_pushgateway_url(string url, string expected) =>
+    public void Group_is_taken_only_from_the_last_path_segment_of_the_pushgateway_url(string? url, string expected) =>
         Assert.That(MonitoringService.GetGroup(url, "fallback"), Is.EqualTo(expected));
 
     [TestCase("user", "pass")]

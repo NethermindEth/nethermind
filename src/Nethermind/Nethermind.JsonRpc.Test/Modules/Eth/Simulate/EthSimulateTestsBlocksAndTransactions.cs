@@ -730,7 +730,7 @@ public class EthSimulateTestsBlocksAndTransactions
         {
             BlockStateCalls =
             [
-                new() { BlockOverrides = new BlockOverride { Number = checked(chain.Bridge.HeadBlock.Number + 130) }, Calls = [] },
+                new() { BlockOverrides = new BlockOverride { Number = checked(chain.Bridge.HeadBlock!.Number + 130) }, Calls = [] },
                 new() { BlockOverrides = new BlockOverride { Number = checked(chain.Bridge.HeadBlock.Number + 260) }, Calls = [] }
             ]
         };
@@ -758,7 +758,7 @@ public class EthSimulateTestsBlocksAndTransactions
                 new() { BlockOverrides = new BlockOverride { Time = ulong.MaxValue }, Calls = [] },
                 new()
                 {
-                    BlockOverrides = fillGap ? new BlockOverride { Number = checked(chain.Bridge.HeadBlock.Number + 3) } : null,
+                    BlockOverrides = fillGap ? new BlockOverride { Number = checked(chain.Bridge.HeadBlock!.Number + 3) } : null,
                     Calls = []
                 }
             ]
@@ -2049,6 +2049,22 @@ public class EthSimulateTestsBlocksAndTransactions
         }
     }
 
+    [Test]
+    public async Task eth_simulateV1_reports_total_difficulty_on_a_chain_with_no_merge_configured()
+    {
+        TestSpecProvider specProvider = new(Cancun.Instance);
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(new TestRpcBlockchain()).Build(specProvider);
+        BlockHeader head = chain.BlockFinder.Head!.Header;
+        SimulatePayload<TransactionForRpc> payload = new() { BlockStateCalls = [new() { Calls = [] }] };
+
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result =
+            chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
+
+        Assert.That(result.Result.ResultType, Is.EqualTo(Core.ResultType.Success), result.Result.ToString());
+        SimulateBlockResult<SimulateCallResult> simulated = result.Data.Single();
+        Assert.That(simulated.TotalDifficulty, Is.EqualTo(chain.BlockFinder.GetTotalDifficulty(head) + simulated.Difficulty));
+    }
+
     /// <summary>
     /// On a chain that merges by terminal total difficulty without pinning the terminal block (Mainnet, Sepolia), the
     /// merge block number stays unknown. A block simulated on top of the terminal PoW block is post-merge (EIP-3675), so
@@ -2061,7 +2077,7 @@ public class EthSimulateTestsBlocksAndTransactions
         TestSpecProvider specProvider = new(Cancun.Instance);
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(new TestRpcBlockchain()).Build(specProvider);
         BlockHeader head = chain.BlockFinder.Head!.Header;
-        specProvider.TerminalTotalDifficulty = head.TotalDifficulty;
+        specProvider.TerminalTotalDifficulty = chain.BlockFinder.GetTotalDifficulty(head);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(specProvider.MergeBlockNumber, Is.Null);

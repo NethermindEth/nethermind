@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
@@ -11,6 +10,7 @@ using Nethermind.Blockchain.Find;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Producers;
+using Nethermind.Core.Collections;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -278,9 +278,9 @@ public class ForkchoiceUpdatedHandler(
             return ForkchoiceUpdatedV1Result.Error(safeBlockErrorMsg, MergeErrorCodes.InvalidForkchoiceState);
         }
 
-        if ((newHeadHeader.TotalDifficulty ?? 0) != 0 && (_poSSwitcher.MisconfiguredTerminalTotalDifficulty() || _poSSwitcher.BlockBeforeTerminalTotalDifficulty(newHeadHeader)))
+        if (_blockTree.GetTotalDifficulty(newHeadHeader) is { IsZero: false } newHeadTotalDifficulty && (_poSSwitcher.MisconfiguredTerminalTotalDifficulty() || _poSSwitcher.BlockBeforeTerminalTotalDifficulty(newHeadTotalDifficulty)))
         {
-            if (_logger.IsWarn) _logger.Warn($"Invalid terminal block. Nethermind TTD {_poSSwitcher.TerminalTotalDifficulty}, NewHeadBlock TD: {newHeadHeader.TotalDifficulty}. Request: {requestStr}.");
+            if (_logger.IsWarn) _logger.Warn($"Invalid terminal block. Nethermind TTD {_poSSwitcher.TerminalTotalDifficulty}, NewHeadBlock TD: {newHeadTotalDifficulty}. Request: {requestStr}.");
 
             // https://github.com/ethereum/execution-apis/blob/main/src/engine/specification.md#specification
             // {status: INVALID, latestValidHash: 0x0000000000000000000000000000000000000000000000000000000000000000, validationError: errorMessage | null} if terminal block conditions are not satisfied
@@ -476,15 +476,15 @@ public class ForkchoiceUpdatedHandler(
     private void ReorgBeaconChainDuringSync(BlockHeader newHeadHeader, BlockInfo newHeadBlockInfo)
     {
         if (_logger.IsInfo) _logger.Info("BeaconChain reorged during the sync or cache rebuilt");
-        IReadOnlyList<BlockInfo> beaconMainChainBranch = GetBeaconChainBranch(newHeadHeader, newHeadBlockInfo);
+        using ArrayPoolList<BlockInfo> beaconMainChainBranch = GetBeaconChainBranch(newHeadHeader, newHeadBlockInfo);
         _blockTree.UpdateBeaconMainChain(beaconMainChainBranch, Math.Max(beaconPivot.ProcessDestination?.Number ?? 0, newHeadHeader.Number));
         beaconPivot.ProcessDestination = newHeadHeader;
     }
 
-    private IReadOnlyList<BlockInfo> GetBeaconChainBranch(BlockHeader newHeadHeader, BlockInfo newHeadBlockInfo)
+    private ArrayPoolList<BlockInfo> GetBeaconChainBranch(BlockHeader newHeadHeader, BlockInfo newHeadBlockInfo)
     {
         newHeadBlockInfo.BlockNumber = newHeadHeader.Number;
-        List<BlockInfo> blocksList = [newHeadBlockInfo];
+        ArrayPoolList<BlockInfo> blocksList = new(1) { newHeadBlockInfo };
         BlockHeader? predecessor = newHeadHeader;
 
         while (true)

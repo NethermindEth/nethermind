@@ -160,6 +160,8 @@ internal static class FrameTxPayerResolver
             TxFrame proof = frames[i];
             ReadOnlySpan<byte> key = proof.GetProofKey();
             if ((proof.Target ?? sender) == Eip8141Constants.Secp256k1VerifierAddress
+                && proof.HasClaim
+                && proof.ClaimLength == TxFrame.MinClaimLength
                 && key[..(32 - Address.Size)].IndexOfAnyExcept((byte)0) < 0
                 && key[(32 - Address.Size)..].SequenceEqual(sender.Bytes)
                 && proof.ProvesSigHash)

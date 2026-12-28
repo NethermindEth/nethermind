@@ -34,10 +34,10 @@ public class Eip8141ScenarioTests
 {
     private const ulong BlockTimestamp = 1_000_000;
 
-    private ISpecProvider _specProvider;
-    private ITransactionProcessor _transactionProcessor;
-    private IWorldState _stateProvider;
-    private IDisposable _worldStateCloser;
+    private ISpecProvider _specProvider = null!;
+    private ITransactionProcessor _transactionProcessor = null!;
+    private IWorldState _stateProvider = null!;
+    private IDisposable _worldStateCloser = null!;
     private IReleaseSpec Spec => _specProvider.GenesisSpec;
 
     private static readonly Address Sender = TestItem.AddressA;
@@ -177,7 +177,7 @@ public class Eip8141ScenarioTests
         }
 
         ulong frameGasUsed = FrameGasUsed(receipt);
-        ulong tokens = CalldataTokens(frameData) + CalldataTokens(proof.Data[..TxFrame.ClaimLength].ToArray()) + (ulong)proof.Proof.Length * 4;
+        ulong tokens = CalldataTokens(frameData) + CalldataTokens(proof.Data[..proof.ClaimLength].ToArray()) + (ulong)proof.Proof.Length * 4;
         ulong expected = Math.Max((ulong)Eip8141Constants.IntrinsicGasCost + 3 * 475UL + tokens * 4 + frameGasUsed, FloorGas(tx));
         using (Assert.EnterMultipleScope())
         {

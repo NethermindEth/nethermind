@@ -42,7 +42,7 @@ internal sealed class ChunkedLogIndexStorage : IAsyncDisposable
     public static async Task<ChunkedLogIndexStorage> CreateAsync(int blockCount, int batchSize, Func<int, LogEntry[]> logsAt)
     {
         TempPath dbPath = TempPath.GetTempDirectory();
-        IContainer container = null;
+        IContainer? container = null;
         ChunkedLogIndexStorage index;
         try
         {

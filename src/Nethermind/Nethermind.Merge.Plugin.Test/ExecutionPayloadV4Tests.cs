@@ -46,7 +46,7 @@ public class ExecutionPayloadV4Tests
         ExecutionPayloadV4 payload = new() { BlockAccessList = wire, PreparedAccessList = commitment };
 
         int transactionWorkStarts = 0;
-        bool valid = payload.TryDecodeBlockAccessList(enoughGas ? 2 * Eip7928Constants.ItemCost : Eip7928Constants.ItemCost,
+        bool valid = payload.TryDecodeBlockAccessList(enoughGas ? 2UL : 1UL,
             out ReadOnlyBlockAccessList? decoded, out string? error, out bool overLimit, () => transactionWorkStarts++);
 
         using IDisposable scope = Assert.EnterMultipleScope();
@@ -101,7 +101,7 @@ public class ExecutionPayloadV4Tests
         };
 
         using IDisposable scope = Assert.EnterMultipleScope();
-        Assert.That(payload.TryDecodeBlockAccessList(Eip7928Constants.ItemCost, out _, out string? error, out bool overLimit), Is.False);
+        Assert.That(payload.TryDecodeBlockAccessList(1, out _, out string? error, out bool overLimit), Is.False);
         Assert.That(error, Does.StartWith("Error decoding block access list:"));
         Assert.That(overLimit, Is.False);
     }
@@ -169,7 +169,27 @@ public class ExecutionPayloadV4Tests
 
     [TestCase(5UL, false)]
     [TestCase(6UL, true)]
-    public void TryGetBlock_checks_the_block_access_list_item_limit_before_decoding(ulong itemLimit, bool decoded)
+    public void TryDecodeBlockAccessList_checks_the_item_limit_before_decoding(ulong itemLimit, bool decoded)
+    {
+        ReadOnlyBlockAccessList bal = Build.A.BlockAccessList
+            .WithAccountChanges(
+                Build.An.AccountChanges.WithAddress(TestItem.AddressA).WithStorageReads(0, 1, 2).TestObject,
+                Build.An.AccountChanges.WithAddress(TestItem.AddressB).WithStorageReads(0).TestObject)
+            .TestObject;
+        ExecutionPayloadV4 payload = new() { BlockAccessList = BlockAccessListDecoder.EncodeToBytes(bal) };
+
+        bool valid = payload.TryDecodeBlockAccessList(itemLimit, out _, out string? error, out bool overLimit);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(valid, Is.EqualTo(decoded));
+            Assert.That(overLimit, Is.EqualTo(!decoded));
+            if (!decoded) Assert.That(error, Does.StartWith("BlockAccessListGasLimitExceeded"));
+        }
+    }
+
+    [Test]
+    public void TryGetBlock_allows_the_eip8483_system_items_on_top_of_the_gas_limit_items()
     {
         ReadOnlyBlockAccessList bal = Build.A.BlockAccessList
             .WithAccountChanges(
@@ -181,18 +201,14 @@ public class ExecutionPayloadV4Tests
             BlockAccessList = BlockAccessListDecoder.EncodeToBytes(bal),
             SlotNumber = 0,
             BlockNumber = 1,
-            GasLimit = itemLimit * Eip7928Constants.ItemCost,
+            GasLimit = Eip7928Constants.ItemCost,
             ReceiptsRoot = Keccak.EmptyTreeHash,
             StateRoot = Keccak.EmptyTreeHash,
         };
 
         Result<Block> result = payload.TryGetBlock();
 
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.IsError, Is.EqualTo(!decoded));
-            if (!decoded) Assert.That(result.Error, Does.StartWith("BlockAccessListGasLimitExceeded"));
-        }
+        Assert.That(result.IsError, Is.False, result.Error);
     }
 
     [Test]
@@ -212,7 +228,7 @@ public class ExecutionPayloadV4Tests
             StateRoot = Keccak.EmptyTreeHash,
         };
 
-        bool deferred = payload.TryDeferBlockAccessListDecode(out string? error);
+        bool deferred = payload.TryDeferBlockAccessListDecode(Eip7928Constants.MaxItems(payload.GasLimit, systemItemAllowance: false), out string? error);
         Block block = payload.TryGetBlock().Data!;
 
         using (Assert.EnterMultipleScope())
@@ -236,7 +252,7 @@ public class ExecutionPayloadV4Tests
             GasLimit = 3 * Eip7928Constants.ItemCost,
         };
 
-        bool deferred = payload.TryDeferBlockAccessListDecode(out string? error);
+        bool deferred = payload.TryDeferBlockAccessListDecode(Eip7928Constants.MaxItems(payload.GasLimit, systemItemAllowance: false), out string? error);
 
         using (Assert.EnterMultipleScope())
         {
@@ -246,31 +262,23 @@ public class ExecutionPayloadV4Tests
     }
 
     [Test]
-    public void TryGetBlock_checks_the_item_limit_of_a_cached_block_access_list()
+    public void TryDecodeBlockAccessList_checks_the_item_limit_of_a_cached_block_access_list()
     {
         ReadOnlyBlockAccessList bal = Build.A.BlockAccessList
             .WithAccountChanges(
                 Build.An.AccountChanges.WithAddress(TestItem.AddressA).WithStorageReads(0, 1, 2).TestObject,
                 Build.An.AccountChanges.WithAddress(TestItem.AddressB).WithStorageReads(0).TestObject)
             .TestObject;
-        ExecutionPayloadV4 payload = new()
-        {
-            BlockAccessList = BlockAccessListDecoder.EncodeToBytes(bal),
-            SlotNumber = 0,
-            BlockNumber = 1,
-            GasLimit = 6 * Eip7928Constants.ItemCost,
-            ReceiptsRoot = Keccak.EmptyTreeHash,
-            StateRoot = Keccak.EmptyTreeHash,
-        };
+        ExecutionPayloadV4 payload = new() { BlockAccessList = BlockAccessListDecoder.EncodeToBytes(bal) };
 
-        Result<Block> withinLimit = payload.TryGetBlock();
-        payload.GasLimit = 5 * Eip7928Constants.ItemCost;
-        Result<Block> overLimit = payload.TryGetBlock();
+        bool withinLimit = payload.TryDecodeBlockAccessList(6, out _, out _, out _);
+        bool overLimit = payload.TryDecodeBlockAccessList(5, out _, out string? error, out _);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(withinLimit.IsError, Is.False);
-            Assert.That(overLimit.Error, Does.StartWith("BlockAccessListGasLimitExceeded"));
+            Assert.That(withinLimit, Is.True);
+            Assert.That(overLimit, Is.False);
+            Assert.That(error, Does.StartWith("BlockAccessListGasLimitExceeded"));
         }
     }
 
@@ -309,10 +317,8 @@ public class ExecutionPayloadV4Tests
         Assert.That(block.Header.BlockAccessListHash, Is.EqualTo(block.BlockAccessList!.WireHash));
     }
 
-    // Two devnet fixture lines both call their Amsterdam successor Bogota while meaning different
-    // things by it, so the label a genesis carries has to decide which newPayload version the node
-    // accepts: inclusion lists move it to V6, frame transactions leave it on Amsterdam's V5.
-    [TestCase("bogotaTime", EngineApiVersions.NewPayload.V6)]
+    // Bogota preserves Amsterdam's V5; EIP-7805 remains independently schedulable.
+    [TestCase("bogotaTime", EngineApiVersions.NewPayload.V5)]
     [TestCase("eip8141PrototypeTime", EngineApiVersions.NewPayload.V5)]
     public void ValidateForkOnNewPayload_accepts_the_version_the_genesis_fork_label_selects(string label, int accepted)
     {

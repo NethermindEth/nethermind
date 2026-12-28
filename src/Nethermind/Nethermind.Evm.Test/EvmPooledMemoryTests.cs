@@ -425,6 +425,36 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
     }
 
     [Test]
+    public void Trace_follows_the_same_frames_memory_after_growth()
+    {
+        using EvmFrameMemory frame = new();
+        EvmPooledMemory memory = new(frame);
+
+        try
+        {
+            byte[] first = new byte[EvmPooledMemory.InlineCapacity * 2];
+            first[0] = 0x2a;
+            if (!memory.TrySave(UInt256.Zero, first)) Assert.Fail("Could not initialize frame memory.");
+            TraceMemory trace = memory.GetTrace();
+            byte[] originalBacking = frame.BackingArray!;
+
+            byte[] larger = new byte[originalBacking.Length + EvmPooledMemory.WordSize];
+            larger[0] = 0x12;
+            if (!memory.TrySave(UInt256.Zero, larger)) Assert.Fail("Could not grow frame memory.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(frame.BackingArray, Is.Not.SameAs(originalBacking));
+                Assert.That(trace.Slice(0, 1)[0], Is.EqualTo(EvmPooledMemory.IsSwizzled ? 0x2a : 0x12));
+            }
+        }
+        finally
+        {
+            memory.Dispose();
+        }
+    }
+
+    [Test]
     public void GetTrace_slice_past_size_does_not_leak_dirty_bytes()
     {
         // Must exceed the maximum 4 KiB zero-ahead chunk, otherwise the whole buffer is zeroed anyway.
@@ -1445,7 +1475,7 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
                 {
                     Assert.That(backingMemory.AsSpan(prefixLength, offset - prefixLength).IndexOfAnyExcept((byte)0), Is.EqualTo(-1));
                 }
-                Assert.That(backingMemory[offset + length], Is.EqualTo(0xa7), "logical zeroes after the overwrite should remain unmaterialized");
+                Assert.That(backingMemory![offset + length], Is.EqualTo(0xa7), "logical zeroes after the overwrite should remain unmaterialized");
             }
 
             Assert.That(ReadVisibleMemory(ref memory), Is.EqualTo(expected));
@@ -1864,7 +1894,7 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
             codeInfoRepository,
             LimboLogs.Instance);
 
-        Hash256 stateRoot = null;
+        Hash256? stateRoot = null;
         using IDisposable _ = stateProvider.BeginScope(IWorldState.PreGenesis);
         stateProvider.CreateAccount(to, 123);
         stateProvider.InsertCode(to, input, specProvider.GenesisSpec);
@@ -1932,7 +1962,7 @@ public class MyTracer : ITxTracer, IDisposable
                              || IsTracingFees
                              || IsTracingLogs;
 
-    public string lastmemline;
+    public string lastmemline = null!;
 
     public void MarkAsSuccess(Address recipient, in GasConsumed gasSpent, byte[] output, LogEntry[] logs, Hash256? stateRoot = null)
     {

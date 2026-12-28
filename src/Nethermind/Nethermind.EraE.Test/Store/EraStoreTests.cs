@@ -5,6 +5,7 @@ using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Test.Builders;
 using Nethermind.EraE.Config;
 using EraException = Nethermind.Era1.Exceptions.EraException;
 using EraVerificationException = Nethermind.Era1.Exceptions.EraVerificationException;
@@ -190,15 +191,96 @@ public class EraStoreTests
         string tmpDirectory = ctx.ResolveTempDirPath();
 
         string accPath = Path.Combine(tmpDirectory, EraExporter.AccumulatorFileName);
-        HashSet<ValueHash256> trusted = [];
+        Dictionary<long, ValueHash256> trusted = [];
         foreach (string line in await File.ReadAllLinesAsync(accPath))
-            trusted.Add(EraPathUtils.ExtractHashFromChecksumEntry(line));
+        {
+            (long epoch, ValueHash256 accumulator) = EraPathUtils.ParseChecksumEntry(line);
+            trusted.Add(epoch, accumulator);
+        }
 
         using IEraStore eraStore = ctx.Resolve<IEraStoreFactory>().Create(tmpDirectory, trusted);
 
         Assert.That(
             async () => await eraStore.FindBlockAndReceipts(eraStore.BlockRange.First, ensureValidated: true),
             Throws.Nothing);
+    }
+
+    [Test]
+    public async Task FindBlockAndReceipts_WithRootPinnedForAnotherEpoch_Throws()
+    {
+        await using IContainer ctx = await EraETestModule.CreateExportedEraEnv(32, from: 0, to: 0);
+        string tmpDirectory = ctx.ResolveTempDirPath();
+
+        Dictionary<long, ValueHash256> pinned = [];
+        foreach (string line in await File.ReadAllLinesAsync(Path.Combine(tmpDirectory, EraExporter.AccumulatorFileName)))
+        {
+            (long epoch, ValueHash256 accumulator) = EraPathUtils.ParseChecksumEntry(line);
+            pinned.Add(epoch, accumulator);
+        }
+        Dictionary<long, ValueHash256> swapped = new() { [0] = pinned[1], [1] = pinned[0] };
+
+        using IEraStore eraStore = ctx.Resolve<IEraStoreFactory>().Create(tmpDirectory, swapped);
+
+        Assert.That(
+            async () => await eraStore.FindBlockAndReceipts(eraStore.BlockRange.First, ensureValidated: true),
+            Throws.TypeOf<EraVerificationException>().With.Message.Contains("is not trusted"));
+    }
+
+    [Test]
+    public async Task FindBlockAndReceipts_WithEpochMissingFromPins_Throws()
+    {
+        await using IContainer ctx = await EraETestModule.CreateExportedEraEnv(32, from: 0, to: 0);
+        string tmpDirectory = ctx.ResolveTempDirPath();
+
+        Dictionary<long, ValueHash256> pinned = [];
+        foreach (string line in await File.ReadAllLinesAsync(Path.Combine(tmpDirectory, EraExporter.AccumulatorFileName)))
+        {
+            (long epoch, ValueHash256 accumulator) = EraPathUtils.ParseChecksumEntry(line);
+            pinned.Add(epoch, accumulator);
+        }
+        pinned.Remove(0);
+
+        using IEraStore eraStore = ctx.Resolve<IEraStoreFactory>().Create(tmpDirectory, pinned);
+
+        Assert.That(
+            async () => await eraStore.FindBlockAndReceipts(eraStore.BlockRange.First, ensureValidated: true),
+            Throws.TypeOf<EraVerificationException>().With.Message.Contains("is not trusted"));
+    }
+
+    [Test]
+    public async Task FindBlockAndReceipts_WithFileOfAnotherEpoch_Throws()
+    {
+        await using IContainer ctx = await EraETestModule.CreateExportedEraEnv(32, from: 0, to: 0);
+        string tmpDirectory = ctx.ResolveTempDirPath();
+        string[] files = [.. EraPathUtils.GetAllEraFiles(tmpDirectory, EraETestModule.TestNetwork).Order()];
+        string checksumPath = Path.Combine(tmpDirectory, EraExporter.ChecksumsSHA256FileName);
+        string[] checksums = await File.ReadAllLinesAsync(checksumPath);
+        string firstHash = checksums.Single(l => l.EndsWith(Path.GetFileName(files[0]))).Split(' ')[0];
+        for (int i = 0; i < checksums.Length; i++)
+        {
+            if (checksums[i].EndsWith(Path.GetFileName(files[1]))) checksums[i] = $"{firstHash} {Path.GetFileName(files[1])}";
+        }
+        await File.WriteAllLinesAsync(checksumPath, checksums);
+        File.Copy(files[0], files[1], overwrite: true);
+
+        using IEraStore eraStore = ctx.Resolve<IEraStoreFactory>().Create(tmpDirectory, null);
+
+        Assert.That(
+            async () => await eraStore.FindBlockAndReceipts(16, ensureValidated: true),
+            Throws.TypeOf<EraVerificationException>().With.Message.Contains("Era file of epoch 1 holds blocks 0 to 15, outside the epoch"));
+    }
+
+    [Test]
+    public async Task FindBlockAndReceipts_WithoutAccumulatorInPinnedEpoch_Throws()
+    {
+        await using IContainer ctx = await EraETestModule.CreateExportedPostMergeEraEnv();
+        string tmpDirectory = ctx.ResolveTempDirPath();
+
+        using IEraStore eraStore = ctx.Resolve<IEraStoreFactory>().Create(tmpDirectory, new Dictionary<long, ValueHash256> { [0] = TestItem.KeccakA.ValueHash256 });
+
+        Assert.That(
+            async () => await eraStore.FindBlockAndReceipts(eraStore.BlockRange.First, ensureValidated: true),
+            Throws.TypeOf<EraVerificationException>().With.Message.Contains("is not trusted"));
     }
 
     private static async Task<EraStoreEnv> CreateDefaultEraStoreEnv(int chainLength = 32)

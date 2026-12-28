@@ -15,7 +15,10 @@ namespace Nethermind.Core.Specs
     /// report it off on a chain enabling it — a silent consensus divergence. Derive from
     /// <c>ReleaseSpec</c> (new flags off until set) or <see cref="ReleaseSpecDecorator"/> (new flags
     /// forwarded) to absorb added flags; implementing this interface directly opts into a compile
-    /// error per added flag, which is the only signal that the choice was made deliberately.</remarks>
+    /// error per added flag, which is the only signal that the choice was made deliberately. The
+    /// exceptions are prototype EIPs no network schedules (<see cref="IReleaseSpec.IsEip4758Enabled"/>,
+    /// <see cref="IReleaseSpec.IsEip8483Enabled"/>), which default to off so that specs outside this repository need
+    /// no change for them; <see cref="ReleaseSpecDecorator"/> still forwards them.</remarks>
     public interface IReleaseSpec : IEip1559Spec, IReceiptSpec
     {
         public string Name { get; }
@@ -323,6 +326,15 @@ namespace Nethermind.Core.Specs
         bool IsEip8282Enabled { get; }
 
         /// <summary>
+        /// EIP-8483: post-quantum material registration requests (validator + builder registration predeploys).
+        /// </summary>
+        bool IsEip8483Enabled => false;
+        /// <summary>The EIP-8483 validator registration predeploy; <c>null</c> while EIP-8483 is off.</summary>
+        Address? Eip8483ValidatorContractAddress => null;
+        /// <summary>The EIP-8483 builder registration predeploy; <c>null</c> while EIP-8483 is off.</summary>
+        Address? Eip8483BuilderContractAddress => null;
+
+        /// <summary>
         /// EIP-8141: frame transactions (abstract transaction validation, execution, and gas payment).
         /// </summary>
         bool IsEip8141Enabled { get; }
@@ -343,7 +355,7 @@ namespace Nethermind.Core.Specs
         bool IsEip7906Enabled { get; }
 
         /// <summary>
-        /// EIP-8151: ecRecover returns the recovered address only when its raw code is empty or an EIP-7702 delegation, or when the account vouched for the input in its own transient storage.
+        /// EIP-8151: ecRecover returns the recovered address only when its raw code is empty or an EIP-7702 delegation.
         /// </summary>
         bool IsEip8151Enabled { get; }
 
@@ -577,6 +589,13 @@ namespace Nethermind.Core.Specs
         /// </summary>
         /// <remarks>Requires EIP-7702, whose delegation indicator it extends.</remarks>
         public bool IsEip7851Enabled { get; }
+
+        /// <summary>
+        /// EIP-8565: the <c>VOUCH</c> instruction, which writes the vouch storage ecRecover then reads when the EIP-8151
+        /// account code check rejects the recovered address.
+        /// </summary>
+        /// <remarks>Requires EIP-8151, whose ecRecover rule it extends.</remarks>
+        public bool IsEip8565Enabled => false;
 
         /// <summary>
         /// Precomputed gas cost and refund constants derived from this spec.

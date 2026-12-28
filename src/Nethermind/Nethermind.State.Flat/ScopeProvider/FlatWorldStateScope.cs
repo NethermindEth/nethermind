@@ -229,7 +229,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
     {
         INodeRecordBuffer buffer = _snapshotBundle.NodeRecordBuffer!;
         _bufferPin = buffer.PinHead();
-        _initialTrieRoot = buffer.ResolveRoot(null, _initialStateRoot);
+        _initialTrieRoot = _snapshotBundle.ResolveRoot(null, _initialStateRoot);
         return _stateTrie = new NodeRecordTrie(_snapshotBundle, null, _initialTrieRoot);
     }
 
@@ -712,12 +712,21 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
     public void HintWarmSlot(Address address, in UInt256 index)
     {
         if (!_warmsTries || IsDisposed || _pausePrewarmer) return;
-        if (!_snapshotBundle.ShouldQueuePrewarm(address, index)) return;
+        if (_snapshotBundle.IsPrewarmQueued(address, index)) return;
 
         FlatStorageTree? tree = GetOrCreateHintWarmStorageTree(address);
-        if (tree is null) return;
-        Interlocked.Increment(ref _outstandingWarmups);
-        if (!_warmer.PushSlotJobMpmc(tree, index, _hintSequenceId, isDelete: false)) CompleteWarmup();
+        if (tree is not null)
+        {
+            Interlocked.Increment(ref _outstandingWarmups);
+            // Not marked when the shared queue is full, so the block's own write of the slot can still queue it.
+            if (!_warmer.PushSlotJobMpmc(tree, index, _hintSequenceId, isDelete: false))
+            {
+                CompleteWarmup();
+                return;
+            }
+        }
+
+        _snapshotBundle.MarkPrewarmQueued(address, index);
     }
 
     private FlatStorageTree? GetOrCreateHintWarmStorageTree(Address address) =>

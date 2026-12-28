@@ -32,9 +32,6 @@ public static class UInt64Extensions
     public static byte[] ToBigEndianByteArrayWithoutLeadingZeros(this ulong value)
         => value.ToBigEndianSpanWithoutLeadingZeros(out _).ToArray();
 
-    public static ulong ToULongFromBigEndianByteArrayWithoutLeadingZeros(this byte[]? bytes) =>
-        ToULongFromBigEndianByteArrayWithoutLeadingZeros(bytes.AsSpan());
-
     public static ulong ToULongFromBigEndianByteArrayWithoutLeadingZeros(this ReadOnlySpan<byte> bytes)
     {
         if (bytes.IsEmpty)

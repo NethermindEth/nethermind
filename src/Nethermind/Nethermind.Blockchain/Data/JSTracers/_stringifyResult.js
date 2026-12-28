@@ -15,6 +15,8 @@
     const add = Function.prototype.call.bind(WeakSet.prototype.add);
     const remove = Function.prototype.call.bind(WeakSet.prototype.delete);
     const emptyPropertyList = [];
+    // Text is handed to the sink in chunks so that a capped sink stops rendering early.
+    const chunkLength = 16384;
 
     function prepare(holder, key) {
         let item = holder[key];
@@ -25,7 +27,7 @@
         return item;
     }
 
-    return function (value, maxDepth, markDepth) {
+    return function (value, maxDepth, sink) {
         const frames = create(null);
         const active = new WeakSetConstructor();
         let depth = 0;
@@ -56,7 +58,7 @@
                 }
                 if (item !== null && typeof item === 'object' && (primitiveJson === undefined || primitiveJson === '{}')) {
                     if (depth >= maxDepth || has(active, item)) {
-                        markDepth();
+                        sink(null);
                         throw null;
                     }
                     add(active, item);
@@ -87,7 +89,14 @@
                 remove(active, frame.object);
                 delete frames[--depth];
             }
-            if (!depth) return output;
+            if (!depth) {
+                if (output.length) sink(output);
+                return;
+            }
+            if (output.length >= chunkLength) {
+                sink(output);
+                output = '';
+            }
         }
     };
 })()

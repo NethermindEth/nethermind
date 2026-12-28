@@ -57,6 +57,8 @@ public readonly ref partial struct TransactionSubstate
     public JournalCollection<LogEntry>? Logs => _logs;
     public JournalSet<Address>? DestroyList => _destroyList;
     internal bool ShouldRestoreRipemdTouch { get; init; }
+    internal bool HasAdoptedCode { get; init; }
+    internal byte[]? CreationIndicator { get; init; }
 
     public TransactionSubstate(EvmExceptionType exceptionType, bool isTracerConnected, string? substateError = null)
     {

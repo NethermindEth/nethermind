@@ -42,7 +42,7 @@ namespace Nethermind.Api
         public ulong? ExitOnBlockNumber { get; set; } = null;
         public bool ExitOnInvalidBlock { get; set; } = false;
         public int BackgroundTaskConcurrency { get; set; } = 2;
-        public int BackgroundTaskMaxNumber { get; set; } = 2048;
+        public int BackgroundTaskMaxNumber { get; set; } = 8192;
         public bool InRunnerTest { get; set; } = false;
         public bool EvmWarmupEnabled { get; set; } = true;
         public bool EvmWarmupTracedHandlers { get; set; } = false;
@@ -55,8 +55,10 @@ namespace Nethermind.Api
         public bool UseMemDb
         {
             get => DiagnosticMode == DiagnosticMode.MemDb;
-            // ReSharper disable once ValueParameterNotUsed
-            set => DiagnosticMode = DiagnosticMode.MemDb;
+            set
+            {
+                if (value) DiagnosticMode = DiagnosticMode.MemDb;
+            }
         }
     }
 }

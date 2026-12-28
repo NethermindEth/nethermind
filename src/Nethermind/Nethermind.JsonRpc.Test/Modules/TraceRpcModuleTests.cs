@@ -5,6 +5,7 @@ using System;
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.IO.Pipelines;
 using System.Linq;
 using System.Text;
@@ -4243,6 +4244,39 @@ public class TraceRpcModuleTests
     }
 
     [Test]
+    public async Task Trace_call_distinguishes_bls_input_failure_from_out_of_gas(
+        [Values] bool streaming, [Values] bool includeVmTrace)
+    {
+        using Context context = new();
+        await context.Build(new TestSpecProvider(Prague.Instance));
+        context.Blockchain.Container.Resolve<IJsonRpcConfig>().EnableTracingStreamMode = streaming;
+        string[] types = includeVmTrace ? ["trace", "vmTrace"] : ["trace"];
+        const int minimumGas = 21_000 + 16 + 375; // Intrinsic gas for one nonzero byte plus BLS12_G1ADD.
+
+        await Check("0x" + new string('0', 512), 500_000, null, "0x" + new string('0', 256));
+        await Check("0x01", minimumGas - 1, "Out of gas", "0x");
+        await Check("0x01", minimumGas, "Built-in failed", "0x");
+        await Check("0x01", 500_000, "Built-in failed", "0x");
+
+        async Task Check(string data, int gas, string? error, string output)
+        {
+            object call = new { to = Bls12381G1AddPrecompile.Address, data, gas = $"0x{gas:x}" };
+            string response = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_call", call, types, "latest");
+            JToken parsed = JToken.Parse(response);
+            JToken? frame = parsed["result"]?["trace"]?[0];
+            using IDisposable scope = Assert.EnterMultipleScope();
+            Assert.That(parsed["error"], Is.Null, response);
+            Assert.That(frame, Is.Not.Null, response);
+            Assert.That(frame?["error"]?.Value<string>(), Is.EqualTo(error), response);
+            Assert.That(parsed["result"]?["output"]?.Value<string>(), Is.EqualTo(output), response);
+            if (error is null)
+                Assert.That(frame?["result"]?["output"]?.Value<string>(), Is.EqualTo(output), response);
+            else
+                Assert.That(frame?["result"]?.Type, Is.EqualTo(JTokenType.Null), response);
+        }
+    }
+
+    [Test]
     public async Task VmTrace_top_level_precompile_failure_returns_empty_operations(
         [Values] bool streaming, [Values] bool includeTrace)
     {
@@ -4263,7 +4297,7 @@ public class TraceRpcModuleTests
             Assert.That(parsed["result"]?["output"]?.Value<string>(), Is.EqualTo("0x"), response);
             Assert.That(parsed["result"]?["vmTrace"]?["ops"], Is.Empty, response);
             if (includeTrace)
-                Assert.That(parsed["result"]?["trace"]?[0]?["error"]?.Value<string>(), Is.EqualTo("Out of gas"), response);
+                Assert.That(parsed["result"]?["trace"]?[0]?["error"]?.Value<string>(), Is.EqualTo("Built-in failed"), response);
         }
     }
 
@@ -4626,5 +4660,69 @@ public class TraceRpcModuleTests
             Assert.That(stateChanges!.Balance!.Before, Is.EqualTo(before));
             Assert.That(stateChanges.Balance.After, Is.EqualTo(after));
         }
+    }
+
+    [Test]
+    public async Task Buffered_trace_block_counts_kept_data_of_all_transactions_on_both_paths([Values] bool parallel, [Values(480L, 1000L)] long limit)
+    {
+        Context context = new();
+        await context.Build(configurer: parallel ? static builder => builder.AddSingleton<IParallelBlockTracer>(new TxTracerReplay()) : null);
+        using TestRpcBlockchain blockchain = context.Blockchain;
+        IJsonRpcConfig config = blockchain.Container.Resolve<IJsonRpcConfig>();
+        config.EnableTracingStreamMode = false;
+        config.MaxBufferedTraceLogSize = limit;
+        ulong nonce = blockchain.StateReader.GetNonce(blockchain.BlockTree.Head!.Header, TestItem.AddressB);
+        Transaction[] transactions =
+        [
+            .. Enumerable.Range(0, 2).Select(i => Build.A.Transaction
+                .WithTo(Address.Zero)
+                .WithData(new byte[60])
+                .WithGasLimit(100_000)
+                .WithNonce(nonce + (ulong)i)
+                .SignedAndResolved(blockchain.EthereumEcdsa, TestItem.PrivateKeyB).TestObject)
+        ];
+        await blockchain.AddBlockMayMissTx(transactions);
+
+        string response = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_block", "latest");
+
+        using JsonDocument document = JsonDocument.Parse(response);
+        bool exceeded = document.RootElement.TryGetProperty("error", out JsonElement error);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(exceeded, Is.EqualTo(limit < 2 * (ParityLikeTxTracer.RetainedActionBytes + 60)), response);
+            if (exceeded) Assert.That(error.GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.ClientLimitExceededError));
+        }
+    }
+
+    /// <summary>
+    /// Traces each transaction of a block with its own tracer, the one the module builds for it, as the parallel tracer's
+    /// workers do, and reports the call with the transaction's data.
+    /// </summary>
+    private sealed class TxTracerReplay : IParallelBlockTracer
+    {
+        public bool TryTrace<TTrace>(Block block, BlockHeader parent, Func<IWorldState, Hash256, IBlockTracer<TTrace>> forTransaction,
+            Func<IWorldState, IBlockTracer<TTrace>>? afterTransactions, CancellationToken token, [NotNullWhen(true)] out IReadOnlyList<TTrace>? traces)
+        {
+            TTrace[][] perTransaction = new TTrace[block.Transactions.Length][];
+            for (int i = 0; i < block.Transactions.Length; i++)
+            {
+                Transaction tx = block.Transactions[i];
+                IBlockTracer<TTrace> tracer = forTransaction(null!, tx.Hash!);
+                tracer.StartNewBlockTrace(block);
+                ITxTracer txTracer = tracer.StartNewTxTrace(tx);
+                txTracer.ReportAction(tx.GasLimit, tx.Value, tx.SenderAddress!, tx.To!, tx.Data, ExecutionType.TRANSACTION);
+                txTracer.ReportActionEnd(0, ReadOnlyMemory<byte>.Empty);
+                txTracer.MarkAsSuccess(tx.To!, default, [], []);
+                tracer.EndTxTrace();
+                tracer.EndBlockTrace();
+                perTransaction[i] = [.. tracer.BuildResult()];
+            }
+
+            traces = [.. perTransaction.SelectMany(static t => t)];
+            return true;
+        }
+
+        public bool TryStream<TTrace>(Block block, BlockHeader parent, Func<IWorldState, Hash256, IBlockTracer<TTrace>> forTransaction,
+            Func<IWorldState, IBlockTracer<TTrace>>? afterTransactions, IParallelTraceStream<TTrace> stream, CancellationToken token) => false;
     }
 }

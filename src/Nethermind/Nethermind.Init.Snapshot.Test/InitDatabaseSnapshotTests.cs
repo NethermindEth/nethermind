@@ -10,6 +10,9 @@ using System.Text;
 using Nethermind.Api;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.IO;
+using Nethermind.Db;
+using Nethermind.Db.Rocks;
+using Nethermind.Db.Rocks.Config;
 using Nethermind.Logging;
 using NSubstitute;
 using NUnit.Framework;
@@ -745,6 +748,35 @@ public class InitDatabaseSnapshotTests
             Assert.That(next.Message, Does.Contain("empty the directory by hand"), "the next start must stop too");
             Assert.That(ContentOf(_dbPath), Is.EqualTo(content), "the next start must delete nothing");
             Assert.That(server.RequestCount, Is.EqualTo(requests), "the next start must not stream again");
+        }
+    }
+
+    [Test]
+    public async Task Execute_StreamedSnapshotFailsItsChecksum_ARestartWithSnapshotDisabledOpensNoDatabase()
+    {
+        using FlakySnapshotServer server = new();
+        server.Content = TestArchive.BuildTarZst(TestArchive.BuildFiles());
+        _snapshotConfig.SnapshotFileName = "snapshot.tar.zst";
+        _snapshotConfig.DownloadUrl = server.Url;
+        _snapshotConfig.Streaming = true;
+        _snapshotConfig.Checksum = Convert.ToHexString(SHA256.HashData([9, 9, 9]));
+        await Assert.ThrowsAsync<IOException>(() => new InitDatabaseSnapshot(_api, DrivesWithFreeSpace(long.MaxValue)).Execute(CancellationToken.None));
+        Dictionary<string, byte[]> content = ContentOf(_dbPath);
+
+        // The restart: the snapshot step is not registered, so only the database factory stands before the extracted files.
+        _snapshotConfig.Enabled = false;
+        DbConfig dbConfig = new();
+        RocksDbFactory factory = new(
+            new RocksDbConfigFactory(dbConfig, new PruningConfig(), new TestHardwareInfo(), LimboLogs.Instance, validateConfig: false),
+            dbConfig, new InitConfig { BaseDbPath = _dbPath }, new HyperClockCacheWrapper(), new RealFileSystem(), LimboLogs.Instance);
+        IOException exception = Assert.Throws<IOException>(() => factory.CreateDb(new DbSettings(DbNames.State, DbNames.State)))!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(new SnapshotPlugin(_snapshotConfig).Enabled, Is.False, "precondition: the snapshot plugin must not load");
+            Assert.That(exception.Message, Does.Contain(".nethermind-snapshot-extracting").And.Contain("empty the directory by hand"),
+                "the database must not open the files of an extraction that did not pass its checksum");
+            Assert.That(ContentOf(_dbPath), Is.EqualTo(content), "the refused start must change nothing in the directory");
         }
     }
 

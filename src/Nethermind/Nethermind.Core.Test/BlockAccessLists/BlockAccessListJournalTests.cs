@@ -227,7 +227,9 @@ public class BlockAccessListJournalTests
         Eip7002Constants.WithdrawalRequestPredeployAddress,
         Eip7251Constants.ConsolidationRequestPredeployAddress,
         Eip8282Constants.BuilderDepositRequestPredeployAddress,
-        Eip8282Constants.BuilderExitRequestPredeployAddress
+        Eip8282Constants.BuilderExitRequestPredeployAddress,
+        Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress,
+        Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress
     ];
 
     [Test]

@@ -129,9 +129,9 @@ public class XdcBlockHeader(
     public override BlockHeader CloneForProcessing()
     {
         XdcBlockHeader header = new(
-            ParentHash,
-            UnclesHash,
-            Beneficiary,
+            ParentHash!,
+            UnclesHash!,
+            Beneficiary!,
             Difficulty,
             Number,
             GasLimit,
@@ -152,7 +152,6 @@ public class XdcBlockHeader(
         header.MixHash = MixHash;
         header.Nonce = Nonce;
         header.TxRoot = TxRoot;
-        header.TotalDifficulty = TotalDifficulty;
         header.ReceiptsRoot = ReceiptsRoot;
         header.BaseFeePerGas = BaseFeePerGas;
         header.WithdrawalsRoot = WithdrawalsRoot;
@@ -171,9 +170,9 @@ public class XdcBlockHeader(
     public static XdcBlockHeader FromBlockHeader(BlockHeader src)
     {
         XdcBlockHeader x = new(
-            src.ParentHash,
-            src.UnclesHash,
-            src.Beneficiary,
+            src.ParentHash!,
+            src.UnclesHash!,
+            src.Beneficiary!,
             src.Difficulty,
             src.Number,
             src.GasLimit,
@@ -185,7 +184,6 @@ public class XdcBlockHeader(
             MixHash = src.MixHash,
             Nonce = src.Nonce,
             TxRoot = src.TxRoot,
-            TotalDifficulty = src.TotalDifficulty,
             ReceiptsRoot = src.ReceiptsRoot,
             BaseFeePerGas = src.BaseFeePerGas,
             WithdrawalsRoot = src.WithdrawalsRoot,

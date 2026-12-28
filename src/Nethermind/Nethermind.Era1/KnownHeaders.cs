@@ -16,10 +16,11 @@ public static class KnownHeaders
     /// <summary>
     /// Verifies that <paramref name="block"/> is a header the node expects at its height.
     /// </summary>
+    /// <remarks>The total difficulty of an archive is not compared: the block hash does not cover it, and published archives store wrong values.</remarks>
     public static void EnsureMatch(IBlockTree blockTree, Block block)
     {
         if (!Match(blockTree, block))
-            throw new EraVerificationException($"Block {block.Number} hash {block.Hash} or total difficulty in archive does not match the header already known at that height.");
+            throw new EraVerificationException($"Block {block.Number} hash {block.Hash} in archive does not match the header already known at that height.");
     }
 
     /// <summary>
@@ -178,7 +179,7 @@ public static class KnownHeaders
             return true;
 
         if (level.MainChainBlock is { } main)
-            return main.BlockHash == block.Hash && TotalDifficultyMatches(main, block);
+            return main.BlockHash == block.Hash;
 
         bool hasBeaconMain = false;
         foreach (BlockInfo info in level.BlockInfos)
@@ -193,14 +194,11 @@ public static class KnownHeaders
         foreach (BlockInfo info in level.BlockInfos)
         {
             if ((!hasBeaconMain || info.IsBeaconMainChain) && info.BlockHash == block.Hash)
-                return TotalDifficultyMatches(info, block);
+                return true;
         }
 
         return false;
     }
-
-    private static bool TotalDifficultyMatches(BlockInfo known, Block block) =>
-        known.TotalDifficulty.IsZero || block.TotalDifficulty is null || block.TotalDifficulty == known.TotalDifficulty;
 
     private static BlockInfo[] Expected(ChainLevelInfo level)
     {

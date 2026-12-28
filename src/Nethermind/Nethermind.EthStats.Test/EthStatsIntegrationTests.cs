@@ -107,8 +107,8 @@ public class EthStatsIntegrationTests
     private static EthStatsIntegration CreateIntegration(
         IMessageSender sender,
         IBlockTree blockTree,
-        IEthStatsClient ethStatsClient = null,
-        ILogManager logManager = null)
+        IEthStatsClient? ethStatsClient = null,
+        ILogManager? logManager = null)
         => new(
             "test-node",
             "test-client",

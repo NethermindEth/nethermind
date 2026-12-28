@@ -109,6 +109,16 @@ public class RemoteEraStoreDecoratorTests
         Assert.That(File.Exists(expectedFilePath), Is.False);
     }
 
+    [Test]
+    public async Task Unlisted_epoch_is_rejected_before_download()
+    {
+        await using IContainer ctx = await EraETestModule.CreateExportedEraEnv(chainLength: 32, from: 0, to: 0);
+        (ulong epoch, string filename) = await StageRemoteEpochAsync(ctx);
+        using RemoteEraStoreDecorator store = CreateDecorator(null, 16, ctx.Resolve<ISpecProvider>(), Always.Valid, new Dictionary<long, ValueHash256>());
+        Assert.That(async () => await store.FindBlockAndReceipts(epoch * 16), Throws.TypeOf<EraVerificationException>());
+        await _client.DidNotReceive().DownloadFileAsync(filename, Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
     [TestCase(true, true, TestName = "FindBlockAndReceipts_WhenEnsureValidatedAndContentValid_ValidatesAndReturnsBlock")]
     [TestCase(false, true, TestName = "FindBlockAndReceipts_WhenEnsureValidatedAndContentInvalid_ThrowsAndDoesNotCache")]
     [TestCase(true, false, TestName = "FindBlockAndReceipts_WhenEnsureValidatedAndAccumulatorUntrusted_ThrowsAndDoesNotCache")]
@@ -118,9 +128,9 @@ public class RemoteEraStoreDecoratorTests
         (ulong epoch, string filename) = await StageRemoteEpochAsync(ctx);
 
         IBlockValidator blockValidator = contentValid ? Always.Valid : Always.Invalid;
-        ISet<ValueHash256>? trustedAccumulators = accumulatorTrusted
+        Dictionary<long, ValueHash256>? trustedAccumulators = accumulatorTrusted
             ? null
-            : new HashSet<ValueHash256> { new("0x1111111111111111111111111111111111111111111111111111111111111111") };
+            : new Dictionary<long, ValueHash256> { [(long)epoch] = new("0x1111111111111111111111111111111111111111111111111111111111111111") };
         using RemoteEraStoreDecorator sut = CreateDecorator(
             localStore: null, maxEraSize: 16, ctx.Resolve<ISpecProvider>(), blockValidator, trustedAccumulators);
 
@@ -140,6 +150,18 @@ public class RemoteEraStoreDecoratorTests
             Assert.That(async () => await sut.FindBlockAndReceipts(blockNumber), Throws.TypeOf<EraVerificationException>());
             Assert.That(File.Exists(Path.Join(_downloadDir.Path, filename)), Is.False);
         }
+    }
+
+    [Test]
+    public async Task FindBlockAndReceipts_WhenFileHoldsAnotherEpoch_Throws()
+    {
+        await using IContainer ctx = await EraETestModule.CreateExportedEraEnv(chainLength: 32, from: 0, to: 0);
+        (ulong epoch, string filename) = await StageRemoteEpochAsync(ctx, servedAs: 1);
+        using RemoteEraStoreDecorator sut = CreateDecorator(localStore: null, maxEraSize: 16, ctx.Resolve<ISpecProvider>());
+
+        Assert.That(epoch, Is.Zero);
+        Assert.That(async () => await sut.FindBlockAndReceipts(16), Throws.TypeOf<EraVerificationException>().With.Message.Contains("are not in epoch 1"));
+        Assert.That(File.Exists(Path.Join(_downloadDir.Path, filename)), Is.False);
     }
 
     [Test]
@@ -163,20 +185,21 @@ public class RemoteEraStoreDecoratorTests
 
     private RemoteEraStoreDecorator CreateDecorator(
         IEraStore? localStore, ulong maxEraSize, ISpecProvider? specProvider = null,
-        IBlockValidator? blockValidator = null, ISet<ValueHash256>? trustedAccumulators = null) =>
+        IBlockValidator? blockValidator = null, IReadOnlyDictionary<long, ValueHash256>? trustedAccumulators = null) =>
         new(localStore, _client, _downloadDir.Path, maxEraSize,
             specProvider ?? Substitute.For<ISpecProvider>(), blockValidator ?? Always.Valid, trustedAccumulators);
 
-    private async Task<(ulong Epoch, string Filename)> StageRemoteEpochAsync(IContainer ctx)
+    /// <param name="servedAs">The epoch the manifest lists the file under, or <c>null</c> for its own epoch.</param>
+    private async Task<(ulong Epoch, string Filename)> StageRemoteEpochAsync(IContainer ctx, uint? servedAs = null)
     {
         string exportDir = ctx.ResolveTempDirPath();
-        string eraFile = EraPathUtils.GetAllEraFiles(exportDir, EraETestModule.TestNetwork).First();
+        string eraFile = EraPathUtils.GetAllEraFiles(exportDir, EraETestModule.TestNetwork).Order().First();
         string filename = Path.GetFileName(eraFile);
         ulong epoch = ParseEpoch(filename);
         byte[] sha256 = SHA256.HashData(await File.ReadAllBytesAsync(eraFile));
 
         _client.FetchManifestAsync(Arg.Any<CancellationToken>())
-            .Returns(new Dictionary<uint, RemoteEraEntry> { [(uint)epoch] = new(filename, sha256) });
+            .Returns(new Dictionary<uint, RemoteEraEntry> { [servedAs ?? (uint)epoch] = new(filename, sha256) });
         _client.DownloadFileAsync(filename, Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(callInfo => CopyFile(eraFile, callInfo.ArgAt<string>(1)));
 

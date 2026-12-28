@@ -51,6 +51,7 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V63.Messages;
 using Nethermind.Network.Rlpx;
 using Nethermind.Serialization.Json;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Specs;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.State;
 using Nethermind.State.Flat.History;
@@ -68,9 +69,10 @@ namespace Nethermind.Synchronization.Test;
 /// </summary>
 /// <param name="dbMode"></param>
 /// <param name="isPostMerge"></param>
+/// <param name="beforeAmsterdam">Post-merge blocks are stamped before Mainnet's Amsterdam fork, so the chain syncs under the rules Mainnet runs before it.</param>
 [NonParallelizable]
 [TestFixtureSource(nameof(CreateTestCases))]
-public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
+public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge, bool beforeAmsterdam)
 {
     public enum DbMode
     {
@@ -82,14 +84,15 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
 
     public static IEnumerable<TestFixtureParameters> CreateTestCases()
     {
-        yield return new TestFixtureParameters(DbMode.Default, false);
-        yield return new TestFixtureParameters(DbMode.Default, true);
-        yield return new TestFixtureParameters(DbMode.Hash, false);
-        yield return new TestFixtureParameters(DbMode.Hash, true);
-        yield return new TestFixtureParameters(DbMode.NoPruning, false);
-        yield return new TestFixtureParameters(DbMode.NoPruning, true);
-        yield return new TestFixtureParameters(DbMode.Flat, false);
-        yield return new TestFixtureParameters(DbMode.Flat, true);
+        yield return new TestFixtureParameters(DbMode.Default, false, false);
+        yield return new TestFixtureParameters(DbMode.Default, true, false);
+        yield return new TestFixtureParameters(DbMode.Hash, false, false);
+        yield return new TestFixtureParameters(DbMode.Hash, true, false);
+        yield return new TestFixtureParameters(DbMode.NoPruning, false, false);
+        // Keeps a post-merge sync on the fork Mainnet runs until Amsterdam; the other post-merge fixtures run Amsterdam.
+        yield return new TestFixtureParameters(DbMode.NoPruning, true, true);
+        yield return new TestFixtureParameters(DbMode.Flat, false, false);
+        yield return new TestFixtureParameters(DbMode.Flat, true, false);
     }
 
     private static readonly TimeSpan SetupTimeout = TimeSpan.FromSeconds(60);
@@ -126,6 +129,7 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
     private const int BalSyncVerificationProgressInterval = 3_000;
     private static readonly DateTime PostMergeStartTime = new(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc);
     private static readonly ulong PostMergeStartTimestamp = (ulong)PostMergeStartTime.Subtract(DateTime.UnixEpoch).TotalSeconds;
+    private static readonly DateTime PreAmsterdamStartTime = new(2026, 6, 1, 0, 0, 0, DateTimeKind.Utc);
 
     private static int _nextPortNumber = 30_000;
     private IContainer _server = null!;
@@ -281,6 +285,18 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
             Nonce = Eip7251TestConstants.Nonce
         };
 
+        allocations[Eip8282Constants.BuilderDepositRequestPredeployAddress] = new ChainSpecAllocation
+        {
+            Code = Eip8282TestConstants.BuilderDeposit.Code,
+            Nonce = Eip8282TestConstants.BuilderDeposit.Nonce
+        };
+
+        allocations[Eip8282Constants.BuilderExitRequestPredeployAddress] = new ChainSpecAllocation
+        {
+            Code = Eip8282TestConstants.BuilderExit.Code,
+            Nonce = Eip8282TestConstants.BuilderExit.Nonce
+        };
+
         // Without this the chainspec's block transitions sit at mainnet heights while this chain is ~1000 blocks
         // long with post-merge timestamps, so none of them would activate. See the helper's remarks.
         ActivateAllBlockTransitionsFromGenesis(spec);
@@ -327,7 +343,7 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
 
         ContainerBuilder builder = new ContainerBuilder()
             .AddModule(new PseudoNethermindModule(spec, configProvider, LimboLogs.Instance))
-            .AddModule(new TestEnvironmentModule(nodeKey, $"{nameof(E2ESyncTests)} {dbMode} {isPostMerge}"))
+            .AddModule(new TestEnvironmentModule(nodeKey, $"{nameof(E2ESyncTests)} {dbMode} {isPostMerge} {beforeAmsterdam}"))
             .AddSingleton<IDisconnectsAnalyzer, ImmediateDisconnectFailure>()
             .AddSingleton<SyncTestContext>()
             .AddSingleton<ITestEnv, PreMergeTestEnv>()
@@ -338,7 +354,7 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
         if (isPostMerge)
         {
             // Activate configured mainnet future EIP
-            ManualTimestamper timestamper = new(PostMergeStartTime);
+            ManualTimestamper timestamper = new(beforeAmsterdam ? PreAmsterdamStartTime : PostMergeStartTime);
             builder
                 .AddModule(new TestMergeModule())
                 .AddSingleton<ManualTimestamper>(timestamper) // Used by test code
@@ -580,8 +596,9 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
                 throw new InvalidOperationException("Injected processing failure");
             };
 
-            await Assert.ThrowsAsync<BlockchainException>(() => newPayload.HandleAsync(CreatePayload(dropped)));
-            Assert.That((await newPayload.HandleAsync(CreatePayload(head))).Data.Status, Is.EqualTo(PayloadStatus.Syncing));
+            IBlockAccessListStore serverBals = server.Resolve<IBlockAccessListStore>();
+            await Assert.ThrowsAsync<BlockchainException>(() => newPayload.HandleAsync(CreatePayload(dropped, serverBals)));
+            Assert.That((await newPayload.HandleAsync(CreatePayload(head, serverBals))).Data.Status, Is.EqualTo(PayloadStatus.Syncing));
 
             ForkchoiceStateV1 forkchoiceState = new(head.Hash!, processedHash, processedHash);
             Assert.That((await forkchoiceUpdated.Handle(forkchoiceState, null, 3)).Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Syncing));
@@ -599,9 +616,15 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
         });
     }
 
-    private static ExecutionPayload CreatePayload(Block block)
+    private static ExecutionPayload CreatePayload(Block block, IBlockAccessListStore bals)
     {
         ExecutionPayloadV4 payload = ExecutionPayloadV4.Create(block);
+        // Blocks read back from the tree carry no access list; it lives in its own store.
+        if (payload.BlockAccessList is null && block.BlockAccessListHash is not null)
+        {
+            using MemoryManager<byte>? rlp = bals.GetRlp(block.Number, block.Hash!);
+            payload.BlockAccessList = rlp!.Memory.ToArray();
+        }
         payload.ExecutionRequests = block.RequestsHash is null ? null : block.ExecutionRequests ?? [];
         return payload;
     }
@@ -644,7 +667,7 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
         BlockHeader pivot = serverBlockTree.FindHeader(serverHeadNumber - headPivotDistance)!;
         syncConfig.PivotHash = pivot.Hash!.ToString();
         syncConfig.PivotNumber = pivot.Number;
-        syncConfig.PivotTotalDifficulty = pivot.TotalDifficulty!.Value.ToString();
+        syncConfig.PivotTotalDifficulty = serverBlockTree.GetTotalDifficulty(pivot)!.Value.ToString();
     }
 
     [Test]
@@ -1087,6 +1110,7 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
                 Assert.That(acceptTxResult, Is.EqualTo(AcceptTxResult.Accepted));
             }
             timestamper.Add(TimeSpan.FromSeconds(1));
+            ulong timestamp = (ulong)timestamper.UtcNow.Subtract(DateTime.UnixEpoch).TotalSeconds;
 
             string? payloadId = payloadPreparationService.StartPreparingPayload(blockTree.Head?.Header!, new PayloadAttributes()
             {
@@ -1094,7 +1118,9 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
                 SuggestedFeeRecipient = TestItem.AddressA,
                 Withdrawals = [],
                 ParentBeaconBlockRoot = Hash256.Zero,
-                Timestamp = (ulong)timestamper.UtcNow.Subtract(new DateTime(1970, 1, 1)).TotalSeconds
+                // Amsterdam requires the EIP-7843 slot number, and earlier forks refuse one.
+                SlotNumber = timestamp >= MainnetSpecProvider.AmsterdamBlockTimestamp ? blockTree.Head!.Number + 1 : null,
+                Timestamp = timestamp
             });
             Assert.That(payloadId, Is.Not.Null.And.Not.Empty);
 
@@ -1160,6 +1186,8 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
         private const bool CheckBlocksAndReceiptsContent = false;
         private const bool VerifyTrieOnFinished = false;
         private const int DeployEveryNBlocks = 10;
+        private const ulong DeployGasLimit = 10_000_000;
+        private const ulong EdgeCaseGasLimit = 1_000_000;
         private const ulong DefaultFinalizedDistanceFromHead = 250;
 
         private readonly BlockDecoder _blockDecoder = new();
@@ -1237,10 +1265,11 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
             if (blockNumber % DeployEveryNBlocks == 0 || _deployedContracts.Count == 0)
             {
                 // Deploy new contract
+                // Amsterdam (EIP-8037) charges state gas for the new account, slot and code, well above 200k.
                 tx = Build.A.Transaction
                     .WithCode(InitCode)
                     .WithNonce(currentNonce++)
-                    .WithGasLimit(gasLimit)
+                    .WithGasLimit(DeployGasLimit)
                     .WithGasPrice(10.GWei)
                     .SignedAndResolved(ecdsa, nodeKey, spec.IsEip155Enabled).TestObject;
 
@@ -1291,19 +1320,23 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
                 builder.WithNonce(nonce++).WithChainId(specProvider.ChainId).SignedAndResolved(ecdsa, nodeKey, spec.IsEip155Enabled).TestObject;
             TransactionBuilder<Transaction> Legacy(ulong gasLimit) => Build.A.Transaction.WithGasLimit(gasLimit).WithGasPrice(10.GWei);
 
+            // EIP-8037 state gas makes account creation and new storage cost hundreds of thousands of gas, so every
+            // operation meant to succeed gets EdgeCaseGasLimit; only the 21_100 call is meant to run out of gas.
             List<Transaction> txs =
             [
-                Sign(Legacy(21_000).WithTo(freshAddress("funded")).WithValue(1)),
+                Sign(Legacy(EdgeCaseGasLimit).WithTo(freshAddress("funded")).WithValue(1)),
                 Sign(Legacy(21_000).WithTo(freshAddress("touched")).WithValue(0)),
-                Sign(Legacy(100_000).WithCode(SelfDestructInitCode).WithValue(1)),
-                Sign(Legacy(200_000).WithCode(ClearerInitCode)),
+                Sign(Legacy(EdgeCaseGasLimit).WithCode(SelfDestructInitCode).WithValue(1)),
+                Sign(Legacy(EdgeCaseGasLimit).WithCode(ClearerInitCode)),
             ];
             _clearers.Add(ContractAddress.From(nodeKey.Address, nonce - 1));
 
+            int outOfGasIndex = -1;
             if (_clearers.Count > 1)
             {
                 Address previousClearer = _clearers[^2];
-                txs.Add(Sign(Legacy(100_000).WithTo(previousClearer)));
+                txs.Add(Sign(Legacy(EdgeCaseGasLimit).WithTo(previousClearer)));
+                outOfGasIndex = txs.Count;
                 txs.Add(Sign(Legacy(21_100).WithTo(previousClearer)));
 
                 PrivateKey authority = new(Keccak.Compute($"authority-{blockNumber}").Bytes.ToArray());
@@ -1311,12 +1344,17 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
                 if (_delegatedAuthority is not null) authorizations.Add(ecdsa.Sign(_delegatedAuthority, specProvider.ChainId, Address.Zero, 1));
                 _delegatedAuthority = authority;
                 txs.Add(Sign(Build.A.Transaction.WithType(TxType.SetCode).WithTo(freshAddress("setcode"))
-                    .WithGasLimit(200_000).WithMaxFeePerGas(10.GWei).WithMaxPriorityFeePerGas(1.GWei)
+                    .WithGasLimit(EdgeCaseGasLimit).WithMaxFeePerGas(10.GWei).WithMaxPriorityFeePerGas(1.GWei)
                     .WithAuthorizationCode([.. authorizations])));
             }
 
             _nonces[nodeKey.Address] = nonce;
             await testEnv.BuildBlockWithTxs([.. txs], cancellation);
+
+            // Client and server would also agree on a block whose operations failed, so their outcome is checked here.
+            TxReceipt[] receipts = receiptStorage.Get(blockTree.Head!);
+            Assert.That(receipts.Select(static r => r.StatusCode),
+                Is.EqualTo(txs.Select((_, i) => i == outOfGasIndex ? StatusCode.Failure : StatusCode.Success)), $"receipt status codes of block {blockTree.Head!.Number}");
         }
 
         private async Task VerifyHeadWith(IContainer server, CancellationToken cancellationToken)
@@ -1384,7 +1422,7 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
         private byte[] EncodeReceipts(TxReceipt[] receipts)
         {
             TxReceipt[][] wrappedReceipts = [receipts];
-            using ReceiptsMessage asReceiptsMessage = new(wrappedReceipts.ToPooledList());
+            using ReceiptsMessage asReceiptsMessage = new(wrappedReceipts.ToPooledList<TxReceipt[]?>());
 
             byte[] encoded = new byte[_receiptsMessageSerializer.GetLength(asReceiptsMessage)];
             _receiptsMessageSerializer.Serialize(encoded, asReceiptsMessage);

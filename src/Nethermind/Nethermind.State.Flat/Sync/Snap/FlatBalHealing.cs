@@ -75,7 +75,11 @@ public class FlatBalHealing(
         return ApplyBals(baseRoot, to, toApply.AsSpan(), token);
     }
 
-    public void FinalizeSync(BlockHeader pivot) => store.FinalizeSync(pivot);
+    public void FinalizeSync(BlockHeader pivot)
+    {
+        codeDb.SyncWal();
+        store.FinalizeSync(pivot);
+    }
 
     /// <inheritdoc/>
     public async Task<bool> TryRecoverMissingCode(CancellationToken token)

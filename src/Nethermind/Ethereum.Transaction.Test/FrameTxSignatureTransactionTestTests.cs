@@ -58,7 +58,7 @@ public class FrameTxSignatureTransactionTestTests : TransactionTestBase
         Nethermind.Core.Transaction truncated = SignedFrameTx();
         TxFrame proof = truncated.Frames![0];
         truncated.Frames[0] = new TxFrame(proof.Mode, proof.Flags, proof.Target, proof.ExecutionGasLimit, proof.StateGasLimit, proof.Value,
-            proof.Data[..(TxFrame.ClaimLength - 1)].ToArray());
+            proof.Data[..(TxFrame.MinClaimLength - 1)].ToArray());
         yield return new TestCaseData(truncated).SetName("Data shorter than a claim");
     }
 
@@ -72,7 +72,7 @@ public class FrameTxSignatureTransactionTestTests : TransactionTestBase
 
     /// <summary>A default-code frame transaction that <c>TxValidator</c> accepts, its secp256k1 proof frame claiming
     /// <paramref name="signer"/> (the signing key's address by default) over the canonical sig hash.</summary>
-    private static Nethermind.Core.Transaction SignedFrameTx(Address signer = null, ulong proofGasLimit = FrameTxTestFrames.Secp256k1ProofGas)
+    private static Nethermind.Core.Transaction SignedFrameTx(Address? signer = null, ulong proofGasLimit = FrameTxTestFrames.Secp256k1ProofGas)
     {
         Address sender = TestItem.PrivateKeyB.Address;
         Nethermind.Core.Transaction tx = FrameTxTestFrames.FrameTx(sender,
@@ -91,14 +91,14 @@ public class FrameTxSignatureTransactionTestTests : TransactionTestBase
         Nethermind.Core.Transaction tx = SignedFrameTx();
         TxFrame proof = tx.Frames![0];
         byte[] data = proof.Data.ToArray();
-        Span<byte> sBytes = data.AsSpan(TxFrame.ClaimLength + 33, 32);
+        Span<byte> sBytes = data.AsSpan(TxFrame.MinClaimLength + 33, 32);
         UInt256 s = new(sBytes, isBigEndian: true);
         (SecP256k1Curve.N - s).ToBigEndian(sBytes);
         tx.Frames[0] = new TxFrame(proof.Mode, proof.Flags, proof.Target, proof.ExecutionGasLimit, proof.StateGasLimit, proof.Value, data);
         return tx;
     }
 
-    private static TransactionTest TestFor(Nethermind.Core.Transaction tx, string expectedException) =>
+    private static TransactionTest TestFor(Nethermind.Core.Transaction tx, string? expectedException) =>
         new()
         {
             Name = TestContext.CurrentContext.Test.Name,

@@ -19,9 +19,9 @@ namespace Nethermind.Merge.Plugin.Data;
 /// </remarks>
 public sealed class PayloadTransactionCountGuard(IBlockTree? blockTree, IPoSSwitcher poSSwitcher)
 {
-    /// <summary>Gas used by the cheapest transaction on any fork: the base cost halved by the pre-EIP-3529 refund cap.</summary>
+    /// <summary>Gas used by the cheapest transaction on any fork: the base cost halved by the pre-EIP-3529 refund cap, or the EIP-8141 frame transaction intrinsic cost if lower.</summary>
     /// <remarks>EIP-2780's lower base cost still sits above it.</remarks>
-    internal const ulong MinTransactionGas = GasCostOf.Transaction / 2;
+    internal static readonly ulong MinTransactionGas = Math.Min(GasCostOf.Transaction / 2, (ulong)Eip8141Constants.IntrinsicGasCost);
 
     /// <summary>A guard that permits any count for chains without a parent-relative gas limit bound.</summary>
     public static readonly PayloadTransactionCountGuard Disabled = new(null, NoPoS.Instance);

@@ -19,6 +19,7 @@ using Nethermind.Core.Test.Encoding;
 using Nethermind.Core.Test.IO;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.Evm.State;
+using Nethermind.Int256;
 using NSubstitute;
 
 namespace Nethermind.Era1.Test;
@@ -31,14 +32,12 @@ public class Era1ModuleTests
         using TempPath tmpFile = TempPath.GetTempFile();
         Block block0 = Build.A.Block
             .WithNumber(0)
-            .WithTotalDifficulty(BlockHeaderBuilder.DefaultDifficulty)
             .WithTransactions(Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyA)
                 .WithSenderAddress(null)
                 .To(TestItem.GetRandomAddress()).TestObject)
             .TestObject;
         Block block1 = Build.A.Block
             .WithNumber(1)
-            .WithTotalDifficulty(BlockHeaderBuilder.DefaultDifficulty)
             .WithTransactions(Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyB)
                 .WithSenderAddress(null)
                 .To(TestItem.GetRandomAddress()).TestObject).TestObject;
@@ -51,8 +50,8 @@ public class Era1ModuleTests
 
         using (EraWriter builder = new(tmpFile.Path, Substitute.For<ISpecProvider>()))
         {
-            await builder.Add(block0, new[] { receipt0 });
-            await builder.Add(block1, new[] { receipt1 });
+            await builder.Add(block0, BlockHeaderBuilder.DefaultDifficulty, new[] { receipt0 });
+            await builder.Add(block1, BlockHeaderBuilder.DefaultDifficulty, new[] { receipt1 });
             await builder.Finalize();
         }
 
@@ -70,12 +69,6 @@ public class Era1ModuleTests
 
         AssertReceiptMessagesEquivalent(ImportedReceipts0, [receipt0]);
         AssertReceiptMessagesEquivalent(ImportedReceipts1, [receipt1]);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(importedBlock0.TotalDifficulty, Is.EqualTo(BlockHeaderBuilder.DefaultDifficulty));
-            Assert.That(importedBlock1.TotalDifficulty, Is.EqualTo(BlockHeaderBuilder.DefaultDifficulty));
-        }
     }
 
     [TestCase("mainnet")]
@@ -92,6 +85,7 @@ public class Era1ModuleTests
             EngineChainSpecParametersProvider = Substitute.For<IChainSpecParametersProvider>()
         });
 
+        UInt256 totalDifficulty = UInt256.Zero;
         foreach (string era in eraFiles)
         {
             List<(Block b, TxReceipt[] r)> readFromFile = [];
@@ -103,7 +97,8 @@ public class Era1ModuleTests
                 using EraReader eraEnumerator = new(era);
                 await foreach ((Block b, TxReceipt[] r) in eraEnumerator)
                 {
-                    await builder.Add(b, r);
+                    totalDifficulty += b.Difficulty;
+                    await builder.Add(b, totalDifficulty, r);
                     readFromFile.Add((b, r));
                 }
                 await builder.Finalize();
@@ -160,7 +155,6 @@ public class Era1ModuleTests
             }
             blocks.Add(Build.A.Block.WithUncles(uncle)
                 .WithBaseFeePerGas(1)
-                .WithTotalDifficulty(blocks[i].TotalDifficulty + blocks[i].Difficulty)
                 .WithTransactions(transactions)
                 .WithParent(blocks[i]).TestObject);
         }
@@ -169,9 +163,11 @@ public class Era1ModuleTests
         {
             using EraWriter builder = new(tmpFile.Path, testBlockchain.SpecProvider);
 
+            UInt256 totalDifficulty = UInt256.Zero;
             foreach (Block block in blocks)
             {
-                await builder.Add(block, testBlockchain.ReceiptStorage.Get(block));
+                totalDifficulty += block.Difficulty;
+                await builder.Add(block, totalDifficulty, testBlockchain.ReceiptStorage.Get(block));
             }
 
             await builder.Finalize();
@@ -201,7 +197,7 @@ public class Era1ModuleTests
             using EraWriter builder = new(tmpFile.Path, Substitute.For<ISpecProvider>());
             foreach ((Block, TxReceipt[]) blockAndReceipt in toAddBlocks)
             {
-                await builder.Add(blockAndReceipt.Item1, blockAndReceipt.Item2);
+                await builder.Add(blockAndReceipt.Item1, testBlockchain.BlockTree.GetTotalDifficulty(blockAndReceipt.Item1.Header)!.Value, blockAndReceipt.Item2);
             }
             await builder.Finalize();
         }
@@ -262,7 +258,6 @@ public class Era1ModuleTests
             blocks.Add(Build.A.Block.WithUncles(Build.A.Block.TestObject)
                 .WithBaseFeePerGas(1)
                 .WithWithdrawals(100)
-                .WithTotalDifficulty(1000000L + blocks[i].Difficulty)
                 .WithTransactions(transactions)
                 .WithParent(blocks[i])
                 .WithGasLimit(30_000_000).TestObject);
@@ -272,6 +267,7 @@ public class Era1ModuleTests
 
         {
             using EraWriter builder = new(tmpFile.Path, Substitute.For<ISpecProvider>());
+            UInt256 totalDifficulty = UInt256.Zero;
             foreach (Block block in blocks)
             {
                 foreach (Transaction item in block.Transactions)
@@ -280,7 +276,8 @@ public class Era1ModuleTests
                     item.SpentGas = 0;
                     item.BlockGasUsed = 0;
                 }
-                await builder.Add(block, testBlockchain.ReceiptStorage.Get(block));
+                totalDifficulty += block.Difficulty;
+                await builder.Add(block, totalDifficulty, testBlockchain.ReceiptStorage.Get(block));
             }
 
             await builder.Finalize();
@@ -324,7 +321,8 @@ public class Era1ModuleTests
         Block headBlock = outTree.FindBlock(headBlockNumber)!;
         if (headBlockNumber != 0)
         {
-            inTree.Insert(headBlock, BlockTreeInsertBlockOptions.SaveHeader);
+            inTree.Insert(headBlock.Header, outTree.GetTotalDifficulty(headBlock.Header), BlockTreeInsertHeaderOptions.None);
+            inTree.Insert(headBlock, BlockTreeInsertBlockOptions.None);
             inTree.ForceMainChainForTest(new[] { headBlock });
         }
 

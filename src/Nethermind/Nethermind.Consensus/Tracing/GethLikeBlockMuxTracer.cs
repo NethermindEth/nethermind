@@ -53,7 +53,15 @@ internal sealed class GethLikeBlockMuxTracer : IBlockTracer<GethLikeTxTrace>, ID
 
             foreach ((string name, JsonElement config) in children)
             {
-                IBlockTracer<GethLikeTxTrace> child = createChild(options with { Tracer = name, TracerConfig = config, JavaScriptBatch = null, JavaScriptRuntimeCount = runtimeCount });
+                // A malformed timeout must not hide errors constructing later mux children.
+                IBlockTracer<GethLikeTxTrace> child = createChild(options with
+                {
+                    Tracer = name,
+                    TracerConfig = config,
+                    JavaScriptBatch = null,
+                    JavaScriptRuntimeCount = runtimeCount,
+                    DeferTimeoutValidation = options.ParsedTimeout.Error is not null
+                });
                 _children.Add(name, child);
                 _composite.Add(child);
             }

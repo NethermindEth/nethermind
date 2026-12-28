@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections;
+using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
@@ -15,7 +16,8 @@ namespace Nethermind.BeaconChain.Attestations;
 /// <para>
 /// Attestations with the same data root and committee form one aggregate: each committee position is counted once, so the
 /// aggregate covers every distinct attester held, which is the best aggregate (phase0/validator.md "Construct aggregate").
-/// Only attestations whose signature verified are added, so aggregating never fails. The aggregate last built for a vote is kept with
+/// Only attestations whose signature verified are added, so aggregating never fails. Such signatures can still add up to the point at
+/// infinity, which no aggregate may be published with (<c>bls_aggregate_signatures</c>). The aggregate last built for a vote is kept with
 /// the number of attestations it covers, which only grows, so a read is served from it until another attestation is added, and then only
 /// the attestations added since are aggregated into it.
 /// </para>
@@ -58,7 +60,7 @@ public sealed class AttestationPool(SlotClock slotClock)
         }
     }
 
-    /// <summary>The aggregate of every attestation held for the vote, or <c>null</c> when none is held.</summary>
+    /// <summary>The aggregate of every attestation held for the vote, or <c>null</c> when none is held or their signatures add up to the point at infinity.</summary>
     internal Attestation? GetAggregate(ulong slot, Hash256 dataRoot, ulong committeeIndex)
     {
         Aggregate? aggregate;
@@ -96,7 +98,7 @@ public sealed class AttestationPool(SlotClock slotClock)
     }
 
     // The bits are copied, so a reader cannot change the aggregate kept.
-    private static Attestation ToAttestation(AttestationData data, BuiltAggregate built, ulong committeeIndex) => new()
+    private static Attestation? ToAttestation(AttestationData data, BuiltAggregate built, ulong committeeIndex) => built.Signature.Bytes.SequenceEqual(SignatureSets.G2PointAtInfinity) ? null : new()
     {
         AggregationBits = new BitArray(built.Bits),
         Data = data,

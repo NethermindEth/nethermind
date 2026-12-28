@@ -91,6 +91,7 @@ jobs:
               Nethermind.Network.Discovery.Test
               Nethermind.Network.Dns.Test
               Nethermind.Network.Enr.Test
+              Nethermind.PQ.Test
               Nethermind.SendPolicy.Plugin.Test
               Nethermind.Serialization.Ssz.Test
               Nethermind.Taiko.Test
@@ -115,7 +116,6 @@ jobs:
           - name: Nethermind tests 5
             list: >-
               Nethermind.Blockchain.Test
-              Nethermind.Clique.Test
               Nethermind.Consensus.Test
               Nethermind.Flashbots.Test
               Nethermind.Merge.AuRa.Test
@@ -225,6 +225,7 @@ jobs:
             for target in \
               "Nethermind.Core.Test:$core_tests" \
               'Nethermind.Evm.Test:KeyedNonceManagerTests' \
+              'Nethermind.PQ.Test:Nethermind.PQ.Test.' \
               'Ethereum.Trie.Test:StorageTrieTests' \
               'Nethermind.State.Flat.History.Test:NodeViewsTests' \
               'Nethermind.Trie.Test:TrieNodeTests|DirtyNodeHasherTests' \

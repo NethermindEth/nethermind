@@ -1,0 +1,20 @@
+name: CI change guard trigger
+# The guard re-checks the commit a push replaced, so another PR still on it cannot keep a status set while this PR shared it.
+run-name: CI change guard trigger ${{ github.event.before }}
+
+# The organization blocks pull_request_target, so this run only signals ci-change-guard.yml,
+# which evaluates the PR from the default branch through workflow_run.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, closed]
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions: {}
+
+jobs:
+  trigger:
+    name: Trigger CI change guard
+    runs-on: ubuntu-latest
+    steps:
+      - run: exit 0

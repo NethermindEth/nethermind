@@ -252,7 +252,10 @@ public class StateSyncFeedHealingTests : StateSyncFeedTestsBase
             .AddDecorator<ITreeSyncStore>((_, inner) => new GatedWritesTreeSyncStore(inner, gate))
             .Build();
         SafeContext ctx = container.Resolve<SafeContext>();
-        PeerInfo peer = new(Substitute.For<ISyncPeer>());
+        ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
+        // Served responses record transfer speed against the peer's node.
+        syncPeer.Node.Returns(new Nethermind.Stats.Model.Node(TestItem.PublicKeyA, "127.0.0.1", 30303));
+        PeerInfo peer = new(syncPeer);
         TreePath leafPath = TreePath.FromNibble([0]);
         ctx.TreeFeed.ResetStateRootToBestSuggested();
 
@@ -349,6 +352,8 @@ public class StateSyncFeedHealingTests : StateSyncFeedTestsBase
         }
 
         public void RemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash) => inner.RemoveMismatchedNode(address, path, hash);
+        public void InvalidateNode(Hash256? address, in TreePath path, in ValueHash256 hash, TrieNode node) => inner.InvalidateNode(address, path, hash, node);
+        public bool InvalidatesNodes => inner.InvalidatesNodes;
         public void EnsureStorageEmpty(in ValueHash256 address) => inner.EnsureStorageEmpty(address);
         public void FinalizeSync(BlockHeader pivotHeader) => inner.FinalizeSync(pivotHeader);
         public ITreeSyncVerificationContext CreateVerificationContext(byte[] rootNodeData) => inner.CreateVerificationContext(rootNodeData);

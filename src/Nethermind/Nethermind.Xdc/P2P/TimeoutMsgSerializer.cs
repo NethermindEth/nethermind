@@ -24,9 +24,9 @@ internal class TimeoutMsgSerializer : IMessageSerializer<TimeoutMsg>
     public TimeoutMsg Deserialize(ReadOnlySpan<byte> data)
     {
         RlpReader ctx = new(data);
-        Timeout timeout = _timeDecoder.Decode(ref ctx, RlpBehaviors.None);
+        Timeout? timeout = _timeDecoder.Decode(ref ctx, RlpBehaviors.None);
         ctx.CheckEnd();
-        return new() { Timeout = timeout };
+        return new() { Timeout = timeout! };
     }
 
     public int GetLength(TimeoutMsg message) => _timeDecoder.GetLength(message.Timeout, RlpBehaviors.None);

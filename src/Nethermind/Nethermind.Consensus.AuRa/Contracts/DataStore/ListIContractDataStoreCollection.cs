@@ -8,7 +8,7 @@ namespace Nethermind.Consensus.AuRa.Contracts.DataStore
 {
     public class ListIContractDataStoreCollection<T> : IContractDataStoreCollection<T>
     {
-        private List<T> _items;
+        private List<T>? _items;
 
         private List<T> Items => _items ??= [];
 

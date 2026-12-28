@@ -57,10 +57,10 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
             UnsetPreMergeForksNeverActivate = true
         };
 
+        LoadParameters(config, chainSpec);
         LoadGenesis(gethGenesisJson, config, chainSpec);
         LoadEngine(config, chainSpec);
         LoadAllocations(gethGenesisJson, chainSpec);
-        LoadParameters(config, chainSpec);
         LoadTransitions(chainSpec);
 
         return chainSpec;
@@ -75,10 +75,24 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
     /// kind (block or timestamp). Optional forks may be left out without blocking later ones. Geth's <c>blobSchedule</c>
     /// check (every set cancun, prague and bpoN fork needs an entry) is not ported.
     /// Nethermind-only timestamp labels unknown to geth have no defined order, so they only require every
-    /// non-optional fork to be set.
+    /// non-optional fork to be set. EIP-8483's need for Shanghai and Cancun is checked on the expanded transitions in
+    /// <see cref="LoadParameters"/>, so it holds for every label that schedules it.
     /// </remarks>
     private static void ValidateForkOrder(GethGenesisConfigJson config)
     {
+        if (config.Eip7805PrototypeTime is { } eip7805PrototypeTime)
+        {
+            if (config.AmsterdamTime is not { } amsterdamTime)
+            {
+                throw new ArgumentException("Unsupported fork ordering: eip7805PrototypeTime enabled, but amsterdamTime is not enabled");
+            }
+
+            if (eip7805PrototypeTime < amsterdamTime)
+            {
+                throw new ArgumentException($"Unsupported fork ordering: eip7805PrototypeTime enabled at timestamp {eip7805PrototypeTime}, but amsterdamTime enabled at timestamp {amsterdamTime}");
+            }
+        }
+
         List<(string Name, ulong? Block, ulong? Timestamp, bool Optional)> forks =
         [
             ("homesteadBlock", config.HomesteadBlock, null, false),
@@ -262,6 +276,16 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
         // Fan out Shanghai/Cancun/Prague/Osaka/Amsterdam timestamps via the shared HardforkLabels
         // table — same source of truth as the Parity loader, driven by Forks/*.cs.
         HardforkLabels.ExpandAll(chainSpec.Parameters, config);
+
+        // After the fan-out, so every label that schedules EIP-8483 gets the predeploy addresses and the prerequisite
+        // check, not only eip8483PrototypeTime.
+        if (chainSpec.Parameters.Eip8483TransitionTimestamp is not null)
+        {
+            chainSpec.Parameters.Eip8483ValidatorContractAddress = config.Eip8483ValidatorContractAddress ?? Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress;
+            chainSpec.Parameters.Eip8483BuilderContractAddress = config.Eip8483BuilderContractAddress ?? Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress;
+        }
+
+        ChainSpecLoader.RequireEip8483Prerequisites(chainSpec.Parameters);
     }
 
     /// <summary>Precedence of <paramref name="forkName"/>'s <c>blobSchedule</c> entry over others at the same timestamp; <c>null</c> when the key is ignored.</summary>
@@ -331,15 +355,23 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
 
         bool isShanghaiActive = IsForkActive(config.ShanghaiTime, genesisHeader.Timestamp);
         bool isCancunActive = IsForkActive(config.CancunTime, genesisHeader.Timestamp);
-        bool isPragueActive = IsForkActive(config.PragueTime, genesisHeader.Timestamp);
         bool isAmsterdamActive = IsForkActive(config.AmsterdamTime, genesisHeader.Timestamp);
+
+        // Request EIPs can be scheduled without Prague (EIP-8282 with Amsterdam, EIP-8483 on its own), so follow
+        // the resolved transitions, as the chainspec loader does.
+        ChainParameters parameters = chainSpec.Parameters;
+        bool requestsEnabled = IsForkActive(parameters.Eip6110TransitionTimestamp, genesisHeader.Timestamp)
+            || IsForkActive(parameters.Eip7002TransitionTimestamp, genesisHeader.Timestamp)
+            || IsForkActive(parameters.Eip7251TransitionTimestamp, genesisHeader.Timestamp)
+            || IsForkActive(parameters.Eip8282TransitionTimestamp, genesisHeader.Timestamp)
+            || IsForkActive(parameters.Eip8483TransitionTimestamp, genesisHeader.Timestamp);
 
         if (isShanghaiActive)
         {
             genesisHeader.WithdrawalsRoot = Keccak.EmptyTreeHash;
         }
 
-        if (isPragueActive)
+        if (requestsEnabled)
         {
             genesisHeader.RequestsHash = ExecutionRequestExtensions.EmptyRequestsHash;
         }
@@ -399,6 +431,7 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
         chainSpec.PragueTimestamp = chainSpec.Parameters.Eip7002TransitionTimestamp;
         chainSpec.OsakaTimestamp = chainSpec.Parameters.Eip7594TransitionTimestamp;
         chainSpec.AmsterdamTimestamp = chainSpec.Parameters.Eip7928TransitionTimestamp;
+        chainSpec.BogotaTimestamp = chainSpec.Parameters.BogotaTransitionTimestamp;
         chainSpec.MergeForkIdBlockNumber = chainSpec.Parameters.MergeForkIdTransition;
         chainSpec.TerminalTotalDifficulty = chainSpec.Parameters.TerminalTotalDifficulty;
 

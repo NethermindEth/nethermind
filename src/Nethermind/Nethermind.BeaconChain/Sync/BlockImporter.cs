@@ -202,7 +202,8 @@ public sealed class BlockImporter : IBlockImporter
         }
 
         _runner.PayloadInvalidated = store.DeleteExecutionPayloadEnvelope;
-        foreach ((Hash256 root, ulong slot) in store.StoredBlocksForPruning(anchorBlock.Slot))
+        using ArrayPoolList<(Hash256 Root, ulong Slot)> storedBlocks = store.StoredBlocksForPruning(anchorBlock.Slot);
+        foreach ((Hash256 root, ulong slot) in storedBlocks)
         {
             _unfinalized[root] = slot;
         }
@@ -338,6 +339,15 @@ public sealed class BlockImporter : IBlockImporter
         if (!verifySignatures && IsBeforeItsSlot(block.Slot, blockRoot))
         {
             return BlockImportResult.FutureSlot;
+        }
+
+        // specs/gloas/fork-choice.md on_block (EIP-8560), refused before the transition whose slashings it disables.
+        if (block is ForkedSignedBeaconBlock.OfGloas { Block.Message.Body.AttesterSlashings.Length: > 0 } && _spec.AttesterSlashingsDisabledAt(block.Slot))
+        {
+            if (_logger.IsWarn) _logger.Warn($"Dropping invalid block {blockRoot} at slot {block.Slot}: it contains attester slashings, which EIP-8560 disables (see BeaconChain.{nameof(IBeaconChainConfig.EnforceEip8560)})");
+            RejectGossip = verifySignatures && CanRejectBlock(block);
+            _failedBlocks?.Add(blockRoot, block.Slot);
+            return BlockImportResult.Invalid;
         }
 
         if (block is ForkedSignedBeaconBlock.OfGloas && HasInvalidGossipFields(block))
@@ -1400,6 +1410,10 @@ public sealed class BlockImporter : IBlockImporter
     // p2p-interface.md attester_slashing: an intersecting index must be slashable in the head state before gossip is accepted.
     private ForkedBeaconState RequireSlashableIntersection(ulong[] first, ulong[] second)
     {
+        // EIP-8560: on_attester_slashing must not run outside a block, even for a message queued before the fork.
+        if (_spec.AttesterSlashingsDisabledAt(_runner.CurrentSlot))
+            throw new ForkChoiceException("Attester slashings are disabled by EIP-8560");
+
         ForkedBeaconState state = _runner.GetHeldHeadState();
         ReadOnlySpan<Validator> validators = state switch
         {

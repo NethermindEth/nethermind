@@ -21,9 +21,6 @@ internal static class NetworksGenerator
     // Chain specification fixtures for tests rather than networks
     private static readonly string[] _excludedPresets = ["AuraTest"];
 
-    // Rollups whose chain specification declares an L1 engine, Clique
-    private static readonly string[] _rollupsWithoutRollupEngine = ["linea-mainnet", "linea-sepolia"];
-
     internal enum Layer { L1, L2, Development }
 
     internal sealed record Network(
@@ -93,7 +90,7 @@ internal static class NetworksGenerator
                 chainSpec.ChainId,
                 chainSpec.NetworkId,
                 GetConsensus(chainSpec),
-                GetLayer(preset, chainSpec),
+                GetLayer(chainSpec),
                 chainSpec.SealEngineType is SealEngineType.Taiko || chainSpec.TerminalTotalDifficulty is not null,
                 archive,
                 [.. variants.Where(v => v != archive)]));
@@ -102,7 +99,7 @@ internal static class NetworksGenerator
         // Fail rather than skip an override that no longer matches a preset
         string[] stale = [
             .. _excludedPresets.Where(p => !presetNames.Contains(p)).Select(p => $"excluded preset {p}"),
-            .. _rollupsWithoutRollupEngine.Where(p => !networks.Any(n => n.Preset == p)).Select(p => $"rollup preset {p}")];
+        ];
 
         if (stale.Length != 0)
             throw new InvalidOperationException($"Stale DocGen network overrides: {string.Join(", ", stale)}");
@@ -117,11 +114,11 @@ internal static class NetworksGenerator
         return new JsonConfigSource(stream).GetRawValue(nameof(IInitConfig)[1..], nameof(IInitConfig.ChainSpecPath)).Value;
     }
 
-    private static Layer GetLayer(string preset, ChainSpec chainSpec) => chainSpec.SealEngineType switch
+    private static Layer GetLayer(ChainSpec chainSpec) => chainSpec.SealEngineType switch
     {
         SealEngineType.Taiko => Layer.L2,
         SealEngineType.NethDev => Layer.Development,
-        _ => _rollupsWithoutRollupEngine.Contains(preset) ? Layer.L2 : Layer.L1
+        _ => Layer.L1
     };
 
     private static string GetConsensus(ChainSpec chainSpec) => chainSpec.SealEngineType switch
@@ -130,7 +127,6 @@ internal static class NetworksGenerator
         // A terminal total difficulty means the chain moved to proof of stake, whatever engine it started with
         _ when chainSpec.TerminalTotalDifficulty is not null => "Proof of stake",
         SealEngineType.AuRa => "AuRa (proof of authority)",
-        SealEngineType.Clique => "Clique (proof of authority)",
         _ => chainSpec.SealEngineType
     };
 

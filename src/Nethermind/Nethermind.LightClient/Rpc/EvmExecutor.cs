@@ -113,6 +113,10 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
         if (FrameTxValidation.ValidationWorkGas(transaction) > TxPoolConfig.DefaultFrameTxMaxVerifyGas
             || FrameTxValidation.ValidationWorkStateGas(transaction) > 500_000)
             throw new RpcException(-32003, "Frame validation prefix exceeds the bounded public-mempool work limit.");
+        if (!FrameTxValidation.HasRecognizedValidationPrefix(transaction))
+            throw new RpcException(-32003, "Frame validation prefix is not recognized by the public mempool.");
+        if (FrameTxValidation.HasVerifyFrameAfterPrefix(transaction))
+            throw new RpcException(-32003, "Frame transaction has a VERIFY frame after its validation prefix.");
         bool trace = _logger.IsDebug;
         using Activity? diagnostic = trace
             ? new Activity("LightClientCall").SetIdFormat(ActivityIdFormat.W3C).Start() : null;
@@ -256,7 +260,6 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
         Dictionary<Address, AccountOverride>? stateOverrides, BlockOverride? blockOverrides, SingleCallOperation<T> run,
         bool trace, CancellationToken token)
     {
-        if (kind == SingleCallKind.EstimateGas && model.Gas == 0) model.Gas = null;
         BlockHeader header = await GetHeaderAsync(head, trace, token);
         BlockHeader callHeader = header.Clone();
         bool noBaseFee = !model.ShouldSetBaseFee();
@@ -267,6 +270,10 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
         // An unpriced call runs at a zero base fee even when the block overrides set one, as on a full node.
         if (noBaseFee && kind != SingleCallKind.TraceCall) callHeader.BaseFeePerGas = 0;
         callHeader.IsPostMerge = true;
+        // As on a full node, an estimate without a gas limit searches up to the overridden block's, capped by the RPC cap
+        // at conversion. Frame estimates derive the limit from their frames.
+        if (kind == SingleCallKind.EstimateGas && model.Gas is null or 0)
+            model.Gas = model is FrameTransactionForRpc ? null : callHeader.GasLimit;
         IReleaseSpec spec = specs.GetSpec(callHeader);
         if (kind == SingleCallKind.AccessList && !spec.IsEip2930Enabled)
             throw new RpcException(-32000, "Access lists are unavailable before Berlin.");
@@ -275,7 +282,7 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
             throw new RpcException(-32000, $"chainId does not match node's (have={requestedChainId}, want={specs.ChainId})");
         Nethermind.Core.Result<Transaction> converted = kind == SingleCallKind.TraceCall
             ? model.ToTraceCallTransaction(spec, GasCap, callHeader.BaseFeePerGas)
-            : BlobTransactionForRpc.WithZeroBlobFeeCapOmitted(model).ToValidatedTransaction(gasCap: GasCap, spec: spec);
+            : BlobTransactionForRpc.WithZeroBlobFeeCapOmitted(model).ToCallTransaction(spec, GasCap);
         if (converted.IsError) throw new RpcException(-32602, converted.Error);
         if (noBaseFee && kind == SingleCallKind.TraceCall) callHeader.BaseFeePerGas = 0;
         Transaction tx = converted.Data;
@@ -328,8 +335,6 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
                             if (!discovered)
                             {
                                 processor.CallAndRestore(tx, in context, new CallOutputTracer().WithCancellation(token));
-                                // The access-list search changes the access list, which the intrinsic gas memo does not track.
-                                tx.IntrinsicGasMemo = null;
                                 discovered = misses.Count == 0;
                             }
                             if (discovered)

@@ -24,7 +24,7 @@ namespace Nethermind.Consensus.Ethash
             _signer = signer ?? throw new ArgumentNullException(nameof(signer));
         }
 
-        public async Task<Block> SealBlock(Block processed, CancellationToken cancellationToken)
+        public async Task<Block?> SealBlock(Block processed, CancellationToken cancellationToken)
         {
             try
             {

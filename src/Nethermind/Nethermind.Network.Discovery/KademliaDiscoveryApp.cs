@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
+using System.Threading.Channels;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -24,6 +27,7 @@ public abstract class KademliaDiscoveryApp(
     private readonly INetworkConfig _networkConfig = networkConfig;
     private readonly IIPResolver _ipResolver = ipResolver;
     private readonly CancellationTokenSource _stopCts = CancellationTokenSource.CreateLinkedTokenSource(processExitSource.Token);
+    private readonly HashSet<Task> _lookups = [];
     private IKademliaNodeSource? _kademliaNodeSource;
     private IKademlia<PublicKey, Node>? _kademlia;
     private Task? _runningTask;
@@ -80,6 +84,16 @@ public abstract class KademliaDiscoveryApp(
             if (Logger.IsError) Logger.Error($"Error in {_description} task", e);
         }
 
+        // Cancelling only asks the lookups to stop, and they send through the discovery socket until they do.
+        Task[] lookups;
+        lock (_lifetimeLock)
+        {
+            lookups = [.. _lookups];
+        }
+
+        // The consumer of a stream observes its failure.
+        await Task.WhenAll(lookups).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+
         try
         {
             await StopAsyncCore();
@@ -108,8 +122,87 @@ public abstract class KademliaDiscoveryApp(
 
     public virtual void AddNodeToDiscovery(Node node) => Kademlia.AddOrRefresh(node);
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The stream also ends when this app stops. Stopping waits for the lookups of the stream, so that they do not
+    /// outlive the discovery socket, but not for its consumer, which can hold a node for any time.
+    /// </remarks>
     public IAsyncEnumerable<Node> DiscoverNodes(CancellationToken token)
-        => (_kademliaNodeSource ?? throw new InvalidOperationException("Kademlia services were not initialized.")).DiscoverNodes(token);
+        => DiscoverNodesUntilStopped(_kademliaNodeSource ?? throw new InvalidOperationException("Kademlia services were not initialized."), token);
+
+    private async IAsyncEnumerable<Node> DiscoverNodesUntilStopped(IKademliaNodeSource nodeSource, [EnumeratorCancellation] CancellationToken token)
+    {
+        Channel<Node> channel = Channel.CreateBounded<Node>(1);
+        if (!TryStartLookups(nodeSource, channel.Writer, token, out CancellationTokenSource? lookupCts, out Task? lookups)) yield break;
+
+        using (lookupCts)
+        {
+            try
+            {
+                await foreach (Node node in channel.Reader.ReadAllAsync(token))
+                {
+                    yield return node;
+                }
+            }
+            finally
+            {
+                await lookupCts.CancelAsync();
+                try
+                {
+                    await lookups;
+                }
+                finally
+                {
+                    lock (_lifetimeLock)
+                    {
+                        _lookups.Remove(lookups);
+                    }
+                }
+            }
+        }
+    }
+
+    private bool TryStartLookups(
+        IKademliaNodeSource nodeSource,
+        ChannelWriter<Node> writer,
+        CancellationToken token,
+        [NotNullWhen(true)] out CancellationTokenSource? lookupCts,
+        [NotNullWhen(true)] out Task? lookups)
+    {
+        lock (_lifetimeLock)
+        {
+            if (_stopTask is not null)
+            {
+                lookupCts = null;
+                lookups = null;
+                return false;
+            }
+
+            lookupCts = CancellationTokenSource.CreateLinkedTokenSource(token, _stopCts.Token);
+            CancellationToken lookupToken = lookupCts.Token;
+            lookups = Task.Run(() => RunLookupsAsync(nodeSource, writer, lookupToken), CancellationToken.None);
+            _lookups.Add(lookups);
+            return true;
+        }
+    }
+
+    private static async Task RunLookupsAsync(IKademliaNodeSource nodeSource, ChannelWriter<Node> writer, CancellationToken token)
+    {
+        try
+        {
+            await foreach (Node node in nodeSource.DiscoverNodes(token))
+            {
+                await writer.WriteAsync(node, token);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            writer.Complete();
+        }
+    }
 
     public event EventHandler<NodeEventArgs>? NodeRemoved;
 

@@ -20,7 +20,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Db;
 using Nethermind.Blockchain.Tracing.GethStyle;
-using Nethermind.Crypto;
+using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Logging;
 using Nethermind.State;
 using Nethermind.Synchronization;
@@ -46,11 +46,11 @@ public class DebugBridge : IDebugBridge
     private readonly IReceiptFinder _receiptFinder;
     private readonly IReceiptsMigration _receiptsMigration;
     private readonly ISpecProvider _specProvider;
+    private readonly IReceiptsRootCalculator _receiptsRootCalculator;
     private readonly ISyncModeSelector _syncModeSelector;
     private readonly ISyncProgressResolver _syncProgressResolver;
     private readonly ISyncPointers _syncPointers;
     private readonly IBadBlockStore _badBlockStore;
-    private readonly IBlockStore _blockStore;
     private readonly IWorldStateManager _worldStateManager;
     private readonly ITxPool _txPool;
     private readonly Dictionary<string, IDb> _dbMappings;
@@ -64,9 +64,9 @@ public class DebugBridge : IDebugBridge
         [KeyFilter(IReceiptFinder.RegenerableKey)] IReceiptFinder receiptFinder,
         IReceiptsMigration receiptsMigration,
         ISpecProvider specProvider,
+        IReceiptsRootCalculator receiptsRootCalculator,
         ISyncModeSelector syncModeSelector,
         IBadBlockStore badBlockStore,
-        IBlockStore blockStore,
         IWorldStateManager worldStateManager,
         ILogManager logManager,
         BlockTreeMutationLock mutationLock,
@@ -92,11 +92,9 @@ public class DebugBridge : IDebugBridge
         _receiptFinder = receiptFinder ?? throw new ArgumentNullException(nameof(receiptFinder));
         _receiptsMigration = receiptsMigration ?? throw new ArgumentNullException(nameof(receiptsMigration));
         _specProvider = specProvider ?? throw new ArgumentNullException(nameof(specProvider));
+        _receiptsRootCalculator = receiptsRootCalculator;
         _syncModeSelector = syncModeSelector ?? throw new ArgumentNullException(nameof(syncModeSelector));
         _badBlockStore = badBlockStore;
-        // Use the shared singleton store, not a private one over the raw DB, so debug reads observe the
-        // deferred-body overlay (a private store would miss a block whose body write is still queued).
-        _blockStore = blockStore ?? throw new ArgumentNullException(nameof(blockStore));
         _worldStateManager = worldStateManager ?? throw new ArgumentNullException(nameof(worldStateManager));
         dbProvider = dbProvider ?? throw new ArgumentNullException(nameof(dbProvider));
         IDb blockInfosDb = dbProvider.BlockInfosDb ?? throw new ArgumentNullException(nameof(dbProvider.BlockInfosDb));
@@ -123,12 +121,12 @@ public class DebugBridge : IDebugBridge
 
     public IEnumerable<Block> GetBadBlocks() => _badBlockStore.GetAll();
 
-    public byte[] GetDbValue(string dbName, byte[] key) =>
+    public byte[]? GetDbValue(string dbName, byte[] key) =>
         _dbMappings.TryGetValue(dbName, out IDb? db)
             ? db[key]
             : throw new ArgumentException($"Unknown database, expected one of: {string.Join(", ", _dbMappings.Keys)}");
 
-    public ChainLevelInfo GetLevelInfo(ulong number) => _blockTree.FindLevel(number);
+    public ChainLevelInfo? GetLevelInfo(ulong number) => _blockTree.FindLevel(number);
 
     public ResultWrapper<int> DeleteChainSlice(ulong startNumber, bool force = false)
     {
@@ -318,8 +316,8 @@ public class DebugBridge : IDebugBridge
             throw new InvalidDataException(searchResult.Error);
         }
 
-        Block block = searchResult.Object;
-        Hash256 root = ReceiptsRootCalculator.Instance.GetReceiptsRoot(txReceipts, _specProvider.GetSpec(block.Header), block.ReceiptsRoot);
+        Block block = searchResult.Object!;
+        Hash256 root = _receiptsRootCalculator.GetReceiptsRoot(txReceipts, _specProvider.GetSpec(block.Header), block.ReceiptsRoot);
         if (block.ReceiptsRoot != root)
         {
             throw new InvalidDataException("Receipts root mismatch");
@@ -341,7 +339,7 @@ public class DebugBridge : IDebugBridge
 
     private Transaction? GetMinedTransaction(Hash256 txHash)
     {
-        Hash256 blockHash = _receiptStorage.FindBlockHash(txHash);
+        Hash256? blockHash = _receiptStorage.FindBlockHash(txHash);
         if (blockHash is null)
             return null;
         SearchResult<Block> searchResult = _blockTree.SearchForBlock(new BlockParameter(blockHash));
@@ -349,7 +347,7 @@ public class DebugBridge : IDebugBridge
         {
             throw new InvalidDataException(searchResult.Error);
         }
-        Block block = searchResult.Object;
+        Block block = searchResult.Object!;
         int index = block.GetTransactionIndex(txHash.ValueHash256);
         return index < 0 ? null : block.Transactions[index];
     }
@@ -385,26 +383,10 @@ public class DebugBridge : IDebugBridge
     public StorageRangeVisitor GetStorageRange(Block block, int txIndex, Address address, in ValueHash256 startKey, int limit, CancellationToken cancellationToken) =>
         _tracer.StorageRangeAt(block, txIndex, address, startKey, limit, cancellationToken);
 
-    public byte[]? GetBlockRlp(BlockParameter parameter)
-    {
-        if (parameter.BlockNumber is ulong number)
-        {
-            Hash256? hash = _blockTree.FindHash(number);
-            if (hash is null) return null;
-            return _blockStore.GetRlp(number, hash);
-        }
-        else
-        {
-            BlockHeader? header = _blockTree.FindHeader(parameter);
-            if (header is null) return null;
-            return _blockStore.GetRlp(header.Number, header.GetOrCalculateHash());
-        }
-    }
-
     public Block? GetBlock(BlockParameter param)
         => _blockTree.FindBlock(param);
 
-    public object GetConfigValue(string category, string name) => _configProvider.GetRawValue(category, name);
+    public object? GetConfigValue(string category, string name) => _configProvider.GetRawValue(category, name);
 
     public SyncReportSummary GetCurrentSyncStage() => new()
     {
@@ -431,6 +413,9 @@ public class DebugBridge : IDebugBridge
 
     public IEnumerable<IEnumerable<GethLikeTxTrace>> GetBundleTraces(TransactionBundle[] bundles, BlockParameter blockParameter, ulong? gasCap, CancellationToken cancellationToken, GethTraceOptions? gethTraceOptions = null)
     {
+        if (gethTraceOptions?.JavaScriptResultBudget is { } budget)
+            gethTraceOptions = gethTraceOptions with { JavaScriptResultBudget = new TraceDataBudget(budget.Limit) };
+
         BlockHeader? header = _blockTree.FindHeader(blockParameter);
         // Bundles without their own block overrides run on the header with the trace options' overrides applied.
         IReleaseSpec? spec = header is null ? null : _specProvider.GetSpec(gethTraceOptions?.BlockOverrides?.ApplyTo(header) ?? header);
@@ -446,34 +431,75 @@ public class DebugBridge : IDebugBridge
     {
         foreach (TransactionForRpc txForRpc in bundle.Transactions)
         {
-            GethLikeTxTrace? trace;
             Result<Transaction> txResult = txForRpc.ToCallTransaction(spec, gasCap);
             if (txResult.IsError)
             {
-                trace = CreateFailTrace(txForRpc.Gas);
-            }
-            else
-            {
-                Transaction tx = txResult.Data;
-
-                try
-                {
-                    trace = batch is null
-                        ? _tracer.Trace(blockParameter, tx, gethTraceOptions ?? GethTraceOptions.Default, cancellationToken)
-                        : batch.Trace(tx, cancellationToken);
-                }
-                catch (Exception)
-                {
-                    trace = CreateFailTrace(tx.GasLimit);
-                }
+                yield return CreateFailTrace(txForRpc.Gas);
+                continue;
             }
 
-            if (trace is not null)
+            Transaction tx = txResult.Data;
+            GethTraceOptions options = gethTraceOptions ?? GethTraceOptions.Default;
+            // Each call charges budgets of its own within the shared limits, so that what it charged can be given back.
+            TraceDataBudget? nativeBudget = options.NativeTraceDataBudget?.CreateChild();
+            TraceDataBudget? resultBudget = options.JavaScriptResultBudget?.CreateChild();
+            GethLikeTxTrace? trace;
+            try
             {
-                yield return trace;
+                // A batch that takes the budgets needs no copy of the options. Any batch serves a call without budgets.
+                // A call with budgets that the batch cannot take is traced on its own.
+                trace = batch switch
+                {
+                    IBudgetedGethTraceCallBatch budgeted => budgeted.Trace(tx, nativeBudget, resultBudget, cancellationToken),
+                    not null when nativeBudget is null && resultBudget is null => batch.Trace(tx, cancellationToken),
+                    _ => _tracer.Trace(blockParameter, tx, WithBudgets(options, nativeBudget, resultBudget), cancellationToken)
+                };
+            }
+            catch (Exception exception)
+            {
+                TraceDataLimitExceededException? limit = FindTraceLimit(exception);
+                if (limit is not null && !IsCallLimit(limit, nativeBudget, resultBudget))
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(limit);
+                trace = limit is null
+                    ? CreateFailTrace(tx.GasLimit)
+                    : new GethLikeTxTrace { Failed = true, TraceError = limit.Message };
+            }
+
+            try
+            {
+                if (trace is not null) yield return trace;
+            }
+            finally
+            {
+                // The response has written the call's trace once the caller asks for the next one.
+                trace?.ReleaseRetainedData();
+                nativeBudget?.Release(nativeBudget.Used);
+                resultBudget?.Release(resultBudget.Used);
             }
         }
 
-        static GethLikeTxTrace? CreateFailTrace(ulong? gasLimit) => new() { Failed = true, Gas = gasLimit ?? 0UL, ReturnValue = [] };
+        static GethLikeTxTrace CreateFailTrace(ulong? gasLimit) => new() { Failed = true, Gas = gasLimit ?? 0UL, ReturnValue = [] };
+    }
+
+    private static GethTraceOptions WithBudgets(GethTraceOptions options, TraceDataBudget? nativeBudget, TraceDataBudget? resultBudget) =>
+        nativeBudget is null && resultBudget is null
+            ? options
+            : options with
+            {
+                NativeTraceDataBudget = nativeBudget ?? options.NativeTraceDataBudget,
+                JavaScriptResultBudget = resultBudget ?? options.JavaScriptResultBudget
+            };
+
+    /// <summary>Whether <paramref name="limit"/> was reached by the request's shared budgets, which fails only the call.</summary>
+    private static bool IsCallLimit(TraceDataLimitExceededException limit, TraceDataBudget? nativeBudget, TraceDataBudget? resultBudget) =>
+        limit.Budget?.Root is { } root && (ReferenceEquals(root, nativeBudget?.Root) || ReferenceEquals(root, resultBudget?.Root));
+
+    private static TraceDataLimitExceededException? FindTraceLimit(Exception? exception)
+    {
+        for (; exception is not null; exception = exception.InnerException)
+        {
+            if (exception is TraceDataLimitExceededException limit) return limit;
+        }
+        return null;
     }
 }

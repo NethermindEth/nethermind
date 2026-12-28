@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using System.Net.Sockets;
@@ -20,7 +21,6 @@ using Nethermind.Network.Enr;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
 using NonBlocking;
-using TaskExtensions = Nethermind.Core.Extensions.TaskExtensions;
 
 namespace Nethermind.Network.Discovery.Discv4.Kademlia;
 
@@ -37,11 +37,36 @@ public class KademliaAdapter(
     IProcessExitSource processExitSource,
     IEcdsa ecdsa,
     ILogManager logManager,
-    NetworkListenerState listenerState
+    NetworkListenerState listenerState,
+    PeerAddressPolicy addressPolicy,
+    TimeProvider? timeProvider = null
 ) : KademliaAdapterBase("discv4", logManager.GetClassLogger<KademliaAdapter>(), listenerState), IKademliaAdapter
 {
+    /// <summary>Creates an adapter using the peer address policy shared for <paramref name="ipResolver"/>.</summary>
+    public KademliaAdapter(
+        Lazy<IKademlia<PublicKey, Node>> kademlia,
+        IRoutingTable<Node, ValueHash256> routingTable,
+        Lazy<INodeHealthTracker<Node>> nodeHealthTracker,
+        IDiscoveryConfig discoveryConfig,
+        KademliaConfig<Node> kademliaConfig,
+        INodeRecordProvider nodeRecordProvider,
+        IIPResolver ipResolver,
+        INodeStatsManager nodeStatsManager,
+        ITimestamper timestamper,
+        IProcessExitSource processExitSource,
+        IEcdsa ecdsa,
+        ILogManager logManager,
+        NetworkListenerState listenerState)
+        : this(kademlia, routingTable, nodeHealthTracker, discoveryConfig, kademliaConfig, nodeRecordProvider, ipResolver, nodeStatsManager,
+            timestamper, processExitSource, ecdsa, logManager, listenerState, PeerAddressPolicy.GetShared(ipResolver, logManager))
+    {
+    }
+
     private const int MaxNodesPerNeighborsMsg = 12;
     private const int PeerCandidateChannelCapacity = 64;
+    private const int MaxBootnodeReportedAddresses = 8;
+
+    internal DiscoveryRequestActivity RequestActivity { get; set; } = new();
 
     private readonly TimeSpan _requestEnrTimeout = TimeSpan.FromMilliseconds(discoveryConfig.EnrTimeout);
     private readonly TimeSpan _findNeighbourTimeout = TimeSpan.FromMilliseconds(discoveryConfig.SendNodeTimeout);
@@ -49,8 +74,9 @@ public class KademliaAdapter(
     private readonly TimeSpan _expirationTime = TimeSpan.FromMilliseconds(discoveryConfig.MessageExpiryTime);
     private readonly TimeSpan _waitAfterPongDelay = TimeSpan.FromMilliseconds(discoveryConfig.BondWaitTime);
 
-    private readonly RateLimiter _outboundRateLimiter = new(Math.Max(1, discoveryConfig.MaxOutgoingMessagePerSecond / 2));
-    private readonly RateLimiter _responseRateLimiter = new(Math.Max(1, discoveryConfig.MaxOutgoingMessagePerSecond / 2));
+    private readonly RateLimiter _outboundRateLimiter = new(OutgoingRates.Split(discoveryConfig.MaxOutgoingMessagePerSecond).Requests, timeProvider);
+    private readonly RateLimiter _responseRateLimiter = new(OutgoingRates.Split(discoveryConfig.MaxOutgoingMessagePerSecond).Responses, timeProvider);
+    private readonly RateLimiter _inboundBondRateLimiter = new(OutgoingRates.Split(discoveryConfig.MaxOutgoingMessagePerSecond).InboundBonds, timeProvider);
     private readonly NodeRecordSigner _nodeRecordSigner = new(ecdsa);
     private readonly RecentNodeFilter<Hash256> _recentPeerCandidates = new(
         RecentNodeFilter.GetLimit(kademliaConfig.KSize, ValueHash256KademliaDistance.Instance.MaxDistance, PeerCandidateChannelCapacity));
@@ -60,42 +86,85 @@ public class KademliaAdapter(
         SingleWriter = false
     });
     private readonly ConcurrentDictionary<(ValueHash256, MsgType), IMessageHandler[]> _incomingMessageHandlers = new();
-    private readonly LruCache<ValueHash256, NodeSession> _sessions = new(discoveryConfig.MaxNodeLifecycleManagersCount, "node_sessions");
+    private readonly LruCache<ValueHash256, NodeSession> _sessions = new(Math.Max(1, discoveryConfig.MaxNodeLifecycleManagersCount - ProbationCapacity(discoveryConfig.MaxNodeLifecycleManagersCount)), "bonded_node_sessions");
+    private readonly LruCache<ValueHash256, NodeSession> _probationarySessions = new(ProbationCapacity(discoveryConfig.MaxNodeLifecycleManagersCount), "unbonded_node_sessions");
+    private readonly Lock _sessionAdmissionLock = new();
+    internal int RetainedSessionCount { get { lock (_sessionAdmissionLock) return _sessions.Count + _probationarySessions.Count; } }
+    private static int ProbationCapacity(int capacity)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(capacity, 2, nameof(IDiscoveryConfig.MaxNodeLifecycleManagersCount));
+        return Math.Clamp(capacity / 4, 1, 1024);
+    }
     private readonly IIPResolver _ipResolver = ipResolver;
+    private readonly PeerAddressPolicy _addressPolicy = addressPolicy;
+    private readonly EndpointCheckLimiter _endpointChecks = new(256);
+    private readonly Node _currentNode = kademliaConfig.CurrentNodeId;
+    private readonly ConcurrentDictionary<IPAddress, byte> _bootnodeReportedAddresses = new();
 
     public IMsgSender? MsgSender { get; set; }
+
+    internal TimeProvider RequestTimeProvider { get; init; } = TimeProvider.System;
+
+    protected override bool TryCreateNodeFromEnr(Node currentNode, NodeRecord record, [NotNullWhen(true)] out Node? refreshedNode)
+    {
+        IPEndPoint bonded = currentNode.DiscoveryAddress;
+        if (!CompositeDiscoveryApp.TryCreateReachableDiscoveryNode(record, LocalIp, bonded, out Node? advertised,
+            currentNode.IsStatic || currentNode.IsTrusted || currentNode.IsBootnode ? PeerAddressPermissions.All : _addressPolicy.AllowedAddresses))
+        {
+            refreshedNode = null;
+            return false;
+        }
+
+        bool matches = bonded.Port == advertised.DiscoveryPort && HasSameAddressBytes(bonded.Address, advertised.DiscoveryAddress.Address);
+        refreshedNode = matches ? new Node(currentNode.Id, new IPEndPoint(bonded.Address, advertised.Port), bonded.Port) : advertised;
+        return true;
+    }
 
     /// <inheritdoc/>
     public IAsyncEnumerable<Node> ReadPeerCandidates(CancellationToken token)
         => _peerCandidates.Reader.ReadAllAsync(token);
 
-    public NodeSession GetSession(Node node) => _sessions.SetOrGet(
-        node.IdHash.ValueHash256,
-        (node, nodeStatsManager, timestamper),
-        static (_, state) => new NodeSession(state.nodeStatsManager.GetOrAdd(state.node), state.timestamper));
-
-    private enum BondResult { Bonded, Failed, NotSent }
-
-    /// <summary><see cref="NotSent"/>: the message did not leave the outbound queue. <see cref="Failed"/>: the sender could not serialize or send it.</summary>
-    private enum SendResult { Sent, NotSent, Failed }
-
-    private async Task<BondResult> EnsureOutgoingMessageBondedPeer(Node node, NodeSession nodeSession, CancellationToken token)
+    public NodeSession GetSession(Node node)
     {
-        if (token.IsCancellationRequested) return BondResult.Failed;
+        lock (_sessionAdmissionLock)
+        {
+            ValueHash256 hash = node.IdHash.ValueHash256;
+            if (_sessions.TryGet(hash, out NodeSession? bonded)) return bonded;
+            NodeSession session = _probationarySessions.SetOrGet(hash, (node, nodeStatsManager, timestamper),
+                static (_, state) => new NodeSession(state.node, state.nodeStatsManager, state.timestamper));
+            if (session.HasEndpointBond(node.DiscoveryAddress)) PromoteSession(node, session);
+            return session;
+        }
+    }
+
+    private void PromoteSession(Node node, NodeSession session)
+    {
+        lock (_sessionAdmissionLock)
+        {
+            _sessions.Set(node.IdHash.ValueHash256, session);
+            _probationarySessions.Delete(node.IdHash.ValueHash256);
+        }
+    }
+
+    private async Task<bool> EnsureOutgoingMessageBondedPeer(Node node, NodeSession nodeSession, CancellationToken token)
+    {
+        if (token.IsCancellationRequested) return false;
         IPEndPoint endpoint = node.DiscoveryAddress;
-        if (nodeSession.NotTooManyFailure && nodeSession.HasReceivedPingFrom(endpoint)) return BondResult.Bonded;
+        if (nodeSession.NotTooManyFailure && nodeSession.HasReceivedPingFrom(endpoint)) return true;
 
         if (Logger.IsTrace) TraceEnsureSession(node);
-        DiscoveryResponse<PongMsg> bond = await TryBond(node, nodeSession, token);
-        if (!bond.HasResponse) return bond.NotSent ? BondResult.NotSent : BondResult.Failed;
+        PongMsg? pong = await TryBond(node, nodeSession, token);
+        if (pong is null) return false;
         // Allow the remote peer's reciprocal ping/pong before sending an authenticated request.
-        if (!await TaskExtensions.DelaySafe(_waitAfterPongDelay, token)) return BondResult.Failed;
+        Task bondDelay = Task.Delay(_waitAfterPongDelay, RequestTimeProvider, token);
+        await bondDelay.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        if (token.IsCancellationRequested) return false;
 
         // The ENR refresh can need another bond and an ENR request, so it must not delay the request that needed this bond.
-        _ = RefreshRecordAndPublishNode(node, nodeSession, bond.Value.EnrSequence);
+        _ = RefreshRecordAndPublishNode(node, nodeSession, pong.EnrSequence);
 
         if (Logger.IsTrace) TracePongSent(node);
-        return BondResult.Bonded;
+        return true;
     }
 
     private async Task RefreshRecordAndPublishNode(Node node, NodeSession session, ulong? advertisedSequence)
@@ -124,14 +193,10 @@ public class KademliaAdapter(
 
     private async Task<DiscoveryResponse<T>> RunAuthenticatedRequest<T, TState>(Node node, NodeSession session, TState state, Func<TState, CancellationToken, Task<DiscoveryResponse<T>>> callRequest, CancellationToken token)
     {
-        // A request that was not sent says nothing about the peer, so it does not count as a failure.
-        switch (await EnsureOutgoingMessageBondedPeer(node, session, token))
+        if (!await EnsureOutgoingMessageBondedPeer(node, session, token))
         {
-            case BondResult.NotSent:
-                return DiscoveryResponse<T>.Unsent;
-            case BondResult.Failed:
-                if (!token.IsCancellationRequested) session.OnAuthenticatedRequestFailure();
-                return DiscoveryResponse<T>.None;
+            if (!token.IsCancellationRequested) session.OnAuthenticatedRequestFailure();
+            return DiscoveryResponse<T>.None;
         }
 
         DiscoveryResponse<T> resp = await callRequest(state, token);
@@ -139,7 +204,7 @@ public class KademliaAdapter(
         {
             session.ResetAuthenticatedRequestFailure();
         }
-        else if (!resp.NotSent && !token.IsCancellationRequested)
+        else if (!token.IsCancellationRequested)
         {
             session.OnAuthenticatedRequestFailure();
         }
@@ -200,82 +265,102 @@ public class KademliaAdapter(
         NodeSession session,
         DiscoveryMsg msg,
         TimeSpan timeout,
-        CancellationToken token
+        CancellationToken token,
+        bool requireExactEndpoint = false,
+        bool isInboundBond = false
     )
     {
-        // The limiter keeps the slot of a cancelled wait, so a request that cannot get a slot in time must not wait for one.
-        // Otherwise unsent requests, which do not count as failures, could grow the backlog without limit.
-        if (_outboundRateLimiter.Backlog >= timeout) return DiscoveryResponse<T>.Unsent;
+        long onlineGeneration = RequestActivity.BeginRequest();
+        using CancellationTokenRegistration cancelRegistration = token.Register(
+            static state => ((TaskCompletionSource<DiscoveryResponse<T>>)state!).TrySetResult(DiscoveryResponse<T>.None),
+            messageHandler.TaskCompletionSource);
 
-        using CancellationTokenSource sendCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-        sendCts.CancelAfter(timeout);
-
-        AddMessageHandler(msgType, receiver.IdHash, messageHandler);
+        EndpointBoundHandler endpointHandler = new(receiver, messageHandler, requireExactEndpoint);
+        AddMessageHandler(msgType, receiver.IdHash, endpointHandler);
         try
         {
-            SendResult sent;
+            bool sent = false;
             try
             {
-                sent = await SendMessage(session, msg, sendCts.Token);
+                // The request waits at most half its timeout for an outbound slot; otherwise it is not sent.
+                sent = await SendMessage(session, msg, token, maximumDelay: timeout / 2, isInboundBond: isInboundBond);
             }
-            catch (OperationCanceledException) when (sendCts.IsCancellationRequested)
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
-                sent = SendResult.NotSent;
             }
 
-            if (sent is SendResult.NotSent) return DiscoveryResponse<T>.Unsent;
-            // A failed send gets no answer, so it counts as a missed answer now, without the wait for the response timeout.
-            // Otherwise an entry whose sends always fail could not be removed.
-            if (sent is SendResult.Failed) messageHandler.TaskCompletionSource.TrySetResult(DiscoveryResponse<T>.None);
+            if (!sent)
+            {
+                if (token.IsCancellationRequested) return DiscoveryResponse<T>.None;
+                ThrowRequestNotSent();
+            }
 
             // Start the response timeout after the send: time in the outbound queue must not reduce the peer's time to answer.
-            using CancellationTokenSource responseCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-            responseCts.CancelAfter(timeout);
-            using CancellationTokenRegistration responseRegistration = responseCts.Token.Register(
-                static state => ((TaskCompletionSource<DiscoveryResponse<T>>)state!).TrySetResult(DiscoveryResponse<T>.None),
-                messageHandler.TaskCompletionSource);
+            using CancellationTokenSource timeoutCts = new(timeout, RequestTimeProvider);
+            using CancellationTokenRegistration timeoutRegistration = timeoutCts.Token.Register(
+                static state => ((ITaskCompleter<T>)state!).CompleteOnTimeout(), messageHandler);
 
             DiscoveryResponse<T> response = await messageHandler.TaskCompletionSource.Task;
-            if (!response.HasResponse && !token.IsCancellationRequested)
-            {
-                nodeHealthTracker.Value.OnRequestFailed(receiver);
-            }
-
+            if (response.HasResponse) RequestActivity.Answered(onlineGeneration);
             return response;
         }
         finally
         {
-            RemoveMessageHandler(msgType, receiver.IdHash, messageHandler);
+            RemoveMessageHandler(msgType, receiver.IdHash, endpointHandler);
         }
     }
 
+    private sealed class EndpointBoundHandler : IMessageHandler
+    {
+        private readonly IMessageHandler _inner;
+        private readonly bool _requireExactEndpoint;
+        public Node RequestedNode { get; }
 
-    private async Task<SendResult> SendMessage(NodeSession session, DiscoveryMsg msg, CancellationToken token, bool isResponse = false)
+        public EndpointBoundHandler(Node receiver, IMessageHandler inner, bool requireExactEndpoint)
+        {
+            IPEndPoint endpoint = receiver.DiscoveryAddress;
+            RequestedNode = new Node(receiver.Id, new IPEndPoint(endpoint.Address, receiver.Port), endpoint.Port)
+            {
+                IsStatic = receiver.IsStatic,
+                IsTrusted = receiver.IsTrusted,
+                IsBootnode = receiver.IsBootnode
+            };
+            RequestedNode.MergeEnrStateFrom(receiver);
+            _inner = inner;
+            _requireExactEndpoint = requireExactEndpoint;
+        }
+
+        public bool Handle(DiscoveryMsg message)
+            // Ordinary replies tolerate NAT port changes; refreshed ENRs require proof of their exact endpoint.
+            => message.FarAddress is { } source
+                && source.Address.NormalizeMappedIPv4().Equals(RequestedNode.DiscoveryAddress.Address.NormalizeMappedIPv4())
+                && (!_requireExactEndpoint || source.Port == RequestedNode.DiscoveryPort)
+                && _inner.Handle(message);
+    }
+
+    private async Task<bool> SendMessage(NodeSession session, DiscoveryMsg msg, CancellationToken token, bool isResponse = false, TimeSpan? maximumDelay = null, bool isInboundBond = false)
     {
         if (MsgSender is { } sender)
         {
-            if (token.IsCancellationRequested) return SendResult.NotSent;
-            RateLimiter limiter = isResponse ? _responseRateLimiter : _outboundRateLimiter;
-            // A response sent after the requester's timeout is wasted, and queueing it would let an inbound flood
-            // push every later response further out. Drop it instead and let the backlog drain.
-            // The requester's timeout is unknown (geth waits 500 ms for any reply), so PingTimeout is a deliberately
-            // loose upper bound shared by all response types. The check is not atomic with WaitAsync, so concurrent
-            // senders can overshoot it slightly, and the second Neighbors batch of a FindNode reply may be dropped.
-            if (isResponse && limiter.Backlog > _pingTimeout)
-            {
-                if (Logger.IsTrace) Logger.Trace($"Dropping {msg.MsgType} response, outbound backlog {limiter.Backlog}");
-                return SendResult.NotSent;
-            }
-            Task ready = limiter.WaitAsync(token);
+            if (token.IsCancellationRequested) return false;
+            long remainingSeconds = msg.ExpirationTime - timestamper.UnixTime.SecondsLong;
+            if (remainingSeconds <= 0) return false;
+            TimeSpan backlog = TimeSpan.FromSeconds(Math.Min(1, remainingSeconds / 2d));
+            if (maximumDelay is { } requestBudget && requestBudget < backlog) backlog = requestBudget;
+            RateLimiter limiter = isResponse ? _responseRateLimiter : isInboundBond ? _inboundBondRateLimiter : _outboundRateLimiter;
+            if (!limiter.TryReserve(backlog, out TimeSpan delay)) return false;
+
+            Task ready = Task.Delay(delay, RequestTimeProvider, token);
             await ready.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-            if (token.IsCancellationRequested) return SendResult.NotSent;
+            if (token.IsCancellationRequested || msg.ExpirationTime <= timestamper.UnixTime.SecondsLong) return false;
             await ready;
 
+            // A local serialization or socket failure says nothing about the peer, so it is unsent work, not a missed answer.
+            if (!await sender.SendMsg(msg)) ThrowRequestNotSent();
             session.RecordStatsForOutgoingMsg(msg);
-            return await sender.SendMsg(msg) ? SendResult.Sent : SendResult.Failed;
+            return true;
         }
-
-        return SendResult.NotSent;
+        return false;
     }
 
     private long CalculateExpirationTime() => (long)(_expirationTime.TotalSeconds + timestamper.UnixTime.SecondsLong);
@@ -291,45 +376,93 @@ public class KademliaAdapter(
     {
         if (token.IsCancellationRequested) return false;
         NodeSession session = GetSession(receiver);
-        DiscoveryResponse<PongMsg> bond = await TryBond(receiver, session, token);
-        if (!bond.HasResponse)
+        PongMsg? pong = await TryBond(receiver, session, token);
+        if (pong is null)
         {
-            // A ping that was not sent says nothing about the receiver, so do not report it as a missed pong.
-            if (bond.NotSent && !token.IsCancellationRequested) throw new TimeoutException("The ping was not sent.");
             return false;
         }
 
-        await RefreshRemoteRecordIfNewer(receiver, bond.Value.EnrSequence, token);
+        await RefreshRemoteRecordIfNewer(receiver, pong.EnrSequence, token);
         if (token.IsCancellationRequested) return false;
-        PublishNode(receiver, session, signedPing: null, bond.Value.EnrSequence);
+        PublishNode(receiver, session, signedPing: null, pong.EnrSequence);
         return true;
     }
 
-    private async Task<DiscoveryResponse<PongMsg>> TryBond(Node receiver, NodeSession session, CancellationToken token)
+    private async Task<PongMsg?> TryBond(Node receiver, NodeSession session, CancellationToken token, bool requireExactEndpoint = false, bool isInboundBond = false)
     {
         IPEndPoint endpoint = receiver.DiscoveryAddress;
-        AddressFamily family = DiscoveryAddressSupport.GetFamily(endpoint.Address);
-        IIPResolver.NethermindIp resolvedIp = await _ipResolver.Resolve(token);
-        if (!TryGetSourceAddress(family, resolvedIp, out IPEndPoint? sourceAddress))
-        {
-            return DiscoveryResponse<PongMsg>.Unsent;
-        }
-
-        PingMsg msg = new(endpoint, CalculateExpirationTime(), sourceAddress, GetSourceTcpPort(family), 0)
-        {
-            EnrSequence = (await nodeRecordProvider.GetCurrentAsync(token)).EnrSequence // optional and does not seem to be used anywhere.
-        };
-        long pingToken = session.OnPingSent(endpoint);
+        long pingToken;
+        if (!isInboundBond)
+            pingToken = session.OnPingSent(endpoint);
+        else if (!session.TryOnFirstPingSent(endpoint, out pingToken))
+            return null;
         try
         {
-            DiscoveryResponse<PongMsg> response = await CallAndWaitForResponse(MsgType.Pong, new PongMsgHandler(msg), receiver, session, msg, _pingTimeout, token);
-            if (response.HasResponse) session.OnPongReceived(endpoint);
-            return response;
+            AddressFamily family = DiscoveryAddressSupport.GetFamily(endpoint.Address);
+            IIPResolver.NethermindIp resolvedIp = await _ipResolver.Resolve(token);
+            if (!TryGetSourceAddress(family, resolvedIp, out IPEndPoint? sourceAddress))
+            {
+                ThrowRequestNotSent();
+            }
+
+            PingMsg msg = new(endpoint, CalculateExpirationTime(), sourceAddress, GetSourceTcpPort(family), 0)
+            {
+                EnrSequence = (await nodeRecordProvider.GetCurrentAsync(token)).EnrSequence // optional and does not seem to be used anywhere.
+            };
+            DiscoveryResponse<PongMsg> response = await CallAndWaitForResponse(MsgType.Pong, new PongMsgHandler(msg, this, receiver, resolvedIp), receiver, session, msg, _pingTimeout, token, requireExactEndpoint, isInboundBond);
+            if (!response.HasResponse) return null;
+            if (response.Value.FarAddress is not { } pongEndpoint) return null;
+            // A pong whose port a NAT remapped answers the ping, but proves neither endpoint, so it does not bond.
+            if (pongEndpoint.Port != endpoint.Port) return null;
+
+            session.OnPongReceived(pongEndpoint);
+            if (!session.HasEndpointBond(endpoint)) return null;
+
+            PromoteSession(receiver, session);
+            session.RecordStatsForIncomingMsg(response.Value);
+            receiver.ValidatedProtocol ??= false;
+            DiscoveryLiveness.Mark(receiver);
+            return response.Value;
         }
         finally
         {
             session.OnPingCompleted(endpoint, pingToken);
         }
+    }
+
+    /// <remarks>
+    /// A pong names the address its ping came from. When the node's external address is unknown, the address a configured
+    /// bootnode at its configured endpoint names is taken as the node's own, so bonds keep working behind a NAT.
+    /// </remarks>
+    internal bool IsAddressedToThisNode(IPAddress? recipient, Node receiver, IIPResolver.NethermindIp resolvedIp)
+    {
+        if (recipient is null) return false;
+        IPAddress address = recipient.NormalizeMappedIPv4();
+        if (address.Equals(resolvedIp.ExternalIp.NormalizeMappedIPv4())
+            || address.Equals(resolvedIp.ExternalIpV4)
+            || address.Equals(resolvedIp.ExternalIpV6)
+            || address.Equals(resolvedIp.LocalIp.NormalizeMappedIPv4())
+            || ListenerState.DiscoveryAddress is { } listenerAddress && address.Equals(listenerAddress.NormalizeMappedIPv4())
+            || _bootnodeReportedAddresses.ContainsKey(address))
+        {
+            return true;
+        }
+
+        if (IPAddress.IsLoopback(address)) return IPAddress.IsLoopback(receiver.DiscoveryAddress.Address.NormalizeMappedIPv4());
+        if (!IsConfiguredBootnode(receiver) || _bootnodeReportedAddresses.Count >= MaxBootnodeReportedAddresses) return false;
+
+        _bootnodeReportedAddresses.TryAdd(address, 0);
+        return true;
+    }
+
+    private bool IsConfiguredBootnode(Node node)
+    {
+        foreach (Node bootnode in kademliaConfig.BootNodes)
+        {
+            if (bootnode.Id.Equals(node.Id) && bootnode.DiscoveryAddress.Equals(node.DiscoveryAddress)) return true;
+        }
+
+        return false;
     }
 
     private bool TryGetSourceAddress(
@@ -379,7 +512,11 @@ public class KademliaAdapter(
             KademliaAdapter adapter = state.Adapter;
             FindNodeMsg msg = new(state.Receiver.DiscoveryAddress, adapter.CalculateExpirationTime(), state.Target.Bytes);
 
-            return adapter.CallAndWaitForResponse(MsgType.Neighbors, new NeighbourMsgHandler(state.BucketSize, adapter.LocalIp), state.Receiver, state.Session, msg, adapter._findNeighbourTimeout, token);
+            return adapter.CallAndWaitForResponse(MsgType.Neighbors, new NeighbourMsgHandler(state.BucketSize, adapter.LocalIp,
+                adapter._addressPolicy.AllowedAddresses & PeerAddressPolicy.GetPermissions(state.Receiver.DiscoveryAddress.Address))
+            {
+                LocalNode = adapter._currentNode
+            }, state.Receiver, state.Session, msg, adapter._findNeighbourTimeout, token);
         }, token);
 
         token.ThrowIfCancellationRequested();
@@ -400,39 +537,37 @@ public class KademliaAdapter(
     protected override bool IsEnrValidForNode(Node node, NodeRecord record)
         => HasExpectedNodeId(record, node.Id.Hash.ValueHash256);
 
-    /// <remarks>
-    /// A signed record proves the node identity, not its endpoint, and every refresh follows a bond with the node's
-    /// current endpoint. The record is kept, and the node stays at that endpoint, so that a refresh never moves the
-    /// routing entry to an endpoint that did not answer a ping. When the record lists that endpoint (the same address
-    /// bytes and UDP port; a record carries no IPv6 scope), the node takes the record's TCP port and keeps the bonded
-    /// address, including its scope. Otherwise it keeps its current TCP address.
-    /// </remarks>
-    protected override bool TryCreateNodeFromEnr(Node currentNode, NodeRecord record, [NotNullWhen(true)] out Node? refreshedNode)
-    {
-        if (!base.TryCreateNodeFromEnr(currentNode, record, out Node? recordNode))
-        {
-            refreshedNode = null;
-            return false;
-        }
-
-        IPEndPoint bondedEndpoint = currentNode.DiscoveryAddress;
-        IPEndPoint recordEndpoint = recordNode.DiscoveryAddress;
-        bool listsBondedEndpoint = recordEndpoint.Port == bondedEndpoint.Port &&
-                                   HasSameAddressBytes(recordEndpoint.Address, bondedEndpoint.Address);
-        IPEndPoint tcpAddress = listsBondedEndpoint
-            ? new IPEndPoint(currentNode.Address.Address, recordNode.Port)
-            : currentNode.Address;
-        refreshedNode = new Node(currentNode.Id, tcpAddress, currentNode.DiscoveryPort);
-        return true;
-    }
-
     protected override void AddOrRefreshRemoteNode(Node node)
         => kademlia.Value.AddOrRefresh(node);
+
+    protected override async ValueTask<bool> VerifyRemoteEndpoint(Node node, CancellationToken token)
+    {
+        NodeSession session = GetSession(node);
+        if (!session.HasEndpointBond(node.DiscoveryAddress))
+        {
+            if (!_endpointChecks.TryReserve(node)) return false;
+            try
+            {
+                if (await TryBond(node, session, token, requireExactEndpoint: true) is null) return false;
+            }
+            finally
+            {
+                _endpointChecks.Release(node);
+            }
+        }
+        token.ThrowIfCancellationRequested();
+        node.ValidatedProtocol ??= false;
+        DiscoveryLiveness.Mark(node);
+        return true;
+    }
 
     private void MergeKnownEnrState(Node node)
     {
         if (routingTable.TryGet(node.Id.Hash.ValueHash256, out Node? knownNode))
         {
+            node.IsStatic |= knownNode.IsStatic;
+            node.IsTrusted |= knownNode.IsTrusted;
+            node.IsBootnode |= knownNode.IsBootnode;
             node.MergeEnrStateFrom(knownNode);
         }
     }
@@ -527,18 +662,17 @@ public class KademliaAdapter(
 
         PongMsg msg = new(ping.FarAddress!, CalculateExpirationTime(), pingMdc, (await nodeRecordProvider.GetCurrentAsync(token)).EnrSequence);
         IPEndPoint endpoint = node.DiscoveryAddress;
+        if (!await SendMessage(session, msg, token, isResponse: true, maximumDelay: _pingTimeout)) return false;
+        // A recorded ping lets our requests skip the bonding ping, so record it only once our pong is sent.
         session.OnPingReceived(endpoint);
-        await SendMessage(session, msg, token, isResponse: true);
         PongMsg? bondingPong = null;
         if (!session.HasEndpointBond(endpoint))
         {
-            DiscoveryResponse<PongMsg> bond = await TryBond(node, session, token);
-            if (!bond.HasResponse)
+            bondingPong = await TryBond(node, session, token, isInboundBond: true);
+            if (bondingPong is null)
             {
                 return false;
             }
-
-            bondingPong = bond.Value;
         }
 
         ulong? advertisedSequence = HighestSequence(ping.EnrSequence, bondingPong?.EnrSequence);
@@ -661,21 +795,28 @@ public class KademliaAdapter(
                 return;
             }
 
+            if (msg.FarPublicKey.Equals(kademliaConfig.CurrentNodeId.Id)) return;
+
             Node node = CreateNode(msg);
-            MergeKnownEnrState(node);
 
             if (IsResponse(msgType))
             {
-                if (!HandleViaMessageHandlers(node, msg)) return;
+                if (!HandleViaMessageHandlers(node, msg, out Node? requestedNode)) return;
+                node = requestedNode!;
+                // A pong from another port completes the ping but proves no endpoint, so it must not keep the entry alive.
+                if (msgType == MsgType.Pong && msg.FarAddress.Port != node.DiscoveryPort) return;
+                MergeKnownEnrState(node);
 
                 NodeSession responseSession = GetSession(node);
-                responseSession.RecordStatsForIncomingMsg(msg);
+                if (msgType != MsgType.Pong) responseSession.RecordStatsForIncomingMsg(msg);
+                DiscoveryLiveness.Mark(node);
+                node.ValidatedProtocol ??= false;
                 nodeHealthTracker.Value.OnIncomingMessageFrom(node);
                 return;
             }
 
+            MergeKnownEnrState(node);
             NodeSession session = GetSession(node);
-            session.RecordStatsForIncomingMsg(msg);
 
             CancellationToken token = processExitSource.Token;
             switch (msgType)
@@ -685,18 +826,24 @@ public class KademliaAdapter(
                     if (!ValidatePingAddress(ping)) return;
                     if (await HandlePing(node, session, ping, token))
                     {
+                        session.RecordStatsForIncomingMsg(msg);
+                        node.ValidatedProtocol ??= false;
                         nodeHealthTracker.Value.OnIncomingMessageFrom(node);
                     }
                     break;
                 case MsgType.FindNode:
                     if (await HandleFindNode(node, session, (FindNodeMsg)msg, token))
                     {
+                        session.RecordStatsForIncomingMsg(msg);
+                        node.ValidatedProtocol ??= false;
                         nodeHealthTracker.Value.OnIncomingMessageFrom(node);
                     }
                     break;
                 case MsgType.EnrRequest:
                     if (await HandleEnrRequest(node, session, (EnrRequestMsg)msg, token))
                     {
+                        session.RecordStatsForIncomingMsg(msg);
+                        node.ValidatedProtocol ??= false;
                         nodeHealthTracker.Value.OnIncomingMessageFrom(node);
                     }
                     break;
@@ -704,6 +851,10 @@ public class KademliaAdapter(
                     if (Logger.IsError) Logger.Error($"Unsupported msgType: {msgType}");
                     return;
             }
+        }
+        catch (KademliaRequestNotSentException e)
+        {
+            if (Logger.IsTrace) Logger.Trace($"Reply to {msg.MsgType} not sent: {e.Message}");
         }
         catch (TaskCanceledException e)
         {
@@ -740,8 +891,9 @@ public class KademliaAdapter(
         return true;
     }
 
-    private bool HandleViaMessageHandlers(Node node, DiscoveryMsg msg)
+    private bool HandleViaMessageHandlers(Node node, DiscoveryMsg msg, out Node? requestedNode)
     {
+        requestedNode = null;
         (ValueHash256 IdHash, MsgType MsgType) key = (node.IdHash.ValueHash256, msg.MsgType);
         if (!_incomingMessageHandlers.TryGetValue(key, out IMessageHandler[]? handlers)) return false;
         foreach (IMessageHandler messageHandler in handlers!)
@@ -749,6 +901,7 @@ public class KademliaAdapter(
             if (messageHandler.Handle(msg))
             {
                 // Note: We dont remove the handler as in case of neighbour, a handler may need multiple message.
+                requestedNode = ((EndpointBoundHandler)messageHandler).RequestedNode;
                 return true;
             }
         }
@@ -760,5 +913,26 @@ public class KademliaAdapter(
     {
         _peerCandidates.Writer.TryComplete();
         return ValueTask.CompletedTask;
+    }
+
+    [DoesNotReturn, StackTraceHidden]
+    private static void ThrowRequestNotSent() =>
+        throw new KademliaRequestNotSentException();
+
+    /// <summary>
+    /// The shares of <see cref="IDiscoveryConfig.MaxOutgoingMessagePerSecond"/>: half for responses, an eighth for the
+    /// bonding pings that answer inbound pings, so a ping flood cannot use the slots of the node's own requests, and the
+    /// rest for those requests. The shares are fractions of a message per second, so they add up to the total for every
+    /// value, also below 8. A total below 1 counts as 1.
+    /// </summary>
+    internal readonly record struct OutgoingRates(double Requests, double Responses, double InboundBonds)
+    {
+        public static OutgoingRates Split(int maxOutgoingMessagePerSecond)
+        {
+            double total = Math.Max(1, maxOutgoingMessagePerSecond);
+            double responses = total / 2;
+            double inboundBonds = total / 8;
+            return new OutgoingRates(total - responses - inboundBonds, responses, inboundBonds);
+        }
     }
 }

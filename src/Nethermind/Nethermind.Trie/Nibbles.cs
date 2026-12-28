@@ -15,7 +15,8 @@ namespace Nethermind.Trie
     {
         private const int StackAllocLengthLimit = 255;
 
-        public static Nibble[] FromBytes(byte[] bytes) => FromBytes(bytes.AsSpan());
+        /// <summary>The longest path a trie node can sit at: a key of 32 bytes.</summary>
+        public const int MaxNodePathNibbles = 64;
 
         public static Nibble[] FromBytes(params ReadOnlySpan<byte> bytes)
         {

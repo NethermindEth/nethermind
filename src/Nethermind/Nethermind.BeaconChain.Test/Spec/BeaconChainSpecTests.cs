@@ -5,6 +5,7 @@ using System.IO;
 using System.Text;
 using System.Text.Json.Nodes;
 using Autofac;
+using Nethermind.BeaconChain.Api;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Sync;
@@ -61,7 +62,7 @@ public class BeaconChainSpecTests
     // Independent sources: each network's published consensus config.yaml (eth-clients/{hoodi,sepolia}, gnosischain/configs,
     // consensus-specs mainnet); do not derive expectations from the execution chainspecs the specs are now resolved from.
     [TestCase("foundation", BlockchainIds.Mainnet, 1606824023ul,
-        "0x00000000@0 0x01000000@74240 0x02000000@144896 0x03000000@194048 0x04000000@269568 0x05000000@364032 0x06000000@411392",
+        "0x00000000@0 0x01000000@74240 0x02000000@144896 0x03000000@194048 0x04000000@269568 0x05000000@364032 0x06000000@411392 0x07000000@505600",
         "412672:15 419072:21", 9ul, "0x07000000")]
     [TestCase("hoodi", BlockchainIds.Hoodi, 1742213400ul,
         "0x10000910@0 0x20000910@0 0x30000910@0 0x40000910@0 0x50000910@0 0x60000910@2048 0x70000910@50688 0x80000910@143616",
@@ -169,6 +170,7 @@ public class BeaconChainSpecTests
 
     [TestCase("PRESET_BASE: 'mainnet'", "PRESET_BASE: 'minimal'", "PRESET_BASE")]
     [TestCase("SLOT_DURATION_MS: 12000", "SLOT_DURATION_MS: 6000", "SLOT_DURATION_MS")]
+    [TestCase("SLOT_DURATION_MS: 12000", "SLOT_DURATION_MS: 12000\nSLOTS_PER_EPOCH: 16", "SLOTS_PER_EPOCH")]
     [TestCase("SHARD_COMMITTEE_PERIOD: 256", "SHARD_COMMITTEE_PERIOD: 64", "SHARD_COMMITTEE_PERIOD")]
     [TestCase("CONFIRMATION_BYZANTINE_THRESHOLD: 25", "CONFIRMATION_BYZANTINE_THRESHOLD: 33", "CONFIRMATION_BYZANTINE_THRESHOLD")]
     [TestCase("DEPOSIT_CHAIN_ID: 3151908", "DEPOSIT_CHAIN_ID: 1", "DEPOSIT_CHAIN_ID")]
@@ -230,18 +232,29 @@ public class BeaconChainSpecTests
         Assert.That(ex.Message, Does.Contain("Gloas fork version 0x70000038 repeats").And.Not.Contain("BeaconChain.GloasForkVersion"));
     }
 
+    [Test]
+    public void Amsterdam_on_a_network_without_a_published_gloas_version_needs_the_version_from_config()
+    {
+        InvalidConfigurationException ex = Assert.Throws<InvalidConfigurationException>(() => ForDevnet(
+            DevnetConfig.Replace("GLOAS_FORK_VERSION: 0x80000038", "").Replace("GLOAS_FORK_EPOCH: 18446744073709551615", "GLOAS_FORK_EPOCH: 0"),
+            writeGenesisState: true, chainspecGenesisTime: null, scheduleAmsterdam: true))!;
+
+        Assert.That(ex.Message, Does.Contain("set BeaconChain.GloasForkVersion"));
+    }
+
     private const ulong DevnetChainId = 3151908;
     private const ulong DevnetGenesisTime = 1795524678;
     private const string DevnetGenesisValidatorsRoot = "0xba5d167db90ff012d3677f64ff126795260e25aed9487220539c0527dba7de6b";
 
     /// <summary>The keys of a Kurtosis devnet <c>config.yaml</c> this release reads, and some it ignores even though they differ from mainnet.</summary>
-    private const string DevnetConfig = """
+    internal const string DevnetConfig = """
         PRESET_BASE: 'mainnet'
         CONFIG_NAME: 'testnet' # ignored
         MIN_GENESIS_ACTIVE_VALIDATOR_COUNT: 160
         MIN_GENESIS_TIME: 1795524678
         GENESIS_FORK_VERSION: 0x10000038
         GENESIS_DELAY: 0
+        TERMINAL_TOTAL_DIFFICULTY: 0
         ALTAIR_FORK_VERSION: 0x20000038
         ALTAIR_FORK_EPOCH: 0
         BELLATRIX_FORK_VERSION: 0x30000038
@@ -260,6 +273,7 @@ public class BeaconChainSpecTests
         SHARD_COMMITTEE_PERIOD: 256
         INCLUSION_LIST_DUE_BPS: 7500
         DEPOSIT_CHAIN_ID: 3151908
+        DEPOSIT_NETWORK_ID: 3151908
         DEPOSIT_CONTRACT_ADDRESS: 0x00000000219ab540356cBB839Cbe05303d7705Fa
         MAX_BLOBS_PER_BLOCK_ELECTRA: 9
         BLOB_SCHEDULE:
@@ -290,7 +304,32 @@ public class BeaconChainSpecTests
         }
         """;
 
-    private static BeaconChainSpec ForDevnet(string config, bool writeGenesisState, ulong? chainspecGenesisTime, bool throughContainer = false, bool scheduleAmsterdam = false)
+    internal static BeaconChainSpec ForDevnet(string config, bool writeGenesisState, ulong? chainspecGenesisTime, bool throughContainer = false, bool scheduleAmsterdam = false) =>
+        WithDevnet(config, writeGenesisState, chainspecGenesisTime, scheduleAmsterdam, bpo2Epoch: 0, (configFile, chainSpec) =>
+        {
+            if (!throughContainer)
+                return BeaconChainSpec.ForNetworkConfig(configFile, new ChainSpecBasedSpecProvider(chainSpec), null, chainSpec.Parameters.BlobSchedule?.Select(static entry => entry.Timestamp));
+
+            using IContainer container = DevnetContainer(configFile, chainSpec);
+            return container.Resolve<BeaconChainSpec>();
+        });
+
+    internal static (BeaconChainSpec Spec, ConfigSpecOverrides Overrides) ForDevnetWithOverrides(string config, bool writeGenesisState, ulong? chainspecGenesisTime, ulong bpo2Epoch = 0) =>
+        WithDevnet(config, writeGenesisState, chainspecGenesisTime, scheduleAmsterdam: false, bpo2Epoch, static (configFile, chainSpec) =>
+        {
+            using IContainer container = DevnetContainer(configFile, chainSpec);
+            BeaconChainSpec spec = container.Resolve<BeaconChainSpec>();
+            // The overrides must come from the copy the spec loaded and checked, not from a second read.
+            File.Delete(configFile);
+            return (spec, container.Resolve<ConfigSpecOverrides>());
+        });
+
+    private static IContainer DevnetContainer(string configFile, ChainSpec chainSpec) =>
+        BeaconChainTestContainer.Builder(
+            config: new BeaconChainConfig { NetworkConfigFile = configFile },
+            execution: new ChainSpecBasedSpecProvider(chainSpec), chainSpec: chainSpec).Build();
+
+    private static T WithDevnet<T>(string config, bool writeGenesisState, ulong? chainspecGenesisTime, bool scheduleAmsterdam, ulong bpo2Epoch, Func<string, ChainSpec, T> load)
     {
         using TempPath directory = TempPath.GetTempDirectory();
         Directory.CreateDirectory(directory.Path);
@@ -302,17 +341,19 @@ public class BeaconChainSpecTests
         JsonObject genesis = JsonNode.Parse(DevnetGenesis)!.AsObject();
         if (chainspecGenesisTime is not null) genesis["config"]!["beaconChainGenesisTimestamp"] = chainspecGenesisTime;
         if (scheduleAmsterdam) genesis["config"]!["amsterdamTime"] = 0;
+        if (bpo2Epoch > 0) genesis["config"]!["bpo2Time"] = DevnetGenesisTime + bpo2Epoch * 32 * 12;
         using MemoryStream genesisJson = new(Encoding.UTF8.GetBytes(genesis.ToJsonString()));
         ChainSpec chainSpec = new AutoDetectingChainSpecLoader(new EthereumJsonSerializer(), LimboLogs.Instance).Load(genesisJson);
-        if (throughContainer)
-        {
-            using IContainer container = BeaconChainTestContainer.Builder(
-                config: new BeaconChainConfig { NetworkConfigFile = configFile },
-                execution: new ChainSpecBasedSpecProvider(chainSpec), chainSpec: chainSpec).Build();
-            return container.Resolve<BeaconChainSpec>();
-        }
-        return BeaconChainSpec.ForNetworkConfig(configFile, new ChainSpecBasedSpecProvider(chainSpec), null, chainSpec.Parameters.BlobSchedule?.Select(static entry => entry.Timestamp));
+        return load(configFile, chainSpec);
     }
+
+    // get_slot_component_duration_ms (phase0/fork-choice.md) rounds to the nearest millisecond: 3333 bps of 12 s is 3999.6 ms and 1667 bps is 2000.4 ms.
+    [TestCase(12ul, 3333ul, 4000ul)]
+    [TestCase(12ul, 1667ul, 2000ul)]
+    [TestCase(12ul, 2500ul, 3000ul)]
+    [TestCase(5ul, 3333ul, 1667ul)]
+    public void Slot_component_duration_rounds_to_the_nearest_millisecond(ulong secondsPerSlot, ulong basisPoints, ulong expected) =>
+        Assert.That((BeaconChainSpec.Mainnet with { SecondsPerSlot = secondsPerSlot }).GetSlotComponentMilliseconds(basisPoints), Is.EqualTo(expected));
 
     // Sepolia activated Gloas on 2026-10-06 under consensus-specs v1.7.0-beta.3, before v1.7.0-beta.5 changed upgrade_to_gloas
     // (ethereum/consensus-specs#5736, #5808); every other network activates Gloas under beta.5.

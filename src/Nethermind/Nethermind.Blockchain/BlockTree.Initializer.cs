@@ -5,10 +5,14 @@
 
 using System;
 using System.IO;
+using Nethermind.Config;
 using Nethermind.Core;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
 using Nethermind.Db;
+using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 
@@ -16,6 +20,9 @@ namespace Nethermind.Blockchain;
 
 public partial class BlockTree
 {
+    /// <summary>More levels than the 4 MB write buffer of the block infos database holds, so more than an unclean shutdown can lose.</summary>
+    private const int MaxRebuiltLevels = 65_536;
+
     private bool _tryToRecoverFromHeaderBelowBodyCorruption = false;
 
     public void RecalculateTreeLevels()
@@ -198,6 +205,14 @@ public partial class BlockTree
 
     private void LoadBestKnown()
     {
+        if ((Head?.Number ?? 0UL) < SyncPivot.BlockNumber &&
+            DecodeMetadataKeccak(MetadataDbKeys.ReplacedSyncPivotHash) is { } replacedPivot &&
+            replacedPivot == SyncPivot.BlockHash)
+        {
+            LoadReplacedPivotProgress(replacedPivot);
+            return;
+        }
+
         ulong pivotOrLowest = Math.Max(SyncPivot.BlockNumber, LowestInsertedHeader?.Number ?? 0);
         ulong headNumber = Head?.Number ?? 0;
         ulong left = headNumber == 0
@@ -232,6 +247,43 @@ public partial class BlockTree
             ?? FindHeaderAtLevel(bestSuggestedHeaderNumber, BlockTreeLookupOptions.DoNotCreateLevelIfMissing, findBeacon: false);
         BestSuggestedBody = FindBlock(bestSuggestedBodyNumber, BlockTreeLookupOptions.None)
             ?? FindBlockAtLevel(bestSuggestedBodyNumber, BlockTreeLookupOptions.DoNotCreateLevelIfMissing, findBeacon: false);
+    }
+
+    private void LoadReplacedPivotProgress(Hash256 hash)
+    {
+        ResetExecutionHeaderProgress();
+        ulong number = SyncPivot.BlockNumber;
+        const BlockTreeLookupOptions options = BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing;
+        if (FindHeader(hash, options, blockNumber: number) is not { } pivot) return;
+
+        BestSuggestedHeader = pivot;
+        BestKnownNumber = number;
+        BestSuggestedBody = FindBlock(hash, options, blockNumber: number) ?? Head;
+
+        // Limit startup work to the nearby headers. The exact pivot remains a valid resume point when the
+        // highest header comes from another chain or its ancestry is missing.
+        const ulong maxResumeDistance = 65_536;
+        ulong right = number + Math.Min(maxResumeDistance, ulong.MaxValue - number);
+        ulong headerNumber = BinarySearchBlockNumber(number, right, HeaderExists) ?? number;
+        if (headerNumber <= number || FindHeaderAtLevel(headerNumber, options, findBeacon: false) is not { } candidate) return;
+
+        BlockHeader? ancestor = candidate;
+        Block? body = null;
+        int remainingBodyLookups = 128;
+        while (ancestor is not null && ancestor.Number > number)
+        {
+            if (body is null && remainingBodyLookups > 0)
+            {
+                remainingBodyLookups--;
+                body = FindBlock(ancestor.Hash!, options, blockNumber: ancestor.Number);
+            }
+            ancestor = FindHeader(ancestor.ParentHash, options, blockNumber: ancestor.Number - 1);
+        }
+
+        if (ancestor?.Hash != hash) return;
+        BestSuggestedHeader = candidate;
+        BestKnownNumber = candidate.Number;
+        BestSuggestedBody = body ?? BestSuggestedBody;
     }
 
     private BlockHeader? FindHeaderAtLevel(ulong blockNumber, BlockTreeLookupOptions options, bool findBeacon)
@@ -401,7 +453,9 @@ public partial class BlockTree
         ulong? persistedNumber = _stateBoundary.BestPersistedState;
         if (persistedNumber is not null)
         {
-            startBlock = FindBlock(persistedNumber.Value, BlockTreeLookupOptions.None);
+            startBlock = NeedsLevelRebuild(persistedNumber.Value, out ValueHash256 stateRoot)
+                ? RebuildStartBlock(persistedNumber.Value, in stateRoot)
+                : FindBlock(persistedNumber.Value, BlockTreeLookupOptions.None);
             if (Logger.IsInfo) Logger.Info(
                 $"Start block loaded from reorg boundary - {persistedNumber} - {startBlock?.ToString(Block.Format.Short)}");
         }
@@ -429,18 +483,117 @@ public partial class BlockTree
         TryUpdateSyncPivot();
     }
 
+    /// <summary>Whether the level of the block whose state is saved was lost, on a node that can check the block against that state.</summary>
+    /// <remarks>
+    /// The state outlives the level when an unclean shutdown cuts the end off the write-ahead log of the block infos.
+    /// A level with no canonical block is as good as lost: the cut fell between the suggestion of the block and its execution.
+    /// </remarks>
+    private bool NeedsLevelRebuild(ulong number, out ValueHash256 stateRoot)
+    {
+        stateRoot = default;
+        if (!_syncConfig.FastSync || number <= _genesisBlockNumber || LoadLevel(number)?.MainChainBlock is not null) return false;
+        if (_stateBoundary.BestPersistedStateRoot is not { } savedStateRoot) return false;
+
+        stateRoot = savedStateRoot;
+        return true;
+    }
+
+    private Block? RebuildStartBlock(ulong number, in ValueHash256 stateRoot)
+    {
+        if (TryRebuildCanonicalLevels(number, in stateRoot)) return FindBlock(number, BlockTreeLookupOptions.None);
+
+        Block? startBlock = FindBlock(number, BlockTreeLookupOptions.None);
+        if (startBlock?.StateRoot?.ValueHash256 == stateRoot) return startBlock;
+
+        // The sync replaces what was lost as long as it has old headers to download or a header at the pivot to continue from.
+        // On a chain that never merged the header below the pivot does too; beacon sync needs the pivot itself.
+        ulong pivotNumber = SyncPivot.BlockNumber;
+        bool oldHeadersComplete = pivotNumber != 0
+            && (!_syncConfig.DownloadHeadersInFastSync || LowestInsertedHeader?.Number <= 1);
+        bool canContinue = HeaderExists(pivotNumber)
+            || (SpecProvider.TerminalTotalDifficulty is null && HeaderExists(pivotNumber - 1));
+        if (oldHeadersComplete && !canContinue)
+        {
+            throw new InvalidConfigurationException(
+                $"The chain level of block {number}, whose state is the saved one, is missing from the '{DbNames.BlockInfos}' database and cannot be rebuilt from the stored headers, " +
+                "so the node cannot continue from the saved state. This follows a power loss or another unclean shutdown. " +
+                $"To recover, stop the node, delete those of the directories '{DbNames.Flat}', '{DbNames.FlatHistory}', 'flatTrieNodeLog' and 'persistedSnapshot' that exist in its database directory, move the directory '{DbNames.State}' out of it if there is one, and start it again. " +
+                "It keeps its blocks and downloads the state again; any flat state history is lost.",
+                ExitCodes.DbCorruption);
+        }
+
+        return null;
+    }
+
+    /// <summary>Rebuilds the canonical levels from block <paramref name="number"/> down to the last one that survived, from the stored headers.</summary>
+    /// <returns><see langword="false"/>, with nothing written, unless the headers lead from the one block with <paramref name="stateRoot"/> to a surviving canonical block.</returns>
+    private bool TryRebuildCanonicalLevels(ulong number, in ValueHash256 stateRoot)
+    {
+        Hash256? hash = null;
+        foreach (BlockHeader candidate in _headerStore.PrefetchByNumberRange(number, number + 1).Values)
+        {
+            if (candidate.StateRoot?.ValueHash256 != stateRoot || !CanBeOnPivotChain(number, candidate.Hash!)) continue;
+            // Two blocks left the same state, and nothing stored tells which of them is canonical.
+            if (hash is not null) return false;
+            hash = candidate.Hash;
+        }
+
+        if (hash is null || !HasBlock(number, hash)) return false;
+
+        using ArrayPoolList<(Hash256 Hash, UInt256 Difficulty)> lost = new(256);
+        ulong current = number;
+        UInt256 totalDifficulty;
+        while (true)
+        {
+            if (!CanBeOnPivotChain(current, hash)) return false;
+            if (current == _genesisBlockNumber)
+            {
+                if (Genesis is null || hash != Genesis.Hash) return false;
+                totalDifficulty = Genesis.Difficulty;
+                break;
+            }
+
+            if (LoadLevel(current)?.MainChainBlock is { } canonical && canonical.BlockHash == hash)
+            {
+                totalDifficulty = canonical.TotalDifficulty;
+                break;
+            }
+
+            if (lost.Count == MaxRebuiltLevels) return false;
+            if (_headerStore.Get(hash, shouldCache: false, blockNumber: current) is not { ParentHash: { } parentHash } header) return false;
+            lost.Add((hash, header.Difficulty));
+            hash = parentHash;
+            current--;
+        }
+
+        // Zero is the stored form of an unknown total difficulty, so it is passed on rather than added to.
+        bool totalDifficultyKnown = !IsTotalDifficultyAlwaysZero() && (current == _genesisBlockNumber || !totalDifficulty.IsZero);
+        if (Logger.IsWarn) Logger.Warn($"The chain levels of blocks {current + 1} to {number} were lost, possibly due to an unexpected shutdown. Rebuilding them from the stored headers.");
+
+        // From the oldest, so that an interruption leaves the level of the saved state missing and the next start continues here.
+        for (int i = lost.Count - 1; i >= 0; i--)
+        {
+            (Hash256 lostHash, UInt256 difficulty) = lost[i];
+            if (totalDifficultyKnown) totalDifficulty += difficulty;
+            UpdateOrCreateLevel(++current, new BlockInfo(lostHash, totalDifficulty) { WasProcessed = true }, setAsMain: true);
+        }
+
+        return true;
+    }
+
+    private bool CanBeOnPivotChain(ulong number, Hash256 hash) =>
+        number != SyncPivot.BlockNumber || SyncPivot.BlockHash is null || SyncPivot.BlockHash == hash;
+
     private void SetHeadBlock(Hash256 headHash)
     {
         Block? headBlock = FindBlock(headHash, BlockTreeLookupOptions.None) ?? throw new InvalidOperationException(
                 "An attempt to set a head block that has not been stored in the DB.");
         ChainLevelInfo? level = LoadLevel(headBlock.Number);
-        int? index = level?.FindIndex(headHash);
-        if (level is null || !index.HasValue)
+        if (level?.FindIndex(headHash) is null)
         {
             throw new InvalidDataException("Head block data missing from chain info");
         }
 
-        headBlock.Header.TotalDifficulty = level.BlockInfos[index.Value].TotalDifficulty;
         Head = headBlock;
     }
 
@@ -464,6 +617,7 @@ public partial class BlockTree
         }
 
         SyncPivot = (updatedPivotBlockNumber, updatedPivotBlockHash);
+        StoredPivotDisabledUpdater = _syncConfig.MaxAttemptsToUpdatePivot != 0;
         _syncConfig.MaxAttemptsToUpdatePivot = 0; // Disable pivot updater
 
         if (Logger.IsInfo) Logger.Info($"Pivot block has been set based on data from db. Pivot block number: {updatedPivotBlockNumber}, hash: {updatedPivotBlockHash}");

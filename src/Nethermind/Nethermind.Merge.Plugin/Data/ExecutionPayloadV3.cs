@@ -6,7 +6,6 @@ using Nethermind.Consensus.Decoders;
 using Nethermind.Core;
 using Nethermind.Core.ExecutionRequest;
 using Nethermind.Core.Specs;
-using Nethermind.Int256;
 using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Merge.Plugin.Data;
@@ -37,9 +36,9 @@ public class ExecutionPayloadV3 : ExecutionPayload, IExecutionPayloadFactory<Exe
 
     public new static ExecutionPayloadV3 Create(Block block) => Create<ExecutionPayloadV3>(block);
 
-    public override Result<Block> TryGetBlock(UInt256? totalDifficulty = null)
+    public override Result<Block> TryGetBlock()
     {
-        Result<Block> baseResult = base.TryGetBlock(totalDifficulty);
+        Result<Block> baseResult = base.TryGetBlock();
         if (baseResult.IsError)
         {
             return baseResult;
@@ -55,9 +54,9 @@ public class ExecutionPayloadV3 : ExecutionPayload, IExecutionPayloadFactory<Exe
         return baseResult;
     }
 
-    private protected override BlockHeader BuildHeader(UInt256? totalDifficulty)
+    private protected override BlockHeader BuildHeader()
     {
-        BlockHeader header = base.BuildHeader(totalDifficulty);
+        BlockHeader header = base.BuildHeader();
         header.ParentBeaconBlockRoot = ParentBeaconBlockRoot;
         header.BlobGasUsed = BlobGasUsed;
         header.ExcessBlobGas = ExcessBlobGas;

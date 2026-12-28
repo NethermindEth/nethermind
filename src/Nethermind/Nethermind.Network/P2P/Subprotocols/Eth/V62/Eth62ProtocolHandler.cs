@@ -13,6 +13,7 @@ using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Network.Contract.Messages;
 using Nethermind.Network.Contract.P2P;
@@ -20,6 +21,7 @@ using Nethermind.Network.P2P.EventArg;
 using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.P2P.ProtocolHandlers;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages;
+using Nethermind.Network.P2P.Utils;
 using Nethermind.Network.Rlpx;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -43,12 +45,26 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
         private readonly Func<TransactionsRequest, CancellationToken, ValueTask> _handleSlow;
         private readonly Func<TransactionsRequest, CancellationToken, ValueTask> _handlePooledTransactionsSlow;
 
-        protected readonly record struct TransactionsRequest(
-            IOwnedReadOnlyList<MempoolTransaction> Transactions,
-            int StartIndex) : IDisposable
+        protected readonly record struct TransactionsRequest(IOwnedReadOnlyList<MempoolTransaction> Transactions, int StartIndex)
         {
-            internal PooledTransactionRequests.Lease Snapshot { get; init; }
-            public void Dispose() => Snapshot.Dispose();
+            internal IDisposable? WorkReservation { get; init; }
+            internal bool Solicited { get; init; }
+            internal PooledTransactionRequests.ResponseContext? ResponseContext { get; init; }
+        }
+
+        /// <summary>Signature kept for handlers built against the earlier contract; uses the system clock.</summary>
+        public Eth62ProtocolHandler(ISession session,
+            IMessageSerializationService serializer,
+            INodeStatsManager statsManager,
+            ISyncServer syncServer,
+            IBackgroundTaskScheduler backgroundTaskScheduler,
+            ITxPool txPool,
+            IGossipPolicy gossipPolicy,
+            ILogManager logManager,
+            ITxGossipPolicy? transactionsGossipPolicy)
+            : this(session, serializer, statsManager, syncServer, backgroundTaskScheduler, txPool, gossipPolicy, logManager,
+                transactionsGossipPolicy, TimeProvider.System)
+        {
         }
 
         public Eth62ProtocolHandler(ISession session,
@@ -59,8 +75,9 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             ITxPool txPool,
             IGossipPolicy gossipPolicy,
             ILogManager logManager,
-            ITxGossipPolicy? transactionsGossipPolicy = null)
-            : base(session, serializer, statsManager, syncServer, backgroundTaskScheduler, logManager)
+            ITxGossipPolicy? transactionsGossipPolicy = null,
+            TimeProvider? timeProvider = null)
+            : base(session, serializer, statsManager, syncServer, backgroundTaskScheduler, logManager, timeProvider)
         {
             _transactionBudget = new(backgroundTaskScheduler);
             _floodController = new TxFloodController(this, Timestamper.Default, Logger);
@@ -163,7 +180,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                     {
                         if (IsTransactionGossipAllowed())
                         {
-                            if (!TryDeserializeTransactions(message, out TransactionsMessage txMsg, static txMessage => txMessage))
+                            if (!TryDeserializeTransactions(message, out TransactionsMessage? txMsg, static txMessage => txMessage))
                                 return true;
                             ReportIn(txMsg, size);
                             Handle(txMsg);
@@ -185,6 +202,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                     HandleInBackground<GetBlockHeadersMessage, BlockHeadersMessage>(message, Handle);
                     return true;
                 case Eth62MessageCode.BlockHeaders:
+                    _headersRequests.GetPendingRequest();
                     BlockHeadersMessage headersMsg = Deserialize<BlockHeadersMessage>(message);
                     ReportIn(headersMsg, size);
                     Handle(headersMsg, size);
@@ -193,6 +211,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                     HandleInBackground<GetBlockBodiesMessage, BlockBodiesMessage>(message, Handle);
                     return true;
                 case Eth62MessageCode.BlockBodies:
+                    _bodiesRequests.GetPendingRequest();
                     BlockBodiesMessage bodiesMsg = Deserialize<BlockBodiesMessage>(message);
                     ReportIn(bodiesMsg, size);
                     HandleBodies(bodiesMsg, size);
@@ -364,69 +383,14 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
 
         /// <summary>Reports the requested transactions that a pooled transactions response left out, so the pool can
         /// request them from another peer that announced them instead of waiting for the retry timeout.</summary>
-        /// <remarks>An empty response confirms every requested hash is unavailable, so all requested hashes are
-        /// reportable. Otherwise, a response lists what it delivers in request order, so only omissions before its
-        /// last returned transaction are reportable. The unexamined suffix remains on the ordinary announcement path.
-        /// A response out of that order reports nothing rather than reporting transactions it did deliver.</remarks>
-        private protected void ReportUndeliveredTransactions(
-            ReadOnlyMemory<ValueHash256> requested,
-            ReadOnlyMemory<long> requestGenerations,
-            ReadOnlySpan<MempoolTransaction> delivered,
+        /// <remarks>The omissions were taken from the claimed request when the response arrived; see
+        /// <see cref="PooledTransactionRequests.ResponseContext.CaptureUndelivered"/>.</remarks>
+        private void ReportUndeliveredTransactions(PooledTransactionRequests.ResponseContext context,
             IMessageHandler<PooledTransactionRequestMessage> requester)
         {
-            if (!requestGenerations.IsEmpty && requestGenerations.Length != requested.Length)
-            {
-                throw new ArgumentException("Hash and request-generation counts must match.", nameof(requestGenerations));
-            }
-
-            if (requestGenerations.IsEmpty)
-            {
-                return;
-            }
-
-            ReadOnlySpan<long> generations = requestGenerations.Span;
-            if (delivered.Length == 0)
-            {
-                _txPool.NotifyUndelivered(requested, requestGenerations, requester);
-
-                return;
-            }
-
-            if (delivered.Length >= requested.Length) return;
-
-            int maximumUndelivered = requested.Length - delivered.Length;
-            using ArrayPoolListRef<ValueHash256> undelivered = new(0);
-            using ArrayPoolListRef<long> undeliveredGenerations = new(0);
-            int next = 0;
-            for (int i = 0; i < requested.Length; i++)
-            {
-                ValueHash256 hash = requested.Span[i];
-                if (next < delivered.Length && delivered[next].Hash?.ValueHash256 == hash)
-                {
-                    next++;
-                    if (next == delivered.Length) break;
-                }
-                else
-                {
-                    if (undelivered.Count < maximumUndelivered && generations[i] != 0)
-                    {
-                        undelivered.Add(hash);
-                        undeliveredGenerations.Add(generations[i]);
-                    }
-                }
-            }
-
-            if (next != delivered.Length) return;
-            if (undelivered.Count is 0) return;
-            NotifyUndelivered(undelivered, undeliveredGenerations, requester);
-        }
-
-        private void NotifyUndelivered(
-            ArrayPoolListRef<ValueHash256> hashes,
-            ArrayPoolListRef<long> generations,
-            IMessageHandler<PooledTransactionRequestMessage> requester)
-        {
-            if (hashes.Count is 1)
+            if (context.UndeliveredHashes is not { Count: > 0 } hashes) return;
+            ArrayPoolList<long> generations = context.UndeliveredGenerations!;
+            if (hashes.Count is 1 && !context.UndeliveredAllRequested)
             {
                 ValueHash256 hash = hashes[0];
                 _txPool.NotifyUndelivered(in hash, requester, generations[0]);
@@ -437,52 +401,50 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             }
         }
 
-        private protected void HandlePooledTransactions(TransactionsMessage msg, PooledTransactionRequests.Lease snapshot = default)
+        private protected void HandlePooledTransactions(TransactionsMessage msg, bool solicited = false,
+            PeerWorkQuota.Reservation? reservation = null, PooledTransactionRequests.ResponseContext? context = null)
         {
-            if (!TryScheduleTransactions(msg, _handlePooledTransactionsSlow, snapshot))
+            if (!TryScheduleTransactions(msg, _handlePooledTransactionsSlow, solicited, reservation, context))
             {
                 IgnorePooledTransactionResponse();
             }
         }
 
-        private bool TryScheduleTransactions(
-            TransactionsMessage msg,
-            Func<TransactionsRequest, CancellationToken, ValueTask> handler,
-            PooledTransactionRequests.Lease snapshot = default)
+        private bool TryScheduleTransactions(TransactionsMessage msg, Func<TransactionsRequest, CancellationToken, ValueTask> handler,
+            bool solicited = false, PeerWorkQuota.Reservation? reservation = null, PooledTransactionRequests.ResponseContext? context = null)
         {
             IOwnedReadOnlyList<MempoolTransaction> iList = msg.Transactions;
-            TransactionsRequest request = new(iList, 0) { Snapshot = snapshot };
-            if (!BackgroundTaskScheduler.TryScheduleBackgroundTask(request, handler))
+            if (!ScheduleTransactions(new TransactionsRequest(iList, 0) { Solicited = solicited, ResponseContext = context }, handler, reservation))
             {
                 ReturnUnsubmittedTransactions(iList.AsSpan());
                 iList.Dispose();
+                context?.Dispose();
                 return false;
             }
 
             return true;
         }
 
-        private async ValueTask HandlePooledTransactionsSlow(TransactionsRequest request, CancellationToken cancellationToken)
+        private bool ScheduleTransactions(TransactionsRequest request, Func<TransactionsRequest, CancellationToken, ValueTask> handler,
+            PeerWorkQuota.Reservation? reservation = null) =>
+            BackgroundTaskScheduler.TryScheduleBackgroundTask(request, handler, request.Solicited,
+                static (request, lease) => request with { WorkReservation = lease }, replyReservation: reservation);
+
+        private ValueTask HandlePooledTransactionsSlow(TransactionsRequest request, CancellationToken cancellationToken)
         {
-            PooledTransactionRequests.Request snapshot = default;
             bool transferred = false;
             try
             {
                 _floodController.ReportPooledTransactionsReturned(request.Transactions.AsSpan());
                 if (!cancellationToken.IsCancellationRequested
-                    && request.Snapshot.TryClaim(out snapshot)
-                    && snapshot.ShouldReportUndelivered
+                    && request.ResponseContext is { } context
                     && this is IMessageHandler<PooledTransactionRequestMessage> requester)
                 {
-                    ReportUndeliveredTransactions(
-                        snapshot.HashesMemory,
-                        snapshot.RequestGenerationsMemory,
-                        request.Transactions.AsSpan(),
-                        requester);
+                    ReportUndeliveredTransactions(context, requester);
                 }
 
                 transferred = true;
-                await HandleSlow(request with { Snapshot = default }, cancellationToken);
+                return HandleSlow(request, cancellationToken);
             }
             finally
             {
@@ -490,10 +452,8 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                 {
                     ReturnUnsubmittedTransactions(request.Transactions.AsSpan());
                     request.Transactions.Dispose();
+                    request.ResponseContext?.Dispose();
                 }
-
-                snapshot.Dispose();
-                request.Snapshot.Dispose();
             }
         }
 
@@ -525,7 +485,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                             return ValueTask.CompletedTask;
                         }
 
-                        if (BackgroundTaskScheduler.TryScheduleBackgroundTask(new TransactionsRequest(transactions, currentIdx), _handleSlow))
+                        if (TryContinueTransactions(request, currentIdx))
                         {
                             isTransferred = true;
                         }
@@ -534,7 +494,8 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                     }
 
                     // Submission can publish the transaction before throwing; ownership has escaped.
-                    PrepareAndSubmitTransaction(transactionsSpan[currentIdx++], isTrace);
+                    RetryRequestToken<ValueHash256> token = request.ResponseContext?.GetToken(currentIdx) ?? default;
+                    PrepareAndSubmitTransaction(transactionsSpan[currentIdx++], isTrace, request.Solicited, token);
                 }
             }
             finally
@@ -543,11 +504,16 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                 {
                     ReturnUnsubmittedTransactions(transactionsSpan[currentIdx..]);
                     transactions.Dispose();
+                    request.ResponseContext?.Dispose();
                 }
             }
 
             return ValueTask.CompletedTask;
         }
+
+        protected bool TryContinueTransactions(TransactionsRequest request, int index) =>
+            BackgroundTaskScheduler.TryRescheduleBackgroundTask(request with { StartIndex = index }, _handleSlow,
+                request.WorkReservation, static (continued, lease) => continued with { WorkReservation = lease });
 
         protected static void ReturnUnsubmittedTransactions(ReadOnlySpan<MempoolTransaction> transactions)
         {
@@ -562,26 +528,53 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
         /// <summary>Submits an inbound transaction, transferring ownership to the pool or recycling it.</summary>
         /// <remarks>The caller must not access the transaction after submission.</remarks>
         protected void PrepareAndSubmitTransaction(MempoolTransaction tx, bool isTrace)
+            => PrepareAndSubmitTransaction(tx, isTrace, false, default);
+
+        private protected AcceptTxResult PrepareAndSubmitTransaction(MempoolTransaction tx, bool isTrace, bool solicited,
+            in RetryRequestToken<ValueHash256> token)
         {
             tx.Timestamp = _timestamper.UnixTime.Seconds;
             if (tx.Hash is not null)
             {
-                NotifiedTransactions.Set(tx.Hash.ValueHash256);
+                NotifiedTransactions.Set(FrameTxHash.GetFullHash(tx.Transaction).ValueHash256);
             }
 
             bool canRecycle = false;
             // This handler is the peer the pool charges for frame validation that ends in a rejection.
             AcceptTxResult accepted = _txPool is IRecyclableTxPool recyclablePool
-                ? recyclablePool.SubmitOwnedTx(tx, this, out canRecycle)
+                ? solicited && this is IMessageHandler<PooledTransactionRequestMessage> sender
+                    ? recyclablePool.SubmitOwnedRequestedTx(tx, sender, token, out canRecycle)
+                    : recyclablePool.SubmitOwnedTx(tx, this, out canRecycle)
                 : _txPool.SubmitTx(tx, TxHandlingOptions.None);
             _floodController.Report(accepted);
             if (isTrace) Log(tx.Transaction, accepted);
             if (!accepted && canRecycle) ReturnUnsubmittedTransactions(new ReadOnlySpan<MempoolTransaction>(in tx));
+            return accepted;
 
             void Log(Transaction tx, in AcceptTxResult accepted) => Logger.Trace($"{Node?.ToString("c"):hide} sent {tx.Hash} tx and it was {accepted} (chain ID = {tx.Signature?.ChainId})");
         }
 
         protected void ReportReceivedTransaction(in AcceptTxResult accepted) => _floodController.Report(accepted);
+
+        private protected ArrayPoolList<RetryRequestToken<ValueHash256>> CaptureRequestTokens(ReadOnlySpan<ValueHash256> hashes)
+        {
+            ArrayPoolList<RetryRequestToken<ValueHash256>> tokens = new(hashes.Length, hashes.Length);
+            if (_txPool is IRecyclableTxPool pool && this is IMessageHandler<PooledTransactionRequestMessage> sender)
+                pool.CaptureRequestTokens(hashes, sender, tokens.AsSpan());
+            return tokens;
+        }
+
+        private protected static RetryRequestConfirmation? GetRequestConfirmation(ArrayPoolList<RetryRequestToken<ValueHash256>> tokens)
+        {
+            foreach (RetryRequestToken<ValueHash256> token in tokens)
+                if (token.Confirmation is not null) return token.Confirmation;
+            return null;
+        }
+
+        private protected void CompleteRequest(RetryRequestConfirmation? confirmation, bool sent)
+        {
+            if (_txPool is IRecyclableTxPool pool) pool.CompleteRequest(confirmation, sent);
+        }
 
         private void Handle(NewBlockHashesMessage newBlockHashes)
         {
@@ -597,13 +590,11 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
         {
             try
             {
-                msg.Block.Header.TotalDifficulty = msg.TotalDifficulty;
-                SyncServer.AddNewBlock(msg.Block, this);
+                SyncServer.AddNewBlock(msg.Block, msg.TotalDifficulty, this);
             }
-            catch (Exception e)
+            catch (Exception e) when (e is not EthSyncException)
             {
                 if (Logger.IsDebug) Logger.Debug($"Handling {msg} from {Node?.ToString("c"):hide} failed: {e.Message:hide}");
-                throw;
             }
 
             return ValueTask.CompletedTask;
@@ -615,7 +606,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             {
                 NetworkId = SyncServer.NetworkId,
                 ProtocolVersion = ProtocolVersion,
-                TotalDifficulty = head.TotalDifficulty ?? head.Difficulty,
+                TotalDifficulty = SyncServer.GetTotalDifficulty(head) ?? head.Difficulty,
                 BestHash = head.Hash!,
                 GenesisHash = SyncServer.Genesis.Hash!
             };
@@ -625,7 +616,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             Send(statusMessage);
         }
 
-        public override void NotifyOfNewBlock(Block block, SendBlockMode mode)
+        public override void NotifyOfNewBlock(Block block, UInt256 totalDifficulty, SendBlockMode mode)
         {
             if (!CanGossip || !_gossipPolicy.ShouldGossipBlock(block.Header))
             {
@@ -637,34 +628,29 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                 return;
             }
 
-            if (LastBlockNotificationCache.Set(block.Hash))
+            if (LastBlockNotificationCache.Set(block.Hash!))
             {
                 switch (mode)
                 {
                     case SendBlockMode.FullBlock:
-                        SendNewBlock(block);
+                        SendNewBlock(block, totalDifficulty);
                         break;
                     case SendBlockMode.HashOnly:
-                        HintNewBlock(block.Hash, block.Number);
+                        HintNewBlock(block.Hash!, block.Number);
                         break;
                     default:
                         if (Logger.IsError) Logger.Error($"Unknown mode ({mode}) passed to {nameof(NotifyOfNewBlock)} - handling as {nameof(SendBlockMode.HashOnly)} mode");
-                        HintNewBlock(block.Hash, block.Number);
+                        HintNewBlock(block.Hash!, block.Number);
                         break;
                 }
             }
         }
 
-        private void SendNewBlock(Block block)
+        private void SendNewBlock(Block block, UInt256 totalDifficulty)
         {
-            if (!block.TotalDifficulty.HasValue)
-            {
-                throw new InvalidOperationException($"Trying to send a block {block.Hash} with null total difficulty");
-            }
-
             if (Logger.IsTrace) Logger.Trace($"OUT {Counter:D5} NewBlock to {Node?.ToString("c"):hide}");
 
-            NewBlockMessage msg = new() { Block = block, TotalDifficulty = block.TotalDifficulty.Value };
+            NewBlockMessage msg = new() { Block = block, TotalDifficulty = totalDifficulty };
 
             Send(msg);
         }

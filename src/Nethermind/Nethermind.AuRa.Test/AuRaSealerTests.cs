@@ -21,13 +21,13 @@ namespace Nethermind.AuRa.Test
 {
     public class AuRaSealerTests
     {
-        private AuRaSealer _auRaSealer;
-        private IBlockTree _blockTree;
+        private AuRaSealer _auRaSealer = null!;
+        private IBlockTree _blockTree = null!;
         private ulong _headStep;
-        private IAuRaStepCalculator _auRaStepCalculator;
-        private Address _address;
-        private IValidatorStore _validatorStore;
-        private IValidSealerStrategy _validSealerStrategy;
+        private IAuRaStepCalculator _auRaStepCalculator = null!;
+        private Address _address = null!;
+        private IValidatorStore _validatorStore = null!;
+        private IValidSealerStrategy _validSealerStrategy = null!;
 
         [SetUp]
         public void Setup()
@@ -59,7 +59,7 @@ namespace Nethermind.AuRa.Test
         {
             _auRaStepCalculator.CurrentStep.Returns(auRaStep);
             _validSealerStrategy.IsValidSealer(Arg.Any<IList<Address>>(), _address, auRaStep, out _).Returns(validSealer);
-            return _auRaSealer.CanSeal(10, _blockTree.Head.Hash);
+            return _auRaSealer.CanSeal(10, _blockTree.Head!.Hash!);
         }
 
         [Test]
@@ -69,7 +69,7 @@ namespace Nethermind.AuRa.Test
             _validSealerStrategy.IsValidSealer(Arg.Any<IList<Address>>(), _address, 11UL, out _).Returns(true);
             Block block = Build.A.Block.WithHeader(Build.A.BlockHeader.WithBeneficiary(_address).WithAura(11UL, null).TestObject).TestObject;
 
-            block = await _auRaSealer.SealBlock(block, CancellationToken.None);
+            block = (await _auRaSealer.SealBlock(block, CancellationToken.None))!;
 
             EthereumEcdsa ecdsa = new(BlockchainIds.Morden);
             Signature signature = new(block.Header.RequireAuRa().AuRaSignature);

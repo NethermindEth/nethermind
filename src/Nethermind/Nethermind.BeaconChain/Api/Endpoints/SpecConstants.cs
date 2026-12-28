@@ -11,7 +11,7 @@ using Nethermind.Int256;
 
 namespace Nethermind.BeaconChain.Api.Endpoints;
 
-/// <summary>The constants of the "Constants" tables of the consensus-specs v1.7.0-beta.2 files of the forks this node runs (phase0 to gloas), as <c>getSpec</c> serves them.</summary>
+/// <summary>The constants of the "Constants" tables of the consensus-specs v1.7.1 files of the forks this node runs (phase0 to gloas), as <c>getSpec</c> serves them.</summary>
 /// <remarks>
 /// Numbers are decimal strings, <c>Bytes1</c>, <c>DomainType</c> and hash values are <c>0x</c> hex and
 /// <c>PARTICIPATION_FLAG_WEIGHTS</c> is an array. A value comes from the constant the state transition reads wherever
@@ -58,7 +58,6 @@ internal static class SpecConstants
         ["BASIS_POINTS"] = Number(Presets.BasisPoints),
         ["NODE_ID_BITS"] = "256",
         ["ETH_TO_GWEI"] = "1000000000",
-        ["COMMITTEE_WEIGHT_ESTIMATION_ADJUSTMENT_FACTOR"] = "5",
         // altair/{beacon-chain,validator,bls}.md
         ["TIMELY_SOURCE_FLAG_INDEX"] = Number((ulong)Presets.TimelySourceFlagIndex),
         ["TIMELY_TARGET_FLAG_INDEX"] = Number((ulong)Presets.TimelyTargetFlagIndex),
@@ -113,8 +112,8 @@ internal static class SpecConstants
         ["BUILDER_DEPOSIT_REQUEST_TYPE"] = Hex((byte)ExecutionRequestType.BuilderDepositRequest),
         ["BUILDER_EXIT_REQUEST_TYPE"] = Hex((byte)ExecutionRequestType.BuilderExitRequest),
         // gloas/fork-choice.md
-        ["PAYLOAD_TIMELY_THRESHOLD"] = Number(Presets.PtcSize / 2),
-        ["DATA_AVAILABILITY_TIMELY_THRESHOLD"] = Number(Presets.PtcSize / 2),
+        ["PAYLOAD_TIMELY_THRESHOLD_DENOMINATOR"] = "2",
+        ["DATA_AVAILABILITY_THRESHOLD_DENOMINATOR"] = "2",
         ["PAYLOAD_STATUS_EMPTY"] = Number((ulong)ForkChoicePayloadStatus.Empty),
         ["PAYLOAD_STATUS_FULL"] = Number((ulong)ForkChoicePayloadStatus.Full),
         ["PAYLOAD_STATUS_PENDING"] = Number((ulong)ForkChoicePayloadStatus.Pending),

@@ -46,7 +46,7 @@ internal sealed class BeaconApiTestHost : IAsyncDisposable
     public HttpClient Client { get; private set; } = null!;
     public BeaconPeerManager? PeerManager { get; }
 
-    private BeaconApiTestHost(BeaconChainSpec spec, ForkChoiceSnapshotHolder? forkChoiceSnapshots, IColumnsDb<BeaconChainDbColumns>? db, BeaconApiConfig? apiConfig, ILogManager? logManager, bool withPeerManager, HeadSnapshotHolder? headSnapshots, IEngineDriver? engine, bool forkAwareStore, BeaconChainService? driver, IValidatorApis? validatorApis)
+    private BeaconApiTestHost(BeaconChainSpec spec, ForkChoiceSnapshotHolder? forkChoiceSnapshots, IColumnsDb<BeaconChainDbColumns>? db, BeaconApiConfig? apiConfig, ILogManager? logManager, bool withPeerManager, HeadSnapshotHolder? headSnapshots, IEngineDriver? engine, bool forkAwareStore, BeaconChainService? driver, IValidatorApis? validatorApis, ConfigSpecOverrides? configSpecOverrides)
     {
         Spec = spec;
         validatorApis ??= Substitute.For<IValidatorApis>();
@@ -67,15 +67,15 @@ internal sealed class BeaconApiTestHost : IAsyncDisposable
         apiConfig.Enabled = true;
         apiConfig.Host = "127.0.0.1";
         apiConfig.Port = 0;
-        Host = new BeaconApiHost(apiConfig, spec, StatusHolder, Clock, Store,
+        Host = new BeaconApiHost(apiConfig, spec, configSpecOverrides ?? ConfigSpecOverrides.ForBuiltIn(spec), StatusHolder, Clock, Store,
             metadataSource, engine ?? new NoOpEngineDriver(), new NoOpProcessExitSource(), logManager ?? LimboLogs.Instance, validatorApis, validatorApis, validatorApis, validatorApis, new(), peerManager: PeerManager, forkChoiceSnapshots: forkChoiceSnapshots, headSnapshots: headSnapshots, driver: driver);
     }
 
     public static async Task<BeaconApiTestHost> StartAsync(BeaconChainSpec spec, ForkChoiceSnapshotHolder? forkChoiceSnapshots = null,
         IColumnsDb<BeaconChainDbColumns>? db = null, BeaconApiConfig? apiConfig = null, ILogManager? logManager = null, bool withPeerManager = false, HeadSnapshotHolder? headSnapshots = null,
-        IEngineDriver? engine = null, bool forkAwareStore = true, BeaconChainService? driver = null, IValidatorApis? validatorApis = null)
+        IEngineDriver? engine = null, bool forkAwareStore = true, BeaconChainService? driver = null, IValidatorApis? validatorApis = null, ConfigSpecOverrides? configSpecOverrides = null)
     {
-        BeaconApiTestHost host = new(spec, forkChoiceSnapshots, db, apiConfig, logManager, withPeerManager, headSnapshots, engine, forkAwareStore, driver, validatorApis);
+        BeaconApiTestHost host = new(spec, forkChoiceSnapshots, db, apiConfig, logManager, withPeerManager, headSnapshots, engine, forkAwareStore, driver, validatorApis, configSpecOverrides);
         await host.Host.StartAsync(CancellationToken.None);
         host.Client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{host.Host.Port}"), Timeout = TimeSpan.FromSeconds(30) };
         return host;
