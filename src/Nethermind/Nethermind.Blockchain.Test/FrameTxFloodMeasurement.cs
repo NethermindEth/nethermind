@@ -267,6 +267,7 @@ public partial class FrameTxFloodMeasurement
             Assert.That(submitted, Is.InRange(2, _proofChains.Length), "the floods must neither be empty nor use up the rotation");
             Assert.That(chains, Has.Count.EqualTo(submitted),
                 "a flood reused signatures an earlier one had just put in the signer cache, so it would time lookups instead of recoveries");
+            Assert.That(victims, Has.Count.EqualTo((inSeparateCases ? 2 : 1) * _proofChains.Length));
             Assert.That(chains.Overlaps(victims), Is.False, "the flood and a producer's victims share signatures, so each would warm the signer cache for the other");
         }
 
