@@ -209,6 +209,36 @@ namespace Nethermind.Logging.NLog.Test
             }
         }
 
+        [TestCase("Outer+Inner:Warn", "Outer+Inner", "OuterInner")]
+        [TestCase("Worker?:Warn", "Worker1", "Worker")]
+        public void Init_LogRules_override_only_matching_logger_names(string logRules, string matchingName, string otherName)
+        {
+            MemoryTarget target = new() { Layout = "${message}" };
+            LogManager.Configuration = ConfigurationWith(
+                new LoggingRule(matchingName, Level.Info, target),
+                new LoggingRule(otherName, Level.Info, target));
+            using NLogManager manager = new("test", logRules: logRules);
+
+            Logger logger = LogManager.GetLogger(matchingName);
+            logger.Info("filtered");
+            logger.Warn("warning");
+            LogManager.GetLogger(otherName).Info("unaffected");
+
+            Assert.That(target.Logs, Is.EqualTo(new[] { "warning", "unaffected" }));
+        }
+
+        [TestCase("Worker*", "Worker?:Warn", "Worker", true)]
+        [TestCase("Worker*AA", "Worker?A*:Warn", "WorkerXXAA", true)]
+        [TestCase("Worker?*", "Worker?*:Warn", "Worker1", false)]
+        public void Init_LogRules_with_question_marks_preserve_distinct_star_patterns(
+            string pattern, string logRules, string loggerName, bool infoEnabled)
+        {
+            LogManager.Configuration = ConfigurationWith(new LoggingRule(pattern, Level.Info, new MemoryTarget()));
+            using NLogManager manager = new("test", logRules: logRules);
+
+            Assert.That(LogManager.GetLogger(loggerName).IsInfoEnabled, Is.EqualTo(infoEnabled));
+        }
+
         [Test]
         public void Log_rules_do_not_write_to_seq_target()
         {
