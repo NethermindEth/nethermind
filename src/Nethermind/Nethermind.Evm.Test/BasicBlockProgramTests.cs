@@ -216,6 +216,27 @@ public class BasicBlockProgramTests
     }
 
     [Test]
+    public void Computed_jumps_visit_multiple_destinations_per_word_and_skip_empty_words()
+    {
+        byte[] code = new byte[197];
+        code[0] = (byte)Instruction.JUMP;
+        int[] markers = [1, 63, 70, 192];
+        foreach (int marker in markers)
+        {
+            code[marker] = (byte)Instruction.JUMPDEST;
+            code.AsSpan(marker + 1, 3).Fill((byte)Instruction.PC);
+        }
+
+        BasicBlockProgram program = Build(code);
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (int marker in markers)
+                Assert.That(program.Index[marker + 1], Is.Not.Zero);
+            Assert.That(program.Entries, Has.Length.EqualTo(markers.Length + 1));
+        }
+    }
+
+    [Test]
     public void A_computed_jump_includes_only_legal_markers()
     {
         BasicBlockProgram program = Build([0x56, 0x60, 0x5b, 0x58, 0x58, 1, 0, 0x5b, 0x5b, 0x58, 0x58, 1]);
