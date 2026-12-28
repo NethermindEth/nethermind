@@ -23,6 +23,12 @@ namespace Nethermind.Synchronization.Blocks
         public override bool IsFinished => false; // Check MultiSyncModeSelector
         public override string FeedName => nameof(ForwardSyncFeed);
 
+        public override void InitializeFeed()
+        {
+            base.InitializeFeed();
+            forwardSyncController.OnFeedWakeUp();
+        }
+
         public override void FallAsleep()
         {
             base.FallAsleep();

@@ -86,8 +86,8 @@ namespace Nethermind.Synchronization.Blocks
 
         private readonly ConcurrentDictionary<Hash256, BlockEntry> _downloadRequests = new();
 
-        // Entries kept while the feed sleeps can be on a branch that is abandoned by the time it wakes up.
-        private volatile bool _hasEntriesKeptAsleep;
+        // Entries kept or added while the feed sleeps can be on a branch that is abandoned by the time it wakes up.
+        private volatile bool _hasUncheckedEntries;
 
         public int DownloadRequestBufferSize => _downloadRequests.Count;
         private SemaphoreSlim _requestLock = new(1);
@@ -274,9 +274,13 @@ namespace Nethermind.Synchronization.Blocks
 
                 // Should only happen because of a lot of reorg
                 // or if the `HeaderLookupSize` become smaller significantly.
-                if (Interlocked.Exchange(ref _hasEntriesKeptAsleep, false) || _downloadRequests.Count > headers.Count * 2)
+                if (_downloadRequests.Count > headers.Count * 2)
                 {
                     PruneRequestMap(headers!);
+                }
+                else if (Interlocked.Exchange(ref _hasUncheckedEntries, false))
+                {
+                    PruneAbandonedEntries(headers!);
                 }
 
                 if (blocksSynced > 0)
@@ -309,9 +313,9 @@ namespace Nethermind.Synchronization.Blocks
                 // the block gets its verdict.
                 if (kv.Value is not ({ HasInvalidBody: true } or { IsRequiredDataUnserved: true, Block: not null })) _downloadRequests.TryRemove(kv);
             }
-
-            _hasEntriesKeptAsleep = !_downloadRequests.IsEmpty;
         }
+
+        public void OnFeedWakeUp() => _hasUncheckedEntries = true;
 
         private bool IsValidDownloadedBlock(Block block, BlockHeader parent, out string? errorMessage)
         {
@@ -438,6 +442,26 @@ namespace Nethermind.Synchronization.Blocks
                 if (!currentHeaderHashes.Contains(kv.Key))
                 {
                     _downloadRequests.Remove(kv.Key, out _);
+                }
+            }
+        }
+
+        /// <summary>Drops the entries that are not on the branch of <paramref name="currentHeaders"/>.</summary>
+        /// <remarks>An entry above the last header can still be on the branch, so it stays until a later window covers it.</remarks>
+        private void PruneAbandonedEntries(IOwnedReadOnlyList<BlockHeader> currentHeaders)
+        {
+            ulong first = currentHeaders[0].Number;
+            ulong last = currentHeaders[^1].Number;
+            foreach (KeyValuePair<Hash256, BlockEntry> kv in _downloadRequests)
+            {
+                ulong number = kv.Value.Header.Number;
+                if (number > last)
+                {
+                    _hasUncheckedEntries = true;
+                }
+                else if (number < first || currentHeaders[(int)(number - first)].Hash != kv.Key)
+                {
+                    _downloadRequests.TryRemove(kv);
                 }
             }
         }
