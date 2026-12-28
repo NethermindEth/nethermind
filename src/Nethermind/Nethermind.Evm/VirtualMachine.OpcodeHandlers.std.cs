@@ -135,11 +135,23 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     private static void ThrowUnsupportedTerminatingFastPath<TOpcode>() =>
         throw new InvalidOperationException($"Terminating opcode body {typeof(TOpcode).Name} cannot use an untraced fast path.");
 
-    static partial void ConfigureFastJumps<TTracingInst, TCancelable>(
+    private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
+        NarrowArithmeticHandler<TOpMath>()
+        where TOpMath : struct, EvmInstructions.IOpMath2Param =>
+        AsTableEntry(&RawCalliHelper.ExecuteNarrowArithmetic<TOpMath>);
+
+    static partial void ConfigureFastHandlers<TTracingInst, TCancelable>(
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] lookup)
         where TTracingInst : struct, IFlag
         where TCancelable : struct, IFlag
     {
+        lookup[(int)Instruction.MUL] = NarrowArithmeticHandler<EvmInstructions.OpMul>();
+        RecordBody<Math2Opcode<EvmInstructions.OpMul, OffFlag>>((nint)lookup[(int)Instruction.MUL], OpcodeFlow.Continues);
+        lookup[(int)Instruction.DIV] = NarrowArithmeticHandler<EvmInstructions.OpDiv>();
+        RecordBody<Math2Opcode<EvmInstructions.OpDiv, OffFlag>>((nint)lookup[(int)Instruction.DIV], OpcodeFlow.Continues);
+        lookup[(int)Instruction.MOD] = NarrowArithmeticHandler<EvmInstructions.OpMod>();
+        RecordBody<Math2Opcode<EvmInstructions.OpMod, OffFlag>>((nint)lookup[(int)Instruction.MOD], OpcodeFlow.Continues);
+
         // Only JUMP needs a dedicated action-tracing handler for stack underflow.
         if (typeof(TTracingInst) == typeof(OffFlag))
         {
