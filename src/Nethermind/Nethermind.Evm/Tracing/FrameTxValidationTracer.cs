@@ -55,6 +55,7 @@ public sealed class FrameTxValidationTracer(
     // Stack slots holding the current CALL*/EXTCODE* target and value operands, or -1. Set in StartOperation
     // and consumed in SetOperationStack, as the operands aren't available any earlier.
     private int _targetStackIndex = -1;
+    private bool _isExtCodeHash;
     private int _valueStackIndex = -1;
     private int _frameParamStackIndex = -1;
 
@@ -125,6 +126,13 @@ public sealed class FrameTxValidationTracer(
 
     public Address? Payer { get; private set; }
 
+    /// <summary>Whether <see cref="Payer"/> is an account other than tx.sender that approved through the default code, having none itself.</summary>
+    public bool PayerIsCodelessSponsor { get; private set; }
+
+    /// <summary>Whether the prefix read a precompile's EXTCODEHASH.</summary>
+    /// <remarks>EXTCODEHASH can distinguish a dead precompile account from a funded one without a code change.</remarks>
+    public bool ReadsPrecompileCodeHash { get; private set; }
+
     public ulong MaxVerifyGas => maxVerifyGas;
 
     /// <summary>Accounts the prefix relied on whose code could change: EIP-7702 delegates of paymasters, EIP-8298
@@ -132,6 +140,9 @@ public sealed class FrameTxValidationTracer(
     public IReadOnlyList<FrameTxCodeDependency> CodeDependencies => _codeDependencies ?? (IReadOnlyList<FrameTxCodeDependency>)[];
 
     private List<FrameTxCodeDependency>? _codeDependencies;
+
+    /// <summary>The account whose code tx.sender's VERIFY frame runs by delegation, or <c>null</c> when the sender is not delegated.</summary>
+    public FrameTxCodeDependency? SenderDelegate { get; private set; }
 
     void IFrameTxPrefixTracer.StartPrefixFrame(TxFrame frame, bool isDeployFrame, Address target)
     {
@@ -154,6 +165,10 @@ public sealed class FrameTxValidationTracer(
 
         _inProofFrame = frame.IsProof;
         _inSenderVerifyFrame = frame.Mode == FrameMode.Verify && target == sender;
+        if (_inSenderVerifyFrame && ICodeInfoRepository.TryGetDelegatedAddress(state.GetCodeSpan(sender), spec, out Address? senderDelegate))
+        {
+            SenderDelegate = new(senderDelegate, state.GetCodeHash(senderDelegate));
+        }
         _inExpiryFrame = !frame.IsProof && _prefixFrameIndex++ == 0 && !isDeployFrame && target == expiryVerifier;
 
         // The processor dispatches a verifier rather than an opcode, so it never meets the CALL* rule below,
@@ -241,6 +256,7 @@ public sealed class FrameTxValidationTracer(
     public override void StartOperation(int pc, Instruction opcode, ulong gas, in ExecutionEnvironment env)
     {
         _targetStackIndex = -1;
+        _isExtCodeHash = opcode == Instruction.EXTCODEHASH;
         _valueStackIndex = -1;
         _frameParamStackIndex = -1;
         _requiresPureContextTarget = false;
@@ -382,6 +398,7 @@ public sealed class FrameTxValidationTracer(
             if (stack.Count <= index) return;
 
             Address target = stack.PeekAddress(index);
+            if (_isExtCodeHash && spec.IsPrecompile(target)) ReadsPrecompileCodeHash = true;
             if (requiresPureContextTarget)
             {
                 if (!IsPureContextPrecompile(target)) Violate($"STATICCALL in the {SenderCodeLocation} to {target}, which is not a precompile permitted in the pure context");
@@ -472,6 +489,7 @@ public sealed class FrameTxValidationTracer(
         // stands -- otherwise a trailing CREATE that opened none would be admitted rather than reported.
         SettleCreate();
         Payer = payer;
+        PayerIsCodelessSponsor = payer != sender && state.GetCodeHash(payer) == ValueKeccak.OfAnEmptyString;
     }
 
     /// <summary>Closes out a CREATE2 that opened no creation frame.</summary>
