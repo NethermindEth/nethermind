@@ -3741,7 +3741,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         internal readonly struct CodeSource : ICopySource
         {
             public static nint SharedHandler =>
-                Entry(&ExecuteOpcode<CodeCopyOpcode<OffFlag>, OffFlag, OffFlag, OnFlag>);
+                Entry(&ExecuteOpcode<CodeCopyOpcode<OffFlag, OffFlag>, OffFlag, OffFlag, OnFlag>);
 
             public static bool ZeroExtends => true;
 
@@ -3756,7 +3756,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         internal readonly struct ReturnDataSource : ICopySource
         {
             public static nint SharedHandler =>
-                Entry(&ExecuteOpcode<ReturnDataCopyOpcode<OffFlag>, OffFlag, OffFlag, OnFlag>);
+                Entry(&ExecuteOpcode<ReturnDataCopyOpcode<OffFlag, OffFlag>, OffFlag, OffFlag, OnFlag>);
 
             public static bool ZeroExtends => false;
 
