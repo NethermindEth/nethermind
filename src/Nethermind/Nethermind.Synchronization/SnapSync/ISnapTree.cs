@@ -19,7 +19,7 @@ public interface ISnapTree<in TEntry> : IDisposable where TEntry : ISnapEntry
 
     /// <summary>Sets the root to the proof's <paramref name="nodes"/>, whose RLP is in <paramref name="proofs"/>.</summary>
     /// <param name="proofs">Read until the range is committed.</param>
-    /// <param name="nodes">The root first, a parent before its children.</param>
+    /// <param name="nodes">The root first, a parent before its children. Valid only during the call.</param>
     void SetRootFromProof(IByteArrayList proofs, IReadOnlyList<SnapProofNode> nodes);
     bool IsPersisted(in TreePath path, in ValueHash256 keccak);
     void BulkSetAndUpdateRootHash(IReadOnlyList<TEntry> entries);

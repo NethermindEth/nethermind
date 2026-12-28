@@ -99,7 +99,7 @@ public class ExistingBlockWitnessTests
         BlockHeader parent = chain.BlockTree.FindHeader(block.ParentHash!, BlockTreeLookupOptions.None)!;
         using IWitnessGeneratingBlockProcessingEnvScope scope = chain.Container.Resolve<IWitnessGeneratingBlockProcessingEnvFactory>().CreateScope();
         InvalidBlockException failure = Assert.Throws<InvalidBlockException>(() =>
-            scope.Env.CreateExistingBlockWitnessCollector().GetWitnessForExistingBlock(parent, differing));
+            scope.Env.CreateExistingBlockWitnessCollector().GetWitnessForExistingBlock(parent, differing))!;
 
         using (Assert.EnterMultipleScope())
         {

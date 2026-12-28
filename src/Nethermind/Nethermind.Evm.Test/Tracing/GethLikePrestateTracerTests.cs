@@ -190,7 +190,7 @@ public class GethLikePrestateTracerTests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(reads.CodeReads, Is.EqualTo(disableCode ? 0 : 1), "an unchanged code hash must reuse the captured code");
-            Assert.That(diff.post[TestItem.AddressB].Balance, Is.EqualTo((UInt256?)2), "other changed fields must remain in the diff");
+            Assert.That(diff.post![TestItem.AddressB].Balance, Is.EqualTo((UInt256?)2), "other changed fields must remain in the diff");
             Assert.That(diff.post[TestItem.AddressB].Code.IsEmpty, Is.True, "unchanged code must stay omitted");
             Assert.That(diff.post[TestItem.AddressB].CodeHash, Is.Null, "unchanged code hashes must stay omitted");
         }
@@ -217,7 +217,7 @@ public class GethLikePrestateTracerTests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(reads.CodeReads - readsBeforeResult, Is.EqualTo(disableCode ? 0 : 1), "a changed hash needs the new code unless code is disabled");
-            Assert.That(diff.post[TestItem.AddressB].Code.ToArray(), Is.EqualTo(disableCode ? Array.Empty<byte>() : postCode));
+            Assert.That(diff.post![TestItem.AddressB].Code.ToArray(), Is.EqualTo(disableCode ? Array.Empty<byte>() : postCode));
             Assert.That(diff.post[TestItem.AddressB].IncludeEmptyCode, Is.EqualTo(!disableCode && postCode.Length == 0));
             Assert.That(diff.post[TestItem.AddressB].CodeHash, Is.Not.Null, "code hash changes must survive disabled code output");
         }
@@ -426,8 +426,8 @@ public class GethLikePrestateTracerTests : VirtualMachineTestsBase
         NativePrestateTracerDiffMode result = (NativePrestateTracerDiffMode)tracer.BuildResult().CustomTracerResult!.Value!;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(result.pre.ContainsKey(TestItem.AddressD), Is.False);
-            Assert.That(result.post[TestItem.AddressD].Nonce, Is.EqualTo((UInt256)1));
+            Assert.That(result.pre!.ContainsKey(TestItem.AddressD), Is.False);
+            Assert.That(result.post![TestItem.AddressD].Nonce, Is.EqualTo((UInt256)1));
         }
     }
 
@@ -1019,8 +1019,8 @@ public class GethLikePrestateTracerTests : VirtualMachineTestsBase
             if (diffMode)
             {
                 NativePrestateTracerDiffMode diff = (NativePrestateTracerDiffMode)result;
-                Assert.That(diff.pre[payee].Balance, Is.EqualTo((UInt256?)PayeeBalance));
-                Assert.That(diff.post[payee].Balance, Is.EqualTo((UInt256?)(PayeeBalance + 1)));
+                Assert.That(diff.pre![payee].Balance, Is.EqualTo((UInt256?)PayeeBalance));
+                Assert.That(diff.post![payee].Balance, Is.EqualTo((UInt256?)(PayeeBalance + 1)));
                 Assert.That(diff.pre[caller].Balance, Is.EqualTo((UInt256?)CallerBalance));
                 Assert.That(diff.pre[caller].Storage![1], Is.EqualTo((UInt256)5));
                 Assert.That(diff.post[caller].Balance, Is.EqualTo((UInt256?)(CallerBalance - 1)));
@@ -1199,9 +1199,9 @@ public class GethLikePrestateTracerTests : VirtualMachineTestsBase
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(diff.pre.TryGetValue(TestItem.AddressC, out NativePrestateTracerAccount? pre), Is.EqualTo(deleted || changed));
+            Assert.That(diff.pre!.TryGetValue(TestItem.AddressC, out NativePrestateTracerAccount? pre), Is.EqualTo(deleted || changed));
             Assert.That(pre?.Balance, Is.EqualTo(deleted || changed ? (UInt256?)VictimBalance : null));
-            Assert.That(diff.post.TryGetValue(TestItem.AddressC, out NativePrestateTracerAccount? post), Is.EqualTo(!deleted && changed));
+            Assert.That(diff.post!.TryGetValue(TestItem.AddressC, out NativePrestateTracerAccount? post), Is.EqualTo(!deleted && changed));
             Assert.That(post?.Balance, Is.EqualTo(!deleted && changed ? (UInt256?)UInt256.Zero : null));
         }
     }
@@ -1228,13 +1228,13 @@ public class GethLikePrestateTracerTests : VirtualMachineTestsBase
 
         using (Assert.EnterMultipleScope())
         {
-            NativePrestateTracerAccount pre = diff.pre[victim];
+            NativePrestateTracerAccount pre = diff.pre![victim];
             Assert.That(pre.Balance, Is.EqualTo((UInt256?)1.Ether));
             Assert.That(pre.Nonce, Is.EqualTo((UInt256?)1));
             Assert.That(pre.Code.ToArray(), Is.EqualTo(victimCode));
             Assert.That(pre.Storage, Is.EquivalentTo(new Dictionary<UInt256, UInt256> { [1] = 0xabcd }));
 
-            NativePrestateTracerAccount post = diff.post[victim];
+            NativePrestateTracerAccount post = diff.post![victim];
             Assert.That(post.Balance, Is.EqualTo((UInt256?)UInt256.Zero));
             Assert.That(post.Nonce, Is.Null);
             Assert.That(post.Code.IsEmpty, Is.True);
@@ -1250,8 +1250,8 @@ public class GethLikePrestateTracerTests : VirtualMachineTestsBase
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(diff.pre[TestItem.AddressE].Balance, Is.EqualTo((UInt256?)HeirBalance));
-            Assert.That(diff.post[TestItem.AddressE].Balance, Is.EqualTo((UInt256?)(HeirBalance + VictimBalance)));
+            Assert.That(diff.pre![TestItem.AddressE].Balance, Is.EqualTo((UInt256?)HeirBalance));
+            Assert.That(diff.post![TestItem.AddressE].Balance, Is.EqualTo((UInt256?)(HeirBalance + VictimBalance)));
         }
     }
 
@@ -1270,9 +1270,9 @@ public class GethLikePrestateTracerTests : VirtualMachineTestsBase
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(diff.pre.TryGetValue(created, out NativePrestateTracerAccount? pre), Is.EqualTo(prefunded));
+            Assert.That(diff.pre!.TryGetValue(created, out NativePrestateTracerAccount? pre), Is.EqualTo(prefunded));
             if (prefunded) Assert.That(pre!.Balance, Is.EqualTo((UInt256?)prefund));
-            Assert.That(diff.post.ContainsKey(created), Is.False);
+            Assert.That(diff.post!.ContainsKey(created), Is.False);
             Assert.That(diff.post[TestItem.AddressE].Balance, Is.EqualTo((UInt256?)(HeirBalance + endowment + prefund)));
         }
     }
@@ -1297,8 +1297,8 @@ public class GethLikePrestateTracerTests : VirtualMachineTestsBase
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(diff.pre[created].Balance, Is.EqualTo((UInt256?)(UInt256)prefund));
-            Assert.That(diff.post.ContainsKey(created), Is.False);
+            Assert.That(diff.pre![created].Balance, Is.EqualTo((UInt256?)(UInt256)prefund));
+            Assert.That(diff.post!.ContainsKey(created), Is.False);
             Assert.That(diff.post[TestItem.AddressE].Balance, Is.EqualTo((UInt256?)(HeirBalance + prefund + transaction.Value)));
         }
     }
@@ -1321,8 +1321,8 @@ public class GethLikePrestateTracerTests : VirtualMachineTestsBase
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(diff.post[TestItem.AddressC].Nonce, Is.EqualTo((UInt256?)1), "CREATE must succeed");
-            Assert.That(diff.pre.ContainsKey(created), Is.False);
+            Assert.That(diff.post![TestItem.AddressC].Nonce, Is.EqualTo((UInt256?)1), "CREATE must succeed");
+            Assert.That(diff.pre!.ContainsKey(created), Is.False);
             Assert.That(diff.post.TryGetValue(created, out NativePrestateTracerAccount? post), Is.EqualTo(funded));
             if (funded)
             {
@@ -1354,8 +1354,8 @@ public class GethLikePrestateTracerTests : VirtualMachineTestsBase
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(diff.pre[created].Balance, Is.EqualTo((UInt256?)(UInt256)prefund));
-            Assert.That(diff.post.TryGetValue(created, out NativePrestateTracerAccount? post), Is.True);
+            Assert.That(diff.pre![created].Balance, Is.EqualTo((UInt256?)(UInt256)prefund));
+            Assert.That(diff.post!.TryGetValue(created, out NativePrestateTracerAccount? post), Is.True);
             Assert.That(post?.Balance, Is.EqualTo((UInt256?)(prefund + transaction.Value)));
         }
     }
@@ -1523,8 +1523,8 @@ public class GethLikePrestateTracerTests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             // Geth's opcode deletion marker survives a reverted parent frame.
-            Assert.That(diff.pre.ContainsKey(TestItem.AddressC), Is.EqualTo(!cancun || !revert));
-            Assert.That(diff.post.ContainsKey(TestItem.AddressC), Is.EqualTo(cancun && !revert));
+            Assert.That(diff.pre!.ContainsKey(TestItem.AddressC), Is.EqualTo(!cancun || !revert));
+            Assert.That(diff.post!.ContainsKey(TestItem.AddressC), Is.EqualTo(cancun && !revert));
             Assert.That(diff.pre.ContainsKey(target), Is.EqualTo(!revert));
             Assert.That(diff.post.ContainsKey(target), Is.EqualTo(!revert));
             if (!revert)
@@ -1549,8 +1549,8 @@ public class GethLikePrestateTracerTests : VirtualMachineTestsBase
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(diff.pre.ContainsKey(created), Is.False);
-            Assert.That(diff.post.ContainsKey(created), Is.False);
+            Assert.That(diff.pre!.ContainsKey(created), Is.False);
+            Assert.That(diff.post!.ContainsKey(created), Is.False);
             Assert.That(diff.post.ContainsKey(target), Is.EqualTo(!revert));
             if (!revert)
                 Assert.That(diff.post[target].Balance, Is.EqualTo(1.Ether + 1));
@@ -1571,8 +1571,8 @@ public class GethLikePrestateTracerTests : VirtualMachineTestsBase
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(diff.pre[created].Balance, Is.EqualTo((UInt256)100));
-            Assert.That(diff.post[created].Balance, Is.EqualTo((UInt256)101));
+            Assert.That(diff.pre![created].Balance, Is.EqualTo((UInt256)100));
+            Assert.That(diff.post![created].Balance, Is.EqualTo((UInt256)101));
             Assert.That(diff.post[created].Nonce, Is.EqualTo((UInt256)1));
         }
     }

@@ -19,8 +19,8 @@ namespace Nethermind.Network.Test.Rlpx
     [TestFixture]
     public class ZeroNettyPacketSplitterTests
     {
-        private IByteBuffer _input;
-        private IByteBuffer _output;
+        private IByteBuffer _input = null!;
+        private IByteBuffer _output = null!;
 
         [SetUp]
         public void Setup()

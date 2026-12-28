@@ -183,7 +183,7 @@ public class Eth71BlockAccessListsServingBenchmarks
 
     private sealed class AccessListSyncServer(IBlockAccessListStore store, Dictionary<Hash256, ulong> numbers) : ISyncServer
     {
-        public MemoryManager<byte> GetBlockAccessListRlp(Hash256 blockHash) =>
+        public MemoryManager<byte>? GetBlockAccessListRlp(Hash256 blockHash) =>
             numbers.TryGetValue(blockHash, out ulong number) ? store.GetRlp(number, blockHash) : null;
 
         public TxReceipt[] GetReceipts(Hash256 blockHashes) => throw new NotSupportedException();
@@ -191,15 +191,15 @@ public class Eth71BlockAccessListsServingBenchmarks
         public void HintBlock(Hash256 hash, ulong number, ISyncPeer receivedFrom) { }
         public void AddNewBlock(Block block, UInt256 totalDifficulty, ISyncPeer node) { }
         public UInt256? GetTotalDifficulty(BlockHeader header) => null;
-        public MemoryManager<byte> FindBlockRlp(Hash256 hash) => null;
-        public BlockHeader FindHeader(Hash256 hash) => null;
-        public Hash256 FindHash(ulong number) => null;
+        public MemoryManager<byte>? FindBlockRlp(Hash256 hash) => null;
+        public BlockHeader? FindHeader(Hash256 hash) => null;
+        public Hash256? FindHash(ulong number) => null;
         public IOwnedReadOnlyList<byte> FindHeadersRlp(Hash256 hash, int numberOfBlocks, int skip, bool reverse) => throw new NotSupportedException();
         public IByteArrayList GetNodeData(IReadOnlyList<Hash256> keys, CancellationToken cancellationToken, NodeDataType includedTypes = NodeDataType.Code | NodeDataType.State) => throw new NotSupportedException();
         public int GetPeerCount() => 0;
         public ulong NetworkId => 1;
         public BlockHeader Genesis => throw new NotSupportedException();
-        public BlockHeader Head => null;
+        public BlockHeader? Head => null;
         public ulong LowestBlock => 0;
         public void Dispose() { }
     }

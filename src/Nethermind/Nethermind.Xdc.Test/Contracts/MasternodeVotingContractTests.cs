@@ -106,24 +106,6 @@ internal class MasternodeVotingContractTests
     }
 
     [Test]
-    public void Transaction_processor_reads_match_constant_calls()
-    {
-        (MasternodeVotingContract masterVoting, IReadOnlyTxProcessingEnvFactory envFactory, BlockHeader genesis) = DeployVotingContract();
-        Address[] expected = masterVoting.GetCandidates(genesis);
-        using IReadOnlyTxProcessorSource source = envFactory.Create();
-        using IReadOnlyTxProcessingScope scope = source.Build(genesis);
-        Address[] candidates = masterVoting.GetCandidates(scope.TransactionProcessor, genesis);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(candidates, Is.EqualTo(expected));
-            foreach (Address candidate in candidates)
-            {
-                Assert.That(masterVoting.GetCandidateStake(scope.TransactionProcessor, genesis, candidate), Is.EqualTo(10_000_000.Ether));
-            }
-        }
-    }
-
-    [Test]
     public void GetCandidateOwner_preserves_leading_zero_bytes()
     {
         (MasternodeVotingContract contract, IReadOnlyTxProcessingEnvFactory factory, BlockHeader genesis) = DeployVotingContract();
@@ -156,12 +138,21 @@ internal class MasternodeVotingContractTests
     /// from storage.
     /// </remarks>
     [Test]
-    public void GetCandidatesByStake_ReadsCandidatesPastTheConstantCallGasLimit([Values] bool subnetContract)
+    public void Candidates_AreReadPastTheConstantCallGasLimit([Values] bool subnetContract)
     {
-        (MasternodeVotingContract masterVoting, _, BlockHeader genesis) =
+        (MasternodeVotingContract masterVoting, IReadOnlyTxProcessingEnvFactory envFactory, BlockHeader genesis) =
             DeployVotingContract(subnetContract, resignedSlots: 25_000);
 
-        Assert.That(masterVoting.GetCandidatesByStake(genesis), Is.EqualTo(StakedCandidatesByStake));
+        Address[] candidatesByStake = masterVoting.GetCandidatesByStake(genesis);
+        using IReadOnlyTxProcessorSource source = envFactory.Create();
+        using IReadOnlyTxProcessingScope scope = source.Build(genesis);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(candidatesByStake, Is.EqualTo(StakedCandidatesByStake));
+            Assert.That(masterVoting.GetCandidates(scope.WorldState), Is.EqualTo(StakedCandidates));
+            Assert.That(StakedCandidates.Select(c => masterVoting.GetCandidateStake(scope.WorldState, c)), Is.EqualTo(StakedCandidateCaps));
+        }
     }
 
     /// <remarks>

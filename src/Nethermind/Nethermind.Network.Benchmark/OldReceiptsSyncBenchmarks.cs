@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using Autofac;
 using BenchmarkDotNet.Attributes;
 using Nethermind.Blockchain.Blocks;
@@ -85,7 +86,7 @@ public class OldReceiptsSyncBenchmarks
 
         _serializer = new ReceiptsMessageSerializer69(specProvider);
         IMessageSerializer<ReceiptsMessage69> serializer = _serializer;
-        using ReceiptsMessage69 message = new(1, new Eth63.ReceiptsMessage(new ArrayPoolList<TxReceipt[]>(1) { receipts }));
+        using ReceiptsMessage69 message = new(1, new Eth63.ReceiptsMessage(new ArrayPoolList<TxReceipt[]?>(1) { receipts }));
         _message = new byte[serializer.GetLength(message)];
         serializer.Serialize(_message, message);
     }
@@ -123,7 +124,8 @@ public class OldReceiptsSyncBenchmarks
         if (ReceiptsRootCalculator.Instance.GetReceiptsRoot(encoded, receipts.WithBloom, _spec) != _block.ReceiptsRoot)
             throw new InvalidOperationException("The receipts root does not match.");
 
-        Transaction[] transactions = BlockBodyDecoder.DecodeEncodedTransactionsOfBlock(_blockStore.GetRlp(_block.Number, _block.Hash!)!);
+        using MemoryManager<byte> blockRlp = _blockStore.GetOwnedRlp(_block.Number, _block.Hash!)!;
+        Transaction[] transactions = BlockBodyDecoder.DecodeEncodedTransactionsOfBlock(blockRlp.Memory);
         if (!_receiptStorage.TryInsertNetworkReceipts(new Block(_block.Header, new BlockBody(transactions, [])), encoded, receipts.WithBloom, ensureCanonical: true))
             throw new InvalidOperationException("The receipt store does not take encoded receipts.");
         foreach (Transaction transaction in transactions) TxDecoder.TxObjectPool.Return(transaction);

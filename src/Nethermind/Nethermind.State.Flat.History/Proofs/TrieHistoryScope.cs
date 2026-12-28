@@ -5,6 +5,7 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.Trie;
+using Nethermind.Core.Collections;
 
 namespace Nethermind.State.Flat.History.Proofs;
 
@@ -59,7 +60,7 @@ internal abstract class TrieHistoryScope(
         return commitments.OpenAtOrBelow(prefix[..prefixLength], suffix, budget, minEpoch, ProbeStartEpoch, bounded);
     }
 
-    public void EnumerateLeaves(in TreePath prefix, ulong block, ResolutionBudget budget, List<TrieLeaf> leaves)
+    public void EnumerateLeaves(in TreePath prefix, ulong block, ResolutionBudget budget, ArrayPoolList<TrieLeaf> leaves)
     {
         Span<byte> lower = stackalloc byte[MaxRowKeyLength];
         Span<byte> upper = stackalloc byte[MaxRowKeyLength + 1];
@@ -137,7 +138,7 @@ internal abstract class TrieHistoryScope(
         return true;
     }
 
-    private void Collect(scoped ReadOnlySpan<byte> keyPart, ulong rowBlock, scoped ReadOnlySpan<byte> storedValue, ulong block, List<TrieLeaf> leaves)
+    private void Collect(scoped ReadOnlySpan<byte> keyPart, ulong rowBlock, scoped ReadOnlySpan<byte> storedValue, ulong block, ArrayPoolList<TrieLeaf> leaves)
     {
         ValueHash256 triePath = new(keyPart.Slice(TriePathOffset, Hash256.Size));
         if (storedValue.IsEmpty || !SurvivesTo(triePath, rowBlock, block)) return;

@@ -515,7 +515,7 @@ public class TransportMemoryPoolTests
         TransportMemoryPoolFactory[] heldFrom = new TransportMemoryPoolFactory[workers];
         ConcurrentQueue<Exception> errors = new();
         int violations = 0;
-        string firstViolation = null;
+        string? firstViolation = null;
 
         // Runs on the last worker to arrive while the others wait, so the factory is quiescent.
         using Barrier barrier = new(workers, b =>
@@ -554,7 +554,7 @@ public class TransportMemoryPoolTests
                     if (held[worker] is { } pool)
                     {
                         pool.Dispose();
-                        held[worker] = null;
+                        held[worker] = null!;
                     }
                     else
                     {
@@ -634,7 +634,7 @@ public class TransportMemoryPoolTests
         using GCKeeper gcKeeper = new(NoGCStrategy.Instance, LimboLogs.Instance);
         await using WebApplication app = BuildHost(gcKeeper, endpoints: 1, ioQueues: null, EchoAsync);
         await app.StartAsync(token);
-        TransportMemoryPoolFactory ours = app.Services.GetRequiredService<IMemoryPoolFactory<byte>>() as TransportMemoryPoolFactory;
+        TransportMemoryPoolFactory? ours = app.Services.GetRequiredService<IMemoryPoolFactory<byte>>() as TransportMemoryPoolFactory;
         bool trimmingWhileServing = ours?.IsTrimming ?? false;
 
         byte[] sent = RandomBody(5 * TransportMemoryPool.BlockSize + 123, 42);
@@ -734,7 +734,7 @@ public class TransportMemoryPoolTests
         FieldInfo handleField = typeof(MemoryHandle).GetField("_handle", BindingFlags.NonPublic | BindingFlags.Instance)
             ?? throw new InvalidOperationException("MemoryHandle no longer keeps its GCHandle in _handle");
         using MemoryHandle handle = memory.Pin();
-        return ((GCHandle)handleField.GetValue(handle)).IsAllocated;
+        return ((GCHandle)handleField.GetValue(handle)!).IsAllocated;
     }
 
     private static WebApplication BuildHost(GCKeeper gcKeeper, int endpoints, int? ioQueues, RequestDelegate handler)
@@ -812,7 +812,7 @@ public class TransportMemoryPoolTests
 
         public int ActiveTimers => Volatile.Read(ref _activeTimers);
 
-        public override ITimer CreateTimer(TimerCallback callback, object state, TimeSpan dueTime, TimeSpan period)
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
             Interlocked.Increment(ref _activeTimers);
             return new CountedTimer(this);
@@ -847,9 +847,9 @@ public class TransportMemoryPoolTests
 
         public override DateTimeOffset GetUtcNow() => _now;
 
-        public override ITimer CreateTimer(TimerCallback callback, object state, TimeSpan dueTime, TimeSpan period)
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
-            ManualTimer timer = new(callback, state);
+            ManualTimer timer = new(callback, state!);
             _timers.Add(timer);
             timer.Change(dueTime, period);
             timer.Due = _now + dueTime;

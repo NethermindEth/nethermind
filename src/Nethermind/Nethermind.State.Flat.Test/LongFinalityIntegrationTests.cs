@@ -17,6 +17,7 @@ using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.State.Flat.NodeBuffer;
 using Nethermind.State.Flat.PersistedSnapshots;
+using Nethermind.State.Flat.PersistedSnapshots.Sorted;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.PersistedSnapshots.Storage;
 using Nethermind.Trie;
@@ -432,16 +433,196 @@ public class LongFinalityIntegrationTests
 
         // Which row the load keeps is order-dependent, so the reads below catch a stray row only some of the time.
         using FlatTestContainer restarted = new(new FlatDbConfig { CompactSize = 32, CompactionOffset = 0 }, baseDbPath: _testDir, catalogDb: catalogDb);
-        for (ulong block = 129; block <= largeBoundary; block++)
+        AssertNonces(restarted, 129, largeBoundary);
+    }
+
+    [Test]
+    public void Power_loss_after_pruning_does_not_bring_reclaimed_snapshots_back([Values] bool pruneAll)
+    {
+        FlatTestHelpers.PowerLossDb catalogDb = new();
+        ulong persistedBlock = pruneAll ? 41ul : 33ul;
+        int syncs;
+        using (FlatTestContainer session = new(new FlatDbConfig { CompactSize = 32, CompactionOffset = 0 }, baseDbPath: _testDir, catalogDb: catalogDb))
         {
-            AssembledSnapshotResult assembled = restarted.Repository.AssembleSnapshots(BlockState(block), BlockState(128), estimatedSize: 16);
-            assembled.InMemory.Dispose();
-            using PersistedSnapshotStack stack = new(assembled.Persisted, recordDetailedMetrics: false);
-#pragma warning disable NUnit2045 // The call establishes an output or mutable state needed by later assertions; keep the success prerequisite fail-fast.
-            Assert.That(stack.TryGetAccount(TestItem.AddressA, out Account? account), Is.True, $"block {block}");
-#pragma warning restore NUnit2045
-            Assert.That(account!.Nonce, Is.EqualTo(block), $"block {block}");
+            ConvertAndCompact(session, 1, 40, persistedBlock: 0);
+            catalogDb.Flush();
+            syncs = catalogDb.Syncs;
+            session.Repository.RemovePersistedStatesUntil(persistedBlock);
+            syncs = catalogDb.Syncs - syncs;
         }
+
+        using FlatTestContainer restarted = new(new FlatDbConfig { CompactSize = 32, CompactionOffset = 0 }, baseDbPath: _testDir, catalogDb: catalogDb.AfterPowerLoss);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(syncs, Is.EqualTo(1), "one sync for the whole prune");
+            Assert.That(restarted.Repository.PersistedSnapshots.Select(s => s.To.BlockNumber), Is.All.GreaterThanOrEqualTo(persistedBlock));
+            Assert.That(restarted.Repository.PersistedSnapshotCount, pruneAll ? Is.Zero : Is.Positive);
+        }
+        AssertNonces(restarted, persistedBlock, 40);
+    }
+
+    // The replaced large snapshot covers snapshots that stay: were its row back over the reclaimed region, the empty
+    // bloom rebuilt from it would hide all of them.
+    [Test]
+    public void Power_loss_after_large_recompaction_keeps_persisted_tier_readable()
+    {
+        const ulong largeBoundary = 256;
+        FlatTestHelpers.PowerLossDb catalogDb = new();
+        using (FlatTestContainer session = new(new FlatDbConfig { CompactSize = 32, CompactionOffset = 0 }, baseDbPath: _testDir, catalogDb: catalogDb))
+            ConvertAndCompact(session, 65, largeBoundary, persistedBlock: 64);
+
+        using (FlatTestContainer session = new(new FlatDbConfig { CompactSize = 32, CompactionOffset = 0 }, baseDbPath: _testDir, catalogDb: catalogDb))
+        {
+            session.Repository.RemovePersistedStatesUntil(97);
+            ConvertAndCompact(session, 97, largeBoundary - 1, persistedBlock: 96);
+            catalogDb.Flush();
+            ConvertAndCompact(session, largeBoundary, largeBoundary, persistedBlock: 96);
+        }
+
+        using FlatTestContainer restarted = new(new FlatDbConfig { CompactSize = 32, CompactionOffset = 0 }, baseDbPath: _testDir, catalogDb: catalogDb.AfterPowerLoss);
+        AssertNonces(restarted, 97, largeBoundary);
+    }
+
+    [Test]
+    public void Load_drops_rows_of_reclaimed_snapshots([Values(1ul, 12ul)] ulong lastPruned)
+    {
+        MemDb catalogDb = new();
+        CatalogEntry[] stale;
+        using (FlatTestContainer session = new(new FlatDbConfig { CompactSize = 32, CompactionOffset = 0 }, baseDbPath: _testDir, catalogDb: catalogDb))
+        {
+            ConvertAndCompact(session, 1, 16, persistedBlock: 0);
+            SnapshotCatalog catalog = new(catalogDb);
+            stale = [.. catalog.Load().Where(e => e.To.BlockNumber <= lastPruned)];
+            session.Repository.RemovePersistedStatesUntil(lastPruned + 1);
+            foreach (CatalogEntry entry in stale) catalog.Add(entry);
+        }
+
+        using FlatTestContainer restarted = new(new FlatDbConfig { CompactSize = 32, CompactionOffset = 0 }, baseDbPath: _testDir, catalogDb: catalogDb);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(stale, Is.Not.Empty);
+            Assert.That(restarted.Repository.PersistedSnapshots.Select(s => s.To.BlockNumber), Is.All.GreaterThan(lastPruned));
+            Assert.That(new SnapshotCatalog(catalogDb).Load().Select(e => e.To.BlockNumber), Is.All.GreaterThan(lastPruned));
+        }
+        AssertNonces(restarted, lastPruned + 1, 16);
+    }
+
+    [Test]
+    public void Load_keeps_the_chain_around_a_reclaimed_snapshot([Values] bool compacted)
+    {
+        MemDb catalogDb = new();
+        using (FlatTestContainer session = new(new FlatDbConfig { CompactSize = 32, CompactionOffset = 0 }, baseDbPath: _testDir, catalogDb: catalogDb))
+            ConvertAndCompact(session, 1, 16, persistedBlock: 0);
+
+        // Block 8 is held by its base too, and block 6 reaches below block 5 through the snapshot compacted over it.
+        CatalogEntry reclaimed = new SnapshotCatalog(catalogDb).Load().Single(e => compacted
+            ? e.To == BlockState(8) && e.Tier == SnapshotTier.PersistedSmallCompacted
+            : e.To == BlockState(5));
+        OverwriteArena(reclaimed.Location, new byte[reclaimed.Location.Size]);
+
+        using FlatTestContainer restarted = new(new FlatDbConfig { CompactSize = 32, CompactionOffset = 0 }, baseDbPath: _testDir, catalogDb: catalogDb);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(restarted.Repository.HasState(reclaimed.To), Is.EqualTo(compacted));
+            Assert.That(new SnapshotCatalog(catalogDb).Load(), Has.None.EqualTo(reclaimed));
+        }
+        for (ulong block = 1; block <= 16; block++)
+        {
+            if (compacted || block != 5) AssertNonce(restarted, block, baseBlock: 0);
+        }
+    }
+
+    [Test]
+    public void Load_refuses_snapshots_of_another_format([Values] bool everySnapshot)
+    {
+        MemDb catalogDb = PersistFortyBlocks();
+        CatalogEntry[] entries = [.. new SnapshotCatalog(catalogDb).Load()];
+        SnapshotLocation[] versions = [.. (everySnapshot ? entries : entries.Where(e => e.To == BlockState(5)))
+            .Select(e => e.Location with { Offset = e.Location.Offset + e.Location.Size - 1 })];
+
+        foreach (SnapshotLocation version in versions) OverwriteArena(version, [0xEE]);
+        AssertLoadFails(catalogDb, "format mismatch: on-disk v238");
+
+        foreach (SnapshotLocation version in versions) OverwriteArena(version, [SortedTable.FormatVersion]);
+        AssertLoadsEverySnapshot(catalogDb);
+    }
+
+    [Test]
+    public void Load_without_a_blob_file_keeps_the_other_files()
+    {
+        MemDb catalogDb = PersistFortyBlocks();
+        string blobPath = Directory.GetFiles(_testDir, "blob_*.bin", SearchOption.AllDirectories).First();
+        string movedPath = Path.Combine(_testDir, "moved");
+
+        File.Move(blobPath, movedPath);
+        AssertLoadFails(catalogDb, "not registered with the blob manager");
+
+        File.Move(movedPath, blobPath);
+        AssertLoadsEverySnapshot(catalogDb);
+    }
+
+    [Test]
+    public void Load_that_cannot_read_the_catalog_keeps_the_files()
+    {
+        MemDb catalogDb = PersistFortyBlocks();
+        byte[] key = catalogDb.GetAllKeys().First();
+        byte[] row = catalogDb.Get(key)!;
+
+        catalogDb.Set(key, [.. row[..^1], (byte)SnapshotTier.InMemoryBase]);
+        AssertLoadFails(catalogDb, "non-persisted tier byte");
+
+        catalogDb.Set(key, row);
+        AssertLoadsEverySnapshot(catalogDb);
+    }
+
+    private MemDb PersistFortyBlocks()
+    {
+        MemDb catalogDb = new();
+        using FlatTestContainer session = new(new FlatDbConfig { CompactSize = 32, CompactionOffset = 0 }, baseDbPath: _testDir, catalogDb: catalogDb);
+        ConvertAndCompact(session, 1, 40, persistedBlock: 0);
+        return catalogDb;
+    }
+
+    // Twice, as a service manager restarts the node: a refused start must not make the next one succeed without the data.
+    private void AssertLoadFails(MemDb catalogDb, string message)
+    {
+        for (int start = 1; start <= 2; start++)
+        {
+            using FlatTestContainer restarted = new(new FlatDbConfig { CompactSize = 32, CompactionOffset = 0 }, baseDbPath: _testDir, catalogDb: catalogDb,
+                loadPersistedTier: false);
+            Assert.That(() => restarted.Loader.Load(), Throws.Exception.With.Message.Contains(message), $"start {start}");
+        }
+    }
+
+    private void AssertLoadsEverySnapshot(MemDb catalogDb)
+    {
+        using FlatTestContainer restarted = new(new FlatDbConfig { CompactSize = 32, CompactionOffset = 0 }, baseDbPath: _testDir, catalogDb: catalogDb);
+        Assert.That(restarted.Repository.PersistedSnapshots.Count(), Is.EqualTo(new SnapshotCatalog(catalogDb).Load().Count()));
+        AssertNonces(restarted, 1, 40);
+    }
+
+    private void OverwriteArena(SnapshotLocation location, byte[] bytes)
+    {
+        string arenaPath = Directory.GetFiles(_testDir, $"*arena_{location.ArenaId:D4}.bin", SearchOption.AllDirectories).Single();
+        using FileStream arena = File.OpenWrite(arenaPath);
+        arena.Position = location.Offset;
+        arena.Write(bytes);
+    }
+
+    private static void AssertNonces(FlatTestContainer session, ulong firstBlock, ulong lastBlock)
+    {
+        for (ulong block = firstBlock; block <= lastBlock; block++) AssertNonce(session, block, firstBlock - 1);
+    }
+
+    private static void AssertNonce(FlatTestContainer session, ulong block, ulong baseBlock)
+    {
+        AssembledSnapshotResult assembled = session.Repository.AssembleSnapshots(BlockState(block), BlockState(baseBlock), estimatedSize: 16);
+        assembled.InMemory.Dispose();
+        using PersistedSnapshotStack stack = new(assembled.Persisted, recordDetailedMetrics: false);
+#pragma warning disable NUnit2045 // The call establishes an output or mutable state needed by later assertions; keep the success prerequisite fail-fast.
+        Assert.That(stack.TryGetAccount(TestItem.AddressA, out Account? account), Is.True, $"block {block}");
+#pragma warning restore NUnit2045
+        Assert.That(account!.Nonce, Is.EqualTo(block), $"block {block}");
     }
 
     private static StateId BlockState(ulong block) => new(block, Keccak.Compute(block.ToString()));

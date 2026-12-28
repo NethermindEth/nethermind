@@ -370,8 +370,8 @@ public partial class GasEstimator(ITransactionProcessor transactionProcessor, IR
     /// <summary>The gas an EIP-8141 frame transaction reserves, or a failure when that budget is unestimable.</summary>
     /// <remarks>There is nothing to binary-search: the budget is fixed by the signed per-frame limits. The
     /// sender's balance is not gated on either, since the payer is frame-chosen rather than the sender.
-    /// The reported budget is the combined reservation, but admission bounds the execution and state
-    /// dimensions separately, so the combined figure is not what either limit is tested against.</remarks>
+    /// The reported budget is the combined reservation. Admission bounds it by <c>TX_MAX_TOTAL_GAS_LIMIT</c> and the
+    /// execution and state dimensions separately, so the combined figure is tested against that cap alone.</remarks>
     private static GasEstimation EstimateFrameTx(Transaction tx, BlockHeader header, IReleaseSpec spec, ulong gasCap)
     {
         if (!spec.IsEip8141Enabled)
@@ -391,7 +391,9 @@ public partial class GasEstimator(ITransactionProcessor transactionProcessor, IR
             return GasEstimation.Failure($"{GasExceedsAllowanceMsgPrefix} ({gasCap})");
 
         // EIP-8037: each dimension gets its own block budget, and execution carries the per-tx cap on top.
-        return executionReservation > Math.Min(header.GasLimit, Eip7825Constants.DefaultTxGasLimitCap) || stateReservation > header.GasLimit
+        return maxGas > Eip8037Constants.TxMaxTotalGasLimit
+            || executionReservation > Math.Min(header.GasLimit, Eip7825Constants.DefaultTxGasLimitCap)
+            || stateReservation > header.GasLimit
             ? GasEstimation.Failure(CannotEstimateGasExceeded)
             : GasEstimation.Success(maxGas);
     }

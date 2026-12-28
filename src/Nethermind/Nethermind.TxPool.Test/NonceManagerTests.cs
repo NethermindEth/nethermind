@@ -30,21 +30,21 @@ public class NonceManagerTests
     private const int SweepThreshold = 4;
     private const ulong HeadNumber = 1000;
 
-    private ISpecProvider _specProvider;
-    private TestReadOnlyStateProvider _stateProvider;
-    private IBlockTree _blockTree;
-    private ChainHeadInfoProvider _headInfo;
-    private INonceManager _nonceManager;
-    private IPendingTxsBySender _pendingTxs;
+    private ISpecProvider _specProvider = null!;
+    private TestReadOnlyStateProvider _stateProvider = null!;
+    private IBlockTree _blockTree = null!;
+    private ChainHeadInfoProvider _headInfo = null!;
+    private INonceManager _nonceManager = null!;
+    private IPendingTxsBySender _pendingTxs = null!;
     private readonly ConcurrentDictionary<Hash256, Transaction> _pending = new();
     private readonly ConcurrentDictionary<Hash256, Transaction> _broadcastOnly = new();
     private int _hashSeed;
     private long _removals;
-    private IReadOnlyStateProvider _headState;
-    private IChainHeadInfoProvider _chainHead;
-    private IStateHeaderProvider _stateHeaderProvider;
-    private IStateReader _stateReader;
-    private BlockHeader _reorgSafeHeader;
+    private IReadOnlyStateProvider _headState = null!;
+    private IChainHeadInfoProvider _chainHead = null!;
+    private IStateHeaderProvider _stateHeaderProvider = null!;
+    private IStateReader _stateReader = null!;
+    private BlockHeader _reorgSafeHeader = null!;
 
     [SetUp]
     public void Setup()
@@ -892,7 +892,7 @@ public class NonceManagerTests
         switch (gap)
         {
             case ReorgSafeStateGap.HeaderMissing:
-                _stateHeaderProvider.GetFinalizedHeader(_reorgSafeHeader.Number).Returns((BlockHeader)null);
+                _stateHeaderProvider.GetFinalizedHeader(_reorgSafeHeader.Number).Returns((BlockHeader?)null);
                 break;
             case ReorgSafeStateGap.StatePruned:
                 _stateReader.HasStateForBlock(_reorgSafeHeader).Returns(false);

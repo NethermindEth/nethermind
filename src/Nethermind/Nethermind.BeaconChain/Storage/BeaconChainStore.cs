@@ -11,6 +11,7 @@ using Nethermind.BeaconChain.P2P.ReqResp;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Types;
+using Nethermind.Core.Collections;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -270,16 +271,24 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
     /// Reads only the block slot keys above the lower of <paramref name="finalizedSlot"/> and the last completed prune's slot, at or below
     /// which every stored block is canonical; before the first completed prune it reads them all.
     /// </remarks>
-    internal List<(Hash256 Root, ulong Slot)> StoredBlocksForPruning(ulong finalizedSlot)
+    internal ArrayPoolList<(Hash256 Root, ulong Slot)> StoredBlocksForPruning(ulong finalizedSlot)
     {
-        List<(Hash256 Root, ulong Slot)> stored = StoredBlocksFrom(GetPrunedThroughSlot() is { } prunedThrough ? Math.Min(prunedThrough, finalizedSlot) + 1 : 0);
-        stored.RemoveAll(block => block.Slot <= finalizedSlot && TryGetCanonicalRoot(block.Slot, out Hash256? canonical) && canonical == block.Root);
+        ArrayPoolList<(Hash256 Root, ulong Slot)> stored = StoredBlocksFrom(GetPrunedThroughSlot() is { } prunedThrough ? Math.Min(prunedThrough, finalizedSlot) + 1 : 0);
+        int kept = 0;
+        for (int i = 0; i < stored.Count; i++)
+        {
+            (Hash256 root, ulong slot) = stored[i];
+            if (slot <= finalizedSlot && TryGetCanonicalRoot(slot, out Hash256? canonical) && canonical == root) continue;
+            stored[kept++] = (root, slot);
+        }
+
+        stored.Truncate(kept);
         return stored;
     }
 
-    private List<(Hash256 Root, ulong Slot)> StoredBlocksFrom(ulong slot)
+    private ArrayPoolList<(Hash256 Root, ulong Slot)> StoredBlocksFrom(ulong slot)
     {
-        List<(Hash256 Root, ulong Slot)> stored = [];
+        ArrayPoolList<(Hash256 Root, ulong Slot)> stored = new(0);
         byte[] lower = BlockSlotKey(slot, Hash256.Zero);
         byte[] upper = [BlockSlotKeyPrefix + 1];
         if (_blockIndex is ISortedKeyValueStore sorted)
@@ -1084,7 +1093,8 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
     /// <remarks>Only finalized index entries nominate states; a readable state slot must also be finalized before removal (fork-choice.md Store).</remarks>
     private void RemoveStatesThroughSlot(ulong throughSlot, Hash256 keepRoot, IWriteBatch states, IWriteBatch index)
     {
-        foreach (byte[] indexKey in StateSlotIndexKeysThrough(throughSlot))
+        using ArrayPoolList<byte[]> indexKeys = StateSlotIndexKeysThrough(throughSlot);
+        foreach (byte[] indexKey in indexKeys)
         {
             Hash256 root = new(indexKey.AsSpan(sizeof(ulong)));
             if (root == keepRoot)
@@ -1105,13 +1115,13 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
 
     /// <summary>The state slot index keys from slot 0 through <paramref name="throughSlot"/>, ascending.</summary>
     /// <remarks>A sorted store reads no key above the range; one that cannot seek is walked in key order and left at the first key past it.</remarks>
-    private List<byte[]> StateSlotIndexKeysThrough(ulong throughSlot)
+    private ArrayPoolList<byte[]> StateSlotIndexKeysThrough(ulong throughSlot)
     {
         byte[] upper = new byte[StateSlotIndexKeyLength + 1];
         BinaryPrimitives.WriteUInt64BigEndian(upper, throughSlot);
         upper.AsSpan(sizeof(ulong), Hash256.Size).Fill(byte.MaxValue);
 
-        List<byte[]> keys = [];
+        ArrayPoolList<byte[]> keys = new(0);
         if (_stateSlotIndex is ISortedKeyValueStore sorted)
         {
             using ISortedView view = sorted.GetViewBetween(new byte[sizeof(ulong)], upper);

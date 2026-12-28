@@ -78,7 +78,7 @@ public class StateTestTraceStderrTests
             using JsonDocument document = JsonDocument.ParseValue(ref reader);
             foreach (JsonElement result in document.RootElement.EnumerateArray())
             {
-                results.Add((result.GetProperty("name").GetString(), result.GetProperty("pass").GetBoolean()));
+                results.Add((result.GetProperty("name").GetString()!, result.GetProperty("pass").GetBoolean()));
             }
         }
 

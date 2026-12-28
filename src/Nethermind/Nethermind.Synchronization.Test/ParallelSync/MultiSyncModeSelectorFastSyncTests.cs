@@ -297,6 +297,13 @@ namespace Nethermind.Synchronization.Test.ParallelSync
                 .TheSyncModeShouldBe(SyncMode.StateNodes);
 
         [Test]
+        public void Finished_fast_sync_with_state_below_the_pivot() => Scenario.GoesLikeThis(_needToWaitForHeaders)
+                .IfThisNodeHasSyncedStateBelowThePivot()
+                .AndGoodPeersAreKnown()
+                .When_FastSync_NoSnapSync_Configured()
+                .TheSyncModeShouldBe(SyncMode.StateNodes);
+
+        [Test]
         public void Finished_fast_sync_but_not_snap_ranges() => Scenario.GoesLikeThis(_needToWaitForHeaders)
                 .IfThisNodeJustFinishedFastBlocksAndFastSync()
                 .AndGoodPeersAreKnown()

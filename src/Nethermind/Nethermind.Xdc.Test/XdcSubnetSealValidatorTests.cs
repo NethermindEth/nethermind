@@ -39,9 +39,10 @@ public class XdcSubnetSealValidatorTests
     }
 
     [Test]
-    public void EpochSwitch_ValidatorsInDifferentOrderThanSnapshot_HeaderIsValid()
+    public void EpochSwitch_ValidatorsInDifferentOrderThanSnapshot_HeaderIsValidBeforeTheFork([Values] bool forkActive)
     {
-        (IXdcReleaseSpec _, ISpecProvider specProvider) = CreateSubnetSpec();
+        (IXdcReleaseSpec spec, ISpecProvider specProvider) = CreateSubnetSpec();
+        spec.IsTipValidatorOrderEnabled.Returns(forkActive);
         Address[] candidates = [Address.FromNumber(1), Address.FromNumber(2)];
         ISubnetMasternodesCalculator calculator = Substitute.For<ISubnetMasternodesCalculator>();
         calculator.CalculateNextEpochMasternodes(Arg.Any<ulong>(), Arg.Any<Hash256>(), Arg.Any<IXdcReleaseSpec>()).Returns((candidates, Array.Empty<Address>()));
@@ -53,7 +54,7 @@ public class XdcSubnetSealValidatorTests
 
         bool ok = validator.ValidateParams(parent, header, out string? error);
 
-        Assert.That(ok, Is.True, error);
+        Assert.That(ok, Is.EqualTo(!forkActive), error);
     }
 
     [Test]

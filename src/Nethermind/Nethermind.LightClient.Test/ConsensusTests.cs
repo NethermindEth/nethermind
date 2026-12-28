@@ -2405,6 +2405,16 @@ public class ConsensusTests
     }
 
     [Test]
+    public void A_proved_finalized_header_of_the_genesis_block_is_accepted()
+    {
+        LightClientStore store = Store(Bootstrap(0, 1));
+
+        store.Process(Update(0, 17, 18, 1), 18);
+
+        Assert.That(store.OptimisticHeader.Beacon!.Slot, Is.EqualTo(17));
+    }
+
+    [Test]
     public void Forced_progress_promotes_latest_below_the_participation_safety_threshold([Values(1, 170, 171)] int participants)
     {
         LightClientStore store = Store(Bootstrap(1, 1));
