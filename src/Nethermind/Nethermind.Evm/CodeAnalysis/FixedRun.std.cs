@@ -61,27 +61,30 @@ internal readonly struct FixedRun(int start, int end, ulong cost, ushort count, 
         {
             Instruction op = (Instruction)code[pc];
             OpcodeBody body = bodies[op];
-            if (body.Prepaid == 0) break;
+            nint handler = body.Prepaid;
+            if (handler == 0) break;
 
             // Fallthrough pays for the marker. A taken jump already paid it and enters the same suffix at pc + 1.
             if (op == Instruction.JUMPDEST && pc != start) break;
-            int next = pc + 1;
-            if (op is >= Instruction.PUSH1 and <= Instruction.PUSH32)
-                next += op - Instruction.PUSH0;
+            int width = (int)op - (int)Instruction.PUSH0;
+            int next = pc + 1 + ((uint)width <= 32 ? width : 0);
 
             ulong price = body.FixedGas;
             if (op == Instruction.PUSH2)
             {
                 // The dispatch body owns a following jump. Only the standalone push can run precharged.
-                if (next < code.Length && (Instruction)code[next] is Instruction.JUMP or Instruction.JUMPI) break;
+                if ((uint)next < (uint)code.Length && (Instruction)code[next] is Instruction.JUMP or Instruction.JUMPI) break;
                 price = GasCostOf.VeryLow;
             }
-            else if (!body.HasCheckedBody || body.MayJump || price == ulong.MaxValue)
-                break;
+            else if (price == ulong.MaxValue) break;
 
-            if (price > ulong.MaxValue - cost) break;
+            ulong nextCost = unchecked(cost + price);
+            if (nextCost < cost) break;
+            cost = nextCost;
             last = pc;
             suffix = (suffix << 8) | (byte)op;
+            int previousMask = maskWidth;
+            maskWidth = 0;
             popCount = op == Instruction.POP ? popCount + 1 : 0;
             // PUSH1 1 PUSH1 1 PUSH1 n SHL SUB constructs a mask. Fuse AND only once admitted to this run.
             if (op == Instruction.SUB && (suffix & 0xff_ffff_ffff) == 0x60_6060_1b03
@@ -89,43 +92,43 @@ internal readonly struct FixedRun(int start, int end, ulong cost, ushort count, 
             {
                 maskWidth = code[pc - 2];
                 emitted -= 4;
-                handlers[emitted++] = Host.MaskHandler(maskWidth, and: false);
+                handler = Host.MaskHandler(maskWidth, and: false);
+            }
+            else if (op == Instruction.AND && previousMask != 0)
+            {
+                emitted--;
+                handler = Host.MaskHandler(previousMask, and: true);
             }
             // PUSH0 or PUSH1 0, CALLDATALOAD, PUSH1 224, SHR.
             else if (op == Instruction.SHR && ((suffix & uint.MaxValue) == 0x5f35_601c
                 || (suffix & uint.MaxValue) == 0x6035_601c && code[pc - 4] == 0) && code[pc - 1] == 224)
             {
                 emitted -= 3;
-                handlers[emitted++] = Host.SelectorLoadHandler(code[pc - 4] == (byte)Instruction.PUSH0);
+                handler = Host.SelectorLoadHandler(code[pc - 4] == (byte)Instruction.PUSH0);
             }
             else if ((suffix & 0xffff) == ((uint)Instruction.MUL << 8 | (uint)Instruction.ADD))
             {
-                handlers[emitted - 1] = Host.MultiplyAddHandler;
+                emitted--;
+                handler = Host.MultiplyAddHandler;
             }
             else if ((suffix & 0xf0ff) == 0x9050) // SWAP1..16 POP
             {
-                handlers[emitted - 1] = Host.SwapPopHandler;
+                emitted--;
+                handler = Host.SwapPopHandler;
                 popCount = 0;
             }
             else if (popCount >= 2)
             {
-                handlers[emitted - 1] = Host.PopsHandler(popCount);
+                emitted--;
+                handler = Host.PopsHandler(popCount);
                 if (popCount == 4) popCount = 0;
             }
-            else
-            {
-                if (maskWidth != 0 && op == Instruction.AND)
-                    handlers[emitted - 1] = Host.MaskHandler(maskWidth, and: true);
-                else
-                    handlers[emitted++] = body.Prepaid;
-                maskWidth = 0;
-            }
+            handlers[emitted++] = handler;
             checked
             {
                 need = Math.Max(need, body.StackInputs - delta);
                 delta += body.StackGrowth;
                 peak = Math.Max(peak, delta);
-                cost += price;
                 count++;
             }
             pc = next;
