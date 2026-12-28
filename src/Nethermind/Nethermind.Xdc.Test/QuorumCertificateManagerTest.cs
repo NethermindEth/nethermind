@@ -18,6 +18,8 @@ using NSubstitute;
 using NUnit.Framework;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Nethermind.Xdc.Test.Helpers;
 
 namespace Nethermind.Xdc.Test;
@@ -290,58 +292,109 @@ public class QuorumCertificateManagerTest
     }
 
 
+    public enum CommitFailure { None, Forensics, ForkChoice }
+
     [Test]
-    public void CommitCertificate_RoundsAreContinuous_GrandParentHeaderIsFinalized([Values] bool firstForkChoiceUpdateFails)
+    public void CommitCertificate_RoundsAreContinuous_GrandParentHeaderIsFinalized([Values] CommitFailure firstCallFailure)
     {
-        IEpochSwitchManager epochSwitchManager = Substitute.For<IEpochSwitchManager>();
-        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
-        IXdcReleaseSpec xdcReleaseSpec = Substitute.For<IXdcReleaseSpec>();
-        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(xdcReleaseSpec);
+        XdcBlockHeader[] chain = BuildConsecutiveRounds(3);
+        Hash256 committed = chain[0].Hash!;
+        IForensicsProcessor forensics = Substitute.For<IForensicsProcessor>();
+        (QuorumCertificateManager manager, IBlockTree blockTree, XdcConsensusContext context) = CreateManager(chain, forensics);
+        QuorumCertificate qc = CreateQcFor(chain[2]);
 
-        XdcBlockHeader grandParentHeader = Build.A.XdcBlockHeader().WithExtraFieldsV2(
-            new ExtraFieldsV2(1, Build.A.QuorumCertificate().WithBlockInfo(new BlockRoundInfo(Hash256.Zero, 0, 3)).TestObject)
-            ).TestObject;
-        XdcBlockHeader parentHeader = Build.A.XdcBlockHeader()
-            .WithParentHash(grandParentHeader.Hash!)
-            .WithExtraFieldsV2(
-            new ExtraFieldsV2(2, Build.A.QuorumCertificate().WithBlockInfo(new BlockRoundInfo(grandParentHeader.Hash!, 1, 4)).TestObject)
-            ).TestObject;
-        XdcBlockHeader targetHeader = Build.A.XdcBlockHeader()
-            .WithParentHash(parentHeader.Hash!)
-            .WithExtraFieldsV2(
-            new ExtraFieldsV2(3, Build.A.QuorumCertificate().WithBlockInfo(new BlockRoundInfo(parentHeader.Hash!, 2, 5)).TestObject)
-            ).WithNumber(3).TestObject;
+        Callback failOnce = Callback.FirstThrow(new IOException());
+        if (firstCallFailure == CommitFailure.Forensics)
+            forensics.When(f => f.ForensicsMonitoring(Arg.Any<IEnumerable<XdcBlockHeader>>(), qc)).Do(failOnce);
+        if (firstCallFailure == CommitFailure.ForkChoice)
+            blockTree.When(t => t.ForkChoiceUpdated(committed, committed)).Do(failOnce);
 
-        IBlockTree blockTree = Substitute.For<IBlockTree>();
-        blockTree.FindHeader(grandParentHeader.Hash!).Returns(grandParentHeader);
-        blockTree.FindHeader(parentHeader.Hash!).Returns(parentHeader);
-        blockTree.FindHeader(targetHeader.Hash!).Returns(targetHeader);
-
-        XdcConsensusContext context = new();
-        context.HighestCommitBlock = new BlockRoundInfo(Hash256.Zero, 0, 1);
-
-        QuorumCertificateManager quorumCertificateManager = new(
-            context,
-            blockTree,
-            specProvider,
-            epochSwitchManager,
-            Substitute.For<ILogManager>(),
-            Substitute.For<IForensicsProcessor>());
-        QuorumCertificate qc = Build.A.QuorumCertificate().WithBlockInfo(new BlockRoundInfo(targetHeader.Hash!, 3, 6)).TestObject;
-
-        if (firstForkChoiceUpdateFails)
+        if (firstCallFailure != CommitFailure.None)
         {
-            blockTree.When(t => t.ForkChoiceUpdated(grandParentHeader.Hash, grandParentHeader.Hash)).Do(Callback.FirstThrow(new IOException()));
-            Assert.That(() => quorumCertificateManager.CommitCertificate(qc), Throws.TypeOf<IOException>());
+            Assert.That(() => manager.CommitCertificate(qc), Throws.TypeOf<IOException>());
+            Assert.That(context.HighestCommitBlock!.Hash, Is.EqualTo(committed), "a failed write must not move the committed block back");
         }
 
-        quorumCertificateManager.CommitCertificate(qc);
+        manager.CommitCertificate(qc);
+        manager.CommitCertificate(qc);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(context.HighestCommitBlock.Hash, Is.EqualTo(grandParentHeader.Hash));
-            blockTree.Received(firstForkChoiceUpdateFails ? 2 : 1).ForkChoiceUpdated(grandParentHeader.Hash, grandParentHeader.Hash);
+            Assert.That(context.HighestCommitBlock!.Hash, Is.EqualTo(committed));
+            blockTree.Received(firstCallFailure == CommitFailure.ForkChoice ? 2 : 1).ForkChoiceUpdated(committed, committed);
+            blockTree.Received(firstCallFailure == CommitFailure.None ? 2 : 3).FindHeader(chain[1].Hash!);
         }
+    }
+
+    [Test]
+    public async Task CommitCertificate_NewerBlockIsCommittedDuringFailingWrite_NewerBlockIsWritten()
+    {
+        XdcBlockHeader[] chain = BuildConsecutiveRounds(4);
+        (Hash256 first, Hash256 second) = (chain[0].Hash!, chain[1].Hash!);
+        (QuorumCertificateManager manager, IBlockTree blockTree, XdcConsensusContext context) = CreateManager(chain, Substitute.For<IForensicsProcessor>());
+
+        using ManualResetEventSlim firstWriteStarted = new();
+        using ManualResetEventSlim failFirstWrite = new();
+        blockTree.When(t => t.ForkChoiceUpdated(first, first)).Do(_ =>
+        {
+            firstWriteStarted.Set();
+            failFirstWrite.Wait(TimeSpan.FromSeconds(10));
+            throw new IOException();
+        });
+        blockTree.When(t => t.ForkChoiceUpdated(second, second)).Do(Callback.FirstThrow(new IOException()));
+
+        Task firstCommit = Task.Run(() => manager.CommitCertificate(CreateQcFor(chain[2])));
+        Assert.That(firstWriteStarted.Wait(TimeSpan.FromSeconds(10)), Is.True);
+        Task secondCommit = Task.Run(() => manager.CommitCertificate(CreateQcFor(chain[3])));
+        Assert.That(() => context.HighestCommitBlock!.Hash, Is.EqualTo(second).After(10_000, 10));
+        failFirstWrite.Set();
+
+        Assert.That(async () => await firstCommit, Throws.TypeOf<IOException>());
+        Assert.That(async () => await secondCommit, Throws.TypeOf<IOException>());
+        Assert.That(context.HighestCommitBlock!.Hash, Is.EqualTo(second));
+
+        // An older certificate commits nothing itself, but writes the block that is still pending
+        await Task.Run(() => manager.CommitCertificate(CreateQcFor(chain[2])));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(context.HighestCommitBlock!.Hash, Is.EqualTo(second));
+            blockTree.Received(1).ForkChoiceUpdated(first, first);
+            blockTree.Received(2).ForkChoiceUpdated(second, second);
+        }
+    }
+
+    private static XdcBlockHeader[] BuildConsecutiveRounds(int count)
+    {
+        XdcBlockHeader[] chain = new XdcBlockHeader[count];
+        BlockRoundInfo parent = new(Hash256.Zero, 0, 0);
+        for (int i = 0; i < count; i++)
+        {
+            ulong round = (ulong)i + 1;
+            chain[i] = Build.A.XdcBlockHeader()
+                .WithParentHash(parent.Hash)
+                .WithExtraFieldsV2(new ExtraFieldsV2(round, Build.A.QuorumCertificate().WithBlockInfo(parent).TestObject))
+                .WithNumber(round).TestObject;
+            parent = new BlockRoundInfo(chain[i].Hash!, round, round);
+        }
+        return chain;
+    }
+
+    private static QuorumCertificate CreateQcFor(XdcBlockHeader header) =>
+        Build.A.QuorumCertificate().WithBlockInfo(new BlockRoundInfo(header.Hash!, header.ExtraConsensusData!.BlockRound, header.Number)).TestObject;
+
+    private static (QuorumCertificateManager, IBlockTree, XdcConsensusContext) CreateManager(XdcBlockHeader[] chain, IForensicsProcessor forensics)
+    {
+        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
+        IXdcReleaseSpec xdcReleaseSpec = Substitute.For<IXdcReleaseSpec>();
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(xdcReleaseSpec);
+        IBlockTree blockTree = Substitute.For<IBlockTree>();
+        foreach (XdcBlockHeader header in chain)
+            blockTree.FindHeader(header.Hash!).Returns(header);
+
+        XdcConsensusContext context = new() { HighestCommitBlock = new BlockRoundInfo(Hash256.Zero, 0, 0) };
+        QuorumCertificateManager manager = new(context, blockTree, specProvider, Substitute.For<IEpochSwitchManager>(), Substitute.For<ILogManager>(), forensics);
+        return (manager, blockTree, context);
     }
 
     [Test]
