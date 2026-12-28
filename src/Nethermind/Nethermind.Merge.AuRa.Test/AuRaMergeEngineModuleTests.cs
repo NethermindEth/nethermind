@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
 using Autofac.Core;
@@ -20,7 +21,9 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Container;
+using Nethermind.Core.Threading;
 using Nethermind.Evm.State;
+using Nethermind.Evm.Tracing;
 using Nethermind.Int256;
 using Nethermind.Specs.Forks;
 using Nethermind.State;
@@ -49,6 +52,9 @@ public class AuRaMergeEngineModuleTests(bool parallel) : EngineModuleTests(paral
         bc.ParallelExecutionOverride = Parallel;
         return bc;
     }
+
+    // ExecutionPayload has no fields for the AuRa step and signature.
+    protected override bool GenesisSealFitsExecutionPayload => false;
 
     protected override Hash256 ExpectedBlockHash => new("0x990d377b67dbffee4a60db6f189ae479ffb406e8abea16af55e0469b8524cf46");
     private const string _auraWithdrawalContractAddress = "0xbabe2bed00000000000000000000000000000003";
@@ -218,6 +224,73 @@ public class AuRaMergeEngineModuleTests(bool parallel) : EngineModuleTests(paral
         }
     }
 
+    // Regression: the AuRa merge chain must take its improvement window from the shared registration,
+    // SecondsPerSlot * SingleBlockImprovementOfSlot, like the other merge test chains. A window fixed at
+    // SecondsPerSlot (12 s) let a build that started late under CI load be cancelled before it included anything.
+    [Test]
+    public async Task Improvement_window_follows_SingleBlockImprovementOfSlot()
+    {
+        PayloadAttributes payloadAttributes = new() { Timestamp = 100, PrevRandao = TestItem.KeccakA, SuggestedFeeRecipient = Address.Zero };
+        TaskCompletionSource buildCancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        MergeAuRaTestBlockchain blockchain = new()
+        {
+            ParallelExecutionOverride = Parallel,
+            SingleBlockImprovementOfSlotOverride = 0
+        };
+        using MergeTestBlockchain chain = await blockchain.BuildMergeTestBlockchain(configurer: builder => builder
+            .AddSingleton<ISpecProvider>(new TestSingleReleaseSpecProvider(London.Instance))
+            .AddDecorator<IBlockProducer>((_, inner) => new BuildUntilCancelledBlockProducer(inner, payloadAttributes, buildCancelled)));
+
+        Block head = chain.BlockTree.Head!;
+        using CancellationTokenSource cts = new();
+        using IBlockImprovementContext context = chain.BlockImprovementContextFactory.StartBlockImprovementContext(
+            head, head.Header, payloadAttributes, DateTimeOffset.UtcNow, UInt256.Zero, new SharedCancellationTokenSource(cts));
+
+        // The build runs until it is cancelled, so it ends with the window: at once here, after 12 s with a fixed window,
+        // which makes WaitAsync throw a TimeoutException.
+        Block? best = await context.ImprovementTask.WaitAsync(TimeSpan.FromSeconds(10));
+        // A build that did not wait would also end with head (an empty block does not improve on it), so check that it waited.
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(buildCancelled.Task.IsCompleted, Is.True, "the build for the test's payload attributes must wait until cancelled");
+            Assert.That(best, Is.SameAs(head));
+        }
+    }
+
+    /// <summary>
+    /// Builds like the producer it decorates, except for builds with the payload attributes <c>waitFor</c>:
+    /// those wait until cancelled, then complete <c>cancelled</c>.
+    /// </summary>
+    private sealed class BuildUntilCancelledBlockProducer(IBlockProducer inner, PayloadAttributes waitFor, TaskCompletionSource cancelled) : IBlockProducer
+    {
+        public Task<Block?> BuildBlock(BlockHeader? parentHeader = null, IBlockTracer? blockTracer = null, PayloadAttributes? payloadAttributes = null,
+            IBlockProducer.Flags flags = IBlockProducer.Flags.None, CancellationToken cancellationToken = default) =>
+            ReferenceEquals(payloadAttributes, waitFor)
+                ? WaitUntilCancelled(cancellationToken)
+                : inner.BuildBlock(parentHeader, blockTracer, payloadAttributes, flags, cancellationToken);
+
+        public Task<Block?> BuildBlock(BlockHeader? parentHeader, IBlockTracer? blockTracer, PayloadAttributes? payloadAttributes,
+            IBlockProducer.Flags flags, CancellationToken cancellationToken, CancellationToken abandonToken) =>
+            ReferenceEquals(payloadAttributes, waitFor)
+                ? WaitUntilCancelled(cancellationToken)
+                : inner.BuildBlock(parentHeader, blockTracer, payloadAttributes, flags, cancellationToken, abandonToken);
+
+        private async Task<Block?> WaitUntilCancelled(CancellationToken cancellationToken)
+        {
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                cancelled.TrySetResult();
+                throw;
+            }
+
+            return null;
+        }
+    }
+
     protected override BlockBuilder BuildNewBlock(Block head)
         => base.BuildNewBlock(head).WithAura(0, []);
 
@@ -260,9 +333,6 @@ public class AuRaMergeEngineModuleTests(bool parallel) : EngineModuleTests(paral
                 .AddSingleton<NethermindApi.Dependencies>()
                 .AddSingleton<IReportingValidator>(NullReportingValidator.Instance)
                 .AddSingleton<ISealer>(NullSealEngine.Instance) // Test not originally made with aura sealer
-
-                .AddSingleton<IBlockImprovementContextFactory, IBlockProducer, IMergeConfig>((blockProducer,
-                    mergeConfig) => new BlockImprovementContextFactory(blockProducer, TimeSpan.FromSeconds(mergeConfig.SecondsPerSlot)))
 
                 .AddSingleton<IAuRaBlockFinalizationManager>(Substitute.For<IAuRaBlockFinalizationManager>());
 

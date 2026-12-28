@@ -42,16 +42,25 @@ public class RegisterRpcModules(
     ILogManager logManager
 ) : IStep
 {
+    // Block processing waits on pool work while other pool threads block, and above the minimum the pool adds a thread
+    // only about twice a second. A synced node keeps about 40 pool threads, so the floor sits above that.
+    private const int MinWorkerThreadsFloor = 64;
+
     public virtual Task Execute(CancellationToken cancellationToken)
     {
+        // lets add threads to support parallel eth_getLogs
+        int rpcThreads = jsonRpcConfig.Enabled ? Environment.ProcessorCount : 0;
+        ThreadPool.GetMinThreads(out int workerThreads, out int completionPortThreads);
+        ThreadPool.GetMaxThreads(out int maxWorkerThreads, out int maxCompletionPortThreads);
+        // SetMinThreads changes neither minimum when one value is above its maximum.
+        ThreadPool.SetMinThreads(
+            Math.Min(Math.Max(workerThreads + rpcThreads, MinWorkerThreadsFloor), maxWorkerThreads),
+            Math.Min(completionPortThreads + rpcThreads, maxCompletionPortThreads));
+
         if (!jsonRpcConfig.Enabled)
         {
             return Task.CompletedTask;
         }
-
-        // lets add threads to support parallel eth_getLogs
-        ThreadPool.GetMinThreads(out int workerThreads, out int completionPortThreads);
-        ThreadPool.SetMinThreads(workerThreads + Environment.ProcessorCount, completionPortThreads + Environment.ProcessorCount);
 
         RpcLimits.Init(jsonRpcConfig.RequestQueueLimit, jsonRpcConfig.MaxConcurrentSharedRequests);
 

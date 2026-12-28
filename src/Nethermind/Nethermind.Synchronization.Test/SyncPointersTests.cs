@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
@@ -83,6 +85,48 @@ public class SyncPointersTests
             Assert.That(pointers.LowestInsertedBodyNumber, Is.EqualTo(66));
             Assert.That(DecodePointer(metadataDb.Get(MetadataDbKeys.LowestInsertedBodyNumber)!), Is.EqualTo(66));
             Assert.That(DecodePointer(blocksDb.Get(LegacyLowestInsertedBodyNumberDbEntryAddress)!), Is.EqualTo(77));
+        }
+    }
+
+    [TestCase(false, TestName = "Cleared_progress_does_not_migrate_a_legacy_body_pointer_back_after_a_power_loss")]
+    [TestCase(true, TestName = "Cleared_progress_removes_a_legacy_body_pointer_left_beside_the_metadata_pointer")]
+    public void Cleared_progress_stays_cleared_after_a_power_loss(bool metadataPointerStored)
+    {
+        IDb metadataDb = new TestMemDb();
+        PowerLossDb blocksDb = new();
+        if (metadataPointerStored) metadataDb.Set(MetadataDbKeys.LowestInsertedBodyNumber, Rlp.Encode(66));
+        blocksDb.Set(LegacyLowestInsertedBodyNumberDbEntryAddress, Rlp.Encode(55));
+        blocksDb.Flush(onlyWal: true);
+        SyncPointers pointers = CreateSyncPointers(metadataDb, blocksDb: blocksDb);
+
+        pointers.ClearProgress();
+
+        SyncPointers restarted = CreateSyncPointers(metadataDb, blocksDb: blocksDb.AfterPowerLoss());
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(pointers.LowestInsertedBodyNumber, Is.Null);
+            Assert.That(restarted.LowestInsertedBodyNumber, Is.Null);
+        }
+    }
+
+    [Test]
+    public void Clearing_progress_that_was_never_stored_writes_nothing()
+    {
+        TestMemDb metadataDb = new();
+        TestMemDb blocksDb = new();
+        TestMemColumnsDb<ReceiptsColumns> receiptsDb = new();
+        TestMemDb receiptColumn = (TestMemDb)receiptsDb.GetColumnDb(ReceiptsColumns.Default);
+        SyncPointers pointers = CreateSyncPointers(metadataDb, blocksDb: blocksDb, receiptsDb: receiptsDb);
+
+        pointers.ClearProgress();
+
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (TestMemDb db in new[] { metadataDb, blocksDb, receiptColumn })
+            {
+                db.KeyWasRemoved(static _ => true, times: 0);
+                Assert.That(db.FlushCount, Is.Zero);
+            }
         }
     }
 
@@ -216,6 +260,25 @@ public class SyncPointersTests
 
     private static long DecodePointer(byte[] pointerBytes) =>
         RlpCodec.Read(pointerBytes, static (ref RlpReader r) => r.DecodeLong());
+
+    /// <summary>Keeps only the writes made before its write-ahead log was last synced when the power is lost.</summary>
+    private sealed class PowerLossDb : TestMemDb
+    {
+        private KeyValuePair<byte[], byte[]>[] _synced = [];
+
+        public override void Flush(bool onlyWal)
+        {
+            base.Flush(onlyWal);
+            _synced = GetAll().ToArray();
+        }
+
+        public TestMemDb AfterPowerLoss()
+        {
+            TestMemDb recovered = new();
+            foreach ((byte[] key, byte[] value) in _synced) recovered.Set(key, value);
+            return recovered;
+        }
+    }
 
     private sealed class InterleavingDb : TestMemDb
     {

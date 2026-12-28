@@ -7,6 +7,7 @@ using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Int256;
+using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.TxPool;
 
@@ -25,6 +26,7 @@ public class LightTransaction : Transaction
         // Preserve the real type, or the delivered tx fails the announced-type check on the peer.
         Type = fullTx.Type;
         Hash = fullTx.Hash;
+        if (fullTx.Type == TxType.FrameTx) FullHash = FrameTxHash.GetFullHash(fullTx);
         SenderAddress = fullTx.SenderAddress;
         Nonce = fullTx.Nonce;
         Value = fullTx.Value;
@@ -34,7 +36,6 @@ public class LightTransaction : Transaction
         MaxFeePerBlobGas = fullTx.MaxFeePerBlobGas;
         MaxFee = fullTx.MaxFee;
         BlobVersionedHashes = fullTx.BlobVersionedHashes;
-        Timestamp = fullTx.Timestamp;
         // Without the keys the pool reads Nonce as an account nonce, and EIP-8250 nonce_seq is not one.
         NonceKeys = fullTx.NonceKeys;
         if (mempoolTx is { Transaction: LightTransaction lightTx, NetworkWrapper: null })
@@ -62,28 +63,8 @@ public class LightTransaction : Transaction
         _size = _consensusEncodingSize;
     }
 
-    /// <summary>Pre-EIP-8141 signature, kept so an out-of-tree <see cref="IBlobTxStorage"/> still binds.</summary>
-    public LightTransaction(
-        UInt256 timestamp,
-        Address sender,
-        ulong nonce,
-        Hash256 hash,
-        UInt256 value,
-        ulong gasLimit,
-        UInt256 gasPrice,
-        UInt256 maxFeePerGas,
-        UInt256 maxFeePerBlobGas,
-        byte[][] blobVersionHashes,
-        int size,
-        ProofVersion proofVersion)
-        : this(timestamp, sender, nonce, hash, value, gasLimit, gasPrice, maxFeePerGas, maxFeePerBlobGas,
-            blobVersionHashes, size, proofVersion, default, 0, TxType.Blob)
-    {
-    }
-
     // Declared in the order LightTxDecoder reads them: the optional trailing fields come last.
     public LightTransaction(
-        UInt256 timestamp,
         Address sender,
         ulong nonce,
         Hash256 hash,
@@ -101,15 +82,15 @@ public class LightTransaction : Transaction
         ulong? expiryDeadline = null,
         UInt256[]? nonceKeys = null,
         Address? paymaster = null,
-        UInt256 maxFee = default)
-        : this(timestamp, sender, nonce, hash, value, gasLimit, gasPrice, maxFeePerGas, maxFeePerBlobGas,
+        UInt256 maxFee = default,
+        Hash256? fullHash = null)
+        : this(sender, nonce, hash, value, gasLimit, gasPrice, maxFeePerGas, maxFeePerBlobGas,
             blobVersionHashes, size, proofVersion, blobCellMask, sparseBlobNetworkSize, 0,
-            type, expiryDeadline, nonceKeys, paymaster, maxFee)
+            type, expiryDeadline, nonceKeys, paymaster, maxFee, fullHash)
     {
     }
 
     internal LightTransaction(
-        UInt256 timestamp,
         Address sender,
         ulong nonce,
         Hash256 hash,
@@ -128,10 +109,12 @@ public class LightTransaction : Transaction
         ulong? expiryDeadline,
         UInt256[]? nonceKeys,
         Address? paymaster,
-        UInt256 maxFee)
+        UInt256 maxFee,
+        Hash256? fullHash = null)
     {
         Type = type;
         Hash = hash;
+        FullHash = fullHash;
         SenderAddress = sender;
         Nonce = nonce;
         Value = value;
@@ -142,7 +125,6 @@ public class LightTransaction : Transaction
         MaxFeePerBlobGas = type.SupportsFrames() ? null : maxFeePerBlobGas;
         MaxFee = maxFee;
         BlobVersionedHashes = blobVersionHashes;
-        Timestamp = timestamp;
         ProofVersion = proofVersion;
         BlobCellMask = blobCellMask;
         _consensusEncodingSize = consensusEncodingSize;

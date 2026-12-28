@@ -24,13 +24,15 @@ using Nethermind.Logging;
 
 namespace Nethermind.State;
 
-public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logManager) : WorldStateDecorator(state)
+public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logManager) : WorldStateDecorator(state), IUncoveredStorageReader
 {
     private ReadOnlyBlockAccessList? _suggestedBlockAccessList;
     private BlockHeader? _suggestedBlockHeader;
     private IWorldState? _parentReader;
     private static readonly ReadOnlyAccountChanges EmptyChanges = new(Address.Zero);
     internal bool AllowUndeclaredFrameReads { private get; set; }
+    /// <summary>Set for a block in which a creation wipes pre-block storage; <see langword="null"/> otherwise.</summary>
+    internal IPreBlockStorageWriteBacks? PreBlockStorageWriteBacks { private get; set; }
     private WorldState? _parentWorldState;
     private FrozenDictionary<ValueHash256, (uint Index, byte[] Code)>? _codeChangesByHash;
     private uint _blockAccessIndex = 0;
@@ -89,6 +91,7 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
     {
         _readCoverage = null;
         AllowUndeclaredFrameReads = false;
+        PreBlockStorageWriteBacks = null;
         _parentReader = null;
         _parentWorldState = null;
         _suggestedBlockAccessList = null;
@@ -171,6 +174,7 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
                 return;
             }
 
+            if (PreBlockStorageWriteBacks?.TryResolve(in storageCell, _blockAccessIndex, out value) is true) return;
             if (slotChanges is null && ReadDeclaredStorageSlow(in storageCell, out value)) return;
             _parentReader!.Get(in storageCell, out value);
             return;
@@ -182,6 +186,22 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
             return;
         }
         throw MissingStorage(storageCell);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>Not thread-safe: it swaps the coverage field, which is safe because each parallel worker owns its own instance.</remarks>
+    void IUncoveredStorageReader.GetUncovered(in StorageCell storageCell, out UInt256 value)
+    {
+        BalReadCoverage? readCoverage = _readCoverage;
+        _readCoverage = null;
+        try
+        {
+            Get(in storageCell, out value);
+        }
+        finally
+        {
+            _readCoverage = readCoverage;
+        }
     }
 
     public override void GetOriginal(in StorageCell storageCell, out UInt256 value)
@@ -204,6 +224,7 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
                 return;
             }
 
+            if (PreBlockStorageWriteBacks?.TryResolve(in storageCell, _blockAccessIndex, out value) is true) return;
             if (slotChanges is null && ReadDeclaredStorageSlow(in storageCell, out value)) return;
             _parentReader!.GetOriginal(in storageCell, out value);
             return;
@@ -429,8 +450,33 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
         // same-block deletions and wrongly refund EIP-8037 create-state gas on a later CREATE2 over the address.
         // Derived types may override the individual getters; only the exact type may take the direct-array path.
         => GetType() == typeof(BlockAccessListBasedWorldState)
-            ? HasAccountState(address)
+            ? HasAccountState(address) || IsUnchangedEmptyWithStorage(address)
             : !GetBalance(address).IsZero || GetNonce(address) != 0 || IsContract(address);
+
+    /// <summary>
+    /// Whether <paramref name="address"/> is an empty parent account that holds storage and no earlier index changed.
+    /// </summary>
+    /// <remarks>
+    /// Such an account physically exists, as it does for sequential execution, so a zero-value call reaches it and its
+    /// EIP-161 removal is recorded. A removal by an earlier transaction of the block leaves no trace in the block access
+    /// list, so a later transaction still sees the account, unless it is the first to change the account, which
+    /// <see cref="PreBlockStorageWriteBacks"/> resolves.
+    /// </remarks>
+    private bool IsUnchangedEmptyWithStorage(Address address)
+    {
+        ReadOnlyAccountChanges changes = ResolveContext(address);
+        if (changes.TryGetLastBalanceChangeBefore(_blockAccessIndex, out _)
+            || changes.TryGetLastNonceChangeBefore(_blockAccessIndex, out _)
+            || changes.TryGetLastCodeChangeBefore(_blockAccessIndex, out _))
+        {
+            return false;
+        }
+
+        bool emptyWithStorage = _parentWorldState is { } parent
+            ? ReadParentAccount(parent, address) is { IsEmpty: true, HasStorage: true }
+            : _parentReader!.TryGetAccount(address, out AccountStruct account) && account is { IsEmpty: true, HasStorage: true };
+        return emptyWithStorage && PreBlockStorageWriteBacks?.IsRemovedBefore(address, _blockAccessIndex) is not true;
+    }
 
     public override bool IsContract(Address address)
         => GetCodeHash(address) != Keccak.OfAnEmptyString;

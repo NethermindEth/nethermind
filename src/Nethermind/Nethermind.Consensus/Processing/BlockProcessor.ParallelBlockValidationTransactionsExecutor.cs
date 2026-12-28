@@ -157,6 +157,12 @@ public partial class BlockProcessor
             ExecutedGasTally executedGas = _executedGasTally ??= new();
             executedGas.Reset(rejection);
             BuildTxExecutionOrder(block.Transactions, _txExecutionOrder, _txExecutionSortKeys, GetCanonicalExecutionLead(len));
+            BlockAccessListManager? concreteBalManager = balManager as BlockAccessListManager;
+            PreBlockStorageWriteBacks? writeBacks = concreteBalManager is null
+                ? null
+                : PreBlockStorageWriteBacks.TryCreate(block, stateProvider, _txExecutionOrder, gasResults, executedGas,
+                    static tally => ((ExecutedGasTally)tally).Failure?.Error, token, rejection.Token);
+            if (writeBacks is not null) concreteBalManager!.SetPreBlockStorageWriteBacks(writeBacks);
 
             try
             {
@@ -183,7 +189,8 @@ public partial class BlockProcessor
                             ? new ParallelOptions { MaxDegreeOfParallelism = ParallelUnbalancedWork.DefaultOptions.MaxDegreeOfParallelism, CancellationToken = token }
                             : ParallelUnbalancedWork.DefaultOptions,
                         new ParallelTxLoopState(block, processingOptions, stateProvider, balManager, receiptsTracers, gasResults,
-                            specProvider, _txExecutionOrder, isBlockProcessingThread, txTimings, incrementalValidation, executedGas, rejection.Token),
+                            specProvider, _txExecutionOrder, isBlockProcessingThread, txTimings, incrementalValidation, executedGas, rejection.Token,
+                            writeBacks),
                         static (i, state) =>
                         {
                             // Block already rejected — executing the rest cannot change the outcome.
@@ -203,7 +210,8 @@ public partial class BlockProcessor
                                     if (state.IsBlockRejected) return state;
                                     state.BalManager.WaitForBalWarmup();
                                     if (state.IsBlockRejected) return state;
-                                    ReadOnlyBlockAccessList bal = state.Block.BlockAccessList;
+                                    ReadOnlyBlockAccessList bal = state.Block.BlockAccessList
+                                        ?? throw new InvalidOperationException("Parallel execution requires a block access list.");
                                     // The world state never sees the BAL's writes, so its account changes would miss them.
                                     if (state.IsBlockProcessingThread) state.Block.AccountChanges = bal.GetStateChangedAddresses();
                                     // Pre-block writes on the shared state (e.g. AuRa's system accounts) are only committed to
@@ -280,6 +288,12 @@ public partial class BlockProcessor
 
                                 return state;
                             }
+                            catch
+                            {
+                                // A reader may wait on a creation that this worker claimed but never ran.
+                                state.PreBlockStorageWriteBacks?.Abort();
+                                throw;
+                            }
                             finally
                             {
                                 ProcessingThread.IsBlockProcessingThread = previousIsBlockProcessingThread;
@@ -320,6 +334,11 @@ public partial class BlockProcessor
                 // BlockTraceDumper's invalid-block dump on failure, and the success path returns
                 // the harvested outer receipts.
                 HarvestPerTxReceiptsIntoOuter(receiptsTracers, len, outerReceiptsTracer);
+                if (writeBacks is not null)
+                {
+                    concreteBalManager!.SetPreBlockStorageWriteBacks(null);
+                    writeBacks.Dispose();
+                }
             }
 
             return [.. outerReceiptsTracer.TxReceipts];
@@ -551,7 +570,8 @@ public partial class BlockProcessor
             ArrayPoolList<long>? txTimings,
             IncrementalValidationWorkItem incrementalValidation,
             ExecutedGasTally executedGas,
-            CancellationToken rejection)
+            CancellationToken rejection,
+            PreBlockStorageWriteBacks? preBlockStorageWriteBacks)
         {
             public readonly Block Block = block;
             public readonly ProcessingOptions ProcessingOptions = processingOptions;
@@ -567,6 +587,7 @@ public partial class BlockProcessor
             public readonly IncrementalValidationWorkItem IncrementalValidation = incrementalValidation;
             public readonly ExecutedGasTally ExecutedGas = executedGas;
             public readonly CancellationToken Rejection = rejection;
+            public readonly PreBlockStorageWriteBacks? PreBlockStorageWriteBacks = preBlockStorageWriteBacks;
 
             /// <summary>Whether the block is already known to be invalid, so nothing still to run can save it.</summary>
             public bool IsBlockRejected => Rejection.IsCancellationRequested;

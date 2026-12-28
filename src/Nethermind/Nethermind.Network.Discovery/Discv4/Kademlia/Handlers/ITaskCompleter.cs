@@ -6,4 +6,7 @@ namespace Nethermind.Network.Discovery.Discv4.Kademlia.Handlers;
 internal interface ITaskCompleter<T> : IMessageHandler
 {
     TaskCompletionSource<DiscoveryResponse<T>> TaskCompletionSource { get; }
+
+    /// <summary>Completes the request when its response timeout expires.</summary>
+    void CompleteOnTimeout() => TaskCompletionSource.TrySetResult(DiscoveryResponse<T>.None);
 }

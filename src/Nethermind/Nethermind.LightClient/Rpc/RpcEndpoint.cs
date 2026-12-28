@@ -41,7 +41,7 @@ internal static class RpcEndpoint
             try
             {
                 await body.ReadAsync(context, context.Request.ContentLength, MaxRequestBodySize,
-                    cancellation.Token, AdmitBody);
+                    reserveDeclaredLength: true, cancellation.Token, AdmitBody);
             }
             catch (BodyAdmissionException)
             {

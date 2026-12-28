@@ -73,6 +73,22 @@ public interface ITreeSyncStore
     void SaveNode(Hash256? address, in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> data);
 
     /// <summary>
+    /// Called when a node is received that is saved only after its children. A store that keys nodes by path drops the
+    /// older node it holds at <paramref name="path"/>, so that the node cannot vouch for a subtree that an interrupted
+    /// round rewrote in part.
+    /// </summary>
+    /// <param name="address">Storage address for storage tries, null for state trie.</param>
+    /// <param name="path">The path to the received node in the trie.</param>
+    /// <param name="hash">The hash of the received node.</param>
+    /// <param name="node">The resolved trie node received for this path.</param>
+    void InvalidateNode(Hash256? address, in TreePath path, in ValueHash256 hash, TrieNode node) { }
+
+    /// <summary>
+    /// Whether <see cref="InvalidateNode"/> can change the store. When false, callers skip it and the write lock it needs.
+    /// </summary>
+    bool InvalidatesNodes => true;
+
+    /// <summary>
     /// Ensure all storage entries for the given address are deleted.
     /// Called when an account's storage root is EmptyTreeHash (e.g. after self-destruct).
     /// </summary>
@@ -98,6 +114,9 @@ public interface ITreeSyncStore
     /// <exception cref="InvalidOperationException">The store does not support this operation.</exception>
     void PublishVerifiedRoot(BlockHeader pivotHeader) =>
         throw new InvalidOperationException("This tree sync store does not support publishing a verified root.");
+
+    /// <summary>Releases transient resources retained for a published intermediate state.</summary>
+    void ReleaseVerifiedRoot() { }
 
     /// <summary>Verifies the state staged by sync against the pivot before it is finalized.</summary>
     /// <remarks>The default is a fail-closed unsupported operation for backends without a verifier.</remarks>

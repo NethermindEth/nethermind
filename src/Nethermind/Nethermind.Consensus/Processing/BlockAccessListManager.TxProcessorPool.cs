@@ -89,6 +89,9 @@ public partial class BlockAccessListManager
         private int _lastBalIndex;
         private BalReadStoragePlan? _readPlan;
 
+        /// <summary>Set for a block in which a creation wipes pre-block storage, after <see cref="Setup"/>.</summary>
+        public PreBlockStorageWriteBacks? PreBlockStorageWriteBacks { get; set; }
+
         // _inUse[i] is the processor currently bound to balIndex i.
         private TxProcessorWithWorldState?[] _inUse = new TxProcessorWithWorldState?[DefaultTxCount];
 
@@ -134,6 +137,7 @@ public partial class BlockAccessListManager
             _readPlan = readPlan;
             _currentBlock = block;
             _currentCtx = blockExecutionContext;
+            PreBlockStorageWriteBacks = null;
 
             int previousSize = _lastBalIndex + 1;
             int newLastBalIndex = block.Transactions.Length + 1;
@@ -198,7 +202,7 @@ public partial class BlockAccessListManager
                 parentReader = processor.GetParentReader(header) ?? RentParentReader(header);
                 // Install a fresh BAL before Setup so the worker has somewhere to record changes.
                 processor.WorldState.SetGeneratingBlockAccessList(RentBal(idx));
-                processor.Setup(block, _currentCtx, (uint)idx, parentReader, readPlan);
+                processor.Setup(block, _currentCtx, (uint)idx, parentReader, readPlan, PreBlockStorageWriteBacks);
                 return processor;
             }
             catch
@@ -229,7 +233,11 @@ public partial class BlockAccessListManager
             if (processor is null) return;
 
             BlockAccessListAtIndex? slice = processor.WorldState.GetGeneratingBlockAccessList();
-            if (slice is not null) slice.CoveredStorageReads = processor.WorldState.ReadCoverage?.ChargeableReadCount ?? 0;
+            if (slice is not null)
+            {
+                slice.CoveredStorageReads = processor.WorldState.ReadCoverage?.ChargeableReadCount ?? 0;
+                PreBlockStorageWriteBacks?.Publish((uint)idx, slice);
+            }
             _perTxBal[idx] = slice;
             processor.WorldState.SetGeneratingBlockAccessList(null);
             processor.DetachParentReader();
@@ -346,6 +354,7 @@ public partial class BlockAccessListManager
                 p.Dispose();
                 return;
             }
+            if (p.TxProcessor is BalFootprintTransactionProcessor reuse) reuse.SuggestedValidationIndex = null;
             _processors.Enqueue(p);
         }
 
@@ -507,7 +516,8 @@ public partial class BlockAccessListManager
         /// safe: the parent reader only reads the parent state, which no slice writes, and the BAL-backed world state
         /// resets its own per-slice caches in its <c>Setup</c> and <c>ClearParentReader</c>.
         /// </remarks>
-        public void Setup(Block block, BlockExecutionContext blockExecutionContext, uint balIndex, ParentReaderLease? parentReader, BalReadStoragePlan? readPlan = null)
+        public void Setup(Block block, BlockExecutionContext blockExecutionContext, uint balIndex, ParentReaderLease? parentReader, BalReadStoragePlan? readPlan = null,
+            PreBlockStorageWriteBacks? preBlockStorageWriteBacks = null)
         {
             if (_parentReaderAttached) ThrowParentReaderStillAttached();
 
@@ -532,6 +542,7 @@ public partial class BlockAccessListManager
                 coverage?.StartSlice();
                 WorldState.ReadCoverage = coverage;
                 _balWorldState.Setup(block, coverage);
+                _balWorldState.PreBlockStorageWriteBacks = preBlockStorageWriteBacks;
             }
         }
 

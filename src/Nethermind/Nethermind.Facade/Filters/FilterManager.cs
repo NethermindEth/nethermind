@@ -17,6 +17,7 @@ using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Facade.Eth;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.TxPool;
 
@@ -127,14 +128,14 @@ namespace Nethermind.Facade.Filters
             }
         }
 
-        private void OnFilterRemoved(object sender, FilterEventArgs e)
+        private void OnFilterRemoved(object? sender, FilterEventArgs e)
         {
             _blocks.Untrack(e.FilterId);
             _blockHashes.Untrack(e.FilterId);
             _pendingTransactions.Untrack(e.FilterId);
         }
 
-        private void OnBlockProcessed(object sender, BlockProcessedEventArgs e)
+        private void OnBlockProcessed(object? sender, BlockProcessedEventArgs e)
         {
             if (e.TxReceipts.Length != 0)
             {
@@ -236,7 +237,7 @@ namespace Nethermind.Facade.Filters
             }
         }
 
-        private void OnNewPendingTransaction(object sender, TxPool.TxEventArgs e)
+        private void OnNewPendingTransaction(object? sender, TxPool.TxEventArgs e)
         {
             if (e.Transaction.Hash is { } hash && _pendingTransactions.IsTracking)
             {
@@ -244,13 +245,13 @@ namespace Nethermind.Facade.Filters
             }
         }
 
-        public ArrayPoolList<FilterLog> GetLogs(int filterId) => GetLogs(filterId, advance: false);
+        public ArrayPoolList<FilterLog> GetLogs(UInt256 filterId) => GetLogs(filterId, advance: false);
 
-        public ArrayPoolList<Hash256> GetBlocksHashes(int filterId) =>
+        public ArrayPoolList<Hash256> GetBlocksHashes(UInt256 filterId) =>
             _blockHashes.Read(filterId, advance: false, out _) is { } blockHashes ? ToList(blockHashes) : ArrayPoolList<Hash256>.Empty();
 
         [Todo("Truffle sends transaction first and then polls so we hack it here for now")]
-        public ArrayPoolList<Hash256> PollBlockHashes(int filterId)
+        public ArrayPoolList<Hash256> PollBlockHashes(UInt256 filterId)
         {
             _filterStore.RefreshFilter(filterId);
             if (_blockHashes.Read(filterId, advance: true, out bool noEventSinceTracked) is not { } blockHashes || noEventSinceTracked)
@@ -268,7 +269,7 @@ namespace Nethermind.Facade.Filters
             return ToList(blockHashes);
         }
 
-        public ArrayPoolList<FilterLog> PollLogs(int filterId)
+        public ArrayPoolList<FilterLog> PollLogs(UInt256 filterId)
         {
             _filterStore.RefreshFilter(filterId);
             return GetLogs(filterId, advance: true);
@@ -278,7 +279,7 @@ namespace Nethermind.Facade.Filters
         /// Reports only the transactions that are still in the pool, so ones included, replaced or evicted since they
         /// arrived are skipped. A transaction removed and re-added since the last poll is reported once.
         /// </remarks>
-        public ArrayPoolList<Hash256> PollPendingTransactionHashes(int filterId)
+        public ArrayPoolList<Hash256> PollPendingTransactionHashes(UInt256 filterId)
         {
             _filterStore.RefreshFilter(filterId);
             if (_pendingTransactions.Read(filterId, advance: true, out _) is not { } transactions)
@@ -307,7 +308,7 @@ namespace Nethermind.Facade.Filters
             return result;
         }
 
-        private ArrayPoolList<FilterLog> GetLogs(int filterId, bool advance)
+        private ArrayPoolList<FilterLog> GetLogs(UInt256 filterId, bool advance)
         {
             if (_filterStore.GetFilter<LogFilter>(filterId) is not { } filter
                 || _blocks.Read(filterId, advance, out _) is not { } events)
@@ -397,7 +398,7 @@ namespace Nethermind.Facade.Filters
         private sealed class FilterEventLog<TEvent>(FilterStore filterStore, Action? onLastFilterRemoved = null)
         {
             private readonly Lock _lock = new();
-            private readonly Dictionary<int, Cursor> _cursors = [];
+            private readonly Dictionary<UInt256, Cursor> _cursors = [];
             private Link _tail = new(0);
             private bool _isTracking;
 
@@ -409,7 +410,7 @@ namespace Nethermind.Facade.Filters
             /// </remarks>
             public bool IsTracking => Volatile.Read(ref _isTracking);
 
-            public void Track(int filterId)
+            public void Track(UInt256 filterId)
             {
                 lock (_lock)
                 {
@@ -428,7 +429,7 @@ namespace Nethermind.Facade.Filters
                 }
             }
 
-            public void Untrack(int filterId)
+            public void Untrack(UInt256 filterId)
             {
                 lock (_lock)
                 {
@@ -485,7 +486,7 @@ namespace Nethermind.Facade.Filters
             /// <param name="filterId">The filter to read for.</param>
             /// <param name="advance">Whether to mark the returned events as read.</param>
             /// <param name="noEventSinceTracked">Whether no event was appended since the filter was tracked.</param>
-            public Events? Read(int filterId, bool advance, out bool noEventSinceTracked)
+            public Events? Read(UInt256 filterId, bool advance, out bool noEventSinceTracked)
             {
                 lock (_lock)
                 {

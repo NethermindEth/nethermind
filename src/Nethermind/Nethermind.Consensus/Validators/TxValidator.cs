@@ -84,6 +84,9 @@ public sealed class TxValidator : ITxValidator
             GasLimitCapTxValidator.Instance,
             IntrinsicGasTxValidator.Instance
         ]));
+        // A build whose fork range lacks EIP-8141 leaves frame transactions unregistered: they fail as an unknown type.
+        if (!CompiledForkRange.SupportsFrameTransactions) return;
+
         // EIP-8141: no envelope signature and no envelope gas limit, so signature and intrinsic-gas validators
         // do not apply.
         RegisterValidator(TxType.FrameTx, new CompositeTxValidator([
@@ -120,7 +123,7 @@ public sealed class TxValidator : ITxValidator
         IReleaseSpec releaseSpec,
         ulong blockGasLimit,
         TxValidationOptions options) =>
-        _validators.TryGetByTxType(transaction.Type, out ITxValidator validator)
+        _validators.TryGetByTxType(transaction.Type, out ITxValidator? validator)
             ? validator.IsWellFormed(transaction, releaseSpec, blockGasLimit, options)
             : TxErrorMessages.InvalidTxType(releaseSpec.Name);
 }
@@ -179,6 +182,11 @@ public sealed class IntrinsicGasTxValidator : ITxValidator
         if (transaction is LightTransaction)
         {
             return TxErrorMessages.InvalidTransactionForm;
+        }
+
+        if ((options & TxValidationOptions.SkipIntrinsicGas) != 0)
+        {
+            return ValidationResult.Success;
         }
 
         IntrinsicGas<EthereumGasPolicy> intrinsicGas = (options & TxValidationOptions.SkipIntrinsicGasMemo) != 0
@@ -247,7 +255,7 @@ public sealed class GasFieldsTxValidator : ITxValidator
         transaction.MaxFeePerGas < transaction.MaxPriorityFeePerGas ? TxErrorMessages.InvalidMaxPriorityFeePerGas : ValidationResult.Success;
 }
 
-/// <summary>EIP-8141 static constraints (frame modes, flags, atomic batch shape, signature schemes) plus the
+/// <summary>EIP-8141 static constraints (frame modes, flags, atomic batch shape, proof frames) plus the
 /// EIP-7594 blob constraints for a blob-carrying frame transaction.</summary>
 public sealed class FrameTxFieldsTxValidator : ITxValidator
 {
@@ -282,11 +290,13 @@ public sealed class FrameTxFieldsTxValidator : ITxValidator
 }
 
 /// <summary>The frame-transaction rules of <see cref="FrameTxFieldsTxValidator"/> whose verdict a change of
-/// head specification can flip: the EIP-7906 ASSERT gate and the spec-priced execution-gas reservation.</summary>
+/// head specification can flip: the EIP-7906 ASSERT gate, the spec-priced execution-gas reservation and the
+/// EIP-8037 cap on the total gas.</summary>
 /// <remarks>
 /// An ASSERT frame admitted after EIP-7906 is invalid on a head below it, and a repricing of the intrinsic or
 /// floored gas moves the reservation across the EIP-7825 cap while <see cref="GasLimitCapTxValidator"/> skips
 /// frame transactions. This therefore also runs in <see cref="HeadTxValidator"/>.
+/// The total-gas leg applies the EIP-8037 cap unconditionally, because frame transactions are specified on top of EIP-8037.
 /// What that validator checks and this one does not is either fork-independent frame shape, or the EIP-7594 blob
 /// leg, which is fork-priced but re-checked at the head by <see cref="MaxBlobCountBlobTxValidator"/> — a
 /// blob-carrying frame transaction falls through its type arm into the same bound. Out of scope here is
@@ -323,27 +333,30 @@ public sealed class FrameTxHeadFieldsTxValidator : ITxValidator
             return ValidationResult.Success;
         }
 
-        // Not saturated at 2^64 - 1, so the error reports the real intrinsic plus execution gas.
-        if (!FrameTxValidation.TryCalculateExecutionReservation(transaction, releaseSpec, out UInt128 executionReservation))
+        if (!FrameTxValidation.TryCalculateExecutionReservation(transaction, releaseSpec, out UInt128 executionReservation, out ulong maxGas))
         {
             return FrameTxValidation.FrameGasOverflow;
         }
 
-        return executionReservation > Eip7825Constants.DefaultTxGasLimitCap
-            ? FrameTxValidation.FrameExecutionGasExceedsCap(executionReservation, Eip7825Constants.DefaultTxGasLimitCap)
+        if (executionReservation > Eip7825Constants.DefaultTxGasLimitCap)
+        {
+            return FrameTxValidation.FrameExecutionGasExceedsCap(executionReservation, Eip7825Constants.DefaultTxGasLimitCap);
+        }
+
+        return maxGas > Eip8037Constants.TxMaxTotalGasLimit
+            ? TxErrorMessages.TxGasLimitCapExceeded(maxGas, Eip8037Constants.TxMaxTotalGasLimit)
             : ValidationResult.Success;
     }
 }
 
-/// <summary>Admits the EIP-8250 keyed-nonce envelope only on forks that define it, and only well-formed.</summary>
+/// <summary>Admits a non-empty EIP-8250 nonce-key set only on forks that define it, and only well-formed.</summary>
 /// <remarks>
-/// Pre-fork the keys carry no replay protection at all — the account nonce is left untouched — so admitting
-/// one would make the transaction replayable. Post-fork EIP-8250 replaces the scalar <c>nonce</c> with
-/// <c>nonce_keys, nonce_seq</c>, so the fork-blind decoder's legacy scalar-nonce shape is refused. Well-formedness
-/// is re-checked because <c>eth_call</c>, <c>eth_estimateGas</c> and block building construct a transaction
-/// without going through the decoder. A pre-fork scalar-nonce frame tx is valid on admission but invalid once
-/// EIP-8250 activates, so this also runs in <see cref="HeadTxValidator"/> to evict it at the transition; it
-/// guards on the frame type because that validator is not type-dispatched.
+/// EIP-8141 reserves <c>nonce_keys</c> and requires it empty: pre-fork the keys carry no replay protection at all,
+/// so admitting one would make the transaction replayable. An empty set, which <see langword="null"/> stands for,
+/// selects the account nonce on both sides of the fork. Well-formedness is re-checked because <c>eth_call</c>,
+/// <c>eth_estimateGas</c> and block building construct a transaction without going through the decoder. A pending
+/// frame tx at <see cref="Eip8250Constants.MaxNonceSeq"/> turns invalid once EIP-8250 activates, so this also runs in
+/// <see cref="HeadTxValidator"/>; it guards on the frame type because that validator is not type-dispatched.
 /// </remarks>
 public sealed class FrameTxNonceKeysTxValidator : ITxValidator
 {
@@ -357,17 +370,10 @@ public sealed class FrameTxNonceKeysTxValidator : ITxValidator
             return ValidationResult.Success;
         }
 
-        UInt256[]? nonceKeys = transaction.NonceKeys;
-        if (nonceKeys is null)
-        {
-            return releaseSpec.IsEip8250Enabled
-                ? FrameTxValidation.LegacyNonceNotAllowed
-                : ValidationResult.Success;
-        }
-
+        UInt256[] nonceKeys = transaction.NonceKeys ?? [];
         if (!releaseSpec.IsEip8250Enabled)
         {
-            return FrameTxValidation.KeyedNoncesNotEnabled;
+            return nonceKeys.Length == 0 ? ValidationResult.Success : FrameTxValidation.KeyedNoncesNotEnabled;
         }
 
         return KeyedNonceManager.AreNonceKeysWellFormed(nonceKeys) && (nonceKeys.Length != 0 || transaction.Nonce < Eip8250Constants.MaxNonceSeq)

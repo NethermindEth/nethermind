@@ -51,8 +51,11 @@ internal class BlobProofsManagerV0 : IBlobProofsManager
         return true;
     }
 
-    public bool ValidateProofs(ShardBlobNetworkWrapper wrapper)
+    public bool ValidateProofs(ShardBlobNetworkWrapper wrapper) => ValidateProofs(wrapper, out _);
+
+    public bool ValidateProofs(ShardBlobNetworkWrapper wrapper, out bool unavailable)
     {
+        unavailable = false;
         if (wrapper.Version is not ProofVersion.V0)
         {
             return false;
@@ -73,6 +76,7 @@ internal class BlobProofsManagerV0 : IBlobProofsManager
             }
             catch (Exception e) when (e is ArgumentException or ApplicationException or InsufficientMemoryException)
             {
+                unavailable = e is ApplicationException or InsufficientMemoryException;
                 return false;
             }
         }
@@ -95,6 +99,7 @@ internal class BlobProofsManagerV0 : IBlobProofsManager
         }
         catch (Exception e) when (e is ArgumentException or ApplicationException or InsufficientMemoryException)
         {
+            unavailable = e is ApplicationException or InsufficientMemoryException;
             return false;
         }
     }

@@ -106,6 +106,24 @@ public class TopicAdvertisementTests
         }
     }
 
+    [Test]
+    public async Task Locally_unsent_registration_retries_the_same_ticket(CancellationToken token)
+    {
+        int calls = 0;
+        await using Advertiser advertiser = new([CreateNode(1)], _ => ++calls switch
+        {
+            1 => Reply(new(false, [1], TimeSpan.FromSeconds(2), [])),
+            2 => throw new KademliaRequestNotSentException(),
+            _ => Reply(Admitted)
+        });
+
+        TimeSpan delay = await advertiser.Idle(token);
+        TimeSpan retry = await advertiser.Advance(delay, token);
+        Assert.That(retry, Is.EqualTo(TimeSpan.FromSeconds(1)));
+        await advertiser.Advance(retry, token);
+        Assert.That(advertiser.Sent.Select(r => r.Ticket), Is.EqualTo(new byte[][] { [], [1], [1] }));
+    }
+
     public enum Failure { Timeout, Rejected, Overloaded, Exception }
 
     [Test]

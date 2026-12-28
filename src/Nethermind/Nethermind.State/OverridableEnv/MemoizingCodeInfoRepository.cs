@@ -49,7 +49,7 @@ public sealed class MemoizingCodeInfoRepository(ICodeInfoRepository codeInfoRepo
         CodeInfo resolved = codeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation, vmSpec, out delegationAddress);
         if (delegationAddress is null &&
             resolved.Precompile is null &&
-            !ICodeInfoRepository.TryGetDelegatedAddress(resolved.CodeSpan, out _))
+            !ICodeInfoRepository.TryGetDelegatedAddress(resolved.CodeSpan, vmSpec, out _))
         {
             memo.Remember(codeSource, resolved);
         }

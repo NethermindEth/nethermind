@@ -15,7 +15,7 @@ namespace Nethermind.AuRa.Test.Validators
         {
             ValidatorInfo info = new(10, 5, new[] { TestItem.AddressA, TestItem.AddressC });
             byte[] rlp = Rlp.Encode(info);
-            ValidatorInfo decoded = Rlp.Decode<ValidatorInfo>(rlp);
+            ValidatorInfo decoded = Rlp.Decode<ValidatorInfo>(rlp)!;
             Assert.That(decoded, Is.EqualTo(info).UsingPropertiesComparer());
         }
     }

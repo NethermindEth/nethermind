@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+#nullable enable
+
 using System;
 using System.Collections.Generic;
 using System.Threading;
@@ -10,6 +12,7 @@ using Nethermind.Blockchain.Visitors;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Int256;
 
 namespace Nethermind.Blockchain
 {
@@ -47,6 +50,9 @@ namespace Nethermind.Blockchain
         /// </summary>
         BlockHeader? LowestInsertedHeader { get; set; }
 
+        /// <summary>Whether a sync pivot stored by an earlier run was loaded and turned the enabled pivot updater off.</summary>
+        bool StoredPivotDisabledUpdater => false;
+
         /// <summary>
         /// Lowest header number added in reverse beacon sync insert. Used to determine if BeaconHeaderSync is completed.
         /// </summary>
@@ -63,18 +69,26 @@ namespace Nethermind.Blockchain
         /// Inserts a disconnected block header (without body)
         /// </summary>
         /// <param name="header">Header to add</param>
+        /// <param name="totalDifficulty">The header's total difficulty when known; <c>null</c> to calculate it from the
+        /// parent unless <see cref="BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded"/> is set.</param>
         /// <param name="headerOptions"></param>
         /// <returns>Result of the operation, eg. Added, AlreadyKnown, etc.</returns>
-        AddBlockResult Insert(BlockHeader header, BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None);
+        AddBlockResult Insert(BlockHeader header, UInt256? totalDifficulty, BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None);
 
         /// <summary>
         /// Inserts a disconnected batched block header (without body)
         /// </summary>
         /// <param name="headers">Header batch to add</param>
+        /// <param name="totalDifficulties">The total difficulty of each header in <paramref name="headers"/>; <c>null</c> when unknown.</param>
         /// <param name="headerOptions"></param>
         /// <returns>Result of the operation, eg. Added, AlreadyKnown, etc.</returns>
         /// <exception cref="BlockTreeNotReadyException">The tree temporarily cannot accept headers; retry after it becomes available.</exception>
-        void BulkInsertHeader(IReadOnlyList<BlockHeader> headers, BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None);
+        /// <remarks>
+        /// Headers sync inserts headers from the pivot downwards, before their parents are known, so the tree cannot
+        /// calculate their total difficulty. The caller derives each one from the pivot's total difficulty with its
+        /// <c>ITotalDifficultyStrategy</c>, which the block tree does not have.
+        /// </remarks>
+        void BulkInsertHeader(IReadOnlyList<BlockHeader> headers, ReadOnlySpan<UInt256?> totalDifficulties, BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None);
 
         /// <summary>
         /// Inserts a disconnected block body (not for processing).
@@ -284,7 +298,16 @@ namespace Nethermind.Blockchain
         /// for blocks before sync pivot.
         /// Before sync pivot, there is no guarantee that blocks and receipts are available or continuous.
         /// </summary>
-        (ulong BlockNumber, Hash256 BlockHash) SyncPivot { get; set; }
+        (ulong BlockNumber, Hash256? BlockHash) SyncPivot { get; set; }
+
+        /// <summary>
+        /// Replaces <see cref="SyncPivot"/> and discards the header sync progress of the old pivot: the pivot and the
+        /// cleared <see cref="LowestInsertedHeader"/> are written in one metadata batch, and the best suggested and best
+        /// known pointers move back to the head.
+        /// </summary>
+        /// <exception cref="NotSupportedException">The implementation does not support atomic pivot replacement.</exception>
+        void ReplaceSyncPivot((ulong BlockNumber, Hash256 BlockHash) pivot) =>
+            throw new NotSupportedException("This block tree does not support atomic pivot replacement.");
 
         /// <summary>Publishes the served-history floor surfaced by <see cref="IBlockFinder.LowestServedBlock"/>.
         /// A no-op everywhere except the live tree - read-only and overlay trees never own the floor.</summary>

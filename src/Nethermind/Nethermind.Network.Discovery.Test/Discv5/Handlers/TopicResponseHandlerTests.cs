@@ -210,6 +210,46 @@ public class TopicResponseHandlerTests
     }
 
     [Test]
+    public void Invalid_signatures_are_skipped_individually_in_both_lists()
+    {
+        TopicResponseHandler handler = CreateHandler();
+        NodeRecord valid = Record(TestItem.PrivateKeyB);
+        NodeRecord invalid = Record(TestItem.PrivateKeyC);
+        invalid.Signature = valid.Signature;
+        using TopicNodesMsg advertisers = new([1], 2, [invalid, valid]);
+        using NodesMsg auxiliary = new([1], 2, [invalid, valid]);
+
+        handler.Handle(advertisers);
+        handler.Handle(auxiliary);
+
+        TopicQueryResult result = RequireQuery(handler);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(result.AdvertisementCount, Is.EqualTo(1));
+        Assert.That(result.Advertisers.Select(n => n.Enr), Is.EqualTo(new[] { valid }));
+        Assert.That(result.AuxiliaryNodes.Select(n => n.Enr), Is.EqualTo(new[] { valid }));
+    }
+
+    [Test]
+    public void Advertisers_prefer_the_address_family_with_tcp([Values] bool ipv6)
+    {
+        TopicResponseHandler handler = CreateHandler();
+        IPAddress v4 = IPAddress.Parse("8.8.8.8");
+        IPAddress v6 = IPAddress.Parse("2606:4700:4700::1111");
+        NodeRecord record = TestEnrBuilder.BuildSigned(TestItem.PrivateKeyB, v4, tcpPort: ipv6 ? null : 30303, configureExtras: enr =>
+        {
+            enr.SetEntry(TopicDiscoveryEntry.Current);
+            enr.SetEntry(new Ip6Entry(v6));
+            enr.SetEntry(new Udp6Entry(30305));
+            if (ipv6) enr.SetEntry(new Tcp6Entry(30306));
+        });
+        using TopicNodesMsg advertisers = new([1], 1, [record]);
+
+        handler.Handle(advertisers);
+
+        Assert.That(RequireQuery(handler).Advertisers.Single().DiscoveryAddress.Address, Is.EqualTo(ipv6 ? v6 : v4));
+    }
+
+    [Test]
     public void Query_limits_advertisers_and_auxiliary_records_independently()
     {
         TopicResponseHandler handler = CreateHandler();
@@ -306,7 +346,8 @@ public class TopicResponseHandlerTests
 
     private static TopicResponseHandler CreateHandler(bool registration = false, string registrar = "127.0.0.1")
         => new(registration ? MessageType.RegConfirmation : MessageType.TopicNodes,
-            new Node(TestItem.PublicKeyA, registrar, 30303), IPAddress.IPv6Any, TestItem.PublicKeyD.Hash.ValueHash256);
+            new Node(TestItem.PublicKeyA, registrar, 30303), IPAddress.IPv6Any, TestItem.PublicKeyD.Hash.ValueHash256,
+            PeerAddressPermissions.All, new NodeRecordSigner(new Ecdsa()));
 
     private static NodeRecord Record(PrivateKey key, string ip = "127.0.0.1")
         => TestEnrBuilder.BuildSigned(key, IPAddress.Parse(ip), configureExtras: enr => enr.SetEntry(TopicDiscoveryEntry.Current));

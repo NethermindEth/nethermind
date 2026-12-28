@@ -23,6 +23,34 @@ namespace Nethermind.Core.Test
         [OneTimeSetUp]
         public void Check_instruction_set_expectations() => VectorIsaExpectations.AssertPinnedInstructionSet();
 
+        [TestCase(0, 40)]
+        [TestCase(32, 32)]
+        [TestCase(135, 40)]
+        [TestCase(136, 40)]
+        [TestCase(137, 136)]
+        [TestCase(500, 1)]
+        public void ComputeShake256_MatchesFips202(int inputLength, int outputLength)
+        {
+            Assume.That(System.Security.Cryptography.Shake256.IsSupported);
+            byte[] input = new byte[inputLength];
+            for (int i = 0; i < input.Length; i++) input[i] = (byte)(i * 31 + 7);
+            byte[] output = new byte[outputLength];
+
+            KeccakHash.ComputeShake256(input, output);
+
+            Assert.That(output, Is.EqualTo(System.Security.Cryptography.Shake256.HashData(input, outputLength)));
+        }
+
+        [Test]
+        public void ComputeShake256_Empty_MatchesKnownDigest()
+        {
+            byte[] output = new byte[40];
+
+            KeccakHash.ComputeShake256([], output);
+
+            Assert.That(output, Is.EqualTo(Bytes.FromHexString("0x46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762fd75dc4ddd8c0f200")));
+        }
+
         [Test]
         public void ToUInt256_preserves_big_endian_limb_order([Values] bool zero)
         {

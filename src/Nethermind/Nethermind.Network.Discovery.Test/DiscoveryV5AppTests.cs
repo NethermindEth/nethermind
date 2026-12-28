@@ -18,6 +18,7 @@ using Nethermind.Logging;
 using Nethermind.Network.Config;
 using Nethermind.Network.Discovery.Discv5;
 using Nethermind.Network.Discovery.Discv5.Kademlia;
+using Nethermind.Network.Discovery.Kademlia;
 using Nethermind.Network.Enr;
 using Nethermind.State.SnapServer;
 using Nethermind.Stats;
@@ -38,6 +39,20 @@ namespace Nethermind.Network.Discovery.Test;
 [TestFixture]
 public class DiscoveryV5AppTests
 {
+    private readonly List<PeerAddressPolicy> _addressPolicies = [];
+
+    private PeerAddressPolicy OwnPolicy(PeerAddressPolicy policy)
+    {
+        _addressPolicies.Add(policy);
+        return policy;
+    }
+
+    private void DisposePolicies()
+    {
+        foreach (PeerAddressPolicy policy in _addressPolicies) policy.Dispose();
+        _addressPolicies.Clear();
+    }
+
     private MemDb _discoveryDb = null!;
     private DiscoveryV5App _discoveryV5App = null!;
     private readonly List<IContainer> _containers = [];
@@ -54,8 +69,11 @@ public class DiscoveryV5AppTests
         Action<ContainerBuilder>? configureDiscv5Services = null,
         IPAddress? localIp = null,
         IPAddress? boundDiscoveryIp = null,
-        NetworkNode[]? bootnodes = null)
+        NetworkNode[]? bootnodes = null,
+        ILogManager? logManager = null,
+        IProcessExitSource? processExitSource = null)
     {
+        logManager ??= LimboLogs.Instance;
         NetworkConfig networkConfig = new()
         {
             Bootnodes = bootnodes ?? [],
@@ -76,7 +94,7 @@ public class DiscoveryV5AppTests
         IForkInfo forkInfo = Substitute.For<IForkInfo>();
         forkInfo.GetForkId(head.Header.Number, head.Header.Timestamp).Returns(new Nethermind.Network.ForkId(0, 0));
         ContainerBuilder builder = new();
-        builder.RegisterInstance(LimboLogs.Instance).As<ILogManager>();
+        builder.RegisterInstance(logManager).As<ILogManager>();
         builder.RegisterInstance(networkConfig).As<INetworkConfig>();
         builder.RegisterInstance(discoveryConfig).As<IDiscoveryConfig>();
         builder.RegisterInstance(discoveryConfig.GetAdditionalEnrEntries());
@@ -97,14 +115,15 @@ public class DiscoveryV5AppTests
         _containers.Add(container);
 
         DiscoveryV5App discoveryV5App = new(
+            OwnPolicy(new PeerAddressPolicy(ipResolver, new LocalAddressSource(LimboLogs.Instance, () => []))),
             container,
             nodeKey,
             enode,
             ipResolver,
             networkConfig,
             discoveryConfig,
-            new ProcessExitSource(CancellationToken.None),
-            LimboLogs.Instance,
+            processExitSource ?? new ProcessExitSource(CancellationToken.None),
+            logManager,
             listenerState,
             configureDiscv5Services
         );
@@ -128,6 +147,7 @@ public class DiscoveryV5AppTests
             _containers[i].Dispose();
         }
         _containers.Clear();
+        DisposePolicies();
         _discoveryDb.Dispose();
     }
 
@@ -151,6 +171,25 @@ public class DiscoveryV5AppTests
         address.AddressFamily == AddressFamily.InterNetwork
             ? IPAddress.Any
             : IPAddress.IPv6Any;
+
+    [Test]
+    public async Task Production_discv5_scope_shares_online_activity_and_the_lookup_budget()
+    {
+        ILifetimeScope? scope = null;
+        await using DiscoveryV5App app = CreateDiscoveryV5App(IPAddress.Parse("8.8.8.8"), builder =>
+            builder.RegisterBuildCallback(child => scope = child));
+        ILifetimeScope current = scope!;
+        DiscoveryPersistenceManager persistence = current.Resolve<DiscoveryPersistenceManager>();
+        Nethermind.Network.Discovery.Discv5.Kademlia.KademliaAdapter adapter =
+            (Nethermind.Network.Discovery.Discv5.Kademlia.KademliaAdapter)current.Resolve<Nethermind.Network.Discovery.Discv5.Kademlia.IKademliaAdapter>();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(current.Resolve<Nethermind.Network.Discovery.Discv5.Kademlia.KademliaAdapter>(), Is.SameAs(adapter));
+            Assert.That(adapter.RequestActivity, Is.SameAs(persistence.RequestActivity));
+            Assert.That(current.Resolve<KademliaConfig<Node>>().LookupFindNeighbourHardTimeout, Is.EqualTo(TimeSpan.FromMilliseconds(8250)));
+            Assert.That(current.Resolve<IRoutingTable<Node, ValueHash256>>(), Is.SameAs(current.Resolve<IHealthRoutingTable<Node, ValueHash256>>()));
+        }
+    }
 
     [Test]
     public void Should_Reject_Private_Ip_Enr()
@@ -695,6 +734,171 @@ public class DiscoveryV5AppTests
     }
 
     [Test]
+    [CancelAfter(10000)]
+    public async Task Bootstrap_should_run_while_persisted_probes_are_pending_and_shutdown_should_drain_them(CancellationToken token)
+    {
+        NetworkStorage storage = new(_discoveryDb, LimboLogs.Instance);
+        storage.UpdateNodes([
+            new NetworkNode(TestItem.PublicKeyA, "8.8.4.1", 30303, 0),
+            new NetworkNode(TestItem.PublicKeyB, "8.8.4.2", 30303, 0),
+            new NetworkNode(TestItem.PublicKeyC, "8.8.4.3", 30303, 0)]);
+        storage.Commit();
+        IKademlia<PublicKey, Node> table = Substitute.For<IKademlia<PublicKey, Node>>();
+        table.GetAllAtDistance(0).Returns([new Node(TestItem.PublicKeyF, "8.8.8.8", 30303)]);
+        TaskCompletionSource bootstrap = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        table.Run(Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            bootstrap.TrySetResult();
+            return Task.Delay(Timeout.Infinite, call.Arg<CancellationToken>());
+        });
+        TaskCompletionSource probes = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        IKademliaMessageSender<PublicKey, Node> sender = Substitute.For<IKademliaMessageSender<PublicKey, Node>>();
+        int active = 0;
+        sender.Ping(Arg.Any<Node>(), Arg.Any<CancellationToken>()).Returns(async call =>
+        {
+            int count = Interlocked.Increment(ref active);
+            Assert.That(count, Is.LessThanOrEqualTo(3));
+            if (count == 3) probes.TrySetResult();
+            try { await Task.Delay(Timeout.Infinite, call.Arg<CancellationToken>()); }
+            finally { Interlocked.Decrement(ref active); }
+            return false;
+        });
+        await using DiscoveryV5App app = CreateDiscoveryV5App(IPAddress.Parse("8.8.8.8"), builder =>
+        {
+            builder.RegisterInstance(table).As<IKademlia<PublicKey, Node>>();
+            builder.RegisterInstance(sender).As<IKademliaMessageSender<PublicKey, Node>>();
+        });
+        app.InitializeChannel(Substitute.For<IDatagramSocket>(), static datagram => datagram.Dispose());
+        await app.StartAsync();
+        await Task.WhenAll(bootstrap.Task, probes.Task).WaitAsync(token);
+        Assert.That(active, Is.EqualTo(3));
+
+        await app.StopAsync();
+
+        Assert.That(active, Is.Zero);
+    }
+
+    /// <remarks>
+    /// Services stop in parallel, so the consumer of the discovered nodes can still be reading when discovery stops.
+    /// </remarks>
+    [Test]
+    [CancelAfter(30000)]
+    public async Task Stop_ends_a_running_lookup_before_closing_the_socket([Values] bool processExits, CancellationToken token)
+    {
+        TestLogger logger = new() { IsInfo = false, IsDebug = false, IsTrace = false };
+        ILogManager logManager = new OneLoggerLogManager(new ILogger(logger));
+        ProcessExitSource exitSource = new(CancellationToken.None);
+        DiscoveryV5App discoveryV5App = CreateDiscoveryV5App(
+            IPAddress.Parse("8.8.8.8"), localIp: IPAddress.Any, boundDiscoveryIp: IPAddress.Any, logManager: logManager, processExitSource: exitSource);
+        discoveryV5App.AddNodeToDiscovery(new Node(TestItem.PublicKeyA, "8.8.4.4", 30303)
+        {
+            Enr = CreateTestEnr(TestItem.PrivateKeyA, IPAddress.Parse("8.8.4.4"))
+        });
+        StalledSocket socket = new();
+        IChannelFactory channelFactory = Substitute.For<IChannelFactory>();
+        channelFactory.CreateDatagramSocket().Returns(socket);
+        CompositeDiscoveryApp app = new(
+            new NetworkConfig(),
+            // No shorter than the test's own limit, so that a slow machine does not end the wait for the lookups.
+            new DiscoveryConfig { UdpChannelCloseTimeout = 30000 },
+            logManager,
+            new NetworkListenerState(IPAddress.Any, IPAddress.Any, logManager),
+            [discoveryV5App],
+            channelFactory);
+        using CancellationTokenSource consumer = CancellationTokenSource.CreateLinkedTokenSource(token);
+        Task consumed = Task.CompletedTask;
+        try
+        {
+            await app.StartAsync();
+            consumed = ConsumeAsync();
+            await socket.ConsumerLookupSending.WaitAsync(token);
+
+            if (processExits) exitSource.Exit(ExitCodes.Ok);
+            await app.StopAsync().WaitAsync(token);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(socket.LookupStoppedBeforeClose, Is.True);
+                Assert.That(async () => await consumed.WaitAsync(TimeSpan.FromSeconds(5), token), Throws.Nothing);
+                Assert.That(logger.GetSnapshot(), Is.Empty);
+            }
+        }
+        finally
+        {
+            await consumer.CancelAsync();
+            await consumed.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            await app.StopAsync();
+        }
+
+        async Task ConsumeAsync()
+        {
+            // Flows into the lookups this enumeration starts, and not into those of the table bootstrap.
+            StalledSocket.IsConsumerLookup.Value = true;
+            await foreach (Node _ in app.DiscoverNodes(consumer.Token)) { }
+        }
+    }
+
+    /// <summary>
+    /// Keeps every send pending until it is cancelled, or fails it as a disposed UDP socket does.
+    /// </summary>
+    private sealed class StalledSocket : IDatagramSocket
+    {
+        public static readonly AsyncLocal<bool> IsConsumerLookup = new();
+
+        private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _consumerLookupSending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _consumerLookupSends;
+
+        public Task ConsumerLookupSending => _consumerLookupSending.Task;
+
+        public bool LookupStoppedBeforeClose { get; private set; }
+
+        public IPEndPoint? LocalEndpoint { get; private set; }
+
+        public void Bind(IPEndPoint localEndpoint) => LocalEndpoint = localEndpoint;
+
+        public async ValueTask SendToAsync(ReadOnlyMemory<byte> datagram, IPEndPoint remoteEndpoint, CancellationToken cancellationToken = default)
+        {
+            if (IsConsumerLookup.Value)
+            {
+                Interlocked.Increment(ref _consumerLookupSends);
+                _consumerLookupSending.TrySetResult();
+                try
+                {
+                    await _closed.Task.WaitAsync(cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    // Time for a stop that only cancels the lookup, without waiting for it, to close the socket.
+                    await Task.WhenAny(_closed.Task, Task.Delay(100, CancellationToken.None));
+                    throw;
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref _consumerLookupSends);
+                }
+            }
+
+            await _closed.Task.WaitAsync(cancellationToken);
+            throw new ObjectDisposedException(nameof(StalledSocket));
+        }
+
+        public async ValueTask<int> ReceiveFromAsync(Memory<byte> buffer, SocketAddress receivedAddress, CancellationToken cancellationToken = default)
+        {
+            await _closed.Task.WaitAsync(cancellationToken);
+            throw new ObjectDisposedException(nameof(StalledSocket));
+        }
+
+        public void Dispose()
+        {
+            // The receive loop disposes the socket again when it ends.
+            if (_closed.Task.IsCompleted) return;
+            LookupStoppedBeforeClose = Volatile.Read(ref _consumerLookupSends) == 0;
+            _closed.TrySetResult();
+        }
+    }
+
+    [Test]
     public async Task Initialized_channel_connects_discv5_transport_to_socket()
     {
         ILifetimeScope? discv5Scope = null;
@@ -732,5 +936,46 @@ public class DiscoveryV5AppTests
         {
             received.Dispose();
         }
+    }
+    [Test]
+    public async Task Factory_failure_does_not_abort_the_remaining_discovery_load()
+    {
+        NetworkNode malformed = new(CreateTestEnr(TestItem.PrivateKeyA, IPAddress.Parse("8.8.4.4")).ToString());
+        malformed.Enr!.SetEntry(new MalformedIpEntry());
+        NetworkNode valid = new(TestItem.PublicKeyB, "9.9.9.9", 30303);
+        INetworkStorage storage = Substitute.For<INetworkStorage>();
+        List<NetworkNode> rows = [malformed, valid];
+        storage.GetPersistedNodes().Returns(_ => rows.ToArray());
+        storage.When(store => store.RemoveNode(Arg.Any<PublicKey>())).Do(call => rows.RemoveAll(row => row.NodeId.Equals(call.Arg<PublicKey>())));
+        IKademlia<PublicKey, Node> table = Substitute.For<IKademlia<PublicKey, Node>>();
+        table.GetAllAtDistance(0).Returns([new Node(TestItem.PublicKeyF, "8.8.8.8", 30303)]);
+        table.IterateNodes().Returns([]);
+        IKademliaMessageSender<PublicKey, Node> sender = Substitute.For<IKademliaMessageSender<PublicKey, Node>>();
+        sender.Ping(Arg.Any<Node>(), Arg.Any<CancellationToken>()).Returns(true);
+        ILifetimeScope? scope = null;
+        await using DiscoveryV5App app = CreateDiscoveryV5App(IPAddress.Parse("8.8.8.8"), builder =>
+        {
+            builder.RegisterInstance(storage).Keyed<INetworkStorage>(DbNames.DiscoveryV5Nodes);
+            builder.RegisterInstance(table).As<IKademlia<PublicKey, Node>>();
+            builder.RegisterInstance(sender).As<IKademliaMessageSender<PublicKey, Node>>();
+            builder.RegisterBuildCallback(container => scope = container);
+        });
+        DiscoveryPersistenceManager manager = scope!.Resolve<DiscoveryPersistenceManager>();
+        Assert.That(async () => await manager.LoadPersistedNodes(CancellationToken.None, (row, _) => app.RestorePersistedNode(row)), Throws.Nothing);
+        await sender.Received(1).Ping(Arg.Is<Node>(node => node.Id.Equals(valid.NodeId)), Arg.Any<CancellationToken>());
+        await sender.DidNotReceive().Ping(Arg.Is<Node>(node => node.Id.Equals(malformed.NodeId)), Arg.Any<CancellationToken>());
+        storage.Received(1).RemoveNode(malformed.NodeId);
+        storage.ClearReceivedCalls();
+        Node live = new(TestItem.PublicKeyC, "9.9.9.10", 30303);
+        DiscoveryLiveness.Mark(live);
+        table.IterateNodes().Returns([live]);
+        manager.CommitLiveNodes();
+        storage.Received(1).RemoveNode(valid.NodeId);
+        storage.Received(1).Commit();
+    }
+
+    private sealed class MalformedIpEntry() : TcpEntry(1)
+    {
+        public override string Key => EnrContentKey.Ip;
     }
 }

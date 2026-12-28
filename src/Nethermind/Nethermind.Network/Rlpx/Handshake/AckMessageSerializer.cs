@@ -38,11 +38,12 @@ namespace Nethermind.Network.Rlpx.Handshake
                 throw new NetworkingException($"Incorrect incoming {nameof(AckMessage)} length. Expected {TotalLength} but was {msgBytes.Length}", NetworkExceptionType.Validation);
             }
 
-            AckMessage authMessage = new();
-            authMessage.EphemeralPublicKey = new PublicKey(msgBytes.Slice(EphemeralPublicKeyOffset, EphemeralPublicKeyLength));
-            authMessage.Nonce = msgBytes.Slice(NonceOffset, NonceLength).ToArray();
-            authMessage.IsTokenUsed = msgBytes[IsTokenUsedOffset] == 0x01;
-            return authMessage;
+            return new AckMessage
+            {
+                EphemeralPublicKey = new PublicKey(msgBytes.Slice(EphemeralPublicKeyOffset, EphemeralPublicKeyLength)),
+                Nonce = msgBytes.Slice(NonceOffset, NonceLength).ToArray(),
+                IsTokenUsed = msgBytes[IsTokenUsedOffset] == 0x01
+            };
         }
     }
 }

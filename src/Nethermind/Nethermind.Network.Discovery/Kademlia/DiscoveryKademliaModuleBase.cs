@@ -10,14 +10,21 @@ using Nethermind.Core.Crypto;
 using Nethermind.Kademlia;
 using Nethermind.Logging;
 using Nethermind.Logging.Microsoft;
+using Nethermind.Stats;
 using Nethermind.Stats.Model;
 
 namespace Nethermind.Network.Discovery.Kademlia;
 
-public abstract class DiscoveryKademliaModuleBase(Node currentNode, IReadOnlyList<Node> bootNodes, string discoveryStorageKey) : Module
+public abstract class DiscoveryKademliaModuleBase(Node currentNode, IReadOnlyList<Node> bootNodes, string discoveryStorageKey, bool publishQueriedNodesOnly = false) : Module
 {
+    protected DiscoveryKademliaModuleBase(Node currentNode, IReadOnlyList<Node> bootNodes, string discoveryStorageKey)
+        : this(currentNode, bootNodes, discoveryStorageKey, publishQueriedNodesOnly: false)
+    {
+    }
+
     protected override void Load(ContainerBuilder builder)
     {
+        builder.RegisterInstance(new DiscoveryRequestActivity());
         RegisterProtocolServices(builder);
 
         builder
@@ -25,13 +32,21 @@ public abstract class DiscoveryKademliaModuleBase(Node currentNode, IReadOnlyLis
             .AddSingleton<ILoggerFactory, ILogManager>(static logManager => new NethermindLoggerFactory(logManager))
             .AddSingleton<IKademliaDistance<ValueHash256>>(ValueHash256KademliaDistance.Instance)
             .AddSingleton<IKeyOperator<PublicKey, Node, ValueHash256>, PublicKeyKeyOperator>()
-            .AddSingleton<KademliaConfig<Node>, IDiscoveryConfig>((discoveryConfig) => DiscoveryKademliaConfigFactory.Create(currentNode, bootNodes, discoveryConfig));
+            .AddSingleton<KademliaConfig<Node>, IDiscoveryConfig>(discoveryConfig =>
+            {
+                KademliaConfig<Node> config = DiscoveryKademliaConfigFactory.Create(currentNode, bootNodes, discoveryConfig);
+                config.PublishQueriedNodesOnly = publishQueriedNodesOnly;
+                return config;
+            });
 
         builder.RegisterType<DiscoveryPersistenceManager>()
+            .UsingConstructor(typeof(INetworkStorage), typeof(INodeStatsManager), typeof(IKademliaMessageSender<PublicKey, Node>),
+                typeof(IKademlia<PublicKey, Node>), typeof(IDiscoveryConfig), typeof(ILogManager), typeof(PeerAddressPolicy))
             .AsSelf()
             .WithAttributeFiltering()
             .WithParameter(ResolvedParameter.ForKeyed<INetworkStorage>(discoveryStorageKey))
-            .SingleInstance();
+            .SingleInstance()
+            .OnActivated(activation => activation.Instance.RequestActivity = activation.Context.Resolve<DiscoveryRequestActivity>());
     }
 
     protected abstract void RegisterProtocolServices(ContainerBuilder builder);

@@ -309,7 +309,7 @@ public class Eip8037RegressionTests : VirtualMachineTestsBase
         TestAllTracerWithOutput tracer = Execute(Activation, gasLimit, factoryCode, blockGasLimit: DynamicStatePricingBlockGasLimit);
 
         // CREATE/CREATE2 result: 0 = failure (returned in the 32-byte output)
-        byte[] returnData = tracer.ReturnValue;
+        byte[] returnData = tracer.ReturnValue!;
         using (Assert.EnterMultipleScope())
         {
             // Transaction succeeds (factory runs fine), but the nested CREATE/CREATE2 must fail

@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
@@ -331,7 +332,7 @@ namespace Nethermind.Core.Test.Encoding
         [Test]
         public void Receipt_message_decoding_accepts_legacy_sequence_form_bloom()
         {
-            TxReceipt receipt = Build.A.Receipt.WithBloom(Bloom.Empty).TestObject;
+            TxReceipt receipt = Build.A.Receipt.WithBloom(new Bloom(Enumerable.Repeat((byte)1, Bloom.ByteLength).ToArray())).TestObject;
             Bloom bloom = receipt.Bloom;
             ReceiptMessageDecoder decoder = new();
             byte[] validRlp = decoder.Encode(receipt, RlpBehaviors.Eip658Receipts);

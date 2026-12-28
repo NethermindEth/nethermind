@@ -28,7 +28,7 @@ internal static class TopicAddress
         Endpoint(record) is { } address && CanRelay(address, requester);
 
     internal static bool CanRelay(IPAddress address, IPAddress requester) =>
-        DiscoveryV5App.IsDiscoveryAddressAcceptable(Normalize(address), IsLan(requester)) &&
+        DiscoveryV5App.IsDiscoveryAddressAcceptable(Normalize(address), PeerAddressPolicy.GetPermissions(requester)) &&
         (!IPAddress.IsLoopback(address) || IPAddress.IsLoopback(requester));
 
     internal static IPAddress? Endpoint(NodeRecord record)

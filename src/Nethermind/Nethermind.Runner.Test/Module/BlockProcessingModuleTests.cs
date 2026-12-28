@@ -52,7 +52,7 @@ public class BlockProcessingModuleTests
     {
         IBlockProducer factoryProducer = Substitute.For<IBlockProducer, IDisposable>();
         IBlockProducer overrideProducer = Substitute.For<IBlockProducer, IDisposable>();
-        IBlockProducer expected = overridden ? overrideProducer : factoryHasProducer ? factoryProducer : null;
+        IBlockProducer? expected = overridden ? overrideProducer : factoryHasProducer ? factoryProducer : null;
         IBlockProducerFactory producerFactory = Substitute.For<IBlockProducerFactory>();
         IBlockProducerRunnerFactory runnerFactory = Substitute.For<IBlockProducerRunnerFactory>();
         producerFactory.InitBlockProducer().Returns(factoryHasProducer ? factoryProducer : null);

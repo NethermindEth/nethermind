@@ -6,6 +6,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Reflection;
 using System.Text;
 using System.Threading;
@@ -142,7 +143,7 @@ public class DataFeedTests
             using RecordingResponseBody responseBody = new();
             try
             {
-                application.MapDataFeeds(lifetime);
+                application.MapDataFeeds(lifetime, localLogFeedEnabled: false);
                 Assert.That(application.Services.GetService<DataFeedFactory>(), Is.Null);
 
                 RouteEndpoint endpoint = ((IEndpointRouteBuilder)application).DataSources
@@ -189,6 +190,23 @@ public class DataFeedTests
     [TestCase("nodeData,bogus", "processed,log,forkChoice,txLinks,system,peers")]
     public void Requested_events_resolve_to_streamed_entry_types(string? events, string expected) =>
         Assert.That(string.Join(',', DataFeed.ParseRequestedEvents(events)), Is.EqualTo(expected));
+
+    [TestCase(null, "processed,forkChoice,txLinks,system,peers")]
+    [TestCase("log,processed", "processed")]
+    [TestCase("log", "")]
+    public void Console_events_are_excluded_when_unavailable(string? events, string expected) =>
+        Assert.That(string.Join(',', DataFeed.ParseRequestedEvents(events, includeLogs: false)), Is.EqualTo(expected));
+
+    [Test]
+    [CancelAfter(30_000)]
+    public async Task Remote_dashboard_subscriber_receives_no_console_backlog(CancellationToken cancellationToken)
+    {
+        await using FeedHarness harness = await FeedHarness.OpenAsync("?events=processed,log", cancellationToken,
+            localLogFeedEnabled: true, remoteAddress: IPAddress.Parse("192.0.2.1"));
+        await harness.CloseFeedAsync(cancellationToken);
+
+        Assert.That(harness.ResponseBody.EventCount("event: log"), Is.Zero);
+    }
 
     [Test]
     public void Channel_subscription_stops_when_cancelled_before_data_arrives()
@@ -328,7 +346,7 @@ public class DataFeedTests
         private readonly DefaultHttpContext _httpContext = new();
         private Task? _feed;
 
-        private FeedHarness(string? query)
+        private FeedHarness(string? query, bool localLogFeedEnabled, IPAddress? remoteAddress)
         {
             ReceiptFinder = Substitute.For<IReceiptFinder>();
             ReceiptFinder.Get(Arg.Any<Block>(), Arg.Any<bool>(), Arg.Any<bool>()).Returns([]);
@@ -348,9 +366,11 @@ public class DataFeedTests
                 _container.Resolve<ISyncPeerPool>(),
                 _container.Resolve<IMainProcessingContext>(),
                 LimboLogs.Instance,
-                _lifetime.Token);
+                _lifetime.Token,
+                localLogFeedEnabled);
 
             _httpContext.Request.QueryString = query is null ? QueryString.Empty : new QueryString(query);
+            _httpContext.Connection.RemoteIpAddress = remoteAddress;
             _httpContext.Response.Body = ResponseBody;
         }
 
@@ -367,9 +387,10 @@ public class DataFeedTests
             (long[])typeof(DataFeed).GetField("_subscribersByType", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(DataFeed)!;
 
         /// <summary>Opens the feed for <paramref name="query"/> and returns once a processing report has reached it.</summary>
-        public static async Task<FeedHarness> OpenAsync(string? query, CancellationToken cancellationToken)
+        public static async Task<FeedHarness> OpenAsync(string? query, CancellationToken cancellationToken,
+            bool localLogFeedEnabled = false, IPAddress? remoteAddress = null)
         {
-            FeedHarness harness = new(query);
+            FeedHarness harness = new(query, localLogFeedEnabled, remoteAddress);
             try
             {
                 await harness.StartAsync(cancellationToken);

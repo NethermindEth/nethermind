@@ -17,8 +17,8 @@ namespace Nethermind.Consensus.Test;
 
 public class ShareableTxProcessingSourceTests
 {
-    private IContainer _container;
-    private IShareableTxProcessorSource _shareableSource;
+    private IContainer _container = null!;
+    private IShareableTxProcessorSource _shareableSource = null!;
 
     [SetUp]
     public void Setup()

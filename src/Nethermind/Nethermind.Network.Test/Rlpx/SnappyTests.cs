@@ -22,6 +22,15 @@ public class SnappyTests
 {
     private readonly string _uncompressedTestFileName = Path.Combine(TestContext.CurrentContext.WorkDirectory, "Rlpx", "block.rlp");
 
+    [TestCase(P2PMessageCode.Disconnect, new byte[] { 0xc1, 0x04 }, ExpectedResult = true)]
+    [TestCase(P2PMessageCode.Disconnect, new byte[] { 0x04 }, ExpectedResult = true)]
+    [TestCase(P2PMessageCode.Disconnect, new byte[0], ExpectedResult = true)]
+    [TestCase(P2PMessageCode.Disconnect, new byte[] { 0x02, 0x04, 0xc1, 0x04 }, ExpectedResult = false)]
+    [TestCase(P2PMessageCode.Hello, new byte[] { 0xc1, 0x04 }, ExpectedResult = false)]
+    [TestCase(P2PMessageCode.Disconnect, new byte[] { 0x00 }, ExpectedResult = false)]
+    public bool Detects_uncompressed_disconnect(int packetType, byte[] content) =>
+        SnappyDecoder.IsUncompressedDisconnect(packetType, content);
+
     public class ZeroSnappyEncoderForTest : ZeroSnappyEncoder
     {
         public ZeroSnappyEncoderForTest()
@@ -32,11 +41,11 @@ public class SnappyTests
         public byte[] TestEncode(byte[] input)
         {
             IByteBuffer result = UnpooledByteBufferAllocator.Default.Buffer();
-            Encode(null, input.ToUnpooledByteBuffer(), result);
+            Encode(null!, input.ToUnpooledByteBuffer(), result);
             return result.ReadAllBytesAsArray();
         }
 
-        public void TestEncode(IByteBuffer input, IByteBuffer output) => Encode(null, input, output);
+        public void TestEncode(IByteBuffer input, IByteBuffer output) => Encode(null!, input, output);
     }
 
     [Test]
@@ -61,10 +70,11 @@ public class SnappyTests
         byte[] compressed = Bytes.FromHexString(File.ReadAllText(Path.Combine(TestContext.CurrentContext.WorkDirectory, "Rlpx", compressedFileName)));
 
         ISession session = Substitute.For<ISession>();
+        session.InboundReceipts.Returns(PacketReceiptTracker.Closed);
         IChannelHandlerContext context = Substitute.For<IChannelHandlerContext>();
         context.Allocator.Returns(UnpooledByteBufferAllocator.Default);
 
-        NettyBufferPacket received = null;
+        NettyBufferPacket? received = null;
         session.When(static s => s.ReceiveMessage(Arg.Any<NettyBufferPacket>()))
             .Do(call =>
             {
@@ -89,7 +99,7 @@ public class SnappyTests
             Assert.That(received, Is.Not.Null);
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(received.PacketType, Is.EqualTo(packetType));
+                Assert.That(received!.PacketType, Is.EqualTo(packetType));
                 Assert.That(received.Buffer.ReadAllBytesAsArray(), Is.EqualTo(expectedUncompressed));
             }
         }

@@ -22,6 +22,19 @@ internal sealed class TopicDiscoveryService(
     internal const int Depth = 18;
     private readonly ValueHash256 _self = kademliaConfig.CurrentNodeId.Id.Hash.ValueHash256;
 
+    private readonly TaskCompletionSource _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _operations;
+
+    internal Task WaitForCompletionAsync() => Volatile.Read(ref _operations) == 0 ? Task.CompletedTask : _drained.Task;
+
+    private void EndOperation()
+    {
+        if (Interlocked.Decrement(ref _operations) == 0 && stoppingToken.IsCancellationRequested)
+        {
+            _drained.TrySetResult();
+        }
+    }
+
     internal static int Bucket(Hash256 topic, Node node)
     {
         int distance = ValueHash256KademliaDistance.Instance.CalculateLogDistance(topic.ValueHash256, node.Id.Hash.ValueHash256);
@@ -33,7 +46,16 @@ internal sealed class TopicDiscoveryService(
         ArgumentNullException.ThrowIfNull(topic);
         if (!config.IsTopicDiscoveryEnabled()) return;
         using CancellationTokenSource stop = CancellationTokenSource.CreateLinkedTokenSource(token, stoppingToken);
-        await new TopicAdvertisement(kademlia, adapter, topic, timeProvider, _self, logManager).RunAsync(stop.Token);
+        Interlocked.Increment(ref _operations);
+        try
+        {
+            stop.Token.ThrowIfCancellationRequested();
+            await new TopicAdvertisement(kademlia, adapter, topic, timeProvider, _self, logManager).RunAsync(stop.Token);
+        }
+        finally
+        {
+            EndOperation();
+        }
     }
 
     public async IAsyncEnumerable<Node> DiscoverAsync(Hash256 topic, [EnumeratorCancellation] CancellationToken token)
@@ -42,6 +64,21 @@ internal sealed class TopicDiscoveryService(
         if (!config.IsTopicDiscoveryEnabled()) yield break;
         using CancellationTokenSource stop = CancellationTokenSource.CreateLinkedTokenSource(token, stoppingToken);
         TopicLookup lookup = new(kademlia, adapter, topic, timeProvider, _self, logManager);
-        await foreach (Node node in lookup.RunAsync(stop.Token)) yield return node;
+        await using IAsyncEnumerator<Node> nodes = lookup.RunAsync(stop.Token).GetAsyncEnumerator(stop.Token);
+        while (true)
+        {
+            // Shutdown waits for network operations, never for a caller paused on a result.
+            Interlocked.Increment(ref _operations);
+            try
+            {
+                stop.Token.ThrowIfCancellationRequested();
+                if (!await nodes.MoveNextAsync()) yield break;
+            }
+            finally
+            {
+                EndOperation();
+            }
+            yield return nodes.Current;
+        }
     }
 }

@@ -36,21 +36,21 @@ public class RlpTrieNodeEncodingBenchmark
 
         tree.Commit();
 
-        TrieNode extension = tree.Root;
+        TrieNode extension = tree.Root!;
 
         _extension = extension;
         Assert.That(_extension.NodeType, Is.EqualTo(NodeType.Extension));
 
         TreePath path = default;
 
-        _branch = _extension.GetChild(_store, ref path, 0);
+        _branch = _extension.GetChild(_store, ref path, 0)!;
 
         path.AppendMut(0);
-        _branch.TryResolveNode(_store, ref path);
+        _branch!.TryResolveNode(_store, ref path);
         Assert.That(_branch.NodeType, Is.EqualTo(NodeType.Branch));
 
-        _leaf = _branch.GetChild(_store, ref path, 0);
-        _leaf.TryResolveNode(_store, ref path);
+        _leaf = _branch.GetChild(_store, ref path, 0)!;
+        _leaf!.TryResolveNode(_store, ref path);
         Assert.That(_leaf.NodeType, Is.EqualTo(NodeType.Leaf));
     }
 

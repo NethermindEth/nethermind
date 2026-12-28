@@ -77,9 +77,9 @@ public class MetricsTests
         public readonly string[] Labels => [num1.ToString(), num2.ToString(), num3.ToString()];
     }
 
-    private sealed class RpcMetricLabels(string method, string status) : IMetricLabels
+    private sealed class RpcMetricLabels(string method, string status, string transport) : IMetricLabels
     {
-        public string[] Labels { get; } = [method, status];
+        public string[] Labels { get; } = [method, status, transport];
     }
 
     private sealed class StableMetricLabels(string value) : IStableMetricLabels
@@ -109,7 +109,7 @@ public class MetricsTests
     public static class IsolationMetrics
     {
         internal static long Value;
-        internal static Exception Error;
+        internal static Exception? Error;
         internal static readonly int[] Reads = new int[2];
 
         public static long IsolationFailingFirst => Read(0);
@@ -215,11 +215,11 @@ public class MetricsTests
             Assert.That(updater.Keys, Has.Member(keyDefault));
             Assert.That(updater.Keys, Has.Member(keySpecial));
 
-            Assert.That((updater[keyDefault] as MetricsController.GaugeMetricUpdater).Gauge.Name, Is.EqualTo("nethermind_one_two_three"));
-            Assert.That((updater[keySpecial] as MetricsController.GaugeMetricUpdater).Gauge.Name, Is.EqualTo("one_two_three"));
-            Assert.That((updater[keyDictionary] as MetricsController.KeyIsLabelGaugeMetricUpdater).Gauge.Name, Is.EqualTo("nethermind_with_labelled_dictionary"));
-            Assert.That((updater[keyOldDictionary] as MetricsController.GaugePerKeyMetricUpdater).Gauges[keyOldDictionary0].Name, Is.EqualTo("nethermind_metrics0"));
-            Assert.That((updater[keyOldDictionary] as MetricsController.GaugePerKeyMetricUpdater).Gauges[keyOldDictionary1].Name, Is.EqualTo("nethermind_metrics1"));
+            Assert.That((updater[keyDefault] as MetricsController.GaugeMetricUpdater)!.Gauge.Name, Is.EqualTo("nethermind_one_two_three"));
+            Assert.That((updater[keySpecial] as MetricsController.GaugeMetricUpdater)!.Gauge.Name, Is.EqualTo("one_two_three"));
+            Assert.That((updater[keyDictionary] as MetricsController.KeyIsLabelGaugeMetricUpdater)!.Gauge.Name, Is.EqualTo("nethermind_with_labelled_dictionary"));
+            Assert.That((updater[keyOldDictionary] as MetricsController.GaugePerKeyMetricUpdater)!.Gauges[keyOldDictionary0].Name, Is.EqualTo("nethermind_metrics0"));
+            Assert.That((updater[keyOldDictionary] as MetricsController.GaugePerKeyMetricUpdater)!.Gauges[keyOldDictionary1].Name, Is.EqualTo("nethermind_metrics1"));
             Assert.That(updater[keySummary], Is.TypeOf<MetricsController.SummaryMetricUpdater>());
             Assert.That(updater[keyHistogram], Is.TypeOf<MetricsController.HistogramMetricUpdater>());
             Assert.That(updater[keyExplicitHistogram], Is.TypeOf<MetricsController.HistogramMetricUpdater>());
@@ -227,13 +227,13 @@ public class MetricsTests
             Assert.That(TestMetrics.HistogramObservation, Is.TypeOf<MetricsController.HistogramMetricUpdater>());
             Assert.That(TestMetrics.ExplicitHistogramObservation, Is.TypeOf<MetricsController.HistogramMetricUpdater>());
 
-            Assert.That((updater[keyDefault] as MetricsController.GaugeMetricUpdater).Gauge.Value, Is.EqualTo(123));
-            Assert.That((updater[keySpecial] as MetricsController.GaugeMetricUpdater).Gauge.Value, Is.EqualTo(1234));
-            Assert.That((updater[keyDictionary] as MetricsController.KeyIsLabelGaugeMetricUpdater).Gauge.WithLabels(SomeEnum.Option1.ToString()).Value, Is.EqualTo(2));
-            Assert.That((updater[keyDictionary] as MetricsController.KeyIsLabelGaugeMetricUpdater).Gauge.WithLabels(SomeEnum.Option2.ToString()).Value, Is.EqualTo(3));
-            Assert.That((updater[keyDictionary2] as MetricsController.KeyIsLabelGaugeMetricUpdater).Gauge.WithLabels("1", "11", "111").Value, Is.EqualTo(1111));
-            Assert.That((updater[keyOldDictionary] as MetricsController.GaugePerKeyMetricUpdater).Gauges[keyOldDictionary0].Value, Is.EqualTo(4));
-            Assert.That((updater[keyOldDictionary] as MetricsController.GaugePerKeyMetricUpdater).Gauges[keyOldDictionary1].Value, Is.EqualTo(5));
+            Assert.That((updater[keyDefault] as MetricsController.GaugeMetricUpdater)!.Gauge.Value, Is.EqualTo(123));
+            Assert.That((updater[keySpecial] as MetricsController.GaugeMetricUpdater)!.Gauge.Value, Is.EqualTo(1234));
+            Assert.That((updater[keyDictionary] as MetricsController.KeyIsLabelGaugeMetricUpdater)!.Gauge.WithLabels(SomeEnum.Option1.ToString()).Value, Is.EqualTo(2));
+            Assert.That((updater[keyDictionary] as MetricsController.KeyIsLabelGaugeMetricUpdater)!.Gauge.WithLabels(SomeEnum.Option2.ToString()).Value, Is.EqualTo(3));
+            Assert.That((updater[keyDictionary2] as MetricsController.KeyIsLabelGaugeMetricUpdater)!.Gauge.WithLabels("1", "11", "111").Value, Is.EqualTo(1111));
+            Assert.That((updater[keyOldDictionary] as MetricsController.GaugePerKeyMetricUpdater)!.Gauges[keyOldDictionary0].Value, Is.EqualTo(4));
+            Assert.That((updater[keyOldDictionary] as MetricsController.GaugePerKeyMetricUpdater)!.Gauges[keyOldDictionary1].Value, Is.EqualTo(5));
         }
 
         TestMetrics.ExplicitHistogramObservation.Observe(2);
@@ -259,7 +259,7 @@ public class MetricsTests
         MetricsController metricsController = new(metricsConfig);
         metricsController.RegisterMetrics(typeof(JsonRpc.Metrics));
 
-        JsonRpc.Metrics.JsonRpcCallDurationMicros.Observe(100, new RpcMetricLabels("eth_call", "success"));
+        JsonRpc.Metrics.JsonRpcCallDurationMicros.Observe(100, new RpcMetricLabels("eth_call", "success", "json_rpc"));
 
         using MemoryStream stream = new();
         await Prometheus.Metrics.DefaultRegistry.CollectAndExportAsTextAsync(stream);
@@ -663,7 +663,7 @@ public class MetricsTests
         controller.RegisterMetrics(typeof(IsolationHealthyMetrics));
         double healthyStart = GaugeValue(controller, HealthyMetric);
 
-        OperationCanceledException thrown = Assert.Catch<OperationCanceledException>(controller.UpdateAllMetrics);
+        OperationCanceledException thrown = Assert.Catch<OperationCanceledException>(controller.UpdateAllMetrics)!;
 
         using (Assert.EnterMultipleScope())
         {
@@ -705,7 +705,7 @@ public class MetricsTests
 
         Task timer = controller.RunTimer(CancellationToken.None);
 
-        OperationCanceledException thrown = await Assert.CatchAsync<OperationCanceledException>(() => timer.WaitAsync(TimeSpan.FromSeconds(10)));
+        OperationCanceledException thrown = (await Assert.CatchAsync<OperationCanceledException>(() => timer.WaitAsync(TimeSpan.FromSeconds(10))))!;
         Assert.That(thrown, Is.SameAs(stray));
     }
 
@@ -716,7 +716,7 @@ public class MetricsTests
 
     private static void CheckDescribedOrHidden(PropertyInfo property)
     {
-        System.ComponentModel.DescriptionAttribute attribute = property.GetCustomAttribute<System.ComponentModel.DescriptionAttribute>();
+        System.ComponentModel.DescriptionAttribute? attribute = property.GetCustomAttribute<System.ComponentModel.DescriptionAttribute>();
         Assert.That(attribute, Is.Not.Null);
     }
 

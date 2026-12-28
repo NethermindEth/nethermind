@@ -54,7 +54,7 @@ internal sealed class TopicAdvertisement(
         internal byte[] Ticket = [];
     }
 
-    private readonly record struct Update(Node? Node = null, bool Removed = false, Registration? Sender = null, TopicRegistrationResult? Response = null);
+    private readonly record struct Update(Node? Node = null, bool Removed = false, Registration? Sender = null, TopicRegistrationResult? Response = null, bool NotSent = false);
 
     internal async Task RunAsync(CancellationToken token)
     {
@@ -75,7 +75,9 @@ internal sealed class TopicAdvertisement(
                     {
                         await request;
                         _requests.Remove(request);
-                        Complete(sender, update.Response, Now);
+                        sender.Request = null;
+                        if (update.NotSent) sender.Due = Now + MinWait;
+                        else Complete(sender, update.Response, Now);
                     }
                     else if (update.Node is { } node)
                     {
@@ -142,6 +144,11 @@ internal sealed class TopicAdvertisement(
         {
             return;
         }
+        catch (KademliaRequestNotSentException)
+        {
+            await _updates.Writer.WriteAsync(new Update(Sender: attempt, NotSent: true), token);
+            return;
+        }
         catch (Exception ex)
         {
             if (_logger.IsDebug) _logger.Debug($"TopDisc registration failed: {ex:hide}");
@@ -158,7 +165,6 @@ internal sealed class TopicAdvertisement(
                 Offer(node, now, attempt);
         }
 
-        attempt.Request = null;
         if (result is null || (!result.IsAdmitted && result.Ticket.Length == 0))
         {
             _failed.Set(attempt.Node.Id.Hash, now + TopicRegistrar.Lifetime);
@@ -214,7 +220,7 @@ internal sealed class TopicAdvertisement(
         if (existing is not null && (existing.Request is not null || existing.Sequence >= record.EnrSequence))
             return;
 
-        if (!KademliaAdapter.IsTopicCandidate(node) || !KademliaAdapter.TryGetAcceptableDiscoveryEndpoint(record, true, null, null, out _))
+        if (!KademliaAdapter.IsTopicCandidate(node) || !KademliaAdapter.TryGetAcceptableDiscoveryEndpoint(record, PeerAddressPermissions.All, null, null, out _))
             return;
 
         if (existing is not null)

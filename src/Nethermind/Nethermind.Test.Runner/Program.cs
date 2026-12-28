@@ -237,8 +237,8 @@ internal class Program
         ulong chainId = parseResult.GetValue(Options.GnosisTest) ? GnosisSpecProvider.Instance.ChainId : MainnetSpecProvider.Instance.ChainId;
         bool jsonOutput = parseResult.GetValue(Options.JsonOutput);
         int workers = Math.Max(1, parseResult.GetValue(Options.Workers));
-        string filter = parseResult.GetValue(Options.Filter);
-        string chunk = parseResult.GetValue(Options.Chunk);
+        string? filter = parseResult.GetValue(Options.Filter);
+        string? chunk = parseResult.GetValue(Options.Chunk);
         bool traceMemory = !parseResult.GetValue(Options.ExcludeMemory);
         bool excludeStack = parseResult.GetValue(Options.ExcludeStack);
         bool enableWarmup = parseResult.GetValue(Options.EnableWarmup);
@@ -546,7 +546,7 @@ internal class Program
 
     private static async Task<List<EthereumTestResult>> RunStateTestFiles(
         List<string> files, WhenTrace whenTrace, bool traceMemory, bool traceStack,
-        ulong chainId, string filter, bool enableWarmup, int workers)
+        ulong chainId, string? filter, bool enableWarmup, int workers)
     {
         // Compile filter regex once
         Regex? filterRegex = filter is not null ? new Regex($"^({filter})", RegexOptions.Compiled) : null;
@@ -810,7 +810,7 @@ internal class Program
         TestsSourceLoader source = new(new LoadGeneralStateTestFileStrategy(), file);
         foreach (GeneralStateTest test in source.LoadTests<GeneralStateTest>())
         {
-            if (filterRegex is not null && !filterRegex.IsMatch(test.Name))
+            if (filterRegex is not null && !filterRegex.IsMatch(test.Name!))
                 continue;
             tests.Add(test);
         }

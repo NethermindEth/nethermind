@@ -27,7 +27,7 @@ public class TransactionProcessingModule(int initialAccountCapacity = WorldState
         builder
             .AddScoped<ITransactionProcessor.IBlobBaseFeeCalculator, BlobBaseFeeCalculator>()
             .AddScoped<EthereumTransactionProcessor>()
-            .AddSingleton<ITransactionProcessorFactory, TransactionProcessorFactory<EthereumGasPolicy>>()
+            .AddScoped<ITransactionProcessorFactory, TransactionProcessorFactory<EthereumGasPolicy>>()
             .AddScoped<ICodeInfoRepository, CacheCodeInfoRepository>()
                 .AddSingleton<IPrecompileProvider, EthereumPrecompileProvider>()
                 .AddSingleton<ICodeCache>(StaticCodeCache.Instance)

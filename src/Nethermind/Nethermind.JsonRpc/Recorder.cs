@@ -18,7 +18,7 @@ namespace Nethermind.JsonRpc
         private readonly IFileSystem _fileSystem;
         private readonly ILogger _logger;
         private int _recorderFileCounter;
-        private string _currentRecorderFilePath;
+        private string _currentRecorderFilePath = string.Empty;
         private int _currentRecorderFileLength;
         private bool _isEnabled = true;
         private readonly Lock _recorderSync = new();
@@ -41,6 +41,8 @@ namespace Nethermind.JsonRpc
             }
 
             _currentRecorderFilePath = _recorderBaseFilePath.Replace("{counter}", _recorderFileCounter.ToString());
+            string? directory = Path.GetDirectoryName(_currentRecorderFilePath);
+            if (!string.IsNullOrEmpty(directory)) _fileSystem.Directory.CreateDirectory(directory);
             using Stream stream = _fileSystem.File.Create(_currentRecorderFilePath);
             _recorderFileCounter++;
             _currentRecorderFileLength = 0;

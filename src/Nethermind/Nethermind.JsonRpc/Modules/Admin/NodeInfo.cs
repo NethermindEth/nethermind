@@ -41,18 +41,18 @@ public class NodeInfo
         Ports = new PortsInfo();
     }
 
-    public string Enode { get; set; }
+    public required string Enode { get; set; }
 
     public string? Enr { get; set; }
 
-    public string Id { get; set; }
+    public required string Id { get; set; }
 
     public string? Ip { get; set; }
 
     [JsonPropertyName("listenAddr")]
-    public string ListenAddress { get; set; }
+    public required string ListenAddress { get; set; }
 
-    public string Name { get; set; }
+    public required string Name { get; set; }
 
     public PortsInfo Ports { get; set; }
 

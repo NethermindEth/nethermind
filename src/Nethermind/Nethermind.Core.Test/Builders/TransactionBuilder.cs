@@ -23,7 +23,6 @@ namespace Nethermind.Core.Test.Builders
             Nonce = 0,
             Value = 1,
             Data = Array.Empty<byte>(),
-            Timestamp = 0,
         };
 
         public TransactionBuilder<T> WithNonce(ulong nonce)
@@ -103,12 +102,6 @@ namespace Nethermind.Core.Test.Builders
         public TransactionBuilder<T> WithMaxPriorityFeePerGas(UInt256 maxPriorityFeePerGas)
         {
             TestObjectInternal.GasPrice = maxPriorityFeePerGas;
-            return this;
-        }
-
-        public TransactionBuilder<T> WithTimestamp(UInt256 timestamp)
-        {
-            TestObject.Timestamp = timestamp;
             return this;
         }
 

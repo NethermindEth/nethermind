@@ -214,7 +214,7 @@ internal sealed partial class McpEthTools(
             byHash ? nameof(IEthRpcModule.eth_getBlockByHash) : nameof(IEthRpcModule.eth_getBlockByNumber),
             (eth, _) =>
             {
-                using ResultWrapper<BlockForRpc> result = byHash
+                using ResultWrapper<BlockForRpc?> result = byHash
                     ? eth.eth_getBlockByHash(blockParameter.BlockHash!, fullTransactions)
                     : eth.eth_getBlockByNumber(blockParameter, fullTransactions);
                 if (result.Result.ResultType == ResultType.Success && result.Data is null)
@@ -223,7 +223,7 @@ internal sealed partial class McpEthTools(
                 }
 
                 return Task.FromResult(fullTransactions && result.Result.ResultType == ResultType.Success
-                    ? PagedBlock(result.Data, offset, limit)
+                    ? PagedBlock(result.Data!, offset, limit)
                     : SuccessOrNotFound("get_block", result, string.Empty));
             },
             cancellationToken);

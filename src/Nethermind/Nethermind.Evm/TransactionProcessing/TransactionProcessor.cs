@@ -73,8 +73,8 @@ namespace Nethermind.Evm.TransactionProcessing
 
         /// <summary>
         /// When set, skips the sender checks eth_simulateV1 exempts: the EIP-3607 sender-has-code check, letting a
-        /// state-overridden contract be the <c>from</c>, and EIP-8141 frame signature verification, keeping only
-        /// the structural signature checks. Must be set before execution: parallel EIP-7928 workers read it
+        /// state-overridden contract be the <c>from</c>, and the EIP-8141 requirement that proof claims hold, keeping
+        /// only the structural proof checks. Must be set before execution: parallel EIP-7928 workers read it
         /// without synchronisation, relying on the processor being fully configured before it is published.
         /// </summary>
         /// <remarks>
@@ -234,6 +234,8 @@ namespace Nethermind.Evm.TransactionProcessing
                 TransactionResult result = ExecuteCore(transaction, txTracer, options);
                 if (result.Error == TransactionResult.ErrorType.StateGasInvariantViolated)
                     WorldState.Restore(buildUpSnapshot);
+                else if (result && VirtualMachine.BlockExecutionContext.Spec.IsEip158Enabled)
+                    WorldState.RemoveEmptyAccounts(in buildUpSnapshot);
                 return result;
             }
 
@@ -416,9 +418,16 @@ namespace Nethermind.Evm.TransactionProcessing
             Address? recipient = tx.To;
             if (recipient is null || !IsSimpleTransferFastPathCandidate(tx)) return null;
 
-            preloadedCodeInfo = ResolveTopLevelCodeInfo(_codeInfoRepository, recipient, followDelegation: !spec.IsEip8037Enabled, spec, out preloadedDelegationAddress);
+            preloadedCodeInfo = GetRecipientCodeInfo(_codeInfoRepository, recipient, spec, out preloadedDelegationAddress);
             return HasNoExecutableCode(preloadedCodeInfo, preloadedDelegationAddress) ? recipient : null;
         }
+
+        /// <summary>The code a transaction's message call to <paramref name="recipient"/> runs, before any delegation is followed.</summary>
+        /// <remarks>An EIP-8141 protocol verifier is claim-only, so a transaction calling it halts, whatever code its account holds.</remarks>
+        private CodeInfo GetRecipientCodeInfo(ICodeInfoRepository codeInfoRepository, Address recipient, IReleaseSpec spec, out Address? delegationAddress) =>
+            ProtocolVerifiers.IsActive(recipient, spec)
+                ? ProtocolVerifiers.GetHaltingCode(recipient, WorldState, out delegationAddress)
+                : ResolveTopLevelCodeInfo(codeInfoRepository, recipient, followDelegation: !spec.IsEip8037Enabled, spec, out delegationAddress);
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private TransactionResult ExecuteEvmTransaction(
@@ -1490,7 +1499,7 @@ namespace Nethermind.Evm.TransactionProcessing
                 }
                 else
                 {
-                    codeInfo = ResolveTopLevelCodeInfo(codeInfoRepository, recipient, followDelegation: !spec.IsEip8037Enabled, spec, out delegationAddress);
+                    codeInfo = GetRecipientCodeInfo(codeInfoRepository, recipient, spec, out delegationAddress);
                 }
 
                 if (delegationAddress is not null)
@@ -1568,6 +1577,7 @@ namespace Nethermind.Evm.TransactionProcessing
             byte statusCode = StatusCode.Failure;
 
             Snapshot snapshot = WorldState.TakeSnapshot();
+            EvmExceptionType deployException = EvmExceptionType.None;
             ulong floorGasLong = TGasPolicy.GetRemainingGas(gas.FloorGas);
 
             bool createdTargetAlive = tx.IsContractCreation && !WorldState.IsDeadAccount(env.ExecutingAccount);
@@ -1655,21 +1665,26 @@ namespace Nethermind.Evm.TransactionProcessing
                 {
                     if (tx.IsContractCreation)
                     {
-                        // EIP-8298: adopted code is already in place, so the creation reports it rather than
-                        // the initcode's ignored return data, as the create-end trace does.
-                        if (CodeDepositHandler.HasAdoptedCode(spec, WorldState, env.ExecutingAccount))
+                        bool hasInstalledCode = substate.HasAdoptedCode || substate.CreationIndicator is not null;
+                        ReadOnlyMemory<byte> depositedCode = default;
+                        bool hasEnoughDepositGas = true;
+                        bool deployed = substate.HasAdoptedCode || DeployContract(spec, env.ExecutingAccount, in substate, in accessedItems, ref gasAvailable, out depositedCode, out hasEnoughDepositGas, out deployException);
+                        if (_tracerFlags.IsTracingActions)
                         {
-                            if (_tracerFlags.IsTracingReceipt)
-                            {
-                                substate = new(WorldState.GetCode(env.ExecutingAccount), substate.Refund, substate.DestroyList, substate.Logs, shouldRevert: false, logger: Logger)
-                                {
-                                    ShouldRestoreRipemdTouch = substate.ShouldRestoreRipemdTouch,
-                                };
-                            }
+                            TraceCreationEnd(tracer, spec, env.ExecutingAccount, substate.HasAdoptedCode, depositedCode, in gasAvailable, hasEnoughDepositGas, deployException);
                         }
-                        else if (!DeployContract(spec, env.ExecutingAccount, in substate, in accessedItems, ref gasAvailable))
+
+                        if (!deployed)
                         {
                             goto FailContractCreate;
+                        }
+
+                        if (hasInstalledCode && _tracerFlags.IsTracingReceipt)
+                        {
+                            substate = new(WorldState.GetCode(env.ExecutingAccount), substate.Refund, substate.DestroyList, substate.Logs, shouldRevert: false, logger: Logger)
+                            {
+                                ShouldRestoreRipemdTouch = substate.ShouldRestoreRipemdTouch,
+                            };
                         }
                     }
 
@@ -1696,9 +1711,6 @@ namespace Nethermind.Evm.TransactionProcessing
             if (Logger.IsTrace) Logger.Trace("Restoring state from before transaction");
             // Surface the deployment failure to RPC while keeping Error null — IsError must stay
             // false because Refund and CalculateSpentGasAndRefund branch on it for gas accounting.
-            EvmExceptionType deployException = CodeDepositHandler.CodeIsInvalid(spec, substate.Output)
-                ? EvmExceptionType.InvalidCode
-                : EvmExceptionType.OutOfGas;
             bool shouldRestoreRipemdTouch = substate.ShouldRestoreRipemdTouch;
             substate = new(substate.Output, substate.Refund, substate.DestroyList, substate.Logs,
                 shouldRevert: false, isTracerConnected: false, evmExceptionType: deployException, logger: Logger)
@@ -1930,15 +1942,45 @@ namespace Nethermind.Evm.TransactionProcessing
             return new GasConsumed(spentGas, spentGas, blockGas, (ulong)blockStateGas, spentGas, gasRefund);
         }
 
-        protected bool DeployContract(IReleaseSpec spec, Address codeOwner, in TransactionSubstate substate, in StackAccessTracker accessedItems, ref TGasPolicy unspentGas)
+        protected bool DeployContract(IReleaseSpec spec, Address codeOwner, in TransactionSubstate substate, in StackAccessTracker accessedItems, ref TGasPolicy unspentGas,
+            out ReadOnlyMemory<byte> code, out bool hasEnoughGas, out EvmExceptionType failure)
         {
-            if (!CodeDepositHandler.CalculateCost(spec, substate.Output.Length, in unspentGas, out ulong executionDepositCost, out long stateDepositCost))
-                return false;
+            code = CodeDepositHandler.SelectDepositCode(spec, substate.Output, substate.CreationIndicator, out bool invalidCode);
+            bool isPriced = CodeDepositHandler.CalculateCost(spec, code.Length, in unspentGas, out ulong executionDepositCost, out long stateDepositCost);
+            hasEnoughGas = isPriced
+                && CodeDepositHandler.HasGasForDeposit(in unspentGas, TGasPolicy.GetRemainingGas(in unspentGas), executionDepositCost, stateDepositCost, out _);
+            failure = EvmExceptionType.None;
+            if (isPriced && !invalidCode
+                && TryChargeCodeDeposit(spec, codeOwner, in accessedItems, ref unspentGas, hasEnoughGas, executionDepositCost, stateDepositCost, code))
+                return true;
 
-            if (CodeDepositHandler.CodeIsInvalid(spec, substate.Output))
-                return false;
+            failure = invalidCode ? EvmExceptionType.InvalidCode : EvmExceptionType.OutOfGas;
+            return false;
+        }
 
-            return TryChargeCodeDeposit(spec, codeOwner, in accessedItems, ref unspentGas, executionDepositCost, stateDepositCost, substate.Output.AsReadOnlyArray());
+        /// <summary>Ends the top-level creation action with the result of its code deposit.</summary>
+        /// <remarks>
+        /// The created code is the one initcode installed (an EIP-8298 adopted code) when <paramref name="hasAdoptedCode"/>,
+        /// else <paramref name="depositedCode"/>. A failed deposit leaves <paramref name="gasAvailable"/> as it was before the deposit.
+        /// </remarks>
+        private void TraceCreationEnd(ITxTracer tracer, IReleaseSpec spec, Address created, bool hasAdoptedCode, ReadOnlyMemory<byte> depositedCode,
+            in TGasPolicy gasAvailable, bool hasEnoughDepositGas, EvmExceptionType deployException)
+        {
+            ReadOnlyMemory<byte> code = hasAdoptedCode ? WorldState.GetCode(created) : depositedCode;
+            ulong remainingGas = TGasPolicy.GetRemainingGas(in gasAvailable);
+            if (deployException == EvmExceptionType.None)
+            {
+                tracer.ReportActionEnd(remainingGas, created, code);
+                return;
+            }
+
+            tracer.ReportActionRemainingGas(0);
+            if (deployException == EvmExceptionType.OutOfGas)
+            {
+                CodeDepositHandler.TraceCodeDepositError(tracer, spec, code.Length, remainingGas, hasEnoughDepositGas);
+            }
+
+            tracer.ReportActionError(deployException);
         }
 
         private bool TryChargeCodeDeposit(
@@ -1946,15 +1988,11 @@ namespace Nethermind.Evm.TransactionProcessing
             Address codeOwner,
             in StackAccessTracker accessedItems,
             ref TGasPolicy unspentGas,
+            bool hasEnoughGas,
             ulong executionDepositCost,
             long stateDepositCost,
-            byte[] code)
+            ReadOnlyMemory<byte> code)
         {
-            ulong remainingGas = TGasPolicy.GetRemainingGas(in unspentGas);
-            ulong stateSpill = TGasPolicy.CalculateStateGasSpill(in unspentGas, stateDepositCost);
-            bool hasEnoughGas = remainingGas >= executionDepositCost
-                && remainingGas - executionDepositCost >= stateSpill;
-
             if (!hasEnoughGas)
                 return !spec.ChargeForTopLevelCreate;
 

@@ -24,8 +24,8 @@ namespace Nethermind.Merge.Plugin.Test
         {
             Block uncle = Build.A.Block.WithNumber(1).TestObject;
             Block uncle2 = Build.A.Block.WithNumber(1).TestObject;
-            Block block = Build.A.Block.WithNumber(3).WithUncles(uncle, uncle2).WithTotalDifficulty(1L).WithDifficulty(30).TestObject;
-            Block block2 = Build.A.Block.WithNumber(4).WithUncles(uncle, uncle2).WithTotalDifficulty(2L).WithDifficulty(0).TestObject;
+            Block block = Build.A.Block.WithNumber(3).WithUncles(uncle, uncle2).WithDifficulty(30).TestObject;
+            Block block2 = Build.A.Block.WithNumber(4).WithUncles(uncle, uncle2).WithDifficulty(0).TestObject;
 
             PoSSwitcher poSSwitcher = CreatePosSwitcher();
             poSSwitcher.TryUpdateTerminalBlock(block.Header);
@@ -43,8 +43,8 @@ namespace Nethermind.Merge.Plugin.Test
         public void One_uncle()
         {
             Block uncle = Build.A.Block.WithNumber(1).TestObject;
-            Block block = Build.A.Block.WithNumber(3).WithUncles(uncle).WithTotalDifficulty(1L).WithDifficulty(23).TestObject;
-            Block block2 = Build.A.Block.WithNumber(4).WithUncles(uncle).WithTotalDifficulty(3L).WithDifficulty(0).TestObject;
+            Block block = Build.A.Block.WithNumber(3).WithUncles(uncle).WithDifficulty(23).TestObject;
+            Block block2 = Build.A.Block.WithNumber(4).WithUncles(uncle).WithDifficulty(0).TestObject;
 
             PoSSwitcher poSSwitcher = CreatePosSwitcher();
             poSSwitcher.TryUpdateTerminalBlock(block.Header);
@@ -61,8 +61,8 @@ namespace Nethermind.Merge.Plugin.Test
         [Test]
         public void No_uncles()
         {
-            Block block = Build.A.Block.WithNumber(2).WithTotalDifficulty(1L).WithDifficulty(300).TestObject;
-            Block block2 = Build.A.Block.WithNumber(3).WithTotalDifficulty(3L).WithDifficulty(0).TestObject;
+            Block block = Build.A.Block.WithNumber(2).WithDifficulty(300).TestObject;
+            Block block2 = Build.A.Block.WithNumber(3).WithDifficulty(0).TestObject;
 
             PoSSwitcher poSSwitcher = CreatePosSwitcher();
             poSSwitcher.TryUpdateTerminalBlock(block.Header);
@@ -86,8 +86,8 @@ namespace Nethermind.Merge.Plugin.Test
             ulong blockNumber = MainnetSpecProvider.ByzantiumBlockNumber;
             Block uncle = Build.A.Block.WithNumber(blockNumber - 2).TestObject;
             Block uncle2 = Build.A.Block.WithNumber(blockNumber - 2).TestObject;
-            Block block = Build.A.Block.WithNumber(blockNumber).WithUncles(uncle, uncle2).WithTotalDifficulty(1L).WithDifficulty(300).TestObject;
-            Block block2 = Build.A.Block.WithNumber(blockNumber + 1).WithUncles(uncle, uncle2).WithTotalDifficulty(3L).WithDifficulty(0).TestObject;
+            Block block = Build.A.Block.WithNumber(blockNumber).WithUncles(uncle, uncle2).WithDifficulty(300).TestObject;
+            Block block2 = Build.A.Block.WithNumber(blockNumber + 1).WithUncles(uncle, uncle2).WithDifficulty(0).TestObject;
 
             PoSSwitcher poSSwitcher = CreatePosSwitcher();
             poSSwitcher.TryUpdateTerminalBlock(block.Header);
@@ -108,8 +108,8 @@ namespace Nethermind.Merge.Plugin.Test
             ulong blockNumber = MainnetSpecProvider.ConstantinopleFixBlockNumber;
             Block uncle = Build.A.Block.WithNumber(blockNumber - 2).TestObject;
             Block uncle2 = Build.A.Block.WithNumber(blockNumber - 2).TestObject;
-            Block block = Build.A.Block.WithNumber(blockNumber).WithUncles(uncle, uncle2).WithTotalDifficulty(1L).WithDifficulty(300).TestObject;
-            Block block2 = Build.A.Block.WithNumber(blockNumber + 1).WithUncles(uncle, uncle2).WithTotalDifficulty(3L).WithDifficulty(0).TestObject;
+            Block block = Build.A.Block.WithNumber(blockNumber).WithUncles(uncle, uncle2).WithDifficulty(300).TestObject;
+            Block block2 = Build.A.Block.WithNumber(blockNumber + 1).WithUncles(uncle, uncle2).WithDifficulty(0).TestObject;
 
 
             PoSSwitcher poSSwitcher = CreatePosSwitcher();
@@ -126,8 +126,8 @@ namespace Nethermind.Merge.Plugin.Test
         [Test]
         public void No_block_rewards_calculator()
         {
-            Block block = Build.A.Block.WithNumber(1).WithTotalDifficulty(1L).WithDifficulty(0).TestObject;
-            Block block2 = Build.A.Block.WithNumber(2).WithTotalDifficulty(3L).WithDifficulty(0).TestObject;
+            Block block = Build.A.Block.WithNumber(1).WithDifficulty(0).TestObject;
+            Block block2 = Build.A.Block.WithNumber(2).WithDifficulty(0).TestObject;
 
             PoSSwitcher poSSwitcher = CreatePosSwitcher();
             poSSwitcher.TryUpdateTerminalBlock(block.Header);
@@ -143,8 +143,8 @@ namespace Nethermind.Merge.Plugin.Test
         [Test]
         public void May_reward_only_before_the_merge()
         {
-            Block preMerge = Build.A.Block.WithNumber(2).WithTotalDifficulty(1L).WithDifficulty(300).TestObject;
-            Block postMerge = Build.A.Block.WithNumber(3).WithTotalDifficulty(3L).WithDifficulty(0).TestObject;
+            Block preMerge = Build.A.Block.WithNumber(2).WithDifficulty(300).TestObject;
+            Block postMerge = Build.A.Block.WithNumber(3).WithDifficulty(0).TestObject;
 
             PoSSwitcher poSSwitcher = CreatePosSwitcher();
             poSSwitcher.TryUpdateTerminalBlock(preMerge.Header);

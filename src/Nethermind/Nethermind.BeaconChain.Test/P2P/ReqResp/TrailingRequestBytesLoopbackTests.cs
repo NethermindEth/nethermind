@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Buffers;
 using System.Diagnostics;
 using System.IO;
 using Microsoft.Extensions.DependencyInjection;
@@ -69,9 +68,9 @@ public class TrailingRequestBytesLoopbackTests
         IBeaconSyncPeer peer = Substitute.For<IBeaconSyncPeer>();
         Identity requester = new(privateKey: null, KeyType.Secp256K1);
         peer.Id.Returns($"/ip4/127.0.0.1/tcp/4001/p2p/{requester.PeerId}");
-        IBeaconSyncPeerPool pool = Substitute.For<IBeaconSyncPeerPool>();
+        IBeaconPeerManager pool = Substitute.For<IBeaconPeerManager>();
         pool.GetBestPeers(Arg.Any<ulong>()).Returns([peer]);
-        await using BeaconP2P server = PeerSessionNodes.Create(peerPool: new Lazy<IBeaconSyncPeerPool>(() => pool)).P2P;
+        await using BeaconP2P server = PeerSessionNodes.Create(peerPool: new Lazy<IBeaconPeerManager>(() => pool)).P2P;
         await server.StartAsync(token);
         byte[] wire = await EncodeAsync(protocolId, 0, token);
 
@@ -137,9 +136,9 @@ public class TrailingRequestBytesLoopbackTests
         peer.Id.Returns($"/ip4/127.0.0.1/tcp/4001/p2p/{requester.PeerId}");
         peer.When(static p => p.ReportFailure(Arg.Any<PeerFailureReason>(), Arg.Any<string?>()))
             .Do(call => reported.TrySetResult(call.ArgAt<PeerFailureReason>(0)));
-        IBeaconSyncPeerPool pool = Substitute.For<IBeaconSyncPeerPool>();
+        IBeaconPeerManager pool = Substitute.For<IBeaconPeerManager>();
         pool.GetBestPeers(Arg.Any<ulong>()).Returns([peer]);
-        await using BeaconP2P server = PeerSessionNodes.Create(gate, peerPool: new Lazy<IBeaconSyncPeerPool>(() => pool)).P2P;
+        await using BeaconP2P server = PeerSessionNodes.Create(gate, peerPool: new Lazy<IBeaconPeerManager>(() => pool)).P2P;
         await server.StartAsync(token);
 
         byte[] wire = await EncodeAsync(StatusV2, 0, token);
@@ -147,7 +146,7 @@ public class TrailingRequestBytesLoopbackTests
         (byte[] response, _) = await RequestAsync(server, StatusV2, wire, halfClose: false, token, requester, afterRequest: async (channel, requestToken) =>
         {
             await gate.Entered.WaitAsync(requestToken);
-            await channel.WriteAsync(new ReadOnlySequence<byte>(TrailingBytes(3)), requestToken);
+            await channel.WriteAsync(TrailingBytes(3), requestToken);
             await reported.Task.WaitAsync(requestToken);
             gate.Release();
         });
@@ -172,15 +171,15 @@ public class TrailingRequestBytesLoopbackTests
         peer.Id.Returns($"/ip4/127.0.0.1/tcp/4001/p2p/{requester.PeerId}");
         peer.When(static p => p.ReportFailure(Arg.Any<PeerFailureReason>(), Arg.Any<string?>()))
             .Do(call => reported.TrySetResult(call.ArgAt<PeerFailureReason>(0)));
-        IBeaconSyncPeerPool pool = Substitute.For<IBeaconSyncPeerPool>();
+        IBeaconPeerManager pool = Substitute.For<IBeaconPeerManager>();
         pool.GetBestPeers(Arg.Any<ulong>()).Returns([peer]);
-        await using BeaconP2P server = PeerSessionNodes.Create(peerPool: new Lazy<IBeaconSyncPeerPool>(() => pool)).P2P;
+        await using BeaconP2P server = PeerSessionNodes.Create(peerPool: new Lazy<IBeaconPeerManager>(() => pool)).P2P;
         await server.StartAsync(token);
 
         byte[] wire = await EncodeAsync(protocolId, 0, token);
         await RequestAsync(server, protocolId, wire, halfClose: false, token, requester, afterResponse: async (channel, requestToken) =>
         {
-            await channel.WriteAsync(new ReadOnlySequence<byte>(TrailingBytes(3)), requestToken);
+            await channel.WriteAsync(TrailingBytes(3), requestToken);
             await reported.Task.WaitAsync(TimeSpan.FromSeconds(3), requestToken);
         });
 

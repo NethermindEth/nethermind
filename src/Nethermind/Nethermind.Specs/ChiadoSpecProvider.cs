@@ -22,11 +22,11 @@ public class ChiadoSpecProvider : ForkScheduleSpecProvider
 
     private ChiadoSpecProvider() : this(new ForkSchedule
     {
-        [GenesisBlockNumber] = London.Instance,
-        [ShanghaiTimestamp] = ShanghaiGnosis.Instance,
-        [CancunTimestamp] = CancunGnosis.Instance,
-        [PragueTimestamp] = new PragueGnosis { DepositContractAddress = Eip6110Constants.ChiadoDepositContractAddress },
-        [OsakaTimestamp] = new OsakaGnosis { DepositContractAddress = Eip6110Constants.ChiadoDepositContractAddress },
+        [GenesisBlockNumber] = new London { FeeCollector = FeeCollector },
+        [ShanghaiTimestamp] = new ShanghaiGnosis { FeeCollector = FeeCollector },
+        [CancunTimestamp] = new CancunGnosis { FeeCollector = FeeCollector },
+        [PragueTimestamp] = new PragueGnosis { FeeCollector = FeeCollector, DepositContractAddress = Eip6110Constants.ChiadoDepositContractAddress },
+        [OsakaTimestamp] = new OsakaGnosis { FeeCollector = FeeCollector, DepositContractAddress = Eip6110Constants.ChiadoDepositContractAddress },
     })
     { }
 

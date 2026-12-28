@@ -257,6 +257,21 @@ public static class FlatTestHelpers
         catalogDb[key] = scratch.GetAllValues().Single();
     }
 
+    /// <summary>A db whose writes since the last sync are lost when the power is.</summary>
+    public sealed class PowerLossDb : MemDb
+    {
+        /// <summary>What the next start finds on disk.</summary>
+        public MemDb AfterPowerLoss { get; private set; } = new();
+
+        public int Syncs { get; private set; }
+
+        public override void Flush(bool onlyWal = false)
+        {
+            AfterPowerLoss = CopyFrom(this);
+            Syncs++;
+        }
+    }
+
     public static SnapshotPooledList SnapshotList(params Snapshot[] snapshots)
     {
         SnapshotPooledList list = new(snapshots.Length == 0 ? 1 : snapshots.Length);
@@ -333,8 +348,12 @@ public abstract class SubstitutablePersistenceReader : IPersistence.IPersistence
 /// (NSubstitute's backing) throws <c>InvalidProgramException</c> when proxying methods with ref-struct parameters
 /// such as <c>scoped ReadOnlySpan&lt;byte&gt;</c>.
 /// </summary>
-public sealed class FakeWriteBatch : IPersistence.IWriteBatch
+public sealed class FakeWriteBatch : IPersistence.IAtomicPersistenceBatch
 {
+    public void Commit() => CommitCount++;
+
+    public int CommitCount { get; private set; }
+
     public List<Address> SelfDestructCalls { get; } = [];
     public List<(Address Addr, Account? Account)> SetAccountCalls { get; } = [];
     public List<(Address Addr, UInt256 Slot, UInt256? Value)> SetStorageCalls { get; } = [];
@@ -348,6 +367,12 @@ public sealed class FakeWriteBatch : IPersistence.IWriteBatch
     public List<(ValueHash256 From, ValueHash256 To)> DeleteStateTrieNodeRangeCalls { get; } = [];
     public List<(ValueHash256 AddressHash, ValueHash256 From, ValueHash256 To)> DeleteStorageTrieNodeRangeCalls { get; } = [];
     public List<MigrationCursor?> SetMigrationCursorCalls { get; } = [];
+    public List<(ValueHash256 AddressHash, ValueHash256 From, ValueHash256 To)> IsStorageRangeEmptyCalls { get; } = [];
+    public List<TreePath> DeleteStateTrieNodeCalls { get; } = [];
+    public List<(ValueHash256 Address, TreePath Path)> DeleteStorageTrieNodeCalls { get; } = [];
+
+    /// <summary>What <see cref="IsStorageRangeEmpty"/> answers; false, as for a batch that cannot tell, unless set.</summary>
+    public bool StorageRangeEmpty { get; set; }
     public int DisposeCount { get; private set; }
     public int AbortCount { get; private set; }
 
@@ -402,6 +427,10 @@ public sealed class FakeWriteBatch : IPersistence.IWriteBatch
 
     public void SetAccountRaw(in ValueHash256 addrHash, in AccountStruct account) => SetAccountRawCalls.Add((addrHash, account));
 
+    public void DeleteStateTrieNode(in TreePath path) => DeleteStateTrieNodeCalls.Add(path);
+
+    public void DeleteStorageTrieNode(in ValueHash256 address, in TreePath path) => DeleteStorageTrieNodeCalls.Add((address, path));
+
     public void DeleteAccountRange(in ValueHash256 fromPath, in ValueHash256 toPath) =>
         DeleteAccountRangeCalls.Add((fromPath, toPath));
 
@@ -416,6 +445,15 @@ public sealed class FakeWriteBatch : IPersistence.IWriteBatch
 
     public void DeleteStorageTrieNodeRange(in ValueHash256 addressHash, in ValueHash256 from, in ValueHash256 to) =>
         DeleteStorageTrieNodeRangeCalls.Add((addressHash, from, to));
+
+    public void DeleteStorageTrieNodeRange(in ValueHash256 addressHash, in ValueHash256 from, in ValueHash256 to, Action? beforeDelete) =>
+        DeleteStorageTrieNodeRangeCalls.Add((addressHash, from, to));
+
+    public bool IsStorageRangeEmpty(in ValueHash256 addressHash, in ValueHash256 from, in ValueHash256 to)
+    {
+        IsStorageRangeEmptyCalls.Add((addressHash, from, to));
+        return StorageRangeEmpty;
+    }
 
     public void SetMigrationCursor(in MigrationCursor? cursor) => SetMigrationCursorCalls.Add(cursor);
 

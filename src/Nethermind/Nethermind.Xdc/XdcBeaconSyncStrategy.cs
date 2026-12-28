@@ -10,6 +10,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Logging;
 using Nethermind.State;
 using Nethermind.Synchronization;
+using Nethermind.Synchronization.ParallelSync;
 using System.Threading;
 
 namespace Nethermind.Xdc;
@@ -20,6 +21,7 @@ public class XdcBeaconSyncStrategy(
     IStateReader stateReader,
     IEpochSwitchManager epochSwitchManager,
     ISpecProvider specProvider,
+    ISyncProgressResolver syncProgressResolver,
     ILogManager logManager) : IBeaconSyncStrategy
 {
     private readonly ISyncConfig _syncConfig = syncConfig;
@@ -27,6 +29,7 @@ public class XdcBeaconSyncStrategy(
     private readonly IStateReader _stateReader = stateReader;
     private readonly IEpochSwitchManager _epochSwitchManager = epochSwitchManager;
     private readonly ISpecProvider _specProvider = specProvider;
+    private readonly ISyncProgressResolver _syncProgressResolver = syncProgressResolver;
     private readonly ILogger _logger = logManager.GetClassLogger<XdcBeaconSyncStrategy>();
     private readonly Lock _lock = new();
 
@@ -43,7 +46,8 @@ public class XdcBeaconSyncStrategy(
     /// <remarks>
     /// The epoch reward at the first epoch switch after the pivot counts signing transactions in every block back to
     /// the second epoch switch below it, so bodies down to one block above that switch must exist. Old bodies sync
-    /// stores them, starting at the pivot, but full sync is otherwise allowed to start before it does.
+    /// stores them, starting at the pivot, but full sync is otherwise allowed to start before it does. A body still
+    /// missing once old bodies sync has finished lies below its barrier and is never downloaded, so the hold ends there.
     /// Beacon control stops full sync and leaves the fast headers, bodies and receipts syncs running.
     /// </remarks>
     public bool ShouldBeInBeaconModeControl()
@@ -90,7 +94,7 @@ public class XdcBeaconSyncStrategy(
                 break;
 
             if (!_blockTree.HasBlock(header.Number, header.Hash!))
-                return WillBodyBeDownloaded(header.Number) ? WaitFor(header, pivotNumber) : ReleaseWithoutBodies(header, pivotNumber);
+                return _syncProgressResolver.IsFastBlocksBodiesFinished() ? ReleaseWithoutBodies(header, pivotNumber) : WaitFor(header, pivotNumber);
 
             if (header.Number == 0) break;
 
@@ -115,21 +119,13 @@ public class XdcBeaconSyncStrategy(
         _blockTree.Head?.Header is XdcBlockHeader head
         && head.Number >= pivotNumber + 2 * _specProvider.GetXdcSpec(head).EpochLength;
 
-    /// <remarks>
-    /// Old bodies sync is replaced by a no-op feed when fast headers are not downloaded, so both settings must be on.
-    /// </remarks>
-    private bool WillBodyBeDownloaded(ulong number) =>
-        _syncConfig.DownloadHeadersInFastSync
-        && _syncConfig.DownloadBodiesInFastSync
-        && number >= _syncConfig.AncientBodiesBarrierCalc;
-
     private bool ReleaseWithoutBodies(XdcBlockHeader header, ulong pivotNumber)
     {
         if (_logger.IsWarn)
         {
             // Epoch switches are at most one epoch length apart in blocks, so two epochs below the pivot covers every needed body.
             ulong safeBarrier = pivotNumber.SaturatingSub(2 * _specProvider.GetXdcSpec(header).EpochLength);
-            _logger.Warn($"Blocks from {header.Number} down, needed for the first epoch rewards after pivot {pivotNumber}, are not downloaded with the current {nameof(ISyncConfig.DownloadHeadersInFastSync)}, {nameof(ISyncConfig.DownloadBodiesInFastSync)} and {nameof(ISyncConfig.AncientBodiesBarrier)} settings, so processing those rewards will fail. Enable header and body download and set the barrier at or below {safeBarrier}.");
+            _logger.Warn($"Blocks from {header.Number} down, needed for the first epoch rewards after pivot {pivotNumber}, are not downloaded with the current {nameof(ISyncConfig.DownloadHeadersInFastSync)}, {nameof(ISyncConfig.DownloadBodiesInFastSync)}, {nameof(ISyncConfig.AncientBodiesBarrier)} and history pruning settings, so processing those rewards will fail. Enable header and body download and keep the barrier and the history pruning cutoff at or below {safeBarrier}.");
         }
 
         _nextHeaderToCheck = null;

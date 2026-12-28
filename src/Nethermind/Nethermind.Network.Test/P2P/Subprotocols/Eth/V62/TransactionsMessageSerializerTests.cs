@@ -97,7 +97,7 @@ public class TransactionsMessageSerializerTests
     public void To_string_empty()
     {
         using TransactionsMessage message = new(ArrayPoolList<MempoolTransaction>.Empty());
-        using TransactionsMessage message2 = new(null);
+        using TransactionsMessage message2 = new(null!);
 
         using (Assert.EnterMultipleScope())
         {

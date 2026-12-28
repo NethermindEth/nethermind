@@ -41,8 +41,12 @@ public class BlockForRpc
 
     public BlockForRpc() { }
 
+    /// <summary>The block's encoded length, as <see cref="Size"/> reports it.</summary>
+    // Blocks built from payloads have no stored encoding, so the length is computed once and kept.
+    internal static long GetSize(Block block) => block.EncodedSize ??= BlockDecoder.GetLength(block, RlpBehaviors.None);
+
     [SkipLocalsInit]
-    public BlockForRpc(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false, ulong? timestampMs = null)
+    public BlockForRpc(Block block, UInt256? totalDifficulty, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false, ulong? timestampMs = null)
     {
         Difficulty = block.Difficulty;
         ExtraData = block.ExtraData;
@@ -76,20 +80,13 @@ public class BlockForRpc
             SlotNumber = block.SlotNumber;
         }
 
-        // Intentional divergence from Geth: non-merge chains still emit totalDifficulty when it's loaded. A chain that
-        // merges omits it for every block, pre-merge ones included, as the execution-apis test vectors expect. Such a
-        // chain may not know its merge block (mainnet's chainspec has only a TTD), so the TTD also counts.
-        if (specProvider.MergeBlockNumber is null && specProvider.TerminalTotalDifficulty is null)
-        {
-            TotalDifficulty = block.TotalDifficulty;
-        }
+        TotalDifficulty = totalDifficulty;
 
         Number = block.Number;
         ParentHash = block.ParentHash;
         ReceiptsRoot = block.ReceiptsRoot;
         Sha3Uncles = block.UnclesHash;
-        // Blocks built from payloads have no stored encoding, so the length is computed once and kept.
-        Size = block.EncodedSize ??= BlockDecoder.GetLength(block, RlpBehaviors.None);
+        Size = GetSize(block);
         StateRoot = block.StateRoot;
         Timestamp = block.Timestamp;
         TimestampMs = timestampMs;
@@ -111,7 +108,7 @@ public class BlockForRpc
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Address? Author { get; set; }
     public UInt256 Difficulty { get; set; }
-    public byte[] ExtraData { get; set; }
+    public byte[]? ExtraData { get; set; }
     public ulong GasLimit { get; set; }
     public ulong GasUsed { get; set; }
 
@@ -131,12 +128,12 @@ public class BlockForRpc
 
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public ulong? Number { get; set; }
-    public Hash256 ParentHash { get; set; }
-    public Hash256 ReceiptsRoot { get; set; }
-    public Hash256 Sha3Uncles { get; set; }
+    public Hash256? ParentHash { get; set; }
+    public Hash256? ReceiptsRoot { get; set; }
+    public Hash256? Sha3Uncles { get; set; }
     public byte[]? Signature { get; set; }
     public long Size { get; set; }
-    public Hash256 StateRoot { get; set; }
+    public Hash256? StateRoot { get; set; }
     [JsonConverter(typeof(NullableRawULongConverter))]
     public ulong? Step { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -147,8 +144,8 @@ public class BlockForRpc
 
     public UInt256? BaseFeePerGas { get; set; }
     public BlockTransactions? Transactions { get; set; }
-    public Hash256 TransactionsRoot { get; set; }
-    public Hash256[] Uncles { get; set; }
+    public Hash256? TransactionsRoot { get; set; }
+    public Hash256[]? Uncles { get; set; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Withdrawal[]? Withdrawals { get; set; }
@@ -181,7 +178,7 @@ public class BlockForRpc
         Hash256[] hashes = new Hash256[transactions.Length];
         for (int i = 0; i < transactions.Length; i++)
         {
-            hashes[i] = transactions[i].Hash;
+            hashes[i] = transactions[i].Hash!;
         }
         return hashes;
     }
@@ -195,7 +192,7 @@ public class BlockForRpc
         Hash256[] hashes = new Hash256[headers.Length];
         for (int i = 0; i < headers.Length; i++)
         {
-            hashes[i] = headers[i].Hash;
+            hashes[i] = headers[i].Hash!;
         }
         return hashes;
     }

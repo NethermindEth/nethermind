@@ -4,6 +4,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Nethermind.Core;
@@ -36,6 +37,7 @@ internal sealed class ReceiptLogsForRpc : IReadOnlyList<LogEntryForRpc>
         Reset(receipt, blockTimestamp, blockTimestampMs, logIndexStart);
 
     /// <summary>Points the view at <paramref name="receipt"/>.</summary>
+    [MemberNotNull(nameof(_logs))]
     public void Reset(TxReceipt receipt, ulong blockTimestamp, ulong? blockTimestampMs, int logIndexStart)
     {
         _logs = receipt.Logs ?? [];
@@ -98,9 +100,9 @@ internal sealed class ReceiptLogsForRpc : IReadOnlyList<LogEntryForRpc>
         // The entry outlives the view, so it must not keep this receipt's data reachable.
         entry.TransactionHash = null;
         entry.BlockHash = null;
-        entry.Address = null;
-        entry.Data = null;
-        entry.Topics = null;
+        entry.Address = null!;
+        entry.Data = null!;
+        entry.Topics = null!;
         writer.WriteEndArray();
     }
 

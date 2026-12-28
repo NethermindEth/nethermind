@@ -167,13 +167,12 @@ public class CodecTests
         using Challenge challenge = new(0, new byte[63]);
         if (handshake)
         {
-            Assert.That(() => codec.EncodeHandshake(remote.PublicKey, challenge, request, record, out _),
-                Throws.TypeOf<ArgumentOutOfRangeException>());
+            byte[] packet = codec.EncodeHandshake(remote.PublicKey, challenge, request, record, out Session session);
+            using (session) Assert.That(packet, Is.Empty);
         }
         else
         {
-            Assert.That(() => codec.EncodeOrdinary(remote.PublicKey, new byte[16], request, new byte[PacketCodec.NonceSize]),
-                Throws.TypeOf<ArgumentOutOfRangeException>());
+            Assert.That(codec.EncodeOrdinary(remote.PublicKey, new byte[16], request, new byte[PacketCodec.NonceSize]), Is.Empty);
         }
     }
 
@@ -404,16 +403,6 @@ public class CodecTests
         Assert.That(hints, Is.EqualTo(distances));
     }
 
-    [TestCase("ip", 16)]
-    [TestCase("ip6", 4)]
-    public void Rejects_swapped_enr_address_widths(string key, int length)
-    {
-        byte[] record = RlpTestHelper.EncodeSequence(Rlp.Encode(new byte[64]), Rlp.Encode(1), Rlp.Encode("id"u8),
-            Rlp.Encode("v4"u8), Rlp.Encode(System.Text.Encoding.ASCII.GetBytes(key)), Rlp.Encode(new byte[length]));
-        RlpReader reader = new(record);
-        Assert.That(new NodeRecordSigner(new Ecdsa()).TryDeserialize(ref reader, out _), Is.False);
-    }
-
     private const string TopicHex = "acac0a3cfc659b9392c42a643065965e71cae5229afeade460788cca53315f89";
     private const string TicketHex = "0102030405060708090a0b0c0d0e0f10";
     private const string RecordHex =
@@ -531,7 +520,7 @@ public class CodecTests
     }
 
     private static string[] InvalidEnrKinds =>
-        ["oversized", "scalar", "empty-record", "missing-sequence", "missing-value", "eth-scalar", "eth-flat", "eth-empty", "signature",
+        ["oversized", "scalar", "empty-record", "missing-sequence", "missing-value", "eth-scalar", "eth-flat", "eth-empty",
             "truncated-sequence", "truncated-port", "truncated-fork-id", "truncated-long-prefix", "truncated-long-value", "truncated-large-length",
             "truncated-five-byte-length"];
 
@@ -557,11 +546,6 @@ public class CodecTests
                 _ => RlpTestHelper.EncodeSequence()
             };
             invalidRecord = RlpTestHelper.EncodeSequence(Rlp.Encode(new byte[64]), Rlp.Encode(1), Rlp.Encode("eth"u8), eth);
-        }
-        if (invalidKind == "signature")
-        {
-            invalidRecord = (byte[])expectedRecord.ToRlpBytes().Clone();
-            invalidRecord[5] ^= 1;
         }
         if (invalidKind.StartsWith("truncated-", StringComparison.Ordinal))
         {

@@ -6,6 +6,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using Nethermind.Facade.Filters;
+using Nethermind.Int256;
 using Nethermind.Facade.Filters.Topics;
 using Nethermind.Blockchain.Find;
 using Nethermind.Core;
@@ -29,7 +30,7 @@ public class FilterStoreTests
         store.TrySaveFilter(filter);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(store.FilterExists(0), Is.True, "exists");
+            Assert.That(store.FilterExists(filter.Id), Is.True, "exists");
             Assert.That(store.GetFilterType(filter.Id), Is.EqualTo(FilterType.BlockFilter), "type");
         }
     }
@@ -42,7 +43,7 @@ public class FilterStoreTests
         store.TrySaveFilter(filter);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(store.FilterExists(0), Is.True, "exists");
+            Assert.That(store.FilterExists(filter.Id), Is.True, "exists");
             Assert.That(store.GetFilterType(filter.Id), Is.EqualTo(FilterType.LogFilter), "type");
         }
     }
@@ -57,8 +58,28 @@ public class FilterStoreTests
         Assert.That(store.TrySaveFilter(externalFilter), Is.False);
     }
 
+    [Test]
+    public void Installed_filters_share_the_limit_and_removal_releases_a_slot()
+    {
+        using FilterStore store = new(new TimerFactory(), FilterStore.DefaultTimeout, FilterStore.DefaultCleanupInterval, maxFiltersPerOwner: 0, maxFilters: 1);
+        BlockFilter first = store.CreateBlockFilter();
+        PendingTransactionFilter next = store.CreatePendingTransactionFilter();
+        bool saved = store.TrySaveFilter(first);
+
+        Assert.Throws<FilterLimitExceededException>(() => store.TrySaveFilter(next));
+        bool removed = store.RemoveFilter(first.Id);
+        bool savedAfterRemoval = store.TrySaveFilter(next);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(saved, Is.True);
+            Assert.That(removed, Is.True);
+            Assert.That(savedAfterRemoval, Is.True);
+            Assert.That(store.FilterExists(next.Id), Is.True);
+        }
+    }
+
     [Test, MaxTime(Timeout.MaxTestTime)]
-    public void Ids_are_incremented_when_storing_externally_created_filter()
+    public void Externally_created_filter_is_stored_with_its_own_id()
     {
         FilterStore store = new(new TimerFactory());
 
@@ -70,8 +91,36 @@ public class FilterStoreTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(store.FilterExists(100), Is.True, "exists 100");
-            Assert.That(store.FilterExists(101), Is.True, "exists 101");
+            Assert.That(store.FilterExists(filter.Id), Is.True, "exists created");
             Assert.That(store.GetFilterType(filter.Id), Is.EqualTo(FilterType.LogFilter), "type");
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Ids_do_not_follow_from_the_ids_of_other_filters()
+    {
+        using FilterStore store = new(new TimerFactory());
+        List<UInt256> ids = [];
+        for (int i = 0; i < 32; i++)
+        {
+            FilterBase filter = (i % 3) switch
+            {
+                0 => store.CreateBlockFilter(),
+                1 => store.CreatePendingTransactionFilter(),
+                _ => store.CreateLogFilter(BlockParameter.Earliest, BlockParameter.Latest)
+            };
+            Assert.That(store.TrySaveFilter(filter), Is.True);
+            ids.Add(filter.Id);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ids, Is.Unique);
+            Assert.That(ids, Has.Some.GreaterThan((UInt256)ulong.MaxValue), "ids use more than 64 bits");
+            foreach (UInt256 id in ids)
+            {
+                Assert.That(store.FilterExists(id + 1) || store.FilterExists(id - 1), Is.False, "no filter has a neighbouring id");
+            }
         }
     }
 
@@ -85,16 +134,16 @@ public class FilterStoreTests
         store.FilterRemoved += (s, e) => notifications++;
 
 #pragma warning disable NUnit2045 // Filter removal must succeed before checking its notifications and stored state.
-        Assert.That(store.RemoveFilter(0), Is.True, "removed");
+        Assert.That(store.RemoveFilter(filter.Id), Is.True, "removed");
 #pragma warning restore NUnit2045
         using (Assert.EnterMultipleScope())
         {
             Assert.That(notifications, Is.EqualTo(1), "notified");
-            Assert.That(store.FilterExists(0), Is.False, "exists");
+            Assert.That(store.FilterExists(filter.Id), Is.False, "exists");
         }
 
 #pragma warning disable NUnit2045 // Check the repeated removal before inspecting its notification count.
-        Assert.That(store.RemoveFilter(0), Is.False, "removed again");
+        Assert.That(store.RemoveFilter(filter.Id), Is.False, "removed again");
 #pragma warning restore NUnit2045
         Assert.That(notifications, Is.EqualTo(1), "notified again");
     }
@@ -114,10 +163,10 @@ public class FilterStoreTests
         Assert.That(logFilters.Length, Is.EqualTo(1), "log filters length");
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(logFilters[0].Id, Is.EqualTo(1), "log filters ids");
+            Assert.That(logFilters[0].Id, Is.EqualTo(filter2.Id), "log filters ids");
             Assert.That(blockFilters.Length, Is.EqualTo(1), "block Filters length");
         }
-        Assert.That(blockFilters[0].Id, Is.EqualTo(0), "block filters ids");
+        Assert.That(blockFilters[0].Id, Is.EqualTo(filter1.Id), "block filters ids");
     }
 
     public static IEnumerable CorrectlyCreatesAddressFilterTestCases
@@ -197,40 +246,49 @@ public class FilterStoreTests
     [Test]
     public void CleanUps_filters()
     {
-        List<int> removedFilterIds = [];
+        List<UInt256> removedFilterIds = [];
         ITimer timer = Substitute.For<ITimer>();
         ITimerFactory timerFactory = Substitute.For<ITimerFactory>();
         timerFactory.CreateTimer(Arg.Any<TimeSpan>()).Returns(timer);
         using FilterStore store = new(timerFactory, (int)TimeSpan.FromDays(1).TotalMilliseconds);
         store.FilterRemoved += (_, e) => removedFilterIds.Add(e.FilterId);
-        store.TrySaveFilter(store.CreateBlockFilter());
-        store.TrySaveFilter(store.CreateBlockFilter());
-        store.TrySaveFilter(store.CreateLogFilter(BlockParameter.Earliest, BlockParameter.Latest));
-        store.TrySaveFilter(store.CreatePendingTransactionFilter());
+        UInt256[] ids =
+        [
+            SaveAndGetId(store.CreateBlockFilter()),
+            SaveAndGetId(store.CreateBlockFilter()),
+            SaveAndGetId(store.CreateLogFilter(BlockParameter.Earliest, BlockParameter.Latest)),
+            SaveAndGetId(store.CreatePendingTransactionFilter())
+        ];
         DateTimeOffset stale = DateTimeOffset.UtcNow.AddDays(-2);
         foreach (FilterBase filter in store.GetFilters<FilterBase>()) filter.LastUsed = stale;
-        store.RefreshFilter(0);
+        store.RefreshFilter(ids[0]);
         timer.ClearReceivedCalls();
         timer.Elapsed += Raise.Event();
         timer.Received(1).Enabled = true;
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(store.FilterExists(0), Is.True, "refreshed filter survives cleanup");
-            Assert.That(store.FilterExists(1), Is.False, "stale block filter is removed");
-            Assert.That(store.FilterExists(2), Is.False, "stale log filter is removed");
-            Assert.That(store.FilterExists(3), Is.False, "stale pending-transaction filter is removed");
-            Assert.That(removedFilterIds, Is.EquivalentTo(new[] { 1, 2, 3 }));
+            Assert.That(store.FilterExists(ids[0]), Is.True, "refreshed filter survives cleanup");
+            Assert.That(store.FilterExists(ids[1]), Is.False, "stale block filter is removed");
+            Assert.That(store.FilterExists(ids[2]), Is.False, "stale log filter is removed");
+            Assert.That(store.FilterExists(ids[3]), Is.False, "stale pending-transaction filter is removed");
+            Assert.That(removedFilterIds, Is.EquivalentTo(ids[1..]));
         }
 
-        store.GetFilter<BlockFilter>(0)!.LastUsed = stale;
+        store.GetFilter<BlockFilter>(ids[0])!.LastUsed = stale;
         timer.ClearReceivedCalls();
         timer.Elapsed += Raise.Event();
         timer.Received(1).Enabled = true;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(store.FilterExists(0), Is.False, "the refreshed filter is removed once stale");
-            Assert.That(removedFilterIds, Is.EquivalentTo(new[] { 0, 1, 2, 3 }));
+            Assert.That(store.FilterExists(ids[0]), Is.False, "the refreshed filter is removed once stale");
+            Assert.That(removedFilterIds, Is.EquivalentTo(ids));
+        }
+
+        UInt256 SaveAndGetId(FilterBase filter)
+        {
+            store.TrySaveFilter(filter);
+            return filter.Id;
         }
     }
 
@@ -256,6 +314,31 @@ public class FilterStoreTests
     private static readonly UInt128 SecondOwner = 2;
 
     [Test]
+    public void Positional_fourth_argument_limits_each_owner()
+    {
+        using FilterStore store = new(new TimerFactory(), FilterStore.DefaultTimeout, FilterStore.DefaultCleanupInterval, 1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(store.TrySaveFilter(store.CreateBlockFilter(), FirstOwner), Is.True);
+            Assert.That(store.TrySaveFilter(store.CreateBlockFilter(), SecondOwner), Is.True, "each owner has a filter of its own");
+            Assert.That(store.TrySaveFilter(store.CreateBlockFilter(), FirstOwner), Is.False, "the owner is at its limit");
+        }
+    }
+
+    [TestCase(0)]
+    [TestCase(-1)]
+    public void Filters_are_not_limited_when_the_shared_limit_is_not_positive(int maxFilters)
+    {
+        using FilterStore store = new(new TimerFactory(), FilterStore.DefaultTimeout, FilterStore.DefaultCleanupInterval, maxFiltersPerOwner: 0, maxFilters);
+
+        for (int i = 0; i < 3; i++)
+        {
+            Assert.That(store.TrySaveFilter(store.CreateBlockFilter()), Is.True);
+        }
+    }
+
+    [Test]
     public void Owner_cannot_save_more_filters_than_the_limit_while_others_can()
     {
         using FilterStore store = new(new TimerFactory(), maxFiltersPerOwner: 2);
@@ -264,8 +347,9 @@ public class FilterStoreTests
         {
             Assert.That(store.TrySaveFilter(store.CreateBlockFilter(), FirstOwner), Is.True);
             Assert.That(store.TrySaveFilter(store.CreatePendingTransactionFilter(), FirstOwner), Is.True);
-            Assert.That(store.TrySaveFilter(store.CreateBlockFilter(), FirstOwner), Is.False);
-            Assert.That(store.FilterExists(2), Is.False, "the rejected filter is not stored");
+            BlockFilter rejected = store.CreateBlockFilter();
+            Assert.That(store.TrySaveFilter(rejected, FirstOwner), Is.False);
+            Assert.That(store.FilterExists(rejected.Id), Is.False, "the rejected filter is not stored");
             Assert.That(store.TrySaveFilter(store.CreateBlockFilter(), SecondOwner), Is.True);
         }
     }

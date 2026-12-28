@@ -26,7 +26,7 @@ public sealed partial class KademliaAdapter
         if (_registrar is null || !IsTopicCandidate(receiver)) return null;
 
         using TopicQueryMsg request = new(CreateRequestId(), topic, new Distances(distances.Span));
-        TopicResponseHandler response = new(MessageType.TopicNodes, receiver, LocalIp, _currentNodeHash);
+        TopicResponseHandler response = new(MessageType.TopicNodes, receiver, LocalIp, _currentNodeHash, AllowsNonRoutableTargets, RecordSigner);
         bool completed = await SendRequest(receiver, request, response, TopicResponseHandler.ResponseTimeout, token);
         token.ThrowIfCancellationRequested();
         TopicQueryResult? result = response.GetQuery();
@@ -43,7 +43,7 @@ public sealed partial class KademliaAdapter
         ArgumentOutOfRangeException.ThrowIfGreaterThan(ticket.Length, PacketCodec.MaxPacketSize, nameof(ticket));
         NodeRecord record = await nodeRecordProvider.GetCurrentAsync(token);
         using RegTopicMsg request = new(CreateRequestId(), topic, record, ticket.ToArray(), new Distances(distances.Span));
-        TopicResponseHandler response = new(MessageType.RegConfirmation, registrar, LocalIp, _currentNodeHash);
+        TopicResponseHandler response = new(MessageType.RegConfirmation, registrar, LocalIp, _currentNodeHash, AllowsNonRoutableTargets, RecordSigner);
         bool completed = await SendRequest(registrar, request, response, TopicResponseHandler.ResponseTimeout, token);
         token.ThrowIfCancellationRequested();
         TopicRegistrationResult? result = response.GetRegistration();
@@ -53,7 +53,11 @@ public sealed partial class KademliaAdapter
 
     private void UpdateTopicLiveness(Node registrar, bool answered, bool completed)
     {
-        if (answered) AddOrRefreshRemoteNode(registrar);
+        if (answered)
+        {
+            registrar.ValidatedProtocol = true;
+            RecordProof(registrar, refreshRoutingEntry: true);
+        }
         else if (!completed) healthTracker.Value.OnRequestFailed(registrar);
     }
 
@@ -125,6 +129,7 @@ public sealed partial class KademliaAdapter
         }
         if (count == 0) return [];
 
+        PeerAddressPermissions relays = AllowsNonRoutableTargets & PeerAddressPolicy.GetPermissions(requester.DiscoveryAddress.Address);
         Span<int> seen = stackalloc int[limit];
         seen.Clear();
         NodeRecord[] selected = new NodeRecord[count];
@@ -134,7 +139,7 @@ public sealed partial class KademliaAdapter
                 node.Enr is not { } record || !TopicDiscoveryEntry.IsSupported(record)) continue;
             int slot = hints[..count].IndexOf(_distance.CalculateLogDistance(topic.ValueHash256, node.Id.Hash.ValueHash256));
             if (slot < 0 || !TopicAddress.CanRelay(record, requester.DiscoveryAddress.Address) ||
-                !IsTopicCandidate(node) || !TryGetAcceptableDiscoveryEndpoint(record, true, null, null, out _)) continue;
+                !IsTopicCandidate(node) || !TryGetAcceptableDiscoveryEndpoint(record, relays, null, null, out _)) continue;
 
             // Reservoir sampling gives every eligible node at this distance the same chance.
             if (Random.Shared.Next(++seen[slot]) == 0) selected[slot] = record;

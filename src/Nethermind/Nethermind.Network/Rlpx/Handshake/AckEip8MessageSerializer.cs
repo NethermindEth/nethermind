@@ -38,10 +38,11 @@ namespace Nethermind.Network.Rlpx.Handshake
         public AckEip8Message Deserialize(ReadOnlySpan<byte> msgBytes)
         {
             RlpReader ctx = new RlpReader(msgBytes).EnterSequence(out _);
-            AckEip8Message authEip8Message = new();
-            authEip8Message.EphemeralPublicKey = new PublicKey(ctx.DecodeByteArraySpan(RlpLimit.L64));
-            authEip8Message.Nonce = ctx.DecodeByteArray();
-            return authEip8Message;
+            return new AckEip8Message
+            {
+                EphemeralPublicKey = new PublicKey(ctx.DecodeByteArraySpan(RlpLimit.L64)),
+                Nonce = ctx.DecodeByteArray()
+            };
         }
     }
 }

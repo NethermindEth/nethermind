@@ -32,6 +32,38 @@ public class TopicDiscoveryServiceTests
         Assert.That(DiscoveryTopic.Eth(1, genesis).Id, Is.EqualTo(new Hash256("ad42f8e7258646d1800f22a878197efcbce43e797136fa817f410b4fd983ae42")));
     }
 
+    [Test]
+    public async Task Shutdown_waits_for_inflight_queries_but_not_for_a_paused_reader([Values] bool paused, CancellationToken token)
+    {
+        IKademlia<PublicKey, Node> table = Substitute.For<IKademlia<PublicKey, Node>>();
+        table.IterateNodes().Returns([CreateNode(1)]);
+        IKademliaAdapter adapter = Substitute.For<IKademliaAdapter>();
+        TaskCompletionSource<TopicQueryResult?> reply = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        adapter.FindTopicNodes(Arg.Any<Node>(), Hash256.Zero, Arg.Any<ReadOnlyMemory<int>>(), Arg.Any<CancellationToken>())
+            .Returns(reply.Task);
+        using CancellationTokenSource stop = new();
+        TopicDiscoveryService service = new(table, adapter, new DiscoveryConfig { DiscoveryVersion = DiscoveryVersion.V5 },
+            new KademliaConfig<Node> { CurrentNodeId = CreateNode(0) }, TimeProvider.System, LimboLogs.Instance, stop.Token);
+        await using IAsyncEnumerator<Node> reader = service.DiscoverAsync(Hash256.Zero, token).GetAsyncEnumerator(token);
+        Task<bool> next = reader.MoveNextAsync().AsTask();
+        if (paused)
+        {
+            reply.SetResult(new([CreateNode(2)], [], 1, true));
+            Assert.That(await next.WaitAsync(token), Is.True);
+        }
+
+        await stop.CancelAsync();
+        Task drained = service.WaitForCompletionAsync();
+        bool completedAtStop = drained.IsCompleted;
+        if (!paused)
+        {
+            reply.SetCanceled(stop.Token);
+            Assert.That(async () => await next, Throws.InstanceOf<OperationCanceledException>());
+        }
+        await drained.WaitAsync(token);
+        Assert.That(completedAtStop, Is.EqualTo(paused));
+    }
+
     [TestCase(0, 0, 0, 0, 4)]
     [TestCase(1, 0, 0, 1, 3)]
     [TestCase(2, 1, 0, 2, 2)]

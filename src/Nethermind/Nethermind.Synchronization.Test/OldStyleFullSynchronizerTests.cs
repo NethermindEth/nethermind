@@ -140,7 +140,7 @@ namespace Nethermind.Synchronization.Test
             SyncPeerPool.AddPeer(peer);
 
             BlockTreeBuilder.ExtendTree(_remoteBlockTree, SyncBatchSizeMax * 2);
-            SyncServer.AddNewBlock(_remoteBlockTree.RetrieveHeadBlock()!, peer);
+            SyncServer.AddNewBlock(_remoteBlockTree.RetrieveHeadBlock()!, _remoteBlockTree.GetTotalDifficulty(_remoteBlockTree.Head!.Header)!.Value, peer);
 
             semaphore.Wait(_standardTimeoutUnit);
             semaphore.Wait(_standardTimeoutUnit);
@@ -168,9 +168,8 @@ namespace Nethermind.Synchronization.Test
 
             Block block = Build.A.Block
                 .WithParent(_remoteBlockTree.Head!)
-                .WithTotalDifficulty((_remoteBlockTree.Head!.TotalDifficulty ?? 0) + 1)
                 .TestObject;
-            SyncServer.AddNewBlock(block, peer);
+            SyncServer.AddNewBlock(block, _remoteBlockTree.GetTotalDifficulty(block.Header)!.Value, peer);
 
             resetEvent.WaitOne(_standardTimeoutUnit);
 
@@ -203,7 +202,7 @@ namespace Nethermind.Synchronization.Test
 
             Assert.That(splitBlockChild.Header, Is.EqualTo(miner1Tree.BestSuggestedHeader).UsingBlockHeaderComparer());
 
-            SyncServer.AddNewBlock(splitBlockChild, miner1);
+            SyncServer.AddNewBlock(splitBlockChild, miner1Tree.GetTotalDifficulty(splitBlockChild.Header)!.Value, miner1);
 
             Assert.That(() => _blockTree.BestSuggestedHeader?.Number, Is.EqualTo(miner1Tree.BestSuggestedHeader!.Number).After((int)_standardTimeoutUnit.TotalMilliseconds, 100));
             Assert.That(_blockTree.BestSuggestedHeader!.Hash, Is.EqualTo(miner1Tree.BestSuggestedHeader!.Hash), "client agrees with miner after split");
@@ -225,7 +224,7 @@ namespace Nethermind.Synchronization.Test
 
             Assert.That(() => _blockTree.BestSuggestedHeader!.Hash, Is.Not.EqualTo(miner1Tree.BestSuggestedHeader.Hash).After((int)_standardTimeoutUnit.TotalMilliseconds, 100), "client does not agree with miner after split");
 
-            SyncServer.AddNewBlock(miner1Tree.RetrieveHeadBlock()!, miner1);
+            SyncServer.AddNewBlock(miner1Tree.RetrieveHeadBlock()!, miner1Tree.GetTotalDifficulty(miner1Tree.Head!.Header)!.Value, miner1);
 
             Assert.That(() => _blockTree.BestSuggestedHeader!.Hash, Is.EqualTo(miner1Tree.BestSuggestedHeader.Hash).After((int)_standardTimeoutUnit.TotalMilliseconds, 100), "client agrees with miner after split");
         }

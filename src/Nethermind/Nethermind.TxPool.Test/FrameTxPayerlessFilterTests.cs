@@ -5,8 +5,10 @@
 
 using System.Collections.Generic;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Specs.Forks;
 using Nethermind.TxPool.Filters;
@@ -17,20 +19,21 @@ namespace Nethermind.TxPool.Test;
 
 public class FrameTxPayerlessFilterTests
 {
-    // The filter takes no ECDSA/signature validator, so a structural rejection cannot invoke signature
-    // verification even when the (invalid) signature list is large and would be expensive to recover.
+    // The filter verifies no claim, so a structural rejection cannot spend proof verification even when the
+    // proof frames would be expensive to evaluate.
     [Test]
-    public void Accept_PayerlessPrefixWithLargeSignatureList_RejectedWithoutSignatureVerification()
+    public void Accept_PayerlessPrefixWithManyProofFrames_RejectedWithoutProofVerification()
     {
         long before = Metrics.PendingTransactionsFrameTxNoPayer;
-        // A lone only_verify frame never approves a payer regardless of the signatures.
-        TxFrameSignature[] signatures = new TxFrameSignature[1024];
-        for (int i = 0; i < signatures.Length; i++)
+        // A lone only_verify frame never approves a payer regardless of the proof frames ahead of it.
+        TxFrame[] frames = new TxFrame[Eip8141Constants.MaxFrames];
+        for (int i = 0; i < frames.Length - 1; i++)
         {
-            signatures[i] = Secp256k1Signature(TestItem.AddressA);
+            frames[i] = Secp256k1Proof(TestItem.AddressA);
         }
 
-        Transaction tx = FrameTx(TestItem.AddressA, signatures, OnlyVerify(PrefixFrameGas));
+        frames[^1] = OnlyVerify(PrefixFrameGas);
+        Transaction tx = FrameTx(TestItem.AddressA, frames);
 
         AcceptTxResult result = Accept(tx);
 
@@ -53,7 +56,7 @@ public class FrameTxPayerlessFilterTests
     public void Accept_PayerApprovingPrefix_Accepted()
     {
         // self_verify approves a payer, so the structural filter must let it through to later filters.
-        Transaction tx = FrameTx(TestItem.AddressA, [Secp256k1Signature(TestItem.AddressA)], SelfVerify(PrefixFrameGas));
+        Transaction tx = FrameTx(TestItem.AddressA, Secp256k1Proof(TestItem.AddressA), SelfVerify(PrefixFrameGas));
 
         Assert.That(Accept(tx), Is.EqualTo(AcceptTxResult.Accepted));
     }
@@ -89,8 +92,22 @@ public class FrameTxPayerlessFilterTests
         }
         frames.Add(Execution());
 
-        Assert.That(Accept(FrameTx(frames.ToArray())), Is.EqualTo(AcceptTxResult.Accepted));
+        Assert.That(Accept(FrameTx(deploy ? DeployedSender : TestItem.AddressA, frames.ToArray())),
+            Is.EqualTo(deploy && paymaster ? AcceptTxResult.FrameTxUnrecognizedPrefix : AcceptTxResult.Accepted));
     }
+
+    private static IEnumerable<TestCaseData> UnrecognizedDeployPrefixes()
+    {
+        TxFrame shortData = new(FrameMode.Default, FrameFlags.None, Eip8141Constants.Eip7997FactoryAddress, 1_000, UInt256.Zero, new byte[Hash256.Size - 1]);
+        yield return new TestCaseData(DeployedSender, new[] { shortData, SelfVerify() })
+            .SetName("Accept_DeployFrameWithDataShorterThanASalt_Rejected");
+        yield return new TestCaseData(DeployedSender, new[] { Deploy(), OnlyVerify(), Pay() })
+            .SetName("Accept_DeployFrameAheadOfAPaymasterPrefix_Rejected");
+    }
+
+    [TestCaseSource(nameof(UnrecognizedDeployPrefixes))]
+    public void Accept_UnrecognizedDeployPrefix_Rejected(Address sender, TxFrame[] frames) =>
+        Assert.That(Accept(FrameTx(sender, [.. frames, Execution()])), Is.EqualTo(AcceptTxResult.FrameTxUnrecognizedPrefix));
 
     [Test]
     public void Accept_NonFrameTx_Accepted()

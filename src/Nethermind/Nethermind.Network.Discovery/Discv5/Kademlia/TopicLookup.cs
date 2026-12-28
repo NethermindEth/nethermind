@@ -60,11 +60,14 @@ internal sealed class TopicLookup(
                 bucket.Candidates.Remove(target);
                 if (!KademliaAdapter.IsTopicCandidate(target.Node)) continue;
                 pass.Queries++;
-                RecordSelection(target, Now);
                 TopicQueryResult? reply;
                 try
                 {
                     reply = await adapter.FindTopicNodes(target.Node, topic, Hints(pass), token);
+                }
+                catch (KademliaRequestNotSentException)
+                {
+                    continue;
                 }
                 catch (Exception e) when (e is SocketException or IOException or TimeoutException)
                 {
@@ -72,6 +75,7 @@ internal sealed class TopicLookup(
                     reply = null;
                 }
 
+                RecordSelection(target, Now);
                 Hash256 id = target.Node.Id.Hash;
                 bucket.Queries++;
                 if (reply is null)
@@ -151,7 +155,7 @@ internal sealed class TopicLookup(
             if (existing.Node.Id.Hash == id || (prefix.HasValue && prefix == existing.Prefix && ++samePrefix >= 2)) return false;
         }
 
-        if (!KademliaAdapter.IsTopicCandidate(node) || !KademliaAdapter.TryGetAcceptableDiscoveryEndpoint(record, true, null, null, out _)) return false;
+        if (!KademliaAdapter.IsTopicCandidate(node) || !KademliaAdapter.TryGetAcceptableDiscoveryEndpoint(record, PeerAddressPermissions.All, null, null, out _)) return false;
         bucket.Candidates.Add(new(node, index, prefix));
         return true;
     }

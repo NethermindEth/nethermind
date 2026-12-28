@@ -33,6 +33,7 @@ public sealed class ClientVersionSszHandler(IEngineRpcModule engineModule, ILogM
     public override string HttpMethod => "GET";
     public override string Resource => SszRestPaths.ClientVersion;
     public override int? Version => null;
+    public override string ReportName => nameof(IEngineRpcModule.engine_getClientVersionV1);
 
     public override async Task HandleAsync(HttpContext ctx, int version, ReadOnlyMemory<char> extra, ReadOnlySequence<byte> body)
     {

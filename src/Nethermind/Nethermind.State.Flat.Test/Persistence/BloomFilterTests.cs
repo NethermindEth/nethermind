@@ -194,6 +194,35 @@ public class BloomFilterTests
     }
 
     [Test]
+    public void A_disposed_filter_cannot_be_copied()
+    {
+        BloomFilter source = NewBloom(capacity: 200);
+        source.Dispose();
+        Assert.That(() => new BloomFilter(source), Throws.TypeOf<ObjectDisposedException>());
+    }
+
+    [Test]
+    public void A_copy_holds_the_keys_and_count_of_its_source_and_changes_on_its_own()
+    {
+        using BloomFilter source = NewBloom(capacity: 200);
+        for (ulong i = 0; i < 100; i++) source.Add(i);
+
+        using BloomFilter copy = new(source);
+        copy.Add(1_000);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(copy.Capacity, Is.EqualTo(source.Capacity));
+            Assert.That(copy.DataBytes, Is.EqualTo(source.DataBytes));
+            Assert.That(copy.Count, Is.EqualTo(101));
+            Assert.That(source.Count, Is.EqualTo(100));
+            for (ulong i = 0; i < 100; i++) Assert.That(copy.MightContain(i), Is.True, $"hash {i} should be copied");
+            Assert.That(copy.MightContain(1_000), Is.True);
+            Assert.That(source.MightContain(1_000), Is.False, "a key added to the copy is not added to the source");
+        }
+    }
+
+    [Test]
     public void Constructor_RejectsNonPositiveCapacity([Values(0, -1, long.MinValue)] long capacity) =>
         Assert.That(() => NewBloom(capacity: capacity), Throws.TypeOf<ArgumentOutOfRangeException>());
 

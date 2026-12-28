@@ -10,6 +10,8 @@ internal interface IResponseHandler
     Task Task { get; }
 
     bool Handle(Discv5Message message);
+
+    void Fail(Exception exception);
 }
 
 internal abstract class ResponseHandler<TMessage> : IResponseHandler
@@ -20,4 +22,6 @@ internal abstract class ResponseHandler<TMessage> : IResponseHandler
     public bool Handle(Discv5Message message) => message is TMessage typedMessage && Handle(typedMessage);
 
     public abstract bool Handle(TMessage message);
+
+    public abstract void Fail(Exception exception);
 }

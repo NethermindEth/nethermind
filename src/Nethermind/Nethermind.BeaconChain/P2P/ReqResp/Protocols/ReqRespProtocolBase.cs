@@ -194,12 +194,22 @@ public abstract class ReqRespProtocolBase
         return null;
     }
 
+    /// <summary>Gets the invocation lifetime, which includes the session lifetime on libp2p sessions.</summary>
+    protected static CancellationToken InvocationCancellation(ISessionContext context) =>
+        context.UpgradeOptions?.CancellationToken is { CanBeCanceled: true } invocation ? invocation : context.Token;
+
+    // A channel can report an aborted read instead of cancellation when the deadline fires.
+    private protected static bool IsResponseTimeout(Exception error, CancellationTokenSource timeout, CancellationToken invocation) =>
+        error is IOException or OperationCanceledException && timeout.IsCancellationRequested && !invocation.IsCancellationRequested;
+
     /// <summary>Creates a timeout source; re-arm with <see cref="CancellationTokenSource.CancelAfter(TimeSpan)"/> per chunk.</summary>
-    /// <remarks>
-    /// Deliberately not linked to the channel's own cancellation: channel teardown must surface as
-    /// end of stream (see <see cref="ChannelStreamAdapter"/>), not as a cancelled operation.
-    /// </remarks>
-    protected static CancellationTokenSource StartTimeout(TimeSpan timeout) => new(timeout);
+    /// <remarks>The channel's own cancellation can also signal normal EOF. The invocation token covers caller and session cancellation separately.</remarks>
+    protected static CancellationTokenSource StartTimeout(TimeSpan timeout, CancellationToken invocation)
+    {
+        CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(invocation);
+        cts.CancelAfter(timeout);
+        return cts;
+    }
 
     /// <summary>A per-chunk timeout (re-armed like <see cref="StartTimeout"/>'s result) additionally bounded by an overall ceiling that is never re-armed.</summary>
     protected readonly struct BoundedTimeout(CancellationTokenSource cts, CancellationTokenSource overall, TimeSpan initial, TimeSpan ceiling, TimeSpan responseTimeout) : IDisposable
@@ -224,10 +234,10 @@ public abstract class ReqRespProtocolBase
 
     /// <summary>Starts a re-armable chunk timeout with an overall ceiling that is never re-armed.</summary>
     /// <remarks>The overall ceiling is implementation-defined: chunk bounds alone let drip-fed responses keep exchanges open indefinitely.</remarks>
-    protected BoundedTimeout StartBoundedTimeout(TimeSpan initial, TimeSpan overallCeiling)
+    protected BoundedTimeout StartBoundedTimeout(TimeSpan initial, TimeSpan overallCeiling, CancellationToken invocation)
     {
         CancellationTokenSource overall = new(overallCeiling);
-        CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(overall.Token);
+        CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(overall.Token, invocation);
         cts.CancelAfter(initial);
         return new BoundedTimeout(cts, overall, initial, overallCeiling, RespTimeout);
     }
@@ -236,14 +246,14 @@ public abstract class ReqRespProtocolBase
 
     /// <summary>Writes the request and half-closes the channel within <paramref name="bound"/>.</summary>
     /// <exception cref="ReqRespTimeoutException">The bound fired, named in the message.</exception>
-    protected static async Task WriteRequestAndEofAsync(IChannel channel, Stream output, ReadOnlyMemory<byte> ssz, TimeSpan bound)
+    protected static async Task WriteRequestAndEofAsync(IChannel channel, Stream output, ReadOnlyMemory<byte> ssz, TimeSpan bound, CancellationToken invocation)
     {
-        using CancellationTokenSource cts = StartTimeout(bound);
+        using CancellationTokenSource cts = StartTimeout(bound, invocation);
         try
         {
             await WriteRequestAndEofAsync(channel, output, ssz, cts.Token);
         }
-        catch (Exception e) when (e is not Eth2ReqRespException && cts.IsCancellationRequested)
+        catch (Exception e) when (e is not Eth2ReqRespException && cts.IsCancellationRequested && !invocation.IsCancellationRequested)
         {
             throw new ReqRespTimeoutException($"timed out after {Seconds(bound)} writing the request", e);
         }
@@ -258,8 +268,10 @@ public abstract class ReqRespProtocolBase
     /// <summary>Half-closes the write side, signalling the end of the request per the req/resp spec.</summary>
     protected static async Task WriteEofAsync(IChannel channel, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         if (await channel.WriteEofAsync(token) != IOResult.Ok)
         {
+            token.ThrowIfCancellationRequested();
             throw new IOException("Failed to half-close the request stream");
         }
     }
@@ -373,7 +385,7 @@ public abstract class ReqRespProtocolBase
     protected sealed class InboundRequest(ReqRespProtocolBase owner, ISessionContext context, string protocolId, IDisposable slot) : IAsyncDisposable
     {
         private readonly long _startedAt = Stopwatch.GetTimestamp();
-        private readonly CancellationTokenSource _watchEnd = new();
+        private readonly CancellationTokenSource _watchEnd = CancellationTokenSource.CreateLinkedTokenSource(InvocationCancellation(context));
         private Stream? _stream;
         private Task? _watching;
 
@@ -572,7 +584,8 @@ public abstract class SingleChunkProtocol<TRequest, TResponse> : ReqRespProtocol
         using RequestTiming.Exchange exchange = RequestTiming.Open(request);
         RequestTiming? timing = exchange.Timing;
         using ChannelStreamAdapter input = new(downChannel);
-        using CancellationTokenSource cts = StartTimeout(TtfbTimeout + RespTimeout);
+        CancellationToken invocation = InvocationCancellation(context);
+        using CancellationTokenSource cts = StartTimeout(TtfbTimeout + RespTimeout, invocation);
         bool classified = false;
         try
         {
@@ -592,12 +605,12 @@ public abstract class SingleChunkProtocol<TRequest, TResponse> : ReqRespProtocol
                 classified = read is null;
                 chunk = read ?? throw new Eth2ReqRespException("Peer closed without responding");
             }
-            catch (Exception e) when (e is not Eth2ReqRespException && cts.IsCancellationRequested)
+            catch (Exception e) when (e is not Eth2ReqRespException && cts.IsCancellationRequested && !invocation.IsCancellationRequested)
             {
                 RecordFailure(Id, ReqRespFailureReason.Timeout);
                 throw new ReqRespTimeoutException($"timed out after {Seconds(TtfbTimeout + RespTimeout)} waiting for the response", e);
             }
-            catch (IOException)
+            catch (IOException) when (!invocation.IsCancellationRequested)
             {
                 RecordFailure(Id, ReqRespFailureReason.Transport);
                 throw;
@@ -613,7 +626,7 @@ public abstract class SingleChunkProtocol<TRequest, TResponse> : ReqRespProtocol
             RecordFailure(Id, ReqRespFailureReason.PeerError);
             throw ErrorChunkToException(chunk);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (!invocation.IsCancellationRequested)
         {
             RecordFailure(Id, ReqRespFailureReason.Timeout);
             throw;
@@ -631,16 +644,17 @@ public abstract class SingleChunkProtocol<TRequest, TResponse> : ReqRespProtocol
 
     public async Task ListenAsync(IChannel downChannel, ISessionContext context)
     {
-        Stream stream = new ChannelStreamAdapter(downChannel);
+        using ChannelStreamAdapter stream = new(downChannel);
+        CancellationToken invocation = InvocationCancellation(context);
         await using InboundRequest? inboundSlot = TryEnterInbound(context, Id);
         if (inboundSlot is null)
         {
-            using CancellationTokenSource refusal = StartTimeout(TtfbTimeout);
+            using CancellationTokenSource refusal = StartTimeout(TtfbTimeout, invocation);
             await ReqRespFraming.WriteErrorChunkAsync(stream, ReqRespFraming.ResponseCode.RateLimited, "Too many concurrent requests", refusal.Token);
             return;
         }
 
-        using CancellationTokenSource cts = StartTimeout(RespTimeout);
+        using CancellationTokenSource cts = StartTimeout(RespTimeout, invocation);
         try
         {
             TRequest request;
@@ -665,7 +679,7 @@ public abstract class SingleChunkProtocol<TRequest, TResponse> : ReqRespProtocol
         }
         catch (OperationCanceledException)
         {
-            RecordFailure(Id, ReqRespFailureReason.Timeout);
+            if (!invocation.IsCancellationRequested) RecordFailure(Id, ReqRespFailureReason.Timeout);
         }
     }
 }

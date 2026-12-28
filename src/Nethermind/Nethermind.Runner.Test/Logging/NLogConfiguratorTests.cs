@@ -147,23 +147,21 @@ public class NLogConfiguratorTests
         Assert.That(value, Does.Match(@"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$"));
     }
 
-    [Test]
-    public void Ansi_escape_sequences_are_stripped_from_message([Values("ecs", "gcp", "logstash", "gelf")] string format)
+    [TestCase("ecs", "message")]
+    [TestCase("gcp", "message")]
+    [TestCase("logstash", "message")]
+    [TestCase("gelf", "short_message")]
+    [TestCase("gelf", "full_message")]
+    public void Ansi_escape_sequences_are_stripped_from_message(string format, string messageField)
     {
         MemoryTarget memory = SetUpAndConfigure(format);
 
-        // Two SGR sequences wrapping the visible text "colored".
-        LogManager.GetLogger("t").Info("\x1B[31mcolored\x1B[0m");
-
-        string messageField = format switch
-        {
-            "gelf" => "short_message",
-            _ => "message"
-        };
+        // Two SGR sequences wrapping the visible text "colored". The exception makes GELF write full_message.
+        LogManager.GetLogger("t").Info(new InvalidOperationException("failed"), "\x1B[31mcolored\x1B[0m");
 
         using JsonDocument doc = JsonDocument.Parse(memory.Logs[0]);
         string value = doc.RootElement.GetProperty(messageField).GetString()!;
-        Assert.That(value, Is.EqualTo("colored"));
+        Assert.That(value, Does.StartWith("colored").And.Not.Contain("\x1B"));
     }
 
     [Test]
@@ -313,6 +311,49 @@ public class NLogConfiguratorTests
         Assert.That(DescribeConfiguration(), Is.EqualTo(afterStartup));
     }
 
+    [TestCase("NETHERMIND started", "\x1B[95mNETHERMIND\x1B[97m started", TestName = "Case-insensitive rule")]
+    [TestCase("see https://docs.example.org now", "see \x1B[96mhttps://docs.example.org\x1B[97m now", TestName = "Whole-word rule leaves a word inside a match alone")]
+    public void Regex_word_highlighting_colors_the_console(string message, string expected)
+    {
+        StartUp(null, "plain", new SeqConfig { MinLevel = "Off" }, null);
+
+        string output = CaptureConsoleOutput(() => LogManager.GetLogger("t").Info(message));
+
+        Assert.That(output, Does.Contain(expected));
+    }
+
+    [Test]
+    public void Invalid_highlight_word_regex_is_logged_and_skipped()
+    {
+        Directory.CreateDirectory(_logDirectory);
+        string configPath = Path.Combine(_logDirectory, "NLog.config");
+        File.WriteAllText(configPath, """
+            <nlog xmlns="http://www.nlog-project.org/schemas/NLog.xsd" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+              <targets async="true">
+                <target xsi:type="ColoredConsole" name="console">
+                  <highlight-word regex="(" foregroundColor="Red" />
+                  <highlight-word regex="valid" foregroundColor="Green" />
+                </target>
+              </targets>
+              <rules>
+                <logger name="*" writeTo="console" />
+              </rules>
+            </nlog>
+            """);
+        LogManager.Configuration = new XmlLoggingConfiguration(configPath);
+        InterfaceLogger interfaceLogger = Substitute.For<InterfaceLogger>();
+        interfaceLogger.IsWarn.Returns(true);
+
+        _reloadSubscriptions.Add(NLogConfigurator.ConfigureWordHighlighting(configPath, new ILogger(interfaceLogger)));
+
+        ColoredConsoleTarget target = LogManager.Configuration!.AllTargets.OfType<ColoredConsoleTarget>().Single();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(target.WordHighlightingRules.Select(static rule => rule is RegexWordHighlightingRule), Is.EqualTo(new[] { false, true }));
+            interfaceLogger.Received().Warn(Arg.Is<string>(static text => text.Contains("'('")));
+        }
+    }
+
     [Test]
     public void Critical_logger_keeps_the_configured_log_file()
     {
@@ -333,6 +374,7 @@ public class NLogConfiguratorTests
         {
             SeqTarget seq => $"seq {seq.Name} url={seq.ServerUrl} key={seq.ApiKey}",
             FileTarget file => $"file {file.Name} {file.FileName}",
+            ColoredConsoleTarget colored => $"{nameof(ColoredConsoleTarget)} {colored.Name} {colored.Layout.GetType().Name} regex-rules={colored.WordHighlightingRules.Count(static rule => rule is RegexWordHighlightingRule)}",
             TargetWithLayout withLayout => $"{withLayout.GetType().Name} {withLayout.Name} {withLayout.Layout.GetType().Name}",
             _ => $"{target.GetType().Name} {target.Name}"
         });
@@ -351,13 +393,33 @@ public class NLogConfiguratorTests
     private void StartUp(string? logLevel, string format, ISeqConfig seqConfig, string? logRules, ILogger logger = default)
     {
         LogManager.Configuration = LoadShippedConfiguration();
+        _reloadSubscriptions.Add(NLogConfigurator.ConfigureWordHighlighting(ShippedConfigurationPath, logger));
         _reloadSubscriptions.Add(NLogConfigurator.ConfigureCommandLineOverrides(logLevel, format, logger));
         _reloadSubscriptions.Add(new NLogManager("nethermind.log", _logDirectory, logRules));
         _reloadSubscriptions.Add(NLogConfigurator.ConfigureSeq(seqConfig, logger));
     }
 
-    private static LoggingConfiguration LoadShippedConfiguration() =>
-        new XmlLoggingConfiguration(Path.Combine(AppContext.BaseDirectory, "NLog.config"));
+    private static string ShippedConfigurationPath => Path.Combine(AppContext.BaseDirectory, "NLog.config");
+
+    private static LoggingConfiguration LoadShippedConfiguration() => new XmlLoggingConfiguration(ShippedConfigurationPath);
+
+    private static string CaptureConsoleOutput(Action log)
+    {
+        TextWriter original = Console.Out;
+        using StringWriter output = new();
+        Console.SetOut(output);
+        try
+        {
+            log();
+            LogManager.Flush();
+        }
+        finally
+        {
+            Console.SetOut(original);
+        }
+
+        return output.ToString();
+    }
 
     private static MemoryTarget SetUpAndConfigure(string format)
     {

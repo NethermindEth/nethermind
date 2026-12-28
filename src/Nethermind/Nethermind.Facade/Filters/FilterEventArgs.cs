@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using Nethermind.Int256;
 
 namespace Nethermind.Facade.Filters
 {
-    public class FilterEventArgs(int filterId) : EventArgs
+    public class FilterEventArgs(UInt256 filterId) : EventArgs
     {
-        public int FilterId { get; } = filterId;
+        public UInt256 FilterId { get; } = filterId;
     }
 }

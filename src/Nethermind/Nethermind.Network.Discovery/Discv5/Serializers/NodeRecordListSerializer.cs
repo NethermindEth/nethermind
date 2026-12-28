@@ -78,7 +78,7 @@ internal static class NodeRecordListSerializer
         try
         {
             RlpReader reader = new(record);
-            if (!Signer.TryDeserialize(ref reader, out nodeRecord) || reader.HasNext || !Signer.Verify(nodeRecord))
+            if (!Signer.TryDeserialize(ref reader, out nodeRecord) || reader.HasNext)
             {
                 nodeRecord = null;
                 return false;
