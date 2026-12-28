@@ -287,14 +287,14 @@ public static partial class EvmInstructions
     internal static int CountLeadingZeroBitsOfLimbs(ref byte slot)
     {
         ref ulong limbs = ref As<byte, ulong>(ref slot);
-        // CLZ's usual operand fits limb 0, so one test for the limbs above it replaces three rungs.
-        ulong above = Add(ref limbs, 1) | Add(ref limbs, 2) | Add(ref limbs, 3);
-        if (above == 0) return limbs != 0 ? 192 + Bytes.LeadingZeroBits(limbs) : 256;
+        ulong upper = Add(ref limbs, 2) | Add(ref limbs, 3);
+        if (upper == 0)
+        {
+            ulong limb1 = Add(ref limbs, 1);
+            return limb1 != 0 ? 128 + Bytes.LeadingZeroBits(limb1) : 192 + Bytes.LeadingZeroBits(limbs);
+        }
 
-        ulong part = Add(ref limbs, 3);
-        if (part != 0) return Bytes.LeadingZeroBits(part);
-        part = Add(ref limbs, 2);
-        // One of the limbs above limb 0 is set, so limb 1 carries the count once 3 and 2 are clear.
-        return part != 0 ? 64 + Bytes.LeadingZeroBits(part) : 128 + Bytes.LeadingZeroBits(Add(ref limbs, 1));
+        ulong limb3 = Add(ref limbs, 3);
+        return limb3 == 0 ? 64 + Bytes.LeadingZeroBits(upper) : Bytes.LeadingZeroBits(limb3);
     }
 }
