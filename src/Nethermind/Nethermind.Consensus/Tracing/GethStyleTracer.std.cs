@@ -667,7 +667,7 @@ public partial class GethStyleTracer(
             Func<IWorldState, Hash256, IBlockTracer<GethLikeTxTrace>> forTransaction =
                 (state, txHash) => GethLikeBlockDeadlineTracer.Wrap(
                     effective => CreateOptionsTracer(block.Header, effective, state, specProvider, parallelLogIndex),
-                    options with { TxHash = txHash }, cancellationToken);
+                    options with { TxHash = txHash }, cancellationToken, enforceNativeExecutionDeadline: streamsNative);
             if (writer is null)
             {
                 if (parallelTracer.TryTrace(block, parent, forTransaction, afterTransactions: null, cancellationToken, out IReadOnlyList<GethLikeTxTrace>? parallel))
@@ -700,13 +700,14 @@ public partial class GethStyleTracer(
 
         long destroyRefund = (long)specProvider.GetSpec(block.Header).GasCosts.DestroyRefund;
         Func<Block, Transaction, BlockLogIndex>? logIndex = sharedLogIndex is null ? null : (_, _) => sharedLogIndex;
-        IBlockTracer<GethLikeTxTrace> tracer = writer is null
-            ? GethLikeBlockDeadlineTracer.Wrap(
-                effective => CreateOptionsTracer(block.Header, options with { DeadlineScope = effective.DeadlineScope }, scope.Component.WorldState, specProvider, logIndex),
-                options, cancellationToken)
-            : streamsNative
-                ? new GethLikeBlockNativeStreamingTracer(CreateNativeTracerFactory(options, scope.Component.WorldState, specProvider, logIndex), writer, pipeWriter, cancellationToken, includeErrorResult)
-                : new GethLikeBlockEnvelopeStreamingTracer(options, writer, pipeWriter, cancellationToken, destroyRefund);
+        IBlockTracer<GethLikeTxTrace> tracer = GethLikeBlockDeadlineTracer.Wrap(
+            effective => writer is null
+                ? CreateOptionsTracer(block.Header, effective, scope.Component.WorldState, specProvider, logIndex)
+                : streamsNative
+                    ? new GethLikeBlockNativeStreamingTracer(CreateNativeTracerFactory(effective, scope.Component.WorldState, specProvider, logIndex), writer, pipeWriter, cancellationToken, includeErrorResult, effective.DeadlineScope)
+                    : new GethLikeBlockEnvelopeStreamingTracer(effective, writer, pipeWriter, cancellationToken, destroyRefund),
+            options, cancellationToken,
+            enforceNativeExecutionDeadline: writer is not null, completeBeforeEmission: streamsNative);
 
         try
         {
