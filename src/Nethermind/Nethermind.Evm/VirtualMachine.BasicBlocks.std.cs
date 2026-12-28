@@ -68,6 +68,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         ? (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecutePrepaidJump<OnFlag>
         : (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecutePrepaidJump<OffFlag>;
 
+    internal static nint SelectorLoadHandler(bool push0) => push0
+        ? (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecuteSelectorLoad<OnFlag>
+        : (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecuteSelectorLoad<OffFlag>;
+
     internal static nint SelectorHandler(bool multiple) => multiple
         ? (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecuteSelectors<OnFlag>
         : (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecuteSelectors<OffFlag>;
@@ -132,6 +136,29 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static EvmExceptionType FinishPlain(ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint cursor) =>
             TailDispatch(ref stack, gas, ref state, pc, state.OpCodeCount, (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)]);
+
+        /// <summary>Pushes the first four bytes of CALLDATALOAD(0), right-padded with zeros for short input.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType ExecuteSelectorLoad<TPush0>(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint cursor)
+            where TPush0 : struct, IFlag
+        {
+            ref byte input = ref Unsafe.AsRef(in stack.InputData);
+            nint length = stack.InputDataLength;
+            uint selector;
+            if (length >= sizeof(uint))
+                selector = BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<uint>(ref input));
+            else if (length >= 2)
+            {
+                selector = (uint)EvmStack.ReadPush2(ref input) << 16;
+                if (length == 3) selector |= (uint)Unsafe.Add(ref input, 2) << 8;
+            }
+            else
+                selector = length == 0 ? 0u : (uint)input << 24;
+
+            _ = stack.PushUInt32<OffFlag, OffFlag>(selector);
+            return TailDispatch(ref stack, gas, ref state, pc + (TPush0.IsActive ? 5 : 6), cursor + sizeof(nint), *(nint*)cursor);
+        }
 
         /// <summary>Tests consecutive DUP1 PUSH4 EQ PUSH2 JUMPI arms without materializing their temporaries.</summary>
         [MethodImpl(MethodImplOptions.NoInlining)]

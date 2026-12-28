@@ -420,6 +420,25 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
         Assert.That(RunCancelled(code, 3), Is.EqualTo(interpreted));
     }
 
+    [Test]
+    public void Basic_blocks_load_a_right_padded_selector_before_a_chain([Values] bool push0, [Range(0, 5)] int length)
+    {
+        string load = push0 ? "5f3560e01c" : "60003560e01c";
+        int target = load.Length / 2 + 2 * FixedRun.SelectorBytes;
+        string chain = $"8063800000001461{target:x4}57806380ff421a1461{target:x4}57";
+        byte[] code = Bytes.FromHexString(load + chain + "5b5f5260205ff3");
+        byte[] input = Bytes.FromHexString("80ff421abb")[..length];
+        ulong gas = push0 ? 69UL : 70UL;
+        Outcome interpreted = Run(code, gas: gas, input: input, bare: true);
+        _runner.Inner = new BasicBlockRunner(0);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(interpreted.Exception, Is.EqualTo(EvmExceptionType.None));
+            Assert.That(Run(code, gas: gas, input: input), Is.EqualTo(interpreted));
+        }
+    }
+
     [TestCase(0, false)]
     [TestCase(203, false)]
     [TestCase(204, false)]
