@@ -524,26 +524,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         // A failed check leaves through a tail call. Reporting it here would put a call into the
                         // handler, and RyuJIT then saves callee-saved registers on every path, including the one
                         // every checked opcode takes.
-                        nint failure = (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&FailCheckedOpcode<TOpcode>;
-                        IL.EnsureLocal(in failure);
-
-                        IL.Emit.Ldarg(nameof(stack));
-                        IL.Emit.Ldarg(nameof(gas));
-                        IL.Emit.Ldarg(nameof(state));
-                        IL.Emit.Ldarg(nameof(pc));
-                        IL.Emit.Ldarg(nameof(opCodeCount));
-                        IL.Push(failure);
-                        IL.Emit.Tail();
-                        IL.Emit.Calli(new StandAloneMethodSig(
-                            CallingConventions.Standard,
-                            TypeRef.Type<EvmExceptionType>(),
-                            TypeRef.Type<EvmStack>().MakeByRefType(),
-                            TypeRef.Type<ulong>(),
-                            TypeRef.Type<DispatchState>().MakeByRefType(),
-                            TypeRef.Type<nint>(),
-                            TypeRef.Type<nint>()));
-                        IL.Emit.Ret();
-                        throw IL.Unreachable();
+                        return FailCheckedOpcode<TOpcode>(ref stack, gas, ref state, pc, opCodeCount);
                     }
 
                 ChecksPassed:
@@ -890,9 +871,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             return TailDispatch(ref stack, gas - TOpMath.GasCost, ref state, pc + 1, opCodeCount + 1, (nint)state.OpcodeHandlers[next]);
 
         Plain:
-            delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType> plain =
-                &ExecuteOpcode<Math2Opcode<TOpMath, OffFlag>, OffFlag, OffFlag, OnFlag>;
-            return TailDispatch(ref stack, gas, ref state, pc, opCodeCount, (nint)plain);
+            return ExecuteOpcode<Math2Opcode<TOpMath, OffFlag>, OffFlag, OffFlag, OnFlag>(
+                ref stack, gas, ref state, pc, opCodeCount);
         }
 
         /// <summary>Executes an untraced JUMP, JUMPI or PUSH2, including a jump immediately after the push.</summary>
@@ -980,12 +960,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)]);
 
         Plain:
-            delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType> plain = TPush2.IsActive
-                ? &ExecuteOpcode<Push2Opcode<OffFlag, OffFlag>, OffFlag, TCancelable, OnFlag>
-                : TConditional.IsActive
-                    ? &ExecuteJumpIfOpcode<OffFlag, TCancelable>
-                    : &ExecuteOpcode<JumpOpcode<OffFlag>, OffFlag, TCancelable, OnFlag>;
-            return TailDispatch(ref stack, gas, ref state, pc, opCodeCount, (nint)plain);
+            if (TPush2.IsActive)
+                return ExecuteOpcode<Push2Opcode<OffFlag, OffFlag>, OffFlag, TCancelable, OnFlag>(
+                    ref stack, gas, ref state, pc, opCodeCount);
+            if (TConditional.IsActive)
+                return ExecuteJumpIfOpcode<OffFlag, TCancelable>(ref stack, gas, ref state, pc, opCodeCount);
+            return ExecuteOpcode<JumpOpcode<OffFlag>, OffFlag, TCancelable, OnFlag>(ref stack, gas, ref state, pc, opCodeCount);
         }
     }
 }
