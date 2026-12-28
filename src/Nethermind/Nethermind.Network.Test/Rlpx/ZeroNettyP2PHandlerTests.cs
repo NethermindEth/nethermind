@@ -589,7 +589,7 @@ public class ZeroNettyP2PHandlerTests
         ZeroNettyP2PHandler handler = new(session, LimboLogs.Instance);
         handler.EnableSnappy();
         byte[] payload = [1, 2, 3, 4, 5];
-        NettyBufferPacket received = null;
+        NettyBufferPacket? received = null;
         session.When(s => s.ReceiveMessage(Arg.Any<NettyBufferPacket>())).Do(call =>
         {
             received = call.Arg<NettyBufferPacket>();
@@ -611,7 +611,7 @@ public class ZeroNettyP2PHandlerTests
                 Assert.That(input.ReferenceCount, Is.Zero);
                 Assert.That(received, Is.Not.Null);
             }
-            Assert.That(received.ReferenceCount, Is.EqualTo(retain ? 1 : 0));
+            Assert.That(received!.ReferenceCount, Is.EqualTo(retain ? 1 : 0));
             if (retain) AssertPacket(received, payload, 7);
         }
         finally
@@ -704,9 +704,9 @@ public class ZeroNettyP2PHandlerTests
         session.InboundReceipts.Returns(PacketReceiptTracker.Closed);
         ZeroNettyP2PHandler handler = new(session, LimboLogs.Instance);
         handler.EnableSnappy();
-        NettyBufferPacket retained = null;
-        NettyBufferMemoryOwner owner = null;
-        IByteBuffer retainedBuffer = null;
+        NettyBufferPacket? retained = null;
+        NettyBufferMemoryOwner? owner = null;
+        IByteBuffer? retainedBuffer = null;
         session.When(s => s.ReceiveMessage(Arg.Any<NettyBufferPacket>())).Do(call =>
         {
             NettyBufferPacket packet = call.Arg<NettyBufferPacket>();
@@ -738,9 +738,9 @@ public class ZeroNettyP2PHandlerTests
             {
                 Assert.That(owner.Memory, Is.SequenceEqualTo(new byte[] { 1, 2, 3 }));
                 owner.Dispose();
-                Assert.That(retainedBuffer.ReferenceCount, Is.Zero);
+                Assert.That(retainedBuffer!.ReferenceCount, Is.Zero);
             }
-            else AssertPacket(retained, [1, 2, 3], 7);
+            else AssertPacket(retained!, [1, 2, 3], 7);
         }
         finally
         {
@@ -772,8 +772,8 @@ public class ZeroNettyP2PHandlerTests
         using DisposableByteBuffer encoded = detector.Allocator.Buffer(256).AsDisposable();
         serializer.Serialize(encoded, message);
         byte[] payload = encoded.ReadAllBytesAsArray();
-        Transaction decoded = null;
-        IByteBuffer firstBuffer = null;
+        Transaction? decoded = null;
+        IByteBuffer? firstBuffer = null;
         session.When(s => s.ReceiveMessage(Arg.Any<NettyBufferPacket>())).Do(call =>
         {
             NettyBufferPacket packet = call.Arg<NettyBufferPacket>();
@@ -796,7 +796,7 @@ public class ZeroNettyP2PHandlerTests
             handler.ChannelRead(context, CreateCompressedPacket(detector.Allocator, payload, 8));
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(decoded.Data, Is.SequenceEqualTo(new byte[] { 1, 2, 3, 4 }));
+                Assert.That(decoded!.Data, Is.SequenceEqualTo(new byte[] { 1, 2, 3, 4 }));
                 // Read Hash only after reuse so its delayed preimage must survive the overwrite.
                 Assert.That(decoded.Hash, Is.EqualTo(expectedHash));
             }
@@ -819,8 +819,8 @@ public class ZeroNettyP2PHandlerTests
         session.InboundReceipts.Returns(PacketReceiptTracker.Closed);
         ZeroNettyP2PHandler handler = new(session, LimboLogs.Instance);
         handler.EnableSnappy();
-        IByteBuffer first = null;
-        NettyBufferPacket firstPacket = null;
+        IByteBuffer? first = null;
+        NettyBufferPacket? firstPacket = null;
         byte[] payload = new byte[length];
         new Random(42).NextBytes(payload);
         DateTimeOffset firstReceipt = DateTimeOffset.UnixEpoch.AddSeconds(10);
@@ -864,7 +864,7 @@ public class ZeroNettyP2PHandlerTests
             firstInput.ReceiptSequence = 42;
             firstInput.ReceivedAt = firstReceipt;
             handler.ChannelRead(context, firstInput);
-            if (length > 65536) Assert.That(first.ReferenceCount, Is.Zero);
+            if (length > 65536) Assert.That(first!.ReferenceCount, Is.Zero);
             NettyBufferPacket malformed = new(Unpooled.WrappedBuffer(new byte[] { 1 }));
             Assert.That(() => handler.ChannelRead(context, malformed), Throws.InstanceOf<CorruptedFrameException>());
             Assert.That(malformed.ReferenceCount, Is.Zero);
@@ -920,7 +920,7 @@ public class ZeroNettyP2PHandlerTests
         session.InboundReceipts.Returns(PacketReceiptTracker.Closed);
         ZeroNettyP2PHandler handler = new(session, LimboLogs.Instance);
         handler.EnableSnappy();
-        IByteBuffer output = null;
+        IByteBuffer? output = null;
         void Cleanup()
         {
             if (inactive) handler.ChannelInactive(context);
@@ -937,7 +937,7 @@ public class ZeroNettyP2PHandlerTests
         {
             handler.ChannelRead(context, CreateCompressedPacket(detector.Allocator, [1, 2, 3], 7));
             Cleanup();
-            Assert.That(output.ReferenceCount, Is.Zero);
+            Assert.That(output!.ReferenceCount, Is.Zero);
         }
         finally
         {

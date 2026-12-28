@@ -149,7 +149,7 @@ public class NethermindLoggerFactoryTests
         Error,
     }
 
-    private sealed record LogEntry(CapturedLevel Level, string Message, Exception Exception = null);
+    private sealed record LogEntry(CapturedLevel Level, string Message, Exception? Exception = null);
 
     private sealed class CapturingLogger(bool enabled) : InterfaceLogger
     {
@@ -165,6 +165,6 @@ public class NethermindLoggerFactoryTests
         public void Warn(string text) => Entries.Add(new(CapturedLevel.Warning, text));
         public void Debug(string text) => Entries.Add(new(CapturedLevel.Debug, text));
         public void Trace(string text) => Entries.Add(new(CapturedLevel.Trace, text));
-        public void Error(string text, Exception exception = null) => Entries.Add(new(CapturedLevel.Error, text, exception));
+        public void Error(string text, Exception? exception = null) => Entries.Add(new(CapturedLevel.Error, text, exception));
     }
 }

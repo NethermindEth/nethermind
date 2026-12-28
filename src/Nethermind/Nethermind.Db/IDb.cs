@@ -37,6 +37,11 @@ namespace Nethermind.Db
         void Clear() { }
         void Compact() { }
 
+        /// <summary>Compacts the keys in <c>[firstKeyInclusive, lastKeyExclusive)</c> down to the lowest level that holds
+        /// any of them, so overwritten and removed values there stop taking disk space. Blocks until done; abort via
+        /// <see cref="InterruptCompactions"/> on shutdown. The default does nothing. A decorator must forward both.</summary>
+        void CompactRange(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive) { }
+
         /// <summary>Compacts only when the store's files carry at least <paramref name="deadRatio"/> tombstones per
         /// surviving put - the shape mass deletion leaves behind - so a caller can offer the space back without
         /// forcing a rewrite of healthy data. Blocks until done. Returns whether it compacted; the default

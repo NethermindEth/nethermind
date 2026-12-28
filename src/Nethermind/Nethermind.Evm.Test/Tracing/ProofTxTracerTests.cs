@@ -160,7 +160,7 @@ public class ProofTxTracerTests(bool treatSystemAccountDifferently) : VirtualMac
             .Done;
 
         (ProofTxTracer trace, _, _) = ExecuteAndTraceProofCall(SenderRecipientAndMiner.Default, code);
-        Assert.That(trace.Output.Length, Is.EqualTo(3));
+        Assert.That(trace.Output!.Length, Is.EqualTo(3));
     }
 
     [Test]
@@ -301,7 +301,7 @@ public class ProofTxTracerTests(bool treatSystemAccountDifferently) : VirtualMac
         using (Assert.EnterMultipleScope())
         {
             Assert.That(tracer.Accounts.Count, Is.EqualTo(4));
-            Assert.That(tracer.Output.Length, Is.EqualTo(0));
+            Assert.That(tracer.Output!.Length, Is.EqualTo(0));
             Assert.That(tracer.BlockHashes.Count, Is.EqualTo(1));
             Assert.That(tracer.Storages.Count, Is.EqualTo(1));
         }

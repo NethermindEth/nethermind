@@ -131,7 +131,12 @@ public class WorldStateDbDeciderModuleTests
             // The block tree's long-standing best-persisted-state key: 16 zero bytes.
             container.ResolveKeyed<IDb>(DbNames.BlockInfos).Set(new byte[16], Rlp.Encode(936UL));
 
-        Assert.That(container.Resolve<IStateBoundary>().BestPersistedState, Is.EqualTo(expected));
+        IStateBoundary boundary = container.Resolve<IStateBoundary>();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(boundary.BestPersistedState, Is.EqualTo(expected));
+            Assert.That(boundary.BestPersistedStateRoot, Is.EqualTo(flags.HasFlag(Flags.FlatHasData) ? FlatStateRoot : (ValueHash256?)null));
+        }
         // IStateBoundary is injected into BlockTree's constructor; resolving the tree proves the
         // graph stays cycle-free (the full IWorldStateManager graph would resolve the tree back).
         Assert.DoesNotThrow(() => container.Resolve<IBlockTree>());
@@ -170,11 +175,14 @@ public class WorldStateDbDeciderModuleTests
     }
 
     // Format: 8-byte big-endian block number + 32-byte state root (matches BasePersistence encoding).
+    private static readonly ValueHash256 FlatStateRoot = TestItem.KeccakA.ValueHash256;
+
     private static void WriteFlatCurrentState(IContainer container, ulong blockNumber)
     {
         IDb metadataDb = container.Resolve<IColumnsDb<FlatDbColumns>>().GetColumnDb(FlatDbColumns.Metadata);
         byte[] value = new byte[8 + 32];
         BinaryPrimitives.WriteUInt64BigEndian(value, blockNumber);
+        FlatStateRoot.Bytes.CopyTo(value.AsSpan(8));
         metadataDb.Set(Keccak.Compute("CurrentState").BytesToArray(), value);
     }
 }

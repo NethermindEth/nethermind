@@ -197,8 +197,8 @@ public class DbTrackerTests
 #pragma warning restore NUnit2045
 
         // Trigger and commit a full pruning cycle; pruningDb._currentDb now points to the second inner DB.
-        Assert.That(pruningDb.TryStartPruning(out IPruningContext context), Is.True);
-        context.Commit();
+        Assert.That(pruningDb.TryStartPruning(out IPruningContext? context), Is.True);
+        context!.Commit();
         context.Dispose();
 
         updateAction!();

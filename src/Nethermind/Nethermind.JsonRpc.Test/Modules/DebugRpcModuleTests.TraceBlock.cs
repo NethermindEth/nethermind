@@ -1386,7 +1386,7 @@ public partial class DebugRpcModuleTests
                 Assert.That(json["error"], Is.Null, response);
                 Assert.That(entries, Has.Count.EqualTo(block.Transactions.Length));
                 Assert.That(clock.Calls, Is.EqualTo(block.Transactions.Length));
-                Assert.That(clock.Timers, Has.Count.EqualTo(block.Transactions.Length), "each setup attempt uses one budget, not an additional replay timer");
+                Assert.That(clock.Timers, Has.Count.EqualTo(failure == "setup" ? block.Transactions.Length : 0), "a setup attempt uses one budget; a script that does not compile starts none");
                 Assert.That(clock.Timers.TrueForAll(timer => timer.Disposed), Is.True);
             }
             string expectedError = failure == "setup" ? "Error: ordinary setup failure" : "SyntaxError: Unexpected token ')'";

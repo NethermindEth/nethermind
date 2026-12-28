@@ -35,7 +35,7 @@ namespace Nethermind.Store.Test
             stateTree.Set(TestItem.AddressA, account);
             stateTree.Commit();
 
-            Account accountRestored = stateTree.Get(TestItem.AddressA);
+            Account accountRestored = stateTree.Get(TestItem.AddressA)!;
             Assert.That(accountRestored.Balance, Is.EqualTo((UInt256)2));
         }
 
@@ -57,7 +57,7 @@ namespace Nethermind.Store.Test
                 stateTree.Commit();
             }
 
-            Account accountRestored = stateTree.Get(TestItem.AddressA);
+            Account accountRestored = stateTree.Get(TestItem.AddressA)!;
             Assert.That(accountRestored.Balance, Is.EqualTo((UInt256)2));
         }
 
@@ -77,7 +77,7 @@ namespace Nethermind.Store.Test
                 stateTree.Commit();
 
                 Hash256 rootHash = stateTree.RootHash;
-                stateTree.RootHash = null;
+                stateTree.RootHash = null!;
 
                 stateTree.RootHash = rootHash;
                 stateTree.Get(TestItem.AddressA);
@@ -149,7 +149,7 @@ namespace Nethermind.Store.Test
             visitor.Received(1).VisitTree(Arg.Any<EmptyContext>(), Keccak.EmptyTreeHash);
         }
 
-        private ITrieStore CreateTrieStore(IDb db = null)
+        private ITrieStore CreateTrieStore(IDb? db = null)
         {
             db ??= new MemDb();
             return useFullTrieStore

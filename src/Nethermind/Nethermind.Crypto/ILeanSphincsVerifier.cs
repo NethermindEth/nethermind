@@ -10,7 +10,7 @@ namespace Nethermind.Crypto;
 /// and an aggregated one get the same verdict.</remarks>
 public interface ILeanSphincsVerifier
 {
-    /// <summary>Whether <paramref name="signature"/> is a valid signature of the 36-byte <paramref name="message"/> under
-    /// the 36-byte <paramref name="publicKey"/>, its 18-byte <c>P</c> followed by its 18-byte root.</summary>
+    /// <summary>Whether <paramref name="signature"/> is a valid signature of the 40-byte <paramref name="message"/> under
+    /// the 40-byte <paramref name="publicKey"/>, its 20-byte <c>PK.seed</c> followed by its 20-byte <c>PK.root</c>.</summary>
     bool Verify(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature);
 }

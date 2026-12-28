@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.BeaconChain.P2P.SyncCommittee;
 using System.Net;
 using System.Runtime.CompilerServices;
 using Nethermind.BeaconChain.Attestations;
@@ -31,8 +32,15 @@ namespace Nethermind.BeaconChain.Test;
 /// <summary>Builds beacon services with only the dependencies a test cares about; the rest get fresh, inert instances.</summary>
 internal static class BeaconTestServices
 {
+    /// <summary>Mainnet without its Gloas fork, for tests of the Fulu-era chain that must never cross into Gloas.</summary>
+    public static BeaconChainSpec MainnetWithoutGloas { get; } = BeaconChainSpec.Mainnet with
+    {
+        Forks = [.. BeaconChainSpec.Mainnet.Forks.Where(static fork => fork.Epoch < BeaconChainSpec.Mainnet.GloasForkEpoch)],
+        GloasForkEpoch = Presets.FarFutureEpoch,
+    };
+
     /// <summary>A schedule in which every slot is Fulu, the shape tests store blocks and columns in unless they pass a spec.</summary>
-    public static BeaconChainSpec FuluSpec { get; } = BeaconChainSpec.Mainnet with { FuluForkEpoch = 0, GloasForkEpoch = Presets.FarFutureEpoch };
+    public static BeaconChainSpec FuluSpec { get; } = MainnetWithoutGloas with { FuluForkEpoch = 0 };
 
     /// <summary>A clock stopped at genesis: every stored block is within the block serve window.</summary>
     public static SlotClock GenesisClock(BeaconChainSpec spec) =>
@@ -101,7 +109,7 @@ internal static class BeaconTestServices
         Lazy<IGossipConsumer> lazyConsumer = new(consumer);
         BeaconBlockGossipHandler blocks = new(spec, store, headers, seen, rules, lazyConsumer);
         AggregateGossipHandler aggregates = new(spec, clock, headers, seen, rules, lazyConsumer);
-        AttesterSlashingGossipHandler slashings = new(seen, lazyConsumer);
+        AttesterSlashingGossipHandler slashings = new(spec, clock, seen, lazyConsumer);
         GossipRouter router = new(spec, logManager, blocks, blocks, aggregates, aggregates, slashings, slashings,
             new ExecutionPayloadEnvelopeGossipHandler(spec, clock, logManager, store, failedBlocks, seen, rules, lazyConsumer),
             new PayloadAttestationGossipHandler(spec, clock, seen, rules, lazyConsumer),
@@ -136,6 +144,7 @@ internal static class BeaconTestServices
         discovery ??= new BeaconDiscovery(config, spec, store, new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), Timestamper.Default, logManager);
         columnPool ??= CreateDataColumnSidecarPool();
         headSnapshots ??= new HeadSnapshotHolder();
+        LocalMetadataSource metadata = new();
         return new(config, spec, store, importerFactory, engine, peerManager, rangeSync, slotClock, gossipRouter, gossipRouter.Seen(), statusHolder, logManager,
             p2p ?? Substitute.For<IBeaconP2P>(),
             discovery,
@@ -145,7 +154,8 @@ internal static class BeaconTestServices
             headSnapshots,
             columnBackfill ?? new ColumnBackfill(store, columnPool, rangeSync, peerManager, slotClock, spec, statusHolder, new DiscoveryNodeCustodySource(discovery), logManager),
             new ForkChoiceSnapshotHolder(),
-            new AttestationSubnets(spec, gossipRouter, new LocalMetadataSource(), discovery, headSnapshots, new CommitteeCacheLru(), logManager));
+            new AttestationSubnets(spec, gossipRouter, metadata, discovery, headSnapshots, new CommitteeCacheLru(), logManager),
+            new SyncCommitteeSubnets(gossipRouter, new SyncCommitteeValidator(spec, slotClock, headSnapshots, new SyncCommitteePool(slotClock)), metadata, discovery, logManager));
     }
 }
 

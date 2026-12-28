@@ -22,7 +22,7 @@ namespace Nethermind.Db.Test
             IDb memDb = new MemDb();
             byte[] bytes = new byte[] { 1, 2, 3 };
             memDb.Set(TestItem.KeccakA, bytes);
-            byte[] retrievedBytes = memDb.Get(TestItem.KeccakA);
+            byte[] retrievedBytes = memDb.Get(TestItem.KeccakA)!;
             Assert.That(retrievedBytes, Is.EqualTo(bytes));
         }
 
@@ -63,7 +63,7 @@ namespace Nethermind.Db.Test
                 memDb.Set(TestItem.KeccakA, _sampleValue);
             }
 
-            byte[] retrieved = memDb.Get(TestItem.KeccakA);
+            byte[] retrieved = memDb.Get(TestItem.KeccakA)!;
             Assert.That(retrieved, Is.EqualTo(_sampleValue));
         }
 

@@ -127,7 +127,7 @@ public class TxPermissionFilterTest
         Transaction allowed = CreateV2Transaction(new Test { SenderKey = sender, ToKey = GetPrivateKey(7) }, ITransactionPermissionContract.TxPermissions.Basic).TestObject;
 
         bool first = chain.PermissionBasedTxFilter.IsAllowed(denied, context);
-        bool cached = chain.TxPermissionFilterCache.Permissions.Contains((parent.Hash, denied.SenderAddress, denied.To));
+        bool cached = chain.TxPermissionFilterCache.Permissions.Contains((parent.Hash!, denied.SenderAddress!, denied.To));
         bool second = chain.PermissionBasedTxFilter.IsAllowed(allowed, context);
 
         using (Assert.EnterMultipleScope())
@@ -260,9 +260,9 @@ public class TxPermissionFilterTest
     {
         using TestTxPermissionsBlockchain chain = await chainFactory();
         Block? head = chain.BlockTree.Head;
-        AcceptTxResult isAllowed = chain.PermissionBasedTxFilter.IsAllowed(tx, new TxFilterContext(head.Header, chain.SpecProvider.GetSpec(head.Header)));
+        AcceptTxResult isAllowed = chain.PermissionBasedTxFilter.IsAllowed(tx, new TxFilterContext(head!.Header, chain.SpecProvider.GetSpec(head.Header)));
         Assert.That(chain.TransactionPermissionContractVersions.Get(head.Header.Hash), Is.EqualTo(version));
-        return (isAllowed, chain.TxPermissionFilterCache.Permissions.Contains((head.Hash, tx.SenderAddress, tx.To)));
+        return (isAllowed, chain.TxPermissionFilterCache.Permissions.Contains((head.Hash!, tx.SenderAddress!, tx.To)));
     }
 
     private static IEnumerable<TestCaseData> GetTestCases(IEnumerable<Test> tests, string testsName, Func<Test, ITransactionPermissionContract.TxPermissions, TransactionBuilder<Transaction>> transactionBuilder)
@@ -354,9 +354,9 @@ public class TxPermissionFilterTest
 
     public class Test
     {
-        private Address _to;
-        public PrivateKey SenderKey { get; set; }
-        public PrivateKey ToKey { get; set; }
+        private Address _to = null!;
+        public PrivateKey SenderKey { get; set; } = null!;
+        public PrivateKey? ToKey { get; set; }
         public UInt256 Value { get; set; } = 1;
         public byte[] Data { get; set; } = Bytes.Zero32;
         public UInt256 GasPrice { get; set; } = 0;

@@ -7,6 +7,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Logging;
 using Nethermind.Network.P2P;
 using Nethermind.Network.Rlpx;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Synchronization.Peers;
 using Nethermind.TxPool;
 using Nethermind.Xdc.Types;
@@ -70,6 +71,8 @@ internal sealed class XdcConsensusMessageHandler(
             case XdcMessageCode.VoteMsg:
                 {
                     using VoteMsg voteMsg = context.Decode<VoteMsg>(message);
+                    if (voteMsg.Vote?.ProposedBlockInfo is null)
+                        throw new RlpReaderException("Vote is missing or has no block info.");
                     context.Report(voteMsg, size);
                     _ = votesManager.OnReceiveVote(voteMsg.Vote);
                     return true;
@@ -77,6 +80,8 @@ internal sealed class XdcConsensusMessageHandler(
             case XdcMessageCode.TimeoutMsg:
                 {
                     using TimeoutMsg timeoutMsg = context.Decode<TimeoutMsg>(message);
+                    if (timeoutMsg.Timeout is null)
+                        throw new RlpReaderException("Timeout is missing.");
                     context.Report(timeoutMsg, size);
                     _ = timeoutCertificateManager.OnReceiveTimeout(timeoutMsg.Timeout);
                     return true;

@@ -44,7 +44,7 @@ public partial class StorageProviderTests
 
         Hash256 hash = zeroHash ? Keccak.Zero : TestItem.KeccakA;
         BlockHeader child = Build.A.BlockHeader.WithNumber(1).WithParentHash(hash).TestObject;
-        WorldState.PreExecutionChanges changes;
+        WorldState.PreExecutionChanges? changes;
         using (state.BeginScope(parent))
         {
             new BlockhashStore(state).ApplyBlockhashStateChanges(child, spec);
@@ -55,7 +55,7 @@ public partial class StorageProviderTests
 
         using (state.BeginScope(parent))
         {
-            changes.Apply(state);
+            changes!.Apply(state);
             state.Commit(spec, commitRoots: false);
             state.TakeSnapshot(newTransactionStart: true);
             state.Get(cell, out _);
@@ -89,8 +89,8 @@ public partial class StorageProviderTests
             parent = Build.A.BlockHeader.WithStateRoot(state.StateRoot).TestObject;
         }
 
-        WorldState.PreExecutionChanges preExecution = null;
-        WorldState.TransactionChanges prefix;
+        WorldState.PreExecutionChanges? preExecution = null;
+        WorldState.TransactionChanges? prefix;
         using (state.BeginScope(parent))
         {
             if (systemWrite)
@@ -113,11 +113,11 @@ public partial class StorageProviderTests
             LocalMetrics metrics = (LocalMetrics)GetPrivateField(state, "_localMetrics");
             if (systemWrite)
             {
-                preExecution.Apply(state);
+                preExecution!.Apply(state);
                 Assert.That(metrics.StorageTreeReads, Is.Zero);
                 state.Commit(Frontier.Instance, commitRoots: false);
             }
-            prefix.Apply(state);
+            prefix!.Apply(state);
             state.GetOriginal(cell, out UInt256 firstOriginal);
             state.TakeSnapshot(newTransactionStart: true);
             state.Set(cell, 17);
@@ -138,7 +138,7 @@ public partial class StorageProviderTests
         WorldState provider = BuildStorageProvider(ctx);
         provider.Get(new StorageCell(ctx.Address1, UInt256.Zero), out _);
         provider.Commit(Frontier.Instance);
-        object buffer = null;
+        object? buffer = null;
         for (int round = 0; round < 3; round++)
         {
             for (int i = 1; i <= slotCount; i++)

@@ -156,7 +156,7 @@ public class OpcodeWeaverTests
 
         weaver.Execute();
 
-        Assert.That(dispatch.Methods, Has.Some.Matches<MethodDefinition>(method => method.Name == "OpBadInstruction"));
+        Assert.That(dispatch.Methods, Has.Some.Matches<MethodDefinition>(method => method!.Name == "OpBadInstruction"));
     }
 
     /// <remarks>A build may install its own dispatch handlers over named ones, but only exact code, never a template.</remarks>
@@ -235,8 +235,8 @@ public class OpcodeWeaverTests
             weaver.Execute();
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(vm.Methods, Has.None.Matches<MethodDefinition>(m => m.Name == "RawOpcodeHandler"));
-                Assert.That(dispatch.Methods, Has.Some.Matches<MethodDefinition>(m => m.Name == "OpMLoad"));
+                Assert.That(vm.Methods, Has.None.Matches<MethodDefinition>(m => m!.Name == "RawOpcodeHandler"));
+                Assert.That(dispatch.Methods, Has.Some.Matches<MethodDefinition>(m => m!.Name == "OpMLoad"));
             }
         }
         else
