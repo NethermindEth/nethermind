@@ -90,14 +90,14 @@ public class PersistenceManager(
 
     public StateId GetCurrentPersistedStateId()
     {
-        StateId current = CurrentPersistedStateId;
-        if (current == StateId.PreGenesis)
-        {
-            using IPersistence.IPersistenceReader reader = persistence.CreateReader();
-            current = reader.CurrentState;
-            CurrentPersistedStateId = current;
-        }
-        return current;
+        StrongBox<StateId> cached = Volatile.Read(ref _currentPersistedState);
+        if (cached.Value != StateId.PreGenesis) return cached.Value;
+
+        using IPersistence.IPersistenceReader reader = persistence.CreateReader();
+        StrongBox<StateId> loaded = new(reader.CurrentState);
+        // Only fills an empty value: a persist that finished during the read has already set a newer state.
+        StrongBox<StateId> found = Interlocked.CompareExchange(ref _currentPersistedState, loaded, cached);
+        return ReferenceEquals(found, cached) ? loaded.Value : found.Value;
     }
 
     /// <summary>
