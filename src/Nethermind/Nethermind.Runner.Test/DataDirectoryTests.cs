@@ -107,6 +107,8 @@ public class DataDirectoryTests
         }
     }
 
+    public enum NodeFile { Present, Missing, Rooted }
+
     public enum IndependentDbPath { Rooted, ExplicitlyRelative, DbDir }
 
     public enum DependentPath { Database, KeyStore, Logs }
@@ -124,14 +126,17 @@ public class DataDirectoryTests
     }
 
     [Test]
-    public void Node_files_put_a_directory_in_use([Values] bool trusted)
+    public void Node_files_put_a_directory_in_use_only_at_paths_relative_to_it([Values] bool trusted, [Values] NodeFile file)
     {
-        const string staticNodesPath = "static-nodes.json";
-        const string trustedNodesPath = "trusted-nodes.json";
+        const string name = "nodes.json";
+        string fullPath = Path.Combine(ConfiguredDataDirectory, name);
         Directory.CreateDirectory(ConfiguredDataDirectory);
-        File.WriteAllText(Path.Combine(ConfiguredDataDirectory, trusted ? trustedNodesPath : staticNodesPath), "[]");
+        if (file != NodeFile.Missing) File.WriteAllText(fullPath, "[]");
+        // A rooted path does not depend on the data directory, even if it points into it
+        string path = file == NodeFile.Rooted ? fullPath : name;
 
-        Assert.That(DataDirectory.IsInUse(DbPath, KeyStoreDirectory, staticNodesPath, trustedNodesPath, ConfiguredDataDirectory), Is.True);
+        Assert.That(DataDirectory.IsInUse(DbPath, KeyStoreDirectory, trusted ? null : path, trusted ? path : null, ConfiguredDataDirectory),
+            Is.EqualTo(file == NodeFile.Present));
     }
 
     private string Resolve(string? dbPath, string keyStoreDirectory, string? dataDir = null) =>

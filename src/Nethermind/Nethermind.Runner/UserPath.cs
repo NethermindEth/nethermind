@@ -33,7 +33,7 @@ internal static class UserPath
 
         if (previous == fullPath || !isInUse(previous) || isInUse(fullPath)) return fullPath;
 
-        if (logger.IsWarn) logger.Warn($"Using {previous:hide} for {option} because it is in use and {fullPath:hide} is not. A relative {option} now resolves against the working directory rather than the executable directory. Pass an absolute path, or stop the node and move the contents there.");
+        if (logger.IsWarn) logger.Warn($"Using {previous:hide} for {option} because it is in use and {fullPath:hide} is not. A relative {option} now resolves against the working directory rather than the executable directory. Set {option} to {previous:hide} to keep using it.");
 
         return previous;
     }
