@@ -337,7 +337,8 @@ public class BlockchainProcessorTests
                                 {
                                     if (_allowedToFail.TryRemove(hash))
                                     {
-                                        BlockProcessed?.Invoke(this, new BlockProcessedEventArgs(suggestedBlock, []));
+                                        // Not BlockProcessed: the real processor raises that only for a block that completed.
+                                        BlockFailed?.Invoke(this, new BlockEventArgs(suggestedBlock));
                                         throw new InvalidBlockException(suggestedBlock, "allowed to fail");
                                     }
 
@@ -383,6 +384,7 @@ public class BlockchainProcessorTests
             public event EventHandler<BlockExecutedEventArgs>? BlockExecuted;
 
             public event EventHandler<BlockProcessedEventArgs>? BlockProcessed;
+            public event EventHandler<BlockEventArgs>? BlockFailed;
         }
 
         private class RecoveryStepMock(ILogManager logManager) : IBlockPreprocessorStep
@@ -591,7 +593,7 @@ public class BlockchainProcessorTests
             _headBefore = _blockTree.Head?.Hash;
             ManualResetEvent processedEvent = new(false);
             bool wasProcessed = false;
-            _branchProcessor.BlockProcessed += (_, args) =>
+            _branchProcessor.BlockFailed += (_, args) =>
             {
                 if (args.Block.Hash == block.Hash)
                 {
@@ -1997,6 +1999,62 @@ public class BlockchainProcessorTests
             .IsProcessingBlocks(false, 1)
             .FullyProcessed(_blockB2D4).BecomesNewHead()
             .IsProcessingBlocks(true, 1);
+
+    /// <summary>
+    /// One queue entry can be a whole branch, as in a reorg or catching up. Its blocks count as they complete, so a
+    /// branch that takes longer than the interval does not read as a stopped processor.
+    /// </summary>
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void IsProcessingBlocks_returns_true_while_blocks_of_a_branch_complete()
+    {
+        (Block block1, Block block2) = BuildTwoBlockBranch();
+        ProcessingTestContext context = When.ProcessingBlocks
+            .FullyProcessed(_block0).BecomesGenesis()
+            .Sleep(2000)
+            .IsProcessingBlocks(false, 1)
+            .QueuedAsBranch(block1, block2);
+
+        context.Processed(block1);
+        context.IsProcessingBlocks(true, 1);
+        context.Processed(block2).BecomesNewHead();
+    }
+
+    /// <summary>
+    /// The blocks of a branch that fails are not kept as processed, so a retry of the branch runs them again. They do
+    /// not count then: a node that only ever fails the last block of its branch must not look as if it were
+    /// processing on every retry.
+    /// </summary>
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public async Task IsProcessingBlocks_returns_false_while_a_retried_branch_runs_its_first_blocks_again()
+    {
+        const int timeoutMs = 1_000;
+        (Block block1, Block block2) = BuildTwoBlockBranch();
+        BlockDeadlineTimeProvider time = new();
+        int block1Runs = 0;
+        using ManualResetEventSlim ranAgain = new(false);
+        await using ProcessingTestContext context = new ProcessingTestContext(true, timeoutMs, time)
+            .FullyProcessed(_block0).BecomesGenesis()
+            .OnBlockProcessed(block =>
+            {
+                if (block.Hash != block1.Hash) return;
+                // The first run uses up the time of the block after it, so the branch fails without a verdict.
+                if (++block1Runs == 1) time.Advance(TimeSpan.FromMilliseconds(timeoutMs * 3 / 2));
+                else ranAgain.Set();
+            })
+            .QueuedAsBranch(block1, block2);
+
+        Task removed = context.WaitUntilRemoved(block2);
+        context.Processed(block1);
+        await removed.WaitAsync(TimeSpan.FromSeconds(10));
+        context.Sleep(2000).IsProcessingBlocks(false, 1);
+
+        Task retry = Task.Run(() => context.EnqueuedAgain(block2));
+        Assert.That(ranAgain.Wait(10_000), Is.True, "the retry should run the first block of the branch again");
+        context.IsProcessingBlocks(false, 1);
+
+        context.Processed(block2).BecomesNewHead().IsProcessingBlocks(true, 1);
+        await retry;
+    }
 
     /// <summary>
     /// The engine API queues a payload to be processed without moving the head, which a later fork choice does. Such
