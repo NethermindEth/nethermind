@@ -182,10 +182,17 @@ public partial struct EvmPooledMemory
 
         Debug.Assert(destination.IsUint64);
         Debug.Assert(destination.u0 + (ulong)length <= Size);
+        bool hasSource = sourceOffset < source.Length;
+        if (!IsSwizzled && !hasSource)
+        {
+            ZeroAfterGas(destination.u0, (ulong)length);
+            return;
+        }
+
         ulong preparedInitializedSize = PrepareOverwriteAfterGas(destination.u0, (ulong)length, destination.u0);
         Span<byte> target = GetBackingSpan(TruncateToInt32(destination.u0), length);
         int copiedLength = 0;
-        if (sourceOffset < source.Length)
+        if (hasSource)
         {
             int intSourceOffset = TruncateToInt32(sourceOffset.u0);
             copiedLength = Math.Min(source.Length - intSourceOffset, length);
@@ -787,73 +794,32 @@ public partial struct EvmPooledMemory
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void CopyAfterGasSlow(in UInt256 destination, in UInt256 source, ulong length, ulong sourceEnd)
     {
-        if (sourceEnd > _initializedSize)
+        if (source.u0 >= _initializedSize)
         {
-            if (length == WordSize)
-            {
-                CopyPartiallyInitializedWordAfterGas(in destination, in source);
-            }
-            else
-            {
-                CopyPartiallyInitializedAfterGas(in destination, in source, length);
-            }
-
+            ZeroAfterGas(destination.u0, length);
             return;
         }
 
-        int intLength = TruncateToInt32(length);
-        ulong preparedInitializedSize = PrepareOverwriteAfterGas(
-            destination.u0,
-            length,
-            sourceEnd);
-        Span<byte> target = GetBackingSpan(TruncateToInt32(destination.u0), intLength);
-        Bytes.Copy(GetBackingSpan(TruncateToInt32(source.u0), intLength), target);
+        ulong preservedEnd = Math.Min(sourceEnd, _initializedSize);
+        int copied = TruncateToInt32(preservedEnd - source.u0);
+        ulong preparedInitializedSize = PrepareOverwriteAfterGas(destination.u0, length, preservedEnd);
+        Span<byte> target = GetBackingSpan(TruncateToInt32(destination.u0), TruncateToInt32(length));
+        GetBackingSpan(TruncateToInt32(source.u0), copied).CopyTo(target);
+        if (copied != target.Length)
+            target[copied..].Clear();
         CommitOverwrite(preparedInitializedSize);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void CopyPartiallyInitializedWordAfterGas(in UInt256 destination, in UInt256 source)
-    {
-        ulong sourceAvailable = source.u0 < _initializedSize ? _initializedSize - source.u0 : 0;
-        ulong preparedInitializedSize = PrepareOverwriteAfterGas(
-            destination.u0,
-            WordSize,
-            sourceAvailable == 0 ? 0 : _initializedSize);
-        Span<byte> target = GetBackingSpan(TruncateToInt32(destination.u0), WordSize);
-
-        if (sourceAvailable != 0)
-        {
-            GetBackingSpan(TruncateToInt32(source.u0), TruncateToInt32(sourceAvailable)).CopyTo(target);
-        }
-
-        target[TruncateToInt32(sourceAvailable)..].Clear();
-        CommitOverwrite(preparedInitializedSize);
-    }
-
+    /// <summary>Ensures <see cref="Inspect"/> can address the destination and clears only its initialized bytes.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void CopyPartiallyInitializedAfterGas(in UInt256 destination, in UInt256 source, ulong length)
+    private void ZeroAfterGas(ulong offset, ulong length)
     {
-        int intLength = TruncateToInt32(length);
-        ulong sourceAvailable = source.u0 < _initializedSize
-            ? Math.Min(length, _initializedSize - source.u0)
-            : 0;
-        ulong preparedInitializedSize = PrepareOverwriteAfterGas(
-            destination.u0,
-            length,
-            sourceAvailable == 0 ? 0 : _initializedSize);
-        Span<byte> target = GetBackingSpan(TruncateToInt32(destination.u0), intLength);
-
-        if (sourceAvailable != 0)
-        {
-            GetBackingSpan(TruncateToInt32(source.u0), TruncateToInt32(sourceAvailable)).CopyTo(target);
-        }
-
-        if (sourceAvailable != length)
-        {
-            target[TruncateToInt32(sourceAvailable)..].Clear();
-        }
-
-        CommitOverwrite(preparedInitializedSize);
+        ulong initialized = _initializedSize;
+        ulong end = offset + length;
+        if (end > GetBackingCapacity())
+            EnsureCapacity(end, initialized, ref _initializedSize);
+        if (offset < initialized)
+            GetBackingSpan(TruncateToInt32(offset), TruncateToInt32(Math.Min(length, initialized - offset))).Clear();
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

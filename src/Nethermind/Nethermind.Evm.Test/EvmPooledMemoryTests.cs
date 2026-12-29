@@ -179,6 +179,10 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
             .SetName("ExpandedCopy_crosses_zero_chunk_boundary");
         yield return new TestCaseData(160, 64, 32, 100UL, 4096)
             .SetName("ExpandedCopy_overwrites_existing_and_new_memory_with_zeroes");
+        yield return new TestCaseData(64, 52, 9, 5UL, 481)
+            .SetName("ExpandedCopy_partial_source_overwrites_dirty_prefix_and_zero_tail");
+        yield return new TestCaseData(0, 993, 0, 0UL, 71)
+            .SetName("ExpandedCopy_empty_source_spills_into_dirty_array");
     }
 
     private static IEnumerable<TestCaseData> MCopyReferenceCases()
@@ -217,6 +221,9 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
         yield return new TestCaseData(256, 32, 192, 128).SetName("InlineMCopy_source_crosses_initialized_prefix");
         yield return new TestCaseData(256, 0, 512, 64).SetName("InlineMCopy_source_beyond_initialized_prefix");
         yield return new TestCaseData(256, 960, 0, 128).SetName("InlineMCopy_destination_spills_past_inline_capacity");
+        yield return new TestCaseData(77, 41, 57, 67).SetName("InlineMCopy_partial_source_overlaps_left_and_clears_old_tail");
+        yield return new TestCaseData(77, 66, 50, 67).SetName("InlineMCopy_partial_source_overlaps_right_and_leaves_zero_tail");
+        yield return new TestCaseData(77, 993, 77, 71).SetName("InlineMCopy_zero_source_spills_past_inline_capacity");
     }
 
     [TestCase(32UL, 1UL)]
@@ -1574,7 +1581,11 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
 
             memory.CopyFromZeroExtendedAfterGas(in destination, source, in uint256SourceOffset, length);
 
-            Assert.That(ReadVisibleMemory(ref memory), Is.EqualTo(expected));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(memory.Inspect(destination, (UInt256)length).Length, Is.EqualTo(length));
+                Assert.That(ReadVisibleMemory(ref memory), Is.EqualTo(expected));
+            }
         }
         finally
         {
