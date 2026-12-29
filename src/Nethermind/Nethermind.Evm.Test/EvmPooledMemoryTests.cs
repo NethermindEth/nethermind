@@ -277,6 +277,8 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
     [TestCase(1UL, 32UL, 3UL)]
     [TestCase(33UL, 64UL, 6UL)]
     [TestCase(512UL, 512UL, 48UL)]
+    [TestCase(704UL, 704UL, 66UL)]
+    [TestCase(705UL, 736UL, 70UL)]
     [TestCase(1024UL, 1024UL, 98UL)]
     public void CalculateMemoryCost_aligns_size_and_charges_expected_cost(
         ulong requestedSize,

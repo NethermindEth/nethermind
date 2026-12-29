@@ -64,7 +64,7 @@ public partial struct EvmPooledMemory
 
         Debug.Assert(End <= InlineCapacity);
         ref byte start = ref manager.GetReference();
-        ulong cost = 3 * GasCostOf.VeryLow + ExpansionCost(0, 3) + additionalGas;
+        ulong cost = 3 * GasCostOf.VeryLow + ExpansionCostInBytes(0, End) + additionalGas;
         if (gas < cost) return false;
 
         gas -= cost;
