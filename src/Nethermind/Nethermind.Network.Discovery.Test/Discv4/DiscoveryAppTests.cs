@@ -59,6 +59,30 @@ public class DiscoveryAppTests
     }
 
     [Test]
+    public async Task Production_discv4_scope_uses_managed_trusted_nodes_for_subnet_exemptions()
+    {
+        using MemDb db = new();
+        NetworkStorage storage = new(db, LimboLogs.Instance);
+        using PeerAddressPolicy policy = new(new IIPResolver.NethermindIp(IPAddress.Any, IPAddress.Parse("8.8.8.8")),
+            new LocalAddressSource(LimboLogs.Instance, () => []));
+        await using IContainer container = CreateStartupContainer(storage, policy, CancellationToken.None);
+        ILifetimeScope? scope = null;
+        await using DiscoveryApp app = container.Resolve<DiscoveryApp>(TypedParameter.From<Action<ContainerBuilder>>(builder =>
+            builder.RegisterBuildCallback(child => scope = child)));
+        ILifetimeScope current = scope!;
+        ITrustedNodesManager manager = current.Resolve<ITrustedNodesManager>();
+        KademliaConfig<Node> config = current.Resolve<KademliaConfig<Node>>();
+        Enode trustedEnode = new(TestItem.PublicKeyB, IPAddress.Parse("8.8.8.2"), 30303);
+        Node trusted = new(trustedEnode.PublicKey, "8.8.8.2", 30303) { IsTrusted = true };
+
+        Assert.That(config.GetScopedSubnet!(trusted), Is.Not.Null);
+        await manager.AddAsync(trustedEnode, updateFile: false);
+        Assert.That(config.GetScopedSubnet!(trusted), Is.Null);
+        await manager.RemoveAsync(trustedEnode, updateFile: false);
+        Assert.That(config.GetScopedSubnet!(trusted), Is.Not.Null);
+    }
+
+    [Test]
     public void Should_use_discovery_port_from_configured_enode_bootnode()
     {
         Enode enode = new(TestItem.PrivateKeyA.PublicKey, IPAddress.Parse("8.8.8.8"), 30303, discoveryPort: 9001);

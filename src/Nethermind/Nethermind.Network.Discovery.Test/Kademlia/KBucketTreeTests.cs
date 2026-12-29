@@ -237,6 +237,40 @@ public class KBucketTreeTests
     }
 
     [Test]
+    public void Subnet_quota_should_not_rescan_current_bucket_after_reaching_limit()
+    {
+        int lookups = 0;
+        KademliaConfig<int> config = new()
+        {
+            CurrentNodeId = SelfHash,
+            KSize = 8,
+            Beta = 0,
+            GetScopedSubnet = _ =>
+            {
+                lookups++;
+                return (1, 0);
+            },
+            BucketSubnetLimit = 8,
+            TableSubnetLimit = 2
+        };
+        KBucketTree<int, int> tree = new(config, IntNodeHashProvider.Instance, Int32KademliaDistance.Instance);
+        int first = KeyAtDistance(31, 1);
+        int second = KeyAtDistance(31, 2);
+        int third = KeyAtDistance(31, 3);
+        Add(tree, first);
+        Add(tree, second);
+        lookups = 0;
+
+        BucketAddResult result = tree.TryAddOrRefresh(third, third, out _);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(BucketAddResult.Full));
+            Assert.That(lookups, Is.LessThanOrEqualTo(3));
+        }
+    }
+
+    [Test]
     public void Immediate_promotion_should_emit_one_add_event_and_replacement_removal_no_live_event()
     {
         KBucketTree<int, int> tree = CreateTree(k: 2, beta: 0);
@@ -313,6 +347,38 @@ public class KBucketTreeTests
             table.TryAddOrRefresh(node.IdHash.ValueHash256, node, out _);
         }
         Assert.That(table.GetOccupancy().NodeCount, Is.EqualTo(bootnodes ? 3 : 2));
+    }
+
+    [Test]
+    public void Trusted_nodes_share_a_subnet_without_weakening_ordinary_quota([Values] bool trusted, [Values] bool flagged)
+    {
+        Node self = new(TestItem.PublicKeyA, "9.9.9.9", 30303);
+        PublicKey[] trustedIds = [.. Enumerable.Range(1, 3).Select(i => TestItem.PrivateKeys[i].PublicKey)];
+        KademliaConfig<Node> config = DiscoveryKademliaConfigFactory.Create(
+            self,
+            [],
+            new DiscoveryConfig { BucketSize = 64 },
+            new TestExemptions(nodeId => trusted && trustedIds.Contains(nodeId)));
+        KBucketTree<Node, ValueHash256> table = new(
+            config,
+            new FromKeyNodeHashProvider<PublicKey, Node, ValueHash256>(new PublicKeyKeyOperator()),
+            ValueHash256KademliaDistance.Instance);
+        for (int i = 1; i <= 3; i++)
+        {
+            Node node = new(TestItem.PrivateKeys[i].PublicKey, $"8.8.8.{i}", 30303) { IsTrusted = flagged };
+            table.TryAddOrRefresh(node.IdHash.ValueHash256, node, out _);
+        }
+        for (int i = 4; i <= 6; i++)
+        {
+            Node node = new(TestItem.PrivateKeys[i].PublicKey, $"8.8.8.{i}", 30303) { IsTrusted = flagged };
+            table.TryAddOrRefresh(node.IdHash.ValueHash256, node, out _);
+        }
+        Assert.That(table.GetOccupancy().NodeCount, Is.EqualTo(trusted ? 5 : 2));
+    }
+
+    private sealed class TestExemptions(Func<PublicKey, bool> isExempt) : IDiscoveryNodeExemptions
+    {
+        public bool IsExempt(PublicKey nodeId) => isExempt(nodeId);
     }
 
     private static KBucketTree<Node, ValueHash256> CreateTable()

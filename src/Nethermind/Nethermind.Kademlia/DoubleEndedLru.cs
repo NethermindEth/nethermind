@@ -114,14 +114,17 @@ public class DoubleEndedLru<TKey, TValue>(int capacity)
         }
     }
 
-    internal int CountMatches(Func<TValue, bool> predicate) => CountMatches(predicate, static (value, match) => match(value));
+    internal int CountMatches(Func<TValue, bool> predicate) => CountMatches(predicate, int.MaxValue);
 
-    internal int CountMatches<TState>(TState state, Func<TValue, TState, bool> predicate)
+    internal int CountMatches(Func<TValue, bool> predicate, int limit) =>
+        CountMatches(predicate, static (value, match) => match(value), limit);
+
+    internal int CountMatches<TState>(TState state, Func<TValue, TState, bool> predicate, int limit = int.MaxValue)
     {
         lock (_lock)
         {
             int count = 0;
-            for (int i = _head; i != None; i = _entries[i].Next)
+            for (int i = _head; i != None && count < limit; i = _entries[i].Next)
             {
                 if (predicate(_entries[i].Value, state)) count++;
             }
