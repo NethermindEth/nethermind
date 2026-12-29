@@ -15,7 +15,6 @@ using Nethermind.Consensus.Ethash;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Core.Exceptions;
 using Nethermind.Core.ExecutionRequest;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
@@ -636,7 +635,7 @@ public class GethGenesisLoaderTests
     [TestCase("eip8141PrototypeTime", false, true)]
     public void Genesis_fork_label_picks_one_of_the_two_amsterdam_successors(string label, bool eip7805, bool eip8141)
     {
-        string amsterdam = eip7805 ? ", \"amsterdamTime\": 15" : string.Empty;
+        string amsterdam = eip7805 || eip8141 ? ", \"amsterdamTime\": 15" : string.Empty;
         ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}{amsterdam}, \"{label}\": 15");
 
         using (Assert.EnterMultipleScope())
@@ -658,17 +657,16 @@ public class GethGenesisLoaderTests
     }
 
     [Test]
-    public void Eip8141PrototypeTime_schedules_eip4758_with_frame_transactions()
+    public void Eip8141PrototypeTime_schedules_frame_transactions_independently_of_eip4758([Values(null, 15UL, 20UL)] ulong? eip4758Time)
     {
-        ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"eip8141PrototypeTime\": 15, \"eip4758PrototypeTime\": 15");
+        string eip4758 = eip4758Time is null ? string.Empty : $", \"eip4758PrototypeTime\": {eip4758Time}";
+        ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"eip8141PrototypeTime\": 15{eip4758}");
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(chainSpec.Parameters.Eip8141TransitionTimestamp, Is.EqualTo(15));
-            Assert.That(chainSpec.Parameters.Eip4758TransitionTimestamp, Is.EqualTo(15));
-            Assert.That(LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"eip8141PrototypeTime\": 15").Parameters.Eip4758TransitionTimestamp, Is.EqualTo(15));
-            Assert.That(() => LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"eip8141PrototypeTime\": 15, \"eip4758PrototypeTime\": 20"),
-                Throws.TypeOf<InvalidDataException>().With.InnerException.TypeOf<InvalidConfigurationException>());
+            Assert.That(chainSpec.Parameters.Eip4758TransitionTimestamp, Is.EqualTo(eip4758Time));
+            Assert.That(() => new ChainSpecBasedSpecProvider(chainSpec), eip4758Time == 15 ? Throws.Nothing : Throws.InvalidOperationException);
         }
     }
 
@@ -1409,7 +1407,7 @@ public class GethGenesisLoaderTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(chainSpec.Parameters.Eip8253TransitionTimestamp, Is.EqualTo(26));
-            Assert.That(chainSpec.Parameters.Eip4758TransitionTimestamp, Is.Null);
+            Assert.That(chainSpec.Parameters.Eip4758TransitionTimestamp, Is.EqualTo(26));
             Assert.That(chainSpec.Parameters.Eip8298TransitionTimestamp, Is.EqualTo(26));
             Assert.That(chainSpec.Parameters.Eip8151TransitionTimestamp, Is.EqualTo(26));
             Assert.That(chainSpec.Parameters.Eip8141TransitionTimestamp, Is.Null);
