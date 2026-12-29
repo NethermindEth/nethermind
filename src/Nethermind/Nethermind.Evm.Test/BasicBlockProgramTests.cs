@@ -121,7 +121,7 @@ internal class BasicBlockProgramTests
         [Op.SwapSwapPop4] = "90915050505050"
     };
 
-    private static IEnumerable<Op> Fusions => Enum.GetValues<Op>().Except([Op.Ordinary, Op.Bad, Op.Decode, Op.Count]);
+    private static IEnumerable<Op> Fusions => Enum.GetValues<Op>().Except([Op.Ordinary, Op.Decode, Op.Count]);
 
     [Test]
     public void Every_fusion_is_reachable_from_the_initial_map([ValueSource(nameof(Fusions))] Op operation)
@@ -146,11 +146,15 @@ internal class BasicBlockProgramTests
             Assert.That(slots, Is.Unique);
             Assert.That(slots, Has.None.EqualTo((byte)0));
             Assert.That(slots.Select(slot => (Instruction)slot).Intersect(Enum.GetValues<Instruction>()),
-                Is.EquivalentTo(new[] { Instruction.CALLSUB, Instruction.CALLDEST, Instruction.RETURNSUB }));
+                Is.EquivalentTo(new[] { Instruction.CALLSUB, Instruction.CALLDEST, Instruction.RETURNSUB, Instruction.INVALID }));
             foreach (byte slot in slots)
-                Assert.That(program.Dispatch[slot], Is.EqualTo(BasicBlockProgram.Slot(Op.Bad)), $"0x{slot:x2}");
+                Assert.That(program.Dispatch[slot], Is.EqualTo(BasicBlockProgram.Slot(Op.Decode)), $"0x{slot:x2}");
             // Ordinary handlers look ahead for MUL ADD and PUSH2 JUMP/JUMPI.
-            foreach (Instruction op in new[] { Instruction.ADD, Instruction.JUMP, Instruction.JUMPI, Instruction.INVALID })
+            foreach (Instruction op in new[]
+            {
+                Instruction.ADD, Instruction.JUMP, Instruction.JUMPI, Instruction.INVALID, Instruction.TXPARAM,
+                Instruction.FRAMEDATALOAD, Instruction.FRAMEDATACOPY, Instruction.FRAMEPARAM, Instruction.HASCLAIM
+            })
                 Assert.That(program.Dispatch[(byte)op], Is.EqualTo((byte)op));
             Assert.That(program.Dispatch.Take(raw.Length).Intersect(Fusions.Select(BasicBlockProgram.Slot)), Is.Empty);
         }
@@ -169,10 +173,11 @@ internal class BasicBlockProgramTests
     }
 
     [Test]
-    public void A_reassigned_or_unrecorded_private_slot_disables_the_program([Values] bool unrecorded, [Values] bool callSub)
+    public void A_reassigned_or_unrecorded_private_slot_disables_the_program(
+        [Values] bool unrecorded, [Values(null, Instruction.CALLSUB, Instruction.INVALID)] Instruction? opcode)
     {
         OpcodeBody[] entries = [.. _bodies.Bodies];
-        byte slot = callSub ? (byte)Instruction.CALLSUB : BasicBlockProgram.Slot(Op.DupAdd);
+        byte slot = opcode is { } assigned ? (byte)assigned : BasicBlockProgram.Slot(Op.DupAdd);
         entries[slot] = unrecorded ? OpcodeBody.Unrecorded : _bodies[Instruction.STOP];
         OpcodeBodySet bodies = new(entries, usesCallDestinations: false);
         CodeInfo code = new(new byte[3]);

@@ -18,6 +18,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 {
     internal bool CanRunBasicBlocks => typeof(TGasPolicy) == typeof(EthereumGasPolicy) && _cachedOpcodeTable is { HasHooks: false } && !IsTracingActions;
 
+    internal static bool IsInvalidOpcode(OpcodeBody body) => ReferenceEquals(body, BodyDescriptions<InvalidOpcode>.Terminating);
+
     private sealed partial class OpcodeTable
     {
         public bool HasHooks => opcodeHooks;
@@ -184,9 +186,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         internal static EvmExceptionType DecodeBlock(ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
         {
             Debug.Assert(state.Vm._frameCodeBodies is not null && (nuint)pc < (nuint)stack.CodeLength);
+            // INVALID charges gas. Raw private bytes and INVALID must each run their own original handler.
+            byte raw = Unsafe.Add(ref stack.Code, pc);
+            if (BasicBlockProgram.IsPrivate(raw))
+                return TailDispatch(ref stack, gas, ref state, pc, count, (nint)state.Vm._opcodeHandlers[raw]);
+
             ReadOnlySpan<byte> code = MemoryMarshal.CreateReadOnlySpan(ref stack.Code, (int)stack.CodeLength);
             Operation operation = BasicBlockProgram.Decode(code, (int)pc, state.Vm._frameCodeBodies, stack.JumpDestinationBitmap);
-            byte slot = operation == Operation.Ordinary ? code[(int)pc] : BasicBlockProgram.Slot(operation);
+            byte slot = operation == Operation.Ordinary ? raw : BasicBlockProgram.Slot(operation);
             // Every worker decodes the same immutable code and fork. A stale read just repeats this decode.
             Volatile.Write(ref Unsafe.Add(ref stack.DispatchCode, pc), slot);
             return TailDispatch(ref stack, gas, ref state, pc, count, (nint)state.OpcodeHandlers[slot]);
