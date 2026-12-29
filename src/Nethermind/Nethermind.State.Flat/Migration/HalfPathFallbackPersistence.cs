@@ -102,6 +102,11 @@ public sealed class HalfPathFallbackPersistence(IPersistence inner, INodeStorage
             if (inner is IPersistence.IPrefetchingReader prefetcher) prefetcher.Prefetch(columns, accounts, slots, cancellationToken);
         }
 
+        public void PrefetchTriePath(Hash256? address, in ValueHash256 key, int minLength, int maxLength)
+        {
+            if (inner is IPersistence.IPrefetchingReader prefetcher) prefetcher.PrefetchTriePath(address, key, minLength, maxLength);
+        }
+
         public void Dispose() => inner.Dispose();
     }
 }

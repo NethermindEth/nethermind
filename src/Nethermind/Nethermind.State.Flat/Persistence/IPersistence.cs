@@ -127,6 +127,11 @@ public interface IPersistence
         /// </remarks>
         void Prefetch(PrefetchColumns columns, Span<Address> accounts, Span<StorageCell> slots, CancellationToken cancellationToken);
 
+        /// <summary>Starts reading the persisted trie nodes on the path to <paramref name="key"/> at path lengths <paramref name="minLength"/> to <paramref name="maxLength"/>, without waiting for them.</summary>
+        /// <param name="address">The storage trie's address hash, or null for the state trie.</param>
+        /// <remarks>Best effort, like <see cref="Prefetch"/>; a length past the end of the path reads a key that is absent.</remarks>
+        void PrefetchTriePath(Hash256? address, in ValueHash256 key, int minLength, int maxLength) { }
+
         /// <summary>Whether <see cref="Prefetch"/> reads anything ahead. A wrapper reports what the reader it wraps reports,
         /// so a caller that gets false skips collecting the keys.</summary>
         bool SupportsPrefetch { get; }

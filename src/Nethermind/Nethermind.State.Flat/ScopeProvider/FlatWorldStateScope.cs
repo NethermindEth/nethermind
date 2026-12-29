@@ -33,6 +33,8 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
     private readonly ILogManager _logManager;
     private readonly bool _isReadOnly;
     private readonly bool _trieless;
+    private readonly int _triePathPrefetchDepth;
+    private readonly bool _recordsWarmupStats;
     // Taken before the block's first trie write and handed to its snapshot at commit, so every node the block writes stays readable.
     private INodeRecordBufferPin? _bufferPin;
 
@@ -112,6 +114,10 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
         bool deferStateTrie = snapshotBundle._usage == ResourcePool.Usage.ReadOnlyProcessingEnv && !_warmsTries && !configuration.VerifyWithTrie;
         if (!_trieless && !deferStateTrie) CreateStateTrie();
 
+        // The bindings read synchronously outside Linux, which would stall the hinting thread.
+        _triePathPrefetchDepth = _warmsTries && !_trieless && OperatingSystem.IsLinux() ? configuration.TriePathPrefetchDepth : 0;
+        _recordsWarmupStats = !isReadOnly && snapshotBundle._usage == ResourcePool.Usage.MainBlockProcessing;
+
         if (configuration.ApplyStorageWritesOnIdleThread && !isReadOnly && !_trieless && !configuration.VerifyWithTrie
             && snapshotBundle._usage == ResourcePool.Usage.MainBlockProcessing)
         {
@@ -181,8 +187,22 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
     private void QueueStateTrieWarmup(Address address, int sequenceId)
     {
         if (!NeedsStateTrieWarmup(address)) return;
+        PrefetchStatePath(address);
         Interlocked.Increment(ref _outstandingWarmups);
         if (!_warmer.PushAddressJob(this, address, sequenceId)) CompleteWarmup();
+    }
+
+    // State paths shorter than this sit in the few thousand top nodes every block reads.
+    private const int StatePathPrefetchStart = 4;
+
+    internal int TriePathPrefetchDepth => _triePathPrefetchDepth;
+
+    /// <summary>Starts reading the persisted state trie nodes on the path of <paramref name="address"/>, ahead of its warm-up walk.</summary>
+    private void PrefetchStatePath(Address address)
+    {
+        if (_triePathPrefetchDepth <= 0) return;
+        _snapshotBundle.PrefetchTriePath(null, address.ToAccountPath, StatePathPrefetchStart, StatePathPrefetchStart + _triePathPrefetchDepth - 1);
+        TrieWarmupStats.RecordPrefetchedPath();
     }
 
     // Exposed for tests to observe when the wait loop is entered.
@@ -717,6 +737,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
         FlatStorageTree? tree = GetOrCreateHintWarmStorageTree(address);
         if (tree is not null)
         {
+            tree.PrefetchPath(index);
             Interlocked.Increment(ref _outstandingWarmups);
             // Not marked when the shared queue is full, so the block's own write of the slot can still queue it.
             if (!_warmer.PushSlotJobMpmc(tree, index, _hintSequenceId, isDelete: false))
@@ -781,6 +802,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
     {
         if (!_readingParentSlots) CancelHintBal();
         _earlyApplyClosed = true;
+        if (_recordsWarmupStats) TrieWarmupStats.EnterRootBatch(OutstandingWarmups);
         // Pinned before the batch writes any storage trie node.
         if (!_trieless) _ = StateTrie;
         return new WriteBatch(this, estimatedAccountNum, _logManager.GetClassLogger<WriteBatch>());
@@ -788,6 +810,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
 
     public void Commit(ulong blockNumber)
     {
+        if (_recordsWarmupStats) TrieWarmupStats.EnterCommit();
         _earlyApplyClosed = true;
         _pausePrewarmer = true;
         Interlocked.Increment(ref _hintSequenceId);
@@ -835,6 +858,18 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
         _pausePrewarmer = false;
 
         if (_earlyApplier is not null) ReportEarlyApply(blockNumber);
+        if (_recordsWarmupStats) ReportWarmupStats(blockNumber);
+    }
+
+    private void ReportWarmupStats(ulong blockNumber)
+    {
+        if (_configuration.TrieWarmupStatsLogging)
+        {
+            ILogger logger = _logManager.GetClassLogger<FlatWorldStateScope>();
+            if (logger.IsInfo) logger.Info($"Trie warmup block={blockNumber} {TrieWarmupStats.TakeBlockLine()}");
+        }
+
+        TrieWarmupStats.EnterExecution();
     }
 
     private void ReportEarlyApply(ulong blockNumber)
@@ -1009,6 +1044,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
                 if (_dirtyStorageTree.IsEmpty) _spareDirtyStorageTrees = _dirtyStorageTree;
 
                 if (hadWrites) Interlocked.Increment(ref _scope._hintSequenceId);
+                if (_scope._recordsWarmupStats) TrieWarmupStats.EnterExecution();
             }
 
             [MethodImpl(MethodImplOptions.NoInlining)]

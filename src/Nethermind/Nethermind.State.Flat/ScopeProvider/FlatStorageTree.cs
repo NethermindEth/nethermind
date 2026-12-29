@@ -278,11 +278,23 @@ public sealed class FlatStorageTree(
         if (_scope.WarmsTries && (isDelete || _bundle.ShouldQueuePrewarm(_address, index)))
         {
             // For a non-delete, ShouldQueuePrewarm already marked the slot in the dedupe bloom, so a rejected push loses the hint for good.
+            PrefetchPath(index);
             _scope.IncrementOutstandingWarmups();
             if (!_trieCacheWarmer.PushSlotJob(this, index, _scope.HintSequenceId, isDelete)
                 && !_trieCacheWarmer.PushSlotJobMpmc(this, index, _scope.HintSequenceId, isDelete))
                 _scope.DecrementOutstandingWarmups();
         }
+    }
+
+    /// <summary>Starts reading the persisted nodes on the path of the slot at <paramref name="index"/>, ahead of its warm-up walk.</summary>
+    internal void PrefetchPath(in UInt256 index)
+    {
+        int depth = _scope.TriePathPrefetchDepth;
+        if (depth <= 0) return;
+        ValueHash256 key = default;
+        StorageTree.ComputeKeyWithLookup(index, ref key);
+        _bundle.PrefetchTriePath(AddressHash, key, 0, depth - 1);
+        TrieWarmupStats.RecordPrefetchedPath();
     }
 
     // Called by trie warmer.

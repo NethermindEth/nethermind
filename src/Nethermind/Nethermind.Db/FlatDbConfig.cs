@@ -70,6 +70,8 @@ public class FlatDbConfig : IFlatDbConfig
     public ulong MinReorgDepth { get; set; } = 128;
     public long PersistenceWriteBufferFloor { get; set; } = 16.MiB;
     public int TrieWarmerWorkerCount { get; set; } = -1;
+    public int TriePathPrefetchDepth { get; set; } = 0;
+    public bool TrieWarmupStatsLogging { get; set; } = false;
     public bool EnableCarryForwardCache { get; set; } = true;
     public int CarryForwardSlotCapacity { get; set; } = 524288;
     public int WarmReadConcurrency { get; set; } = -1;

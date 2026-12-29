@@ -49,6 +49,22 @@ public static class Metrics
 
     public static void RecordTrieWarmerDroppedJob() => Interlocked.Increment(ref _trieWarmerDroppedJobs);
 
+    [CounterMetric]
+    [Description("Trie warmer jobs of the processed blocks still pending when their state root batch started")]
+    public static long TrieWarmupsPendingAtRootBatch => TrieWarmupStats.PendingAtRootBatch;
+
+    [CounterMetric]
+    [Description("Trie node reads that reached the database while a processed block's state root batch ran")]
+    public static long TrieNodeDbReadsDuringRootBatch => TrieWarmupStats.ReadsDuringRootBatch;
+
+    [CounterMetric]
+    [Description("Trie node reads slower than 30 microseconds while a processed block's state root batch ran")]
+    public static long SlowTrieNodeDbReadsDuringRootBatch => TrieWarmupStats.SlowReadsDuringRootBatch;
+
+    [CounterMetric]
+    [Description("Written key paths whose trie nodes were read ahead when first hinted")]
+    public static long TriePathPrefetches => TrieWarmupStats.PrefetchedPaths;
+
     [DetailedMetric]
     [Description("Time to publish the trie nodes a bulk set wrote into the snapshot bundle (Stopwatch ticks)")]
     [ExponentialPowerHistogramMetric(Start = 1, Factor = 1.5, Count = 40)]

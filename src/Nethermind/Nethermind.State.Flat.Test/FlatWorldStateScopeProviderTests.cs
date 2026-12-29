@@ -3467,6 +3467,40 @@ public class FlatWorldStateScopeProviderTests
         if (sharedQueueAccepts) scope.DecrementOutstandingWarmups();
     }
 
+    // Outside Linux the bindings prefetch synchronously, so no hint reads ahead there.
+    [Test]
+    public void Hints_PrefetchTheWrittenTriePathsOnLinux([Values(0, 6)] int depth)
+    {
+        SubstitutablePersistenceReader reader = Substitute.For<SubstitutablePersistenceReader, IPersistence.IPrefetchingReader>();
+        reader.GetAccount(TestItem.AddressA).Returns(new Account(1, 1, TestItem.KeccakA, Keccak.OfAnEmptyString));
+        RecordingTrieWarmer warmer = new(acceptSlotJob: false, acceptMpmcSlotJob: false);
+        using TestContext ctx = new(config: new FlatDbConfig { TriePathPrefetchDepth = depth }, trieWarmer: warmer, persistenceReader: reader);
+        FlatWorldStateScope scope = ctx.Scope;
+
+        scope.HintWarmAccount(TestItem.AddressB);
+        scope.HintWarmSlot(TestItem.AddressA, (UInt256)1);
+        scope.CreateStorageTree(TestItem.AddressA).HintSet((UInt256)2);
+        scope.HintWarmSlot(TestItem.AddressA, (UInt256)2);
+
+        int expected = depth > 0 && OperatingSystem.IsLinux() ? 1 : 0;
+        Hash256 storageAddress = TestItem.AddressA.ToAccountPath.ToHash256();
+        IPersistence.IPrefetchingReader prefetcher = (IPersistence.IPrefetchingReader)reader;
+        using (Assert.EnterMultipleScope())
+        {
+            prefetcher.Received(expected).PrefetchTriePath(null, TestItem.AddressB.ToAccountPath, 4, 9);
+            prefetcher.Received(expected).PrefetchTriePath(storageAddress, SlotKey(1), 0, 5);
+            prefetcher.Received(expected).PrefetchTriePath(storageAddress, SlotKey(2), 0, 5);
+            prefetcher.Received(3 * expected).PrefetchTriePath(Arg.Any<Hash256?>(), Arg.Any<ValueHash256>(), Arg.Any<int>(), Arg.Any<int>());
+        }
+
+        static ValueHash256 SlotKey(UInt256 index)
+        {
+            ValueHash256 key = default;
+            StorageTree.ComputeKeyWithLookup(index, ref key);
+            return key;
+        }
+    }
+
     [Test]
     public async Task HintBal_WritesOnly_PrefetchesOnlyWhenColdAndStillWarmsTriesAndPromotesChangedAccounts(
         [Values] bool alreadyWarmInMemory,

@@ -420,5 +420,50 @@ public static class BaseTriePersistence
             path.Length <= ShortenedPathThreshold
                 ? storageNodes.TryGet(EncodeShortenedStorageNodeKey(stackalloc byte[ShortenedStorageNodesKeyLength], address, in path), flags, action, arg)
                 : fallbackNodes.TryGet(EncodeFullStorageNodeKey(stackalloc byte[FullStorageNodesKeyLength], address, in path), flags, action, arg);
+
+        /// <inheritdoc cref="IPersistence.IPrefetchingReader.PrefetchTriePath"/>
+        /// <remarks>Lengths past <see cref="ShortenedPathThreshold"/> are not read, as they live in the fallback column.</remarks>
+        [SkipLocalsInit]
+        public void PrefetchTriePath(Hash256? address, in ValueHash256 key, int minLength, int maxLength)
+        {
+            maxLength = Math.Min(maxLength, ShortenedPathThreshold);
+            minLength = Math.Max(minLength, 0);
+            if (minLength > maxLength) return;
+
+            TreePath path = new(key, 2 * FullPathLength);
+            if (address is null)
+            {
+                Span<byte> topKeys = stackalloc byte[(StateNodesTopThreshold + 1) * StateNodesTopPathLength];
+                Span<byte> nodeKeys = stackalloc byte[(ShortenedPathThreshold - StateNodesTopThreshold) * ShortenedPathLength];
+                int topCount = 0;
+                int nodeCount = 0;
+                for (int length = maxLength; length >= minLength; length--)
+                {
+                    path.TruncateMut(length);
+                    if (length <= StateNodesTopThreshold) EncodeStateTopNodeKey(topKeys[(topCount++ * StateNodesTopPathLength)..], path);
+                    else EncodeShortenedStateNodeKey(nodeKeys[(nodeCount++ * ShortenedPathLength)..], path);
+                }
+
+                Prefetch(stateTopNodes, topKeys[..(topCount * StateNodesTopPathLength)], StateNodesTopPathLength);
+                Prefetch(stateNodes, nodeKeys[..(nodeCount * ShortenedPathLength)], ShortenedPathLength);
+            }
+            else
+            {
+                Span<byte> keys = stackalloc byte[(ShortenedPathThreshold + 1) * ShortenedStorageNodesKeyLength];
+                int count = 0;
+                for (int length = maxLength; length >= minLength; length--)
+                {
+                    path.TruncateMut(length);
+                    EncodeShortenedStorageNodeKey(keys[(count++ * ShortenedStorageNodesKeyLength)..], address.ValueHash256, path);
+                }
+
+                Prefetch(storageNodes, keys[..(count * ShortenedStorageNodesKeyLength)], ShortenedStorageNodesKeyLength);
+            }
+        }
+
+        private static void Prefetch(IReadOnlyKeyValueStore column, ReadOnlySpan<byte> keys, int keyLength)
+        {
+            if (!keys.IsEmpty && column is IReadPrefetcher prefetcher) prefetcher.Prefetch(keys, keyLength);
+        }
     }
 }

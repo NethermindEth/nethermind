@@ -36,6 +36,20 @@ public sealed class SnapshotBundle : IDisposable
     public IPersistence.PrefetchColumns PlanPrefetch(Span<Address> accountSamples, Span<StorageCell> slotSamples) =>
         _readOnlySnapshotBundle.PlanPrefetch(accountSamples, slotSamples);
 
+    /// <summary>Passthrough of <see cref="ReadOnlySnapshotBundle.PrefetchTriePath"/>; does nothing once the bundle is released.</summary>
+    internal void PrefetchTriePath(Hash256? address, in ValueHash256 key, int minLength, int maxLength)
+    {
+        if (!_readOnlySnapshotBundle.TryLease()) return;
+        try
+        {
+            _readOnlySnapshotBundle.PrefetchTriePath(address, key, minLength, maxLength);
+        }
+        finally
+        {
+            _readOnlySnapshotBundle.Dispose();
+        }
+    }
+
     /// <summary>Passthrough of <see cref="ReadOnlySnapshotBundle.SupportsPrefetch"/>.</summary>
     public bool SupportsPrefetch => _readOnlySnapshotBundle.SupportsPrefetch;
 

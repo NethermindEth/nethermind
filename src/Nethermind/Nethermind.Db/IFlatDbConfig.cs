@@ -147,6 +147,12 @@ public interface IFlatDbConfig : IConfig
     [ConfigItem(Description = "Trie warmer worker count (-1 for the larger of 3/4 of the processor count and 1.5 per processor up to 12, 0 to disable)", DefaultValue = "-1")]
     int TrieWarmerWorkerCount { get; set; }
 
+    [ConfigItem(Description = "Trie path levels whose persisted nodes are read ahead asynchronously when a key is first hinted as written, before the trie warmer walks the path: state trie paths from length 4, storage trie paths from the root, up to length 15. 0 disables the read-ahead. Linux only.", DefaultValue = "0", HiddenFromDocs = true)]
+    int TriePathPrefetchDepth { get; set; }
+
+    [ConfigItem(Description = "Log, per processed block, the trie warmer jobs still pending when the state root batch starts, and the trie node reads that reached the database during execution, the root batch and after it.", DefaultValue = "false", HiddenFromDocs = true)]
+    bool TrieWarmupStatsLogging { get; set; }
+
     [ConfigItem(Description = "Cache flat account and slot reads across heads in the persistence layer, so a new head does not re-read the working set from the database. `false` reads every persistence miss from the database.", DefaultValue = "true")]
     bool EnableCarryForwardCache { get; set; }
 

@@ -174,6 +174,12 @@ public sealed class ReadOnlySnapshotBundle(
             : IPersistence.PrefetchColumns.None;
     }
 
+    /// <inheritdoc cref="IPersistence.IPrefetchingReader.PrefetchTriePath"/>
+    internal void PrefetchTriePath(Hash256? address, in ValueHash256 key, int minLength, int maxLength)
+    {
+        if (persistenceReader is IPersistence.IPrefetchingReader prefetcher) prefetcher.PrefetchTriePath(address, key, minLength, maxLength);
+    }
+
     /// <summary>Whether <see cref="Prefetch"/> reads anything ahead from the persistence below.</summary>
     public bool SupportsPrefetch => persistenceReader is IPersistence.IPrefetchingReader { SupportsPrefetch: true };
 
@@ -398,9 +404,10 @@ public sealed class ReadOnlySnapshotBundle(
             return persistedRlp;
 
         Nethermind.Trie.Pruning.Metrics.IncrementLoadedFromDbNodesCount();
-        long sw = recordDetailedMetrics ? Stopwatch.GetTimestamp() : 0;
+        long sw = TrieWarmupStats.StartRead();
         byte[]? value = null;
         persistenceReader.TryLoadStateRlp(path, hash.ValueHash256, flags, static (value, result) => result[0] = value.ToArray(), new Span<byte[]?>(ref value));
+        TrieWarmupStats.EndRead(sw);
         if (recordDetailedMetrics) Metrics.ReadOnlySnapshotBundleTimes.Observe(Stopwatch.GetTimestamp() - sw, _readStateRlpLabel);
 
         return value;
@@ -414,9 +421,10 @@ public sealed class ReadOnlySnapshotBundle(
             return persistedRlp;
 
         Nethermind.Trie.Pruning.Metrics.IncrementLoadedFromDbNodesCount();
-        long sw = recordDetailedMetrics ? Stopwatch.GetTimestamp() : 0;
+        long sw = TrieWarmupStats.StartRead();
         byte[]? value = null;
         persistenceReader.TryLoadStorageRlp(address.ValueHash256, path, hash.ValueHash256, flags, static (value, result) => result[0] = value.ToArray(), new Span<byte[]?>(ref value));
+        TrieWarmupStats.EndRead(sw);
         if (recordDetailedMetrics) Metrics.ReadOnlySnapshotBundleTimes.Observe(Stopwatch.GetTimestamp() - sw, _readStorageRlpLabel);
 
         return value;
@@ -435,10 +443,11 @@ public sealed class ReadOnlySnapshotBundle(
                 : persistedSnapshots.TryLoadStorageRlp(address, in path, action, arg))) return true;
 
         Nethermind.Trie.Pruning.Metrics.IncrementLoadedFromDbNodesCount();
-        long sw = recordDetailedMetrics ? Stopwatch.GetTimestamp() : 0;
+        long sw = TrieWarmupStats.StartRead();
         bool found = address is null
             ? persistenceReader.TryLoadStateRlp(path, hash, flags, action, arg)
             : persistenceReader.TryLoadStorageRlp(address, path, hash, flags, action, arg);
+        TrieWarmupStats.EndRead(sw);
         if (recordDetailedMetrics) Metrics.ReadOnlySnapshotBundleTimes.Observe(Stopwatch.GetTimestamp() - sw, address is null ? _readStateRlpLabel : _readStorageRlpLabel);
 
         return found;

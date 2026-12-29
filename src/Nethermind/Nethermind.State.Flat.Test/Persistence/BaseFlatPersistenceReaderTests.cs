@@ -7,10 +7,12 @@ using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
 using Nethermind.Int256;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State.Flat.Persistence;
+using Nethermind.Trie;
 using NUnit.Framework;
 
 namespace Nethermind.State.Flat.Test.Persistence;
@@ -113,6 +115,39 @@ public class BaseFlatPersistenceReaderTests
             Assert.That(storageStore.PrefetchBatches, Is.EqualTo(new[] { 64, 6 }));
             Assert.That(accountStore.PrefetchedKeys, Is.EqualTo(accountStore.ReadKeys));
             Assert.That(storageStore.PrefetchedKeys, Is.EqualTo(storageStore.ReadKeys));
+        }
+    }
+
+    // A trie path prefetch must send exactly the node keys the walk reads at each length; past length 15 it reads nothing.
+    [TestCase(false, 4, 9)]
+    [TestCase(false, 0, 20)]
+    [TestCase(true, 0, 5)]
+    [TestCase(true, 3, 20)]
+    public void PrefetchTriePath_SendsTheKeysTheNodeReadsUse(bool storage, int minLength, int maxLength)
+    {
+        RecordingStore stateTopNodes = new();
+        RecordingStore stateNodes = new();
+        RecordingStore storageNodes = new();
+        RecordingStore fallbackNodes = new();
+        BaseTriePersistence.Reader reader = new(stateTopNodes, stateNodes, storageNodes, fallbackNodes);
+        Hash256? address = storage ? Keccak.Compute("address") : null;
+        ValueHash256 key = Keccak.Compute("key").ValueHash256;
+
+        reader.PrefetchTriePath(address, key, minLength, maxLength);
+        for (int length = minLength; length <= Math.Min(maxLength, 15); length++)
+        {
+            TreePath path = new TreePath(key, 64).Truncate(length);
+            if (address is null) reader.LoadStateRlp(path, ReadFlags.None);
+            else reader.LoadStorageRlp(address, path, ReadFlags.None);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (RecordingStore column in new[] { stateTopNodes, stateNodes, storageNodes })
+                Assert.That(column.PrefetchedKeys, Is.EquivalentTo(column.ReadKeys));
+            Assert.That(fallbackNodes.PrefetchedKeys, Is.Empty);
+            Assert.That(stateTopNodes.PrefetchedKeys.Count + stateNodes.PrefetchedKeys.Count + storageNodes.PrefetchedKeys.Count,
+                Is.EqualTo(Math.Min(maxLength, 15) - minLength + 1));
         }
     }
 

@@ -73,6 +73,11 @@ public class RefCountingPersistenceReader : RefCountingDisposable, IPersistence.
         if (_innerReader is IPersistence.IPrefetchingReader prefetcher) prefetcher.Prefetch(columns, accounts, slots, cancellationToken);
     }
 
+    public void PrefetchTriePath(Hash256? address, in ValueHash256 key, int minLength, int maxLength)
+    {
+        if (_innerReader is IPersistence.IPrefetchingReader prefetcher) prefetcher.PrefetchTriePath(address, key, minLength, maxLength);
+    }
+
     public bool SupportsPrefetch => _innerReader is IPersistence.IPrefetchingReader { SupportsPrefetch: true };
 
     public IPersistence.PrefetchColumns PlanPrefetch(Span<Address> accountSamples, Span<StorageCell> slotSamples) =>

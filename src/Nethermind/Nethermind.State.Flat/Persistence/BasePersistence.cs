@@ -652,6 +652,9 @@ public static class BasePersistence
         /// <summary>Passes the RLP of the node at <paramref name="path"/> in the storage trie of <paramref name="address"/> to <paramref name="action"/>, borrowed for the duration of the call.</summary>
         /// <inheritdoc cref="TryLoadStateRlp{TArg}(in TreePath, ReadFlags, ReadOnlySpanAction{byte, TArg}, TArg)"/>
         public bool TryLoadStorageRlp<TArg>(in ValueHash256 address, in TreePath path, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct;
+
+        /// <inheritdoc cref="IPersistence.IPrefetchingReader.PrefetchTriePath"/>
+        public void PrefetchTriePath(Hash256? address, in ValueHash256 key, int minLength, int maxLength);
     }
 
     public interface ITrieWriteBatch
@@ -1075,6 +1078,9 @@ public static class BasePersistence
 
         public void Prefetch(IPersistence.PrefetchColumns columns, Span<Address> accounts, Span<StorageCell> slots, CancellationToken cancellationToken) =>
             _flatReader.Prefetch(columns, accounts, slots, cancellationToken);
+
+        public void PrefetchTriePath(Hash256? address, in ValueHash256 key, int minLength, int maxLength) =>
+            _trieReader.PrefetchTriePath(address, key, minLength, maxLength);
     }
 
     internal sealed class AtomicWriteBatch<TFlatWriteBatch, TTrieWriteBatch>(
