@@ -28,6 +28,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Eip2930;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Messages;
+using Nethermind.Core.Precompiles;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Blockchain;
 using Nethermind.Core.Test.Builders;
@@ -3023,6 +3024,36 @@ public partial class EthRpcModuleTests
         }
 
         string serialized = await test.TestEthRpc("eth_createAccessList", transaction, "0x0", null, optimize);
+        Assert.That(serialized, Is.EqualTo(expected));
+    }
+
+    // The given list adds nothing the run would not find, so the answer is the one for no given list. It has as many
+    // addresses and keys as the list the run finds, while missing an address and a key of it.
+    [TestCase(true, TestName = "Eth_create_access_list_reports_the_gas_of_the_list_it_returns_when_the_given_list_repeats_an_entry")]
+    [TestCase(false, TestName = "Eth_create_access_list_reports_the_gas_of_the_list_it_returns_when_the_given_list_names_a_precompile")]
+    public async Task Eth_create_access_list_reports_the_gas_of_the_list_it_returns(bool repeatedEntry)
+    {
+        using TestRpcBlockchain test = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build(new TestSpecProvider(Berlin.Instance));
+
+        (byte[] code, AccessListForRpc _) = GetTestAccessList();
+        AccessListTransactionForRpc transaction = test.JsonSerializer.Deserialize<AccessListTransactionForRpc>($"{{\"type\":\"0x1\", \"data\": \"{code.ToHexString(true)}\"}}")
+            ?? throw new InvalidOperationException("Expected an access-list transaction.");
+        string expected = await test.TestEthRpc("eth_createAccessList", transaction, "0x0", null, false);
+
+        Address createdContract = new("0xbd770416a3345f91e4b34576cb804a576fa48eb1");
+        AccessList.Builder given = new();
+        if (repeatedEntry)
+        {
+            given.AddAddress(createdContract).AddStorage(UInt256.One).AddAddress(createdContract).AddStorage(UInt256.One);
+        }
+        else
+        {
+            given.AddAddress(PrecompiledAddresses.ECRecover).AddAddress(createdContract).AddStorage(UInt256.One).AddStorage((UInt256)2);
+        }
+
+        transaction.AccessList = AccessListForRpc.FromAccessList(given.Build());
+        string serialized = await test.TestEthRpc("eth_createAccessList", transaction, "0x0", null, false);
+
         Assert.That(serialized, Is.EqualTo(expected));
     }
 
