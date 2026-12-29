@@ -60,6 +60,7 @@ public sealed class TieredBlockDataStore(
     private readonly ILogger _logger = logManager.GetClassLogger<TieredBlockDataStore>();
     private readonly Channel<bool> _wakeUps = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
     private readonly CancellationTokenSource _stop = new();
+    private readonly ReaderWriterLockSlim _flushLock = new();
     private Task _moving = Task.CompletedTask;
     private int _disposed;
 
@@ -322,17 +323,44 @@ public sealed class TieredBlockDataStore(
         return ((ISortedKeyValueStore)db).GetViewBetween(from, to);
     }
 
+    /// <summary>Holds off flushes until <see cref="AllowFlush"/>, on the same thread.</summary>
+    /// <remarks>
+    /// For a write that puts values in the historical store together with database writes they depend on, such as the
+    /// transaction index of receipts. A flush syncs the write-ahead log, shared by the columns of the database, before the
+    /// historical store, so those values never become durable without the writes.
+    /// </remarks>
+    public void PreventFlush() => _flushLock.EnterReadLock();
+
+    public void AllowFlush() => _flushLock.ExitReadLock();
+
     public void Flush()
     {
-        db.FlushOrThrow();
-        historical.Flush();
+        _flushLock.EnterWriteLock();
+        try
+        {
+            db.SyncWal();
+            db.FlushOrThrow();
+            historical.Flush();
+        }
+        finally
+        {
+            _flushLock.ExitWriteLock();
+        }
     }
 
-    /// <summary>Flushes the historical store and syncs the write-ahead log of the database, without flushing the memtables.</summary>
+    /// <summary>Syncs the write-ahead log of the database, without flushing the memtables, and then flushes the historical store.</summary>
     public void FlushWal()
     {
-        historical.Flush();
-        db.Flush(onlyWal: true);
+        _flushLock.EnterWriteLock();
+        try
+        {
+            db.Flush(onlyWal: true);
+            historical.Flush();
+        }
+        finally
+        {
+            _flushLock.ExitWriteLock();
+        }
     }
 
     /// <summary>A store over <paramref name="database"/> that reads the historical store of this one and never writes to it.</summary>
@@ -389,7 +417,7 @@ public sealed class TieredBlockDataStore(
             next = MoveChunk(next, end, heights, cancellationToken);
             if (heights.Count == 0) continue;
 
-            historical.Flush();
+            FlushWal();
             int rangeStart = 0;
             for (int i = 1; i <= heights.Count; i++)
             {

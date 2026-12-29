@@ -45,7 +45,6 @@ namespace Nethermind.Blockchain.Receipts
         private readonly TieredBlockDataStore _receipts;
         // Read-locked by each insert batch. A batch commits its transaction index after it wrote bodies to the historical
         // store, and sync skips a block that has a body, so a flush must not make a body durable before the index.
-        private readonly ReaderWriterLockSlim _historicalFlushLock = new();
         private readonly IDb _defaultColumn;
         private readonly IDb _transactionDb;
         private static readonly Hash256 MigrationBlockNumberKey = Keccak.Compute(nameof(MigratedBlockNumber));
@@ -1368,7 +1367,7 @@ namespace Nethermind.Blockchain.Receipts
                 _batch = storage._database.StartWriteBatch();
                 _bodies = _batch.GetColumnBatch(ReceiptsColumns.Blocks);
                 _transactions = _batch.GetColumnBatch(ReceiptsColumns.Transactions);
-                _storage._historicalFlushLock.EnterReadLock();
+                _storage._receipts.PreventFlush();
                 _txLocationsToDelete = storage._txLocationCacheEnabled ? new(16) : null;
             }
 
@@ -1485,7 +1484,7 @@ namespace Nethermind.Blockchain.Receipts
                     }
                     finally
                     {
-                        _storage._historicalFlushLock.ExitReadLock();
+                        _storage._receipts.AllowFlush();
                     }
 
                     if (_inserted.Count > 0) _storage.LowerMigratedBlockNumber(_lowestBlockNumber);
@@ -1701,16 +1700,7 @@ namespace Nethermind.Blockchain.Receipts
         public void Flush()
         {
             _transactionDb.FlushOrThrow();
-
-            _historicalFlushLock.EnterWriteLock();
-            try
-            {
-                _receipts.Flush();
-            }
-            finally
-            {
-                _historicalFlushLock.ExitWriteLock();
-            }
+            _receipts.Flush();
         }
 
         public void EnsureCanonical(Block block) => EnsureCanonical(block, null);

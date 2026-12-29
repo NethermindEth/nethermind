@@ -126,7 +126,8 @@ public class BodiesSyncFeedTests
     {
         _feed.InitializeFeed();
         BodiesSyncBatch req = (await _feed.PrepareRequest())!;
-        Assert.That(_blocksDb.FlushCount, Is.EqualTo(1));
+        // Each flush of the store syncs the write-ahead log, then flushes the memtable.
+        Assert.That(_blocksDb.FlushCount, Is.EqualTo(2));
 
         async Task HandleAndPrepareNextRequest()
         {
@@ -140,16 +141,16 @@ public class BodiesSyncFeedTests
         }
 
         await HandleAndPrepareNextRequest();
-        Assert.That(_blocksDb.FlushCount, Is.EqualTo(1));
-
-        await HandleAndPrepareNextRequest();
         Assert.That(_blocksDb.FlushCount, Is.EqualTo(2));
 
         await HandleAndPrepareNextRequest();
-        Assert.That(_blocksDb.FlushCount, Is.EqualTo(2));
+        Assert.That(_blocksDb.FlushCount, Is.EqualTo(4));
 
         await HandleAndPrepareNextRequest();
-        Assert.That(_blocksDb.FlushCount, Is.EqualTo(3));
+        Assert.That(_blocksDb.FlushCount, Is.EqualTo(4));
+
+        await HandleAndPrepareNextRequest();
+        Assert.That(_blocksDb.FlushCount, Is.EqualTo(6));
         req.Dispose();
     }
 

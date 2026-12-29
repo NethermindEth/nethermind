@@ -209,6 +209,33 @@ public class TieredBlockDataStoreTests
         }
     }
 
+    [TestCase(nameof(TieredBlockDataStore.Flush))]
+    [TestCase(nameof(TieredBlockDataStore.FlushWal))]
+    [TestCase(nameof(TieredBlockDataStore.MoveToPivot))]
+    public void Flushes_the_files_after_the_database_log_and_not_while_a_write_prevents_it(string flush)
+    {
+        StoreCanonicalChain(Pivot);
+        int databaseFlushesBeforeFiles = 0;
+        _files.OnFlush = () => databaseFlushesBeforeFiles = _database.FlushCount;
+
+        _store.PreventFlush();
+        Task flushing = Task.Run(() =>
+        {
+            if (flush == nameof(TieredBlockDataStore.Flush)) _store.Flush();
+            else if (flush == nameof(TieredBlockDataStore.FlushWal)) _store.FlushWal();
+            else _store.MoveToPivot(CancellationToken.None);
+        });
+        bool flushedWhilePrevented = flushing.Wait(TimeSpan.FromMilliseconds(200));
+        _store.AllowFlush();
+        flushing.Wait();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(flushedWhilePrevented, Is.False);
+            Assert.That(databaseFlushesBeforeFiles, Is.Positive);
+        }
+    }
+
     [Test]
     public void Does_not_bring_back_an_entry_pruned_meanwhile()
     {
@@ -364,6 +391,7 @@ public class TieredBlockDataStoreTests
     private sealed class FailingFlushStore(HistoricalBlobStore store) : IHistoricalBlobStore, IDisposable
     {
         public bool FailFlush { get; set; }
+        public Action? OnFlush { get; set; }
 
         public IHistoricalBlobWriter BeginWrite(ulong blockNumber) => store.BeginWrite(blockNumber);
         public bool TryBeginWrite(ulong blockNumber, in ValueHash256 blockHash, [NotNullWhen(true)] out IHistoricalBlobWriter? writer) => store.TryBeginWrite(blockNumber, blockHash, out writer);
@@ -377,6 +405,7 @@ public class TieredBlockDataStoreTests
         public void Flush()
         {
             if (FailFlush) throw new IOException("Test failure");
+            OnFlush?.Invoke();
             store.Flush();
         }
     }
