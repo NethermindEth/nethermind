@@ -17,6 +17,8 @@ var text = File.ReadAllText(Path.Combine(workflow.Root, ".github/workflows/run-e
 const string automated = """[{"id":"fusaka","payload_set":"fusaka","amount":"1000","delay_seconds":"0.05"},{"id":"fusaka-delay1s","payload_set":"fusaka","amount":"100","delay_seconds":"1"}]""";
 void Require(bool condition, string message) => RpcScriptTests.Assert(condition, message);
 void Contains(string value, params string[] fragments) { foreach (var fragment in fragments) Require(value.Contains(fragment, StringComparison.Ordinal), "missing " + fragment + " in " + value); }
+string[] CliTokens(string flags) => flags.Split([',', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+int CliFlagCount(string flags, string key) => CliTokens(flags).Count(flag => Regex.IsMatch(flag, $"(?i)^--{Regex.Escape(key)}(?=[=\\s])"));
 (int Code, Dictionary<string, string> Values, string Log) Run(string body, Dictionary<string, string> environment, string? directory = null)
 {
     var output = tests.Write("outputs", "");
@@ -78,6 +80,11 @@ foreach (var eventName in new[] { "push", "pull_request" })
         Require(result.Code == 0, result.Log);
         Require(!result.Values.ContainsKey("payload_sets") && JsonNode.DeepEquals(JsonNode.Parse(result.Values["cells"]), JsonNode.Parse(automated)), "automated cells differ");
         Require(result.Values["client_env"] == "NETHERMIND_RECEIPTCONFIG_STORETXHASHES=false", "automated Nethermind run did not disable receipt transaction hashes");
+        var flags = result.Values["additional_extra_flags"];
+        Require(CliFlagCount(flags, "Db.AdditionalRocksDbOptions") == 1 &&
+            CliTokens(flags).Contains("--Db.AdditionalRocksDbOptions=ttl=0;periodic_compaction_seconds=0;", StringComparer.Ordinal) &&
+            CliTokens(flags).Contains("--FlatDb.PersistenceWriteBufferFloor=67108864", StringComparer.Ordinal) &&
+            CliTokens(flags).Contains("--FlatDb.CompactionOffset=0", StringComparer.Ordinal), "automated steady-state run did not use the RocksDB default");
         Require(result.Values["measurement_mode"] == "steady-state", "automated run did not select steady-state measurement");
         if (eventName == "pull_request") Require(result.Values["should_run"] == "true", "performance label ignored");
     });
@@ -92,7 +99,12 @@ foreach (var (label, headRepo, expected) in new[]
         var result = Resolve(("EVENT_NAME", "pull_request"), ("PR_LABEL", label), ("PR_HEAD_BRANCH", "perf/example"),
             ("PR_HEAD_REPO", headRepo), ("CURRENT_REPO", "NethermindEth/nethermind"));
         Require(result.Code == 0 && result.Values["should_run"] == expected.ToString().ToLowerInvariant(), "PR label/fork guard changed");
-        if (expected) Require(result.Values["measurement_mode"] == "steady-state", "accepted PR did not select steady-state measurement");
+        if (expected)
+        {
+            Require(result.Values["measurement_mode"] == "steady-state", "accepted PR did not select steady-state measurement");
+            Require(CliFlagCount(result.Values["additional_extra_flags"], "Db.AdditionalRocksDbOptions") == 1, "accepted PR did not use the RocksDB default");
+        }
+        else Require(CliFlagCount(result.Values["additional_extra_flags"], "Db.AdditionalRocksDbOptions") == 0, "ineligible PR received the RocksDB default");
     });
 tests.Case("manual steady-state dispatch is one Nethermind cell", () =>
 {
@@ -103,11 +115,54 @@ tests.Case("manual steady-state dispatch is one Nethermind cell", () =>
         cells.Count == 1 && cells[0]!["payload_set"]!.ToString() == "fusaka" && result.Values["measurement_source"] == "auto" &&
         result.Values["measurement_mode"] == "steady-state",
         "manual steady-state policy changed");
+    Require(result.Values["additional_extra_flags"] == "--Db.AdditionalRocksDbOptions=ttl=0;periodic_compaction_seconds=0;", "manual steady-state run did not use the RocksDB default");
 });
 tests.Case("manual standard dispatch remains standard", () =>
 {
     var result = Resolve(("DISPATCH_MEASUREMENT_MODE", "standard"));
-    Require(result.Code == 0 && result.Values["measurement_mode"] == "standard", "standard dispatch guard changed");
+    Require(result.Code == 0 && result.Values["measurement_mode"] == "standard" &&
+        !result.Values["additional_extra_flags"].Contains("AdditionalRocksDbOptions", StringComparison.Ordinal), "standard dispatch guard changed");
+});
+tests.Case("manual compute-warm dispatch leaves the RocksDB default unchanged", () =>
+{
+    var result = Resolve(("DISPATCH_MEASUREMENT_MODE", "compute-warm"));
+    Require(result.Code == 0 && result.Values["measurement_mode"] == "compute-warm" &&
+        !result.Values["additional_extra_flags"].Contains("AdditionalRocksDbOptions", StringComparison.Ordinal), "compute-warm dispatch changed the RocksDB options");
+});
+foreach (var (extraFlags, expectedDefault) in new[]
+{
+    ("--Db.AdditionalRocksDbOptions=ttl=1;periodic_compaction_seconds=2", false),
+    ("--db.additionalrocksdboptions ttl=1;periodic_compaction_seconds=2", false),
+    ("--DB.ADDITIONALROCKSDBOPTIONS=custom\n--Other.Flag=value", false),
+    ("--Init.LogFileName=\"benchmark --Db.AdditionalRocksDbOptions=custom\"", true),
+    ("--Other.Flag=one, --Db.AdditionalRocksDbOptions custom", false)
+})
+    tests.Case("steady-state RocksDB CLI override " + extraFlags, () =>
+    {
+        var result = Resolve(("DISPATCH_MEASUREMENT_MODE", "steady-state"), ("DISPATCH_DOCKER_IMAGES", ""),
+            ("DISPATCH_ADDITIONAL_EXTRA_FLAGS", extraFlags));
+        Require(result.Code == 0, result.Log);
+        var flags = result.Values["additional_extra_flags"];
+        var occurrences = CliFlagCount(flags, "Db.AdditionalRocksDbOptions");
+        Require(occurrences == 1, "steady-state RocksDB options were duplicated or missing");
+        Require(flags.Contains(extraFlags, StringComparison.Ordinal) || extraFlags.Contains('\n') && flags.Contains("--Other.Flag=value", StringComparison.Ordinal), "explicit CLI flags changed");
+        Require(flags.Contains("--Db.AdditionalRocksDbOptions=ttl=0;periodic_compaction_seconds=0;", StringComparison.Ordinal) == expectedDefault, "quoted unrelated CLI value changed the default decision");
+    });
+tests.Case("steady-state client environment override suppresses the CLI default", () =>
+{
+    const string clientEnv = "NETHERMIND_DBCONFIG_ADDITIONALROCKSDBOPTIONS=ttl=1;periodic_compaction_seconds=2";
+    var result = Resolve(("DISPATCH_MEASUREMENT_MODE", "steady-state"), ("DISPATCH_DOCKER_IMAGES", ""), ("DISPATCH_CLIENT_ENV", clientEnv));
+    Require(result.Code == 0, result.Log);
+    Require(result.Values["additional_extra_flags"] == "", "explicit RocksDB client environment unexpectedly changed CLI flags");
+    Contains(result.Values["client_env"], clientEnv);
+});
+tests.Case("steady-state RocksDB default is independent of the write-buffer floor", () =>
+{
+    var result = Resolve(("DISPATCH_MEASUREMENT_MODE", "steady-state"), ("DISPATCH_DOCKER_IMAGES", ""), ("DISPATCH_FLAT_WRITE_BUFFER_FLOOR", "67108864"));
+    Require(result.Code == 0, result.Log);
+    var flags = result.Values["additional_extra_flags"];
+    Require(CliFlagCount(flags, "Db.AdditionalRocksDbOptions") == 1, "RocksDB default was duplicated with the write-buffer floor");
+    Contains(flags, "FlatDb.PersistenceWriteBufferFloor=67108864", "Db.AdditionalRocksDbOptions=ttl=0;periodic_compaction_seconds=0;");
 });
 foreach (var (key, value, message) in new[]
 {
@@ -189,7 +244,7 @@ tests.Case("receipt transaction hashes are Nethermind-only", () =>
 {
     var result = Resolve(("DISPATCH_CLIENT", "reth"), ("DISPATCH_CLIENT_ENV", ""), ("DISPATCH_DOCKER_IMAGES", "vendor/reth:latest"));
     Require(result.Code == 0, result.Log);
-    Require(result.Values["client_env"] == "", "reference client received Nethermind receipt environment");
+    Require(result.Values["client_env"] == "" && !result.Values["additional_extra_flags"].Contains("AdditionalRocksDbOptions", StringComparison.Ordinal), "reference client received Nethermind defaults");
 });
 tests.Case("receipt transaction hashes dispatch single", () =>
 {
@@ -242,7 +297,7 @@ tests.Case("PR comment compares each cell with its own baseline", () =>
         ["BENCHMARK_RESULT"] = "success", ["IMAGE_REVISION"] = new string('a', 40), ["RUN_URL"] = "https://example.invalid/run", ["CLIENT"] = "nethermind", ["MEASUREMENT_MODE"] = "steady-state", ["RUNNER_TEMP"] = tests.DirectoryPath });
     Require(result.Code == 0, result.Log);
     var comment = result.Values["body"];
-    Contains(comment, "#### fusaka: 1000 scored payloads + 1 final probe, 0.05 s delay", "#### fusaka: 100 scored payloads + 1 final probe, 1 s delay", "Steady-state scores each cell's configured payload count after 300 native warmup requests paced at 50 ms", "Warmed sync/catch-up at zero delay is a manual steady-state workflow dispatch with `measurement_mode=steady-state` and `delay_seconds=0`", "nethermind-flat-fusaka-perf-example-delay0.05s", "nethermind-flat-fusaka-perf-example-delay1s", "No cached master baseline for `fusaka`.", "| Avg | 33.0 | 30.0 | -9% |", "P95");
+    Contains(comment, "#### fusaka: 1000 scored payloads + 1 final probe, 0.05 s delay", "#### fusaka: 100 scored payloads + 1 final probe, 1 s delay", "Steady-state scores each cell's configured payload count after 300 native warmup requests paced at 50 ms", "Steady-state defaults to `--Db.AdditionalRocksDbOptions=ttl=0;periodic_compaction_seconds=0;`. Normal compactions remain active.", "Warmed sync/catch-up at zero delay is a manual steady-state workflow dispatch with `measurement_mode=steady-state` and `delay_seconds=0`", "nethermind-flat-fusaka-perf-example-delay0.05s", "nethermind-flat-fusaka-perf-example-delay1s", "No cached master baseline for `fusaka`.", "| Avg | 33.0 | 30.0 | -9% |", "P95");
     Require(!comment.Contains("No cached master baseline for `fusaka-delay1s`.", StringComparison.Ordinal), "wrong missing-baseline cell");
 });
 foreach (var (rows, source, amount, feed, expectedCode, expectedMessage) in new[]
@@ -496,10 +551,10 @@ tests.Case("publication and cache require quality gates", () =>
     Require(!text.Contains("expb-master-metrics-v6-", StringComparison.Ordinal), "invalid baseline cache version retained");
     Require(!text.Contains("expb-master-metrics-v7-", StringComparison.Ordinal), "migration-enabled baseline cache namespace retained");
     Require(!text.Contains("expb-master-metrics-v8-", StringComparison.Ordinal), "migration-enabled baseline cache namespace retained");
-    Contains(text, "expb-master-metrics-v9-${{ matrix.cell.id }}-run-");
-    Require(text.Contains("key: expb-master-metrics-v9-fusaka-run-${{ github.event.pull_request.base.sha }}", StringComparison.Ordinal) &&
-        text.Contains("key: expb-master-metrics-v9-fusaka-delay1s-run-${{ github.event.pull_request.base.sha }}", StringComparison.Ordinal),
-        "PR baseline restore keys do not use v9");
+    Contains(text, "expb-master-metrics-v10-${{ matrix.cell.id }}-run-");
+    Require(text.Contains("key: expb-master-metrics-v10-fusaka-run-${{ github.event.pull_request.base.sha }}", StringComparison.Ordinal) &&
+        text.Contains("key: expb-master-metrics-v10-fusaka-delay1s-run-${{ github.event.pull_request.base.sha }}", StringComparison.Ordinal),
+        "PR baseline restore keys do not use v10");
 });
 foreach (var (client, payload, layout, source, expected) in new (string, string, string, string, string?)[]
 {

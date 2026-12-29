@@ -191,8 +191,13 @@ on:
           Processing measurement preset. standard preserves the normal RocksDB/client path.
           compute-warm enables EXPB_EVM_WARMUP=1 and raises the RPC gas cap for a lower-variance
           compute-focused signal. steady-state adds a native 300-request, 50 ms paced prelude and
-          a final unscored probe to flush the last SSE sample. Compute-warm runs are not comparable
-          with standard runs, and steady-state runs are not comparable with either.
+          a final unscored probe to flush the last SSE sample, and defaults to
+          `--Db.AdditionalRocksDbOptions=ttl=0;periodic_compaction_seconds=0;`. Normal compactions remain
+          active. Standard and compute-warm runs are unchanged. An explicit
+          `--Db.AdditionalRocksDbOptions` CLI option or
+          `NETHERMIND_DBCONFIG_ADDITIONALROCKSDBOPTIONS` takes precedence over the steady-state default.
+          Compute-warm runs are not comparable with standard runs, and steady-state runs are not comparable
+          with either.
         required: false
         type: choice
         options:
@@ -598,6 +603,16 @@ jobs:
             if ! printf '%s' "${additional_extra_flags}" | grep -qi "CompactionOffset"; then
               additional_extra_flags="${additional_extra_flags}, --FlatDb.CompactionOffset=0"
             fi
+          fi
+
+          # Every fresh overlay can trigger the same age-based compactions on old snapshot files.
+          # Steady-state disables TTL and periodic work while normal compactions stay active.
+          if [[ "${should_run}" == "true" && "${measurement_mode}" == "steady-state" ]] \
+            && ! printf '%s\n' "${additional_extra_flags}" | tr '\r,' '\n' | grep -Eiq '^[[:space:]]*--Db[.]AdditionalRocksDbOptions([[:space:]=]|$)' \
+            && ! printf '%s\n' "${client_env}" | tr '\r,' '\n' | grep -Eiq '^[[:space:]]*NETHERMIND_DBCONFIG_ADDITIONALROCKSDBOPTIONS[[:space:]]*='; then
+            rocksdb_default='--Db.AdditionalRocksDbOptions=ttl=0;periodic_compaction_seconds=0;'
+            if [[ -n "${additional_extra_flags}" ]]; then additional_extra_flags+=", "; fi
+            additional_extra_flags+="${rocksdb_default}"
           fi
 
           # Avoid storing transaction hashes in benchmark receipts by default. Keep this as a container
@@ -2136,7 +2151,7 @@ jobs:
         uses: actions/cache/save@v5
         with:
           path: /tmp/expb-master-metrics-cache-${{ matrix.cell.id }}
-          key: expb-master-metrics-v9-${{ matrix.cell.id }}-run-${{ github.run_id }}
+          key: expb-master-metrics-v10-${{ matrix.cell.id }}-run-${{ github.run_id }}
 
       - name: Collect and upload profiling artifacts
         id: collect-profiling
@@ -2311,9 +2326,9 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: /tmp/expb-master-metrics-cache-fusaka
-          key: expb-master-metrics-v9-fusaka-run-${{ github.event.pull_request.base.sha }}
+          key: expb-master-metrics-v10-fusaka-run-${{ github.event.pull_request.base.sha }}
           restore-keys: |
-            expb-master-metrics-v9-fusaka-run-
+            expb-master-metrics-v10-fusaka-run-
 
       - name: Restore master metrics (fusaka-delay1s)
         if: needs.benchmark.result == 'success'
@@ -2322,9 +2337,9 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: /tmp/expb-master-metrics-cache-fusaka-delay1s
-          key: expb-master-metrics-v9-fusaka-delay1s-run-${{ github.event.pull_request.base.sha }}
+          key: expb-master-metrics-v10-fusaka-delay1s-run-${{ github.event.pull_request.base.sha }}
           restore-keys: |
-            expb-master-metrics-v9-fusaka-delay1s-run-
+            expb-master-metrics-v10-fusaka-delay1s-run-
 
       - name: Build PR comparison comment
         id: pr-comment
@@ -2532,6 +2547,7 @@ jobs:
           append_blank
           if [[ "${measurement_mode}" == "steady-state" ]]; then
             append_line "_Steady-state scores each cell's configured payload count after 300 native warmup requests paced at 50 ms. One final probe flushes the last SSE sample and is excluded from every metric. Automatic cells use 1,000 payloads at 50 ms and 100 payloads at 1 s._"
+            append_line "_Steady-state defaults to \`--Db.AdditionalRocksDbOptions=ttl=0;periodic_compaction_seconds=0;\`. Normal compactions remain active. Standard and compute-warm runs are unchanged, and an explicit \`--Db.AdditionalRocksDbOptions\` CLI option or \`NETHERMIND_DBCONFIG_ADDITIONALROCKSDBOPTIONS\` takes precedence._"
             append_line "_Warmed sync/catch-up at zero delay is a manual steady-state workflow dispatch with \`measurement_mode=steady-state\` and \`delay_seconds=0\`._"
           else
             append_line "_0 s delay sends the payloads back to back, as in sync or catch-up; 1 s delay leaves the node idle between them, as at the chain head._"
