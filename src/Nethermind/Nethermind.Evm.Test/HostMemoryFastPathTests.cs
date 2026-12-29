@@ -286,6 +286,41 @@ public class HostMemoryFastPathTests
         }
     }
 
+    [Test]
+    public void Return_data_copy_respects_the_logical_output_slice(
+        [Values(0, 1, 31, 32, 33, 129, EvmPooledMemory.InlineCapacity - 1, EvmPooledMemory.InlineCapacity)] int length,
+        [Values] bool useMemoryManager)
+    {
+        byte[] data = Enumerable.Range(1, EvmPooledMemory.InlineCapacity + 1).Select(static i => (byte)i).ToArray();
+        Harness harness = new();
+        harness.SetReturnDataSlice(data, useMemoryManager);
+        int source = data.Length - 1 - length;
+        byte[] code = Copy(source);
+        Outcome plain = harness.Run(code, AmpleGas, Table.PlainNoTrace, Setup.ActiveWord);
+        ulong gas = AmpleGas - plain.GasLeft;
+        byte[] expected = new byte[(int)plain.MemorySize];
+        data.AsSpan(data.Length - length).CopyTo(expected.AsSpan(1));
+
+        Outcome actual = harness.Run(code, gas, Table.NoTrace, Setup.ActiveWord, countFallbacks: true);
+        int fallbacks = _fallbacks;
+        List<string> mismatches = [];
+        harness.Compare(code, gas, Setup.ActiveWord, [], mismatches);
+        harness.Compare(code, gas - 1, Setup.ActiveWord, [], mismatches);
+        Outcome pastEnd = harness.Run(Copy(source + 1), gas, Table.NoTrace, Setup.ActiveWord);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fallbacks, Is.EqualTo(length + 1 > EvmPooledMemory.InlineCapacity ? 1 : 0));
+            Assert.That(actual.Exception, Is.EqualTo(EvmExceptionType.Stop));
+            Assert.That(actual.GasLeft, Is.Zero);
+            Assert.That(actual.Memory, Is.EqualTo(Convert.ToHexString(expected)));
+            Assert.That(pastEnd.Exception, Is.EqualTo(EvmExceptionType.AccessViolation));
+            Assert.That(mismatches, Is.Empty);
+        }
+
+        byte[] Copy(int offset) => [.. Push2((ushort)length), .. Push2((ushort)offset), PUSH1, 1, RETURNDATACOPY, STOP];
+    }
+
     private static IEnumerable<TestCaseData> FallbackCases()
     {
         byte[] twoWords = [PUSH32, .. WordA, PUSH1, 0, MSTORE, PUSH32, .. WordB, PUSH1, 32, MSTORE];
@@ -314,6 +349,10 @@ public class HostMemoryFastPathTests
                 [PUSH1, 32, PUSH1, source, PUSH0, CODECOPY, STOP, .. WordA], 0);
         yield return Fallbacks("CODECOPY with a wide length ending in 32", Setup.ActiveWord, [PUSH32, 1, .. new byte[30], 32, PUSH0, PUSH0, CODECOPY], 1);
         yield return Fallbacks("RETURNDATACOPY past the current output", Setup.ActiveWord, [PUSH1, 32, PUSH0, PUSH0, RETURNDATACOPY], 1);
+        byte[] wide = [PUSH32, 0x80, .. new byte[31]];
+        yield return Fallbacks("Empty RETURNDATACOPY ignores a wide destination", Setup.Fresh, [PUSH0, PUSH0, .. wide, RETURNDATACOPY], 0, gas: 2 + 2 + 3 + 3);
+        yield return Fallbacks("Empty RETURNDATACOPY checks a wide source", Setup.Fresh, [PUSH0, .. wide, PUSH0, RETURNDATACOPY], 1);
+        yield return Fallbacks("RETURNDATACOPY length with only bit 255 set", Setup.Fresh, [.. wide, PUSH0, PUSH0, RETURNDATACOPY], 1);
 
         foreach (byte length in (byte[])[32, 64])
         {
@@ -1105,6 +1144,9 @@ public class HostMemoryFastPathTests
             int alignment = (int)((nuint)Unsafe.AsPointer(ref _stackBytes[0]) & (EvmStack.WordSize - 1));
             _stackStart = alignment == 0 ? 0 : EvmStack.WordSize - alignment;
         }
+
+        public void SetReturnDataSlice(ReadOnlySpan<byte> data, bool useMemoryManager) =>
+            _vm.ReturnDataBuffer = useMemoryManager ? ExecutableCodeMemory.Copy(data)[1..] : _vm.CopyToPrecompileScratch(data)[1..];
 
         /// <summary>Runs <paramref name="code"/> through every table and records how each differs from the plain untraced one.</summary>
         public void Compare(byte[] code, ulong gas, Setup setup, byte[] input, List<string> mismatches, byte[]? stack = null)
