@@ -41,7 +41,7 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
         Pop2, Pop3, Pop4, Pop5, Pop6, SwapPop, SwapPop2, SwapPop3, SwapPop4, SwapPop5,
         SwapSwap, SwapSwapPop, SwapSwapPop2, SwapSwapPop3, SwapSwapPop4,
         PushShl, PushShr,
-        Push2Jump, Push2JumpIf, Push2, CheckedMultiply,
+        Push2Jump, Push2JumpIf, Push2, CheckedMultiply, CheckedArrayLoad,
         Count
     }
 
@@ -64,8 +64,9 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
         assigned.Clear();
         foreach (Instruction instruction in Enum.GetValues<Instruction>()) assigned[(byte)instruction] = true;
         int slot = (int)Operation.Bad;
+        // EIP-7979 bypasses the runner. ValidateSlots also requires all three bytes to be undefined.
         for (int i = 1; i < assigned.Length && slot < _slots.Length; i++)
-            if (!assigned[i]) _slots[slot++] = (byte)i;
+            if (!assigned[i] || (Instruction)i is CALLSUB or CALLDEST or RETURNSUB) _slots[slot++] = (byte)i;
 
         for (int i = 0; i < _initial.Length; i++)
             _initial[i] = (Instruction)i is LT or GT or EQ or ISZERO or POP or PUSH0 or PUSH1 or PUSH2 or PUSH8 or PUSH20
@@ -207,12 +208,16 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
     }
 
     /// <summary>Decodes only the instruction at the current PC. Independent entrances into a sequence retain their own slots.</summary>
-    internal static Operation Decode(ReadOnlySpan<byte> bytes, OpcodeBodySet bodies, long[] destinations)
+    internal static Operation Decode(ReadOnlySpan<byte> source, int pc, OpcodeBodySet bodies, long[] destinations)
     {
+        ReadOnlySpan<byte> bytes = source[pc..];
         if (bytes.Length < 2) return Operation.Ordinary;
-        ReadOnlySpan<Instruction> code = MemoryMarshal.Cast<byte, Instruction>(bytes);
+        ReadOnlySpan<Instruction> instructions = MemoryMarshal.Cast<byte, Instruction>(source);
+        ReadOnlySpan<Instruction> code = instructions[pc..];
         return code[0] switch
         {
+            >= DUP1 and <= DUP16 when code is [_, >= DUP2 and <= DUP16, DUP2, MLOAD, DUP2, LT, PUSH2, _, _, JUMPI, ..]
+                && IsArrayTarget(instructions, code[7..], destinations) => Operation.CheckedArrayLoad,
             >= DUP1 and <= DUP16 => Duplicate(code, destinations),
             POP or >= SWAP1 and <= SWAP16 => Shuffle(code),
             PUSH0 when bodies[PUSH0].IsDefined => PushConstant(code, bodies, destinations),
@@ -234,6 +239,13 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
             PUSH8 when code.Length >= 10 && code[9] == AND && !bytes.Slice(1, 8).ContainsAnyExcept((byte)0xff) => Operation.Literal64,
             _ => Operation.Ordinary
         };
+    }
+
+    private static bool IsArrayTarget(ReadOnlySpan<Instruction> source, ReadOnlySpan<Instruction> operand, long[] destinations)
+    {
+        int target = BinaryPrimitives.ReadUInt16BigEndian(MemoryMarshal.AsBytes(operand));
+        return target < source.Length && JumpDestinationAnalyzer.IsJumpDestination(destinations, target)
+            && source[target..] is [JUMPDEST, PUSH1, (Instruction)EvmStack.WordSize, MUL, PUSH1, (Instruction)EvmStack.WordSize, ADD, ADD, MLOAD, ..];
     }
 
     private static bool IsTarget(ReadOnlySpan<Instruction> operand, long[] destinations) =>

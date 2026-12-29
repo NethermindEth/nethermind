@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 using Nethermind.Core;
@@ -143,6 +145,64 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if (push) stack.Head = head + 1;
             pc += literal ? TWidth.Count + 2 : 7 + mode;
             return TailDispatch(ref stack, gas - cost, ref state, pc, count + ops, NextHandler(ref stack, ref state, pc));
+        }
+
+        /// <summary>Loads a word from a memory array when the unsigned index passes the length check.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType CheckedArrayLoad(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
+        {
+            const ulong CheckCost = 7 * GasCostOf.VeryLow + GasCostOf.JumpI;
+            const ulong Cost = CheckCost + GasCostOf.JumpDest + 5 * GasCostOf.VeryLow + GasCostOf.Low;
+            // A poll at the taken JUMPI observes the frame after the marker, before the index arithmetic.
+            if (gas < Cost || count + 9 >= state.CancellationPollAt) goto Plain;
+
+            nint head = stack.Head;
+            nint arraySlot = head - DupDepth(ref stack, pc);
+            nint indexSlot = head + 1 - DupDepth(ref stack, pc + 1);
+            // Both inputs must exist and DUP2 before LT needs four spare slots.
+            nint spare = EvmStack.MaxStackSize - 1 - head;
+            if ((arraySlot | indexSlot | (spare - 4)) < 0) goto Plain;
+
+            ref UInt256 slots = ref Unsafe.As<byte, UInt256>(ref stack.StackBase);
+            ref UInt256 array = ref Unsafe.Add(ref slots, arraySlot);
+            ref UInt256 index = ref Unsafe.Add(ref slots, indexSlot);
+            // If both values fit in 26 bits, even the scaled index plus the base fits in uint.
+            if (Vector256.IsHardwareAccelerated)
+            {
+                Vector256<ulong> values = Vector256.LoadUnsafe(ref Unsafe.As<UInt256, ulong>(ref array))
+                    | Vector256.LoadUnsafe(ref Unsafe.As<UInt256, ulong>(ref index));
+                if ((values & ~Vector256.CreateScalar((1UL << 26) - 1)) != Vector256<ulong>.Zero) goto Plain;
+            }
+            else if ((((array.u0 | index.u0) >> 26) | array.u1 | array.u2 | array.u3 | index.u1 | index.u2 | index.u3) != 0)
+                goto Plain;
+
+            ulong offset = (index.u0 + 1) * EvmStack.WordSize;
+            ref byte element = ref state.Memory.GetActiveInitializedWord(array.u0 + offset);
+            if (Unsafe.IsNullRef(ref element)) goto Plain;
+
+            // The initialized prefix includes the header. Its low limb usually proves the bound on its own.
+            ref byte header = ref Unsafe.Subtract(ref element, (nint)offset);
+            ulong length = BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref header, 24)));
+            if (index.u0 >= length && (Unsafe.ReadUnaligned<ulong>(ref header) |
+                Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref header, 8)) |
+                Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref header, 16))) == 0)
+            {
+                // An untaken JUMPI leaves the two duplicates, without charging the destination or polling.
+                Unsafe.Add(ref slots, head) = array;
+                Unsafe.Add(ref slots, head + 1) = index;
+                stack.Head = head + 2;
+                pc += 10;
+                return TailDispatch(ref stack, gas - CheckCost, ref state, pc, count + 8, NextHandler(ref stack, ref state, pc));
+            }
+
+            EvmStack.WriteReversedWord(ref Unsafe.Add(ref stack.StackBase, head * EvmStack.WordSize), ref element);
+            stack.Head = head + 1;
+            pc = (nint)EvmStack.ReadPush2(ref Unsafe.Add(ref stack.Code, pc + 7)) + 9;
+            return TailDispatch(ref stack, gas - Cost, ref state, pc, count + 15, NextHandler(ref stack, ref state, pc));
+
+        Plain:
+            return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
         }
 
         /// <summary>Executes a PUSH0, PUSH1 or PUSH2 and the word access that consumes its offset.</summary>
