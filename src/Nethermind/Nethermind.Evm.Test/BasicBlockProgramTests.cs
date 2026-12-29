@@ -64,6 +64,7 @@ internal class BasicBlockProgramTests
         [Op.DupDupLt] = "808110" + Branch,
         [Op.DupDupNotLt] = "80811015" + Branch,
         [Op.CopyLoop] = CopyLoop(1, 25),
+        [Op.ReplaceSum] = "600182019150",
         [Op.Gt] = "11" + Branch,
         [Op.NotGt] = "1115" + Branch,
         [Op.DupGt] = "8011" + Branch,

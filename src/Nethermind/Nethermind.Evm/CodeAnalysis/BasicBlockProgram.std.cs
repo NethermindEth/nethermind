@@ -42,7 +42,7 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
         SwapSwap, SwapSwapPop, SwapSwapPop2, SwapSwapPop3, SwapSwapPop4,
         PushShl, PushShr,
         Push2Jump, Push2JumpIf, Push2, CheckedMultiply, CheckedArrayLoad,
-        CopyLoop,
+        CopyLoop, ReplaceSum,
         Count
     }
 
@@ -365,6 +365,7 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
             case DUP1 when code.Length == 3 || Duplicate(code[2..], destinations) == Operation.Ordinary:
                 return Operation.PushDup;
             case >= DUP2 and <= DUP16:
+                if (code is [_, _, _, ADD, >= SWAP1 and <= SWAP16, POP, ..]) return Operation.ReplaceSum;
                 return code.Length > 3 && code[3] == ADD ? Operation.PushDupAdd : Operation.PushDup;
             default: return Operation.Ordinary;
         }

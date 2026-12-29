@@ -168,12 +168,12 @@ public partial class FrameCodeRunnerTests
 
     [Test]
     public void Basic_blocks_propagate_carry_across_limbs(
-        [Values(8, 16, 24, 32)] int bytes, [Values("600101", "8001", "6001810103", "80810103", "60ff01")] string add)
+        [Values(8, 16, 24, 32)] int bytes, [Values("600101", "8001", "6001810103", "80810103", "60ff01", "600181019050")] string add)
     {
         // DUP1 ADD aliases both inputs and the result. SUB also checks the preserved word after a pair of pushes.
         string expression = $"{0x5f + bytes:x2}{new string('f', 2 * bytes)}5b{add}";
         AssertWordPcAndGas(expression, 64);
-        AssertWordPcAndGas(expression + $"61{expression.Length / 2 + 5:x4}56fe5b", 64);
+        AssertWordPcAndGas(expression + $"61{expression.Length / 2 + 5:x4}56fe5b", 80);
     }
 
     [Test]
@@ -193,6 +193,9 @@ public partial class FrameCodeRunnerTests
     [TestCase("909190", 5)]
     [TestCase("915050919050", 2)]
     [TestCase("81905092915050", 3)]
+    [TestCase("600182019150", 5)]
+    [TestCase("602084019350", 5)]
+    [TestCase("602082019050", 5)]
     public void Basic_blocks_preserve_every_live_word_after_a_shuffle(string shuffle, int live)
     {
         string stores = string.Concat(Enumerable.Range(0, live).Select(i => $"60{32 * i:x2}52"));
@@ -354,6 +357,7 @@ public partial class FrameCodeRunnerTests
     [TestCase("605b60ff", 1022)]
     [TestCase("605b8f", 1022)]
     [TestCase("615b0050600356", 1023)] // Both pushes are discarded.
+    [TestCase("602082019150", 1022)]
     [TestCase("60018101", 1022)]
     [TestCase("808101", 1022)]
     [TestCase("8082028215828483041417", 1019)]
