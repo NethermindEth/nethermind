@@ -1069,9 +1069,15 @@ public partial struct EvmPooledMemory
     private const int MaxThreadCachedBytes = 1 << 21;
     private const int CacheSlots = 16;
 
+    [InlineArray(CacheSlots)]
+    private struct CachedArrays
+    {
+        private byte[]? _first;
+    }
+
     private struct ThreadCache
     {
-        public byte[]?[]? Arrays;
+        public CachedArrays Arrays;
         public int Count;
         public int Bytes;
     }
@@ -1083,18 +1089,16 @@ public partial struct EvmPooledMemory
     private static byte[] Rent(int minLength, out ulong initializedSize)
     {
         ref ThreadCache threadCache = ref _threadCache;
-        byte[]?[]? cache = threadCache.Arrays;
         int cachedArrayCount = threadCache.Count - 1;
         for (int i = cachedArrayCount; i >= 0; i--)
         {
-            byte[] candidate = cache![i]!;
-            if (candidate.Length >= minLength)
+            if (threadCache.Arrays[i] is { } candidate && candidate.Length >= minLength)
             {
                 initializedSize = 0;
                 threadCache.Count = cachedArrayCount;
                 threadCache.Bytes -= candidate.Length;
-                Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(cache), i) = cache[cachedArrayCount]; // cache[i] = array, but avoiding stelemref
-                cache[cachedArrayCount] = null;
+                if (i != cachedArrayCount) threadCache.Arrays[i] = threadCache.Arrays[cachedArrayCount];
+                threadCache.Arrays[cachedArrayCount] = null;
                 return candidate;
             }
         }
@@ -1117,8 +1121,7 @@ public partial struct EvmPooledMemory
             if (threadCache.Count < CacheSlots
                 && threadCache.Bytes + array.Length <= MaxThreadCachedBytes)
             {
-                byte[]?[] cache = threadCache.Arrays ??= new byte[CacheSlots][];
-                Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(cache), threadCache.Count++) = array; // cache[i] = array, but avoiding stelemref
+                threadCache.Arrays[threadCache.Count++] = array;
                 threadCache.Bytes += array.Length;
                 return;
             }
