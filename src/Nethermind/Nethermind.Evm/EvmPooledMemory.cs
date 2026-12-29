@@ -189,8 +189,9 @@ public partial struct EvmPooledMemory
             return;
         }
 
-        ulong preparedInitializedSize = PrepareOverwriteAfterGas(destination.u0, (ulong)length, destination.u0);
-        Span<byte> target = GetBackingSpan(TruncateToInt32(destination.u0), length);
+        ulong offset = destination.u0;
+        ulong preparedInitializedSize = PrepareOverwriteAfterGas(offset, (ulong)length, offset);
+        Span<byte> target = GetBackingSpan(TruncateToInt32(offset), length);
         int copiedLength = 0;
         if (hasSource)
         {
@@ -205,15 +206,7 @@ public partial struct EvmPooledMemory
                 Bytes.Copy(source.Slice(intSourceOffset, copiedLength), target);
         }
 
-        if (copiedLength != length)
-        {
-            if (IsSwizzled)
-                SwizzledMemory.Clear(ref Unsafe.Add(ref MemoryMarshal.GetReference(target), copiedLength), length - copiedLength);
-            else
-                target[copiedLength..].Clear();
-        }
-
-        CommitOverwrite(preparedInitializedSize);
+        FinishCopy(offset, target, copiedLength, preparedInitializedSize);
     }
 
     public bool TryLoadSpan(scoped in UInt256 location, out Span<byte> data)
@@ -832,12 +825,43 @@ public partial struct EvmPooledMemory
 
         ulong preservedEnd = Math.Min(sourceEnd, _initializedSize);
         int copied = TruncateToInt32(preservedEnd - source.u0);
-        ulong preparedInitializedSize = PrepareOverwriteAfterGas(destination.u0, length, preservedEnd);
-        Span<byte> target = GetBackingSpan(TruncateToInt32(destination.u0), TruncateToInt32(length));
+        ulong offset = destination.u0;
+        ulong preparedInitializedSize = PrepareOverwriteAfterGas(offset, length, preservedEnd);
+        Span<byte> target = GetBackingSpan(TruncateToInt32(offset), TruncateToInt32(length));
         GetBackingSpan(TruncateToInt32(source.u0), copied).CopyTo(target);
-        if (copied != target.Length)
-            target[copied..].Clear();
+        FinishCopy(offset, target, copied, preparedInitializedSize);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void FinishCopy(ulong offset, Span<byte> target, int copied, ulong preparedInitializedSize)
+    {
+        int padding = target.Length - copied;
+        if (padding != 0)
+        {
+            if (IsSwizzled)
+                SwizzledMemory.Clear(ref Unsafe.Add(ref MemoryMarshal.GetReference(target), copied), padding);
+            // A large extension can stay lazy. For successive appends, clearing now avoids a gap on the next write.
+            else if (padding > InlineZeroChunk && preparedInitializedSize != 0 && offset < (ulong)padding)
+            {
+                CommitPaddedCopy(offset + (uint)copied);
+                return;
+            }
+            else
+                target[copied..].Clear();
+        }
+
         CommitOverwrite(preparedInitializedSize);
+    }
+
+    // The overwrite extends past the old prefix. Retained views still need to see zeroes within it.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void CommitPaddedCopy(ulong paddingStart)
+    {
+        ulong initialized = _initializedSize;
+        if (paddingStart >= initialized)
+            _initializedSize = paddingStart;
+        else
+            GetBackingSpan(TruncateToInt32(paddingStart), TruncateToInt32(initialized - paddingStart)).Clear();
     }
 
     /// <summary>Ensures <see cref="Inspect"/> can address the destination and clears only its initialized bytes.</summary>
