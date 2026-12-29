@@ -23,7 +23,14 @@ public interface ITrustedNodesManager : INodeSource
     Task<bool> RemoveAsync(Enode enode, bool updateFile = true, CancellationToken cancellationToken = default);
     bool IsTrusted(Enode enode);
     /// <summary>Returns <see langword="true"/> when a managed trusted node has <paramref name="nodeId"/> as its identity.</summary>
-    bool IsTrusted(PublicKey nodeId);
+    bool IsTrusted(PublicKey nodeId)
+    {
+        foreach (NetworkNode node in Nodes)
+        {
+            if (node.NodeId == nodeId) return true;
+        }
+        return false;
+    }
 
     bool ContainsIp(IPAddress ip);
 }
