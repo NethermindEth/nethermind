@@ -187,7 +187,7 @@ public static partial class EvmInstructions
             ref ulong resultParts = ref As<byte, ulong>(ref rawTopRef);
             bool comparison = CompareWords<TOpMath>(
                 ref Add(ref resultParts, EvmStack.WordSize / sizeof(ulong)), ref resultParts);
-            WriteSmallWordToSlot(ref rawTopRef, comparison ? 1UL : 0UL);
+            EvmStack.WriteSmallWordToSlot(ref rawTopRef, comparison ? 1UL : 0UL);
 
             if (TTracingInst.IsActive) stack.ReportPushWord(ref rawTopRef);
             return EvmExceptionType.None;
@@ -550,7 +550,7 @@ public static partial class EvmInstructions
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
         where TTracingInst : struct, IFlag
     {
-        WriteSmallWordToSlot(ref slot, value);
+        EvmStack.WriteSmallWordToSlot(ref slot, value);
         if (TTracingInst.IsActive && stack.TracesPushes) vm.TxTracer.ReportStackPush(value == 0 ? Bytes.ZeroByteSpan : Bytes.OneByteSpan);
         return EvmExceptionType.None;
     }

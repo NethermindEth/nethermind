@@ -3,7 +3,6 @@
 
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.X86;
 using Nethermind.Core;
 using Nethermind.Evm.GasPolicy;
 using Nethermind.Int256;
@@ -13,38 +12,6 @@ namespace Nethermind.Evm;
 
 public static partial class EvmInstructions
 {
-    /// <summary>Writes a value below 2^64 into a stack slot, in the stack's limb layout.</summary>
-    /// <remarks>
-    /// For targets with no 256-bit register, building the word as an <see cref="EvmWord"/> value and
-    /// storing it makes the value address-taken, so it lands on the frame and is read back to be stored
-    /// again. Writing the four limbs where they belong skips the round trip.
-    /// </remarks>
-    [SkipLocalsInit]
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static void WriteSmallWordToSlot(ref byte slot, ulong value)
-    {
-        // The next opcode usually reads the slot back with a full-width vector load, which the CPU can
-        // forward only from a single store covering it. Build the word in a register and store it whole.
-        // ARM64 can use two paired integer stores without moving the value into a vector register.
-        if (Vector256.IsHardwareAccelerated)
-        {
-            Vector256.CreateScalar(value).AsByte().StoreUnsafe(ref slot);
-        }
-        else if (Sse2.IsSupported)
-        {
-            Vector128.CreateScalar(value).AsByte().StoreUnsafe(ref slot);
-            Vector128<byte>.Zero.StoreUnsafe(ref slot, (nuint)Vector128<byte>.Count);
-        }
-        else
-        {
-            ref ulong parts = ref As<byte, ulong>(ref slot);
-            parts = value;
-            Add(ref parts, 1) = 0;
-            Add(ref parts, 2) = 0;
-            Add(ref parts, 3) = 0;
-        }
-    }
-
     /// <summary>
     /// Represents a bitwise operation on 256-bit vectors.
     /// Implementers define a static operation that takes two 256-bit vectors and returns a result vector.
@@ -141,7 +108,7 @@ public static partial class EvmInstructions
         ref byte aBytes = ref Add(ref bBytes, EvmStack.WordSize);
 
         bool equal = As<byte, UInt256>(ref aBytes) == As<byte, UInt256>(ref bBytes);
-        WriteSmallWordToSlot(ref bBytes, equal ? 1UL : 0UL);
+        EvmStack.WriteSmallWordToSlot(ref bBytes, equal ? 1UL : 0UL);
         if (TTracingInst.IsActive) stack.ReportPushWord(ref bBytes);
         return EvmExceptionType.None;
     }

@@ -94,6 +94,29 @@ public class EvmStackTests
     private const string PopAddress_out = "PopAddress_out";
     private const string PopLimbo = nameof(EvmStack.PopLimbo);
 
+    [TestCase(PushByte, 42UL)]
+    [TestCase(PushOne, 1UL)]
+    [TestCase(PushZero, 0UL)]
+    [TestCase(PushUInt32, 0xdeadbeefUL)]
+    [TestCase(PushUInt64, 0xdeadbeefcafebabeUL)]
+    public void Small_push_overwrites_one_unaligned_word(string op, ulong expected)
+    {
+        byte[] bytes = new byte[EvmStack.WordSize + 2];
+        Array.Fill(bytes, (byte)0xa5);
+        EvmStack stack = new(0, ref bytes[1], ReadOnlySpan<byte>.Empty, null);
+
+        EvmExceptionType status = InvokePush(op, ref stack);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(status, Is.EqualTo(EvmExceptionType.None));
+            Assert.That(stack.Head, Is.EqualTo((nint)1));
+            Assert.That(Unsafe.ReadUnaligned<UInt256>(ref bytes[1]), Is.EqualTo(new UInt256(expected)));
+            Assert.That(bytes[0], Is.EqualTo(0xa5));
+            Assert.That(bytes[^1], Is.EqualTo(0xa5));
+        }
+    }
+
     [Test]
     public void Push_when_full_returns_StackOverflow_and_preserves_head([Values(PushByte, PushOne, PushZero, PushUInt32, PushUInt64, PushUInt256, PushBytes, Dup)] string op)
     {
