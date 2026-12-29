@@ -41,11 +41,14 @@ internal static class AccessListExecutor
         // without an opcode naming them, such as delegation targets and created contracts.
         AccessTxTracer? accessTracer = optimize ? null : new(addressBuffer);
         OpcodeAccessListTracer? opcodeTracer = optimize ? new(addressBuffer) : null;
+        // HasConverged compares counts, so the caller's list is first put in the form both tracers report:
+        // each entry once, and no excluded address without a storage key.
         AccessList? previousAccessList = tx.AccessList;
-        if (opcodeTracer is not null)
+        if (opcodeTracer is not null || previousAccessList is { IsEmpty: false })
         {
-            opcodeTracer.Reset(previousAccessList);
-            previousAccessList = opcodeTracer.BuildAccessList();
+            OpcodeAccessListTracer startingList = opcodeTracer ?? new(addressBuffer);
+            startingList.Reset(previousAccessList);
+            previousAccessList = startingList.BuildAccessList();
         }
 
         CallOutputTracer outputTracer = new OutputlessCallTracer();
@@ -230,7 +233,7 @@ internal static class AccessListExecutor
         // Count comparison is sufficient because each run starts from `previous`: WarmUp(tx.AccessList)
         // pre-populates the warm-address set with its entries, and OpcodeAccessListTracer is seeded with
         // them, making `discovered` monotonically non-decreasing (discovered ⊇ previous). Equal counts
-        // therefore imply equal content.
+        // therefore imply equal content, given that the first `previous` is in the tracers' form too.
         (int addrs, int keys) previousCount = previous?.Count ?? (0, 0);
         (int addrs, int keys) discoveredCount = discovered?.Count ?? (0, 0);
         return previousCount == discoveredCount;
