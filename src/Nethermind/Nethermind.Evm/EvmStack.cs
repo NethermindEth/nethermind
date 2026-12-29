@@ -2177,21 +2177,14 @@ public ref partial struct EvmStack
             return EvmExceptionType.StackUnderflow;
         }
 
-        ref byte bytes = ref _stack;
-        // Use nuint to eliminate sign extension; parallel shifts
-        nuint headOffset = (nuint)head << 5;
-        nuint depthBytes = (nuint)(uint)depth << 5;
-
-        ref byte to = ref Unsafe.Add(ref bytes, headOffset);
-        ref byte from = ref Unsafe.Add(ref bytes, headOffset - depthBytes);
-
-        head++;
-        if (TCheckDepth.IsActive && head >= MaxStackSize)
+        if (TCheckDepth.IsActive && head + 1 >= MaxStackSize)
         {
             return EvmExceptionType.StackOverflow;
         }
 
-        Head = head;
+        Head = head + 1;
+        ref byte to = ref Unsafe.Add(ref _stack, (nuint)head * WordSize);
+        ref byte from = ref Unsafe.Subtract(ref to, (nuint)(uint)depth * WordSize);
         Unsafe.WriteUnaligned(ref to, Unsafe.ReadUnaligned<EvmWord>(ref from));
 
         // Parity reports DUPn as the top n + 1 words after the copy.
@@ -2216,13 +2209,9 @@ public ref partial struct EvmStack
             return EvmExceptionType.StackUnderflow;
         }
 
-        ref byte bytes = ref _stack;
-
-        nuint headOffset = (nuint)head << 5;
-        nuint depthBytes = (nuint)(uint)depth << 5;
-
-        ref byte bottom = ref Unsafe.Add(ref bytes, headOffset - depthBytes);
-        ref byte top = ref Unsafe.Add(ref bytes, headOffset - WordSize);
+        ref byte end = ref Unsafe.Add(ref _stack, (nuint)head * WordSize);
+        ref byte bottom = ref Unsafe.Subtract(ref end, (nuint)(uint)depth * WordSize);
+        ref byte top = ref Unsafe.Subtract(ref end, WordSize);
 
         SwapWords(ref bottom, ref top);
 
