@@ -445,7 +445,6 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
         {
             Interlocked.Increment(ref _queueCount);
             TrackInFlight(blockHash);
-            _lastProcessedBlock = DateTime.UtcNow;
             try
             {
                 BlockAdded?.Invoke(this, new BlockEventArgs(block));
@@ -533,6 +532,9 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
     public void Resume()
     {
         using BlockTreeMutationLock.Scope mutation = _mutationLock.Enter();
+        // Time spent paused is not time without a processed block. Set before the gate opens, so that nobody finds
+        // the gate open and the time not yet moved.
+        if (_pauseGate.IsPaused) _lastProcessedBlock = DateTime.UtcNow;
         if (_pauseGate.Resume() && _logger.IsInfo) _logger.Info("Block processing resumed.");
     }
 
@@ -755,6 +757,12 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
 
                 _stats.Start();
                 Block? processedBlock = Process(block, blockRef.ProcessingOptions, _compositeBlockTracer.GetTracer(), deadline?.Token ?? CancellationToken, out string? error);
+
+                // A block counts for IsProcessingBlocks once it is processed, not when it is queued: a node that
+                // fails every block it is given would otherwise look as if it were processing for as long as blocks
+                // kept arriving. Set here as well as on a new head because a block can be processed without
+                // becoming the head, as the engine API's payloads are.
+                if (processedBlock is not null) _lastProcessedBlock = DateTime.UtcNow;
 
                 if (processedBlock is null)
                 {
