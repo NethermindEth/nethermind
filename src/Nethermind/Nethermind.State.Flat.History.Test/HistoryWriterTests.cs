@@ -1575,12 +1575,12 @@ public class HistoryWriterTests
     // Selects flat on the existing flat state of _db, as at a restart; the patricia database is never opened then.
     private FlatStateActivationPolicy ActiveFlatPolicy() =>
         new(
-            new FlatDbConfig { Enabled = true },
+            new Lazy<IFlatDbConfig>(() => new FlatDbConfig { Enabled = true }),
             new InitConfig { BaseDbPath = "/data" },
             new SyncConfig(),
             new TestHardwareInfo(32L * 1024 * 1024 * 1024),
             new Lazy<IColumnsDb<FlatDbColumns>>(_db),
-            Substitute.For<IDbFactory>(),
+            new Lazy<IDbFactory>(() => Substitute.For<IDbFactory>()),
             Substitute.For<IFileSystem>(),
             LimboLogs.Instance);
 
