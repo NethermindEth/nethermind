@@ -220,6 +220,11 @@ public class HostMemoryFastPathTests
             [PUSH1, 0x80, PUSH1, 0x40, MSTORE, PUSH0, MLOAD, PUSH1, 32, MLOAD, MSIZE, STOP]);
         yield return Case("MSTORE preserving the first word before a gap", Setup.DirtyInline,
             [PUSH32, .. WordA, PUSH0, MSTORE, PUSH1, 0x80, PUSH1, 0x40, MSTORE, STOP]);
+        foreach (byte offset in (byte[])[2, 33, 34, 65, 66, 255])
+            yield return Case($"MSTORE at {offset} after a one-byte prefix", Setup.DirtyInline,
+                [PUSH1, 0x42, PUSH0, MSTORE8, PUSH32, .. WordA, PUSH1, offset, MSTORE, MSIZE, STOP]);
+        yield return Case("MSTORE clearing an unaligned gap in already active memory", Setup.GrownDirtyArray,
+            [PUSH1, 0x42, PUSH0, MSTORE8, PUSH32, .. WordA, PUSH1, 34, MSTORE, MSIZE, STOP]);
 
         byte[] highCondition = [PUSH32, 0x80, .. new byte[31]];
         yield return Case("JUMP to bit 63", Setup.Fresh, [PUSH1, 63, JUMP, .. new byte[60], JUMPDEST, STOP]);
@@ -341,7 +346,8 @@ public class HostMemoryFastPathTests
         byte[] initialStore = [PUSH1, 0x80, PUSH1, 0x40, MSTORE];
         yield return Fallbacks("Initial MSTORE at 64 in reused memory", Setup.DirtyInline, initialStore, 0, gas: 3 + 3 + 3 + 9);
         yield return Fallbacks("Initial MSTORE at 64 short of gas", Setup.DirtyInline, initialStore, 1, gas: 3 + 3 + 3 + 8);
-        yield return Fallbacks("MSTORE leaving a gap in reused memory", Setup.DirtyInline, [PUSH1, 1, PUSH1, 0x80, MSTORE], 1);
+        yield return Fallbacks("MSTORE clearing an eight-word gap", Setup.DirtyInline, [PUSH1, 1, PUSH2, 1, 0, MSTORE], 0);
+        yield return Fallbacks("MSTORE beyond an eight-word gap", Setup.DirtyInline, [PUSH1, 1, PUSH2, 1, 1, MSTORE], 1);
         yield return Fallbacks("MSTORE leaving a gap in fresh memory", Setup.Fresh, [PUSH1, 1, PUSH1, 0x80, MSTORE], 0);
         yield return Fallbacks("MSTORE of the last inline word", Setup.Fresh, [PUSH1, 1, PUSH2, 0x03, 0xe0, MSTORE], 0);
         yield return Fallbacks("MSTORE past the inline memory", Setup.Fresh, [PUSH1, 1, PUSH2, 0x03, 0xe1, MSTORE], 1);

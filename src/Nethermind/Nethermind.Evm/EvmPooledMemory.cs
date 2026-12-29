@@ -645,21 +645,45 @@ public partial struct EvmPooledMemory
         return ref Unsafe.Add(ref GetBackingReference(), (nint)(end - length));
     }
 
-    /// <summary>Charges a first MSTORE at the Solidity free memory pointer and clears the uninitialized words below it.</summary>
+    /// <summary>Charges MSTORE and returns the word to overwrite, or a null ref to run the plain handler.</summary>
+    /// <remarks>The caller checks the base cost and the 32-bit offset, and overwrites the full word on success.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal bool TryChargeInitialStore(ulong offset, ref ulong gas)
+    internal ref byte TryReserveStoreWord(ulong offset, ref ulong gas)
     {
-        const int Gap = 2 * WordSize;
-        ulong cost = GasCostOf.VeryLow + ExpansionCost(0, 3);
-        if (offset != Gap || gas < cost || (Size | _initializedSize) != 0 ||
-            _memory is not null || _inlineMemoryManager is not { BackingArray: null } manager)
-            return false;
+        Debug.Assert(offset <= uint.MaxValue && gas >= GasCostOf.VeryLow);
+        ulong end = offset + WordSize;
+        ulong initialized = _initializedSize;
+        if (IsSwizzled && (offset & GroupMask) != 0)
+            return ref Unsafe.NullRef<byte>();
+        if (end > initialized && (end > GetBackingCapacity() || offset > initialized + (IsSwizzled ? 0UL : InlineZeroChunk)))
+            return ref Unsafe.NullRef<byte>();
 
-        gas -= cost;
-        Debug.Assert(Gap + WordSize <= InlineCapacity);
-        Unsafe.InitBlockUnaligned(ref manager.GetReference(), 0, Gap);
-        _initializedSize = Gap;
-        return true;
+        ulong remaining = gas - GasCostOf.VeryLow;
+        if (end > Size)
+        {
+            ulong words = (end + WordSize - 1) >> 5;
+            ulong expansion = ExpansionCost(Size >> 5, words);
+            if (remaining < expansion) return ref Unsafe.NullRef<byte>();
+            remaining -= expansion;
+            Size = words << 5;
+        }
+
+        gas = remaining;
+        ref byte data = ref GetBackingReference();
+        if (end > initialized)
+        {
+            if (!IsSwizzled && offset > initialized)
+            {
+                // Any excess clear lands in the word the caller is about to overwrite.
+                do
+                {
+                    Unsafe.InitBlockUnaligned(ref Unsafe.Add(ref data, (nint)initialized), 0, WordSize);
+                    initialized += WordSize;
+                } while (initialized < offset);
+            }
+            _initializedSize = end;
+        }
+        return ref Unsafe.Add(ref data, (nint)offset);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
