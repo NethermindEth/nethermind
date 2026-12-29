@@ -283,13 +283,11 @@ public static partial class EvmInstructions
             Vector256<int> offset = Avx2.BroadcastScalarToVector256(shift.GetLower().AsInt32()) >> 6;
             offset <<= 1;
             Vector256<int> indices = left ? Vector256<int>.Indices - offset : Vector256<int>.Indices + offset;
-            Vector256<int> valid = left
-                ? Avx2.CompareGreaterThan(indices, Vector256.Create(-1))
-                : Avx2.CompareGreaterThan(Vector256.Create(8), indices);
+            Vector256<int> invalid = left ? indices >> 31 : Avx2.CompareGreaterThan(indices, Vector256.Create(7));
             Vector256<int> words = Avx2.PermuteVar8x32(value.AsInt32(), indices);
             main = op == Instruction.SAR
-                ? Avx2.BlendVariable(fill.AsInt32(), words, valid).AsUInt64()
-                : (words & valid).AsUInt64();
+                ? Avx2.BlendVariable(words, fill.AsInt32(), invalid).AsUInt64()
+                : Avx2.AndNot(invalid, words).AsUInt64();
             adjacent = left
                 ? Avx2.Blend(Avx2.Permute4x64(main, 0x90).AsUInt32(), fill.AsUInt32(), 0x03).AsUInt64()
                 : Avx2.Blend(Avx2.Permute4x64(main, 0xf9).AsUInt32(), fill.AsUInt32(), 0xc0).AsUInt64();
