@@ -133,6 +133,8 @@ foreach (var (extraFlags, expectedDefault) in new[]
 {
     ("--Db.AdditionalRocksDbOptions=ttl=1;periodic_compaction_seconds=2", false),
     ("--db-additionalrocksdboptions=ttl=1;periodic_compaction_seconds=2", false),
+    ("--Db.AdditionalRocksDbOptions:ttl=1;periodic_compaction_seconds=2", false),
+    ("--db-additionalrocksdboptions:ttl=1;periodic_compaction_seconds=2", false),
     ("--db.additionalrocksdboptions ttl=1;periodic_compaction_seconds=2", true),
     ("--DB.ADDITIONALROCKSDBOPTIONS=custom\n--Other.Flag=value", true),
     ("--Init.LogFileName=\"benchmark --Db.AdditionalRocksDbOptions=custom\"", true),
