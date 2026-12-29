@@ -95,14 +95,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SIGNATURE: ${{ needs.classify.outputs.signature }}
         run: |
+          today=$(date -u +%F)
           first=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=master-red-$SIGNATURE&per_page=100" \
-            --jq "[.artifacts[] | select(.expired == false)] | min_by(.id).workflow_run.id // $GITHUB_RUN_ID")
+            --jq "[.artifacts[] | select(.expired == false and (.created_at | startswith(\"$today\")))] | min_by(.id).workflow_run.id // $GITHUB_RUN_ID")
           if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && [ "$first" != "$GITHUB_RUN_ID" ]; then
             echo "Another run already works on this failure"
             exit 0
           fi
           runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=master-red-attempt&per_page=100" \
-            --jq "[.artifacts[] | select(.workflow_run.id != $GITHUB_RUN_ID and (.created_at | startswith(\"$(date -u +%F)\")))] | length" | awk '{ n += $1 } END { print n + 0 }')
+            --jq "[.artifacts[] | select(.workflow_run.id != $GITHUB_RUN_ID and (.created_at | startswith(\"$today\")))] | length" | awk '{ n += $1 } END { print n + 0 }')
           [ "$runs" -lt 3 ] && echo "ok=true" >> "$GITHUB_OUTPUT" || echo "Daily limit reached"
 
   fix:

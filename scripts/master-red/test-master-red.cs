@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 #:property PublishAot=false
+#:include ../ci/script-process.helpers.cs
 #:include master-red.helpers.cs
 
 using System.Text.Json;
@@ -238,6 +239,38 @@ var compare = JsonSerializer.SerializeToElement(new { files = new object[] { new
 Test("suspects_diff_lists_patches", Suspects(compare) == "a.cs\n@@ -1 +1 @@\n\nb.png\n(no text patch)");
 var huge = Suspects(JsonSerializer.SerializeToElement(new { files = new[] { new { filename = "c.cs", patch = new string('x', 300000) } } }));
 Test("suspects_diff_truncated", huge.Length < 201000 && huge.EndsWith("\n(truncated)"));
+var limitDir = Directory.CreateTempSubdirectory("master-red-limit");
+try
+{
+    var workflow = File.ReadAllLines(".github/workflows/master-red-fix.yml");
+    var start = Array.FindIndex(workflow, l => l.Trim() == "id: count");
+    var body = workflow.Skip(Array.FindIndex(workflow, start, l => l.Trim() == "run: |") + 1).TakeWhile(l => l.Length == 0 || l.StartsWith("          "));
+    var step = limitDir.FullName + "/step.sh";
+    File.WriteAllLines(step, body.Select(l => l.Length > 10 ? l[10..] : l));
+    var fakeGh = limitDir.FullName + "/gh";
+    File.WriteAllText(fakeGh, "#!/bin/bash\nwhile [ $# -gt 0 ]; do case $1 in repos/*) url=$1;; --jq) filter=$2;; esac; shift; done\n" +
+        "case $url in *master-red-attempt*) file=$ATTEMPTS;; *) file=$MARKERS;; esac\njq -r \"$filter\" \"$file\"\n");
+    var fakeDate = limitDir.FullName + "/date";
+    File.WriteAllText(fakeDate, "#!/bin/bash\necho 2026-12-29\n");
+    ScriptProcess.Run("chmod", ["+x", fakeGh, fakeDate], default).GetAwaiter().GetResult();
+    File.WriteAllText(limitDir.FullName + "/attempts.json", "{\"artifacts\":[]}");
+    object Marker(int id, int run, string created) => new { id, expired = false, created_at = created, workflow_run = new { id = run } };
+    bool Allowed(params object[] markers)
+    {
+        File.WriteAllText(limitDir.FullName + "/markers.json", JsonSerializer.Serialize(new { artifacts = markers }));
+        File.WriteAllText(limitDir.FullName + "/output", "");
+        var result = ScriptProcess.Run("env", ["PATH=" + limitDir.FullName + ":" + Environment.GetEnvironmentVariable("PATH"), "MARKERS=" + limitDir.FullName + "/markers.json",
+            "ATTEMPTS=" + limitDir.FullName + "/attempts.json", "GITHUB_OUTPUT=" + limitDir.FullName + "/output", "GITHUB_REPOSITORY=repo", "GITHUB_RUN_ID=300",
+            "GITHUB_EVENT_NAME=schedule", "SIGNATURE=sig", "bash", step], default).GetAwaiter().GetResult();
+        if (result.Code != 0) throw new InvalidOperationException(result.Error);
+        return File.ReadAllText(limitDir.FullName + "/output").Contains("ok=true");
+    }
+    var yesterday = Marker(100, 90, "2026-12-28T23:50:00Z");
+    Test("yesterdays_marker_does_not_block_today", Allowed(yesterday));
+    Test("todays_lower_marker_blocks", !Allowed(yesterday, Marker(200, 95, "2026-12-29T09:00:00Z"), Marker(400, 300, "2026-12-29T09:05:00Z")));
+    Test("own_marker_from_before_midnight_does_not_block", Allowed(Marker(100, 300, "2026-12-28T23:59:00Z")));
+}
+finally { limitDir.Delete(true); }
 Console.WriteLine($"Passed {passed} tests.");
 
 sealed class LogHandler(string log) : HttpMessageHandler
