@@ -23,7 +23,8 @@ internal sealed class CodeStats(byte[] code)
 
 /// <summary>The statistics the profile is selected from: per code, how often blocks carried and ran it.</summary>
 /// <remarks>
-/// A gzip stream of: the magic <c>NMPS</c>, a version u16, the block count u64, the count of runs of profiled block
+/// A gzip stream of: the magic <c>NMPS</c>, a version u16, the block count u64, the instructions init code ran
+/// u64 (version 3 on), the count of runs of profiled block
 /// numbers u32 followed by each run as its first and last number u64 (version 2 on), and the code count u32, then per
 /// code the hash (32 bytes), the code length u32 and the code, the witness and executed block counts u64, and the count
 /// of positions that ran u32 followed by each as position u32 and count u64. Integers are little-endian.
@@ -31,12 +32,16 @@ internal sealed class CodeStats(byte[] code)
 internal sealed class ProfileStats
 {
     private const uint Magic = 0x53504D4E; // "NMPS"
-    private const ushort Version = 2;
+    private const ushort Version = 3;
 
     public Dictionary<ValueHash256, CodeStats> Codes { get; } = [];
 
     /// <summary>How many blocks the statistics hold.</summary>
     public long Blocks { get; set; }
+
+    /// <summary>How many instructions init code ran. No trace can run there, so they are in no code's counts.</summary>
+    /// <remarks>Statistics from before version 3 counted them under the hash of the init code.</remarks>
+    public long InitCodeRuns { get; set; }
 
     /// <summary>The numbers of the blocks the statistics hold, so that a later run can leave them out.</summary>
     /// <remarks>Version 1 did not keep them: statistics read from it hold <see cref="Blocks"/> blocks that are not here.</remarks>
@@ -61,10 +66,11 @@ internal sealed class ProfileStats
         using GZipStream gzip = new(file, CompressionMode.Decompress);
         using BinaryReader reader = new(gzip);
         ushort version = reader.ReadUInt32() == Magic ? reader.ReadUInt16() : (ushort)0;
-        if (version is not (1 or Version))
-            throw new InvalidDataException($"{path} is not version 1 or {Version} profile statistics");
+        if (version is < 1 or > Version)
+            throw new InvalidDataException($"{path} is not profile statistics of version 1 to {Version}");
 
         stats.Blocks = reader.ReadInt64();
+        if (version >= 3) stats.InitCodeRuns = reader.ReadInt64();
         if (version >= 2)
         {
             uint runs = reader.ReadUInt32();
@@ -109,6 +115,7 @@ internal sealed class ProfileStats
             writer.Write(Magic);
             writer.Write(Version);
             writer.Write(Blocks);
+            writer.Write(InitCodeRuns);
             List<(long First, long Last)> runs = Runs(BlockNumbers);
             writer.Write((uint)runs.Count);
             foreach ((long first, long last) in runs)

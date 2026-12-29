@@ -13,7 +13,7 @@ internal static class Coverage
 {
     /// <summary>The positions of one profiled code's traces.</summary>
     /// <param name="Covered">Every position a trace holds.</param>
-    /// <param name="Inside">The positions a trace holds after its start: those a run on it no longer dispatches.</param>
+    /// <param name="Inside">The positions a run on a trace no longer dispatches.</param>
     private sealed record Traced(HashSet<int> Covered, HashSet<int> Inside);
 
     public static int Run(string profilePath, string inputs)
@@ -26,12 +26,9 @@ internal static class Coverage
             Traced traced = new([], []);
             foreach (TraceSpec spec in code.Traces)
             {
-                Op[] ops = spec.Build(map).Ops;
-                for (int i = 0; i < ops.Length; i++)
-                {
-                    traced.Covered.Add(ops[i].Pc);
-                    if (i > 0) traced.Inside.Add(ops[i].Pc);
-                }
+                Segment trace = spec.Build(map);
+                foreach (Op op in trace.Ops) traced.Covered.Add(op.Pc);
+                traced.Inside.UnionWith(trace.Undispatched(map));
             }
 
             profile[new ValueHash256(code.Hash)] = traced;
@@ -65,7 +62,7 @@ internal static class Coverage
             ProfileStats stats = new();
             census.AddTo(stats);
 
-            long blockAll = 0, blockProfiled = 0, blockTraces = 0, blockInside = 0;
+            long blockAll = stats.InitCodeRuns, blockProfiled = 0, blockTraces = 0, blockInside = 0;
             foreach ((ValueHash256 hash, CodeStats code) in stats.Codes)
             {
                 long[] counts = code.Counts!;
@@ -97,8 +94,8 @@ internal static class Coverage
             return 1;
         }
 
-        // A run on a trace skips dispatch at every later position of it, including where another trace starts, so
-        // the positions inside traces bound what no longer dispatches; a trace's own start always dispatches.
+        // A run on a trace skips dispatch at every later position of it, including where another trace starts, and at a
+        // JUMPDEST it leaves past, so these bound what no longer dispatches; a trace's own start always dispatches.
         Console.WriteLine($"all: {all:N0} instructions, {Share(inProfiled, all)} in traced codes, {Share(inTraces, all)} at traced positions, " +
             $"{Share(inside, all)} of instructions at most no longer dispatched");
         return 0;

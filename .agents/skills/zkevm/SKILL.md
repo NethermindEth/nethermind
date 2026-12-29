@@ -52,7 +52,7 @@ The Makefiles need GNU Make, Docker (linux/amd64), Python 3 (SP1/OpenVM strip th
 
 ## Guest cost
 
-ZisK emulation is deterministic, so one `make stats` run is an exact measurement and even a small step delta is real. `stateless-benchmarks.yml` does this for every pinned block and compares a PR with master (`scripts/zisk-bench`). For cost work, compare steps on the same inputs before and after the change. The cost model counts precompile and accelerator calls, not just steps.
+ZisK emulation is deterministic, so one `make stats` run is an exact measurement and even a small step delta is real. `stateless-benchmarks.yml` does this for every pinned block and compares a PR with master (`scripts/zisk-bench`). For cost work, compare steps on the same inputs before and after the change. CI builds the ZisK guest with the guest profile (`tools/GuestProfile`) and a local `make build` does not: pass `GUEST_PROFILE=profile/mainnet.nmgp` to get CI's figures. The cost model counts precompile and accelerator calls, not just steps.
 
 ## zkVM bindings
 

@@ -151,11 +151,20 @@ internal static class Collector
         List<Task> running = [];
         try
         {
-            long next = from ?? await Head(client);
+            long head = await Head(client);
+            long next = from ?? head;
             long skipped = 0;
             while (to is null || next <= to)
             {
-                long head = await Head(client);
+                // A bounded run asks for the head again only once it needs a block past the last one it saw.
+                if (to is not null && done.Contains(next))
+                {
+                    next++;
+                    skipped++;
+                    continue;
+                }
+
+                if (to is null || next > head) head = await Head(client);
                 if (to is null && head - next > FollowWindow)
                 {
                     Console.WriteLine($"Behind the head by {head - next} blocks: skipping to {head - FollowWindow / 2}");

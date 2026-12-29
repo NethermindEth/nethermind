@@ -39,13 +39,21 @@ internal sealed class PcCensus : TxTracer, IBlockTracer
     }
 
     /// <summary>Adds the block's counts to <paramref name="stats"/>, by code hash.</summary>
-    /// <remarks>Several instances of one code count as that code.</remarks>
+    /// <remarks>Several instances of one code count as that code. Init code carries no hash, and the guest finds compiled
+    /// traces by it, so what init code runs counts only towards the whole, even where the same bytes also run as a
+    /// contract's code.</remarks>
     public void AddTo(ProfileStats stats)
     {
         HashSet<ValueHash256> seen = [];
         foreach ((CodeInfo info, long[] counts) in _counts)
         {
-            ValueHash256 hash = info.CodeHash != default ? info.CodeHash : ValueKeccak.Compute(info.CodeSpan);
+            ValueHash256 hash = info.CodeHash;
+            if (hash == default)
+            {
+                stats.InitCodeRuns += ProfileStats.Total(counts);
+                continue;
+            }
+
             CodeStats code = stats.GetOrAdd(in hash, info.CodeSpan);
             if (seen.Add(hash)) code.ExecutedBlocks++;
             code.Counts ??= new long[counts.Length];

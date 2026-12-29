@@ -32,6 +32,8 @@ cd src/Nethermind/Nethermind.Stateless.ZiskGuest
 make build GUEST_PROFILE=<path to the profile>
 ```
 
+Without `GUEST_PROFILE` the guest is built without a profile, except in CI, which builds it with `profile/mainnet.nmgp`. A profile changes the ELF, and so the guest's verification key: rebuilding a released guest takes the profile of its tag.
+
 The build generates the compiled traces and the known-code table from the profile, and links the known-code bytes from `known-codes.bin` through `known-codes.S`. Check the ROM with `ziskemu -X`: `ROM USAGE` must stay below 4,194,304 rows. Compare the row count, not the percentage, which is rounded up to 100.00% before the ROM is full.
 
 ## The budget
@@ -41,7 +43,16 @@ The guest's ROM holds 4,194,304 rows. The base guest takes about 1.66 million of
 - **Known codes:** 32 bytes take one row.
 - **Traces:** `--rows` is the selector's estimate, which runs about 1.5 times the rows the traces take.
 
-The defaults, `--rows 2350000 --known-bytes 21500000`, fill about 92.4% of the ROM, which leaves room for the client to grow. Measure any other split on held-out blocks: moving the budget between traces and known codes changed the cost by less than 0.5%, and filling the ROM to 100.8% instead gained 0.3%.
+The defaults, `--rows 2350000 --known-bytes 21500000`, fill about 92.4% of the ROM, which leaves room for the client to grow. Measure any other split on held-out blocks: filling the ROM to 100.8% instead gained 0.3%.
+
+Both halves are needed. On 33 held-out blocks, against the guest without a profile:
+
+| Profile | ROM | Steps | Cost |
+|---|---:|---:|---:|
+| Traces and known codes, the defaults | 92.4% | −11.49% | −15.19% |
+| Known codes only | 55.7% | −1.39% | −9.38% |
+| Traces only, the same `--rows` | 76.3% | −10.10% | −5.81% |
+| Traces only, in the same ROM (`--rows 3376000`) | 92.2% | −11.02% | −6.33% |
 
 The guest cost benchmark in CI warns once the guest takes 97% of the ROM, and fails once it takes all of it. Select the profile again with a smaller budget at the warning.
 

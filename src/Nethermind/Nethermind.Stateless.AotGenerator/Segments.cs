@@ -42,6 +42,21 @@ internal sealed record Segment(int Start, Op[] Ops, int Next, SegmentEnd End, bo
             return branches;
         }
     }
+
+    /// <summary>The positions a run on the path does not dispatch, though the interpreter alone may: every instruction
+    /// after the first, and the JUMPDESTs that ways out of the handler land past.</summary>
+    /// <remarks>Only a way out by falling through saves a JUMPDEST: the interpreter's jumps land past theirs too.</remarks>
+    public IEnumerable<int> Undispatched(CodeMap map)
+    {
+        for (int i = 0; i < Ops.Length; i++)
+        {
+            Op op = Ops[i];
+            if (i > 0) yield return op.Pc;
+            if (op.Opcode == Opcodes.JumpI && Follow[i] && i < Ops.Length - 1 && map.LandsPast(op.Pc + 1)) yield return op.Pc + 1;
+        }
+
+        if (End == SegmentEnd.Fall && map.LandsPast(Next)) yield return Next;
+    }
 }
 
 /// <summary>A code parsed for tracing: its instructions, where each starts and its jump destinations.</summary>
@@ -59,6 +74,10 @@ internal sealed class CodeMap
     public Op[] Ops { get; }
     public HashSet<int> Destinations { get; }
     public Dictionary<int, int> IndexOf { get; } = [];
+
+    /// <summary>Whether a compiled handler that goes on at <paramref name="pc"/> lands on the instruction after it, as it
+    /// is a JUMPDEST with one: the handler charges it, which saves dispatching it.</summary>
+    public bool LandsPast(int pc) => Destinations.Contains(pc) && IndexOf.ContainsKey(pc + 1);
 }
 
 internal static class Opcodes

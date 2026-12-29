@@ -46,6 +46,17 @@ public class TraceTests
         }
     }
 
+    // 0: PUSH1 8  2: CALLDATASIZE  3: SWAP1  4: JUMPI  5: JUMPDEST  6: STOP  7: JUMPDEST  8: JUMPDEST  9: STOP
+    [TestCase(true, new[] { 2, 3, 4, 5, 8 }, Description = "Falling through leaves past the JUMPDEST at 5")]
+    [TestCase(false, new[] { 2, 3, 4, 5 }, Description = "The interpreter's jump lands past the JUMPDEST at 8 too")]
+    public void Undispatched_positions_are_those_after_the_start_and_the_JUMPDESTs_exits_land_past(bool taken, int[] pcs)
+    {
+        CodeMap map = new([0x60, 0x08, 0x36, 0x90, 0x57, 0x5b, 0x00, 0x5b, 0x5b, 0x00]);
+        Segment trace = Segments.Trace(map, 0, Segments.MaxTraceOps, _ => taken);
+
+        Assert.That(trace.Undispatched(map).Distinct().Order(), Is.EqualTo(pcs));
+    }
+
     [Test]
     public void Trace_follows_the_return_from_an_internal_function_to_the_address_it_pushed()
     {

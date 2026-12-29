@@ -19,6 +19,9 @@
   <ItemGroup>
     <!-- The programs of the zkEVM tests' guest profile, which a test here checks the profile against. -->
     <Compile Include="..\Nethermind.Evm.ZkEvm.Test\CompiledSegmentPrograms.cs" Link="CompiledSegmentPrograms.cs" />
+    <!-- The selector of tools/GuestProfile, which has no test project of its own. -->
+    <Compile Include="..\..\..\tools\GuestProfile\ProfileStats.cs" Link="GuestProfile\ProfileStats.cs" />
+    <Compile Include="..\..\..\tools\GuestProfile\Selector.cs" Link="GuestProfile\Selector.cs" />
     <None Include="..\Nethermind.Evm.ZkEvm.Test\compiled-segments.nmgp" Link="compiled-segments.nmgp" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

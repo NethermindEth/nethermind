@@ -21,6 +21,12 @@ make build
 
 The resulting binary can be found at `Nethermind.Stateless.ZiskGuest/bin/nethermind`.
 
+This guest runs every contract in the interpreter. The released guest, and every guest CI builds, is compiled with the [guest profile](../../../tools/GuestProfile/README.md), which costs fewer steps and has another verification key. To build that one, which takes longer and more memory:
+
+```bash
+make build GUEST_PROFILE=profile/mainnet.nmgp
+```
+
 To execute the Nethermind guest on Zisk, run the following:
 
 ```bash

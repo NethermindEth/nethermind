@@ -59,7 +59,7 @@ internal sealed partial class SegmentCompiler
     /// <summary>Where to go on at <paramref name="pc"/>: past it, charging its gas, if it is a JUMPDEST, as the
     /// interpreter's jumps do, which saves dispatching it.</summary>
     private (int Pc, int Gas) Landing(int pc) =>
-        _destinations.Contains(pc) && _map.IndexOf.ContainsKey(pc + 1) ? (pc + 1, Opcodes.StaticGas(Opcodes.JumpDest)) : (pc, 0);
+        _map.LandsPast(pc) ? (pc + 1, Opcodes.StaticGas(Opcodes.JumpDest)) : (pc, 0);
 
     private abstract record Value;
     private sealed record Const(BigInteger V) : Value;

@@ -47,11 +47,15 @@ public static class ZiskFrame
     }
 
     /// <summary>The data <paramref name="frame"/> holds.</summary>
-    /// <exception cref="InvalidDataException">The frame is shorter than its header, or than the length it declares.</exception>
+    /// <exception cref="InvalidDataException">The frame is shorter than its header or than the length it declares, or
+    /// is not a multiple of 8 bytes, which ziskemu rejects.</exception>
     public static ReadOnlySpan<byte> Unwrap(ReadOnlySpan<byte> frame)
     {
         if (frame.Length < HeaderLength)
             throw new InvalidDataException($"the {frame.Length}-byte frame is shorter than its header");
+
+        if (frame.Length % sizeof(ulong) != 0)
+            throw new InvalidDataException($"the {frame.Length}-byte frame is not a multiple of {sizeof(ulong)} bytes");
 
         ulong length = BinaryPrimitives.ReadUInt64LittleEndian(frame);
         if (length > (ulong)(frame.Length - HeaderLength))

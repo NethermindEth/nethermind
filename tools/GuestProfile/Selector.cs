@@ -59,13 +59,14 @@ internal static class Selector
         List<(ValueHash256 Hash, CodeStats Stats, CodeMap Map)> codes = [];
         List<Left> left = [];
         List<Candidate> candidates = [];
-        long allDispatches = 0;
+        long allDispatches = stats.InitCodeRuns;
         foreach ((ValueHash256 hash, CodeStats code) in stats.Codes)
         {
             if (code.Counts is not { } counts) continue;
             // Every code counts towards the whole, the ones too rare to trace too.
             allDispatches += ProfileStats.Total(counts);
-            if (code.ExecutedBlocks < minBlocks) continue;
+            // Statistics from before version 3 count init code too, which no witness carries and no trace can run in.
+            if (code.ExecutedBlocks < minBlocks || code.WitnessBlocks == 0) continue;
             CodeMap map = new(code.Code);
             int index = codes.Count;
             codes.Add((hash, code, map));
@@ -79,6 +80,14 @@ internal static class Selector
                 if (trace.Ops.Length >= 2) candidates.Add(new Candidate(index, start, trace));
             }
         }
+
+        // In a fixed order, as the statistics hold the codes in the order their blocks arrived: where the budget cuts
+        // through equal scores, the queue's order decides which traces make it.
+        candidates.Sort((a, b) =>
+        {
+            int order = codes[a.Code].Hash.CompareTo(codes[b.Code].Hash);
+            return order != 0 ? order : a.Start.CompareTo(b.Start);
+        });
 
         PriorityQueue<Candidate, double> queue = new();
         foreach (Candidate candidate in candidates)

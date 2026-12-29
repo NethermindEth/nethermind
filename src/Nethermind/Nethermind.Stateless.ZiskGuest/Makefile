@@ -11,9 +11,11 @@ GUEST_LIBC := zisk
 GUEST_OBJECTS := merkle.o
 
 # The guest profile (see tools/GuestProfile): the hot paths of its codes run compiled, and a witness code it knows takes
-# its hash from it instead of hashing. GUEST_PROFILE= builds the guest without one. The known codes' bytes are linked
-# from known-codes.S; set before the include, which reads GUEST_OBJECTS.
-GUEST_PROFILE ?= $(MAKEFILE_DIR)/profile/mainnet.nmgp
+# its hash from it instead of hashing. It adds about 100 MB of generated C# to the build, so only CI, whose guests are
+# measured and released, takes it by default; GUEST_PROFILE=profile/mainnet.nmgp builds that guest elsewhere, and
+# GUEST_PROFILE= builds without one. The known codes' bytes are linked from known-codes.S; set before the include,
+# which reads GUEST_OBJECTS.
+GUEST_PROFILE ?= $(if $(filter true,$(CI)),$(MAKEFILE_DIR)/profile/mainnet.nmgp)
 GUEST_OBJECTS += $(if $(GUEST_PROFILE),known-codes.o)
 # The runtime package of ZisK; build.mk gives its .nupkg to bflat.
 GUEST_PACKAGE := Nethermind.ZiskOS.Runtime

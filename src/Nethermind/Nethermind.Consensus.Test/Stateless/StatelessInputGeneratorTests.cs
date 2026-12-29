@@ -51,6 +51,20 @@ namespace Nethermind.Consensus.Test.Stateless;
 public class StatelessInputGeneratorTests
 {
     [Test]
+    public void Zisk_frame_gives_back_its_data_and_rejects_what_ziskemu_does()
+    {
+        byte[] data = [1, 2];
+        byte[] frame = ZiskFrame.Wrap(data);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ZiskFrame.Unwrap(frame).ToArray(), Is.EqualTo(data));
+            Assert.That(() => ZiskFrame.Unwrap(frame.AsSpan(0, frame.Length - 6)).Length, Throws.InstanceOf<InvalidDataException>(), "padding cut off");
+            Assert.That(() => ZiskFrame.Unwrap(frame.AsSpan(0, sizeof(ulong))).Length, Throws.InstanceOf<InvalidDataException>(), "data cut off");
+        }
+    }
+
+    [Test]
     [NonParallelizable]
     public async Task Encoded_execution_checks_reconstructed_header_hash(
         [Values] bool amsterdam, [Values("valid", "hash", "transactions", "withdrawals", "requests")] string mutation)
