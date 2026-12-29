@@ -188,14 +188,17 @@ on:
         default: ""
       measurement_mode:
         description: >-
-          Processing measurement preset. standard preserves the normal RocksDB/client path;
+          Processing measurement preset. standard preserves the normal RocksDB/client path.
           compute-warm enables EXPB_EVM_WARMUP=1 and raises the RPC gas cap for a lower-variance
-          compute-focused signal. Compute-warm runs are not comparable with standard runs.
+          compute-focused signal. steady-state adds a native 300-request, 50 ms paced prelude and
+          a final unscored probe to flush the last SSE sample. Compute-warm runs are not comparable
+          with standard runs, and steady-state runs are not comparable with either.
         required: false
         type: choice
         options:
           - standard
           - compute-warm
+          - steady-state
         default: standard
   pull_request:
     types: [labeled]
@@ -302,11 +305,11 @@ jobs:
           # Default FlatDb write-buffer floor (bytes) for flat layout; overridden by the dispatch input.
           flat_write_buffer_floor="67108864"
           expb_env=""
-          # Every PR-label and master-push run benchmarks fusaka in two cells: 1000 payloads back to back, as in
-          # sync or catch-up, and 100 payloads a second apart, which leaves the node idle between blocks as at the
+          # Every PR-label and master-push run benchmarks fusaka in two cells: 1000 payloads paced at 50 ms, and
+          # 100 payloads a second apart, which leaves the node idle between blocks as at the
           # chain head. A cell is the unit the benchmark matrix, the artifacts and the cached master baselines are
           # keyed by; the first cell keeps the id the single fusaka run always had.
-          automated_cells='[{"id":"fusaka","payload_set":"fusaka","amount":"1000","delay_seconds":"0"},{"id":"fusaka-delay1s","payload_set":"fusaka","amount":"100","delay_seconds":"1"}]'
+          automated_cells='[{"id":"fusaka","payload_set":"fusaka","amount":"1000","delay_seconds":"0.05"},{"id":"fusaka-delay1s","payload_set":"fusaka","amount":"100","delay_seconds":"1"}]'
           if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
             branch="${PUSH_BRANCH}"
             client="${DISPATCH_CLIENT:-nethermind}"
@@ -432,7 +435,7 @@ jobs:
             expb_branch="main"
             arch="amd64"
             # Per-cell amount and delay come from cells; these describe the first cell.
-            delay_seconds="0"
+            delay_seconds="0.05"
             amount="1000"
             additional_extra_flags=""
             cleanup_grace_seconds="90"
@@ -446,7 +449,7 @@ jobs:
             docker_cpu=""
             docker_cpuset=""
             docker_infra_cpuset=""
-            measurement_mode="standard"
+            measurement_mode="steady-state"
             client="nethermind"
             measurement_source="auto"
           else
@@ -458,7 +461,7 @@ jobs:
             expb_branch="main"
             arch="amd64"
             # Per-cell amount and delay come from cells; these describe the first cell.
-            delay_seconds="0"
+            delay_seconds="0.05"
             amount="1000"
             additional_extra_flags=""
             cleanup_grace_seconds="90"
@@ -472,7 +475,7 @@ jobs:
             docker_cpu=""
             docker_cpuset=""
             docker_infra_cpuset=""
-            measurement_mode="standard"
+            measurement_mode="steady-state"
             client="nethermind"
             measurement_source="auto"
           fi
@@ -641,9 +644,26 @@ jobs:
             exit 1
           fi
 
-          if [[ "${measurement_mode}" != "standard" && "${measurement_mode}" != "compute-warm" ]]; then
-            echo "measurement_mode must be standard or compute-warm, got '${measurement_mode}'."
+          if [[ "${measurement_mode}" != "standard" && "${measurement_mode}" != "compute-warm" && "${measurement_mode}" != "steady-state" ]]; then
+            echo "measurement_mode must be standard, compute-warm or steady-state, got '${measurement_mode}'."
             exit 1
+          fi
+
+          if [[ "${measurement_mode}" == "steady-state" ]]; then
+            if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+              if [[ "${client}" != "nethermind" || "${state_layout}" != "flat" || "${payload_set}" != "fusaka" || "${measurement_source}" != "auto" ]]; then
+                echo "measurement_mode=steady-state requires client=nethermind, state_layout=flat, payload_set=fusaka and measurement_source=auto."
+                exit 1
+              fi
+              if [[ "${mode}" != "single" ]]; then
+                echo "measurement_mode=steady-state cannot be combined with docker_images or retrospective multi-image mode."
+                exit 1
+              fi
+              if printf '%s\n' "${DISPATCH_EXPB_ENV:-}" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -Eiq '^(EXPB_SKIP_OVERRIDE|EXPB_WARMUP_OVERRIDE|EXPB_EVM_WARMUP|MEASUREMENT_MODE|MEASUREMENT_SOURCE)[[:space:]]*='; then
+                echo "measurement_mode=steady-state reserves its own warmup and measurement settings and cannot be combined with EXPB_SKIP_OVERRIDE, EXPB_WARMUP_OVERRIDE, EXPB_EVM_WARMUP, MEASUREMENT_MODE or MEASUREMENT_SOURCE in expb_env."
+                exit 1
+              fi
+            fi
           fi
 
           # Build JSON array of run indices: [1] or [1,2,3] etc.
@@ -1245,6 +1265,53 @@ jobs:
 
           scenario_key="${SCENARIO_NAME}"
 
+          scored_amount=""
+          steady_state_first_request_id=""
+          steady_state_sse_first_block=""
+
+          if [[ "${MEASUREMENT_MODE}" == "steady-state" ]]; then
+            scored_amount="$(SK="${scenario_key}" "${YQ}" -r '.scenarios.[strenv(SK)].amount // ""' "${RENDERED_CONFIG_FILE}")"
+            warmup="$(SK="${scenario_key}" "${YQ}" -r '.scenarios.[strenv(SK)].warmup // ""' "${RENDERED_CONFIG_FILE}")"
+            skip="$(SK="${scenario_key}" "${YQ}" -r '.scenarios.[strenv(SK)].skip // 0' "${RENDERED_CONFIG_FILE}")"
+            if ! [[ "${scored_amount}" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::steady-state requires a positive rendered scenario amount (got '${scored_amount}')."
+              exit 1
+            fi
+            if ! [[ "${warmup}" =~ ^[0-9]+$ ]]; then
+              echo "::error::steady-state requires a numeric scenario warmup (got '${warmup}')."
+              exit 1
+            fi
+            if ! [[ "${skip}" =~ ^[0-9]+$ ]]; then
+              echo "::error::steady-state requires a numeric scenario skip (got '${skip}')."
+              exit 1
+            fi
+            if [[ "${scored_amount}" != "${AMOUNT}" ]]; then
+              echo "::error::steady-state rendered scored amount must equal matrix amount ${AMOUNT} (got '${scored_amount}')."
+              exit 1
+            fi
+            rendered_delay="$(SK="${scenario_key}" "${YQ}" -r '.scenarios.[strenv(SK)].delay // ""' "${RENDERED_CONFIG_FILE}")"
+            if ! [[ "${rendered_delay}" =~ ^[0-9]+(\.[0-9]+)?$ && "${DELAY_SECONDS}" =~ ^[0-9]+(\.[0-9]+)?$ ]] || ! awk -v actual="${rendered_delay}" -v expected="${DELAY_SECONDS}" 'BEGIN { exit ((actual + 0) == (expected + 0)) ? 0 : 1 }'; then
+              echo "::error::steady-state rendered delay must equal numeric matrix delay ${DELAY_SECONDS} (got '${rendered_delay}')."
+              exit 1
+            fi
+
+            total_amount=$((scored_amount + 1))
+            new_warmup=$((warmup + 300))
+            SK="${scenario_key}" A="${total_amount}" W="${new_warmup}" \
+              "${YQ}" -i '
+                .scenarios.[strenv(SK)].amount = (strenv(A) | tonumber) |
+                .scenarios.[strenv(SK)].warmup = (strenv(W) | tonumber) |
+                .scenarios.[strenv(SK)].warmup_delay = 0.05
+              ' "${RENDERED_CONFIG_FILE}"
+            rendered_amount="$(SK="${scenario_key}" "${YQ}" -r '.scenarios.[strenv(SK)].amount // ""' "${RENDERED_CONFIG_FILE}")"
+            if [[ "${rendered_amount}" != "${total_amount}" ]]; then
+              echo "::error::steady-state rendered amount must be scored amount + 1 (expected ${total_amount}, got '${rendered_amount}')."
+              exit 1
+            fi
+            steady_state_first_request_id=$((skip + new_warmup))
+            echo "steady-state prelude: warmup=${new_warmup} (added 300), warmup_delay=0.05, amount=${rendered_amount}, scored=${scored_amount}"
+          fi
+
           # Append extra flags using yq (proper YAML handling)
           while IFS= read -r flag; do
             [[ -z "${flag}" ]] && continue
@@ -1293,8 +1360,18 @@ jobs:
           if [[ "${CLIENT}" == "nethermind" && -z "${startup_block}" ]]; then
             SK="${scenario_key}" "${YQ}" -i '.scenarios.[strenv(SK)].startup_wait_for_head = true' "${RENDERED_CONFIG_FILE}"
           fi
+          if [[ "${MEASUREMENT_MODE}" == "steady-state" ]]; then
+            if [[ -z "${startup_block}" ]]; then
+              echo "::error::steady-state requires a numeric startup block from the flat Fusaka snapshot."
+              exit 1
+            fi
+            steady_state_sse_first_block=$((startup_block + 301))
+          fi
           echo "startup_block=${startup_block}" >> "${GITHUB_OUTPUT}"
           echo "expected_amount=${expected_amount}" >> "${GITHUB_OUTPUT}"
+          echo "scored_amount=${scored_amount:-${expected_amount}}" >> "${GITHUB_OUTPUT}"
+          echo "steady_state_first_request_id=${steady_state_first_request_id}" >> "${GITHUB_OUTPUT}"
+          echo "steady_state_sse_first_block=${steady_state_sse_first_block}" >> "${GITHUB_OUTPUT}"
           echo "rendered_config_file=${RENDERED_CONFIG_FILE}" >> "${GITHUB_OUTPUT}"
 
       - name: Install or upgrade expb
@@ -1650,6 +1727,9 @@ jobs:
           MEASUREMENT_MODE: ${{ needs.resolve.outputs.measurement_mode }}
           MEASUREMENT_SOURCE: ${{ needs.resolve.outputs.measurement_source }}
           EXPECTED_AMOUNT: ${{ steps.render-config.outputs.expected_amount }}
+          SCORED_AMOUNT: ${{ steps.render-config.outputs.scored_amount }}
+          STEADY_STATE_FIRST_REQUEST_ID: ${{ steps.render-config.outputs.steady_state_first_request_id }}
+          STEADY_STATE_SSE_FIRST_BLOCK: ${{ steps.render-config.outputs.steady_state_sse_first_block }}
         run: |
           set -euo pipefail
 
@@ -1740,47 +1820,99 @@ jobs:
           # common Engine API timing source. The latter must use the K6 table even for Nethermind.
           client_ms="${RUNNER_TEMP}/expb-client-ms.txt"
           client_ms_sorted="${RUNNER_TEMP}/expb-client-ms-sorted.txt"
-          if [[ "${MEASUREMENT_SOURCE}" == "engine-api" ]]; then
-            : > "${client_ms}"
-            echo "Using K6 TTFB data (measurement_source=engine-api)."
-          else
-            grep -oP '\[payload-server\] client_metric block_number=\d+ processing_ms=\K[0-9]+(\.[0-9]+)?' "${clean_log}" > "${client_ms}" || true
-          fi
-
-          if [[ -s "${client_ms}" ]]; then
-            echo "Using SSE client_metric data ($(wc -l < "${client_ms}") samples)."
-            cp "${client_ms}" "${processing_ms}"
-          else
-            [[ "${MEASUREMENT_SOURCE}" == "engine-api" ]] || echo "No SSE client_metric data found, falling back to K6 TTFB table."
-            awk -F'|' '
-              /^[[:space:]]*\|[[:space:]]*[0-9]+[[:space:]]*\|[[:space:]]*[0-9]+[[:space:]]*\|[[:space:]]*[0-9]+(\.[0-9]+)?[[:space:]]*\|[[:space:]]*$/ {
-                value = $4
-                gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
-                if (value ~ /^[0-9]+(\.[0-9]+)?$/) {
-                  print value
-                }
-              }
-            ' "${clean_log}" > "${processing_ms}"
-          fi
-
-          count=$(wc -l < "${processing_ms}")
-          count="${count//[[:space:]]/}"
-          if [[ "${count}" -eq 0 ]]; then
-            echo "Could not extract any processing_ms data from benchmark output."
-            exit 1
-          fi
-          if [[ "${EXPECTED_AMOUNT}" =~ ^[1-9][0-9]*$ ]]; then
-            request_ids="${RUNNER_TEMP}/expb-request-ids.txt"
-            awk -F'|' '/^[[:space:]]*\|[[:space:]]*[0-9]+[[:space:]]*\|[[:space:]]*[0-9]+[[:space:]]*\|[[:space:]]*[0-9]+(\.[0-9]+)?[[:space:]]*\|[[:space:]]*$/ { id = $2; gsub(/[[:space:]]/, "", id); print id }' "${clean_log}" > "${request_ids}"
-            request_count=$(wc -l < "${request_ids}")
-            unique_requests=$(sort -u "${request_ids}" | wc -l)
-            if (( request_count != EXPECTED_AMOUNT || unique_requests != EXPECTED_AMOUNT )); then
-              echo "::error::Expected ${EXPECTED_AMOUNT} distinct payloads, found ${request_count} rows and ${unique_requests} distinct IDs; refusing an incomplete benchmark."
+          request_rows="${RUNNER_TEMP}/expb-request-rows.txt"
+          awk -F'|' '
+            /^[[:space:]]*\|[[:space:]]*[0-9]+[[:space:]]*\|[[:space:]]*[0-9]+[[:space:]]*\|[[:space:]]*[0-9]+(\.[0-9]+)?[[:space:]]*\|[[:space:]]*$/ {
+              id = $2; gas = $3; value = $4
+              gsub(/[[:space:]]/, "", id)
+              gsub(/[[:space:]]/, "", gas)
+              gsub(/[[:space:]]/, "", value)
+              print id, gas, value
+            }
+          ' "${clean_log}" > "${request_rows}"
+          if [[ "${MEASUREMENT_MODE}" == "steady-state" ]]; then
+            if ! [[ "${EXPECTED_AMOUNT}" =~ ^[1-9][0-9]*$ && "${SCORED_AMOUNT}" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::steady-state requires positive rendered and scored amounts (rendered='${EXPECTED_AMOUNT}', scored='${SCORED_AMOUNT}')."
               exit 1
             fi
+            if ! [[ "${STEADY_STATE_FIRST_REQUEST_ID}" =~ ^[0-9]+$ && "${STEADY_STATE_SSE_FIRST_BLOCK}" =~ ^[0-9]+$ ]]; then
+              echo "::error::steady-state render outputs are missing numeric first request and SSE block IDs."
+              exit 1
+            fi
+            if (( EXPECTED_AMOUNT != SCORED_AMOUNT + 1 )); then
+              echo "::error::steady-state requires exactly one final probe (rendered=${EXPECTED_AMOUNT}, scored=${SCORED_AMOUNT})."
+              exit 1
+            fi
+
+            if ! awk -v first="${STEADY_STATE_FIRST_REQUEST_ID}" -v expected="${EXPECTED_AMOUNT}" '
+              ($1 + 0) != (first + NR - 1) { bad = 1 }
+              END { exit (NR == expected && !bad) ? 0 : 1 }
+            ' "${request_rows}"; then
+              echo "::error::steady-state k6 rows are malformed, duplicated or not contiguous from id ${STEADY_STATE_FIRST_REQUEST_ID}."
+              exit 1
+            fi
+
+            client_metric_lines="${RUNNER_TEMP}/expb-steady-client-metric-lines.txt"
+            client_pairs="${RUNNER_TEMP}/expb-steady-client-pairs.txt"
+            grep -E '\[payload-server\][[:space:]]+client_metric' "${clean_log}" > "${client_metric_lines}" || true
+            sed -nE 's/.*\[payload-server\][[:space:]]+client_metric[[:space:]]+block_number=([0-9]+)[[:space:]]+processing_ms=([0-9]+(\.[0-9]+)?)([[:space:]]|$).*/\1 \2/p' "${client_metric_lines}" > "${client_pairs}"
+            client_metric_count=$(wc -l < "${client_metric_lines}")
+            client_metric_count="${client_metric_count//[[:space:]]/}"
+            sse_count=$(wc -l < "${client_pairs}")
+            sse_count="${sse_count//[[:space:]]/}"
+            if (( sse_count != client_metric_count )); then
+              echo "::error::steady-state found malformed client_metric lines (${client_metric_count} total, ${sse_count} parseable)."
+              exit 1
+            fi
+            if (( sse_count != SCORED_AMOUNT && sse_count != EXPECTED_AMOUNT )); then
+              echo "::error::steady-state expected ${SCORED_AMOUNT} or ${EXPECTED_AMOUNT} aligned SSE samples, found ${sse_count}."
+              exit 1
+            fi
+            if ! awk -v first="${STEADY_STATE_SSE_FIRST_BLOCK}" '
+              NF != 2 || $1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+(\.[0-9]+)?$/ { bad = 1 }
+              ($1 + 0) != (first + NR - 1) { bad = 1 }
+              END { exit (NR > 0 && !bad) ? 0 : 1 }
+            ' "${client_pairs}"; then
+              echo "::error::steady-state SSE blocks are malformed, duplicated, gapped or misaligned from block ${STEADY_STATE_SSE_FIRST_BLOCK}."
+              exit 1
+            fi
+
+            sed -n "1,${SCORED_AMOUNT}p" "${client_pairs}" | awk '{ print $2 }' > "${client_ms}"
+            cp "${client_ms}" "${processing_ms}"
+            echo "Validated steady-state: ${SCORED_AMOUNT} scored k6/SSE rows plus one excluded final probe."
           else
-            echo "::error::No usable amount ('${EXPECTED_AMOUNT}') in the rendered config; benchmark completeness cannot be checked."
-            exit 1
+            if [[ "${MEASUREMENT_SOURCE}" == "engine-api" ]]; then
+              : > "${client_ms}"
+              echo "Using K6 TTFB data (measurement_source=engine-api)."
+            else
+              grep -oP '\[payload-server\] client_metric block_number=\d+ processing_ms=\K[0-9]+(\.[0-9]+)?' "${clean_log}" > "${client_ms}" || true
+            fi
+
+            if [[ -s "${client_ms}" ]]; then
+              echo "Using SSE client_metric data ($(wc -l < "${client_ms}") samples)."
+              cp "${client_ms}" "${processing_ms}"
+            else
+              [[ "${MEASUREMENT_SOURCE}" == "engine-api" ]] || echo "No SSE client_metric data found, falling back to K6 TTFB table."
+              awk '{ print $3 }' "${request_rows}" > "${processing_ms}"
+            fi
+
+            count=$(wc -l < "${processing_ms}")
+            count="${count//[[:space:]]/}"
+            if [[ "${count}" -eq 0 ]]; then
+              echo "Could not extract any processing_ms data from benchmark output."
+              exit 1
+            fi
+            if [[ "${EXPECTED_AMOUNT}" =~ ^[1-9][0-9]*$ ]]; then
+              request_count=$(wc -l < "${request_rows}")
+              unique_requests=$(awk '{ print $1 }' "${request_rows}" | sort -u | wc -l)
+              if (( request_count != EXPECTED_AMOUNT || unique_requests != EXPECTED_AMOUNT )); then
+                echo "::error::Expected ${EXPECTED_AMOUNT} distinct payloads, found ${request_count} rows and ${unique_requests} distinct IDs; refusing an incomplete benchmark."
+                exit 1
+              fi
+            else
+              echo "::error::No usable amount ('${EXPECTED_AMOUNT}') in the rendered config; benchmark completeness cannot be checked."
+              exit 1
+            fi
           fi
 
           compute_percentiles() {
@@ -1835,17 +1967,11 @@ jobs:
           ttfb_table="${RUNNER_TEMP}/expb-ttfb-table.txt"
           ttfb_ms="${RUNNER_TEMP}/expb-ttfb-ms.txt"
           ttfb_gas="${RUNNER_TEMP}/expb-ttfb-gas.txt"
-          awk -F'|' '
-            /^[[:space:]]*\|[[:space:]]*[0-9]+[[:space:]]*\|[[:space:]]*[0-9]+[[:space:]]*\|[[:space:]]*[0-9]+(\.[0-9]+)?[[:space:]]*\|[[:space:]]*$/ {
-              gas = $3
-              value = $4
-              gsub(/^[[:space:]]+|[[:space:]]+$/, "", gas)
-              gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
-              if (value ~ /^[0-9]+(\.[0-9]+)?$/) {
-                print gas, value
-              }
-            }
-          ' "${clean_log}" > "${ttfb_table}"
+          if [[ "${MEASUREMENT_MODE}" == "steady-state" ]]; then
+            sed -n "1,${SCORED_AMOUNT}p" "${request_rows}" | awk '{ print $2, $3 }' > "${ttfb_table}"
+          else
+            awk '{ print $2, $3 }' "${request_rows}" > "${ttfb_table}"
+          fi
           awk '{ print $2 }' "${ttfb_table}" > "${ttfb_ms}"
           awk '{ print $1 }' "${ttfb_table}" > "${ttfb_gas}"
 
@@ -2010,7 +2136,7 @@ jobs:
         uses: actions/cache/save@v5
         with:
           path: /tmp/expb-master-metrics-cache-${{ matrix.cell.id }}
-          key: expb-master-metrics-v8-${{ matrix.cell.id }}-run-${{ github.run_id }}
+          key: expb-master-metrics-v9-${{ matrix.cell.id }}-run-${{ github.run_id }}
 
       - name: Collect and upload profiling artifacts
         id: collect-profiling
@@ -2185,9 +2311,9 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: /tmp/expb-master-metrics-cache-fusaka
-          key: expb-master-metrics-v8-fusaka-run-${{ github.event.pull_request.base.sha }}
+          key: expb-master-metrics-v9-fusaka-run-${{ github.event.pull_request.base.sha }}
           restore-keys: |
-            expb-master-metrics-v8-fusaka-run-
+            expb-master-metrics-v9-fusaka-run-
 
       - name: Restore master metrics (fusaka-delay1s)
         if: needs.benchmark.result == 'success'
@@ -2196,9 +2322,9 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: /tmp/expb-master-metrics-cache-fusaka-delay1s
-          key: expb-master-metrics-v8-fusaka-delay1s-run-${{ github.event.pull_request.base.sha }}
+          key: expb-master-metrics-v9-fusaka-delay1s-run-${{ github.event.pull_request.base.sha }}
           restore-keys: |
-            expb-master-metrics-v8-fusaka-delay1s-run-
+            expb-master-metrics-v9-fusaka-delay1s-run-
 
       - name: Build PR comparison comment
         id: pr-comment
@@ -2213,9 +2339,11 @@ jobs:
           IMAGE_REVISION: ${{ needs.prepare-docker.outputs.image_revision }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           CLIENT: ${{ needs.resolve.outputs.client }}
+          MEASUREMENT_MODE: ${{ needs.resolve.outputs.measurement_mode }}
           BENCHMARK_RESULT: ${{ needs.benchmark.result }}
         run: |
           set -euo pipefail
+          measurement_mode="${MEASUREMENT_MODE:-standard}"
 
           marker="<!-- expb-reproducible-benchmark-report -->"
           comment_file="${RUNNER_TEMP}/expb-pr-comment.md"
@@ -2307,11 +2435,15 @@ jobs:
             delay="$(jq -r '.delay_seconds' <<< "${cell_json}")"
             local scenario_name="${CLIENT}-${STATE_LAYOUT}-${payload_set}-${CLEAN_BRANCH}-delay${delay}s"
 
-            local metrics=("MIN" "AVG" "MEDIAN" "P90" "P99" "MAX")
-            local labels=("Min" "Avg" "P50" "P90" "P99" "Max")
+            local metrics=("MIN" "AVG" "MEDIAN" "P90" "P95" "P99" "MAX")
+            local labels=("Min" "Avg" "P50" "P90" "P95" "P99" "Max")
 
             append_blank
-            append_line "#### ${payload_set}: ${amount} payloads, ${delay} s delay"
+            if [[ "${measurement_mode}" == "steady-state" ]]; then
+              append_line "#### ${payload_set}: ${amount} scored payloads + 1 final probe, ${delay} s delay"
+            else
+              append_line "#### ${payload_set}: ${amount} payloads, ${delay} s delay"
+            fi
             append_blank
 
             if [[ ! -f "${current_metrics}" ]]; then
@@ -2398,7 +2530,12 @@ jobs:
           append_blank
           append_line "Run: [View workflow run](${RUN_URL})"
           append_blank
-          append_line "_0 s delay sends the payloads back to back, as in sync or catch-up; 1 s delay leaves the node idle between them, as at the chain head._"
+          if [[ "${measurement_mode}" == "steady-state" ]]; then
+            append_line "_Steady-state scores each cell's configured payload count after 300 native warmup requests paced at 50 ms. One final probe flushes the last SSE sample and is excluded from every metric. Automatic cells use 1,000 payloads at 50 ms and 100 payloads at 1 s._"
+            append_line "_Warmed sync/catch-up at zero delay is a manual steady-state workflow dispatch with \`measurement_mode=steady-state\` and \`delay_seconds=0\`._"
+          else
+            append_line "_0 s delay sends the payloads back to back, as in sync or catch-up; 1 s delay leaves the node idle between them, as at the chain head._"
+          fi
 
           # One table per cell of the matrix, each against the cached master run of the same cell.
           if [[ "${BENCHMARK_RESULT}" == "success" ]]; then
@@ -2484,12 +2621,14 @@ jobs:
           CLEAN_BRANCH: ${{ needs.resolve.outputs.clean_branch }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           CLIENT: ${{ needs.resolve.outputs.client }}
+          MEASUREMENT_MODE: ${{ needs.resolve.outputs.measurement_mode }}
           BENCHMARK_RESULT: ${{ needs.benchmark.result }}
         run: |
           set -euo pipefail
 
           summary_file="${RUNNER_TEMP}/single-summary.md"
           run_count="${RUN_COUNT:-1}"
+          measurement_mode="${MEASUREMENT_MODE:-standard}"
 
           load_metric() {
             local file="$1"
@@ -2518,6 +2657,10 @@ jobs:
             echo "Branch: \`${CLEAN_BRANCH}\` | Layout: \`${STATE_LAYOUT}\` | Runs: \`${run_count}\`"
             echo ""
             echo "Run: [View workflow run](${RUN_URL})"
+            if [[ "${measurement_mode}" == "steady-state" ]]; then
+              echo ""
+              echo "Steady-state scores each cell's configured payload count after 300 native warmup requests at 50 ms. One final probe flushes SSE and is excluded from all metrics. Automatic cells use 1,000 payloads at 50 ms and 100 payloads at 1 s."
+            fi
           } > "${summary_file}"
 
           if [[ "${BENCHMARK_RESULT}" != "success" ]]; then
@@ -2539,7 +2682,11 @@ jobs:
               echo ""
               echo "### ${cell_id}"
               echo ""
-              echo "Payloads: \`${cell_amount}\` | Delay: \`${cell_delay}s\`"
+              if [[ "${measurement_mode}" == "steady-state" ]]; then
+                echo "Payloads: \`${cell_amount}\` scored + 1 final probe | Warmup: 300 @ 50 ms | Delay: \`${cell_delay}s\`"
+              else
+                echo "Payloads: \`${cell_amount}\` | Delay: \`${cell_delay}s\`"
+              fi
               echo ""
               echo "Scenario: \`${scenario_name}\`"
               echo ""
