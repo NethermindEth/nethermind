@@ -716,6 +716,7 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
     {
         if (TryGetFullBlobTransactionOutsideLock(hash, out MempoolTransaction? blobTx)
             && blobTx.NetworkWrapper is ShardBlobNetworkWrapper wrapper
+            && FrameTxSponsoredGossipPolicy.Instance.ShouldGossipTransaction(blobTx.Transaction)
             && TryGetFlattenedCellsFromValidatedBlobs(wrapper, blobTx.BlobVersionedHashes, requestedMask, out byte[][] flattenedCells))
         {
             availableMask = wrapper.GetAvailableCellMask() & requestedMask;

@@ -7220,6 +7220,38 @@ namespace Nethermind.TxPool.Test
             }
         }
 
+        // eth/72 GetCells serves cells by hash, so a peer that learns a sponsored tx's hash elsewhere must still not get
+        // its blob data; a self-paying one is served as before.
+        [Test]
+        public void TryGetBlobCells_withholds_a_sponsored_blob_frame_tx([Values] bool persistent)
+        {
+            _txPool = CreatePool(new TxPoolConfig
+            {
+                BlobsSupport = persistent ? BlobsSupportMode.StorageWithReorgs : BlobsSupportMode.InMemory,
+                PersistentBlobStorageSize = 10,
+                BlobCacheSize = 10,
+            }, GetBogotaSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            EnsureSenderBalance(TestItem.AddressB, UInt256.MaxValue);
+            _stateProvider.InsertCode([0x60, 0x00], TestItem.AddressF);
+
+            MempoolTransaction sponsored = BuildBlobFrameTx(nonce: 0, blobCount: 1, withSidecar: true, paymaster: TestItem.AddressF, sender: TestItem.PrivateKeyA);
+            MempoolTransaction selfPaying = BuildBlobFrameTx(nonce: 0, blobCount: 1, withSidecar: true, sender: TestItem.PrivateKeyB);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_txPool.SubmitTx(sponsored, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(_txPool.SubmitTx(selfPaying, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            }
+
+            BlobCellMask requestedMask = BlobCellMask.FromIndices([3]);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_txPool.TryGetBlobCells(sponsored.Hash!, requestedMask, out _, out _), Is.False);
+                Assert.That(_txPool.TryGetBlobCells(selfPaying.Hash!, requestedMask, out _, out byte[][]? cells), Is.True);
+                Assert.That(cells, Has.Length.EqualTo(requestedMask.Count));
+            }
+        }
+
         // EIP-8141: MalformedTxFilter skips blob proofs, so BlobProofsTxFilter is the only thing verifying
         // them. Gated on the type alone it would let a type-6 carrier into the pool with unverified proofs.
         [Test]
