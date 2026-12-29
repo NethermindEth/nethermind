@@ -14,7 +14,7 @@ string Body(string name) => CiWorkflow.Bodies(workflow, name).Single();
 var resolver = Body("Resolve branch and configuration");
 var analyzer = Body("Analyze benchmark output");
 var text = File.ReadAllText(Path.Combine(workflow.Root, ".github/workflows/run-expb-reproducible-benchmarks.yml"));
-const string automated = """[{"id":"fusaka","payload_set":"fusaka","amount":"1000","delay_seconds":"0"},{"id":"fusaka-delay1s","payload_set":"fusaka","amount":"100","delay_seconds":"1"}]""";
+const string automated = """[{"id":"fusaka","payload_set":"fusaka","amount":"1000","delay_seconds":"0.05"},{"id":"fusaka-delay1s","payload_set":"fusaka","amount":"100","delay_seconds":"1"}]""";
 void Require(bool condition, string message) => RpcScriptTests.Assert(condition, message);
 void Contains(string value, params string[] fragments) { foreach (var fragment in fragments) Require(value.Contains(fragment, StringComparison.Ordinal), "missing " + fragment + " in " + value); }
 (int Code, Dictionary<string, string> Values, string Log) Run(string body, Dictionary<string, string> environment, string? directory = null)
@@ -34,7 +34,8 @@ void Contains(string value, params string[] fragments) { foreach (var fragment i
         ["DISPATCH_DELAY_SECONDS"] = "0", ["DISPATCH_AMOUNT"] = "25", ["DISPATCH_ADDITIONAL_EXTRA_FLAGS"] = "", ["DISPATCH_FLAT_WRITE_BUFFER_FLOOR"] = "off",
         ["DISPATCH_EXPB_ENV"] = "", ["DISPATCH_REBUILD_DOCKER"] = "true", ["DISPATCH_RUN_COUNT"] = "1", ["DISPATCH_DOCKER_IMAGES"] = "vendor/client:latest",
         ["DISPATCH_ENABLE_RETROSPECTIVE"] = "false", ["DISPATCH_RETROSPECTIVE_LAST"] = "100", ["DISPATCH_RETROSPECTIVE_STEP"] = "10",
-        ["DISPATCH_DOTTRACE"] = "false", ["DISPATCH_PERF"] = "false", ["DISPATCH_TRACE_BLOCKS"] = "", ["DISPATCH_CLIENT_ENV"] = "", ["DISPATCH_DOCKER_CPU_OVERRIDES"] = ""
+        ["DISPATCH_DOTTRACE"] = "false", ["DISPATCH_PERF"] = "false", ["DISPATCH_TRACE_BLOCKS"] = "", ["DISPATCH_CLIENT_ENV"] = "", ["DISPATCH_DOCKER_CPU_OVERRIDES"] = "",
+        ["DISPATCH_MEASUREMENT_MODE"] = "standard"
     };
     foreach (var (key, value) in overrides) environment[key] = value;
     return Run(resolver, environment);
@@ -77,7 +78,59 @@ foreach (var eventName in new[] { "push", "pull_request" })
         Require(result.Code == 0, result.Log);
         Require(!result.Values.ContainsKey("payload_sets") && JsonNode.DeepEquals(JsonNode.Parse(result.Values["cells"]), JsonNode.Parse(automated)), "automated cells differ");
         Require(result.Values["client_env"] == "NETHERMIND_RECEIPTCONFIG_STORETXHASHES=false", "automated Nethermind run did not disable receipt transaction hashes");
+        Require(result.Values["measurement_mode"] == "steady-state", "automated run did not select steady-state measurement");
         if (eventName == "pull_request") Require(result.Values["should_run"] == "true", "performance label ignored");
+    });
+foreach (var (label, headRepo, expected) in new[]
+{
+    ("performance is good", "NethermindEth/nethermind", true),
+    ("other", "NethermindEth/nethermind", false),
+    ("performance is good", "someone-else/nethermind", false)
+})
+    tests.Case($"PR guard label={label} repo={headRepo}", () =>
+    {
+        var result = Resolve(("EVENT_NAME", "pull_request"), ("PR_LABEL", label), ("PR_HEAD_BRANCH", "perf/example"),
+            ("PR_HEAD_REPO", headRepo), ("CURRENT_REPO", "NethermindEth/nethermind"));
+        Require(result.Code == 0 && result.Values["should_run"] == expected.ToString().ToLowerInvariant(), "PR label/fork guard changed");
+        if (expected) Require(result.Values["measurement_mode"] == "steady-state", "accepted PR did not select steady-state measurement");
+    });
+tests.Case("manual steady-state dispatch is one Nethermind cell", () =>
+{
+    var result = Resolve(("DISPATCH_MEASUREMENT_MODE", "steady-state"), ("DISPATCH_DOCKER_IMAGES", ""));
+    Require(result.Code == 0, result.Log);
+    var cells = JsonNode.Parse(result.Values["cells"])!.AsArray();
+    Require(result.Values["mode"] == "single" && result.Values["client"] == "nethermind" && result.Values["state_layout"] == "flat" &&
+        cells.Count == 1 && cells[0]!["payload_set"]!.ToString() == "fusaka" && result.Values["measurement_source"] == "auto" &&
+        result.Values["measurement_mode"] == "steady-state",
+        "manual steady-state policy changed");
+});
+tests.Case("manual standard dispatch remains standard", () =>
+{
+    var result = Resolve(("DISPATCH_MEASUREMENT_MODE", "standard"));
+    Require(result.Code == 0 && result.Values["measurement_mode"] == "standard", "standard dispatch guard changed");
+});
+foreach (var (key, value, message) in new[]
+{
+    ("DISPATCH_CLIENT", "reth", "requires client=nethermind"),
+    ("DISPATCH_STATE_LAYOUT", "halfpath", "requires client=nethermind"),
+    ("DISPATCH_PAYLOAD_SET", "realblocks", "requires client=nethermind"),
+    ("DISPATCH_MEASUREMENT_SOURCE", "engine-api", "requires client=nethermind"),
+    ("DISPATCH_DOCKER_IMAGES", "vendor/client:latest", "cannot be combined with docker_images"),
+    ("DISPATCH_ENABLE_RETROSPECTIVE", "true", "cannot be combined with docker_images"),
+    ("DISPATCH_EXPB_ENV", "EXPB_SKIP_OVERRIDE=1", "cannot be combined with"),
+    ("DISPATCH_EXPB_ENV", "EXPB_WARMUP_OVERRIDE=11", "cannot be combined with"),
+    ("DISPATCH_EXPB_ENV", "EXPB_EVM_WARMUP=1", "cannot be combined with"),
+    ("DISPATCH_EXPB_ENV", "EXPB_SKIP_OVERRIDE=1,EXPB_WARMUP_OVERRIDE=11", "cannot be combined with"),
+    ("DISPATCH_EXPB_ENV", "MEASUREMENT_MODE=compute-warm", "MEASUREMENT_MODE"),
+    ("DISPATCH_EXPB_ENV", "measurement_source=auto", "MEASUREMENT_SOURCE"),
+    ("DISPATCH_EXPB_ENV", " UNRELATED=one\nOTHER=two, mEaSuReMeNt_MoDe=compute-warm ", "MEASUREMENT_MODE")
+})
+    tests.Case($"manual steady-state rejects {key}", () =>
+    {
+        var images = key == "DISPATCH_CLIENT" ? "vendor/reth:latest" : "";
+        var result = Resolve(("DISPATCH_MEASUREMENT_MODE", "steady-state"), ("DISPATCH_DOCKER_IMAGES", images), (key, value));
+        Require(result.Code != 0, "steady-state conflict accepted");
+        Contains(result.Log, message);
     });
 foreach (var (payload, delay, amount, expectedAmount) in new[] { ("fusaka", "1", "25", "25"), ("fusaka", "0.25", "25", "25"), ("superblocks", "0", "", "100") })
     tests.Case($"dispatch cell {payload} delay={delay}", () =>
@@ -180,16 +233,16 @@ tests.Case("PR comment compares each cell with its own baseline", () =>
     foreach (var (cell, average) in new[] { ("fusaka", "40.0"), ("fusaka-delay1s", "30.0") })
     {
         var directory = Directory.CreateDirectory(Path.Combine(metrics.FullName, $"expb-single-metrics-{cell}-run1"));
-        File.WriteAllText(Path.Combine(directory.FullName, "expb-metrics.env"), $"SOURCE=k6\nAVG={average}\nMEDIAN={average}\n");
+        File.WriteAllText(Path.Combine(directory.FullName, "expb-metrics.env"), $"SOURCE=k6\nAVG={average}\nMEDIAN={average}\nP95={average}\n");
     }
     var baseline = Directory.CreateDirectory(Path.Combine(cache.FullName, "expb-master-metrics-cache-fusaka-delay1s"));
-    File.WriteAllText(Path.Combine(baseline.FullName, "master-metrics.env"), "SOURCE=k6\nAVG=33.0\nMEDIAN=33.0\n");
+    File.WriteAllText(Path.Combine(baseline.FullName, "master-metrics.env"), "SOURCE=k6\nAVG=33.0\nMEDIAN=33.0\nP95=33.0\n");
     var result = Run(Body("Build PR comparison comment"), new() { ["METRICS_DIR"] = metrics.FullName, ["MASTER_CACHE_ROOT"] = cache.FullName,
         ["CELLS"] = automated, ["STATE_LAYOUT"] = "flat", ["CLEAN_BRANCH"] = "perf-example", ["IMAGE"] = "nethermindeth/nethermind:perf-example",
-        ["BENCHMARK_RESULT"] = "success", ["IMAGE_REVISION"] = new string('a', 40), ["RUN_URL"] = "https://example.invalid/run", ["CLIENT"] = "nethermind", ["RUNNER_TEMP"] = tests.DirectoryPath });
+        ["BENCHMARK_RESULT"] = "success", ["IMAGE_REVISION"] = new string('a', 40), ["RUN_URL"] = "https://example.invalid/run", ["CLIENT"] = "nethermind", ["MEASUREMENT_MODE"] = "steady-state", ["RUNNER_TEMP"] = tests.DirectoryPath });
     Require(result.Code == 0, result.Log);
     var comment = result.Values["body"];
-    Contains(comment, "#### fusaka: 1000 payloads, 0 s delay", "#### fusaka: 100 payloads, 1 s delay", "nethermind-flat-fusaka-perf-example-delay0s", "nethermind-flat-fusaka-perf-example-delay1s", "No cached master baseline for `fusaka`.", "| Avg | 33.0 | 30.0 | -9% |");
+    Contains(comment, "#### fusaka: 1000 scored payloads + 1 final probe, 0.05 s delay", "#### fusaka: 100 scored payloads + 1 final probe, 1 s delay", "Steady-state scores each cell's configured payload count after 300 native warmup requests paced at 50 ms", "Warmed sync/catch-up at zero delay is a manual steady-state workflow dispatch with `measurement_mode=steady-state` and `delay_seconds=0`", "nethermind-flat-fusaka-perf-example-delay0.05s", "nethermind-flat-fusaka-perf-example-delay1s", "No cached master baseline for `fusaka`.", "| Avg | 33.0 | 30.0 | -9% |", "P95");
     Require(!comment.Contains("No cached master baseline for `fusaka-delay1s`.", StringComparison.Ordinal), "wrong missing-baseline cell");
 });
 foreach (var (rows, source, amount, feed, expectedCode, expectedMessage) in new[]
@@ -257,6 +310,45 @@ else foreach (var (cpu, cpuset, infra, expectedCpuSet, expectedInfra) in new[] {
         var resources = JsonNode.Parse(parsed.Output)!;
         Require(resources["cpu"]!.GetValue<int>() == 0 && resources["mem"]!.ToString() == "64g" && (resources["cpuset"]?.ToString() ?? "") == expectedCpuSet && (resources["infra_cpuset"]?.ToString() ?? "") == expectedInfra, "resource limits differ");
     });
+if (yq.Length > 0)
+    foreach (var (name, delayProperty, delay, expectedCode) in new[]
+    {
+        ("numeric zero", "delay", "0", 0), ("decimal delay", "delay", "0.05", 0), ("one second", "delay", "1", 0),
+        ("delay_seconds without delay", "delay_seconds", "0.05", 1)
+    })
+        tests.Case($"steady-state render {name}", () =>
+        {
+            var directory = Directory.CreateDirectory(Path.Combine(tests.DirectoryPath, Guid.NewGuid().ToString("N")));
+            var original = $"scenarios:\n  test:\n    amount: 11\n    warmup: 11\n    warmup_delay: 0\n    skip: 0\n    {delayProperty}: {delay}\n";
+            var source = Path.Combine(directory.FullName, "source.yaml");
+            var rendered = Path.Combine(directory.FullName, "rendered.yaml");
+            File.WriteAllText(source, original);
+            var render = Body("Render benchmark config");
+            Contains(render, "echo \"steady_state_first_request_id=${steady_state_first_request_id}\"", "echo \"steady_state_sse_first_block=${steady_state_sse_first_block}\"");
+            var start = render.IndexOf("scored_amount=\"\"", StringComparison.Ordinal);
+            var end = render.IndexOf("# Append extra flags using yq", start, StringComparison.Ordinal);
+            Require(start >= 0 && end > start, "steady-state render block disappeared");
+            var block = render[start..end];
+            var result = Run($"scenario_key=test\ncp \"${{SOURCE_CONFIG_FILE}}\" \"${{RENDERED_CONFIG_FILE}}\"\n{block}", new()
+            {
+                ["YQ"] = yq, ["SOURCE_CONFIG_FILE"] = source, ["RENDERED_CONFIG_FILE"] = rendered,
+                ["MEASUREMENT_MODE"] = "steady-state", ["SCENARIO_NAME"] = "test", ["AMOUNT"] = "11", ["DELAY_SECONDS"] = delay
+            });
+            Require((result.Code == 0) == (expectedCode == 0), result.Log);
+            Require(File.ReadAllText(source) == original, "steady-state render modified the source fixture");
+            if (expectedCode != 0)
+            {
+                Contains(result.Log, "steady-state rendered delay must equal numeric matrix delay");
+                return;
+            }
+            var parsed = CiWorkflow.Run(CiWorkflow.Quote(yq) + " -o=json '.scenarios.test' " + CiWorkflow.Quote(rendered), [], workflow.Root);
+            Require(parsed.Code == 0, parsed.Error);
+            var scenario = JsonNode.Parse(parsed.Output)!;
+            Require(scenario["amount"]!.GetValue<int>() == 12 && scenario["warmup"]!.GetValue<int>() == 311 &&
+                scenario["warmup_delay"]!.GetValue<double>() == 0.05 && scenario["delay"]!.ToString() == delay,
+                "steady-state render did not preserve the fixture delay or add 300 warmup requests");
+            Contains(result.Log, "steady-state prelude: warmup=311 (added 300), warmup_delay=0.05, amount=12, scored=11");
+        });
 (int Code, Dictionary<string, string> Values, string Log, string Metrics) Analyze(string contents, params (string Key, string Value)[] overrides)
 {
     var directory = Directory.CreateDirectory(Path.Combine(tests.DirectoryPath, Guid.NewGuid().ToString("N"))).FullName;
@@ -273,6 +365,58 @@ else foreach (var (cpu, cpuset, infra, expectedCpuSet, expectedInfra) in new[] {
     var metrics = Path.Combine(directory, "expb-metrics.env");
     return (code, values, log, File.Exists(metrics) ? File.ReadAllText(metrics) : "");
 }
+string K6Window(int firstId, params (string Gas, string Time)[] rows) => string.Concat(rows.Select((row, index) => $"| {firstId + index} | {row.Gas} | {row.Time} |\n"));
+string K6Rows(params (int Id, string Gas, string Time)[] rows) => string.Concat(rows.Select(row => $"| {row.Id} | {row.Gas} | {row.Time} |\n"));
+string SseWindow(int firstBlock, params string[] times) => string.Concat(times.Select((time, index) => $"[payload-server] client_metric block_number={firstBlock + index} processing_ms={time}\n"));
+string SseRows(params (int Block, string Time)[] rows) => string.Concat(rows.Select(row => $"[payload-server] client_metric block_number={row.Block} processing_ms={row.Time}\n"));
+(int Code, Dictionary<string, string> Values, string Log, string Metrics) AnalyzeSteady(string k6, string sse, int scoredAmount = 3, int firstRequestId = 311, int firstSseBlock = 25490301)
+    => Analyze(sse + k6, ("MEASUREMENT_MODE", "steady-state"), ("EXPECTED_AMOUNT", (scoredAmount + 1).ToString()),
+        ("SCORED_AMOUNT", scoredAmount.ToString()), ("STEADY_STATE_FIRST_REQUEST_ID", firstRequestId.ToString()),
+        ("STEADY_STATE_SSE_FIRST_BLOCK", firstSseBlock.ToString()), ("MEASUREMENT_SOURCE", "auto"));
+tests.Case("steady-state analyzer scores one exact k6/SSE window", () =>
+{
+    var k6 = K6Window(311, ("1000000", "20"), ("1000000", "21"), ("1000000", "22"), ("100000000", "9999"));
+    var sse = SseWindow(25490301, "10", "10", "10");
+    var result = AnalyzeSteady(k6, sse);
+    Require(result.Code == 0, result.Log);
+    Contains(result.Log, "3 scored k6/SSE rows", "one excluded final probe");
+    Contains(result.Metrics, "SOURCE=sse", "COUNT=3", "P95=10", "TTFB_COUNT=3", "TTFB_P95=22", "OUTSIDE_COUNT=3", "OUTSIDE_MAX=12.00");
+    Require(!result.Metrics.Contains("9999", StringComparison.Ordinal), "trailing probe leaked into scored metrics");
+    Contains(result.Metrics, "MGAS_S=100.00", "TTFB_MGAS_S=47.62");
+});
+tests.Case("steady-state accepts one trailing SSE flush sample", () =>
+{
+    var result = AnalyzeSteady(K6Window(311, ("30000000", "20"), ("30000000", "21"), ("30000000", "22"), ("30000000", "23")),
+        SseWindow(25490301, "10", "11", "12", "9999"));
+    Require(result.Code == 0, result.Log);
+    Contains(result.Metrics, "COUNT=3", "TTFB_COUNT=3", "OUTSIDE_COUNT=3");
+    Require(!result.Metrics.Contains("9999", StringComparison.Ordinal), "trailing SSE flush sample leaked into scored metrics");
+});
+var validSteadyK6 = K6Window(311, ("30000000", "20"), ("30000000", "21"), ("30000000", "22"), ("30000000", "23"));
+var validSteadySse = SseWindow(25490301, "10", "11", "12");
+foreach (var (name, k6, sse) in new[]
+{
+    ("missing k6 row", K6Window(311, ("30000000", "20"), ("30000000", "21"), ("30000000", "22")), validSteadySse),
+    ("k6 mismatched id", K6Rows((311, "30000000", "20"), (312, "30000000", "21"), (999, "30000000", "22"), (314, "30000000", "23")), validSteadySse),
+    ("k6 reordered ids", K6Rows((311, "30000000", "20"), (313, "30000000", "21"), (312, "30000000", "22"), (314, "30000000", "23")), validSteadySse),
+    ("k6 gap", K6Rows((311, "30000000", "20"), (312, "30000000", "21"), (314, "30000000", "22"), (315, "30000000", "23")), validSteadySse),
+    ("k6 duplicated id", K6Rows((311, "30000000", "20"), (312, "30000000", "21"), (312, "30000000", "22"), (313, "30000000", "23")), validSteadySse),
+    ("k6 off-by-one", K6Window(310, ("30000000", "20"), ("30000000", "21"), ("30000000", "22"), ("30000000", "23")), validSteadySse),
+    ("missing SSE row", validSteadyK6, SseWindow(25490301, "10", "11")),
+    ("SSE mismatched block", validSteadyK6, SseRows((25490301, "10"), (25490402, "11"), (25490303, "12"))),
+    ("SSE reordered blocks", validSteadyK6, SseRows((25490301, "10"), (25490303, "11"), (25490302, "12"))),
+    ("SSE gap", validSteadyK6, SseRows((25490301, "10"), (25490303, "11"), (25490304, "12"))),
+    ("SSE duplicated block", validSteadyK6, SseRows((25490301, "10"), (25490301, "11"), (25490302, "12"))),
+    ("SSE off-by-one", validSteadyK6, SseWindow(25490300, "10", "11", "12")),
+    ("SSE extra trailing rows", validSteadyK6, SseWindow(25490301, "10", "11", "12", "9999", "9998")),
+    ("SSE absent no fallback", validSteadyK6, "")
+})
+    tests.Case("steady-state rejects " + name, () =>
+    {
+        var result = AnalyzeSteady(k6, sse);
+        Require(result.Code != 0 && result.Metrics.Length == 0, "invalid steady-state window was accepted or published metrics");
+        Contains(result.Log, "steady-state");
+    });
 string Table(int rows) => string.Concat(Enumerable.Range(1, rows).Select(index => $"| {index} | 30000000 | {20 + index}.0 |\n"));
 foreach (var source in new[] { "auto", "engine-api" })
     foreach (var (rows, valid) in new[] { (Table(3), true), (Table(2), false), (Table(2) + Table(1), false) })
@@ -317,7 +461,7 @@ foreach (var benchmarkResult in new[] { "failure", "cancelled", "skipped", "" })
             {
                 ["METRICS_DIR"] = Path.Combine(directory, "metrics"), ["MASTER_CACHE_ROOT"] = directory, ["CELLS"] = automated,
                 ["STATE_LAYOUT"] = "flat", ["CLEAN_BRANCH"] = "test", ["IMAGE"] = "", ["IMAGE_REVISION"] = revision,
-                ["RUN_URL"] = "https://example.invalid/run", ["CLIENT"] = "nethermind", ["RUNNER_TEMP"] = directory, ["BENCHMARK_RESULT"] = benchmarkResult
+                ["RUN_URL"] = "https://example.invalid/run", ["CLIENT"] = "nethermind", ["MEASUREMENT_MODE"] = "steady-state", ["RUNNER_TEMP"] = directory, ["BENCHMARK_RESULT"] = benchmarkResult
             });
             Require(code == 0, log);
             var body = values["body"];
@@ -332,7 +476,7 @@ foreach (var benchmarkResult in new[] { "failure", "cancelled", "skipped", "" })
         var (code, _, log) = Run(Body("Build summary"), new()
         {
             ["METRICS_DIR"] = directory, ["CELLS"] = automated, ["RUN_COUNT"] = "1", ["STATE_LAYOUT"] = "flat", ["CLEAN_BRANCH"] = "test",
-            ["RUN_URL"] = "https://example.invalid/run", ["CLIENT"] = "nethermind", ["RUNNER_TEMP"] = directory, ["GITHUB_STEP_SUMMARY"] = summary, ["BENCHMARK_RESULT"] = benchmarkResult
+            ["RUN_URL"] = "https://example.invalid/run", ["CLIENT"] = "nethermind", ["MEASUREMENT_MODE"] = "steady-state", ["RUNNER_TEMP"] = directory, ["GITHUB_STEP_SUMMARY"] = summary, ["BENCHMARK_RESULT"] = benchmarkResult
         });
         Require(code == 0, log);
         var body = File.ReadAllText(summary);
@@ -351,7 +495,11 @@ tests.Case("publication and cache require quality gates", () =>
     }
     Require(!text.Contains("expb-master-metrics-v6-", StringComparison.Ordinal), "invalid baseline cache version retained");
     Require(!text.Contains("expb-master-metrics-v7-", StringComparison.Ordinal), "migration-enabled baseline cache namespace retained");
-    Contains(text, "expb-master-metrics-v8-${{ matrix.cell.id }}-run-", "expb-master-metrics-v8-fusaka-run-", "expb-master-metrics-v8-fusaka-delay1s-run-");
+    Require(!text.Contains("expb-master-metrics-v8-", StringComparison.Ordinal), "migration-enabled baseline cache namespace retained");
+    Contains(text, "expb-master-metrics-v9-${{ matrix.cell.id }}-run-");
+    Require(text.Contains("key: expb-master-metrics-v9-fusaka-run-${{ github.event.pull_request.base.sha }}", StringComparison.Ordinal) &&
+        text.Contains("key: expb-master-metrics-v9-fusaka-delay1s-run-${{ github.event.pull_request.base.sha }}", StringComparison.Ordinal),
+        "PR baseline restore keys do not use v9");
 });
 foreach (var (client, payload, layout, source, expected) in new (string, string, string, string, string?)[]
 {
