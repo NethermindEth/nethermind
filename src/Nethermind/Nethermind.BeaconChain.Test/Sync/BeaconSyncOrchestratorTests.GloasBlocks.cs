@@ -599,7 +599,7 @@ public partial class BeaconSyncOrchestratorTests
             new BeaconChainStatusHolder(spec, timestamper),
             LimboLogs.Instance,
             envelopePool: envelopePool);
-        orchestrator.Initialize(importer, gloasAnchor?.Forked ?? new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), gloasAnchor?.Root ?? chain.AnchorRoot);
+        orchestrator.Initialize(importer, TestChain.NoAnchorState, gloasAnchor?.Forked ?? new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), gloasAnchor?.Root ?? chain.AnchorRoot);
         orchestrator.GossipStarted = true;
         return (orchestrator, importer, engine);
     }

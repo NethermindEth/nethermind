@@ -295,7 +295,7 @@ public partial class BeaconSyncOrchestratorTests
             if (cancelled) shutdown.Cancel();
             throw failure;
         });
-        harness.Orchestrator.Initialize(importer, new ForkedSignedBeaconBlock.OfFulu(TestChain.CreateBlock(0, Hash256.Zero)), Hash256.Zero);
+        harness.Orchestrator.Initialize(importer, TestChain.NoAnchorState, new ForkedSignedBeaconBlock.OfFulu(TestChain.CreateBlock(0, Hash256.Zero)), Hash256.Zero);
         await GossipRouterTests.AssertDeferredPeerPenaltyAsync(GossipTopics.BeaconBlock,
             Snappier.Snappy.CompressToArray(SignedBeaconBlock.Encode(block)), async verdict =>
             {
@@ -312,7 +312,7 @@ public partial class BeaconSyncOrchestratorTests
     {
         Harness harness = CreateHarness(anchorSlot: 0, wallSlot: block.Slot);
         SignedBeaconBlock anchor = TestChain.CreateBlock(0, Hash256.Zero);
-        harness.Orchestrator.Initialize(importer, new ForkedSignedBeaconBlock.OfFulu(anchor), SszRoots.HashTreeRoot(anchor.Message!));
+        harness.Orchestrator.Initialize(importer, TestChain.NoAnchorState, new ForkedSignedBeaconBlock.OfFulu(anchor), SszRoots.HashTreeRoot(anchor.Message!));
         await GossipRouterTests.AssertDeferredPeerPenaltyAsync(GossipTopics.BeaconBlock, payload, async verdict =>
         {
             if (router is null)
@@ -337,7 +337,7 @@ public partial class BeaconSyncOrchestratorTests
     {
         Harness harness = CreateHarness(anchorSlot: 0, wallSlot: slot);
         SignedBeaconBlock anchor = TestChain.CreateBlock(0, Hash256.Zero);
-        harness.Orchestrator.Initialize(importer, new ForkedSignedBeaconBlock.OfFulu(anchor), SszRoots.HashTreeRoot(anchor.Message!));
+        harness.Orchestrator.Initialize(importer, TestChain.NoAnchorState, new ForkedSignedBeaconBlock.OfFulu(anchor), SszRoots.HashTreeRoot(anchor.Message!));
         if (computeHead) importer.ComputeHead();
         if (router is not null)
         {
@@ -362,7 +362,7 @@ public partial class BeaconSyncOrchestratorTests
     {
         Harness harness = CreateHarness(anchorSlot: 0, wallSlot: slot - 1, router: router);
         SignedBeaconBlock anchor = TestChain.CreateBlock(0, Hash256.Zero);
-        harness.Orchestrator.Initialize(importer, new ForkedSignedBeaconBlock.OfFulu(anchor), SszRoots.HashTreeRoot(anchor.Message!));
+        harness.Orchestrator.Initialize(importer, TestChain.NoAnchorState, new ForkedSignedBeaconBlock.OfFulu(anchor), SszRoots.HashTreeRoot(anchor.Message!));
         importer.ComputeHead();
         harness.Router.Seen().RequiresPtc = true;
         (GossipVerdict verdict, List<MessageValidity> given) = RecordingVerdict();
@@ -399,7 +399,7 @@ public partial class BeaconSyncOrchestratorTests
         GossipRouter router = BeaconTestServices.CreateGossipRouter(chain.Spec, clock, store);
         Harness harness = CreateHarness(anchorSlot: 0, wallSlot: slot, router: router);
         GossipDuringImport forwarding = new(importer);
-        harness.Orchestrator.Initialize(forwarding, new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), chain.AnchorRoot);
+        harness.Orchestrator.Initialize(forwarding, TestChain.NoAnchorState, new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), chain.AnchorRoot);
         harness.Router.Seen().RequiresPtc = true;
         await harness.Orchestrator.EnqueueSlotTickAsync(slot, CancellationToken.None);
         await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);

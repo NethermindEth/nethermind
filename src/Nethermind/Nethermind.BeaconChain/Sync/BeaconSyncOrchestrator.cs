@@ -437,9 +437,7 @@ public sealed class BeaconSyncOrchestrator(
         // A run stopped before the kick must neither build the importer nor reach the execution layer.
         token.ThrowIfCancellationRequested();
 
-        Initialize(importerFactory.Create(anchorState, anchorBlock, anchorRoot), anchorBlock, anchorRoot);
-        // The genesis block carries a default payload, so the execution genesis hash is only in the state's header.
-        if (anchorState is ForkedBeaconState.OfFulu { State.LatestExecutionPayloadHeader.BlockHash: { } anchorExecutionHash }) _anchorExecutionHash = anchorExecutionHash;
+        Initialize(importerFactory.Create(anchorState, anchorBlock, anchorRoot), anchorState, anchorBlock, anchorRoot);
 
         // Engine kick: point the execution layer at the anchor payload so it starts beacon/snap
         // syncing toward it; SYNCING is the expected (successful) answer here.
@@ -518,7 +516,7 @@ public sealed class BeaconSyncOrchestrator(
     /// <summary>Binds the importer and anchor bookkeeping before <see cref="RunAsync"/> yields.</summary>
     /// <remarks>The Gloas anchor hash is its bid's parent_block_hash, equal to state.latest_block_hash
     /// (gloas/fork-choice.md notify_forkchoice_updated); its own payload may be unrevealed.</remarks>
-    internal void Initialize(IBlockImporter importer, ForkedSignedBeaconBlock anchorBlock, Hash256 anchorRoot)
+    internal void Initialize(IBlockImporter importer, ForkedBeaconState anchorState, ForkedSignedBeaconBlock anchorBlock, Hash256 anchorRoot)
     {
         _importer = importer;
         rangeSync.VerifyBlockSignature = block => _importThread.RunAsync(() => (importer as BlockImporter)?.VerifyCachedProposerSignature(block));
@@ -530,6 +528,8 @@ public sealed class BeaconSyncOrchestrator(
             ForkedSignedBeaconBlock.OfGloas gloas => gloas.Block.Message!.Body!.SignedExecutionPayloadBid!.Message!.ParentBlockHash!,
             _ => throw new NotSupportedException($"Unhandled anchor block {anchorBlock.GetType().Name}"),
         };
+        // The genesis block carries a default payload, so the execution genesis hash is only in the state's header.
+        if (anchorState is ForkedBeaconState.OfFulu { State.LatestExecutionPayloadHeader.BlockHash: { } anchorExecutionHash }) _anchorExecutionHash = anchorExecutionHash;
         _anchorCheckpointEpoch = _anchorSlot / spec.SlotsPerEpoch + (_anchorSlot % spec.SlotsPerEpoch == 0 ? 0UL : 1UL);
         _syncTip = new Tip(anchorRoot, _anchorSlot);
         Volatile.Write(ref _publishedHeadSlot, _anchorSlot);
@@ -2974,9 +2974,7 @@ public sealed class BeaconSyncOrchestrator(
     {
         token.ThrowIfCancellationRequested();
         Hash256 finalized = head.FinalizedExecutionHash ?? _anchorExecutionHash;
-        // A genesis anchor's node keeps its default payload's zero hash, as safe and finalized report it in the spec; the head names the execution genesis block instead.
-        Hash256 sentHead = headExec == Hash256.Zero && head.HeadRoot == _anchorRoot ? _anchorExecutionHash : headExec;
-        ForkchoiceHashes sent = new(sentHead, head.SafeExecutionHash ?? finalized, finalized);
+        ForkchoiceHashes sent = new(SentHead(head.HeadRoot, headExec), head.SafeExecutionHash ?? finalized, finalized);
         long now = slotClock.UnixMilliseconds;
         if (_lastForkchoice is { } last && last.Hashes == sent && last.Status.Status != PayloadStatus.Invalid
             && now - last.SentAtMs < (long)ForkchoiceResendInterval.TotalMilliseconds)
@@ -3005,9 +3003,13 @@ public sealed class BeaconSyncOrchestrator(
 
     private readonly record struct ForkchoiceHashes(Hash256 Head, Hash256 Safe, Hash256 Finalized);
 
+    /// <summary>The head hash forkchoiceUpdated names for the payload <paramref name="headExec"/> of the block <paramref name="headRoot"/>.</summary>
+    /// <remarks>A genesis anchor's node keeps its default payload's zero hash, as safe and finalized report it in the spec; the head names the execution genesis block instead.</remarks>
+    private Hash256 SentHead(Hash256 headRoot, Hash256 headExec) => headExec == Hash256.Zero && headRoot == _anchorRoot ? _anchorExecutionHash : headExec;
+
     /// <summary>The forkchoice state last sent when the execution layer answered it VALID for the payload of <paramref name="head"/>: the only state a block is built on.</summary>
     private ForkchoiceHashes? ValidForkchoice(HeadView head) =>
-        _lastForkchoice is { Status.Status: PayloadStatus.Valid } last && last.Hashes.Head == head.HeadExecutionHash ? last.Hashes : null;
+        _lastForkchoice is { Status.Status: PayloadStatus.Valid } last && head.HeadExecutionHash is { } headExec && last.Hashes.Head == SentHead(head.HeadRoot, headExec) ? last.Hashes : null;
 
     /// <summary>Builds the asked block on the head, after a head step when imports or a tick moved it, and answers the item with the block or the refusal.</summary>
     private async Task ProduceBlockAsync(ProduceBlockItem item, CancellationToken token)

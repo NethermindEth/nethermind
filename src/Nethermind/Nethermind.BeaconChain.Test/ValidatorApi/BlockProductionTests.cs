@@ -68,9 +68,9 @@ public class BlockProductionTests
 
     [Test]
     public async Task A_produced_block_signed_by_its_proposer_is_published_with_its_data_columns_and_imported_with_every_signature_checked(
-        [Values(0, 1)] int blobCount, [Values] bool builtEarly)
+        [Values(0, 1)] int blobCount, [Values] bool builtEarly, [Values] bool genesisAnchor)
     {
-        using ProposingNode node = new(blobCount);
+        using ProposingNode node = new(blobCount, genesisAnchor);
         await node.Start(builtEarly ? ProposalSlot - 1 : ProposalSlot, millisecondsIntoSlot: builtEarly ? 8_000 : 100);
         await node.Api.PrepareBeaconProposers([new ProposerPreparation(Proposer, FeeRecipient)], CancellationToken.None);
         AttestationData vote = node.SeedOperations();
@@ -116,7 +116,7 @@ public class BlockProductionTests
     [Test]
     public async Task A_pooled_aggregate_whose_signature_fails_on_the_proposal_state_is_left_out_and_the_block_imports()
     {
-        using ProposingNode node = new(blobCount: 0);
+        using ProposingNode node = new(blobCount: 0, genesisAnchor: false);
         await node.Start(ProposalSlot, millisecondsIntoSlot: 100);
         await node.Api.PrepareBeaconProposers([new ProposerPreparation(Proposer, FeeRecipient)], CancellationToken.None);
         node.PoolVoteSignedOutsideItsCommittee();
@@ -139,7 +139,7 @@ public class BlockProductionTests
     [TestCase(ProductionFlaw.SlotOfHead, BeaconNodeApiError.InvalidRequest, "is not after the head")]
     public async Task A_block_the_node_cannot_vouch_for_is_refused_and_nothing_is_published(ProductionFlaw flaw, BeaconNodeApiError expected, string reason)
     {
-        using ProposingNode node = new(blobCount: 1);
+        using ProposingNode node = new(blobCount: 1, genesisAnchor: false);
         await node.Start(flaw == ProductionFlaw.SlotOfHead ? 0 : ProposalSlot, millisecondsIntoSlot: 100);
         if (flaw != ProductionFlaw.NoFeeRecipient) await node.Api.PrepareBeaconProposers([new ProposerPreparation(Proposer, FeeRecipient)], CancellationToken.None);
         node.SeedOperations();
@@ -167,7 +167,7 @@ public class BlockProductionTests
     [TestCase(PublicationFlaw.BeforeGossip, BeaconNodeApiError.NotReady, "Gossip has not started")]
     public async Task A_published_block_that_fails_a_gossip_check_is_refused_before_anything_is_published(PublicationFlaw flaw, BeaconNodeApiError? expected, string? reason)
     {
-        using ProposingNode node = new(blobCount: 1);
+        using ProposingNode node = new(blobCount: 1, genesisAnchor: false);
         await node.Start(ProposalSlot, millisecondsIntoSlot: 100);
         await node.Api.PrepareBeaconProposers([new ProposerPreparation(Proposer, FeeRecipient)], CancellationToken.None);
         ProducedBlock produced = await node.Produce(node.RandaoReveal(Proposer));
@@ -289,14 +289,14 @@ public class BlockProductionTests
         private readonly ManualTimestamper _time = new();
         private readonly List<(ForkchoiceStateV1 Forkchoice, PayloadAttributes Attributes)> _builds = [];
 
-        public ProposingNode(int blobCount)
+        public ProposingNode(int blobCount, bool genesisAnchor)
         {
             DataColumnKzgFixture.BlobFixture[] fixtures = [.. Enumerable.Range(0, blobCount).Select(static blob => DataColumnKzgFixture.BuildBlob((byte)(0x10 * (blob + 1))))];
             Commitments = [.. fixtures.Select(static blob => blob.Commitment)];
             Blobs = [.. Enumerable.Range(0, blobCount).Select(static blob => DataColumnKzgFixture.MakeBlob((byte)(0x10 * (blob + 1))))];
             Proofs = [.. fixtures.SelectMany(static blob => Enumerable.Range(0, Ckzg.CellsPerExtBlob).Select(cell => blob.Proofs.AsSpan(cell * Ckzg.BytesPerProof, Ckzg.BytesPerProof).ToArray()))];
             ExecutionRequests = PayloadConverter.ToExecutionRequestsList(new ExecutionRequests { Deposits = [], Withdrawals = [Request], Consolidations = [] });
-            (State, AnchorBlock, AnchorRoot) = Anchor();
+            (State, AnchorBlock, AnchorRoot) = Anchor(genesisAnchor);
 
             IEngineRpcModule engine = Substitute.For<IEngineRpcModule>();
             engine.engine_forkchoiceUpdatedV3(default!, default).ReturnsForAnyArgs(call =>
@@ -351,7 +351,7 @@ public class BlockProductionTests
             SetClock(wallSlot, millisecondsIntoSlot);
             Heads.CaptureState = true;
             Importer = (BlockImporter)_container.Resolve<IBlockImporterFactory>().Create(new ForkedBeaconState.OfFulu(State), new ForkedSignedBeaconBlock.OfFulu(AnchorBlock), AnchorRoot);
-            Orchestrator.Initialize(Importer, new ForkedSignedBeaconBlock.OfFulu(AnchorBlock), AnchorRoot);
+            Orchestrator.Initialize(Importer, new ForkedBeaconState.OfFulu(State), new ForkedSignedBeaconBlock.OfFulu(AnchorBlock), AnchorRoot);
             Orchestrator.GossipStarted = true;
             await Orchestrator.RunHeadStepAsync(CancellationToken.None);
         }
@@ -470,7 +470,8 @@ public class BlockProductionTests
                 shouldOverrideBuilder: false);
         }
 
-        private static (BeaconStateFulu State, SignedBeaconBlock Block, Hash256 Root) Anchor()
+        /// <param name="genesis">Whether the anchor block carries a genesis block's default payload, whose hash is zero, rather than the one the state's header names.</param>
+        private static (BeaconStateFulu State, SignedBeaconBlock Block, Hash256 Root) Anchor(bool genesis)
         {
             BeaconStateFulu state = GloasTestFixtures.CreateFuluState(ValidatorCount);
             Validator[] validators = state.Validators!;
@@ -489,7 +490,7 @@ public class BlockProductionTests
 
             SignedBeaconBlock anchor = TestChain.CreateBlock(slot: 0, parentRoot: GloasTestFixtures.Hash(0x02));
             BeaconBlock message = anchor.Message!;
-            message.Body!.ExecutionPayload!.BlockHash = state.LatestExecutionPayloadHeader.BlockHash;
+            message.Body!.ExecutionPayload!.BlockHash = genesis ? Hash256.Zero : state.LatestExecutionPayloadHeader.BlockHash;
             // Genesis shape: the first process_slot fills in the header's state root, which makes its root the anchor's.
             state.LatestBlockHeader = ImportableBlobBlock.HeaderFor(message).Message!;
             message.StateRoot = SszRoots.HashTreeRoot(state);
