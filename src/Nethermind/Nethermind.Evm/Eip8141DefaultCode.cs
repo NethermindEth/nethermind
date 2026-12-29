@@ -3,7 +3,6 @@
 
 using System;
 using System.Buffers.Binary;
-using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -11,180 +10,235 @@ using Nethermind.Core.Specs;
 using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.State;
 using Nethermind.Int256;
-using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Evm;
 
-/// <summary>EIP-8141 default code: the account keys it tests, in a frame or a message call, against the transaction's proof frames.</summary>
+/// <summary>EIP-8141 default code: what the account that runs it asks of the Keystore, and how the answers are read.</summary>
 public static class Eip8141DefaultCode
 {
+    private const uint AuthenticateSelector = 0x1b78af85;
+    private const uint AuthenticateTransactionSelector = 0xf3971b05;
+    private const uint AddSignerSelector = 0x994a1d77;
+    private const uint SignerCountSelector = 0x46f6dce2;
+    private const int Word = ValueHash256.MemorySize;
+    private const int SelectorLength = sizeof(uint);
+    private const int AuthenticateTransactionHeadLength = SelectorLength + 3 * Word;
+    private const int AuthenticateHeadLength = SelectorLength + 4 * Word;
+
+    /// <summary>The input length of <c>signerCount(address)</c>.</summary>
+    public const int SignerCountInputLength = SelectorLength + Word;
+
     /// <summary>The bytes <c>0x19 0x00</c> that open the preimage of a call message.</summary>
     private const int CallMessagePrefixLength = 2;
 
-    private const int MaxStackCallMessagePreimageLength = 256;
+    /// <summary>The input length of <c>authenticateTransaction(address,bytes)</c> for an <c>auth</c> of <paramref name="authLength"/>.</summary>
+    public static int AuthenticateTransactionInputLength(int authLength) => AuthenticateTransactionHeadLength + PaddedLength(authLength);
 
-    /// <summary><c>row_slot(account, key_id(key))</c>: the storage slot of <see cref="Eip8141Constants.KeystoreAddress"/> holding the
-    /// row of <paramref name="account"/> for <paramref name="key"/>.</summary>
-    [SkipLocalsInit]
-    public static UInt256 KeystoreRowSlot(Address account, ReadOnlySpan<byte> key)
+    /// <summary>The input length of <c>authenticate(address,bytes32,bytes)</c> for an <c>auth</c> of <paramref name="authLength"/>.</summary>
+    public static int AuthenticateInputLength(int authLength) => AuthenticateHeadLength + PaddedLength(authLength);
+
+    /// <summary>Whether <paramref name="input"/> starts with the selector of <c>addSigner(bytes32,bytes12,address)</c>.</summary>
+    public static bool IsAddSignerCall(ReadOnlySpan<byte> input) =>
+        input.Length >= SelectorLength && BinaryPrimitives.ReadUInt32BigEndian(input) == AddSignerSelector;
+
+    /// <summary>Whether <paramref name="input"/> is at least 36 bytes and starts with the selector of <c>authenticateTransaction(address,bytes)</c>,
+    /// then <paramref name="account"/> left-padded to 32 bytes.</summary>
+    public static bool IsAuthenticateTransactionCall(ReadOnlySpan<byte> input, Address account) =>
+        input.Length >= SelectorLength + Word
+        && BinaryPrimitives.ReadUInt32BigEndian(input) == AuthenticateTransactionSelector
+        && NamesAccount(input, account);
+
+    /// <summary>The slot of the counts of <paramref name="account"/> in <c>KEYSTORE</c>: <c>keccak256(abi.encode(account, 0))</c>.</summary>
+    public static UInt256 KeystoreCountsSlot(Address account)
     {
-        Span<byte> preimage = stackalloc byte[2 * ValueHash256.MemorySize];
-        if (key.Length == ValueHash256.MemorySize) key.CopyTo(preimage);
-        else ValueKeccak.Compute(key).Bytes.CopyTo(preimage);
-        preimage[ValueHash256.MemorySize..].Clear();
-        preimage[^1] = Eip8141Constants.KeystoreRowsSlot;
-        ValueHash256 rows = ValueKeccak.Compute(preimage);
-
-        preimage[..ValueHash256.MemorySize].Clear();
-        account.Bytes.CopyTo(preimage[(ValueHash256.MemorySize - Address.Size)..]);
-        rows.Bytes.CopyTo(preimage[ValueHash256.MemorySize..]);
+        Span<byte> preimage = stackalloc byte[2 * Word];
+        account.Bytes.CopyTo(preimage[(Word - Address.Size)..]);
         return new UInt256(ValueKeccak.Compute(preimage).Bytes, isBigEndian: true);
     }
 
-    /// <summary><c>call_msg_40(account, data)</c>: <c>shake256(0x19 0x00 || account || data, 40)</c>.</summary>
-    [SkipLocalsInit]
-    public static void ComputeCallMessage(Address account, ReadOnlySpan<byte> data, Span<byte> msg40)
+    /// <summary>The slot of the row of <paramref name="account"/> for <paramref name="id"/> in <c>KEYSTORE</c>: <c>keccak256(abi.encode(account, keccak256(abi.encode(id, 2))))</c>.</summary>
+    public static UInt256 KeystoreRowSlot(Address account, ReadOnlySpan<byte> id)
     {
-        int length = CallMessagePrefixLength + Address.Size + data.Length;
-        if (length <= MaxStackCallMessagePreimageLength)
+        Span<byte> preimage = stackalloc byte[2 * Word];
+        id.CopyTo(preimage);
+        preimage[^1] = 2;
+        ValueHash256 rows = ValueKeccak.Compute(preimage);
+        preimage.Clear();
+        account.Bytes.CopyTo(preimage[(Word - Address.Size)..]);
+        rows.Bytes.CopyTo(preimage[Word..]);
+        return new UInt256(ValueKeccak.Compute(preimage).Bytes, isBigEndian: true);
+    }
+
+    private static bool NamesAccount(ReadOnlySpan<byte> input, Address account) =>
+        input.Slice(SelectorLength, Word - Address.Size).IndexOfAnyExcept((byte)0) < 0
+        && input.Slice(SelectorLength + Word - Address.Size, Address.Size).SequenceEqual(account.Bytes);
+
+    private static int PaddedLength(int length) => (length + Word - 1) / Word * Word;
+
+    /// <summary>Charges <c>KEYSTORE_CALL_BASE_GAS + KEYSTORE_CALL_WORD_GAS * ceil(inputLength / 32)</c> and the warm or cold access
+    /// of <c>KEYSTORE</c> as one charge, and records the access.</summary>
+    /// <remarks>Nothing is charged or accessed if <paramref name="gas"/> cannot cover the whole charge, or if the block access list
+    /// cannot take the address of <c>KEYSTORE</c>.</remarks>
+    /// <returns>Whether the charge was paid.</returns>
+    public static bool TryChargeKeystoreCall<TGasPolicy>(IWorldState worldState, BalDataMeter? balDataMeter, ref TGasPolicy gas,
+        in StackAccessTracker accessTracker, IReleaseSpec spec, int inputLength)
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+    {
+        Address keystore = Eip8141Constants.KeystoreAddress;
+        ulong inputCost = Eip8141Constants.KeystoreCallBaseGas + Eip8141Constants.KeystoreCallWordGas * (ulong)((inputLength + Word - 1) / Word);
+        ulong accessCost = !spec.UseHotAndColdStorage ? 0
+            : accessTracker.IsCold(keystore) && !accessTracker.IsPrewarmedPrecompile(keystore, spec) ? TGasPolicy.GetColdAccountAccessCost(spec)
+            : GasCostOf.WarmStateRead;
+        if (TGasPolicy.GetRemainingGas(in gas) < inputCost + accessCost
+            || balDataMeter?.TryMeterAddress(keystore) == false
+            || !TGasPolicy.TryConsume(ref gas, inputCost)
+            || !TGasPolicy.TryConsumeAccountAccessGas(ref gas, spec, in accessTracker, keystore))
         {
-            Span<byte> buffer = stackalloc byte[MaxStackCallMessagePreimageLength];
-            HashCallMessage(account, data, buffer[..length], msg40);
-            return;
+            return false;
+        }
+
+        worldState.AddAccountRead(keystore);
+        return true;
+    }
+
+    /// <summary><c>abi_encode_call("authenticateTransaction(address,bytes)", account, auth)</c>.</summary>
+    public static byte[] EncodeAuthenticateTransaction(Address account, ReadOnlySpan<byte> auth)
+    {
+        byte[] input = new byte[AuthenticateTransactionInputLength(auth.Length)];
+        BinaryPrimitives.WriteUInt32BigEndian(input, AuthenticateTransactionSelector);
+        WriteAddressWord(input.AsSpan(SelectorLength), account);
+        WriteLengthWord(input.AsSpan(SelectorLength + Word), 2 * Word);
+        WriteLengthWord(input.AsSpan(SelectorLength + 2 * Word), auth.Length);
+        auth.CopyTo(input.AsSpan(AuthenticateTransactionHeadLength));
+        return input;
+    }
+
+    /// <summary><c>abi_encode_call("authenticate(address,bytes32,bytes)", account, message, auth)</c>.</summary>
+    public static byte[] EncodeAuthenticate(Address account, in ValueHash256 message, ReadOnlySpan<byte> auth)
+    {
+        byte[] input = new byte[AuthenticateInputLength(auth.Length)];
+        BinaryPrimitives.WriteUInt32BigEndian(input, AuthenticateSelector);
+        WriteAddressWord(input.AsSpan(SelectorLength), account);
+        message.Bytes.CopyTo(input.AsSpan(SelectorLength + Word));
+        WriteLengthWord(input.AsSpan(SelectorLength + 2 * Word), 3 * Word);
+        WriteLengthWord(input.AsSpan(SelectorLength + 3 * Word), auth.Length);
+        auth.CopyTo(input.AsSpan(AuthenticateHeadLength));
+        return input;
+    }
+
+    /// <summary><c>abi_encode_call("signerCount(address)", account)</c>.</summary>
+    public static byte[] EncodeSignerCount(Address account)
+    {
+        byte[] input = new byte[SignerCountInputLength];
+        BinaryPrimitives.WriteUInt32BigEndian(input, SignerCountSelector);
+        WriteAddressWord(input.AsSpan(SelectorLength), account);
+        return input;
+    }
+
+    private static void WriteAddressWord(Span<byte> word, Address address) => address.Bytes.CopyTo(word[(Word - Address.Size)..]);
+
+    private static void WriteLengthWord(Span<byte> word, int value) => BinaryPrimitives.WriteInt32BigEndian(word[(Word - sizeof(int))..], value);
+
+    /// <summary><c>keystore_accepts</c>: the call succeeded with <c>abi.encode(id, config)</c> of a non-zero <c>id</c> and a zero <c>config</c>.</summary>
+    public static bool KeystoreAccepts(bool success, ReadOnlySpan<byte> output) =>
+        success && output.Length == 2 * Word && output[..Word].ContainsAnyExcept((byte)0) && !output[Word..].ContainsAnyExcept((byte)0);
+
+    /// <summary>Whether a <c>signerCount</c> call succeeded with <c>abi.encode(1, 1)</c>: the account has exactly one row, a full key.</summary>
+    public static bool KeystoreHoldsOneFullKey(bool success, ReadOnlySpan<byte> output) =>
+        success && output.Length == 2 * Word
+        && new UInt256(output[..Word], isBigEndian: true) == UInt256.One && new UInt256(output[Word..], isBigEndian: true) == UInt256.One;
+
+    /// <summary><c>keccak256(0x19 0x00 || account || data)</c>: the message of <c>full_key_signed_data</c>.</summary>
+    public static ValueHash256 ComputeCallMessage(Address account, ReadOnlySpan<byte> data)
+    {
+        const int maxStackLength = 256;
+        int length = CallMessagePrefixLength + Address.Size + data.Length;
+        if (length <= maxStackLength)
+        {
+            Span<byte> buffer = stackalloc byte[maxStackLength];
+            return HashCallMessage(account, data, buffer[..length]);
         }
 
         using ArrayPoolSpan<byte> pooled = new(length);
-        HashCallMessage(account, data, pooled, msg40);
+        return HashCallMessage(account, data, pooled);
     }
 
-    private static void HashCallMessage(Address account, ReadOnlySpan<byte> data, Span<byte> preimage, Span<byte> msg40)
+    private static ValueHash256 HashCallMessage(Address account, ReadOnlySpan<byte> data, Span<byte> preimage)
     {
         preimage[0] = 0x19;
         preimage[1] = 0x00;
         account.Bytes.CopyTo(preimage[CallMessagePrefixLength..]);
         data.CopyTo(preimage[(CallMessagePrefixLength + Address.Size)..]);
-        KeccakHash.ComputeShake256(preimage, msg40[..FrameTxSigHash.WideLength]);
+        return ValueKeccak.Compute(preimage);
     }
 
-    /// <summary>Whether the transaction proves, over <paramref name="msg40"/>, the key of <paramref name="account"/> that
-    /// <paramref name="name"/> names: <c>proves(tx, *account_key(account, name), [msg40[:32], msg40])</c>.</summary>
-    /// <remarks>An account delegated to the default code has its key's verifier read from its Keystore row, with the charges of
-    /// <see cref="TryReadKeystoreVerifier{TGasPolicy}"/>. Any other account's only key is its address under <c>SECP256K1_VERIFIER</c>,
-    /// named by the empty string. Outside a frame transaction <paramref name="frameContext"/> is absent, and nothing is proven.</remarks>
-    /// <param name="usesKeystore">Whether <paramref name="account"/> holds <c>0xef0101 || DEFAULT_ACCOUNT</c>.</param>
-    /// <returns><see cref="EvmExceptionType.None"/> if proven, <see cref="EvmExceptionType.OutOfGas"/> if a read cannot be paid for,
-    /// otherwise <see cref="EvmExceptionType.Revert"/>.</returns>
-    [SkipLocalsInit]
-    public static EvmExceptionType ProvesAccountKey<TGasPolicy>(IWorldState worldState, BalDataMeter? balDataMeter, FrameTxContext? frameContext,
-        Address account, bool usesKeystore, ReadOnlySpan<byte> name, ReadOnlySpan<byte> msg40, ref TGasPolicy gas, in StackAccessTracker accessTracker, IReleaseSpec spec)
-        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+    /// <summary>Reads <c>hash</c> and <c>signature</c> from the input of an <c>isValidSignature</c> call, as <c>is_valid_signature</c> does.</summary>
+    /// <returns>Whether <paramref name="data"/> is well formed.</returns>
+    public static bool TryReadIsValidSignature(ReadOnlySpan<byte> data, out ReadOnlySpan<byte> hash, out ReadOnlySpan<byte> signature)
     {
-        if (!usesKeystore)
-        {
-            if (!name.IsEmpty || frameContext is null) return EvmExceptionType.Revert;
+        const int authHead = SelectorLength + Word;
+        hash = TryReadAuth(data, authHead, out signature) ? data[SelectorLength..authHead] : default;
+        return !hash.IsEmpty;
+    }
 
-            Span<byte> addressKey = stackalloc byte[ValueHash256.MemorySize];
-            addressKey.Clear();
-            account.Bytes.CopyTo(addressKey[(ValueHash256.MemorySize - Address.Size)..]);
-            return frameContext.Proves(Eip8141Constants.Secp256k1VerifierAddress, addressKey, msg40) ? EvmExceptionType.None : EvmExceptionType.Revert;
+    /// <summary>Reads the signed <c>selector || key || value</c> and <c>auth</c> from the input of a <c>vouch</c> call, as
+    /// <c>authorizes_vouch</c> does.</summary>
+    /// <returns>Whether <paramref name="data"/> is well formed.</returns>
+    public static bool TryReadVouchCall(ReadOnlySpan<byte> data, out ReadOnlySpan<byte> signedData, out ReadOnlySpan<byte> auth)
+    {
+        const int authHead = SelectorLength + 2 * Word;
+        signedData = TryReadAuth(data, authHead, out auth) ? data[..authHead] : default;
+        return !signedData.IsEmpty;
+    }
+
+    /// <summary><c>decode_auth</c>: the <c>auth</c> whose ABI offset and length words start at <paramref name="head"/>.</summary>
+    private static bool TryReadAuth(ReadOnlySpan<byte> data, int head, out ReadOnlySpan<byte> auth)
+    {
+        int lengthOffset = head + Word;
+        int authOffset = lengthOffset + Word;
+        auth = default;
+        if (data.Length < authOffset
+            || new UInt256(data[head..lengthOffset], isBigEndian: true) != (UInt256)(ulong)(head - SelectorLength + Word))
+        {
+            return false;
         }
 
-        EvmExceptionType read = TryReadKeystoreVerifier(worldState, balDataMeter, account, name, ref gas, in accessTracker, spec, out Address? verifier);
-        if (read != EvmExceptionType.None) return read;
+        UInt256 length = new(data[lengthOffset..authOffset], isBigEndian: true);
+        if (length > (ulong)(data.Length - authOffset)) return false;
 
-        return verifier is not null && frameContext is not null && frameContext.Proves(verifier, name, msg40)
-            ? EvmExceptionType.None
-            : EvmExceptionType.Revert;
+        auth = data.Slice(authOffset, (int)length.u0);
+        return true;
     }
 
-    /// <summary><c>keystore_verifier(account, key)</c>: the verifier of the full row that <paramref name="account"/> holds for
-    /// <paramref name="key"/>, or <c>null</c> if the key is not 32 to 64 bytes long or has no such row.</summary>
-    /// <remarks>A key of a valid length costs one charge from <paramref name="gas"/>: the warm or cold access of <c>KEYSTORE</c> and the
-    /// warm or cold <c>SLOAD</c> of the row's slot, which both warm. The row is then read as a storage read of <c>KEYSTORE</c>.</remarks>
-    /// <returns><see cref="EvmExceptionType.OutOfGas"/> if the charge cannot be covered, and nothing is read; otherwise
-    /// <see cref="EvmExceptionType.None"/>.</returns>
-    [SkipLocalsInit]
-    public static EvmExceptionType TryReadKeystoreVerifier<TGasPolicy>(IWorldState worldState, BalDataMeter? balDataMeter, Address account,
-        ReadOnlySpan<byte> key, ref TGasPolicy gas, in StackAccessTracker accessTracker, IReleaseSpec spec, out Address? verifier)
-        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+    /// <summary>The answer of the default code to a call of a receiver hook, or <c>null</c> if <paramref name="selector"/> is none.</summary>
+    public static byte[]? ReceiverOutput(uint selector) =>
+        selector is Eip8141Constants.Erc721ReceivedSelector or Eip8141Constants.Erc1155ReceivedSelector or Eip8141Constants.Erc1155BatchReceivedSelector
+            ? SelectorOutput(selector)
+            : null;
+
+    /// <summary>The 32-byte output of an <c>isValidSignature</c> call: the selector if valid, <c>0xffffffff</c> otherwise, right-padded.</summary>
+    public static byte[] Erc1271Output(bool isValid) =>
+        SelectorOutput(isValid ? Eip8141Constants.Erc1271Selector : Eip8141Constants.Erc1271InvalidValue);
+
+    private static byte[] SelectorOutput(uint selector)
     {
-        verifier = null;
-        if (key.Length is < Eip8141Constants.MinAccountKeyLength or > Eip8141Constants.MaxAccountKeyLength) return EvmExceptionType.None;
-
-        Address keystore = Eip8141Constants.KeystoreAddress;
-        StorageCell cell = new(keystore, KeystoreRowSlot(account, key));
-        if (!TGasPolicy.TryConsumeAccountAccessGas(ref gas, spec, in accessTracker, keystore)
-            || !TGasPolicy.TryConsumeStorageAccessGas(ref gas, in accessTracker, in cell, StorageAccessType.SLOAD, spec)
-            || balDataMeter?.TryMeterAddress(keystore) == false
-            || balDataMeter?.TryMeterStorageKey(in cell) == false)
-        {
-            return EvmExceptionType.OutOfGas;
-        }
-
-        worldState.AddAccountRead(keystore);
-        worldState.Get(in cell, out UInt256 word);
-        Span<byte> row = stackalloc byte[ValueHash256.MemorySize];
-        word.ToBigEndian(row);
-        ReadOnlySpan<byte> rowVerifier = row[Eip8141Constants.KeystoreRowConfigLength..];
-        if (!row[..Eip8141Constants.KeystoreRowConfigLength].ContainsAnyExcept((byte)0) && rowVerifier.ContainsAnyExcept((byte)0))
-        {
-            verifier = new Address(rowVerifier);
-        }
-
-        return EvmExceptionType.None;
-    }
-
-    /// <summary><c>is_valid_signature(tx, account, data)</c> of an ERC-1271 call: whether the transaction proves the call message of
-    /// <c>hash</c> under the key that <c>signature</c> names.</summary>
-    /// <remarks>Only a <c>signature</c> at offset 64 that the data holds in full names a key, and only then is the row read.</remarks>
-    public static EvmExceptionType IsValidSignature<TGasPolicy>(IWorldState worldState, BalDataMeter? balDataMeter, FrameTxContext? frameContext,
-        Address account, ReadOnlySpan<byte> data, ref TGasPolicy gas, in StackAccessTracker accessTracker, IReleaseSpec spec)
-        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
-    {
-        const int hashOffset = sizeof(uint);
-        const int offsetOffset = hashOffset + ValueHash256.MemorySize;
-        const int lengthOffset = offsetOffset + ValueHash256.MemorySize;
-        const int signatureOffset = lengthOffset + ValueHash256.MemorySize;
-        if (data.Length < signatureOffset
-            || new UInt256(data[offsetOffset..lengthOffset], isBigEndian: true) != (UInt256)(ulong)(2 * ValueHash256.MemorySize))
-        {
-            return EvmExceptionType.Revert;
-        }
-
-        UInt256 length = new(data[lengthOffset..signatureOffset], isBigEndian: true);
-        if (length > (ulong)(data.Length - signatureOffset)) return EvmExceptionType.Revert;
-
-        return ProvesCall(worldState, balDataMeter, frameContext, account, data.Slice(signatureOffset, (int)length.u0),
-            data[hashOffset..offsetOffset], ref gas, in accessTracker, spec);
-    }
-
-    /// <summary><c>proves_call(tx, account, name, data)</c>: whether the transaction proves <c>call_msg_40(account, data)</c> under the
-    /// key of <paramref name="account"/> that <paramref name="name"/> names.</summary>
-    [SkipLocalsInit]
-    public static EvmExceptionType ProvesCall<TGasPolicy>(IWorldState worldState, BalDataMeter? balDataMeter, FrameTxContext? frameContext,
-        Address account, ReadOnlySpan<byte> name, ReadOnlySpan<byte> data, ref TGasPolicy gas, in StackAccessTracker accessTracker, IReleaseSpec spec)
-        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
-    {
-        Span<byte> msg40 = stackalloc byte[FrameTxSigHash.WideLength];
-        ComputeCallMessage(account, data, msg40);
-        return ProvesAccountKey(worldState, balDataMeter, frameContext, account, usesKeystore: true, name, msg40, ref gas, in accessTracker, spec);
-    }
-
-    /// <summary>Writes <c>value</c> to the EIP-8565 vouch storage of <paramref name="account"/> at <c>key</c>, the two words that
-    /// follow <see cref="Eip8141Constants.VouchSelector"/> in <paramref name="data"/>.</summary>
-    internal static void WriteVouch(in StackAccessTracker accessTracker, Address account, ReadOnlySpan<byte> data)
-    {
-        const int keyOffset = 1;
-        const int valueOffset = keyOffset + ValueHash256.MemorySize;
-        UInt256 key = new(data[keyOffset..valueOffset], isBigEndian: true);
-        accessTracker.Vouch(account, in key, data[valueOffset..Eip8141Constants.VouchDataLength].ContainsAnyExcept((byte)0));
-    }
-
-    /// <summary>The 32-byte output of an <c>isValidSignature</c> call: the selector if proven, <c>0xffffffff</c> otherwise, right-padded.</summary>
-    public static byte[] Erc1271Output(bool isValid)
-    {
-        byte[] output = new byte[ValueHash256.MemorySize];
-        BinaryPrimitives.WriteUInt32BigEndian(output, isValid ? Eip8141Constants.Erc1271Selector : Eip8141Constants.Erc1271InvalidValue);
+        byte[] output = new byte[Word];
+        BinaryPrimitives.WriteUInt32BigEndian(output, selector);
         return output;
     }
+
+    /// <summary>Writes <c>value</c> to the EIP-8565 vouch storage of <paramref name="account"/> at <c>key</c>, the two words of
+    /// <paramref name="keyAndValue"/>.</summary>
+    internal static void WriteVouch(in StackAccessTracker accessTracker, Address account, ReadOnlySpan<byte> keyAndValue)
+    {
+        UInt256 key = new(keyAndValue[..Word], isBigEndian: true);
+        accessTracker.Vouch(account, in key, keyAndValue[Word..(2 * Word)].ContainsAnyExcept((byte)0));
+    }
+
+    /// <summary>Whether a call to <paramref name="codeSource"/>, whose delegation indicator names <paramref name="delegated"/>, runs the
+    /// default code: the account holds <c>0xef0101 || DEFAULT_ACCOUNT</c>.</summary>
+    public static bool RunsDefaultCode(ICodeInfoRepository codeInfoRepository, Address codeSource, Address? delegated, IReleaseSpec spec) =>
+        delegated == Eip8141Constants.DefaultAccountAddress
+        && spec.IsEip8141Enabled
+        && Eip7851Constants.IsEcdsaDisabledDelegatedCode(codeInfoRepository.GetCachedCodeInfoNoDelegation(codeSource, spec).CodeSpan);
 }

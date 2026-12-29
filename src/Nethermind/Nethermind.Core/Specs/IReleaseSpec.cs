@@ -591,8 +591,7 @@ namespace Nethermind.Core.Specs
         public bool IsEip7851Enabled { get; }
 
         /// <summary>
-        /// EIP-8565: the <c>VOUCH</c> instruction, which writes the vouch storage ecRecover then reads when the EIP-8151
-        /// account code check rejects the recovered address.
+        /// EIP-8565: the <c>VOUCH</c> instruction, which writes the vouch storage ecRecover reads for a vouch input.
         /// </summary>
         /// <remarks>Requires EIP-8151, whose ecRecover rule it extends.</remarks>
         public bool IsEip8565Enabled => false;

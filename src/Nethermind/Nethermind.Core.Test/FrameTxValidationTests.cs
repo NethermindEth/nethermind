@@ -329,6 +329,9 @@ public class FrameTxValidationTests
         yield return Walk("LoneDeployFrame_NoBoundaryToSitBehind",
             [At(FrameMode.Default, FrameFlags.None, TestItem.AddressD, 1)],
             false, null, 1);
+        yield return Walk("LoneFactoryDeploy_NoBoundaryToSitBehind",
+            [FrameTxTestFrames.Deploy(1)],
+            false, null, 1);
 
         // An extra leading VERIFY frame: the boundary and the payer still agree, the grammar no longer matches.
         yield return Walk("ExtraLeadingVerifyFrame_GrammarAloneDiverges",
@@ -348,6 +351,10 @@ public class FrameTxValidationTests
             true, null, 3);
         yield return Walk("ApprovingDefaultBehindADeploy_OnlyTheBoundaryWalkFindsIt",
             [At(FrameMode.Default, FrameFlags.None, TestItem.AddressD, 1), At(FrameMode.Default, FrameFlags.ApproveExecutionAndPayment, null, 2),
+             At(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 4)],
+            true, null, 7);
+        yield return Walk("ApprovingDefaultBehindAFactoryDeploy_OnlyTheBoundaryWalkFindsIt",
+            [FrameTxTestFrames.Deploy(1), At(FrameMode.Default, FrameFlags.ApproveExecutionAndPayment, null, 2),
              At(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 4)],
             true, null, 7);
     }
@@ -445,6 +452,8 @@ public class FrameTxValidationTests
 
         yield return Work("DeployThenSelfVerify_CountsBoth",
             [DefaultModeFrame(), SelfVerifyFrame()], 150_000);
+        yield return Work("FactoryDeployThenSelfVerify_SkipsBody",
+            [FrameTxTestFrames.Deploy(50_000), SelfVerifyFrame(), Frame(FrameMode.Sender, gasLimit: 900_000)], 150_000);
 
         yield return Work("OnlyVerifyThenPay_CountsBothPrefixFrames",
             [OnlyVerifyFrame(), PayFrame(), Frame(FrameMode.Sender, target: TestItem.AddressC, gasLimit: 900_000)],
@@ -452,6 +461,8 @@ public class FrameTxValidationTests
 
         yield return Work("DeployThenOnlyVerifyThenPay_CountsAllThree",
             [DefaultModeFrame(), OnlyVerifyFrame(), PayFrame()], 120_000);
+        yield return Work("DeployThenOnlyVerifyThenPay_ChargesTheWholeList",
+            [FrameTxTestFrames.Deploy(50_000), OnlyVerifyFrame(), PayFrame(), Frame(FrameMode.Sender, gasLimit: 900_000)], 1_020_000);
 
         yield return Work("ProofFramesCountAgainstTheBudget",
             [ProofFrame(gasLimit: 3_100), ProofFrame(gasLimit: 7_000), SelfVerifyFrame()],
@@ -498,6 +509,8 @@ public class FrameTxValidationTests
 
         yield return Work("RecentRootThenDeployThenSelfVerify_CountsAllThree",
             [RecentRootFrame(), DefaultModeFrame(), SelfVerifyFrame()], 170_000);
+        yield return Work("RecentRootThenFactoryDeployThenSelfVerify_SkipsBody",
+            [RecentRootFrame(), FrameTxTestFrames.Deploy(50_000), SelfVerifyFrame(), Frame(FrameMode.Sender, gasLimit: 900_000)], 170_000);
 
         yield return Work("RecentRootAheadOfTheExpiryFrame_ChargesTheWholeList",
             [RecentRootFrame(), ExpiryFrame(), SelfVerifyFrame(), Frame(gasLimit: 900_000)], 1_050_000);
@@ -621,7 +634,7 @@ public class FrameTxValidationTests
     [TestCaseSource(nameof(ValidationWorkCases))]
     public void ValidationWorkGas_BoundsThePrefixAndItsProofFrames(TxFrame[] frames, ulong expected)
     {
-        Transaction tx = CreateValidFrameTx(candidate => candidate.Frames = frames);
+        Transaction tx = CreateValidFrameTx(t => (t.SenderAddress, t.Frames) = (FrameTxTestFrames.DeployedSender, frames));
 
         Assert.That(FrameTxValidation.ValidationWorkGas(tx), Is.EqualTo(expected));
     }

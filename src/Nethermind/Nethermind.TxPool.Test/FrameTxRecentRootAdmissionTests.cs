@@ -64,6 +64,14 @@ public class FrameTxRecentRootAdmissionTests
         Assert.That(Submit([.. prefix], deploy ? Deployed : Sender), Is.EqualTo(AcceptTxResult.Accepted));
     }
 
+    [Test]
+    public async Task SubmitTx_FundedCodelessSenderDeployingItself_IsAccepted()
+    {
+        await BuildHarness(Eip8272Constants.RecentRootCode.ToArray(), committedSlot: HeadSlot);
+
+        Assert.That(Submit([DeployFrame(), SelfVerifyFrame()], Deployed), Is.EqualTo(AcceptTxResult.Accepted));
+    }
+
     // The grammar skips every proof frame before it looks for the recent_root_verify frame, but proof frames lead the
     // frame list, so one ahead of a proof frame is malformed rather than misplaced.
     [TestCase(false, TestName = "SubmitTx_CommittedTupleBehindTwoProofFrames_IsAccepted")]

@@ -460,7 +460,7 @@ public class Eip8360Tests : VirtualMachineTestsBase
         InstallCode(frameAccount, [(byte)Instruction.STOP]);
         (TestAllTracerWithOutput frameTracer, _) = RunValueCallFromTcreate(frameAccount, preFund, endowment, sent, callGas, vouch);
 
-        Assert.That(tracer.GasConsumedResult.SpentGas - frameTracer.GasConsumedResult.SpentGas, Is.EqualTo(Eip8038Constants.ColdAccountAccess), "cold delegate access");
+        Assert.That(tracer.GasConsumedResult.SpentGas, Is.EqualTo(frameTracer.GasConsumedResult.SpentGas), "no delegate access");
     }
 
     private (TestAllTracerWithOutput Tracer, Address TCreated) RunValueCallFromTcreate(Address target, int preFund, int endowment, int sent, long callGas, bool vouch)
@@ -468,8 +468,8 @@ public class Eip8360Tests : VirtualMachineTestsBase
         Prepare call = Prepare.EvmCode;
         if (vouch)
         {
-            call.PushData((int)Eip8141Constants.VouchSelector).PushData(0).Op(Instruction.MSTORE8)
-                .PushData(0).PushData(0).PushData(1).PushData(0).PushData((UInt256)sent).PushData(target).PushData(callGas).Op(Instruction.CALL);
+            call.PushData(Eip8141Constants.VouchCallSelector).PushData(0).Op(Instruction.MSTORE)
+                .PushData(0).PushData(0).PushData(4).PushData(28).PushData((UInt256)sent).PushData(target).PushData(callGas).Op(Instruction.CALL);
         }
         else
         {

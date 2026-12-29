@@ -378,5 +378,5 @@ public class FrameTxPayerResolverTests
     private static TxFrame SelfVerifyWithStateGas(ulong stateGasLimit) =>
         new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, PrefixFrameGas, stateGasLimit, UInt256.Zero, default);
 
-    private static TxFrame DeployFrame() => Frame(FrameMode.Default);
+    private static TxFrame DeployFrame() => Deploy(gasLimit: 50_000);
 }

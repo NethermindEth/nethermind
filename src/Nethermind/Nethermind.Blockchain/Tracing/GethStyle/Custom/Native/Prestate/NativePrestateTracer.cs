@@ -407,7 +407,9 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
             ? account.Code
             : _worldState!.GetCode(address);
         // EIP-7702 is enabled, so the spec is too.
-        if (ICodeInfoRepository.TryGetDelegatedAddress(code.Span, _releaseSpec!, out Address? target))
+        IReleaseSpec spec = _releaseSpec!;
+        if (ICodeInfoRepository.TryGetDelegatedAddress(code.Span, spec, out Address? target)
+            && !(spec.IsEip8141Enabled && Eip8141Constants.IsDelegatedToDefaultAccount(code.Span)))
             LookupAccount(target);
     }
 

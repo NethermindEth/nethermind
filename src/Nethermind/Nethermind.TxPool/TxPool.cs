@@ -786,7 +786,7 @@ namespace Nethermind.TxPool
             bool compareCode = codeJudged && !widthMayBeCharged && metadata?.ReadsPrecompileCodeHash != true;
             // A delegated sender runs the delegate's code, so that account is a dependency too; the sender's
             // own code hash only pins the designation.
-            bool readsKeystore = resolveDelegation
+            bool readsKeystore = metadata?.MadeKeystoreCall == true || resolveDelegation
                 && (UsesKeystore(tx.SenderAddress!)
                     || (hasDistinctPayer && UsesKeystore(payer!))
                     || (hasDistinctPaymaster && UsesKeystore(paymaster!)));

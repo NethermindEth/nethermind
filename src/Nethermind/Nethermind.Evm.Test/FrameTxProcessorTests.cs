@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Buffers.Binary;
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
@@ -1223,25 +1222,6 @@ public partial class FrameTxProcessorTests
         }
     }
 
-    [Test]
-    public void Execute_DelegatedDefaultAccount_ApprovesTheScopeItsFrameAllows([Values] bool splitScopes, [Values] bool noScope)
-    {
-        UseBogotaWithFrames(eip7851: true);
-        byte[] key = AccountKey(40);
-        SetUpKeyedSender(key);
-        TxFrame[] verifyFrames = splitScopes
-            ? [KeyedVerifyFrame(key, flags: noScope ? FrameFlags.None : FrameFlags.ApproveExecution), KeyedVerifyFrame(key, flags: FrameFlags.ApprovePayment)]
-            : [KeyedVerifyFrame(key, flags: noScope ? FrameFlags.None : FrameFlags.ApproveExecutionAndPayment)];
-
-        TransactionResult result = Process(FrameTx(nonce: 0, [KeyProof(key), .. verifyFrames, Frame(FrameMode.Sender, target: Recipient, value: 5)]));
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.TransactionExecuted, Is.EqualTo(!noScope), result.ErrorDescription);
-            Assert.That(_stateProvider.GetBalance(Recipient), Is.EqualTo(noScope ? UInt256.Zero : (UInt256)5));
-        }
-    }
-
     public enum DefaultCodeSetDelegateCase
     {
         Valid,
@@ -1294,350 +1274,21 @@ public partial class FrameTxProcessorTests
         }
     }
 
-    private static readonly Address KeyVerifier = TestItem.AddressD;
-
-    private static readonly Address SignatureChecker = new("0x0000000000000000000000000000000000c11271");
-
-    private static byte[] AccountKey(int length, byte fill = 0x5a)
-    {
-        byte[] key = new byte[length];
-        key.AsSpan().Fill(fill);
-        key[^1] = (byte)length;
-        return key;
-    }
-
-    private static TxFrame KeyProof(byte[] key, int msgLength = 32) =>
-        FrameTxTestFrames.Proof(KeyVerifier, key, new byte[msgLength], [1], 50_000);
-
-    private static TxFrame CallProof(byte[] key, Address account, byte[] data)
-    {
-        byte[] msg40 = new byte[FrameTxSigHash.WideLength];
-        Eip8141DefaultCode.ComputeCallMessage(account, data, msg40);
-        return FrameTxTestFrames.Proof(KeyVerifier, key, msg40[..32], [1], 50_000);
-    }
-
-    private static TxFrame KeyedVerifyFrame(byte[] name, ulong gasLimit = 200_000, FrameFlags flags = FrameFlags.ApproveExecutionAndPayment) =>
-        new(FrameMode.Verify, flags, target: null, gasLimit, UInt256.Zero, name);
-
-    private static UInt256 KeystoreRow(Address verifier, byte config = 0)
-    {
-        byte[] row = new byte[32];
-        row[0] = config;
-        verifier.Bytes.CopyTo(row.AsSpan(Eip8141Constants.KeystoreRowConfigLength));
-        return new UInt256(row, isBigEndian: true);
-    }
-
-    private static StorageCell KeystoreRowCell(Address account, byte[] key) =>
-        new(Eip8141Constants.KeystoreAddress, Eip8141DefaultCode.KeystoreRowSlot(account, key));
-
-    private void WriteKeystoreRow(Address account, byte[] key, in UInt256 row)
-    {
-        if (!_stateProvider.AccountExists(Eip8141Constants.KeystoreAddress)) DeployContract(Eip8141Constants.KeystoreAddress, Prepare.EvmCode.Op(Instruction.STOP).Done);
-        _stateProvider.Set(KeystoreRowCell(account, key), row);
-        _stateProvider.Commit(Spec);
-        _stateProvider.CommitTree(0);
-    }
-
-    private void SetUpKeyedSender(byte[] key, Address? verifier = null)
-    {
-        DeployContract(KeyVerifier, Prepare.EvmCode.Op(Instruction.STOP).Done);
-        DeployContract(Sender, DefaultAccountDelegation(ecdsaDisabled: true), 1.Ether);
-        WriteKeystoreRow(Sender, key, KeystoreRow(verifier ?? KeyVerifier));
-    }
-
-    [Test]
-    public void KeystoreRowSlot_HashesTheKeyIdUnderTheAccount([Values(32, 40, 64)] int keyLength)
-    {
-        byte[] key = AccountKey(keyLength);
-        byte[] id = keyLength == 32 ? key : Keccak.Compute(key).BytesToArray();
-        byte[] rows = Keccak.Compute([.. id, .. new byte[31], 2]).BytesToArray();
-        byte[] slot = Keccak.Compute([.. new byte[12], .. Sender.Bytes, .. rows]).BytesToArray();
-
-        Assert.That(Eip8141DefaultCode.KeystoreRowSlot(Sender, key), Is.EqualTo(new UInt256(slot, isBigEndian: true)));
-    }
-
-    [Test]
-    public void ComputeCallMessage_IsTheShake256OfTheErc191PrefixTheAccountAndTheData([Values(3, 234, 235, 1000)] int length)
-    {
-        byte[] data = new byte[length];
-        data.AsSpan().Fill(1);
-        byte[] expected = new byte[FrameTxSigHash.WideLength];
-        KeccakHash.ComputeShake256([0x19, 0x00, .. Sender.Bytes, .. data], expected);
-        byte[] msg40 = new byte[FrameTxSigHash.WideLength];
-
-        Eip8141DefaultCode.ComputeCallMessage(Sender, data, msg40);
-
-        Assert.That(msg40, Is.EqualTo(expected));
-    }
-
-    [TestCase(32, 32)]
-    [TestCase(32, 40)]
-    [TestCase(40, 40)]
-    [TestCase(64, 32)]
-    public void Execute_KeyedAccount_ApprovesOnAProofOfTheKeyItsVerifyFrameNames(int keyLength, int msgLength)
-    {
-        UseBogotaWithFrames(eip7851: true);
-        byte[] key = AccountKey(keyLength);
-        SetUpKeyedSender(key);
-        FrameReceiptTracer tracer = new();
-
-        TransactionResult result = Process(FrameTx(nonce: 0, KeyProof(key, msgLength), KeyedVerifyFrame(key), Frame(FrameMode.Sender, target: Recipient, value: 5)), tracer: tracer);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-            Assert.That(_stateProvider.GetBalance(Recipient), Is.EqualTo((UInt256)5));
-            Assert.That(tracer.FrameReceipts![1].ExecutionGasUsed, Is.EqualTo(Eip8038Constants.WarmAccess + Eip8038Constants.ColdAccountAccess + Eip8038Constants.ColdStorageAccess), "verify frame gas");
-        }
-    }
-
-    public enum KeyedAccountRefusal
-    {
-        OtherKey,
-        OtherVerifier,
-        EcdsaProof,
-        KeyTooShort,
-        KeyTooLong,
-        NoRow,
-        NonZeroConfig,
-        NoName,
-    }
-
-    [Test]
-    public void Execute_KeyedAccount_IsNotApprovedWithoutAProofOfAFullRow([Values] KeyedAccountRefusal refusal)
-    {
-        UseBogotaWithFrames(eip7851: true);
-        byte[] key = refusal switch
-        {
-            KeyedAccountRefusal.KeyTooShort => AccountKey(31),
-            KeyedAccountRefusal.KeyTooLong => AccountKey(65),
-            _ => AccountKey(40),
-        };
-        Address otherVerifier = TestItem.AddressE;
-        DeployContract(otherVerifier, Prepare.EvmCode.Op(Instruction.STOP).Done);
-        SetUpKeyedSender(key, refusal == KeyedAccountRefusal.OtherVerifier ? otherVerifier : null);
-        if (refusal is KeyedAccountRefusal.NoRow or KeyedAccountRefusal.NonZeroConfig)
-        {
-            WriteKeystoreRow(Sender, key, refusal == KeyedAccountRefusal.NoRow ? UInt256.Zero : KeystoreRow(KeyVerifier, config: 1));
-        }
-
-        Transaction tx = refusal switch
-        {
-            KeyedAccountRefusal.OtherKey => FrameTx(nonce: 0, KeyProof(AccountKey(40, fill: 0x5b)), KeyedVerifyFrame(key)),
-            KeyedAccountRefusal.EcdsaProof => SelfSignedFrameTx(nonce: 0),
-            KeyedAccountRefusal.NoName => FrameTx(nonce: 0, KeyProof(key), SelfVerifyFrame()),
-            _ => FrameTx(nonce: 0, KeyProof(key), KeyedVerifyFrame(key)),
-        };
-
-        TransactionResult result = Process(tx);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.TransactionExecuted, Is.False);
-            Assert.That(result.ErrorDescription, Does.Contain(refusal == KeyedAccountRefusal.KeyTooLong ? "key and msg lengths are 32 to 64" : "VERIFY frame reverted"));
-            Assert.That(_stateProvider.GetNonce(Sender), Is.Zero);
-        }
-    }
-
-    [Test]
-    public void Execute_KeyedAccountVerifyFrameShortOfTheRowRead_InvalidatesTheTransaction()
-    {
-        UseBogotaWithFrames(eip7851: true);
-        byte[] key = AccountKey(44);
-        SetUpKeyedSender(key);
-
-        TransactionResult result = Process(FrameTx(nonce: 0, KeyProof(key),
-            KeyedVerifyFrame(key, Eip8038Constants.WarmAccess + Eip8038Constants.ColdAccountAccess + Eip8038Constants.ColdStorageAccess - 1)));
-
-        Assert.That(result.TransactionExecuted, Is.False);
-    }
-
-    [Test]
-    public void Execute_SetDelegateToTheDefaultAccountWithAProvenRow_MakesItAKeyedAccount([Values(32, 40, 44, 64)] int keyLength)
-    {
-        UseBogotaWithFrames(eip7851: true);
-        DeploySmartSender([]);
-        DeployContract(KeyVerifier, Prepare.EvmCode.Op(Instruction.STOP).Done);
-        byte[] key = AccountKey(keyLength);
-        WriteKeystoreRow(Sender, key, KeystoreRow(KeyVerifier));
-        FrameReceiptTracer tracer = new();
-
-        TransactionResult setDelegate = Process(ProvedFrameTx(nonce: 0, TestItem.PrivateKeyA, KeyProof(key, msgLength: 40), SelfVerifyFrame(),
-            Frame(FrameMode.Sender, data: SetDelegateData(Eip8141Constants.DefaultAccountAddress, key))), tracer: tracer);
-        byte[] codeAfter = _stateProvider.GetCode(Sender).ToArray();
-        TransactionResult ecdsa = Process(SelfSignedFrameTx(nonce: 1, Frame(FrameMode.Sender, target: Recipient, value: 5)));
-        TransactionResult keyed = Process(FrameTx(nonce: 1, KeyProof(key), KeyedVerifyFrame(key), Frame(FrameMode.Sender, target: Recipient, value: 5)));
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(setDelegate.TransactionExecuted, Is.True, setDelegate.ErrorDescription);
-            Assert.That(tracer.FrameReceipts![3].Status, Is.EqualTo(TxFrameReceipt.StatusSuccess));
-            Assert.That(tracer.FrameReceipts[3].ExecutionGasUsed, Is.EqualTo(Eip8038Constants.WarmAccess + Eip8038Constants.ColdAccountAccess + Eip8038Constants.ColdStorageAccess + Eip7851Constants.SetSelfDelegateWriteGas), "entry, row read and write");
-            Assert.That(codeAfter, Is.EqualTo(DefaultAccountDelegation(ecdsaDisabled: true)), "sender code");
-            Assert.That(ecdsa.TransactionExecuted, Is.False, "the ECDSA key is off");
-            Assert.That(keyed.TransactionExecuted, Is.True, keyed.ErrorDescription);
-            Assert.That(_stateProvider.GetBalance(Recipient), Is.EqualTo((UInt256)5));
-        }
-    }
-
-    public enum SetDelegateNameRefusal
-    {
-        NoRow,
-        NonZeroConfig,
-        RowKeyNotProven,
-        NoName,
-        NameForAnotherDelegate,
-        EcdsaKeyNotProven,
-    }
-
-    [Test]
-    public void Execute_SetDelegateWithANameRefused_RevertsAndLeavesTheAccount([Values] SetDelegateNameRefusal refusal)
-    {
-        UseBogotaWithFrames(eip7851: true);
-        DeploySmartSender([]);
-        DeployContract(KeyVerifier, Prepare.EvmCode.Op(Instruction.STOP).Done);
-        byte[] key = AccountKey(40);
-        WriteKeystoreRow(Sender, key, refusal switch
-        {
-            SetDelegateNameRefusal.NoRow => UInt256.Zero,
-            SetDelegateNameRefusal.NonZeroConfig => KeystoreRow(KeyVerifier, config: 1),
-            _ => KeystoreRow(KeyVerifier),
-        });
-        byte[] data = refusal switch
-        {
-            SetDelegateNameRefusal.NoName => SetDelegateData(Eip8141Constants.DefaultAccountAddress),
-            SetDelegateNameRefusal.NameForAnotherDelegate => SetDelegateData(SetDelegateTarget, key),
-            _ => SetDelegateData(Eip8141Constants.DefaultAccountAddress, key),
-        };
-        TxFrame[] proofs = refusal == SetDelegateNameRefusal.RowKeyNotProven ? [] : [KeyProof(key)];
-        Address sponsor = TestItem.PrivateKeyC.Address;
-        _stateProvider.CreateAccount(sponsor, 1.Ether);
-        _stateProvider.Commit(Spec);
-        _stateProvider.CommitTree(0);
-        Transaction tx = refusal == SetDelegateNameRefusal.EcdsaKeyNotProven
-            ? FrameTx(nonce: 0, [FrameTxTestFrames.Secp256k1Proof(sponsor), .. proofs, DefaultCodeVerifyFrame(FrameFlags.ApprovePayment, sponsor), Frame(FrameMode.Sender, data: data)])
-            : ProvedFrameTx(nonce: 0, TestItem.PrivateKeyA, [.. proofs, SelfVerifyFrame(), Frame(FrameMode.Sender, data: data)]);
-        if (refusal == SetDelegateNameRefusal.EcdsaKeyNotProven) FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyC);
-        FrameReceiptTracer tracer = new();
-
-        TransactionResult result = Process(tx, tracer: tracer);
-
-        if (refusal == SetDelegateNameRefusal.EcdsaKeyNotProven)
-        {
-            Assert.That(result.TransactionExecuted, Is.False, "a SENDER frame needs the sender's approval");
-            return;
-        }
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-            Assert.That(tracer.FrameReceipts![^1].Status, Is.EqualTo(TxFrameReceipt.StatusFailure));
-            Assert.That(_stateProvider.GetCode(Sender).ToArray(), Is.Empty, "sender code");
-        }
-    }
-
-    [Test]
-    public void Execute_SetDelegateToTheDefaultAccountRevertedWithItsBatch_UndoesTheIndicator()
-    {
-        UseBogotaWithFrames(eip7851: true);
-        DeploySmartSender([]);
-        DeployContract(KeyVerifier, Prepare.EvmCode.Op(Instruction.STOP).Done);
-        DeployContract(Observer, Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.REVERT).Done);
-        byte[] key = AccountKey(44);
-        WriteKeystoreRow(Sender, key, KeystoreRow(KeyVerifier));
-        TxFrame setDelegate = new(FrameMode.Sender, FrameFlags.AtomicBatch, target: null, executionGasLimit: 200_000, DefaultFrameStateGasLimit, UInt256.Zero,
-            SetDelegateData(Eip8141Constants.DefaultAccountAddress, key));
-
-        TransactionResult result = Process(ProvedFrameTx(nonce: 0, TestItem.PrivateKeyA, KeyProof(key), SelfVerifyFrame(), setDelegate, Frame(FrameMode.Sender, target: Observer)));
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-            Assert.That(_stateProvider.GetCode(Sender).ToArray(), Is.Empty, "sender code");
-        }
-    }
-
-    [Test]
-    public void Execute_KeyedAccountSetDelegate_ProvesTheKeyItNames()
-    {
-        UseBogotaWithFrames(eip7851: true);
-        byte[] key = AccountKey(40);
-        SetUpKeyedSender(key);
-        FrameReceiptTracer tracer = new();
-
-        TransactionResult result = Process(FrameTx(nonce: 0, KeyProof(key), KeyedVerifyFrame(key), Frame(FrameMode.Sender, data: SetDelegateData(SetDelegateTarget, key))), tracer: tracer);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-            Assert.That(tracer.FrameReceipts![^1].Status, Is.EqualTo(TxFrameReceipt.StatusSuccess));
-            Assert.That(_stateProvider.GetCode(Sender).ToArray(), Is.EqualTo(Eip7851Constants.CreateEcdsaDisabledDelegation(SetDelegateTarget)));
-            Assert.That(tracer.FrameReceipts[^1].ExecutionGasUsed, Is.EqualTo(3 * Eip8038Constants.WarmAccess + Eip7851Constants.SetSelfDelegateWriteGas), "entry and the warm row read");
-            Assert.That(StorageAt(KeystoreRowCell(Sender, key)), Is.EqualTo(KeystoreRow(KeyVerifier)), "set-delegate keeps the row");
-        }
-    }
-
-    [Test]
-    public void Execute_KeyedAccountSetDelegate_RevertsWithoutAProvenNameOrToTheDefaultAccount([Values] bool toDefaultAccount)
-    {
-        UseBogotaWithFrames(eip7851: true);
-        byte[] key = AccountKey(40);
-        SetUpKeyedSender(key);
-        FrameReceiptTracer tracer = new();
-        byte[] data = toDefaultAccount ? SetDelegateData(Eip8141Constants.DefaultAccountAddress, key) : SetDelegateData(SetDelegateTarget);
-
-        TransactionResult result = Process(FrameTx(nonce: 0, KeyProof(key), KeyedVerifyFrame(key), Frame(FrameMode.Sender, data: data)), tracer: tracer);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-            Assert.That(tracer.FrameReceipts![^1].Status, Is.EqualTo(TxFrameReceipt.StatusFailure));
-            Assert.That(_stateProvider.GetCode(Sender).ToArray(), Is.EqualTo(DefaultAccountDelegation(ecdsaDisabled: true)));
-        }
-    }
-
-    private static byte[] IsValidSignatureData(byte[] hash, byte[] signature, int offset = 64)
-    {
-        byte[] data = new byte[4 + 32 + 32 + 32 + (signature.Length + 31) / 32 * 32];
-        BinaryPrimitives.WriteUInt32BigEndian(data, Eip8141Constants.Erc1271Selector);
-        hash.CopyTo(data, 4);
-        data[4 + 32 + 31] = (byte)offset;
-        data[4 + 64 + 31] = (byte)signature.Length;
-        signature.CopyTo(data, 4 + 96);
-        return data;
-    }
-
-    private static byte[] VouchData(byte[] vouchKey, UInt256 value, byte[] name) =>
-        [Eip8141Constants.VouchSelector, .. vouchKey, .. value.ToBigEndian(), .. name];
-
-    /// <summary>Code that calls <paramref name="target"/> with <paramref name="input"/>, storing whether the call succeeded at slot 1
-    /// and the first word of its output at slot 0.</summary>
-    private static byte[] CallAndStoreCode(Address target, byte[] input, bool isStatic = false)
-    {
-        int outputOffset = (input.Length + 31) / 32 * 32;
-        Prepare code = Prepare.EvmCode.StoreDataInMemory(0, input).PushData(32).PushData(outputOffset).PushData(input.Length).PushData(0);
-        if (!isStatic) code.PushData(0);
-        return code.PushData(target).PushData(100_000).Op(isStatic ? Instruction.STATICCALL : Instruction.CALL)
-            .PushData(1).Op(Instruction.SSTORE)
-            .PushData(outputOffset).Op(Instruction.MLOAD).PushData(0).Op(Instruction.SSTORE)
-            .Op(Instruction.STOP).Done;
-    }
-
     [Test]
     public void Execute_FrameAndCallToDefaultAccountDelegation_RunDefaultCodeOnlyWhenEcdsaDisabled([Values] bool ecdsaDisabled, [Values] bool isStatic)
     {
         UseBogotaWithFrames(eip7851: true);
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
         DeployContract(Observer, DefaultAccountDelegation(ecdsaDisabled));
-        byte[] data = IsValidSignatureData(TestItem.KeccakA.BytesToArray(), AccountKey(40));
+        byte[] data = IsValidSignatureData(TestItem.KeccakA.BytesToArray(), WalletAuth);
         DeployContract(SignatureChecker, CallAndStoreCode(Observer, data, isStatic));
         (EthereumTransactionProcessor processor, TracedAccessWorldState state) = TracedProcessor();
         FrameReceiptTracer tracer = new();
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer, data: data), Frame(FrameMode.Sender, target: SignatureChecker));
+        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer, data: data), CheckerFrame());
 
         Assert.That(Process(processor, tx, tracer: tracer).TransactionExecuted, Is.True);
 
-        ulong frameGas = 2 * Eip8038Constants.ColdAccountAccess + (ecdsaDisabled ? Eip8141Constants.CallClaimGas + Eip8038Constants.ColdStorageAccess : 0);
+        ulong frameGas = Eip8038Constants.ColdAccountAccess + (ecdsaDisabled ? KeystoreCallCharge(WalletAuth.Length, false) : Eip8038Constants.ColdAccountAccess);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(tracer.FrameReceipts![1].Status, Is.EqualTo(TxFrameReceipt.StatusSuccess));
@@ -1645,37 +1296,6 @@ public partial class FrameTxProcessorTests
             Assert.That(StorageAt(new StorageCell(SignatureChecker, 1)), Is.EqualTo(UInt256.One), "call succeeded");
             Assert.That(StorageAt(new StorageCell(SignatureChecker, 0)), Is.EqualTo(ecdsaDisabled ? new UInt256(Eip8141DefaultCode.Erc1271Output(false), isBigEndian: true) : UInt256.Zero));
             Assert.That(state.GetGeneratingBlockAccessList()!.GetAccountChanges(Eip8141Constants.KeystoreAddress), ecdsaDisabled ? Is.Not.Null : Is.Null);
-        }
-    }
-
-    [TestCase(12345, true, false, false)]
-    [TestCase(0, true, false, false)]
-    [TestCase(12345, false, false, false)]
-    [TestCase(12345, true, true, false)]
-    [TestCase(12345, true, false, true)]
-    public void Execute_DefaultCallFrame_LogsValueTransferOnlyUnderEip7708(int amount, bool eip7708, bool reverts, bool self)
-    {
-        UseBogotaWithFrames(eip7851: true);
-        _spec.IsEip7708Enabled = eip7708;
-        byte[] key = AccountKey(40);
-        SetUpKeyedSender(key);
-        Address target = self ? Sender : Recipient;
-        if (!self) DeployContract(target, DefaultAccountDelegation(ecdsaDisabled: true));
-        UInt256 value = (UInt256)amount;
-        byte[] data = reverts ? VouchData(TestItem.KeccakA.BytesToArray(), UInt256.One, key) : IsValidSignatureData(TestItem.KeccakA.BytesToArray(), key);
-        Transaction tx = FrameTx(nonce: 0, KeyProof(key), KeyedVerifyFrame(key), Frame(FrameMode.Sender, target: target, value: value, data: data));
-
-        TxReceipt receipt = ProcessThroughReceiptsTracer(tx, static _ => NullBlockTracer.Instance);
-
-        Assert.That(receipt.FrameReceipts, Is.Not.Null);
-        TxFrameReceipt frame = receipt.FrameReceipts[^1];
-        LogEntry[] expected = eip7708 && !value.IsZero && !self && !reverts ? [TransferLog.CreateTransfer(Sender, target, in value)] : [];
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(frame.Status, Is.EqualTo(reverts ? TxFrameReceipt.StatusFailure : TxFrameReceipt.StatusSuccess));
-            if (!self) Assert.That(_stateProvider.GetBalance(target), Is.EqualTo(reverts ? UInt256.Zero : value));
-            Assert.That(frame.Logs, Is.EqualTo(expected).UsingPropertiesComparer());
-            Assert.That(receipt.Logs, Is.EqualTo(frame.Logs));
         }
     }
 
@@ -1705,7 +1325,7 @@ public partial class FrameTxProcessorTests
         Address sender = fromTcreate ? created : Sender;
         if (!fromTcreate) DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
         DeployContract(Observer, DefaultAccountDelegation(ecdsaDisabled: true));
-        byte[] data = IsValidSignatureData(TestItem.KeccakA.BytesToArray(), AccountKey(40));
+        byte[] data = IsValidSignatureData(TestItem.KeccakA.BytesToArray(), WalletAuth);
         TxFrame[] frames = [Frame(FrameMode.Default, target: Recipient), SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer, value: 1, data: data)];
         Transaction tx = FrameTx(0, frames);
         tx.SenderAddress = sender;
@@ -1730,7 +1350,7 @@ public partial class FrameTxProcessorTests
                 Assert.That(tracker.IsTransientCreate(_stateProvider, created, out _), Is.True);
                 Assert.That(context.SenderApproved, Is.True);
                 Assert.That(result.Output.ToArray(), Is.EqualTo(Eip8141DefaultCode.Erc1271Output(false)));
-                Assert.That(gas, Is.EqualTo(2 * Eip8038Constants.ColdAccountAccess + Eip8141Constants.CallClaimGas + Eip8038Constants.ColdStorageAccess
+                Assert.That(gas, Is.EqualTo(Eip8038Constants.ColdAccountAccess + KeystoreCallCharge(WalletAuth.Length, false)
                     + (fromTcreate ? Eip8038Constants.AccountWrite : 0)));
                 Assert.That(stateGas, Is.Zero);
                 Assert.That(_stateProvider.GetBalance(Observer), Is.EqualTo(UInt256.One));
@@ -1743,32 +1363,29 @@ public partial class FrameTxProcessorTests
     [Test]
     public void Execute_DefaultCallFrame_AfterTcreate_SettlesTransfer([Values] TcreateTransfer transfer)
     {
-        UseDefaultVouch();
-        _spec.IsEip8360Enabled = true;
+        UseBogotaWithFrames(eip8360: true, eip7851: true);
+        _spec.IsEip8151Enabled = true;
+        _spec.IsEip8565Enabled = true;
         bool drains = transfer is TcreateTransfer.Revert or TcreateTransfer.Halt;
         bool succeeds = transfer is TcreateTransfer.Charge or TcreateTransfer.Refund;
         int preFund = drains ? 0 : 5;
         int endowment = transfer == TcreateTransfer.Refund || drains ? 1 : 0;
         Address sender = DeployTcreateSender(preFund, endowment);
-        byte[] key = AccountKey(40);
-        byte[] input = Eip8151Tests.CreateInput(TestItem.PrivateKeyA);
-        byte[] data = VouchData(Keccak.Compute(input).BytesToArray(), UInt256.One, key);
-        DeployContract(KeyVerifier, [(byte)Instruction.STOP]);
+        byte[] data = SignedVouchCallData(WalletKey, Sender, UInt256.One);
+        DeployContract(Eip8141Constants.KeystoreAddress, StubAnswering(transfer == TcreateTransfer.Revert ? 0 : 1, 0, 64));
         DeployContract(Sender, DefaultAccountDelegation(ecdsaDisabled: true));
-        WriteKeystoreRow(Sender, key, KeystoreRow(KeyVerifier));
-        DeployContract(Observer, CallAndStoreCode(ECRecoverPrecompile.Address, input, isStatic: true));
+        DeployContract(Observer, CallAndStoreCode(ECRecoverPrecompile.Address, VouchInput(PermitHash, Sender), isStatic: true));
+        ulong charge = KeystoreCallCharge(Eip8141KeystoreContracts.AuthenticatorAddress.Bytes.Length + SignatureLength, false);
         ulong limit = transfer switch
         {
             TcreateTransfer.OutOfGas => Eip8038Constants.ColdAccountAccess + Eip8038Constants.AccountWrite - 1,
-            TcreateTransfer.Halt => Eip8038Constants.ColdAccountAccess + Eip8141Constants.CallClaimGas - 1,
+            TcreateTransfer.Halt => Eip8038Constants.ColdAccountAccess + charge - 1,
             _ => 200_000,
         };
-        TxFrame proof = CallProof(key, Sender, data[..Eip8141Constants.VouchDataLength]);
-        if (transfer == TcreateTransfer.Revert) data[1] ^= 1;
         Transaction BuildTx(byte[] callData)
         {
-            Transaction tx = FrameTx(0, proof, Frame(FrameMode.Default, target: Recipient), SelfVerifyFrame(),
-                new TxFrame(FrameMode.Sender, 0, Sender, limit, DefaultFrameStateGasLimit, UInt256.One, callData), Frame(FrameMode.Sender, target: Observer));
+            Transaction tx = FrameTx(0, Frame(FrameMode.Default, target: Recipient), SelfVerifyFrame(),
+                new TxFrame(FrameMode.Sender, 0, Sender, limit, DefaultFrameStateGasLimit, UInt256.One, callData), CheckerFrame(Observer));
             tx.SenderAddress = sender;
             tx.GasPrice = 0;
             return tx;
@@ -1779,13 +1396,13 @@ public partial class FrameTxProcessorTests
         FrameReceiptTracer tracer = new();
         TransactionResult result = Process(BuildTx(data), tracer: tracer);
         Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-        TxFrameReceipt frame = tracer.FrameReceipts![3];
-        ulong claim = Eip8141Constants.CallClaimGas + Eip8038Constants.ColdAccountAccess + Eip8038Constants.ColdStorageAccess;
+        TxFrameReceipt frame = tracer.FrameReceipts![2];
+        ulong claim = charge + 8 * GasCostOf.VeryLow + 2 * GasCostOf.Memory;
         ulong expectedGas = transfer switch
         {
             TcreateTransfer.Halt or TcreateTransfer.OutOfGas => limit,
             TcreateTransfer.Revert => Eip8038Constants.ColdAccountAccess + claim,
-            _ => ordinary.FrameReceipts![3].ExecutionGasUsed + claim + Eip8141Constants.VouchGas,
+            _ => ordinary.FrameReceipts![2].ExecutionGasUsed + claim + Eip8141Constants.VouchGas,
         };
         using (Assert.EnterMultipleScope())
         {
@@ -1795,287 +1412,8 @@ public partial class FrameTxProcessorTests
             Assert.That(tracer.MaxUsedGas - tracer.GasSpent, Is.EqualTo(transfer == TcreateTransfer.Refund ? Eip8038Constants.AccountWrite : 0));
             Assert.That(_stateProvider.GetBalance(sender), Is.EqualTo((UInt256)(preFund + endowment - (succeeds ? 1 : 0))));
             Assert.That(_stateProvider.GetBalance(Sender), Is.EqualTo(succeeds ? UInt256.One : UInt256.Zero));
+            AssertStorage(Observer, 1, UInt256.One);
             AssertStorage(Observer, 0, AddressAsWord(succeeds ? Sender : Address.Zero));
-        }
-    }
-
-    public enum Erc1271Case
-    {
-        Proven,
-        NotProven,
-        ProvenForAnotherHash,
-        OffsetNotSixtyFour,
-        SignatureCut,
-    }
-
-    [Test]
-    public void Execute_IsValidSignatureOfAKeyedAccount_AnswersOnAProofOfTheCallMessage([Values] Erc1271Case erc1271Case)
-    {
-        UseBogotaWithFrames(eip7851: true);
-        byte[] key = AccountKey(40);
-        SetUpKeyedSender(key);
-        byte[] hash = Keccak.Compute("permit"u8).BytesToArray();
-        byte[] data = IsValidSignatureData(hash, key, erc1271Case == Erc1271Case.OffsetNotSixtyFour ? 96 : 64);
-        if (erc1271Case == Erc1271Case.SignatureCut) data = data[..(4 + 96 + key.Length - 1)];
-        DeployContract(SignatureChecker, CallAndStoreCode(Sender, data));
-        TxFrame[] proofs = erc1271Case switch
-        {
-            Erc1271Case.NotProven => [KeyProof(key)],
-            Erc1271Case.ProvenForAnotherHash => [KeyProof(key), CallProof(key, Sender, Keccak.Compute("other"u8).BytesToArray())],
-            _ => [KeyProof(key), CallProof(key, Sender, hash)],
-        };
-
-        TransactionResult result = Process(FrameTx(nonce: 0, [.. proofs, KeyedVerifyFrame(key), Frame(FrameMode.Sender, target: SignatureChecker)]));
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-            Assert.That(StorageAt(new StorageCell(SignatureChecker, 1)), Is.EqualTo(UInt256.One), "call succeeded");
-            Assert.That(StorageAt(new StorageCell(SignatureChecker, 0)),
-                Is.EqualTo(new UInt256(Eip8141DefaultCode.Erc1271Output(erc1271Case == Erc1271Case.Proven), isBigEndian: true)));
-        }
-    }
-
-    [Test]
-    public void Execute_TracedCallToTheDefaultCode_ReportsTheCallAndItsGas()
-    {
-        UseBogotaWithFrames(eip7851: true);
-        byte[] key = AccountKey(40);
-        SetUpKeyedSender(key);
-        byte[] hash = Keccak.Compute("permit"u8).BytesToArray();
-        DeployContract(SignatureChecker, CallAndStoreCode(Sender, IsValidSignatureData(hash, key)));
-        Transaction tx = FrameTx(nonce: 0, [KeyProof(key), CallProof(key, Sender, hash), KeyedVerifyFrame(key), Frame(FrameMode.Sender, target: SignatureChecker)]);
-        GethLikeTxMemoryTracer opcodeTracer = new(tx, GethTraceOptions.Default);
-        NativeCallTracer callTracer = new(tx, Spec, GethTraceOptions.Default with { Tracer = NativeCallTracer.CallTracer });
-        using CompositeTxTracer tracer = new(opcodeTracer, callTracer);
-
-        Assert.That(ProcessTraced(tx, tracer).TransactionExecuted, Is.True);
-
-        using GethLikeTxTrace opcodeTrace = opcodeTracer.BuildResult();
-        using GethLikeTxTrace callResult = callTracer.BuildResult();
-        JsonDocument callTrace = JsonDocument.Parse(JsonSerializer.Serialize(callResult.CustomTracerResult?.Value, EthereumJsonSerializer.JsonOptions));
-        List<GethTxTraceEntry> entries = [.. opcodeTrace.Entries];
-        int call = entries.FindIndex(static entry => entry.Opcode == nameof(Instruction.CALL));
-        JsonElement? defaultCodeCall = CallFromTo(callTrace.RootElement, SignatureChecker, Sender);
-        using (callTrace)
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(call, Is.GreaterThanOrEqualTo(0));
-            Assert.That(entries[call + 1].Depth, Is.EqualTo(entries[call].Depth));
-            Assert.That(defaultCodeCall, Is.Not.Null);
-            Assert.That(entries[call].GasCost, Is.GreaterThan(HexGas(defaultCodeCall!.Value, "gas")));
-            Assert.That(entries[call + 1].Gas,
-                Is.EqualTo(entries[call].Gas - entries[call].GasCost + HexGas(defaultCodeCall.Value, "gas") - HexGas(defaultCodeCall.Value, "gasUsed")));
-        }
-    }
-
-    private static ulong HexGas(JsonElement call, string property) => Convert.ToUInt64(call.GetProperty(property).GetString(), 16);
-
-    private static JsonElement? CallFromTo(JsonElement node, Address caller, Address callee)
-    {
-        if (!node.TryGetProperty("calls", out JsonElement calls)) return null;
-        bool isCaller = node.TryGetProperty("to", out JsonElement to) && string.Equals(to.GetString(), caller.ToString(), StringComparison.OrdinalIgnoreCase);
-        foreach (JsonElement child in calls.EnumerateArray())
-        {
-            if (isCaller && string.Equals(child.GetProperty("to").GetString(), callee.ToString(), StringComparison.OrdinalIgnoreCase)) return child;
-            if (CallFromTo(child, caller, callee) is JsonElement nested) return nested;
-        }
-
-        return null;
-    }
-
-    [Test]
-    public void Execute_IsValidSignatureOfAKeyedAccountOutsideAFrameTransaction_IsRejected()
-    {
-        UseBogotaWithFrames(eip7851: true);
-        byte[] key = AccountKey(40);
-        SetUpKeyedSender(key);
-        byte[] hash = Keccak.Compute("permit"u8).BytesToArray();
-        DeployContract(SignatureChecker, CallAndStoreCode(Sender, IsValidSignatureData(hash, key)));
-        PrivateKey caller = TestItem.PrivateKeyC;
-        _stateProvider.CreateAccount(caller.Address, 1.Ether);
-        _stateProvider.Commit(Spec);
-        _stateProvider.CommitTree(0);
-        Transaction tx = Build.A.Transaction.WithTo(SignatureChecker).WithGasLimit(300_000).WithMaxFeePerGas(1).WithType(TxType.EIP1559)
-            .WithChainId(TestBlockchainIds.ChainId).SignedAndResolved(caller).TestObject;
-
-        TransactionResult result = Process(tx);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-            Assert.That(StorageAt(new StorageCell(SignatureChecker, 0)), Is.EqualTo(new UInt256(Eip8141DefaultCode.Erc1271Output(false), isBigEndian: true)));
-        }
-    }
-
-    public enum VouchCallCase
-    {
-        Proven,
-        NotProven,
-        Static,
-        DataTooShort,
-    }
-
-    [Test]
-    public void Execute_VouchCallToAKeyedAccount_SucceedsOnlyWithAProofOfTheCallMessage([Values] VouchCallCase vouchCase)
-    {
-        UseBogotaWithFrames(eip7851: true);
-        byte[] key = AccountKey(40);
-        SetUpKeyedSender(key);
-        byte[] vouchKey = Keccak.Compute("ecrecover input"u8).BytesToArray();
-        byte[] data = VouchData(vouchKey, UInt256.One, key);
-        byte[] callData = vouchCase == VouchCallCase.DataTooShort ? data[..(Eip8141Constants.VouchDataLength - 1)] : data;
-        DeployContract(SignatureChecker, CallAndStoreCode(Sender, callData, isStatic: vouchCase == VouchCallCase.Static));
-        TxFrame[] proofs = vouchCase == VouchCallCase.NotProven
-            ? [KeyProof(key)]
-            : [KeyProof(key), CallProof(key, Sender, data[..Eip8141Constants.VouchDataLength])];
-
-        TransactionResult result = Process(FrameTx(nonce: 0, [.. proofs, KeyedVerifyFrame(key), Frame(FrameMode.Sender, target: SignatureChecker)]));
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-            Assert.That(StorageAt(new StorageCell(SignatureChecker, 1)), Is.EqualTo(vouchCase == VouchCallCase.Proven ? UInt256.One : UInt256.Zero), "call succeeded");
-        }
-    }
-
-    [Test]
-    public void Execute_SenderVouchOperation_SucceedsOnlyWithAProofOfTheNamedKey([Values] bool proven)
-    {
-        UseBogotaWithFrames(eip7851: true);
-        byte[] key = AccountKey(40);
-        SetUpKeyedSender(key);
-        byte[] vouchKey = Keccak.Compute("ecrecover input"u8).BytesToArray();
-        FrameReceiptTracer tracer = new();
-        byte[] name = proven ? key : AccountKey(40, fill: 0x5b);
-
-        TransactionResult result = Process(FrameTx(nonce: 0, KeyProof(key), KeyedVerifyFrame(key), Frame(FrameMode.Sender, data: VouchData(vouchKey, UInt256.One, name))), tracer: tracer);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-            Assert.That(tracer.FrameReceipts![^1].Status, Is.EqualTo(proven ? TxFrameReceipt.StatusSuccess : TxFrameReceipt.StatusFailure));
-        }
-    }
-
-    private void UseDefaultVouch()
-    {
-        UseBogotaWithFrames(eip7851: true);
-        _spec.IsEip8151Enabled = true;
-        _spec.IsEip8565Enabled = true;
-    }
-
-    public enum DefaultVouchCase
-    {
-        Missing,
-        Sender,
-        DefaultFrame,
-        MessageCall,
-        RevertedCall,
-        Cleared,
-        UnrolledBatch,
-        ValueCallAfterTCreate,
-    }
-
-    [Test]
-    public void Execute_DefaultCodeVouch_ServesEcRecoverInALaterFrame([Values] DefaultVouchCase vouchCase)
-    {
-        UseDefaultVouch();
-        _spec.IsEip8360Enabled = vouchCase == DefaultVouchCase.ValueCallAfterTCreate;
-        byte[] key = AccountKey(40);
-        SetUpKeyedSender(key);
-        byte[] input = Eip8151Tests.CreateInput(TestItem.PrivateKeyA);
-        byte[] vouchKey = Keccak.Compute(input).BytesToArray();
-        byte[] data = VouchData(vouchKey, UInt256.One, key);
-        DeployContract(Observer, CallAndStoreCode(ECRecoverPrecompile.Address, input, isStatic: true));
-        bool callsFromContract = vouchCase is DefaultVouchCase.MessageCall or DefaultVouchCase.RevertedCall or DefaultVouchCase.ValueCallAfterTCreate;
-        TxFrame[] proofs = vouchCase == DefaultVouchCase.DefaultFrame || callsFromContract
-            ? [KeyProof(key), CallProof(key, Sender, data[..Eip8141Constants.VouchDataLength])]
-            : [KeyProof(key)];
-        if (callsFromContract)
-        {
-            Prepare call = vouchCase == DefaultVouchCase.ValueCallAfterTCreate
-                ? Prepare.EvmCode.TCreate(Prepare.EvmCode.ForInitOf([(byte)Instruction.PUSH0]).Done, new byte[32], 0).Op(Instruction.POP)
-                    .StoreDataInMemory(0, data).PushData(0).PushData(0).PushData(data.Length).PushData(0).PushData(1).PushData(Sender).PushData(100_000).Op(Instruction.CALL).Op(Instruction.POP)
-                : Prepare.EvmCode.CallWithInput(Sender, 100_000, data).Op(Instruction.POP);
-            if (vouchCase == DefaultVouchCase.RevertedCall) call.Revert(0, 0);
-            DeployContract(SignatureChecker, call.Done, vouchCase == DefaultVouchCase.ValueCallAfterTCreate ? UInt256.One : UInt256.Zero);
-            DeployContract(Recipient, Prepare.EvmCode.Call(SignatureChecker, 150_000).Done);
-        }
-        if (vouchCase == DefaultVouchCase.UnrolledBatch) DeployContract(Recipient, RevertWithWord(0));
-        TxFrame[] vouches = vouchCase switch
-        {
-            DefaultVouchCase.Missing => [],
-            DefaultVouchCase.DefaultFrame => [Frame(FrameMode.Default, data: data)],
-            DefaultVouchCase.MessageCall or DefaultVouchCase.RevertedCall or DefaultVouchCase.ValueCallAfterTCreate => [Frame(FrameMode.Sender, target: Recipient)],
-            DefaultVouchCase.Cleared => [Frame(FrameMode.Sender, data: data), Frame(FrameMode.Sender, data: VouchData(vouchKey, UInt256.Zero, key))],
-            DefaultVouchCase.UnrolledBatch => [Frame(FrameMode.Sender, FrameFlags.AtomicBatch, data: data), Frame(FrameMode.Sender, target: Recipient)],
-            _ => [Frame(FrameMode.Sender, data: data)],
-        };
-        Transaction tx = FrameTx(nonce: 0, [.. proofs, KeyedVerifyFrame(key), .. vouches, Frame(FrameMode.Sender, target: Observer)]);
-
-        bool vouched = vouchCase is DefaultVouchCase.Sender or DefaultVouchCase.DefaultFrame or DefaultVouchCase.MessageCall or DefaultVouchCase.ValueCallAfterTCreate;
-        AssertEcRecoverResult(tx, vouched ? Sender : Address.Zero);
-        if (vouched)
-        {
-            Transaction next = FrameTx(nonce: 1, KeyProof(key), KeyedVerifyFrame(key), Frame(FrameMode.Sender, target: Observer));
-            AssertEcRecoverResult(next, Address.Zero);
-        }
-    }
-
-    [Test]
-    public void Execute_DefaultCallVouch_UsesThePaddedEcRecoverInput([Values(97, 160)] int length, [Values] bool sameInput)
-    {
-        UseDefaultVouch();
-        byte[] key = AccountKey(40);
-        SetUpKeyedSender(key);
-        byte[] input = Eip8151Tests.CreateInputOfLength(length);
-        byte[] padded = Eip8151Tests.CreatePaddedInput(input);
-        Address recovered = Eip8151Tests.RecoveredAddress(padded);
-        DeployContract(recovered, DefaultAccountDelegation(ecdsaDisabled: true));
-        WriteKeystoreRow(recovered, key, KeystoreRow(KeyVerifier));
-        if (!sameInput) padded[^1] ^= 1;
-        byte[] data = VouchData(Keccak.Compute(padded).BytesToArray(), UInt256.One << 255, key);
-        DeployContract(Observer, CallAndStoreCode(ECRecoverPrecompile.Address, input, isStatic: true));
-        Transaction tx = FrameTx(nonce: 0, KeyProof(key), CallProof(key, recovered, data[..Eip8141Constants.VouchDataLength]), KeyedVerifyFrame(key),
-            Frame(FrameMode.Sender, target: recovered, data: data), Frame(FrameMode.Sender, target: Observer));
-
-        AssertEcRecoverResult(tx, sameInput ? recovered : Address.Zero);
-    }
-
-    private void AssertEcRecoverResult(Transaction tx, Address expected)
-    {
-        TransactionResult result = Process(tx);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-            AssertStorage(Observer, 1, UInt256.One, "ecRecover succeeded");
-            AssertStorage(Observer, 0, AddressAsWord(expected));
-        }
-    }
-
-    [Test]
-    public void Execute_SenderOnDefaultAccountRedelegatesToAWallet_TheWalletApproves()
-    {
-        UseBogotaWithFrames(eip7851: true);
-        byte[] key = AccountKey(40);
-        SetUpKeyedSender(key);
-        Address wallet = TestItem.AddressE;
-        DeployContract(wallet, [.. ApproveCode(FrameFlags.ApproveExecutionAndPayment), (byte)Instruction.STOP]);
-        FrameReceiptTracer tracer = new();
-
-        TransactionResult toWallet = Process(FrameTx(nonce: 0, KeyProof(key), KeyedVerifyFrame(key), Frame(FrameMode.Sender, data: SetDelegateData(wallet, key))), tracer: tracer);
-        byte[] codeOnWallet = _stateProvider.GetCode(Sender).ToArray();
-        TransactionResult walletApproves = Process(FrameTx(nonce: 1, SelfVerifyFrame()));
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(toWallet.TransactionExecuted, Is.True, toWallet.ErrorDescription);
-            Assert.That(codeOnWallet, Is.EqualTo(Eip7851Constants.CreateEcdsaDisabledDelegation(wallet)), "code after the default code redelegates");
-            Assert.That(tracer.FrameReceipts![2].ExecutionGasUsed, Is.EqualTo(3 * Eip8038Constants.WarmAccess + Eip7851Constants.SetSelfDelegateWriteGas), "set-delegate execution gas");
-            Assert.That(tracer.FrameReceipts[2].StateGasUsed, Is.Zero, "replacing an indicator adds no state");
-            Assert.That(walletApproves.TransactionExecuted, Is.True, walletApproves.ErrorDescription);
-            Assert.That(_stateProvider.GetNonce(Sender), Is.EqualTo(2UL));
         }
     }
 

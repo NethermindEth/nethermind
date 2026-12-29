@@ -62,6 +62,10 @@ public sealed class FrameTxValidationTracer(
     /// <summary>Whether the current call target must be a precompile permitted in the pure context.</summary>
     private bool _requiresPureContextTarget;
 
+    /// <summary>Whether the current opcode is a <c>CALL</c> that the initcode of tx.sender executes, which may only target <c>KEYSTORE</c>.</summary>
+    private bool _requiresKeystoreTarget;
+
+    /// <summary>The <c>FRAMEPARAM</c> parameter <c>FRAMEPARAM_EXECUTION_GAS_USED</c>.</summary>
     private const ulong FrameParamExecutionGasUsed = 0x0A;
 
     /// <summary>Whether the executing frame is the prefix-opening deploy frame, the only one whose
@@ -73,9 +77,32 @@ public sealed class FrameTxValidationTracer(
     private bool _inExpiryFrame;
     private bool _inProofFrame;
 
-    /// <summary>Whether the executing frame is a VERIFY frame targeting tx.sender, subject to the sender-specific
-    /// call, external code and FRAMEPARAM restrictions.</summary>
+    /// <summary>Whether the executing frame is the <c>VERIFY</c> frame of a sender that runs the default code.</summary>
+    private bool _inSenderDefaultCodeFrame;
+
+    /// <summary>Whether the executing frame is the <c>VERIFY</c> frame that targets tx.sender.</summary>
     private bool _inSenderVerifyFrame;
+
+    /// <summary>Whether execution is inside a permitted Keystore call.</summary>
+    private bool _inKeystoreCall;
+
+    /// <summary>The number of actions open when the running Keystore call opened; the call ends when that number is open again.</summary>
+    private int _keystoreCallActionDepth;
+
+    /// <summary>The number of actions reported and not yet ended in the executing frame.</summary>
+    private int _actionDepth;
+
+    /// <summary>Whether the current call to <c>KEYSTORE</c> is a Keystore call by its address and waits for its action,
+    /// which comes once the instruction has paid for the access.</summary>
+    private bool _keystoreCallPending;
+
+    /// <summary>Whether the open action is a precompile, which runs no code, so a revert of it is its failure.</summary>
+    private bool _precompileActionOpen;
+
+    private UInt256? _keystoreRowSlot;
+
+    /// <summary>The counts slot and, if the input names an id, the row slot of tx.sender that the running <c>addSigner</c> call of the initcode may touch, or <c>null</c> outside such a call.</summary>
+    private (UInt256 Counts, UInt256? Row)? _addSignerSlots;
 
     /// <summary>The number of prefix frames other than proof frames started so far.</summary>
     private int _prefixFrameIndex;
@@ -133,10 +160,13 @@ public sealed class FrameTxValidationTracer(
     /// <remarks>EXTCODEHASH can distinguish a dead precompile account from a funded one without a code change.</remarks>
     public bool ReadsPrecompileCodeHash { get; private set; }
 
+    /// <summary>Whether the prefix made a Keystore call, so that its result depends on the storage of <c>KEYSTORE</c>.</summary>
+    public bool MadeKeystoreCall { get; private set; }
+
     public ulong MaxVerifyGas => maxVerifyGas;
 
     /// <summary>Accounts the prefix relied on whose code could change: EIP-7702 delegates of paymasters, EIP-8298
-    /// targets reachable through DELEGATECALL or CALLCODE, and accounts EIP-8151 ecRecover returned.</summary>
+    /// targets reachable through DELEGATECALL or CALLCODE, Keystore callees and accounts EIP-8151 ecRecover returned.</summary>
     public IReadOnlyList<FrameTxCodeDependency> CodeDependencies => _codeDependencies ?? (IReadOnlyList<FrameTxCodeDependency>)[];
 
     private List<FrameTxCodeDependency>? _codeDependencies;
@@ -164,8 +194,16 @@ public sealed class FrameTxValidationTracer(
         }
 
         _inProofFrame = frame.IsProof;
+        _inKeystoreCall = false;
+        _keystoreRowSlot = null;
+        _addSignerSlots = null;
+        _actionDepth = 0;
+        _keystoreCallPending = false;
+        _precompileActionOpen = false;
         _inSenderVerifyFrame = frame.Mode == FrameMode.Verify && target == sender;
-        if (_inSenderVerifyFrame && ICodeInfoRepository.TryGetDelegatedAddress(state.GetCodeSpan(sender), spec, out Address? senderDelegate))
+        ReadOnlySpan<byte> senderCode = _inSenderVerifyFrame ? state.GetCodeSpan(sender) : default;
+        _inSenderDefaultCodeFrame = spec.IsEip8141Enabled && Eip8141Constants.IsDelegatedToDefaultAccount(senderCode);
+        if (_inSenderVerifyFrame && !_inSenderDefaultCodeFrame && ICodeInfoRepository.TryGetDelegatedAddress(senderCode, spec, out Address? senderDelegate))
         {
             SenderDelegate = new(senderDelegate, state.GetCodeHash(senderDelegate));
         }
@@ -193,8 +231,8 @@ public sealed class FrameTxValidationTracer(
         }
     }
 
-    /// <summary>EIP-8141 public-mempool rule: a deploy frame may leave tx.sender with an EIP-7851 delegation only to an existing
-    /// contract that is neither a precompile nor delegated.</summary>
+    /// <summary>EIP-8141 public-mempool rule: a deploy frame may leave tx.sender with an EIP-7851 delegation only to the default
+    /// code or to an existing contract that is neither a precompile nor delegated.</summary>
     /// <remarks>The delegate exists only in the simulation, so the pool cannot find it at head: like a paymaster's delegate it must
     /// satisfy the EIP-8298 mutability rule, and is recorded in <see cref="CodeDependencies"/> when it can change its code by delegating.</remarks>
     private void CheckDeployedDelegate()
@@ -203,6 +241,7 @@ public sealed class FrameTxValidationTracer(
         if (!Eip7851Constants.IsEcdsaDisabledDelegatedCode(code)) return;
 
         Address delegateAddress = new(code[Eip7702Constants.DelegationHeaderLength..]);
+        if (delegateAddress == Eip8141Constants.DefaultAccountAddress) return;
 
         if (spec.IsPrecompile(delegateAddress) || !state.IsContract(delegateAddress) || Eip7851Constants.IsAnyDelegatedCode(state.GetCodeSpan(delegateAddress)))
         {
@@ -216,7 +255,7 @@ public sealed class FrameTxValidationTracer(
 
     /// <summary>Applies the CALL* target rules to a prefix frame target other than tx.sender or a precompile.</summary>
     /// <remarks>
-    /// A codeless EOA may run default verify code. A paymaster may be an EIP-7702 delegated account: it then runs
+    /// A paymaster may be an EIP-7702 delegated account: it runs
     /// its delegate under the EIP-8141 paymaster cap, so the delegate must be an undelegated contract satisfying the
     /// EIP-8298 mutability rule, and is recorded in <see cref="CodeDependencies"/>. Any other target must not be delegated.
     /// </remarks>
@@ -225,6 +264,7 @@ public sealed class FrameTxValidationTracer(
     {
         ValueHash256 codeHash = state.GetCodeHash(target);
         if (codeHash == ValueKeccak.OfAnEmptyString) return;
+        if (spec.IsEip8141Enabled && Eip8141Constants.IsDelegatedToDefaultAccount(state.GetCodeSpan(in codeHash))) return;
 
         if (!spec.IsEip7702Enabled || !ICodeInfoRepository.TryGetDelegatedAddress(state.GetCodeSpan(in codeHash), out Address? delegateAddress))
         {
@@ -260,6 +300,7 @@ public sealed class FrameTxValidationTracer(
         _valueStackIndex = -1;
         _frameParamStackIndex = -1;
         _requiresPureContextTarget = false;
+        _requiresKeystoreTarget = false;
         SettleCreate();
         if (Violated) return;
 
@@ -275,12 +316,20 @@ public sealed class FrameTxValidationTracer(
                 // mempool dependency. GAS has no immediate, so the next opcode is the byte at pc + 1.
                 ReadOnlySpan<byte> code = env.CodeInfo.CodeSpan;
                 int next = pc + 1;
-                if (IsDeployedSenderCode(env))
+                if (IsSenderInitCode(env) || _inKeystoreCall)
                 {
-                    if (next >= code.Length || (Instruction)code[next] != Instruction.STATICCALL)
+                    bool beforePermittedCall = next < code.Length
+                        && ((Instruction)code[next] == Instruction.STATICCALL || (!_inKeystoreCall && (Instruction)code[next] == Instruction.CALL));
+                    if (!beforePermittedCall)
                     {
-                        Violate("GAS not immediately followed by a STATICCALL in the code of a tx.sender the prefix deploys");
+                        Violate(_inKeystoreCall
+                            ? "GAS not immediately followed by a STATICCALL in the call to the Keystore"
+                            : "GAS not immediately followed by a CALL or STATICCALL in the initcode of tx.sender");
                     }
+                }
+                else if (IsDeployedSenderCode(env) && (next >= code.Length || (Instruction)code[next] != Instruction.STATICCALL))
+                {
+                    Violate("GAS not immediately followed by a STATICCALL in the code of a tx.sender the prefix deploys");
                 }
                 else if (next >= code.Length || !IsCall((Instruction)code[next]))
                 {
@@ -298,17 +347,25 @@ public sealed class FrameTxValidationTracer(
             case Instruction.SLOTNUM:
                 if (!_inRecentRootCode) Violate($"banned opcode {opcode} in validation prefix");
                 break;
+            case Instruction.CALL or Instruction.CALLCODE or Instruction.DELEGATECALL or Instruction.EXTCODESIZE or Instruction.EXTCODECOPY or Instruction.EXTCODEHASH when _inKeystoreCall:
+                Violate($"{opcode} in the call to the Keystore");
+                break;
+            case Instruction.CALL when IsSenderInitCode(env):
+                _targetStackIndex = 1;
+                _valueStackIndex = 2;
+                _requiresKeystoreTarget = true;
+                break;
             case Instruction.CALL or Instruction.CALLCODE or Instruction.DELEGATECALL or Instruction.EXTCODESIZE or Instruction.EXTCODECOPY or Instruction.EXTCODEHASH or Instruction.CREATE2 when IsDeployedSenderCode(env):
                 Violate($"{opcode} in the code of a tx.sender the prefix deploys");
                 break;
             case Instruction.CALL or Instruction.CALLCODE or Instruction.DELEGATECALL or Instruction.EXTCODESIZE or Instruction.EXTCODECOPY or Instruction.EXTCODEHASH when _inSenderVerifyFrame:
                 Violate($"{opcode} in the VERIFY frame of tx.sender");
                 break;
-            case Instruction.STATICCALL when IsDeployedSenderCode(env) || _inSenderVerifyFrame:
+            case Instruction.STATICCALL when !_inKeystoreCall && (IsSenderInitCode(env) || _inSenderVerifyFrame):
                 _targetStackIndex = 1;
                 _requiresPureContextTarget = true;
                 break;
-            case Instruction.FRAMEPARAM when IsDeployedSenderCode(env) || _inSenderVerifyFrame:
+            case Instruction.FRAMEPARAM when IsSenderInitCode(env) || _inSenderVerifyFrame || _inKeystoreCall:
                 _frameParamStackIndex = 1;
                 break;
             case Instruction.CALL:
@@ -358,13 +415,14 @@ public sealed class FrameTxValidationTracer(
                 break;
             case Instruction.CREATE2:
                 // Allowed only in the deploy frame, and only to install code at tx.sender; the address is
-                // checked when the creation frame opens.
+                // checked when the creation frame opens. Slot 0 is the endowment, banned as a funded CALL is.
                 if (!_inDeployFrame)
                 {
                     Violate($"banned opcode {opcode} in validation prefix");
                     break;
                 }
 
+                _valueStackIndex = 0;
                 _createPending = true;
                 break;
             case Instruction.SSTORE:
@@ -380,15 +438,17 @@ public sealed class FrameTxValidationTracer(
         int valueIndex = _valueStackIndex;
         int frameParamIndex = _frameParamStackIndex;
         bool requiresPureContextTarget = _requiresPureContextTarget;
+        bool requiresKeystoreTarget = _requiresKeystoreTarget;
         _targetStackIndex = -1;
         _valueStackIndex = -1;
         _frameParamStackIndex = -1;
         _requiresPureContextTarget = false;
+        _requiresKeystoreTarget = false;
         if (Violated) return;
 
         if (frameParamIndex >= 0 && stack.Count > frameParamIndex && stack.PeekUInt256(frameParamIndex) == FrameParamExecutionGasUsed)
         {
-            Violate($"FRAMEPARAM_EXECUTION_GAS_USED in the {SenderCodeLocation}");
+            Violate(_inKeystoreCall ? "FRAMEPARAM_EXECUTION_GAS_USED in the call to the Keystore" : $"FRAMEPARAM_EXECUTION_GAS_USED in the {SenderCodeLocation}");
             return;
         }
 
@@ -399,9 +459,35 @@ public sealed class FrameTxValidationTracer(
 
             Address target = stack.PeekAddress(index);
             if (_isExtCodeHash && spec.IsPrecompile(target)) ReadsPrecompileCodeHash = true;
+            if (requiresKeystoreTarget)
+            {
+                if (target != Eip8141Constants.KeystoreAddress) Violate($"CALL in the {SenderCodeLocation}");
+                else if (IsValueCarrying(stack, valueIndex)) Violate("value-carrying CALL in validation prefix");
+                else _keystoreCallPending = true;
+                return;
+            }
+
             if (requiresPureContextTarget)
             {
+                if (_inDeployFrame && target == Eip8141Constants.KeystoreAddress)
+                {
+                    _keystoreCallPending = true;
+                    return;
+                }
+
                 if (!IsPureContextPrecompile(target)) Violate($"STATICCALL in the {SenderCodeLocation} to {target}, which is not a precompile permitted in the pure context");
+                return;
+            }
+
+            if (_addSignerSlots is not null)
+            {
+                Violate("STATICCALL in the addSigner call to the Keystore");
+                return;
+            }
+
+            if (_inKeystoreCall)
+            {
+                CheckKeystoreCallTarget(target);
                 return;
             }
 
@@ -421,14 +507,38 @@ public sealed class FrameTxValidationTracer(
         // A funded call or create executes or pushes zero on the caller's balance alone, which is the same
         // one-bit dependency on unindexed state that the BALANCE ban closes; the transfer itself is also a
         // write neither deploy-frame carve-out covers.
-        if (valueIndex >= 0 && stack.Count > valueIndex && !stack.PeekUInt256(valueIndex).IsZero)
+        if (IsValueCarrying(stack, valueIndex))
         {
-            Violate("value-carrying CALL in validation prefix");
+            Violate(index < 0
+                ? "endowed CREATE2 in validation prefix"
+                : "value-carrying CALL in validation prefix");
         }
     }
 
+    private static bool IsValueCarrying(TraceStack stack, int valueIndex) =>
+        valueIndex >= 0 && stack.Count > valueIndex && !stack.PeekUInt256(valueIndex).IsZero;
+
     public override void LoadOperationStorage(Address address, UInt256 storageIndex, ReadOnlySpan<byte> value)
     {
+        if (_inKeystoreCall)
+        {
+            if (address != Eip8141Constants.KeystoreAddress)
+            {
+                Violate($"SLOAD by {address} in the call to the Keystore");
+            }
+            else if (_addSignerSlots is { } addSignerSlots)
+            {
+                if (!IsAddSignerSlot(addSignerSlots, storageIndex)) Violate("KEYSTORE read more than the counts and the row of tx.sender in the addSigner call");
+            }
+            else
+            {
+                _keystoreRowSlot ??= storageIndex;
+                if (_keystoreRowSlot != storageIndex) Violate("KEYSTORE read more than the one row of tx.sender");
+            }
+
+            return;
+        }
+
         // SLOAD may read only tx.sender storage, including transitively via CALL*/DELEGATECALL.
         if (!Violated && address != sender && !IsRecentRootKeyRead(address, storageIndex)) Violate("SLOAD outside tx.sender storage");
     }
@@ -437,11 +547,39 @@ public sealed class FrameTxValidationTracer(
     {
         // The carve-out is the deploy frame's alone, and covers tx.sender's storage only. Every other prefix
         // frame is static, so this is belt-and-braces -- but that is an invariant held in another file.
-        if (!Violated && (!_inDeployFrame || address != sender)) Violate("SSTORE outside tx.sender storage");
+        if (Violated) return;
+
+        if (_addSignerSlots is { } addSignerSlots && address == Eip8141Constants.KeystoreAddress)
+        {
+            if (!IsAddSignerSlot(addSignerSlots, storageIndex)) Violate("KEYSTORE wrote more than the counts and the row of tx.sender in the addSigner call");
+        }
+        else if (!_inDeployFrame || address != sender)
+        {
+            Violate("SSTORE outside tx.sender storage");
+        }
     }
 
     public override void ReportAction(ulong gas, UInt256 value, Address from, Address to, ReadOnlyMemory<byte> input, ExecutionType callType, bool isPrecompileCall = false)
     {
+        bool keystoreCallPending = _keystoreCallPending;
+        _keystoreCallPending = false;
+        if (keystoreCallPending)
+        {
+            ReadOnlyMemory<byte> naturalInput = EvmPooledMemory.IsSwizzled ? SwizzledMemory.ToNatural(input) : input;
+            OpenDeployFrameKeystoreCall(callType, naturalInput.Span);
+        }
+        else if (_inSenderDefaultCodeFrame && !_inKeystoreCall && to == Eip8141Constants.KeystoreAddress && from == sender && callType == ExecutionType.STATICCALL)
+        {
+            OpenKeystoreCall();
+        }
+        else if (_inKeystoreCall && !Violated && !isPrecompileCall && !spec.IsPrecompile(to))
+        {
+            CheckKeystoreCallee(to);
+        }
+
+        _precompileActionOpen = isPrecompileCall;
+        _actionDepth++;
+
         if (!callType.IsAnyCreate()) return;
 
         _createPending = false;
@@ -450,13 +588,108 @@ public sealed class FrameTxValidationTracer(
         if (!Violated && to != sender) Violate("CREATE outside tx.sender");
     }
 
-    public override void ReportActionEnd(ulong gas, ReadOnlyMemory<byte> output) => SettleCreate();
+    public override void ReportActionEnd(ulong gas, ReadOnlyMemory<byte> output)
+    {
+        EndAction();
+        SettleCreate();
+    }
 
-    public override void ReportActionEnd(ulong gas, Address deploymentAddress, ReadOnlyMemory<byte> deployedCode) => SettleCreate();
+    public override void ReportActionEnd(ulong gas, Address deploymentAddress, ReadOnlyMemory<byte> deployedCode)
+    {
+        EndAction();
+        SettleCreate();
+    }
 
-    public override void ReportActionError(EvmExceptionType evmExceptionType) => SettleCreate();
+    public override void ReportActionError(EvmExceptionType evmExceptionType)
+    {
+        RecordHalt(evmExceptionType);
+        EndAction();
+        SettleCreate();
+    }
 
-    public override void ReportActionRevert(ulong gas, ReadOnlyMemory<byte> output) => SettleCreate();
+    public override void ReportActionRevert(ulong gas, ReadOnlyMemory<byte> output)
+    {
+        if (_precompileActionOpen) RecordHalt(EvmExceptionType.PrecompileFailure);
+        EndAction();
+        SettleCreate();
+    }
+
+    /// <summary>Opens a Keystore call of the initcode of tx.sender once its <c>CALL</c> or <c>STATICCALL</c> has paid for the access to <c>KEYSTORE</c>:
+    /// an <c>addSigner</c> by <c>CALL</c>, or an <c>authenticateTransaction</c> about tx.sender by <c>STATICCALL</c>.</summary>
+    private void OpenDeployFrameKeystoreCall(ExecutionType callType, ReadOnlySpan<byte> input)
+    {
+        if (callType == ExecutionType.CALL && Eip8141DefaultCode.IsAddSignerCall(input))
+        {
+            UInt256? rowSlot = input.Length >= 4 + ValueHash256.MemorySize ? Eip8141DefaultCode.KeystoreRowSlot(sender, input.Slice(4, ValueHash256.MemorySize)) : null;
+            if (OpenKeystoreCall()) _addSignerSlots = (Eip8141DefaultCode.KeystoreCountsSlot(sender), rowSlot);
+        }
+        else if (callType == ExecutionType.STATICCALL && Eip8141DefaultCode.IsAuthenticateTransactionCall(input, sender))
+        {
+            if (OpenKeystoreCall()) _keystoreRowSlot = null;
+        }
+        else
+        {
+            Violate("call to KEYSTORE by the initcode of tx.sender that is not an addSigner CALL or an authenticateTransaction STATICCALL about tx.sender");
+        }
+    }
+
+    private static bool IsAddSignerSlot((UInt256 Counts, UInt256? Row) slots, UInt256 storageIndex) =>
+        storageIndex == slots.Counts || storageIndex == slots.Row;
+
+    /// <summary>Opens a Keystore call once its <c>STATICCALL</c> has paid for the access to <c>KEYSTORE</c>.</summary>
+    /// <returns>Whether the call opened, which it does not if <c>KEYSTORE</c> lacks the canonical code.</returns>
+    private bool OpenKeystoreCall()
+    {
+        if (state.GetCodeHash(Eip8141Constants.KeystoreAddress) != Eip8141Constants.KeystoreCodeHash)
+        {
+            Violate("KEYSTORE does not hold the canonical code");
+            return false;
+        }
+
+        _inKeystoreCall = true;
+        _keystoreCallActionDepth = _actionDepth;
+        MadeKeystoreCall = true;
+        return true;
+    }
+
+    /// <summary>EIP-8141 public-mempool rules: reject any exceptional halt in the validation prefix,
+    /// including a failed precompile call, even if the caller handles the failure.</summary>
+    private void RecordHalt(EvmExceptionType evmExceptionType) =>
+        Violate($"a call halted exceptionally with {evmExceptionType} in the validation prefix");
+
+    private void EndAction()
+    {
+        _precompileActionOpen = false;
+        _keystoreCallPending = false;
+        _actionDepth--;
+        if (_inKeystoreCall && _actionDepth == _keystoreCallActionDepth)
+        {
+            _inKeystoreCall = false;
+            _addSignerSlots = null;
+        }
+    }
+
+    /// <summary>The address checks of a <c>STATICCALL</c> in a Keystore call, which read no state, so they run before the instruction pays for the access.</summary>
+    private void CheckKeystoreCallTarget(Address target)
+    {
+        if (target == Eip8141Constants.KeystoreAddress || (spec.IsPrecompile(target) && !IsPureContextPrecompile(target)))
+        {
+            Violate($"STATICCALL in the call to the Keystore to disallowed target {target}");
+        }
+    }
+
+    /// <summary>The state checks of a callee in a Keystore call, made once its <c>STATICCALL</c> has paid for the access: it must hold code that is not a delegation indicator.</summary>
+    private void CheckKeystoreCallee(Address callee)
+    {
+        if (!state.IsContract(callee) || Eip7851Constants.IsAnyDelegatedCode(state.GetCodeSpan(callee)))
+        {
+            Violate($"STATICCALL in the call to the Keystore to disallowed target {callee}");
+        }
+        else
+        {
+            AddCodeDependency(callee, state.GetCodeHash(callee));
+        }
+    }
 
     /// <inheritdoc/>
     /// <remarks>EIP-8151 ecRecover returns the recovered account only while its code is empty or an EIP-7702 delegation,
@@ -465,8 +698,8 @@ public sealed class FrameTxValidationTracer(
     /// <see cref="CodeDependencies"/>, and the pool revalidates the transaction when a block touches the account.
     /// A withheld account is not recorded: it holds regular code, which SETCODEFROM can replace only with other regular
     /// code (it refuses an empty or 0xEF-prefixed source) and an EIP-7702 authorization cannot replace at all, so ecRecover
-    /// keeps withholding it. A vouched account is returned but not recorded: a vouch adds no dependency, since it is an
-    /// EIP-8565 vouch-storage write made inside the same transaction by the account itself or by a call target already checked.
+    /// keeps withholding it. The account of an EIP-8565 vouch input is returned without an account read, so it is not recorded:
+    /// a vouch adds no dependency, since it is a vouch-storage write made inside the same transaction.
     /// Under EIP-7851 a delegated account can likewise turn its <c>0xef0100</c> delegation into the <c>0xef0101</c> form, which
     /// EIP-8151 withholds, and that form is irreversible, so the same accounts are recorded.
     /// Without either EIP nothing can flip the result: a key-controlled address cannot be a CREATE, CREATE2 or TCREATE target,

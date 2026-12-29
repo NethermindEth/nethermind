@@ -14,6 +14,9 @@ namespace Nethermind.Evm.CodeAnalysis;
 public sealed partial class CodeInfo
 {
     public static CodeInfo Empty => field ??= new CodeInfo(_emptyAnalyzer);
+
+    /// <summary>The empty code that stands for the EIP-8141 default code of a keyed account, which the machine evaluates natively.</summary>
+    internal static CodeInfo DefaultCode => field ??= new CodeInfo(_emptyAnalyzer);
     private static JumpDestinationAnalyzer _emptyAnalyzer => field ??= new JumpDestinationAnalyzer(new CodeInfo(), skipAnalysis: true);
 
     private ReadOnlyMemory<byte> _code;
