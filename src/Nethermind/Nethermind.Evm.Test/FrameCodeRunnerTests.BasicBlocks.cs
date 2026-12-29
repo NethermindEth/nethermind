@@ -36,8 +36,16 @@ public partial class FrameCodeRunnerTests
 
             // At nine gas INVALID cannot pay its charge. Undefined bytes still fail as bad instructions.
             CodeInfo code = new(Bytes.FromHexString($"6001600201{op:x2}00"));
-            AssertSameFrame(code, Spec);
-            AssertSameFrame(code, Spec, 9);
+            Outcome first = AssertSameFrame(code, Spec);
+            Outcome repeated = AssertSameFrame(code, Spec, 9);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(PublishedProgram(code).Dispatch[0], Is.EqualTo(BasicBlockProgram.Slot(BasicBlockProgram.Operation.PushPush)));
+                Assert.That(first.OpCodes, Is.EqualTo(4));
+                Assert.That(repeated.OpCodes, Is.EqualTo(4));
+                Assert.That(repeated.Exception, Is.EqualTo(op == (byte)Instruction.INVALID
+                    ? EvmExceptionType.OutOfGas : EvmExceptionType.BadInstruction));
+            }
         }
     }
 

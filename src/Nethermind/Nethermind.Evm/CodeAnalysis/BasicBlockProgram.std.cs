@@ -9,6 +9,7 @@ using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 using Nethermind.Core;
+using Nethermind.Evm.GasPolicy;
 using static Nethermind.Evm.Instruction;
 
 namespace Nethermind.Evm.CodeAnalysis;
@@ -25,7 +26,7 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
 
     internal enum Operation : byte
     {
-        Ordinary, Bad, Decode,
+        Ordinary, Decode,
         Selector, ThreeSelectors, SelectorPivot, ReadSelector,
         Jump, JumpIf, DiscardJump, DiscardJumpIf,
         Return1, Return2, Return3, Return4, ReturnZero, ReturnConstant, ReturnAfterPop,
@@ -48,8 +49,8 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
 
     private static readonly byte[] _slots = new byte[(int)Operation.Count];
     private static readonly byte[] _initial = new byte[256];
+    private static readonly bool[] _private = new bool[256];
     private static readonly Vector256<byte> _decodeMask;
-    private static readonly Vector256<byte> _badMask;
 
     // OpcodeBodySet instances are immutable and interned. A concurrent fork change only repeats validation.
     private static volatile OpcodeBodySet? _validatedBodies;
@@ -58,14 +59,15 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
     public byte[] Dispatch { get; } = dispatch;
     internal int OtherForkOpCodes;
 
-    // Only the runner's private handler table uses spare slots. Original bad instructions must
-    // stay bad even when the same byte selects a fused handler in the private table.
+    internal static bool IsPrivate(byte opcode) => _private[opcode];
+
     static BasicBlockProgram()
     {
         Span<bool> assigned = stackalloc bool[256];
         assigned.Clear();
         foreach (Instruction instruction in Enum.GetValues<Instruction>()) assigned[(byte)instruction] = true;
-        int slot = (int)Operation.Bad;
+        int slot = (int)Operation.Decode;
+        _slots[slot++] = (byte)INVALID;
         // EIP-7979 bypasses the runner. ValidateSlots also requires all three bytes to be undefined.
         for (int i = 1; i < assigned.Length && slot < _slots.Length; i++)
             if (!assigned[i] || (Instruction)i is CALLSUB or CALLDEST or RETURNSUB) _slots[slot++] = (byte)i;
@@ -73,22 +75,22 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
         for (int i = 0; i < _initial.Length; i++)
             _initial[i] = (Instruction)i is LT or GT or EQ or ISZERO or POP or PUSH0 or PUSH1 or PUSH2 or PUSH8 or PUSH20
                 or >= DUP1 and <= SWAP16 ? Slot(Operation.Decode) : (byte)i;
-        for (int i = (int)Operation.Bad; i < slot; i++) _initial[_slots[i]] = Slot(Operation.Bad);
-        if (Avx2.IsSupported)
+        for (int i = (int)Operation.Decode; i < slot; i++)
         {
-            _decodeMask = CreateMembershipMask(Slot(Operation.Decode));
-            _badMask = CreateMembershipMask(Slot(Operation.Bad));
+            _private[_slots[i]] = true;
+            _initial[_slots[i]] = Slot(Operation.Decode);
         }
+        if (Avx2.IsSupported) _decodeMask = CreateDecodeMask();
     }
 
     // Each 128-byte half has one mask per low nibble. The high nibble selects a bit within that half.
-    private static Vector256<byte> CreateMembershipMask(byte slot)
+    private static Vector256<byte> CreateDecodeMask()
     {
         Span<byte> masks = stackalloc byte[32];
         masks.Clear();
         for (int op = 0; op < _initial.Length; op++)
         {
-            if (_initial[op] == slot)
+            if (_initial[op] == Slot(Operation.Decode))
                 masks[(op & 15) + (op >> 7) * 16] |= (byte)(1 << ((op >> 4) & 7));
         }
         return Vector256.LoadUnsafe(ref MemoryMarshal.GetReference(masks));
@@ -99,7 +101,8 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
     private static bool ValidateSlots(OpcodeBodySet bodies)
     {
         if (ReferenceEquals(_validatedBodies, bodies)) return true;
-        for (int i = (int)Operation.Bad; i < _slots.Length; i++)
+        if (!VirtualMachine<EthereumGasPolicy>.IsInvalidOpcode(bodies[INVALID])) return false;
+        for (int i = (int)Operation.Decode + 1; i < _slots.Length; i++)
         {
             byte slot = _slots[i];
             if (slot == 0 || bodies[(Instruction)slot] is not { IsDefined: false, Flow: OpcodeFlow.Terminates })
@@ -157,11 +160,8 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
         ref byte target = ref MemoryMarshal.GetArrayDataReference(dispatch);
         Vector256<byte> decodeLow = Vector256.Create(_decodeMask.GetLower());
         Vector256<byte> decodeHigh = Vector256.Create(_decodeMask.GetUpper());
-        Vector256<byte> badLow = Vector256.Create(_badMask.GetLower());
-        Vector256<byte> badHigh = Vector256.Create(_badMask.GetUpper());
         Vector256<byte> weights = Vector256.Create(0x8040201008040201UL).AsByte();
         Vector256<byte> decode = Vector256.Create(Slot(Operation.Decode));
-        Vector256<byte> bad = Vector256.Create(Slot(Operation.Bad));
         int i = 0;
         for (; i <= code.Length - Vector256<byte>.Count; i += Vector256<byte>.Count)
         {
@@ -170,9 +170,8 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
             // VPSHUFB zeroes lanes with the top bit set, selecting exactly one half per byte.
             Vector256<byte> high = raw ^ Vector256.Create((byte)128);
             Vector256<byte> candidates = Avx2.Shuffle(decodeLow, raw) | Avx2.Shuffle(decodeHigh, high);
-            Vector256<byte> reserved = Avx2.Shuffle(badLow, raw) | Avx2.Shuffle(badHigh, high);
-            Vector256<byte> mapped = Avx2.BlendVariable(decode, raw, Vector256.Equals(candidates & bit, Vector256<byte>.Zero));
-            Avx2.BlendVariable(bad, mapped, Vector256.Equals(reserved & bit, Vector256<byte>.Zero)).StoreUnsafe(ref target, (nuint)i);
+            Avx2.BlendVariable(decode, raw, Vector256.Equals(candidates & bit, Vector256<byte>.Zero))
+                .StoreUnsafe(ref target, (nuint)i);
         }
         return i;
     }
