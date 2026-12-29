@@ -126,9 +126,9 @@ public interface IBlocksConfig : IConfig
     [ConfigItem(Description = "Builds blocks on main (non-readonly) state", DefaultValue = "false", HiddenFromDocs = true)]
     bool BuildBlocksOnMainState { get; set; }
 
-    /// <summary>Whether block processing, production and prewarming run hot code in basic blocks. Defaults to false.</summary>
-    /// <remarks>Cached programs use additional memory. Read-only RPC calls have a separate setting.</remarks>
-    [ConfigItem(Description = "Enable the experimental EVM basic block runner for block validation, parallel execution, block production and prewarming.", DefaultValue = "false", HiddenFromDocs = true)]
+    /// <summary>Whether block processing, production and prewarming run hot code in basic blocks. The built-in configuration defaults to true.</summary>
+    /// <remarks>Plugins that omit this option use ordinary dispatch. Cached programs use additional memory. Read-only RPC calls have a separate setting.</remarks>
+    [ConfigItem(Description = "Enable the experimental EVM basic block runner for block validation, parallel execution, block production and prewarming.", DefaultValue = "true", HiddenFromDocs = true)]
     bool EnableBasicBlockRunner { get => false; set { } }
 
     /// <summary>Whether eligible local payload rebuilds reuse transaction execution and state finalization work. The built-in configuration defaults to true.</summary>

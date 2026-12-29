@@ -119,7 +119,7 @@ namespace Nethermind.Config
         public bool BuildBlocksOnMainState { get; set; }
 
         /// <inheritdoc/>
-        public bool EnableBasicBlockRunner { get; set; }
+        public bool EnableBasicBlockRunner { get; set; } = true;
 
         public bool BuildPayloadsIncrementally { get; set; } = true;
 
