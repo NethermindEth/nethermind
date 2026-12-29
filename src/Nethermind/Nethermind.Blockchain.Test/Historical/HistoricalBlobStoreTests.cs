@@ -6,6 +6,7 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.IO;
 using System.Linq;
+using System.Runtime.Versioning;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain.Historical;
@@ -169,6 +170,35 @@ public class HistoricalBlobStoreTests
 
         Write(store, 3, HashOf(3), PayloadOf(3));
         Assert.That(Read(store, 3, HashOf(3)), Is.EqualTo(PayloadOf(3)), "written again after the file was deleted");
+        store.Dispose();
+    }
+
+    [Test]
+    [Platform(Include = "Linux")]
+    [SupportedOSPlatform("linux")]
+    public void Keeps_a_file_whose_unlink_failed_usable_and_deletes_it_on_the_next_prune()
+    {
+        Assume.That(Environment.IsPrivilegedProcess, Is.False, "root ignores the directory permissions");
+        HistoricalBlobStore store = CreateStore();
+        Write(store, 1, HashOf(1), PayloadOf(1));
+        store.Flush();
+
+        UnixFileMode mode = File.GetUnixFileMode(_directory.Path);
+        File.SetUnixFileMode(_directory.Path, mode & ~UnixFileMode.UserWrite);
+        try
+        {
+            Assert.That(() => store.DeleteRange(0, EraSize), Throws.InstanceOf<UnauthorizedAccessException>());
+        }
+        finally
+        {
+            File.SetUnixFileMode(_directory.Path, mode);
+        }
+
+        Write(store, 2, HashOf(2), PayloadOf(2));
+        Assert.That(Read(store, 2, HashOf(2)), Is.EqualTo(PayloadOf(2)));
+
+        store.DeleteRange(0, EraSize);
+        Assert.That(EraFiles(), Is.Empty);
         store.Dispose();
     }
 

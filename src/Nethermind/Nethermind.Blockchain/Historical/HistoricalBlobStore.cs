@@ -10,6 +10,7 @@ using System.Globalization;
 using System.IO;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Testably.Abstractions;
 
 namespace Nethermind.Blockchain.Historical;
 
@@ -31,7 +32,7 @@ public sealed class HistoricalBlobStore : IHistoricalBlobStore, IDisposable
         _directory = directory;
         _codec = codec;
 
-        Directory.CreateDirectory(directory);
+        DurableDirectory.Create(directory, new RealFileSystem());
         foreach (string path in Directory.EnumerateFiles(directory, "*" + FileExtension))
         {
             if (ulong.TryParse(Path.GetFileNameWithoutExtension(path), NumberStyles.None, CultureInfo.InvariantCulture, out ulong era))

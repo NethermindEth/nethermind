@@ -11,6 +11,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using K4os.Compression.LZ4.Streams;
 using Microsoft.Win32.SafeHandles;
+using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 
@@ -47,6 +48,7 @@ internal sealed class HistoricalEraFile(string path) : IDisposable
     private long _blobsEnd;
     private int _count = -1;
     private bool _needsSync;
+    private bool _needsDirectorySync;
 
     public Lock Lock { get; } = new();
 
@@ -154,6 +156,12 @@ internal sealed class HistoricalEraFile(string path) : IDisposable
 
         SafeFileHandle handle = _handle!;
         RandomAccess.FlushToDisk(handle);
+        if (_needsDirectorySync)
+        {
+            DurableDirectory.Fsync(Path.GetDirectoryName(path)!);
+            _needsDirectorySync = false;
+        }
+
         if (!_unflushedOffsets.IsEmpty)
         {
             Span<byte> buffer = stackalloc byte[OffsetLength];
@@ -170,12 +178,15 @@ internal sealed class HistoricalEraFile(string path) : IDisposable
         _needsSync = false;
     }
 
-    /// <remarks>Reads in flight finish, because the handle closes only after them.</remarks>
+    /// <remarks>
+    /// Reads in flight finish, because the handle closes only after them. A failed unlink leaves the file open and in use, so a
+    /// later prune can retry it.
+    /// </remarks>
     public void DeleteFile()
     {
+        File.Delete(path);
         IsDeleted = true;
         Dispose();
-        File.Delete(path);
     }
 
     /// <remarks>Needs no lock.</remarks>
@@ -286,6 +297,7 @@ internal sealed class HistoricalEraFile(string path) : IDisposable
         RandomAccess.SetLength(handle, 0);
         RandomAccess.SetLength(handle, BlobsStart);
         RandomAccess.Write(handle, Magic, 0);
+        _needsDirectorySync = true;
     }
 
     private static long OffsetPosition(int slot) => OffsetLength + (long)slot * OffsetLength;
