@@ -9,6 +9,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
+using K4os.Compression.LZ4;
 using K4os.Compression.LZ4.Streams;
 using Microsoft.Win32.SafeHandles;
 using Nethermind.Core;
@@ -28,8 +29,12 @@ namespace Nethermind.Blockchain.Historical;
 /// then the offset is in memory only. A blob is never overwritten once committed, so reads take no lock. Every other member
 /// needs <see cref="Lock"/>, except as noted.
 /// </para>
+/// <para>
+/// The handle is leased for each use, so <paramref name="openFiles"/> can close it while the file is idle; the next use
+/// opens it again.
+/// </para>
 /// </remarks>
-internal sealed class HistoricalEraFile(string path) : IDisposable
+internal sealed class HistoricalEraFile(string path, OpenFileLimit openFiles) : IDisposable
 {
     public const int SlotCount = 8192;
 
@@ -42,9 +47,10 @@ internal sealed class HistoricalEraFile(string path) : IDisposable
 
     private readonly ConcurrentDictionary<int, long> _unflushedOffsets = new();
     private readonly Lock _openLock = new();
-    private volatile SafeFileHandle? _handle;
-    private volatile bool _closed;
-    private FileStream? _output;
+    private SafeFileHandle? _handle;
+    private int _leases;
+    private int _recentlyUsed;
+    private bool _closed;
     private long _blobsEnd;
     private int _count = -1;
     private bool _needsSync;
@@ -66,13 +72,13 @@ internal sealed class HistoricalEraFile(string path) : IDisposable
     /// <summary>The payload of the slot when it holds the block. Needs no lock.</summary>
     public MemoryManager<byte>? Read(int slot, in ValueHash256 blockHash)
     {
-        if (!TryReadBlobHeader(slot, out long offset, out BlobHeader header) || header.BlockHash != blockHash || header.PayloadLength == 0) return null;
-
-        SafeFileHandle? handle = OpenForRead();
+        SafeFileHandle? handle = Lease(create: false);
         if (handle is null) return null;
 
         try
         {
+            if (!TryReadBlobHeader(handle, slot, out long offset, out BlobHeader header) || header.BlockHash != blockHash || header.PayloadLength == 0) return null;
+
             long payloadStart = offset + BlobHeaderLength;
             if (payloadStart + header.StoredLength > RandomAccess.GetLength(handle)) throw CorruptBlob(slot);
 
@@ -94,41 +100,66 @@ internal sealed class HistoricalEraFile(string path) : IDisposable
             ArrayPool<byte>.Shared.Return(stored);
             return payload;
         }
-        catch (ObjectDisposedException)
+        finally
         {
-            // Pruned since the header was read.
-            return null;
+            Release();
         }
     }
 
     /// <summary>The hash of the block that the slot holds. Needs no lock.</summary>
     public bool TryGetBlockHash(int slot, out ValueHash256 blockHash)
     {
-        bool found = TryReadBlobHeader(slot, out _, out BlobHeader header);
-        blockHash = header.BlockHash;
-        return found;
+        blockHash = default;
+        SafeFileHandle? handle = Lease(create: false);
+        if (handle is null) return false;
+
+        try
+        {
+            bool found = TryReadBlobHeader(handle, slot, out _, out BlobHeader header);
+            blockHash = header.BlockHash;
+            return found;
+        }
+        finally
+        {
+            Release();
+        }
     }
 
-    /// <summary>Positions the file for writing a payload after the last committed blob.</summary>
-    public FileStream StartBlob(out long offset)
+    /// <summary>The bytes to store for a payload. Needs no lock, so that a payload is compressed outside it.</summary>
+    /// <param name="compressed">Receives the compressed payload, which the result then points into.</param>
+    public static ReadOnlySpan<byte> Encode(HistoricalBlobCodec codec, ReadOnlySpan<byte> payload, PooledBufferWriter compressed)
+    {
+        if (codec == HistoricalBlobCodec.None) return payload;
+
+        LZ4Frame.Encode(payload, compressed, LZ4Level.L00_FAST, 0);
+        return compressed.WrittenSpan;
+    }
+
+    /// <summary>Writes a blob after the last committed one and makes it the one the slot holds.</summary>
+    /// <param name="stored">The payload as <see cref="Encode"/> made it for <paramref name="codec"/>.</param>
+    public void AppendBlob(int slot, HistoricalBlobCodec codec, ReadOnlySpan<byte> stored, uint payloadLength, in ValueHash256 blockHash)
     {
         LoadWriteState();
-        offset = _blobsEnd;
-        _output!.Position = offset + BlobHeaderLength;
-        return _output;
-    }
-
-    public void CommitBlob(int slot, long offset, long end, HistoricalBlobCodec codec, uint payloadLength, in ValueHash256 blockHash)
-    {
+        long offset = _blobsEnd;
         Span<byte> header = stackalloc byte[BlobHeaderLength];
         header[0] = (byte)codec;
-        BinaryPrimitives.WriteUInt32LittleEndian(header[1..], checked((uint)(end - offset - BlobHeaderLength)));
+        BinaryPrimitives.WriteUInt32LittleEndian(header[1..], checked((uint)stored.Length));
         BinaryPrimitives.WriteUInt32LittleEndian(header[5..], payloadLength);
         blockHash.Bytes.CopyTo(header[9..]);
-        RandomAccess.Write(_handle!, header, offset);
 
-        if (!_unflushedOffsets.ContainsKey(slot) && ReadOffset(_handle!, slot) == 0) _count++;
-        _blobsEnd = end;
+        SafeFileHandle handle = Lease(create: true)!;
+        try
+        {
+            RandomAccess.Write(handle, header, offset);
+            RandomAccess.Write(handle, stored, offset + BlobHeaderLength);
+            if (!_unflushedOffsets.ContainsKey(slot) && ReadOffset(handle, slot) == 0) _count++;
+        }
+        finally
+        {
+            Release();
+        }
+
+        _blobsEnd = offset + BlobHeaderLength + stored.Length;
         _unflushedOffsets[slot] = offset;
         _needsSync = true;
     }
@@ -136,17 +167,33 @@ internal sealed class HistoricalEraFile(string path) : IDisposable
     public void Clear(int firstSlot, int endSlot)
     {
         LoadWriteState();
+        SafeFileHandle handle = Lease(create: true)!;
+        try
+        {
+            ClearOffsets(handle, firstSlot, endSlot);
+        }
+        finally
+        {
+            Release();
+        }
+    }
+
+    private void ClearOffsets(SafeFileHandle handle, int firstSlot, int endSlot)
+    {
         using ArrayPoolSpan<byte> offsets = new((endSlot - firstSlot) * OffsetLength);
-        ReadExactly(_handle!, offsets, OffsetPosition(firstSlot));
+        ReadExactly(handle, offsets, OffsetPosition(firstSlot));
         Span<long> storedOffsets = MemoryMarshal.Cast<byte, long>(offsets);
+        int cleared = 0;
         for (int i = 0; i < storedOffsets.Length; i++)
         {
-            if (storedOffsets[i] != 0 || _unflushedOffsets.ContainsKey(firstSlot + i)) _count--;
+            if (storedOffsets[i] != 0 || _unflushedOffsets.ContainsKey(firstSlot + i)) cleared++;
         }
 
         storedOffsets.Clear();
-        RandomAccess.Write(_handle!, offsets, OffsetPosition(firstSlot));
+        // The count changes only once the offsets are written, so a failed write leaves it right for a retry.
+        RandomAccess.Write(handle, offsets, OffsetPosition(firstSlot));
         for (int slot = firstSlot; slot < endSlot; slot++) _unflushedOffsets.TryRemove(slot, out _);
+        _count -= cleared;
         _needsSync = true;
     }
 
@@ -154,7 +201,20 @@ internal sealed class HistoricalEraFile(string path) : IDisposable
     {
         if (!_needsSync || IsDeleted) return;
 
-        SafeFileHandle handle = _handle!;
+        // A handle opened after the writes still syncs them, as a sync covers the file rather than the handle.
+        SafeFileHandle handle = Lease(create: true)!;
+        try
+        {
+            FlushTo(handle);
+        }
+        finally
+        {
+            Release();
+        }
+    }
+
+    private void FlushTo(SafeFileHandle handle)
+    {
         RandomAccess.FlushToDisk(handle);
         if (_needsDirectorySync)
         {
@@ -179,8 +239,8 @@ internal sealed class HistoricalEraFile(string path) : IDisposable
     }
 
     /// <remarks>
-    /// Reads in flight finish, because the handle closes only after them. A failed unlink leaves the file open and in use, so a
-    /// later prune can retry it.
+    /// Reads in flight finish, because the handle closes only when the last lease ends. A failed unlink leaves the file open
+    /// and in use, so a later prune can retry it.
     /// </remarks>
     public void DeleteFile()
     {
@@ -192,11 +252,31 @@ internal sealed class HistoricalEraFile(string path) : IDisposable
     /// <remarks>Needs no lock.</remarks>
     public void Dispose()
     {
+        bool hadHandle;
         lock (_openLock)
         {
             _closed = true;
-            _output?.Dispose();
-            _handle?.Dispose();
+            hadHandle = _handle is not null;
+            if (_leases == 0) CloseHandle();
+        }
+
+        if (hadHandle) openFiles.Closed(this);
+    }
+
+    /// <summary>Takes away the mark that the file was used since the last call.</summary>
+    /// <returns>Whether it was used. Needs no lock.</returns>
+    public bool TakeRecentUse() => Interlocked.Exchange(ref _recentlyUsed, 0) == 1;
+
+    /// <summary>Closes the handle unless it is in use.</summary>
+    /// <returns>Whether the file holds no open handle. Needs no lock.</returns>
+    public bool TryCloseIdle()
+    {
+        lock (_openLock)
+        {
+            if (_leases > 0) return false;
+
+            CloseHandle();
+            return true;
         }
     }
 
@@ -205,7 +285,19 @@ internal sealed class HistoricalEraFile(string path) : IDisposable
     {
         if (_count >= 0) return;
 
-        SafeFileHandle handle = Open(create: true)!;
+        SafeFileHandle handle = Lease(create: true)!;
+        try
+        {
+            LoadWriteState(handle);
+        }
+        finally
+        {
+            Release();
+        }
+    }
+
+    private void LoadWriteState(SafeFileHandle handle)
+    {
         // A deleted offset can still be on disk only until this sync. Its blob may be the last one, which is overwritten next.
         RandomAccess.FlushToDisk(handle);
 
@@ -221,66 +313,79 @@ internal sealed class HistoricalEraFile(string path) : IDisposable
         }
 
         _blobsEnd = lastOffset == 0 ? BlobsStart : lastOffset + BlobHeaderLength + ReadBlobHeader(handle, lastOffset).StoredLength;
-        // Unbuffered, because reads and offset writes go around the stream.
-        _output = new FileStream(handle, FileAccess.ReadWrite, bufferSize: 0);
         _count = count;
     }
 
-    private bool TryReadBlobHeader(int slot, out long offset, out BlobHeader header)
+    private bool TryReadBlobHeader(SafeFileHandle handle, int slot, out long offset, out BlobHeader header)
     {
-        offset = 0;
         header = default;
-        SafeFileHandle? handle = OpenForRead();
-        if (handle is null) return false;
+        // In memory first: a flush removes the offset from there only after writing it to the file.
+        if (!_unflushedOffsets.TryGetValue(slot, out offset)) offset = ReadOffset(handle, slot);
+        if (offset == 0) return false;
 
-        try
-        {
-            // In memory first: a flush removes the offset from there only after writing it to the file.
-            if (!_unflushedOffsets.TryGetValue(slot, out offset)) offset = ReadOffset(handle, slot);
-            if (offset == 0) return false;
-
-            header = ReadBlobHeader(handle, offset);
-            return true;
-        }
-        catch (ObjectDisposedException)
-        {
-            return false;
-        }
+        header = ReadBlobHeader(handle, offset);
+        return true;
     }
 
-    private SafeFileHandle? OpenForRead()
+    /// <summary>The handle, opened if needed, which stays open until <see cref="Release"/>.</summary>
+    /// <returns><see langword="null"/> when there is nothing to read: the file is disposed or, unless <paramref name="create"/>, absent.</returns>
+    private SafeFileHandle? Lease(bool create)
     {
-        try
+        SafeFileHandle handle;
+        bool opened = false;
+        lock (_openLock)
         {
-            return _handle ?? Open(create: false);
+            if (_closed)
+            {
+                ObjectDisposedException.ThrowIf(create, this);
+                return null;
+            }
+
+            if (_handle is null)
+            {
+                if (!create && !File.Exists(path)) return null;
+
+                _handle = Open();
+                opened = true;
+            }
+
+            _leases++;
+            handle = _handle;
         }
-        catch (ObjectDisposedException)
-        {
-            return null;
-        }
+
+        Volatile.Write(ref _recentlyUsed, 1);
+        if (opened) openFiles.Opened(this);
+        return handle;
     }
 
-    private SafeFileHandle? Open(bool create)
+    private void Release()
     {
         lock (_openLock)
         {
-            ObjectDisposedException.ThrowIf(_closed, this);
-            if (_handle is not null) return _handle;
-            if (!create && !File.Exists(path)) return null;
-
-            SafeFileHandle handle = File.OpenHandle(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
-            try
-            {
-                Initialize(handle);
-            }
-            catch
-            {
-                handle.Dispose();
-                throw;
-            }
-
-            return _handle = handle;
+            if (--_leases == 0 && _closed) CloseHandle();
         }
+    }
+
+    private void CloseHandle()
+    {
+        _handle?.Dispose();
+        _handle = null;
+    }
+
+    private SafeFileHandle Open()
+    {
+        SafeFileHandle handle = File.OpenHandle(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+        try
+        {
+            Initialize(handle);
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
+
+        return handle;
     }
 
     private void Initialize(SafeFileHandle handle)

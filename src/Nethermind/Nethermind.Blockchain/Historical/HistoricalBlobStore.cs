@@ -5,7 +5,6 @@ using System;
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
 using Nethermind.Core;
@@ -17,50 +16,58 @@ namespace Nethermind.Blockchain.Historical;
 /// <summary>Keeps historical blobs in flat files, one for every <see cref="HistoricalEraFile.SlotCount"/> block numbers.</summary>
 /// <remarks>
 /// Eras are written in parallel, each under the lock of its file, and reads take no lock. The codec applies to new blobs
-/// only, as each blob records its own.
+/// only, as each blob records its own. At most <c>maxOpenFiles</c> files hold an open handle while idle.
 /// </remarks>
 public sealed class HistoricalBlobStore : IHistoricalBlobStore, IDisposable
 {
     public const string FileExtension = ".era";
+    public const int MaxOpenFiles = 256;
 
     private readonly string _directory;
     private readonly HistoricalBlobCodec _codec;
+    private readonly OpenFileLimit _openFiles;
     private readonly ConcurrentDictionary<ulong, HistoricalEraFile> _files = new();
 
-    public HistoricalBlobStore(string directory, HistoricalBlobCodec codec)
+    public HistoricalBlobStore(string directory, HistoricalBlobCodec codec, int maxOpenFiles)
     {
         _directory = directory;
         _codec = codec;
+        _openFiles = new OpenFileLimit(maxOpenFiles);
 
         DurableDirectory.Create(directory, new RealFileSystem());
         foreach (string path in Directory.EnumerateFiles(directory, "*" + FileExtension))
         {
             if (ulong.TryParse(Path.GetFileNameWithoutExtension(path), NumberStyles.None, CultureInfo.InvariantCulture, out ulong era))
             {
-                _files[era] = new HistoricalEraFile(path);
+                _files[era] = new HistoricalEraFile(path, _openFiles);
             }
         }
     }
 
-    public IHistoricalBlobWriter BeginWrite(ulong blockNumber) => StartWriter(blockNumber, null)!;
-
-    public bool TryBeginWrite(ulong blockNumber, in ValueHash256 blockHash, [NotNullWhen(true)] out IHistoricalBlobWriter? writer)
+    public IHistoricalBlobWriter BeginWrite(ulong blockNumber)
     {
-        writer = StartWriter(blockNumber, blockHash);
-        return writer is not null;
+        (HistoricalEraFile file, int slot) = LockForWrite(blockNumber);
+        return new HistoricalBlobWriter(file, slot, _codec);
     }
 
+    /// <remarks>Compresses before it takes the lock of the era, which the writes of its other blocks wait for.</remarks>
     public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags)
     {
-        if (!TryBeginWrite(blockNumber, blockHash, out IHistoricalBlobWriter? writer)) return false;
+        using PooledBufferWriter compressed = new();
+        ReadOnlySpan<byte> stored = HistoricalEraFile.Encode(_codec, value, compressed);
 
-        using (writer)
+        (HistoricalEraFile file, int slot) = LockForWrite(blockNumber);
+        try
         {
-            writer.Write(value);
-            writer.Commit(blockHash);
-        }
+            if (file.TryGetBlockHash(slot, out ValueHash256 storedHash) && storedHash != blockHash) return false;
 
-        return true;
+            file.AppendBlob(slot, _codec, stored, (uint)value.Length, blockHash);
+            return true;
+        }
+        finally
+        {
+            file.Lock.Exit();
+        }
     }
 
     public MemoryManager<byte>? Get(ulong blockNumber, in ValueHash256 blockHash) =>
@@ -132,33 +139,14 @@ public sealed class HistoricalBlobStore : IHistoricalBlobStore, IDisposable
         ulong era = blockNumber / HistoricalEraFile.SlotCount;
         while (true)
         {
-            HistoricalEraFile file = _files.GetOrAdd(era, static (era, directory) =>
-                new HistoricalEraFile(Path.Combine(directory, era.ToString("D6", CultureInfo.InvariantCulture) + FileExtension)), _directory);
+            HistoricalEraFile file = _files.GetOrAdd(era, static (era, store) =>
+                new HistoricalEraFile(Path.Combine(store._directory, era.ToString("D6", CultureInfo.InvariantCulture) + FileExtension), store._openFiles), this);
 
             file.Lock.Enter();
             if (!file.IsDeleted) return (file, SlotOf(blockNumber));
 
             // Deleted while waiting for the lock, and no longer in the dictionary.
             file.Lock.Exit();
-        }
-    }
-
-    /// <returns><see langword="null"/> when the slot holds another block than <paramref name="onlyForBlock"/>, if that is given.</returns>
-    private HistoricalBlobWriter? StartWriter(ulong blockNumber, ValueHash256? onlyForBlock)
-    {
-        (HistoricalEraFile file, int slot) = LockForWrite(blockNumber);
-        HistoricalBlobWriter? writer = null;
-        try
-        {
-            bool holdsAnotherBlock = onlyForBlock is not null
-                && file.TryGetBlockHash(slot, out ValueHash256 storedHash)
-                && storedHash != onlyForBlock.Value;
-            if (!holdsAnotherBlock) writer = new HistoricalBlobWriter(file, slot, _codec);
-            return writer;
-        }
-        finally
-        {
-            if (writer is null) file.Lock.Exit();
         }
     }
 

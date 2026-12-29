@@ -85,7 +85,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool histori
         if (historicalFiles)
         {
             _syncPivotStore.SyncPivot.Returns((ulong.MaxValue, Keccak.Zero));
-            _historical = new HistoricalBlobStore(_historicalDirectory.Path, HistoricalBlobCodec.None);
+            _historical = new HistoricalBlobStore(_historicalDirectory.Path, HistoricalBlobCodec.None, HistoricalBlobStore.MaxOpenFiles);
         }
 
         CreateStorage();
@@ -2433,7 +2433,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool histori
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
-    public void Insert_batch_that_fails_to_commit_leaves_nothing_for_a_retry_to_skip()
+    public void Insert_batch_that_fails_to_commit_leaves_nothing_for_a_retry_to_skip_and_keeps_what_was_stored([Values] bool storedBefore)
     {
         IColumnsDb<ReceiptsColumns> columns = Substitute.For<IColumnsDb<ReceiptsColumns>>();
         columns.GetColumnDb(Arg.Any<ReceiptsColumns>()).Returns(call => _receiptsDb.GetColumnDb(call.Arg<ReceiptsColumns>()));
@@ -2446,17 +2446,24 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool histori
             _specProvider, _receiptsRecovery, _blockTree, _blockStore, _receiptConfig, _decoder, logManager: _logManager)
         { MigratedBlockNumber = 0 };
         (Block block, TxReceipt[] receipts) = PrepareBlock();
+        if (storedBefore)
+        {
+            storage.Insert(block, receipts);
+            storage.ClearCache();
+        }
 
         IReceiptsInsertBatch failed = storage.StartInsertBatch();
         failed.Insert(block, receipts);
         Assert.That(failed.Dispose, Throws.TypeOf<IOException>());
         bool storedAfterFailure = storage.HasBlock(block.Number, block.Hash!);
+        TxReceipt[] readAfterFailure = storage.Get(block);
 
         using (IReceiptsInsertBatch retry = storage.StartInsertBatch()) retry.Insert(block, receipts);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(storedAfterFailure, Is.False);
+            Assert.That(storedAfterFailure, Is.EqualTo(storedBefore));
+            Assert.That(readAfterFailure, storedBefore ? Has.Length.EqualTo(receipts.Length) : Is.Empty);
             Assert.That(storage.HasBlock(block.Number, block.Hash!), Is.True);
             Assert.That(storage.FindBlockHash(receipts[0].TxHash!), Is.EqualTo(block.Hash));
         }

@@ -5,7 +5,6 @@ using System;
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
-using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -47,7 +46,7 @@ public class TieredBlockDataStoreTests
     {
         _syncPivotStore.SyncPivot.Returns((Pivot, TestItem.KeccakA));
         _historyCutoff.CutoffBlockNumber.Returns((ulong?)null);
-        _files = new FailingFlushStore(new HistoricalBlobStore(_directory.Path, HistoricalBlobCodec.None));
+        _files = new FailingFlushStore(new HistoricalBlobStore(_directory.Path, HistoricalBlobCodec.None, HistoricalBlobStore.MaxOpenFiles));
         _store = new TieredBlockDataStore(_database, bareHashFallback: true, _files, HistoricalValueCopier.Instance, _syncPivotStore, _chainLevels, _historyCutoff, LimboLogs.Instance);
     }
 
@@ -261,6 +260,22 @@ public class TieredBlockDataStoreTests
     }
 
     [Test]
+    public void Moves_nothing_when_the_database_log_fails_to_sync()
+    {
+        StoreCanonicalChain(Pivot);
+        bool filesFlushed = false;
+        _files.OnFlush = () => filesFlushed = true;
+        _database.FailWalSync = true;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(() => _store.MoveToPivot(CancellationToken.None), Throws.TypeOf<IOException>());
+            Assert.That(filesFlushed, Is.False);
+            Assert.That(_database.Count, Is.EqualTo(Pivot));
+        }
+    }
+
+    [Test]
     public void Does_not_bring_back_an_entry_pruned_meanwhile()
     {
         const ulong pruned = 3;
@@ -395,9 +410,16 @@ public class TieredBlockDataStoreTests
         public int? Decode(ReadOnlySpan<byte> buffer) => buffer.IsEmpty ? null : buffer[0];
     }
 
-    private sealed class RecordingDb : TestMemDb, IRangeRemovableKeyValueStore
+    private sealed class RecordingDb : TestMemDb, IRangeRemovableKeyValueStore, IDbMeta
     {
         public List<(ulong From, ulong To)> Reclaimed { get; } = [];
+        public bool FailWalSync { get; set; }
+
+        void IDbMeta.SyncWal()
+        {
+            if (FailWalSync) throw new IOException("Test failure");
+            Flush(onlyWal: true);
+        }
 
         void IRangeRemovableKeyValueStore.ReclaimRange(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive) =>
             Reclaimed.Add((BinaryPrimitives.ReadUInt64BigEndian(firstKeyInclusive), BinaryPrimitives.ReadUInt64BigEndian(lastKeyExclusive)));
@@ -418,7 +440,6 @@ public class TieredBlockDataStoreTests
         public Action? OnFlush { get; set; }
 
         public IHistoricalBlobWriter BeginWrite(ulong blockNumber) => store.BeginWrite(blockNumber);
-        public bool TryBeginWrite(ulong blockNumber, in ValueHash256 blockHash, [NotNullWhen(true)] out IHistoricalBlobWriter? writer) => store.TryBeginWrite(blockNumber, blockHash, out writer);
         public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags) => store.TryWrite(blockNumber, blockHash, value, writeFlags);
         public MemoryManager<byte>? Get(ulong blockNumber, in ValueHash256 blockHash) => store.Get(blockNumber, blockHash);
         public bool Contains(ulong blockNumber, in ValueHash256 blockHash) => store.Contains(blockNumber, blockHash);

@@ -2,49 +2,31 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.IO;
-using K4os.Compression.LZ4.Streams;
 using Nethermind.Core.Crypto;
 
 namespace Nethermind.Blockchain.Historical;
 
 /// <inheritdoc/>
-internal sealed class HistoricalBlobWriter : IHistoricalBlobWriter
+/// <remarks>The caller holds the lock of the file, which <see cref="Dispose"/> releases.</remarks>
+internal sealed class HistoricalBlobWriter(HistoricalEraFile file, int slot, HistoricalBlobCodec codec) : IHistoricalBlobWriter
 {
-    private readonly HistoricalEraFile _file;
-    private readonly int _slot;
-    private readonly HistoricalBlobCodec _codec;
-    private readonly long _offset;
-    private readonly FileStream _output;
-    private readonly Stream? _compressor;
-    private uint _payloadLength;
+    private readonly PooledBufferWriter _payload = new();
     private bool _finished;
     private bool _disposed;
-
-    /// <remarks>The caller holds the lock of <paramref name="file"/>, which <see cref="Dispose"/> releases.</remarks>
-    public HistoricalBlobWriter(HistoricalEraFile file, int slot, HistoricalBlobCodec codec)
-    {
-        _file = file;
-        _slot = slot;
-        _codec = codec;
-        _output = file.StartBlob(out _offset);
-        if (codec == HistoricalBlobCodec.Lz4) _compressor = LZ4Stream.Encode(_output, leaveOpen: true);
-    }
 
     public void Write(ReadOnlySpan<byte> payload)
     {
         ObjectDisposedException.ThrowIf(_disposed || _finished, this);
-        _payloadLength = checked(_payloadLength + (uint)payload.Length);
-        if (_compressor is null) _output.Write(payload);
-        else _compressor.Write(payload);
+        _payload.Write(payload);
     }
 
     public void Commit(in ValueHash256 blockHash)
     {
         ObjectDisposedException.ThrowIf(_disposed || _finished, this);
         _finished = true;
-        _compressor?.Dispose();
-        _file.CommitBlob(_slot, _offset, _output.Position, _codec, _payloadLength, blockHash);
+        using PooledBufferWriter compressed = new();
+        ReadOnlySpan<byte> payload = _payload.WrittenSpan;
+        file.AppendBlob(slot, codec, HistoricalEraFile.Encode(codec, payload, compressed), (uint)payload.Length, blockHash);
     }
 
     public void Dispose()
@@ -54,11 +36,11 @@ internal sealed class HistoricalBlobWriter : IHistoricalBlobWriter
 
         try
         {
-            if (!_finished) _compressor?.Dispose();
+            _payload.Dispose();
         }
         finally
         {
-            _file.Lock.Exit();
+            file.Lock.Exit();
         }
     }
 }

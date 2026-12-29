@@ -10,6 +10,7 @@ using System.Runtime.Versioning;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain.Historical;
+using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.IO;
@@ -68,9 +69,9 @@ public class HistoricalBlobStoreTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(TryWrite(store, LastBlock, TestItem.KeccakA, [1]), Is.True);
-            Assert.That(TryWrite(store, 5, TestItem.KeccakB, [2]), Is.False);
-            Assert.That(TryWrite(store, 5, TestItem.KeccakA, [3]), Is.True);
+            Assert.That(store.TryWrite(LastBlock, TestItem.KeccakA, [1], WriteFlags.None), Is.True);
+            Assert.That(store.TryWrite(5, TestItem.KeccakB, [2], WriteFlags.None), Is.False);
+            Assert.That(store.TryWrite(5, TestItem.KeccakA, [3], WriteFlags.None), Is.True);
             Assert.That(Read(store, 5, TestItem.KeccakA), Is.EqualTo(new byte[] { 3 }));
         }
 
@@ -248,16 +249,18 @@ public class HistoricalBlobStoreTests
     }
 
     [Test]
-    public void Reads_are_consistent_while_blobs_are_written_flushed_and_deleted([Values] HistoricalBlobCodec codec)
+    public void Reads_are_consistent_while_blobs_are_written_flushed_and_deleted([Values] HistoricalBlobCodec codec, [Values(1, HistoricalBlobStore.MaxOpenFiles)] int maxOpenFiles)
     {
         const int blockCount = 64;
-        using HistoricalBlobStore store = CreateStore(codec);
+        // Over four eras, so that a limit of one file closes the handles that readers use.
+        const ulong blockSpacing = EraSize / 16;
+        using HistoricalBlobStore store = new(_directory.Path, codec, maxOpenFiles);
         using CancellationTokenSource finished = new();
         Task[] readers = Enumerable.Range(0, 4).Select(reader => Task.Run(() =>
         {
             while (!finished.IsCancellationRequested)
             {
-                for (ulong blockNumber = 0; blockNumber < blockCount; blockNumber++)
+                for (ulong blockNumber = 0; blockNumber < blockCount * blockSpacing; blockNumber += blockSpacing)
                 {
                     byte[]? payload = Read(store, blockNumber, HashOf(blockNumber));
                     if (payload is not null && !payload.AsSpan().SequenceEqual(PayloadOf(blockNumber))) throw new InvalidDataException($"block {blockNumber}");
@@ -267,16 +270,67 @@ public class HistoricalBlobStoreTests
 
         for (int round = 0; round < 20; round++)
         {
-            for (ulong blockNumber = 0; blockNumber < blockCount; blockNumber++) Write(store, blockNumber, HashOf(blockNumber), PayloadOf(blockNumber));
+            for (ulong blockNumber = 0; blockNumber < blockCount * blockSpacing; blockNumber += blockSpacing) Write(store, blockNumber, HashOf(blockNumber), PayloadOf(blockNumber));
             store.Flush();
-            store.DeleteRange(0, blockCount);
+            store.DeleteRange(0, blockCount * blockSpacing);
         }
 
         finished.Cancel();
         Assert.That(() => Task.WaitAll(readers), Throws.Nothing);
     }
 
-    private HistoricalBlobStore CreateStore(HistoricalBlobCodec codec = HistoricalBlobCodec.None) => new(_directory.Path, codec);
+    [Test]
+    [Platform(Include = "Linux")]
+    [SupportedOSPlatform("linux")]
+    public void Keeps_at_most_the_limit_of_idle_files_open_and_reopens_a_closed_one_for_reads_writes_and_flushes([Values] HistoricalBlobCodec codec)
+    {
+        const int maxOpenFiles = 2;
+        const ulong eraCount = 6;
+        using (HistoricalBlobStore store = new(_directory.Path, codec, maxOpenFiles))
+        {
+            for (ulong era = 0; era < eraCount; era++) Write(store, era * EraSize, HashOf(era * EraSize), PayloadOf(era * EraSize));
+            Assert.That(OpenEraFiles(), Is.LessThanOrEqualTo(maxOpenFiles));
+
+            // The blobs of the files closed before this flush are synced through a handle opened for it.
+            store.Flush();
+            for (ulong era = 0; era < eraCount; era++) Write(store, era * EraSize + 1, HashOf(era * EraSize + 1), PayloadOf(era * EraSize + 1));
+            store.Flush();
+            using (Assert.EnterMultipleScope())
+            {
+                for (ulong era = 0; era < eraCount; era++) Assert.That(Read(store, era * EraSize + 1, HashOf(era * EraSize + 1)), Is.EqualTo(PayloadOf(era * EraSize + 1)));
+                Assert.That(OpenEraFiles(), Is.LessThanOrEqualTo(maxOpenFiles));
+            }
+        }
+
+        using HistoricalBlobStore reopened = new(_directory.Path, codec, maxOpenFiles);
+        using (Assert.EnterMultipleScope())
+        {
+            for (ulong blockNumber = 0; blockNumber < eraCount * EraSize; blockNumber += EraSize)
+            {
+                Assert.That(Read(reopened, blockNumber, HashOf(blockNumber)), Is.EqualTo(PayloadOf(blockNumber)));
+                Assert.That(Read(reopened, blockNumber + 1, HashOf(blockNumber + 1)), Is.EqualTo(PayloadOf(blockNumber + 1)));
+            }
+        }
+    }
+
+    private HistoricalBlobStore CreateStore(HistoricalBlobCodec codec = HistoricalBlobCodec.None) => new(_directory.Path, codec, HistoricalBlobStore.MaxOpenFiles);
+
+    [SupportedOSPlatform("linux")]
+    private int OpenEraFiles() => new DirectoryInfo("/proc/self/fd").EnumerateFileSystemInfos()
+        .Count(descriptor => LinkTargetOf(descriptor)?.StartsWith(_directory.Path, StringComparison.Ordinal) == true);
+
+    // A descriptor can close between the listing and the read of its target.
+    private static string? LinkTargetOf(FileSystemInfo descriptor)
+    {
+        try
+        {
+            return descriptor.LinkTarget;
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+    }
 
     private static ValueHash256 HashOf(ulong blockNumber)
     {
@@ -292,13 +346,6 @@ public class HistoricalBlobStoreTests
     {
         using IHistoricalBlobWriter writer = store.BeginWrite(blockNumber);
         WriteInParts(writer, blockHash, payload);
-    }
-
-    private static bool TryWrite(HistoricalBlobStore store, ulong blockNumber, in ValueHash256 blockHash, byte[] payload)
-    {
-        if (!store.TryBeginWrite(blockNumber, blockHash, out IHistoricalBlobWriter? writer)) return false;
-        using (writer) WriteInParts(writer, blockHash, payload);
-        return true;
     }
 
     private static void WriteInParts(IHistoricalBlobWriter writer, in ValueHash256 blockHash, byte[] payload)

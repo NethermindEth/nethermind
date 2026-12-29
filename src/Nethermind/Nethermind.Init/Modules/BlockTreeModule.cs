@@ -152,7 +152,7 @@ public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIn
     {
         if (!historyConfig.FlatFiles) return NullHistoricalBlobStore.Instance;
 
-        HistoricalBlobStore store = new(Path.Combine(HistoryDirectory, directoryName), historyConfig.FlatFilesCompression);
+        HistoricalBlobStore store = new(Path.Combine(HistoryDirectory, directoryName), historyConfig.FlatFilesCompression, HistoricalBlobStore.MaxOpenFiles);
         // Its database writes stay in memory, so the files must not change either.
         if (initConfig.DiagnosticMode == DiagnosticMode.ReadOnlyDb) return new ReadOnlyHistoricalBlobStore(store);
 

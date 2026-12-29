@@ -60,7 +60,7 @@ public sealed class TieredBlockDataStore(
     private readonly ILogger _logger = logManager.GetClassLogger<TieredBlockDataStore>();
     private readonly Channel<bool> _wakeUps = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
     private readonly CancellationTokenSource _stop = new();
-    private readonly ReaderWriterLockSlim _flushLock = new();
+    private readonly ReaderWriterLockSlim _flushLock = new(LockRecursionPolicy.SupportsRecursion);
     private Task _moving = Task.CompletedTask;
     private int _disposed;
 
@@ -292,6 +292,11 @@ public sealed class TieredBlockDataStore(
         db.PutSpan(key, value, writeFlags);
     }
 
+    public bool ContainsInHistorical(ulong blockNumber, in ValueHash256 blockHash) => historical.Contains(blockNumber, blockHash);
+
+    /// <summary>Deletes the value from the historical store only, leaving the database as it is.</summary>
+    public void DeleteFromHistorical(ulong blockNumber, in ValueHash256 blockHash) => historical.Delete(blockNumber, blockHash);
+
     /// <inheritdoc/>
     /// <remarks>From the database first, so a value that is being moved to the historical store is not left behind.</remarks>
     [SkipLocalsInit]
@@ -364,6 +369,21 @@ public sealed class TieredBlockDataStore(
         }
     }
 
+    /// <summary>As <see cref="FlushWal"/>, but a failed sync of the write-ahead log throws before the historical store is flushed.</summary>
+    private void SyncWalAndFlushHistorical()
+    {
+        _flushLock.EnterWriteLock();
+        try
+        {
+            db.SyncWal();
+            historical.Flush();
+        }
+        finally
+        {
+            _flushLock.ExitWriteLock();
+        }
+    }
+
     /// <summary>A store over <paramref name="database"/> that reads the historical store of this one and never writes to it.</summary>
     public TieredBlockDataStore WithReadOnlyHistoryOver(IDb database) =>
         new(database, bareHashFallback, new ReadOnlyHistoricalBlobStore(historical), converter, syncPivotStore, chainLevels, historyCutoff, logManager);
@@ -423,7 +443,7 @@ public sealed class TieredBlockDataStore(
             next = MoveChunk(next, end, heights, cancellationToken);
             if (heights.Count == 0) continue;
 
-            FlushWal();
+            SyncWalAndFlushHistorical();
             int rangeStart = 0;
             for (int i = 1; i <= heights.Count; i++)
             {

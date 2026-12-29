@@ -3,7 +3,6 @@
 
 using System;
 using System.Buffers;
-using System.Diagnostics.CodeAnalysis;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 
@@ -13,12 +12,6 @@ namespace Nethermind.Blockchain.Historical;
 public sealed class ReadOnlyHistoricalBlobStore(IHistoricalBlobStore baseStore) : IHistoricalBlobStore
 {
     public IHistoricalBlobWriter BeginWrite(ulong blockNumber) => throw new NotSupportedException();
-
-    public bool TryBeginWrite(ulong blockNumber, in ValueHash256 blockHash, [NotNullWhen(true)] out IHistoricalBlobWriter? writer)
-    {
-        writer = null;
-        return false;
-    }
 
     public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags) => false;
 

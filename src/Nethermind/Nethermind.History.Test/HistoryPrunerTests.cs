@@ -8,7 +8,6 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
-using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Blocks;
@@ -2978,7 +2977,7 @@ public class HistoryPrunerTests
                 foreach (string name in new[] { DbNames.Blocks, DbNames.Receipts, DbNames.BlockAccessLists })
                 {
                     containerBuilder.AddKeyedSingleton<IHistoricalBlobStore>(name, _ =>
-                        new HistoricalBlobStore(Path.Combine(flatFilesDirectory, name), HistoricalBlobCodec.None));
+                        new HistoricalBlobStore(Path.Combine(flatFilesDirectory, name), HistoricalBlobCodec.None, HistoricalBlobStore.MaxOpenFiles));
                     containerBuilder.AddKeyedSingleton(name, noCutoff);
                 }
 

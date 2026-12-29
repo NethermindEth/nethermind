@@ -4,7 +4,6 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
-using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading.Tasks;
 using Nethermind.Blockchain.BlockAccessLists;
@@ -13,7 +12,6 @@ using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
-using Nethermind.Core.Buffers;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -25,7 +23,6 @@ using Nethermind.Db;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
-using Nethermind.Specs.Test;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -48,7 +45,7 @@ public class HistoricalStoreRoutingTests
     public void SetUp()
     {
         _syncPivotStore.SyncPivot.Returns((Pivot, TestItem.KeccakA));
-        _historical = new HistoricalBlobStore(_directory.Path, HistoricalBlobCodec.None);
+        _historical = new HistoricalBlobStore(_directory.Path, HistoricalBlobCodec.None, HistoricalBlobStore.MaxOpenFiles);
     }
 
     [TearDown]
@@ -379,7 +376,6 @@ public class HistoricalStoreRoutingTests
         public void Restart() => _lookedUp.Clear();
 
         public IHistoricalBlobWriter BeginWrite(ulong blockNumber) => inner.BeginWrite(blockNumber);
-        public bool TryBeginWrite(ulong blockNumber, in ValueHash256 blockHash, [NotNullWhen(true)] out IHistoricalBlobWriter? writer) => inner.TryBeginWrite(blockNumber, blockHash, out writer);
         public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags) => inner.TryWrite(blockNumber, blockHash, value, writeFlags);
         public MemoryManager<byte>? Get(ulong blockNumber, in ValueHash256 blockHash) => _lookedUp.Add(blockNumber) ? null : inner.Get(blockNumber, blockHash);
         public bool Contains(ulong blockNumber, in ValueHash256 blockHash) => !_lookedUp.Add(blockNumber) && inner.Contains(blockNumber, blockHash);

@@ -1247,12 +1247,21 @@ namespace Nethermind.Blockchain.Receipts
 
         private void InsertCore(Block block, TxReceipt[]? txReceipts, IReleaseSpec spec, bool ensureCanonical, WriteFlags writeFlags, ulong? lastBlockNumber, bool storeBody = true, bool toDatabase = false)
         {
-            txReceipts = WriteBody(block, txReceipts, spec, storeBody ? _receiptsDb : null, writeFlags, toDatabase);
-            CacheInserted(block, txReceipts);
-
-            if (ensureCanonical)
+            // Until the index is written, so a flush cannot make the receipts durable without it.
+            _receipts.PreventFlush();
+            try
             {
-                EnsureCanonical(block, lastBlockNumber);
+                txReceipts = WriteBody(block, txReceipts, spec, storeBody ? _receiptsDb : null, writeFlags, toDatabase);
+                CacheInserted(block, txReceipts);
+
+                if (ensureCanonical)
+                {
+                    EnsureCanonical(block, lastBlockNumber);
+                }
+            }
+            finally
+            {
+                _receipts.AllowFlush();
             }
 
             ReceiptsInserted?.Invoke(this, new(block.Header, txReceipts));
@@ -1354,6 +1363,8 @@ namespace Nethermind.Blockchain.Receipts
             private readonly IWriteBatch _bodies;
             private readonly IWriteBatch _transactions;
             private readonly ArrayPoolList<(BlockHeader Header, TxReceipt[]? Receipts, bool Cache)> _inserted = [with(16)];
+            // Receipts this batch put in the historical store, which did not hold them before: the ones a failed commit takes back.
+            private readonly ArrayPoolList<BlockHeader> _addedToHistorical = [with(16)];
             private readonly ArrayPoolList<ValueHash256>? _txLocationsToDelete;
             private ulong _lowestBlockNumber = ulong.MaxValue;
             private ulong? _lastBlockNumber;
@@ -1374,7 +1385,9 @@ namespace Nethermind.Blockchain.Receipts
             public void Insert(Block block, TxReceipt[]? receipts)
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
+                bool wasInHistorical = IsInHistorical(block.Header);
                 TxReceipt[] written = _storage.WriteBody(block, receipts, _storage._specProvider.GetSpec(block.Header), _bodies, WriteFlags.None, toDatabase: false);
+                TrackAddedToHistorical(block.Header, wasInHistorical);
                 _storage.EnsureCanonical(block, LastBlockNumber, _transactions, _txLocationsToDelete);
                 _inserted.Add((block.Header, written, HasAllSenders(block)));
                 _lowestBlockNumber = Math.Min(_lowestBlockNumber, block.Number);
@@ -1390,7 +1403,9 @@ namespace Nethermind.Blockchain.Receipts
                 bool needTxHashes = transactions.Length > 0 && (_storage._storageDecoder.StoresTxHashes || indexTxs);
 
                 using ArrayPoolSpan<ValueHash256> txHashes = needTxHashes ? GetOrComputeTransactionHashes(transactions) : default;
+                bool wasInHistorical = IsInHistorical(block.Header);
                 TxReceipt[]? receipts = _storage.WriteNetworkReceipts(block, blockReceipts, withBloom, transactions.Length, txHashes, _bodies);
+                TrackAddedToHistorical(block.Header, wasInHistorical);
                 if (indexTxs)
                 {
                     _storage.EnsureCanonical(block.Number, block.Hash!, txHashes, LastBlockNumber, _transactions, _txLocationsToDelete);
@@ -1445,7 +1460,9 @@ namespace Nethermind.Blockchain.Receipts
                 try
                 {
                     BlockHeader header = prepared.Header;
+                    bool wasInHistorical = IsInHistorical(header);
                     _storage.StoreReceipts(_bodies, header.Number, header.Hash!, encodedRlp, WriteFlags.None);
+                    TrackAddedToHistorical(header, wasInHistorical);
                     _storage.EnsureCanonical(header.Number, header.Hash!, txHashes, LastBlockNumber, _transactions, _txLocationsToDelete);
 
                     if (prepared.IsNetworkEncoded)
@@ -1467,6 +1484,13 @@ namespace Nethermind.Blockchain.Receipts
                 }
             }
 
+            private bool IsInHistorical(BlockHeader header) => _storage._receipts.ContainsInHistorical(header.Number, header.Hash!);
+
+            private void TrackAddedToHistorical(BlockHeader header, bool wasInHistorical)
+            {
+                if (!wasInHistorical && IsInHistorical(header)) _addedToHistorical.Add(header);
+            }
+
             public void Dispose()
             {
                 if (_disposed) return;
@@ -1485,8 +1509,8 @@ namespace Nethermind.Blockchain.Receipts
                             }
                             catch
                             {
-                                // Receipts already in the historical store would make a retry skip blocks whose index is missing.
-                                foreach ((BlockHeader header, _, _) in _inserted) _storage._receipts.Delete(header.Number, header.Hash!);
+                                // Receipts left in the historical store would make a retry skip blocks whose index is missing.
+                                foreach (BlockHeader header in _addedToHistorical) _storage._receipts.DeleteFromHistorical(header.Number, header.Hash!);
                                 throw;
                             }
                         }
@@ -1509,6 +1533,7 @@ namespace Nethermind.Blockchain.Receipts
                 finally
                 {
                     _inserted.Dispose();
+                    _addedToHistorical.Dispose();
                     _txLocationsToDelete?.Dispose();
                 }
             }
@@ -1532,15 +1557,24 @@ namespace Nethermind.Blockchain.Receipts
             bool needTxHashes = transactions.Length > 0 && (_storageDecoder.StoresTxHashes || indexTxs);
 
             using ArrayPoolSpan<ValueHash256> txHashes = needTxHashes ? GetOrComputeTransactionHashes(transactions) : default;
-            TxReceipt[]? insertedReceipts = WriteNetworkReceipts(block, blockReceipts, withBloom, transactions.Length, txHashes, _receiptsDb);
-            _receiptsCache.Delete(block.Hash);
-            if (indexTxs)
+            TxReceipt[]? insertedReceipts;
+            _receipts.PreventFlush();
+            try
             {
-                lock (_writeLock)
+                insertedReceipts = WriteNetworkReceipts(block, blockReceipts, withBloom, transactions.Length, txHashes, _receiptsDb);
+                _receiptsCache.Delete(block.Hash);
+                if (indexTxs)
                 {
-                    using IWriteBatch writeBatch = _transactionDb.StartWriteBatch();
-                    EnsureCanonical(block.Number, block.Hash!, txHashes, lastBlockNumber, writeBatch);
+                    lock (_writeLock)
+                    {
+                        using IWriteBatch writeBatch = _transactionDb.StartWriteBatch();
+                        EnsureCanonical(block.Number, block.Hash!, txHashes, lastBlockNumber, writeBatch);
+                    }
                 }
+            }
+            finally
+            {
+                _receipts.AllowFlush();
             }
 
             LowerMigratedBlockNumber(block.Number);
