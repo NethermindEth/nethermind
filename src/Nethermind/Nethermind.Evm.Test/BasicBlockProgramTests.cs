@@ -211,6 +211,13 @@ internal class BasicBlockProgramTests
         }
     }
 
+    [TestCase("60fe80", Op.PushDup)]
+    [TestCase("60fe8051", Op.PushDup)]
+    [TestCase("60fe8082", Op.Ordinary)] // DUP1 DUP3
+    [TestCase("60fe8001", Op.Ordinary)] // DUP1 ADD
+    public void Push_dup1_preserves_existing_fusions(string hex, Op expected) =>
+        Assert.That(Decode(new CodeInfo(Convert.FromHexString(hex))), Is.EqualTo(expected));
+
     [TestCase(Op.Jump, Op.Ordinary)]
     [TestCase(Op.Call, Op.Ordinary)]
     [TestCase(Op.AddJump, Op.PushAdd)]
