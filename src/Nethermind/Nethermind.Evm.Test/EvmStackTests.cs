@@ -435,6 +435,30 @@ public class EvmStackTests
     }
 
     [Test]
+    public void Equality_and_iszero_replace_all_limbs([Values] bool equal)
+    {
+        byte[] bytes = new byte[2 * EvmStack.WordSize + 1];
+        EvmStack stack = new(0, ref bytes[1], ReadOnlySpan<byte>.Empty, null);
+        UInt256 left = UInt256.MaxValue;
+        UInt256 right = equal ? left : new UInt256(ulong.MaxValue, ulong.MaxValue, ulong.MaxValue, (ulong)long.MaxValue);
+        stack.PushUInt256<OffFlag>(in left);
+        stack.PushUInt256<OffFlag>(in right);
+
+        EvmExceptionType eq = EvmInstructions.BitwiseCore<EvmInstructions.OpBitwiseEq, OffFlag, OnFlag>(ref stack);
+        UInt256 result = Unsafe.ReadUnaligned<UInt256>(ref bytes[1]);
+        EvmExceptionType isZero = EvmInstructions.Math1ParamCore<EvmInstructions.OpIsZero, OffFlag, OnFlag>(ref stack);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(eq, Is.EqualTo(EvmExceptionType.None));
+            Assert.That(isZero, Is.EqualTo(EvmExceptionType.None));
+            Assert.That(stack.Head, Is.EqualTo((nint)1));
+            Assert.That(result, Is.EqualTo(equal ? UInt256.One : UInt256.Zero));
+            Assert.That(Unsafe.ReadUnaligned<UInt256>(ref bytes[1]), Is.EqualTo(equal ? UInt256.Zero : UInt256.One));
+        }
+    }
+
+    [Test]
     public void Arithmetic_preserves_unaligned_native_slots(
         [Values(Instruction.ADD, Instruction.SUB)] Instruction instruction,
         [Values(0, 1, 7)] int offset,
