@@ -57,6 +57,7 @@ public sealed class FlatStateActivationPolicy
 
         ILogger logger = logManager.GetClassLogger<FlatStateActivationPolicy>();
         ValidateLegacyConfiguration(flatDbConfig, initConfig);
+        ValidateReadOnlyDbConfiguration(initConfig, syncConfig);
         PrepareFlatState(flatDbConfig, syncConfig, initConfig, flatDb.Value, dbFactory, fileSystem, logger);
         AdviseLayoutForMemory(flatDbConfig, hardwareInfo, logger);
     }
@@ -73,6 +74,22 @@ public sealed class FlatStateActivationPolicy
         {
             throw new InvalidConfigurationException(
                 $"Init.StateDbKeyScheme is unsupported: '{configuredKeyScheme}'. {LegacySchemaMessage}", -1);
+        }
+    }
+
+    private static void ValidateReadOnlyDbConfiguration(IInitConfig initConfig, ISyncConfig syncConfig)
+    {
+        if (syncConfig.SynchronizationEnabled
+            && syncConfig.FastSync
+            && !syncConfig.SnapSync
+            && syncConfig.VerifyTrieOnStateSyncFinished
+            && initConfig.DiagnosticMode == DiagnosticMode.ReadOnlyDb)
+        {
+            throw new InvalidConfigurationException(
+                "Init.DiagnosticMode=ReadOnlyDb cannot be combined with active FastSync, SnapSync=false, and " +
+                "VerifyTrieOnStateSyncFinished=true in FlatDB: state writes are kept in an overlay, but verification " +
+                "snapshots read the base DB. Use a writable database for verified state sync, or disable synchronization while using ReadOnlyDb.",
+                ExitCodes.ForbiddenOptionValue);
         }
     }
 

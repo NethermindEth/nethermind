@@ -512,7 +512,7 @@ public class NodeRecordProviderTests
     // The entry lists the served snap versions; an empty list means snap/1 only.
     [TestCase(true, true, false, "84736e6170c0")]
     [TestCase(true, true, true, "84736e6170c20102")]
-    [TestCase(null, true, true, null)]
+    [TestCase(null, true, true, "84736e6170c20102")]
     [TestCase(false, true, true, null)]
     [TestCase(true, false, true, null)]
     public async Task GetCurrentAsync_PublishesServedSnapVersions(bool? snapServingEnabled, bool canServe, bool snap2Enabled, string? expectedSnapEntryHex)

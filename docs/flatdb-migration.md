@@ -4,14 +4,20 @@ This prototype always uses FlatDB for world state. Hash and HalfPath state schem
 the legacy state database; the compatibility release must still support completing their migration to FlatDB. Init.StateDbKeyScheme
 may be empty or Current (case insensitive); any other value is rejected.
 
-Before using this prototype, continue to use a compatible binary for historical migration, then start this version on
-the resulting FlatDB. On a compatibility build that supports it, run `nethermind import-flat-db`; builds that expose
+Before using this prototype, continue to use a compatible binary for state migration, then start this version on
+the resulting FlatDB. On a compatibility build that supports it, run `nethermind import-flat-db`; it is a head-state-only
+import and does not migrate archive history or recreate its capture watermark. Builds that expose
 `FlatDb.MigrateFromPruningTrieState` can start the same import with `--FlatDb.MigrateFromPruningTrieState=true`. Older
 compatibility builds may expose `FlatDb.ImportFromPruningTrieState` instead, so use that key only when the chosen binary
 supports it.
 This prototype does not migrate historical state automatically and makes no promise to preserve arbitrary files from the
-old state database. If an in-place migration is not possible, use a fresh database directory and resync with FlatDB. Keep
-the old database until the new node has been checked.
+old state database. For an archive, preserve the history-bearing FlatDB together with its matching history database and
+configuration, or resync a fresh database with history enabled before retiring the old data. Do not expect toggling
+`FlatDb.HistoryEnabled` on a head-only import to backfill or continue the missing history: `HistoryWriter` disables
+capture when it detects a persisted nonzero head above the available history. For an unbounded archive resync, history
+starts at the snap-sync pivot or at genesis, according to the chosen sync mode, not at earlier blocks from the legacy
+database. Bounded and since-block retention follow their configured policies. If an in-place migration is not possible,
+use a fresh database directory and resync with FlatDB. Keep the old database until the new node has been checked.
 
 FlatDb.Enabled=false is retained as a configuration tombstone and causes startup to fail with a migration message.
 The `import-flat-db` command is removed here, as are `FlatDb.MigrateFromPruningTrieState` and
@@ -75,7 +81,11 @@ These keys were removed as well:
 
 The admin_prune JSON-RPC method was removed. Calls now return JSON-RPC method not found, and FlatDB has no full-pruning
 replacement. Configure the FlatDB history features explicitly when historical reads are required. For an old archive
-configuration, map Pruning.Mode=None to FlatDb.HistoryEnabled=true.
+configuration, map `Pruning.Mode=None` to `FlatDb.HistoryEnabled=true`. The old flat archive default applied only when
+FlatDB was enabled and `Pruning.Mode=None`; for an unbounded (v2) snap-synced archive that relied on that default, also set
+`FlatDb.ArchiveProofBuildEnabled=true` and `FlatDb.ArchiveProofServeEnabled=true` to preserve historical
+`eth_getProof`. Only unset proof settings receive these defaults; preserve every explicitly configured value, including
+`false`. The defaults were specific to unbounded snap-sync, not a general archive-history import.
 
 The legacy `state` and `storage` database mappings were removed from `debug_getFromDb` because those databases no longer
 exist. Callers must stop using those database names; an unknown database name currently returns a JSON-RPC error.

@@ -309,7 +309,7 @@ jobs:
              | . as $matrix
              | $m[] as $one
              | $matrix[] | select(.runner_label == $one[2])
-             | "\($one[1])\tSync \(.network) (\(.mode))"
+             | "\($one[1])\tSync \(.network) (Flat)"
                + (if $one[0] == "spot-exhausted" then " / sync" else "" end)' <<<"$MATRIX") || reclaims=""
 
           listed=0

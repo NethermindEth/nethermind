@@ -361,6 +361,51 @@ public class FlatStateActivationPolicyTests
         Assert.DoesNotThrow(() => CreatePolicy(initConfig: initConfig, syncConfig: syncConfig));
     }
 
+    [TestCase(false, TestName = "fresh FlatDB")]
+    [TestCase(true, TestName = "existing repaired FlatDB")]
+    public void Read_only_overlay_rejects_verified_legacy_tree_sync_before_writing_flat_state(bool repaired)
+    {
+        IInitConfig initConfig = Substitute.For<IInitConfig>();
+        initConfig.StateDbKeyScheme.Returns("Current");
+        initConfig.DiagnosticMode.Returns(DiagnosticMode.ReadOnlyDb);
+        ISyncConfig syncConfig = Substitute.For<ISyncConfig>();
+        syncConfig.SynchronizationEnabled.Returns(true);
+        syncConfig.FastSync.Returns(true);
+        syncConfig.SnapSync.Returns(false);
+        syncConfig.VerifyTrieOnStateSyncFinished.Returns(true);
+        SpyFlatColumnsDb flatDb = CreateFlatDb(repaired: repaired, flatState: repaired ? new StateId(1, Keccak.Zero) : null);
+
+        InvalidConfigurationException exception = Assert.Throws<InvalidConfigurationException>(() =>
+            CreatePolicy(initConfig: initConfig, syncConfig: syncConfig, flatDb: flatDb))!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(exception.Message, Does.Contain("Init.DiagnosticMode=ReadOnlyDb"));
+            Assert.That(exception.Message, Does.Contain("VerifyTrieOnStateSyncFinished=true"));
+            Assert.That(flatDb.Events, Is.Empty);
+        }
+    }
+
+    [TestCase(false, true, true)]
+    [TestCase(true, false, true)]
+    [TestCase(true, true, false)]
+    public void Read_only_overlay_allows_inactive_verified_legacy_tree_sync_configurations(
+        bool synchronizationEnabled,
+        bool fastSync,
+        bool verifyTrieOnStateSyncFinished)
+    {
+        IInitConfig initConfig = Substitute.For<IInitConfig>();
+        initConfig.StateDbKeyScheme.Returns("Current");
+        initConfig.DiagnosticMode.Returns(DiagnosticMode.ReadOnlyDb);
+        ISyncConfig syncConfig = Substitute.For<ISyncConfig>();
+        syncConfig.SynchronizationEnabled.Returns(synchronizationEnabled);
+        syncConfig.FastSync.Returns(fastSync);
+        syncConfig.SnapSync.Returns(false);
+        syncConfig.VerifyTrieOnStateSyncFinished.Returns(verifyTrieOnStateSyncFinished);
+
+        Assert.DoesNotThrow(() => CreatePolicy(initConfig: initConfig, syncConfig: syncConfig));
+    }
+
     private static FlatStateActivationPolicy CreatePolicy(
         IFlatDbConfig? flatDbConfig = null,
         IInitConfig? initConfig = null,
