@@ -1890,12 +1890,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         return (Unsafe.Add(ref offset, 1) | Unsafe.Add(ref offset, 2) | Unsafe.Add(ref offset, 3) | (offset >> 32)) == 0;
     }
 
-    /// <summary>MLOAD; with <typeparamref name="TFast"/>, untraced dispatch first tries a word inside the active, initialized memory.</summary>
+    /// <summary>Untraced MLOAD first tries a word inside active, initialized memory.</summary>
     /// <remarks>
-    /// Every other case - short gas or stack, a word that grows memory or lies past the initialized memory, an offset
-    /// of 2^32 or more - runs the plain handler. Loads rarely grow memory, and charging an expansion here would keep
-    /// enough values live to take callee-saved registers on every load. The fast path charges
-    /// <see cref="GasPolicy.EthereumGasPolicy"/>'s constant directly, so no other policy gets it.
+    /// The host handles expansion separately to keep its gas calculation off the common path.
+    /// Only <see cref="GasPolicy.EthereumGasPolicy"/> supports charging the constant directly.
     /// </remarks>
     [SkipLocalsInit]
     private readonly struct MLoadOpcode<TTracingInst, TFast> : IOpcodeBody
