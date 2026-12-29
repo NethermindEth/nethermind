@@ -1428,11 +1428,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         internal static bool TryLoad(ref EvmStack stack)
         {
             ref byte slot = ref stack.PeekBytesByRefUnchecked();
-            ref ulong offsetSlot = ref Unsafe.As<byte, ulong>(ref slot);
-            ulong offset = offsetSlot;
-            ulong upper = Unsafe.Add(ref offsetSlot, 1) | Unsafe.Add(ref offsetSlot, 2) | Unsafe.Add(ref offsetSlot, 3);
+            ref readonly UInt256 address = ref Unsafe.As<byte, UInt256>(ref slot);
+            ulong offset = address.u0;
             nuint inputLength = (nuint)stack.InputDataLength;
-            if (upper != 0 || offset >= inputLength)
+            if (offset >= inputLength || (Vector256.IsHardwareAccelerated
+                ? (Unsafe.ReadUnaligned<Vector256<ulong>>(ref slot) & ~Vector256.CreateScalar(ulong.MaxValue)) != Vector256<ulong>.Zero
+                : !address.IsUint64))
             {
                 Unsafe.InitBlockUnaligned(ref slot, 0, EvmStack.WordSize);
                 return true;
