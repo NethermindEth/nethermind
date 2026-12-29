@@ -512,6 +512,9 @@ public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
     [TestCase("600760025a01015f5260205ff3", 8UL)] // Out of gas at the following ADD.
     [TestCase("600760025a01015f5260205ff3", 27UL)] // GAS after two pushes, then return GAS + 9.
     [TestCase("600160020188", 12UL)] // DUP9 underflows after the addition.
+    [TestCase("5f5b600181019150", 19UL)] // SWAP2 underflows after ADD.
+    [TestCase("5f5b602081019050", 16UL)] // The last POP cannot pay.
+    [TestCase("5f5b602081019050", 17UL)]
     [TestCase("60016002017f5b50", 12UL)] // Truncated PUSH32, with a marker in its data.
     [TestCase("615b50610102015f5260205ff3", 22UL)] // Two standalone PUSH2s, ADD and return.
     [TestCase("60026003015f525f516004015f5260205ff3", 38UL)] // Resume arithmetic after MSTORE and MLOAD.
