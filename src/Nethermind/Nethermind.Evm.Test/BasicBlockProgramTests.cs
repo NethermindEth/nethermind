@@ -19,7 +19,7 @@ internal class BasicBlockProgramTests
     private static readonly OpcodeBodySet _bodies = VirtualMachine<EthereumGasPolicy>.GetOpcodeBodySet(Osaka.Instance);
 
     private static Op Decode(CodeInfo code, int pc = 0) =>
-        BasicBlockProgram.Decode(code.CodeSpan[pc..], _bodies, code.JumpDestinationBitmap);
+        BasicBlockProgram.Decode(code.CodeSpan, pc, _bodies, code.JumpDestinationBitmap);
 
     // The destination is always PC 1. The first byte can turn it into PUSH1 data without moving any operand.
     private const string Arm = "80635b0000011461000157";
@@ -91,6 +91,7 @@ internal class BasicBlockProgramTests
         [Op.Push0MLoad] = "5f51",
         [Op.Push1MLoad] = "604051",
         [Op.Push2MLoad] = "61014051",
+        [Op.CheckedArrayLoad] = "81818151811061000d57fe5b6020026020010151",
         [Op.Push0MStore] = "5f52",
         [Op.Push1MStore] = "604052",
         [Op.Push2MStore] = "61014052",
@@ -140,7 +141,8 @@ internal class BasicBlockProgramTests
         {
             Assert.That(slots, Is.Unique);
             Assert.That(slots, Has.None.EqualTo((byte)0));
-            Assert.That(slots.Intersect(Enum.GetValues<Instruction>().Select(op => (byte)op)), Is.Empty);
+            Assert.That(slots.Select(slot => (Instruction)slot).Intersect(Enum.GetValues<Instruction>()),
+                Is.EquivalentTo(new[] { Instruction.CALLSUB, Instruction.CALLDEST, Instruction.RETURNSUB }));
             foreach (byte slot in slots)
                 Assert.That(program.Dispatch[slot], Is.EqualTo(BasicBlockProgram.Slot(Op.Bad)), $"0x{slot:x2}");
             // Ordinary handlers look ahead for MUL ADD and PUSH2 JUMP/JUMPI.
@@ -163,10 +165,11 @@ internal class BasicBlockProgramTests
     }
 
     [Test]
-    public void A_reassigned_or_unrecorded_private_slot_disables_the_program([Values] bool unrecorded)
+    public void A_reassigned_or_unrecorded_private_slot_disables_the_program([Values] bool unrecorded, [Values] bool callSub)
     {
         OpcodeBody[] entries = [.. _bodies.Bodies];
-        entries[BasicBlockProgram.Slot(Op.DupAdd)] = unrecorded ? OpcodeBody.Unrecorded : _bodies[Instruction.STOP];
+        byte slot = callSub ? (byte)Instruction.CALLSUB : BasicBlockProgram.Slot(Op.DupAdd);
+        entries[slot] = unrecorded ? OpcodeBody.Unrecorded : _bodies[Instruction.STOP];
         OpcodeBodySet bodies = new(entries, usesCallDestinations: false);
         CodeInfo code = new(new byte[3]);
 
@@ -228,10 +231,10 @@ internal class BasicBlockProgramTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(BasicBlockProgram.Build(selector, subroutines, 0).Dispatch, Is.Empty);
-            Assert.That(BasicBlockProgram.Decode(selector.CodeSpan, byzantium, []), Is.EqualTo(Op.Ordinary));
-            Assert.That(BasicBlockProgram.Decode(selector.CodeSpan, paris, []), Is.EqualTo(Op.ReadSelector));
-            Assert.That(BasicBlockProgram.Decode(Convert.FromHexString(Mask160), byzantium, []), Is.EqualTo(Op.PushPush));
-            Assert.That(BasicBlockProgram.Decode(Convert.FromHexString(_examples[Op.ReturnZero]), paris, []), Is.EqualTo(Op.Ordinary));
+            Assert.That(BasicBlockProgram.Decode(selector.CodeSpan, 0, byzantium, []), Is.EqualTo(Op.Ordinary));
+            Assert.That(BasicBlockProgram.Decode(selector.CodeSpan, 0, paris, []), Is.EqualTo(Op.ReadSelector));
+            Assert.That(BasicBlockProgram.Decode(Convert.FromHexString(Mask160), 0, byzantium, []), Is.EqualTo(Op.PushPush));
+            Assert.That(BasicBlockProgram.Decode(Convert.FromHexString(_examples[Op.ReturnZero]), 0, paris, []), Is.EqualTo(Op.Ordinary));
         }
     }
 
@@ -246,6 +249,14 @@ internal class BasicBlockProgramTests
     public void A_partial_multiplication_check_keeps_the_duplicates(
         [Values("80820282158284830414", "8082028215828483041416", "8082028115838483041417", "8182028215828483041417")] string hex) =>
         Assert.That(Decode(new CodeInfo(Convert.FromHexString(hex))), Is.EqualTo(Op.DupDup));
+
+    [Test]
+    public void An_array_read_requires_the_complete_load_at_a_valid_target(
+        [Values("605b6020026020010151", "fe5b60200260200101", "fe5b6020026040010151", "fe5b6020026020010152")] string target)
+    {
+        CodeInfo code = new(Convert.FromHexString("81818151811061000b57" + target));
+        Assert.That(Decode(code), Is.EqualTo(Op.DupDup));
+    }
 
     [TestCase(Op.Jump, Op.Ordinary)]
     [TestCase(Op.Call, Op.Push2)]
@@ -292,7 +303,7 @@ internal class BasicBlockProgramTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(program.Dispatch[3], Is.EqualTo((byte)extended));
-            Assert.That(BasicBlockProgram.Decode(code.CodeSpan, bodies, code.JumpDestinationBitmap), Is.EqualTo(Op.Jump));
+            Assert.That(BasicBlockProgram.Decode(code.CodeSpan, 0, bodies, code.JumpDestinationBitmap), Is.EqualTo(Op.Jump));
         }
     }
 }
