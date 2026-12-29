@@ -29,7 +29,7 @@ internal static class BufferWarmUp
 
         target.Records ??= SafeArrayPool<byte>.Shared.Rent(RecordsLength);
         int offset = target.RecordsLength;
-        NodeRecordCodec.WriteFromRlp(rlp, kind, hashMask, target.Hash, target.NodeKeyHash,
+        NodeRecordCodec.WriteFromRlp(rlp, kind, hashMask, target.Hash, 0,
             target.Records.AsSpan(offset, RecordsLength - offset));
         target.Frame.Record = new NodeRecord(target.Records.AsMemory(0, RecordsLength), offset);
         target.Frame.RecordOffset = offset;
@@ -165,7 +165,7 @@ internal static class BufferWarmUp
         }
 
         if (!reader.TryLoadPersistedRlp(address, path, child.Data, ReadFlags.None,
-                Decode, new LoadTarget(in child.Data, NodeRecordCodec.NodeKeyHash(address, path), ref frame, ref records, ref recordsLength))) return false;
+                Decode, new LoadTarget(in child.Data, ref frame, ref records, ref recordsLength))) return false;
 
         return frame.RecordOffset >= 0;
     }
@@ -217,15 +217,13 @@ internal static class BufferWarmUp
     private readonly ref struct LoadTarget
     {
         public readonly ref readonly ValueHash256 Hash;
-        public readonly ulong NodeKeyHash;
         public readonly ref Frame Frame;
         public readonly ref byte[]? Records;
         public readonly ref int RecordsLength;
 
-        public LoadTarget(in ValueHash256 hash, ulong nodeKeyHash, ref Frame frame, ref byte[]? records, ref int recordsLength)
+        public LoadTarget(in ValueHash256 hash, ref Frame frame, ref byte[]? records, ref int recordsLength)
         {
             Hash = ref hash;
-            NodeKeyHash = nodeKeyHash;
             Frame = ref frame;
             Records = ref records;
             RecordsLength = ref recordsLength;
