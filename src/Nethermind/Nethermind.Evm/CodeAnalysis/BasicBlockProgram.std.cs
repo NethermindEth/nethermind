@@ -115,13 +115,37 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
         ReadOnlySpan<byte> code = info.CodeSpan;
         byte[] dispatch = CodeInfo.CreateExecutionBuffer(code.Length);
         int offset = 0;
-        if (AdvSimd.Arm64.IsSupported && code.Length >= 64)
+        if (Avx512Vbmi.IsSupported && code.Length >= Vector512<byte>.Count)
+            offset = SeedVbmi(code, dispatch);
+        else if (AdvSimd.Arm64.IsSupported && code.Length >= 64)
             offset = SeedArm64(code, dispatch);
         else if (Avx2.IsSupported && code.Length >= Vector256<byte>.Count)
             offset = SeedAvx2(code, dispatch);
 
         for (int i = offset; i < code.Length; i++) dispatch[i] = _initial[code[i]];
         return new(bodies.Id, dispatch);
+    }
+
+    // Each permutation covers seven bits of the opcode. The sign bit selects the half of the map.
+    private static int SeedVbmi(ReadOnlySpan<byte> code, byte[] dispatch)
+    {
+        ref byte source = ref MemoryMarshal.GetReference(code);
+        ref byte target = ref MemoryMarshal.GetArrayDataReference(dispatch);
+        ref byte table = ref MemoryMarshal.GetArrayDataReference(_initial);
+        Vector512<byte> a = Vector512.LoadUnsafe(ref table);
+        Vector512<byte> b = Vector512.LoadUnsafe(ref table, 64);
+        Vector512<byte> c = Vector512.LoadUnsafe(ref table, 128);
+        Vector512<byte> d = Vector512.LoadUnsafe(ref table, 192);
+
+        int offset = 0;
+        for (; offset <= code.Length - Vector512<byte>.Count; offset += Vector512<byte>.Count)
+        {
+            Vector512<byte> raw = Vector512.LoadUnsafe(ref source, (nuint)offset);
+            Vector512<byte> lower = Avx512Vbmi.PermuteVar64x8x2(a, raw, b);
+            Vector512<byte> upper = Avx512Vbmi.PermuteVar64x8x2(c, raw, d);
+            Avx512BW.BlendVariable(lower, upper, raw).StoreUnsafe(ref target, (nuint)offset);
+        }
+        return offset;
     }
 
     private static int SeedAvx2(ReadOnlySpan<byte> code, byte[] dispatch)
