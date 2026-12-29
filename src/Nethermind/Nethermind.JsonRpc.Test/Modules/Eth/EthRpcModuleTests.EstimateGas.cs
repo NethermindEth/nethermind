@@ -657,6 +657,23 @@ public partial class EthRpcModuleTests
     }
 
     [Test]
+    public async Task FrameRpc_RejectsMalformedClaimBeforeHashing([Values("eth_sendTransaction", "eth_signTransaction", "eth_createAccessList", "eth_call", "eth_estimateGas")] string method)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
+        ctx.Test.RpcConfig.EnableEthSignTransaction = true;
+        FrameTransactionForRpc transaction = UnsignedFrameRequest();
+        transaction.From = new Address(UnlockedTestAccount);
+        transaction.Gas = 200_000;
+        transaction.Nonce = 0;
+        transaction.MaxFeePerGas = 1_000_000_000;
+        transaction.Frames?[0].Data = FrameTxTestFrames.ProofData([], [1], []);
+
+        string response = await ctx.Test.TestEthRpc(method, transaction);
+
+        Assert.That(JToken.Parse(response)["error"]?["message"]?.Value<string>(), Does.Contain(FrameTxValidation.ProofFrameZeroKey), response);
+    }
+
+    [Test]
     public async Task FrameRpc_SimulateValidation_RetainsOtherChecks(
         [Values("nonce", "proofWithoutClaim", "zeroProofKey", "verify")] string invalid, [Values] bool validation)
     {

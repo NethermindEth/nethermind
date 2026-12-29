@@ -610,6 +610,24 @@ public class ExecutionPayloadTests
         Assert.That(block.Data!.Header.TxRoot, Is.EqualTo(TxTrie.CalculateRoot(replacementRlps)));
     }
 
+    [TestCase(true, 1, false)]
+    [TestCase(false, 0, false)]
+    [TestCase(false, 1, true)]
+    public void Payload_hash_requires_a_valid_proof_claim(bool truncated, byte key, bool valid)
+    {
+        byte[] data = FrameTxTestFrames.ProofData([key], [1], []);
+        TxFrame proof = new(FrameMode.Proof, FrameFlags.None, TestItem.AddressB, 1, 0, truncated ? data[..^1] : data);
+        byte[] encoded = TxDecoder.Instance.Encode(FrameTxTestFrames.FrameTx(proof), RlpBehaviors.SkipTypedWrapping);
+        ExecutionPayload payload = new() { Transactions = [encoded] };
+        using ExecutionPayloadPreparation preparation = new(payload);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(payload.CalculateHashFromEncodedPayload(), valid ? Is.Not.Null : Is.Null);
+            Assert.That(preparation.TryGetBlock().IsError, Is.EqualTo(!valid));
+        }
+    }
+
     [Test]
     public void Malformed_frame_cannot_supply_a_payload_hash([Values(1, 65)] int count)
     {

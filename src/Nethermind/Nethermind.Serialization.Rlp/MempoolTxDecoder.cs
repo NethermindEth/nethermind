@@ -51,19 +51,19 @@ public sealed class MempoolTxDecoder(TxDecoder txDecoder) : RlpDecoder<MempoolTr
         // A frame tx travels in the wrapper only when it carries blobs; refuse any other before it gets a hash.
         if (txType is TxType.FrameTx && !decodedTransaction.CarriesBlobs) ThrowUnexpectedSidecar(txType);
 
+        if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0)
+        {
+            // The type byte and the payload are not contiguous here, so the hash cannot be deferred over one span.
+            if (txType == TxType.FrameTx) FrameTxHash.SetHashes(decodedTransaction);
+            else decodedTransaction.Hash = NetworkPayloadFormHash.Calculate(txType, payload);
+        }
+
         ShardBlobNetworkWrapper wrapper = ShardBlobNetworkWrapperRlp.Decode<TCanonicalChecks>(ref wrapperItems, rlpBehaviors);
         bodyReader.ExitSequence(in wrapperItems, wrapperLength, rlpBehaviors);
 
         if ((rlpBehaviors & RlpBehaviors.AllowExtraBytes) == 0)
         {
             bodyReader.CheckEnd();
-        }
-
-        if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0)
-        {
-            // The type byte and the payload are not contiguous here, so the hash cannot be deferred over one span.
-            if (txType == TxType.FrameTx) FrameTxHash.SetHashes(decodedTransaction);
-            else decodedTransaction.Hash = NetworkPayloadFormHash.Calculate(txType, payload);
         }
 
         return new MempoolTransaction(decodedTransaction, wrapper);

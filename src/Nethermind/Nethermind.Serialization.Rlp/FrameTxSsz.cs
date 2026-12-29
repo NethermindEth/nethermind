@@ -94,8 +94,11 @@ public static class FrameTxSsz
     {
         ReadOnlySpan<byte> data = frame.Data.Span;
         Chunk dataRoot;
-        if (frame.IsProof && TxFrame.TryGetClaimLength(data, out int claimLength))
+        if (frame.IsProof)
         {
+            if (FrameTxValidation.ProofClaimError(data, out int claimLength) is { } error)
+                throw new RlpReaderException(error);
+
             // Only the proof length is signed. The claim includes both length bytes, before message substitution.
             Span<byte> signed = stackalloc byte[TxFrame.MaxClaimLength + sizeof(uint)];
             data[..claimLength].CopyTo(signed);

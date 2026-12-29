@@ -98,6 +98,9 @@ public class FrameTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction
         if (!FrameForRpc.TryToFrames(Frames, out TxFrame[]? frames))
             return RpcTransactionErrors.NullEntryIn("frames");
 
+        if (FrameTxValidation.ProofClaimError(frames) is { } claimError)
+            return claimError;
+
         if (BlobVersionedHashes is not null)
         {
             foreach (byte[]? hash in BlobVersionedHashes)

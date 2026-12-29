@@ -243,10 +243,22 @@ public static class FrameTxValidation
         error = index > 0 && !frames[index - 1].IsProof ? ProofFrameNotLeading
             : frame.Flags != 0 ? InvalidFlags
             : frame.StateGasLimit != 0 ? ProofFrameWithStateGas
-            : !frame.HasClaim ? ProofFrameWithoutClaim
-            : frame.GetProofKey().IndexOfAnyExcept((byte)0) < 0 ? ProofFrameZeroKey
-            : null;
+            : ProofClaimError(frame.Data.Span, out _);
         return error is null;
+    }
+
+    /// <summary>Returns the EIP-8141 claim error, or null and the length of the valid claim.</summary>
+    public static string? ProofClaimError(ReadOnlySpan<byte> data, out int claimLength) =>
+        !TxFrame.TryGetClaimLength(data, out claimLength) ? ProofFrameWithoutClaim
+        : data.Slice(TxFrame.ClaimHeaderLength, data[0]).IndexOfAnyExcept((byte)0) < 0 ? ProofFrameZeroKey
+        : null;
+
+    /// <summary>Returns the first claim error that prevents hashing these frames.</summary>
+    public static string? ProofClaimError(ReadOnlySpan<TxFrame> frames)
+    {
+        foreach (TxFrame frame in frames)
+            if (frame.IsProof && ProofClaimError(frame.Data.Span, out _) is { } error) return error;
+        return null;
     }
 
     /// <summary>The number of leading proof frames of <paramref name="frames"/>.</summary>

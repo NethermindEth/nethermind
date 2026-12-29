@@ -318,8 +318,9 @@ public class TxTrieTests(bool useEip2718)
         Hash256 root = TxTrie.CalculateRoot([warm]);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(warm.FrameRootCache?.Matches(warm), Is.True);
-            Assert.That(fresh.FrameRootCache, Is.Null);
+            Assert.That(warm.TryGetFrameRoot(stackalloc byte[FrameTxSsz.RootLength]), Is.True);
+            Assert.That(warm.TryGetFrameRoot(stackalloc byte[FrameTxSsz.RootLength - 1]), Is.False);
+            Assert.That(fresh.TryGetFrameRoot(stackalloc byte[FrameTxSsz.RootLength]), Is.False);
             Assert.That(root, Is.EqualTo(TxTrie.CalculateRoot([fresh])));
             Assert.That(root, Is.EqualTo(TxTrie.CalculateRoot([encoded])));
         }
@@ -362,15 +363,19 @@ public class TxTrieTests(bool useEip2718)
             DefaultObjectPool<Transaction> pool = new(new Transaction.PoolPolicy());
             pool.Return(decoded);
             Transaction? reused = pool.Get();
-            Assert.That(reused.FrameRootCache, Is.Null);
+            Assert.That(reused.TryGetFrameRoot(stackalloc byte[FrameTxSsz.RootLength]), Is.False);
             RlpReader reader = new(encoded);
             TxDecoder.Instance.Decode(ref reader, ref reused, RlpBehaviors.SkipTypedWrapping);
             Assert.That(reused, Is.SameAs(decoded));
         }
 
-        Assert.That(tx.FrameRootCache?.Matches(tx), Is.True);
+        Assert.That(tx.TryGetFrameRoot(stackalloc byte[FrameTxSsz.RootLength]), Is.True);
         change(tx);
-        Assert.That(TxTrie.CalculateRoot([tx]), Is.EqualTo(TxTrie.CalculateRoot([EncodeFrame(tx)])));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tx.TryGetFrameRoot(stackalloc byte[FrameTxSsz.RootLength]), Is.False);
+            Assert.That(TxTrie.CalculateRoot([tx]), Is.EqualTo(TxTrie.CalculateRoot([EncodeFrame(tx)])));
+        }
     }
 
     [Test]

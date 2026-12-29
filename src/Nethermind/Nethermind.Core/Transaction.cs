@@ -311,6 +311,10 @@ namespace Nethermind.Core
             set => EnsureFrameData().RootCache = value;
         }
 
+        /// <summary>Copies the cached 40-byte SSZ root if it still matches this transaction and the destination is large enough.</summary>
+        public bool TryGetFrameRoot(Span<byte> root) =>
+            FrameRootCache is { } cache && cache.Matches(this) && cache.Root.TryCopyTo(root);
+
         private FrameData EnsureFrameData() => _frameData ?? Interlocked.CompareExchange(ref _frameData, new FrameData(), null) ?? _frameData!;
 
         /// <summary>

@@ -183,7 +183,7 @@ public class FrameTxDecoderTests
             Rlp.Encode(TestItem.AddressB.Bytes),
             RlpTestHelper.EncodeSequence(Rlp.Encode(1_000L), Rlp.Encode(0L)), // limits
             Rlp.Encode(0L),                                 // value
-            Rlp.Encode(Array.Empty<byte>())]);              // data
+            Rlp.Encode(mode == (byte)FrameMode.Proof ? FrameTxTestFrames.ProofData([1], [], []) : Array.Empty<byte>())]);
 
     [Test]
     public void Frame_with_implicit_target_encodes_and_hashes_as_the_sender()

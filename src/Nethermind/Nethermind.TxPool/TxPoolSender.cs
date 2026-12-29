@@ -23,6 +23,9 @@ namespace Nethermind.TxPool
 
         public ValueTask<(Hash256, AcceptTxResult?)> SendTransaction(MempoolTransaction tx, TxHandlingOptions txHandlingOptions)
         {
+            if (tx.Type == TxType.FrameTx && FrameTxValidation.ProofClaimError(tx.Frames) is { } claimError)
+                return new((tx.Hash!, AcceptTxResult.Invalid.WithMessage(claimError)));
+
             tx.Timestamp = timestamper.UnixTime.Seconds;
             bool manageNonce = (txHandlingOptions & TxHandlingOptions.ManagedNonce) == TxHandlingOptions.ManagedNonce;
 

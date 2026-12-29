@@ -88,6 +88,7 @@ public class SendPolicyTxSenderTests
         yield return Case("stranger carrying the owner's delegation to granted code", () => Delegate(Stranger, Owner, Spender), null);
         yield return Case("stranger delegating itself", () => Delegate(Stranger, Stranger, Unlisted), null);
         yield return Case("stranger carrying the owner's delegation to the zero address", () => Delegate(Stranger, Owner, Address.Zero), null);
+        yield return Case("malformed proof claim", () => FrameTxTestFrames.FrameTx(Owner.Address, FrameTxTestFrames.Secp256k1Proof(Address.Zero)), FrameTxValidation.ProofFrameZeroKey);
         yield return Case("owner frame transaction", () => Build.A.Transaction.WithType(TxType.FrameTx).WithSenderAddress(Owner.Address).TestObject, "frame transaction is not allowed");
     }
 

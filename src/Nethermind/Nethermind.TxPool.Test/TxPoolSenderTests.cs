@@ -3,6 +3,7 @@
 
 using System;
 using System.Linq;
+using System.Threading.Tasks;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
@@ -19,6 +20,17 @@ namespace Nethermind.TxPool.Test;
 
 public class TxPoolSenderTests
 {
+    [Test]
+    public async Task SendTransaction_rejects_a_malformed_proof_claim()
+    {
+        TxPoolSender sender = BuildSender(out _);
+        Transaction tx = FrameTxTestFrames.FrameTx(FrameTxTestFrames.Secp256k1Proof(Address.Zero));
+
+        (_, AcceptTxResult? result) = await sender.SendTransaction(tx, TxHandlingOptions.None);
+
+        Assert.That(result?.ToString(), Does.Contain(FrameTxValidation.ProofFrameZeroKey));
+    }
+
     [Test]
     public void SendTransaction_FrameTransaction_NotRejectedAsSignFailed()
     {

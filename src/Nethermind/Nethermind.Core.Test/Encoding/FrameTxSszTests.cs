@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -75,6 +76,20 @@ public class FrameTxSszTests
     {
         Transaction tx = new() { Type = TxType.FrameTx };
         Assert.That(() => FrameTxHash.SetHashes(tx), Throws.TypeOf<RlpReaderException>().With.Message.EqualTo("A frame transaction requires a sender."));
+    }
+
+    [TestCase(true, FrameTxValidation.ProofFrameWithoutClaim)]
+    [TestCase(false, FrameTxValidation.ProofFrameZeroKey)]
+    public void Malformed_proof_claim_has_no_root_or_signature_hash(bool truncated, string error)
+    {
+        byte[] data = truncated ? [32, 32] : FrameTxTestFrames.ProofData([], [1], []);
+        Transaction tx = FrameTxTestFrames.FrameTx(new TxFrame(FrameMode.Proof, FrameFlags.None, Address.Zero, 1, 0, data));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(() => FrameTxSsz.WriteTransactionRoot(tx, new byte[FrameTxSsz.RootLength]), Throws.TypeOf<RlpReaderException>().With.Message.EqualTo(error));
+            Assert.That(() => FrameTxSigHash.Compute(tx), Throws.TypeOf<RlpReaderException>().With.Message.EqualTo(error));
+        }
     }
 
     [TestCaseSource(nameof(SignedFieldChanges))]

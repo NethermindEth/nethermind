@@ -444,7 +444,7 @@ public class TransactionsMessageSerializerTests
 [TestFixture, NonParallelizable]
 public class TransactionsMessageSerializerProcessWidePoolTests
 {
-    public enum BlobReturnMode { Retained, Returned, MalformedList, MalformedWrapper }
+    public enum BlobReturnMode { Retained, Returned, MalformedList, MalformedWrapper, MalformedClaim }
 
     [Test]
     public void Blob_buffers_are_reused_only_after_returning_the_transaction(
@@ -478,6 +478,14 @@ public class TransactionsMessageSerializerProcessWidePoolTests
             // Replace the empty commitments list with a byte string, after the blob was decoded.
             buffer.SetByte(buffer.WriterIndex - 2, 0x80);
             Assert.That(() => serializer.Deserialize(buffer), Throws.TypeOf<RlpReaderException>());
+        }
+        if (returnMode == BlobReturnMode.MalformedClaim)
+        {
+            Transaction frame = FrameTxTestFrames.FrameTx(FrameTxTestFrames.Secp256k1Proof(Address.Zero));
+            frame.BlobVersionedHashes = sourceTx.BlobVersionedHashes;
+            buffer.Clear();
+            buffer.WriteBytes(RlpTestHelper.EncodeSequence(MempoolTxDecoder.Instance.Encode(new MempoolTransaction(frame, source.NetworkWrapper))));
+            Assert.That(() => serializer.Deserialize(buffer), Throws.TypeOf<RlpReaderException>().With.Message.EqualTo(FrameTxValidation.ProofFrameZeroKey));
         }
 
         Array.Fill(blob, (byte)0x22);

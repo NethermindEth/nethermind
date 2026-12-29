@@ -32,6 +32,15 @@ public class TxSealerTests
     }
 
     [Test]
+    public void TrySeal_rejects_a_malformed_proof_claim()
+    {
+        TxSealer sealer = new(Substitute.For<ITxSigner>());
+        Transaction tx = FrameTxTestFrames.FrameTx(FrameTxTestFrames.Secp256k1Proof(Address.Zero));
+
+        Assert.That(sealer.TrySeal(tx, TxHandlingOptions.None), Is.False);
+    }
+
+    [Test]
     public void TrySeal_FrameTransaction_KeepsSignatureHash()
     {
         TxSealer sealer = new(Substitute.For<ITxSigner>());
