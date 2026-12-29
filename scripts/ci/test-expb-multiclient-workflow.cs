@@ -132,8 +132,9 @@ tests.Case("manual compute-warm dispatch leaves the RocksDB default unchanged", 
 foreach (var (extraFlags, expectedDefault) in new[]
 {
     ("--Db.AdditionalRocksDbOptions=ttl=1;periodic_compaction_seconds=2", false),
-    ("--db.additionalrocksdboptions ttl=1;periodic_compaction_seconds=2", false),
-    ("--DB.ADDITIONALROCKSDBOPTIONS=custom\n--Other.Flag=value", false),
+    ("--db-additionalrocksdboptions=ttl=1;periodic_compaction_seconds=2", false),
+    ("--db.additionalrocksdboptions ttl=1;periodic_compaction_seconds=2", true),
+    ("--DB.ADDITIONALROCKSDBOPTIONS=custom\n--Other.Flag=value", true),
     ("--Init.LogFileName=\"benchmark --Db.AdditionalRocksDbOptions=custom\"", true),
     ("--Other.Flag=one, --Db.AdditionalRocksDbOptions custom", false)
 })
@@ -143,19 +144,23 @@ foreach (var (extraFlags, expectedDefault) in new[]
             ("DISPATCH_ADDITIONAL_EXTRA_FLAGS", extraFlags));
         Require(result.Code == 0, result.Log);
         var flags = result.Values["additional_extra_flags"];
-        var occurrences = CliFlagCount(flags, "Db.AdditionalRocksDbOptions");
-        Require(occurrences == 1, "steady-state RocksDB options were duplicated or missing");
         Require(flags.Contains(extraFlags, StringComparison.Ordinal) || extraFlags.Contains('\n') && flags.Contains("--Other.Flag=value", StringComparison.Ordinal), "explicit CLI flags changed");
-        Require(flags.Contains("--Db.AdditionalRocksDbOptions=ttl=0;periodic_compaction_seconds=0;", StringComparison.Ordinal) == expectedDefault, "quoted unrelated CLI value changed the default decision");
+        Require(CliTokens(flags).Count(flag => flag == "--Db.AdditionalRocksDbOptions=ttl=0;periodic_compaction_seconds=0;") == (expectedDefault ? 1 : 0), "steady-state RocksDB options were duplicated or missing");
     });
-tests.Case("steady-state client environment override suppresses the CLI default", () =>
+foreach (var (clientEnv, expectedDefault) in new[]
 {
-    const string clientEnv = "NETHERMIND_DBCONFIG_ADDITIONALROCKSDBOPTIONS=ttl=1;periodic_compaction_seconds=2";
-    var result = Resolve(("DISPATCH_MEASUREMENT_MODE", "steady-state"), ("DISPATCH_DOCKER_IMAGES", ""), ("DISPATCH_CLIENT_ENV", clientEnv));
-    Require(result.Code == 0, result.Log);
-    Require(result.Values["additional_extra_flags"] == "", "explicit RocksDB client environment unexpectedly changed CLI flags");
-    Contains(result.Values["client_env"], clientEnv);
-});
+    ("NETHERMIND_DBCONFIG_ADDITIONALROCKSDBOPTIONS=ttl=1;periodic_compaction_seconds=2", false),
+    ("nethermind_dbconfig_additionalrocksdboptions=ttl=1;periodic_compaction_seconds=2", true),
+    ("NETHERMIND_DBCONFIG_ADDITIONALROCKSDBOPTIONS =ttl=1;periodic_compaction_seconds=2", true)
+})
+    tests.Case("steady-state client environment " + clientEnv, () =>
+    {
+        var result = Resolve(("DISPATCH_MEASUREMENT_MODE", "steady-state"), ("DISPATCH_DOCKER_IMAGES", ""), ("DISPATCH_CLIENT_ENV", clientEnv));
+        Require(result.Code == 0, result.Log);
+        Require(CliTokens(result.Values["additional_extra_flags"]).Contains("--Db.AdditionalRocksDbOptions=ttl=0;periodic_compaction_seconds=0;", StringComparer.Ordinal) == expectedDefault,
+            "client environment changed the default decision");
+        Contains(result.Values["client_env"], clientEnv);
+    });
 tests.Case("steady-state RocksDB default is independent of the write-buffer floor", () =>
 {
     var result = Resolve(("DISPATCH_MEASUREMENT_MODE", "steady-state"), ("DISPATCH_DOCKER_IMAGES", ""), ("DISPATCH_FLAT_WRITE_BUFFER_FLOOR", "67108864"));

@@ -608,8 +608,8 @@ jobs:
           # Every fresh overlay can trigger the same age-based compactions on old snapshot files.
           # Steady-state disables TTL and periodic work while normal compactions stay active.
           if [[ "${should_run}" == "true" && "${measurement_mode}" == "steady-state" ]] \
-            && ! printf '%s\n' "${additional_extra_flags}" | tr '\r,' '\n' | grep -Eiq '^[[:space:]]*--Db[.]AdditionalRocksDbOptions([[:space:]=]|$)' \
-            && ! printf '%s\n' "${client_env}" | tr '\r,' '\n' | grep -Eiq '^[[:space:]]*NETHERMIND_DBCONFIG_ADDITIONALROCKSDBOPTIONS[[:space:]]*='; then
+            && ! printf '%s\n' "${additional_extra_flags}" | tr '\r,' '\n' | grep -Eq '^[[:space:]]*(--Db[.]AdditionalRocksDbOptions|--db-additionalrocksdboptions)([[:space:]=]|$)' \
+            && ! printf '%s\n' "${client_env}" | tr '\r,' '\n' | grep -Eq '^[[:space:]]*NETHERMIND_DBCONFIG_ADDITIONALROCKSDBOPTIONS='; then
             rocksdb_default='--Db.AdditionalRocksDbOptions=ttl=0;periodic_compaction_seconds=0;'
             if [[ -n "${additional_extra_flags}" ]]; then additional_extra_flags+=", "; fi
             additional_extra_flags+="${rocksdb_default}"
