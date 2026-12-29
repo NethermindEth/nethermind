@@ -102,6 +102,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             Bind(Operation.PushDupAdd, &RawCalliHelper.FastSum<EvmInstructions.Op2>);
             Bind(Operation.DupAdd, &RawCalliHelper.FastSum<EvmInstructions.Op3>);
             Bind(Operation.DupDupAdd, &RawCalliHelper.FastSum<EvmInstructions.Op4>);
+            Bind(Operation.CheckedMultiply, &RawCalliHelper.CheckedMultiply);
             Bind(Operation.PushPush, &RawCalliHelper.FastPair<OnFlag>);
             Bind(Operation.PushDup, &RawCalliHelper.FastPair<OffFlag>);
             Bind(Operation.Push0MLoad, &RawCalliHelper.ImmediateMemory<EvmInstructions.Op0, OffFlag>);

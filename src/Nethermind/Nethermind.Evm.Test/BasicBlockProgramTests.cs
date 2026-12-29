@@ -85,6 +85,7 @@ internal class BasicBlockProgramTests
         [Op.PushDupAdd] = "60ff8f01",
         [Op.DupAdd] = "8001",
         [Op.DupDupAdd] = "808101",
+        [Op.CheckedMultiply] = "8082028215828483041417",
         [Op.PushPush] = "605b60fe",
         [Op.PushDup] = "605b81",
         [Op.Push0MLoad] = "5f51",
@@ -240,6 +241,11 @@ internal class BasicBlockProgramTests
     [TestCase("60fe8001", Op.Ordinary)] // DUP1 ADD
     public void Push_dup1_preserves_existing_fusions(string hex, Op expected) =>
         Assert.That(Decode(new CodeInfo(Convert.FromHexString(hex))), Is.EqualTo(expected));
+
+    [Test]
+    public void A_partial_multiplication_check_keeps_the_duplicates(
+        [Values("80820282158284830414", "8082028215828483041416", "8082028115838483041417", "8182028215828483041417")] string hex) =>
+        Assert.That(Decode(new CodeInfo(Convert.FromHexString(hex))), Is.EqualTo(Op.DupDup));
 
     [TestCase(Op.Jump, Op.Ordinary)]
     [TestCase(Op.Call, Op.Push2)]

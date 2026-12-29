@@ -3,6 +3,7 @@
 
 using System;
 using System.Linq;
+using System.Numerics;
 using System.Threading.Tasks;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
@@ -136,6 +137,36 @@ public partial class FrameCodeRunnerTests
     }
 
     [Test]
+    public void Basic_blocks_keep_both_factors_the_wrapped_product_and_the_success_flag(
+        [Values("8082028215828483041417", "8082028115838383041417", "8082028115828204841417")] string check)
+    {
+        CodeInfo code = new(Bytes.FromHexString($"5f35602035{check}5f5260205260405260605260805ff3"));
+        _runner.Inner = new BasicBlockRunner(0);
+        UInt256 max = UInt256.MaxValue;
+        UInt256 half = UInt256.One << 128;
+        (UInt256, UInt256)[] factors =
+        [
+            (0UL, max), (max, 0UL), (0UL, 0UL), (7UL, 3UL), (ulong.MaxValue, ulong.MaxValue),
+            (half - UInt256.One, half - UInt256.One), (half, half), (UInt256.One << 255, 2UL),
+            (UInt256.One << 96, UInt256.One << 159), (UInt256.One << 96, UInt256.One << 160),
+            (max, UInt256.One), (max, 3UL), (max, max)
+        ];
+        foreach ((UInt256 x, UInt256 y) in factors)
+        {
+            BigInteger full = (BigInteger)x * (BigInteger)y;
+            UInt256 flag = full <= (BigInteger)max ? UInt256.One : UInt256.Zero;
+            UInt256 product = (UInt256)(full & (BigInteger)max);
+            byte[] expected = [.. flag.ToBigEndian(), .. product.ToBigEndian(), .. y.ToBigEndian(), .. x.ToBigEndian()];
+            Outcome result = AssertSameFrame(code, Spec, 88, [.. x.ToBigEndian(), .. y.ToBigEndian()]);
+            Assert.That(result.Output, Is.EqualTo(expected.ToHexString()));
+        }
+
+        Assert.That(PublishedProgram(code).Dispatch[5], Is.EqualTo(BasicBlockProgram.Slot(BasicBlockProgram.Operation.CheckedMultiply)));
+        for (ulong gas = 11; gas <= 48; gas++)
+            AssertSameFrame(code, Spec, gas);
+    }
+
+    [Test]
     public void Basic_blocks_propagate_carry_across_limbs(
         [Values(8, 16, 24, 32)] int bytes, [Values("600101", "8001", "6001810103", "80810103", "60ff01")] string add)
     {
@@ -189,6 +220,9 @@ public partial class FrameCodeRunnerTests
     [TestCase("615b0050600356", 1023)] // Both pushes are discarded.
     [TestCase("60018101", 1022)]
     [TestCase("808101", 1022)]
+    [TestCase("8082028215828483041417", 1019)]
+    [TestCase("8082028115838383041417", 1019)]
+    [TestCase("8082028115828204841417", 1020)] // DUP5 follows DIV.
     [TestCase("63000000001461000357", 1023)]
     [TestCase("8063000000001461000357", 1022)]
     [TestCase("6001600160a01b038116", 1021)]
