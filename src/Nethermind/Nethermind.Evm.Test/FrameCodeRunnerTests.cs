@@ -370,6 +370,38 @@ public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
         }
     }
 
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(true, true)]
+    public void Only_block_workers_replace_the_dispatch_map_immediately_when_the_fork_changes(bool blockWorker, bool prewarming)
+    {
+        CodeInfo code = new(Bytes.FromHexString("5f5f0100")); // PUSH0 PUSH0 ADD STOP
+        code.StampCodeHash(ValueKeccak.Compute(code.CodeSpan));
+        Outcome expected = Run(code, Spec, new(), bare: true);
+        _runner.Inner = new BlockRunnerProbe();
+        Assert.That(Run(code, Paris.Instance, new()).Exception, Is.EqualTo(EvmExceptionType.BadInstruction));
+        BasicBlockProgram previous = PublishedProgram(code);
+        BlockRunnerProbe probe = new(blockWorker ? BasicBlockRunner.ForBlockProcessing(prewarming) : new BasicBlockRunner(5));
+        _runner.Inner = probe;
+
+        using (Assert.EnterMultipleScope())
+        {
+            if (!blockWorker)
+            {
+                // Four interpreted instructions and one faulting PUSH0 reach the five-opcode threshold.
+                Assert.That(Run(code, Spec, new()), Is.EqualTo(expected));
+                Assert.That(probe.Result, Is.EqualTo(FrameCodeRunner<EthereumGasPolicy>.DeclinedReportingOpcodes));
+                Assert.That(Run(code, Spec, new(), gas: 1).OpCodes, Is.EqualTo(1));
+                Assert.That(code.FrameCodeRunnerState, Is.SameAs(previous));
+            }
+
+            Assert.That(Run(code, Spec, new()), Is.EqualTo(expected));
+            Assert.That(probe.Result, Is.EqualTo(EvmExceptionType.Stop));
+            Assert.That(PublishedProgram(code), Is.Not.SameAs(previous));
+            Assert.That(PublishedProgram(code).BodySetId, Is.EqualTo(VirtualMachine<EthereumGasPolicy>.GetOpcodeBodySet(Spec).Id));
+        }
+    }
+
     [Test]
     public void Basic_blocks_leave_another_runners_code_state_untouched()
     {
