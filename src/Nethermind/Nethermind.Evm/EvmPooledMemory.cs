@@ -500,6 +500,12 @@ public partial struct EvmPooledMemory
         {
             ulong initializedSize = _initializedSize;
             ref byte destination = ref PrepareInlineStore(offset, initializedSize);
+            // On a contiguous append, initialize the rest of the paid word for subsequent byte stores.
+            if ((ulong)offset == initializedSize && initializedSize != 0)
+            {
+                overwriteEnd = ((ulong)offset | (WordSize - 1)) + 1;
+                Unsafe.InitBlockUnaligned(ref destination, 0, (uint)(overwriteEnd - initializedSize));
+            }
 
             destination = value;
             _initializedSize = Math.Max(initializedSize, overwriteEnd);
