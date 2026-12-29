@@ -1125,17 +1125,38 @@ public partial struct EvmPooledMemory
                 threadCache.Bytes += array.Length;
                 return;
             }
+
+            if (array.Length <= MaxNewAllocLength && threadCache.Bytes < CacheSlots * array.Length)
+            {
+                ReplaceSmallerBuffer(ref threadCache, array);
+                return;
+            }
         }
 
-        // Provenance: arrays <= MaxNewAllocLength are plain allocations, larger ones came from
-        // RentLarge — an array must never reach a pool it was not rented from, so sub-threshold
-        // arrays that miss the thread cache are dropped for the GC rather than pooled.
         if (array.Length > MaxNewAllocLength)
         {
             ReturnLarge(array);
         }
     }
 
+    // A full cache of small buffers would otherwise allocate on every larger spill.
+    // Both the new buffer and its smaller victim are plain allocations, so neither belongs to a pool.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ReplaceSmallerBuffer(ref ThreadCache cache, byte[] array)
+    {
+        for (int i = cache.Count - 1; i >= 0; i--)
+        {
+            ref byte[]? entry = ref cache.Arrays[i];
+            Debug.Assert(entry is not null);
+            int length = entry.Length;
+            if (length < array.Length && cache.Bytes + array.Length - length <= MaxThreadCachedBytes)
+            {
+                entry = array;
+                cache.Bytes += array.Length - length;
+                return;
+            }
+        }
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void RentSlow(ulong requiredEnd)

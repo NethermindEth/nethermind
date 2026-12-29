@@ -332,6 +332,51 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
         }
     }
 
+    [TestCase(4, 16, 1, true)]
+    [TestCase(4, 64, 3, true)]
+    [TestCase(32, 8, 1, true)]
+    [TestCase(64, 8, 1, false)]
+    [TestCase(128, 8, 1, false)]
+    public void Full_cache_accepts_larger_plain_buffers_above_the_mean(
+        int firstKiB, int offeredKiB, int depth, bool expectReuse)
+    {
+        using ThreadCacheReservation previous = new();
+        const int slots = 16;
+        EvmPooledMemory[] frames = new EvmPooledMemory[slots + depth];
+        try
+        {
+            // Hold all rentals until disposal so the first 16 returns fill the cache.
+            for (int i = 0; i < frames.Length; i++)
+            {
+                int size = i switch { 0 => firstKiB, 1 => 8, < slots => 4, _ => offeredKiB };
+                UInt256 end = (UInt256)(size * 1024 - 1);
+                Assert.That(frames[i].TrySaveByte(in end, 0xa7), Is.True);
+            }
+
+            HashSet<byte[]?> offered = [];
+            for (int i = 0; i < frames.Length; i++)
+            {
+                if (i >= slots) offered.Add(GetBackingMemory(ref frames[i]));
+                frames[i].Dispose();
+            }
+
+            UInt256 offeredSize = (UInt256)(offeredKiB * 1024);
+            for (int i = 0; i < depth; i++)
+            {
+                Assert.That(frames[i].TryLoadSpan(UInt256.Zero, in offeredSize, out Span<byte> bytes), Is.True);
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(offered.Remove(GetBackingMemory(ref frames[i])), Is.EqualTo(expectReuse));
+                    Assert.That(bytes.IndexOfAnyExcept((byte)0), Is.EqualTo(-1));
+                }
+            }
+        }
+        finally
+        {
+            for (int i = 0; i < frames.Length; i++) frames[i].Dispose();
+        }
+    }
+
     [Test]
     public void Pooled_buffer_is_zeroed_on_reuse([Values(1024, 4096, 32 * 1024, 70 * 1024, 2 * 1024 * 1024, 4 * 1024 * 1024)] int size)
     {
