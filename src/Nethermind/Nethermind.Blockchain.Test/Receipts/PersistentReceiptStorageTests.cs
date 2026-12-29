@@ -2433,6 +2433,36 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool histori
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Insert_batch_that_fails_to_commit_leaves_nothing_for_a_retry_to_skip()
+    {
+        IColumnsDb<ReceiptsColumns> columns = Substitute.For<IColumnsDb<ReceiptsColumns>>();
+        columns.GetColumnDb(Arg.Any<ReceiptsColumns>()).Returns(call => _receiptsDb.GetColumnDb(call.Arg<ReceiptsColumns>()));
+        IColumnsWriteBatch<ReceiptsColumns> failing = Substitute.For<IColumnsWriteBatch<ReceiptsColumns>>();
+        IColumnsWriteBatch<ReceiptsColumns> discarded = new TestMemColumnsDb<ReceiptsColumns>().StartWriteBatch();
+        failing.GetColumnBatch(Arg.Any<ReceiptsColumns>()).Returns(call => discarded.GetColumnBatch(call.Arg<ReceiptsColumns>()));
+        failing.When(static batch => batch.Dispose()).Do(static _ => throw new IOException("Test failure"));
+        columns.StartWriteBatch().Returns(failing, _receiptsDb.StartWriteBatch());
+        PersistentReceiptStorage storage = new(columns, TestTieredBlockDataStore.Over(columns.GetColumnDb(ReceiptsColumns.Blocks), _historical, _syncPivotStore),
+            _specProvider, _receiptsRecovery, _blockTree, _blockStore, _receiptConfig, _decoder, logManager: _logManager)
+        { MigratedBlockNumber = 0 };
+        (Block block, TxReceipt[] receipts) = PrepareBlock();
+
+        IReceiptsInsertBatch failed = storage.StartInsertBatch();
+        failed.Insert(block, receipts);
+        Assert.That(failed.Dispose, Throws.TypeOf<IOException>());
+        bool storedAfterFailure = storage.HasBlock(block.Number, block.Hash!);
+
+        using (IReceiptsInsertBatch retry = storage.StartInsertBatch()) retry.Insert(block, receipts);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(storedAfterFailure, Is.False);
+            Assert.That(storage.HasBlock(block.Number, block.Hash!), Is.True);
+            Assert.That(storage.FindBlockHash(receipts[0].TxHash!), Is.EqualTo(block.Hash));
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
     public void Insert_batch_does_not_raise_the_migrated_block_number()
     {
         _storage.MigratedBlockNumber = 3;

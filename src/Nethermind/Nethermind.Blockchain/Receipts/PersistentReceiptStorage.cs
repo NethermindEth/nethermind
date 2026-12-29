@@ -1479,7 +1479,16 @@ namespace Nethermind.Blockchain.Receipts
                         lock (_storage._writeLock)
                         {
                             if (_txLocationsToDelete is not null) _storage.DeleteTxLocations(_txLocationsToDelete);
-                            _batch.Dispose();
+                            try
+                            {
+                                _batch.Dispose();
+                            }
+                            catch
+                            {
+                                // Receipts already in the historical store would make a retry skip blocks whose index is missing.
+                                foreach ((BlockHeader header, _, _) in _inserted) _storage._receipts.Delete(header.Number, header.Hash!);
+                                throw;
+                            }
                         }
                     }
                     finally
