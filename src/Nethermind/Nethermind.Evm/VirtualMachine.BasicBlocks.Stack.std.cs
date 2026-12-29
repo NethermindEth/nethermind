@@ -3,6 +3,8 @@
 
 using System;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics.Arm;
+using System.Runtime.Intrinsics.X86;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Int256;
@@ -86,6 +88,36 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             pc += ops + (immediate ? 1 : 0);
             return TailDispatch(ref stack, gas - cost, ref state, pc, count + ops, NextHandler(ref stack, ref state, pc));
         }
+
+        /// <summary>Leaves the factors in place and pushes the low product and its no-overflow flag.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType CheckedMultiply(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
+        {
+            const ulong Cost = 9 * GasCostOf.VeryLow + 2 * GasCostOf.Low;
+            nint head = stack.Head;
+            // All three sequences fit with five spare slots. The one duplicating after DIV can also run with four.
+            if (gas < Cost || !FitsStack(head, 2, 5))
+                return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
+
+            // For p = x*y mod 2^256, x == 0 || p/x == y holds exactly when the product fits.
+            ref byte slot = ref Unsafe.Add(ref stack.StackBase, head * EvmStack.WordSize);
+            ref UInt256 product = ref Unsafe.As<byte, UInt256>(ref slot);
+            ref UInt256 x = ref Unsafe.Subtract(ref product, 2);
+            ref UInt256 y = ref Unsafe.Subtract(ref product, 1);
+            // Without a native high multiply, inlining the full product spills the dispatch state around software multiplies.
+            bool overflow = X86Base.X64.IsSupported || ArmBase.Arm64.IsSupported
+                ? UInt256.MultiplyOverflow(in x, in y, out product)
+                : MultiplyWide(in x, in y, out product);
+            EvmStack.WriteSmallWordToSlot(ref Unsafe.Add(ref slot, EvmStack.WordSize), overflow ? 0UL : 1UL);
+            stack.Head = head + 2;
+            pc += 11;
+            return TailDispatch(ref stack, gas - Cost, ref state, pc, count + 11, NextHandler(ref stack, ref state, pc));
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool MultiplyWide(in UInt256 x, in UInt256 y, out UInt256 product) =>
+            UInt256.MultiplyOverflow(in x, in y, out product);
 
         /// <summary>Constructs a mask, applies it in place or masks a duplicate of the top word.</summary>
         [MethodImpl(MethodImplOptions.NoInlining)]

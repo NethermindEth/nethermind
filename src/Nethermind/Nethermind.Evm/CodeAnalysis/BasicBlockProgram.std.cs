@@ -41,7 +41,7 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
         Pop2, Pop3, Pop4, Pop5, Pop6, SwapPop, SwapPop2, SwapPop3, SwapPop4, SwapPop5,
         SwapSwap, SwapSwapPop, SwapSwapPop2, SwapSwapPop3, SwapSwapPop4,
         PushShl, PushShr,
-        Push2Jump, Push2JumpIf, Push2,
+        Push2Jump, Push2JumpIf, Push2, CheckedMultiply,
         Count
     }
 
@@ -252,6 +252,11 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
             case >= DUP1 and <= DUP16:
                 if (code[1] == DUP1 || code.Length < 3) return Operation.DupDup;
                 if (code[2] == ADD) return Operation.DupDupAdd;
+                if (code[2] == MUL && code[0] == DUP1 && code[1] == DUP3 &&
+                    code[3..] is [DUP3, ISZERO, DUP3, DUP5, DUP4, DIV, EQ, OR, ..]
+                        or [DUP2, ISZERO, DUP4, DUP4, DUP4, DIV, EQ, OR, ..]
+                        or [DUP2, ISZERO, DUP3, DUP3, DIV, DUP5, EQ, OR, ..])
+                    return Operation.CheckedMultiply;
                 if (code[2] is LT or GT)
                 {
                     Operation branch = Conditional(code[2..], 2, destinations);
