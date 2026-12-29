@@ -9,6 +9,9 @@ namespace Nethermind.Evm;
 
 public ref partial struct EvmStack
 {
+    /// <summary>The bytes used to select handlers. Only the basic-block runner substitutes a private map.</summary>
+    internal ref byte DispatchCode;
+
     /// <summary>Reports whether <paramref name="destination"/> is a valid jump destination in <see cref="Code"/>.</summary>
     /// <remarks>
     /// The bitmap is resolved when the stack is built (<see cref="InitializeJumpDestinations"/>), so a jump
