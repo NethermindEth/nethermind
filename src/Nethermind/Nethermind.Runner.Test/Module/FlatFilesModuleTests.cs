@@ -58,6 +58,12 @@ public class FlatFilesModuleTests
     public void Only_reads_the_files_over_a_read_only_database()
     {
         using TempPath databasePath = TempPath.GetTempDirectory();
+        string directory = Directory.CreateDirectory(Path.Combine(databasePath.Path, "history", "blocks")).FullName;
+        // As a crash leaves them: a file without its magic, and a log with a torn record.
+        string file = Path.Combine(directory, "000000" + FlatFileStore.FileExtension);
+        string reorgLog = Path.Combine(directory, "reorg.log");
+        File.WriteAllBytes(file, [0]);
+        File.WriteAllBytes(reorgLog, new byte[70]);
         using IContainer container = Build(flatFiles: true, databasePath, DiagnosticMode.ReadOnlyDb);
         using (Assert.EnterMultipleScope())
         {
@@ -66,6 +72,10 @@ public class FlatFilesModuleTests
             {
                 Assert.That(container.ResolveKeyed<IFlatFileStore>(name), Is.TypeOf<ReadOnlyFlatFileStore>());
             }
+
+            Assert.That(container.ResolveKeyed<IFlatFileStore>(DbNames.Blocks).Contains(0, Keccak.Zero), Is.False);
+            Assert.That(new FileInfo(file).Length, Is.EqualTo(1));
+            Assert.That(new FileInfo(reorgLog).Length, Is.EqualTo(70));
         }
     }
 

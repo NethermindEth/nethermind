@@ -51,20 +51,18 @@ public sealed class FlatFileStore : IFlatFileStore, IDisposable
             _files.TryGetValue(blockNumber / FlatFile.SlotCount, out FlatFile? file) && file.IsBlobAt(offset, blockHash));
     }
 
+    public bool TakesWrites => true;
+
     public IFlatFileWriter BeginWrite(ulong blockNumber)
     {
         (FlatFile file, int slot) = LockForWrite(blockNumber);
         return new FlatFileWriter(file, slot, _codec);
     }
 
-    public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags) =>
-        TryWrite(blockNumber, blockHash, value, out _);
-
     /// <inheritdoc/>
     /// <remarks>Compresses before it takes the lock of the file, which the writes of its other blocks wait for.</remarks>
-    public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, out bool added)
+    public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags)
     {
-        added = false;
         if (_files.TryGetValue(blockNumber / FlatFile.SlotCount, out FlatFile? existing) && existing.ContainsPayload(SlotOf(blockNumber), blockHash)) return true;
 
         using PooledBufferWriter compressed = new();
@@ -73,7 +71,7 @@ public sealed class FlatFileStore : IFlatFileStore, IDisposable
         (FlatFile file, int slot) = LockForWrite(blockNumber);
         try
         {
-            added = file.AppendBlob(slot, _codec, stored, (uint)value.Length, blockHash);
+            file.AppendBlob(slot, _codec, stored, (uint)value.Length, blockHash);
             return true;
         }
         finally

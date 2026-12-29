@@ -2388,7 +2388,6 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool flatFil
     [Test, MaxTime(Timeout.MaxTestTime)]
     public void Insert_batch_stores_its_blocks_in_one_write_and_then_lowers_the_migrated_block_number()
     {
-        Assume.That(!flatFiles, "Inspects the receipts database.");
         _storage.MigratedBlockNumber = ulong.MaxValue;
         (Block high, TxReceipt[] highReceipts) = PrepareBlock(BuildBlock(6, nonce: 0));
         (Block low, TxReceipt[] lowReceipts) = PrepareBlock(BuildBlock(5, nonce: 1));
@@ -2419,6 +2418,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool flatFil
             Assert.That(_storage.HasBlock(high.Number, high.Hash!), Is.True);
             Assert.That(_storage.HasBlock(low.Number, low.Hash!), Is.True);
             Assert.That(_storage.HasBlock(mismatched.Number, mismatched.Hash!), Is.False);
+            Assert.That(_receiptsDb.GetColumnDb(ReceiptsColumns.Transactions).KeyExists(mismatched.Transactions[0].Hash!), Is.False);
             Assert.That(_storage.FindBlockHash(lowReceipts[0].TxHash!), Is.EqualTo(low.Hash));
             Assert.That(_storage.MigratedBlockNumber, Is.EqualTo(low.Number));
             Assert.That(_receiptsDb.GetColumnDb(ReceiptsColumns.Default).Get(Keccak.Compute(nameof(PersistentReceiptStorage.MigratedBlockNumber)))!
@@ -2454,6 +2454,8 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool flatFil
 
         IReceiptsInsertBatch failed = storage.StartInsertBatch();
         failed.Insert(block, receipts);
+        // Must not cache receipts that are not committed.
+        TxReceipt[] readBeforeCommit = storage.Get(block);
         Assert.That(failed.Dispose, Throws.TypeOf<IOException>());
         bool storedAfterFailure = storage.HasBlock(block.Number, block.Hash!);
         TxReceipt[] readAfterFailure = storage.Get(block);
@@ -2462,6 +2464,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool flatFil
 
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(readBeforeCommit, storedBefore ? Has.Length.EqualTo(receipts.Length) : Is.Empty);
             Assert.That(storedAfterFailure, Is.EqualTo(storedBefore));
             Assert.That(readAfterFailure, storedBefore ? Has.Length.EqualTo(receipts.Length) : Is.Empty);
             Assert.That(storage.HasBlock(block.Number, block.Hash!), Is.True);
@@ -2470,7 +2473,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool flatFil
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
-    public void Insert_batch_indexes_the_receipts_that_are_stored_when_the_insert_fails()
+    public void Insert_batch_indexes_the_receipts_that_are_stored_when_the_commit_fails_halfway()
     {
         using FlatFileStore files = new(Path.Combine(_flatFilesDirectory.Path, "failing"), FlatFileCodec.None, FlatFileStore.MaxOpenFiles);
         PersistentReceiptStorage storage = new(_receiptsDb, TestTieredBlockDataStore.Over(_receiptsDb.GetColumnDb(ReceiptsColumns.Blocks), new FailingAfterWriteStore(files), _syncPivotStore),
@@ -2478,10 +2481,9 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool flatFil
         { MigratedBlockNumber = 0 };
         (Block block, TxReceipt[] receipts) = PrepareBlock();
 
-        using (IReceiptsInsertBatch batch = storage.StartInsertBatch())
-        {
-            Assert.That(() => batch.Insert(block, receipts), Throws.TypeOf<IOException>());
-        }
+        IReceiptsInsertBatch batch = storage.StartInsertBatch();
+        batch.Insert(block, receipts);
+        Assert.That(batch.Dispose, Throws.TypeOf<IOException>());
 
         using (Assert.EnterMultipleScope())
         {
@@ -3150,19 +3152,19 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool flatFil
 
     private sealed class FailingAfterWriteStore(IFlatFileStore store) : IFlatFileStore
     {
+        public bool TakesWrites => true;
         public IFlatFileWriter BeginWrite(ulong blockNumber) => store.BeginWrite(blockNumber);
-        public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags) => TryWrite(blockNumber, blockHash, value, out _);
+        public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags)
+        {
+            store.TryWrite(blockNumber, blockHash, value, writeFlags);
+            throw new IOException("Test failure");
+        }
+
         public MemoryManager<byte>? Get(ulong blockNumber, in ValueHash256 blockHash) => store.Get(blockNumber, blockHash);
         public bool Contains(ulong blockNumber, in ValueHash256 blockHash) => store.Contains(blockNumber, blockHash);
         public void Delete(ulong blockNumber, in ValueHash256 blockHash) => store.Delete(blockNumber, blockHash);
         public void DeleteRange(ulong fromInclusive, ulong toExclusive) => store.DeleteRange(fromInclusive, toExclusive);
         public void DropForks(ulong upToInclusive, Func<ulong, ValueHash256?> getCanonicalHash) => store.DropForks(upToInclusive, getCanonicalHash);
         public void Flush() => store.Flush();
-
-        public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, out bool added)
-        {
-            store.TryWrite(blockNumber, blockHash, value, out added);
-            throw new IOException("Test failure");
-        }
     }
 }

@@ -143,6 +143,11 @@ public class FlatFileStoreTests
         store.TryWrite(5, TestItem.KeccakB, [2], WriteFlags.None);
         AssertAfterCrash("replaced but not flushed", [1], null);
 
+        store.Delete(5, TestItem.KeccakB);
+        AssertAfterCrash("the replacement deleted before a flush", [1], null);
+        Assert.That(Read(store, 5, TestItem.KeccakA), Is.EqualTo(new byte[] { 1 }));
+        store.TryWrite(5, TestItem.KeccakB, [2], WriteFlags.None);
+
         store.Flush();
         AssertAfterCrash("replaced", [1], [2]);
         AssertAfterCrash("a torn record", [1], [2], static log => [.. log, .. new byte[70]]);
@@ -201,6 +206,41 @@ public class FlatFileStoreTests
         store.Delete(5, kept);
         Assert.That(Directory.GetFiles(_directory.Path), Is.Empty);
         store.Dispose();
+    }
+
+    [Test]
+    [Platform(Include = "Linux")]
+    [SupportedOSPlatform("linux")]
+    public void Forgets_a_deleted_block_whose_logging_failed()
+    {
+        Assume.That(Environment.IsPrivilegedProcess, Is.False, "root ignores the directory permissions");
+        FlatFileStore store = CreateStore();
+        store.TryWrite(5, TestItem.KeccakA, [1], WriteFlags.None);
+        store.Flush();
+        store.TryWrite(5, TestItem.KeccakB, [2], WriteFlags.None);
+
+        // Lets the log be written, but not the directory be opened to sync it.
+        UnixFileMode mode = File.GetUnixFileMode(_directory.Path);
+        File.SetUnixFileMode(_directory.Path, mode & ~UnixFileMode.UserRead);
+        try
+        {
+            Assert.That(store.Flush, Throws.Exception);
+        }
+        finally
+        {
+            File.SetUnixFileMode(_directory.Path, mode);
+        }
+
+        Assert.That(File.Exists(ReorgLogPath(_directory.Path)), Is.True);
+        store.Delete(5, TestItem.KeccakA);
+        store.Dispose();
+
+        using FlatFileStore reopened = CreateStore();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reopened.Contains(5, TestItem.KeccakA), Is.False);
+            Assert.That(Read(reopened, 5, TestItem.KeccakB), Is.EqualTo(new byte[] { 2 }));
+        }
     }
 
     [Test]

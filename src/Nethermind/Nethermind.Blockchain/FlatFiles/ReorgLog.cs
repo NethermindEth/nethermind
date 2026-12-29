@@ -33,18 +33,21 @@ internal sealed class ReorgLog(string path)
     private readonly ConcurrentDictionary<(ulong BlockNumber, ValueHash256 BlockHash), long> _offsets = new();
     private readonly Dictionary<(ulong BlockNumber, ValueHash256 BlockHash), long> _logged = [];
     private readonly Lock _logLock = new();
+    // Negative when the file may not hold exactly the logged entries: a torn or stale record, or a change that failed. It is
+    // then rewritten before anything relies on it.
     private long _logLength;
 
     /// <summary>Reads the entries back.</summary>
     /// <param name="isStored">
     /// Whether the blob of the block is at the offset. A crash can leave a torn record, or one whose blob was deleted.
     /// </param>
+    /// <remarks>Leaves the file as it is, as the store may only be read.</remarks>
     public void Load(Func<ulong, ValueHash256, long, bool> isStored)
     {
         if (!File.Exists(path)) return;
 
         ReadOnlySpan<byte> log = File.ReadAllBytes(path);
-        _logLength = log.Length;
+        long length = log.Length;
         for (; log.Length >= RecordLength; log = log[RecordLength..])
         {
             ulong blockNumber = BinaryPrimitives.ReadUInt64LittleEndian(log);
@@ -54,7 +57,7 @@ internal sealed class ReorgLog(string path)
         }
 
         foreach (KeyValuePair<(ulong, ValueHash256), long> entry in _offsets) _logged.Add(entry.Key, entry.Value);
-        if (_logged.Count * RecordLength != _logLength) Rewrite();
+        _logLength = _logged.Count * RecordLength == length ? length : -1;
     }
 
     public bool TryGet(ulong blockNumber, in ValueHash256 blockHash, out long offset) => _offsets.TryGetValue((blockNumber, blockHash), out offset);
@@ -107,18 +110,25 @@ internal sealed class ReorgLog(string path)
                 if (!_logged.TryGetValue(entry.Key, out long logged) || logged != entry.Value) added.Add(entry);
             }
 
+            foreach (KeyValuePair<(ulong, ValueHash256), long> entry in added) _logged[entry.Key] = entry.Value;
+            if (_logLength < 0)
+            {
+                Rewrite();
+                return;
+            }
+
             if (added.Count == 0) return;
 
+            long position = _logLength;
+            _logLength = -1;
             bool isNew = !File.Exists(path);
             using (SafeFileHandle handle = File.OpenHandle(path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read))
             {
-                // Over what a failed attempt left, if any.
-                WriteRecords(handle, added, _logLength);
+                WriteRecords(handle, added, position);
             }
 
             if (isNew) SyncDirectory();
-            _logLength += added.Count * RecordLength;
-            foreach (KeyValuePair<(ulong, ValueHash256), long> entry in added) _logged[entry.Key] = entry.Value;
+            _logLength = position + added.Count * RecordLength;
         }
     }
 
@@ -133,7 +143,7 @@ internal sealed class ReorgLog(string path)
                 _logged.Remove(entry.Key);
             }
 
-            // Compares the length, so that it also redoes a rewrite that failed.
+            // Compares the length, so that it also rewrites a file that is not as it should be.
             if (_logged.Count * RecordLength != _logLength) Rewrite();
         }
     }
@@ -141,6 +151,7 @@ internal sealed class ReorgLog(string path)
     // Replaces the file rather than truncating it, as a crash in between would lose the records that stay.
     private void Rewrite()
     {
+        _logLength = -1;
         if (_logged.Count == 0)
         {
             File.Delete(path);

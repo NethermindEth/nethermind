@@ -13,9 +13,8 @@ public interface IFlatFileStore : IBlockKeyedStore
     /// <summary>Starts writing the blob of a block, whatever is stored for its number.</summary>
     IFlatFileWriter BeginWrite(ulong blockNumber);
 
-    /// <summary>As <see cref="IBlockKeyedStore.TryWrite"/>, also telling whether the block was not stored before.</summary>
-    /// <param name="added">Whether this call stored the value, rather than finding the block stored.</param>
-    bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, out bool added);
+    /// <summary>Whether <see cref="IBlockKeyedStore.TryWrite"/> stores what it is given.</summary>
+    bool TakesWrites { get; }
 
     /// <summary>Forgets the other blocks at each block number whose canonical block is final and stored.</summary>
     /// <param name="upToInclusive">The highest final block number.</param>

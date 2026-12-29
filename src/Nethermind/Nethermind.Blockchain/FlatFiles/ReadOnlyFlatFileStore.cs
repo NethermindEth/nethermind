@@ -11,16 +11,11 @@ namespace Nethermind.Blockchain.FlatFiles;
 /// <summary>Reads from another store and never changes it.</summary>
 public sealed class ReadOnlyFlatFileStore(IFlatFileStore baseStore) : IFlatFileStore
 {
+    public bool TakesWrites => false;
     public IFlatFileWriter BeginWrite(ulong blockNumber) => throw new NotSupportedException();
     public void DropForks(ulong upToInclusive, Func<ulong, ValueHash256?> getCanonicalHash) { }
 
     public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags) => false;
-
-    public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, out bool added)
-    {
-        added = false;
-        return false;
-    }
 
     public MemoryManager<byte>? Get(ulong blockNumber, in ValueHash256 blockHash) => baseStore.Get(blockNumber, blockHash);
     public bool Contains(ulong blockNumber, in ValueHash256 blockHash) => baseStore.Contains(blockNumber, blockHash);

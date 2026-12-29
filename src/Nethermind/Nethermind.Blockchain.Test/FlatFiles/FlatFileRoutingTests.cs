@@ -194,18 +194,28 @@ public class FlatFileRoutingTests
     public void Receipt_batch_is_durable_in_the_flat_file_store_only_with_its_transaction_index()
     {
         TestMemColumnsDb<ReceiptsColumns> database = new();
-        PersistentReceiptStorage storage = CreateReceiptStorage(database, _flatFiles, compact: true);
+        MovingBlobStore files = new(_flatFiles);
+        PersistentReceiptStorage storage = CreateReceiptStorage(database, files, compact: true);
         Block block = BlockAt(3);
-        Task flush;
+        Task flush = Task.CompletedTask;
+        bool flushedDuringCommit = false;
+        bool indexedBeforeWrite = false;
+        files.OnWrite = () =>
+        {
+            indexedBeforeWrite = database.GetColumnDb(ReceiptsColumns.Transactions).KeyExists(block.Transactions[0].Hash!);
+            flush = Task.Run(storage.Flush);
+            flushedDuringCommit = flush.Wait(TimeSpan.FromMilliseconds(100));
+        };
         using (IReceiptsInsertBatch batch = storage.StartInsertBatch())
         {
             batch.Insert(block, ReceiptsOf(block));
-            flush = Task.Run(storage.Flush);
-            Assert.That(flush.Wait(TimeSpan.FromMilliseconds(100)), Is.False);
+            Assert.That(_flatFiles.Contains(block.Number, block.Hash!), Is.False);
         }
 
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(indexedBeforeWrite, Is.True);
+            Assert.That(flushedDuringCommit, Is.False);
             Assert.That(flush.Wait(TimeSpan.FromSeconds(10)), Is.True);
             Assert.That(_flatFiles.Contains(block.Number, block.Hash!), Is.True);
             Assert.That(database.GetColumnDb(ReceiptsColumns.Transactions).KeyExists(block.Transactions[0].Hash!), Is.True);
@@ -367,15 +377,21 @@ public class FlatFileRoutingTests
     {
         private readonly HashSet<ulong> _lookedUp = [];
 
+        public Action? OnWrite { get; set; }
         public void Restart() => _lookedUp.Clear();
 
+        public bool TakesWrites => inner.TakesWrites;
         public IFlatFileWriter BeginWrite(ulong blockNumber) => inner.BeginWrite(blockNumber);
-        public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags) => inner.TryWrite(blockNumber, blockHash, value, writeFlags);
+        public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags)
+        {
+            OnWrite?.Invoke();
+            return inner.TryWrite(blockNumber, blockHash, value, writeFlags);
+        }
+
         public MemoryManager<byte>? Get(ulong blockNumber, in ValueHash256 blockHash) => _lookedUp.Add(blockNumber) ? null : inner.Get(blockNumber, blockHash);
         public bool Contains(ulong blockNumber, in ValueHash256 blockHash) => !_lookedUp.Add(blockNumber) && inner.Contains(blockNumber, blockHash);
         public void Delete(ulong blockNumber, in ValueHash256 blockHash) => inner.Delete(blockNumber, blockHash);
         public void DeleteRange(ulong fromInclusive, ulong toExclusive) => inner.DeleteRange(fromInclusive, toExclusive);
-        public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, out bool added) => inner.TryWrite(blockNumber, blockHash, value, out added);
         public void DropForks(ulong upToInclusive, Func<ulong, ValueHash256?> getCanonicalHash) => inner.DropForks(upToInclusive, getCanonicalHash);
         public void Flush() => inner.Flush();
     }

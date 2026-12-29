@@ -462,13 +462,13 @@ public class TieredBlockDataStoreTests
         public bool FailFlush { get; set; }
         public Action? OnFlush { get; set; }
 
+        public bool TakesWrites => store.TakesWrites;
         public IFlatFileWriter BeginWrite(ulong blockNumber) => store.BeginWrite(blockNumber);
         public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags) => store.TryWrite(blockNumber, blockHash, value, writeFlags);
         public MemoryManager<byte>? Get(ulong blockNumber, in ValueHash256 blockHash) => store.Get(blockNumber, blockHash);
         public bool Contains(ulong blockNumber, in ValueHash256 blockHash) => store.Contains(blockNumber, blockHash);
         public void Delete(ulong blockNumber, in ValueHash256 blockHash) => store.Delete(blockNumber, blockHash);
         public void DeleteRange(ulong fromInclusive, ulong toExclusive) => store.DeleteRange(fromInclusive, toExclusive);
-        public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, out bool added) => store.TryWrite(blockNumber, blockHash, value, out added);
         public void DropForks(ulong upToInclusive, Func<ulong, ValueHash256?> getCanonicalHash) => store.DropForks(upToInclusive, getCanonicalHash);
         public void Dispose() => store.Dispose();
 

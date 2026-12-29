@@ -267,17 +267,19 @@ public sealed class TieredBlockDataStore(
         return true;
     }
 
+    /// <summary>Whether writes go to the flat file store, which cannot be part of a database batch.</summary>
+    public bool StoresInFlatFiles => flatFiles.TakesWrites;
+
     /// <summary>Stores the value, sending a write to the database through <paramref name="databaseBatch"/>.</summary>
-    /// <returns>Whether it added the value to the flat file store, which does not wait for the batch.</returns>
+    /// <remarks>The flat file store does not wait for the batch, see <see cref="StoresInFlatFiles"/>.</remarks>
     [SkipLocalsInit]
-    public bool Write(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags, IWriteOnlyKeyValueStore databaseBatch)
+    public void Write(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags, IWriteOnlyKeyValueStore databaseBatch)
     {
-        if (flatFiles.TryWrite(blockNumber, blockHash, value, out bool added)) return added;
+        if (flatFiles.TryWrite(blockNumber, blockHash, value, writeFlags)) return;
 
         Span<byte> key = stackalloc byte[KeyLength];
         KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber, blockHash, key);
         databaseBatch.PutSpan(key, value, writeFlags);
-        return false;
     }
 
     [SkipLocalsInit]
@@ -287,9 +289,6 @@ public sealed class TieredBlockDataStore(
         KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber, blockHash, key);
         db.PutSpan(key, value, writeFlags);
     }
-
-    /// <summary>Deletes the value from the flat file store only, leaving the database as it is.</summary>
-    public void DeleteFromFlatFiles(ulong blockNumber, in ValueHash256 blockHash) => flatFiles.Delete(blockNumber, blockHash);
 
     /// <inheritdoc/>
     /// <remarks>From the database first, so a value that is being moved to the flat file store is not left behind.</remarks>

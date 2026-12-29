@@ -240,7 +240,29 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
     {
         if (reorgLog.Remove(firstBlock + (ulong)slot, blockHash)) _needsSync = true;
         // Both, as a crash can leave a block in the slot after it was logged as replaced.
-        if (Contains(slot, blockHash)) ClearSlots(slot, slot + 1);
+        if (Contains(slot, blockHash) && !TryRestoreReplaced(slot)) ClearSlots(slot, slot + 1);
+    }
+
+    /// <summary>Makes the slot hold the block that it still holds on disk, if another one replaced that since the last flush.</summary>
+    /// <remarks>The log file does not have the replaced block yet, so a crash after clearing the slot on disk would lose it.</remarks>
+    private bool TryRestoreReplaced(int slot)
+    {
+        ulong blockNumber = firstBlock + (ulong)slot;
+        SafeFileHandle handle = Lease(create: true)!;
+        try
+        {
+            ValueHash256 replacedHash = ReadSlot(handle, slot).BlockHash;
+            if (!reorgLog.TryGet(blockNumber, replacedHash, out long offset)) return false;
+
+            _unflushedSlots[slot] = new Slot(offset, replacedHash);
+            reorgLog.Remove(blockNumber, replacedHash);
+            _needsSync = true;
+            return true;
+        }
+        finally
+        {
+            Release();
+        }
     }
 
     /// <summary>Durably forgets every block at the numbers of the slots.</summary>
@@ -420,6 +442,8 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
     {
         // A deleted slot can still be on disk only until this sync. Its blob may be the last one, which is overwritten next.
         RandomAccess.FlushToDisk(handle);
+        // Likewise for a record of a blob that is gone.
+        reorgLog.DropRemoved(firstBlock, EndBlock);
 
         using ArrayPoolSpan<byte> slots = new(SlotCount * SlotLength);
         ReadExactly(handle, slots, SlotPosition(0));
@@ -460,7 +484,8 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
         {
             offset = found.Offset;
             if (offset != 0 && found.BlockHash == blockHash) return true;
-            if (reorgLog.TryGet(firstBlock + (ulong)slot, blockHash, out offset)) return true;
+            // Once this file is deleted, the log is about the one created after it at the path.
+            if (reorgLog.TryGet(firstBlock + (ulong)slot, blockHash, out offset)) return !IsDeleted;
 
             // The block may have gone from the log to the slot in between.
             Slot latest = GetSlot(handle, slot);
@@ -492,7 +517,9 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
             {
                 if (!create && !File.Exists(path)) return null;
 
-                _handle = Open();
+                _handle = Open(create);
+                if (_handle is null) return null;
+
                 opened = true;
             }
 
@@ -519,12 +546,19 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
         _handle = null;
     }
 
-    private SafeFileHandle Open()
+    /// <returns><see langword="null"/> when the file holds nothing yet, unless <paramref name="create"/>.</returns>
+    private SafeFileHandle? Open(bool create)
     {
         SafeFileHandle handle = File.OpenHandle(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
         try
         {
-            Initialize(handle);
+            if (HasMagic(handle)) return handle;
+
+            if (create)
+            {
+                Initialize(handle);
+                return handle;
+            }
         }
         catch
         {
@@ -532,20 +566,26 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
             throw;
         }
 
-        return handle;
+        handle.Dispose();
+        return null;
     }
 
-    private void Initialize(SafeFileHandle handle)
+    private bool HasMagic(SafeFileHandle handle)
     {
         Span<byte> magic = stackalloc byte[Magic.Length];
         magic.Clear();
         bool hasSlots = RandomAccess.GetLength(handle) >= BlobsStart;
         if (hasSlots) ReadExactly(handle, magic, 0);
-        if (magic.SequenceEqual(Magic)) return;
+        if (magic.SequenceEqual(Magic)) return true;
 
         // Without a magic the file was never synced, so it holds nothing that was reported durable.
         if (magic.ContainsAnyExcept((byte)0)) throw new InvalidDataException($"{path} is not a flat file of a supported version.");
 
+        return false;
+    }
+
+    private void Initialize(SafeFileHandle handle)
+    {
         RandomAccess.SetLength(handle, 0);
         RandomAccess.SetLength(handle, BlobsStart);
         RandomAccess.Write(handle, Magic, 0);
