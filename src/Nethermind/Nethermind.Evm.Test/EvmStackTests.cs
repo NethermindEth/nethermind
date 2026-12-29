@@ -261,7 +261,7 @@ public class EvmStackTests
     }
 
     [Test]
-    public void Truncated_PUSH32_preserves_leading_bytes_and_zero_pads_tail([Values(0, 1, 5, 16, 31)] int used, [Values] bool checkDepth)
+    public void Truncated_PUSH32_preserves_leading_bytes_and_zero_pads_tail([Range(0, 31)] int used, [Values] bool checkDepth)
     {
         // EVM spec: truncated PUSH{n} (where code ends before n bytes of immediate) must push
         // <available-bytes, 00...00> in big-endian. Available bytes go to the high end;

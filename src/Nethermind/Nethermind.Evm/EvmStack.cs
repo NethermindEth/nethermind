@@ -515,98 +515,50 @@ public ref partial struct EvmStack
     private EvmExceptionType PushBytesPartialZeroPadded<TTracingInst>(ref byte dst, ref byte src, nuint length)
         where TTracingInst : struct, IFlag
     {
-        if (Vector256.IsHardwareAccelerated)
-            return PushRightPaddedVector<TTracingInst>(ref dst, ref src, length);
-
-        nuint q = length >> 3;
-        nuint r = length & 7;
-        Bytes.Bswap64Hoist swap = Bytes.HoistBswap64();
-        ref byte tail = ref Unsafe.Add(ref src, (int)(q << 3));
-        ulong partial = r == 0 ? 0 : swap.Bswap64(PackLoU64(ref tail, r));
-
-        // The source is right-padded, so its first bytes occupy the most significant limb.
-        ulong limb3 = q > 0 ? swap.Bswap64(Unsafe.ReadUnaligned<ulong>(ref src)) : partial;
-        ulong limb2 = q > 1 ? swap.Bswap64(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref src, 8))) : q == 1 ? partial : 0;
-        ulong limb1 = q > 2 ? swap.Bswap64(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref src, 16))) : q == 2 ? partial : 0;
-        ulong limb0 = q == 3 ? partial : 0;
-        if (Vector256.IsHardwareAccelerated)
+        if ((Ssse3.IsSupported || AdvSimd.Arm64.IsSupported) && length >= (nuint)HalfWord.Count)
         {
-            Unsafe.WriteUnaligned(ref dst, Vector256.Create(limb0, limb1, limb2, limb3));
+            HalfWord first = Vector128.LoadUnsafe(ref src);
+            HalfWord last = Vector128.LoadUnsafe(ref src, length - (nuint)HalfWord.Count);
+            // Negative indices clear the duplicated prefix. XOR reverses the remaining indices in the lane.
+            HalfWord mask = (HalfWord.Indices + Vector128.Create(unchecked((byte)(length - WordSize)))) ^ Vector128.Create((byte)15);
+            HalfWord low = Ssse3.IsSupported ? Ssse3.Shuffle(last, mask) : Vector128.Shuffle(last, mask);
+            HalfWord high = Vector128.Shuffle(first, Vector128.Create((byte)15) - HalfWord.Indices);
+            Unsafe.WriteUnaligned(ref dst, low);
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, HalfWord.Count), high);
         }
-        else
+        else if (length > sizeof(ulong))
         {
+            Bytes.Bswap64Hoist swap = Bytes.HoistBswap64();
+            // The last load overlaps the previous limb. Shift the repeated bytes out of the word.
+            ulong last = swap.Bswap64(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref src, length - sizeof(ulong))));
+            ulong tail = last << ((-(int)length & 7) * 8);
+            ulong limb3 = swap.Bswap64(Unsafe.ReadUnaligned<ulong>(ref src));
+            ulong limb2 = length > 16 ? swap.Bswap64(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref src, 8))) : tail;
+            ulong limb1 = length > 24 ? swap.Bswap64(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref src, 16))) : length > 16 ? tail : 0;
+            ulong limb0 = length > 24 ? tail : 0;
             WriteUInt256ToSlot(ref dst, new UInt256(limb0, limb1, limb2, limb3));
         }
-        if (TTracingInst.IsActive)
-            ReportPushWord(ref dst);
-        return EvmExceptionType.None;
-    }
-
-    [SkipLocalsInit]
-    private EvmExceptionType PushRightPaddedVector<TTracingInst>(ref byte dst, ref byte src, nuint length)
-        where TTracingInst : struct, IFlag
-    {
-        nuint q = length >> 3; // full 8-byte chunks: 0..3
-        nuint r = length & 7;  // remainder: 0..7
-
-        // The partial bytes (if any) live at src + 8*q
-        ref byte tail = ref Unsafe.Add(ref src, (int)(q << 3));
-        ulong partial = r == 0 ? 0UL : PackLoU64(ref tail, r);
-
-        Vector128<ulong> lo, hi;
-
-        if (q == 0)
-        {
-            // length 0..7  -> lane0 partial, rest zero
-            lo = Vector128.Create(partial, 0UL);
-            hi = default;
-        }
-        else if (q == 1)
-        {
-            // length 8..15 -> lane0 full, lane1 partial, rest zero
-            lo = Vector128.Create(Unsafe.ReadUnaligned<ulong>(ref src), partial);
-            hi = default;
-        }
-        else if (q == 2)
-        {
-            // length 16..23 -> lanes0..1 full, lane2 partial, lane3 zero
-            lo = Unsafe.ReadUnaligned<Vector128<ulong>>(ref src);
-            hi = Vector128.Create(partial, 0UL);
-        }
         else
         {
-            // q == 3, length 24..31 -> lanes0..2 full, lane3 partial
-            lo = Unsafe.ReadUnaligned<Vector128<ulong>>(ref src);
-            hi = Vector128.Create(
-                Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref src, 16)),
-                partial);
+            WriteUInt256ToSlot(ref dst, new UInt256(0, 0, 0, Bytes.Bswap64(PackLoU64(ref src, length))));
         }
 
-        Unsafe.WriteUnaligned(ref dst, Vector256.Create(lo, hi).AsByte().ByteSwap());
-        if (TTracingInst.IsActive)
-            ReportPushWord(ref dst);
+        if (TTracingInst.IsActive) ReportPushWord(ref dst);
         return EvmExceptionType.None;
     }
 
-    // r is 1..7. Subtract 1 to get 0..6 for contiguous jump table
-    [SkipLocalsInit]
+    // For up to eight bytes the two reads can overlap. Each repeated byte lands in the same position.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ulong PackLoU64(ref byte src, nuint r)
-    => (r - 1) switch
+    private static ulong PackLoU64(ref byte src, nuint length)
     {
-        0 => (ulong)src,
-        1 => Unsafe.ReadUnaligned<ushort>(ref src),
-        2 => (ulong)Unsafe.ReadUnaligned<ushort>(ref src) |
-           ((ulong)Unsafe.Add(ref src, 2) << 16),
-        3 => Unsafe.ReadUnaligned<uint>(ref src),
-        4 => (ulong)Unsafe.ReadUnaligned<uint>(ref src) |
-           ((ulong)Unsafe.Add(ref src, 4) << 32),
-        5 => (ulong)Unsafe.ReadUnaligned<uint>(ref src) |
-           ((ulong)Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref src, 4)) << 32),
-        _ => (ulong)Unsafe.ReadUnaligned<uint>(ref src) |
-           ((ulong)Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref src, 4)) << 32) |
-           ((ulong)Unsafe.Add(ref src, 6) << 48),
-    };
+        if (length >= 4)
+            return Unsafe.ReadUnaligned<uint>(ref src)
+                | ((ulong)Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref src, length - 4)) << ((int)(length - 4) * 8));
+        if (length >= 2)
+            return Unsafe.ReadUnaligned<ushort>(ref src)
+                | ((ulong)Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref src, length - 2)) << ((int)(length - 2) * 8));
+        return length == 0 ? 0UL : src;
+    }
 
     /// <summary>
     /// Reports the raw 32-byte word at the given stack slot to the tracer as a stack push
