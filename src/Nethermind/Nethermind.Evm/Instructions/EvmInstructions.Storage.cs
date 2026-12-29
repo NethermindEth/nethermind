@@ -610,7 +610,7 @@ public static partial class EvmInstructions
         if (TUseNetGasStipendFix.IsActive)
         {
             if (vm.IsTracingRefunds)
-                vm.TxTracer.ReportExtraGasPressure(GasCostOf.CallStipend - spec.GasCosts.NetMeteredSStoreCost + 1);
+                vm.TxTracer.ReportExtraGasPressure(GasCostOf.CallStipend - vm.GasCosts.NetMeteredSStoreCost + 1);
             if (TGasPolicy.GetRemainingGas(in gas) <= GasCostOf.CallStipend)
             {
                 if (TTracingInst.IsActive)
@@ -650,11 +650,11 @@ public static partial class EvmInstructions
         bool newSameAsCurrent = currentValue == newValue;
         bool newIsZero = false;
 
-        ulong traceExecutionCost = TTracingInst.IsActive ? traceStorageAccessCost + (Eip8038.IsActive ? 0 : spec.GasCosts.NetMeteredSStoreCost) : 0;
+        ulong traceExecutionCost = TTracingInst.IsActive ? traceStorageAccessCost + (Eip8038.IsActive ? 0 : vm.GasCosts.NetMeteredSStoreCost) : 0;
 
         if (newSameAsCurrent)
         {
-            if (!TGasPolicy.TryConsumeNetMeteredSStoreGas<Eip8038>(ref gas, spec))
+            if (!TryConsumeNetMeteredGas(ref gas, vm, spec))
             {
                 if (TTracingInst.IsActive) vm.TraceOperationReady(traceExecutionCost, "out of gas");
                 goto OutOfGas;
@@ -664,7 +664,9 @@ public static partial class EvmInstructions
         {
             newIsZero = newValue.IsZero;
             bool currentIsZero = currentValue.IsZero;
-            long sClearRefunds = TGasPolicy.GetStorageClearRefund(spec);
+            long sClearRefunds = typeof(TGasPolicy) == typeof(EthereumGasPolicy)
+                ? (long)vm.GasCosts.SClearRefund
+                : TGasPolicy.GetStorageClearRefund(spec);
 
             // Retrieve the original storage value to determine if this is a reversal.
             vm.WorldState.GetOriginal(in storageCell, out UInt256 originalValue);
@@ -687,7 +689,7 @@ public static partial class EvmInstructions
                 {
                     traceExecutionCost = traceStorageAccessCost + (currentIsZero
                         ? TEip8037.IsActive ? Eip8038.IsActive ? Eip8038Constants.StorageWrite : GasCostOf.SSetExecution : GasCostOf.SSet
-                        : Eip8038.IsActive ? Eip8038Constants.StorageWrite : spec.GasCosts.SStoreResetCost);
+                        : Eip8038.IsActive ? Eip8038Constants.StorageWrite : vm.GasCosts.SStoreResetCost);
                 }
                 if (currentIsZero)
                 {
@@ -706,11 +708,11 @@ public static partial class EvmInstructions
                 }
                 else
                 {
-                    if (!TGasPolicy.TryConsumeStorageWrite<TEip8037, OffFlag, Eip8038>(ref gas, spec))
+                    if (!TryConsumeResetGas(ref gas, vm, spec))
                     {
                         if (TTracingInst.IsActive && !TEip8037.IsActive && !Eip8038.IsActive)
                         {
-                            vm.TraceOperationGasCost(traceStorageAccessCost + spec.GasCosts.SStoreResetCost);
+                            vm.TraceOperationGasCost(traceStorageAccessCost + vm.GasCosts.SStoreResetCost);
                         }
                         if (TTracingInst.IsActive)
                         {
@@ -736,7 +738,7 @@ public static partial class EvmInstructions
             }
             else
             {
-                if (!TGasPolicy.TryConsumeNetMeteredSStoreGas<Eip8038>(ref gas, spec))
+                if (!TryConsumeNetMeteredGas(ref gas, vm, spec))
                 {
                     if (TTracingInst.IsActive)
                     {
@@ -749,7 +751,7 @@ public static partial class EvmInstructions
                         if (originalValue == newValue)
                             attemptedRefund += Eip8038.IsActive ? (long)Eip8038Constants.StorageWrite
                                 : TEip8037.IsActive && originalIsZero ? (long)(GasCostOf.SSetExecution - GasCostOf.WarmStateRead)
-                                : TGasPolicy.GetStorageReversalRefund(spec, originalIsZero);
+                                : GetReversalRefund(vm, spec, originalIsZero);
                         vm.TraceStorageRefund(attemptedRefund);
                         vm.TraceOperationReady(traceExecutionCost, "out of gas");
                     }
@@ -782,7 +784,7 @@ public static partial class EvmInstructions
                     // a freshly-created slot (original 0) additionally refunds its state gas in-frame.
                     long refundFromReversal = Eip8038.IsActive
                         ? (long)Eip8038Constants.StorageWrite
-                        : TGasPolicy.GetStorageReversalRefund(spec, originalIsZero);
+                        : GetReversalRefund(vm, spec, originalIsZero);
 
                     if (TEip8037.IsActive && originalIsZero)
                     {
@@ -847,6 +849,24 @@ public static partial class EvmInstructions
     StaticCallViolation:
         if (TTracingInst.IsActive) vm.TraceOperationReady(0, "out of gas: write protection");
         return EvmExceptionType.StaticCallViolation;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static long GetReversalRefund(VirtualMachine<TGasPolicy> machine, IReleaseSpec fork, bool originalIsZero) =>
+            typeof(TGasPolicy) == typeof(EthereumGasPolicy)
+                ? (long)machine.GasCosts.RefundFromReversal(originalIsZero)
+                : TGasPolicy.GetStorageReversalRefund(fork, originalIsZero);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static bool TryConsumeResetGas(ref TGasPolicy remainingGas, VirtualMachine<TGasPolicy> machine, IReleaseSpec fork) =>
+            typeof(TGasPolicy) == typeof(EthereumGasPolicy) && !Eip8038.IsActive
+                ? TGasPolicy.UpdateGas(ref remainingGas, machine.GasCosts.SStoreResetCost)
+                : TGasPolicy.TryConsumeStorageWrite<TEip8037, OffFlag, Eip8038>(ref remainingGas, fork);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static bool TryConsumeNetMeteredGas(ref TGasPolicy remainingGas, VirtualMachine<TGasPolicy> machine, IReleaseSpec fork) =>
+            typeof(TGasPolicy) == typeof(EthereumGasPolicy) && !Eip8038.IsActive
+                ? TGasPolicy.UpdateGas(ref remainingGas, machine.GasCosts.NetMeteredSStoreCost)
+                : TGasPolicy.TryConsumeNetMeteredSStoreGas<Eip8038>(ref remainingGas, fork);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
