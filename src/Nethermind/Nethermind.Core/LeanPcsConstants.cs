@@ -4,7 +4,7 @@
 namespace Nethermind.Core;
 
 /// <summary>
-/// Constants and frame layout of the leanPCS draft.
+/// Constants of the leanPCS draft, whose frame data is <c>k || m || piop || piop_key || msg || statement || transcript</c>.
 /// https://github.com/leanEthereum/leanPCS/blob/main/eip-draft_leanPCS.md
 /// </summary>
 public static class LeanPcsConstants
@@ -19,9 +19,6 @@ public static class LeanPcsConstants
     public static bool HasWellFormedKey(TxFrame frame) =>
         frame.GetProofKey().Length is Address.Size + 12 or Address.Size + 32 or Address.Size + 40;
 
-    /// <summary>Whether <paramref name="frame"/>'s data is <c>k || m || piop || piop_key || msg || statement || transcript</c>.</summary>
-    public static bool IsWellFormed(TxFrame frame) => HasWellFormedKey(frame) && frame.Proof.Length >= StatementLength;
-
-    /// <summary>The PIOP contract a well-formed frame's key starts with.</summary>
+    /// <summary>The PIOP contract a well-formed key starts with.</summary>
     public static Address GetPiop(TxFrame frame) => new(frame.GetProofKey()[..Address.Size]);
 }

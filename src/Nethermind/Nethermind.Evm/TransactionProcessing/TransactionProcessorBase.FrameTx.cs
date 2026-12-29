@@ -1048,7 +1048,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         if (isLeanPcs)
         {
             // From here on the frame runs its PIOP contract, as it would a contract verifier.
-            if (!LeanPcsConstants.IsWellFormed(frame))
+            if (!LeanPcsConstants.HasWellFormedKey(frame))
             {
                 return new TransactionSubstate(EvmExceptionType.PrecompileFailure, isTracingInstructions);
             }
@@ -1062,6 +1062,12 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             if (spec.UseHotAndColdStorage && !TGasPolicy.TryConsume(ref gas, TGasPolicy.GetColdAccountAccessCost(spec)))
             {
                 return new TransactionSubstate(EvmExceptionType.OutOfGas, isTracingInstructions);
+            }
+
+            // Checked after the charge: a simulation excuses a missing statement, but not a frame that cannot pay the access.
+            if (frame.Proof.Length < LeanPcsConstants.StatementLength)
+            {
+                return new TransactionSubstate(EvmExceptionType.PrecompileFailure, isTracingInstructions);
             }
         }
 

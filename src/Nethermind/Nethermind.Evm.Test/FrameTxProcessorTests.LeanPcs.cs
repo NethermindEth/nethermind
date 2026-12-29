@@ -137,6 +137,19 @@ public partial class FrameTxProcessorTests
         Assert.That(result.TransactionExecuted, Is.EqualTo(executes), result.ErrorDescription);
     }
 
+    /// <summary>A simulation excuses a missing statement only in a frame that can pay both entry charges, so a gas search
+    /// never settles below them.</summary>
+    [Test]
+    public void Simulate_LeanPcs_MissingStatement_HasToAffordTheEntryCharges(
+        [Values(0, 39)] int proofLength, [Values(Eip8038Constants.WarmAccess, LeanPcsEntryGas - 1, LeanPcsEntryGas)] ulong gasLimit)
+    {
+        DeployLeanPcs(ZeroStatementPiop);
+
+        TransactionResult result = CallAndRestore(LeanPcsTx(new byte[proofLength], [], gasLimit: gasLimit));
+
+        Assert.That(result.TransactionExecuted, Is.EqualTo(gasLimit >= LeanPcsEntryGas), result.ErrorDescription);
+    }
+
     /// <summary>With the flag off the address is an ordinary codeless account, so its proof frame fails.</summary>
     [Test]
     public void Execute_LeanPcs_FlagOff_DoesNotHold()
