@@ -298,7 +298,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
                 // prove it, but not one its frame cannot afford, so a gas search still sizes the frame, nor a leanPCS
                 // claim whose key no proof can satisfy.
                 if (requireClaims || substate.EvmExceptionType == EvmExceptionType.OutOfGas
-                    || (ProtocolVerifiers.IsLeanPcs(resolvedTarget, spec) && !LeanPcsConstants.HasWellFormedKey(frame)))
+                    || (ProtocolVerifiers.IsLeanPcs(resolvedTarget, spec) && !ProtocolVerifiers.TryGetPiop(frame, spec, out _)))
                 {
                     if (frameContext.SkipFeeReservation) frameReceiptTracer?.ReportFrameEnd(i, substate.EvmExceptionType);
                     WorldState.Restore(txSnapshot);
@@ -1048,16 +1048,12 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         if (isLeanPcs)
         {
             // From here on the frame runs its PIOP contract, as it would a contract verifier.
-            if (!LeanPcsConstants.HasWellFormedKey(frame))
+            if (!ProtocolVerifiers.TryGetPiop(frame, spec, out Address? piop))
             {
                 return new TransactionSubstate(EvmExceptionType.PrecompileFailure, isTracingInstructions);
             }
 
-            verifier = LeanPcsConstants.GetPiop(frame);
-            if (spec.IsPrecompile(verifier) || ProtocolVerifiers.IsActive(verifier, spec))
-            {
-                return new TransactionSubstate(EvmExceptionType.PrecompileFailure, isTracingInstructions);
-            }
+            verifier = piop;
 
             if (spec.UseHotAndColdStorage && !TGasPolicy.TryConsume(ref gas, TGasPolicy.GetColdAccountAccessCost(spec)))
             {

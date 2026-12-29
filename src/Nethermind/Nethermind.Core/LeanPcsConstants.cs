@@ -14,11 +14,4 @@ public static class LeanPcsConstants
 
     /// <summary>The length of a statement, the hash of the PCS claims the block's aggregate has to prove.</summary>
     public const int StatementLength = 40;
-
-    /// <summary>Whether <paramref name="frame"/>'s claim key is <c>piop || piop_key</c>, with a <c>piop_key</c> of 12, 32 or 40 bytes.</summary>
-    public static bool HasWellFormedKey(TxFrame frame) =>
-        frame.GetProofKey().Length is Address.Size + 12 or Address.Size + 32 or Address.Size + 40;
-
-    /// <summary>The PIOP contract a well-formed key starts with.</summary>
-    public static Address GetPiop(TxFrame frame) => new(frame.GetProofKey()[..Address.Size]);
 }

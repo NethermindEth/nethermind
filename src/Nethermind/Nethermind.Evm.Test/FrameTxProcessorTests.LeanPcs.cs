@@ -86,15 +86,28 @@ public partial class FrameTxProcessorTests
         AssertLeanPcs(Process(LeanPcsTx(new byte[40], Transcript, piop: piop)), holds: false);
     }
 
+    /// <summary>No proof can make a reserved address a PIOP, so a simulation does not take such a claim as holding.</summary>
+    [Test]
+    public void Simulate_LeanPcs_ReservedPiop_DoesNotHold([ValueSource(nameof(ReservedPiops))] Address piop, [Values(0, 40)] int proofLength)
+    {
+        DeployLeanPcs(ZeroStatementPiop);
+
+        AssertLeanPcs(CallAndRestore(LeanPcsTx(new byte[proofLength], [], piop: piop)), holds: false);
+    }
+
+    private static readonly Address[] ReservedPiops =
+        [IdentityPrecompile.Address, Eip8141Constants.Secp256k1VerifierAddress, LeanPcsConstants.VerifierAddress];
+
     private static IEnumerable<TestCaseData> FailingPiops()
     {
         yield return new TestCaseData(Piop, null).SetName("Execute_LeanPcs_CodelessPiop_DoesNotHold");
         yield return new TestCaseData(Piop, (byte[])[.. Eip7702Constants.DelegationHeader, .. Recipient.Bytes]).SetName("Execute_LeanPcs_DelegatedPiop_DoesNotHold");
         yield return new TestCaseData(Piop, Prepare.EvmCode.PushData(40).PushData(0).Op(Instruction.REVERT).Done).SetName("Execute_LeanPcs_RevertingPiop_DoesNotHold");
         yield return new TestCaseData(Piop, (byte[])[(byte)Instruction.CALLER, .. ZeroStatementPiop]).SetName("Execute_LeanPcs_ImpurePiop_DoesNotHold");
-        yield return new TestCaseData(IdentityPrecompile.Address, null).SetName("Execute_LeanPcs_PrecompilePiop_DoesNotHold");
-        yield return new TestCaseData(Eip8141Constants.Secp256k1VerifierAddress, null).SetName("Execute_LeanPcs_ProtocolVerifierPiop_DoesNotHold");
-        yield return new TestCaseData(LeanPcsConstants.VerifierAddress, null).SetName("Execute_LeanPcs_ItselfAsPiop_DoesNotHold");
+        foreach (Address reserved in ReservedPiops)
+        {
+            yield return new TestCaseData(reserved, null).SetName($"Execute_LeanPcs_ReservedPiop_{reserved}_DoesNotHold");
+        }
     }
 
     /// <summary>The frame pays the verifier's warm access, the PIOP contract's cold access and the PIOP's execution; one unit
