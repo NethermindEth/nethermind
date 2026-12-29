@@ -150,6 +150,18 @@ internal class BasicBlockProgramTests
     }
 
     [Test]
+    public void Initial_dispatch_matches_single_byte_lookups([Values(0, 1, 15, 16, 31, 32, 63)] int tail)
+    {
+        // Visit every byte in mixed order, then exercise the partial vector and STOP padding.
+        byte[] bytes = Enumerable.Range(0, 256 + tail).Select(i => unchecked((byte)(i * 113 + 7))).ToArray();
+        byte[] expected = new byte[bytes.Length + CodeInfo.ExecutionPadding];
+        for (int i = 0; i < bytes.Length; i++)
+            expected[i] = BasicBlockProgram.Build(new CodeInfo(new byte[] { bytes[i] }), _bodies, 0).Dispatch[0];
+
+        Assert.That(BasicBlockProgram.Build(new CodeInfo(bytes), _bodies, 0).Dispatch, Is.EqualTo(expected));
+    }
+
+    [Test]
     public void A_reassigned_or_unrecorded_private_slot_disables_the_program([Values] bool unrecorded)
     {
         OpcodeBody[] entries = [.. _bodies.Bodies];
