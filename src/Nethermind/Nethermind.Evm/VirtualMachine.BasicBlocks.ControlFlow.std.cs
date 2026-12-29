@@ -133,38 +133,46 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
         }
 
-        /// <summary>Runs a PUSH1 jump or a discarded push followed by a PUSH1 or PUSH2 jump.</summary>
+        /// <summary>Runs a complete PUSH2 known not to precede a jump.</summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static EvmExceptionType ImmediateJump<TDiscard, TConditional>(
+        internal static EvmExceptionType Push2(ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
+        {
+            if (stack.Head >= EvmStack.MaxStackSize - 1 || gas < GasCostOf.VeryLow)
+                return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
+
+            _ = stack.PushUInt64<OffFlag, OffFlag>(EvmStack.ReadPush2(ref Unsafe.Add(ref stack.Code, pc + 1)));
+            pc += 3;
+            return TailDispatch(ref stack, gas - GasCostOf.VeryLow, ref state, pc, count + 1, NextHandler(ref stack, ref state, pc));
+        }
+
+        /// <summary>Runs a PUSH1 or PUSH2 jump, optionally preceded by a discarded push.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType ImmediateJump<TWidth, TConditional>(
             ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
-            where TDiscard : struct, IFlag
+            where TWidth : struct, EvmInstructions.IOpCount
             where TConditional : struct, IFlag
         {
+            // Width zero selects a discarded push followed by a jump of either width.
             ulong cost = GasCostOf.VeryLow + (TConditional.IsActive ? GasCostOf.JumpI : GasCostOf.Jump) + GasCostOf.JumpDest;
-            if (TDiscard.IsActive) cost += GasCostOf.VeryLow + GasCostOf.Base;
+            if (TWidth.Count == 0) cost += GasCostOf.VeryLow + GasCostOf.Base;
             if (!FitsStack(stack.Head, TConditional.IsActive ? 1 : 0, 1) || gas < cost)
                 return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
 
-            if (TDiscard.IsActive)
+            if (TWidth.Count == 0)
             {
                 int width = Unsafe.Add(ref stack.Code, pc) - (int)Instruction.PUSH0;
                 pc += width + 2;
                 count += 2;
             }
-            bool wide = TDiscard.IsActive && Unsafe.Add(ref stack.Code, pc) == (byte)Instruction.PUSH2;
-            gas -= cost;
-            count += 3;
-            if (TConditional.IsActive)
+            bool wide = TWidth.Count == 2 || TWidth.Count == 0 && Unsafe.Add(ref stack.Code, pc) == (byte)Instruction.PUSH2;
+            if (TConditional.IsActive && EvmStack.IsSlotZero(ref stack.PopBytesByRefUnchecked()))
             {
-                bool fallThrough = EvmStack.IsSlotZero(ref stack.PeekBytesByRefUnchecked());
-                stack.Head--;
-                if (fallThrough)
-                {
-                    pc += wide ? 4 : 3;
-                    return TailDispatch(ref stack, gas + GasCostOf.JumpDest, ref state, pc, count - 1, NextHandler(ref stack, ref state, pc));
-                }
+                pc += wide ? 4 : 3;
+                return TailDispatch(ref stack, gas - (cost - GasCostOf.JumpDest), ref state, pc, count + 2, NextHandler(ref stack, ref state, pc));
             }
 
+            gas -= cost;
+            count += 3;
             ref byte immediate = ref Unsafe.Add(ref stack.Code, pc + 1);
             pc = (wide ? (nint)EvmStack.ReadPush2(ref immediate) : immediate) + 1;
             if (count >= state.CancellationPollAt)

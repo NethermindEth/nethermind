@@ -55,10 +55,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             Bind(Operation.ThreeSelectors, &RawCalliHelper.DirectSelect<EvmInstructions.Op3>);
             Bind(Operation.SelectorPivot, &RawCalliHelper.DirectSelect<EvmInstructions.Op0>);
             Bind(Operation.ReadSelector, &RawCalliHelper.DirectExtract);
-            Bind(Operation.Jump, &RawCalliHelper.ImmediateJump<OffFlag, OffFlag>);
-            Bind(Operation.JumpIf, &RawCalliHelper.ImmediateJump<OffFlag, OnFlag>);
-            Bind(Operation.DiscardJump, &RawCalliHelper.ImmediateJump<OnFlag, OffFlag>);
-            Bind(Operation.DiscardJumpIf, &RawCalliHelper.ImmediateJump<OnFlag, OnFlag>);
+            Bind(Operation.Jump, &RawCalliHelper.ImmediateJump<EvmInstructions.Op1, OffFlag>);
+            Bind(Operation.JumpIf, &RawCalliHelper.ImmediateJump<EvmInstructions.Op1, OnFlag>);
+            Bind(Operation.DiscardJump, &RawCalliHelper.ImmediateJump<EvmInstructions.Op0, OffFlag>);
+            Bind(Operation.DiscardJumpIf, &RawCalliHelper.ImmediateJump<EvmInstructions.Op0, OnFlag>);
             Bind(Operation.Return1, &RawCalliHelper.DirectReturn<EvmInstructions.Op1>);
             Bind(Operation.Return2, &RawCalliHelper.DirectReturn<EvmInstructions.Op2>);
             Bind(Operation.Return3, &RawCalliHelper.DirectReturn<EvmInstructions.Op3>);
@@ -132,6 +132,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             Bind(Operation.SwapSwapPop4, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op2, EvmInstructions.Op4>);
             Bind(Operation.PushShl, &RawCalliHelper.FastShift<OnFlag>);
             Bind(Operation.PushShr, &RawCalliHelper.FastShift<OffFlag>);
+            Bind(Operation.Push2Jump, &RawCalliHelper.ImmediateJump<EvmInstructions.Op2, OffFlag>);
+            Bind(Operation.Push2JumpIf, &RawCalliHelper.ImmediateJump<EvmInstructions.Op2, OnFlag>);
+            Bind(Operation.Push2, &RawCalliHelper.Push2);
             return handlers;
 
             void Bind(Operation operation, delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType> handler)

@@ -35,6 +35,9 @@ internal class BasicBlockProgramTests
         [Op.ReadSelector] = "5f3560e01c",
         [Op.Jump] = "600156",
         [Op.JumpIf] = "600157",
+        [Op.Push2] = "61023450",
+        [Op.Push2Jump] = "61000156",
+        [Op.Push2JumpIf] = Branch,
         [Op.DiscardJump] = "605b5061000156",
         [Op.DiscardJumpIf] = "61abcd50600157",
         [Op.Return1] = "9056",
@@ -221,7 +224,7 @@ internal class BasicBlockProgramTests
         Assert.That(Decode(new CodeInfo(Convert.FromHexString(hex))), Is.EqualTo(expected));
 
     [TestCase(Op.Jump, Op.Ordinary)]
-    [TestCase(Op.Call, Op.Ordinary)]
+    [TestCase(Op.Call, Op.Push2)]
     [TestCase(Op.AddJump, Op.PushAdd)]
     [TestCase(Op.DupDupLt, Op.DupDup)]
     public void A_jump_into_push_data_can_only_fuse_a_safe_prefix(Op operation, Op expected)
@@ -231,13 +234,15 @@ internal class BasicBlockProgramTests
     }
 
     [Test]
-    public void Ordinary_push2_handles_its_own_jump([Values(Instruction.JUMP, Instruction.JUMPI)] Instruction jump)
+    public void Push2_only_specializes_valid_jumps_and_keeps_the_jump_entry([Values(Instruction.JUMP, Instruction.JUMPI)] Instruction jump)
     {
         byte[] bytes = [0x5b, 0x61, 0, 0, (byte)jump];
         CodeInfo code = new(bytes);
+        byte[] invalid = [0x60, 0x5b, 0x61, 0, 1, (byte)jump];
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(Decode(code, 1), Is.EqualTo(Op.Ordinary));
+            Assert.That(Decode(code, 1), Is.EqualTo(jump == Instruction.JUMP ? Op.Push2Jump : Op.Push2JumpIf));
+            Assert.That(Decode(new CodeInfo(invalid), 2), Is.EqualTo(Op.Ordinary));
             Assert.That(BasicBlockProgram.Build(code, _bodies, 1).Dispatch[4], Is.EqualTo((byte)jump));
         }
     }
