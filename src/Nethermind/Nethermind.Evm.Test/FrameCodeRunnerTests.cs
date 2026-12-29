@@ -293,7 +293,7 @@ public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
         {
             Assert.That((nint)handlers[slot], Is.EqualTo(PrecodeStubResolver.ResolveEntry(raw)));
             Assert.That(program.Dispatch[0], Is.EqualTo(slot));
-            Assert.That(program.Dispatch[5], Is.EqualTo((byte)Instruction.PUSH2));
+            Assert.That(program.Dispatch[5], Is.EqualTo(BasicBlockProgram.Slot(Operation.Push2Jump)));
             Assert.That(Run(code, Spec, new()), Is.EqualTo(expected));
         }
     }
@@ -396,10 +396,15 @@ public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
         internal override void ReportInterpreted(CodeInfo codeInfo, int opCodes, OpcodeBodySet bodies) =>
             runner.ReportInterpreted(codeInfo, opCodes, bodies);
         public EvmExceptionType Result { get; private set; }
+        public (nint Pc, nint Head) Exit { get; private set; }
 
         protected internal override EvmExceptionType Run(VirtualMachine<EthereumGasPolicy> vm, CodeInfo codeInfo, OpcodeBodySet bodies,
-            scoped ref EvmStack stack, scoped ref EthereumGasPolicy gas, ref nint programCounter, ref int opCodesSincePoll, FrameRunFlags flags) =>
+            scoped ref EvmStack stack, scoped ref EthereumGasPolicy gas, ref nint programCounter, ref int opCodesSincePoll, FrameRunFlags flags)
+        {
             Result = runner.Run(vm, codeInfo, bodies, ref stack, ref gas, ref programCounter, ref opCodesSincePoll, flags);
+            Exit = (programCounter, stack.Head);
+            return Result;
+        }
     }
 
     [Test]
@@ -484,6 +489,9 @@ public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
     [TestCase("5f805061ffff5700", 20UL)] // Untaken JUMPI ignores its invalid target.
     [TestCase("60ff60", 5UL)] // The second PUSH1 reads a zero from execution padding.
     [TestCase("60ff60", 6UL)]
+    [TestCase("611234", 3UL)] // PUSH2 followed by the implicit STOP.
+    [TestCase("5f61000657005b", 15UL)] // Untaken JUMPI can pay for both operations but not a marker.
+    [TestCase("5f61ffff57", 15UL)] // An untaken jump ignores even an invalid destination.
     [TestCase("60ff81", 6UL)] // DUP2 has no original word to copy.
     [TestCase("5f60ff81", 7UL)] // The PUSH fits but the DUP does not.
     [TestCase("5b5f52", 6UL)] // The PUSH succeeds, but MSTORE needs a value below the offset.
@@ -501,6 +509,44 @@ public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
         _runner.Inner = new BasicBlockRunner(0);
 
         Assert.That(Run(code, gas: gas), Is.EqualTo(interpreted));
+    }
+
+    [TestCase("611234", 2UL, 1, 0)] // PUSH2 gas.
+    [TestCase("61ffff56", 10UL, 1, 0)] // JUMP gas.
+    [TestCase("61ffff56", 11UL, 1, 0)] // Invalid destination.
+    [TestCase("600161ffff57", 15UL, 3, 1)] // JUMPI gas, before popping the condition.
+    [TestCase("600161ffff57", 16UL, 3, 0)] // Invalid destination, after popping the condition.
+    [TestCase("610004575b", 14UL, 1, 0)] // Missing condition.
+    [TestCase("605b61000156", 14UL, 3, 1)] // JUMP to a marker inside PUSH1 data.
+    [TestCase("610004565b", 10UL, 1, 0)] // Valid destination, but JUMP is unaffordable.
+    [TestCase("6001610006575b", 15UL, 3, 1)] // JUMPI gas before popping the condition.
+    [TestCase("6001610006575b", 16UL, 7, 0)] // JUMPDEST gas after taking JUMPI.
+    [TestCase("610004565b", 11UL, 5, 0)] // JUMPDEST gas.
+    public void Basic_blocks_preserve_push2_fault_state(string program, ulong gas, int pc, int head)
+    {
+        byte[] code = Bytes.FromHexString(program);
+        Outcome interpreted = Run(code, gas: gas, bare: true);
+        BlockRunnerProbe probe = new();
+        _runner.Inner = probe;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Run(code, gas: gas), Is.EqualTo(interpreted));
+            Assert.That(probe.Exit, Is.EqualTo(((nint)pc, (nint)head)));
+        }
+    }
+
+    [Test]
+    public void Basic_blocks_preserve_push2_jumpi_at_the_poll_and_stack_limits(
+        [Values(1019, 1020, 1023, 1024)] int depth, [Values] bool terminal)
+    {
+        // NOT leaves a nonzero condition. The landed marker is opcode depth + 4.
+        string pushes = string.Concat(Enumerable.Repeat("5f", depth));
+        byte[] code = Bytes.FromHexString(pushes + $"1961{depth + 5:x4}575b" + (terminal ? "" : "00"));
+        Outcome interpreted = Run(code, cancelable: true, bare: true);
+        _runner.Inner = new BasicBlockRunner(0);
+
+        Assert.That(Run(code, cancelable: true), Is.EqualTo(interpreted));
     }
 
     [Test]
