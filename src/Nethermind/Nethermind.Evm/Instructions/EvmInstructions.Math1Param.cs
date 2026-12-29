@@ -76,7 +76,7 @@ public static partial class EvmInstructions
                 return EvmExceptionType.StackUnderflow;
 
             ref byte slot = ref stack.PeekBytesByRefUnchecked();
-            WriteSmallWordToSlot(ref slot, EvmStack.IsSlotZero(ref slot) ? 1UL : 0UL);
+            EvmStack.WriteSmallWordToSlot(ref slot, EvmStack.IsSlotZero(ref slot) ? 1UL : 0UL);
             if (TTracingInst.IsActive) stack.ReportPushWord(ref slot);
             return EvmExceptionType.None;
         }
@@ -157,7 +157,7 @@ public static partial class EvmInstructions
         ref byte slot = ref stack.PeekBytesByRefUnchecked();
         // The counter already answers 256 for a zero word, so no special case is needed for it.
         ulong count = (ulong)CountLeadingZeroBitsOfLimbs(ref slot);
-        WriteSmallWordToSlot(ref slot, count);
+        EvmStack.WriteSmallWordToSlot(ref slot, count);
         if (TTracingInst.IsActive) stack.ReportPushWord(ref slot);
         return EvmExceptionType.None;
     }
