@@ -155,7 +155,13 @@ internal class BasicBlockProgramTests
         OpcodeBody[] entries = [.. _bodies.Bodies];
         entries[BasicBlockProgram.Slot(Op.DupAdd)] = unrecorded ? OpcodeBody.Unrecorded : _bodies[Instruction.STOP];
         OpcodeBodySet bodies = new(entries, usesCallDestinations: false);
-        Assert.That(BasicBlockProgram.Build(new CodeInfo(new byte[3]), bodies, 0).Dispatch, Is.Empty);
+        CodeInfo code = new(new byte[3]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(BasicBlockProgram.Build(code, _bodies, 0).Dispatch, Is.Not.Empty);
+            Assert.That(BasicBlockProgram.Build(code, bodies, 0).Dispatch, Is.Empty);
+        }
     }
 
     [TestCase(0, 0)]
