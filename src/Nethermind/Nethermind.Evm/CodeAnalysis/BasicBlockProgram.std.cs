@@ -56,6 +56,7 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
 
     public int BodySetId { get; } = bodySetId;
     public byte[] Dispatch { get; } = dispatch;
+    internal int OtherForkOpCodes;
 
     // Only the runner's private handler table uses spare slots. Original bad instructions must
     // stay bad even when the same byte selects a fused handler in the private table.

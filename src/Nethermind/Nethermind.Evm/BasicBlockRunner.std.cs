@@ -20,11 +20,11 @@ public sealed class BasicBlockRunner : FrameCodeRunner<EthereumGasPolicy>
     }
 
     private static readonly object _building = new();
-    private static readonly BasicBlockRunner _processing = new() { CachedCodeOnly = true };
-    private static readonly BasicBlockRunner _prewarming = new() { CachedCodeOnly = true, IsPrewarmer = true };
+    private static readonly BasicBlockRunner _processing = new() { IsBlockWorker = true };
+    private static readonly BasicBlockRunner _prewarming = new() { IsBlockWorker = true, IsPrewarmer = true };
     private readonly int _threshold;
 
-    private bool CachedCodeOnly { get; init; }
+    private bool IsBlockWorker { get; init; }
     private bool IsPrewarmer { get; init; }
 
     public BasicBlockRunner() : this(2048) { }
@@ -50,6 +50,10 @@ public sealed class BasicBlockRunner : FrameCodeRunner<EthereumGasPolicy>
         {
             if (program.BodySetId == bodies.Id)
                 return program.Dispatch.Length == 0 ? Declined : vm.RunBasicBlocks(program, ref stack, ref gas, ref programCounter, flags);
+
+            // Keep the current map across occasional historical calls. Block workers switch at activation.
+            if (!IsBlockWorker && Volatile.Read(ref program.OtherForkOpCodes) < Threshold(codeInfo))
+                return DeclinedReportingOpcodes;
         }
         else
         {
@@ -98,7 +102,7 @@ public sealed class BasicBlockRunner : FrameCodeRunner<EthereumGasPolicy>
         if (cached is null)
         {
             // Init code and witness capture's NoopCodeCache leave no reusable code to prepare.
-            if (CachedCodeOnly && codeInfo.CodeHash == default) return;
+            if (IsBlockWorker && codeInfo.CodeHash == default) return;
             if (IsPrewarmer && opCodes >= Threshold(codeInfo))
             {
                 // Build directly on a hot first call. A racing worker may have installed a counter.
@@ -118,6 +122,10 @@ public sealed class BasicBlockRunner : FrameCodeRunner<EthereumGasPolicy>
             // The next transaction starts at zero, even if this frame yielded to a child.
             if (IsPrewarmer && Volatile.Read(ref heat.Count) >= Threshold(codeInfo))
                 TryBuild(codeInfo, bodies, 0, heat);
+        }
+        else if (!IsBlockWorker && cached is BasicBlockProgram program && program.BodySetId != bodies.Id)
+        {
+            Interlocked.Add(ref program.OtherForkOpCodes, opCodes);
         }
     }
 }
