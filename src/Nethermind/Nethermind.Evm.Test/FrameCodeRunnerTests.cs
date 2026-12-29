@@ -458,6 +458,8 @@ public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
     [TestCase("6003600560070201", 16UL)] // The multiply succeeds but the addition lacks gas.
     [TestCase("600560070201", 14UL)] // The accumulator is missing.
     [TestCase("6001600160a01b03", 14UL)] // Out of gas at SUB.
+    [TestCase("60051b", 6UL)] // SHL underflows.
+    [TestCase("5f60ff1c", 7UL)] // Out of gas at SHR.
     [TestCase("602a196001600160401b0316", 23UL)] // Out of gas at AND.
     [TestCase("6001600160401b0316", 18UL)] // AND underflows after constructing the mask.
     [TestCase("5a6007600201015f5260205ff3", 27UL)] // GAS first, then return GAS + 9.

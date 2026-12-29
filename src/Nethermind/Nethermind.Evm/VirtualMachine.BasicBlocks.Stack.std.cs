@@ -34,6 +34,23 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             }
         }
 
+        /// <summary>Applies a PUSH1 shift directly to the top word.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType FastShift<TLeft>(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
+            where TLeft : struct, IFlag
+        {
+            const ulong Cost = 2 * GasCostOf.VeryLow;
+            if (gas < Cost || !FitsStack(stack.Head, 1, 1))
+                return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
+
+            byte amount = Unsafe.Add(ref stack.Code, pc + 1);
+            ref UInt256 value = ref Unsafe.As<byte, UInt256>(ref stack.PeekBytesByRefUnchecked());
+            EvmInstructions.ShiftLogical(ref value, amount, TLeft.IsActive);
+            pc += 3;
+            return TailDispatch(ref stack, gas - Cost, ref state, pc, count + 2, NextHandler(ref stack, ref state, pc));
+        }
+
         /// <summary>Adds a PUSH1 immediate or a duplicated word to the top word or a second duplicate.</summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static EvmExceptionType FastSum<TMode>(

@@ -64,7 +64,7 @@ public partial class FrameCodeRunnerTests
 
     [Test]
     public void Basic_blocks_recheck_shift_and_push_availability_on_a_fork_change(
-        [Values("6001600160a01b038116", "60003560e01c", "5f3560e01c", "5f51", "5f525f51")] string expression)
+        [Values("6001600160a01b038116", "60003560e01c", "5f3560e01c", "5f51", "5f525f51", "60051b", "60801c")] string expression)
     {
         CodeInfo code = new(Bytes.FromHexString("602a195b" + expression + "60005260206000f3"));
         _runner.Inner = new BasicBlockRunner(0);
@@ -128,6 +128,14 @@ public partial class FrameCodeRunnerTests
     }
 
     [Test]
+    public void Basic_blocks_shift_a_word_by_a_byte_immediate(
+        [Values("1b", "1c")] string opcode, [Values(0, 1, 63, 64, 127, 128, 191, 192, 255)] int bits)
+    {
+        const string value = "7f800102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+        AssertWordPcAndGas($"{value}60{bits:x2}{opcode}", 64);
+    }
+
+    [Test]
     public void Basic_blocks_propagate_carry_across_limbs(
         [Values(8, 16, 24, 32)] int bytes, [Values("600101", "8001", "6001810103", "80810103", "60ff01")] string add)
     {
@@ -174,6 +182,7 @@ public partial class FrameCodeRunnerTests
 
     [TestCase("5f51", 1023)]
     [TestCase("600052", 1023)]
+    [TestCase("60801b", 1023)]
     [TestCase("600101", 1023)] // The result replaces the old top word.
     [TestCase("605b60ff", 1022)]
     [TestCase("605b8f", 1022)]
