@@ -751,12 +751,8 @@ public class BlobTxStorageTests
     public void Restore_skips_only_frame_transactions_with_a_signature_list([Values] bool keyed, [Values] bool elided)
     {
         using MemColumnsDb<BlobTxsColumns> db = new();
-        BlobTxStorage storage = new(db);
-        MempoolTransaction blob = CreateBlobTransaction();
-        MempoolTransaction frame = BuildBlobCarryingFrameTx(1, ProofVersion.V1);
+        (MempoolTransaction blob, MempoolTransaction frame) = AddCurrentTransactions(db);
         MempoolTransaction prior = BuildBlobCarryingFrameTx(2, ProofVersion.V1);
-        storage.Add(blob);
-        storage.Add(frame);
 
         // The previous payload had an optional nonce_keys list, then a signatures list between frames and fees.
         if (keyed) prior.NonceKeys = [1];
@@ -765,15 +761,7 @@ public class BlobTxStorageTests
         fields.Insert(5, RlpTestHelper.OfEmptyList);
         if (!keyed) fields.RemoveAt(1);
         items[0] = RlpTestHelper.EncodeSequence([.. fields]);
-        byte[] canonical = [(byte)TxType.FrameTx, .. items[0]];
-        prior.Hash = Keccak.Compute(canonical);
-        db.GetColumnDb(BlobTxsColumns.LightBlobTxs).Set(prior.Hash, LightTxDecoder.Encode(prior));
-        StoreFullRecord(db, prior, BuildFullRecord(prior.Type, items));
-        if (elided)
-        {
-            items[2] = RlpTestHelper.OfEmptyList;
-            db.GetColumnDb(BlobTxsColumns.FullBlobTxs).Set([0x01, .. prior.Hash.Bytes], BuildFullRecord(prior.Type, items));
-        }
+        StorePriorFrameRecord(db, prior, items, elided);
 
         BlobTxStorage reopened = new(db);
         MempoolTransaction[] restored = [.. reopened.GetAll()];
@@ -795,6 +783,62 @@ public class BlobTxStorageTests
             Assert.That(results[0]?.Hash, Is.EqualTo(blob.Hash));
             Assert.That(results[1], Is.Null);
             Assert.That(results[2]?.Hash, Is.EqualTo(frame.Hash));
+        }
+    }
+
+    [Test]
+    public void Restore_skips_only_frame_transactions_with_an_old_hash([Values] bool explicitTarget, [Values] bool elided)
+    {
+        using MemColumnsDb<BlobTxsColumns> db = new();
+        (MempoolTransaction blob, MempoolTransaction frame) = AddCurrentTransactions(db);
+        MempoolTransaction prior = BuildBlobCarryingFrameTx(2, ProofVersion.V1);
+
+        byte[][] items = ReadNetworkItems(prior);
+        if (!explicitTarget)
+        {
+            List<byte[]> fields = ReadSequenceItems(items[0]);
+            List<byte[]> frameFields = ReadSequenceItems(ReadSequenceItems(fields[4]).Single());
+            frameFields[2] = RlpTestHelper.OfEmptyByteArray;
+            fields[4] = RlpTestHelper.EncodeSequence(RlpTestHelper.EncodeSequence([.. frameFields]));
+            items[0] = RlpTestHelper.EncodeSequence([.. fields]);
+        }
+        StorePriorFrameRecord(db, prior, items, elided);
+
+        BlobTxStorage reopened = new(db);
+        MempoolTransaction[] restored = [.. reopened.GetAll()];
+        Assert.That(restored.Select(static tx => tx.Hash), Is.EquivalentTo(new[] { blob.Hash, frame.Hash }));
+        foreach (MempoolTransaction light in restored)
+        {
+            Assert.That(light.SenderAddress, Is.Not.Null);
+            bool found = reopened.TryGet(light.Hash, light.SenderAddress, light.Timestamp, out MempoolTransaction? full);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(found, Is.True);
+                Assert.That(full?.Hash, Is.EqualTo(light.Hash));
+            }
+        }
+    }
+
+    private static (MempoolTransaction Blob, MempoolTransaction Frame) AddCurrentTransactions(IColumnsDb<BlobTxsColumns> db)
+    {
+        BlobTxStorage storage = new(db);
+        MempoolTransaction blob = CreateBlobTransaction();
+        MempoolTransaction frame = BuildBlobCarryingFrameTx(1, ProofVersion.V1);
+        storage.Add(blob);
+        storage.Add(frame);
+        return (blob, frame);
+    }
+
+    private static void StorePriorFrameRecord(IColumnsDb<BlobTxsColumns> db, MempoolTransaction prior, byte[][] items, bool elided)
+    {
+        byte[] canonical = [(byte)TxType.FrameTx, .. items[0]];
+        prior.Hash = Keccak.Compute(canonical);
+        db.GetColumnDb(BlobTxsColumns.LightBlobTxs).Set(prior.Hash, LightTxDecoder.Encode(prior));
+        StoreFullRecord(db, prior, BuildFullRecord(prior.Type, items));
+        if (elided)
+        {
+            items[2] = RlpTestHelper.OfEmptyList;
+            db.GetColumnDb(BlobTxsColumns.FullBlobTxs).Set([0x01, .. prior.Hash.Bytes], BuildFullRecord(prior.Type, items));
         }
     }
 

@@ -182,10 +182,10 @@ public class BlobTxStorage(IColumnsDb<BlobTxsColumns> database, ILogManager? log
                 try
                 {
                     transaction = LightTxDecoder.Decode(txBytes);
-                    if (transaction.SupportsFrames && HasSignatureList(transaction))
+                    if (transaction.SupportsFrames && !MatchesStoredFrameHash(transaction))
                     {
                         skipped++;
-                        firstFailure ??= "Frame transaction predates EIP-8141 proof frames.";
+                        firstFailure ??= "Stored frame transaction has an incompatible format or hash.";
                         continue;
                     }
                 }
@@ -211,21 +211,23 @@ public class BlobTxStorage(IColumnsDb<BlobTxsColumns> database, ILogManager? log
         }
     }
 
-    // Both EIP-8141 formats wrote the same light record. Only the wrapped payload distinguishes them.
-    private bool HasSignatureList(MempoolTransaction transaction)
+    // Older EIP-8141 payloads and transaction hashes used the same light record format.
+    private bool MatchesStoredFrameHash(MempoolTransaction transaction)
     {
         Span<byte> key = stackalloc byte[FullTxKeyLength];
         Span<byte> elidedKey = key[..ElidedTxKeyLength];
         GetElidedTxKey(transaction.Hash, elidedKey);
         ReadOnlySpan<byte> record = _fullBlobTxsDb.GetSpan(elidedKey);
+        RlpBehaviors behaviors = RlpBehaviors.None;
         if (record.IsNull())
         {
             GetHashPrefixedByTimestamp(transaction.Timestamp, transaction.Hash, key);
             record = _fullBlobTxsDb.GetSpan(key);
+            behaviors = RlpBehaviors.Storage | RlpBehaviors.TrustedInput | RlpBehaviors.ExcludeBlobs;
         }
         try
         {
-            return !record.IsEmpty && HasSignatureList(record);
+            return record.IsNull() || DecodePendingRecord(record, behaviors)?.Hash == transaction.Hash;
         }
         finally
         {
