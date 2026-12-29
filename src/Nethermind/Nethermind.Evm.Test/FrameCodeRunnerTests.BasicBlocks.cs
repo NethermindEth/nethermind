@@ -211,6 +211,61 @@ public partial class FrameCodeRunnerTests
         AssertSameFrame(new CodeInfo(Bytes.FromHexString(store + "6020" + offset + "f3")), Spec);
     }
 
+    [TestCase("6002", "6001", "602b604052")] // Last element.
+    [TestCase("6001", "6001", "602b604052")] // Index equals the length.
+    [TestCase("6002", "6001", "")] // The final MLOAD expands memory.
+    [TestCase("68010000000000000000", "6001", "602b604052")] // Only a high limb proves the bound.
+    [TestCase("68010000000000000002", "68010000000000000001", "602b604052")]
+    public void Basic_blocks_read_an_indexed_word_or_take_the_failing_branch(string length, string index, string last)
+    {
+        string prefix = $"{length}5f52602a602052{last}5f{index}5b";
+        int pc = prefix.Length / 2;
+        // Return the word and both original operands so a misplaced DUP is observable.
+        CodeInfo code = new(Bytes.FromHexString($"{prefix}81818151811061{pc + 11:x4}57fe5b60200260200101515f5260205260405260605ff3"));
+        _runner.Inner = new BasicBlockRunner(0);
+
+        AssertSameFrame(code, Spec);
+        Assert.That(PublishedProgram(code).Dispatch[pc], Is.EqualTo(BasicBlockProgram.Slot(BasicBlockProgram.Operation.CheckedArrayLoad)));
+    }
+
+    [Test]
+    public void Basic_blocks_preserve_the_array_jump_poll_and_peak([Values(1002, 1003, 1018, 1019)] int padding)
+    {
+        // The landed marker is opcode padding + 21. The comparison needs padding + 6 stack slots.
+        string prefix = string.Concat(Enumerable.Repeat("5f", padding)) + "60025f52602a602052602b6040525f60015b";
+        CodeInfo code = new(Bytes.FromHexString($"{prefix}81818151811061{padding + 29:x4}57fe5b602002602001015100"));
+        _runner.Inner = new BasicBlockRunner(0);
+        AssertSameFrame(code, Spec);
+    }
+
+    [Test]
+    public void Basic_blocks_accept_an_array_load_at_an_earlier_destination()
+    {
+        const string Setup = "60025f52602a602052602b6040525f6001";
+        const string Load = "5b60200260200101515f5260205ff3";
+        int target = Setup.Length / 2 + 4;
+        int entry = target + Load.Length / 2;
+        CodeInfo code = new(Bytes.FromHexString($"{Setup}61{entry:x4}56{Load}5b81818151811061{target:x4}57fe"));
+        _runner.Inner = new BasicBlockRunner(0);
+        Outcome outcome = AssertSameFrame(code, Spec);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(outcome.Output, Does.EndWith("2b"));
+            Assert.That(PublishedProgram(code).Dispatch[entry + 1], Is.EqualTo(BasicBlockProgram.Slot(BasicBlockProgram.Operation.CheckedArrayLoad)));
+        }
+    }
+
+    [Test]
+    public void An_untaken_array_jump_retains_the_original_pair_and_the_duplicates()
+    {
+        const string Setup = "60015f52602a602052602b6040525f60015b";
+        const string ReturnFour = "5f5260205260405260605260805ff3";
+        int target = (Setup.Length + ReturnFour.Length) / 2 + 10;
+        CodeInfo code = new(Bytes.FromHexString($"{Setup}81818151811061{target:x4}57{ReturnFour}5b602002602001015100"));
+        _runner.Inner = new BasicBlockRunner(0);
+        AssertSameFrame(code, Spec);
+    }
+
     [TestCase("5f51", 1023)]
     [TestCase("600052", 1023)]
     [TestCase("60801b", 1023)]

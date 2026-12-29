@@ -103,6 +103,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             Bind(Operation.DupAdd, &RawCalliHelper.FastSum<EvmInstructions.Op3>);
             Bind(Operation.DupDupAdd, &RawCalliHelper.FastSum<EvmInstructions.Op4>);
             Bind(Operation.CheckedMultiply, &RawCalliHelper.CheckedMultiply);
+            Bind(Operation.CheckedArrayLoad, &RawCalliHelper.CheckedArrayLoad);
             Bind(Operation.PushPush, &RawCalliHelper.FastPair<OnFlag>);
             Bind(Operation.PushDup, &RawCalliHelper.FastPair<OffFlag>);
             Bind(Operation.Push0MLoad, &RawCalliHelper.ImmediateMemory<EvmInstructions.Op0, OffFlag>);
@@ -181,9 +182,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         internal static EvmExceptionType DecodeBlock(ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
         {
             Debug.Assert(state.Vm._frameCodeBodies is not null && (nuint)pc < (nuint)stack.CodeLength);
-            ReadOnlySpan<byte> bytes = MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Add(ref stack.Code, pc), (int)(stack.CodeLength - pc));
-            Operation operation = BasicBlockProgram.Decode(bytes, state.Vm._frameCodeBodies, stack.JumpDestinationBitmap);
-            byte slot = operation == Operation.Ordinary ? bytes[0] : BasicBlockProgram.Slot(operation);
+            ReadOnlySpan<byte> code = MemoryMarshal.CreateReadOnlySpan(ref stack.Code, (int)stack.CodeLength);
+            Operation operation = BasicBlockProgram.Decode(code, (int)pc, state.Vm._frameCodeBodies, stack.JumpDestinationBitmap);
+            byte slot = operation == Operation.Ordinary ? code[(int)pc] : BasicBlockProgram.Slot(operation);
             // Every worker decodes the same immutable code and fork. A stale read just repeats this decode.
             Volatile.Write(ref Unsafe.Add(ref stack.DispatchCode, pc), slot);
             return TailDispatch(ref stack, gas, ref state, pc, count, (nint)state.OpcodeHandlers[slot]);
