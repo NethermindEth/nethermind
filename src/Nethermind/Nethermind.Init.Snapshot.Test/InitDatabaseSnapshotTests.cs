@@ -84,10 +84,18 @@ public class InitDatabaseSnapshotTests
         }
     }
 
-    [Test]
-    public async Task Execute_FreeSpaceBelowExtractionEstimate_ThrowsIOException()
+    [TestCase(false, TestName = "Execute_FreeSpaceBelowExtractionEstimate_ThrowsIOException")]
+    [TestCase(true, IncludePlatform = "Linux", TestName = "Execute_FreeSpaceBelowExtractionEstimateOfALinkedArchive_ThrowsIOException")] // creating links needs a privilege on Windows
+    public async Task Execute_FreeSpaceBelowExtractionEstimate_ThrowsIOException(bool linked)
     {
         long snapshotSize = WriteSnapshotTar();
+        if (linked)
+        {
+            string target = Path.Combine(_tempDir.Path, "elsewhere.tar");
+            File.Move(_snapshotPath, target);
+            File.CreateSymbolicLink(_snapshotPath, target);
+        }
+
         AdvanceCheckpoint(SnapshotStage.Verified);
         InitDatabaseSnapshot step = new(_api, DrivesWithFreeSpace(snapshotSize));
 

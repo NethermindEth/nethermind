@@ -4,6 +4,7 @@
 using System.Buffers;
 using System.Net;
 using System.Net.Http.Headers;
+using Microsoft.Win32.SafeHandles;
 using Nethermind.Core;
 using Nethermind.Logging;
 
@@ -32,12 +33,10 @@ internal sealed class SnapshotDownloader(ILogManager logManager) : IDisposable
     /// </summary>
     public async Task DownloadAsync(string url, string destinationPath, CancellationToken cancellationToken)
     {
-        FileInfo file = new(destinationPath);
-        file.Refresh();
-        long existingSize = file.Exists ? file.Length : 0;
+        long existingSize = GetFileSize(destinationPath);
 
         if (_logger.IsInfo)
-            _logger.Info($"Downloading snapshot from {SensitiveLogMasking.SafeUrl(url)} to {file.FullName:hide}");
+            _logger.Info($"Downloading snapshot from {SensitiveLogMasking.SafeUrl(url)} to {Path.GetFullPath(destinationPath):hide}");
 
         if (existingSize > 0)
         {
@@ -85,6 +84,31 @@ internal sealed class SnapshotDownloader(ILogManager logManager) : IDisposable
         _client.ProbeAsync(url, cancellationToken);
 
     public void Dispose() => _client.Dispose();
+
+    /// <summary>Gets the size of the file at <paramref name="path"/>, or 0 when there is none.</summary>
+    /// <remarks>
+    /// <see cref="FileInfo.Length"/> of a link is the length of the link itself, so the file behind a link is opened
+    /// for its size. That finds the same file the download is written to, also where the link is relative to a
+    /// directory that is reached through another link.
+    /// </remarks>
+    /// <exception cref="IOException">The file behind a link is locked by another process, or the link leads back to itself.</exception>
+    /// <exception cref="UnauthorizedAccessException">The file behind a link cannot be read, or is a directory.</exception>
+    internal static long GetFileSize(string path)
+    {
+        FileInfo file = new(path);
+        if (file.LinkTarget is null)
+            return file.Exists ? file.Length : 0;
+
+        try
+        {
+            using SafeFileHandle handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            return RandomAccess.GetLength(handle);
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return 0;
+        }
+    }
 
     private static (FileMode fileMode, long bytesToSkip, long? totalSize) ResolveCopyStrategy(
         HttpStatusCode statusCode, long existingSize, long? contentLength) =>
