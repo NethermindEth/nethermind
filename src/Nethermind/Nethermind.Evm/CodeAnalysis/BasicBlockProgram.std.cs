@@ -3,13 +3,17 @@
 
 using System;
 using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 using Nethermind.Core;
 using static Nethermind.Evm.Instruction;
 
 namespace Nethermind.Evm.CodeAnalysis;
+
+using LookupTable = (Vector128<byte>, Vector128<byte>, Vector128<byte>, Vector128<byte>);
 
 /// <summary>One dispatch byte per original code byte. Immediates and observable code stay in <see cref="CodeInfo"/>.</summary>
 internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
@@ -110,7 +114,12 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
 
         ReadOnlySpan<byte> code = info.CodeSpan;
         byte[] dispatch = CodeInfo.CreateExecutionBuffer(code.Length);
-        int offset = Avx2.IsSupported && code.Length >= Vector256<byte>.Count ? SeedAvx2(code, dispatch) : 0;
+        int offset = 0;
+        if (AdvSimd.Arm64.IsSupported && code.Length >= 64)
+            offset = SeedArm64(code, dispatch);
+        else if (Avx2.IsSupported && code.Length >= Vector256<byte>.Count)
+            offset = SeedAvx2(code, dispatch);
+
         for (int i = offset; i < code.Length; i++) dispatch[i] = _initial[code[i]];
         return new(bodies.Id, dispatch);
     }
@@ -139,6 +148,38 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
             Avx2.BlendVariable(bad, mapped, Vector256.Equals(reserved & bit, Vector256<byte>.Zero)).StoreUnsafe(ref target, (nuint)i);
         }
         return i;
+    }
+
+    // Each lookup covers a quarter of the initial map. Subtracting its base wraps other indices out of range.
+    private static int SeedArm64(ReadOnlySpan<byte> code, byte[] dispatch)
+    {
+        ref byte source = ref MemoryMarshal.GetReference(code);
+        ref byte target = ref MemoryMarshal.GetArrayDataReference(dispatch);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static LookupTable LoadTable(nuint offset)
+        {
+            ref byte table = ref MemoryMarshal.GetArrayDataReference(_initial);
+            return (Vector128.LoadUnsafe(ref table, offset), Vector128.LoadUnsafe(ref table, offset + 16),
+                Vector128.LoadUnsafe(ref table, offset + 32), Vector128.LoadUnsafe(ref table, offset + 48));
+        }
+
+        LookupTable a = LoadTable(0);
+        LookupTable b = LoadTable(64);
+        LookupTable c = LoadTable(128);
+        LookupTable d = LoadTable(192);
+
+        int offset = 0;
+        for (; offset <= code.Length - Vector128<byte>.Count; offset += Vector128<byte>.Count)
+        {
+            Vector128<byte> raw = Vector128.LoadUnsafe(ref source, (nuint)offset);
+            Vector128<byte> mapped = AdvSimd.Arm64.VectorTableLookup(a, raw);
+            mapped = AdvSimd.Arm64.VectorTableLookupExtension(mapped, b, raw - Vector128.Create((byte)64));
+            mapped = AdvSimd.Arm64.VectorTableLookupExtension(mapped, c, raw - Vector128.Create((byte)128));
+            mapped = AdvSimd.Arm64.VectorTableLookupExtension(mapped, d, raw - Vector128.Create((byte)192));
+            mapped.StoreUnsafe(ref target, (nuint)offset);
+        }
+        return offset;
     }
 
     /// <summary>Decodes only the instruction at the current PC. Independent entrances into a sequence retain their own slots.</summary>
