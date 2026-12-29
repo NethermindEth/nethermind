@@ -295,8 +295,10 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             if (frame.IsProof && !frameSucceeded)
             {
                 // A simulation takes a claim it has no proof for as holding, as the transaction it stands in for must
-                // prove it, but not one its frame cannot afford, so a gas search still sizes the frame.
-                if (requireClaims || substate.EvmExceptionType == EvmExceptionType.OutOfGas)
+                // prove it, but not one its frame cannot afford, so a gas search still sizes the frame, nor a leanPCS
+                // claim whose key no proof can satisfy.
+                if (requireClaims || substate.EvmExceptionType == EvmExceptionType.OutOfGas
+                    || (ProtocolVerifiers.IsLeanPcs(resolvedTarget, spec) && !LeanPcsConstants.HasWellFormedKey(frame)))
                 {
                     if (frameContext.SkipFeeReservation) frameReceiptTracer?.ReportFrameEnd(i, substate.EvmExceptionType);
                     WorldState.Restore(txSnapshot);

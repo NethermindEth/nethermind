@@ -110,7 +110,7 @@ public partial class FrameTxProcessorTests
         AssertLeanPcs(Process(LeanPcsTx(new byte[40], Transcript, gasLimit: gasLimit)), holds);
     }
 
-    [TestCase(10, 40, TestName = "Execute_LeanPcs_KeyOf30Bytes_DoesNotHold")]
+    [TestCase(31, 40, TestName = "Execute_LeanPcs_KeyOf51Bytes_DoesNotHold")]
     [TestCase(13, 40, TestName = "Execute_LeanPcs_KeyOf33Bytes_DoesNotHold")]
     [TestCase(44, 40, TestName = "Execute_LeanPcs_KeyOf64Bytes_DoesNotHold")]
     [TestCase(12, 39, TestName = "Execute_LeanPcs_TruncatedStatement_DoesNotHold")]
@@ -119,6 +119,22 @@ public partial class FrameTxProcessorTests
         DeployLeanPcs(ZeroStatementPiop);
 
         Assert.That(Process(LeanPcsTx(new byte[proofLength], [], piopKeyLength)).TransactionExecuted, Is.False);
+    }
+
+    /// <summary>A simulation takes a claim with no proof yet as holding, but not one whose key no proof can satisfy.</summary>
+    [TestCase(12, 0, true, TestName = "Simulate_LeanPcs_MissingProof_ClaimTakenAsHolding")]
+    [TestCase(12, 39, true, TestName = "Simulate_LeanPcs_TruncatedStatement_ClaimTakenAsHolding")]
+    [TestCase(31, 0, false, TestName = "Simulate_LeanPcs_KeyOf51Bytes_ClaimDoesNotHold")]
+    [TestCase(13, 0, false, TestName = "Simulate_LeanPcs_KeyOf33Bytes_ClaimDoesNotHold")]
+    [TestCase(13, 40, false, TestName = "Simulate_LeanPcs_KeyOf33BytesWithProof_ClaimDoesNotHold")]
+    [TestCase(44, 40, false, TestName = "Simulate_LeanPcs_KeyOf64BytesWithProof_ClaimDoesNotHold")]
+    public void Simulate_LeanPcs_MalformedClaimDoesNotHold(int piopKeyLength, int proofLength, bool executes)
+    {
+        DeployLeanPcs(ZeroStatementPiop);
+
+        TransactionResult result = CallAndRestore(LeanPcsTx(new byte[proofLength], [], piopKeyLength));
+
+        Assert.That(result.TransactionExecuted, Is.EqualTo(executes), result.ErrorDescription);
     }
 
     /// <summary>With the flag off the address is an ordinary codeless account, so its proof frame fails.</summary>
