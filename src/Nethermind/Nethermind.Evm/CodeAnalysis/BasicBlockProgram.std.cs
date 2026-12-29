@@ -4,6 +4,8 @@
 using System;
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using Nethermind.Core;
 using static Nethermind.Evm.Instruction;
 
@@ -41,6 +43,8 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
 
     private static readonly byte[] _slots = new byte[(int)Operation.Count];
     private static readonly byte[] _initial = new byte[256];
+    private static readonly Vector256<byte> _decodeMask;
+    private static readonly Vector256<byte> _badMask;
 
     // OpcodeBodySet instances are immutable and interned. A concurrent fork change only repeats validation.
     private static volatile OpcodeBodySet? _validatedBodies;
@@ -63,6 +67,24 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
             _initial[i] = (Instruction)i is LT or GT or EQ or ISZERO or POP or PUSH0 or PUSH1 or PUSH2 or PUSH8 or PUSH20
                 or >= DUP1 and <= SWAP16 ? Slot(Operation.Decode) : (byte)i;
         for (int i = (int)Operation.Bad; i < slot; i++) _initial[_slots[i]] = Slot(Operation.Bad);
+        if (Avx2.IsSupported)
+        {
+            _decodeMask = CreateMembershipMask(Slot(Operation.Decode));
+            _badMask = CreateMembershipMask(Slot(Operation.Bad));
+        }
+    }
+
+    // Each 128-byte half has one mask per low nibble. The high nibble selects a bit within that half.
+    private static Vector256<byte> CreateMembershipMask(byte slot)
+    {
+        Span<byte> masks = stackalloc byte[32];
+        masks.Clear();
+        for (int op = 0; op < _initial.Length; op++)
+        {
+            if (_initial[op] == slot)
+                masks[(op & 15) + (op >> 7) * 16] |= (byte)(1 << ((op >> 4) & 7));
+        }
+        return Vector256.LoadUnsafe(ref MemoryMarshal.GetReference(masks));
     }
 
     internal static byte Slot(Operation operation) => _slots[(int)operation];
@@ -88,8 +110,35 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
 
         ReadOnlySpan<byte> code = info.CodeSpan;
         byte[] dispatch = CodeInfo.CreateExecutionBuffer(code.Length);
-        for (int i = 0; i < code.Length; i++) dispatch[i] = _initial[code[i]];
+        int offset = Avx2.IsSupported && code.Length >= Vector256<byte>.Count ? SeedAvx2(code, dispatch) : 0;
+        for (int i = offset; i < code.Length; i++) dispatch[i] = _initial[code[i]];
         return new(bodies.Id, dispatch);
+    }
+
+    private static int SeedAvx2(ReadOnlySpan<byte> code, byte[] dispatch)
+    {
+        ref byte source = ref MemoryMarshal.GetReference(code);
+        ref byte target = ref MemoryMarshal.GetArrayDataReference(dispatch);
+        Vector256<byte> decodeLow = Vector256.Create(_decodeMask.GetLower());
+        Vector256<byte> decodeHigh = Vector256.Create(_decodeMask.GetUpper());
+        Vector256<byte> badLow = Vector256.Create(_badMask.GetLower());
+        Vector256<byte> badHigh = Vector256.Create(_badMask.GetUpper());
+        Vector256<byte> weights = Vector256.Create(0x8040201008040201UL).AsByte();
+        Vector256<byte> decode = Vector256.Create(Slot(Operation.Decode));
+        Vector256<byte> bad = Vector256.Create(Slot(Operation.Bad));
+        int i = 0;
+        for (; i <= code.Length - Vector256<byte>.Count; i += Vector256<byte>.Count)
+        {
+            Vector256<byte> raw = Vector256.LoadUnsafe(ref source, (nuint)i);
+            Vector256<byte> bit = Avx2.Shuffle(weights, (raw.AsUInt16() >> 4).AsByte() & Vector256.Create((byte)7));
+            // VPSHUFB zeroes lanes with the top bit set, selecting exactly one half per byte.
+            Vector256<byte> high = raw ^ Vector256.Create((byte)128);
+            Vector256<byte> candidates = Avx2.Shuffle(decodeLow, raw) | Avx2.Shuffle(decodeHigh, high);
+            Vector256<byte> reserved = Avx2.Shuffle(badLow, raw) | Avx2.Shuffle(badHigh, high);
+            Vector256<byte> mapped = Avx2.BlendVariable(decode, raw, Vector256.Equals(candidates & bit, Vector256<byte>.Zero));
+            Avx2.BlendVariable(bad, mapped, Vector256.Equals(reserved & bit, Vector256<byte>.Zero)).StoreUnsafe(ref target, (nuint)i);
+        }
+        return i;
     }
 
     /// <summary>Decodes only the instruction at the current PC. Independent entrances into a sequence retain their own slots.</summary>
