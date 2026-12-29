@@ -67,6 +67,15 @@ namespace Nethermind.TxPool
         public static readonly AcceptTxResult Invalid = new(TxPoolErrorMessages.TransactionInvalid);
 
         /// <summary>
+        /// Transaction gas limit does not cover the intrinsic gas of the current fork.
+        /// </summary>
+        /// <remarks>
+        /// Distinct from <see cref="Invalid"/> so that the relaying peer is not disconnected: a fork can raise the
+        /// intrinsic gas, and an honest peer may still hold a transaction that was valid before it.
+        /// </remarks>
+        public static readonly AcceptTxResult IntrinsicGasTooLow = new(TxPoolErrorMessages.TransactionInvalid);
+
+        /// <summary>
         /// The nonce is not the next nonce after the last nonce of this sender present in TxPool.
         /// </summary>
         public static readonly AcceptTxResult NonceGap = new(TxPoolErrorMessages.NonceTooHigh);

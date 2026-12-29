@@ -111,7 +111,8 @@ namespace Nethermind.TxPool.Filters
             // It may happen that other nodes send us transactions that were signed for another chain or don't have enough gas.
             if (logger.IsTrace) TraceMalformed(tx, result);
             state.SidecarRejected = TxErrorMessages.IsBlobSidecarError(result.Error);
-            return AcceptTxResult.Invalid.WithMessage(result.ToString());
+            AcceptTxResult rejection = TxErrorMessages.IsIntrinsicGasError(result.Error) ? AcceptTxResult.IntrinsicGasTooLow : AcceptTxResult.Invalid;
+            return rejection.WithMessage(result.ToString());
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]

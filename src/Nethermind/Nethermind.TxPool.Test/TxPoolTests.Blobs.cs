@@ -4018,7 +4018,7 @@ namespace Nethermind.TxPool.Test
             {
                 OtherRejection.NonceGap => AcceptTxResult.NonceGap,
                 OtherRejection.UnrecoverableSenderAndProofVersion => AcceptTxResult.FailedToResolveSender,
-                _ => AcceptTxResult.Invalid
+                _ => AcceptTxResult.IntrinsicGasTooLow
             };
 
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
