@@ -215,7 +215,7 @@ public class FlatFileStoreTests
             ulong latest;
             while ((latest = Volatile.Read(ref written)) < blockCount)
             {
-                if (latest > 0 && !store.Contains(latest, HashOf(latest))) missed++;
+                if (latest > 0 && (!store.Contains(latest, HashOf(latest)) || Read(store, latest, HashOf(latest)) is not [1])) missed++;
             }
 
             return missed;
@@ -226,7 +226,9 @@ public class FlatFileStoreTests
             store.TryWrite(blockNumber, HashOf(blockNumber), [1], WriteFlags.None);
             Volatile.Write(ref written, blockNumber);
             store.TryWrite(blockNumber, TestItem.KeccakA, [2], WriteFlags.None);
+            if (blockNumber % 20 == 0) store.Flush();
             store.DropForks(blockNumber, static number => HashOf(number));
+            if (blockNumber % 20 == 10) store.Flush();
         }
 
         Assert.That(reader.Result, Is.Zero);
@@ -253,17 +255,17 @@ public class FlatFileStoreTests
     }
 
     [Test]
-    public void Writes_an_offset_only_when_flushed()
+    public void Writes_a_slot_only_when_flushed()
     {
         using FlatFileStore store = CreateStore();
         Write(store, 7, HashOf(7), PayloadOf(7));
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(OffsetOnDisk(7), Is.Zero);
+            Assert.That(SlotOnDisk(7), Is.EqualTo((0UL, default(ValueHash256))));
             Assert.That(Read(store, 7, HashOf(7)), Is.EqualTo(PayloadOf(7)));
             store.Flush();
-            Assert.That(OffsetOnDisk(7), Is.Not.Zero);
+            Assert.That(SlotOnDisk(7), Is.EqualTo((64UL + 8192 * 64, HashOf(7))));
             Assert.That(Read(store, 7, HashOf(7)), Is.EqualTo(PayloadOf(7)));
         }
     }
@@ -353,7 +355,7 @@ public class FlatFileStoreTests
     }
 
     [Test]
-    public void Starts_over_when_a_crash_left_a_file_without_a_magic_but_rejects_an_unknown_one([Values] bool unknownMagic, [Values(0, 100, 70_000)] int length)
+    public void Starts_over_when_a_crash_left_a_file_without_a_magic_but_rejects_an_unknown_one([Values] bool unknownMagic, [Values(0, 100, 600_000)] int length)
     {
         byte[] content = new byte[length];
         if (unknownMagic) content.AsSpan().Fill(1);
@@ -361,7 +363,7 @@ public class FlatFileStoreTests
         File.WriteAllBytes(Path.Combine(_directory.Path, "000000.flat"), content);
 
         using FlatFileStore store = CreateStore();
-        if (unknownMagic && length == 70_000)
+        if (unknownMagic && length == 600_000)
         {
             Assert.That(() => store.Contains(1, HashOf(1)), Throws.InstanceOf<InvalidDataException>());
             return;
@@ -516,12 +518,12 @@ public class FlatFileStoreTests
 
     private long FileLength(int fileNumber) => new FileInfo(Path.Combine(_directory.Path, $"{fileNumber:D6}.flat")).Length;
 
-    private ulong OffsetOnDisk(int slot)
+    private (ulong Offset, ValueHash256 BlockHash) SlotOnDisk(int slot)
     {
         using FileStream file = new(Path.Combine(_directory.Path, "000000.flat"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        file.Position = 8 + slot * 8;
-        byte[] offset = new byte[8];
-        file.ReadExactly(offset);
-        return BinaryPrimitives.ReadUInt64LittleEndian(offset);
+        file.Position = 64 + slot * 64;
+        byte[] bytes = new byte[40];
+        file.ReadExactly(bytes);
+        return (BinaryPrimitives.ReadUInt64LittleEndian(bytes), new ValueHash256(bytes.AsSpan(8)));
     }
 }

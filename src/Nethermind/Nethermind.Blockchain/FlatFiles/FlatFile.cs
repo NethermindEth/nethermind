@@ -5,7 +5,6 @@ using System;
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
-using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -18,16 +17,16 @@ using Nethermind.Core.Crypto;
 
 namespace Nethermind.Blockchain.FlatFiles;
 
-/// <summary>One flat file: a magic, an offset for each of its slots, then the blobs in the order they were written.</summary>
+/// <summary>One flat file: a magic, its slots, then the blobs in the order they were written.</summary>
 /// <remarks>
 /// <para>
 /// A blob is a codec byte, the stored and the payload length as little-endian u32, the block hash and the stored
-/// payload. An offset is a little-endian u64, zero for an empty slot.
+/// payload. A slot is the offset of a blob as a little-endian u64, zero when it is empty, then the block hash of that blob.
 /// </para>
 /// <para>
-/// An offset is written only after its blob is synced, so a power loss never leaves one that points at a torn blob. Until
-/// then the offset is in memory only. A blob is never overwritten once committed, so reads take no lock. Every other member
-/// needs <see cref="Lock"/>, except as noted.
+/// A slot is written only after its blob is synced, so a power loss never leaves one that points at a torn blob. Until
+/// then the slot is in memory only. A slot never crosses a disk sector, so it is not torn either. A blob is never
+/// overwritten once committed, so reads take no lock. Every other member needs <see cref="Lock"/>, except as noted.
 /// </para>
 /// <para>
 /// A slot holds the last block written for its number. The blob of a block that another one replaced there stays in the file,
@@ -42,14 +41,14 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
 {
     public const int SlotCount = 8192;
 
-    private const int OffsetLength = sizeof(ulong);
+    private const int SlotLength = 64;
     private const int BlobHeaderLength = sizeof(byte) + 2 * sizeof(uint) + Hash256.Size;
-    private const int BlobsStart = OffsetLength + SlotCount * OffsetLength;
+    private const int BlobsStart = SlotLength + SlotCount * SlotLength;
 
     // The last byte is the format version.
-    private static ReadOnlySpan<byte> Magic => "NMHIST\0\x01"u8;
+    private static ReadOnlySpan<byte> Magic => "NMHIST\0\x02"u8;
 
-    private readonly ConcurrentDictionary<int, long> _unflushedOffsets = new();
+    private readonly ConcurrentDictionary<int, Slot> _unflushedSlots = new();
     private readonly Lock _openLock = new();
     private SafeFileHandle? _handle;
     private int _leases;
@@ -114,22 +113,30 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
     }
 
     /// <summary>Whether the file has a blob of the block at the number of the slot, even an empty one. Needs no lock.</summary>
-    public bool Contains(int slot, in ValueHash256 blockHash) => TryGetPayloadLength(slot, blockHash, out _);
-
-    /// <summary>As <see cref="Contains"/>, but not for an empty blob, which reads as missing.</summary>
-    public bool ContainsPayload(int slot, in ValueHash256 blockHash) => TryGetPayloadLength(slot, blockHash, out uint payloadLength) && payloadLength > 0;
-
-    private bool TryGetPayloadLength(int slot, in ValueHash256 blockHash, out uint payloadLength)
+    public bool Contains(int slot, in ValueHash256 blockHash)
     {
-        payloadLength = 0;
         SafeFileHandle? handle = Lease(create: false);
         if (handle is null) return false;
 
         try
         {
-            bool found = TryFindBlob(handle, slot, blockHash, out _, out BlobHeader header);
-            payloadLength = header.PayloadLength;
-            return found;
+            return TryFindOffset(handle, slot, blockHash, out _);
+        }
+        finally
+        {
+            Release();
+        }
+    }
+
+    /// <summary>As <see cref="Contains"/>, but not for an empty blob, which reads as missing.</summary>
+    public bool ContainsPayload(int slot, in ValueHash256 blockHash)
+    {
+        SafeFileHandle? handle = Lease(create: false);
+        if (handle is null) return false;
+
+        try
+        {
+            return TryFindBlob(handle, slot, blockHash, out _, out BlobHeader header) && header.PayloadLength > 0;
         }
         finally
         {
@@ -187,17 +194,10 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
         {
             RandomAccess.Write(handle, header, offset);
             RandomAccess.Write(handle, stored, offset + BlobHeaderLength);
-            long replacedOffset = GetOffset(handle, slot);
-            if (replacedOffset == 0)
-            {
-                _count++;
-            }
-            else
-            {
-                // Before the slot changes, so that a lookup always finds the block in one of them.
-                ValueHash256 replacedHash = ReadBlobHeader(handle, replacedOffset).BlockHash;
-                if (replacedHash != blockHash) reorgLog.Add(firstBlock + (ulong)slot, replacedHash, replacedOffset);
-            }
+            Slot replaced = GetSlot(handle, slot);
+            if (replaced.Offset == 0) _count++;
+            // Before the slot changes, so that a lookup always finds the block in one of them.
+            else if (replaced.BlockHash != blockHash) reorgLog.Add(firstBlock + (ulong)slot, replaced.BlockHash, replaced.Offset);
         }
         finally
         {
@@ -205,7 +205,7 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
         }
 
         _blobsEnd = offset + BlobHeaderLength + stored.Length;
-        _unflushedOffsets[slot] = offset;
+        _unflushedSlots[slot] = new Slot(offset, blockHash);
         // An empty blob of the same block.
         reorgLog.Remove(firstBlock + (ulong)slot, blockHash);
         _needsSync = true;
@@ -221,11 +221,11 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
         SafeFileHandle handle = Lease(create: true)!;
         try
         {
-            if (!TryFindBlob(handle, slot, blockHash, out long offset, out _)) return;
+            if (!TryFindOffset(handle, slot, blockHash, out long offset)) return;
 
-            long slotOffset = GetOffset(handle, slot);
+            long slotOffset = GetSlot(handle, slot).Offset;
             if (slotOffset == 0) _count++;
-            if (slotOffset != offset) _unflushedOffsets[slot] = offset;
+            if (slotOffset != offset) _unflushedSlots[slot] = new Slot(offset, blockHash);
         }
         finally
         {
@@ -269,7 +269,7 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
         SafeFileHandle handle = Lease(create: true)!;
         try
         {
-            ClearOffsets(handle, firstSlot, endSlot);
+            ClearSlots(handle, firstSlot, endSlot);
         }
         finally
         {
@@ -277,21 +277,21 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
         }
     }
 
-    private void ClearOffsets(SafeFileHandle handle, int firstSlot, int endSlot)
+    private void ClearSlots(SafeFileHandle handle, int firstSlot, int endSlot)
     {
-        using ArrayPoolSpan<byte> offsets = new((endSlot - firstSlot) * OffsetLength);
-        ReadExactly(handle, offsets, OffsetPosition(firstSlot));
-        Span<long> storedOffsets = MemoryMarshal.Cast<byte, long>(offsets);
+        using ArrayPoolSpan<byte> buffer = new((endSlot - firstSlot) * SlotLength);
+        ReadExactly(handle, buffer, SlotPosition(firstSlot));
+        Span<Slot> slots = MemoryMarshal.Cast<byte, Slot>(buffer);
         int cleared = 0;
-        for (int i = 0; i < storedOffsets.Length; i++)
+        for (int i = 0; i < slots.Length; i++)
         {
-            if (storedOffsets[i] != 0 || _unflushedOffsets.ContainsKey(firstSlot + i)) cleared++;
+            if (slots[i].Offset != 0 || _unflushedSlots.ContainsKey(firstSlot + i)) cleared++;
         }
 
-        storedOffsets.Clear();
-        // The count changes only once the offsets are written, so a failed write leaves it right for a retry.
-        RandomAccess.Write(handle, offsets, OffsetPosition(firstSlot));
-        for (int slot = firstSlot; slot < endSlot; slot++) _unflushedOffsets.TryRemove(slot, out _);
+        slots.Clear();
+        // The count changes only once the slots are written, so a failed write leaves it right for a retry.
+        RandomAccess.Write(handle, buffer, SlotPosition(firstSlot));
+        for (int slot = firstSlot; slot < endSlot; slot++) _unflushedSlots.TryRemove(slot, out _);
         _count -= cleared;
         _needsSync = true;
     }
@@ -341,17 +341,15 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
         }
 
         reorgLog.LogAdded(firstBlock, EndBlock);
-        if (!_unflushedOffsets.IsEmpty)
+        if (!_unflushedSlots.IsEmpty)
         {
-            Span<byte> buffer = stackalloc byte[OffsetLength];
-            foreach (KeyValuePair<int, long> entry in _unflushedOffsets)
+            foreach ((int slot, Slot value) in _unflushedSlots)
             {
-                BinaryPrimitives.WriteInt64LittleEndian(buffer, entry.Value);
-                RandomAccess.Write(handle, buffer, OffsetPosition(entry.Key));
+                RandomAccess.Write(handle, MemoryMarshal.AsBytes(new ReadOnlySpan<Slot>(in value)), SlotPosition(slot));
             }
 
             Sync(handle);
-            _unflushedOffsets.Clear();
+            _unflushedSlots.Clear();
         }
 
         reorgLog.DropRemoved(firstBlock, EndBlock);
@@ -420,18 +418,18 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
 
     private void LoadWriteState(SafeFileHandle handle)
     {
-        // A deleted offset can still be on disk only until this sync. Its blob may be the last one, which is overwritten next.
+        // A deleted slot can still be on disk only until this sync. Its blob may be the last one, which is overwritten next.
         RandomAccess.FlushToDisk(handle);
 
-        using ArrayPoolSpan<byte> offsets = new(SlotCount * OffsetLength);
-        ReadExactly(handle, offsets, OffsetPosition(0));
+        using ArrayPoolSpan<byte> slots = new(SlotCount * SlotLength);
+        ReadExactly(handle, slots, SlotPosition(0));
         long lastOffset = 0;
         int count = 0;
-        foreach (long offset in MemoryMarshal.Cast<byte, long>((ReadOnlySpan<byte>)offsets))
+        foreach (ref readonly Slot slot in MemoryMarshal.Cast<byte, Slot>((ReadOnlySpan<byte>)slots))
         {
-            if (offset == 0) continue;
+            if (slot.Offset == 0) continue;
             count++;
-            lastOffset = long.Max(lastOffset, offset);
+            lastOffset = long.Max(lastOffset, slot.Offset);
         }
 
         lastOffset = long.Max(lastOffset, reorgLog.GetLastOffset(firstBlock, EndBlock));
@@ -442,37 +440,39 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
 
     private bool TryFindBlob(SafeFileHandle handle, int slot, in ValueHash256 blockHash, out long offset, out BlobHeader header)
     {
-        offset = GetOffset(handle, slot);
+        // Reading a slot while a flush writes it can mix two blocks, which the hash of the blob gives away. That flush is over
+        // by the second attempt.
+        for (int attempt = 0; attempt < 2 && TryFindOffset(handle, slot, blockHash, out offset); attempt++)
+        {
+            header = ReadBlobHeader(handle, offset);
+            if (header.BlockHash == blockHash) return true;
+        }
+
+        offset = 0;
+        header = default;
+        return false;
+    }
+
+    private bool TryFindOffset(SafeFileHandle handle, int slot, in ValueHash256 blockHash, out long offset)
+    {
+        Slot found = GetSlot(handle, slot);
         while (true)
         {
-            if (offset != 0)
-            {
-                header = ReadBlobHeader(handle, offset);
-                if (header.BlockHash == blockHash) return true;
-            }
-
-            if (reorgLog.TryGet(firstBlock + (ulong)slot, blockHash, out long replacedOffset))
-            {
-                offset = replacedOffset;
-                header = ReadBlobHeader(handle, offset);
-                return true;
-            }
+            offset = found.Offset;
+            if (offset != 0 && found.BlockHash == blockHash) return true;
+            if (reorgLog.TryGet(firstBlock + (ulong)slot, blockHash, out offset)) return true;
 
             // The block may have gone from the log to the slot in between.
-            long latestOffset = GetOffset(handle, slot);
-            if (latestOffset == offset)
-            {
-                header = default;
-                return false;
-            }
+            Slot latest = GetSlot(handle, slot);
+            if (latest == found) return false;
 
-            offset = latestOffset;
+            found = latest;
         }
     }
 
-    // In memory first: a flush removes the offset from there only after writing it to the file.
-    private long GetOffset(SafeFileHandle handle, int slot) =>
-        _unflushedOffsets.TryGetValue(slot, out long offset) ? offset : ReadOffset(handle, slot);
+    // In memory first: a flush removes the slot from there only after writing it to the file.
+    private Slot GetSlot(SafeFileHandle handle, int slot) =>
+        _unflushedSlots.TryGetValue(slot, out Slot unflushed) ? unflushed : ReadSlot(handle, slot);
 
     /// <summary>The handle, opened if needed, which stays open until <see cref="Release"/>.</summary>
     /// <returns><see langword="null"/> when there is nothing to read: the file is disposed or, unless <paramref name="create"/>, absent.</returns>
@@ -537,10 +537,10 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
 
     private void Initialize(SafeFileHandle handle)
     {
-        Span<byte> magic = stackalloc byte[OffsetLength];
+        Span<byte> magic = stackalloc byte[Magic.Length];
         magic.Clear();
-        bool hasOffsets = RandomAccess.GetLength(handle) >= BlobsStart;
-        if (hasOffsets) ReadExactly(handle, magic, 0);
+        bool hasSlots = RandomAccess.GetLength(handle) >= BlobsStart;
+        if (hasSlots) ReadExactly(handle, magic, 0);
         if (magic.SequenceEqual(Magic)) return;
 
         // Without a magic the file was never synced, so it holds nothing that was reported durable.
@@ -552,13 +552,13 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
         _needsDirectorySync = true;
     }
 
-    private static long OffsetPosition(int slot) => OffsetLength + (long)slot * OffsetLength;
+    private static long SlotPosition(int slot) => SlotLength + (long)slot * SlotLength;
 
-    private static long ReadOffset(SafeFileHandle handle, int slot)
+    private static Slot ReadSlot(SafeFileHandle handle, int slot)
     {
-        Span<byte> buffer = stackalloc byte[OffsetLength];
-        ReadExactly(handle, buffer, OffsetPosition(slot));
-        return BinaryPrimitives.ReadInt64LittleEndian(buffer);
+        Slot value = default;
+        ReadExactly(handle, MemoryMarshal.AsBytes(new Span<Slot>(ref value)), SlotPosition(slot));
+        return value;
     }
 
     private static BlobHeader ReadBlobHeader(SafeFileHandle handle, long offset)
@@ -584,6 +584,11 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
     }
 
     private InvalidDataException CorruptBlob(int slot) => new($"The blob in slot {slot} of {path} runs past the end of the file.");
+
+    [StructLayout(LayoutKind.Explicit, Size = SlotLength)]
+    private readonly record struct Slot(
+        [field: FieldOffset(0)] long Offset,
+        [field: FieldOffset(sizeof(long))] ValueHash256 BlockHash);
 
     private readonly record struct BlobHeader(FlatFileCodec Codec, uint StoredLength, uint PayloadLength, ValueHash256 BlockHash);
 
