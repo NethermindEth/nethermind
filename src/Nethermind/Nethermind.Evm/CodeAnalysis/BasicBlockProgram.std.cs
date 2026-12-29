@@ -30,6 +30,7 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
         Eq, NotEq, DupEq, DupNotEq,
         Mask160, And160, DupAnd160, Mask64, And64, DupAnd64, Literal160, Literal64,
         PushAdd, PushDupAdd, DupAdd, DupDupAdd, PushPush, PushDup,
+        Push0MLoad, Push1MLoad, Push2MLoad, Push0MStore, Push1MStore, Push2MStore,
         DupDup, SwapDup, DupSwap, DupSwapPop, Reverse,
         Pop2, Pop3, Pop4, Pop5, Pop6, SwapPop, SwapPop2, SwapPop3, SwapPop4, SwapPop5,
         SwapSwap, SwapSwapPop, SwapSwapPop2, SwapSwapPop3, SwapSwapPop4,
@@ -92,6 +93,8 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
             PUSH1 => PushConstant(code, bodies, destinations),
             PUSH2 when code.Length >= 3 => code[3..] switch
             {
+                [MLOAD, ..] => Operation.Push2MLoad,
+                [MSTORE, ..] => Operation.Push2MStore,
                 [POP, ..] => DiscardJump(code[4..], destinations),
                 [PUSH2, _, _, JUMP, ..] when IsTarget(code[4..], destinations) => Operation.Call,
                 [>= DUP1 and <= DUP16, PUSH2, _, _, JUMP, ..] when IsTarget(code[5..], destinations) => Operation.CallDup,
@@ -165,6 +168,8 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
         ReadOnlySpan<Instruction> next = code[(pushZero ? 1 : 2)..];
         switch (next)
         {
+            case [MLOAD, ..]: return pushZero ? Operation.Push0MLoad : Operation.Push1MLoad;
+            case [MSTORE, ..]: return pushZero ? Operation.Push0MStore : Operation.Push1MStore;
             case [CALLDATALOAD, PUSH1, _, SHR, ..] when (pushZero || (byte)code[1] == 0) && (byte)next[2] == 224 && bodies[SHR].IsDefined:
                 return Operation.ReadSelector;
             case [DUP2, SWAP1, POP, SWAP2, SWAP1, POP, JUMP, ..]:

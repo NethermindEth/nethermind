@@ -4,6 +4,7 @@
 using System;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
+using Nethermind.Core.Extensions;
 using Nethermind.Int256;
 
 namespace Nethermind.Evm;
@@ -94,6 +95,37 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if (push) stack.Head = head + 1;
             pc += literal ? TWidth.Count + 2 : 7 + mode;
             return TailDispatch(ref stack, gas - cost, ref state, pc, count + ops, NextHandler(ref stack, ref state, pc));
+        }
+
+        /// <summary>Executes a PUSH0, PUSH1 or PUSH2 and the word access that consumes its offset.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType ImmediateMemory<TWidth, TStore>(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
+            where TWidth : struct, EvmInstructions.IOpCount
+            where TStore : struct, IFlag
+        {
+            nint head = stack.Head;
+            int width = TWidth.Count;
+            ulong cost = GasCostOf.VeryLow + (width == 0 ? GasCostOf.Base : GasCostOf.VeryLow);
+            if (!FitsStack(head, TStore.IsActive ? 1 : 0, 1) || gas < cost) goto Plain;
+
+            ref byte immediate = ref Unsafe.Add(ref stack.Code, pc + 1);
+            ulong offset = width == 2 ? EvmStack.ReadPush2(ref immediate) : width == 1 ? immediate : 0UL;
+            ref byte memory = ref state.Memory.GetActiveInitializedWord(offset);
+            if (Unsafe.IsNullRef(ref memory)) goto Plain;
+
+            ref byte slot = ref Unsafe.Add(ref stack.StackBase, (head - (TStore.IsActive ? 1 : 0)) * EvmStack.WordSize);
+            if (TStore.IsActive)
+                Unsafe.WriteUnaligned(ref memory, Unsafe.ReadUnaligned<EvmWord>(ref slot).ByteSwap());
+            else
+                Unsafe.WriteUnaligned(ref slot, Unsafe.ReadUnaligned<EvmWord>(ref memory).ByteSwap());
+
+            stack.Head = head + (TStore.IsActive ? -1 : 1);
+            pc += width + 2;
+            return TailDispatch(ref stack, gas - cost, ref state, pc, count + 2, NextHandler(ref stack, ref state, pc));
+
+        Plain:
+            return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
         }
 
         /// <summary>Executes PUSH1 followed by another PUSH1 or a DUP of an existing stack word.</summary>
