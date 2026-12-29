@@ -258,11 +258,12 @@ public class TxDecoder<T> : RlpDecoder<T> where T : Transaction, new()
         return bytes;
     }
 
-    /// <summary>Computes the Keccak hash of the encoding that <see cref="EncodeTx(ref RlpWriter, T, RlpBehaviors, bool, bool, ulong)"/> writes.</summary>
-    /// <remarks>Encodes to an exact-size stack or pooled buffer, then hashes the buffer once.</remarks>
+    /// <summary>Computes the EIP-8141 signing hash for frame signatures, otherwise the Keccak hash of the encoding.</summary>
     [SkipLocalsInit]
     public ValueHash256 ComputeValueHash(T? item, RlpBehaviors rlpBehaviors, bool forSigning, bool isEip155Enabled, ulong chainId)
     {
+        if (forSigning && item?.Type == TxType.FrameTx) return FrameTxSigHash.ComputeValue(item);
+
         const int maxStackLength = 512;
         int length = GetLength(item, rlpBehaviors, forSigning, isEip155Enabled, chainId);
         if (length <= maxStackLength)

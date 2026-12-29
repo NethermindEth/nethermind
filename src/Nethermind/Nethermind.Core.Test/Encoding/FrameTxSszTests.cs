@@ -49,6 +49,8 @@ public class FrameTxSszTests
             Assert.That(tx.Hash, Is.EqualTo(txHash));
             Assert.That(tx.FrameSigHash, Is.EqualTo(txHash));
             Assert.That(FrameTxSigHash.Compute(tx), Is.EqualTo(txHash));
+            Assert.That(TxDecoder.Instance.ComputeValueHash(tx, RlpBehaviors.SkipTypedWrapping, forSigning: true,
+                isEip155Enabled: true, chainId: 1), Is.EqualTo(txHash.ValueHash256));
             Assert.That(tx.CalculateHash(), Is.EqualTo(txHash));
             Assert.That(FrameTxHash.ComputeValue(encoded.AsSpan()), Is.EqualTo(txHash.ValueHash256));
             Assert.That(FrameTxHash.ComputeValue(encoded.AsMemory()), Is.EqualTo(txHash.ValueHash256));

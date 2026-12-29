@@ -34,8 +34,7 @@ internal sealed class BoundedTransactionRelay : ITxPool, IDisposable
         {
             long size = transaction.GetLength() * 2L + 1024;
             bool added = !_transactions.TryGetValue(hash, out Entry? entry);
-            if (entry is null || entry.Transaction.PayerAddress != transaction.PayerAddress
-                || transaction.Type == TxType.FrameTx && FrameTxHash.GetFullHash(entry.Transaction.Transaction) != FrameTxHash.GetFullHash(transaction.Transaction))
+            if (entry is null || entry.Transaction.PayerAddress != transaction.PayerAddress)
             {
                 Transaction retainedTransaction = new();
                 transaction.Transaction.CopyTo(retainedTransaction, copyHash: true);
