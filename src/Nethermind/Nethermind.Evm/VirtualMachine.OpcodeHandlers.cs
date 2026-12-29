@@ -1807,15 +1807,28 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if ((Unsafe.Add(ref offset, 1) | Unsafe.Add(ref offset, 2) | Unsafe.Add(ref offset, 3) | (offset >> 32)) != 0)
                 return false;
 
-            ulong expansionCost = state.Memory.GetWordOverwriteCost(offset);
-            if (gasLeft - GasPolicy.VeryLowGasCost.GasCost < expansionCost)
-                return false;
+            ref byte destination = ref (EvmPooledMemory.IsSwizzled
+                ? ref Unsafe.NullRef<byte>()
+                : ref state.Memory.GetActiveInitializedWord(offset));
+            ref byte top = ref Unsafe.NullRef<byte>();
+            if (!Unsafe.IsNullRef(ref destination))
+            {
+                gasLeft -= GasPolicy.VeryLowGasCost.GasCost;
+                top = ref stack.PeekBytesByRefUnchecked();
+            }
+            else
+            {
+                ulong expansionCost = state.Memory.GetWordOverwriteCost(offset);
+                if (gasLeft - GasPolicy.VeryLowGasCost.GasCost < expansionCost)
+                    return false;
 
-            gasLeft -= GasPolicy.VeryLowGasCost.GasCost + expansionCost;
-            // The slot and the memory are found again after the charge rather than held through it, where each would
-            // take a callee-saved register; the charge writes through a reference, so the JIT reloads them.
-            ref byte top = ref stack.PeekBytesByRefUnchecked();
-            ref byte destination = ref state.Memory.CommitWordOverwrite(Unsafe.As<byte, ulong>(ref top));
+                gasLeft -= GasPolicy.VeryLowGasCost.GasCost + expansionCost;
+                // The slot and the memory are found again after the charge rather than held through it, where each would
+                // take a callee-saved register; the charge writes through a reference, so the JIT reloads them.
+                top = ref stack.PeekBytesByRefUnchecked();
+                destination = ref state.Memory.CommitWordOverwrite(Unsafe.As<byte, ulong>(ref top));
+            }
+
             // The value sits below the offset in limb layout; memory holds it big-endian, or swizzled.
             if (EvmPooledMemory.IsSwizzled)
                 SwizzledMemory.StoreWord(ref destination, ref Unsafe.As<byte, ulong>(ref top));
