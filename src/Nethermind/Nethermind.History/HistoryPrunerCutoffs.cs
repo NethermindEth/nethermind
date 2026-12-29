@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using Nethermind.Blockchain.Historical;
+using Nethermind.Blockchain.FlatFiles;
 
 namespace Nethermind.History;
 

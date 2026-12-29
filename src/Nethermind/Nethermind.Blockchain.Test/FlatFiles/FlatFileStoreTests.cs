@@ -9,21 +9,21 @@ using System.Linq;
 using System.Runtime.Versioning;
 using System.Threading;
 using System.Threading.Tasks;
-using Nethermind.Blockchain.Historical;
+using Nethermind.Blockchain.FlatFiles;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.IO;
 using NUnit.Framework;
 
-namespace Nethermind.Blockchain.Test.Historical;
+namespace Nethermind.Blockchain.Test.FlatFiles;
 
 [Parallelizable(ParallelScope.All)]
 [FixtureLifeCycle(LifeCycle.InstancePerTestCase)]
-public class HistoricalBlobStoreTests
+public class FlatFileStoreTests
 {
-    private const ulong EraSize = 8192;
-    private const ulong LastBlock = 3 * EraSize;
+    private const ulong BlocksPerFile = 8192;
+    private const ulong LastBlock = 3 * BlocksPerFile;
 
     private readonly TempPath _directory = TempPath.GetTempDirectory();
 
@@ -31,10 +31,10 @@ public class HistoricalBlobStoreTests
     public void TearDown() => _directory.Dispose();
 
     [Test]
-    public void Stores_blobs_across_eras_in_any_order([Values] HistoricalBlobCodec codec, [Values] bool descending, [Values] bool reopen)
+    public void Stores_blobs_across_eras_in_any_order([Values] FlatFileCodec codec, [Values] bool descending, [Values] bool reopen)
     {
-        ulong[] blockNumbers = [0, 1, EraSize - 1, EraSize, EraSize + 1, 2 * EraSize, LastBlock];
-        HistoricalBlobStore store = CreateStore(codec);
+        ulong[] blockNumbers = [0, 1, BlocksPerFile - 1, BlocksPerFile, BlocksPerFile + 1, 2 * BlocksPerFile, LastBlock];
+        FlatFileStore store = CreateStore(codec);
         foreach (ulong blockNumber in descending ? blockNumbers.Reverse() : blockNumbers) Write(store, blockNumber, HashOf(blockNumber), PayloadOf(blockNumber));
 
         if (reopen)
@@ -45,7 +45,7 @@ public class HistoricalBlobStoreTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(EraFiles(), Is.EqualTo(new[] { "000000.era", "000001.era", "000002.era", "000003.era" }));
+            Assert.That(StoredFiles(), Is.EqualTo(new[] { "000000.flat", "000001.flat", "000002.flat", "000003.flat" }));
             foreach (ulong blockNumber in blockNumbers)
             {
                 Assert.That(Read(store, blockNumber, HashOf(blockNumber)), Is.EqualTo(PayloadOf(blockNumber)), $"block {blockNumber}");
@@ -55,7 +55,7 @@ public class HistoricalBlobStoreTests
             }
 
             Assert.That(Read(store, 2, HashOf(2)), Is.Null, "an empty slot");
-            Assert.That(Read(store, 10 * EraSize, HashOf(2)), Is.Null, "an era without a file");
+            Assert.That(Read(store, 10 * BlocksPerFile, HashOf(2)), Is.Null, "a missing file");
         }
 
         store.Dispose();
@@ -64,18 +64,18 @@ public class HistoricalBlobStoreTests
     [Test]
     public void Writes_a_stored_block_again_only_when_it_was_empty()
     {
-        using HistoricalBlobStore store = CreateStore();
+        using FlatFileStore store = CreateStore();
         store.TryWrite(5, TestItem.KeccakA, [], WriteFlags.None);
         store.TryWrite(5, TestItem.KeccakB, [2], WriteFlags.None);
         store.TryWrite(5, TestItem.KeccakA, [1], WriteFlags.None);
-        long length = EraLength(0);
+        long length = FileLength(0);
 
         store.TryWrite(5, TestItem.KeccakA, [3], WriteFlags.None);
         store.TryWrite(5, TestItem.KeccakB, [4], WriteFlags.None);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(EraLength(0), Is.EqualTo(length));
+            Assert.That(FileLength(0), Is.EqualTo(length));
             Assert.That(Read(store, 5, TestItem.KeccakA), Is.EqualTo(new byte[] { 1 }));
             Assert.That(Read(store, 5, TestItem.KeccakB), Is.EqualTo(new byte[] { 2 }));
         }
@@ -85,9 +85,9 @@ public class HistoricalBlobStoreTests
     public void Keeps_the_blocks_of_a_reorg_until_one_is_final([Values(0, 1, 2)] int canonical, [Values] bool reopen)
     {
         ValueHash256[] hashes = [TestItem.KeccakA, TestItem.KeccakB, TestItem.KeccakC];
-        HistoricalBlobStore store = CreateStore();
+        FlatFileStore store = CreateStore();
         WriteAll(5);
-        WriteAll(EraSize);
+        WriteAll(BlocksPerFile);
         store.Flush();
         Reopen();
 
@@ -101,12 +101,12 @@ public class HistoricalBlobStoreTests
         store.Flush();
         Reopen();
         AssertStored(5, all: false, "final and flushed");
-        AssertStored(EraSize, all: true, "not final yet");
+        AssertStored(BlocksPerFile, all: true, "not final yet");
         Assert.That(File.Exists(ReorgLogPath(_directory.Path)), Is.True);
 
-        store.DropForks(EraSize, _ => hashes[canonical]);
+        store.DropForks(BlocksPerFile, _ => hashes[canonical]);
         store.Flush();
-        AssertStored(EraSize, all: false, "all final");
+        AssertStored(BlocksPerFile, all: false, "all final");
         Assert.That(File.Exists(ReorgLogPath(_directory.Path)), Is.False);
         store.Dispose();
 
@@ -137,7 +137,7 @@ public class HistoricalBlobStoreTests
     [Test]
     public void Has_every_flushed_block_of_a_reorg_after_a_crash()
     {
-        using HistoricalBlobStore store = CreateStore();
+        using FlatFileStore store = CreateStore();
         store.TryWrite(5, TestItem.KeccakA, [1], WriteFlags.None);
         store.Flush();
         store.TryWrite(5, TestItem.KeccakB, [2], WriteFlags.None);
@@ -168,7 +168,7 @@ public class HistoricalBlobStoreTests
             foreach (string file in Directory.GetFiles(_directory.Path)) File.Copy(file, Path.Combine(copy.Path, Path.GetFileName(file)));
             if (changeLog is not null) File.WriteAllBytes(ReorgLogPath(copy.Path), changeLog(File.ReadAllBytes(ReorgLogPath(copy.Path))));
 
-            using HistoricalBlobStore recovered = new(copy.Path, HistoricalBlobCodec.None, HistoricalBlobStore.MaxOpenFiles);
+            using FlatFileStore recovered = new(copy.Path, FlatFileCodec.None, FlatFileStore.MaxOpenFiles);
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(Read(recovered, 5, TestItem.KeccakA), Is.EqualTo(first), when);
@@ -181,7 +181,7 @@ public class HistoricalBlobStoreTests
     public void Deletes_one_block_of_a_reorg_and_the_file_only_with_the_last([Values] bool deleteReplaced)
     {
         (ValueHash256 deleted, ValueHash256 kept) = deleteReplaced ? (TestItem.KeccakA, TestItem.KeccakB) : (TestItem.KeccakB, TestItem.KeccakA);
-        HistoricalBlobStore store = CreateStore();
+        FlatFileStore store = CreateStore();
         Write(store, 5, TestItem.KeccakA, PayloadOf(1));
         Write(store, 5, TestItem.KeccakB, PayloadOf(1));
         store.Flush();
@@ -207,7 +207,7 @@ public class HistoricalBlobStoreTests
     public void Never_misses_a_block_that_is_replaced_and_then_final()
     {
         const ulong blockCount = 2000;
-        using HistoricalBlobStore store = CreateStore();
+        using FlatFileStore store = CreateStore();
         ulong written = 0;
         Task<int> reader = Task.Run(() =>
         {
@@ -233,13 +233,13 @@ public class HistoricalBlobStoreTests
     }
 
     [Test]
-    public void Drops_an_uncommitted_blob_and_reuses_its_space([Values] HistoricalBlobCodec codec)
+    public void Drops_an_uncommitted_blob_and_reuses_its_space([Values] FlatFileCodec codec)
     {
-        using HistoricalBlobStore store = CreateStore(codec);
+        using FlatFileStore store = CreateStore(codec);
         Write(store, 1, HashOf(1), PayloadOf(1));
-        long lengthBefore = EraLength(0);
+        long lengthBefore = FileLength(0);
 
-        using (IHistoricalBlobWriter dropped = store.BeginWrite(2)) dropped.Write(PayloadOf(2));
+        using (IFlatFileWriter dropped = store.BeginWrite(2)) dropped.Write(PayloadOf(2));
         Assert.That(store.Contains(2, HashOf(2)), Is.False);
 
         Write(store, 3, HashOf(3), PayloadOf(3));
@@ -248,14 +248,14 @@ public class HistoricalBlobStoreTests
         {
             Assert.That(Read(store, 1, HashOf(1)), Is.EqualTo(PayloadOf(1)));
             Assert.That(Read(store, 3, HashOf(3)), Is.EqualTo(PayloadOf(3)));
-            Assert.That(EraLength(0) - lengthBefore, Is.LessThan(3 * PayloadOf(2).Length));
+            Assert.That(FileLength(0) - lengthBefore, Is.LessThan(3 * PayloadOf(2).Length));
         }
     }
 
     [Test]
     public void Writes_an_offset_only_when_flushed()
     {
-        using HistoricalBlobStore store = CreateStore();
+        using FlatFileStore store = CreateStore();
         Write(store, 7, HashOf(7), PayloadOf(7));
 
         using (Assert.EnterMultipleScope())
@@ -269,12 +269,12 @@ public class HistoricalBlobStoreTests
     }
 
     [Test]
-    public void Reads_a_file_written_with_both_codecs([Values] HistoricalBlobCodec first)
+    public void Reads_a_file_written_with_both_codecs([Values] FlatFileCodec first)
     {
-        HistoricalBlobCodec second = first == HistoricalBlobCodec.None ? HistoricalBlobCodec.Lz4 : HistoricalBlobCodec.None;
-        using (HistoricalBlobStore store = CreateStore(first)) Write(store, 1, HashOf(1), PayloadOf(1));
+        FlatFileCodec second = first == FlatFileCodec.None ? FlatFileCodec.Lz4 : FlatFileCodec.None;
+        using (FlatFileStore store = CreateStore(first)) Write(store, 1, HashOf(1), PayloadOf(1));
 
-        using HistoricalBlobStore reopened = CreateStore(second);
+        using FlatFileStore reopened = CreateStore(second);
         Write(reopened, 2, HashOf(2), PayloadOf(2));
         using (Assert.EnterMultipleScope())
         {
@@ -286,11 +286,11 @@ public class HistoricalBlobStoreTests
     [Test]
     public void Deletes_the_file_with_its_last_blob([Values] bool byRange, [Values] bool flushed, [Values] bool reopen)
     {
-        HistoricalBlobStore store = CreateStore();
+        FlatFileStore store = CreateStore();
         Write(store, 1, HashOf(1), PayloadOf(1));
         Write(store, 1, HashOf(1), PayloadOf(1));
         Write(store, 3, HashOf(3), PayloadOf(3));
-        Write(store, EraSize, HashOf(EraSize), PayloadOf(EraSize));
+        Write(store, BlocksPerFile, HashOf(BlocksPerFile), PayloadOf(BlocksPerFile));
         if (flushed) store.Flush();
         if (reopen)
         {
@@ -306,16 +306,16 @@ public class HistoricalBlobStoreTests
         {
             Assert.That(store.Contains(1, HashOf(1)), Is.False);
             Assert.That(store.Contains(3, HashOf(3)), Is.True);
-            Assert.That(EraFiles(), Has.Length.EqualTo(2));
+            Assert.That(StoredFiles(), Has.Length.EqualTo(2));
         }
 
-        if (byRange) store.DeleteRange(2, EraSize);
+        if (byRange) store.DeleteRange(2, BlocksPerFile);
         else store.Delete(3, HashOf(3));
         using (Assert.EnterMultipleScope())
         {
             Assert.That(store.Contains(3, HashOf(3)), Is.False);
-            Assert.That(store.Contains(EraSize, HashOf(EraSize)), Is.True);
-            Assert.That(EraFiles(), Is.EqualTo(new[] { "000001.era" }));
+            Assert.That(store.Contains(BlocksPerFile, HashOf(BlocksPerFile)), Is.True);
+            Assert.That(StoredFiles(), Is.EqualTo(new[] { "000001.flat" }));
         }
 
         Write(store, 3, HashOf(3), PayloadOf(3));
@@ -329,7 +329,7 @@ public class HistoricalBlobStoreTests
     public void Keeps_a_file_whose_unlink_failed_usable_and_deletes_it_on_the_next_prune()
     {
         Assume.That(Environment.IsPrivilegedProcess, Is.False, "root ignores the directory permissions");
-        HistoricalBlobStore store = CreateStore();
+        FlatFileStore store = CreateStore();
         Write(store, 1, HashOf(1), PayloadOf(1));
         store.Flush();
 
@@ -337,7 +337,7 @@ public class HistoricalBlobStoreTests
         File.SetUnixFileMode(_directory.Path, mode & ~UnixFileMode.UserWrite);
         try
         {
-            Assert.That(() => store.DeleteRange(0, EraSize), Throws.InstanceOf<UnauthorizedAccessException>());
+            Assert.That(() => store.DeleteRange(0, BlocksPerFile), Throws.InstanceOf<UnauthorizedAccessException>());
         }
         finally
         {
@@ -347,8 +347,8 @@ public class HistoricalBlobStoreTests
         Write(store, 2, HashOf(2), PayloadOf(2));
         Assert.That(Read(store, 2, HashOf(2)), Is.EqualTo(PayloadOf(2)));
 
-        store.DeleteRange(0, EraSize);
-        Assert.That(EraFiles(), Is.Empty);
+        store.DeleteRange(0, BlocksPerFile);
+        Assert.That(StoredFiles(), Is.Empty);
         store.Dispose();
     }
 
@@ -358,9 +358,9 @@ public class HistoricalBlobStoreTests
         byte[] content = new byte[length];
         if (unknownMagic) content.AsSpan().Fill(1);
         Directory.CreateDirectory(_directory.Path);
-        File.WriteAllBytes(Path.Combine(_directory.Path, "000000.era"), content);
+        File.WriteAllBytes(Path.Combine(_directory.Path, "000000.flat"), content);
 
-        using HistoricalBlobStore store = CreateStore();
+        using FlatFileStore store = CreateStore();
         if (unknownMagic && length == 70_000)
         {
             Assert.That(() => store.Contains(1, HashOf(1)), Throws.InstanceOf<InvalidDataException>());
@@ -375,15 +375,15 @@ public class HistoricalBlobStoreTests
     [Test]
     public void Locks_only_the_era_being_written()
     {
-        using HistoricalBlobStore store = CreateStore();
+        using FlatFileStore store = CreateStore();
         Task sameEra;
-        using (IHistoricalBlobWriter writer = store.BeginWrite(1))
+        using (IFlatFileWriter writer = store.BeginWrite(1))
         {
             sameEra = Task.Run(() => Write(store, 2, HashOf(2), PayloadOf(2)));
-            Task otherEra = Task.Run(() => Write(store, EraSize, HashOf(EraSize), PayloadOf(EraSize)));
+            Task otherFile = Task.Run(() => Write(store, BlocksPerFile, HashOf(BlocksPerFile), PayloadOf(BlocksPerFile)));
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(otherEra.Wait(TimeSpan.FromSeconds(10)), Is.True);
+                Assert.That(otherFile.Wait(TimeSpan.FromSeconds(10)), Is.True);
                 Assert.That(sameEra.Wait(TimeSpan.FromMilliseconds(100)), Is.False);
             }
 
@@ -393,17 +393,17 @@ public class HistoricalBlobStoreTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(sameEra.Wait(TimeSpan.FromSeconds(10)), Is.True);
-            foreach (ulong blockNumber in new ulong[] { 1, 2, EraSize }) Assert.That(Read(store, blockNumber, HashOf(blockNumber)), Is.EqualTo(PayloadOf(blockNumber)));
+            foreach (ulong blockNumber in new ulong[] { 1, 2, BlocksPerFile }) Assert.That(Read(store, blockNumber, HashOf(blockNumber)), Is.EqualTo(PayloadOf(blockNumber)));
         }
     }
 
     [Test]
-    public void Reads_are_consistent_while_blobs_are_written_flushed_and_deleted([Values] HistoricalBlobCodec codec, [Values(1, HistoricalBlobStore.MaxOpenFiles)] int maxOpenFiles)
+    public void Reads_are_consistent_while_blobs_are_written_flushed_and_deleted([Values] FlatFileCodec codec, [Values(1, FlatFileStore.MaxOpenFiles)] int maxOpenFiles)
     {
         const int blockCount = 64;
-        // Over four eras, so that a limit of one file closes the handles that readers use.
-        const ulong blockSpacing = EraSize / 16;
-        using HistoricalBlobStore store = new(_directory.Path, codec, maxOpenFiles);
+        // Over four files, so that a limit of one file closes the handles that readers use.
+        const ulong blockSpacing = BlocksPerFile / 16;
+        using FlatFileStore store = new(_directory.Path, codec, maxOpenFiles);
         using CancellationTokenSource finished = new();
         Task[] readers = Enumerable.Range(0, 4).Select(reader => Task.Run(() =>
         {
@@ -431,30 +431,30 @@ public class HistoricalBlobStoreTests
     [Test]
     [Platform(Include = "Linux")]
     [SupportedOSPlatform("linux")]
-    public void Keeps_at_most_the_limit_of_idle_files_open_and_reopens_a_closed_one_for_reads_writes_and_flushes([Values] HistoricalBlobCodec codec)
+    public void Keeps_at_most_the_limit_of_idle_files_open_and_reopens_a_closed_one_for_reads_writes_and_flushes([Values] FlatFileCodec codec)
     {
         const int maxOpenFiles = 2;
-        const ulong eraCount = 6;
-        using (HistoricalBlobStore store = new(_directory.Path, codec, maxOpenFiles))
+        const ulong fileCount = 6;
+        using (FlatFileStore store = new(_directory.Path, codec, maxOpenFiles))
         {
-            for (ulong era = 0; era < eraCount; era++) Write(store, era * EraSize, HashOf(era * EraSize), PayloadOf(era * EraSize));
+            for (ulong fileNumber = 0; fileNumber < fileCount; fileNumber++) Write(store, fileNumber * BlocksPerFile, HashOf(fileNumber * BlocksPerFile), PayloadOf(fileNumber * BlocksPerFile));
             Assert.That(OpenEraFiles(), Is.LessThanOrEqualTo(maxOpenFiles));
 
             // The blobs of the files closed before this flush are synced through a handle opened for it.
             store.Flush();
-            for (ulong era = 0; era < eraCount; era++) Write(store, era * EraSize + 1, HashOf(era * EraSize + 1), PayloadOf(era * EraSize + 1));
+            for (ulong fileNumber = 0; fileNumber < fileCount; fileNumber++) Write(store, fileNumber * BlocksPerFile + 1, HashOf(fileNumber * BlocksPerFile + 1), PayloadOf(fileNumber * BlocksPerFile + 1));
             store.Flush();
             using (Assert.EnterMultipleScope())
             {
-                for (ulong era = 0; era < eraCount; era++) Assert.That(Read(store, era * EraSize + 1, HashOf(era * EraSize + 1)), Is.EqualTo(PayloadOf(era * EraSize + 1)));
+                for (ulong fileNumber = 0; fileNumber < fileCount; fileNumber++) Assert.That(Read(store, fileNumber * BlocksPerFile + 1, HashOf(fileNumber * BlocksPerFile + 1)), Is.EqualTo(PayloadOf(fileNumber * BlocksPerFile + 1)));
                 Assert.That(OpenEraFiles(), Is.LessThanOrEqualTo(maxOpenFiles));
             }
         }
 
-        using HistoricalBlobStore reopened = new(_directory.Path, codec, maxOpenFiles);
+        using FlatFileStore reopened = new(_directory.Path, codec, maxOpenFiles);
         using (Assert.EnterMultipleScope())
         {
-            for (ulong blockNumber = 0; blockNumber < eraCount * EraSize; blockNumber += EraSize)
+            for (ulong blockNumber = 0; blockNumber < fileCount * BlocksPerFile; blockNumber += BlocksPerFile)
             {
                 Assert.That(Read(reopened, blockNumber, HashOf(blockNumber)), Is.EqualTo(PayloadOf(blockNumber)));
                 Assert.That(Read(reopened, blockNumber + 1, HashOf(blockNumber + 1)), Is.EqualTo(PayloadOf(blockNumber + 1)));
@@ -462,7 +462,7 @@ public class HistoricalBlobStoreTests
         }
     }
 
-    private HistoricalBlobStore CreateStore(HistoricalBlobCodec codec = HistoricalBlobCodec.None) => new(_directory.Path, codec, HistoricalBlobStore.MaxOpenFiles);
+    private FlatFileStore CreateStore(FlatFileCodec codec = FlatFileCodec.None) => new(_directory.Path, codec, FlatFileStore.MaxOpenFiles);
 
     [SupportedOSPlatform("linux")]
     private int OpenEraFiles() => new DirectoryInfo("/proc/self/fd").EnumerateFileSystemInfos()
@@ -491,20 +491,20 @@ public class HistoricalBlobStoreTests
     // Over 64 KiB, so that a compressed one takes several chunks.
     private static byte[] PayloadOf(ulong blockNumber) => Enumerable.Repeat(HashOf(blockNumber).ToByteArray(), 2200).SelectMany(static hash => hash).ToArray();
 
-    private static void Write(HistoricalBlobStore store, ulong blockNumber, in ValueHash256 blockHash, byte[] payload)
+    private static void Write(FlatFileStore store, ulong blockNumber, in ValueHash256 blockHash, byte[] payload)
     {
-        using IHistoricalBlobWriter writer = store.BeginWrite(blockNumber);
+        using IFlatFileWriter writer = store.BeginWrite(blockNumber);
         WriteInParts(writer, blockHash, payload);
     }
 
-    private static void WriteInParts(IHistoricalBlobWriter writer, in ValueHash256 blockHash, byte[] payload)
+    private static void WriteInParts(IFlatFileWriter writer, in ValueHash256 blockHash, byte[] payload)
     {
         writer.Write(payload.AsSpan(0, payload.Length / 3));
         writer.Write(payload.AsSpan(payload.Length / 3));
         writer.Commit(blockHash);
     }
 
-    private static byte[]? Read(HistoricalBlobStore store, ulong blockNumber, in ValueHash256 blockHash)
+    private static byte[]? Read(FlatFileStore store, ulong blockNumber, in ValueHash256 blockHash)
     {
         using IMemoryOwner<byte>? payload = store.Get(blockNumber, blockHash);
         return payload?.Memory.ToArray();
@@ -512,13 +512,13 @@ public class HistoricalBlobStoreTests
 
     private static string ReorgLogPath(string directory) => Path.Combine(directory, "reorg.log");
 
-    private string[] EraFiles() => Directory.GetFiles(_directory.Path).Select(Path.GetFileName).Order().ToArray()!;
+    private string[] StoredFiles() => Directory.GetFiles(_directory.Path).Select(Path.GetFileName).Order().ToArray()!;
 
-    private long EraLength(int era) => new FileInfo(Path.Combine(_directory.Path, $"{era:D6}.era")).Length;
+    private long FileLength(int fileNumber) => new FileInfo(Path.Combine(_directory.Path, $"{fileNumber:D6}.flat")).Length;
 
     private ulong OffsetOnDisk(int slot)
     {
-        using FileStream file = new(Path.Combine(_directory.Path, "000000.era"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using FileStream file = new(Path.Combine(_directory.Path, "000000.flat"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         file.Position = 8 + slot * 8;
         byte[] offset = new byte[8];
         file.ReadExactly(offset);

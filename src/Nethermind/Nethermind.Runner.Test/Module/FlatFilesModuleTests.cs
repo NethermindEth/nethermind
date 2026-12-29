@@ -6,7 +6,7 @@ using Autofac;
 using Nethermind.Api;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Blocks;
-using Nethermind.Blockchain.Historical;
+using Nethermind.Blockchain.FlatFiles;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Config;
 using Nethermind.Core;
@@ -23,7 +23,7 @@ using NUnit.Framework;
 namespace Nethermind.Runner.Test.Module;
 
 [Parallelizable(ParallelScope.All)]
-public class HistoricalFlatFilesModuleTests
+public class FlatFilesModuleTests
 {
     [Test]
     public void Existing_files_need_the_flag([Values] bool enabled, [Values(null, "blocks", "receipts", "blockAccessLists")] string? existing)
@@ -32,7 +32,7 @@ public class HistoricalFlatFilesModuleTests
         if (existing is not null)
         {
             string directory = Directory.CreateDirectory(Path.Combine(databasePath.Path, "history", existing)).FullName;
-            File.WriteAllBytes(Path.Combine(directory, "000000" + HistoricalBlobStore.FileExtension), []);
+            File.WriteAllBytes(Path.Combine(directory, "000000" + FlatFileStore.FileExtension), []);
         }
 
         if (!enabled && existing is not null)
@@ -48,7 +48,7 @@ public class HistoricalFlatFilesModuleTests
             Assert.That(container.IsRegistered<StartMovingHistory>(), Is.EqualTo(enabled));
             foreach (string name in new[] { DbNames.Blocks, DbNames.Receipts, DbNames.BlockAccessLists })
             {
-                Assert.That(container.ResolveKeyed<IHistoricalBlobStore>(name), enabled ? Is.TypeOf<HistoricalBlobStore>() : Is.TypeOf<NullHistoricalBlobStore>());
+                Assert.That(container.ResolveKeyed<IFlatFileStore>(name), enabled ? Is.TypeOf<FlatFileStore>() : Is.TypeOf<NullFlatFileStore>());
                 Assert.That(container.ResolveKeyed<TieredBlockDataStore>(name), Is.Not.Null);
             }
         }
@@ -64,7 +64,7 @@ public class HistoricalFlatFilesModuleTests
             Assert.That(container.IsRegistered<StartMovingHistory>(), Is.False);
             foreach (string name in new[] { DbNames.Blocks, DbNames.Receipts, DbNames.BlockAccessLists })
             {
-                Assert.That(container.ResolveKeyed<IHistoricalBlobStore>(name), Is.TypeOf<ReadOnlyHistoricalBlobStore>());
+                Assert.That(container.ResolveKeyed<IFlatFileStore>(name), Is.TypeOf<ReadOnlyFlatFileStore>());
             }
         }
     }
@@ -88,7 +88,7 @@ public class HistoricalFlatFilesModuleTests
         {
             foreach (string name in new[] { DbNames.Blocks, DbNames.Receipts, DbNames.BlockAccessLists })
             {
-                Assert.That(reopened.ResolveKeyed<IHistoricalBlobStore>(name).Contains(block.Number, blockHash), Is.True, name);
+                Assert.That(reopened.ResolveKeyed<IFlatFileStore>(name).Contains(block.Number, blockHash), Is.True, name);
             }
         }
     }

@@ -10,7 +10,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain.Blocks;
-using Nethermind.Blockchain.Historical;
+using Nethermind.Blockchain.FlatFiles;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -24,7 +24,7 @@ using Nethermind.State.Repositories;
 using NSubstitute;
 using NUnit.Framework;
 
-namespace Nethermind.Blockchain.Test.Historical;
+namespace Nethermind.Blockchain.Test.FlatFiles;
 
 [Parallelizable(ParallelScope.All)]
 [FixtureLifeCycle(LifeCycle.InstancePerTestCase)]
@@ -46,8 +46,8 @@ public class TieredBlockDataStoreTests
     {
         _syncPivotStore.SyncPivot.Returns((Pivot, TestItem.KeccakA));
         _historyCutoff.CutoffBlockNumber.Returns((ulong?)null);
-        _files = new FailingFlushStore(new HistoricalBlobStore(_directory.Path, HistoricalBlobCodec.None, HistoricalBlobStore.MaxOpenFiles));
-        _store = new TieredBlockDataStore(_database, bareHashFallback: true, _files, HistoricalValueCopier.Instance, _syncPivotStore, _chainLevels, _historyCutoff, LimboLogs.Instance);
+        _files = new FailingFlushStore(new FlatFileStore(_directory.Path, FlatFileCodec.None, FlatFileStore.MaxOpenFiles));
+        _store = new TieredBlockDataStore(_database, bareHashFallback: true, _files, FlatFileValueCopier.Instance, _syncPivotStore, _chainLevels, _historyCutoff, LimboLogs.Instance);
     }
 
     [TearDown]
@@ -62,7 +62,7 @@ public class TieredBlockDataStoreTests
     public void Reads_and_deletes_values_under_the_bare_hash_only_when_falling_back([Values] bool bareHashFallback)
     {
         TestMemDb db = new();
-        TieredBlockDataStore store = new(db, bareHashFallback, NullHistoricalBlobStore.Instance, HistoricalValueCopier.Instance, _syncPivotStore, _chainLevels, _historyCutoff, LimboLogs.Instance);
+        TieredBlockDataStore store = new(db, bareHashFallback, NullFlatFileStore.Instance, FlatFileValueCopier.Instance, _syncPivotStore, _chainLevels, _historyCutoff, LimboLogs.Instance);
         db.Set(Hashes[0].Bytes, [9]);
         byte[] expected = bareHashFallback ? [9] : [];
 
@@ -84,12 +84,12 @@ public class TieredBlockDataStoreTests
     }
 
     [Test]
-    public void Lends_a_historical_value_without_copying_it_until_it_is_released()
+    public void Lends_a_flat_file_value_without_copying_it_until_it_is_released()
     {
         CountingMemoryManager stored = new([1, 2, 3]);
-        IHistoricalBlobStore historical = Substitute.For<IHistoricalBlobStore>();
-        historical.Get(1, Hashes[0]).Returns(stored);
-        TieredBlockDataStore store = new(new TestMemDb(), bareHashFallback: true, historical, HistoricalValueCopier.Instance, _syncPivotStore, _chainLevels, _historyCutoff, LimboLogs.Instance);
+        IFlatFileStore flatFiles = Substitute.For<IFlatFileStore>();
+        flatFiles.Get(1, Hashes[0]).Returns(stored);
+        TieredBlockDataStore store = new(new TestMemDb(), bareHashFallback: true, flatFiles, FlatFileValueCopier.Instance, _syncPivotStore, _chainLevels, _historyCutoff, LimboLogs.Instance);
 
         bool sameMemory = store.GetPinned(1, Hashes[0], out nint handle) == stored.GetSpan();
         int disposedWhileLent = stored.DisposeCount;
@@ -141,7 +141,7 @@ public class TieredBlockDataStoreTests
     }
 
     [Test]
-    public void Reads_an_empty_historical_value_as_missing_without_taking_it_for_one_moved_meanwhile()
+    public void Reads_an_empty_flat_file_value_as_missing_without_taking_it_for_one_moved_meanwhile()
     {
         _store.TryWrite(1, HashAt(1), [], WriteFlags.None);
         _store.TryWrite(2, HashAt(2), PayloadAt(2), WriteFlags.None);
@@ -457,12 +457,12 @@ public class TieredBlockDataStoreTests
         protected override void Dispose(bool disposing) => DisposeCount++;
     }
 
-    private sealed class FailingFlushStore(HistoricalBlobStore store) : IHistoricalBlobStore, IDisposable
+    private sealed class FailingFlushStore(FlatFileStore store) : IFlatFileStore, IDisposable
     {
         public bool FailFlush { get; set; }
         public Action? OnFlush { get; set; }
 
-        public IHistoricalBlobWriter BeginWrite(ulong blockNumber) => store.BeginWrite(blockNumber);
+        public IFlatFileWriter BeginWrite(ulong blockNumber) => store.BeginWrite(blockNumber);
         public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags) => store.TryWrite(blockNumber, blockHash, value, writeFlags);
         public MemoryManager<byte>? Get(ulong blockNumber, in ValueHash256 blockHash) => store.Get(blockNumber, blockHash);
         public bool Contains(ulong blockNumber, in ValueHash256 blockHash) => store.Contains(blockNumber, blockHash);

@@ -4,11 +4,11 @@
 using System;
 using Nethermind.Core.Crypto;
 
-namespace Nethermind.Blockchain.Historical;
+namespace Nethermind.Blockchain.FlatFiles;
 
 /// <inheritdoc/>
 /// <remarks>The caller holds the lock of the file, which <see cref="Dispose"/> releases.</remarks>
-internal sealed class HistoricalBlobWriter(HistoricalEraFile file, int slot, HistoricalBlobCodec codec) : IHistoricalBlobWriter
+internal sealed class FlatFileWriter(FlatFile file, int slot, FlatFileCodec codec) : IFlatFileWriter
 {
     private readonly PooledBufferWriter _payload = new();
     private bool _finished;
@@ -26,7 +26,7 @@ internal sealed class HistoricalBlobWriter(HistoricalEraFile file, int slot, His
         _finished = true;
         using PooledBufferWriter compressed = new();
         ReadOnlySpan<byte> payload = _payload.WrittenSpan;
-        file.AppendBlob(slot, codec, HistoricalEraFile.Encode(codec, payload, compressed), (uint)payload.Length, blockHash);
+        file.AppendBlob(slot, codec, FlatFile.Encode(codec, payload, compressed), (uint)payload.Length, blockHash);
     }
 
     public void Dispose()

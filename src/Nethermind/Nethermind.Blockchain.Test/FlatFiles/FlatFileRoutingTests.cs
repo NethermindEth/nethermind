@@ -8,7 +8,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Blocks;
-using Nethermind.Blockchain.Historical;
+using Nethermind.Blockchain.FlatFiles;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
@@ -26,12 +26,12 @@ using Nethermind.Specs.Forks;
 using NSubstitute;
 using NUnit.Framework;
 
-namespace Nethermind.Blockchain.Test.Historical;
+namespace Nethermind.Blockchain.Test.FlatFiles;
 
-/// <summary>How the block, receipt and block access list stores divide their data between their database and the historical store.</summary>
+/// <summary>How the block, receipt and block access list stores divide their data between their database and the flat file store.</summary>
 [Parallelizable(ParallelScope.All)]
 [FixtureLifeCycle(LifeCycle.InstancePerTestCase)]
-public class HistoricalStoreRoutingTests
+public class FlatFileRoutingTests
 {
     private const ulong Pivot = 10;
 
@@ -39,26 +39,26 @@ public class HistoricalStoreRoutingTests
 
     private readonly TempPath _directory = TempPath.GetTempDirectory();
     private readonly ISyncPivotStore _syncPivotStore = Substitute.For<ISyncPivotStore>();
-    private HistoricalBlobStore _historical = null!;
+    private FlatFileStore _flatFiles = null!;
 
     [SetUp]
     public void SetUp()
     {
         _syncPivotStore.SyncPivot.Returns((Pivot, TestItem.KeccakA));
-        _historical = new HistoricalBlobStore(_directory.Path, HistoricalBlobCodec.None, HistoricalBlobStore.MaxOpenFiles);
+        _flatFiles = new FlatFileStore(_directory.Path, FlatFileCodec.None, FlatFileStore.MaxOpenFiles);
     }
 
     [TearDown]
     public void TearDown()
     {
-        _historical.Dispose();
+        _flatFiles.Dispose();
         _directory.Dispose();
     }
 
     [Test]
-    public void Stores_every_block_historically_whatever_the_pivot_or_the_other_blocks_at_its_number([Values] StoreKind kind)
+    public void Stores_every_block_in_flat_files_whatever_the_pivot_or_the_other_blocks_at_its_number([Values] StoreKind kind)
     {
-        StoreUnderTest store = CreateStore(kind, _historical);
+        StoreUnderTest store = CreateStore(kind, _flatFiles);
         Block atPivot = BlockAt(Pivot);
         Block above = BlockAt(Pivot + 1);
         Block sibling = BlockAt(Pivot + 1, nonce: 1);
@@ -66,27 +66,27 @@ public class HistoricalStoreRoutingTests
 
         using (Assert.EnterMultipleScope())
         {
-            foreach (Block block in new[] { atPivot, above, sibling }) AssertStored(store, block, historical: true, database: false);
+            foreach (Block block in new[] { atPivot, above, sibling }) AssertStored(store, block, flatFiles: true, database: false);
         }
 
         store.Delete(sibling);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(store.Has(sibling), Is.False);
-            AssertStored(store, above, historical: true, database: false);
+            AssertStored(store, above, flatFiles: true, database: false);
         }
     }
 
     [Test]
     public void Deletes_from_both_places([Values] StoreKind kind, [Values] bool byRange)
     {
-        StoreUnderTest store = CreateStore(kind, _historical);
+        StoreUnderTest store = CreateStore(kind, _flatFiles);
         Block deleted = BlockAt(4);
         Block kept = BlockAt(5);
         store.Insert(deleted);
         store.Insert(kept);
         // As a crash between the flush and the delete of a move leaves it.
-        using (IMemoryOwner<byte> payload = _historical.Get(deleted.Number, deleted.Hash!)!) store.Database.Set(KeyOf(deleted), payload.Memory.ToArray());
+        using (IMemoryOwner<byte> payload = _flatFiles.Get(deleted.Number, deleted.Hash!)!) store.Database.Set(KeyOf(deleted), payload.Memory.ToArray());
 
         if (byRange) store.DeleteRange(deleted.Number, deleted.Number + 1);
         else store.Delete(deleted);
@@ -95,14 +95,14 @@ public class HistoricalStoreRoutingTests
         {
             Assert.That(store.Has(deleted), Is.False);
             Assert.That(store.Database.KeyExists(KeyOf(deleted)), Is.False);
-            AssertStored(store, kept, historical: true, database: false);
+            AssertStored(store, kept, flatFiles: true, database: false);
         }
     }
 
     [Test]
     public void Reads_an_entry_that_moves_between_the_two_lookups([Values] StoreKind kind)
     {
-        MovingBlobStore moving = new(_historical);
+        MovingBlobStore moving = new(_flatFiles);
         StoreUnderTest store = CreateStore(kind, moving);
         Block block = BlockAt(3);
         store.Insert(block);
@@ -119,15 +119,15 @@ public class HistoricalStoreRoutingTests
     }
 
     [Test]
-    public async Task Stores_deferred_blocks_historically([Values(StoreKind.Blocks, StoreKind.BlockAccessLists)] StoreKind kind)
+    public async Task Stores_deferred_blocks_in_flat_files([Values(StoreKind.Blocks, StoreKind.BlockAccessLists)] StoreKind kind)
     {
         Block block = BlockAt(Pivot + 1);
         await using DeferredBlockDataWriter writer = DeferredWriteTestHelpers.ManualWriter();
-        StoreUnderTest store = CreateStore(kind, _historical, writer);
+        StoreUnderTest store = CreateStore(kind, _flatFiles, writer);
         store.InsertDeferred(block);
         writer.Pump();
 
-        AssertStored(store, block, historical: true, database: false);
+        AssertStored(store, block, flatFiles: true, database: false);
     }
 
     [Test]
@@ -136,20 +136,20 @@ public class HistoricalStoreRoutingTests
         Block block = Build.A.Block.WithNumber(3).WithTransactions(transactionCount, MainnetSpecProvider.Instance).TestObject;
         byte[] encodedBody = new BlockBodyDecoder().Encode(block.Body);
         TestMemDb blocksDb = new();
-        new BlockStore(blocksDb, Tiered(blocksDb, _historical)).Insert(block.Header, encodedBody);
+        new BlockStore(blocksDb, Tiered(blocksDb, _flatFiles)).Insert(block.Header, encodedBody);
 
-        using IMemoryOwner<byte> stored = _historical.Get(block.Number, block.Hash!)!;
+        using IMemoryOwner<byte> stored = _flatFiles.Get(block.Number, block.Hash!)!;
         Assert.That(stored.Memory.ToArray(), Is.EqualTo(new BlockDecoder().Encode(block)));
     }
 
     [Test]
-    public void GetRlps_mixes_historical_and_database_blocks([Values] bool allHistorical)
+    public void GetRlps_mixes_flat_file_and_database_blocks([Values] bool allInFlatFiles)
     {
         TestMemDb blocksDb = new();
-        BlockStore store = new(blocksDb, Tiered(blocksDb, _historical));
-        Block[] blocks = [BlockAt(Pivot), BlockAt(allHistorical ? Pivot - 1 : Pivot + 1), BlockAt(3)];
+        BlockStore store = new(blocksDb, Tiered(blocksDb, _flatFiles));
+        Block[] blocks = [BlockAt(Pivot), BlockAt(allInFlatFiles ? Pivot - 1 : Pivot + 1), BlockAt(3)];
         foreach (Block block in blocks) store.Insert(block);
-        (ulong, ValueHash256)[] keys = [.. blocks.Select(static block => (block.Number, block.Hash!.ValueHash256)), .. allHistorical ? Array.Empty<(ulong, ValueHash256)>() : [(4ul, TestItem.KeccakB.ValueHash256)]];
+        (ulong, ValueHash256)[] keys = [.. blocks.Select(static block => (block.Number, block.Hash!.ValueHash256)), .. allInFlatFiles ? Array.Empty<(ulong, ValueHash256)>() : [(4ul, TestItem.KeccakB.ValueHash256)]];
 
         using PooledSegmentedBuffer buffer = new(1024);
         ReadOnlyMemory<byte>?[] rlps = new ReadOnlyMemory<byte>?[keys.Length];
@@ -158,11 +158,11 @@ public class HistoricalStoreRoutingTests
         using (Assert.EnterMultipleScope())
         {
             for (int i = 0; i < blocks.Length; i++) Assert.That(rlps[i]?.ToArray(), Is.EqualTo(new BlockDecoder().Encode(blocks[i])));
-            if (!allHistorical) Assert.That(rlps[^1], Is.Null);
+            if (!allInFlatFiles) Assert.That(rlps[^1], Is.Null);
         }
     }
 
-    // Lists 0 and 3 are in the database, 1 and 2 are historical, and each one takes 100 bytes.
+    // Lists 0 and 3 are in the database, 1 and 2 are in flat files, and each one takes 100 bytes.
     [TestCase(long.MaxValue, false, 4)]
     [TestCase(long.MaxValue, true, 4)]
     [TestCase(50, false, 1)]
@@ -171,8 +171,8 @@ public class HistoricalStoreRoutingTests
     [TestCase(250, false, 3)]
     public void AppendRlps_keeps_the_order_and_the_byte_limit(long byteLimit, bool movesDuringRead, int expectedAppended)
     {
-        MovingBlobStore moving = new(_historical);
-        BlockAccessListStore store = new(Tiered(new TestMemDb(), movesDuringRead ? moving : _historical));
+        MovingBlobStore moving = new(_flatFiles);
+        BlockAccessListStore store = new(Tiered(new TestMemDb(), movesDuringRead ? moving : _flatFiles));
         ulong[] numbers = [Pivot + 1, Pivot, 3, Pivot + 2];
         ValueHash256[] hashes = numbers.Select(static number => Keccak.Compute(number.ToBigEndianByteArray()).ValueHash256).ToArray();
         byte[][] lists = numbers.Select(static number => Enumerable.Repeat((byte)number, 100).ToArray()).ToArray();
@@ -191,10 +191,10 @@ public class HistoricalStoreRoutingTests
     }
 
     [Test]
-    public void Receipt_batch_is_durable_in_the_historical_store_only_with_its_transaction_index()
+    public void Receipt_batch_is_durable_in_the_flat_file_store_only_with_its_transaction_index()
     {
         TestMemColumnsDb<ReceiptsColumns> database = new();
-        PersistentReceiptStorage storage = CreateReceiptStorage(database, _historical, compact: true);
+        PersistentReceiptStorage storage = CreateReceiptStorage(database, _flatFiles, compact: true);
         Block block = BlockAt(3);
         Task flush;
         using (IReceiptsInsertBatch batch = storage.StartInsertBatch())
@@ -207,7 +207,7 @@ public class HistoricalStoreRoutingTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(flush.Wait(TimeSpan.FromSeconds(10)), Is.True);
-            Assert.That(_historical.Contains(block.Number, block.Hash!), Is.True);
+            Assert.That(_flatFiles.Contains(block.Number, block.Hash!), Is.True);
             Assert.That(database.GetColumnDb(ReceiptsColumns.Transactions).KeyExists(block.Transactions[0].Hash!), Is.True);
         }
     }
@@ -216,27 +216,27 @@ public class HistoricalStoreRoutingTests
     public void Receipt_migration_reads_and_writes_the_database_only()
     {
         TestMemColumnsDb<ReceiptsColumns> database = new();
-        IReceiptMigrationStore storage = CreateReceiptStorage(database, _historical, compact: true);
-        Block historicalBlock = BlockAt(2);
-        storage.Insert(historicalBlock, ReceiptsOf(historicalBlock));
+        IReceiptMigrationStore storage = CreateReceiptStorage(database, _flatFiles, compact: true);
+        Block flatFileBlock = BlockAt(2);
+        storage.Insert(flatFileBlock, ReceiptsOf(flatFileBlock));
         Block block = BlockAt(3);
         storage.InsertForMigration(block, ReceiptsOf(block));
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(_historical.Contains(historicalBlock.Number, historicalBlock.Hash!), Is.True);
-            Assert.That(storage.GetForMigration(historicalBlock.Number, historicalBlock.Hash!), Is.Empty);
-            Assert.That(_historical.Contains(block.Number, block.Hash!), Is.False);
+            Assert.That(_flatFiles.Contains(flatFileBlock.Number, flatFileBlock.Hash!), Is.True);
+            Assert.That(storage.GetForMigration(flatFileBlock.Number, flatFileBlock.Hash!), Is.Empty);
+            Assert.That(_flatFiles.Contains(block.Number, block.Hash!), Is.False);
             Assert.That(database.GetColumnDb(ReceiptsColumns.Blocks).KeyExists(KeyOf(block)), Is.True);
             Assert.That(storage.GetForMigration(block.Number, block.Hash!), Has.Length.EqualTo(ReceiptsOf(block).Length));
         }
     }
 
-    private void AssertStored(StoreUnderTest store, Block block, bool historical, bool database)
+    private void AssertStored(StoreUnderTest store, Block block, bool flatFiles, bool database)
     {
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(_historical.Contains(block.Number, block.Hash!), Is.EqualTo(historical), $"{block.Number} is historical");
+            Assert.That(_flatFiles.Contains(block.Number, block.Hash!), Is.EqualTo(flatFiles), $"{block.Number} is in a flat file");
             Assert.That(store.Database.KeyExists(KeyOf(block)), Is.EqualTo(database), $"{block.Number} is in the database");
             Assert.That(store.Has(block), Is.True);
             foreach ((string name, Func<Block, byte[]?> read) in store.Reads) Assert.That(read(block), Is.EqualTo(PayloadOf(block)), $"{name} of {block.Number}");
@@ -257,14 +257,14 @@ public class HistoricalStoreRoutingTests
     private static TxReceipt[] ReceiptsOf(Block block) =>
         [Build.A.Receipt.WithLogs(Build.A.LogEntry.WithData(PayloadOf(block)).TestObject).WithCalculatedBloom().TestObject];
 
-    private StoreUnderTest CreateStore(StoreKind kind, IHistoricalBlobStore historical, IDeferredBlockDataWriter? writer = null)
+    private StoreUnderTest CreateStore(StoreKind kind, IFlatFileStore flatFiles, IDeferredBlockDataWriter? writer = null)
     {
         switch (kind)
         {
             case StoreKind.Blocks:
                 {
                     TestMemDb database = new();
-                    BlockStore store = new(database, Tiered(database, historical), deferredWriter: writer);
+                    BlockStore store = new(database, Tiered(database, flatFiles), deferredWriter: writer);
                     return new StoreUnderTest(database, block => store.Insert(block), store.InsertDeferred,
                         block => store.HasBlock(block.Number, block.Hash!),
                         block => store.Delete(block.Number, block.Hash!), store.DeleteRange,
@@ -290,7 +290,7 @@ public class HistoricalStoreRoutingTests
             case StoreKind.BlockAccessLists:
                 {
                     TestMemDb database = new();
-                    BlockAccessListStore store = new(Tiered(database, historical), deferredWriter: writer);
+                    BlockAccessListStore store = new(Tiered(database, flatFiles), deferredWriter: writer);
                     return new StoreUnderTest(database, block => store.Insert(block.Number, block.Hash!, PayloadOf(block)),
                         block =>
                         {
@@ -312,7 +312,7 @@ public class HistoricalStoreRoutingTests
             default:
                 {
                     TestMemColumnsDb<ReceiptsColumns> database = new();
-                    PersistentReceiptStorage storage = CreateReceiptStorage(database, historical, kind == StoreKind.CompactReceipts);
+                    PersistentReceiptStorage storage = CreateReceiptStorage(database, flatFiles, kind == StoreKind.CompactReceipts);
                     return new StoreUnderTest((TestMemDb)database.GetColumnDb(ReceiptsColumns.Blocks),
                         block => { storage.Insert(block, ReceiptsOf(block)); storage.ClearCache(); }, static _ => throw new NotSupportedException(),
                         block => storage.HasBlock(block.Number, block.Hash!),
@@ -337,14 +337,14 @@ public class HistoricalStoreRoutingTests
         }
     }
 
-    private TieredBlockDataStore Tiered(IDb database, IHistoricalBlobStore historical) => TestTieredBlockDataStore.Over(database, historical, _syncPivotStore);
+    private TieredBlockDataStore Tiered(IDb database, IFlatFileStore flatFiles) => TestTieredBlockDataStore.Over(database, flatFiles, _syncPivotStore);
 
-    private PersistentReceiptStorage CreateReceiptStorage(TestMemColumnsDb<ReceiptsColumns> database, IHistoricalBlobStore historical, bool compact)
+    private PersistentReceiptStorage CreateReceiptStorage(TestMemColumnsDb<ReceiptsColumns> database, IFlatFileStore flatFiles, bool compact)
     {
         TestSpecProvider specProvider = new(Byzantium.Instance);
         IBlockStore blockStore = Substitute.For<IBlockStore>();
         blockStore.GetReceiptRecoveryBlock(Arg.Any<ulong>(), Arg.Any<Hash256>()).Returns(static call => new ReceiptRecoveryBlock(BlockAt(call.Arg<ulong>())));
-        return new PersistentReceiptStorage(database, Tiered(database.GetColumnDb(ReceiptsColumns.Blocks), historical), specProvider, new ReceiptsRecovery(new EthereumEcdsa(specProvider.ChainId), specProvider),
+        return new PersistentReceiptStorage(database, Tiered(database.GetColumnDb(ReceiptsColumns.Blocks), flatFiles), specProvider, new ReceiptsRecovery(new EthereumEcdsa(specProvider.ChainId), specProvider),
             Substitute.For<IBlockTree>(), blockStore, new ReceiptConfig(), new ReceiptArrayStorageDecoder(compact))
         { MigratedBlockNumber = 0 };
     }
@@ -363,13 +363,13 @@ public class HistoricalStoreRoutingTests
         IReadOnlyList<(string Name, Func<Block, byte[]?> Read)> Reads);
 
     /// <summary>Misses the first lookup of each block, as if the block moved here after it.</summary>
-    private sealed class MovingBlobStore(IHistoricalBlobStore inner) : IHistoricalBlobStore
+    private sealed class MovingBlobStore(IFlatFileStore inner) : IFlatFileStore
     {
         private readonly HashSet<ulong> _lookedUp = [];
 
         public void Restart() => _lookedUp.Clear();
 
-        public IHistoricalBlobWriter BeginWrite(ulong blockNumber) => inner.BeginWrite(blockNumber);
+        public IFlatFileWriter BeginWrite(ulong blockNumber) => inner.BeginWrite(blockNumber);
         public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags) => inner.TryWrite(blockNumber, blockHash, value, writeFlags);
         public MemoryManager<byte>? Get(ulong blockNumber, in ValueHash256 blockHash) => _lookedUp.Add(blockNumber) ? null : inner.Get(blockNumber, blockHash);
         public bool Contains(ulong blockNumber, in ValueHash256 blockHash) => !_lookedUp.Add(blockNumber) && inner.Contains(blockNumber, blockHash);

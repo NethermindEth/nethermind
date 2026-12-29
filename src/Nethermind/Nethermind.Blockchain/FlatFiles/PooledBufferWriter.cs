@@ -4,7 +4,7 @@
 using System;
 using System.Buffers;
 
-namespace Nethermind.Blockchain.Historical;
+namespace Nethermind.Blockchain.FlatFiles;
 
 /// <summary>Collects bytes in an array from the shared pool, which it returns when disposed.</summary>
 internal sealed class PooledBufferWriter : IBufferWriter<byte>, IDisposable

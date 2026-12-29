@@ -4,9 +4,9 @@
 using System;
 using System.Reflection;
 using BenchmarkDotNet.Attributes;
+using Nethermind.Blockchain.FlatFiles;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
-using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Consensus.Tracing;
 using Nethermind.Core;

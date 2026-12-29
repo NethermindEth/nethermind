@@ -5,7 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Api.Steps;
-using Nethermind.Blockchain.Historical;
+using Nethermind.Blockchain.FlatFiles;
 using Nethermind.Db;
 
 namespace Nethermind.Init.Steps;

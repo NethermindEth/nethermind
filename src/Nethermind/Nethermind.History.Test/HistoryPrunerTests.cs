@@ -8,12 +8,12 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Blockchain.FlatFiles;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Headers;
-using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
@@ -478,7 +478,7 @@ public class HistoryPrunerTests
         {
             foreach (string name in new[] { DbNames.Blocks, DbNames.Receipts })
             {
-                IHistoricalBlobStore files = testBlockchain.Container.ResolveKeyed<IHistoricalBlobStore>(name);
+                IFlatFileStore files = testBlockchain.Container.ResolveKeyed<IFlatFileStore>(name);
                 for (ulong number = 1; number <= syncPivot; number++) Assert.That(files.Contains(number, blockHashes[(int)number]), Is.True, $"{name} {number}");
             }
         }
@@ -2976,8 +2976,8 @@ public class HistoryPrunerTests
                 noCutoff.CutoffBlockNumber.Returns((ulong?)null);
                 foreach (string name in new[] { DbNames.Blocks, DbNames.Receipts, DbNames.BlockAccessLists })
                 {
-                    containerBuilder.AddKeyedSingleton<IHistoricalBlobStore>(name, _ =>
-                        new HistoricalBlobStore(Path.Combine(flatFilesDirectory, name), HistoricalBlobCodec.None, HistoricalBlobStore.MaxOpenFiles));
+                    containerBuilder.AddKeyedSingleton<IFlatFileStore>(name, _ =>
+                        new FlatFileStore(Path.Combine(flatFilesDirectory, name), FlatFileCodec.None, FlatFileStore.MaxOpenFiles));
                     containerBuilder.AddKeyedSingleton(name, noCutoff);
                 }
 

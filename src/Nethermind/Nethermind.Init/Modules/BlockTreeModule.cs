@@ -9,12 +9,12 @@ using Autofac.Core;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Api;
 using Nethermind.Api.Steps;
+using Nethermind.Blockchain.FlatFiles;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Headers;
-using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
@@ -71,12 +71,12 @@ public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIn
             .AddSingleton<IReadOnlyBlockTree, IBlockTree>((bt) => bt.AsReadOnly());
 
         AddTieredStore(builder, DbNames.Blocks, "blocks", bareHashFallback: true, static pruner => new BlockHistoryCutoff(pruner), static ctx => ctx.ResolveKeyed<IDb>(DbNames.Blocks),
-            static _ => HistoricalValueCopier.Instance);
+            static _ => FlatFileValueCopier.Instance);
         AddTieredStore(builder, DbNames.Receipts, "receipts", bareHashFallback: true, static pruner => new BlockHistoryCutoff(pruner),
             static ctx => ctx.Resolve<IColumnsDb<ReceiptsColumns>>().GetColumnDb(ReceiptsColumns.Blocks),
             CreateReceiptConverter);
         AddTieredStore(builder, DbNames.BlockAccessLists, "blockAccessLists", bareHashFallback: false, static pruner => new BlockAccessListHistoryCutoff(pruner), static ctx => ctx.ResolveKeyed<IDb>(DbNames.BlockAccessLists),
-            static _ => HistoricalValueCopier.Instance);
+            static _ => FlatFileValueCopier.Instance);
 
         // Registered to LOSE: this module loads after FlatWorldStateModule, and Autofac's default is
         // last-registration-wins, so a plain registration here would silently beat the flat-history module's
@@ -132,36 +132,36 @@ public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIn
 
     private string HistoryDirectory => "history".GetApplicationResourcePath(initConfig.BaseDbPath);
 
-    /// <summary>Registers the tiered store of one kind of data, with its historical store and cutoff, all keyed by <paramref name="name"/>.</summary>
+    /// <summary>Registers the tiered store of one kind of data, with its flat file store and cutoff, all keyed by <paramref name="name"/>.</summary>
     private void AddTieredStore(ContainerBuilder builder, string name, string directoryName, bool bareHashFallback, Func<Lazy<IHistoryPruner>, IHistoryCutoff> createCutoff, Func<IComponentContext, IDb> resolveDb,
-        Func<IComponentContext, IHistoricalValueConverter> resolveConverter) =>
+        Func<IComponentContext, IFlatFileValueConverter> resolveConverter) =>
         builder
-            .AddKeyedSingleton<IHistoricalBlobStore>(name, _ => CreateHistoricalStore(directoryName))
+            .AddKeyedSingleton<IFlatFileStore>(name, _ => CreateFlatFileStore(directoryName))
             .AddKeyedSingleton<IHistoryCutoff>(name, ctx => createCutoff(ctx.Resolve<Lazy<IHistoryPruner>>()))
-            .AddKeyedSingleton<TieredBlockDataStore>(name, ctx => new TieredBlockDataStore(resolveDb(ctx), bareHashFallback, ctx.ResolveKeyed<IHistoricalBlobStore>(name), resolveConverter(ctx), ctx.Resolve<ISyncPivotStore>(),
+            .AddKeyedSingleton<TieredBlockDataStore>(name, ctx => new TieredBlockDataStore(resolveDb(ctx), bareHashFallback, ctx.ResolveKeyed<IFlatFileStore>(name), resolveConverter(ctx), ctx.Resolve<ISyncPivotStore>(),
                 ctx.Resolve<IChainLevelInfoRepository>(), ctx.ResolveKeyed<IHistoryCutoff>(name), ctx.Resolve<ILogManager>()));
 
-    private IHistoricalValueConverter CreateReceiptConverter(IComponentContext ctx)
+    private IFlatFileValueConverter CreateReceiptConverter(IComponentContext ctx)
     {
-        if (!receiptConfig.CompactReceiptStore || !receiptConfig.StoreTxHashes) return HistoricalValueCopier.Instance;
+        if (!receiptConfig.CompactReceiptStore || !receiptConfig.StoreTxHashes) return FlatFileValueCopier.Instance;
 
         return new ReceiptTxHashesConverter(ctx.Resolve<IBlockStore>());
     }
 
-    private IHistoricalBlobStore CreateHistoricalStore(string directoryName)
+    private IFlatFileStore CreateFlatFileStore(string directoryName)
     {
-        if (!historyConfig.FlatFiles) return NullHistoricalBlobStore.Instance;
+        if (!historyConfig.FlatFiles) return NullFlatFileStore.Instance;
 
-        HistoricalBlobStore store = new(Path.Combine(HistoryDirectory, directoryName), historyConfig.FlatFilesCompression, HistoricalBlobStore.MaxOpenFiles);
+        FlatFileStore store = new(Path.Combine(HistoryDirectory, directoryName), historyConfig.FlatFilesCompression, FlatFileStore.MaxOpenFiles);
         // Its database writes stay in memory, so the files must not change either.
-        if (initConfig.DiagnosticMode == DiagnosticMode.ReadOnlyDb) return new ReadOnlyHistoricalBlobStore(store);
+        if (initConfig.DiagnosticMode == DiagnosticMode.ReadOnlyDb) return new ReadOnlyFlatFileStore(store);
 
         return store;
     }
 
     private void ThrowIfFlatFilesWereDisabled()
     {
-        if (Directory.Exists(HistoryDirectory) && Directory.EnumerateFiles(HistoryDirectory, "*" + HistoricalBlobStore.FileExtension, SearchOption.AllDirectories).Any())
+        if (Directory.Exists(HistoryDirectory) && Directory.EnumerateFiles(HistoryDirectory, "*" + FlatFileStore.FileExtension, SearchOption.AllDirectories).Any())
         {
             throw new InvalidConfigurationException(
                 $"{HistoryDirectory} holds history in flat files, which cannot be read with {nameof(IHistoryConfig.FlatFiles)} disabled. Enable it, or resync with an empty database.",
@@ -180,9 +180,9 @@ public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIn
             ctx.ResolveKeyed<IDb>(DbNames.BlockNumbers);
             ctx.ResolveKeyed<IDb>(DbNames.BlockAccessLists);
             ctx.Resolve<IColumnsDb<ReceiptsColumns>>();
-            ctx.ResolveKeyed<IHistoricalBlobStore>(DbNames.Blocks);
-            ctx.ResolveKeyed<IHistoricalBlobStore>(DbNames.Receipts);
-            ctx.ResolveKeyed<IHistoricalBlobStore>(DbNames.BlockAccessLists);
+            ctx.ResolveKeyed<IFlatFileStore>(DbNames.Blocks);
+            ctx.ResolveKeyed<IFlatFileStore>(DbNames.Receipts);
+            ctx.ResolveKeyed<IFlatFileStore>(DbNames.BlockAccessLists);
         }
         return new DeferredBlockDataWriter(receiptConfig.DeferredPersistence, receiptConfig.MaxDeferredWrites, ctx.Resolve<ILogManager>(), ctx.Resolve<IStatePersistenceBarrier>());
     }

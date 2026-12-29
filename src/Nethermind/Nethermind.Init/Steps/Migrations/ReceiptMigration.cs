@@ -312,7 +312,7 @@ namespace Nethermind.Init.Steps.Migrations
             TxReceipt?[] receipts = _migrationStore.GetForMigration(block.Number, blockHash);
             if (receipts.Length == 0)
             {
-                // Receipts in the historical store are already in their final form, but the index policy still applies to them.
+                // Receipts in the flat file store are already in their final form, but the index policy still applies to them.
                 if (block.Transactions.Length > 0 && _migrationStore.HasBlock(block.Number, blockHash))
                 {
                     ApplyTransactionIndexPolicy(block, block.Transactions.Select(static tx => tx.Hash!).ToArray(), indexed: false);

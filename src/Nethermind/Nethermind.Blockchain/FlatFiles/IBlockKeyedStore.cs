@@ -6,7 +6,7 @@ using System.Buffers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 
-namespace Nethermind.Blockchain.Historical;
+namespace Nethermind.Blockchain.FlatFiles;
 
 /// <summary>Stores one value per block, keyed by its number and hash.</summary>
 public interface IBlockKeyedStore

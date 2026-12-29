@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-namespace Nethermind.Blockchain.Historical;
+namespace Nethermind.Blockchain.FlatFiles;
 
 /// <summary>Releases values that it lent out pinned.</summary>
 public interface IPinnedValueOwner

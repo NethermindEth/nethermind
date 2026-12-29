@@ -16,9 +16,9 @@ using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 
-namespace Nethermind.Blockchain.Historical;
+namespace Nethermind.Blockchain.FlatFiles;
 
-/// <summary>One era file: a magic, an offset for each of its slots, then the blobs in the order they were written.</summary>
+/// <summary>One flat file: a magic, an offset for each of its slots, then the blobs in the order they were written.</summary>
 /// <remarks>
 /// <para>
 /// A blob is a codec byte, the stored and the payload length as little-endian u32, the block hash and the stored
@@ -38,7 +38,7 @@ namespace Nethermind.Blockchain.Historical;
 /// opens it again.
 /// </para>
 /// </remarks>
-internal sealed class HistoricalEraFile(string path, ulong firstBlock, OpenFileLimit openFiles, ReorgLog reorgLog) : IDisposable
+internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit openFiles, ReorgLog reorgLog) : IDisposable
 {
     public const int SlotCount = 8192;
 
@@ -90,7 +90,7 @@ internal sealed class HistoricalEraFile(string path, ulong firstBlock, OpenFileL
             if (payloadStart + header.StoredLength > RandomAccess.GetLength(handle)) throw CorruptBlob(slot);
 
             PooledBlobMemory payload = new((int)header.PayloadLength);
-            if (header.Codec == HistoricalBlobCodec.None)
+            if (header.Codec == FlatFileCodec.None)
             {
                 ReadExactly(handle, payload.GetSpan(), payloadStart);
                 return payload;
@@ -159,9 +159,9 @@ internal sealed class HistoricalEraFile(string path, ulong firstBlock, OpenFileL
 
     /// <summary>The bytes to store for a payload. Needs no lock, so that a payload is compressed outside it.</summary>
     /// <param name="compressed">Receives the compressed payload, which the result then points into.</param>
-    public static ReadOnlySpan<byte> Encode(HistoricalBlobCodec codec, ReadOnlySpan<byte> payload, PooledBufferWriter compressed)
+    public static ReadOnlySpan<byte> Encode(FlatFileCodec codec, ReadOnlySpan<byte> payload, PooledBufferWriter compressed)
     {
-        if (codec == HistoricalBlobCodec.None) return payload;
+        if (codec == FlatFileCodec.None) return payload;
 
         LZ4Frame.Encode(payload, compressed, LZ4Level.L00_FAST, 0);
         return compressed.WrittenSpan;
@@ -170,7 +170,7 @@ internal sealed class HistoricalEraFile(string path, ulong firstBlock, OpenFileL
     /// <summary>Writes a blob after the last committed one and makes it the one the slot holds, unless the file has it.</summary>
     /// <returns>Whether it wrote the blob.</returns>
     /// <param name="stored">The payload as <see cref="Encode"/> made it for <paramref name="codec"/>.</param>
-    public bool AppendBlob(int slot, HistoricalBlobCodec codec, ReadOnlySpan<byte> stored, uint payloadLength, in ValueHash256 blockHash)
+    public bool AppendBlob(int slot, FlatFileCodec codec, ReadOnlySpan<byte> stored, uint payloadLength, in ValueHash256 blockHash)
     {
         if (ContainsPayload(slot, blockHash)) return false;
 
@@ -544,7 +544,7 @@ internal sealed class HistoricalEraFile(string path, ulong firstBlock, OpenFileL
         if (magic.SequenceEqual(Magic)) return;
 
         // Without a magic the file was never synced, so it holds nothing that was reported durable.
-        if (magic.ContainsAnyExcept((byte)0)) throw new InvalidDataException($"{path} is not a historical era file of a supported version.");
+        if (magic.ContainsAnyExcept((byte)0)) throw new InvalidDataException($"{path} is not a flat file of a supported version.");
 
         RandomAccess.SetLength(handle, 0);
         RandomAccess.SetLength(handle, BlobsStart);
@@ -566,7 +566,7 @@ internal sealed class HistoricalEraFile(string path, ulong firstBlock, OpenFileL
         Span<byte> buffer = stackalloc byte[BlobHeaderLength];
         ReadExactly(handle, buffer, offset);
         return new BlobHeader(
-            (HistoricalBlobCodec)buffer[0],
+            (FlatFileCodec)buffer[0],
             BinaryPrimitives.ReadUInt32LittleEndian(buffer[1..]),
             BinaryPrimitives.ReadUInt32LittleEndian(buffer[5..]),
             new ValueHash256(buffer[9..]));
@@ -585,7 +585,7 @@ internal sealed class HistoricalEraFile(string path, ulong firstBlock, OpenFileL
 
     private InvalidDataException CorruptBlob(int slot) => new($"The blob in slot {slot} of {path} runs past the end of the file.");
 
-    private readonly record struct BlobHeader(HistoricalBlobCodec Codec, uint StoredLength, uint PayloadLength, ValueHash256 BlockHash);
+    private readonly record struct BlobHeader(FlatFileCodec Codec, uint StoredLength, uint PayloadLength, ValueHash256 BlockHash);
 
     private sealed class PooledBlobMemory(int length) : MemoryManager<byte>
     {

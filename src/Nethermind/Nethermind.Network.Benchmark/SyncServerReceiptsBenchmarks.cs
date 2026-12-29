@@ -4,7 +4,7 @@
 using System;
 using System.Linq;
 using BenchmarkDotNet.Attributes;
-using Nethermind.Blockchain.Historical;
+using Nethermind.Blockchain.FlatFiles;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Blocks;

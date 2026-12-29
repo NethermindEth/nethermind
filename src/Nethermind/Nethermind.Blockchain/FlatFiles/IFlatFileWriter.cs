@@ -4,11 +4,11 @@
 using System;
 using Nethermind.Core.Crypto;
 
-namespace Nethermind.Blockchain.Historical;
+namespace Nethermind.Blockchain.FlatFiles;
 
-/// <summary>Writes one blob to an era file, holding the lock of that file until it is disposed.</summary>
+/// <summary>Writes one blob to a flat file, holding the lock of that file until it is disposed.</summary>
 /// <remarks>Use and dispose it on the thread that created it. A blob that is not committed is dropped.</remarks>
-public interface IHistoricalBlobWriter : IDisposable
+public interface IFlatFileWriter : IDisposable
 {
     /// <summary>Appends to the payload of the blob.</summary>
     void Write(ReadOnlySpan<byte> payload);

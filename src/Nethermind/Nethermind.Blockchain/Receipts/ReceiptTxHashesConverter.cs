@@ -4,17 +4,17 @@
 using System;
 using System.Buffers;
 using Nethermind.Blockchain.Blocks;
-using Nethermind.Blockchain.Historical;
+using Nethermind.Blockchain.FlatFiles;
 using Nethermind.Core.Crypto;
 using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Blockchain.Receipts;
 
-/// <summary>Adds the transaction hashes of the block to compact receipts that lack them as they move to the historical store.</summary>
-/// <remarks>The database receives the same rewrite from the receipt hashes migration, which does not reach the historical store.</remarks>
-public sealed class ReceiptTxHashesConverter(IBlockStore blockStore) : IHistoricalValueConverter
+/// <summary>Adds the transaction hashes of the block to compact receipts that lack them as they move to the flat file store.</summary>
+/// <remarks>The database receives the same rewrite from the receipt hashes migration, which does not reach the flat file store.</remarks>
+public sealed class ReceiptTxHashesConverter(IBlockStore blockStore) : IFlatFileValueConverter
 {
-    public void Write(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, IHistoricalBlobWriter writer)
+    public void Write(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, IFlatFileWriter writer)
     {
         if (!ReceiptArrayStorageDecoder.IsCompactEncodingWithoutTxHashes(value)
             || blockStore.GetReceiptRecoveryBlock(blockNumber, new Hash256(blockHash)) is not { } block)

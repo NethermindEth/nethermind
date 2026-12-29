@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using Nethermind.Blockchain.Historical;
+using Nethermind.Blockchain.FlatFiles;
 
 namespace Nethermind.History;
 
@@ -14,5 +14,5 @@ public class HistoryConfig : IHistoryConfig
     public uint PruningTimeoutSeconds { get; set; } = 2;
     public bool CompactBlocksOnPrune { get; set; }
     public bool FlatFiles { get; set; }
-    public HistoricalBlobCodec FlatFilesCompression { get; set; } = HistoricalBlobCodec.Lz4;
+    public FlatFileCodec FlatFilesCompression { get; set; } = FlatFileCodec.Lz4;
 }

@@ -20,34 +20,34 @@ using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.State.Repositories;
 
-namespace Nethermind.Blockchain.Historical;
+namespace Nethermind.Blockchain.FlatFiles;
 
 /// <summary>
-/// One value per block, keyed by block number and hash: in a historical store if it takes the value, else in a database. What
-/// the database has of canonical blocks from before the historical store was enabled moves there.
+/// One value per block, keyed by block number and hash: in a flat file store if it takes the value, else in a database. What
+/// the database has of canonical blocks from before the flat file store was enabled moves there.
 /// </summary>
 /// <remarks>
 /// <para>
 /// A database key is the big-endian block number followed by the block hash, so its values are ordered by block number.
-/// A value may move from the database to the historical store at any time, so lookups end with a second look there.
+/// A value may move from the database to the flat file store at any time, so lookups end with a second look there.
 /// </para>
 /// <para>
-/// A move reads a value under the lock of its era file, and deletes go to the database before the historical store, so a
-/// value deleted meanwhile does not come back. It leaves the database only after the historical store is flushed. A pass
+/// A move reads a value under the lock of its flat file, and deletes go to the database before the flat file store, so a
+/// value deleted meanwhile does not come back. It leaves the database only after the flat file store is flushed. A pass
 /// keeps no cursor: what it moved is gone from the database, so the next one starts at the first value that remains. The
 /// values of other blocks at a moved height are deleted. A height without a canonical block, or whose canonical value is
 /// not found, stays as it is.
 /// </para>
 /// <para>
-/// A block is final once the sync pivot reaches it. The historical store then forgets the other blocks at its number.
+/// A block is final once the sync pivot reaches it. The flat file store then forgets the other blocks at its number.
 /// </para>
 /// </remarks>
 /// <param name="bareHashFallback">Whether to also read and delete values that old versions stored under the bare block hash.</param>
 public sealed class TieredBlockDataStore(
     IDb db,
     bool bareHashFallback,
-    IHistoricalBlobStore historical,
-    IHistoricalValueConverter converter,
+    IFlatFileStore flatFiles,
+    IFlatFileValueConverter converter,
     ISyncPivotStore syncPivotStore,
     IChainLevelInfoRepository chainLevels,
     IHistoryCutoff historyCutoff,
@@ -71,20 +71,20 @@ public sealed class TieredBlockDataStore(
     /// <remarks>Pins the value in the database when it can, until the memory is disposed.</remarks>
     public MemoryManager<byte>? Get(ulong blockNumber, in ValueHash256 blockHash)
     {
-        MemoryManager<byte>? value = historical.Get(blockNumber, blockHash);
+        MemoryManager<byte>? value = flatFiles.Get(blockNumber, blockHash);
         if (value is not null) return value;
 
         value = GetUnderBlockKey(blockNumber, blockHash);
         if (value is not null) return value;
 
-        value = historical.Get(blockNumber, blockHash);
+        value = flatFiles.Get(blockNumber, blockHash);
         if (value is not null || !bareHashFallback) return value;
 
         return ReadMemory(blockHash.Bytes);
     }
 
     /// <summary>The value for a migration to rewrite, in memory that the caller disposes.</summary>
-    /// <remarks>Only the database is read, as the historical store is never rewritten: a value there reads as missing.</remarks>
+    /// <remarks>Only the database is read, as the flat file store is never rewritten: a value there reads as missing.</remarks>
     public MemoryManager<byte>? GetForMigration(ulong blockNumber, in ValueHash256 blockHash)
     {
         MemoryManager<byte>? value = GetUnderBlockKey(blockNumber, blockHash);
@@ -126,7 +126,7 @@ public sealed class TieredBlockDataStore(
     [SkipLocalsInit]
     public ReadOnlySpan<byte> GetPinned(ulong blockNumber, scoped in ValueHash256 blockHash, out nint handle)
     {
-        ReadOnlySpan<byte> value = LendHistorical(blockNumber, blockHash, out handle);
+        ReadOnlySpan<byte> value = LendFromFlatFiles(blockNumber, blockHash, out handle);
         if (!value.IsEmpty) return value;
 
         Span<byte> key = stackalloc byte[KeyLength];
@@ -135,7 +135,7 @@ public sealed class TieredBlockDataStore(
         if (!value.IsEmpty) return value;
 
         ReleasePinned(handle);
-        value = LendHistorical(blockNumber, blockHash, out handle);
+        value = LendFromFlatFiles(blockNumber, blockHash, out handle);
         if (!value.IsEmpty || !bareHashFallback) return value;
 
         return ReadPinned(blockHash.Bytes, out handle);
@@ -145,10 +145,10 @@ public sealed class TieredBlockDataStore(
     /// The handle is the negated GC handle of the pooled memory, so lending allocates nothing. A database handle is a
     /// pointer or a count, which is never negative.
     /// </remarks>
-    private ReadOnlySpan<byte> LendHistorical(ulong blockNumber, scoped in ValueHash256 blockHash, out nint handle)
+    private ReadOnlySpan<byte> LendFromFlatFiles(ulong blockNumber, scoped in ValueHash256 blockHash, out nint handle)
     {
         handle = 0;
-        MemoryManager<byte>? value = historical.Get(blockNumber, blockHash);
+        MemoryManager<byte>? value = flatFiles.Get(blockNumber, blockHash);
         if (value is null) return default;
 
         handle = -GCHandle.ToIntPtr(GCHandle.Alloc(value));
@@ -176,7 +176,7 @@ public sealed class TieredBlockDataStore(
 
     /// <summary>Decodes the values of a batch of blocks, in their order. A missing value leaves the default.</summary>
     /// <returns>
-    /// The index of the first value that the read missed because it moved to the historical store meanwhile, or the
+    /// The index of the first value that the read missed because it moved to the flat file store meanwhile, or the
     /// number of values when it missed none. The caller reads again from that index if it needs those values.
     /// </returns>
     public int GetMany<T, TDecoder>(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks, Span<T> values, TDecoder decoder)
@@ -205,7 +205,7 @@ public sealed class TieredBlockDataStore(
     }
 
     /// <remarks>
-    /// Each run of values between two in the historical store is read from the database in one batch. Values under the
+    /// Each run of values between two in the flat file store is read from the database in one batch. Values under the
     /// bare block hash read as missing, so the caller reads those with <see cref="Get"/>.
     /// </remarks>
     private int GetMany<T, TDecoder>(ReadOnlySpan<byte> keys, Span<T> values, TDecoder decoder)
@@ -216,8 +216,8 @@ public sealed class TieredBlockDataStore(
         // The run at the end is read at the index after the last value.
         for (int i = 0; i <= values.Length; i++)
         {
-            using MemoryManager<byte>? historicalValue = i < values.Length ? GetHistorical(keys.Slice(i * KeyLength, KeyLength)) : null;
-            if (i < values.Length && historicalValue is null) continue;
+            using MemoryManager<byte>? flatFileValue = i < values.Length ? GetFromFlatFiles(keys.Slice(i * KeyLength, KeyLength)) : null;
+            if (i < values.Length && flatFileValue is null) continue;
 
             if (runStart < i)
             {
@@ -227,28 +227,28 @@ public sealed class TieredBlockDataStore(
                     if (!EqualityComparer<T>.Default.Equals(values[missed], default)) continue;
 
                     // Moved meanwhile, unless the value is empty, which reads as missing in both places.
-                    using MemoryManager<byte>? moved = GetHistorical(keys.Slice(missed * KeyLength, KeyLength));
+                    using MemoryManager<byte>? moved = GetFromFlatFiles(keys.Slice(missed * KeyLength, KeyLength));
                     if (moved is not null) firstMoved = missed;
                 }
             }
 
-            if (historicalValue is null) break;
+            if (flatFileValue is null) break;
 
-            values[i] = decoder.Decode(historicalValue.GetSpan());
+            values[i] = decoder.Decode(flatFileValue.GetSpan());
             runStart = i + 1;
         }
 
         return firstMoved;
     }
 
-    private MemoryManager<byte>? GetHistorical(ReadOnlySpan<byte> key) =>
-        historical.Get(BinaryPrimitives.ReadUInt64BigEndian(key), new ValueHash256(key[sizeof(ulong)..]));
+    private MemoryManager<byte>? GetFromFlatFiles(ReadOnlySpan<byte> key) =>
+        flatFiles.Get(BinaryPrimitives.ReadUInt64BigEndian(key), new ValueHash256(key[sizeof(ulong)..]));
 
     /// <inheritdoc cref="KeyValueStoreExtensions.PrefetchBlockNumPrefixed"/>
     public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks) => KeyValueStoreExtensions.PrefetchBlockNumPrefixed(db, blocks);
 
     public bool Contains(ulong blockNumber, in ValueHash256 blockHash) =>
-        historical.Contains(blockNumber, blockHash) || ContainsInDatabase(blockNumber, blockHash) || historical.Contains(blockNumber, blockHash)
+        flatFiles.Contains(blockNumber, blockHash) || ContainsInDatabase(blockNumber, blockHash) || flatFiles.Contains(blockNumber, blockHash)
         || (bareHashFallback && db.KeyExists(blockHash.Bytes));
 
     [SkipLocalsInit]
@@ -260,19 +260,19 @@ public sealed class TieredBlockDataStore(
     }
 
     /// <inheritdoc/>
-    /// <remarks>Always writes: to the historical store if it takes the value, else to the database.</remarks>
+    /// <remarks>Always writes: to the flat file store if it takes the value, else to the database.</remarks>
     public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags)
     {
-        if (!historical.TryWrite(blockNumber, blockHash, value, writeFlags)) WriteToDatabase(blockNumber, blockHash, value, writeFlags);
+        if (!flatFiles.TryWrite(blockNumber, blockHash, value, writeFlags)) WriteToDatabase(blockNumber, blockHash, value, writeFlags);
         return true;
     }
 
     /// <summary>Stores the value, sending a write to the database through <paramref name="databaseBatch"/>.</summary>
-    /// <returns>Whether it added the value to the historical store, which does not wait for the batch.</returns>
+    /// <returns>Whether it added the value to the flat file store, which does not wait for the batch.</returns>
     [SkipLocalsInit]
     public bool Write(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags, IWriteOnlyKeyValueStore databaseBatch)
     {
-        if (historical.TryWrite(blockNumber, blockHash, value, out bool added)) return added;
+        if (flatFiles.TryWrite(blockNumber, blockHash, value, out bool added)) return added;
 
         Span<byte> key = stackalloc byte[KeyLength];
         KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber, blockHash, key);
@@ -288,11 +288,11 @@ public sealed class TieredBlockDataStore(
         db.PutSpan(key, value, writeFlags);
     }
 
-    /// <summary>Deletes the value from the historical store only, leaving the database as it is.</summary>
-    public void DeleteFromHistorical(ulong blockNumber, in ValueHash256 blockHash) => historical.Delete(blockNumber, blockHash);
+    /// <summary>Deletes the value from the flat file store only, leaving the database as it is.</summary>
+    public void DeleteFromFlatFiles(ulong blockNumber, in ValueHash256 blockHash) => flatFiles.Delete(blockNumber, blockHash);
 
     /// <inheritdoc/>
-    /// <remarks>From the database first, so a value that is being moved to the historical store is not left behind.</remarks>
+    /// <remarks>From the database first, so a value that is being moved to the flat file store is not left behind.</remarks>
     [SkipLocalsInit]
     public void Delete(ulong blockNumber, in ValueHash256 blockHash)
     {
@@ -300,13 +300,13 @@ public sealed class TieredBlockDataStore(
         KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber, blockHash, key);
         db.Remove(key);
         if (bareHashFallback) db.Remove(blockHash.Bytes);
-        historical.Delete(blockNumber, blockHash);
+        flatFiles.Delete(blockNumber, blockHash);
     }
 
     public void DeleteRange(ulong fromInclusive, ulong toExclusive)
     {
         db.DeleteBlockNumberRange(fromInclusive, toExclusive);
-        historical.DeleteRange(fromInclusive, toExclusive);
+        flatFiles.DeleteRange(fromInclusive, toExclusive);
     }
 
     /// <inheritdoc cref="KeyValueStoreExtensions.ReclaimBlockNumberRange"/>
@@ -325,9 +325,9 @@ public sealed class TieredBlockDataStore(
 
     /// <summary>Holds off flushes until <see cref="AllowFlush"/>, on the same thread.</summary>
     /// <remarks>
-    /// For a write that puts values in the historical store together with database writes they depend on, such as the
+    /// For a write that puts values in the flat file store together with database writes they depend on, such as the
     /// transaction index of receipts. A flush syncs the write-ahead log, shared by the columns of the database, before the
-    /// historical store, so those values never become durable without the writes.
+    /// flat file store, so those values never become durable without the writes.
     /// </remarks>
     public void PreventFlush() => _flushLock.EnterReadLock();
 
@@ -340,7 +340,7 @@ public sealed class TieredBlockDataStore(
         {
             db.SyncWal();
             db.FlushOrThrow();
-            historical.Flush();
+            flatFiles.Flush();
         }
         finally
         {
@@ -348,15 +348,15 @@ public sealed class TieredBlockDataStore(
         }
     }
 
-    /// <summary>Syncs the write-ahead log of the database, without flushing the memtables, and then flushes the historical store.</summary>
-    /// <remarks>A failed sync throws before the historical store is flushed, as its values may depend on writes in that log.</remarks>
+    /// <summary>Syncs the write-ahead log of the database, without flushing the memtables, and then flushes the flat file store.</summary>
+    /// <remarks>A failed sync throws before the flat file store is flushed, as its values may depend on writes in that log.</remarks>
     public void FlushWal()
     {
         _flushLock.EnterWriteLock();
         try
         {
             db.SyncWal();
-            historical.Flush();
+            flatFiles.Flush();
         }
         finally
         {
@@ -364,11 +364,11 @@ public sealed class TieredBlockDataStore(
         }
     }
 
-    /// <summary>A store over <paramref name="database"/> that reads the historical store of this one and never writes to it.</summary>
+    /// <summary>A store over <paramref name="database"/> that reads the flat file store of this one and never writes to it.</summary>
     public TieredBlockDataStore WithReadOnlyHistoryOver(IDb database) =>
-        new(database, bareHashFallback, new ReadOnlyHistoricalBlobStore(historical), converter, syncPivotStore, chainLevels, historyCutoff, logManager);
+        new(database, bareHashFallback, new ReadOnlyFlatFileStore(flatFiles), converter, syncPivotStore, chainLevels, historyCutoff, logManager);
 
-    /// <summary>Starts moving to the historical store and dropping its forks, and again on each sync pivot change.</summary>
+    /// <summary>Starts moving to the flat file store and dropping its forks, and again on each sync pivot change.</summary>
     public void StartMoving()
     {
         syncPivotStore.SyncPivotChanged += OnSyncPivotChanged;
@@ -401,15 +401,15 @@ public sealed class TieredBlockDataStore(
         }
     }
 
-    /// <summary>Forgets the non-canonical blocks at or below the sync pivot in the historical store, and flushes it.</summary>
+    /// <summary>Forgets the non-canonical blocks at or below the sync pivot in the flat file store, and flushes it.</summary>
     public void DropForks()
     {
-        historical.DropForks(syncPivotStore.SyncPivot.BlockNumber, height =>
+        flatFiles.DropForks(syncPivotStore.SyncPivot.BlockNumber, height =>
             chainLevels.TryGetMainChainBlockWithoutCaching(height, out ValueHash256 blockHash, out _) ? blockHash : null);
         FlushWal();
     }
 
-    /// <summary>Moves the values of canonical blocks at or below the sync pivot, from the history cutoff up, to the historical store.</summary>
+    /// <summary>Moves the values of canonical blocks at or below the sync pivot, from the history cutoff up, to the flat file store.</summary>
     /// <remarks>
     /// Values below the cutoff are about to be pruned, so they are not moved. A database that cannot be iterated, as that of
     /// receipts when they are neither stored nor downloaded, has nothing to move.
@@ -440,7 +440,7 @@ public sealed class TieredBlockDataStore(
 
                 (ulong from, ulong to) = (heights[rangeStart], heights[i - 1] + 1);
                 rangeStart = i;
-                // From the database only: what was moved stays in the historical store.
+                // From the database only: what was moved stays in the flat file store.
                 db.DeleteBlockNumberRange(from, to);
                 unreclaimed = (from == unreclaimed.To ? unreclaimed.From : from, to);
                 if (to - unreclaimed.From < ReclaimInterval) continue;
@@ -460,7 +460,7 @@ public sealed class TieredBlockDataStore(
         if (moved > 0 && _logger.IsInfo) _logger.Info($"Moved {db.Name} of {moved} blocks up to {end - 1} to flat files.");
     }
 
-    /// <param name="heights">Receives the heights whose canonical value is in the historical store.</param>
+    /// <param name="heights">Receives the heights whose canonical value is in the flat file store.</param>
     /// <returns>The height to continue from, or <paramref name="end"/>.</returns>
     /// <remarks>Each chunk has its own view, since a view keeps the deleted values of the chunks before it on disk.</remarks>
     private ulong MoveChunk(ulong start, ulong end, ArrayPoolList<ulong> heights, CancellationToken cancellationToken)
@@ -489,17 +489,17 @@ public sealed class TieredBlockDataStore(
         return end;
     }
 
-    /// <returns>Whether the canonical value of the height is in the historical store.</returns>
+    /// <returns>Whether the canonical value of the height is in the flat file store.</returns>
     private bool TryMove(ulong height, out int length)
     {
         length = 0;
         if (!chainLevels.TryGetMainChainBlockWithoutCaching(height, out ValueHash256 blockHash, out _)) return false;
         // Moved by a pass that stopped before it deleted the value.
-        if (historical.Contains(height, blockHash)) return true;
+        if (flatFiles.Contains(height, blockHash)) return true;
 
         if (!ContainsInDatabase(height, blockHash)) return false;
 
-        using IHistoricalBlobWriter writer = historical.BeginWrite(height);
+        using IFlatFileWriter writer = flatFiles.BeginWrite(height);
         // Under the lock, not from the view, which still shows a value that was deleted since.
         using MemoryManager<byte>? payload = GetUnderBlockKey(height, blockHash);
         if (payload is null) return false;

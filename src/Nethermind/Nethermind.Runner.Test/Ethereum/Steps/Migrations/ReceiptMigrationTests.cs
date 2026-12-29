@@ -193,10 +193,10 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
                 .OfChainLength(2);
             IBlockTree blockTree = blockTreeBuilder.TestObject;
             Block block = blockTree.FindBlock(1)!;
-            // Only the historical store holds the receipts, so the migration reads none from the database.
-            InMemoryReceiptStorage historical = new() { MigratedBlockNumber = ulong.MaxValue };
-            historical.Insert(block, source.Get(block), ensureCanonical: false);
-            TestReceiptStorage receiptStorage = new(new InMemoryReceiptStorage(), historical);
+            // Only the flat file store holds the receipts, so the migration reads none from the database.
+            InMemoryReceiptStorage flatFiles = new() { MigratedBlockNumber = ulong.MaxValue };
+            flatFiles.Insert(block, source.Get(block), ensureCanonical: false);
+            TestReceiptStorage receiptStorage = new(new InMemoryReceiptStorage(), flatFiles);
             TestMemColumnsDb<ReceiptsColumns> receiptsDb = new();
             byte[] transactionIndexKey = block.Transactions[0].Hash!.BytesToArray();
             receiptsDb.GetColumnDb(ReceiptsColumns.Transactions).Set(transactionIndexKey, [1]);
@@ -218,7 +218,7 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
             bool neverIndexed = txLookupLimit == ulong.MaxValue;
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(historical.FindBlockHash(block.Transactions[0].Hash!), neverIndexed ? Is.Null : Is.EqualTo(block.Hash));
+                Assert.That(flatFiles.FindBlockHash(block.Transactions[0].Hash!), neverIndexed ? Is.Null : Is.EqualTo(block.Hash));
                 Assert.That(receiptsDb.GetColumnDb(ReceiptsColumns.Transactions).Get(transactionIndexKey), neverIndexed ? Is.Null : Is.Not.Null);
             }
         }

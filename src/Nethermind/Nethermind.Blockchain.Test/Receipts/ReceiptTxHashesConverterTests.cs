@@ -4,7 +4,7 @@
 using System;
 using System.Linq;
 using Nethermind.Blockchain.Blocks;
-using Nethermind.Blockchain.Historical;
+using Nethermind.Blockchain.FlatFiles;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -47,7 +47,7 @@ public class ReceiptTxHashesConverterTests
         return decoder.Encode(receipts, RlpBehaviors.Storage);
     }
 
-    private sealed class CollectingWriter : IHistoricalBlobWriter
+    private sealed class CollectingWriter : IFlatFileWriter
     {
         public byte[] Payload { get; private set; } = [];
 

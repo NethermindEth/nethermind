@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-namespace Nethermind.Blockchain.Historical;
+namespace Nethermind.Blockchain.FlatFiles;
 
 /// <summary>How the payload of a blob is stored.</summary>
 /// <remarks>The values are written to disk.</remarks>
-public enum HistoricalBlobCodec : byte
+public enum FlatFileCodec : byte
 {
     None = 0,
     Lz4 = 1,

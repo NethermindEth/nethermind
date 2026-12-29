@@ -6,16 +6,12 @@ using System.Buffers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 
-namespace Nethermind.Blockchain.Historical;
+namespace Nethermind.Blockchain.FlatFiles;
 
-/// <summary>Takes no blob, so that a store using it keeps everything in its database.</summary>
-public sealed class NullHistoricalBlobStore : IHistoricalBlobStore
+/// <summary>Reads from another store and never changes it.</summary>
+public sealed class ReadOnlyFlatFileStore(IFlatFileStore baseStore) : IFlatFileStore
 {
-    public static readonly NullHistoricalBlobStore Instance = new();
-
-    private NullHistoricalBlobStore() { }
-
-    public IHistoricalBlobWriter BeginWrite(ulong blockNumber) => throw new NotSupportedException();
+    public IFlatFileWriter BeginWrite(ulong blockNumber) => throw new NotSupportedException();
     public void DropForks(ulong upToInclusive, Func<ulong, ValueHash256?> getCanonicalHash) { }
 
     public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags) => false;
@@ -26,8 +22,8 @@ public sealed class NullHistoricalBlobStore : IHistoricalBlobStore
         return false;
     }
 
-    public MemoryManager<byte>? Get(ulong blockNumber, in ValueHash256 blockHash) => null;
-    public bool Contains(ulong blockNumber, in ValueHash256 blockHash) => false;
+    public MemoryManager<byte>? Get(ulong blockNumber, in ValueHash256 blockHash) => baseStore.Get(blockNumber, blockHash);
+    public bool Contains(ulong blockNumber, in ValueHash256 blockHash) => baseStore.Contains(blockNumber, blockHash);
     public void Delete(ulong blockNumber, in ValueHash256 blockHash) { }
     public void DeleteRange(ulong fromInclusive, ulong toExclusive) { }
     public void Flush() { }

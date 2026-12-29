@@ -3,7 +3,7 @@
 
 using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain.Blocks;
-using Nethermind.Blockchain.Historical;
+using Nethermind.Blockchain.FlatFiles;
 using Nethermind.Core;
 using Nethermind.Db;
 using Nethermind.Serialization.Rlp;

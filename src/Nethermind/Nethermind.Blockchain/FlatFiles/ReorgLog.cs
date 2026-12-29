@@ -12,7 +12,7 @@ using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 
-namespace Nethermind.Blockchain.Historical;
+namespace Nethermind.Blockchain.FlatFiles;
 
 /// <summary>Where the blobs are that another block replaced in the slot of their number, until one of the blocks is final.</summary>
 /// <remarks>
@@ -21,7 +21,7 @@ namespace Nethermind.Blockchain.Historical;
 /// offset of the blob as little-endian u64, then the block hash.
 /// </para>
 /// <para>
-/// Lookups need no lock. Every other member that takes a range of block numbers needs the lock of their era file, so that
+/// Lookups need no lock. Every other member that takes a range of block numbers needs the lock of their flat file, so that
 /// what it logs matches the slots of that file: a record is synced after its blob and before the slot is overwritten, and
 /// goes away only after the slot that replaces it is synced.
 /// </para>

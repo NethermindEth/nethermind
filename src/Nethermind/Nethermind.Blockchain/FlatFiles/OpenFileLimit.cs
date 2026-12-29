@@ -4,9 +4,9 @@
 using System.Collections.Generic;
 using System.Threading;
 
-namespace Nethermind.Blockchain.Historical;
+namespace Nethermind.Blockchain.FlatFiles;
 
-/// <summary>Bounds how many era files of one store hold an open handle.</summary>
+/// <summary>Bounds how many flat files of one store hold an open handle.</summary>
 /// <remarks>
 /// Past the limit, opening a file closes an idle one that was not used since the last sweep reached it (the clock
 /// algorithm). A file in use is skipped, so the limit can be exceeded while more files than it are in use at once.
@@ -15,10 +15,10 @@ namespace Nethermind.Blockchain.Historical;
 internal sealed class OpenFileLimit(int maxOpenFiles)
 {
     private readonly Lock _lock = new();
-    private readonly List<HistoricalEraFile> _openFiles = [];
+    private readonly List<FlatFile> _openFiles = [];
     private int _hand;
 
-    public void Opened(HistoricalEraFile file)
+    public void Opened(FlatFile file)
     {
         lock (_lock)
         {
@@ -27,14 +27,14 @@ internal sealed class OpenFileLimit(int maxOpenFiles)
             for (int checks = 2 * _openFiles.Count; _openFiles.Count > maxOpenFiles && checks > 0; checks--)
             {
                 if (_hand >= _openFiles.Count) _hand = 0;
-                HistoricalEraFile candidate = _openFiles[_hand];
+                FlatFile candidate = _openFiles[_hand];
                 if (!candidate.TakeRecentUse() && candidate.TryCloseIdle()) RemoveAt(_hand);
                 else _hand++;
             }
         }
     }
 
-    public void Closed(HistoricalEraFile file)
+    public void Closed(FlatFile file)
     {
         lock (_lock)
         {

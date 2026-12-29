@@ -3,7 +3,7 @@
 
 using Autofac;
 using BenchmarkDotNet.Attributes;
-using Nethermind.Blockchain.Historical;
+using Nethermind.Blockchain.FlatFiles;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
