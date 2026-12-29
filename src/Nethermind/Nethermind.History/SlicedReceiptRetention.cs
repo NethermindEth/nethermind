@@ -259,14 +259,15 @@ public sealed class SlicedReceiptRetention(IFlatDbConfig flatDbConfig, ILogIndex
     /// cursor behind it is monotonic: a height must be outside every bounded window before the cursor passes it,
     /// or a deeper slice's band would be skipped while still retained and never revisited. A shallow slice's
     /// expired heights are therefore reclaimed late - once the deepest window's floor reaches them - never
-    /// stranded.</remarks>
+    /// stranded. A window still reaching genesis has its floor at zero, so nothing has expired yet.</remarks>
     public ulong ExpiredRetentionUpperBound()
     {
         ulong upperBound = 0;
         ulong head = HeadNumber;
         foreach ((_, ulong? retention) in _slices)
         {
-            if (retention is not { } bound || head <= bound) continue;
+            if (retention is not { } bound) continue;
+            if (head <= bound) return 0;
 
             ulong sliceFloor = head - bound;
             if (upperBound == 0 || sliceFloor < upperBound) upperBound = sliceFloor;

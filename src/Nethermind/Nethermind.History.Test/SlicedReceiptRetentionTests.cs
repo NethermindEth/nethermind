@@ -905,6 +905,8 @@ public class SlicedReceiptRetentionTests
     [TestCase("unbounded", 0ul, TestName = "ExpiredRetentionUpperBound_with_only_unbounded_slices_is_zero")]
     [TestCase("bounded:100", 900ul, TestName = "ExpiredRetentionUpperBound_for_a_bounded_slice_is_head_minus_its_bound")]
     [TestCase("bounded:100,deeper:300", 700ul, TestName = "ExpiredRetentionUpperBound_across_bounds_is_the_deepest_window_floor_so_the_monotonic_cursor_strands_nothing")]
+    [TestCase("bounded:100,deeper:1000", 0ul, TestName = "ExpiredRetentionUpperBound_is_zero_while_the_deepest_window_starts_at_genesis")]
+    [TestCase("bounded:100,deeper:1001", 0ul, TestName = "ExpiredRetentionUpperBound_is_zero_while_the_deepest_window_is_longer_than_the_chain")]
     public void ExpiredRetentionUpperBound_FollowsTheDeepestBoundedWindow(string shape, ulong expected)
     {
         string addresses = shape switch
@@ -912,6 +914,8 @@ public class SlicedReceiptRetentionTests
             "" => "",
             "unbounded" => TestItem.AddressA.ToString(),
             "bounded:100" => $"{TestItem.AddressA}:100",
+            "bounded:100,deeper:1000" => $"{TestItem.AddressA}:100,{TestItem.AddressB}:1000",
+            "bounded:100,deeper:1001" => $"{TestItem.AddressA}:100,{TestItem.AddressB}:1001",
             _ => $"{TestItem.AddressA}:100,{TestItem.AddressB}:300"
         };
         IFlatDbConfig flatDbConfig = new FlatDbConfig { HistorySliceAddresses = addresses };
@@ -921,6 +925,68 @@ public class SlicedReceiptRetentionTests
         SlicedReceiptRetention retention = new(flatDbConfig, Substitute.For<ILogIndexStorage>(), blockTree);
 
         Assert.That(retention.ExpiredRetentionUpperBound(), Is.EqualTo(expected));
+    }
+
+    [Test]
+    public async Task Reclaims_a_height_once_it_leaves_a_window_that_was_longer_than_the_chain_and_nothing_a_slice_still_claims()
+    {
+        Address shallow = TestItem.AddressA;
+        Address deep = TestItem.AddressB;
+        Address unbounded = TestItem.AddressC;
+
+        IHistoryConfig historyConfig = new HistoryConfig
+        {
+            Pruning = PruningModes.Rolling,
+            RetentionEpochs = 1,
+            PruningInterval = 0
+        };
+        IFlatDbConfig flatDbConfig = new FlatDbConfig { HistorySliceAddresses = $"{shallow}:80,{deep}:150,{unbounded}" };
+
+        Dictionary<Address, int[]> indexedHits = new()
+        {
+            [shallow] = [125],
+            [deep] = [5, 60],
+            [unbounded] = [7]
+        };
+        ILogIndexStorage logIndexStorage = Substitute.For<ILogIndexStorage>();
+        logIndexStorage.Enabled.Returns(true);
+        logIndexStorage.MinBlockNumber.Returns(0);
+        logIndexStorage.MaxBlockNumber.Returns(int.MaxValue - 1);
+        logIndexStorage.GetEnumerator(Arg.Any<Address>(), Arg.Any<int>(), Arg.Any<int>()).Returns(call =>
+        {
+            int from = call.ArgAt<int>(1);
+            int to = call.ArgAt<int>(2);
+            return indexedHits[call.ArgAt<Address>(0)].Where(h => h >= from && h <= to).ToList().GetEnumerator();
+        });
+
+        using BasicTestBlockchain testBlockchain = await BuildBlockchain(historyConfig, flatDbConfig, logIndexStorage);
+        IBlockTree tree = testBlockchain.BlockTree;
+
+        // The deep window is longer than the chain, so it claims every height from genesis, while the shallow one
+        // starts at 20.
+        while (tree.Head!.Number < 100) await testBlockchain.AddBlock();
+        tree.SyncPivot = (tree.Head!.Number, Hash256.Zero);
+        TryPruneHistory(testBlockchain);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tree.FindBlock(5, BlockTreeLookupOptions.None), Is.Not.Null, "inside the deep window");
+            Assert.That(tree.FindBlock(6, BlockTreeLookupOptions.None), Is.Null, "no slice claims it");
+        }
+
+        // The deep window now starts at 50, so height 5 left it and height 60 did not. The shallow one starts at 120.
+        while (tree.Head!.Number < 200) await testBlockchain.AddBlock();
+        tree.SyncPivot = (tree.Head!.Number, Hash256.Zero);
+        TryPruneHistory(testBlockchain);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tree.FindBlock(5, BlockTreeLookupOptions.None), Is.Null, "left the deep window, and no other slice claims it");
+            Assert.That(tree.FindBlock(60, BlockTreeLookupOptions.None), Is.Not.Null, "still inside the deep window");
+            Assert.That(tree.FindBlock(125, BlockTreeLookupOptions.None), Is.Not.Null, "inside the shallow window");
+            Assert.That(tree.FindBlock(7, BlockTreeLookupOptions.None), Is.Not.Null, "an unbounded slice never lets go");
+            Assert.That(tree.FindBlock(126, BlockTreeLookupOptions.None), Is.Null, "no slice claims it");
+        }
     }
 
     [Test]
