@@ -38,9 +38,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         if (TCancelable.IsActive && (nuint)programCounter < (nuint)stack.CodeLength && _txTracer.IsCancelled)
             ThrowOperationCanceledException();
 
-        // A runner executes bytecode without the dispatch table, which is what enforces the EIP-8141 pure context.
+        // Runners can bypass the dispatch table that enforces the EIP-8141 pure context.
         if (TTracingInst.IsActive || _frameCodeRunner is null || _txExecutionContext.IsPureContext)
-            return RunDispatchLoop<TTracingInst, TCancelable>(ref stack, ref gas, ref programCounter);
+            return RunDispatchLoop<TTracingInst, TCancelable>(ref stack, ref gas, ref programCounter, _opcodeHandlers);
 
         // The out-of-line call takes a copy by reference, so the caller's own counter stays in a register on the
         // dispatch-loop path instead of living in its frame.
@@ -60,7 +60,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     {
         // A frame resumed at the end of its code stops in the loop's entry check, which took no poll, so it is not offered.
         if ((nuint)programCounter >= (nuint)stack.CodeLength)
-            return RunDispatchLoop<OffFlag, TCancelable>(ref stack, ref gas, ref programCounter);
+            return RunDispatchLoop<OffFlag, TCancelable>(ref stack, ref gas, ref programCounter, _opcodeHandlers);
 
         FrameCodeRunner<TGasPolicy> runner = _frameCodeRunner!;
         CodeInfo codeInfo = VmState.Env.CodeInfo;
@@ -69,12 +69,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         EvmExceptionType result = runner.Run(this, codeInfo, _frameCodeBodies ??= GetFrameCodeBodies(Spec), ref stack, ref gas,
             ref programCounter, ref opCodesSincePoll, TCancelable.IsActive ? FrameRunFlags.Cancelable : FrameRunFlags.None);
         if (result == FrameCodeRunner<TGasPolicy>.Declined)
-            return RunDispatchLoop<OffFlag, TCancelable>(ref stack, ref gas, ref programCounter, HandedBackSincePoll<TCancelable>(opCodesSincePoll));
+            return RunDispatchLoop<OffFlag, TCancelable>(ref stack, ref gas, ref programCounter, _opcodeHandlers, HandedBackSincePoll<TCancelable>(opCodesSincePoll));
         if (result != FrameCodeRunner<TGasPolicy>.DeclinedReportingOpcodes)
             return result;
 
         int before = OpCodeCount;
-        result = RunDispatchLoop<OffFlag, TCancelable>(ref stack, ref gas, ref programCounter, HandedBackSincePoll<TCancelable>(opCodesSincePoll));
+        result = RunDispatchLoop<OffFlag, TCancelable>(ref stack, ref gas, ref programCounter, _opcodeHandlers, HandedBackSincePoll<TCancelable>(opCodesSincePoll));
         runner.ReportInterpreted(codeInfo, OpCodeCount - before, _frameCodeBodies);
         return result;
     }
@@ -162,10 +162,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         private static OpcodeBody Describe(OpcodeFlow flow) => new(typeof(TOpcode),
             (nint)(delegate*<ref EvmStack, ref TGasPolicy, VirtualMachine<TGasPolicy>, ref nint, EvmExceptionType>)&TOpcode.Execute, flow, typeof(TOpcode) != typeof(BadInstructionOpcode),
             TOpcode.HasCheckedBody, TOpcode.UsesVm, TOpcode.ChargesFixedGas, TOpcode.MayJump, TOpcode.HasUntracedFastPath,
-            TOpcode.StackInputs, TOpcode.StackGrowth, TOpcode.HasCheckedBody ? MeasureFixedGas() : 0)
-        {
-            Prepaid = flow == OpcodeFlow.Continues ? GetPrepaidHandler<TOpcode>() : 0
-        };
+            TOpcode.StackInputs, TOpcode.StackGrowth, TOpcode.HasCheckedBody ? MeasureFixedGas() : 0);
 
         /// <summary>What the body's gas check charges, from a probe with ample gas.</summary>
         private static ulong MeasureFixedGas()

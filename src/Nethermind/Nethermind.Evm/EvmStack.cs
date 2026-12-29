@@ -59,6 +59,10 @@ public ref partial struct EvmStack
     [MemberNotNullWhen(true, nameof(_tracer))]
     internal readonly bool TracesPushes => _tracer is not null;
     private readonly ref byte _stack;
+#if !ZK_EVM
+    /// <summary>The bytes used to select handlers. Only the basic-block runner substitutes a private map.</summary>
+    internal ref byte DispatchCode;
+#endif
     internal readonly ref byte Code;
     /// <summary>The index of the next free stack slot.</summary>
     /// <remarks>

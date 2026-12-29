@@ -314,19 +314,28 @@ public class OpcodeWeaverTests
     }
 
     [Test]
-    public void Prepaid_handler_tail_calls_the_next_entry_in_the_woven_assembly(
-        [Values("ExecutePrepaid", "ExecutePrepaidArithmetic", "ExecuteMultiplyAdd", "ExecutePops", "ExecuteMask", "ExecuteSelectorLoad", "ExecuteSwapPop", "FinishPlain")] string name)
+    public void Basic_block_handlers_tail_call_their_successors_in_the_woven_assembly()
     {
         using ModuleDefinition module = ModuleDefinition.ReadModule(typeof(VirtualMachine<>).Assembly.Location);
-        TypeDefinition dispatch = module.GetType("Nethermind.Evm.VirtualMachine`1").NestedTypes.Single(t => t.Name == "RawCalliHelper");
-        MethodDefinition handler = dispatch.Methods.Single(m => m.Name == name);
+        TypeDefinition vm = module.GetType("Nethermind.Evm.VirtualMachine`1");
+        TypeDefinition dispatch = vm.NestedTypes.Single(t => t.Name == "RawCalliHelper");
+        MethodDefinition factory = vm.NestedTypes.Single(t => t.Name == "OpcodeTable").Methods.Single(m => m.Name == "CreateBlockHandlers");
+        string[] handlers = factory.Body.Instructions.Where(i => i.OpCode == OpCodes.Ldftn)
+            .Select(i => ((MethodReference)i.Operand).Name).Distinct().ToArray();
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(dispatch.Methods.Select(m => m.Name), Does.Not.Contain("TailDispatch"));
-            Assert.That(handler.Parameters, Has.Count.EqualTo(5));
+            Assert.That(handlers, Does.Contain("DecodeBlock"));
+            foreach (string name in handlers)
+            {
+                MethodDefinition handler = dispatch.Methods.Single(m => m.Name == name);
+                CilInstruction[] calls = handler.Body.Instructions.Where(i => i.OpCode == OpCodes.Calli).ToArray();
+                Assert.That(handler.Parameters, Has.Count.EqualTo(5), name);
+                Assert.That(calls, Has.Length.GreaterThanOrEqualTo(name == "DecodeBlock" ? 1 : 2), name);
+                foreach (CilInstruction call in calls) AssertTailDispatch(handler, call.Previous);
+            }
         }
-        AssertTailDispatch(handler, handler.Body.Instructions.Single(i => i.OpCode == OpCodes.Tail));
     }
 
     private static void AssertTailDispatch(MethodDefinition caller, CilInstruction call)

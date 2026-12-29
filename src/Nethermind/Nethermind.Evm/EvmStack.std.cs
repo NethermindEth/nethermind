@@ -43,10 +43,13 @@ public ref partial struct EvmStack
 
     // A stack built over code without its CodeInfo gets the empty bitmap, which rejects every destination;
     // the Debug assertion in IsJumpDestination flags that case.
-    partial void InitializeJumpDestinations() =>
+    partial void InitializeJumpDestinations()
+    {
+        DispatchCode = ref Code;
         _jumpDestinations = CodeLength == 0
             ? JumpDestinationAnalyzer.EmptyBitmap
             : _codeInfo?.JumpDestinationBitmap ?? JumpDestinationAnalyzer.EmptyBitmap;
+    }
 
     /// <summary>The active bitmap of a stack executing bytecode, including CALLDEST when enabled.</summary>
     internal readonly long[] JumpDestinationBitmap

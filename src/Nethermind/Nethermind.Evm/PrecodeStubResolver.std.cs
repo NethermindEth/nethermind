@@ -11,7 +11,6 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
-using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.GasPolicy;
 using Nethermind.Logging;
 
@@ -446,9 +445,6 @@ internal static unsafe class PrecodeStubResolver
         ResolveIfNeeded(ref slot, handlers, VerifiedVersion, static table => ResolveTable(table),
             tracksPendingStubs ? HasPendingStubs<TGasPolicy> : null, IsSupported ? _lifetime : null);
 
-    internal static void ResolveIfNeeded(ref ResolvedSlot? slot, BasicBlockProgram program) =>
-        ResolveIfNeeded(ref slot, program, VerifiedVersion, static p => ResolveProgram(p));
-
     internal static void ResolveIfNeeded<THandlers>(
         ref ResolvedSlot? slot,
         THandlers handlers,
@@ -496,19 +492,6 @@ internal static unsafe class PrecodeStubResolver
             lifetime.OnTableScanned(handlers, hasPendingStubs);
         else
             lifetime?.OnUntrackedTableScanned();
-    }
-
-    private static bool ResolveProgram(BasicBlockProgram program)
-    {
-        if (!CanResolveHandlers()) return false;
-        bool updated = false;
-        foreach (ref readonly BasicBlockProgram.Entry entry in program.Entries.AsSpan(1))
-        {
-            // The PC or selector count following a fused handler is data, never an executable address.
-            updated |= ResolveHandlers(program.Handlers.AsSpan(entry.Offset, entry.HandlerCount));
-        }
-
-        return updated;
     }
 
     internal static bool ResolveTable<TGasPolicy>(

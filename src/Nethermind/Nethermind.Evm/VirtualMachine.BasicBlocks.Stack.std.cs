@@ -1,0 +1,244 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Runtime.CompilerServices;
+using Nethermind.Core;
+using Nethermind.Int256;
+
+namespace Nethermind.Evm;
+
+public unsafe partial class VirtualMachine<TGasPolicy>
+{
+    private static partial class RawCalliHelper
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int DupDepth(ref EvmStack stack, nint pc) =>
+            Unsafe.Add(ref stack.Code, pc) - (int)Instruction.DUP1 + 1;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int SwapDepth(ref EvmStack stack, nint pc) =>
+            Unsafe.Add(ref stack.Code, pc) - (int)Instruction.SWAP1 + 1;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void AddByte(ref byte word, ulong addend)
+        {
+            ref ulong low = ref Unsafe.As<byte, ulong>(ref word);
+            unchecked
+            {
+                low += addend;
+                if (low < addend && ++Unsafe.Add(ref low, 1) == 0 && ++Unsafe.Add(ref low, 2) == 0)
+                    ++Unsafe.Add(ref low, 3);
+            }
+        }
+
+        /// <summary>Adds a PUSH1 immediate or a duplicated word to the top word or a second duplicate.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType FastSum<TMode>(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
+            where TMode : struct, EvmInstructions.IOpCount
+        {
+            bool immediate = TMode.Count is 1 or 2;
+            bool duplicate = TMode.Count is 2 or 4;
+            int first = immediate ? 1 : DupDepth(ref stack, pc);
+            // The second DUP reads past the newly pushed word. The matcher accepts DUP2 through DUP16 here.
+            int second = duplicate ? DupDepth(ref stack, pc + (immediate ? 2 : 1)) - 1 : 1;
+            int ops = duplicate ? 3 : 2;
+            ulong cost = (ulong)ops * GasCostOf.VeryLow;
+            nint head = stack.Head;
+            if (!FitsStack(head, Math.Max(first, second), duplicate ? 2 : 1) || gas < cost)
+                return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
+
+            ref byte end = ref Unsafe.Add(ref stack.StackBase, head * EvmStack.WordSize);
+            ref byte right = ref Unsafe.Subtract(ref end, second * EvmStack.WordSize);
+            ref byte result = ref Unsafe.Subtract(ref end, duplicate ? 0 : EvmStack.WordSize);
+            if (immediate)
+            {
+                if (duplicate)
+                    Unsafe.WriteUnaligned(ref result, Unsafe.ReadUnaligned<EvmWord>(ref right));
+                AddByte(ref result, Unsafe.Add(ref stack.Code, pc + 1));
+            }
+            else
+            {
+                ref byte left = ref Unsafe.Subtract(ref end, first * EvmStack.WordSize);
+                UInt256.Add(in Unsafe.As<byte, UInt256>(ref left), in Unsafe.As<byte, UInt256>(ref right),
+                    out Unsafe.As<byte, UInt256>(ref result));
+            }
+            if (duplicate) stack.Head = head + 1;
+            pc += ops + (immediate ? 1 : 0);
+            return TailDispatch(ref stack, gas - cost, ref state, pc, count + ops, NextHandler(ref stack, ref state, pc));
+        }
+
+        /// <summary>Constructs a mask, applies it in place or masks a duplicate of the top word.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType FastMask<TWidth, TMode>(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
+            where TWidth : struct, EvmInstructions.IOpCount
+            where TMode : struct, EvmInstructions.IOpCount
+        {
+            int mode = TMode.Count;
+            bool literal = mode == 4;
+            bool push = mode is 1 or 3;
+            int ops = literal ? 2 : 4 + mode;
+            ulong cost = (ulong)ops * GasCostOf.VeryLow;
+            nint head = stack.Head;
+            if (!FitsStack(head, mode == 1 ? 0 : 1, literal ? 1 : 3) || gas < cost)
+                return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
+
+            ref byte slot = ref Unsafe.Add(ref stack.StackBase, (head - (push ? 0 : 1)) * EvmStack.WordSize);
+            if (mode == 1)
+                Unsafe.InitBlockUnaligned(ref slot, byte.MaxValue, (uint)TWidth.Count);
+            if (mode == 3)
+                Unsafe.CopyBlockUnaligned(ref slot, ref Unsafe.Subtract(ref slot, EvmStack.WordSize), (uint)TWidth.Count);
+            Unsafe.InitBlockUnaligned(ref Unsafe.Add(ref slot, TWidth.Count), 0, (uint)(EvmStack.WordSize - TWidth.Count));
+            if (push) stack.Head = head + 1;
+            pc += literal ? TWidth.Count + 2 : 7 + mode;
+            return TailDispatch(ref stack, gas - cost, ref state, pc, count + ops, NextHandler(ref stack, ref state, pc));
+        }
+
+        /// <summary>Executes PUSH1 followed by another PUSH1 or a DUP of an existing stack word.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType FastPair<TSecondPush>(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
+            where TSecondPush : struct, IFlag
+        {
+            const ulong Cost = 2 * GasCostOf.VeryLow;
+            int depth = TSecondPush.IsActive ? 0 : DupDepth(ref stack, pc + 2) - 1;
+            nint head = stack.Head;
+            if (!FitsStack(head, depth, 2) || gas < Cost)
+                return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
+
+            ref byte first = ref Unsafe.Add(ref stack.StackBase, head * EvmStack.WordSize);
+            ref byte second = ref Unsafe.Add(ref first, EvmStack.WordSize);
+            Unsafe.As<byte, UInt256>(ref first) = Unsafe.Add(ref stack.Code, pc + 1);
+            if (TSecondPush.IsActive)
+                Unsafe.As<byte, UInt256>(ref second) = Unsafe.Add(ref stack.Code, pc + 3);
+            else
+                Unsafe.WriteUnaligned(ref second, Unsafe.ReadUnaligned<EvmWord>(ref Unsafe.Subtract(ref first, depth * EvmStack.WordSize)));
+            stack.Head = head + 2;
+            pc += TSecondPush.IsActive ? 4 : 3;
+            return TailDispatch(ref stack, gas - Cost, ref state, pc, count + 2, NextHandler(ref stack, ref state, pc));
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType ShuffleDups(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
+        {
+            const ulong Cost = 2 * GasCostOf.VeryLow;
+            int first = DupDepth(ref stack, pc);
+            int second = DupDepth(ref stack, pc + 1) - 1;
+            if (second == 0) second = first;
+            nint head = stack.Head;
+            if (gas < Cost || !FitsStack(head, Math.Max(first, second), 2))
+                return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
+
+            ref byte end = ref Unsafe.Add(ref stack.StackBase, head * EvmStack.WordSize);
+            EvmWord firstWord = Unsafe.ReadUnaligned<EvmWord>(ref Unsafe.Subtract(ref end, first * EvmStack.WordSize));
+            EvmWord secondWord = Unsafe.ReadUnaligned<EvmWord>(ref Unsafe.Subtract(ref end, second * EvmStack.WordSize));
+            Unsafe.WriteUnaligned(ref end, firstWord);
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref end, EvmStack.WordSize), secondWord);
+            stack.Head = head + 2;
+            return TailDispatch(ref stack, gas - Cost, ref state, pc + 2, count + 2, NextHandler(ref stack, ref state, pc + 2));
+        }
+
+        /// <summary>Applies up to two SWAPs and the following POPs, writing only surviving words.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType ShuffleSwaps<TSwaps, TPops>(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
+            where TSwaps : struct, EvmInstructions.IOpCount
+            where TPops : struct, EvmInstructions.IOpCount
+        {
+            int first = TSwaps.Count >= 1 ? SwapDepth(ref stack, pc) : 0;
+            int second = TSwaps.Count == 2 ? SwapDepth(ref stack, pc + 1) : 0;
+            int ops = TSwaps.Count + TPops.Count;
+            ulong cost = (ulong)TSwaps.Count * GasCostOf.VeryLow + (ulong)TPops.Count * GasCostOf.Base;
+            nint head = stack.Head;
+            if (gas < cost || head < Math.Max(TPops.Count, 1 + Math.Max(first, second)))
+                return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
+
+            // Equal depths cancel. Distinct swaps cycle the top through both destinations.
+            if (first != second)
+            {
+                ref byte top = ref stack.PeekBytesByRefUnchecked();
+                ref byte firstSlot = ref Unsafe.Subtract(ref top, first * EvmStack.WordSize);
+                int last = TSwaps.Count == 1 ? first : second;
+                ref byte lastSlot = ref Unsafe.Subtract(ref top, last * EvmStack.WordSize);
+                EvmWord finalTop = TPops.Count == 0 ? Unsafe.ReadUnaligned<EvmWord>(ref lastSlot) : default;
+                if (TSwaps.Count == 2 && second >= TPops.Count)
+                    Unsafe.WriteUnaligned(ref lastSlot, Unsafe.ReadUnaligned<EvmWord>(ref firstSlot));
+                if (first >= TPops.Count)
+                    Unsafe.WriteUnaligned(ref firstSlot, Unsafe.ReadUnaligned<EvmWord>(ref top));
+                if (TPops.Count == 0)
+                    Unsafe.WriteUnaligned(ref top, finalTop);
+            }
+            if (TPops.Count != 0) stack.Head = head - TPops.Count;
+            return TailDispatch(ref stack, gas - cost, ref state, pc + ops, count + ops, NextHandler(ref stack, ref state, pc + ops));
+        }
+
+        /// <summary>SWAP1 SWAP2 SWAP1 and SWAP2 SWAP1 SWAP2 both leave the top word in place.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType ShuffleReverseBelowTop(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
+        {
+            const ulong Cost = 3 * GasCostOf.VeryLow;
+            nint head = stack.Head;
+            if (gas < Cost || head < 3)
+                return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
+
+            ref byte low = ref Unsafe.Add(ref stack.StackBase, (head - 3) * EvmStack.WordSize);
+            ref byte high = ref Unsafe.Add(ref low, EvmStack.WordSize);
+            EvmWord saved = Unsafe.ReadUnaligned<EvmWord>(ref low);
+            Unsafe.WriteUnaligned(ref low, Unsafe.ReadUnaligned<EvmWord>(ref high));
+            Unsafe.WriteUnaligned(ref high, saved);
+            return TailDispatch(ref stack, gas - Cost, ref state, pc + 3, count + 3, NextHandler(ref stack, ref state, pc + 3));
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType ShuffleSwapDup(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
+        {
+            const ulong Cost = 2 * GasCostOf.VeryLow;
+            int swap = SwapDepth(ref stack, pc);
+            int dup = DupDepth(ref stack, pc + 1);
+            nint head = stack.Head;
+            if (gas < Cost || !FitsStack(head, Math.Max(swap + 1, dup), 1))
+                return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
+
+            ref byte top = ref stack.PeekBytesByRefUnchecked();
+            ref byte lower = ref Unsafe.Subtract(ref top, swap * EvmStack.WordSize);
+            EvmWord topWord = Unsafe.ReadUnaligned<EvmWord>(ref top);
+            EvmWord lowerWord = Unsafe.ReadUnaligned<EvmWord>(ref lower);
+            EvmWord duplicate = dup == swap + 1 ? topWord : dup == 1 ? lowerWord
+                : Unsafe.ReadUnaligned<EvmWord>(ref Unsafe.Subtract(ref top, (dup - 1) * EvmStack.WordSize));
+            Unsafe.WriteUnaligned(ref top, lowerWord);
+            Unsafe.WriteUnaligned(ref lower, topWord);
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref top, EvmStack.WordSize), duplicate);
+            stack.Head = head + 1;
+            return TailDispatch(ref stack, gas - Cost, ref state, pc + 2, count + 2, NextHandler(ref stack, ref state, pc + 2));
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType ShuffleDupSwap<TPop>(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
+            where TPop : struct, EvmInstructions.IOpCount
+        {
+            int dup = DupDepth(ref stack, pc);
+            int swap = SwapDepth(ref stack, pc + 1);
+            int ops = 2 + TPop.Count;
+            ulong cost = 2 * GasCostOf.VeryLow + (ulong)TPop.Count * GasCostOf.Base;
+            nint head = stack.Head;
+            if (gas < cost || !FitsStack(head, Math.Max(dup, swap), 1))
+                return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
+
+            ref byte end = ref Unsafe.Add(ref stack.StackBase, head * EvmStack.WordSize);
+            ref byte lower = ref Unsafe.Subtract(ref end, swap * EvmStack.WordSize);
+            if (TPop.Count == 0)
+            {
+                Unsafe.WriteUnaligned(ref end, Unsafe.ReadUnaligned<EvmWord>(ref lower));
+                stack.Head = head + 1;
+            }
+            Unsafe.WriteUnaligned(ref lower, Unsafe.ReadUnaligned<EvmWord>(ref Unsafe.Subtract(ref end, dup * EvmStack.WordSize)));
+            return TailDispatch(ref stack, gas - cost, ref state, pc + ops, count + ops, NextHandler(ref stack, ref state, pc + ops));
+        }
+    }
+}

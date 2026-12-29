@@ -1754,7 +1754,7 @@ public class PrewarmerBasicBlockTests(int opCodes, bool expectProgram) : Prewarm
         RunPreWarmCaches(PreWarmer, block);
         object? prepared = cache.Get(hash)?.FrameCodeRunnerState;
         Assert.That(prepared, Is.Not.Null);
-        Assert.That(prepared is BasicBlockProgram { Handlers.Length: > 0 }, Is.EqualTo(expectProgram));
+        Assert.That(prepared is BasicBlockProgram { Dispatch.Length: > 0 }, Is.EqualTo(expectProgram));
 
         Run run = Process(block, adapter: null);
         using (Assert.EnterMultipleScope())
