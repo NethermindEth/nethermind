@@ -12,7 +12,7 @@ using NUnit.Framework;
 
 namespace Nethermind.Core.Test.Encoding;
 
-/// <summary>EIPs#12845 at 1d62dd5e, assets/eip-{8141,8250}/transaction-hash-vectors.json and assets/eip-8141/receipt-vectors.json.</summary>
+/// <summary>EIPs#12845 at 30041216, assets/eip-{8141,8250}/transaction-hash-vectors.json and assets/eip-8141/receipt-vectors.json.</summary>
 [TestFixture]
 public class FrameTxSszTests
 {
@@ -22,6 +22,7 @@ public class FrameTxSszTests
     public const string ReceiptRoot = "0x61924f6b2302cbf424a09ce078a822c48fd2dac7aee01acc8f5d36f1b61b3fde3a2ad2b69a0d4bf1";
     internal const string MixedTransaction = "0x06f9016501c007941111111111111111111111111111111111111111f90119f8630380942222222222222222222222222222222222222222c4821f408080b8442020000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000001f8630380942222222222222222222222222222222222222222c4821f408080b8442020000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000030002e30103941111111111111111111111111111111111111111c58301388080808412345678ea0280943333333333333333333333333333333333333333c48275308089056bc75e2d63100000830080ffce880de0b6b3a7640000843b9aca00e1a0010657f37554c781402a22917dee2f75def7ab966d7b770905398eba3c444014";
     internal const string MixedWideSigHash = "0xbc4aaa5f6326325bc5f7c9aa56ecb7b04c58e811861598f98f9f1ec7dd4cb5ca5f768477cf8d2f99";
+    private const string MixedRoot = "0xd8ab43d6d3c94cfeeceb7c0988abaa108aca70f6c5d3ce874eb7ca9f2eb8dd1f38d8e79bf78c75ba";
 
     [TestCaseSource(nameof(TransactionVectors))]
     public void Frame_transaction_matches_vector(string raw, string wideSigHash, string txRoot, string? resolvedClaim)
@@ -68,6 +69,70 @@ public class FrameTxSszTests
             }
         }
     }
+
+    [TestCaseSource(nameof(SignedFieldChanges))]
+    public void Signature_hash_commits_to_each_field(Action<Transaction> change)
+    {
+        Transaction tx = DecodeMixedTransaction();
+        change(tx);
+
+        Assert.That(FrameTxSigHash.Compute(tx), Is.Not.EqualTo(HashPrefix(MixedWideSigHash)));
+    }
+
+    private static IEnumerable<TestCaseData> SignedFieldChanges()
+    {
+        static TestCaseData Change(string name, Action<Transaction> change) => new TestCaseData(change).SetArgDisplayNames(name);
+
+        static TestCaseData ChangeFrame(string name, FrameMode? mode = null, FrameFlags? flags = null, Address? target = null,
+            ulong? execution = null, ulong? state = null, ulong? value = null, byte[]? data = null) =>
+            Change(name, tx =>
+            {
+                TxFrame[] frames = tx.Frames ?? throw new AssertionException("Missing frames");
+                TxFrame frame = frames[^1];
+                frames[^1] = new TxFrame(mode ?? frame.Mode, flags ?? frame.Flags, target ?? frame.Target,
+                    execution ?? frame.ExecutionGasLimit, state ?? frame.StateGasLimit, value ?? frame.Value, data ?? frame.Data);
+            });
+
+        yield return Change("chain id", tx => tx.ChainId++);
+        yield return Change("nonce", tx => tx.Nonce++);
+        yield return Change("sender", tx => tx.SenderAddress = Address.Zero);
+        yield return ChangeFrame("mode", mode: FrameMode.Default);
+        yield return ChangeFrame("flags", flags: FrameFlags.AtomicBatch);
+        yield return ChangeFrame("target", target: Address.Zero);
+        yield return ChangeFrame("execution limit", execution: 30_001);
+        yield return ChangeFrame("state limit", state: 1);
+        yield return ChangeFrame("value", value: 1);
+        yield return ChangeFrame("data", data: [0x00, 0x80, 0xfe]);
+        yield return Change("max fee", tx => tx.MaxFee++);
+        yield return Change("priority fee", tx => tx.GasPrice++);
+        yield return Change("blob hash", tx =>
+        {
+            byte[] hash = tx.BlobVersionedHashes?[0] ?? throw new AssertionException("Missing blob hash");
+            hash[^1] ^= 1;
+        });
+    }
+
+    [Test]
+    public void Same_length_proof_change_preserves_signature_hash_and_changes_payload_hash()
+    {
+        Transaction tx = DecodeMixedTransaction();
+        TxFrame[] frames = tx.Frames ?? throw new AssertionException("Missing frames");
+        TxFrame proof = frames[0];
+        byte[] data = proof.Data.ToArray();
+        data[proof.ClaimLength] ^= 1;
+        frames[0] = new TxFrame(proof.Mode, proof.Flags, proof.Target, proof.ExecutionGasLimit, proof.StateGasLimit, proof.Value, data);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(FrameTxSigHash.Compute(tx), Is.EqualTo(HashPrefix(MixedWideSigHash)));
+            Assert.That(FrameTxHash.ComputeFullHash(tx), Is.Not.EqualTo(HashPrefix(MixedRoot)));
+        }
+    }
+
+    private static Hash256 HashPrefix(string hex) => new(Bytes.FromHexString(hex).AsSpan(0, Hash256.Size));
+
+    private static Transaction DecodeMixedTransaction() =>
+        TxDecoder.Instance.DecodeCompleteNotNull(Bytes.FromHexString(MixedTransaction), RlpBehaviors.SkipTypedWrapping);
 
     [Test]
     public void Receipt_root_matches_vector()
@@ -117,7 +182,7 @@ public class FrameTxSszTests
         yield return Vector("8141/mixed",
             MixedTransaction,
             MixedWideSigHash,
-            "0xd8ab43d6d3c94cfeeceb7c0988abaa108aca70f6c5d3ce874eb7ca9f2eb8dd1f38d8e79bf78c75ba");
+            MixedRoot);
         yield return Vector("8141/replace-sighash-proof",
             "0x06f9016501c007941111111111111111111111111111111111111111f90119f8630380942222222222222222222222222222222222222222c4821f408080b8442020000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000002f8630380942222222222222222222222222222222222222222c4821f408080b8442020000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000030002e30103941111111111111111111111111111111111111111c58301388080808412345678ea0280943333333333333333333333333333333333333333c48275308089056bc75e2d63100000830080ffce880de0b6b3a7640000843b9aca00e1a0010657f37554c781402a22917dee2f75def7ab966d7b770905398eba3c444014",
             MixedWideSigHash,
@@ -153,6 +218,10 @@ public class FrameTxSszTests
             "0x09ad196821888d010760dc107dfe83468edf8afd899176a7dda7ba8522bf46369301bab0c5f1447e",
             "0xd734994d77041707d5dc28c2552e40c5b4b23ddd50989aa0b29a5b06000a0d972e061aaf4f8f8382",
             "0x20290102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f200000000000000000000000000000000000000000000000000000000000000000000000000000000000");
+        yield return Vector("8141/two-blob-hashes",
+            "0x06f8bc01c007941111111111111111111111111111111111111111f84fe30103941111111111111111111111111111111111111111c58301388080808412345678ea0280943333333333333333333333333333333333333333c48275308089056bc75e2d63100000830080ffce880de0b6b3a7640000843b9aca00f842a001cf478a431837728dcec3461f4f53b8749cdc4e03496dcaed459dea82b82eb8a0010657f37554c781402a22917dee2f75def7ab966d7b770905398eba3c444014",
+            "0x2edadb322db9c4fc54191e009b9c2fa807512fb7d881eae5a6a15494601264cc9954172db4f850c6",
+            "0xfa332191eda1197df930e6270bb1cc8a6d66335df507e7c4fc0b43dd95fc581fdd21c6a3da99e284");
 
         yield return Vector("8250/legacy-domain-no-proofs",
             NoProofsTransaction,
