@@ -42,6 +42,7 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
         SwapSwap, SwapSwapPop, SwapSwapPop2, SwapSwapPop3, SwapSwapPop4,
         PushShl, PushShr,
         Push2Jump, Push2JumpIf, Push2, CheckedMultiply, CheckedArrayLoad,
+        CopyLoop,
         Count
     }
 
@@ -218,6 +219,7 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
         {
             >= DUP1 and <= DUP16 when code is [_, >= DUP2 and <= DUP16, DUP2, MLOAD, DUP2, LT, PUSH2, _, _, JUMPI, ..]
                 && IsArrayTarget(instructions, code[7..], destinations) => Operation.CheckedArrayLoad,
+            DUP4 when IsCopyLoop(code, pc, destinations) => Operation.CopyLoop,
             >= DUP1 and <= DUP16 => Duplicate(code, destinations),
             POP or >= SWAP1 and <= SWAP16 => Shuffle(code),
             PUSH0 when bodies[PUSH0].IsDefined => PushConstant(code, bodies, destinations),
@@ -239,6 +241,22 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
             PUSH8 when code.Length >= 10 && code[9] == AND && !bytes.Slice(1, 8).ContainsAnyExcept((byte)0xff) => Operation.Literal64,
             _ => Operation.Ordinary
         };
+    }
+
+    private static bool IsCopyLoop(ReadOnlySpan<Instruction> code, int pc, long[] destinations)
+    {
+        if (code is not [DUP4, DUP2, LT, ISZERO, PUSH2, _, _, JUMPI, ..]) return false;
+
+        int back = code[8..] switch
+        {
+            [DUP2, DUP2, ADD, MLOAD, DUP4, DUP3, ADD, MSTORE,
+                PUSH1, (Instruction)EvmStack.WordSize, ADD, PUSH2, _, _, JUMP, ..] => 20,
+            [DUP1, DUP3, ADD, MLOAD, DUP2, DUP5, ADD, MSTORE,
+                PUSH1, (Instruction)EvmStack.WordSize, DUP2, ADD, SWAP1, POP, PUSH2, _, _, JUMP, ..] => 23,
+            _ => 0
+        };
+        return back != 0 && BinaryPrimitives.ReadUInt16BigEndian(MemoryMarshal.AsBytes(code[back..])) + 1 == pc
+            && JumpDestinationAnalyzer.IsJumpDestination(destinations, pc - 1) && IsTarget(code[5..], destinations);
     }
 
     private static bool IsArrayTarget(ReadOnlySpan<Instruction> source, ReadOnlySpan<Instruction> operand, long[] destinations)
