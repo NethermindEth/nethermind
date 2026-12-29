@@ -42,6 +42,9 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
     private static readonly byte[] _slots = new byte[(int)Operation.Count];
     private static readonly byte[] _initial = new byte[256];
 
+    // OpcodeBodySet instances are immutable and interned. A concurrent fork change only repeats validation.
+    private static volatile OpcodeBodySet? _validatedBodies;
+
     public int BodySetId { get; } = bodySetId;
     public byte[] Dispatch { get; } = dispatch;
 
@@ -64,17 +67,24 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
 
     internal static byte Slot(Operation operation) => _slots[(int)operation];
 
-    public static BasicBlockProgram Build(CodeInfo info, OpcodeBodySet bodies, int start)
+    private static bool ValidateSlots(OpcodeBodySet bodies)
     {
-        if (bodies.UsesCallDestinations || info.CodeLength > MaxCodeLength || (uint)start >= (uint)info.CodeLength)
-            return new(bodies.Id, []);
-
+        if (ReferenceEquals(_validatedBodies, bodies)) return true;
         for (int i = (int)Operation.Bad; i < _slots.Length; i++)
         {
             byte slot = _slots[i];
             if (slot == 0 || bodies[(Instruction)slot] is not { IsDefined: false, Flow: OpcodeFlow.Terminates })
-                return new(bodies.Id, []);
+                return false;
         }
+
+        _validatedBodies = bodies;
+        return true;
+    }
+
+    public static BasicBlockProgram Build(CodeInfo info, OpcodeBodySet bodies, int start)
+    {
+        if (bodies.UsesCallDestinations || info.CodeLength > MaxCodeLength || (uint)start >= (uint)info.CodeLength || !ValidateSlots(bodies))
+            return new(bodies.Id, []);
 
         ReadOnlySpan<byte> code = info.CodeSpan;
         byte[] dispatch = CodeInfo.CreateExecutionBuffer(code.Length);
