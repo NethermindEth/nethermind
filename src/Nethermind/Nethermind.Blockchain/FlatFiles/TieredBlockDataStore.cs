@@ -382,14 +382,18 @@ public sealed class TieredBlockDataStore(
 
     private async Task Move(CancellationToken cancellationToken)
     {
+        bool reclaimBlobFiles = true;
         try
         {
             while (await _wakeUps.Reader.ReadAsync(cancellationToken))
             {
                 try
                 {
-                    MoveToPivot(cancellationToken);
+                    // The first pass reclaims whatever it moved, as one before a restart may have moved the blocks.
+                    reclaimBlobFiles |= MoveToPivot(cancellationToken) >= ReclaimInterval;
                     DropForks();
+                    if (reclaimBlobFiles) ReclaimBlobFiles(cancellationToken);
+                    reclaimBlobFiles = false;
                 }
                 catch (Exception e) when (e is not OperationCanceledException)
                 {
@@ -400,6 +404,17 @@ public sealed class TieredBlockDataStore(
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
         }
+    }
+
+    /// <summary>Gives back the disk space of the blob files that hold what was moved.</summary>
+    /// <remarks>
+    /// The database keeps every blob file newer than the oldest one still referred to. After a fast sync that one has the
+    /// highest blocks, which move last, so reclaiming ranges along the way frees none. Little is left to rewrite by now.
+    /// </remarks>
+    private void ReclaimBlobFiles(CancellationToken cancellationToken)
+    {
+        using CancellationTokenRegistration interruption = cancellationToken.Register(db.InterruptCompactions);
+        db.CompactReclaimingBlobFiles();
     }
 
     /// <summary>Forgets the non-canonical blocks at or below the sync pivot in the flat file store, and flushes it.</summary>
@@ -415,15 +430,16 @@ public sealed class TieredBlockDataStore(
     /// Values below the cutoff are about to be pruned, so they are not moved. A database that cannot be iterated, as that of
     /// receipts when they are neither stored nor downloaded, has nothing to move.
     /// </remarks>
-    public void MoveToPivot(CancellationToken cancellationToken)
+    /// <returns>The number of block numbers whose values moved.</returns>
+    public ulong MoveToPivot(CancellationToken cancellationToken)
     {
-        if (db is not ISortedKeyValueStore) return;
+        if (db is not ISortedKeyValueStore) return 0;
 
         ulong end = syncPivotStore.SyncPivot.BlockNumber + 1;
         ulong next = historyCutoff.CutoffBlockNumber ?? 0;
         // The contiguous range whose space is not reclaimed yet. A gap ends it, as the values in there stay.
         (ulong From, ulong To) unreclaimed = (next, next);
-        long moved = 0;
+        ulong moved = 0;
         long lastLogged = Stopwatch.GetTimestamp();
         using ArrayPoolList<ulong> heights = new(MaxChunkEntries);
         while (next < end)
@@ -450,7 +466,7 @@ public sealed class TieredBlockDataStore(
                 unreclaimed = (to, to);
             }
 
-            moved += heights.Count;
+            moved += (ulong)heights.Count;
             if (_logger.IsInfo && Stopwatch.GetElapsedTime(lastLogged) >= ProgressInterval)
             {
                 lastLogged = Stopwatch.GetTimestamp();
@@ -459,6 +475,7 @@ public sealed class TieredBlockDataStore(
         }
 
         if (moved > 0 && _logger.IsInfo) _logger.Info($"Moved {name} of {moved} blocks up to {end - 1} to flat files.");
+        return moved;
     }
 
     /// <param name="heights">Receives the heights whose canonical value is in the flat file store.</param>

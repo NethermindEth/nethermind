@@ -390,6 +390,7 @@ public class TieredBlockDataStoreTests
         Assert.That(() => _database.Count, Is.EqualTo(1).After(10_000, 10));
 
         await _store.DisposeAsync();
+        Assert.That(_database.CountsWhenBlobFilesReclaimed, Is.EqualTo(new[] { 2 }), "once, after the first pass moved everything");
         MovePivot(Pivot + 2);
         await Task.Delay(50);
         Assert.That(_database.Count, Is.EqualTo(1));
@@ -435,6 +436,14 @@ public class TieredBlockDataStoreTests
 
     private sealed class RecordingDb : TestMemDb, IRangeRemovableKeyValueStore, IDbMeta
     {
+        public List<int> CountsWhenBlobFilesReclaimed { get; } = [];
+
+        bool IDbMeta.CompactReclaimingBlobFiles()
+        {
+            CountsWhenBlobFilesReclaimed.Add(Count);
+            return true;
+        }
+
         public List<(ulong From, ulong To)> Reclaimed { get; } = [];
         public bool FailWalSync { get; set; }
 
