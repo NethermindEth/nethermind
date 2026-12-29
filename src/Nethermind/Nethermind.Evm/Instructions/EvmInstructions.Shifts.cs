@@ -244,14 +244,11 @@ public static partial class EvmInstructions
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Vector256<ulong> ShiftVector(Vector256<ulong> value, Vector256<ulong> shift, Instruction op)
     {
-        // Saturate to four whole limbs if any bit above the low byte is set.
-        Vector256<ulong> highBits = ~Vector256.CreateScalar(255UL);
-        uint low = shift.AsUInt32().ToScalar();
-        uint amount = Avx.TestZ(shift, highBits) ? low : 256;
         bool left = op == Instruction.SHL;
         Vector256<ulong> fill = op == Instruction.SAR
             ? Avx2.Permute4x64(Avx2.CompareGreaterThan(Vector256<long>.Zero, value.AsInt64()).AsUInt64(), 0xff)
             : Vector256<ulong>.Zero;
+        if (!Avx.TestZ(shift, ~Vector256.CreateScalar(255UL))) return fill;
 
         Vector256<ulong> main;
         Vector256<ulong> adjacent;
@@ -259,16 +256,17 @@ public static partial class EvmInstructions
         {
             // The low three index bits select a limb from value (0..3) or fill (4..7).
             // Subtracting for SHL wraps negative indices into the fill half.
-            long words = amount >> 6;
-            Vector256<ulong> indices = Vector256<ulong>.Indices + Vector256.Create((ulong)(left ? -words : words));
+            Vector256<ulong> words = Avx2.BroadcastScalarToVector256(shift.GetLower()) >> 6;
+            Vector256<ulong> indices = left ? Vector256<ulong>.Indices - words : Vector256<ulong>.Indices + words;
             main = Avx512F.VL.PermuteVar4x64x2(value, indices, fill);
             adjacent = left ? Avx512F.VL.AlignRight64(main, fill, 3) : Avx512F.VL.AlignRight64(fill, main, 1);
         }
         else
         {
             // AVX2 permutes pairs of 32-bit lanes. Replace wrapped lanes with zero or sign bits.
-            int offset = (int)(amount >> 6) * 2;
-            Vector256<int> indices = Vector256<int>.Indices + Vector256.Create(left ? -offset : offset);
+            Vector256<int> offset = Avx2.BroadcastScalarToVector256(shift.GetLower().AsInt32()) >> 6;
+            offset <<= 1;
+            Vector256<int> indices = left ? Vector256<int>.Indices - offset : Vector256<int>.Indices + offset;
             Vector256<int> valid = left
                 ? Avx2.CompareGreaterThan(indices, Vector256.Create(-1))
                 : Avx2.CompareGreaterThan(Vector256.Create(8), indices);
@@ -282,9 +280,10 @@ public static partial class EvmInstructions
         }
 
         // A vector shift by 64 produces zero, so exact limb shifts take no carry from the adjacent limb.
-        uint bits = amount & 63;
-        Vector128<ulong> count = Vector128.CreateScalar(bits).AsUInt64();
-        Vector128<ulong> carry = Vector128.CreateScalar(64 - bits).AsUInt64();
+        // The six-bit complement plus one gives 64 - count independently of the main shift.
+        Vector128<ulong> mask = Vector128.Create(63UL);
+        Vector128<ulong> count = shift.GetLower() & mask;
+        Vector128<ulong> carry = Vector128.AndNot(mask, shift.GetLower()) + Vector128<ulong>.One;
         return left
             ? Avx2.ShiftLeftLogical(main, count) | Avx2.ShiftRightLogical(adjacent, carry)
             : Avx2.ShiftRightLogical(main, count) | Avx2.ShiftLeftLogical(adjacent, carry);
