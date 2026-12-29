@@ -221,7 +221,11 @@ public sealed class TieredBlockDataStore(
                 db.GetMany(keys[(runStart * KeyLength)..(i * KeyLength)], KeyLength, values[runStart..i], decoder);
                 for (int missed = runStart; missed < i && firstMoved == values.Length; missed++)
                 {
-                    if (EqualityComparer<T>.Default.Equals(values[missed], default) && ContainsHistorical(keys.Slice(missed * KeyLength, KeyLength))) firstMoved = missed;
+                    if (!EqualityComparer<T>.Default.Equals(values[missed], default)) continue;
+
+                    // Moved meanwhile, unless the value is empty, which reads as missing in both places.
+                    using MemoryManager<byte>? moved = GetHistorical(keys.Slice(missed * KeyLength, KeyLength));
+                    if (moved is not null) firstMoved = missed;
                 }
             }
 
@@ -233,9 +237,6 @@ public sealed class TieredBlockDataStore(
 
         return firstMoved;
     }
-
-    private bool ContainsHistorical(ReadOnlySpan<byte> key) =>
-        historical.Contains(BinaryPrimitives.ReadUInt64BigEndian(key), new ValueHash256(key[sizeof(ulong)..]));
 
     private MemoryManager<byte>? GetHistorical(ReadOnlySpan<byte> key) =>
         historical.Get(BinaryPrimitives.ReadUInt64BigEndian(key), new ValueHash256(key[sizeof(ulong)..]));
@@ -400,9 +401,14 @@ public sealed class TieredBlockDataStore(
     }
 
     /// <summary>Moves the values of canonical blocks at or below the sync pivot, from the history cutoff up, to the historical store.</summary>
-    /// <remarks>Values below the cutoff are about to be pruned, so they are not moved.</remarks>
+    /// <remarks>
+    /// Values below the cutoff are about to be pruned, so they are not moved. A database that cannot be iterated, as that of
+    /// receipts when they are neither stored nor downloaded, has nothing to move.
+    /// </remarks>
     public void MoveToPivot(CancellationToken cancellationToken)
     {
+        if (db is not ISortedKeyValueStore) return;
+
         ulong end = syncPivotStore.SyncPivot.BlockNumber + 1;
         ulong next = historyCutoff.CutoffBlockNumber ?? 0;
         // The contiguous range whose space is not reclaimed yet. A gap ends it, as the values in there stay.

@@ -142,6 +142,30 @@ public class TieredBlockDataStoreTests
     }
 
     [Test]
+    public void Reads_an_empty_historical_value_as_missing_without_taking_it_for_one_moved_meanwhile()
+    {
+        _store.TryWrite(1, HashAt(1), [], WriteFlags.None);
+        _store.TryWrite(2, HashAt(2), PayloadAt(2), WriteFlags.None);
+
+        int?[] firstBytes = new int?[2];
+        int firstMoved = _store.GetMany((ReadOnlySpan<(ulong, ValueHash256)>)[(1, HashAt(1)), (2, HashAt(2))], firstBytes, new FirstByteDecoder());
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_store.Contains(1, HashAt(1)), Is.True);
+            Assert.That(firstMoved, Is.EqualTo(firstBytes.Length));
+            Assert.That(firstBytes, Is.EqualTo(new int?[] { null, PayloadAt(2)[0] }));
+        }
+    }
+
+    [Test]
+    public void Has_nothing_to_move_over_a_database_it_cannot_iterate()
+    {
+        TieredBlockDataStore store = TestTieredBlockDataStore.Over(new ReadOnlyDb(new MemDb(), false), _files, _syncPivotStore);
+        Assert.That(() => store.MoveToPivot(CancellationToken.None), Throws.Nothing);
+    }
+
+    [Test]
     public void Moves_canonical_entries_up_to_the_pivot_and_drops_their_orphans()
     {
         const ulong withoutCanonicalBlock = 5;
