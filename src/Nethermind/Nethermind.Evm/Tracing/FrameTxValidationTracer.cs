@@ -164,7 +164,7 @@ public sealed class FrameTxValidationTracer(
 
     public ulong MaxVerifyGas => maxVerifyGas;
 
-    /// <summary>Accounts the prefix relied on whose code could change: EIP-7702 delegates of paymasters, EIP-8298
+    /// <summary>Accounts whose code the pool must track for revalidation: EIP-7702 delegates of paymasters, EIP-8298
     /// targets reachable through DELEGATECALL or CALLCODE, Keystore callees and accounts EIP-8151 ecRecover returned.</summary>
     public IReadOnlyList<FrameTxCodeDependency> CodeDependencies => _codeDependencies ?? (IReadOnlyList<FrameTxCodeDependency>)[];
 
@@ -686,7 +686,8 @@ public sealed class FrameTxValidationTracer(
         }
         else
         {
-            AddCodeDependency(callee, state.GetCodeHash(callee));
+            ValueHash256 codeHash = state.GetCodeHash(callee);
+            AddCodeDependency(callee, codeHash, countsTowardAccountLimit: GetCodeMutability(callee, codeHash) != CodeMutability.None);
         }
     }
 
@@ -801,13 +802,16 @@ public sealed class FrameTxValidationTracer(
     }
 
     /// <summary>Records <paramref name="target"/> once, or violates the prefix when <c>maxCodeDependencies</c> other
-    /// accounts are recorded already.</summary>
-    private void AddCodeDependency(Address target, in ValueHash256 codeHash)
+    /// accounts are recorded already. A single capped use makes the account count toward its limit.</summary>
+    private void AddCodeDependency(Address target, in ValueHash256 codeHash, bool countsTowardAccountLimit = true)
     {
         List<FrameTxCodeDependency> dependencies = _codeDependencies ??= [];
-        foreach (FrameTxCodeDependency dependency in dependencies)
+        for (int i = 0; i < dependencies.Count; i++)
         {
-            if (dependency.Account == target) return;
+            FrameTxCodeDependency dependency = dependencies[i];
+            if (dependency.Account != target) continue;
+            if (countsTowardAccountLimit && !dependency.CountsTowardAccountLimit) dependencies[i] = dependency with { CountsTowardAccountLimit = true };
+            return;
         }
 
         if (dependencies.Count >= maxCodeDependencies)
@@ -816,7 +820,7 @@ public sealed class FrameTxValidationTracer(
             return;
         }
 
-        dependencies.Add(new FrameTxCodeDependency(target, codeHash));
+        dependencies.Add(new FrameTxCodeDependency(target, codeHash, countsTowardAccountLimit));
     }
 
     internal enum CodeMutability : byte

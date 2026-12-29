@@ -1119,10 +1119,63 @@ public class FrameTxValidationPrefixSimulationTests
             Assert.That(tracer.SenderDelegate, Is.Null);
             Assert.That(tracer.CodeDependencies, Is.EquivalentTo(new[]
             {
-                new FrameTxCodeDependency(Eip8141KeystoreContracts.AuthenticatorAddress, ValueKeccak.Compute(Eip8141KeystoreContracts.Secp256k1AuthenticatorCode)),
-                new FrameTxCodeDependency(Eip8141KeystoreContracts.ClaimReaderAddress, ValueKeccak.Compute(Eip8141KeystoreContracts.ClaimReaderCode)),
+                new FrameTxCodeDependency(Eip8141KeystoreContracts.AuthenticatorAddress, ValueKeccak.Compute(Eip8141KeystoreContracts.Secp256k1AuthenticatorCode), CountsTowardAccountLimit: false),
+                new FrameTxCodeDependency(Eip8141KeystoreContracts.ClaimReaderAddress, ValueKeccak.Compute(Eip8141KeystoreContracts.ClaimReaderCode), CountsTowardAccountLimit: false),
             }));
         }
+    }
+
+    [Test]
+    public void Simulate_KeystoreCallees_CountTowardTheTransactionLimit()
+    {
+        UseKeystoreSpec();
+        SetUpKeyedAccount(Sender);
+
+        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(KeyedSenderTx(), maxCodeDependencies: 1);
+
+        Assert.That(tracer.ViolationReason, Is.EqualTo("validation prefix relies on the code of more than 1 accounts"));
+    }
+
+    [Test]
+    public void ReportAction_KeystoreCalleeWithDelegateCall_CountsTowardTheAccountLimit()
+    {
+        UseKeystoreSpec();
+        SetUpKeyedAccount(Sender);
+        byte[] code = [(byte)Instruction.STOP, (byte)Instruction.DELEGATECALL];
+        DeployContract(Authenticator, code);
+        FrameTxValidationTracer tracer = new(Sender, Eip8141Constants.ExpiryVerifierAddress, _stateProvider, Spec);
+
+        ReportKeystoreCallee(tracer, Authenticator);
+
+        Assert.That(tracer.CodeDependencies, Is.EqualTo(new[] { new FrameTxCodeDependency(Authenticator, ValueKeccak.Compute(code)) }));
+    }
+
+    [Test]
+    public void ReportAction_KeystoreCalleeThatIsAlsoAPaymasterDelegate_CountsOnceTowardTheAccountLimit([Values] bool paymasterFirst)
+    {
+        UseKeystoreSpec();
+        SetUpKeyedAccount(Sender);
+        Address callee = Eip8141KeystoreContracts.AuthenticatorAddress;
+        DeployContract(Sponsor, [.. Eip7702Constants.DelegationHeader, .. callee.Bytes]);
+        FrameTxValidationTracer tracer = new(Sender, Eip8141Constants.ExpiryVerifierAddress, _stateProvider, Spec, maxCodeDependencies: 1);
+        TxFrame pay = FrameTxTestFrames.Pay(Sponsor, gasLimit: 40_000);
+
+        if (paymasterFirst) ((IFrameTxPrefixTracer)tracer).StartPrefixFrame(pay, isDeployFrame: false, Sponsor);
+        ReportKeystoreCallee(tracer, callee);
+        if (!paymasterFirst) ((IFrameTxPrefixTracer)tracer).StartPrefixFrame(pay, isDeployFrame: false, Sponsor);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.ViolationReason, Is.Null);
+            Assert.That(tracer.CodeDependencies, Is.EqualTo(new[] { new FrameTxCodeDependency(callee, _stateProvider.GetCodeHash(callee)) }));
+        }
+    }
+
+    private static void ReportKeystoreCallee(FrameTxValidationTracer tracer, Address callee)
+    {
+        ((IFrameTxPrefixTracer)tracer).StartPrefixFrame(FrameTxTestFrames.OnlyVerify(), isDeployFrame: false, Sender);
+        tracer.ReportAction(100_000, UInt256.Zero, Sender, Eip8141Constants.KeystoreAddress, default, ExecutionType.STATICCALL);
+        tracer.ReportAction(50_000, UInt256.Zero, Eip8141Constants.KeystoreAddress, callee, default, ExecutionType.STATICCALL);
     }
 
     [Test]

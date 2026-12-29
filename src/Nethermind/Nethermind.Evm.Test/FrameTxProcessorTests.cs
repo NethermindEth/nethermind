@@ -1294,7 +1294,7 @@ public partial class FrameTxProcessorTests
             Assert.That(tracer.FrameReceipts![1].Status, Is.EqualTo(TxFrameReceipt.StatusSuccess));
             Assert.That(tracer.FrameReceipts[1].ExecutionGasUsed, Is.EqualTo(frameGas));
             Assert.That(StorageAt(new StorageCell(SignatureChecker, 1)), Is.EqualTo(UInt256.One), "call succeeded");
-            Assert.That(StorageAt(new StorageCell(SignatureChecker, 0)), Is.EqualTo(ecdsaDisabled ? new UInt256(Eip8141DefaultCode.Erc1271Output(false), isBigEndian: true) : UInt256.Zero));
+            Assert.That(StorageAt(new StorageCell(SignatureChecker, 0)), Is.EqualTo(ecdsaDisabled ? Word(Padded(0xffffffffu)) : UInt256.Zero));
             Assert.That(state.GetGeneratingBlockAccessList()!.GetAccountChanges(Eip8141Constants.KeystoreAddress), ecdsaDisabled ? Is.Not.Null : Is.Null);
         }
     }
@@ -1349,7 +1349,7 @@ public partial class FrameTxProcessorTests
             {
                 Assert.That(tracker.IsTransientCreate(_stateProvider, created, out _), Is.True);
                 Assert.That(context.SenderApproved, Is.True);
-                Assert.That(result.Output.ToArray(), Is.EqualTo(Eip8141DefaultCode.Erc1271Output(false)));
+                Assert.That(result.Output.ToArray(), Is.EqualTo(Padded(0xffffffffu)));
                 Assert.That(gas, Is.EqualTo(Eip8038Constants.ColdAccountAccess + KeystoreCallCharge(WalletAuth.Length, false)
                     + (fromTcreate ? Eip8038Constants.AccountWrite : 0)));
                 Assert.That(stateGas, Is.Zero);

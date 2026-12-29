@@ -78,7 +78,7 @@ public partial class FrameTxProcessorTests
     private static byte[] IsValidSignatureData(byte[] hash, byte[] auth, int offset = 64)
     {
         byte[] data = new byte[4 + 32 + 32 + 32 + (auth.Length + 31) / 32 * 32];
-        BinaryPrimitives.WriteUInt32BigEndian(data, Eip8141Constants.Erc1271Selector);
+        BinaryPrimitives.WriteUInt32BigEndian(data, 0x1626ba7e);
         hash.CopyTo(data, 4);
         data[4 + 32 + 31] = (byte)offset;
         data[4 + 64 + 31] = (byte)auth.Length;
@@ -377,7 +377,7 @@ public partial class FrameTxProcessorTests
         using (Assert.EnterMultipleScope())
         {
             AssertStorage(SignatureChecker, 1, paid ? UInt256.One : UInt256.Zero, "call succeeded");
-            AssertStorage(SignatureChecker, 0, paid ? Word(Eip8141DefaultCode.Erc1271Output(false)) : UInt256.Zero, "answer");
+            AssertStorage(SignatureChecker, 0, paid ? Word(Padded(0xffffffffu)) : UInt256.Zero, "answer");
             Assert.That(KeystoreAccessed(state), Is.EqualTo(paid));
         }
     }
@@ -429,7 +429,7 @@ public partial class FrameTxProcessorTests
         using (Assert.EnterMultipleScope())
         {
             AssertStorage(SignatureChecker, 1, UInt256.One, "call succeeded");
-            AssertStorage(SignatureChecker, 0, Word(Eip8141DefaultCode.Erc1271Output(!keystoreReverts)), "answer");
+            AssertStorage(SignatureChecker, 0, Word(Padded(keystoreReverts ? 0xffffffffu : 0x1626ba7eu)), "answer");
             AssertStorage(SignatureChecker, 3, probeOverhead + (keystoreReverts ? Eip8038Constants.ColdAccountAccess : Eip8038Constants.WarmAccess), "access of the address touched in the Keystore call");
             AssertStorage(SignatureChecker, 4, probeOverhead + Eip8038Constants.WarmAccess, "access of KEYSTORE, charged before the call");
         }
@@ -474,7 +474,7 @@ public partial class FrameTxProcessorTests
         Assert.That(Process(processor, KeyedFrameTx(0, WalletAuth, CheckerFrame()), tracer: null).TransactionExecuted, Is.True);
 
         bool valid = erc1271Case is Erc1271Case.Valid or Erc1271Case.ValidStatic;
-        AssertCallResult(succeeded: true, Word(Eip8141DefaultCode.Erc1271Output(valid)), outputSize: 32, erc1271Case.ToString());
+        AssertCallResult(succeeded: true, Word(Padded(valid ? 0x1626ba7eu : 0xffffffffu)), outputSize: 32, erc1271Case.ToString());
         Assert.That(KeystoreAccessed(state), Is.True);
         if (malformed) AssertMalformedCallsReadNoKeystore(data);
     }
@@ -495,7 +495,7 @@ public partial class FrameTxProcessorTests
         {
             Assert.That(recorder.Actions, Has.None.Matches<(Address From, Address To, ExecutionType Type, ulong Gas)>(static action => action.To == Eip8141Constants.KeystoreAddress), "no call to the Keystore");
             (ulong gasLeft, byte[] output) = recorder.Ends[^2];
-            Assert.That(output, Is.EqualTo(Eip8141DefaultCode.Erc1271Output(false)));
+            Assert.That(output, Is.EqualTo(Padded(0xffffffffu)));
             Assert.That(gasLeft, Is.EqualTo(recorder.Actions[1].Gas), "no charge");
         }
     }
@@ -514,8 +514,8 @@ public partial class FrameTxProcessorTests
 
         using (Assert.EnterMultipleScope())
         {
-            AssertStorage(SignatureChecker, 0, Word(Eip8141DefaultCode.Erc1271Output(true)), "the account the signature was made for");
-            AssertStorage(Observer, 0, Word(Eip8141DefaultCode.Erc1271Output(false)), "another account holding the same key");
+            AssertStorage(SignatureChecker, 0, Word(Padded(0x1626ba7eu)), "the account the signature was made for");
+            AssertStorage(Observer, 0, Word(Padded(0xffffffffu)), "another account holding the same key");
         }
     }
 
@@ -538,8 +538,8 @@ public partial class FrameTxProcessorTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-            if (throughContract) AssertStorage(SignatureChecker, 0, Word(Eip8141DefaultCode.Erc1271Output(true)));
-            else Assert.That(recorder.Ends[^1].Output, Is.EqualTo(Eip8141DefaultCode.Erc1271Output(true)));
+            if (throughContract) AssertStorage(SignatureChecker, 0, Word(Padded(0x1626ba7eu)));
+            else Assert.That(recorder.Ends[^1].Output, Is.EqualTo(Padded(0x1626ba7eu)));
         }
     }
 
@@ -1245,7 +1245,7 @@ public partial class FrameTxProcessorTests
 
         using (Assert.EnterMultipleScope())
         {
-            if (vouchSignatureForIsValidSignature) AssertCallResult(succeeded: true, Word(Eip8141DefaultCode.Erc1271Output(false)), outputSize: 32);
+            if (vouchSignatureForIsValidSignature) AssertCallResult(succeeded: true, Word(Padded(0xffffffffu)), outputSize: 32);
             else AssertCallResult(succeeded: false, UInt256.Zero, outputSize: 0);
             AssertPermitRecovered(vouched: false);
         }
@@ -1389,7 +1389,7 @@ public partial class FrameTxProcessorTests
             AssertStorage(Relayer, 1, UInt256.One);
             Assert.That(tracer.MaxUsedGas - tracer.GasSpent, Is.EqualTo(Eip8038Constants.AccountWrite));
             Assert.That(_stateProvider.GetBalance(PermitOwner), Is.EqualTo(UInt256.One));
-            if (!vouch) AssertStorage(Relayer, 0, Word(Eip8141DefaultCode.Erc1271Output(true)));
+            if (!vouch) AssertStorage(Relayer, 0, Word(Padded(0x1626ba7eu)));
             AssertPermitRecovered(vouch);
         }
     }
@@ -1671,7 +1671,7 @@ public partial class FrameTxProcessorTests
         {
             Assert.That(result.TransactionExecuted && tracer.StatusCode == StatusCode.Success, Is.True, result.ErrorDescription);
             Assert.That(keystoreCallCharge, Is.EqualTo(3_124UL), "the Keystore call charge that the call must cover");
-            AssertCallResult(callSucceeds, callSucceeds ? Word(Eip8141DefaultCode.Erc1271Output(answersValid)) : UInt256.Zero, callSucceeds ? 32 : 0);
+            AssertCallResult(callSucceeds, callSucceeds ? Word(Padded(answersValid ? 0x1626ba7eu : 0xffffffffu)) : UInt256.Zero, callSucceeds ? 32 : 0);
         }
     }
 }

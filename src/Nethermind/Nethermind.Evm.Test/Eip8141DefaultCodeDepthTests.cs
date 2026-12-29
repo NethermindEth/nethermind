@@ -50,7 +50,8 @@ public class Eip8141DefaultCodeDepthTests : VirtualMachineTestsBase
 
         TransactionSubstate substate = Machine.ExecuteTransaction<OffFlag>(vmState, TestState, NullTxTracer.Instance);
 
-        byte[] expectedAnswer = callSucceeds ? Eip8141DefaultCode.Erc1271Output(isValid) : new byte[32];
+        byte[] expectedAnswer = new byte[32];
+        if (callSucceeds) BinaryPrimitives.WriteUInt32BigEndian(expectedAnswer, isValid ? 0x1626ba7eu : 0xffffffffu);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(substate.IsError, Is.False);
@@ -65,7 +66,7 @@ public class Eip8141DefaultCodeDepthTests : VirtualMachineTestsBase
         Signature signature = new Ecdsa().Sign(SenderKey, Eip8141DefaultCode.ComputeCallMessage(account, hash));
         byte[] auth = Eip8141KeystoreContracts.SignatureAuth([.. signature.Bytes, (byte)(signature.RecoveryId + 27)]);
         byte[] data = new byte[4 + 96 + (auth.Length + 31) / 32 * 32];
-        BinaryPrimitives.WriteUInt32BigEndian(data, Eip8141Constants.Erc1271Selector);
+        BinaryPrimitives.WriteUInt32BigEndian(data, 0x1626ba7e);
         hash.CopyTo(data, 4);
         data[4 + 32 + 31] = 64;
         data[4 + 64 + 31] = (byte)auth.Length;

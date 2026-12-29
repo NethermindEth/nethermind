@@ -493,7 +493,7 @@ public class Eip8360Tests : VirtualMachineTestsBase
         Address defaultCodeAccount = TestItem.AddressF;
         InstallCode(defaultCodeAccount, Eip7851Constants.CreateEcdsaDisabledDelegation(Eip8141Constants.DefaultAccountAddress.Bytes));
         byte[] input = new byte[4 + 4 * 32];
-        BinaryPrimitives.WriteUInt32BigEndian(input, Eip8141Constants.Erc1271Selector);
+        BinaryPrimitives.WriteUInt32BigEndian(input, 0x1626ba7e);
         input[4 + 32 + 31] = 64;
         input[4 + 64 + 31] = 32;
         byte[] call = Prepare.EvmCode.StoreDataInMemory(0, input)
@@ -519,7 +519,7 @@ public class Eip8360Tests : VirtualMachineTestsBase
         {
             Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Success));
             Assert.That(FactorySlot(0), Is.EqualTo(ToWord(tcreated)));
-            Assert.That(tracer.ReturnValue, Is.EqualTo(Eip8141DefaultCode.Erc1271Output(false)));
+            Assert.That(tracer.ReturnValue, Is.EqualTo(new byte[] { 0xff, 0xff, 0xff, 0xff }.PadRight(32)));
             Assert.That(TestState.GetBalance(defaultCodeAccount), Is.EqualTo((UInt256)5), "sent value");
         }
     }
