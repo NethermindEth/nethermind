@@ -1,0 +1,267 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
+using Nethermind.Core;
+using Nethermind.Evm.CodeAnalysis;
+using Nethermind.Int256;
+
+namespace Nethermind.Evm;
+
+public unsafe partial class VirtualMachine<TGasPolicy>
+{
+    private static partial class RawCalliHelper
+    {
+        /// <summary>Tests a GT pivot or one or three consecutive EQ arms, leaving the selector on the stack.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType DirectSelect<TArms>(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
+            where TArms : struct, EvmInstructions.IOpCount
+        {
+            int arms = TArms.Count == 3 ? 3 : 1;
+            if (!FitsStack(stack.Head, 1, 2) || gas < (ulong)arms * BasicBlockProgram.SelectorGas + GasCostOf.JumpDest)
+                return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
+
+            ref readonly UInt256 selector = ref Unsafe.As<byte, UInt256>(ref stack.PeekBytesByRefUnchecked());
+            ulong low = selector.u0;
+            if (((low >> 32) | selector.u1 | selector.u2 | selector.u3) != 0) goto Miss;
+
+            int used = 1;
+            ref byte immediate = ref Unsafe.Add(ref stack.Code, pc + 2);
+            uint first = Unsafe.ReadUnaligned<uint>(ref immediate);
+            if (TArms.Count == 0)
+            {
+                // PUSH4 is on top, so GT branches only when the selector is strictly below the pivot.
+                if (BinaryPrimitives.ReverseEndianness(first) <= low) goto Miss;
+            }
+            else
+            {
+                uint key = BinaryPrimitives.ReverseEndianness((uint)low);
+                if (key != first)
+                {
+                    if (arms == 1) goto Miss;
+                    if (key == Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref immediate, BasicBlockProgram.SelectorBytes))) used = 2;
+                    else if (key == Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref immediate, 2 * BasicBlockProgram.SelectorBytes))) used = 3;
+                    else goto Miss;
+                }
+            }
+
+            pc = (nint)EvmStack.ReadPush2(ref Unsafe.Add(ref stack.Code, pc + (used - 1) * BasicBlockProgram.SelectorBytes + 8)) + 1;
+            gas -= (ulong)used * BasicBlockProgram.SelectorGas + GasCostOf.JumpDest;
+            count += used * BasicBlockProgram.SelectorOps + 1;
+            if (count >= state.CancellationPollAt)
+                return ExitOpcode(ref state, true, gas, pc, count, EvmExceptionType.None);
+            return TailDispatch(ref stack, gas, ref state, pc, count, NextHandler(ref stack, ref state, pc));
+
+        Miss:
+            pc += arms * BasicBlockProgram.SelectorBytes;
+            gas -= (ulong)arms * BasicBlockProgram.SelectorGas;
+            count += arms * BasicBlockProgram.SelectorOps;
+            return TailDispatch(ref stack, gas, ref state, pc, count, NextHandler(ref stack, ref state, pc));
+        }
+
+        /// <summary>Pushes the first four bytes of CALLDATALOAD(0), right-padded with zeros for short input.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType DirectExtract(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
+        {
+            bool push0 = Unsafe.Add(ref stack.Code, pc) == (byte)Instruction.PUSH0;
+            ulong cost = 3 * GasCostOf.VeryLow + (push0 ? GasCostOf.Base : GasCostOf.VeryLow);
+            if (!FitsStack(stack.Head, 0, 2) || gas < cost)
+                return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
+
+            ref byte input = ref Unsafe.AsRef(in stack.InputData);
+            nint length = stack.InputDataLength;
+            uint selector;
+            if (length >= sizeof(uint))
+                selector = BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<uint>(ref input));
+            else if (length >= 2)
+            {
+                selector = (uint)EvmStack.ReadPush2(ref input) << 16;
+                if (length == 3) selector |= (uint)Unsafe.Add(ref input, 2) << 8;
+            }
+            else
+                selector = length == 0 ? 0u : (uint)input << 24;
+
+            _ = stack.PushUInt32<OffFlag, OffFlag>(selector);
+            pc += push0 ? 5 : 6;
+            return TailDispatch(ref stack, gas - cost, ref state, pc, count + 4, NextHandler(ref stack, ref state, pc));
+        }
+
+        /// <summary>Replaces a dynamic return address with the top word and jumps past the landed marker.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType DirectReturn<TShape>(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
+            where TShape : struct, EvmInstructions.IOpCount
+        {
+            // The PUSH/DUP2 prefixes need two temporary slots even though they return just the original top value.
+            int depth = TShape.Count switch { 5 or 6 => 1, 7 => 3, _ => TShape.Count };
+            int peak = TShape.Count is 5 or 6 ? 2 : 0;
+            int shuffleOps = TShape.Count switch { 1 => 1, 5 or 6 => 7, 7 => 5, _ => TShape.Count + 1 };
+            ulong cost = GasCostOf.Jump + GasCostOf.JumpDest + (TShape.Count switch
+            {
+                1 => GasCostOf.VeryLow,
+                5 => 4 * GasCostOf.VeryLow + 3 * GasCostOf.Base,
+                6 => 5 * GasCostOf.VeryLow + 2 * GasCostOf.Base,
+                7 => 3 * GasCostOf.VeryLow + 2 * GasCostOf.Base,
+                _ => 2 * GasCostOf.VeryLow + (ulong)(TShape.Count - 1) * GasCostOf.Base
+            });
+            nint head = stack.Head;
+            if (!FitsStack(head, depth + 1, peak) || gas < cost) goto Plain;
+
+            ref byte slot = ref Unsafe.Add(ref stack.StackBase, (head - depth - 1) * EvmStack.WordSize);
+            ref readonly UInt256 target = ref Unsafe.As<byte, UInt256>(ref slot);
+            ulong destination = target.u0;
+            if (((destination >> 32) | target.u1 | target.u2 | target.u3) != 0) goto Plain;
+            long[] bitmap = stack.JumpDestinationBitmap;
+            uint index = (uint)destination >> 6;
+            if (index >= (uint)bitmap.Length || (bitmap[index] & (1L << (int)destination)) == 0) goto Plain;
+
+            Unsafe.WriteUnaligned(ref slot, Unsafe.ReadUnaligned<EvmWord>(ref stack.PeekBytesByRefUnchecked()));
+            stack.Head = head - depth;
+            pc = (nint)destination + 1;
+            gas -= cost;
+            count += shuffleOps + 2;
+            if (count >= state.CancellationPollAt)
+                return ExitOpcode(ref state, true, gas, pc, count, EvmExceptionType.None);
+            return TailDispatch(ref stack, gas, ref state, pc, count, NextHandler(ref stack, ref state, pc));
+
+        Plain:
+            return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
+        }
+
+        /// <summary>Runs a PUSH1 jump or a discarded push followed by a PUSH1 or PUSH2 jump.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType ImmediateJump<TDiscard, TConditional>(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
+            where TDiscard : struct, IFlag
+            where TConditional : struct, IFlag
+        {
+            ulong cost = GasCostOf.VeryLow + (TConditional.IsActive ? GasCostOf.JumpI : GasCostOf.Jump) + GasCostOf.JumpDest;
+            if (TDiscard.IsActive) cost += GasCostOf.VeryLow + GasCostOf.Base;
+            if (!FitsStack(stack.Head, TConditional.IsActive ? 1 : 0, 1) || gas < cost)
+                return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
+
+            if (TDiscard.IsActive)
+            {
+                int width = Unsafe.Add(ref stack.Code, pc) - (int)Instruction.PUSH0;
+                pc += width + 2;
+                count += 2;
+            }
+            bool wide = TDiscard.IsActive && Unsafe.Add(ref stack.Code, pc) == (byte)Instruction.PUSH2;
+            gas -= cost;
+            count += 3;
+            if (TConditional.IsActive)
+            {
+                bool fallThrough = EvmStack.IsSlotZero(ref stack.PeekBytesByRefUnchecked());
+                stack.Head--;
+                if (fallThrough)
+                {
+                    pc += wide ? 4 : 3;
+                    return TailDispatch(ref stack, gas + GasCostOf.JumpDest, ref state, pc, count - 1, NextHandler(ref stack, ref state, pc));
+                }
+            }
+
+            ref byte immediate = ref Unsafe.Add(ref stack.Code, pc + 1);
+            pc = (wide ? (nint)EvmStack.ReadPush2(ref immediate) : immediate) + 1;
+            if (count >= state.CancellationPollAt)
+                return ExitOpcode(ref state, true, gas, pc, count, EvmExceptionType.None);
+            return TailDispatch(ref stack, gas, ref state, pc, count, NextHandler(ref stack, ref state, pc));
+        }
+
+        /// <summary>Runs a prevalidated PUSH2 jump preceded by a return PC and optional arguments, or a PUSH1 ADD.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType DirectCall<TShape>(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
+            where TShape : struct, EvmInstructions.IOpCount
+        {
+            int prefixBytes = TShape.Count switch { 3 => 1, 4 => 2, _ => 0 };
+            bool duplicate = TShape.Count is 2 or 3 or 4;
+            int setupOps = TShape.Count switch { 1 => 1, 2 or 5 => 2, _ => 3 };
+            int setupBytes = duplicate ? 4 + prefixBytes : 3;
+            int dupDepth = duplicate ? DupDepth(ref stack, pc + prefixBytes + 3) : 0;
+            // DUP may read the return PC or the preceding literal instead of an incoming stack word.
+            int inputs = duplicate ? Math.Max(0, dupDepth - (prefixBytes == 0 ? 1 : 2)) : TShape.Count == 5 ? 1 : 0;
+            int peak = TShape.Count == 5 ? 1 : setupOps + 1;
+            ulong cost = (ulong)(setupOps + 1) * GasCostOf.VeryLow + GasCostOf.Jump + GasCostOf.JumpDest
+                - (prefixBytes == 1 ? GasCostOf.VeryLow - GasCostOf.Base : 0);
+            if (!FitsStack(stack.Head, inputs, peak) || gas < cost)
+                return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
+
+            if (TShape.Count == 5)
+            {
+                AddByte(ref stack.PeekBytesByRefUnchecked(), Unsafe.Add(ref stack.Code, pc + 1));
+            }
+            else
+            {
+                if (prefixBytes != 0)
+                    _ = stack.PushUInt64<OffFlag, OffFlag>(prefixBytes == 1 ? 0UL : Unsafe.Add(ref stack.Code, pc + 1));
+                _ = stack.Push2Bytes<OffFlag, OffFlag>(ref Unsafe.Add(ref stack.Code, pc + prefixBytes + 1));
+                if (duplicate) _ = stack.Dup<OffFlag, OffFlag>(dupDepth);
+            }
+
+            pc = (nint)EvmStack.ReadPush2(ref Unsafe.Add(ref stack.Code, pc + setupBytes + 1)) + 1;
+            gas -= cost;
+            count += setupOps + 3;
+            if (count >= state.CancellationPollAt)
+                return ExitOpcode(ref state, true, gas, pc, count, EvmExceptionType.None);
+            return TailDispatch(ref stack, gas, ref state, pc, count, NextHandler(ref stack, ref state, pc));
+        }
+
+        /// <summary>Tests up to two DUP operands and an optional comparison and ISZERO before PUSH2 JUMPI.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType DirectBranch<TDups, TTest, TInvert>(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
+            where TDups : struct, EvmInstructions.IOpCount
+            where TTest : struct
+            where TInvert : struct, IFlag
+        {
+            bool compare = typeof(TTest) != typeof(OffFlag);
+            int operands = compare ? 2 : 1;
+            int setupOps = TDups.Count + (compare ? 1 : 0) + (TInvert.IsActive ? 1 : 0);
+            ulong cost = (ulong)(setupOps + 1) * GasCostOf.VeryLow + GasCostOf.JumpI + GasCostOf.JumpDest;
+            int first = TDups.Count == 0 ? operands : DupDepth(ref stack, pc);
+            // The second DUP reads past the first copy. DUP2 now selects the original top.
+            int second = TDups.Count == 2 ? DupDepth(ref stack, pc + 1) - 1 : 0;
+            int inputs = TDups.Count == 2 ? Math.Max(first, second) : first;
+            int peak = TDups.Count + (compare ? 0 : 1);
+            nint head = stack.Head;
+            if (!FitsStack(head, inputs, peak) || gas < cost)
+                return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
+
+            int leftDepth = TDups.Count switch { 0 => 1, 1 => first, _ => second };
+            ref byte left = ref Unsafe.Add(ref stack.StackBase, (head - leftDepth) * EvmStack.WordSize);
+            bool take;
+            if (compare)
+            {
+                int rightDepth = TDups.Count == 2 ? first : 2 - TDups.Count;
+                ref byte right = ref Unsafe.Add(ref stack.StackBase, (head - rightDepth) * EvmStack.WordSize);
+                take = typeof(TTest) == typeof(EvmInstructions.OpBitwiseEq)
+                    ? Unsafe.ReadUnaligned<EvmWord>(ref left) == Unsafe.ReadUnaligned<EvmWord>(ref right)
+                    : typeof(TTest) == typeof(EvmInstructions.OpLt)
+                        ? EvmInstructions.CompareWords<EvmInstructions.OpLt>(ref Unsafe.As<byte, ulong>(ref left), ref Unsafe.As<byte, ulong>(ref right))
+                        : EvmInstructions.CompareWords<EvmInstructions.OpGt>(ref Unsafe.As<byte, ulong>(ref left), ref Unsafe.As<byte, ulong>(ref right));
+            }
+            else take = !EvmStack.IsSlotZero(ref left);
+
+            if (TDups.Count != operands) stack.Head = head - (operands - TDups.Count);
+            gas -= cost;
+            count += setupOps + 3;
+            if (take != TInvert.IsActive)
+            {
+                pc = (nint)EvmStack.ReadPush2(ref Unsafe.Add(ref stack.Code, pc + setupOps + 1)) + 1;
+                if (count >= state.CancellationPollAt)
+                    return ExitOpcode(ref state, true, gas, pc, count, EvmExceptionType.None);
+            }
+            else
+            {
+                pc += setupOps + 4;
+                gas += GasCostOf.JumpDest;
+                count--;
+            }
+            return TailDispatch(ref stack, gas, ref state, pc, count, NextHandler(ref stack, ref state, pc));
+        }
+    }
+}

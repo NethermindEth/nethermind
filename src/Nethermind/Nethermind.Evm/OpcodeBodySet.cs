@@ -65,9 +65,6 @@ public sealed class OpcodeBody
     /// </remarks>
     public nint Execute { get; }
 
-    /// <summary>The host handler for a prepaid run, or zero when the body cannot participate.</summary>
-    internal nint Prepaid { get; init; }
-
     /// <summary>How the frame continues once the body has run.</summary>
     public OpcodeFlow Flow { get; }
 

@@ -3,240 +3,239 @@
 
 using System;
 using System.Buffers.Binary;
-using System.Numerics;
-using System.Runtime.CompilerServices;
-using Nethermind.Core.Collections;
-using Host = Nethermind.Evm.VirtualMachine<Nethermind.Evm.GasPolicy.EthereumGasPolicy>;
+using System.Runtime.InteropServices;
+using Nethermind.Core;
+using static Nethermind.Evm.Instruction;
 
 namespace Nethermind.Evm.CodeAnalysis;
 
-/// <summary>Fixed runs of one code and fork, indexed by original program counter.</summary>
-internal sealed class BasicBlockProgram
+/// <summary>One dispatch byte per original code byte. Immediates and observable code stay in <see cref="CodeInfo"/>.</summary>
+internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
 {
     public const int MaxCodeLength = 32_768;
-    private const int MaxRuns = 512;
-    private const int MaxHandlers = 4096;
-    private const int MinRunLength = 3;
+    public const int SelectorBytes = 11;
+    public const int SelectorOps = 5;
+    public const ulong SelectorGas = 4 * GasCostOf.VeryLow + GasCostOf.JumpI;
 
-    public readonly struct Entry(FixedRun run, int offset, int handlerCount)
+    internal enum Operation : byte
     {
-        public readonly ulong Cost = run.Cost;
-        public readonly ushort Need = run.Need;
-        public readonly ushort Limit = checked((ushort)(EvmStack.MaxStackSize - 1 - run.Peak - run.Need));
-        public readonly byte Count = checked((byte)run.Count);
-        public readonly byte HandlerCount = checked((byte)handlerCount);
-        public readonly ushort Offset = checked((ushort)offset);
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public bool CanEnter(nint head, ulong gas) => (nuint)(head - Need) <= Limit && gas >= Cost;
+        Ordinary, Bad, Decode,
+        Selector, ThreeSelectors, SelectorPivot, ReadSelector,
+        Jump, JumpIf, DiscardJump, DiscardJumpIf,
+        Return1, Return2, Return3, Return4, ReturnZero, ReturnConstant, ReturnAfterPop,
+        Call, CallDup, CallZeroDup, CallConstantDup, AddJump,
+        JumpIfZero, DupJumpIf, DupJumpIfZero,
+        Lt, NotLt, DupLt, DupNotLt, DupDupLt, DupDupNotLt,
+        Gt, NotGt, DupGt, DupNotGt, DupDupGt, DupDupNotGt,
+        Eq, NotEq, DupEq, DupNotEq,
+        Mask160, And160, DupAnd160, Mask64, And64, DupAnd64, Literal160, Literal64,
+        PushAdd, PushDupAdd, DupAdd, DupDupAdd, PushPush, PushDup,
+        DupDup, SwapDup, DupSwap, DupSwapPop, Reverse,
+        Pop2, Pop3, Pop4, Pop5, Pop6, SwapPop, SwapPop2, SwapPop3, SwapPop4, SwapPop5,
+        SwapSwap, SwapSwapPop, SwapSwapPop2, SwapSwapPop3, SwapSwapPop4,
+        Count
     }
 
-    public int BodySetId { get; }
-    public ushort[] Index { get; }
-    public Entry[] Entries { get; }
-    public nint[] Handlers { get; }
-    internal PrecodeStubResolver.ResolvedSlot? Resolved;
+    private static readonly byte[] _slots = new byte[(int)Operation.Count];
+    private static readonly byte[] _initial = new byte[256];
 
-    private BasicBlockProgram(int bodySetId, ushort[] index, Entry[] entries, nint[] handlers) =>
-        (BodySetId, Index, Entries, Handlers) = (bodySetId, index, entries, handlers);
+    public int BodySetId { get; } = bodySetId;
+    public byte[] Dispatch { get; } = dispatch;
 
-    /// <summary>Follows reachable successors from an offered PC, sharing headers across joins and back edges.</summary>
-    [SkipLocalsInit]
-    public static BasicBlockProgram Build(CodeInfo codeInfo, OpcodeBodySet bodies, int start)
+    // Only the runner's private handler table uses spare slots. Original bad instructions must
+    // stay bad even when the same byte selects a fused handler in the private table.
+    static BasicBlockProgram()
     {
-        if (bodies.UsesCallDestinations || codeInfo.CodeLength > MaxCodeLength || (uint)start >= (uint)codeInfo.CodeLength)
-            return new(bodies.Id, [], [default], []);
+        Span<bool> assigned = stackalloc bool[256];
+        assigned.Clear();
+        foreach (Instruction instruction in Enum.GetValues<Instruction>()) assigned[(byte)instruction] = true;
+        int slot = (int)Operation.Bad;
+        for (int i = 1; i < assigned.Length && slot < _slots.Length; i++)
+            if (!assigned[i]) _slots[slot++] = (byte)i;
 
-        ReadOnlySpan<byte> code = codeInfo.CodeSpan;
-        Span<nint> buffer = stackalloc nint[FixedRun.MaxCount + 1];
-        Span<ulong> visited = stackalloc ulong[(code.Length + 63) / 64];
-        visited.Clear();
-        using BlockStarts pending = new(start);
-        using ArrayPoolListRef<Entry> entries = new(16, startingCount: 1);
-        using ArrayPoolListRef<nint> handlers = new(64);
-        ushort[]? index = null;
-        int lastExit = 0;
+        for (int i = 0; i < _initial.Length; i++)
+            _initial[i] = (Instruction)i is LT or GT or EQ or ISZERO or POP or PUSH0 or PUSH1 or PUSH2 or PUSH8 or PUSH20
+                or >= DUP1 and <= SWAP16 ? Slot(Operation.Decode) : (byte)i;
+        for (int i = (int)Operation.Bad; i < slot; i++) _initial[_slots[i]] = Slot(Operation.Bad);
+    }
 
-        while (entries.Count <= MaxRuns && handlers.Count + MinRunLength < MaxHandlers && pending.TryTake(out int pc))
+    internal static byte Slot(Operation operation) => _slots[(int)operation];
+
+    public static BasicBlockProgram Build(CodeInfo info, OpcodeBodySet bodies, int start)
+    {
+        if (bodies.UsesCallDestinations || info.CodeLength > MaxCodeLength || (uint)start >= (uint)info.CodeLength)
+            return new(bodies.Id, []);
+
+        for (int i = (int)Operation.Bad; i < _slots.Length; i++)
         {
-            if ((uint)pc >= (uint)code.Length) continue;
-            ref ulong word = ref visited[pc >> 6];
-            ulong bit = 1UL << pc;
-            if ((word & bit) != 0) continue;
-            word |= bit;
+            byte slot = _slots[i];
+            if (slot == 0 || bodies[(Instruction)slot] is not { IsDefined: false, Flow: OpcodeFlow.Terminates })
+                return new(bodies.Id, []);
+        }
 
-            bool hasRun = FixedRun.TryBuild(code, pc, bodies, buffer, out int last, out FixedRun run);
-            if (hasRun) pc = run.End;
-            bool push2Jump = pc + 3 < code.Length && code[pc] == (byte)Instruction.PUSH2
-                && (Instruction)code[pc + 3] is Instruction.JUMP or Instruction.JUMPI;
-            int beforeJump = push2Jump ? pc : last;
-            if (push2Jump) pc += 3;
+        ReadOnlySpan<byte> code = info.CodeSpan;
+        byte[] dispatch = CodeInfo.CreateExecutionBuffer(code.Length);
+        for (int i = 0; i < code.Length; i++) dispatch[i] = _initial[code[i]];
+        return new(bodies.Id, dispatch);
+    }
 
-            Instruction op = pc < code.Length ? (Instruction)code[pc] : Instruction.STOP;
-            bool jump = op is Instruction.JUMP or Instruction.JUMPI;
-            bool conditional = op == Instruction.JUMPI;
-            int taken = 0;
-            if (jump)
+    /// <summary>Decodes only the instruction at the current PC. Independent entrances into a sequence retain their own slots.</summary>
+    internal static Operation Decode(ReadOnlySpan<byte> bytes, OpcodeBodySet bodies, long[] destinations)
+    {
+        if (bytes.Length < 2) return Operation.Ordinary;
+        ReadOnlySpan<Instruction> code = MemoryMarshal.Cast<byte, Instruction>(bytes);
+        return code[0] switch
+        {
+            >= DUP1 and <= DUP16 => Duplicate(code, destinations),
+            POP or >= SWAP1 and <= SWAP16 => Shuffle(code),
+            PUSH0 when bodies[PUSH0].IsDefined => PushConstant(code, bodies, destinations),
+            PUSH1 => PushConstant(code, bodies, destinations),
+            PUSH2 when code.Length >= 3 => code[3..] switch
             {
-                if ((Instruction)code[beforeJump] is >= Instruction.PUSH0 and <= Instruction.PUSH32)
+                [POP, ..] => DiscardJump(code[4..], destinations),
+                [PUSH2, _, _, JUMP, ..] when IsTarget(code[4..], destinations) => Operation.Call,
+                [>= DUP1 and <= DUP16, PUSH2, _, _, JUMP, ..] when IsTarget(code[5..], destinations) => Operation.CallDup,
+                _ => Operation.Ordinary
+            },
+            LT or GT or EQ or ISZERO => Conditional(code, 0, destinations),
+            PUSH20 when code.Length >= 22 && code[21] == AND && !bytes.Slice(1, 20).ContainsAnyExcept((byte)0xff) => Operation.Literal160,
+            PUSH8 when code.Length >= 10 && code[9] == AND && !bytes.Slice(1, 8).ContainsAnyExcept((byte)0xff) => Operation.Literal64,
+            _ => Operation.Ordinary
+        };
+    }
+
+    private static bool IsTarget(ReadOnlySpan<Instruction> operand, long[] destinations) =>
+        JumpDestinationAnalyzer.IsJumpDestination(destinations, BinaryPrimitives.ReadUInt16BigEndian(MemoryMarshal.AsBytes(operand)));
+
+    private static bool IsSelector(ReadOnlySpan<Instruction> code, long[] destinations) =>
+        code is [DUP1, PUSH4, _, _, _, _, EQ, PUSH2, _, _, JUMPI, ..] && IsTarget(code[8..], destinations);
+
+    private static Operation Duplicate(ReadOnlySpan<Instruction> code, long[] destinations)
+    {
+        switch (code[1])
+        {
+            case ADD: return Operation.DupAdd;
+            case >= SWAP1 and <= SWAP16:
+                return code.Length >= 3 && code[2] == POP ? Operation.DupSwapPop : Operation.DupSwap;
+            case >= DUP1 and <= DUP16:
+                if (code[1] == DUP1 || code.Length < 3) return Operation.DupDup;
+                if (code[2] == ADD) return Operation.DupDupAdd;
+                if (code[2] is LT or GT)
                 {
-                    int target = 0;
-                    for (int i = beforeJump + 1; i < pc && target < code.Length; i++)
-                        target = (target << 8) | code[i];
-                    if (codeInfo.ValidateJump(target))
-                    {
-                        taken = target + 1;
-                        pending.Add(taken);
-                        // The nonpayable memory setup consumes the POP after the landed marker too.
-                        if (conditional && taken < code.Length && code[taken] == (byte)Instruction.POP)
-                            pending.Add(taken + 1);
-                    }
+                    Operation branch = Conditional(code[2..], 2, destinations);
+                    if (branch != Operation.Ordinary) return branch;
                 }
-                else pending.FollowComputedJumps(codeInfo);
-            }
+                return Operation.DupDup;
+            case PUSH4:
+                if (code is not [DUP1, PUSH4, _, _, _, _, EQ or GT, PUSH2, _, _, JUMPI, ..] || !IsTarget(code[8..], destinations))
+                    return Operation.Ordinary;
+                if (code[6] == GT) return Operation.SelectorPivot;
+                return code.Length >= 3 * SelectorBytes && IsSelector(code[SelectorBytes..], destinations)
+                    && IsSelector(code[(2 * SelectorBytes)..], destinations) ? Operation.ThreeSelectors : Operation.Selector;
+            case LT or GT or EQ or ISZERO or PUSH2: return Conditional(code[1..], 1, destinations);
+            default: return Operation.Ordinary;
+        }
+    }
 
-            if (hasRun)
-            {
-                bool link = push2Jump && taken != 0 && run.Count <= FixedRun.MaxCount - 3
-                    && (Instruction)code[last] is not (Instruction.GAS or Instruction.JUMPDEST);
-                bool selector = link && conditional && run.EndsInSelector;
-                bool invertedLt = link && conditional && run.EndsInInvertedLt;
-                int emitted = run.Emitted - (selector ? 3 : invertedLt ? 2 : 0);
-                int slots = emitted + (link ? 2 : 1);
-                if ((link || run.Count >= MinRunLength) && handlers.Count + slots <= MaxHandlers)
+    private static Operation Conditional(ReadOnlySpan<Instruction> code, int dups, long[] destinations)
+    {
+        if (code.Length < 4) return Operation.Ordinary;
+        Instruction test = code[0];
+        int next = test is LT or GT or EQ ? 1 : 0;
+        bool invert = code[next] == ISZERO;
+        if (invert) next++;
+        if (code[next..] is not [PUSH2, _, _, JUMPI, ..] || !IsTarget(code[(next + 1)..], destinations))
+            return Operation.Ordinary;
+
+        // The comparison tags are paired by inversion, with a pair for each DUP count.
+        byte offset = (byte)(2 * dups + (invert ? 1 : 0));
+        return test switch
+        {
+            LT => Operation.Lt + offset,
+            GT => Operation.Gt + offset,
+            EQ => Operation.Eq + offset,
+            ISZERO => dups == 0 ? Operation.JumpIfZero : Operation.DupJumpIfZero,
+            _ => Operation.DupJumpIf
+        };
+    }
+
+    private static Operation PushConstant(ReadOnlySpan<Instruction> code, OpcodeBodySet bodies, long[] destinations)
+    {
+        bool pushZero = code[0] == PUSH0;
+        ReadOnlySpan<Instruction> next = code[(pushZero ? 1 : 2)..];
+        switch (next)
+        {
+            case [CALLDATALOAD, PUSH1, _, SHR, ..] when (pushZero || (byte)code[1] == 0) && (byte)next[2] == 224 && bodies[SHR].IsDefined:
+                return Operation.ReadSelector;
+            case [DUP2, SWAP1, POP, SWAP2, SWAP1, POP, JUMP, ..]:
+                return pushZero ? Operation.ReturnZero : Operation.ReturnConstant;
+            case [PUSH2, _, _, >= DUP1 and <= DUP16, PUSH2, _, _, JUMP, ..] when IsTarget(next[5..], destinations):
+                return pushZero ? Operation.CallZeroDup : Operation.CallConstantDup;
+        }
+
+        if (pushZero || code.Length < 3) return Operation.Ordinary;
+        switch (code[2])
+        {
+            case ADD:
+                return code[3..] is [PUSH2, _, _, JUMP, ..] && IsTarget(code[4..], destinations) ? Operation.AddJump : Operation.PushAdd;
+            case PUSH1:
+                if (MemoryMarshal.AsBytes(code) is [_, 1, _, 1, (byte)PUSH1, 160 or 64, (byte)SHL, (byte)SUB, ..]
+                    && bodies[SHL].IsDefined)
                 {
-                    index ??= new ushort[code.Length + CodeInfo.ExecutionPadding];
-                    index[run.Start] = (ushort)entries.Count;
-                    int startOffset = handlers.Count;
-                    if (link)
-                    {
-                        int extra = 0;
-                        if (selector)
-                        {
-                            bool greater = (Instruction)code[last] == Instruction.GT;
-                            int limit = (FixedRun.MaxCount - run.Count - 3) / FixedRun.SelectorOps;
-                            while (!greater && extra < limit && TryReadSelector(codeInfo, code, pc + 1, out int successor))
-                            {
-                                pending.Add(successor);
-                                pc += FixedRun.SelectorBytes;
-                                extra++;
-                            }
-                            buffer[emitted] = greater ? Host.GreaterSelectorHandler : Host.SelectorHandler(extra != 0);
-                            buffer[emitted + 1] = extra == 0 ? taken : extra + 1;
-                        }
-                        else
-                        {
-                            buffer[emitted] = invertedLt ? Host.InvertedLtHandler : Host.PrepaidJumpHandler(conditional);
-                            buffer[emitted + 1] = taken;
-                        }
-                        run = run.WithJump(conditional, extra);
-                    }
-                    else
-                    {
-                        // Until all PCs have ordinals, each unbound terminal links to the previous one.
-                        // The padded PC fits in 16 bits. Offset zero can never be a standalone terminal.
-                        buffer[emitted] = (lastExit << 16) | run.End;
-                        lastExit = startOffset + emitted;
-                    }
-                    handlers.AddRange(buffer[..slots]);
-                    entries.Add(new Entry(run, startOffset, emitted + 1));
+                    Operation mask = (byte)code[5] == 160 ? Operation.Mask160 : Operation.Mask64;
+                    return code[8..] switch { [AND, ..] => mask + 1, [DUP2, AND, ..] => mask + 2, _ => mask };
                 }
-            }
-
-            if (jump || hasRun)
-            {
-                if (!jump) pending.ContinueAt(pc);
-                else if (conditional) pending.ContinueAt(pc + 1);
-                continue;
-            }
-
-            OpcodeBody body = bodies[op];
-            if (!body.IsDefined || body.Flow is OpcodeFlow.Terminates or OpcodeFlow.Unrecorded) continue;
-            if (body.MayJump || pc + 1 >= code.Length) continue;
-            byte next = code[pc + 1];
-            if (op == Instruction.EXTCODESIZE && (Instruction)next is Instruction.GT or Instruction.EQ)
-                pending.Add(pc + 2); // The stack decides whether the comparison is consumed.
-            if (op is Instruction.DUPN or Instruction.SWAPN or Instruction.EXCHANGE)
-            {
-                if (!(op == Instruction.EXCHANGE ? EvmInstructions.IsValidEip8024PairImmediate(next) : EvmInstructions.IsValidEip8024SingleImmediate(next)))
-                    continue;
-                pc++;
-            }
-            else if (op == Instruction.MUL && next == (byte)Instruction.ADD
-                || op == Instruction.EXTCODESIZE && next == (byte)Instruction.ISZERO)
-                pc++;
-            pending.ContinueAt(pc + 1);
+                return Operation.PushPush;
+            case JUMP or JUMPI:
+                if (!JumpDestinationAnalyzer.IsJumpDestination(destinations, (byte)code[1])) return Operation.Ordinary;
+                return code[2] == JUMP ? Operation.Jump : Operation.JumpIf;
+            case POP: return DiscardJump(code[3..], destinations);
+            case >= DUP2 and <= DUP16:
+                return code.Length > 3 && code[3] == ADD ? Operation.PushDupAdd : Operation.PushDup;
+            default: return Operation.Ordinary;
         }
-
-        if (index is null) return new(bodies.Id, [], [default], []);
-        nint[] stream = handlers.ToArray();
-        while (lastExit != 0)
-        {
-            int link = (int)stream[lastExit];
-            stream[lastExit] = index[link & 0xffff] == 0 ? Host.FinishPlainHandler : Host.FinishRunHandler;
-            lastExit = link >> 16;
-        }
-        return new(bodies.Id, index, entries.ToArray(), stream);
     }
 
-    /// <summary>Visits the fallthrough first, then known branches and finally possible computed destinations.</summary>
-    private ref struct BlockStarts
+    private static Operation DiscardJump(ReadOnlySpan<Instruction> code, long[] destinations) => code switch
     {
-        private ArrayPoolListRef<int> _pending;
-        private int _next;
-        private long[]? _targets;
-        private int _wordIndex;
-        private ulong _destinations;
+        [PUSH1, _, JUMP or JUMPI, ..] when JumpDestinationAnalyzer.IsJumpDestination(destinations, (byte)code[1]) =>
+            code[2] == JUMP ? Operation.DiscardJump : Operation.DiscardJumpIf,
+        [PUSH2, _, _, JUMP or JUMPI, ..] when IsTarget(code[1..], destinations) =>
+            code[3] == JUMP ? Operation.DiscardJump : Operation.DiscardJumpIf,
+        _ => Operation.Ordinary
+    };
 
-        public BlockStarts(int start)
+    private static Operation Shuffle(ReadOnlySpan<Instruction> code)
+    {
+        Instruction first = code[0], second = code[1];
+        if (first == POP)
+            return second == POP ? Operation.Pop2 + ExtraPops(code) : Operation.Ordinary;
+
+        if (first <= SWAP4)
         {
-            _pending = new(0);
-            _next = start;
-            // A frame can become hot just before a child call. Cover future entries after its resume PC.
-            if (start != 0) Add(0);
+            switch (code)
+            {
+                case [SWAP1, JUMP, ..]: return Operation.Return1;
+                case [SWAP2, SWAP1, POP, JUMP, ..] or [SWAP1, POP, SWAP1, JUMP, ..]: return Operation.Return2;
+                case [SWAP3, SWAP2, POP, POP, JUMP, ..]: return Operation.Return3;
+                case [SWAP4, SWAP3, POP, POP, POP, JUMP, ..]: return Operation.Return4;
+                case [SWAP1, POP, SWAP2, SWAP1, POP, JUMP, ..]: return Operation.ReturnAfterPop;
+            }
         }
-
-        public void ContinueAt(int pc) => _next = pc;
-
-        // Keep the pooled list's growth path out of each branch decoder.
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        public void Add(int pc) => _pending.Add(pc);
-
-        public void FollowComputedJumps(CodeInfo info) => _targets ??= info.JumpDestinationBitmap;
-
-        public bool TryTake(out int pc)
+        if (second == POP) return Operation.SwapPop + ExtraPops(code);
+        if (second is >= SWAP1 and <= SWAP16)
         {
-            pc = _next >= 0 ? _next : TakeBranch();
-            _next = -1;
-            return pc >= 0;
+            if (first is SWAP1 or SWAP2 && first != second && second is SWAP1 or SWAP2 && code.Length > 2 && code[2] == first)
+                return Operation.Reverse;
+            return Operation.SwapSwap + ExtraPops(code);
         }
-
-        private int TakeBranch()
-        {
-            if (_pending.Count != 0) return _pending.RemoveLast();
-            if (_targets is null) return -1;
-            while (_destinations == 0 && _wordIndex < _targets.Length)
-                _destinations = (ulong)_targets[_wordIndex++];
-            if (_destinations == 0) return -1;
-            int pc = ((_wordIndex - 1) << 6) + BitOperations.TrailingZeroCount(_destinations) + 1;
-            _destinations &= _destinations - 1;
-            return pc;
-        }
-
-        public void Dispose() => _pending.Dispose();
+        return second is >= DUP1 and <= DUP16 ? Operation.SwapDup : Operation.Ordinary;
     }
 
-    private static bool TryReadSelector(CodeInfo info, ReadOnlySpan<byte> code, int pc, out int successor)
+    private static byte ExtraPops(ReadOnlySpan<Instruction> code)
     {
-        successor = 0;
-        if (code.Length - pc < FixedRun.SelectorBytes || code[pc] != (byte)Instruction.DUP1
-            || code[pc + 1] != (byte)Instruction.PUSH4 || code[pc + 6] != (byte)Instruction.EQ
-            || code[pc + 7] != (byte)Instruction.PUSH2 || code[pc + 10] != (byte)Instruction.JUMPI)
-            return false;
-
-        int target = BinaryPrimitives.ReadUInt16BigEndian(code[(pc + 8)..]);
-        if (!info.ValidateJump(target)) return false;
-        successor = target + 1;
-        return true;
+        int count = 2;
+        while (count < 6 && count < code.Length && code[count] == POP) count++;
+        return (byte)(count - 2);
     }
 }

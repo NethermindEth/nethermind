@@ -39,7 +39,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// </remarks>
         public nint FinalProgramCounter;
 
-        /// <summary>How many opcodes the chain ran. Prepaid runs also save this count while threading their cursor.</summary>
+        /// <summary>How many opcodes the chain ran.</summary>
         /// <remarks>
         /// Held as <see langword="nint"/> rather than <see langword="int"/> so the counter the tail-call
         /// chain threads through every handler is register-width: a 32-bit one makes a target whose
@@ -50,13 +50,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// <summary>The opcode count from which a taken jump leaves the chain for a cancellation poll.</summary>
         /// <remarks>Set by the cancelable driver before it enters the chain; the chain reads it only in bodies that may jump.</remarks>
         public nint CancellationPollAt;
-
-        // The PC is carried in a register until ExitOpcode. The block driver restores this pointer after each poll.
-        public BlockExecution* Blocks
-        {
-            readonly get => (BlockExecution*)FinalProgramCounter;
-            set => FinalProgramCounter = (nint)value;
-        }
     }
 
     /// <summary>Whether an untraced Ethereum handler may keep execution gas in its scalar argument.</summary>
@@ -142,7 +135,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         ReadsPastCodeEnd<TTracingInst>() && exceptionType == EvmExceptionType.Stop && (nuint)finalProgramCounter > (nuint)codeLength;
 
     /// <summary>Runs the current frame's bytecode until it halts, faults, or yields a child frame.</summary>
+    /// <param name="stack">The frame's operand stack, original bytecode and dispatch bytes.</param>
+    /// <param name="gas">The gas policy to update with the frame's remaining gas.</param>
     /// <param name="programCounter">On entry the offset to resume from; on exit the offset reached.</param>
+    /// <param name="handlers">The table indexed by <see cref="EvmStack.DispatchCode"/> for this frame.</param>
     /// <param name="opCodesSincePoll">
     /// In a cancelable run, the opcodes of the frame already run since its last poll, by a frame code runner that handed
     /// the frame back; the loop polls at its first taken jump from <see cref="CancellationPollInterval"/> minus these.
@@ -156,6 +152,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         scoped ref EvmStack stack,
         scoped ref TGasPolicy gas,
         ref nint programCounter,
+        delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers,
         nint opCodesSincePoll = 0)
         where TTracingInst : struct, IFlag
         where TCancelable : struct, IFlag
@@ -167,7 +164,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         Debug.Assert(Unsafe.AreSame(ref stack.Code, ref MemoryMarshal.GetReference(VmState.Env.CodeInfo.ExecutionCodeSpan)),
             "Dispatch must run over CodeInfo's own bytes, which carry the padding it may read into.");
 
-        delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers = _opcodeHandlers;
         Debug.Assert(handlers.Length == OpcodeTableSize,
             "Every dispatch table must carry one entry per opcode byte.");
 
@@ -184,7 +180,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 Vm = this,
                 Memory = ref VmState.Memory,
                 // At or below zero once a runner ran a whole interval: the first taken jump then polls.
-                CancellationPollAt = TCancelable.IsActive ? CancellationPollInterval - opCodesSincePoll : 0,
+                CancellationPollAt = TCancelable.IsActive ? CancellationPollInterval - opCodesSincePoll : nint.MaxValue,
             };
 
             nint opCodeCount = 0;
@@ -201,7 +197,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             EvmExceptionType exceptionType;
             while (true)
             {
-                byte opcode = Unsafe.Add(ref stack.Code, pc);
+                byte opcode = Unsafe.Add(ref stack.DispatchCode, pc);
                 exceptionType = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)(nint)state.OpcodeHandlers[opcode])(
                     ref stack, HandlerGas<TTracingInst>(ref state.Gas), ref state, pc, opCodeCount);
 
@@ -471,7 +467,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     if (TCancelable.IsActive && opCodeCount >= state.CancellationPollAt)
                         goto Exit;
 
-                    nint taken = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)];
+                    nint taken = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.DispatchCode, pc)];
                     IL.EnsureLocal(in taken);
 
                     IL.Emit.Ldarg(nameof(stack));
@@ -493,7 +489,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     throw IL.Unreachable();
                 }
 
-                nint fallthrough = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)];
+                nint fallthrough = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.DispatchCode, pc)];
                 IL.EnsureLocal(in fallthrough);
 
                 IL.Emit.Ldarg(nameof(stack));
@@ -646,7 +642,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             // the code. No table entry is null, so zero cannot mean anything else.
             nint next = 0;
             if (ReadsPastCodeEnd<TTracingInst>() || (nuint)pc < (nuint)stack.CodeLength)
-                next = NextHandler<TCancelable>(ref stack, ref state, pc);
+                next = NextHandler(ref stack, ref state, pc);
 
             if (!TOpcode.HasCheckedBody && exceptionType != EvmExceptionType.None)
                 goto Exit;
@@ -838,7 +834,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 if (TCancelable.IsActive && opCodeCount >= state.CancellationPollAt)
                     goto Exit;
 
-                nint taken = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)];
+                nint taken = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.DispatchCode, pc)];
                 IL.EnsureLocal(in taken);
 
                 IL.Emit.Ldarg(nameof(stack));
@@ -863,7 +859,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 if (!ReadsPastCodeEnd<TTracingInst>() && (nuint)fallthroughPc >= (nuint)stack.CodeLength)
                     goto Exit;
 
-                nint notTaken = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, fallthroughPc)];
+                nint notTaken = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.DispatchCode, fallthroughPc)];
                 IL.EnsureLocal(in notTaken);
 
                 IL.Emit.Ldarg(nameof(stack));
@@ -904,7 +900,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount)
             where TOpMath : struct, EvmInstructions.IOpMath2Param
         {
-            if (TryNarrowArithmetic<TOpMath>(ref stack, gas, pc, prepaid: false, out byte next))
+            if (TryNarrowArithmetic<TOpMath>(ref stack, gas, pc, out byte next))
                 return TailDispatch(ref stack, gas - TOpMath.GasCost, ref state, pc + 1, opCodeCount + 1, (nint)state.OpcodeHandlers[next]);
 
             return ExecuteOpcode<Math2Opcode<TOpMath, OffFlag>, OffFlag, OffFlag, OnFlag>(
@@ -912,12 +908,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static bool TryNarrowArithmetic<TOpMath>(ref EvmStack stack, ulong gas, nint pc, bool prepaid, out byte next)
+        private static bool TryNarrowArithmetic<TOpMath>(ref EvmStack stack, ulong gas, nint pc, out byte next)
             where TOpMath : struct, EvmInstructions.IOpMath2Param
         {
             next = 0;
             nint head = stack.Head;
-            if (!prepaid && (head < 2 || gas < TOpMath.GasCost)) return false;
+            if (head < 2 || gas < TOpMath.GasCost) return false;
 
             ref byte slot = ref Unsafe.Add(ref stack.StackBase, (head - 2) * EvmStack.WordSize);
             ref UInt256 right = ref Unsafe.As<byte, UInt256>(ref slot);
@@ -926,12 +922,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
             if (typeof(TOpMath) == typeof(EvmInstructions.OpMul))
             {
-                // Prepaid runs bind the follower while decoding.
-                if (!prepaid)
-                {
-                    next = Unsafe.Add(ref stack.Code, pc + 1);
-                    if (next == (byte)Instruction.ADD) return false;
-                }
+                next = Unsafe.Add(ref stack.DispatchCode, pc + 1);
+                if (next == (byte)Instruction.ADD) return false;
                 Unsafe.WriteUnaligned(ref slot, Math.BigMul(left.u0, right.u0));
                 stack.Head--;
             }
@@ -942,7 +934,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 ulong d = right.u0;
                 if (d != 0)
                     Unsafe.WriteUnaligned(ref slot, typeof(TOpMath) == typeof(EvmInstructions.OpDiv) ? left.u0 / d : left.u0 % d);
-                if (!prepaid) next = Unsafe.Add(ref stack.Code, pc + 1);
+                next = Unsafe.Add(ref stack.DispatchCode, pc + 1);
             }
             return true;
         }
@@ -965,7 +957,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             {
                 // Even an elided destination needs room for the temporary push.
                 if (head >= EvmStack.MaxStackSize - 1) goto Plain;
-                byte next = Unsafe.Add(ref stack.Code, pc + 3);
+                byte next = Unsafe.Add(ref stack.DispatchCode, pc + 3);
                 if (next != (byte)Instruction.JUMPI)
                 {
                     if (next != (byte)Instruction.JUMP)
@@ -1020,7 +1012,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if (TCancelable.IsActive && opCodeCount >= state.CancellationPollAt)
                 return ExitOpcode(ref state, true, gas, pc, opCodeCount, EvmExceptionType.None);
 
-            return TailDispatch(ref stack, gas, ref state, pc, opCodeCount, NextHandler<TCancelable>(ref stack, ref state, pc));
+            return TailDispatch(ref stack, gas, ref state, pc, opCodeCount, NextHandler(ref stack, ref state, pc));
 
         NotTaken:
             if (gas < pushCost + GasCostOf.JumpI) goto Plain;
@@ -1029,7 +1021,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             pc += TPush2.IsActive ? 4 : 1;
             opCodeCount += TPush2.IsActive ? 2 : 1;
             return TailDispatch(ref stack, gas, ref state, pc, opCodeCount,
-                NextHandler<TCancelable>(ref stack, ref state, pc));
+                NextHandler(ref stack, ref state, pc));
 
         Plain:
             if (TPush2.IsActive)
