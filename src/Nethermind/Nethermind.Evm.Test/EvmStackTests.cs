@@ -46,6 +46,22 @@ public class EvmStackTests
     }
 
     [Test]
+    public void Word_reversal_reads_the_entire_unaligned_source_before_writing([Range(-32, 32)] int displacement)
+    {
+        const int Source = EvmStack.WordSize + 1;
+        int destination = Source + displacement;
+        byte[] buffer = new byte[3 * EvmStack.WordSize + 2];
+        for (int i = 0; i < buffer.Length; i++) buffer[i] = (byte)i;
+        byte[] expected = [.. buffer];
+        for (int i = 0; i < EvmStack.WordSize; i++)
+            expected[destination + i] = buffer[Source + EvmStack.WordSize - 1 - i];
+
+        EvmStack.WriteBigEndianWord(buffer.AsSpan(Source, EvmStack.WordSize), buffer.AsSpan(destination, EvmStack.WordSize));
+
+        Assert.That(buffer, Is.EqualTo(expected));
+    }
+
+    [Test]
     public void UInt256_writeback_preserves_aliases_and_unaligned_slots(
         [Values(0, 1, 7, 8, 31)] int offset, [Values] bool alias)
     {

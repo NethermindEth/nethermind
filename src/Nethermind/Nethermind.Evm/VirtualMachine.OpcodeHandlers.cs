@@ -1929,7 +1929,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if (EvmPooledMemory.IsSwizzled)
                 SwizzledMemory.LoadWord(ref Unsafe.As<byte, ulong>(ref slot), ref source);
             else
-                Unsafe.WriteUnaligned(ref slot, Unsafe.ReadUnaligned<EvmWord>(ref source).ByteSwap());
+                EvmStack.WriteReversedWord(ref slot, ref source);
             gasLeft -= GasPolicy.VeryLowGasCost.GasCost;
             return true;
         }
@@ -1977,7 +1977,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if (EvmPooledMemory.IsSwizzled)
                 SwizzledMemory.StoreWord(ref destination, ref Unsafe.As<byte, ulong>(ref top));
             else
-                Unsafe.WriteUnaligned(ref destination, Unsafe.ReadUnaligned<EvmWord>(ref Unsafe.Subtract(ref top, EvmStack.WordSize)).ByteSwap());
+                EvmStack.WriteReversedWord(ref destination, ref Unsafe.Subtract(ref top, EvmStack.WordSize));
             stack.Head -= 2;
             return true;
         }
