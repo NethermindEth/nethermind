@@ -3,6 +3,7 @@
 
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using Nethermind.Core;
 using Nethermind.Evm.GasPolicy;
 using Nethermind.Int256;
@@ -24,12 +25,12 @@ public static partial class EvmInstructions
     {
         // The next opcode usually reads the slot back with a full-width vector load, which the CPU can
         // forward only from a single store covering it. Build the word in a register and store it whole.
-        // Stack words are in UInt256 limb layout: the value is limb 0, as is.
+        // ARM64 can use two paired integer stores without moving the value into a vector register.
         if (Vector256.IsHardwareAccelerated)
         {
             Vector256.CreateScalar(value).AsByte().StoreUnsafe(ref slot);
         }
-        else if (Vector128.IsHardwareAccelerated)
+        else if (Sse2.IsSupported)
         {
             Vector128.CreateScalar(value).AsByte().StoreUnsafe(ref slot);
             Vector128<byte>.Zero.StoreUnsafe(ref slot, (nuint)Vector128<byte>.Count);
