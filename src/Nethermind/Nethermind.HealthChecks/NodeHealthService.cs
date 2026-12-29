@@ -82,7 +82,13 @@ namespace Nethermind.HealthChecks
                     AddClUnavailableMessage(messages, errors);
                 }
 
-                healthy = syncHealthy & clAlive & hasPeers;
+                // Only a limit the operator set applies here, and only once synced: the network's own hint is not
+                // enforced after the Merge, and a syncing node goes without processed blocks for long stretches.
+                bool processing = syncingResult.IsSyncing
+                    || healthChecksConfig.MaxIntervalWithoutProcessedBlock is null
+                    || IsProcessingBlocks(messages, errors);
+
+                healthy = syncHealthy & clAlive & hasPeers & processing;
             }
             else
             {
