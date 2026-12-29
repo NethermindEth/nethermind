@@ -310,7 +310,16 @@ namespace Nethermind.Init.Steps.Migrations
             Hash256 blockHash = block.Hash
                 ?? throw new InvalidDataException($"Cannot migrate receipts for block {block.Number} without a block hash.");
             TxReceipt?[] receipts = _migrationStore.GetForMigration(block.Number, blockHash);
-            if (receipts.Length == 0) return true;
+            if (receipts.Length == 0)
+            {
+                // Receipts in the historical store are already in their final form, but the index policy still applies to them.
+                if (block.Transactions.Length > 0 && _migrationStore.HasBlock(block.Number, blockHash))
+                {
+                    ApplyTransactionIndexPolicy(block, block.Transactions.Select(static tx => tx.Hash!).ToArray(), indexed: false);
+                }
+
+                return true;
+            }
 
             if (receipts.Length != block.Transactions.Length)
             {
@@ -360,6 +369,13 @@ namespace Nethermind.Init.Steps.Migrations
             // Receipts are now prefixed with block number.
             _receiptsBlockDb.Delete(blockHash);
 
+            ApplyTransactionIndexPolicy(block, transactionHashes, indexed: true);
+            return true;
+        }
+
+        /// <param name="indexed">Whether the transactions were just indexed, as inserting the receipts does.</param>
+        private void ApplyTransactionIndexPolicy(Block block, Hash256[] transactionHashes, bool indexed)
+        {
             // Guarded: block.Number can transiently exceed head during reorgs.
             ulong? headNumber = _blockTree.Head?.Number;
             bool txIndexExpired = _receiptConfig.TxLookupLimit > 0ul
@@ -378,8 +394,10 @@ namespace Nethermind.Init.Steps.Migrations
                     }
                 }
             }
-
-            return true;
+            else if (!indexed)
+            {
+                _migrationStore.EnsureCanonical(block);
+            }
         }
 
         private static bool TryGetCompleteReceipts(

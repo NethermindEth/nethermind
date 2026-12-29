@@ -184,6 +184,45 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
             }
         }
 
+        [Test]
+        public async Task Applies_the_index_policy_to_receipts_in_the_historical_store_without_rewriting_them([Values(0UL, ulong.MaxValue)] ulong txLookupLimit)
+        {
+            InMemoryReceiptStorage source = new();
+            BlockTreeBuilder blockTreeBuilder = Core.Test.Builders.Build.A.BlockTree()
+                .WithTransactions(source)
+                .OfChainLength(2);
+            IBlockTree blockTree = blockTreeBuilder.TestObject;
+            Block block = blockTree.FindBlock(1)!;
+            // Only the historical store holds the receipts, so the migration reads none from the database.
+            InMemoryReceiptStorage historical = new() { MigratedBlockNumber = ulong.MaxValue };
+            historical.Insert(block, source.Get(block), ensureCanonical: false);
+            TestReceiptStorage receiptStorage = new(new InMemoryReceiptStorage(), historical);
+            TestMemColumnsDb<ReceiptsColumns> receiptsDb = new();
+            byte[] transactionIndexKey = block.Transactions[0].Hash!.BytesToArray();
+            receiptsDb.GetColumnDb(ReceiptsColumns.Transactions).Set(transactionIndexKey, [1]);
+            ISyncModeSelector syncModeSelector = Substitute.For<ISyncModeSelector>();
+            syncModeSelector.Current.Returns(SyncMode.WaitingForBlock);
+
+            ReceiptMigration migration = new(
+                receiptStorage,
+                blockTree,
+                syncModeSelector,
+                blockTreeBuilder.ChainLevelInfoRepository,
+                new ReceiptConfig { StoreReceipts = true, ReceiptsMigration = true, TxLookupLimit = txLookupLimit },
+                receiptsDb,
+                Substitute.For<IReceiptsRecovery>(),
+                LimboLogs.Instance);
+
+            await migration.Run(CancellationToken.None);
+
+            bool neverIndexed = txLookupLimit == ulong.MaxValue;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(historical.FindBlockHash(block.Transactions[0].Hash!), neverIndexed ? Is.Null : Is.EqualTo(block.Hash));
+                Assert.That(receiptsDb.GetColumnDb(ReceiptsColumns.Transactions).Get(transactionIndexKey), neverIndexed ? Is.Null : Is.Not.Null);
+            }
+        }
+
         [TestCase(null, 0UL, false, false, false, false)] // No change to migrate
         [TestCase(5UL, 5UL, false, false, false, true)] // Explicit command and partially migrated
         [TestCase(null, 5UL, true, false, false, true)] // Partially migrated
@@ -621,9 +660,7 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
             public bool HasBlock(ulong blockNumber, Hash256 hash) => outStorage.HasBlock(blockNumber, hash);
             public void Flush() => outStorage.Flush();
 
-            public void EnsureCanonical(Block block)
-            {
-            }
+            public void EnsureCanonical(Block block) => outStorage.EnsureCanonical(block);
 
             public void RemoveReceipts(Block block)
             {
