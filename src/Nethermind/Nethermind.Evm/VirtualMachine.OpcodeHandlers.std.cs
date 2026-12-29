@@ -105,7 +105,30 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ? AsTableEntry(&RawCalliHelper.ExecuteOpcode<TOpcode, TTracingInst, TCancelable, OnFlag>)
             : AsTableEntry(&RawCalliHelper.ExecuteOpcode<TOpcode, TTracingInst, OffFlag, OnFlag>);
 
-    /// <summary>Returns the plain handler for a fast-path opcode body without a table lookup.</summary>
+    /// <summary>Handles MLOAD misses separately so active loads need no expansion arithmetic.</summary>
+    private readonly struct MLoadOpcode : IOpcodeBody
+    {
+        public static bool HasUntracedFastPath => MLoadOpcode<OffFlag, OnFlag>.HasUntracedFastPath;
+        public static int StackInputs => MLoadOpcode<OffFlag, OffFlag>.StackInputs;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryExecuteFast(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state)
+        {
+            if (stack.Head < 1) return false;
+
+            ref byte slot = ref stack.PeekBytesByRefUnchecked();
+            ref ulong offset = ref Unsafe.As<byte, ulong>(ref slot);
+            if (!FitsMemoryOffset(ref offset)) return false;
+
+            ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
+            return state.Memory.TryLoadExpandingWord(offset, ref slot, ref gasLeft);
+        }
+
+        public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
+            MLoadOpcode<OffFlag, OffFlag>.Execute(ref stack, ref gas, vm, ref programCounter);
+    }
+
+    /// <summary>Returns the next handler for a fast-path opcode body without a table lookup.</summary>
     /// <remarks>Matched by name in <c>Nethermind.Evm.Fody.ModuleWeaver</c> so fallback targets are validated separately from table coverage.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static nint GetFastPathFallback<TOpcode, TTracingInst, TCancelable>()
@@ -124,6 +147,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         if (typeof(TOpcode) == typeof(ReturnDataCopyOpcode<OffFlag, OnFlag>))
             return (nint)RawOpcodeHandler<ReturnDataCopyOpcode<OffFlag, OffFlag>, TTracingInst, TCancelable>();
         if (typeof(TOpcode) == typeof(MLoadOpcode<OffFlag, OnFlag>))
+            return (nint)RawOpcodeHandler<MLoadOpcode, TTracingInst, TCancelable>();
+        if (typeof(TOpcode) == typeof(MLoadOpcode))
             return (nint)RawOpcodeHandler<MLoadOpcode<OffFlag, OffFlag>, TTracingInst, TCancelable>();
         if (typeof(TOpcode) == typeof(MStoreOpcode<OffFlag, OnFlag>))
             return (nint)RawOpcodeHandler<MStoreOpcode<OffFlag, OffFlag>, TTracingInst, TCancelable>();
@@ -137,7 +162,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
     [DoesNotReturn, StackTraceHidden]
     private static void ThrowUnmappedFastPathFallback<TOpcode>() =>
-        throw new InvalidOperationException($"Fast-path opcode body {typeof(TOpcode).Name} has no mapped plain fallback handler.");
+        throw new InvalidOperationException($"Fast-path opcode body {typeof(TOpcode).Name} has no mapped fallback handler.");
 
     [DoesNotReturn, StackTraceHidden]
     private static void ThrowUnsupportedTerminatingFastPath<TOpcode>() =>

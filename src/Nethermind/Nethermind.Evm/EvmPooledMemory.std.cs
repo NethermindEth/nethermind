@@ -54,6 +54,31 @@ public partial struct EvmPooledMemory
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal ref byte GetActiveInitializedRange(ulong offset, ulong length) => ref GetActiveInitialized(offset, length);
 
+    /// <summary>Loads a growing word within the existing backing. A partially initialized word takes the plain path.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryLoadExpandingWord(ulong offset, ref byte slot, ref ulong gas)
+    {
+        Debug.Assert(offset <= uint.MaxValue);
+        ulong end = offset + WordSize;
+        ulong size = Size;
+        if (end <= size || (end > _initializedSize && (offset < _initializedSize || end > GetBackingCapacity())))
+            return false;
+
+        Debug.Assert(end <= MaxMemorySize);
+        ulong newSize = (end + WordSize - 1) & ~(WordSize - 1UL);
+        ulong cost = GasCostOf.VeryLow + ExpansionCostInBytes(size, newSize);
+        if (gas < cost) return false;
+
+        gas -= cost;
+        Size = newSize;
+        // A word wholly beyond the old size is zero even if the backing was cleared ahead of the active memory.
+        if (offset >= size || offset >= _initializedSize)
+            EvmStack.WriteSmallWordToSlot(ref slot, 0);
+        else
+            EvmStack.WriteReversedWord(ref slot, ref Unsafe.Add(ref GetBackingReference(), (nint)offset));
+        return true;
+    }
+
     /// <summary>Copies words in ascending order if the current backing and gas cover the full range.</summary>
     /// <remarks>
     /// Memory grows monotonically to the farther endpoint. Only the source needs clearing,

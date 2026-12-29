@@ -407,10 +407,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     goto FastPathComplete;
                 }
 
-                // A direct tail call to the named plain handler adds no call or table lookup to the fast handler.
-                // The plain handler starts the opcode over from the unchanged arguments and dispatches its successor through the same table.
+                // The fallback can try another fast path before the plain handler. Each retry receives
+                // the original arguments through a direct tail call without another table lookup.
                 nint fallback = GetFastPathFallback<TOpcode, TTracingInst, TCancelable>();
-                Debug.Assert(fallback != 0, "Every HasUntracedFastPath body must map to a plain fallback handler.");
+                Debug.Assert(fallback != 0, "Every HasUntracedFastPath body must map to a fallback handler.");
                 IL.EnsureLocal(in fallback);
 
                 IL.Emit.Ldarg(nameof(stack));
