@@ -37,12 +37,12 @@ public sealed class FlatStateActivationPolicy
     internal static readonly long LowMemoryLayoutThreshold = 16.GiB;
 
     public FlatStateActivationPolicy(
-        IFlatDbConfig flatDbConfig,
+        Lazy<IFlatDbConfig> flatDbConfig,
         IInitConfig initConfig,
         ISyncConfig syncConfig,
         IHardwareInfo hardwareInfo,
         Lazy<IColumnsDb<FlatDbColumns>> flatDb,
-        IDbFactory dbFactory,
+        Lazy<IDbFactory> dbFactory,
         IFileSystem fileSystem,
         ILogManager logManager)
     {
@@ -56,10 +56,12 @@ public sealed class FlatStateActivationPolicy
         ArgumentNullException.ThrowIfNull(logManager);
 
         ILogger logger = logManager.GetClassLogger<FlatStateActivationPolicy>();
-        ValidateLegacyConfiguration(flatDbConfig, initConfig);
         ValidateDiagnosticModeConfiguration(initConfig);
-        PrepareFlatState(flatDbConfig, syncConfig, flatDb.Value, dbFactory, fileSystem, logger);
-        AdviseLayoutForMemory(flatDbConfig, hardwareInfo, logger);
+        IFlatDbConfig resolvedFlatDbConfig = flatDbConfig.Value;
+        ValidateLegacyConfiguration(resolvedFlatDbConfig, initConfig);
+        IDbFactory resolvedDbFactory = dbFactory.Value;
+        PrepareFlatState(resolvedFlatDbConfig, syncConfig, flatDb.Value, resolvedDbFactory, fileSystem, logger);
+        AdviseLayoutForMemory(resolvedFlatDbConfig, hardwareInfo, logger);
     }
 
     internal static void ValidateLegacyConfiguration(IFlatDbConfig flatDbConfig, IInitConfig initConfig)

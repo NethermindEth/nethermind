@@ -14,6 +14,7 @@ using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Api.Monitoring;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Attributes;
 using Nethermind.Core.Metric;
@@ -439,11 +440,12 @@ public class MetricsTests
                 EnableDetailedMetric = true
             };
             TestErrorLogManager logManager = new();
+            FlatDbConfig flatDbConfig = new();
             await using IContainer container = new ContainerBuilder()
                 .AddModule(new MonitoringModule())
                 .AddSingleton<IMetricsConfig>(metricsConfig)
                 .AddSingleton<ISyncConfig>(new SyncConfig())
-                .AddSingleton<IFlatDbConfig>(new FlatDbConfig())
+                .AddSingleton<IConfigProvider>(new ConfigProvider(flatDbConfig))
                 .AddSingleton<ISpecProvider>(MainnetSpecProvider.Instance)
                 .AddSingleton<ILogManager>(logManager)
                 .Build();
@@ -486,12 +488,13 @@ public class MetricsTests
         try
         {
             MetricsConfig metricsConfig = new() { Enabled = true };
+            FlatDbConfig flatDbConfig = new() { HistoryEnabled = historyEnabled };
             await using IContainer container = new ContainerBuilder()
                 .AddModule(new MonitoringModule())
                 .AddSingleton<ILogManager>(LimboLogs.Instance)
                 .AddSingleton<IMetricsConfig>(metricsConfig)
                 .AddSingleton<ISyncConfig>(new SyncConfig())
-                .AddSingleton<IFlatDbConfig>(new FlatDbConfig { HistoryEnabled = historyEnabled })
+                .AddSingleton<IConfigProvider>(new ConfigProvider(flatDbConfig))
                 .AddSingleton<ISpecProvider>(MainnetSpecProvider.Instance)
                 .Build();
             container.Resolve<IMetricsController>();

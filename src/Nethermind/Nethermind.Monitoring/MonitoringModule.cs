@@ -9,6 +9,7 @@ using Autofac;
 using DotNetty.Buffers;
 using Nethermind.Api.Monitoring;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Db;
@@ -25,7 +26,7 @@ public class MonitoringModule : Module
 {
     protected override void Load(ContainerBuilder builder) => builder
         .AddSingleton<IMonitoringService, MonitoringService>()
-        .AddSingleton<IMetricsController, IMetricsConfig, ISyncConfig, IFlatDbConfig, ISpecProvider, ILogManager>(
+        .AddSingleton<IMetricsController, IMetricsConfig, ISyncConfig, IConfigProvider, ISpecProvider, ILogManager>(
             PrepareProductInfoMetrics)
 
         .AddSingleton<AllocatorMetricsUpdater>()
@@ -50,7 +51,7 @@ public class MonitoringModule : Module
         ;
 
     [UnconditionalSuppressMessage("Trimming", "IL2072", Justification = "The runner is not trimmed, so the static members of discovered Metrics types are kept.")]
-    private IMetricsController PrepareProductInfoMetrics(IMetricsConfig metricsConfig, ISyncConfig syncConfig, IFlatDbConfig flatDbConfig, ISpecProvider specProvider, ILogManager logManager)
+    private IMetricsController PrepareProductInfoMetrics(IMetricsConfig metricsConfig, ISyncConfig syncConfig, IConfigProvider configProvider, ISpecProvider specProvider, ILogManager logManager)
     {
         // Need to be set here, or we cant start before blocktree, which is the one that set this normally.
         ProductInfo.Network = $"{(specProvider.ChainId == specProvider.NetworkId ? BlockchainIds.GetBlockchainName(specProvider.NetworkId) : specProvider.ChainId)}";
@@ -62,7 +63,7 @@ public class MonitoringModule : Module
            : "Full";
 
 
-        ProductInfo.PruningMode = flatDbConfig.HistoryEnabled ? "FlatArchive" : "Flat";
+        ProductInfo.PruningMode = configProvider.GetConfig<IFlatDbConfig>().HistoryEnabled ? "FlatArchive" : "Flat";
         Init.Metrics.Version = VersionToMetrics.ConvertToNumber(ProductInfo.Version);
 
         IMetricsController controller = new MetricsController(metricsConfig, logManager);

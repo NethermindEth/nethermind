@@ -11,7 +11,9 @@ using System.Linq;
 using Autofac;
 using Autofac.Core;
 using Nethermind.Api;
+using Nethermind.Api.Monitoring;
 using Nethermind.Api.Steps;
+using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -19,12 +21,14 @@ using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Db;
+using Nethermind.Core.Test.IO;
 using Nethermind.Config;
 using Nethermind.Db;
 using Nethermind.Init;
 using Nethermind.Logging;
 using Nethermind.Init.Modules;
 using Nethermind.Init.Steps;
+using Nethermind.Serialization.Json;
 using Nethermind.State;
 using Nethermind.State.Flat;
 using Nethermind.State.Flat.Migration;
@@ -32,6 +36,7 @@ using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
 using NSubstitute;
 using NUnit.Framework;
+using Testably.Abstractions;
 
 namespace Nethermind.Runner.Test.Module;
 
@@ -409,6 +414,29 @@ public class FlatStateActivationPolicyTests
         }
     }
 
+    [TestCase(DiagnosticMode.ReadOnlyDb)]
+    [TestCase(DiagnosticMode.RpcDb)]
+    public void Diagnostic_overlay_rejects_before_real_auto_layout_or_db_factory_resolution(DiagnosticMode diagnosticMode)
+    {
+        using TempPath baseDbPath = TempPath.GetTempDirectory();
+        FlatDbConfig flatDbConfig = new() { Layout = FlatLayout.Auto };
+        InitConfig initConfig = new() { BaseDbPath = baseDbPath.Path, DiagnosticMode = diagnosticMode };
+        Assert.That(initConfig.RpcDbUrl, Is.Empty);
+
+        using IContainer container = CreateRealStartupContainer(flatDbConfig, initConfig);
+        DependencyResolutionException resolutionException = Assert.Throws<DependencyResolutionException>(() => container.Resolve<IStateBoundary>())!;
+        InvalidConfigurationException exception = (InvalidConfigurationException)resolutionException.GetBaseException();
+        string flatDirectory = DbNames.Flat.GetApplicationResourcePath(baseDbPath.Path);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(exception.ExitCode, Is.EqualTo(ExitCodes.ForbiddenOptionValue));
+            Assert.That(flatDbConfig.Layout, Is.EqualTo(FlatLayout.Auto));
+            Assert.That(Directory.Exists(flatDirectory), Is.False);
+            Assert.That(File.Exists(Path.Combine(flatDirectory, FlatLayoutResolver.MarkerFileName)), Is.False);
+        }
+    }
+
     [Test]
     public void Writable_flat_db_resolves_state_boundary_with_real_persistence()
     {
@@ -464,14 +492,37 @@ public class FlatStateActivationPolicyTests
         }
 
         return new FlatStateActivationPolicy(
-            flatDbConfig,
+            new Lazy<IFlatDbConfig>(() => flatDbConfig),
             initConfig,
             syncConfig ?? Substitute.For<ISyncConfig>(),
             new TestHardwareInfo(availableMemoryBytes),
             flatDbLazy ?? new Lazy<IColumnsDb<FlatDbColumns>>(() => flatDb ?? CreateFlatDb(flatState: flatState)),
-            dbFactory,
+            new Lazy<IDbFactory>(() => dbFactory),
             fileSystem,
             logManager ?? LimboLogs.Instance);
+    }
+
+    private static IContainer CreateRealStartupContainer(FlatDbConfig flatDbConfig, InitConfig initConfig)
+    {
+        ReceiptConfig receiptConfig = new();
+        SyncConfig syncConfig = new();
+
+        return new ContainerBuilder()
+            .AddSingleton<IFlatDbConfig>(flatDbConfig)
+            .AddSingleton<IInitConfig>(initConfig)
+            .AddSingleton<ISyncConfig>(syncConfig)
+            .AddSingleton<IReceiptConfig>(receiptConfig)
+            .AddSingleton<IBlocksConfig>(new BlocksConfig())
+            .AddSingleton<IMetricsConfig>(new MetricsConfig())
+            .AddSingleton<IHardwareInfo>(new TestHardwareInfo(32L * 1024 * 1024 * 1024))
+            .AddSingleton<IFileSystem>(new RealFileSystem())
+            .AddSingleton<ILogManager>(LimboLogs.Instance)
+            .AddSingleton<IProcessExitSource>(new ProcessExitSource(default))
+            .AddSingleton<IJsonSerializer, EthereumJsonSerializer>()
+            .AddModule(new DbModule(initConfig, receiptConfig, syncConfig))
+            .AddModule(new WorldStateModule(initConfig))
+            .AddModule(new FlatWorldStateModule(flatDbConfig))
+            .Build();
     }
 
     private static IFlatDbConfig CreateFlatDbConfig(FlatDbOnRepair onRepair = FlatDbOnRepair.Resync)
