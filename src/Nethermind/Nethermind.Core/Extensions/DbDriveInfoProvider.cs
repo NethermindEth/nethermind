@@ -15,6 +15,17 @@ namespace Nethermind.Core.Extensions
         private static readonly StringComparison PathComparison =
             OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
+        /// <summary>Finds the drive of an existing directory without listing its contents.</summary>
+        public static IDriveInfo? GetDirectoryDrive(this IFileSystem fileSystem, string path)
+        {
+            // As in GetDriveInfos, avoid GetAllMountPoints on macOS.
+            if (OperatingSystem.IsMacOS())
+                return null;
+
+            IDirectoryInfo directory = fileSystem.DirectoryInfo.New(Path.TrimEndingDirectorySeparator(path));
+            return FindDrive(fileSystem.DriveInfo.GetDrives(), ResolvePath(fileSystem, directory, directory.FullName));
+        }
+
         /// <summary>
         /// Gets the drives that hold the database directory and the directories linked from it.
         /// </summary>

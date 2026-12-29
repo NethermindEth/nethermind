@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Api;
 using Nethermind.Api.Steps;
+using Nethermind.Core.Extensions;
 using Nethermind.Db;
 using Nethermind.Init.Steps;
 using Nethermind.Logging;
@@ -345,7 +346,8 @@ public class InitDatabaseSnapshot(
             return;
         }
 
-        SnapshotDiskSpace.Check(drives, SnapshotDiskSpace.GetRequiredSpaceForDownload(totalSize.Value, existingSize), "download and extract");
+        IDriveInfo? archiveDrive = api.FileSystem.GetDirectoryDrive(Path.GetDirectoryName(destinationPath)!);
+        SnapshotDiskSpace.CheckDownload(drives, archiveDrive, totalSize.Value, existingSize);
     }
 
     private async Task<byte[]> ComputeChecksumAsync(string filePath, CancellationToken cancellationToken)
