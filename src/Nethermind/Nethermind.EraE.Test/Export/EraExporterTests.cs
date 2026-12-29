@@ -394,7 +394,11 @@ public class EraExporterTests
 
         // Epoch 1 is rewritten as 16-31 and supersedes its earlier file, then epoch 2 or the manifests fail.
         Assert.That(() => sut.Export(directory, 0, 40), Throws.TypeOf<IOException>());
-        Assert.That(before.Keys.Where(File.Exists).ToDictionary(static f => f, File.ReadAllBytes), Is.EqualTo(before));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(before.Keys.Where(File.Exists).ToDictionary(static f => f, File.ReadAllBytes), Is.EqualTo(before));
+            Assert.That(Directory.GetFiles(directory, "*.tmp"), Is.Empty);
+        }
     }
 
     [Test]
