@@ -20,10 +20,21 @@ public static class FrameTxHash
     /// <remarks>Setting the transaction hash drops the cached signature and payload hashes.</remarks>
     public static void SetHashes(Transaction transaction)
     {
-        FrameTxSsz.ComputeHashes(transaction, out Hash256 sigHash, out Hash256 fullHash);
+        Span<byte> root = stackalloc byte[FrameTxSsz.RootLength];
+        Hash256 sigHash = FrameTxSsz.ComputeHashes(transaction, root);
         transaction.Hash = sigHash;
         transaction.FrameSigHash = sigHash;
-        transaction.FullHash = fullHash;
+        transaction.FullHash = new Hash256(root[..Hash256.Size]);
+        transaction.FrameRootCache = new(transaction, root);
+    }
+
+    internal static void SetEncodedHash(Transaction transaction)
+    {
+        Transaction decoded = Decode(transaction.PreHash.Span, transaction.PreHash);
+        Span<byte> root = stackalloc byte[FrameTxSsz.RootLength];
+        transaction.SetHashKeepingPreHashNoLock(FrameTxSsz.ComputeHashes(decoded, root));
+        transaction.FrameRootCache = new(transaction, root);
+        TxDecoder.TxObjectPool.Return(decoded);
     }
 
     /// <summary>The hash of <paramref name="transaction"/> of any type: <see cref="Compute(Transaction)"/> for a frame

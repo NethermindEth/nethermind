@@ -4,9 +4,11 @@
 using System;
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using Microsoft.Extensions.ObjectPool;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -292,10 +294,90 @@ public class TxTrieTests(bool useEip2718)
         Assert.That(TxTrie.CalculateRoot(encoded), Is.EqualTo(expected.RootHash));
     }
 
-    [Test]
-    public void Malformed_frame_payload_cannot_be_used_as_a_trie_leaf()
+    private static byte[] EncodeFrame(Transaction tx) => TxDecoder.Instance.Encode(tx, RlpBehaviors.SkipTypedWrapping);
+
+    private static byte[] FrameWithProof()
     {
-        byte[][] encoded = [[(byte)TxType.FrameTx, Rlp.EmptyListByte]];
+        Transaction tx = FrameTxTestFrames.FrameTx(FrameTxTestFrames.Secp256k1Proof(TestItem.AddressA));
+        tx.NonceKeys = [1];
+        tx.BlobVersionedHashes = [new byte[Hash256.Size]];
+        return EncodeFrame(tx);
+    }
+
+    [Test]
+    public void Warm_frame_root_matches_fresh_decode_and_encoding([Values] bool proof)
+    {
+        byte[] encoded = proof ? FrameWithProof() : Bytes.FromHexString(FrameTxSszTests.NoProofsTransaction);
+        Transaction warm = TxDecoder.Instance.DecodeCompleteNotNull(encoded, RlpBehaviors.SkipTypedWrapping);
+        Transaction fresh = TxDecoder.Instance.DecodeCompleteNotNull(encoded, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.ExcludeHashes);
+        if (!proof)
+        {
+            warm.NonceKeys = [];
+            warm.BlobVersionedHashes = null;
+        }
+        Hash256 root = TxTrie.CalculateRoot([warm]);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(warm.FrameRootCache?.Matches(warm), Is.True);
+            Assert.That(fresh.FrameRootCache, Is.Null);
+            Assert.That(root, Is.EqualTo(TxTrie.CalculateRoot([fresh])));
+            Assert.That(root, Is.EqualTo(TxTrie.CalculateRoot([encoded])));
+        }
+    }
+
+    private static IEnumerable<TestCaseData> FrameRootChanges()
+    {
+        foreach (string source in new[] { "decoded", "copy", "copyHash", "shallow", "pooled" })
+        {
+            TestCaseData Change(string name, Action<Transaction> change) => new TestCaseData(source, change).SetArgDisplayNames(source, name);
+
+            yield return Change("chainId", tx => tx.ChainId++);
+            yield return Change("nonce", tx => tx.Nonce++);
+            yield return Change("sender", tx => tx.SenderAddress = TestItem.AddressB);
+            yield return Change("gasPrice", tx => tx.GasPrice++);
+            yield return Change("maxFee", tx => tx.MaxFee++);
+            yield return Change("frames", tx => tx.Frames = [FrameTxTestFrames.SelfVerify()]);
+            yield return Change("proof", tx => FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA));
+            yield return Change("keys", tx => tx.NonceKeys = [2]);
+            yield return Change("key", tx => tx.NonceKeys.AsSpan()[0]++);
+            yield return Change("blobs", tx => tx.BlobVersionedHashes = [TestItem.KeccakA.Bytes.ToArray()]);
+            yield return Change("blobByte", tx => tx.BlobVersionedHashes.AsSpan()[0].AsSpan()[1]++);
+        }
+    }
+
+    [TestCaseSource(nameof(FrameRootChanges))]
+    public void Frame_root_tracks_changes(string source, Action<Transaction> change)
+    {
+        byte[] encoded = FrameWithProof();
+        Transaction decoded = TxDecoder.Instance.DecodeCompleteNotNull(encoded, RlpBehaviors.SkipTypedWrapping);
+        Transaction tx = decoded;
+        if (source == "shallow") tx = decoded.ShallowCopy();
+        else if (source is "copy" or "copyHash")
+        {
+            tx = new Transaction();
+            decoded.CopyTo(tx, copyHash: source == "copyHash");
+        }
+        else if (source == "pooled")
+        {
+            DefaultObjectPool<Transaction> pool = new(new Transaction.PoolPolicy());
+            pool.Return(decoded);
+            Transaction? reused = pool.Get();
+            Assert.That(reused.FrameRootCache, Is.Null);
+            RlpReader reader = new(encoded);
+            TxDecoder.Instance.Decode(ref reader, ref reused, RlpBehaviors.SkipTypedWrapping);
+            Assert.That(reused, Is.SameAs(decoded));
+        }
+
+        Assert.That(tx.FrameRootCache?.Matches(tx), Is.True);
+        change(tx);
+        Assert.That(TxTrie.CalculateRoot([tx]), Is.EqualTo(TxTrie.CalculateRoot([EncodeFrame(tx)])));
+    }
+
+    [Test]
+    public void Malformed_frame_payload_cannot_be_used_as_a_trie_leaf([Values(1, 65)] int count)
+    {
+        byte[][] encoded = Enumerable.Repeat(new byte[] { 1 }, count).ToArray();
+        encoded[^1] = [(byte)TxType.FrameTx, Rlp.EmptyListByte];
         Assert.Throws<RlpReaderException>(() => TxTrie.CalculateRoot(encoded));
     }
 

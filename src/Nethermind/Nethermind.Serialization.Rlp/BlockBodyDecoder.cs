@@ -190,7 +190,7 @@ public sealed class BlockBodyDecoder(IHeaderDecoder? headerDecoder = null) : Rlp
     /// <remarks>
     /// <para>
     /// Each pooled <see cref="Transaction"/> holds its type and wire encoding. EIP-8141 frame transactions also
-    /// hold the signature hash. The trie derives their SSZ roots from the wire encoding.
+    /// hold the signature hash and the SSZ root derived from that encoding.
     /// Return the transactions to <see cref="TxDecoder.TxObjectPool"/> before <paramref name="body"/> is released,
     /// and never execute or encode them.
     /// </para>
@@ -464,7 +464,7 @@ public sealed class BlockBodyDecoder(IHeaderDecoder? headerDecoder = null) : Rlp
                     Memory<byte> envelopeMemory = itemsSource.Slice(items.BytesRead - envelope.Length, envelope.Length);
                     transaction.SetPreHashMemoryNoLock(envelopeMemory);
                     // Keep the wire encoding for the trie, which also commits to the proofs.
-                    if (transaction.Type == TxType.FrameTx) transaction.SetHashKeepingPreHashNoLock(new Hash256(FrameTxHash.ComputeValue(envelopeMemory)));
+                    if (transaction.Type == TxType.FrameTx) FrameTxHash.SetEncodedHash(transaction);
                 }
             }
 

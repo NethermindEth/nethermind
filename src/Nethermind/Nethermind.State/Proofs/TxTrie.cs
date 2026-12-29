@@ -87,7 +87,9 @@ public sealed partial class TxTrie : PatriciaTrie<Transaction>
         Span<byte> leaf = stackalloc byte[FrameLeafLength];
         leaf[0] = (byte)TxType.FrameTx;
         // A block body read for sync may hold only the typed encoding and the transaction hash.
-        if (encoded.IsEmpty && transaction is not null)
+        if (transaction?.FrameRootCache is { } cache && cache.Matches(transaction))
+            cache.Root.CopyTo(leaf[1..]);
+        else if (encoded.IsEmpty && transaction is not null)
             FrameTxSsz.WriteTransactionRoot(transaction, leaf[1..]);
         else
             FrameTxHash.WriteTransactionRoot(encoded, leaf[1..]);

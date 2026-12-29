@@ -256,7 +256,7 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
         {
             header = BuildHeader();
         }
-        catch (Exception e) when (e is RlpReaderException or ArgumentException)
+        catch (RlpReaderException)
         {
             return null;
         }

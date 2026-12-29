@@ -9,6 +9,7 @@ using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Int256;
+using Nethermind.Serialization.FluentRlp;
 
 namespace Nethermind.Serialization.Rlp;
 
@@ -37,14 +38,14 @@ public static class FrameTxSsz
     }
 
     /// <summary>Computes the RPC and peer hashes together so the common payload is Merkleized once.</summary>
-    internal static void ComputeHashes(Transaction tx, out Hash256 signatureHash, out Hash256 fullHash)
+    internal static Hash256 ComputeHashes(Transaction tx, Span<byte> root)
     {
         Chunk payload = PayloadRoot(tx);
         Span<byte> signature = stackalloc byte[Hash256.Size];
         WriteSignatureHash(payload, signature);
-        signatureHash = new Hash256(signature);
-        Chunk root = Hash(payload, ProofsRoot(tx));
-        fullHash = new Hash256(root[..Hash256.Size]);
+        Chunk transactionRoot = Hash(payload, ProofsRoot(tx));
+        transactionRoot[..].CopyTo(root);
+        return new Hash256(signature);
     }
 
     private static void WriteSignatureHash(in Chunk payload, Span<byte> output)
@@ -69,7 +70,7 @@ public static class FrameTxSsz
 
     private static Chunk PayloadRoot(Transaction tx)
     {
-        Address sender = tx.SenderAddress ?? Address.Zero;
+        Address sender = tx.SenderAddress ?? throw new RlpReaderException("A frame transaction requires a sender.");
         TxFrame[] frames = tx.Frames ?? [];
         UInt256[] keys = tx.NonceKeys ?? [];
         byte[]?[] blobs = tx.BlobVersionedHashes ?? [];

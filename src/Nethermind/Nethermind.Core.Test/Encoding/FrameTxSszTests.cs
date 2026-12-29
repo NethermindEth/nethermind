@@ -70,6 +70,13 @@ public class FrameTxSszTests
         }
     }
 
+    [Test]
+    public void Hashing_requires_a_sender()
+    {
+        Transaction tx = new() { Type = TxType.FrameTx };
+        Assert.That(() => FrameTxHash.SetHashes(tx), Throws.TypeOf<RlpReaderException>().With.Message.EqualTo("A frame transaction requires a sender."));
+    }
+
     [TestCaseSource(nameof(SignedFieldChanges))]
     public void Signature_hash_commits_to_each_field(Action<Transaction> change)
     {

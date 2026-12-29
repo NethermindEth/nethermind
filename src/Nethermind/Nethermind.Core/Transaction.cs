@@ -297,12 +297,19 @@ namespace Nethermind.Core
             public UInt256[]? NonceKeys;
             public Hash256? SigHash;
             public Hash256? FullHash;
+            public FrameTxRootCache? RootCache;
             public (int ZeroBytes, int NonZeroBytes) FrameCalldataStats;
 
             public FrameData Copy() => (FrameData)MemberwiseClone();
         }
 
         private FrameData? _frameData;
+
+        internal FrameTxRootCache? FrameRootCache
+        {
+            get => _frameData?.RootCache;
+            set => EnsureFrameData().RootCache = value;
+        }
 
         private FrameData EnsureFrameData() => _frameData ?? Interlocked.CompareExchange(ref _frameData, new FrameData(), null) ?? _frameData!;
 

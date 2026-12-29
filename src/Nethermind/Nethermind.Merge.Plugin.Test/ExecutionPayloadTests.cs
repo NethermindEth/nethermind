@@ -611,6 +611,36 @@ public class ExecutionPayloadTests
     }
 
     [Test]
+    public void Malformed_frame_cannot_supply_a_payload_hash([Values(1, 65)] int count)
+    {
+        byte[][] transactions = EncodeTxs(count);
+        transactions[^1] = [(byte)TxType.FrameTx, Rlp.EmptyListByte];
+        ExecutionPayload payload = new() { Transactions = transactions };
+        using ExecutionPayloadPreparation preparation = new(payload);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(payload.CalculateHashFromEncodedPayload(), Is.Null);
+            Assert.That(preparation.TryGetBlock().IsError, Is.True);
+        }
+    }
+
+    [Test]
+    public void Missing_transaction_cannot_name_an_ancestor([Values] bool empty)
+    {
+        byte[][] transactions = new byte[1][];
+        if (empty) transactions[0] = [];
+        ExecutionPayload payload = new() { Transactions = transactions };
+        payload.BlockHash = payload.CalculateHashFromEncodedPayload() ?? TestItem.KeccakB;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(IExecutionPayloadParams.NameIfWellFormed(payload, TestItem.KeccakA), Is.Null);
+            Assert.That(payload.TryGetBlock().IsError, Is.True);
+        }
+    }
+
+    [Test]
     public void Preparation_does_not_cache_a_root_for_invalid_transactions([Values(1, 64)] int count)
     {
         byte[][] rlps = EncodeTxs(count);
