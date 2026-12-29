@@ -341,12 +341,26 @@ public partial class VirtualMachine<TGasPolicy>(
     internal bool IsTracingOperationStart { get => DispatchFlags.Tracing(field); private set; }
     private ITxTracer? _stackPushTracer;
 
+    private SpecGasCosts? _gasCosts;
+    internal SpecGasCosts GasCosts
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get
+        {
+            if (typeof(TGasPolicy) != typeof(EthereumGasPolicy)) return Spec.GasCosts;
+            Debug.Assert(_gasCosts is not null);
+            return _gasCosts;
+        }
+    }
+
     private BlockExecutionContext _blockExecutionContext;
     public virtual void SetBlockExecutionContext(in BlockExecutionContext blockExecutionContext)
     {
         if (!ReferenceEquals(_blockExecutionContext.Spec, blockExecutionContext.Spec))
         {
             _executionHandlers = null;
+            if (typeof(TGasPolicy) == typeof(EthereumGasPolicy))
+                _gasCosts = blockExecutionContext.Spec?.GasCosts;
             ResetSpecCaches();
         }
         _blockExecutionContext = blockExecutionContext;
