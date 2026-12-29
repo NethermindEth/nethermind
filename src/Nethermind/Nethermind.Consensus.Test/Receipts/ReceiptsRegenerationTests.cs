@@ -21,6 +21,7 @@ using Nethermind.Core.Container;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Eip2930;
 using Nethermind.Core.Specs;
+using Nethermind.Core.Test;
 using Nethermind.Core.Test.Blockchain;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
@@ -349,6 +350,30 @@ public class ReceiptsRegenerationTests
         {
             LastBlocks = blocks.ToArray();
             LastPrefetchBodies = prefetchBodies;
+        }
+    }
+
+    [Test]
+    public void Iterator_releases_the_stored_value_when_the_second_body_probe_throws()
+    {
+        using PinnedTestDb bodies = new();
+        using TestMemColumnsDb<ReceiptsColumns> columns = new();
+        columns.SetColumnDb(ReceiptsColumns.Blocks, bodies);
+        bodies.Set(TestItem.KeccakA.Bytes, [0xc0]);
+        PersistentReceiptStorage inner = new(columns, _chain.SpecProvider, _chain.Container.Resolve<IReceiptsRecovery>(),
+            Substitute.For<IBlockTree>(), _chain.Container.Resolve<IBlockStore>(), new ReceiptConfig())
+        { MigratedBlockNumber = 0 };
+        IReceiptStorage storage = Substitute.For<IReceiptStorage>();
+        ObjectDisposedException error = new(nameof(bodies));
+        storage.HasBlock(1, TestItem.KeccakA).Returns(_ => true, _ => throw error);
+        RegeneratingReceiptFinder finder = new(inner, storage, _chain.BlockFinder, _regenerator);
+
+        ObjectDisposedException thrown = Assert.Throws<ObjectDisposedException>(() => finder.TryGetReceiptsIterator(1, TestItem.KeccakA, out _))!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(thrown, Is.SameAs(error));
+            Assert.That(bodies.Released, Is.EqualTo(1));
+            Assert.That(bodies.LiveHandles, Is.Zero);
         }
     }
 

@@ -73,7 +73,16 @@ public sealed class RegeneratingReceiptFinder(
             // The probe answers from the receipts cache too. If the entry is evicted between the probe and the read,
             // the read falls through to disk and yields the empty iterator the probe exists to rule out — re-probing
             // detects the eviction (nothing re-inserts a block whose body is deliberately not written).
-            if (got && storage.HasBlock(blockNumber, blockHash)) return true;
+            try
+            {
+                if (got && storage.HasBlock(blockNumber, blockHash)) return true;
+            }
+            catch
+            {
+                // The caller never takes ownership if the second probe fails.
+                iterator.Dispose();
+                throw;
+            }
             iterator.Dispose();
         }
 
