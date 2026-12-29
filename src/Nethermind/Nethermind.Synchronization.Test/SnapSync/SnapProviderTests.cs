@@ -158,7 +158,7 @@ public partial class SnapProviderTests
     }
 
     [Test]
-    public void AddStorageRange_with_malformed_proof_node_is_an_invalid_proof([Values("", "c3208300")] string proofNodeHex, [Values] bool withSlots)
+    public void AddStorageRange_with_malformed_proof_node_is_an_invalid_proof([Values("", "c3208300", "d4c320830080808080808080808080808080808080")] string proofNodeHex, [Values] bool withSlots)
     {
         using IContainer container = ProgressTrackerTests.CreateContainer();
         SnapProvider provider = container.Resolve<SnapProvider>();
