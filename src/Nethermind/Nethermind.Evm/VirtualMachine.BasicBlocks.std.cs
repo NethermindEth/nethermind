@@ -130,6 +130,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             Bind(Operation.SwapSwapPop2, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op2, EvmInstructions.Op2>);
             Bind(Operation.SwapSwapPop3, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op2, EvmInstructions.Op3>);
             Bind(Operation.SwapSwapPop4, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op2, EvmInstructions.Op4>);
+            Bind(Operation.PushShl, &RawCalliHelper.FastShift<OnFlag>);
+            Bind(Operation.PushShr, &RawCalliHelper.FastShift<OffFlag>);
             return handlers;
 
             void Bind(Operation operation, delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType> handler)
