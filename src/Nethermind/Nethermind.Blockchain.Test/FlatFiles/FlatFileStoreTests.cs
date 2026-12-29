@@ -244,6 +244,55 @@ public class FlatFileStoreTests
     }
 
     [Test]
+    public void Does_not_reuse_the_space_of_a_deleted_block_that_a_read_may_still_use()
+    {
+        using (FlatFileStore store = CreateStore())
+        {
+            Write(store, 4, HashOf(4), PayloadOf(4));
+            Write(store, 5, TestItem.KeccakA, PayloadOf(5));
+            Write(store, 5, TestItem.KeccakB, []);
+            store.Flush();
+            store.Delete(5, TestItem.KeccakB);
+        }
+
+        using FlatFileStore reopened = CreateStore();
+        long length = FileLength(0);
+        reopened.Delete(5, TestItem.KeccakA);
+        Write(reopened, 6, HashOf(6), PayloadOf(6));
+
+        Assert.That(FileLength(0) - length, Is.GreaterThan(PayloadOf(6).Length - 100));
+    }
+
+    [Test]
+    public void Syncs_the_log_it_read_back_before_the_first_write_only()
+    {
+        using (FlatFileStore store = CreateStore())
+        {
+            store.TryWrite(5, TestItem.KeccakA, [1], WriteFlags.None);
+            store.TryWrite(5, TestItem.KeccakB, [2], WriteFlags.None);
+        }
+
+        // Seen as synced when the log is written anew, as whether the old one ever was cannot be told.
+        DateTime old = DateTime.UnixEpoch.AddDays(1);
+        string log = ReorgLogPath(_directory.Path);
+        byte[] records = File.ReadAllBytes(log);
+        File.SetLastWriteTimeUtc(log, old);
+        using FlatFileStore reopened = CreateStore();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Read(reopened, 5, TestItem.KeccakA), Is.EqualTo(new byte[] { 1 }));
+            Assert.That(File.GetLastWriteTimeUtc(log), Is.EqualTo(old), "only read");
+        }
+
+        reopened.TryWrite(6, TestItem.KeccakC, [3], WriteFlags.None);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(File.GetLastWriteTimeUtc(log), Is.Not.EqualTo(old));
+            Assert.That(File.ReadAllBytes(log), Is.EqualTo(records));
+        }
+    }
+
+    [Test]
     public void Never_misses_a_block_that_is_replaced_and_then_final()
     {
         const ulong blockCount = 2000;

@@ -47,7 +47,7 @@ public class TieredBlockDataStoreTests
         _syncPivotStore.SyncPivot.Returns((Pivot, TestItem.KeccakA));
         _historyCutoff.CutoffBlockNumber.Returns((ulong?)null);
         _files = new FailingFlushStore(new FlatFileStore(_directory.Path, FlatFileCodec.None, FlatFileStore.MaxOpenFiles));
-        _store = new TieredBlockDataStore(_database, bareHashFallback: true, _files, FlatFileValueCopier.Instance, _syncPivotStore, _chainLevels, _historyCutoff, LimboLogs.Instance);
+        _store = new TieredBlockDataStore("blocks", _database, bareHashFallback: true, _files, FlatFileValueCopier.Instance, _syncPivotStore, _chainLevels, _historyCutoff, LimboLogs.Instance);
     }
 
     [TearDown]
@@ -62,7 +62,7 @@ public class TieredBlockDataStoreTests
     public void Reads_and_deletes_values_under_the_bare_hash_only_when_falling_back([Values] bool bareHashFallback)
     {
         TestMemDb db = new();
-        TieredBlockDataStore store = new(db, bareHashFallback, NullFlatFileStore.Instance, FlatFileValueCopier.Instance, _syncPivotStore, _chainLevels, _historyCutoff, LimboLogs.Instance);
+        TieredBlockDataStore store = new("blocks", db, bareHashFallback, NullFlatFileStore.Instance, FlatFileValueCopier.Instance, _syncPivotStore, _chainLevels, _historyCutoff, LimboLogs.Instance);
         db.Set(Hashes[0].Bytes, [9]);
         byte[] expected = bareHashFallback ? [9] : [];
 
@@ -89,7 +89,7 @@ public class TieredBlockDataStoreTests
         CountingMemoryManager stored = new([1, 2, 3]);
         IFlatFileStore flatFiles = Substitute.For<IFlatFileStore>();
         flatFiles.Get(1, Hashes[0]).Returns(stored);
-        TieredBlockDataStore store = new(new TestMemDb(), bareHashFallback: true, flatFiles, FlatFileValueCopier.Instance, _syncPivotStore, _chainLevels, _historyCutoff, LimboLogs.Instance);
+        TieredBlockDataStore store = new("blocks", new TestMemDb(), bareHashFallback: true, flatFiles, FlatFileValueCopier.Instance, _syncPivotStore, _chainLevels, _historyCutoff, LimboLogs.Instance);
 
         bool sameMemory = store.GetPinned(1, Hashes[0], out nint handle) == stored.GetSpan();
         int disposedWhileLent = stored.DisposeCount;

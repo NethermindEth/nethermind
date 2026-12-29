@@ -238,6 +238,8 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
 
     public void Delete(int slot, in ValueHash256 blockHash)
     {
+        // Before the block is forgotten, so that no blob is written over its own, which a read may still use.
+        LoadWriteState();
         if (reorgLog.Remove(firstBlock + (ulong)slot, blockHash)) _needsSync = true;
         // Both, as a crash can leave a block in the slot after it was logged as replaced.
         if (Contains(slot, blockHash) && !TryRestoreReplaced(slot)) ClearSlots(slot, slot + 1);

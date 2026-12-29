@@ -33,8 +33,8 @@ internal sealed class ReorgLog(string path)
     private readonly ConcurrentDictionary<(ulong BlockNumber, ValueHash256 BlockHash), long> _offsets = new();
     private readonly Dictionary<(ulong BlockNumber, ValueHash256 BlockHash), long> _logged = [];
     private readonly Lock _logLock = new();
-    // Negative when the file may not hold exactly the logged entries: a torn or stale record, or a change that failed. It is
-    // then rewritten before anything relies on it.
+    // Negative when the file may not durably hold exactly the logged entries: after it is read back, as a crash can leave
+    // records that are torn, stale or not synced, and after a failed change. It is then rewritten before anything relies on it.
     private long _logLength;
 
     /// <summary>Reads the entries back.</summary>
@@ -47,7 +47,7 @@ internal sealed class ReorgLog(string path)
         if (!File.Exists(path)) return;
 
         ReadOnlySpan<byte> log = File.ReadAllBytes(path);
-        long length = log.Length;
+        _logLength = -1;
         for (; log.Length >= RecordLength; log = log[RecordLength..])
         {
             ulong blockNumber = BinaryPrimitives.ReadUInt64LittleEndian(log);
@@ -57,7 +57,6 @@ internal sealed class ReorgLog(string path)
         }
 
         foreach (KeyValuePair<(ulong, ValueHash256), long> entry in _offsets) _logged.Add(entry.Key, entry.Value);
-        _logLength = _logged.Count * RecordLength == length ? length : -1;
     }
 
     public bool TryGet(ulong blockNumber, in ValueHash256 blockHash, out long offset) => _offsets.TryGetValue((blockNumber, blockHash), out offset);

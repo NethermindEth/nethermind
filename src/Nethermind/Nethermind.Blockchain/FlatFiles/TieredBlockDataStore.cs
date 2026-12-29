@@ -42,8 +42,10 @@ namespace Nethermind.Blockchain.FlatFiles;
 /// A block is final once the sync pivot reaches it. The flat file store then forgets the other blocks at its number.
 /// </para>
 /// </remarks>
+/// <param name="name">What the values are, for the log.</param>
 /// <param name="bareHashFallback">Whether to also read and delete values that old versions stored under the bare block hash.</param>
 public sealed class TieredBlockDataStore(
+    string name,
     IDb db,
     bool bareHashFallback,
     IFlatFileStore flatFiles,
@@ -365,7 +367,7 @@ public sealed class TieredBlockDataStore(
 
     /// <summary>A store over <paramref name="database"/> that reads the flat file store of this one and never writes to it.</summary>
     public TieredBlockDataStore WithReadOnlyHistoryOver(IDb database) =>
-        new(database, bareHashFallback, new ReadOnlyFlatFileStore(flatFiles), converter, syncPivotStore, chainLevels, historyCutoff, logManager);
+        new(name, database, bareHashFallback, new ReadOnlyFlatFileStore(flatFiles), converter, syncPivotStore, chainLevels, historyCutoff, logManager);
 
     /// <summary>Starts moving to the flat file store and dropping its forks, and again on each sync pivot change.</summary>
     public void StartMoving()
@@ -391,7 +393,7 @@ public sealed class TieredBlockDataStore(
                 }
                 catch (Exception e) when (e is not OperationCanceledException)
                 {
-                    if (_logger.IsError) _logger.Error($"Moving {db.Name} to flat files failed. It stays readable, and the next sync pivot change retries.", e);
+                    if (_logger.IsError) _logger.Error($"Moving {name} to flat files failed. It stays readable, and the next sync pivot change retries.", e);
                 }
             }
         }
@@ -452,11 +454,11 @@ public sealed class TieredBlockDataStore(
             if (_logger.IsInfo && Stopwatch.GetElapsedTime(lastLogged) >= ProgressInterval)
             {
                 lastLogged = Stopwatch.GetTimestamp();
-                _logger.Info($"Moving {db.Name} to flat files: {heights[^1]} / {end - 1}");
+                _logger.Info($"Moving {name} to flat files: {heights[^1]} / {end - 1}");
             }
         }
 
-        if (moved > 0 && _logger.IsInfo) _logger.Info($"Moved {db.Name} of {moved} blocks up to {end - 1} to flat files.");
+        if (moved > 0 && _logger.IsInfo) _logger.Info($"Moved {name} of {moved} blocks up to {end - 1} to flat files.");
     }
 
     /// <param name="heights">Receives the heights whose canonical value is in the flat file store.</param>

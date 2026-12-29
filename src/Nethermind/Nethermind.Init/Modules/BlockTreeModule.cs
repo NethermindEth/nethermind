@@ -138,7 +138,7 @@ public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIn
         builder
             .AddKeyedSingleton<IFlatFileStore>(name, _ => CreateFlatFileStore(directoryName))
             .AddKeyedSingleton<IHistoryCutoff>(name, ctx => createCutoff(ctx.Resolve<Lazy<IHistoryPruner>>()))
-            .AddKeyedSingleton<TieredBlockDataStore>(name, ctx => new TieredBlockDataStore(resolveDb(ctx), bareHashFallback, ctx.ResolveKeyed<IFlatFileStore>(name), resolveConverter(ctx), ctx.Resolve<ISyncPivotStore>(),
+            .AddKeyedSingleton<TieredBlockDataStore>(name, ctx => new TieredBlockDataStore(name, resolveDb(ctx), bareHashFallback, ctx.ResolveKeyed<IFlatFileStore>(name), resolveConverter(ctx), ctx.Resolve<ISyncPivotStore>(),
                 ctx.Resolve<IChainLevelInfoRepository>(), ctx.ResolveKeyed<IHistoryCutoff>(name), ctx.Resolve<ILogManager>()));
 
     private IFlatFileValueConverter CreateReceiptConverter(IComponentContext ctx)

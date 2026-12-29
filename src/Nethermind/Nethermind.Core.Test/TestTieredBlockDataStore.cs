@@ -21,7 +21,7 @@ public static class TestTieredBlockDataStore
 
     /// <summary>A store over <paramref name="db"/> and <paramref name="flatFiles"/>, with the pivot of <paramref name="syncPivotStore"/> and no history cutoff.</summary>
     public static TieredBlockDataStore Over(IDb db, IFlatFileStore flatFiles, ISyncPivotStore syncPivotStore) =>
-        new(db, bareHashFallback: true, flatFiles, FlatFileValueCopier.Instance, syncPivotStore, new ChainLevelInfoRepository(new MemDb()), NoCutoff.Instance, LimboLogs.Instance);
+        new("test", db, bareHashFallback: true, flatFiles, FlatFileValueCopier.Instance, syncPivotStore, new ChainLevelInfoRepository(new MemDb()), NoCutoff.Instance, LimboLogs.Instance);
 
     private sealed class NoCutoff : IHistoryCutoff
     {
