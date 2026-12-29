@@ -146,12 +146,12 @@ internal sealed class JsonRpcDiagnostics
         return TypeInfoJsonSerializer.Serialize(new DiagnosticJsonRpcResult(document.RootElement, response.Report), EthereumJsonSerializer.JsonOptionsIndented);
     }
 
-    /// <summary>Omits streamed results and optionally masks error details in diagnostic copies.</summary>
+    /// <summary>Omits results that run while they are written, and optionally masks error details in diagnostic copies.</summary>
     private static bool TryGetDiagnosticResponse(JsonRpcResponse response, bool maskErrorDetails, [NotNullWhen(true)] out JsonRpcResponse? diagnosticResponse)
     {
         diagnosticResponse = response switch
         {
-            _ when response.TryGetStreamableResult(out _) => new JsonRpcSuccessResponse
+            _ when response.RequiresModuleDuringSerialization || response.TryGetStreamableResult(out _) => new JsonRpcSuccessResponse
             {
                 Id = response.Id,
                 Result = "# streamable response omitted #"

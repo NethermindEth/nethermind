@@ -92,6 +92,14 @@ public class GethLikeTxTraceConverterTests
             """{ "gas": 1, "failed": false, "returnValue": "0x01", "structLogs": [] }""")
             .SetName("Gas1_NoEntries");
         yield return new TestCaseData(
+            new GethLikeTxTrace { Gas = 1, Failed = true, TraceError = "tracing failed: broken", StructLogErrorCode = -32603 },
+            """{ "gas": 1, "failed": true, "returnValue": "0x", "structLogs": [], "error": "tracing failed: broken", "errorCode": -32603 }""")
+            .SetName("Failed_WithErrorCode");
+        yield return new TestCaseData(
+            new GethLikeTxTrace { Failed = true, TraceError = "tracing failed: broken" },
+            """{ "error": "tracing failed: broken" }""")
+            .SetName("Failed_ErrorOnly");
+        yield return new TestCaseData(
             new GethLikeTxTrace
             {
                 Gas = 100,

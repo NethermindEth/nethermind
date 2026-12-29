@@ -35,7 +35,7 @@ namespace Nethermind.JsonRpc;
 public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogManager logManager, IJsonRpcConfig jsonRpcConfig, GCKeeper gcKeeper) : IJsonRpcService
 {
     private const int MaxPooledParameterCount = 8;
-    private const int MaxLoggedExceptionChainDepth = 8;
+    internal const int MaxLoggedExceptionChainDepth = 8;
 
     private readonly ILogger _logger = logManager.GetClassLogger<JsonRpcService>();
     private readonly IRpcModuleProvider _rpcModuleProvider = rpcModuleProvider;
@@ -117,7 +117,7 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
 
     private static string DescribeRequestForLog(JsonRpcRequest? request) => request?.ToString() ?? "null";
 
-    private static string DiagnosticStackTrace(Exception ex) =>
+    internal static string DiagnosticStackTrace(Exception ex) =>
         SensitiveLogMasking.Enabled || ex.StackTrace is not { } stack ? string.Empty : Environment.NewLine + stack;
 
     /// <summary>

@@ -73,6 +73,20 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
                 continue;
             }
 
+            if (reader.ValueTextEquals("error"u8))
+            {
+                reader.Read();
+                trace.TraceError = reader.GetString();
+                continue;
+            }
+
+            if (reader.ValueTextEquals("errorCode"u8))
+            {
+                reader.Read();
+                trace.StructLogErrorCode = reader.GetInt32();
+                continue;
+            }
+
             // If we find any unexpected property, it should be a custom tracer result which we can't deserialize properly
             throw new JsonException($"Custom tracer result object is not supported. Unexpected property: {reader.GetString()}");
         }

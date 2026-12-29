@@ -414,7 +414,7 @@ public class DebugRpcModule(
         return block;
     }
 
-    private static bool IsJavaScriptOrMuxTracer(GethTraceOptions? options) =>
+    internal static bool IsJavaScriptOrMuxTracer(GethTraceOptions? options) =>
         options?.Tracer is { Length: > 0 } tracer && (tracer == "muxTracer" || !GethLikeNativeTracerFactory.IsNativeTracer(tracer));
 
     private bool RejectInlineTracer(GethTraceOptions? options) =>
