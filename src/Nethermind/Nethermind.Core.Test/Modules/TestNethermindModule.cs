@@ -4,9 +4,16 @@
 using System;
 using Autofac;
 using Nethermind.Config;
+#if !ZK_EVM
+using Nethermind.Core.Container;
+#endif
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Db;
+#if !ZK_EVM
+using Nethermind.Evm;
+using Nethermind.Evm.GasPolicy;
+#endif
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 using Nethermind.Specs;
@@ -71,7 +78,22 @@ public class TestNethermindModule(IConfigProvider configProvider, ChainSpec chai
             .AddModule(new PseudoNethermindModule(chainSpec, configProvider, LimboLogs.Instance))
             .AddModule(new TestEnvironmentModule(TestItem.PrivateKeyA, Random.Shared.Next().ToString()));
 
+#if !ZK_EVM
+        if (Environment.GetEnvironmentVariable("NETHERMIND_TEST_FORCE_BASIC_BLOCK_RUNNER") == "1")
+            builder.AddSingleton<IMainProcessingModule, ImmediateBasicBlockRunnerModule>();
+#endif
+
         if (useTestSpecProvider)
             builder.AddSingleton<ISpecProvider>(_ => new TestSpecProvider(_releaseSpec ?? Osaka.Instance));
     }
+
+#if !ZK_EVM
+    private sealed class ImmediateBasicBlockRunnerModule : Module, IMainProcessingModule
+    {
+#pragma warning disable NMEVM0001 // Exercise the built-in runner on short, single-use test contracts.
+        protected override void Load(ContainerBuilder builder) =>
+            builder.AddSingleton<FrameCodeRunner<EthereumGasPolicy>>(new BasicBlockRunner(0));
+#pragma warning restore NMEVM0001
+    }
+#endif
 }
