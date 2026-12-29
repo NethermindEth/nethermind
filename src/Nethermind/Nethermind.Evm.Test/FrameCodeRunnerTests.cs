@@ -462,6 +462,10 @@ public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
     [TestCase("5f5f5f505050", 11UL)] // Out of gas at the third POP.
     [TestCase("6003600560070201", 16UL)] // The multiply succeeds but the addition lacks gas.
     [TestCase("600560070201", 14UL)] // The accumulator is missing.
+    [TestCase("5f8082028215828483041417", 39UL)] // DUP3 underflows.
+    [TestCase("6007600380820282158284830414171561001557005b", 59UL)] // Untaken branch.
+    [TestCase("5f19600280820281158383830414171561001557005b", 61UL)] // Taken, short of marker gas.
+    [TestCase("5f19600280820281158383830414171561001557005b", 62UL)]
     [TestCase("6001600160a01b03", 14UL)] // Out of gas at SUB.
     [TestCase("60051b", 6UL)] // SHL underflows.
     [TestCase("5f60ff1c", 7UL)] // Out of gas at SHR.
