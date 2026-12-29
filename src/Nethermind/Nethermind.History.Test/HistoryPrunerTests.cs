@@ -468,6 +468,8 @@ public class HistoryPrunerTests
     // With no cutoff, so that the files also hold what the test prunes.
     private static void MoveEverythingToFiles(BasicTestBlockchain testBlockchain, List<Hash256> blockHashes)
     {
+        // Only what is in the database moves.
+        testBlockchain.Container.Resolve<IDeferredBlockDataWriter>().Drain();
         foreach (string name in new[] { DbNames.Blocks, DbNames.Receipts, DbNames.BlockAccessLists })
         {
             testBlockchain.Container.ResolveKeyed<TieredBlockDataStore>(name).MoveToPivot(CancellationToken.None);

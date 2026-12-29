@@ -57,7 +57,7 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
     private long _blobsEnd;
     private int _count = -1;
     private bool _needsSync;
-    private bool _needsDirectorySync;
+    private bool _flushedOnce;
     private Exception? _syncFailure;
 
     public Lock Lock { get; } = new();
@@ -120,7 +120,10 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
 
         try
         {
-            return TryFindOffset(handle, slot, blockHash, out _);
+            if (!TryFindOffset(handle, slot, blockHash, out _)) return false;
+
+            NeedFirstFlush();
+            return true;
         }
         finally
         {
@@ -136,12 +139,25 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
 
         try
         {
-            return TryFindBlob(handle, slot, blockHash, out _, out BlobHeader header) && header.PayloadLength > 0;
+            if (!TryFindBlob(handle, slot, blockHash, out _, out BlobHeader header) || header.PayloadLength == 0) return false;
+
+            NeedFirstFlush();
+            return true;
         }
         finally
         {
             Release();
         }
+    }
+
+    /// <summary>Makes the next flush sync the file if none did since it was opened.</summary>
+    /// <remarks>
+    /// The process may have stopped before it synced what is found now, or the name of the file. The caller does not write the
+    /// block again, so the next flush has to make it durable.
+    /// </remarks>
+    private void NeedFirstFlush()
+    {
+        if (!_flushedOnce) _needsSync = true;
     }
 
     /// <summary>Whether the blob of the block is at the offset, which may be any number. Needs no lock.</summary>
@@ -358,10 +374,10 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
     private void FlushTo(SafeFileHandle handle)
     {
         Sync(handle);
-        if (_needsDirectorySync)
+        if (!_flushedOnce)
         {
             DurableDirectory.Fsync(Path.GetDirectoryName(path)!);
-            _needsDirectorySync = false;
+            _flushedOnce = true;
         }
 
         reorgLog.LogAdded(firstBlock, EndBlock);
@@ -591,7 +607,6 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
         RandomAccess.SetLength(handle, 0);
         RandomAccess.SetLength(handle, BlobsStart);
         RandomAccess.Write(handle, Magic, 0);
-        _needsDirectorySync = true;
     }
 
     private static long SlotPosition(int slot) => SlotLength + (long)slot * SlotLength;

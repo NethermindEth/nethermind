@@ -293,6 +293,48 @@ public class FlatFileStoreTests
     }
 
     [Test]
+    [Platform(Include = "Linux")]
+    [SupportedOSPlatform("linux")]
+    public void Syncs_a_reopened_file_and_its_directory_once_a_block_was_found_there([Values] bool byWrite)
+    {
+        Assume.That(Environment.IsPrivilegedProcess, Is.False, "root ignores the directory permissions");
+        using (FlatFileStore store = CreateStore()) store.TryWrite(5, TestItem.KeccakA, [1], WriteFlags.None);
+
+        using FlatFileStore reopened = CreateStore();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(FlushFails(), Is.False, "nothing relied on the file");
+            if (byWrite) reopened.TryWrite(5, TestItem.KeccakA, [1], WriteFlags.None);
+            else Assert.That(reopened.Contains(5, TestItem.KeccakA), Is.True);
+            Assert.That(FlushFails(), Is.True, "found");
+            Assert.That(FlushFails(), Is.True, "not synced yet");
+            reopened.Flush();
+            Assert.That(reopened.Contains(5, TestItem.KeccakA), Is.True);
+            Assert.That(FlushFails(), Is.False, "synced");
+        }
+
+        // A sync of the directory cannot open it without the permission to read it.
+        bool FlushFails()
+        {
+            UnixFileMode mode = File.GetUnixFileMode(_directory.Path);
+            File.SetUnixFileMode(_directory.Path, mode & ~UnixFileMode.UserRead);
+            try
+            {
+                reopened.Flush();
+                return false;
+            }
+            catch (Exception)
+            {
+                return true;
+            }
+            finally
+            {
+                File.SetUnixFileMode(_directory.Path, mode);
+            }
+        }
+    }
+
+    [Test]
     public void Never_misses_a_block_that_is_replaced_and_then_final()
     {
         const ulong blockCount = 2000;
