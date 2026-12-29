@@ -41,6 +41,7 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
     IStateReader? stateReader = null) : ITraceRpcModule
 {
     private readonly IDb _traceStore = traceStore;
+    internal ITraceRpcModule Inner => _traceModule;
     private readonly ITraceRpcModule _traceModule = traceModule;
     private readonly IBlockFinder _blockFinder = blockFinder;
     private readonly IReceiptFinder _receiptFinder = receiptFinder;

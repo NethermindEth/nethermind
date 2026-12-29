@@ -974,6 +974,14 @@ namespace Nethermind.JsonRpc.Modules.Trace
                 : ExecuteBlock(parent, block, new ParityLikeBlockTracer(types, specProvider) { DataBudget = budget }, cancellationToken: token);
         }
 
+        internal List<ParityLikeTxTrace>? ReplayForQuery(Block block, CancellationToken token)
+        {
+            BlockHeader? parent = blockFinder.FindHeader(block.Header.ParentHash!);
+            if (parent is null || !blockchainBridge.HasStateForBlock(parent)) return null;
+            ParityLikeBlockTracer tracer = new(ParityTraceTypes.Trace, specProvider) { MaxRetainedBytes = MaxTraceDataSize, CapturePrecompiles = true };
+            return [.. ExecuteBlock(parent, block, tracer, cancellationToken: token)];
+        }
+
         private IReadOnlyCollection<ParityLikeTxTrace> ExecuteBlock(BlockHeader baseBlock, Block block, ParityLikeBlockTracer tracer, IReleaseSpec? specOverride = null, int transactionIndex = -1, CancellationToken cancellationToken = default)
         {
             Block blockToExecute = block;

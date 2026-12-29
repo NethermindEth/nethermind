@@ -33,6 +33,7 @@ namespace Nethermind.JsonRpc.Data;
 [JsonSerializable(typeof(AccountOverride))]
 [JsonSerializable(typeof(Dictionary<UInt256, Hash256>))]
 [JsonSerializable(typeof(AccountProof))]
+[JsonSerializable(typeof(Modules.Eth.Query.QueryFrame))]
 // debug_ types
 [JsonSerializable(typeof(GethLikeTxTrace))]
 [JsonSerializable(typeof(GethTraceOptions))]

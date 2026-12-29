@@ -22,6 +22,15 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
 {
     private Transaction? _tx;
     private readonly ParityTraceTypes _parityTraceTypes;
+
+    internal bool CapturePrecompiles
+    {
+        init
+        {
+            if (value && (_parityTraceTypes & ParityTraceTypes.Trace) != 0) _trace.Precompiles = [];
+        }
+    }
+
     protected readonly ParityLikeTxTrace _trace;
 
     private readonly Stack<ParityTraceAction> _actionStack = new();
@@ -310,6 +319,7 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
         _frameTx = null;
         _trace.Output = null;
         _trace.Action = null;
+        _trace.Precompiles?.Clear();
         _trace.VmTrace = null;
         _trace.StateChanges?.Clear();
 
@@ -358,6 +368,10 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
             {
                 _currentAction.Subtraces.Add(action);
             }
+            else if (action.IsPrecompiled)
+            {
+                _trace.Precompiles?.Add(action);
+            }
         }
         else
         {
@@ -366,11 +380,14 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
         }
     }
 
+    private bool IsExcludedAction(ParityTraceAction action) =>
+        !action.IncludeInTrace && action != _trace.Action && !(action.IsPrecompiled && _trace.Precompiles is not null);
+
     protected void ReturnActiveExcludedActions()
     {
         foreach (ParityTraceAction action in _actionStack)
         {
-            if (!action.IncludeInTrace && action != _trace.Action) ReturnExcludedAction(action);
+            if (IsExcludedAction(action)) ReturnExcludedAction(action);
         }
     }
 
@@ -399,7 +416,7 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
         _actionStack.Pop();
         _currentAction = _actionStack.Count == 0 ? null : _actionStack.Peek();
 
-        if (!popped.IncludeInTrace && popped != _trace.Action)
+        if (IsExcludedAction(popped))
         {
             ReleaseRetainedData(popped.Result?.Output?.Length ?? 0);
             ReleaseRetainedData(GetActionMetadataSize(popped));
@@ -695,7 +712,7 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
         }
 
         // Like one that entered its frame, a nested zero-value precompile call is left out of the trace.
-        if (isPrecompileCall && value.IsZero) return;
+        if (isPrecompileCall && value.IsZero && _trace.Precompiles is null) return;
 
         // A creation that failed its precheck has no destination, so stored traces and OTS do not list or index it.
         Address? actionTo = callType.IsAnyCreate() && error != EvmExceptionType.TransactionCollision ? null : to;

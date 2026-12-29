@@ -26,6 +26,10 @@ public class ParityLikeTxTrace
 
     public ParityTraceAction? Action { get; set; }
 
+    // Null on legacy records. TraceStore keeps calls omitted by Parity outside its public tree.
+    [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal List<ParityTraceAction>? Precompiles { get; set; }
+
     [JsonPropertyName("stateDiff")]
     public Dictionary<Address, ParityAccountStateChange>? StateChanges { get; set; }
 }

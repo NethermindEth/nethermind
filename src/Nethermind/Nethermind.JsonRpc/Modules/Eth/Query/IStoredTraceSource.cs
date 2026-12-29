@@ -1,0 +1,51 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System.Collections.Generic;
+using System.Threading;
+using Nethermind.Blockchain.Tracing.ParityStyle;
+using Nethermind.Core;
+
+namespace Nethermind.JsonRpc.Modules.Eth.Query;
+
+/// <summary>Frame filter and field selection forwarded to <see cref="IStoredTraceSource.ReadFrames"/>.</summary>
+public sealed record QueryTraceFilter(
+    HashSet<Address>? From,
+    HashSet<Address>? To,
+    byte[][]? Selectors,
+    bool IncludeReverted,
+    bool TransfersOnly,
+    HashSet<string>? SelectedFields);
+
+/// <summary>Stored Parity-style traces of canonical blocks, read by <see cref="IQueryRpcModule.eth_queryTraces"/>.</summary>
+public interface IStoredTraceSource
+{
+    /// <summary>
+    /// Returns, in traversal order, the canonical blocks from <paramref name="low"/> to <paramref name="high"/> that may hold
+    /// call frames of <paramref name="addresses"/>, or every block when <paramref name="addresses"/> is empty, with their
+    /// stored transaction traces.
+    /// </summary>
+    /// <remarks>The selection may include blocks without such frames; callers match every frame.</remarks>
+    /// <exception cref="Nethermind.Blockchain.Find.ResourceNotFoundException">The traces of a block are not stored.</exception>
+    IEnumerable<(BlockHeader Header, IReadOnlyList<ParityLikeTxTrace> Traces)> Read(ulong low, ulong high, bool descending, IReadOnlyList<Address> addresses, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Returns, in traversal order, the canonical blocks from <paramref name="low"/> to <paramref name="high"/> with only
+    /// the call frames matching <paramref name="filter"/>. Implementations may scan stored bytes directly without materializing
+    /// full trace trees.
+    /// </summary>
+    IEnumerable<(BlockHeader Header, List<QueryFrame> Frames)> ReadFrames(ulong low, ulong high, bool descending, QueryTraceFilter filter, CancellationToken cancellationToken) =>
+        QueryFrame.ReadFromTraces(this, low, high, descending, filter, cancellationToken);
+
+    /// <summary>
+    /// Verifies that stored traces are still available across <paramref name="low"/>..<paramref name="high"/>,
+    /// throwing <see cref="Nethermind.Blockchain.Find.ResourceNotFoundException"/> if any required traces were pruned.
+    /// </summary>
+    void EnsureRangeAvailable(ulong low, ulong high, CancellationToken cancellationToken)
+    {
+        if (low > high) return;
+        cancellationToken.ThrowIfCancellationRequested();
+        foreach ((BlockHeader, IReadOnlyList<ParityLikeTxTrace>) _ in Read(low, high, descending: false, [], cancellationToken))
+            cancellationToken.ThrowIfCancellationRequested();
+    }
+}

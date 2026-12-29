@@ -14,6 +14,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Core;
@@ -29,6 +30,7 @@ using Nethermind.Evm;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Int256;
 using Nethermind.JsonRpc.Modules;
+using Nethermind.JsonRpc.Modules.Eth.Query;
 using Nethermind.JsonRpc.TraceStore.Ots;
 using Nethermind.Serialization.Json;
 using Nethermind.Specs;
@@ -907,6 +909,307 @@ public class OtsRpcModuleTests
         To = to
     };
 
+    [Test]
+    public async Task Stored_trace_source_reads_index_candidates_or_every_block([Values] bool indexed, [Values] bool descending)
+    {
+        using IndexEnvironment? env = indexed ? new() : null;
+        await using Fixture f = new(env);
+        if (indexed) await BuildIndex(f);
+        IStoredTraceSource source = f.Container.Resolve<IStoredTraceSource>();
+        ulong[] Read(params Address[] addresses) => [.. source.Read(1, 3, descending, addresses, CancellationToken.None).Select(static b => b.Header.Number)];
+        ulong[] Ordered(params ulong[] blocks) => descending ? [.. Enumerable.Reverse(blocks)] : blocks;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Read(), Is.EqualTo(Ordered(1, 2, 3)));
+            Assert.That(Read(TestItem.AddressA), Is.EqualTo(indexed ? Ordered(1, 3) : Ordered(1, 2, 3)));
+            Assert.That(Read(TestItem.AddressA, TestItem.AddressC), Is.EqualTo(Ordered(1, 2, 3)));
+            Assert.That(source.Read(1, 3, descending, [], CancellationToken.None).First().Traces, Is.EqualTo(f.Traces[descending ? 3 : 1]).Using<ParityLikeTxTrace>(static (a, b) => a.TransactionHash == b.TransactionHash));
+        }
+
+        f.Store.Remove(f.Blocks[2].Hash!.Bytes);
+        Assert.That(() => source.Read(1, 3, descending, [], CancellationToken.None).ToList(), Throws.InstanceOf<ResourceNotFoundException>());
+    }
+
+    [Test]
+    public async Task Stored_trace_source_scans_outside_the_index_and_reads_no_traces_of_blocks_without_transactions([Values] bool indexed, [Values] bool descending)
+    {
+        using IndexEnvironment? env = indexed ? new() : null;
+        await using Fixture f = new(env, lag: 1);
+        f.AddBlock();
+        f.Store.Remove(f.Blocks[4].Hash!.Bytes);
+        if (indexed) await BuildIndex(f);
+        IStoredTraceSource source = f.Container.Resolve<IStoredTraceSource>();
+        Address precompile = new("0x0000000000000000000000000000000000000001");
+        (ulong, int)[] Read(ulong low, ulong high, params Address[] addresses) =>
+            [.. source.Read(low, high, descending, addresses, CancellationToken.None).Select(static b => (b.Header.Number, b.Traces.Count))];
+        (ulong, int)[] Ordered(params (ulong, int)[] blocks) => descending ? [.. Enumerable.Reverse(blocks)] : blocks;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Read(0, 4, TestItem.AddressA), Is.EqualTo(indexed ? Ordered((0, 0), (1, 2), (3, 2), (4, 0)) : Ordered((0, 0), (1, 2), (2, 1), (3, 2), (4, 0))));
+            Assert.That(Read(1, 3, precompile), Is.EqualTo(Ordered((1, 2), (2, 1), (3, 2))));
+        }
+    }
+
+    [Test]
+    public async Task Stored_trace_source_preserves_creation_revert_data([ValueSource(nameof(ExecutionSpecs))] IReleaseSpec spec)
+    {
+        using BasicTestBlockchain chain = await CreateExecutionChain(spec);
+        byte[] init = Prepare.EvmCode.PushData(0xab).PushData(0).Op(Instruction.MSTORE8)
+            .PushData(1).PushData(0).Op(Instruction.REVERT).Done;
+        Block block = await chain.AddBlock(ExecutionTransaction(0, null, init, 0));
+        QueryTraceFilter filter = new(null, null, null, true, false, null);
+        IStoredTraceSource source = chain.Container.Resolve<IStoredTraceSource>();
+        QueryFrame direct = source.ReadFrames(block.Number, block.Number, false, filter, CancellationToken.None).Single().Frames.Single();
+        List<QueryFrame> frames = [];
+        QueryFrame.CollectFromTraces(block.Header, [ReadExecutionTrace(chain, block)], false, filter, frames);
+        QueryFrame decoded = frames.Single();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(direct.Output, Is.EqualTo("0xab"));
+            Assert.That(decoded.Output, Is.EqualTo("0xab"));
+            Assert.That(JsonSerializer.Serialize(direct, EthereumJsonSerializer.JsonOptions), Is.EqualTo(JsonSerializer.Serialize(decoded, EthereumJsonSerializer.JsonOptions)));
+        }
+    }
+
+    [Test]
+    public async Task Stored_trace_source_read_frames_matches_deserialized_traces([Values] bool descending, [Values] bool includeReverted, [Values] bool transfersOnly)
+    {
+        using IndexEnvironment env = new();
+        await using Fixture f = new(env);
+        ParityTraceAction nested = new()
+        {
+            Type = "call",
+            CallType = "call",
+            From = TestItem.AddressA,
+            To = TestItem.AddressB,
+            Value = 10,
+            Gas = 50_000,
+            Input = new byte[] { 0xa9, 0x05, 0x9c, 0xbb, 0x01 },
+            TraceAddress = new[] { 0 },
+            Result = new ParityTraceResult { GasUsed = 12_000, Output = [0x01] },
+            Subtraces =
+            [
+                new ParityTraceAction
+                {
+                    Type = "call",
+                    CallType = "delegatecall",
+                    From = TestItem.AddressB,
+                    To = TestItem.AddressC,
+                    Value = 10,
+                    Gas = 20_000,
+                    Input = Array.Empty<byte>(),
+                    TraceAddress = new[] { 0, 0 },
+                    Result = new ParityTraceResult { GasUsed = 1_000, Output = [] },
+                },
+                new ParityTraceAction
+                {
+                    Type = "create",
+                    CreationMethod = "create2",
+                    From = TestItem.AddressB,
+                    Value = 5,
+                    Gas = 30_000,
+                    Input = new byte[] { 0x60, 0x00 },
+                    TraceAddress = new[] { 0, 1 },
+                    Result = new ParityTraceResult { Address = TestItem.AddressD, Code = [0xfe], GasUsed = 2_000 },
+                },
+                new ParityTraceAction
+                {
+                    Type = "suicide",
+                    From = TestItem.AddressD,
+                    To = TestItem.AddressE,
+                    Value = 5,
+                    TraceAddress = new[] { 0, 2 },
+                    Result = null,
+                },
+            ],
+            Error = "Reverted",
+        };
+        ParityTraceAction okRoot = new()
+        {
+            Type = "call",
+            CallType = "call",
+            From = TestItem.AddressA,
+            To = TestItem.AddressC,
+            Value = 1,
+            Gas = 100_000,
+            Input = new byte[] { 0xa9, 0x05, 0x9c, 0xbb },
+            TraceAddress = Array.Empty<int>(),
+            Result = new ParityTraceResult { GasUsed = 21_000, Output = [] },
+            Subtraces = [nested],
+        };
+        ParityTraceAction hiddenParent = new()
+        {
+            Type = "call",
+            CallType = "call",
+            IncludeInTrace = false,
+            From = TestItem.AddressA,
+            To = TestItem.AddressB,
+            Value = 0,
+            TraceAddress = Array.Empty<int>(),
+            Subtraces =
+            [
+                new ParityTraceAction
+                {
+                    Type = "call",
+                    CallType = "call",
+                    From = TestItem.AddressB,
+                    To = TestItem.AddressD,
+                    Value = 7,
+                    Gas = 10_000,
+                    TraceAddress = new[] { 0 },
+                    Result = new ParityTraceResult { GasUsed = 500, Output = [0xaa] },
+                }
+            ],
+        };
+        Transaction tx1 = Build.A.Transaction.WithNonce(100).WithTo(TestItem.AddressC).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        Transaction tx2 = Build.A.Transaction.WithNonce(101).WithTo(TestItem.AddressB).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        f.AddBlock([tx1, tx2], [okRoot, hiddenParent]);
+        await BuildIndex(f);
+
+        IStoredTraceSource source = f.Container.Resolve<IStoredTraceSource>();
+        QueryTraceFilter[] filters =
+        [
+            new(null, null, null, includeReverted, transfersOnly, null),
+            new([TestItem.AddressA], null, null, includeReverted, transfersOnly, null),
+            new(null, [TestItem.AddressD], null, includeReverted, transfersOnly, null),
+            new(null, [TestItem.AddressE], null, includeReverted, transfersOnly, null),
+            new(null, [TestItem.AddressA], null, includeReverted, transfersOnly, null), // SIMD negative: AddressA only in "from"
+            new(null, null, [[0xa9, 0x05, 0x9c, 0xbb]], includeReverted, transfersOnly, null),
+        ];
+
+        ulong high = f.Blocks[^1].Number;
+        foreach (QueryTraceFilter filter in filters)
+        {
+            List<string> fast = [];
+            foreach ((BlockHeader _, List<QueryFrame> frames) in source.ReadFrames(1, high, descending, filter, CancellationToken.None))
+            {
+                foreach (QueryFrame frame in frames)
+                    fast.Add(System.Text.Json.JsonSerializer.Serialize(frame, Serialization.Json.EthereumJsonSerializer.JsonOptions));
+            }
+
+            List<string> slow = [];
+            IReadOnlyList<Address> addrs = filter.From is { Count: > 0 } fa ? [.. fa] : filter.To is { Count: > 0 } ta ? [.. ta] : [];
+            foreach ((BlockHeader hdr, IReadOnlyList<ParityLikeTxTrace> traces) in source.Read(1, high, descending, addrs, CancellationToken.None))
+            {
+                List<QueryFrame> frames = [];
+                QueryFrame.CollectFromTraces(hdr, traces, descending, filter, frames);
+                foreach (QueryFrame frame in frames)
+                    slow.Add(System.Text.Json.JsonSerializer.Serialize(frame, Serialization.Json.EthereumJsonSerializer.JsonOptions));
+            }
+
+            Assert.That(fast, Is.EqualTo(slow));
+        }
+    }
+
+    [TestCase("pruned")]
+    [TestCase("gap")]
+    [TestCase("partial")]
+    [TestCase("wrong-block")]
+    [TestCase("missing-action")]
+    [TestCase("empty")]
+    public async Task Query_requires_complete_stored_history(string fault)
+    {
+        await using Fixture f = new(positions: true);
+        switch (fault)
+        {
+            case "pruned": f.Store.Delete(f.Blocks[1].Hash!); break;
+            case "gap": f.Store.Delete(f.Blocks[2].Hash!); break;
+            case "partial": f.Traces[3].RemoveAt(1); f.Save(3); break;
+            case "wrong-block": f.Store.Set(f.Blocks[3].Hash!, f.Serializer.Serialize(f.Traces[1])); break;
+            case "missing-action": f.Traces[3][0].Action = null; f.Save(3); break;
+            case "empty": f.Traces[3].Clear(); f.Save(3); break;
+        }
+
+        IQueryRpcModule module = f.Container.Resolve<IRpcModuleFactory<IQueryRpcModule>>().Create();
+        using JsonDocument doc = JsonDocument.Parse("""{"order":"desc","fromBlock":"0x3","toBlock":"0x1","target":"0x1","fields":{"traces":["type"],"transactions":["hash"]}}""");
+        using ResultWrapper<QueryResponse> result = module.eth_queryTraces(doc.RootElement);
+        Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.StandardResourceNotFound));
+    }
+
+    [Test]
+    public async Task Query_requires_call_tracing()
+    {
+        await using Fixture f = new(traceTypes: ParityTraceTypes.Rewards);
+        IQueryRpcModule module = f.Container.Resolve<IRpcModuleFactory<IQueryRpcModule>>().Create();
+        using JsonDocument doc = JsonDocument.Parse("{}");
+        using ResultWrapper<QueryResponse> traces = module.eth_queryTraces(doc.RootElement);
+        using ResultWrapper<QueryResponse> transfers = module.eth_queryTransfers(doc.RootElement);
+        Assert.That((traces.ErrorCode, transfers.ErrorCode), Is.EqualTo((ErrorCodes.MethodNotSupported, ErrorCodes.MethodNotSupported)));
+    }
+
+    [Test]
+    public async Task Query_preserves_precompiles_and_sibling_positions([Values] bool legacy)
+    {
+        using BasicTestBlockchain chain = await CreateExecutionChain(Osaka.Instance);
+        Address identity = PrecompiledAddresses.Identity;
+        byte[] code = Prepare.EvmCode.Call(identity, 50_000).Call(TestItem.AddressF, 50_000).Op(Instruction.STOP).Done;
+        Block deployment = await chain.AddBlock(ExecutionTransaction(0, null, Prepare.EvmCode.ForInitOf(code).Done, 0));
+        Address child = chain.ReceiptStorage.Get(deployment)[0].ContractAddress!;
+        byte[] init = Prepare.EvmCode.Call(identity, 50_000).Call(identity, 50_000)
+            .Call(child, 100_000).Call(identity, 50_000).Op(Instruction.STOP).Done;
+        Block block = await chain.AddBlock(ExecutionTransaction(1, null, init, 0));
+        ParityLikeTxTrace trace = ReadExecutionTrace(chain, block);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(trace.Action!.Subtraces.Select(a => a.To), Is.EqualTo(new[] { child }));
+            Assert.That(trace.Precompiles!.Select(a => a.To), Is.EqualTo(Enumerable.Repeat(identity, 4)));
+        }
+        QueryTraceFilter filter = new(null, null, null, true, false, null);
+        if (legacy)
+        {
+            ParityLikeTxTrace old = new()
+            {
+                Action = trace.Action,
+                BlockHash = trace.BlockHash,
+                BlockNumber = trace.BlockNumber,
+                TransactionHash = trace.TransactionHash,
+                TransactionPosition = trace.TransactionPosition
+            };
+            byte[] data = chain.Container.Resolve<ITraceSerializer<ParityLikeTxTrace>>().Serialize([old]);
+            chain.Container.ResolveKeyed<IDb>(TraceStorePlugin.DbName).Set(block.Hash!, data);
+            StoredTraceSource unavailable = new(chain.Container.ResolveKeyed<IDb>(TraceStorePlugin.DbName),
+                chain.Container.Resolve<IBlockFinder>(), chain.Container.Resolve<ITraceSerializer<ParityLikeTxTrace>>(), chain.Container.Resolve<ISpecProvider>());
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(() => unavailable.Read(block.Number, block.Number, false, [], CancellationToken.None).ToList(),
+                    Throws.InstanceOf<ResourceNotFoundException>());
+                Assert.That(() => unavailable.ReadFrames(block.Number, block.Number, false, filter, CancellationToken.None).ToList(),
+                    Throws.InstanceOf<ResourceNotFoundException>());
+            }
+        }
+        IStoredTraceSource source = chain.Container.Resolve<IStoredTraceSource>();
+        List<QueryFrame> frames = source.ReadFrames(block.Number, block.Number, false, filter, CancellationToken.None).Single().Frames;
+        List<QueryFrame> decoded = [];
+        QueryFrame.CollectFromTraces(block.Header, source.Read(block.Number, block.Number, false, [], CancellationToken.None).Single().Traces, false, filter, decoded);
+        using (Assert.EnterMultipleScope())
+        {
+            Address[] expected = [identity, identity, child, identity, TestItem.AddressF, identity];
+            Assert.That(frames.Skip(1).Select(a => a.To), Is.EqualTo(expected.Select(a => a.ToString())));
+            Assert.That(frames.Select(a => a.TraceAddress), Is.EqualTo(new int[][] { [], [0], [1], [2], [2, 0], [2, 1], [3] }));
+            static string Encode(QueryFrame frame) => JsonSerializer.Serialize(frame, EthereumJsonSerializer.JsonOptions);
+            Assert.That(frames.Select(Encode), Is.EqualTo(decoded.Select(Encode)));
+        }
+    }
+
+    [Test]
+    public async Task Query_preserves_exceptional_gas([Values] bool compressed)
+    {
+        await using Fixture f = new(positions: compressed);
+        Block block = f.Blocks[2];
+        Transaction tx = block.Transactions[0];
+        ParityLikeTxTracer tracer = new(block, tx, ParityTraceTypes.Trace) { CapturePrecompiles = true };
+        tracer.ReportAction(79_000, UInt256.Zero, tx.SenderAddress!, tx.To!, ReadOnlyMemory<byte>.Empty, ExecutionType.TRANSACTION);
+        tracer.ReportActionError(EvmExceptionType.BadInstruction);
+        f.Traces[2] = [tracer.BuildResult()];
+        f.Save(2);
+        IStoredTraceSource source = f.Container.Resolve<IStoredTraceSource>();
+        QueryTraceFilter filter = new(null, null, null, true, false, ["gasUsed"]);
+        QueryFrame frame = source.ReadFrames(2, 2, false, filter, CancellationToken.None).Single().Frames.Single();
+        Assert.That(frame.GasUsed, Is.EqualTo("0x13498"));
+    }
+
     private sealed class Fixture : IDisposable, IAsyncDisposable
     {
         public IContainer Container { get; }
@@ -923,8 +1226,10 @@ public class OtsRpcModuleTests
         public bool PositionsEnabled { get; }
 
         public Fixture(IDbFactory? indexFactory = null, int fromBlock = 1, int lag = 0, bool resetIndex = false, bool positions = false,
-            ILogManager? logManager = null, bool observeTraces = false, ISpecProvider? specProvider = null, TimeProvider? timeProvider = null)
+            ILogManager? logManager = null, bool observeTraces = false, ISpecProvider? specProvider = null, TimeProvider? timeProvider = null,
+            ParityTraceTypes? traceTypes = null)
         {
+            if (traceTypes is not null) TraceConfig.TraceTypes = traceTypes.Value;
             PositionsEnabled = positions;
             TraceConfig.AddressIndexEnabled = indexFactory is not null;
             TraceConfig.AddressIndexFromBlock = fromBlock;
@@ -997,6 +1302,7 @@ public class OtsRpcModuleTests
                 BlockNumber = block.Number,
                 TransactionHash = transactions[i].Hash,
                 TransactionPosition = i,
+                Precompiles = [],
                 Action = a
             }).ToList();
             Save(number);

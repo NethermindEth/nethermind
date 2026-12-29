@@ -17,6 +17,7 @@ using Nethermind.Core.Container;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.Tracing;
 using Nethermind.JsonRpc.Modules;
+using Nethermind.JsonRpc.Modules.Eth.Query;
 using Nethermind.JsonRpc.Modules.Trace;
 using Nethermind.JsonRpc.TraceStore.Ots;
 using Nethermind.Logging;
@@ -65,6 +66,9 @@ public class TraceStorePlugin(ITraceStoreConfig traceStoreConfig, IJsonRpcConfig
                 .RegisterBoundedJsonRpcModule<IOtsRpcModule, AutoRpcModuleFactory<IOtsRpcModule>>(int.Max(1, traceStoreConfig.OtsModuleConcurrentInstances), jsonRpcConfig.Timeout)
                 .AddScoped<IOtsRpcModule, OtsRpcModule>();
 
+            if ((traceStoreConfig.TraceTypes & ParityTraceTypes.Trace) != 0)
+                builder.AddSingleton<IStoredTraceSource, StoredTraceSource>();
+
             if (traceStoreConfig.AddressIndexEnabled)
                 builder.AddSingleton<TraceAddressIndex>().AddStep(typeof(StartTraceAddressIndex));
 
@@ -85,7 +89,7 @@ public class TraceStorePlugin(ITraceStoreConfig traceStoreConfig, IJsonRpcConfig
         ISpecProvider specProvider,
         ILogManager logManager)
         : DbPersistingBlockTracer<ParityLikeTxTrace, ParityLikeTxTracer>(
-            new ParityLikeBlockTracer(traceStoreConfig.TraceTypes, specProvider) { MaxRetainedBytes = long.MaxValue },
+            new ParityLikeBlockTracer(traceStoreConfig.TraceTypes, specProvider) { MaxRetainedBytes = long.MaxValue, CapturePrecompiles = true },
             db,
             traceSerializer,
             logManager);
