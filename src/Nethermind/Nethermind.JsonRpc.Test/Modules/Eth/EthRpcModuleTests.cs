@@ -59,7 +59,9 @@ using Newtonsoft.Json.Linq;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
 using NUnit.Framework;
+using Nethermind.Db;
 using Nethermind.State;
+using Nethermind.State.Flat;
 
 namespace Nethermind.JsonRpc.Test.Modules.Eth;
 
@@ -2167,6 +2169,24 @@ public partial class EthRpcModuleTests
             Assert.That((string?)result["nonce"], Is.EqualTo("0x0"));
             Assert.That((string?)result["codeHash"], Is.EqualTo(Hash256.Zero.ToString()));
             Assert.That((string?)result["storageHash"], Is.EqualTo(Hash256.Zero.ToString()));
+        }
+    }
+
+    // Zero values under a cut proof are the answer for an account or slot that does not exist, so a lost node must fail.
+    [Test]
+    public async Task Eth_get_proof_fails_on_a_missing_trie_node([Values(FlatDbColumns.StateTopNodes, FlatDbColumns.StorageNodes)] FlatDbColumns lostColumn)
+    {
+        using Context ctx = await Context.Create(useFlatDb: true);
+        ctx.Test.WorldStateManager.FlushCache(CancellationToken.None);
+        ctx.Test.Container.Resolve<IColumnsDb<FlatDbColumns>>().GetColumnDb(lostColumn).Clear();
+
+        string serialized = await ctx.Test.TestEthRpc("eth_getProof", TestItem.AddressA.Bytes.ToHexString(true), new[] { "0x1" }, "latest");
+
+        JToken? error = JToken.Parse(serialized)["error"];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((int?)error?["code"], Is.EqualTo(ErrorCodes.ResourceNotFound), serialized);
+            Assert.That((string?)error?["message"], Does.StartWith("missing trie node"));
         }
     }
 

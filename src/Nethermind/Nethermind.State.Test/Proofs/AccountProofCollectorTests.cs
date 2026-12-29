@@ -466,13 +466,31 @@ namespace Nethermind.Store.Test.Proofs
         [Test]
         public void Storage_proofs_length_is_as_expected()
         {
-            Account account1 = Build.An.Account.WithBalance(1).WithStorageRoot(TestItem.KeccakA).TestObject;
-            Account account2 = Build.An.Account.WithBalance(2).TestObject;
-            StateTree tree = CreateTwoAccountTree(account1, account2);
+            (StateTree tree, _) = CreateTreeWithUInt256Storage();
 
             AccountProof proof = CollectProof(tree, TestItem.AddressA,
                 new[] { Bytes.FromHexString("0x0000000000000000000000000000000000000000000000000000000000000000"), Bytes.FromHexString("0x0000000000000000000000000000000000000000000000000000000000000001") });
             Assert.That(proof.StorageProofs.Length, Is.EqualTo(2));
+        }
+
+        [Test]
+        public void Missing_state_root_fails_the_proof()
+        {
+            MissingTrieNodeException exception = Assert.Throws<MissingTrieNodeException>(() => new StateTree().Accept(new AccountProofCollector(TestItem.AddressA), TestItem.KeccakA))!;
+
+            Assert.That(exception.Hash, Is.EqualTo(TestItem.KeccakA));
+        }
+
+        [Test]
+        public void Missing_storage_root_fails_the_proof_of_a_slot()
+        {
+            Account account1 = Build.An.Account.WithBalance(1).WithStorageRoot(TestItem.KeccakA).TestObject;
+            Account account2 = Build.An.Account.WithBalance(2).TestObject;
+            StateTree tree = CreateTwoAccountTree(account1, account2);
+
+            MissingTrieNodeException exception = Assert.Throws<MissingTrieNodeException>(() => CollectProof(tree, TestItem.AddressA, StorageKeyZeroAndOne))!;
+
+            Assert.That(exception.Hash, Is.EqualTo(TestItem.KeccakA));
         }
 
         private static (StateTree tree, IDb memDb) CreateTreeWithUInt256Storage()
