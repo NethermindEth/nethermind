@@ -636,7 +636,18 @@ public class HostMemoryFastPathTests
     }
 
     [Test]
-    public void Truncated_push_zero_pads_missing_immediate_bytes([Values(3, 5, 6, 7)] int width, [Values] bool hasData)
+    public void Push_discards_bytes_from_the_next_instruction([Range(3, 32)] int width)
+    {
+        byte[] code = [(byte)(PUSH0 + width), .. WordA[..width], PUSH32, .. WordB];
+        byte[] expected = [.. WordA.Take(width).Reverse(), .. new byte[EvmStack.WordSize - width], .. WordB.AsEnumerable().Reverse()];
+
+        Outcome outcome = new Harness().Run(code, 2 * GasCostOf.VeryLow, Table.NoTrace, Setup.Fresh);
+
+        Assert.That(outcome.Stack, Is.EqualTo(Convert.ToHexString(expected)));
+    }
+
+    [Test]
+    public void Truncated_push_zero_pads_missing_immediate_bytes([Range(3, 32)] int width, [Values] bool hasData)
     {
         byte opcode = (byte)(PUSH0 + width);
         byte[] code = hasData ? [opcode, 0xab, 0xcd] : [opcode];
