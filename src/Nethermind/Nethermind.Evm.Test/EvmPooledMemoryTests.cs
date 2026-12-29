@@ -181,6 +181,8 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
             .SetName("ExpandedCopy_overwrites_existing_and_new_memory_with_zeroes");
         yield return new TestCaseData(64, 52, 9, 5UL, 481)
             .SetName("ExpandedCopy_partial_source_overwrites_dirty_prefix_and_zero_tail");
+        yield return new TestCaseData(512, 17, 37, 5UL, 289)
+            .SetName("ExpandedCopy_long_padding_preserves_following_active_bytes");
         yield return new TestCaseData(0, 993, 0, 0UL, 71)
             .SetName("ExpandedCopy_empty_source_spills_into_dirty_array");
     }
@@ -223,6 +225,9 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
         yield return new TestCaseData(256, 960, 0, 128).SetName("InlineMCopy_destination_spills_past_inline_capacity");
         yield return new TestCaseData(77, 41, 57, 67).SetName("InlineMCopy_partial_source_overlaps_left_and_clears_old_tail");
         yield return new TestCaseData(77, 66, 50, 67).SetName("InlineMCopy_partial_source_overlaps_right_and_leaves_zero_tail");
+        yield return new TestCaseData(77, 66, 50, 284).SetName("InlineMCopy_long_padding_after_overlap_right");
+        yield return new TestCaseData(80, 112, 53, 284).SetName("InlineMCopy_gap_before_partial_source_with_long_padding");
+        yield return new TestCaseData(512, 17, 480, 289).SetName("InlineMCopy_long_padding_preserves_following_active_bytes");
         yield return new TestCaseData(77, 993, 77, 71).SetName("InlineMCopy_zero_source_spills_past_inline_capacity");
     }
 
@@ -1624,6 +1629,51 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
 #pragma warning restore NUnit2045
 
             Assert.That(ReadVisibleMemory(ref memory), Is.EqualTo(expected));
+        }
+        finally
+        {
+            memory.Dispose();
+        }
+    }
+
+    [Test]
+    public void Padded_copy_clears_retained_bytes_and_defers_only_long_extensions(
+        [Values] bool copyWithinMemory, [Values(256, 257, 1024)] int padding)
+    {
+        const int destinationOffset = 48;
+        const int sourceOffset = 64;
+        using ThreadCacheReservation cacheReservation = PrimeDirtyBuffer();
+        using EvmFrameMemory owner = new();
+        owner.GetSpan().Fill(0xa7);
+        EvmPooledMemory memory = new(owner);
+        byte[] initial = CreatePattern(96, 0x31);
+        int retainedLength = initial.Length - destinationOffset;
+        byte[] expected = new byte[initial.Length - sourceOffset + padding];
+        initial.AsSpan(sourceOffset).CopyTo(expected);
+
+        try
+        {
+            Assert.That(memory.TrySave(UInt256.Zero, initial), Is.True);
+            TraceMemory trace = memory.GetTrace();
+            UInt256 destination = destinationOffset;
+            UInt256 source = sourceOffset;
+            memory.CalculateMemoryCost(copyWithinMemory ? source : destination, (ulong)expected.Length, out _);
+
+            if (copyWithinMemory)
+                memory.CopyAfterGas(in destination, in source, (ulong)expected.Length);
+            else
+                memory.CopyFromZeroExtendedAfterGas(in destination, initial, in source, expected.Length);
+
+            using (Assert.EnterMultipleScope())
+            {
+                if (!EvmPooledMemory.IsSwizzled)
+                {
+                    Assert.That(trace.Slice(destinationOffset, retainedLength), Is.SequenceEqualTo(expected[..retainedLength]));
+                    Assert.That(owner.GetSpan()[initial.Length], Is.EqualTo(padding == 256 ? (byte)0 : (byte)0xa7));
+                }
+
+                Assert.That(memory.Inspect(destination, (UInt256)expected.Length).Span, Is.SequenceEqualTo(expected));
+            }
         }
         finally
         {
