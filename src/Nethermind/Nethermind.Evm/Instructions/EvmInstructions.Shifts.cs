@@ -240,15 +240,31 @@ public static partial class EvmInstructions
         result = new UInt256(fill, fill, fill, fill);
     }
 
+    /// <summary>Applies a logical shift with a known one-byte amount.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void ShiftLogical(ref UInt256 value, byte amount, bool left)
+    {
+        if (Avx2.IsSupported)
+        {
+            Vector256<ulong> shifted = ShiftVector(BitCast<UInt256, Vector256<ulong>>(value),
+                Vector256.CreateScalar((ulong)amount), left ? Instruction.SHL : Instruction.SHR, checkRange: false);
+            value = BitCast<Vector256<ulong>, UInt256>(shifted);
+        }
+        else if (left)
+            ShiftLeft(value.u0, value.u1, value.u2, value.u3, amount, out value);
+        else
+            ShiftRight(value.u0, value.u1, value.u2, value.u3, amount, false, out value);
+    }
+
     /// <summary>Shifts four limbs together, using the neighboring limb for bits that cross a word boundary.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector256<ulong> ShiftVector(Vector256<ulong> value, Vector256<ulong> shift, Instruction op)
+    private static Vector256<ulong> ShiftVector(Vector256<ulong> value, Vector256<ulong> shift, Instruction op, bool checkRange = true)
     {
         bool left = op == Instruction.SHL;
         Vector256<ulong> fill = op == Instruction.SAR
             ? Avx2.Permute4x64(Avx2.CompareGreaterThan(Vector256<long>.Zero, value.AsInt64()).AsUInt64(), 0xff)
             : Vector256<ulong>.Zero;
-        if (!Avx.TestZ(shift, ~Vector256.CreateScalar(255UL))) return fill;
+        if (checkRange && !Avx.TestZ(shift, ~Vector256.CreateScalar(255UL))) return fill;
 
         Vector256<ulong> main;
         Vector256<ulong> adjacent;

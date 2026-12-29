@@ -77,6 +77,8 @@ internal class BasicBlockProgramTests
         [Op.Literal160] = "73" + new string('f', 40) + "16",
         [Op.Literal64] = "67ffffffffffffffff16",
         [Op.PushAdd] = "60ff01",
+        [Op.PushShl] = "60051b",
+        [Op.PushShr] = "60ff1c",
         [Op.PushDupAdd] = "60ff8f01",
         [Op.DupAdd] = "8001",
         [Op.DupDupAdd] = "808101",
