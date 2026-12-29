@@ -1741,7 +1741,7 @@ public partial class DebugRpcModuleTests
             if (bundle)
             {
                 Assert.That((json["result"] as JArray)?.Count, Is.EqualTo(1), response);
-                if (javascript) Assert.That((bool?)json["result"]?[0]?[0]?["failed"], Is.True, response);
+                if (javascript) Assert.That((string?)json["result"]?[0]?[0]?["error"], Does.StartWith("tracing failed: "), response);
             }
             if (!javascript || bundle)
                 Assert.That(json["error"], Is.Null, response);

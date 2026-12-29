@@ -434,7 +434,7 @@ public class DebugBridge : IDebugBridge
             Result<Transaction> txResult = txForRpc.ToCallTransaction(spec, gasCap);
             if (txResult.IsError)
             {
-                yield return CreateFailTrace(txForRpc.Gas);
+                yield return CreateFailTrace(txForRpc.Gas, $"tracing failed: {txResult.Error}", ErrorCodes.InvalidInput);
                 continue;
             }
 
@@ -457,12 +457,20 @@ public class DebugBridge : IDebugBridge
             }
             catch (Exception exception)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 TraceDataLimitExceededException? limit = FindTraceLimit(exception);
                 if (limit is not null && !IsCallLimit(limit, nativeBudget, resultBudget))
                     System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(limit);
-                trace = limit is null
-                    ? CreateFailTrace(tx.GasLimit)
-                    : new GethLikeTxTrace { Failed = true, TraceError = limit.Message };
+                if (limit is null)
+                {
+                    int errorCode = StructLogEnvelopeWriter.ResolveErrorCode(exception);
+                    LogCallFailure(exception, errorCode);
+                    trace = CreateFailTrace(tx.GasLimit, StructLogEnvelopeWriter.FormatErrorMessage(exception), errorCode);
+                }
+                else
+                {
+                    trace = new GethLikeTxTrace { Failed = true, TraceError = limit.Message };
+                }
             }
 
             try
@@ -478,7 +486,23 @@ public class DebugBridge : IDebugBridge
             }
         }
 
-        static GethLikeTxTrace CreateFailTrace(ulong? gasLimit) => new() { Failed = true, Gas = gasLimit ?? 0UL, ReturnValue = [] };
+        GethLikeTxTrace CreateFailTrace(ulong? gasLimit, string error, int errorCode) => new()
+        {
+            Failed = true,
+            Gas = gasLimit ?? 0UL,
+            TraceError = error,
+            StructLogErrorCode = gethTraceOptions?.Tracer is { Length: > 0 } ? null : errorCode
+        };
+    }
+
+    /// <remarks>A call that its sender got wrong is not a fault of this node, so it stays below the default log level.</remarks>
+    private void LogCallFailure(Exception exception, int errorCode)
+    {
+        if (errorCode == ErrorCodes.InvalidInput)
+        {
+            if (_logger.IsDebug) _logger.Debug($"debug_traceCallMany rejected a call: {exception.Message}");
+        }
+        else if (_logger.IsWarn) _logger.Warn($"debug_traceCallMany failed to trace a call: {exception}");
     }
 
     private static GethTraceOptions WithBudgets(GethTraceOptions options, TraceDataBudget? nativeBudget, TraceDataBudget? resultBudget) =>

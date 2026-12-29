@@ -101,7 +101,7 @@ public static class RpcTest
 
         using JsonRpcResponse response = await service.SendRequestAsync(request, context).ConfigureAwait(false);
 
-        if (response.TryGetStreamableResult(out _))
+        if (response.Streaming is not null || response.TryGetStreamableResult(out _))
         {
             using MemoryStream stream = new();
             PipeWriter pipeWriter = PipeWriter.Create(stream, new StreamPipeWriterOptions(leaveOpen: true));

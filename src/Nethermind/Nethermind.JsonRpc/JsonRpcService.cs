@@ -258,7 +258,8 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
         {
             response = response.WithResponseContext(in request.IdRef, returnAction);
             response.RequestId = requestId;
-            if (response.TryGetStreamableResult(out IStreamableResult? streamable) && streamable is IDeferredExecutionResult)
+            if (response.RequiresModuleDuringSerialization
+                || response.TryGetStreamableResult(out IStreamableResult? streamable) && streamable is IDeferredExecutionResult)
             {
                 response.Streaming = new StreamingContext(this, request, methodName);
             }

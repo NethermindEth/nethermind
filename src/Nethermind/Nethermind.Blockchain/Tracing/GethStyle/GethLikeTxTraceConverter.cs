@@ -91,7 +91,7 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
             return;
         }
 
-        if (value.TraceError is { } error)
+        if (value is { TraceError: { } error, StructLogErrorCode: null })
         {
             writer.WriteStartObject();
             writer.WriteString("error"u8, error);
@@ -127,6 +127,12 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
 
         writer.WritePropertyName("structLogs"u8);
         WriteEntriesWithStorageForwardPass(writer, value.Entries);
+
+        if (value.StructLogErrorCode is { } errorCode)
+        {
+            writer.WriteString("error"u8, value.TraceError);
+            writer.WriteNumber("errorCode"u8, errorCode);
+        }
 
         writer.WriteEndObject();
     }

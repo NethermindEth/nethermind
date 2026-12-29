@@ -629,7 +629,7 @@ public partial class DebugRpcModuleTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(json["error"], Is.Null, response);
-                Assert.That((bool?)json["result"]?[0]?[0]?["failed"], Is.True, response);
+                Assert.That((string?)json["result"]?[0]?[0]?["error"], Does.Contain("SyntaxError: Unexpected token ')'"), response);
             }
         }
         else
@@ -666,8 +666,8 @@ public partial class DebugRpcModuleTests
     [TestCase("debug_traceTransaction", "expression", ErrorCodes.Timeout)]
     [TestCase("debug_traceTransaction", "setup", ErrorCodes.Timeout)]
     [TestCase("debug_simulateV1", "setup", ErrorCodes.InternalError)]
-    [TestCase("debug_traceCallMany", "setup", null)]
-    public async Task Debug_javascript_tracer_creation_stops_at_the_request_timeout(string method, string phase, int? expectedError)
+    [TestCase("debug_traceCallMany", "setup", ErrorCodes.Timeout)]
+    public async Task Debug_javascript_tracer_creation_stops_at_the_request_timeout(string method, string phase, int expectedError)
     {
         using Context context = await Context.Create();
         Transaction transaction = await AddBlockWithTransfer(context);
@@ -696,10 +696,9 @@ public partial class DebugRpcModuleTests
             Assert.That(response, Does.Not.Contain("creation-escape"));
             if (expectedError == ErrorCodes.Timeout)
                 Assert.That((string?)json["error"]?["message"], Is.EqualTo($"{method.Split(' ')[0]} request was canceled due to enabled timeout."), response);
-            else if (expectedError is not null)
+            else
                 Assert.That((string?)json["error"]?["message"], Does.Contain("canceled"), response);
             Assert.That((int?)json["error"]?["code"], Is.EqualTo(expectedError), response);
-            if (expectedError is null) Assert.That((bool?)json["result"]?[0]?[0]?["failed"], Is.True, response);
             Assert.That(JToken.Parse(after)["error"], Is.Null, after);
         }
 

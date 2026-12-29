@@ -92,7 +92,7 @@ public static class JsonRpcResponseWriter
 
     /// <summary>Writes <paramref name="response"/>, using the streamable result path when required.</summary>
     /// <remarks>
-    /// Only a deferred execution result is staged for recovery; any other streamable result is written directly into
+    /// Only a deferred execution result, streamable or lazily enumerated, is staged for recovery; any other result is written directly into
     /// <paramref name="writer"/>. A replaced failure is reported through <see cref="JsonRpcResponseWriteOutcome.Of"/>.
     /// A streamed result runs as the request that produced it (<see cref="ExternalRequest"/>) until its first await; the
     /// streaming tracers flush with <c>SafeWait</c> rather than an await, so their whole trace runs as the request.
@@ -102,6 +102,11 @@ public static class JsonRpcResponseWriter
         using ExternalRequest.Scope request = ExternalRequest.Enter(response.RequestId);
         if (!response.TryGetStreamableResult(out IStreamableResult? streamable))
         {
+            if (response.Streaming is { } deferred)
+            {
+                return WriteDeferredAsync(writer, response, deferred, streamable: null, options, isBatch, cancellationToken);
+            }
+
             Write(writer, response, options);
             return ValueTask.CompletedTask;
         }
@@ -160,7 +165,7 @@ public static class JsonRpcResponseWriter
         PipeWriter writer,
         JsonRpcResponse response,
         JsonRpcService.StreamingContext streaming,
-        IStreamableResult streamable,
+        IStreamableResult? streamable,
         JsonSerializerOptions options,
         bool isBatch,
         CancellationToken cancellationToken)
@@ -213,7 +218,7 @@ public static class JsonRpcResponseWriter
     private static async ValueTask<JsonRpcResponseWriteOutcome?> WriteStreamableWithErrorHandlingAsync(
         PipeWriter writer,
         JsonRpcResponse response,
-        IStreamableResult streamable,
+        IStreamableResult? streamable,
         JsonSerializerOptions options,
         bool isBatch,
         CancellationToken cancellationToken)
@@ -221,7 +226,7 @@ public static class JsonRpcResponseWriter
         StagingPipeWriter staged = new(writer);
         try
         {
-            await WriteStreamableAsync(staged, response, streamable, isBatch, cancellationToken);
+            await WriteDeferredResultAsync(staged, response, streamable, options, isBatch, cancellationToken);
         }
         // Nothing reaches the transport before commitment, so an uncommitted failure is never a transport failure.
         catch (Exception ex) when (!staged.IsCommitted)
@@ -243,7 +248,7 @@ public static class JsonRpcResponseWriter
     private static async ValueTask<JsonRpcResponseWriteOutcome?> WriteRewindableStreamableAsync(
         RewindableStreamPipeWriter writer,
         JsonRpcResponse response,
-        IStreamableResult streamable,
+        IStreamableResult? streamable,
         JsonSerializerOptions options,
         bool isBatch,
         CancellationToken cancellationToken)
@@ -251,7 +256,7 @@ public static class JsonRpcResponseWriter
         long checkpoint = writer.WrittenCount;
         try
         {
-            await WriteStreamableAsync(writer, response, streamable, isBatch, cancellationToken);
+            await WriteDeferredResultAsync(writer, response, streamable, options, isBatch, cancellationToken);
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
@@ -259,6 +264,20 @@ public static class JsonRpcResponseWriter
             return WriteReplacementError(writer, response, ex, options);
         }
         return null;
+    }
+
+    /// <param name="streamable">The streamable result, or <see langword="null"/> for one that runs while it is serialized.</param>
+    private static ValueTask WriteDeferredResultAsync(
+        PipeWriter writer,
+        JsonRpcResponse response,
+        IStreamableResult? streamable,
+        JsonSerializerOptions options,
+        bool isBatch,
+        CancellationToken cancellationToken)
+    {
+        if (streamable is not null) return WriteStreamableAsync(writer, response, streamable, isBatch, cancellationToken);
+        Write(writer, response, options);
+        return ValueTask.CompletedTask;
     }
 
     private static JsonRpcResponseWriteOutcome WriteReplacementError(PipeWriter writer, JsonRpcResponse response, Exception exception, JsonSerializerOptions options)
