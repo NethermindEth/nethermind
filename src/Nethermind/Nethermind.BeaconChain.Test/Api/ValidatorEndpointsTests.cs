@@ -370,6 +370,7 @@ public class ValidatorEndpointsTests : BeaconApiFixture
     [TestCase("GET", "/eth/v1/validator/sync_committee_contribution?slot=1&subcommittee_index=0", null, null, TestName = "A sync committee contribution without a block root")]
     [TestCase("POST", "/eth/v1/validator/contribution_and_proofs", """[{"message":{"aggregator_index":"1","selection_proof":"0x00","contribution":{"slot":"1"}},"signature":"0x00"}]""", null, TestName = "A contribution missing its fields")]
     [TestCase("POST", "/eth/v1/validator/prepare_beacon_proposer", """[{"validator_index":"1","fee_recipient":"0x00fe"}]""", null, TestName = "A preparation with a short fee recipient")]
+    [TestCase("POST", "/eth/v1/validator/prepare_beacon_proposer", """[{"validator_index":"1","fee_recipient":"0x00000000000000000000000000000000000000f"}]""", null, TestName = "A preparation with a fee recipient one hex digit short")]
     [TestCase("GET", "/eth/v3/validator/blocks/1", null, null, TestName = "A block without a randao reveal")]
     [TestCase("GET", "/eth/v3/validator/blocks/x?randao_reveal=0x00", null, null, TestName = "A block of a slot that is not a uint64")]
     [TestCase("POST", "/eth/v2/beacon/blocks", "{}", null, TestName = "A published block without a consensus version")]

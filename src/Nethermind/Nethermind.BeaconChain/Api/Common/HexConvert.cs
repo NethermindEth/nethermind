@@ -75,7 +75,8 @@ internal static class HexConvert
     /// <summary>Parses a 0x-prefixed 20-byte execution address.</summary>
     public static bool TryParseAddress(string? s, [NotNullWhen(true)] out Address? address)
     {
-        address = TryParseBytes(s, out byte[]? bytes) && bytes.Length == Address.Size ? new Address(bytes) : null;
+        // The digits are counted first because Bytes.FromHexString left-pads odd-length input, which would decode another address.
+        address = s?.Length == 2 + 2 * Address.Size && TryParseBytes(s, out byte[]? bytes) ? new Address(bytes) : null;
         return address is not null;
     }
 
