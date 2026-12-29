@@ -1420,6 +1420,10 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
         }
     }
 
+    [TestCase(0, 1)]
+    [TestCase(30, 31)]
+    [TestCase(31, 32)]
+    [TestCase(EvmPooledMemory.InlineCapacity - 2, EvmPooledMemory.InlineCapacity - 1)]
     [TestCase(0, 5)]
     [TestCase(0, 31)]
     [TestCase(40, 50)]
@@ -1451,6 +1455,8 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
             {
                 Assert.That(Unsafe.IsNullRef(ref firstByte), Is.False);
                 Assert.That(Unsafe.IsNullRef(ref secondByte), Is.False);
+                if (second == first + 1)
+                    Assert.That(Unsafe.IsNullRef(ref memory.GetActiveInitializedByte((ulong)(expected.Length - 1))), Is.False);
                 Assert.That(ReadVisibleMemory(ref memory), Is.EqualTo(expected));
             }
         }
