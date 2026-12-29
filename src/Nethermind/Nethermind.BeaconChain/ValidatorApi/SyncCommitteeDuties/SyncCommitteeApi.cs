@@ -41,15 +41,15 @@ public sealed class SyncCommitteeApi(
         ulong currentPeriod = slotClock.CurrentEpoch / Presets.EpochsPerSyncCommitteePeriod;
         if (period > currentPeriod + 1) throw ValidatorApiHead.InvalidRequest($"Epoch {epoch} is in sync-committee period {period}, after the next period {currentPeriod + 1}.");
         apiHead.RefuseGloas(epoch);
-        (HeadSnapshot head, BeaconStateFulu state) = apiHead.RequireHeadState();
-        ulong headPeriod = state.GetCurrentEpoch() / Presets.EpochsPerSyncCommitteePeriod;
-        SyncCommittee committee = period == headPeriod ? state.CurrentSyncCommittee!
-            : period == headPeriod + 1 ? state.NextSyncCommittee!
+        (HeadSnapshot head, ForkedBeaconState state) = apiHead.RequireHeadState();
+        ulong headPeriod = BeaconStateAccessors.ComputeEpochAtSlot(state.Slot) / Presets.EpochsPerSyncCommitteePeriod;
+        SyncCommittee committee = period == headPeriod ? state.CurrentSyncCommittee
+            : period == headPeriod + 1 ? state.NextSyncCommittee
             : period > headPeriod ? throw ValidatorApiHead.NotReady($"The head in sync-committee period {headPeriod} is too far behind to know period {period}.")
             : throw ValidatorApiHead.InvalidRequest($"Sync-committee period {period} is before the period {headPeriod} of the head.");
 
         BlsPublicKey[] members = committee.Pubkeys!;
-        ReadOnlySpan<Validator> validators = state.ReadOnlyValidators;
+        ReadOnlySpan<Validator> validators = state.Validators;
         Dictionary<BlsPublicKey, List<ulong>?> positions = [with(Math.Min(validatorIndices.Count, members.Length))];
         foreach (ulong validatorIndex in validatorIndices)
         {
@@ -118,7 +118,7 @@ public sealed class SyncCommitteeApi(
     {
         if (messages.Count > Presets.SyncCommitteeSize) throw ValidatorApiHead.InvalidRequest($"At most {Presets.SyncCommitteeSize} sync committee messages may be submitted at once.");
         foreach (SyncCommitteeMessage message in messages) apiHead.RefuseGloas(spec.GetEpoch(message.Slot));
-        apiHead.RequireHeadState();
+        apiHead.RequireFuluHeadState();
 
         List<SubmissionFailure> failures = [];
         for (int i = 0; i < messages.Count; i++)
@@ -170,7 +170,7 @@ public sealed class SyncCommitteeApi(
             if (contribution.Message?.Contribution is { } contributed) apiHead.RefuseGloas(spec.GetEpoch(contributed.Slot));
         }
 
-        apiHead.RequireHeadState();
+        apiHead.RequireFuluHeadState();
         foreach (KeyValuePair<(ulong Slot, ulong AggregatorIndex, ulong SubcommitteeIndex), byte[]> held in _unpublished)
         {
             if (held.Key.Slot + 1 < slotClock.CurrentSlot) _unpublished.TryRemove(held.Key, out _);

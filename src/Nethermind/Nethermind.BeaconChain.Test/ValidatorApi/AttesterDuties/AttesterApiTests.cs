@@ -23,11 +23,11 @@ public class AttesterApiTests
     public enum Flaw { None, NonZeroIndex, FutureSlot, TargetEpoch, UnknownBlock, CommitteeIndex, NotInCommittee, Signature, TargetNotAncestor, NotFinalizedDescendant, InvalidExecutionBlock, GloasSlot }
 
     [Test]
-    public async Task Attester_duties_place_each_requested_validator_in_its_committee([Values(0UL, 1UL)] ulong epochsAhead)
+    public async Task Attester_duties_place_each_requested_validator_in_its_committee([Values(0UL, 1UL)] ulong epochsAhead, [Values] bool gloasHead)
     {
         using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
         BeaconStateFulu state = HeadState(HeadSlot);
-        node.Heads.Current = Head(state, HeadRoot, executionInSync: false);
+        node.Heads.Current = Head(state, HeadRoot, executionInSync: false, gloasHead);
         ulong epoch = HeadEpoch + epochsAhead;
 
         DutiesResult<AttesterDuty> result = await node.Attester.GetAttesterDuties(epoch, [0, 7, 63, 1000], CancellationToken.None);

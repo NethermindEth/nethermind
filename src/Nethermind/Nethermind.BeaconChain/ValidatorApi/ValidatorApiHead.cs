@@ -21,7 +21,7 @@ namespace Nethermind.BeaconChain.ValidatorApi;
 /// The worker captures head states only while <see cref="HeadSnapshotHolder.CaptureState"/> is set. The first call that needs
 /// one sets it, so a node without a validator client pays nothing, and that call is refused as not ready.
 /// </para>
-/// <para>Validator duties are served up to Fulu; a Gloas head or epoch is refused as not supported.</para>
+/// <para>A Gloas epoch is refused as not supported. On a Gloas head only the validator registry and the duties of earlier epochs are served.</para>
 /// </remarks>
 public sealed class ValidatorApiHead(BeaconChainSpec spec, SlotClock slotClock, HeadSnapshotHolder headSnapshots, IEngineDriver engine, IBeaconP2P p2p)
 {
@@ -32,16 +32,18 @@ public sealed class ValidatorApiHead(BeaconChainSpec spec, SlotClock slotClock, 
         return new SyncingStatus(headSlot, distance, head is null || slotClock.IsSyncing(distance), head is not { ExecutionInSync: true }, !engine.IsAvailable);
     }
 
-    /// <summary>The published head and its Fulu post-state, frozen for one call.</summary>
-    internal (HeadSnapshot Head, BeaconStateFulu State) RequireHeadState()
+    /// <summary>The published head and its post-state, frozen for one call.</summary>
+    internal (HeadSnapshot Head, ForkedBeaconState State) RequireHeadState()
     {
         HeadSnapshot head = headSnapshots.Current ?? throw NotReady("The node has no head yet.");
-        return head.State switch
-        {
-            ForkedBeaconState.OfFulu fulu => (head, fulu.State),
-            ForkedBeaconState.OfGloas => throw NotSupported("The head is a Gloas block; this node serves validator duties up to Fulu."),
-            _ => throw StartCapturingHeadState(),
-        };
+        return (head, head.State ?? throw StartCapturingHeadState());
+    }
+
+    /// <summary><see cref="RequireHeadState"/> for a call served only on a Fulu head.</summary>
+    public (HeadSnapshot Head, ForkedBeaconState.OfFulu State) RequireFuluHeadState()
+    {
+        (HeadSnapshot head, ForkedBeaconState state) = RequireHeadState();
+        return (head, state as ForkedBeaconState.OfFulu ?? throw NotSupported("The head is a Gloas block; this node serves this call up to Fulu."));
     }
 
     internal void RequireDutyEpoch(ulong epoch)
@@ -76,11 +78,11 @@ public sealed class ValidatorApiHead(BeaconChainSpec spec, SlotClock slotClock, 
     }
 
     /// <summary><c>get_block_root_at_slot(state, compute_start_slot_at_epoch(epoch - 1) - 1)</c> on the head's chain, or the genesis block root when that underflows.</summary>
-    internal static Hash256 DependentRoot(HeadSnapshot head, BeaconStateFulu state, ulong epoch) =>
+    internal static Hash256 DependentRoot(HeadSnapshot head, ForkedBeaconState state, ulong epoch) =>
         BlockRootAtSlot(head, state, epoch > 1 ? BeaconStateAccessors.ComputeStartSlotAtEpoch(epoch - 1) - 1 : 0);
 
     /// <summary>The latest block at or before <paramref name="slot"/> on the head's chain, as the head state advanced to that slot names it.</summary>
-    internal static Hash256 BlockRootAtSlot(HeadSnapshot head, BeaconStateFulu state, ulong slot) =>
+    internal static Hash256 BlockRootAtSlot(HeadSnapshot head, ForkedBeaconState state, ulong slot) =>
         slot >= state.Slot ? head.Status.HeadRoot! : state.GetBlockRootAtSlot(slot);
 
     internal static BeaconNodeApiException NotServed(string route) => NotSupported($"{route} is not served by this node yet.");

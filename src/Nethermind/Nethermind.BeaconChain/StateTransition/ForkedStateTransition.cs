@@ -3,6 +3,7 @@
 
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.Spec;
+using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core.Crypto;
 
@@ -22,12 +23,28 @@ public abstract class ForkedBeaconState
     private ForkedBeaconState() { }
     public abstract ulong Slot { get; }
     public abstract BeaconFork Fork { get; }
+    public abstract ReadOnlySpan<Validator> Validators { get; }
+    /// <summary>EIP-7917 <c>proposer_lookahead</c>: the proposers of the state's current and next epochs.</summary>
+    public abstract ReadOnlySpan<ulong> ProposerLookahead { get; }
+    public abstract SyncCommittee CurrentSyncCommittee { get; }
+    public abstract SyncCommittee NextSyncCommittee { get; }
+    /// <summary>Spec <c>get_block_root_at_slot</c>.</summary>
+    /// <exception cref="BeaconStateException"><paramref name="slot"/> is outside the state's block-root window.</exception>
+    public abstract Hash256 GetBlockRootAtSlot(ulong slot);
+    /// <summary>The beacon committees of <paramref name="epoch"/>, from <paramref name="cache"/> or built into it.</summary>
+    public abstract CommitteeCache GetCommittees(CommitteeCacheLru cache, ulong epoch);
 
     public sealed class OfFulu(BeaconStateFulu state) : ForkedBeaconState
     {
         public BeaconStateFulu State { get; } = state;
         public override ulong Slot => State.Slot;
         public override BeaconFork Fork => BeaconFork.Fulu;
+        public override ReadOnlySpan<Validator> Validators => State.ReadOnlyValidators;
+        public override ReadOnlySpan<ulong> ProposerLookahead => State.ProposerLookahead;
+        public override SyncCommittee CurrentSyncCommittee => State.CurrentSyncCommittee!;
+        public override SyncCommittee NextSyncCommittee => State.NextSyncCommittee!;
+        public override Hash256 GetBlockRootAtSlot(ulong slot) => State.GetBlockRootAtSlot(slot);
+        public override CommitteeCache GetCommittees(CommitteeCacheLru cache, ulong epoch) => cache.GetOrBuild(State, epoch);
     }
 
     public sealed class OfGloas(BeaconStateGloas state) : ForkedBeaconState
@@ -35,6 +52,12 @@ public abstract class ForkedBeaconState
         public BeaconStateGloas State { get; } = state;
         public override ulong Slot => State.Slot;
         public override BeaconFork Fork => BeaconFork.Gloas;
+        public override ReadOnlySpan<Validator> Validators => State.ReadOnlyValidators;
+        public override ReadOnlySpan<ulong> ProposerLookahead => State.ProposerLookahead;
+        public override SyncCommittee CurrentSyncCommittee => State.CurrentSyncCommittee!;
+        public override SyncCommittee NextSyncCommittee => State.NextSyncCommittee!;
+        public override Hash256 GetBlockRootAtSlot(ulong slot) => State.GetBlockRootAtSlot(slot);
+        public override CommitteeCache GetCommittees(CommitteeCacheLru cache, ulong epoch) => cache.GetOrBuild(State, epoch);
     }
 }
 

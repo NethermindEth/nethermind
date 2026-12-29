@@ -20,13 +20,13 @@ namespace Nethermind.BeaconChain.ValidatorClient;
 /// <summary>Runs the attester and aggregation duties of the configured validators slot by slot, through <see cref="Attester"/> and <see cref="Aggregator"/>.</summary>
 /// <remarks>
 /// <para>
-/// Each slot it first looks up keys not yet scheduled for activation (once an epoch). At the attestation deadline, a third into the slot,
+/// Each slot it first looks up keys not yet scheduled for activation (once an epoch). At the attestation deadline, a third into the slot (a quarter from Gloas on),
 /// it polls the duties of the slot's epoch and the next, replacing them whenever the node answers, which is how a re-org that
 /// changes their dependent root is picked up, and the <see cref="Attester"/> attests.
 /// </para>
 /// <para>
 /// Aggregation rides on the same duties, so they are fetched in one place and handed to the <see cref="Aggregator"/> once the slot is
-/// attested to, usually an epoch ahead of their slot. It aggregates at the aggregation deadline, two thirds into the slot, for the data attested to.
+/// attested to, usually an epoch ahead of their slot. It aggregates at the aggregation deadline, two thirds into the slot (half from Gloas on), for the data attested to.
 /// </para>
 /// <para>A duty that fails, for whatever reason, is skipped, logged and counted; the next slot runs regardless.</para>
 /// </remarks>
@@ -41,8 +41,6 @@ public sealed class AttesterDutyRunner(
     ILogManager logManager) : IStoppableService, IDisposable
 {
     private readonly ILogger _logger = logManager.GetClassLogger<AttesterDutyRunner>();
-    private readonly long _attestationDueMilliseconds = (long)spec.GetSlotComponentMilliseconds(GloasTiming.AttestationDueBps);
-    private readonly long _aggregateDueMilliseconds = (long)spec.GetSlotComponentMilliseconds(GloasTiming.AggregateDueBps);
     private readonly CancellationTokenSource _stopping = new();
     private readonly Dictionary<ulong, DutiesResult<AttesterDuty>> _dutiesByEpoch = [];
     private readonly Dictionary<ulong, BlsPublicKey> _keysByIndex = [];
@@ -89,14 +87,14 @@ public sealed class AttesterDutyRunner(
             for (ulong slot = slotClock.CurrentSlot; ; slot = Math.Max(slot + 1, slotClock.CurrentSlot))
             {
                 ulong[] validatorIndices = await GetValidatorIndicesAsync(spec.GetEpoch(slot), cancellationToken);
-                await WaitUntil(slotClock.SlotStartMilliseconds(slot) + _attestationDueMilliseconds, cancellationToken);
+                await WaitUntil(slotClock.DeadlineMilliseconds(slot, spec.GetFork(slot).AttestationDueBps), cancellationToken);
                 using ArrayPoolList<AttesterDuty> duties = await PrepareAsync(slot, validatorIndices, cancellationToken);
                 AttestationData? data = await attester.AttestAsync(slot, duties, cancellationToken);
                 await aggregator.SubscribeAsync(slot, _dutiesByEpoch.Values, cancellationToken);
 
                 List<(AttesterDuty Duty, BlsSignature SelectionProof)> aggregations = aggregator.AggregationsOf(duties);
                 if (aggregations.Count == 0) continue;
-                await WaitUntil(slotClock.SlotStartMilliseconds(slot) + _aggregateDueMilliseconds, cancellationToken);
+                await WaitUntil(slotClock.DeadlineMilliseconds(slot, spec.GetFork(slot).AggregateDueBps), cancellationToken);
                 await aggregator.AggregateAsync(slot, data, aggregations, cancellationToken);
             }
         }

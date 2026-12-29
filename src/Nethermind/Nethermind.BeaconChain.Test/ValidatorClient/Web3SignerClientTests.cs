@@ -162,12 +162,18 @@ public class Web3SignerClientTests
             : Throws.TypeOf<ValidatorSignerException>().With.Property(nameof(ValidatorSignerException.Refused)).EqualTo(refused));
     }
 
-    [Test]
-    public void A_sync_committee_selection_proof_is_abandoned_at_the_contribution_deadline_of_its_slot()
+    /// <param name="attestation">Whether an attestation is signed, due midway between the attestation and aggregation deadlines, or a sync committee selection proof, due at the contribution deadline.</param>
+    [TestCase(false, true, 5_000UL)]
+    [TestCase(false, false, 6_667UL)]
+    [TestCase(true, true, 3_750UL)]
+    [TestCase(true, false, 5_000UL)]
+    public void A_signature_is_abandoned_at_the_deadline_the_fork_of_its_slot_sets(bool gloas, bool attestation, ulong dueBasisPoints)
     {
-        ManualTimestamper time = new(DateTimeOffset.FromUnixTimeSeconds((long)Spec.GenesisTime).UtcDateTime);
-        time.Add(TimeSpan.FromMilliseconds(Spec.GetSlotComponentMilliseconds(GloasTiming.ContributionDueBps)));
-        using Web3SignerClient signer = new(new ValidatorClientConfig { RemoteSignerUrl = "http://signer.test:9000/" }, Spec, new SlotClock(Spec, time))
+        BeaconChainSpec spec = Spec with { GloasForkEpoch = gloas ? 0 : Presets.FarFutureEpoch };
+        ManualTimestamper time = new(DateTimeOffset.FromUnixTimeSeconds((long)(spec.GenesisTime + Data.Slot * spec.SecondsPerSlot)).UtcDateTime);
+        time.Add(TimeSpan.FromMilliseconds(spec.GetSlotComponentMilliseconds(dueBasisPoints)));
+        BlsPublicKey key = new(Bytes.FromHexString(PublicKey));
+        using Web3SignerClient signer = new(new ValidatorClientConfig { RemoteSignerUrl = "http://signer.test:9000/" }, spec, new SlotClock(spec, time))
         {
             Http = new HttpClient(new ScriptedHandler(static async (_, cancellationToken) =>
             {
@@ -176,7 +182,10 @@ public class Web3SignerClientTests
             })),
         };
 
-        Assert.That(async () => await signer.SignSyncCommitteeSelectionProof(new BlsPublicKey(Bytes.FromHexString(PublicKey)), 0, 0, CancellationToken.None).AsTask().WaitAsync(TimeSpan.FromSeconds(1)),
+        ValueTask<BlsSignature> signing = attestation
+            ? signer.SignAttestation(key, Data, CancellationToken.None)
+            : signer.SignSyncCommitteeSelectionProof(key, Data.Slot, 0, CancellationToken.None);
+        Assert.That(async () => await signing.AsTask().WaitAsync(TimeSpan.FromSeconds(1)),
             Throws.TypeOf<ValidatorSignerException>().With.Property(nameof(ValidatorSignerException.Refused)).False);
     }
 

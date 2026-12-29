@@ -37,23 +37,20 @@ public sealed class ProposerApi(
     PubkeyCache pubkeys,
     ValidatorApiHead apiHead) : IProposerApi
 {
-    /// <summary>The longest a block is waited for: a third of a slot, past which attesters have voted without it.</summary>
-    private readonly TimeSpan _productionTimeout = TimeSpan.FromMilliseconds(spec.SecondsPerSlot * 1000 * GloasTiming.AttestationDueBps / Presets.BasisPoints);
-
     private static readonly ulong[] AllColumns = CreateAllColumns();
 
     /// <inheritdoc/>
     public ValueTask<DutiesResult<ProposerDuty>> GetProposerDuties(ulong epoch, CancellationToken cancellationToken)
     {
         apiHead.RequireDutyEpoch(epoch);
-        (HeadSnapshot head, BeaconStateFulu state) = apiHead.RequireHeadState();
+        (HeadSnapshot head, ForkedBeaconState state) = apiHead.RequireHeadState();
         // EIP-7917: proposer_lookahead holds the proposers of the state's current and next epochs.
-        ulong headEpoch = state.GetCurrentEpoch();
+        ulong headEpoch = BeaconStateAccessors.ComputeEpochAtSlot(state.Slot);
         if (epoch > headEpoch + 1) throw ValidatorApiHead.NotReady($"The head at epoch {headEpoch} is too far behind to know the proposers of epoch {epoch}.");
         if (epoch < headEpoch) throw ValidatorApiHead.InvalidRequest($"The proposer lookahead of the head at epoch {headEpoch} no longer holds epoch {epoch}.");
 
-        ReadOnlySpan<Validator> validators = state.ReadOnlyValidators;
-        ReadOnlySpan<ulong> proposers = state.ProposerLookahead.AsSpan((int)((epoch - headEpoch) * Presets.SlotsPerEpoch), (int)Presets.SlotsPerEpoch);
+        ReadOnlySpan<Validator> validators = state.Validators;
+        ReadOnlySpan<ulong> proposers = state.ProposerLookahead.Slice((int)((epoch - headEpoch) * Presets.SlotsPerEpoch), (int)Presets.SlotsPerEpoch);
         ulong startSlot = BeaconStateAccessors.ComputeStartSlotAtEpoch(epoch);
         ProposerDuty[] duties = new ProposerDuty[proposers.Length];
         for (int i = 0; i < duties.Length; i++)
@@ -76,7 +73,7 @@ public sealed class ProposerApi(
     /// <inheritdoc/>
     /// <remarks>
     /// The aggregates the <see cref="AttestationPool"/> holds join the <see cref="BlockAttestationPool"/> here, off the import worker, which then
-    /// builds the block with <see cref="BeaconBlockProducer"/>; the call waits for it at most a third of a slot.
+    /// builds the block with <see cref="BeaconBlockProducer"/>; the call waits for it at most as long as attesters wait for a block.
     /// </remarks>
     /// <exception cref="BeaconNodeApiException">
     /// <see cref="BeaconNodeApiError.InvalidRequest"/> for a slot other than the current one or not after the head, a randao reveal that is not the
@@ -88,7 +85,7 @@ public sealed class ProposerApi(
         apiHead.RefuseGloas(spec.GetEpoch(slot));
         (_, ulong latestSlot) = attestationValidator.CurrentSlots();
         if (slot < slotClock.CurrentSlot || slot > latestSlot) throw ValidatorApiHead.InvalidRequest($"Slot {slot} is not the current slot {slotClock.CurrentSlot}.");
-        HeadSnapshot head = apiHead.RequireHeadState().Head;
+        HeadSnapshot head = apiHead.RequireFuluHeadState().Head;
         SyncingStatus status = apiHead.Status(head);
         if (status.IsSyncing || status.IsOptimistic) throw ValidatorApiHead.NotReady(status.IsSyncing ? $"The node is syncing: its head is {status.SyncDistance} slots behind." : "The head's execution payload is not yet verified.");
         if (slot <= status.HeadSlot) throw ValidatorApiHead.InvalidRequest($"Slot {slot} is not after the head at slot {status.HeadSlot}.");
@@ -99,7 +96,8 @@ public sealed class ProposerApi(
             throw ValidatorApiHead.NotReady("The import worker is too busy to build a block.");
         try
         {
-            return await produced.Task.WaitAsync(_productionTimeout, cancellationToken);
+            // Past the attestation deadline attesters have voted without the block.
+            return await produced.Task.WaitAsync(TimeSpan.FromMilliseconds(spec.GetSlotComponentMilliseconds(spec.GetFork(slot).AttestationDueBps)), cancellationToken);
         }
         catch (TimeoutException)
         {
@@ -129,9 +127,9 @@ public sealed class ProposerApi(
         SignedBeaconBlock signed = contents.SignedBlock;
         if (signed.Message is not { Body.ExecutionPayload: not null } block) throw ValidatorApiHead.InvalidRequest("The block has no body or no execution payload.");
         apiHead.RefuseGloas(spec.GetEpoch(block.Slot));
-        (HeadSnapshot head, BeaconStateFulu state) = apiHead.RequireHeadState();
+        (HeadSnapshot head, ForkedBeaconState.OfFulu state) = apiHead.RequireFuluHeadState();
         if (!orchestrator.GossipStarted) throw ValidatorApiHead.NotReady("Gossip has not started yet; the node is still catching up.");
-        if (CheckGossipBlock(head, state, signed) is { } refusal) throw ValidatorApiHead.InvalidRequest(refusal);
+        if (CheckGossipBlock(head, state.State, signed) is { } refusal) throw ValidatorApiHead.InvalidRequest(refusal);
         DataColumnSidecar[] columns = DataColumns(signed, contents) ?? throw ValidatorApiHead.InvalidRequest("The blobs or their cell proofs do not match the block's KZG commitments.");
 
         ForkDigest digest = ForkDigest.Compute(spec, spec.GetEpoch(block.Slot));

@@ -39,14 +39,14 @@ public sealed class AttesterApi(
     public ValueTask<DutiesResult<AttesterDuty>> GetAttesterDuties(ulong epoch, IReadOnlyList<ulong> validatorIndices, CancellationToken cancellationToken)
     {
         apiHead.RequireDutyEpoch(epoch);
-        (HeadSnapshot head, BeaconStateFulu state) = apiHead.RequireHeadState();
-        ulong headEpoch = state.GetCurrentEpoch();
+        (HeadSnapshot head, ForkedBeaconState state) = apiHead.RequireHeadState();
+        ulong headEpoch = BeaconStateAccessors.ComputeEpochAtSlot(state.Slot);
         // MIN_SEED_LOOKAHEAD: a state knows the shufflings of its previous, current and next epochs.
         if (epoch > headEpoch + 1) throw ValidatorApiHead.NotReady($"The head at epoch {headEpoch} is too far behind to know the committees of epoch {epoch}.");
         if (epoch + 1 < headEpoch) throw ValidatorApiHead.InvalidRequest($"Epoch {epoch} is before the previous epoch of the head at epoch {headEpoch}.");
 
-        CommitteeCache committees = committeeCache.GetOrBuild(state, epoch);
-        ReadOnlySpan<Validator> validators = state.ReadOnlyValidators;
+        CommitteeCache committees = state.GetCommittees(committeeCache, epoch);
+        ReadOnlySpan<Validator> validators = state.Validators;
         HashSet<ulong> wanted = [.. validatorIndices];
         List<AttesterDuty> duties = [];
         ulong startSlot = BeaconStateAccessors.ComputeStartSlotAtEpoch(epoch);
@@ -80,7 +80,8 @@ public sealed class AttesterApi(
         apiHead.RefuseGloas(epoch);
         (ulong earliestSlot, ulong latestSlot) = attestationValidator.CurrentSlots();
         if (slot < earliestSlot || slot > latestSlot) throw ValidatorApiHead.InvalidRequest($"Slot {slot} is not the current slot {slotClock.CurrentSlot}.");
-        (HeadSnapshot head, BeaconStateFulu state) = apiHead.RequireHeadState();
+        (HeadSnapshot head, ForkedBeaconState.OfFulu headState) = apiHead.RequireFuluHeadState();
+        BeaconStateFulu state = headState.State;
         SyncingStatus status = apiHead.Status(head);
         if (status.IsOptimistic) throw ValidatorApiHead.NotReady("The head's execution payload is not yet verified.");
         if (status.IsSyncing) throw ValidatorApiHead.NotReady("The consensus head is more than an epoch behind the current slot.");
@@ -96,7 +97,7 @@ public sealed class AttesterApi(
             Slot = slot,
             BeaconBlockRoot = head.Status.HeadRoot,
             Source = new Checkpoint { Epoch = source.Epoch, Root = source.Root },
-            Target = new Checkpoint { Epoch = epoch, Root = ValidatorApiHead.BlockRootAtSlot(head, state, BeaconStateAccessors.ComputeStartSlotAtEpoch(epoch)) },
+            Target = new Checkpoint { Epoch = epoch, Root = ValidatorApiHead.BlockRootAtSlot(head, headState, BeaconStateAccessors.ComputeStartSlotAtEpoch(epoch)) },
         });
     }
 
@@ -113,7 +114,7 @@ public sealed class AttesterApi(
         if (!_submissionLock.TryEnter()) throw ValidatorApiHead.NotReady("The node is already verifying an attestation submission. Retry later.");
         try
         {
-            HeadSnapshot head = apiHead.RequireHeadState().Head;
+            HeadSnapshot head = apiHead.RequireFuluHeadState().Head;
             if (head.ForkChoice is null) throw ValidatorApiHead.NotReady("The node has no fork-choice view yet.");
 
             ulong earliestEpoch = spec.GetEpoch(attestationValidator.CurrentSlots().Earliest);

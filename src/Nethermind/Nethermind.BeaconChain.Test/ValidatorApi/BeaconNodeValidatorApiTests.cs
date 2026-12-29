@@ -76,14 +76,14 @@ public class BeaconNodeValidatorApiTests
     }
 
     [Test]
-    public async Task Validators_are_found_by_public_key_in_registry_order()
+    public async Task Validators_are_found_by_public_key_in_registry_order([Values] bool gloasHead)
     {
         using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
         BeaconStateFulu state = HeadState(HeadSlot);
         Validator[] validators = state.Validators!;
         validators[5].Slashed = true;
         validators[5].ExitEpoch = HeadEpoch + 5;
-        node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
+        node.Heads.Current = Head(state, HeadRoot, executionInSync: true, gloasHead);
 
         IReadOnlyList<ValidatorSummary> found = await node.Api.GetValidators(
             [validators[5].Pubkey, GloasTestFixtures.Pubkey(0xaa), validators[2].Pubkey, validators[5].Pubkey], CancellationToken.None);
@@ -114,8 +114,8 @@ public class BeaconNodeValidatorApiTests
             node => node.SyncCommittee.GetSyncDuties((SyncPeriod - 1) * Presets.EpochsPerSyncCommitteePeriod, [0], CancellationToken.None).AsTask(), BeaconNodeApiError.InvalidRequest);
         yield return Refused("Duties of a Gloas epoch", HeadSlot, AttestationTimeMs, HeadEpoch + 1, HeadKind.Synced,
             node => node.Attester.GetAttesterDuties(HeadEpoch + 1, [0], CancellationToken.None).AsTask(), BeaconNodeApiError.NotSupported);
-        yield return Refused("Duties on a Gloas head", HeadSlot, AttestationTimeMs, Presets.FarFutureEpoch, HeadKind.Gloas,
-            node => node.Proposer.GetProposerDuties(HeadEpoch, CancellationToken.None).AsTask(), BeaconNodeApiError.NotSupported);
+        yield return Refused("Attestation data on a Gloas head", HeadSlot, AttestationTimeMs, Presets.FarFutureEpoch, HeadKind.Gloas,
+            node => node.Attester.ProduceAttestationData(HeadSlot, 0, CancellationToken.None).AsTask(), BeaconNodeApiError.NotSupported);
         yield return Refused("Attestation data more than an epoch ahead of the head", nextEpochStart + Presets.SlotsPerEpoch, AttestationTimeMs, Presets.FarFutureEpoch, HeadKind.Synced,
             node => node.Attester.ProduceAttestationData(nextEpochStart + Presets.SlotsPerEpoch, 0, CancellationToken.None).AsTask(), BeaconNodeApiError.NotReady);
         yield return Refused("Attestation data on an optimistic head", HeadSlot, AttestationTimeMs, Presets.FarFutureEpoch, HeadKind.Optimistic,

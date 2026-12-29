@@ -48,8 +48,6 @@ public sealed class SyncCommitteeDutyRunner(
 
     private readonly ILogger _logger = logManager.GetClassLogger<SyncCommitteeDutyRunner>();
     private readonly ValidatorIndexLookup _validators = new(config, node, logManager.GetClassLogger<SyncCommitteeDutyRunner>());
-    private readonly long _syncMessageDueMilliseconds = (long)spec.GetSlotComponentMilliseconds(GloasTiming.SyncMessageDueBps);
-    private readonly long _contributionDueMilliseconds = (long)spec.GetSlotComponentMilliseconds(GloasTiming.ContributionDueBps);
     private readonly CancellationTokenSource _stopping = new();
     private readonly Dictionary<ulong, IReadOnlyList<SyncDuty>> _dutiesByPeriod = [];
     private ulong? _preparedEpoch;
@@ -92,7 +90,7 @@ public sealed class SyncCommitteeDutyRunner(
             for (ulong slot = slotClock.CurrentSlot; ; slot = Math.Max(slot + 1, slotClock.CurrentSlot))
             {
                 await PrepareAsync(slot, cancellationToken);
-                await WaitUntil(slotClock.SlotStartMilliseconds(slot) + _syncMessageDueMilliseconds, cancellationToken);
+                await WaitUntil(slotClock.DeadlineMilliseconds(slot, spec.GetFork(slot).SyncMessageDueBps), cancellationToken);
                 IReadOnlyList<SyncDuty> duties = DutiesAt(slot);
                 if (duties.Count == 0) continue;
 
@@ -100,7 +98,7 @@ public sealed class SyncCommitteeDutyRunner(
                 Task signingMessages = SignMessagesAsync(slot, headRoot, duties, cancellationToken);
                 Task<List<(SyncDuty Duty, ulong SubcommitteeIndex, BlsSignature SelectionProof)>> selecting = SelectAggregationsAsync(slot, duties, cancellationToken);
                 await Task.WhenAll(signingMessages, selecting);
-                await WaitUntil(slotClock.SlotStartMilliseconds(slot) + _contributionDueMilliseconds, cancellationToken);
+                await WaitUntil(slotClock.DeadlineMilliseconds(slot, spec.GetFork(slot).ContributionDueBps), cancellationToken);
                 await ContributeAsync(slot, headRoot, await selecting, cancellationToken);
             }
         }

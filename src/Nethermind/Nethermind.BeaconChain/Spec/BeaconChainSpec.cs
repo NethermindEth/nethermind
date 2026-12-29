@@ -40,6 +40,8 @@ public sealed class BeaconFork
         Name = "electra",
         AttestationDueBps = GloasTiming.AttestationDueBps,
         SyncMessageDueBps = 3_333,
+        AggregateDueBps = GloasTiming.AggregateDueBps,
+        ContributionDueBps = GloasTiming.ContributionDueBps,
         MaxAttestationDataIndex = 0,
         GossipTopicNames = [.. GossipTopics.SubscribedTopicNames],
         CurrentSyncCommitteeGindex = 86,
@@ -54,6 +56,8 @@ public sealed class BeaconFork
         Name = "fulu",
         AttestationDueBps = GloasTiming.AttestationDueBps,
         SyncMessageDueBps = 3_333,
+        AggregateDueBps = GloasTiming.AggregateDueBps,
+        ContributionDueBps = GloasTiming.ContributionDueBps,
         MaxAttestationDataIndex = 0,
         GossipTopicNames = [.. GossipTopics.SubscribedTopicNames],
         CurrentSyncCommitteeGindex = 86,
@@ -68,6 +72,8 @@ public sealed class BeaconFork
         Name = "gloas",
         AttestationDueBps = GloasTiming.AttestationDueBpsGloas,
         SyncMessageDueBps = 2_500,
+        AggregateDueBps = GloasTiming.AggregateDueBpsGloas,
+        ContributionDueBps = GloasTiming.ContributionDueBpsGloas,
         MaxAttestationDataIndex = 1,
         GossipTopicNames = [.. GossipTopics.SubscribedTopicNames, .. GossipTopics.GloasTopicNames],
         CurrentSyncCommitteeGindex = 2945,
@@ -100,6 +106,12 @@ public sealed class BeaconFork
 
     /// <summary>The sync-committee message deadline, in basis points of the slot duration.</summary>
     public ulong SyncMessageDueBps { get; private init; }
+
+    /// <summary>The aggregate deadline, in basis points of the slot duration (<c>get_aggregate_due_ms</c>).</summary>
+    public ulong AggregateDueBps { get; private init; }
+
+    /// <summary>The sync-committee contribution deadline, in basis points of the slot duration (<c>get_contribution_due_ms</c>).</summary>
+    public ulong ContributionDueBps { get; private init; }
 
     /// <summary>The block request retention window, in epochs (<c>compute_min_epochs_for_block_requests</c>).</summary>
     /// <remarks>Computed on access: it depends on the preset, which reading it fixes for the process.</remarks>

@@ -26,11 +26,11 @@ namespace Nethermind.BeaconChain.Test.ValidatorApi.SyncCommitteeDuties;
 public class SyncCommitteeApiTests
 {
     [Test]
-    public async Task Sync_duties_list_every_position_a_validator_holds_in_the_committee_of_the_period([Values] bool nextPeriod)
+    public async Task Sync_duties_list_every_position_a_validator_holds_in_the_committee_of_the_period([Values] bool nextPeriod, [Values] bool gloasHead)
     {
         using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
         BeaconStateFulu state = HeadState(HeadSlot);
-        node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
+        node.Heads.Current = Head(state, HeadRoot, executionInSync: true, gloasHead);
         ulong period = SyncPeriod + (nextPeriod ? 1UL : 0UL);
 
         DutiesResult<SyncDuty> result = await node.SyncCommittee.GetSyncDuties(period * Presets.EpochsPerSyncCommitteePeriod, [0, 3, 63], CancellationToken.None);

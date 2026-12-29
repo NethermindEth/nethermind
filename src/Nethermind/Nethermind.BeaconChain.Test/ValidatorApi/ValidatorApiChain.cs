@@ -93,6 +93,13 @@ public static class ValidatorApiChain
             ForkChoice = new ForkChoiceSnapshot(Finalized, Finalized, Hash256.Zero, Nodes),
         };
 
+    /// <param name="gloas">Whether the head's post-state is <paramref name="state"/> upgraded to Gloas.</param>
+    public static HeadSnapshot Head(BeaconStateFulu state, Hash256 root, bool executionInSync, bool gloas)
+    {
+        HeadSnapshot head = Head(state, root, executionInSync);
+        return gloas ? head with { State = new ForkedBeaconState.OfGloas(GloasForkTransition.UpgradeToGloas(state, BeaconChainSpec.Mainnet)) } : head;
+    }
+
     public static ForkChoiceSnapshotNode Node(ulong slot, Hash256 root, Hash256? parent) => new(slot, root, parent, 0, 0, 0, ExecutionStatus.Valid, Keccak.Zero);
 
     public static BlsSignature Sign(BeaconStateFulu state, int validatorIndex, AttestationData data) =>

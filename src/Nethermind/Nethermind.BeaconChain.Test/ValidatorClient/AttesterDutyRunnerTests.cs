@@ -315,11 +315,14 @@ public class AttesterDutyRunnerTests
     public async Task Duties_of_a_Gloas_epoch_are_neither_fetched_nor_performed()
     {
         Harness harness = new(Spec with { GloasForkEpoch = Epoch + 1 }, [(1, LastSlot), (1, LastSlot + 1)]);
+        List<long> waitedUntilMs = [];
+        harness.AfterDelay = () => waitedUntilMs.Add(harness.Clock.UnixMilliseconds);
 
         await harness.RunFrom(LastSlot, until: LastSlot + 2);
 
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(harness.Submitted, Is.EqualTo(new[] { new[] { Attestation(LastSlot, 1) } }));
+        Assert.That(waitedUntilMs.Take(2), Is.EqualTo(new[] { SlotStartMs(LastSlot) + AttestationDueMs, SlotStartMs(LastSlot + 1) + 3000 }), "gloas/validator.md: attestations are due a quarter into the slot");
         await harness.Node.DidNotReceive().GetAttesterDuties(Arg.Is<ulong>(epoch => epoch > Epoch), Arg.Any<IReadOnlyList<ulong>>(), Arg.Any<CancellationToken>());
     }
 
