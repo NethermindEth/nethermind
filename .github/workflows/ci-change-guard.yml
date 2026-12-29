@@ -1,7 +1,8 @@
 name: CI change guard
 
 # pull_request_target runs this file from the default branch, so a PR cannot weaken the check that reviews it.
-# The Actions event policy lets this event start this file and rejects workflow_run.
+# Observed 21-29 Dec 2026 (#17000): every workflow_run run of this file was rejected at startup with
+# "Event 'workflow_run' is not allowed to trigger Actions workflows"; the cause was not confirmed.
 # Never check out or execute PR code here: the token can set commit statuses.
 # A review does not start this event: after approving or dismissing, re-run the check or add or remove a label.
 on:
@@ -13,6 +14,13 @@ permissions: {}
 jobs:
   plan:
     name: Plan CI change guard
+    # PR labeler adds and removes labels with an app token, and each of those label events starts a run of this file.
+    # Labels are not an input to the verdict, so label events sent by a bot are skipped; one sent by a person still runs.
+    # A skipped run sets no status, and its guard job cannot take a real one's concurrency slot: the only group needs matrix.sha.
+    # Re-running a skipped run skips again: re-run the one the status links to.
+    if: >-
+      !contains(fromJSON('["labeled","unlabeled"]'), github.event.action) ||
+      github.event.sender.type != 'Bot'
     runs-on: ubuntu-latest
     permissions:
       pull-requests: read
@@ -178,7 +186,7 @@ jobs:
             const membershipKey = prs => prs.map(p => `${p.number}:${p.base.ref}`).join();
 
             // The status belongs to the commit, so every open PR whose head is that commit must pass, whatever branch it comes from.
-            // Every input is read inside this commit's concurrency slot, and pushes, edits, closes and label changes queue another run
+            // Every input is read inside this commit's concurrency slot, and pushes, edits, closes and a person's label changes queue another run
             // here, so the last of those runs sees the final state. A dismissal or a change request queues none: see the file header.
             async function checkCommit(sha) {
               // A run that dies before its verdict must not leave an older success in place.
