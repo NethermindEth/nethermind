@@ -48,8 +48,15 @@ internal static class Collector
         ulong chainId = await client.Post<ulong?>("eth_chainId") ?? throw new InvalidOperationException($"{url} reports no chain id");
         ISpecProvider specProvider = InputGenerator.GetSpecProvider(chainId);
 
+        long start = from ?? await Head(client);
+        if (start > to)
+        {
+            Console.Error.WriteLine($"Nothing to collect: the range starts at {start}{(from is null ? ", the head," : "")} and ends at {to}");
+            return 1;
+        }
+
         Channel<Fetched> fetched = Channel.CreateBounded<Fetched>(parallel * 2);
-        Task producer = Produce(client, specProvider, from, to, parallel, [.. stats.BlockNumbers], fetched.Writer, cancellationToken);
+        Task producer = Produce(client, specProvider, start, to, parallel, [.. stats.BlockNumbers], fetched.Writer, cancellationToken);
 
         int sinceSave = 0, profiled = 0, kept = 0, failed = 0;
         try
@@ -140,11 +147,11 @@ internal static class Collector
         return 0;
     }
 
-    /// <summary>Fetches the blocks from <paramref name="from"/> (the head if unset) to <paramref name="to"/>, or on
+    /// <summary>Fetches the blocks from <paramref name="from"/> to <paramref name="to"/>, or on
     /// along the head if unset, <paramref name="parallel"/> at a time, leaving out those in <paramref name="done"/>.</summary>
     /// <remarks>A failed block is passed on with its error, so the collector reports it among the others.</remarks>
     private static async Task Produce(
-        BasicJsonRpcClient client, ISpecProvider specProvider, long? from, long? to, int parallel, HashSet<long> done,
+        BasicJsonRpcClient client, ISpecProvider specProvider, long from, long? to, int parallel, HashSet<long> done,
         ChannelWriter<Fetched> writer, CancellationToken cancellationToken)
     {
         using SemaphoreSlim slots = new(parallel);
@@ -152,7 +159,7 @@ internal static class Collector
         try
         {
             long head = await Head(client);
-            long next = from ?? head;
+            long next = from;
             long skipped = 0;
             while (to is null || next <= to)
             {

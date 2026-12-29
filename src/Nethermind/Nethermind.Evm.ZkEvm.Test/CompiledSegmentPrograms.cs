@@ -27,21 +27,22 @@ internal static class CompiledSegmentPrograms
 
     public static readonly Program[] All =
     [
-        // Arithmetic and logic on the words the tests seed the stack with, and on constants at the limb edges.
-        new("add of stack words", "0101015000",
-            "0502b829e4d224e94deb7b46b0c629462139c989cb71852cd103496773778be4"),
+        // Arithmetic and logic on the words the tests seed the stack with, and on constants at the limb edges. Compares
+        // and bitwise operations take two different words, compares in both orders.
+        new("add of stack words", "01010100",
+            "21ff64fc8e834347831e5d6670b7563e0e9e3e07b57ac8e0f88c632e8a0c98af"),
         new("add carrying across every limb", "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0160010100",
             "7a5300a1775afb5d9103bd80622e942a6de98afefdfaf2ea5e8dc7d899877b6e"),
-        new("sub of stack words", "03035000",
-            "1dbc0ece5fae2ed401a86e8e731ed69aaa5c238589a1a4449fadd331edf5cbe1"),
+        new("sub of stack words", "030300",
+            "c4dc136ccb1d930a9a8f41130d90f7f500fba57500631bcc7143f334dbbdd8da"),
         new("sub borrowing across every limb", "600160000390600103900300",
             "2acfa71dd1b11ab46a7df8414f219e7359355a8f445e73bfbc44d687bfe5badc"),
-        new("unsigned compares", "8081108182118283141500",
-            "71e70483592b5ce918847237147d9785c2b3de5b27a06d05aecfef1af8cc1ea4"),
+        new("unsigned compares", "818110818310838311838511848614858014811500",
+            "79da7fb05796b31cb6f30afd2c7789fb4c765096f318e244e3e5df74e14c23cb"),
         new("signed compares of mixed signs", "7f800000000000000000000000000000000000000000000000000000000000000080831281841360016000031260001960011300",
             "af43ff950939d6c94abdf66ef934f978e122484c3d23cef2227606527200f8ab"),
-        new("bitwise", "80811681821782831819195000",
-            "c540455646bc371b64a057c865651153b2eed827d626820c6f0faf7f7e40ee5b"),
+        new("bitwise", "818116828217838318801900",
+            "0795c9fa05f50cf4c3b5f06f48a6578cc1d7515116b67e01cba8213bd7dcd922"),
         new("shifts by 0, 63, 64, 255 and 256", "8060001b8160001c82603f1b83603f1c8460401b8560401c8660ff1b8760ff1c886101001b896101001c00",
             "41ad834ab8a8301b20c9f9796e3a03212ab53bc7aca62b2c8d6b7d2a9902a65c"),
         new("shifts past the word", "806102001b8161ffff1c00",

@@ -5,6 +5,7 @@ using System.Text;
 using Nethermind.Stateless.AotGenerator;
 
 // usage: Nethermind.Stateless.AotGenerator <profile> <segments|known-codes|known-code-bytes> <output>
+// known-code-bytes also writes <output> with the extension .inc: the name known-codes.S exports the bytes by.
 if (args.Length != 3 || args[1] is not ("segments" or "known-codes" or "known-code-bytes"))
 {
     Console.Error.WriteLine("usage: Nethermind.Stateless.AotGenerator <profile> <segments|known-codes|known-code-bytes> <output>");
@@ -23,6 +24,12 @@ byte[] output = args[1] switch
 // Rewrite only on change, so an unchanged profile leaves the compiler's and assembler's inputs untouched.
 string path = Path.GetFullPath(args[2]);
 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-if (!File.Exists(path) || !File.ReadAllBytes(path).AsSpan().SequenceEqual(output)) File.WriteAllBytes(path, output);
+WriteIfChanged(path, output);
+if (args[1] == "known-code-bytes") WriteIfChanged(Path.ChangeExtension(path, ".inc"), Encoding.UTF8.GetBytes(Renderers.KnownCodesAlias(codes)));
 Console.WriteLine($"Guest profile {Path.GetFileName(args[0])}: {summary}");
 return 0;
+
+static void WriteIfChanged(string path, byte[] output)
+{
+    if (!File.Exists(path) || !File.ReadAllBytes(path).AsSpan().SequenceEqual(output)) File.WriteAllBytes(path, output);
+}

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Security.Cryptography;
 using System.Text;
 
 namespace Nethermind.Stateless.AotGenerator;
@@ -134,6 +135,23 @@ internal static class Renderers
         return bytes;
     }
 
+    /// <summary>The symbol the guest links the known codes' bytes by, named after the hashes in table order.</summary>
+    /// <remarks>The table and the bytes are rendered by separate runs. A table over other bytes would give a code the hash
+    /// of another, so the name ties them: the guest does not link when they come from different profiles.</remarks>
+    private static string KnownCodesSymbol(ProfiledCode[] known)
+    {
+        using IncrementalHash digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (ProfiledCode code in known) digest.AppendData(code.Hash);
+        return $"nethermind_known_codes_{Convert.ToHexStringLower(digest.GetHashAndReset())}";
+    }
+
+    /// <summary>Renders the assembly that gives the known codes of known-codes.S the name <c>KnownCodeTable</c> imports.</summary>
+    public static string KnownCodesAlias(IReadOnlyList<ProfiledCode> codes)
+    {
+        string symbol = KnownCodesSymbol(Known(codes));
+        return $"    .global {symbol}\n    .type {symbol}, @function\n    .set {symbol}, nethermind_known_codes\n";
+    }
+
     /// <summary>Renders <c>KnownCodeTable</c>: the known codes ordered by length, their hashes and where each starts.</summary>
     public static string KnownCodes(IReadOnlyList<ProfiledCode> codes, out string summary)
     {
@@ -169,7 +187,7 @@ internal static class Renderers
         sb.AppendLine($"    internal static ReadOnlySpan<int> Offsets => [{string.Join(",", offsets)}];");
         sb.AppendLine($"    internal static ReadOnlySpan<byte> Codes => new(nethermind_known_codes(), {offset});");
         sb.AppendLine();
-        sb.AppendLine("    [LibraryImport(\"__Internal\")]");
+        sb.AppendLine($"    [LibraryImport(\"__Internal\", EntryPoint = \"{KnownCodesSymbol(known)}\")]");
         sb.AppendLine("    [SuppressGCTransition]");
         sb.AppendLine("    private static partial byte* nethermind_known_codes();");
         sb.AppendLine("}");

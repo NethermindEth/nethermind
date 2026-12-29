@@ -283,4 +283,19 @@ public class TraceTests
             Assert.That(Renderers.KnownCodes(codes, out _), Does.Contain("Offsets => [0,65,130,200]"));
         }
     }
+
+    [Test]
+    public void Known_code_table_links_only_with_the_bytes_of_its_profile()
+    {
+        ProfiledCode a = new([1, .. new byte[31]], new byte[70], true, []), b = new([2, .. new byte[31]], new byte[65], true, []);
+
+        string alias = Renderers.KnownCodesAlias([a, b]);
+        string symbol = alias.Split('\n')[0].Split(' ')[^1];
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Renderers.KnownCodes([b, a], out _), Does.Contain($"EntryPoint = \"{symbol}\""));
+            Assert.That(Renderers.KnownCodes([a], out _), Does.Not.Contain(symbol));
+        }
+    }
 }

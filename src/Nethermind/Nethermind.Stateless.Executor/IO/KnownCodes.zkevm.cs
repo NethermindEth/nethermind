@@ -19,24 +19,23 @@ internal static unsafe partial class KnownCodes
     internal static bool TryGetHash(ReadOnlySpan<byte> code, out ValueHash256 hash)
     {
         ReadOnlySpan<int> offsets = KnownCodeTable.Offsets;
-        int count = offsets.Length - 1;
+        ReadOnlySpan<byte> codes = KnownCodeTable.Codes;
 
-        // By ascending length: the first code as long as this one.
-        int lo = 0, hi = count;
+        // The table is in order of length, then of bytes. Clones of one contract share their length, over a hundred of
+        // them for the most cloned, so the search goes on by bytes among the codes as long as this one.
+        int lo = 0, hi = offsets.Length - 1;
         while (lo < hi)
         {
             int mid = (lo + hi) >>> 1;
-            if (offsets[mid + 1] - offsets[mid] < code.Length) lo = mid + 1; else hi = mid;
-        }
-
-        ReadOnlySpan<byte> codes = KnownCodeTable.Codes;
-        for (int i = lo; i < count && offsets[i + 1] - offsets[i] == code.Length; i++)
-        {
-            if (Equal(codes.Slice(offsets[i], code.Length), code))
+            int length = offsets[mid + 1] - offsets[mid];
+            int order = length != code.Length ? length - code.Length : Compare(codes.Slice(offsets[mid], length), code);
+            if (order == 0)
             {
-                hash = new ValueHash256(KnownCodeTable.Hashes.Slice(ValueHash256.MemorySize * i, ValueHash256.MemorySize));
+                hash = new ValueHash256(KnownCodeTable.Hashes.Slice(ValueHash256.MemorySize * mid, ValueHash256.MemorySize));
                 return true;
             }
+
+            if (order < 0) lo = mid + 1; else hi = mid;
         }
 
         hash = default;
@@ -44,14 +43,14 @@ internal static unsafe partial class KnownCodes
     }
 
     /// <remarks>ZisK's <c>memcmp</c> compares by DMA; elsewhere a span comparison does.</remarks>
-    private static bool Equal(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right) =>
-        ZiskFlag.IsActive ? DmaEqual(left, right) : left.SequenceEqual(right);
+    private static int Compare(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right) =>
+        ZiskFlag.IsActive ? DmaCompare(left, right) : left.SequenceCompareTo(right);
 
     /// <remarks>Kept out of line: the host resolves an inlined import on entry to its caller, and has no <c>memcmp</c>
     /// under <c>__Internal</c>.</remarks>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool DmaEqual(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right) =>
-        memcmp((byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(left)), (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(right)), (nuint)left.Length) == 0;
+    private static int DmaCompare(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right) =>
+        memcmp((byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(left)), (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(right)), (nuint)left.Length);
 
     [LibraryImport("__Internal")]
     [SuppressGCTransition]

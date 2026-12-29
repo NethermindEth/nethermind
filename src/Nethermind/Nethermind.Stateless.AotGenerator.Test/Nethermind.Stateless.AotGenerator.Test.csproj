@@ -4,6 +4,7 @@
 
   <PropertyGroup>
     <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
 
@@ -19,6 +20,8 @@
   <ItemGroup>
     <!-- The programs of the zkEVM tests' guest profile, which a test here checks the profile against. -->
     <Compile Include="..\Nethermind.Evm.ZkEvm.Test\CompiledSegmentPrograms.cs" Link="CompiledSegmentPrograms.cs" />
+    <!-- The guest's known-code lookup, over a table of the test. -->
+    <Compile Include="..\Nethermind.Stateless.Executor\IO\KnownCodes.zkevm.cs" Link="KnownCodes.zkevm.cs" />
     <!-- The selector of tools/GuestProfile, which has no test project of its own. -->
     <Compile Include="..\..\..\tools\GuestProfile\ProfileStats.cs" Link="GuestProfile\ProfileStats.cs" />
     <Compile Include="..\..\..\tools\GuestProfile\Selector.cs" Link="GuestProfile\Selector.cs" />
