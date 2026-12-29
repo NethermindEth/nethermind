@@ -8,6 +8,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -322,24 +323,37 @@ public ref partial struct EvmStack
     /// limb before writing any is what lets the swap run over the slot in place.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void SwapSlot(ref byte slot)
+    private static void SwapSlot(ref byte slot) => WriteReversedWord(ref slot, ref slot);
+
+    /// <summary>Copies a word in reverse byte order. Both ranges may be unaligned and may overlap.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void WriteReversedWord(ref byte destination, ref byte source)
     {
-        if (Vector256.IsHardwareAccelerated)
+        if (Avx2.IsSupported || AdvSimd.Arm64.IsSupported)
         {
-            Unsafe.WriteUnaligned(ref slot, Unsafe.ReadUnaligned<EvmWord>(ref slot).ByteSwap());
+            Unsafe.WriteUnaligned(ref destination, Unsafe.ReadUnaligned<EvmWord>(ref source).ByteSwap());
             return;
         }
 
-        ref ulong limbs = ref Unsafe.As<byte, ulong>(ref slot);
-        ulong limb0 = limbs;
-        ulong limb1 = Unsafe.Add(ref limbs, 1);
-        ulong limb2 = Unsafe.Add(ref limbs, 2);
-        ulong limb3 = Unsafe.Add(ref limbs, 3);
+        if (Ssse3.IsSupported)
+        {
+            HalfWord mask = Vector128.Create((byte)15) - HalfWord.Indices;
+            HalfWord first = Vector128.LoadUnsafe(ref source);
+            HalfWord last = Vector128.LoadUnsafe(ref source, 16);
+            Ssse3.Shuffle(last, mask).StoreUnsafe(ref destination);
+            Ssse3.Shuffle(first, mask).StoreUnsafe(ref destination, 16);
+            return;
+        }
+
+        ulong limb0 = Unsafe.ReadUnaligned<ulong>(ref source);
+        ulong limb1 = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref source, 8));
+        ulong limb2 = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref source, 16));
+        ulong limb3 = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref source, 24));
         Bytes.Bswap64Hoist swap = Bytes.HoistBswap64();
-        limbs = swap.Bswap64(limb3);
-        Unsafe.Add(ref limbs, 1) = swap.Bswap64(limb2);
-        Unsafe.Add(ref limbs, 2) = swap.Bswap64(limb1);
-        Unsafe.Add(ref limbs, 3) = swap.Bswap64(limb0);
+        Unsafe.WriteUnaligned(ref destination, swap.Bswap64(limb3));
+        Unsafe.WriteUnaligned(ref Unsafe.Add(ref destination, 8), swap.Bswap64(limb2));
+        Unsafe.WriteUnaligned(ref Unsafe.Add(ref destination, 16), swap.Bswap64(limb1));
+        Unsafe.WriteUnaligned(ref Unsafe.Add(ref destination, 24), swap.Bswap64(limb0));
     }
 
     /// <summary>
@@ -350,9 +364,7 @@ public ref partial struct EvmStack
     internal static void WriteBigEndianWord(ReadOnlySpan<byte> slot, Span<byte> word)
     {
         Debug.Assert(slot.Length >= WordSize && word.Length >= WordSize, "Both sides hold a whole word.");
-        Unsafe.WriteUnaligned(
-            ref MemoryMarshal.GetReference(word),
-            Unsafe.ReadUnaligned<EvmWord>(ref MemoryMarshal.GetReference(slot)).ByteSwap());
+        WriteReversedWord(ref MemoryMarshal.GetReference(word), ref MemoryMarshal.GetReference(slot));
     }
 
     /// <summary><inheritdoc cref="WriteBigEndianWord" path="/summary"/> for every whole slot in <paramref name="slots"/>.</summary>
