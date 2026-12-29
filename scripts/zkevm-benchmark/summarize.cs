@@ -6,8 +6,8 @@
 //
 //   summarize.cs --results <dir> --release <tag> --commit <sha> --shards <json> --into <file> --summary <file>
 //
-// Each row is one benchmark block: its gas value, test id, and the ziskemu step count and cost
-// buckets that scripts/zisk-bench/parse-stats.cs extracts. The report lists, per gas value, the
+// Each row is one benchmark block: its gas value, test id, and the ziskemu step count, cost buckets
+// and cost model version that scripts/zisk-bench/parse-stats.cs extracts. The report lists, per gas value, the
 // costliest blocks and the costliest block of every test module, which is where a regression or a
 // new worst case shows first, and lists the blocks that failed. Blocks are ranked by the cost model's
 // total rather than steps:
@@ -80,7 +80,8 @@ foreach (var file in files)
             row.GetProperty("opcodes").GetInt64(),
             row.GetProperty("precompiles").GetInt64(),
             row.GetProperty("memory").GetInt64(),
-            row.GetProperty("total").GetInt64()));
+            row.GetProperty("total").GetInt64(),
+            row.TryGetProperty("cost_version", out var version) ? version.GetInt32() : null));
     }
 }
 
@@ -92,8 +93,15 @@ StringBuilder report = new();
 report.AppendLine("## Stateless benchmark fixtures")
     .AppendLine()
     .AppendLine($"ZisK guest cost per benchmark block of `{options["release"]}`, built from `{options["commit"]}`.")
-    .AppendLine()
-    .AppendLine("| Gas value | Shards | Blocks | Failed | Max cost | Total cost |")
+    .AppendLine();
+if (rows.Count > 0)
+{
+    // Costs of different models are not comparable, so a reader of two reports needs the model of each.
+    var models = rows.Select(static row => row.CostVersion).Distinct().Order().Select(static version => version is null ? "unnamed" : $"v{version}");
+    report.AppendLine($"ZisK cost model: {string.Join(", ", models)}. Costs compare only within one model.").AppendLine();
+}
+
+report.AppendLine("| Gas value | Shards | Blocks | Failed | Max cost | Total cost |")
     .AppendLine("| --- | ---: | ---: | ---: | ---: | ---: |");
 
 var incomplete = false;
@@ -186,13 +194,15 @@ static void WriteResults(string path, List<Row> rows)
         writer.WriteNumber("precompiles", row.Precompiles);
         writer.WriteNumber("memory", row.Memory);
         writer.WriteNumber("total", row.Total);
+        if (row.CostVersion is { } version)
+            writer.WriteNumber("cost_version", version);
         writer.WriteEndObject();
     }
 
     writer.WriteEndArray();
 }
 
-record Row(string Gas, string Id, long Steps, long Main, long Opcodes, long Precompiles, long Memory, long Total);
+record Row(string Gas, string Id, long Steps, long Main, long Opcodes, long Precompiles, long Memory, long Total, int? CostVersion);
 
 record Failure(string Gas, string Id, string Reason);
 
