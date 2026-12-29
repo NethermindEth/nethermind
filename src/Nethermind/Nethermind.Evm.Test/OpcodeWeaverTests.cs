@@ -161,12 +161,23 @@ public class OpcodeWeaverTests
 
     /// <remarks>A build may install its own dispatch handlers over named ones, but only exact code, never a template.</remarks>
     [Test]
-    public void Opcode_weaver_accepts_build_handlers_that_are_exact_code([Values("Plain", "ValueTypeGeneric", "Generic", "Template")] string entry)
+    public void Opcode_weaver_accepts_build_handlers_that_are_exact_code(
+        [Values("Plain", "ValueTypeGeneric", "Generic", "Template")] string entry, [Values] bool blockTable)
     {
         using ModuleDefinition module = ModuleDefinition.CreateModule("Test", ModuleKind.Dll);
         (_, MethodDefinition table) = SetUpOpcodeTable(module, ["BadInstructionOpcode"], nestedDispatch: true);
         module.Types.Add(new TypeDefinition("Nethermind.Evm", "Instruction", TypeAttributes.Class, module.TypeSystem.Object));
-        TypeDefinition dispatch = module.GetType("Nethermind.Evm.VirtualMachine`1").NestedTypes[0];
+        TypeDefinition vm = table.DeclaringType;
+        TypeDefinition dispatch = vm.NestedTypes[0];
+        if (blockTable)
+        {
+            TypeDefinition owner = new("", "OpcodeTable", TypeAttributes.NestedPrivate | TypeAttributes.Class, module.TypeSystem.Object);
+            vm.NestedTypes.Add(owner);
+            MethodDefinition blocks = new("CreateBlockHandlers", MethodAttributes.Static, module.TypeSystem.Void);
+            owner.Methods.Add(blocks);
+            blocks.Body.Instructions.Add(CilInstruction.Create(OpCodes.Call, table));
+            table = blocks;
+        }
         MethodReference target = dispatch.Methods[0];
         if (entry != "Template")
         {
