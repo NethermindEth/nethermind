@@ -1477,7 +1477,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static bool TryExecuteFast(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state)
+        public static bool TryExecuteFast(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state) =>
+            TryCopyRange(ref stack, ref gas, ref state, returnData: false);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static bool TryCopyRange(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state, bool returnData)
         {
             if (stack.Head < 3) return false;
 
@@ -1485,20 +1489,32 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref UInt256 source = ref Unsafe.Subtract(ref destination, 1);
             ref UInt256 length = ref Unsafe.Subtract(ref destination, 2);
             ulong count = length.u0;
-            ulong inputLength = (ulong)stack.InputDataLength;
+            ulong inputLength = returnData ? (uint)state.Vm.ReturnDataBuffer.Length : (ulong)stack.InputDataLength;
+            ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
+            if (returnData && count == 0)
+            {
+                // EIP-211 still checks the source offset for an empty copy. The destination is ignored.
+                if (gasLeft < GasCostOf.VeryLow || !length.IsZero || !source.IsUint64 || source.u0 > inputLength) return false;
+                gasLeft -= GasCostOf.VeryLow;
+                stack.Head -= 3;
+                return true;
+            }
+
             if (unchecked(count - 1) >= inputLength) return false;
             if (!CopyOperandsFitInt32(in destination, in source, in length) || source.u0 + count > inputLength) return false;
 
-            ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
             ulong cost = GasCostOf.VeryLow + GasCostOf.Memory * ((count + 31) / EvmStack.WordSize);
             if (gasLeft < cost) return false;
             ulong remaining = gasLeft - cost;
             ulong expansion = state.Memory.GetRangeOverwriteCost(destination.u0, count);
             if (remaining < expansion) return false;
 
+            ref byte input = ref returnData
+                ? ref MemoryMarshal.GetReference(state.Vm.ReturnDataBuffer.Span)
+                : ref Unsafe.AsRef(in stack.InputData);
             gasLeft = remaining - expansion;
             ref byte to = ref state.Memory.CommitRangeOverwrite(destination.u0, count);
-            ref byte from = ref Unsafe.Add(ref Unsafe.AsRef(in stack.InputData), (nint)source.u0);
+            ref byte from = ref Unsafe.Add(ref input, (nint)source.u0);
             stack.Head -= 3;
             MemoryMarshal.CreateReadOnlySpan(ref from, (int)count).CopyTo(MemoryMarshal.CreateSpan(ref to, (int)count));
             return true;

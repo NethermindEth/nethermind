@@ -105,6 +105,22 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ? AsTableEntry(&RawCalliHelper.ExecuteOpcode<TOpcode, TTracingInst, TCancelable, OnFlag>)
             : AsTableEntry(&RawCalliHelper.ExecuteOpcode<TOpcode, TTracingInst, OffFlag, OnFlag>);
 
+    /// <summary>Handles variable-length return data copies after the single-word probe misses.</summary>
+    /// <remarks>Keeping this body separate lets the JIT compile the common one-word copy without a call.</remarks>
+    [SkipLocalsInit]
+    private readonly struct ReturnDataCopyOpcode : IOpcodeBody
+    {
+        public static bool HasUntracedFastPath => ReturnDataCopyOpcode<OffFlag, OnFlag>.HasUntracedFastPath;
+        public static int StackInputs => ReturnDataCopyOpcode<OffFlag, OffFlag>.StackInputs;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryExecuteFast(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state) =>
+            CallDataCopyOpcode.TryCopyRange(ref stack, ref gas, ref state, returnData: true);
+
+        public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
+            ReturnDataCopyOpcode<OffFlag, OffFlag>.Execute(ref stack, ref gas, vm, ref programCounter);
+    }
+
     /// <summary>Handles MLOAD misses separately so active loads need no expansion arithmetic.</summary>
     private readonly struct MLoadOpcode : IOpcodeBody
     {
@@ -145,6 +161,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         if (typeof(TOpcode) == typeof(CodeCopyOpcode<OffFlag, OnFlag>))
             return (nint)RawOpcodeHandler<CodeCopyOpcode<OffFlag, OffFlag>, TTracingInst, TCancelable>();
         if (typeof(TOpcode) == typeof(ReturnDataCopyOpcode<OffFlag, OnFlag>))
+            return (nint)RawOpcodeHandler<ReturnDataCopyOpcode, TTracingInst, TCancelable>();
+        if (typeof(TOpcode) == typeof(ReturnDataCopyOpcode))
             return (nint)RawOpcodeHandler<ReturnDataCopyOpcode<OffFlag, OffFlag>, TTracingInst, TCancelable>();
         if (typeof(TOpcode) == typeof(MLoadOpcode<OffFlag, OnFlag>))
             return (nint)RawOpcodeHandler<MLoadOpcode, TTracingInst, TCancelable>();
