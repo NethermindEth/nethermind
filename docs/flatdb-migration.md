@@ -27,6 +27,10 @@ state path. A populated FlatDB takes precedence only after migration is complete
 removed after a successful migration and verification. An unfinished migration cursor is rejected even when the FlatDB
 already has a state pointer: that database still needs the legacy backend.
 
+`Init.DiagnosticMode=ReadOnlyDb` and `Init.DiagnosticMode=RpcDb` are not compatible with FlatDB and now fail clearly at
+startup for every FlatDB layout. FlatDB persistence requires sorted storage columns, which these diagnostic database
+wrappers do not expose. Use the normal writable `Init.DiagnosticMode=None` or another mode compatible with FlatDB.
+
 The old pruning controls were removed because FlatDB has no legacy trie pruning path. The following Pruning.* keys are
 no longer supported:
 

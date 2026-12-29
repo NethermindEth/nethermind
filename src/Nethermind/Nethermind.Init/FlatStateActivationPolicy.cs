@@ -57,8 +57,8 @@ public sealed class FlatStateActivationPolicy
 
         ILogger logger = logManager.GetClassLogger<FlatStateActivationPolicy>();
         ValidateLegacyConfiguration(flatDbConfig, initConfig);
-        ValidateReadOnlyDbConfiguration(initConfig, syncConfig);
-        PrepareFlatState(flatDbConfig, syncConfig, initConfig, flatDb.Value, dbFactory, fileSystem, logger);
+        ValidateDiagnosticModeConfiguration(initConfig);
+        PrepareFlatState(flatDbConfig, syncConfig, flatDb.Value, dbFactory, fileSystem, logger);
         AdviseLayoutForMemory(flatDbConfig, hardwareInfo, logger);
     }
 
@@ -77,18 +77,13 @@ public sealed class FlatStateActivationPolicy
         }
     }
 
-    private static void ValidateReadOnlyDbConfiguration(IInitConfig initConfig, ISyncConfig syncConfig)
+    private static void ValidateDiagnosticModeConfiguration(IInitConfig initConfig)
     {
-        if (syncConfig.SynchronizationEnabled
-            && syncConfig.FastSync
-            && !syncConfig.SnapSync
-            && syncConfig.VerifyTrieOnStateSyncFinished
-            && initConfig.DiagnosticMode == DiagnosticMode.ReadOnlyDb)
+        if (initConfig.DiagnosticMode is DiagnosticMode.ReadOnlyDb or DiagnosticMode.RpcDb)
         {
             throw new InvalidConfigurationException(
-                "Init.DiagnosticMode=ReadOnlyDb cannot be combined with active FastSync, SnapSync=false, and " +
-                "VerifyTrieOnStateSyncFinished=true in FlatDB: state writes are kept in an overlay, but verification " +
-                "snapshots read the base DB. Use a writable database for verified state sync, or disable synchronization while using ReadOnlyDb.",
+                $"Init.DiagnosticMode={initConfig.DiagnosticMode} is not supported with FlatDB: FlatDB requires sorted storage columns. " +
+                "Choose a compatible mode such as Init.DiagnosticMode=None.",
                 ExitCodes.ForbiddenOptionValue);
         }
     }
@@ -96,7 +91,6 @@ public sealed class FlatStateActivationPolicy
     private static void PrepareFlatState(
         IFlatDbConfig flatDbConfig,
         ISyncConfig syncConfig,
-        IInitConfig initConfig,
         IColumnsDb<FlatDbColumns> db,
         IDbFactory dbFactory,
         IFileSystem fileSystem,
@@ -170,10 +164,6 @@ public sealed class FlatStateActivationPolicy
 
             if (logger.IsInfo) logger.Info("State backend: flat (fresh node, flat DB enabled).");
         }
-
-        if (syncConfig.SynchronizationEnabled && syncConfig.SnapSync
-            && initConfig.DiagnosticMode is DiagnosticMode.ReadOnlyDb or DiagnosticMode.RpcDb)
-            throw new InvalidConfigurationException($"Flat SNAP requires atomic storage writes, which Init.DiagnosticMode={initConfig.DiagnosticMode} does not support.", ExitCodes.ForbiddenOptionValue);
 
         // FlatDB is the only backend, so a fast-sync configuration without snap sync cannot fall back to patricia:
         // TreeSync (the legacy state sync) is kept for chains whose peers do not serve snap, and warned about loudly.

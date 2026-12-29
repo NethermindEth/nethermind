@@ -19,6 +19,7 @@ using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Db;
+using Nethermind.Config;
 using Nethermind.Db;
 using Nethermind.Init;
 using Nethermind.Logging;
@@ -344,66 +345,88 @@ public class FlatStateActivationPolicyTests
         Assert.That(flatDb.Events, Is.EqualTo(new[] { SpyFlatColumnsDb.WriteEvent, SpyFlatColumnsDb.WriteEvent, SpyFlatColumnsDb.FlushEvent, SpyFlatColumnsDb.AcknowledgeEvent }));
     }
 
-    [TestCase(DiagnosticMode.ReadOnlyDb)]
-    [TestCase(DiagnosticMode.RpcDb)]
-    public void Diagnostic_overlay_requires_atomic_writes_for_active_flat_snap(DiagnosticMode diagnosticMode)
+    [TestCase(DiagnosticMode.ReadOnlyDb, true, true, false)]
+    [TestCase(DiagnosticMode.RpcDb, false, false, false)]
+    [TestCase(DiagnosticMode.RpcDb, true, false, true)]
+    public void Diagnostic_overlay_is_rejected_before_flat_boundary_construction(
+        DiagnosticMode diagnosticMode,
+        bool synchronizationEnabled,
+        bool fastSync,
+        bool snapSync)
     {
         IInitConfig initConfig = Substitute.For<IInitConfig>();
         initConfig.StateDbKeyScheme.Returns("Current");
         initConfig.DiagnosticMode.Returns(diagnosticMode);
         ISyncConfig syncConfig = Substitute.For<ISyncConfig>();
-        syncConfig.SynchronizationEnabled.Returns(true);
-        syncConfig.SnapSync.Returns(true);
+        syncConfig.SynchronizationEnabled.Returns(synchronizationEnabled);
+        syncConfig.FastSync.Returns(fastSync);
+        syncConfig.SnapSync.Returns(snapSync);
+        syncConfig.VerifyTrieOnStateSyncFinished.Returns(false);
 
-        Assert.Throws<InvalidConfigurationException>(() => CreatePolicy(initConfig: initConfig, syncConfig: syncConfig));
+        using SnapshotableMemColumnsDb<FlatDbColumns> backingDb = new();
+        using ReadOnlyColumnsDb<FlatDbColumns> readOnlyDb = new(backingDb, createInMemWriteStore: true);
+        using IContainer container = CreateProductionContainerBuilder(
+            initConfig: initConfig,
+            syncConfig: syncConfig,
+            flatDb: readOnlyDb).Build();
 
-        syncConfig.SynchronizationEnabled.Returns(false);
-        Assert.DoesNotThrow(() => CreatePolicy(initConfig: initConfig, syncConfig: syncConfig));
-    }
-
-    [TestCase(false, TestName = "fresh FlatDB")]
-    [TestCase(true, TestName = "existing repaired FlatDB")]
-    public void Read_only_overlay_rejects_verified_legacy_tree_sync_before_writing_flat_state(bool repaired)
-    {
-        IInitConfig initConfig = Substitute.For<IInitConfig>();
-        initConfig.StateDbKeyScheme.Returns("Current");
-        initConfig.DiagnosticMode.Returns(DiagnosticMode.ReadOnlyDb);
-        ISyncConfig syncConfig = Substitute.For<ISyncConfig>();
-        syncConfig.SynchronizationEnabled.Returns(true);
-        syncConfig.FastSync.Returns(true);
-        syncConfig.SnapSync.Returns(false);
-        syncConfig.VerifyTrieOnStateSyncFinished.Returns(true);
-        SpyFlatColumnsDb flatDb = CreateFlatDb(repaired: repaired, flatState: repaired ? new StateId(1, Keccak.Zero) : null);
-
-        InvalidConfigurationException exception = Assert.Throws<InvalidConfigurationException>(() =>
-            CreatePolicy(initConfig: initConfig, syncConfig: syncConfig, flatDb: flatDb))!;
+        DependencyResolutionException exception = Assert.Throws<DependencyResolutionException>(() => container.Resolve<IStateBoundary>())!;
+        Assert.That(exception.GetBaseException(), Is.TypeOf<InvalidConfigurationException>());
+        InvalidConfigurationException configuration = (InvalidConfigurationException)exception.GetBaseException();
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(exception.Message, Does.Contain("Init.DiagnosticMode=ReadOnlyDb"));
-            Assert.That(exception.Message, Does.Contain("VerifyTrieOnStateSyncFinished=true"));
+            Assert.That(configuration.ExitCode, Is.EqualTo(ExitCodes.ForbiddenOptionValue));
+            Assert.That(configuration.Message, Does.Contain($"Init.DiagnosticMode={diagnosticMode}"));
+            Assert.That(configuration.Message, Does.Contain("sorted storage columns"));
+            Assert.That(configuration.Message, Does.Contain("Init.DiagnosticMode=None"));
+        }
+    }
+
+    [TestCase(DiagnosticMode.ReadOnlyDb)]
+    [TestCase(DiagnosticMode.RpcDb)]
+    public void Diagnostic_overlay_rejects_repaired_populated_flat_db_before_accessing_or_wiping_it(DiagnosticMode diagnosticMode)
+    {
+        IInitConfig initConfig = Substitute.For<IInitConfig>();
+        initConfig.StateDbKeyScheme.Returns("Current");
+        initConfig.DiagnosticMode.Returns(diagnosticMode);
+        SpyFlatColumnsDb flatDb = CreateFlatDb(repaired: true, flatState: new StateId(1, Keccak.Zero));
+        bool flatDbAccessed = false;
+        Lazy<IColumnsDb<FlatDbColumns>> flatDbLazy = new(() =>
+        {
+            flatDbAccessed = true;
+            return flatDb;
+        });
+
+        InvalidConfigurationException exception = Assert.Throws<InvalidConfigurationException>(() =>
+            CreatePolicy(initConfig: initConfig, flatDbLazy: flatDbLazy))!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(exception.ExitCode, Is.EqualTo(ExitCodes.ForbiddenOptionValue));
+            Assert.That(flatDbAccessed, Is.False);
             Assert.That(flatDb.Events, Is.Empty);
         }
     }
 
-    [TestCase(false, true, true)]
-    [TestCase(true, false, true)]
-    [TestCase(true, true, false)]
-    public void Read_only_overlay_allows_inactive_verified_legacy_tree_sync_configurations(
-        bool synchronizationEnabled,
-        bool fastSync,
-        bool verifyTrieOnStateSyncFinished)
+    [Test]
+    public void Writable_flat_db_resolves_state_boundary_with_real_persistence()
     {
         IInitConfig initConfig = Substitute.For<IInitConfig>();
         initConfig.StateDbKeyScheme.Returns("Current");
-        initConfig.DiagnosticMode.Returns(DiagnosticMode.ReadOnlyDb);
-        ISyncConfig syncConfig = Substitute.For<ISyncConfig>();
-        syncConfig.SynchronizationEnabled.Returns(synchronizationEnabled);
-        syncConfig.FastSync.Returns(fastSync);
-        syncConfig.SnapSync.Returns(false);
-        syncConfig.VerifyTrieOnStateSyncFinished.Returns(verifyTrieOnStateSyncFinished);
+        initConfig.DiagnosticMode.Returns(DiagnosticMode.None);
+        using SnapshotableMemColumnsDb<FlatDbColumns> flatDb = new();
+        using IContainer container = CreateProductionContainerBuilder(
+            initConfig: initConfig,
+            flatDb: flatDb).Build();
 
-        Assert.DoesNotThrow(() => CreatePolicy(initConfig: initConfig, syncConfig: syncConfig));
+        IStateBoundary boundary = container.Resolve<IStateBoundary>();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(boundary.OldestStateBlock, Is.Null);
+            Assert.That(boundary.BestPersistedState, Is.Null);
+        }
     }
 
     private static FlatStateActivationPolicy CreatePolicy(
@@ -415,7 +438,8 @@ public class FlatStateActivationPolicyTests
         long availableMemoryBytes = 32L * 1024 * 1024 * 1024,
         ILogManager? logManager = null,
         ISyncConfig? syncConfig = null,
-        IColumnsDb<FlatDbColumns>? flatDb = null)
+        IColumnsDb<FlatDbColumns>? flatDb = null,
+        Lazy<IColumnsDb<FlatDbColumns>>? flatDbLazy = null)
     {
         flatDbConfig ??= CreateFlatDbConfig();
 
@@ -424,8 +448,6 @@ public class FlatStateActivationPolicyTests
             initConfig = Substitute.For<IInitConfig>();
             initConfig.StateDbKeyScheme.Returns("Current");
         }
-
-        IColumnsDb<FlatDbColumns> columnsDb = flatDb ?? CreateFlatDb(flatState: flatState);
 
         if (fileSystem is null)
         {
@@ -446,7 +468,7 @@ public class FlatStateActivationPolicyTests
             initConfig,
             syncConfig ?? Substitute.For<ISyncConfig>(),
             new TestHardwareInfo(availableMemoryBytes),
-            new Lazy<IColumnsDb<FlatDbColumns>>(() => columnsDb),
+            flatDbLazy ?? new Lazy<IColumnsDb<FlatDbColumns>>(() => flatDb ?? CreateFlatDb(flatState: flatState)),
             dbFactory,
             fileSystem,
             logManager ?? LimboLogs.Instance);
@@ -479,7 +501,9 @@ public class FlatStateActivationPolicyTests
         IInitConfig? initConfig = null,
         IFileSystem? fileSystem = null,
         IDbFactory? dbFactory = null,
-        IPersistence? persistence = null)
+        IPersistence? persistence = null,
+        ISyncConfig? syncConfig = null,
+        IColumnsDb<FlatDbColumns>? flatDb = null)
     {
         flatDbConfig ??= CreateFlatDbConfig();
 
@@ -487,14 +511,6 @@ public class FlatStateActivationPolicyTests
         {
             initConfig = Substitute.For<IInitConfig>();
             initConfig.StateDbKeyScheme.Returns("Current");
-        }
-
-        if (persistence is null)
-        {
-            IPersistence.IPersistenceReader reader = Substitute.For<IPersistence.IPersistenceReader>();
-            reader.CurrentState.Returns(StateId.PreGenesis);
-            persistence = Substitute.For<IPersistence>();
-            persistence.CreateReader().Returns(reader);
         }
 
         if (fileSystem is null)
@@ -511,17 +527,37 @@ public class FlatStateActivationPolicyTests
             dbFactory.GetFullDbPath(Arg.Any<DbSettings>()).Returns("state");
         }
 
-        return new ContainerBuilder()
+        ContainerBuilder builder = new ContainerBuilder()
             .AddSingleton<IFlatDbConfig>(flatDbConfig)
             .AddSingleton<IInitConfig>(initConfig)
             .AddSingleton<IHardwareInfo>(new TestHardwareInfo(32L * 1024 * 1024 * 1024))
-            .AddSingleton<IPersistence>(persistence)
-            .AddSingleton<IColumnsDb<FlatDbColumns>>(new MemColumnsDb<FlatDbColumns>())
-            .AddSingleton<ISyncConfig>(Substitute.For<ISyncConfig>())
+            .AddSingleton<IColumnsDb<FlatDbColumns>>(flatDb ?? new MemColumnsDb<FlatDbColumns>())
+            .AddSingleton<ISyncConfig>(syncConfig ?? Substitute.For<ISyncConfig>())
             .AddSingleton<IDbFactory>(dbFactory)
             .AddSingleton<IFileSystem>(fileSystem)
             .AddSingleton<ILogManager>(LimboLogs.Instance)
             .AddModule(new WorldStateModule(initConfig));
+
+        if (persistence is not null)
+        {
+            builder.AddSingleton<IPersistence>(persistence);
+        }
+        else if (flatDb is not null)
+        {
+            builder
+                .AddSingleton<ITrieNodeLog>(NullTrieNodeLog.Instance)
+                .AddSingleton<IPersistence, RocksDbPersistence>();
+        }
+        else
+        {
+            IPersistence.IPersistenceReader reader = Substitute.For<IPersistence.IPersistenceReader>();
+            reader.CurrentState.Returns(StateId.PreGenesis);
+            IPersistence substitute = Substitute.For<IPersistence>();
+            substitute.CreateReader().Returns(reader);
+            builder.AddSingleton<IPersistence>(substitute);
+        }
+
+        return builder;
     }
 
     private static (IFileSystem FileSystem, IDbFactory DbFactory) CreateLegacyFileSystem(string marker, string statePath = "state")
