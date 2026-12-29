@@ -90,6 +90,28 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             return TailDispatch(ref stack, gas - cost, ref state, pc, count + ops, NextHandler(ref stack, ref state, pc));
         }
 
+        /// <summary>Applies PUSH1 DUPn ADD SWAPm POP directly to the surviving destination.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType ReplaceSum(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
+        {
+            const ulong Cost = 4 * GasCostOf.VeryLow + GasCostOf.Base;
+            // Load k, DUPn, ADD and SWAPm together. DUPn counts the pushed k, so its low nibble is the original depth.
+            uint operands = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref stack.Code, pc + 1));
+            nint source = (int)(operands >> 8) & 15;
+            nint target = (int)(operands >> 24) - (int)Instruction.SWAP1 + 1;
+            nint head = stack.Head;
+            if (gas < Cost || head < source || head < target || head >= EvmStack.MaxStackSize - 2)
+                return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
+
+            ref byte result = ref Unsafe.Add(ref stack.StackBase, (head - target) * EvmStack.WordSize);
+            if (source != target)
+                Unsafe.WriteUnaligned(ref result, Unsafe.ReadUnaligned<EvmWord>(ref Unsafe.Add(ref stack.StackBase, (head - source) * EvmStack.WordSize)));
+            AddByte(ref result, (byte)operands);
+            pc += 6;
+            return TailDispatch(ref stack, gas - Cost, ref state, pc, count + 5, NextHandler(ref stack, ref state, pc));
+        }
+
         /// <summary>Leaves the factors in place and pushes the low product and its no-overflow flag.</summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static EvmExceptionType CheckedMultiply(
