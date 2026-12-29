@@ -282,7 +282,9 @@ namespace Nethermind.State.Proofs
 
         public void VisitTree(in TreePathContextWithStorage ctx, in ValueHash256 rootHash) { }
 
-        public void VisitMissingNode(in TreePathContextWithStorage ctx, in ValueHash256 nodeHash) { }
+        // Only nodes on a requested path get here, and without one the result would read as an absent account or slot.
+        public void VisitMissingNode(in TreePathContextWithStorage ctx, in ValueHash256 nodeHash) =>
+            throw new MissingTrieNodeException($"missing trie node {nodeHash} (path {ctx.Path})", ctx.Storage, ctx.Path, new Hash256(nodeHash));
 
         public void VisitBranch(in TreePathContextWithStorage ctx, TrieNode node)
             => AddProofItem(node, ctx);
