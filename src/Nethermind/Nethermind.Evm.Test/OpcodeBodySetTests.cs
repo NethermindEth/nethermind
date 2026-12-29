@@ -48,14 +48,15 @@ public class OpcodeBodySetTests
     }
 
     [TestCaseSource(nameof(Forks))]
-    public void Prepaid_entries_have_checked_fallthrough_bodies_or_a_standalone_push2(IReleaseSpec spec)
+    public void Checked_bodies_fall_through_at_a_known_price_and_push2_can_jump(IReleaseSpec spec)
     {
         OpcodeBodySet set = Of(spec);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(set[Instruction.PUSH2].Prepaid, Is.Not.EqualTo((nint)0));
-            Assert.That(set.Bodies.Where(static (body, opcode) => body.Prepaid != 0 && opcode != (byte)Instruction.PUSH2 &&
-                (!body.HasCheckedBody || body.MayJump || body.Flow != OpcodeFlow.Continues || body.FixedGas == ulong.MaxValue)), Is.Empty);
+            Assert.That(set[Instruction.PUSH2].MayJump, Is.True);
+            Assert.That(set[Instruction.PUSH2].ChargesFixedGas, Is.True);
+            Assert.That(set.Bodies.Where(static body => body.HasCheckedBody &&
+                (body.MayJump || body.Flow != OpcodeFlow.Continues || body.FixedGas == ulong.MaxValue)), Is.Empty);
         }
     }
 

@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -11,121 +10,129 @@ using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.GasPolicy;
-using Nethermind.Int256;
+using Operation = Nethermind.Evm.CodeAnalysis.BasicBlockProgram.Operation;
 
 namespace Nethermind.Evm;
-
-using static Nethermind.Evm.VirtualMachineStatics;
 
 public unsafe partial class VirtualMachine<TGasPolicy>
 {
     internal bool CanRunBasicBlocks => typeof(TGasPolicy) == typeof(EthereumGasPolicy) && _cachedOpcodeTable is { HasHooks: false } && !IsTracingActions;
 
-    // A block table rejoins a run after a jump or a variable-cost body. Other tables have no block lookup.
-    private readonly struct BlockFlag : IFlag
-    {
-        public static bool IsActive => true;
-    }
-
-    internal readonly struct BlockExecution(ushort* index, BasicBlockProgram.Entry* entries, nint* handlers)
-    {
-        public readonly ushort* Index = index;
-        public readonly BasicBlockProgram.Entry* Entries = entries;
-        public readonly nint* Handlers = handlers;
-    }
-
     private sealed partial class OpcodeTable
     {
         public bool HasHooks => opcodeHooks;
         private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? _blocks;
+        private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? _cancelableBlocks;
         private PrecodeStubResolver.ResolvedSlot? _blocksResolved;
+        private PrecodeStubResolver.ResolvedSlot? _cancelableBlocksResolved;
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] GetBlockHandlers(
-            IReleaseSpec spec, BasicBlockProgram program)
+            IReleaseSpec spec, bool cancelable)
         {
-            delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? handlers = Volatile.Read(ref _blocks);
-            if (handlers is null) return PrepareBlockHandlers(spec, program);
-            if (PrecodeStubResolver.IsSupported)
-            {
-                // The table and each program retain one handler buffer for their entire lifetime.
-                int version = PrecodeStubResolver.VerifiedVersion;
-                if (!PrecodeStubResolver.ResolvedSlot.IsCurrent(Volatile.Read(ref _blocksResolved), version)
-                    || !PrecodeStubResolver.ResolvedSlot.IsCurrent(Volatile.Read(ref program.Resolved), version))
-                    return PrepareBlockHandlers(spec, program);
-            }
-            return handlers;
-        }
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] PrepareBlockHandlers(
-            IReleaseSpec spec, BasicBlockProgram program)
-        {
-            delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? handlers = Volatile.Read(ref _blocks);
+            ref delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? slot = ref cancelable ? ref _cancelableBlocks : ref _blocks;
+            ref PrecodeStubResolver.ResolvedSlot? resolved = ref cancelable ? ref _cancelableBlocksResolved : ref _blocksResolved;
+            delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? handlers = Volatile.Read(ref slot);
             if (handlers is null)
             {
-                EnsureOpcodeStubResolverInitialized();
-                handlers = GenerateOpcodeHandlers<OffFlag, BlockFlag>(spec);
-                handlers = Interlocked.CompareExchange(ref _blocks, handlers, null) ?? handlers;
+                handlers = CreateBlockHandlers(spec, cancelable);
+                handlers = Interlocked.CompareExchange(ref slot, handlers, null) ?? handlers;
             }
 
-            if (PrecodeStubResolver.IsSupported)
-            {
-                PrecodeStubResolver.ResolveIfNeeded(ref _blocksResolved, handlers, tracksPendingStubs: true);
-                PrecodeStubResolver.ResolveIfNeeded(ref program.Resolved, program);
-            }
+            if (PrecodeStubResolver.IsSupported &&
+                !PrecodeStubResolver.ResolvedSlot.IsCurrent(Volatile.Read(ref resolved), PrecodeStubResolver.VerifiedVersion))
+                PrecodeStubResolver.ResolveIfNeeded(ref resolved, handlers, tracksPendingStubs: true);
             return handlers;
         }
-    }
 
-    internal static nint FinishRunHandler =>
-        (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecuteBlock<OnFlag>;
-
-    internal static nint FinishPlainHandler =>
-        (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.FinishPlain;
-
-    private readonly struct InvertedLtFlag : IFlag
-    {
-        public static bool IsActive => true;
-    }
-
-    internal static nint InvertedLtHandler =>
-        (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecutePrepaidJump<InvertedLtFlag>;
-
-    internal static nint PrepaidJumpHandler(bool conditional) => conditional
-        ? (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecutePrepaidJump<OnFlag>
-        : (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecutePrepaidJump<OffFlag>;
-
-    internal static nint SwapPopHandler =>
-        (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecuteSwapPop;
-
-    internal static nint PopsHandler(int count)
-    {
-        delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType> handler = count switch
+        private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] CreateBlockHandlers(
+            IReleaseSpec spec, bool cancelable)
         {
-            2 => &RawCalliHelper.ExecutePops<EvmInstructions.Op2>,
-            3 => &RawCalliHelper.ExecutePops<EvmInstructions.Op3>,
-            4 => &RawCalliHelper.ExecutePops<EvmInstructions.Op4>,
-            _ => throw new ArgumentOutOfRangeException(nameof(count))
-        };
-        return (nint)handler;
+            EnsureOpcodeStubResolverInitialized();
+            delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers =
+                cancelable ? GenerateOpcodeHandlers<OffFlag, OnFlag>(spec) : GenerateOpcodeHandlers<OffFlag, OffFlag>(spec);
+            Bind(Operation.Decode, &RawCalliHelper.DecodeBlock);
+            Bind(Operation.Selector, &RawCalliHelper.DirectSelect<EvmInstructions.Op1>);
+            Bind(Operation.ThreeSelectors, &RawCalliHelper.DirectSelect<EvmInstructions.Op3>);
+            Bind(Operation.SelectorPivot, &RawCalliHelper.DirectSelect<EvmInstructions.Op0>);
+            Bind(Operation.ReadSelector, &RawCalliHelper.DirectExtract);
+            Bind(Operation.Jump, &RawCalliHelper.ImmediateJump<OffFlag, OffFlag>);
+            Bind(Operation.JumpIf, &RawCalliHelper.ImmediateJump<OffFlag, OnFlag>);
+            Bind(Operation.DiscardJump, &RawCalliHelper.ImmediateJump<OnFlag, OffFlag>);
+            Bind(Operation.DiscardJumpIf, &RawCalliHelper.ImmediateJump<OnFlag, OnFlag>);
+            Bind(Operation.Return1, &RawCalliHelper.DirectReturn<EvmInstructions.Op1>);
+            Bind(Operation.Return2, &RawCalliHelper.DirectReturn<EvmInstructions.Op2>);
+            Bind(Operation.Return3, &RawCalliHelper.DirectReturn<EvmInstructions.Op3>);
+            Bind(Operation.Return4, &RawCalliHelper.DirectReturn<EvmInstructions.Op4>);
+            Bind(Operation.ReturnZero, &RawCalliHelper.DirectReturn<EvmInstructions.Op5>);
+            Bind(Operation.ReturnConstant, &RawCalliHelper.DirectReturn<EvmInstructions.Op6>);
+            Bind(Operation.ReturnAfterPop, &RawCalliHelper.DirectReturn<EvmInstructions.Op7>);
+            Bind(Operation.Call, &RawCalliHelper.DirectCall<EvmInstructions.Op1>);
+            Bind(Operation.CallDup, &RawCalliHelper.DirectCall<EvmInstructions.Op2>);
+            Bind(Operation.CallZeroDup, &RawCalliHelper.DirectCall<EvmInstructions.Op3>);
+            Bind(Operation.CallConstantDup, &RawCalliHelper.DirectCall<EvmInstructions.Op4>);
+            Bind(Operation.AddJump, &RawCalliHelper.DirectCall<EvmInstructions.Op5>);
+            Bind(Operation.JumpIfZero, &RawCalliHelper.DirectBranch<EvmInstructions.Op0, OffFlag, OnFlag>);
+            Bind(Operation.DupJumpIf, &RawCalliHelper.DirectBranch<EvmInstructions.Op1, OffFlag, OffFlag>);
+            Bind(Operation.DupJumpIfZero, &RawCalliHelper.DirectBranch<EvmInstructions.Op1, OffFlag, OnFlag>);
+            Bind(Operation.Lt, &RawCalliHelper.DirectBranch<EvmInstructions.Op0, EvmInstructions.OpLt, OffFlag>);
+            Bind(Operation.NotLt, &RawCalliHelper.DirectBranch<EvmInstructions.Op0, EvmInstructions.OpLt, OnFlag>);
+            Bind(Operation.DupLt, &RawCalliHelper.DirectBranch<EvmInstructions.Op1, EvmInstructions.OpLt, OffFlag>);
+            Bind(Operation.DupNotLt, &RawCalliHelper.DirectBranch<EvmInstructions.Op1, EvmInstructions.OpLt, OnFlag>);
+            Bind(Operation.DupDupLt, &RawCalliHelper.DirectBranch<EvmInstructions.Op2, EvmInstructions.OpLt, OffFlag>);
+            Bind(Operation.DupDupNotLt, &RawCalliHelper.DirectBranch<EvmInstructions.Op2, EvmInstructions.OpLt, OnFlag>);
+            Bind(Operation.Gt, &RawCalliHelper.DirectBranch<EvmInstructions.Op0, EvmInstructions.OpGt, OffFlag>);
+            Bind(Operation.NotGt, &RawCalliHelper.DirectBranch<EvmInstructions.Op0, EvmInstructions.OpGt, OnFlag>);
+            Bind(Operation.DupGt, &RawCalliHelper.DirectBranch<EvmInstructions.Op1, EvmInstructions.OpGt, OffFlag>);
+            Bind(Operation.DupNotGt, &RawCalliHelper.DirectBranch<EvmInstructions.Op1, EvmInstructions.OpGt, OnFlag>);
+            Bind(Operation.DupDupGt, &RawCalliHelper.DirectBranch<EvmInstructions.Op2, EvmInstructions.OpGt, OffFlag>);
+            Bind(Operation.DupDupNotGt, &RawCalliHelper.DirectBranch<EvmInstructions.Op2, EvmInstructions.OpGt, OnFlag>);
+            Bind(Operation.Eq, &RawCalliHelper.DirectBranch<EvmInstructions.Op0, EvmInstructions.OpBitwiseEq, OffFlag>);
+            Bind(Operation.NotEq, &RawCalliHelper.DirectBranch<EvmInstructions.Op0, EvmInstructions.OpBitwiseEq, OnFlag>);
+            Bind(Operation.DupEq, &RawCalliHelper.DirectBranch<EvmInstructions.Op1, EvmInstructions.OpBitwiseEq, OffFlag>);
+            Bind(Operation.DupNotEq, &RawCalliHelper.DirectBranch<EvmInstructions.Op1, EvmInstructions.OpBitwiseEq, OnFlag>);
+            Bind(Operation.Mask160, &RawCalliHelper.FastMask<EvmInstructions.Op20, EvmInstructions.Op1>);
+            Bind(Operation.And160, &RawCalliHelper.FastMask<EvmInstructions.Op20, EvmInstructions.Op2>);
+            Bind(Operation.DupAnd160, &RawCalliHelper.FastMask<EvmInstructions.Op20, EvmInstructions.Op3>);
+            Bind(Operation.Mask64, &RawCalliHelper.FastMask<EvmInstructions.Op8, EvmInstructions.Op1>);
+            Bind(Operation.And64, &RawCalliHelper.FastMask<EvmInstructions.Op8, EvmInstructions.Op2>);
+            Bind(Operation.DupAnd64, &RawCalliHelper.FastMask<EvmInstructions.Op8, EvmInstructions.Op3>);
+            Bind(Operation.Literal160, &RawCalliHelper.FastMask<EvmInstructions.Op20, EvmInstructions.Op4>);
+            Bind(Operation.Literal64, &RawCalliHelper.FastMask<EvmInstructions.Op8, EvmInstructions.Op4>);
+            Bind(Operation.PushAdd, &RawCalliHelper.FastSum<EvmInstructions.Op1>);
+            Bind(Operation.PushDupAdd, &RawCalliHelper.FastSum<EvmInstructions.Op2>);
+            Bind(Operation.DupAdd, &RawCalliHelper.FastSum<EvmInstructions.Op3>);
+            Bind(Operation.DupDupAdd, &RawCalliHelper.FastSum<EvmInstructions.Op4>);
+            Bind(Operation.PushPush, &RawCalliHelper.FastPair<OnFlag>);
+            Bind(Operation.PushDup, &RawCalliHelper.FastPair<OffFlag>);
+            Bind(Operation.DupDup, &RawCalliHelper.ShuffleDups);
+            Bind(Operation.SwapDup, &RawCalliHelper.ShuffleSwapDup);
+            Bind(Operation.DupSwap, &RawCalliHelper.ShuffleDupSwap<EvmInstructions.Op0>);
+            Bind(Operation.DupSwapPop, &RawCalliHelper.ShuffleDupSwap<EvmInstructions.Op1>);
+            Bind(Operation.Reverse, &RawCalliHelper.ShuffleReverseBelowTop);
+            Bind(Operation.Pop2, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op0, EvmInstructions.Op2>);
+            Bind(Operation.Pop3, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op0, EvmInstructions.Op3>);
+            Bind(Operation.Pop4, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op0, EvmInstructions.Op4>);
+            Bind(Operation.Pop5, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op0, EvmInstructions.Op5>);
+            Bind(Operation.Pop6, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op0, EvmInstructions.Op6>);
+            Bind(Operation.SwapPop, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op1, EvmInstructions.Op1>);
+            Bind(Operation.SwapPop2, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op1, EvmInstructions.Op2>);
+            Bind(Operation.SwapPop3, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op1, EvmInstructions.Op3>);
+            Bind(Operation.SwapPop4, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op1, EvmInstructions.Op4>);
+            Bind(Operation.SwapPop5, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op1, EvmInstructions.Op5>);
+            Bind(Operation.SwapSwap, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op2, EvmInstructions.Op0>);
+            Bind(Operation.SwapSwapPop, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op2, EvmInstructions.Op1>);
+            Bind(Operation.SwapSwapPop2, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op2, EvmInstructions.Op2>);
+            Bind(Operation.SwapSwapPop3, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op2, EvmInstructions.Op3>);
+            Bind(Operation.SwapSwapPop4, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op2, EvmInstructions.Op4>);
+            return handlers;
+
+            void Bind(Operation operation, delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType> handler)
+            {
+                if (!RuntimeFeature.IsDynamicCodeSupported) EnsureThinHandler((nint)handler);
+                handlers[BasicBlockProgram.Slot(operation)] = AsTableEntry(handler);
+            }
+        }
     }
-
-    internal static nint SelectorLoadHandler(bool push0) => push0
-        ? (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecuteSelectorLoad<OnFlag>
-        : (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecuteSelectorLoad<OffFlag>;
-
-    private readonly struct SingleGtFlag : IFlag
-    {
-        public static bool IsActive => false;
-    }
-
-    internal static nint GreaterSelectorHandler =>
-        (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecuteSelectors<SingleGtFlag>;
-
-    internal static nint SelectorHandler(bool multiple) => multiple
-        ? (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecuteSelectors<OnFlag>
-        : (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&RawCalliHelper.ExecuteSelectors<OffFlag>;
 
     internal EvmExceptionType RunBasicBlocks(BasicBlockProgram program, scoped ref EvmStack stack, scoped ref TGasPolicy gas,
         ref nint programCounter, FrameRunFlags flags)
@@ -133,226 +140,41 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         Debug.Assert(CanRunBasicBlocks && program.BodySetId == _frameCodeBodies?.Id);
         Debug.Assert(_cachedOpcodeTable is not null);
         bool cancelable = (flags & FrameRunFlags.Cancelable) != 0;
-        // The resolver can replace only aligned handler addresses. All four buffers stay pinned across tail calls.
-        fixed (delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>* handlers =
-            &_cachedOpcodeTable.GetBlockHandlers(Spec, program)[0])
-        fixed (ushort* index = &MemoryMarshal.GetArrayDataReference(program.Index))
-        fixed (BasicBlockProgram.Entry* entries = &MemoryMarshal.GetArrayDataReference(program.Entries))
-        fixed (nint* stream = &MemoryMarshal.GetArrayDataReference(program.Handlers))
-        {
-            BlockExecution blocks = new(index, entries, stream);
-            DispatchState state = new()
-            {
-                Gas = ref Unsafe.AsRef(in gas),
-                OpcodeHandlers = handlers,
-                Vm = this,
-                Memory = ref VmState.Memory,
-                CancellationPollAt = cancelable ? CancellationPollInterval : nint.MaxValue
-            };
-
-            nint pc = programCounter;
-            nint count = 0;
-            if (Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref stack.Code, pc)) == 0x4060_8060)
-                (pc, count) = RunMemorySetup<OffFlag>(pc, ref stack, ref state);
-
-            while (true)
-            {
-                state.Blocks = &blocks;
-                EvmExceptionType result = RawCalliHelper.ExecuteBlock<OffFlag>(ref stack, GetExecutionGas(ref state.Gas), ref state, pc, count);
-                pc = state.FinalProgramCounter;
-                count = state.OpCodeCount;
-                if (!cancelable || result != EvmExceptionType.None || count < state.CancellationPollAt || (nuint)pc >= (nuint)stack.CodeLength)
-                {
-                    OpCodeCount += (int)count;
-                    if (HaltedInPadding<OffFlag>(result, pc, stack.CodeLength)) OpCodeCount--;
-                    programCounter = pc;
-                    return result;
-                }
-
-                if (_txTracer.IsCancelled) ThrowOperationCanceledException();
-                state.CancellationPollAt = count + CancellationPollInterval;
-            }
-        }
+        delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers =
+            _cachedOpcodeTable.GetBlockHandlers(Spec, cancelable);
+        stack.DispatchCode = ref MemoryMarshal.GetArrayDataReference(program.Dispatch);
+        EvmExceptionType result = cancelable
+            ? RunDispatchLoop<OffFlag, OnFlag>(ref stack, ref gas, ref programCounter, handlers)
+            : RunDispatchLoop<OffFlag, OffFlag>(ref stack, ref gas, ref programCounter, handlers);
+        stack.DispatchCode = ref stack.Code;
+        return result;
     }
 
     private static partial class RawCalliHelper
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static nint NextHandler<TCancelable>(ref EvmStack stack, ref DispatchState state, nint pc)
-            where TCancelable : struct, IFlag =>
-            typeof(TCancelable) == typeof(BlockFlag)
-                ? (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&ExecuteBlock<OffFlag>
-                : (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)];
+        private static nint NextHandler(ref EvmStack stack, ref DispatchState state, nint pc) =>
+            (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.DispatchCode, pc)];
+
+        // A failed entry guard retries the first instruction with the original PC, gas and stack.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static nint OriginalHandler(ref EvmStack stack, ref DispatchState state, nint pc) =>
+            (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)];
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool FitsStack(nint head, int inputs, int peak) =>
+            (nuint)(head - inputs) < (uint)(EvmStack.MaxStackSize - inputs - peak);
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static EvmExceptionType FinishPlain(ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint cursor) =>
-            TailDispatch(ref stack, gas, ref state, pc, state.OpCodeCount, (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)]);
-
-        /// <summary>Moves the top word down by the SWAP depth without copying the discarded word back.</summary>
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static EvmExceptionType ExecuteSwapPop(ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint cursor)
+        internal static EvmExceptionType DecodeBlock(ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
         {
-            nint depth = (nint)Unsafe.Add(ref stack.Code, pc) - (int)Instruction.SWAP1 + 1;
-            ref byte top = ref stack.PeekBytesByRefUnchecked();
-            Unsafe.WriteUnaligned(ref Unsafe.Subtract(ref top, depth * EvmStack.WordSize), Unsafe.ReadUnaligned<EvmWord>(ref top));
-            stack.Head--;
-            return TailDispatch(ref stack, gas, ref state, pc + 2, cursor + sizeof(nint), *(nint*)cursor);
-        }
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static EvmExceptionType ExecutePops<TOpCount>(ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint cursor)
-            where TOpCount : struct, EvmInstructions.IOpCount
-        {
-            stack.Head -= TOpCount.Count;
-            return TailDispatch(ref stack, gas, ref state, pc + TOpCount.Count, cursor + sizeof(nint), *(nint*)cursor);
-        }
-
-        /// <summary>Pushes the first four bytes of CALLDATALOAD(0), right-padded with zeros for short input.</summary>
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static EvmExceptionType ExecuteSelectorLoad<TPush0>(
-            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint cursor)
-            where TPush0 : struct, IFlag
-        {
-            ref byte input = ref Unsafe.AsRef(in stack.InputData);
-            nint length = stack.InputDataLength;
-            uint selector;
-            if (length >= sizeof(uint))
-                selector = BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<uint>(ref input));
-            else if (length >= 2)
-            {
-                selector = (uint)EvmStack.ReadPush2(ref input) << 16;
-                if (length == 3) selector |= (uint)Unsafe.Add(ref input, 2) << 8;
-            }
-            else
-                selector = length == 0 ? 0u : (uint)input << 24;
-
-            _ = stack.PushUInt32<OffFlag, OffFlag>(selector);
-            return TailDispatch(ref stack, gas, ref state, pc + (TPush0.IsActive ? 5 : 6), cursor + sizeof(nint), *(nint*)cursor);
-        }
-
-        /// <summary>Tests a GT pivot or consecutive EQ selector arms without materializing their temporaries.</summary>
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static EvmExceptionType ExecuteSelectors<TMultiple>(
-            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint cursor)
-            where TMultiple : struct, IFlag
-        {
-            ref byte slot = ref Unsafe.Add(ref stack.StackBase, (stack.Head - 1) * EvmStack.WordSize);
-            ref readonly UInt256 selector = ref Unsafe.As<byte, UInt256>(ref slot);
-            nint count = state.OpCodeCount;
-            if (TMultiple.IsActive)
-            {
-                nint remaining = *(nint*)cursor;
-                ulong low = selector.u0;
-                if (((low >> 32) | selector.u1 | selector.u2 | selector.u3) != 0)
-                {
-                    pc += remaining * FixedRun.SelectorBytes;
-                    goto Miss;
-                }
-
-                uint key = BinaryPrimitives.ReverseEndianness((uint)low);
-                while (key != Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref stack.Code, pc + 2)))
-                {
-                    pc += FixedRun.SelectorBytes;
-                    if (--remaining == 0) goto Miss;
-                }
-
-                // A multi-arm charge reserves every comparison but only one taken marker.
-                remaining--;
-                gas += (ulong)remaining * FixedRun.SelectorGas;
-                count -= remaining * FixedRun.SelectorOps;
-                pc = (nint)EvmStack.ReadPush2(ref Unsafe.Add(ref stack.Code, pc + 8)) + 1;
-            }
-            else
-            {
-                uint key = BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref stack.Code, pc + 2)));
-                // PUSH4 is on top. GT branches only when the selector is strictly below the pivot.
-                ulong mismatch = typeof(TMultiple) == typeof(SingleGtFlag)
-                    ? (key > selector.u0 ? 0UL : 1UL)
-                    : selector.u0 ^ key;
-                if ((mismatch | selector.u1 | selector.u2 | selector.u3) != 0)
-                {
-                    pc += FixedRun.SelectorBytes;
-                    goto Miss;
-                }
-                pc = *(nint*)cursor;
-            }
-
-            if (count >= state.CancellationPollAt)
-                return ExitOpcode(ref state, true, gas, pc, count, EvmExceptionType.None);
-            return TailDispatch(ref stack, gas, ref state, pc, count, NextHandler<BlockFlag>(ref stack, ref state, pc));
-
-        Miss:
-            return TailDispatch(ref stack, gas + GasCostOf.JumpDest, ref state, pc, count - 1,
-                NextHandler<BlockFlag>(ref stack, ref state, pc));
-        }
-
-        /// <summary>Transfers to the successor of a prevalidated PUSH2 jump.</summary>
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static EvmExceptionType ExecutePrepaidJump<TConditional>(
-            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint cursor)
-            where TConditional : struct, IFlag
-        {
-            nint count = state.OpCodeCount;
-            if (TConditional.IsActive)
-            {
-                bool fallThrough;
-                if (typeof(TConditional) == typeof(InvertedLtFlag))
-                {
-                    nint head = stack.Head - 2;
-                    stack.Head = head;
-                    ref ulong second = ref Unsafe.As<byte, ulong>(ref Unsafe.Add(ref stack.StackBase, head * EvmStack.WordSize));
-                    fallThrough = EvmInstructions.CompareWords<EvmInstructions.OpLt>(
-                        ref Unsafe.Add(ref second, EvmStack.WordSize / sizeof(ulong)), ref second);
-                }
-                else
-                {
-                    ref byte condition = ref Unsafe.Add(ref stack.StackBase, --stack.Head * EvmStack.WordSize);
-                    fallThrough = EvmStack.IsSlotZero(ref condition);
-                }
-
-                if (fallThrough)
-                {
-                    // Only the taken edge executes the marker reserved by the entry guard.
-                    pc += typeof(TConditional) == typeof(InvertedLtFlag) ? 6 : 4;
-                    return TailDispatch(ref stack, gas + GasCostOf.JumpDest, ref state, pc, count - 1,
-                        NextHandler<BlockFlag>(ref stack, ref state, pc));
-                }
-            }
-
-            // The builder stores the PC after the paid marker in the slot following this handler.
-            pc = *(nint*)cursor;
-            if (count >= state.CancellationPollAt)
-                return ExitOpcode(ref state, true, gas, pc, count, EvmExceptionType.None);
-            return TailDispatch(ref stack, gas, ref state, pc, count, NextHandler<BlockFlag>(ref stack, ref state, pc));
-        }
-
-        /// <summary>Charges a fixed run once or dispatches its first original instruction with all state intact.</summary>
-        /// <remarks>
-        /// The fifth argument carries a cursor only inside a prepaid run. Its final entry restores the opcode
-        /// count saved at the guard. A miss transfers to a normal body, so the fault path never retries this guard.
-        /// </remarks>
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static EvmExceptionType ExecuteBlock<TFinish>(
-            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
-            where TFinish : struct, IFlag
-        {
-            if (TFinish.IsActive) count = state.OpCodeCount;
-            BlockExecution* blocks = state.Blocks;
-            // The index covers the execution padding. Only the builder supplies nonzero ordinals and stream offsets.
-            int ordinal = blocks->Index[pc];
-            if (ordinal != 0)
-            {
-                ref readonly BasicBlockProgram.Entry entry = ref blocks->Entries[ordinal];
-                if (entry.CanEnter(stack.Head, gas))
-                {
-                    gas -= entry.Cost;
-                    state.OpCodeCount = count + entry.Count;
-                    nint* cursor = blocks->Handlers + entry.Offset;
-                    return TailDispatch(ref stack, gas, ref state, pc, (nint)(cursor + 1), *cursor);
-                }
-            }
-
-            return TailDispatch(ref stack, gas, ref state, pc, count, (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)]);
+            Debug.Assert(state.Vm._frameCodeBodies is not null && (nuint)pc < (nuint)stack.CodeLength);
+            ReadOnlySpan<byte> bytes = MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Add(ref stack.Code, pc), (int)(stack.CodeLength - pc));
+            Operation operation = BasicBlockProgram.Decode(bytes, state.Vm._frameCodeBodies, stack.JumpDestinationBitmap);
+            byte slot = operation == Operation.Ordinary ? bytes[0] : BasicBlockProgram.Slot(operation);
+            // Every worker decodes the same immutable code and fork. A stale read just repeats this decode.
+            Volatile.Write(ref Unsafe.Add(ref stack.DispatchCode, pc), slot);
+            return TailDispatch(ref stack, gas, ref state, pc, count, (nint)state.OpcodeHandlers[slot]);
         }
     }
 }

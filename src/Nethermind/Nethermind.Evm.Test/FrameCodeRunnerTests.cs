@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
@@ -22,13 +23,14 @@ using Nethermind.Logging;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using NUnit.Framework;
+using Operation = Nethermind.Evm.CodeAnalysis.BasicBlockProgram.Operation;
 
 namespace Nethermind.Evm.Test;
 
 /// <summary>The frame code runner contract: when frames are offered, and that a runner's hand-back leaves the interpreter's exact state.</summary>
 [TestFixture]
 [Parallelizable(ParallelScope.Self)]
-public class FrameCodeRunnerTests : VirtualMachineTestsBase
+public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
 {
     private readonly SwitchingRunner _runner = new();
 
@@ -250,42 +252,59 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
         Assert.That(stepped, Is.EqualTo(interpreted), "a runner that ran opcodes and handed back must leave the interpreter's state");
     }
 
+    private static BasicBlockProgram PublishedProgram(CodeInfo code) => code.FrameCodeRunnerState as BasicBlockProgram
+        ?? throw new AssertionException("Expected a published basic block program.");
+
     [Test]
-    public Task Basic_blocks_resolve_only_handler_slots_in_the_live_program() =>
+    public Task Basic_blocks_resolve_fused_handlers_in_the_live_table() =>
         PrecodeStubResolverTests.RunInFreshProcess<FrameCodeRunnerTests>(nameof(ResolveBlockHandlers));
 
-    internal void ResolveBlockHandlers()
+    internal unsafe void ResolveBlockHandlers()
     {
         PrecodeStubResolverTests.AssumeOptimizedLiveResolution();
         // PUSH1 3, PUSH1 4, ADD, PUSH2 9, JUMP to the store and return.
         CodeInfo code = new(Bytes.FromHexString("6003600401610009565b5f5260205ff3"));
         Outcome expected = Run(code, Spec, new(), bare: true);
         _runner.Inner = new BasicBlockRunner(0);
-        nint raw = VirtualMachine<EthereumGasPolicy>.GetOpcodeBodySet(Spec)[Instruction.ADD].Prepaid;
+        // Create the private table without running the PUSH1 pair so its slot still holds the stub.
+        Run([0x60, 1, 0]);
+        const BindingFlags Flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        object table = typeof(VirtualMachine<EthereumGasPolicy>).GetField("_cachedOpcodeTable", Flags)?.GetValue(Machine)
+            ?? throw new AssertionException("Expected the current opcode table.");
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] handlers =
+            table.GetType().GetField("_blocks", Flags)?.GetValue(table)
+            as delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[]
+            ?? throw new AssertionException("Expected the untraced basic block handlers.");
+        byte slot = BasicBlockProgram.Slot(Operation.PushPush);
+        nint raw = (nint)handlers[slot];
         Assert.That(Run(code, Spec, new()), Is.EqualTo(expected));
-        BasicBlockProgram program = code.FrameCodeRunnerState as BasicBlockProgram
-            ?? throw new AssertionException("Expected a published basic block program.");
+        BasicBlockProgram program = PublishedProgram(code);
 
-        // MethodLoadVerbose arrives asynchronously. Each frame refreshes the same physical stream.
+        // MethodLoadVerbose arrives asynchronously. Each frame refreshes the same shared table.
         bool Resolved()
         {
             Run(code, Spec, new());
-            return program.Handlers[2] != raw && PrecodeStubResolver.IsVerifiedFinalTier(program.Handlers[2]);
+            nint entry = (nint)handlers[slot];
+            return entry != raw && PrecodeStubResolver.IsVerifiedFinalTier(entry);
         }
 
         Assert.That(Resolved, Is.True.After(5000, 10));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(program.Handlers[2], Is.EqualTo(PrecodeStubResolver.ResolveEntry(raw)));
-            Assert.That(program.Handlers[4], Is.EqualTo((nint)10));
+            Assert.That((nint)handlers[slot], Is.EqualTo(PrecodeStubResolver.ResolveEntry(raw)));
+            Assert.That(program.Dispatch[0], Is.EqualTo(slot));
+            Assert.That(program.Dispatch[5], Is.EqualTo((byte)Instruction.PUSH2));
             Assert.That(Run(code, Spec, new()), Is.EqualTo(expected));
         }
     }
 
     [Test]
-    public void Basic_blocks_activate_after_2048_interpreted_opcodes_and_reuse_the_program([Values] bool prewarming)
+    public void Basic_blocks_activate_after_2048_opcodes_or_the_code_length_and_reuse_the_program(
+        [Values] bool prewarming, [Values(2048, 4096)] int threshold)
     {
-        CodeInfo code = new(Bytes.FromHexString(string.Concat(Enumerable.Repeat("5f50", 1023)) + "00"));
+        // The longer contract ends with an unreachable STOP so it runs one fewer opcode than its length.
+        string tail = threshold == 2048 ? "00" : "0000";
+        CodeInfo code = new(Bytes.FromHexString(string.Concat(Enumerable.Repeat("5f50", threshold / 2 - 1)) + tail));
         if (prewarming) code.StampCodeHash(ValueKeccak.Compute(code.CodeSpan));
         BlockRunnerProbe probe = new(prewarming ? BasicBlockRunner.ForBlockProcessing(prewarming: true) : new BasicBlockRunner());
         _runner.Inner = probe;
@@ -293,7 +312,7 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
         Outcome first = Run(code, Spec, new());
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(first.OpCodes, Is.EqualTo(2047));
+            Assert.That(first.OpCodes, Is.EqualTo(threshold - 1));
             Assert.That(probe.Result, Is.EqualTo(FrameCodeRunner<EthereumGasPolicy>.DeclinedReportingOpcodes));
 
             // The first PUSH0 runs out of gas, contributing exactly one more interpreted opcode.
@@ -412,8 +431,10 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
         {
             Assert.That(interpreted.Exception, Is.EqualTo(EvmExceptionType.None));
             Assert.That(Run(code, Spec, new(), gas), Is.EqualTo(interpreted));
-            Assert.That(BasicBlockProgram.Build(code, VirtualMachine<EthereumGasPolicy>.GetOpcodeBodySet(Spec), 0).Handlers,
-                Does.Contain(VirtualMachine<EthereumGasPolicy>.MaskHandler(width, consume)));
+            Operation maskOp = width == 64
+                ? consume ? Operation.And64 : Operation.Mask64
+                : consume ? Operation.And160 : Operation.Mask160;
+            Assert.That(PublishedProgram(code).Dispatch[consume ? 3 : 0], Is.EqualTo(BasicBlockProgram.Slot(maskOp)));
         }
     }
 
@@ -459,6 +480,8 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
     [TestCase("600160ff1b61000957005b", 23UL)] // JUMPI to STOP.
     [TestCase("600160ff1b61000a57605b", 23UL)] // JUMPI to PUSH1 data.
     [TestCase("5f805061ffff5700", 20UL)] // Untaken JUMPI ignores its invalid target.
+    [TestCase("60ff60", 5UL)] // The second PUSH1 reads a zero from execution padding.
+    [TestCase("60ff60", 6UL)]
     public void Basic_blocks_match_the_interpreter_across_exits(string program, ulong gas)
     {
         byte[] code = Bytes.FromHexString(program);
@@ -531,7 +554,7 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
     public void Basic_blocks_load_a_right_padded_selector_before_a_chain([Values] bool push0, [Range(0, 5)] int length)
     {
         string load = push0 ? "5f3560e01c" : "60003560e01c";
-        int target = load.Length / 2 + 2 * FixedRun.SelectorBytes;
+        int target = load.Length / 2 + 2 * BasicBlockProgram.SelectorBytes;
         string chain = $"8063800000001461{target:x4}57806380ff421a1461{target:x4}57";
         byte[] code = Bytes.FromHexString(load + chain + "5b5f5260205ff3");
         byte[] input = Bytes.FromHexString("80ff421abb")[..length];

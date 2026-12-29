@@ -42,7 +42,7 @@ public partial class BlockProcessorTests
         .PushData(1).Op(Instruction.SWAP1).Op(Instruction.SUB).Op(Instruction.DUP1).PushData("0003").Op(Instruction.JUMPI);
 
     internal static bool HasProgram(ICodeCache cache, ValueHash256 codeHash) =>
-        cache.Get(codeHash)?.FrameCodeRunnerState is BasicBlockProgram { Handlers.Length: > 0 };
+        cache.Get(codeHash)?.FrameCodeRunnerState is BasicBlockProgram { Dispatch.Length: > 0 };
 
     private sealed class RunnerChain(bool mainState, bool enabled) : BasicTestBlockchain
     {

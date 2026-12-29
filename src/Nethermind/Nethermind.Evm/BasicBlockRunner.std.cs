@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -9,7 +10,7 @@ using Nethermind.Evm.GasPolicy;
 
 namespace Nethermind.Evm;
 
-/// <summary>Runs hot, fixed-cost regions of untraced frames using the host's shared opcode handlers.</summary>
+/// <summary>Executes frequently used instruction sequences in untraced frames with a single stack and gas check.</summary>
 [Experimental("NMEVM0001")]
 public sealed class BasicBlockRunner : FrameCodeRunner<EthereumGasPolicy>
 {
@@ -33,6 +34,9 @@ public sealed class BasicBlockRunner : FrameCodeRunner<EthereumGasPolicy>
 
     internal BasicBlockRunner(int threshold) => _threshold = threshold;
 
+    // Seeding the dispatch map costs one lookup per code byte. A zero threshold forces immediate execution.
+    private int Threshold(CodeInfo codeInfo) => _threshold == 0 ? 0 : Math.Max(_threshold, codeInfo.CodeLength);
+
     protected internal override EvmExceptionType Run(
         VirtualMachine<EthereumGasPolicy> vm, CodeInfo codeInfo, OpcodeBodySet bodies,
         scoped ref EvmStack stack, scoped ref EthereumGasPolicy gas,
@@ -45,7 +49,7 @@ public sealed class BasicBlockRunner : FrameCodeRunner<EthereumGasPolicy>
         if (cached is BasicBlockProgram program)
         {
             if (program.BodySetId == bodies.Id)
-                return program.Handlers.Length == 0 ? Declined : vm.RunBasicBlocks(program, ref stack, ref gas, ref programCounter, flags);
+                return program.Dispatch.Length == 0 ? Declined : vm.RunBasicBlocks(program, ref stack, ref gas, ref programCounter, flags);
         }
         else
         {
@@ -53,7 +57,7 @@ public sealed class BasicBlockRunner : FrameCodeRunner<EthereumGasPolicy>
             int count = 0;
             if (cached is Heat heat) count = Volatile.Read(ref heat.Count);
             else if (cached is not null) return Declined;
-            if (count < _threshold) return DeclinedReportingOpcodes;
+            if (count < Threshold(codeInfo)) return DeclinedReportingOpcodes;
         }
 
         return BuildAndRun(vm, codeInfo, bodies, ref stack, ref gas, ref programCounter, cached, flags);
@@ -67,7 +71,7 @@ public sealed class BasicBlockRunner : FrameCodeRunner<EthereumGasPolicy>
         ref nint programCounter, object? cached, FrameRunFlags flags)
     {
         BasicBlockProgram? program = TryBuild(codeInfo, bodies, (int)programCounter, cached);
-        return program is { Handlers.Length: > 0 } ? vm.RunBasicBlocks(program, ref stack, ref gas, ref programCounter, flags) : Declined;
+        return program is { Dispatch.Length: > 0 } ? vm.RunBasicBlocks(program, ref stack, ref gas, ref programCounter, flags) : Declined;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -95,7 +99,7 @@ public sealed class BasicBlockRunner : FrameCodeRunner<EthereumGasPolicy>
         {
             // Init code and witness capture's NoopCodeCache leave no reusable code to prepare.
             if (CachedCodeOnly && codeInfo.CodeHash == default) return;
-            if (IsPrewarmer && opCodes >= _threshold)
+            if (IsPrewarmer && opCodes >= Threshold(codeInfo))
             {
                 // Build directly on a hot first call. A racing worker may have installed a counter.
                 if (TryBuild(codeInfo, bodies, 0, null) is not null) return;
@@ -112,7 +116,7 @@ public sealed class BasicBlockRunner : FrameCodeRunner<EthereumGasPolicy>
         {
             Interlocked.Add(ref heat.Count, opCodes);
             // The next transaction starts at zero, even if this frame yielded to a child.
-            if (IsPrewarmer && Volatile.Read(ref heat.Count) >= _threshold)
+            if (IsPrewarmer && Volatile.Read(ref heat.Count) >= Threshold(codeInfo))
                 TryBuild(codeInfo, bodies, 0, heat);
         }
     }

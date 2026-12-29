@@ -1,0 +1,248 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Linq;
+using System.Threading.Tasks;
+using Nethermind.Core.Extensions;
+using Nethermind.Core.Specs;
+using Nethermind.Evm.CodeAnalysis;
+using Nethermind.Evm.GasPolicy;
+using Nethermind.Int256;
+using Nethermind.Specs.Forks;
+using NUnit.Framework;
+
+namespace Nethermind.Evm.Test;
+
+public partial class FrameCodeRunnerTests
+{
+    private Outcome AssertSameFrame(CodeInfo code, IReleaseSpec spec, ulong gas = 1_000_000, byte[]? input = null)
+    {
+        Outcome expected = Run(code, spec, new(cancelable: true), gas, input, bare: true);
+        Outcome actual = Run(code, spec, new(cancelable: true), gas, input);
+        Assert.That(actual, Is.EqualTo(expected), $"Gas {gas}, code {Convert.ToHexString(code.CodeSpan)}");
+        return actual;
+    }
+
+    [Test]
+    public void Basic_blocks_do_not_execute_undefined_bytes_as_handlers()
+    {
+        OpcodeBodySet bodies = VirtualMachine<EthereumGasPolicy>.GetOpcodeBodySet(Spec);
+        _runner.Inner = new BasicBlockRunner(0);
+        for (int op = 0; op <= byte.MaxValue; op++)
+        {
+            if (bodies[(Instruction)op].IsDefined && op != (byte)Instruction.INVALID) continue;
+
+            // At nine gas INVALID cannot pay its charge. Undefined bytes still fail as bad instructions.
+            CodeInfo code = new(Bytes.FromHexString($"6001600201{op:x2}00"));
+            AssertSameFrame(code, Spec);
+            AssertSameFrame(code, Spec, 9);
+        }
+    }
+
+    [Test]
+    public void Basic_blocks_keep_original_code_visible_to_codecopy()
+    {
+        // Execute PUSH1 PUSH1 ADD POP before returning CODECOPY(0, 0, CODESIZE).
+        byte[] bytes = [.. Bytes.FromHexString("600160020150385f5f39385ff3"), .. Enumerable.Range(0, 256).Select(i => (byte)i)];
+        CodeInfo code = new(bytes);
+        _runner.Inner = new BasicBlockRunner(0);
+
+        AssertSameFrame(code, Spec);
+        Assert.That(AssertSameFrame(code, Spec).Output, Is.EqualTo(bytes.ToHexString()));
+    }
+
+    [Test]
+    public void Basic_blocks_keep_push_data_out_of_dispatch([Values("60", "615b", "67fbf9", "735b61", "7ff95bfe")] string tail)
+    {
+        CodeInfo code = new(Bytes.FromHexString("6001600201" + tail));
+        _runner.Inner = new BasicBlockRunner(0);
+
+        AssertSameFrame(code, Spec, 11);
+        Assert.That(AssertSameFrame(code, Spec, 12).OpCodes, Is.EqualTo(4));
+    }
+
+    [Test]
+    public void Basic_blocks_recheck_shift_and_push_availability_on_a_fork_change(
+        [Values("6001600160a01b038116", "60003560e01c", "5f3560e01c")] string expression)
+    {
+        CodeInfo code = new(Bytes.FromHexString("602a195b" + expression + "60005260206000f3"));
+        _runner.Inner = new BasicBlockRunner(0);
+
+        foreach (IReleaseSpec spec in new IReleaseSpec[] { Spec, Byzantium.Instance, Paris.Instance, Spec })
+            AssertSameFrame(code, spec, input: [0x80, 0x5b, 0xf9]);
+    }
+
+    // Each arm returns a different word. The three JUMPDESTs start at 0x24, 0x2d and 0x36.
+    private static CodeInfo SelectorProgram(int lastKey) => new(Bytes.FromHexString(
+        "5f35" + "8063805b00011461002457" + "8063805b00021461002d57" + $"8063805b00{lastKey:x2}1461003657" + "00" +
+        "5b60015f5260205ff3" + "5b60025f5260205ff3" + "5b60035f5260205ff3"));
+
+    [TestCase(1, 1, 44UL)] // Duplicate selector, only the first arm is affordable.
+    [TestCase(1, 1, 72UL)] // Enough to prepay three arms, still take the first.
+    [TestCase(2, 3, 66UL)]
+    [TestCase(3, 3, 88UL)]
+    [TestCase(4, 3, 71UL)] // Fall through without paying for a marker.
+    public void Basic_blocks_charge_only_the_selector_arms_reached(int key, int lastKey, ulong gas)
+    {
+        CodeInfo code = SelectorProgram(lastKey);
+        byte[] input = new UInt256(0x805b0000u + (uint)key).ToBigEndian();
+        BlockRunnerProbe probe = new();
+        _runner.Inner = probe;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(AssertSameFrame(code, Spec, gas, input).Exception, Is.EqualTo(EvmExceptionType.None));
+            Assert.That(probe.Result, Is.EqualTo(EvmExceptionType.Stop));
+            AssertSameFrame(code, Spec, gas - 1, input);
+        }
+    }
+
+    [Test]
+    public void Basic_blocks_share_code_across_machines_with_different_selector_inputs()
+    {
+        CodeInfo code = SelectorProgram(3);
+        BasicBlockRunner runner = new(0);
+        _runner.Inner = runner;
+        Run(code, Spec, new(), gas: 0); // Publish the program without reaching the selectors.
+        byte[][] inputs = Enumerable.Range(1, 4).Select(i => new UInt256(0x805b0000u + (uint)i).ToBigEndian()).ToArray();
+        Outcome[] expected = inputs.Select((input, i) => Run(code, Spec, new(i % 2 == 0), input: input, bare: true)).ToArray();
+        Outcome[] actual = new Outcome[inputs.Length];
+
+        Parallel.For(0, inputs.Length, i =>
+        {
+            FrameCodeRunnerTests worker = new();
+            worker.Setup();
+            try
+            {
+                worker._runner.Inner = runner;
+                actual[i] = worker.Run(code, worker.Spec, new(i % 2 == 0), input: inputs[i]);
+            }
+            finally
+            {
+                worker.TearDown();
+            }
+        });
+
+        Assert.That(actual, Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void Basic_blocks_propagate_carry_across_limbs(
+        [Values(8, 16, 24, 32)] int bytes, [Values("600101", "8001", "6001810103", "80810103", "60ff01")] string add)
+    {
+        // DUP1 ADD aliases both inputs and the result. SUB also checks the preserved word after a pair of pushes.
+        string expression = $"{0x5f + bytes:x2}{new string('f', 2 * bytes)}5b{add}";
+        AssertWordPcAndGas(expression, 64);
+        AssertWordPcAndGas(expression + $"61{expression.Length / 2 + 5:x4}56fe5b", 64);
+    }
+
+    [TestCase("8080", 7)] // DUP1 reads the first duplicate.
+    [TestCase("91915050", 3)] // Equal swap depths cancel.
+    [TestCase("9182", 6)] // DUP3 reads the original top after SWAP2.
+    [TestCase("829150", 5)]
+    [TestCase("909190", 5)]
+    [TestCase("915050919050", 2)]
+    [TestCase("81905092915050", 3)]
+    public void Basic_blocks_preserve_every_live_word_after_a_shuffle(string shuffle, int live)
+    {
+        string stores = string.Concat(Enumerable.Range(0, live).Select(i => $"60{32 * i:x2}52"));
+        CodeInfo code = new(Bytes.FromHexString($"600160026003600460055b{shuffle}{stores}60{32 * live:x2}5ff3"));
+        _runner.Inner = new BasicBlockRunner(0);
+
+        Assert.That(AssertSameFrame(code, Spec).Exception, Is.EqualTo(EvmExceptionType.None));
+    }
+
+    [TestCase("600101", 1023)] // The result replaces the old top word.
+    [TestCase("615b0050600356", 1023)] // Both pushes are discarded.
+    [TestCase("60018101", 1022)]
+    [TestCase("808101", 1022)]
+    [TestCase("6001600160a01b038116", 1021)]
+    public void Basic_blocks_check_temporary_stack_space(string expression, int limit)
+    {
+        _runner.Inner = new BasicBlockRunner(0);
+        foreach (int depth in new[] { limit, limit + 1 })
+        {
+            // Jump over the return marker at 3. A JUMPDEST after the pushes keeps the expression at a dispatch boundary.
+            string pushes = string.Concat(Enumerable.Repeat("5f", depth));
+            CodeInfo code = new(Bytes.FromHexString("6005565b005b" + pushes + "5b" + expression + "00"));
+            EvmExceptionType expected = depth == limit ? EvmExceptionType.None : EvmExceptionType.StackOverflow;
+            Assert.That(AssertSameFrame(code, Spec).Exception, Is.EqualTo(expected));
+        }
+    }
+
+    [Test]
+    public void Basic_blocks_preserve_both_paths_of_an_immediate_jump(
+        [Values("", "605b50", "615bfe50")] string discard, [Values] bool wide, [Values] bool taken)
+    {
+        string prefix = (taken ? "6001" : "6000") + "5b" + discard;
+        int target = prefix.Length / 2 + (wide ? 5 : 4);
+        string push = wide ? $"61{target:x4}" : $"60{target:x2}";
+        _runner.Inner = new BasicBlockRunner(0);
+        foreach (string suffix in new[] { "005b00", "605b00" }) // The latter marker is PUSH1 data.
+        {
+            CodeInfo code = new(Bytes.FromHexString(prefix + push + "57" + suffix));
+            ulong gas = 4UL + (discard.Length == 0 ? 0UL : 5UL) + 13UL;
+            AssertSameFrame(code, Spec, gas - 1);
+            AssertSameFrame(code, Spec, gas);
+            AssertSameFrame(code, Spec, gas + 1);
+            AssertSameFrame(code, Spec);
+        }
+    }
+
+    [Test]
+    public void Basic_blocks_compare_duplicated_operands_at_full_width(
+        [Values("81811015", "818111", "811415")] string comparison)
+    {
+        string prefix = "5f3560015b" + comparison;
+        CodeInfo code = new(Bytes.FromHexString($"{prefix}61{prefix.Length / 2 + 5:x4}57005b5f5260205ff3"));
+        _runner.Inner = new BasicBlockRunner(0);
+
+        foreach (UInt256 value in new[] { UInt256.Zero, UInt256.One, new UInt256(1, 0, 0, 1UL << 63) })
+            AssertSameFrame(code, Spec, input: value.ToBigEndian());
+    }
+
+    [Test]
+    public void Basic_blocks_resume_on_the_callers_code()
+    {
+        byte[] caller = CallerCode(DeployCallee());
+        byte[] bytes = [.. caller[..^1], .. Bytes.FromHexString("6001015f5260205ff3")];
+        _runner.Inner = new BasicBlockRunner(0);
+
+        Assert.That(AssertSameFrame(new CodeInfo(bytes), Spec).Output, Is.EqualTo(new UInt256(2).ToBigEndian().ToHexString()));
+    }
+
+    [Test]
+    public void Basic_blocks_keep_call_arguments_and_return_addresses(
+        [Values("5b61beef61000956fe5b", "5b61beef8061000a56fe5b", "5b5f61beef8161000b56fe5b", "5b602a61beef8161000c56fe5b")] string call) =>
+        AssertWordPcAndGas(call, 64);
+
+    [TestCase("90", 1)]
+    [TestCase("919050", 2)]
+    [TestCase("905090", 2)]
+    [TestCase("92915050", 3)]
+    [TestCase("9392505050", 4)]
+    [TestCase("5f819050919050", 1)]
+    [TestCase("60a5819050919050", 1)]
+    [TestCase("9050919050", 3)]
+    public void Basic_blocks_keep_the_return_word_and_validate_the_whole_destination(string shuffle, int arguments)
+    {
+        string words = string.Concat(Enumerable.Range(1, arguments).Select(i => $"60{i:x2}"));
+        string body = "5f35" + words + "5b" + shuffle + "56fe";
+        CodeInfo code = new(Bytes.FromHexString(body + "5b5f5260205ff3"));
+        ulong target = (ulong)body.Length / 2;
+        _runner.Inner = new BasicBlockRunner(0);
+
+        AssertSameFrame(code, Spec, input: new UInt256(target).ToBigEndian());
+        AssertSameFrame(code, Spec, input: new UInt256(target, 0, 0, 1UL << 63).ToBigEndian());
+    }
+
+    [Test]
+    public void Basic_blocks_poll_after_discarded_pushes([Values("5b61000050600056", "5f5b600101615b5b50600156")] string loop)
+    {
+        byte[] code = Bytes.FromHexString(loop);
+        int expected = RunCancelled(code, 3, bare: true);
+        _runner.Inner = new BasicBlockRunner(0);
+        Assert.That(RunCancelled(code, 3), Is.EqualTo(expected));
+    }
+}
