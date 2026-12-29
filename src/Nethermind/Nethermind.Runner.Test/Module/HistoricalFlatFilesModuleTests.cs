@@ -32,12 +32,12 @@ public class HistoricalFlatFilesModuleTests
 
         if (!enabled && existing is not null)
         {
-            Assert.That(() => Build(enabled, databasePath), Throws.TypeOf<InvalidConfigurationException>()
+            Assert.That(() => Build(enabled, databasePath, DiagnosticMode.None), Throws.TypeOf<InvalidConfigurationException>()
                 .With.Property(nameof(InvalidConfigurationException.ExitCode)).EqualTo(ExitCodes.ConflictingConfigurations));
             return;
         }
 
-        using IContainer container = Build(enabled, databasePath);
+        using IContainer container = Build(enabled, databasePath, DiagnosticMode.None);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(container.IsRegistered<StartMovingHistory>(), Is.EqualTo(enabled));
@@ -49,8 +49,23 @@ public class HistoricalFlatFilesModuleTests
         }
     }
 
-    private static IContainer Build(bool flatFiles, TempPath databasePath) =>
+    [Test]
+    public void Only_reads_the_files_over_a_read_only_database()
+    {
+        using TempPath databasePath = TempPath.GetTempDirectory();
+        using IContainer container = Build(flatFiles: true, databasePath, DiagnosticMode.ReadOnlyDb);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(container.IsRegistered<StartMovingHistory>(), Is.False);
+            foreach (string name in new[] { DbNames.Blocks, DbNames.Receipts, DbNames.BlockAccessLists })
+            {
+                Assert.That(container.ResolveKeyed<IHistoricalBlobStore>(name), Is.TypeOf<ReadOnlyHistoricalBlobStore>());
+            }
+        }
+    }
+
+    private static IContainer Build(bool flatFiles, TempPath databasePath, DiagnosticMode diagnosticMode) =>
         new ContainerBuilder()
-            .AddModule(new TestNethermindModule(new HistoryConfig { FlatFiles = flatFiles }, new InitConfig { BaseDbPath = databasePath.Path }))
+            .AddModule(new TestNethermindModule(new HistoryConfig { FlatFiles = flatFiles }, new InitConfig { BaseDbPath = databasePath.Path, DiagnosticMode = diagnosticMode }))
             .Build();
 }

@@ -115,13 +115,13 @@ public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIn
                 .AddSingleton<ILogFinder, LogFinder>();
         }
 
-        if (historyConfig.FlatFiles)
-        {
-            builder.AddStep(typeof(StartMovingHistory));
-        }
-        else
+        if (!historyConfig.FlatFiles)
         {
             ThrowIfFlatFilesWereDisabled();
+        }
+        else if (initConfig.DiagnosticMode != DiagnosticMode.ReadOnlyDb)
+        {
+            builder.AddStep(typeof(StartMovingHistory));
         }
 
         if (!receiptConfig.StoreReceipts)
@@ -152,7 +152,11 @@ public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIn
     {
         if (!historyConfig.FlatFiles) return NullHistoricalBlobStore.Instance;
 
-        return new HistoricalBlobStore(Path.Combine(HistoryDirectory, directoryName), historyConfig.FlatFilesCompression);
+        HistoricalBlobStore store = new(Path.Combine(HistoryDirectory, directoryName), historyConfig.FlatFilesCompression);
+        // Its database writes stay in memory, so the files must not change either.
+        if (initConfig.DiagnosticMode == DiagnosticMode.ReadOnlyDb) return new ReadOnlyHistoricalBlobStore(store);
+
+        return store;
     }
 
     private void ThrowIfFlatFilesWereDisabled()
