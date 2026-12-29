@@ -382,7 +382,7 @@ internal class VotesManager : IVotesManager, IDisposable
             return Task.CompletedTask;
         }
 
-        if (!IsPlausibleGapNumber(vote.GapNumber, currentBlockNumber))
+        if (!ISnapshotManager.IsPlausibleGapNumber(vote.GapNumber, currentBlockNumber, _specProvider.GetXdcSpec(currentBlockNumber, _ctx.CurrentRound)))
         {
             if (_logger.IsDebug) _logger.Debug($"Discarded vote for round {vote.ProposedBlockInfo.Round}: gap number {vote.GapNumber} cannot back a vote near head #{currentBlockNumber}.");
             return Task.CompletedTask;
@@ -395,19 +395,6 @@ internal class VotesManager : IVotesManager, IDisposable
     }
 
     private static ulong Distance(ulong a, ulong b) => a > b ? a - b : b - a;
-
-    /// <remarks>
-    /// The gap number selects the snapshot a vote is verified against, before its signature is checked, so it is
-    /// bounded first. A vote for a block near the head is backed by a gap block at most two epochs and a gap below
-    /// it, which three epochs cover; 0 is the gap of an epoch that starts within the first gap of the chain.
-    /// Mirrors XinFinOrg/XDPoSChain#2921.
-    /// </remarks>
-    private bool IsPlausibleGapNumber(ulong gapNumber, ulong headNumber)
-    {
-        IXdcReleaseSpec spec = _specProvider.GetXdcSpec(headNumber, _ctx.CurrentRound);
-        return Distance(gapNumber, headNumber) <= 3 * spec.EpochLength
-            && (gapNumber == 0 || ISnapshotManager.IsTimeForSnapshot(gapNumber, spec));
-    }
 
     private bool IsVerified(Vote vote)
     {

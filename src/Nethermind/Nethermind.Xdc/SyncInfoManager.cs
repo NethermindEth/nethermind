@@ -50,6 +50,10 @@ internal class SyncInfoManager(
         if (timeoutCert.Round <= knownRound)
             return $"TC round {timeoutCert.Round} is not above the already known {knownRound}";
 
+        // It cannot advance the round, and verifying it could walk back over every epoch since its round.
+        if (timeoutCert.Round < xdcContext.CurrentRound)
+            return $"TC round {timeoutCert.Round} is below the current round {xdcContext.CurrentRound}";
+
         if (!timeoutManager.VerifyTimeoutCertificate(timeoutCert, out string? error))
             return $"TC is invalid: {error}";
 
