@@ -120,7 +120,10 @@ foreach (var (key, value, message) in new[]
     ("DISPATCH_EXPB_ENV", "EXPB_SKIP_OVERRIDE=1", "cannot be combined with"),
     ("DISPATCH_EXPB_ENV", "EXPB_WARMUP_OVERRIDE=11", "cannot be combined with"),
     ("DISPATCH_EXPB_ENV", "EXPB_EVM_WARMUP=1", "cannot be combined with"),
-    ("DISPATCH_EXPB_ENV", "EXPB_SKIP_OVERRIDE=1,EXPB_WARMUP_OVERRIDE=11", "cannot be combined with")
+    ("DISPATCH_EXPB_ENV", "EXPB_SKIP_OVERRIDE=1,EXPB_WARMUP_OVERRIDE=11", "cannot be combined with"),
+    ("DISPATCH_EXPB_ENV", "MEASUREMENT_MODE=compute-warm", "MEASUREMENT_MODE"),
+    ("DISPATCH_EXPB_ENV", "measurement_source=auto", "MEASUREMENT_SOURCE"),
+    ("DISPATCH_EXPB_ENV", " UNRELATED=one\nOTHER=two, mEaSuReMeNt_MoDe=compute-warm ", "MEASUREMENT_MODE")
 })
     tests.Case($"manual steady-state rejects {key}", () =>
     {
@@ -239,7 +242,7 @@ tests.Case("PR comment compares each cell with its own baseline", () =>
         ["BENCHMARK_RESULT"] = "success", ["IMAGE_REVISION"] = new string('a', 40), ["RUN_URL"] = "https://example.invalid/run", ["CLIENT"] = "nethermind", ["MEASUREMENT_MODE"] = "steady-state", ["RUNNER_TEMP"] = tests.DirectoryPath });
     Require(result.Code == 0, result.Log);
     var comment = result.Values["body"];
-    Contains(comment, "#### fusaka: 1000 scored payloads + 1 final probe, 0.05 s delay", "#### fusaka: 100 scored payloads + 1 final probe, 1 s delay", "nethermind-flat-fusaka-perf-example-delay0.05s", "nethermind-flat-fusaka-perf-example-delay1s", "No cached master baseline for `fusaka`.", "| Avg | 33.0 | 30.0 | -9% |", "P95");
+    Contains(comment, "#### fusaka: 1000 scored payloads + 1 final probe, 0.05 s delay", "#### fusaka: 100 scored payloads + 1 final probe, 1 s delay", "Steady-state scores each cell's configured payload count after 300 native warmup requests paced at 50 ms", "Warmed sync/catch-up at zero delay is a manual steady-state workflow dispatch with `measurement_mode=steady-state` and `delay_seconds=0`", "nethermind-flat-fusaka-perf-example-delay0.05s", "nethermind-flat-fusaka-perf-example-delay1s", "No cached master baseline for `fusaka`.", "| Avg | 33.0 | 30.0 | -9% |", "P95");
     Require(!comment.Contains("No cached master baseline for `fusaka-delay1s`.", StringComparison.Ordinal), "wrong missing-baseline cell");
 });
 foreach (var (rows, source, amount, feed, expectedCode, expectedMessage) in new[]
@@ -308,11 +311,15 @@ else foreach (var (cpu, cpuset, infra, expectedCpuSet, expectedInfra) in new[] {
         Require(resources["cpu"]!.GetValue<int>() == 0 && resources["mem"]!.ToString() == "64g" && (resources["cpuset"]?.ToString() ?? "") == expectedCpuSet && (resources["infra_cpuset"]?.ToString() ?? "") == expectedInfra, "resource limits differ");
     });
 if (yq.Length > 0)
-    foreach (var delay in new[] { "0.05", "1" })
-        tests.Case($"steady-state render adds native warmup delay={delay}", () =>
+    foreach (var (name, delayProperty, delay, expectedCode) in new[]
+    {
+        ("numeric zero", "delay", "0", 0), ("decimal delay", "delay", "0.05", 0), ("one second", "delay", "1", 0),
+        ("delay_seconds without delay", "delay_seconds", "0.05", 1)
+    })
+        tests.Case($"steady-state render {name}", () =>
         {
             var directory = Directory.CreateDirectory(Path.Combine(tests.DirectoryPath, Guid.NewGuid().ToString("N")));
-            var original = $"scenarios:\n  test:\n    amount: 11\n    warmup: 11\n    warmup_delay: 0\n    skip: 0\n    delay: {delay}\n";
+            var original = $"scenarios:\n  test:\n    amount: 11\n    warmup: 11\n    warmup_delay: 0\n    skip: 0\n    {delayProperty}: {delay}\n";
             var source = Path.Combine(directory.FullName, "source.yaml");
             var rendered = Path.Combine(directory.FullName, "rendered.yaml");
             File.WriteAllText(source, original);
@@ -327,8 +334,13 @@ if (yq.Length > 0)
                 ["YQ"] = yq, ["SOURCE_CONFIG_FILE"] = source, ["RENDERED_CONFIG_FILE"] = rendered,
                 ["MEASUREMENT_MODE"] = "steady-state", ["SCENARIO_NAME"] = "test", ["AMOUNT"] = "11", ["DELAY_SECONDS"] = delay
             });
-            Require(result.Code == 0, result.Log);
+            Require((result.Code == 0) == (expectedCode == 0), result.Log);
             Require(File.ReadAllText(source) == original, "steady-state render modified the source fixture");
+            if (expectedCode != 0)
+            {
+                Contains(result.Log, "steady-state rendered delay must equal numeric matrix delay");
+                return;
+            }
             var parsed = CiWorkflow.Run(CiWorkflow.Quote(yq) + " -o=json '.scenarios.test' " + CiWorkflow.Quote(rendered), [], workflow.Root);
             Require(parsed.Code == 0, parsed.Error);
             var scenario = JsonNode.Parse(parsed.Output)!;

@@ -659,8 +659,8 @@ jobs:
                 echo "measurement_mode=steady-state cannot be combined with docker_images or retrospective multi-image mode."
                 exit 1
               fi
-              if printf '%s\n' "${DISPATCH_EXPB_ENV:-}" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -Eiq '^(EXPB_SKIP_OVERRIDE|EXPB_WARMUP_OVERRIDE|EXPB_EVM_WARMUP)[[:space:]]*='; then
-                echo "measurement_mode=steady-state cannot be combined with EXPB_SKIP_OVERRIDE, EXPB_WARMUP_OVERRIDE or EXPB_EVM_WARMUP."
+              if printf '%s\n' "${DISPATCH_EXPB_ENV:-}" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -Eiq '^(EXPB_SKIP_OVERRIDE|EXPB_WARMUP_OVERRIDE|EXPB_EVM_WARMUP|MEASUREMENT_MODE|MEASUREMENT_SOURCE)[[:space:]]*='; then
+                echo "measurement_mode=steady-state reserves its own warmup and measurement settings and cannot be combined with EXPB_SKIP_OVERRIDE, EXPB_WARMUP_OVERRIDE, EXPB_EVM_WARMUP, MEASUREMENT_MODE or MEASUREMENT_SOURCE in expb_env."
                 exit 1
               fi
             fi
@@ -1289,7 +1289,7 @@ jobs:
               echo "::error::steady-state rendered scored amount must equal matrix amount ${AMOUNT} (got '${scored_amount}')."
               exit 1
             fi
-            rendered_delay="$(SK="${scenario_key}" "${YQ}" -r '.scenarios.[strenv(SK)].delay // .scenarios.[strenv(SK)].delay_seconds // ""' "${RENDERED_CONFIG_FILE}")"
+            rendered_delay="$(SK="${scenario_key}" "${YQ}" -r '.scenarios.[strenv(SK)].delay // ""' "${RENDERED_CONFIG_FILE}")"
             if ! [[ "${rendered_delay}" =~ ^[0-9]+(\.[0-9]+)?$ && "${DELAY_SECONDS}" =~ ^[0-9]+(\.[0-9]+)?$ ]] || ! awk -v actual="${rendered_delay}" -v expected="${DELAY_SECONDS}" 'BEGIN { exit ((actual + 0) == (expected + 0)) ? 0 : 1 }'; then
               echo "::error::steady-state rendered delay must equal numeric matrix delay ${DELAY_SECONDS} (got '${rendered_delay}')."
               exit 1
@@ -2532,6 +2532,7 @@ jobs:
           append_blank
           if [[ "${measurement_mode}" == "steady-state" ]]; then
             append_line "_Steady-state scores each cell's configured payload count after 300 native warmup requests paced at 50 ms. One final probe flushes the last SSE sample and is excluded from every metric. Automatic cells use 1,000 payloads at 50 ms and 100 payloads at 1 s._"
+            append_line "_Warmed sync/catch-up at zero delay is a manual steady-state workflow dispatch with \`measurement_mode=steady-state\` and \`delay_seconds=0\`._"
           else
             append_line "_0 s delay sends the payloads back to back, as in sync or catch-up; 1 s delay leaves the node idle between them, as at the chain head._"
           fi
