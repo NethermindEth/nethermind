@@ -4,6 +4,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
 using Nethermind.Core;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Int256;
@@ -210,6 +211,13 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             return TailDispatch(ref stack, gas, ref state, pc, count, NextHandler(ref stack, ref state, pc));
         }
 
+        // Without SIMD the byte vector comparison tests each byte separately.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool EqualWords(ref byte left, ref byte right) =>
+            Vector128.IsHardwareAccelerated
+                ? Unsafe.ReadUnaligned<EvmWord>(ref left) == Unsafe.ReadUnaligned<EvmWord>(ref right)
+                : Unsafe.As<byte, UInt256>(ref left) == Unsafe.As<byte, UInt256>(ref right);
+
         /// <summary>Tests up to two DUP operands and an optional comparison and ISZERO before PUSH2 JUMPI.</summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static EvmExceptionType DirectBranch<TDups, TTest, TInvert>(
@@ -239,7 +247,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 int rightDepth = TDups.Count == 2 ? first : 2 - TDups.Count;
                 ref byte right = ref Unsafe.Add(ref stack.StackBase, (head - rightDepth) * EvmStack.WordSize);
                 take = typeof(TTest) == typeof(EvmInstructions.OpBitwiseEq)
-                    ? Unsafe.ReadUnaligned<EvmWord>(ref left) == Unsafe.ReadUnaligned<EvmWord>(ref right)
+                    ? EqualWords(ref left, ref right)
                     : typeof(TTest) == typeof(EvmInstructions.OpLt)
                         ? EvmInstructions.CompareWords<EvmInstructions.OpLt>(ref Unsafe.As<byte, ulong>(ref left), ref Unsafe.As<byte, ulong>(ref right))
                         : EvmInstructions.CompareWords<EvmInstructions.OpGt>(ref Unsafe.As<byte, ulong>(ref left), ref Unsafe.As<byte, ulong>(ref right));

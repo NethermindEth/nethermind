@@ -224,13 +224,13 @@ public partial class FrameCodeRunnerTests
 
     [Test]
     public void Basic_blocks_compare_duplicated_operands_at_full_width(
-        [Values("81811015", "818111", "811415")] string comparison)
+        [Values("81811015", "818111", "8114", "811415")] string comparison)
     {
         string prefix = "5f3560015b" + comparison;
         CodeInfo code = new(Bytes.FromHexString($"{prefix}61{prefix.Length / 2 + 5:x4}57005b5f5260205ff3"));
         _runner.Inner = new BasicBlockRunner(0);
 
-        foreach (UInt256 value in new[] { UInt256.Zero, UInt256.One, new UInt256(1, 0, 0, 1UL << 63) })
+        foreach (UInt256 value in new[] { UInt256.Zero, UInt256.One, new UInt256(1, 1, 0, 0), new UInt256(1, 0, 1, 0), new UInt256(1, 0, 0, 1UL << 63) })
             AssertSameFrame(code, Spec, input: value.ToBigEndian());
     }
 
