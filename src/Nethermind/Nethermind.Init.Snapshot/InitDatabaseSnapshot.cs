@@ -346,7 +346,10 @@ public class InitDatabaseSnapshot(
             return;
         }
 
-        IDriveInfo? archiveDrive = api.FileSystem.GetDirectoryDrive(Path.GetDirectoryName(destinationPath)!);
+        // The download follows a linked archive file to wherever it points, which the drive of its directory does not tell.
+        IDriveInfo? archiveDrive = api.FileSystem.FileInfo.New(destinationPath).LinkTarget is null
+            ? api.FileSystem.GetDirectoryDrive(Path.GetDirectoryName(destinationPath)!)
+            : null;
         SnapshotDiskSpace.CheckDownload(drives, archiveDrive, totalSize.Value, existingSize);
     }
 

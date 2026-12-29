@@ -16,15 +16,32 @@ namespace Nethermind.Core.Extensions
             OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
         /// <summary>Finds the drive of an existing directory without listing its contents.</summary>
-        public static IDriveInfo? GetDirectoryDrive(this IFileSystem fileSystem, string path)
-        {
+        /// <returns>The drive, or <see langword="null"/> when the links on the way to the directory leave it unknown.</returns>
+        public static IDriveInfo? GetDirectoryDrive(this IFileSystem fileSystem, string path) =>
             // As in GetDriveInfos, avoid GetAllMountPoints on macOS.
-            if (OperatingSystem.IsMacOS())
+            OperatingSystem.IsMacOS() ? null : GetDirectoryDrive(fileSystem, path, followEveryLink: !OperatingSystem.IsWindows());
+
+        internal static IDriveInfo? GetDirectoryDrive(IFileSystem fileSystem, string path, bool followEveryLink)
+        {
+            IDirectoryInfo directory = fileSystem.DirectoryInfo.New(Path.TrimEndingDirectorySeparator(path));
+            // Resolving only the directory itself, as on Windows, misses a link above it, and the drive that holds
+            // such a link need not hold the directory.
+            if (!followEveryLink && HasLinkedParent(directory))
                 return null;
 
-            IDirectoryInfo directory = fileSystem.DirectoryInfo.New(Path.TrimEndingDirectorySeparator(path));
-            string? resolved = ResolvePath(fileSystem, directory);
+            string? resolved = ResolvePath(fileSystem, directory, followEveryLink);
             return resolved is null ? null : FindDrive(fileSystem.DriveInfo.GetDrives(), resolved);
+        }
+
+        private static bool HasLinkedParent(IDirectoryInfo directory)
+        {
+            for (IDirectoryInfo? parent = directory.Parent; parent is not null; parent = parent.Parent)
+            {
+                if (parent.LinkTarget is not null)
+                    return true;
+            }
+
+            return false;
         }
 
         /// <summary>
@@ -115,13 +132,16 @@ namespace Nethermind.Core.Extensions
         /// resolves to the volume of the link target. On Windows only a linked directory itself is resolved.
         /// If resolution fails, return null so the caller can choose whether to fall back to the drive holding the link.
         /// </remarks>
-        private static string? ResolvePath(IFileSystem fileSystem, IDirectoryInfo dir)
+        private static string? ResolvePath(IFileSystem fileSystem, IDirectoryInfo dir) =>
+            ResolvePath(fileSystem, dir, followEveryLink: !OperatingSystem.IsWindows());
+
+        private static string? ResolvePath(IFileSystem fileSystem, IDirectoryInfo dir, bool followEveryLink)
         {
             try
             {
-                return OperatingSystem.IsWindows()
-                    ? dir.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? dir.FullName
-                    : FollowLinks(fileSystem, dir.FullName);
+                return followEveryLink
+                    ? FollowLinks(fileSystem, dir.FullName)
+                    : dir.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? dir.FullName;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {

@@ -47,6 +47,27 @@ public class DbDriveInfoProviderTests
             "the drive holding the link need not hold the archive");
     }
 
+    // The Windows way of resolving, where only a linked directory itself is followed, on any platform.
+    [TestCase("no link", ExpectedResult = "main")]
+    [TestCase("the directory is a link", ExpectedResult = "other")]
+    [TestCase("a parent is a link", ExpectedResult = null)]
+    public string? Directory_drive_is_unknown_under_a_link_that_is_not_followed(string link)
+    {
+        IDirectoryInfo root = Dir(Root);
+        root.Parent.Returns((IDirectoryInfo?)null);
+        IDirectoryInfo main = Dir(Main, link == "a parent is a link" ? Other : null);
+        main.Parent.Returns(root);
+        string state = Path.Combine(Other, "state");
+        IDirectoryInfo db = link == "the directory is a link" ? Dir(Db, state, state) : Dir(Db);
+        db.Parent.Returns(main);
+        IDriveInfo mainDrive = Drive(Main), otherDrive = Drive(Other);
+        IFileSystem fileSystem = FileSystem(db, [], mainDrive, otherDrive);
+
+        IDriveInfo? drive = DbDriveInfoProvider.GetDirectoryDrive(fileSystem, Db, followEveryLink: false);
+
+        return drive is null ? null : drive == mainDrive ? "main" : "other";
+    }
+
     [Test]
     [NonParallelizable] // swaps the static log manager
     [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS

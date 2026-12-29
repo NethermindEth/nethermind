@@ -17,7 +17,8 @@ internal static class SnapshotDiskSpace
 
     public static void CheckDownload(IDriveInfo[] databaseDrives, IDriveInfo? archive, long totalSize, long existingSize)
     {
-        if (archive is null || databaseDrives is [IDriveInfo database, ..] && ShareSpace(database, archive))
+        // A mount that reports no size at all, as a FUSE file system without statfs does, says nothing about its free space.
+        if (archive is null || archive.TotalSize == 0 || databaseDrives is [IDriveInfo database, ..] && ShareSpace(database, archive))
         {
             Check(databaseDrives, GetRequiredSpaceForDownload(totalSize, existingSize), "download and extract");
             return;

@@ -139,12 +139,7 @@ public class InitDatabaseSnapshotTests
         string root = Path.GetPathRoot(_snapshotPath)!;
         IDriveInfo databaseDrive = Drive(snapshotDriveFree is null ? root : _dbPath, (long)(size * databaseDriveFree));
         IDriveInfo snapshotDrive = snapshotDriveFree is double free ? Drive(root, (long)(size * free)) : databaseDrive;
-        IFileSystem real = new RealFileSystem();
-        IFileSystem fileSystem = Substitute.For<IFileSystem>();
-        fileSystem.FileInfo.Returns(real.FileInfo);
-        fileSystem.DirectoryInfo.Returns(real.DirectoryInfo);
-        IDriveInfo[] mounts = snapshotDriveFree is null ? [databaseDrive] : [snapshotDrive, databaseDrive];
-        fileSystem.DriveInfo.GetDrives().Returns(mounts);
+        IFileSystem fileSystem = RealFilesOn(snapshotDriveFree is null ? [databaseDrive] : [snapshotDrive, databaseDrive]);
         _api.FileSystem.Returns(fileSystem);
         InitDatabaseSnapshot step = new(_api, [databaseDrive]);
 
@@ -165,6 +160,48 @@ public class InitDatabaseSnapshotTests
             Assert.That(exception.Message, Does.Contain($"Insufficient disk space on '{expected.RootDirectory.FullName}'"));
             Assert.That(File.Exists(_snapshotPath), Is.False, "no bytes should be downloaded when free space is insufficient");
         }
+    }
+
+    [Test]
+    public async Task Execute_ArchiveFileIsALink_DoesNotChargeTheSnapshotDirectoryDrive()
+    {
+        using FlakySnapshotServer server = new() { Content = TestArchive.BuildTar() };
+        _snapshotConfig.DownloadUrl = server.Url;
+        long size = server.Content.Length;
+        IDriveInfo databaseDrive = Drive(_dbPath, size * 3);
+        IDriveInfo snapshotDrive = Drive(Path.GetPathRoot(_snapshotPath)!, size / 2);
+        IFileSystem fileSystem = RealFilesOn(snapshotDrive, databaseDrive);
+        IFileInfoFactory realFiles = fileSystem.FileInfo;
+        // As Windows reports a link to a file that is not there yet. The download writes a plain file in its place.
+        IFileInfo link = Substitute.For<IFileInfo>();
+        link.LinkTarget.Returns(Path.Combine(_tempDir.Path, "elsewhere.tar"));
+        IFileInfoFactory files = Substitute.For<IFileInfoFactory>();
+        files.New(Arg.Any<string>()).Returns(call => realFiles.New(call.Arg<string>()));
+        files.New(_snapshotPath).Returns(link);
+        fileSystem.FileInfo.Returns(files);
+        _api.FileSystem.Returns(fileSystem);
+
+        await new InitDatabaseSnapshot(_api, [databaseDrive]).Execute(CancellationToken.None);
+
+        Assert.That(File.Exists(Path.Combine(_dbPath, "state.bin")), Is.True,
+            "the download follows the link, so the drive of the snapshot directory need not hold the archive");
+    }
+
+    [Test]
+    public void CheckDownload_UnknownArchiveDrive_NeedsTheDownloadAndTheExtractionTogether() =>
+        Assert.That(() => SnapshotDiskSpace.CheckDownload([Drive("/db", 2_000)], archive: null, totalSize: 1_000, existingSize: 0),
+            Throws.TypeOf<IOException>().With.Message.Contains("download and extract"));
+
+    // A FUSE file system without statfs reports no blocks at all, yet takes writes.
+    [TestCase(2_500, false)]
+    [TestCase(2_499, true)]
+    public void CheckDownload_ArchiveDriveReportsNoSize_FallsBackToTheCombinedEstimate(long databaseFree, bool refused)
+    {
+        IDriveInfo[] database = [Drive("/db", databaseFree)];
+        IDriveInfo archive = Drive("/mnt/fuse", freeSpace: 0, totalSize: 0);
+
+        Assert.That(() => SnapshotDiskSpace.CheckDownload(database, archive, totalSize: 1_000, existingSize: 0),
+            refused ? Throws.TypeOf<IOException>().With.Message.Contains("'/db' to download and extract") : Throws.Nothing);
     }
 
     [Test]
@@ -1873,10 +1910,21 @@ public class InitDatabaseSnapshotTests
 
     private static IDriveInfo[] DrivesWithFreeSpace(long freeSpace) => [Drive("/", freeSpace)];
 
-    private static IDriveInfo Drive(string root, long freeSpace)
+    private static IFileSystem RealFilesOn(params IDriveInfo[] mounts)
+    {
+        IFileSystem real = new RealFileSystem();
+        IFileSystem fileSystem = Substitute.For<IFileSystem>();
+        fileSystem.FileInfo.Returns(real.FileInfo);
+        fileSystem.DirectoryInfo.Returns(real.DirectoryInfo);
+        fileSystem.DriveInfo.GetDrives().Returns(mounts);
+        return fileSystem;
+    }
+
+    private static IDriveInfo Drive(string root, long freeSpace, long totalSize = long.MaxValue)
     {
         IDriveInfo drive = Substitute.For<IDriveInfo>();
         drive.AvailableFreeSpace.Returns(freeSpace);
+        drive.TotalSize.Returns(totalSize);
         drive.RootDirectory.FullName.Returns(root);
         return drive;
     }
