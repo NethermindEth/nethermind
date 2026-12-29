@@ -54,6 +54,7 @@ public class HostMemoryFastPathTests
     private const byte PUSH2 = (byte)Instruction.PUSH2;
     private const byte PUSH4 = (byte)Instruction.PUSH4;
     private const byte PUSH5 = (byte)Instruction.PUSH5;
+    private const byte PUSH8 = (byte)Instruction.PUSH8;
     private const byte PUSH32 = (byte)Instruction.PUSH32;
     private const byte DUP1 = (byte)Instruction.DUP1;
     private const byte DUP2 = (byte)Instruction.DUP2;
@@ -131,6 +132,9 @@ public class HostMemoryFastPathTests
     private static IEnumerable<TestCaseData> Cases()
     {
         byte[] twoWords = [PUSH32, .. WordA, PUSH1, 0, MSTORE, PUSH32, .. WordB, PUSH1, 32, MSTORE];
+        yield return Case("MSTORE at maximum offset with an active word", Setup.ActiveWord,
+            [PUSH1, 1, PUSH8, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, MSTORE, STOP]);
+
         foreach (Setup setup in Enum.GetValues<Setup>())
         {
             // Two words active: loads at the active size less 32, less 31 and at it, and at the initialized size less 1 and plus 1.

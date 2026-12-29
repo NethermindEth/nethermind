@@ -1779,9 +1779,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref byte destination = ref (EvmPooledMemory.IsSwizzled
                 ? ref Unsafe.NullRef<byte>()
                 : ref state.Memory.GetActiveInitializedWord(offset));
+            ref byte top = ref Unsafe.NullRef<byte>();
             if (!Unsafe.IsNullRef(ref destination))
             {
                 gasLeft -= GasPolicy.VeryLowGasCost.GasCost;
+                top = ref stack.PeekBytesByRefUnchecked();
             }
             else
             {
@@ -1792,12 +1794,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 gasLeft -= GasPolicy.VeryLowGasCost.GasCost + expansionCost;
                 // The slot and the memory are found again after the charge rather than held through it, where each would
                 // take a callee-saved register; the charge writes through a reference, so the JIT reloads them.
-                ref byte commitTop = ref stack.PeekBytesByRefUnchecked();
-                destination = ref state.Memory.CommitWordOverwrite(Unsafe.As<byte, ulong>(ref commitTop));
+                top = ref stack.PeekBytesByRefUnchecked();
+                destination = ref state.Memory.CommitWordOverwrite(Unsafe.As<byte, ulong>(ref top));
             }
 
             // The value sits below the offset in limb layout; memory holds it big-endian, or swizzled.
-            ref byte top = ref stack.PeekBytesByRefUnchecked();
             if (EvmPooledMemory.IsSwizzled)
                 SwizzledMemory.StoreWord(ref destination, ref Unsafe.As<byte, ulong>(ref top));
             else
