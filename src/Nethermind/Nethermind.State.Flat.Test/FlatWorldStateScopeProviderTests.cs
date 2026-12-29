@@ -2730,13 +2730,13 @@ public class FlatWorldStateScopeProviderTests
     #endregion
 
     [Test]
-    public async Task Dispose_WaitsForOutstandingWarmups_BeforeDisposingBundle()
+    public async Task Dispose_WaitsForAWalkInFlight_BeforeDisposingBundle()
     {
         using TestContext ctx = new();
         FlatWorldStateScope scope = ctx.Scope;
 
-        // Simulate an in-flight warmup job by manually incrementing the counter.
-        scope.IncrementOutstandingWarmups();
+        // A warmer thread has begun a walk.
+        Assert.That(scope.TryBeginWarmup(scope.HintSequenceId), Is.True);
 
         // Use the test hook to know precisely when Dispose has entered the wait loop.
         ManualResetEventSlim waitEntered = new(false);
@@ -2755,61 +2755,55 @@ public class FlatWorldStateScopeProviderTests
             Assert.That(disposeCompleted, Is.False, "Dispose should still be blocking");
         }
 
-        // Simulate the warmup completing — Dispose should now unblock.
-        scope.DecrementOutstandingWarmups();
+        // The walk ends — Dispose should now unblock.
+        scope.EndWarmup();
 
         await disposeTask.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.That(disposeCompleted, Is.True, "Dispose should complete after the outstanding warmup finishes");
+        Assert.That(disposeCompleted, Is.True, "Dispose should complete after the walk in flight ends");
     }
 
-    /// <summary>A job still queued when the scope is disposed must skip its walk, so the wait covers only walks in flight.</summary>
+    /// <summary>
+    /// A job no warmer thread has started holds nothing of the scope, so dispose must not wait for a thread to
+    /// dequeue it: on a machine with few cores that wait is the time the warmer's threads take to get a core.
+    /// </summary>
     [Test]
-    public async Task Dispose_QueuedWarmup_SkipsItsWalk()
+    public void Dispose_DoesNotWaitForAQueuedWarmup_WhichThenSkipsItsWalk()
     {
-        using TestContext ctx = new();
+        // Takes the job and never runs it, as a warmer whose threads have not been given a core yet.
+        RecordingTrieWarmer warmer = new(acceptSlotJob: true, acceptMpmcSlotJob: true);
+        using TestContext ctx = new(trieWarmer: warmer);
         FlatWorldStateScope scope = ctx.Scope;
-
         // A job queued before disposal carries the sequence id it was queued under.
         int queuedSequenceId = scope.HintSequenceId;
-        scope.IncrementOutstandingWarmups();
-        using ManualResetEventSlim waitEntered = new(false);
-        // Holds dispose before its wait, so the bundle is still live when the job runs.
-        using ManualResetEventSlim jobRan = new(false);
-        scope.OnWaitingForWarmups = () =>
-        {
-            waitEntered.Set();
-            jobRan.Wait();
-        };
+        FlatStorageTree storageTree = (FlatStorageTree)scope.CreateStorageTree(TestItem.AddressA);
+        storageTree.HintSet((UInt256)1);
+        Assert.That(warmer.SlotJobPushes, Is.EqualTo(1), "precondition: the hint queued a job");
+        bool waited = false;
+        scope.OnWaitingForWarmups = () => waited = true;
 
-        Task disposeTask = Task.Run(() => scope.Dispose());
-        bool walked;
-        try
+        scope.Dispose();
+
+        using (Assert.EnterMultipleScope())
         {
-            Assert.That(waitEntered.Wait(5000), Is.True, "Dispose should enter the wait loop");
+            Assert.That(waited, Is.False, "dispose must not wait for a job no thread has started");
             // The warmer dequeues it only now, as it would behind a backlog.
-            walked = scope.WarmUpStateTrie(TestItem.AddressA, queuedSequenceId);
+            Assert.That(storageTree.WarmUpStorageTrie((UInt256)1, queuedSequenceId, isDelete: false), Is.False, "a job dequeued after disposal must not walk the trie");
+            Assert.That(scope.WarmupsInFlight, Is.Zero);
         }
-        finally
-        {
-            jobRan.Set();
-        }
-        await disposeTask.WaitAsync(TimeSpan.FromSeconds(5));
-
-        Assert.That(walked, Is.False, "a job dequeued after disposal began must not walk the trie");
     }
 
-    /// <summary>Dispose must return when the last warmup completes, not when its timeout expires.</summary>
+    /// <summary>Dispose must return when the last walk ends, not when its timeout expires.</summary>
     [Test]
-    public async Task Dispose_ReturnsWhenTheLastWarmupCompletes()
+    public async Task Dispose_ReturnsWhenTheLastWalkEnds()
     {
         using TestContext ctx = new();
         FlatWorldStateScope scope = ctx.Scope;
-        scope.IncrementOutstandingWarmups();
+        Assert.That(scope.TryBeginWarmup(scope.HintSequenceId), Is.True);
         long completed = 0;
-        // The last job completes after dispose has re-read the count and just before it blocks.
+        // The last walk ends after dispose has re-read the count and just before it blocks.
         scope.OnBlockingForWarmups = () =>
         {
-            scope.DecrementOutstandingWarmups();
+            scope.EndWarmup();
             completed = Stopwatch.GetTimestamp();
         };
 
@@ -2822,35 +2816,35 @@ public class FlatWorldStateScopeProviderTests
 
         // Without the wake, dispose returns only when its one-second timeout expires.
         Assert.That(blocked, Is.LessThan(TimeSpan.FromMilliseconds(900)),
-            "the completing job must wake dispose rather than leave it to time out");
+            "the walk that ends must wake dispose rather than leave it to time out");
     }
 
-    /// <summary>A wake from a job that reached zero before more were queued must not end the wait while one is still in flight.</summary>
+    /// <summary>
+    /// Dispose stops waiting when the walks in flight end, so a job that reaches a warmer thread after dispose began
+    /// must be turned away even if it was queued under the sequence id dispose advanced to.
+    /// </summary>
     [Test]
-    public async Task Dispose_StaleWake_KeepsWaitingForTheJobInFlight()
+    public async Task Dispose_TurnsAwayAJobThatArrivesWhileItWaits()
     {
         using TestContext ctx = new();
         FlatWorldStateScope scope = ctx.Scope;
-        scope.IncrementOutstandingWarmups();
-        int blocks = 0;
+        Assert.That(scope.TryBeginWarmup(scope.HintSequenceId), Is.True);
+        bool? lateJobBegan = null;
         scope.OnBlockingForWarmups = () =>
         {
-            if (Interlocked.Increment(ref blocks) == 1)
-            {
-                // One job completes to zero and sets the event, then another is counted: the wake is stale.
-                scope.DecrementOutstandingWarmups();
-                scope.IncrementOutstandingWarmups();
-            }
-            else
-            {
-                // Blocking again proves the stale wake did not end the wait; the job in flight completes now.
-                scope.DecrementOutstandingWarmups();
-            }
+            // A hint that raced dispose read the sequence id after dispose advanced it.
+            lateJobBegan = scope.TryBeginWarmup(scope.HintSequenceId);
+            // The walk begun before dispose ends, which releases the wait.
+            scope.EndWarmup();
         };
 
         await Task.Run(() => scope.Dispose()).WaitAsync(TimeSpan.FromSeconds(5));
 
-        Assert.That(Volatile.Read(ref blocks), Is.EqualTo(2), "dispose must wait again after a stale wake instead of returning");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(lateJobBegan, Is.False, "no walk may begin once dispose has started");
+            Assert.That(scope.WarmupsInFlight, Is.Zero);
+        }
     }
 
     public enum WarmupHint
@@ -2863,11 +2857,11 @@ public class FlatWorldStateScopeProviderTests
     }
 
     /// <summary>
-    /// A job may complete before its push returns. Counting it only afterwards drives the count below zero, and then a
-    /// later increment can bring it to zero with no completion to wake a disposing scope, which waits out its timeout.
+    /// A job may run before its push returns. Its walk is counted only while it runs, so every kind of hint must
+    /// leave the count at zero, with nothing for a disposing scope to wait for.
     /// </summary>
     [Test]
-    public async Task Warmup_CompletingDuringItsPush_NeverDrivesTheCountBelowZero([Values] WarmupHint hint)
+    public async Task Warmup_RunInsideItsPush_LeavesNoWalkCounted([Values] WarmupHint hint)
     {
         InlineTrieWarmer warmer = new();
         using TestContext ctx = new(trieWarmer: warmer);
@@ -2901,13 +2895,13 @@ public class FlatWorldStateScopeProviderTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(expectedJobs, Is.EqualTo(1), "precondition: the hint must have run its job inside its push");
-            Assert.That(warmer.LowestCountAfterCompletion, Is.GreaterThanOrEqualTo(0));
-            Assert.That(scope.OutstandingWarmups, Is.Zero);
+            Assert.That(warmer.LowestCountAfterCompletion, Is.Zero);
+            Assert.That(scope.WarmupsInFlight, Is.Zero);
         }
     }
 
     [Test]
-    public async Task Dispose_CompletesImmediately_WhenNoOutstandingWarmups()
+    public async Task Dispose_CompletesImmediately_WhenNoWalkIsInFlight()
     {
         using TestContext ctx = new();
         FlatWorldStateScope scope = ctx.Scope;
@@ -2984,11 +2978,9 @@ public class FlatWorldStateScopeProviderTests
             Assert.That(warmer.MpmcSlotJobPushes, Is.EqualTo(slotRingAccepts ? 0 : 1));
         }
 
-        // An accepted push must have incremented the outstanding-warmup counter (and a dropped one must not):
-        // after balancing accepted pushes, Dispose should not enter the wait loop.
+        // Neither an accepted push nor a dropped one is a walk in flight: Dispose should not enter the wait loop.
         bool enteredWaitLoop = false;
         scope.OnWaitingForWarmups = () => enteredWaitLoop = true;
-        if (slotRingAccepts || mpmcAccepts) scope.DecrementOutstandingWarmups();
         scope.Dispose();
         Assert.That(enteredWaitLoop, Is.False);
     }
@@ -3460,11 +3452,7 @@ public class FlatWorldStateScopeProviderTests
         {
             Assert.That(warmer.MpmcSlotJobPushes, Is.EqualTo(sharedQueueAccepts ? 1 : 2), "the write tries the shared queue only when the hint was rejected");
             Assert.That(warmer.SlotJobPushes, Is.EqualTo(sharedQueueAccepts ? 0 : 1), "the write tries its own queue only when the hint was rejected");
-            Assert.That(scope.OutstandingWarmups, Is.EqualTo(sharedQueueAccepts ? 1 : 0));
         }
-
-        // The recording warmer runs no job, so complete the accepted one before the scope is disposed.
-        if (sharedQueueAccepts) scope.DecrementOutstandingWarmups();
     }
 
     [Test]
@@ -3591,7 +3579,6 @@ public class FlatWorldStateScopeProviderTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(scope.HintSequenceId, Is.EqualTo(before + 1));
-            scope.IncrementOutstandingWarmups();
             Assert.That(scope.WarmUpStateTrie(TestItem.AddressA, before), Is.False);
         }
     }
@@ -3719,7 +3706,7 @@ public class FlatWorldStateScopeProviderTests
 
         private bool Record()
         {
-            LowestCountAfterCompletion = Math.Min(LowestCountAfterCompletion, Scope!.OutstandingWarmups);
+            LowestCountAfterCompletion = Math.Min(LowestCountAfterCompletion, Scope!.WarmupsInFlight);
             return true;
         }
 

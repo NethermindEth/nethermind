@@ -49,10 +49,10 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
     // The sequence id is for stopping trie warmer for doing work while committing. Incrementing this value invalidates
     // tasks within the trie warmer's ring buffer.
     private volatile int _hintSequenceId = 0;
-    // Counted before each push and uncounted if it is rejected: a job can complete before a later increment lands,
-    // and a count below zero would let that increment reach zero with no completion to wake dispose.
-    private int _outstandingWarmups = 0;
-    // Published by dispose before it waits; the job that brings the count to zero sets it. Never disposed: a job still
+    // Warm-up walks running now. A queued job is not counted: it finds the scope disposed and skips its walk whenever
+    // a warmer thread gets to it, so dispose has nothing to wait for.
+    private int _warmupsInFlight = 0;
+    // Published by dispose before it waits and set when the count returns to zero. Never disposed: a walk still
     // running past the timeout sets it later, and a slim event takes no kernel handle unless its WaitHandle is read.
     private ManualResetEventSlim? _warmupsDrained;
     private StateId _currentStateId;
@@ -149,7 +149,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
         // Nothing reads the warmed paths after this, so queued jobs skip their walk and the wait covers only walks in flight.
         Interlocked.Increment(ref _hintSequenceId);
         CancelHintBal();
-        WaitForOutstandingWarmups();
+        WaitForWarmupsInFlight();
         _snapshotBundle.Dispose();
         ReleaseStorageTrees();
         _bufferPin?.Dispose();
@@ -180,46 +180,57 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
 
     private void QueueStateTrieWarmup(Address address, int sequenceId)
     {
-        if (!NeedsStateTrieWarmup(address)) return;
-        Interlocked.Increment(ref _outstandingWarmups);
-        if (!_warmer.PushAddressJob(this, address, sequenceId)) CompleteWarmup();
+        if (NeedsStateTrieWarmup(address)) _warmer.PushAddressJob(this, address, sequenceId);
     }
 
-    // Exposed for tests to observe when the wait loop is entered.
+    // Exposed for tests to observe when dispose finds a walk in flight.
     internal Action? OnWaitingForWarmups;
-    // Exposed for tests to act just before each blocking wait.
+    // Exposed for tests to act just before dispose blocks.
     internal Action? OnBlockingForWarmups;
 
-    private void WaitForOutstandingWarmups()
+    /// <remarks>Called after the scope is marked disposed, so no walk begins from here on: once the count is zero none is running.</remarks>
+    private void WaitForWarmupsInFlight()
     {
-        if (Volatile.Read(ref _outstandingWarmups) == 0) return;
+        if (Volatile.Read(ref _warmupsInFlight) == 0) return;
 
         OnWaitingForWarmups?.Invoke();
 
         // Blocking rather than sleeping: a 1 ms sleep can last a whole timer tick (15.6 ms on Windows) past the last walk.
         ManualResetEventSlim drained = new(initialState: false);
         Interlocked.Exchange(ref _warmupsDrained, drained);
-        long deadline = Environment.TickCount64 + 1000;
-        while (true)
-        {
-            // Reset before re-reading the count: a job that reached zero before more were queued can set the event late,
-            // so a wake only means "re-check", and a completion after the re-read still wakes the wait.
-            drained.Reset();
-            if (Volatile.Read(ref _outstandingWarmups) == 0) return;
-            long remaining = deadline - Environment.TickCount64;
-            if (remaining <= 0) break;
-            OnBlockingForWarmups?.Invoke();
-            drained.Wait((int)remaining);
-        }
+        // Re-read once the event is published: a walk that ended before then did not set it.
+        if (Volatile.Read(ref _warmupsInFlight) == 0) return;
+        OnBlockingForWarmups?.Invoke();
+        if (drained.Wait(1000)) return;
 
         ILogger logger = _logManager.GetClassLogger<FlatWorldStateScope>();
-        if (logger.IsWarn) logger.Warn($"TrieWarmer outstanding jobs ({Volatile.Read(ref _outstandingWarmups)}) did not drain within 1s during scope dispose");
+        if (logger.IsWarn) logger.Warn($"TrieWarmer walks in flight ({Volatile.Read(ref _warmupsInFlight)}) did not end within 1s during scope dispose");
     }
 
-    private void CompleteWarmup()
+    /// <summary>Counts a warm-up walk in, unless the job is stale, warming is paused or the scope is disposed.</summary>
+    /// <remarks>
+    /// Checked again once counted: dispose marks the scope and then reads the count, so it either sees this walk or
+    /// this walk sees the mark. The check before counting keeps a stale job out of the count altogether, so a warmer
+    /// thread that loses its core while discarding one does not hold dispose up.
+    /// </remarks>
+    internal bool TryBeginWarmup(int sequenceId)
     {
-        if (Interlocked.Decrement(ref _outstandingWarmups) == 0) Volatile.Read(ref _warmupsDrained)?.Set();
+        if (!CanWarmUp(sequenceId)) return false;
+        Interlocked.Increment(ref _warmupsInFlight);
+        if (CanWarmUp(sequenceId)) return true;
+        EndWarmup();
+        return false;
     }
+
+    private bool CanWarmUp(int sequenceId) =>
+        _hintSequenceId == sequenceId && !_pausePrewarmer && !_trieless && !Volatile.Read(ref _isDisposed);
+
+    internal void EndWarmup()
+    {
+        if (Interlocked.Decrement(ref _warmupsInFlight) == 0) Volatile.Read(ref _warmupsDrained)?.Set();
+    }
+
+    internal int WarmupsInFlight => Volatile.Read(ref _warmupsInFlight);
 
     public Hash256 RootHash => _stateTrie?.RootHash ?? (_initialStateRootHash ??= _initialStateRoot.ToCommitment());
 
@@ -324,8 +335,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
 
                     if (ac.HasStateChanges && _snapshotBundle.ShouldQueuePrewarm(address))
                     {
-                        Interlocked.Increment(ref _outstandingWarmups);
-                        if (!_warmer.PushAddressJob(this, address, snapshot)) CompleteWarmup();
+                        _warmer.PushAddressJob(this, address, snapshot);
                     }
 
                     ReadOnlySlotChanges[] storageChanges = ac.StorageChanges;
@@ -371,8 +381,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
                             if (!_snapshotBundle.ShouldQueuePrewarm(address, key)) continue;
                             StorageChange[] changes = slotChanges.Changes;
                             bool isDelete = changes.Length > 0 && changes[^1].Value.IsZero;
-                            Interlocked.Increment(ref _outstandingWarmups);
-                            if (!_warmer.PushSlotJobMpmc(storageWarmer, key, snapshot, isDelete)) CompleteWarmup();
+                            _warmer.PushSlotJobMpmc(storageWarmer, key, snapshot, isDelete);
                         }
                     }
 
@@ -657,9 +666,9 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
 
     public bool WarmUpStateTrie(Address address, int sequenceId)
     {
+        if (!TryBeginWarmup(sequenceId)) return false;
         try
         {
-            if (_hintSequenceId != sequenceId || _pausePrewarmer || _trieless) return false;
             if (!_snapshotBundle.TryLeaseReadOnlyBundle()) return false;
 
             try
@@ -677,15 +686,9 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
         }
         finally
         {
-            CompleteWarmup();
+            EndWarmup();
         }
     }
-
-    internal void IncrementOutstandingWarmups() => Interlocked.Increment(ref _outstandingWarmups);
-
-    internal int OutstandingWarmups => Volatile.Read(ref _outstandingWarmups);
-
-    internal void DecrementOutstandingWarmups() => CompleteWarmup();
 
     public void Prefetch(Span<Address> accounts, Span<StorageCell> slots, CancellationToken cancellationToken)
     {
@@ -715,16 +718,8 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
         if (_snapshotBundle.IsPrewarmQueued(address, index)) return;
 
         FlatStorageTree? tree = GetOrCreateHintWarmStorageTree(address);
-        if (tree is not null)
-        {
-            Interlocked.Increment(ref _outstandingWarmups);
-            // Not marked when the shared queue is full, so the block's own write of the slot can still queue it.
-            if (!_warmer.PushSlotJobMpmc(tree, index, _hintSequenceId, isDelete: false))
-            {
-                CompleteWarmup();
-                return;
-            }
-        }
+        // Not marked when the shared queue is full, so the block's own write of the slot can still queue it.
+        if (tree is not null && !_warmer.PushSlotJobMpmc(tree, index, _hintSequenceId, isDelete: false)) return;
 
         _snapshotBundle.MarkPrewarmQueued(address, index);
     }

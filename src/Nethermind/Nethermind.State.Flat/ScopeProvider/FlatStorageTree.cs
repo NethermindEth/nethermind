@@ -278,23 +278,17 @@ public sealed class FlatStorageTree(
         if (_scope.WarmsTries && (isDelete || _bundle.ShouldQueuePrewarm(_address, index)))
         {
             // For a non-delete, ShouldQueuePrewarm already marked the slot in the dedupe bloom, so a rejected push loses the hint for good.
-            _scope.IncrementOutstandingWarmups();
-            if (!_trieCacheWarmer.PushSlotJob(this, index, _scope.HintSequenceId, isDelete)
-                && !_trieCacheWarmer.PushSlotJobMpmc(this, index, _scope.HintSequenceId, isDelete))
-                _scope.DecrementOutstandingWarmups();
+            if (!_trieCacheWarmer.PushSlotJob(this, index, _scope.HintSequenceId, isDelete))
+                _trieCacheWarmer.PushSlotJobMpmc(this, index, _scope.HintSequenceId, isDelete);
         }
     }
 
     // Called by trie warmer.
     public bool WarmUpStorageTrie(UInt256 index, int sequenceId, bool isDelete)
     {
+        if (!_scope.TryBeginWarmup(sequenceId)) return false;
         try
         {
-            if (_scope.HintSequenceId != sequenceId || _scope._pausePrewarmer || _scope.Trieless)
-            {
-                return false;
-            }
-
             if (!_bundle.TryLeaseReadOnlyBundle())
             {
                 return false;
@@ -317,7 +311,7 @@ public sealed class FlatStorageTree(
         }
         finally
         {
-            _scope.DecrementOutstandingWarmups();
+            _scope.EndWarmup();
         }
     }
 
