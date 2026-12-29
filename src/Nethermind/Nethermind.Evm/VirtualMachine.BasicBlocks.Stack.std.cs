@@ -138,7 +138,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 Unsafe.As<byte, UInt256>(ref slot) = value;
         }
 
-        /// <summary>Executes PUSH1 followed by another PUSH1 or a DUP of an existing stack word.</summary>
+        /// <summary>Executes PUSH1 followed by another PUSH1 or a DUP.</summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static EvmExceptionType FastPair<TSecondPush>(
             ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
@@ -152,6 +152,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
             ref byte first = ref Unsafe.Add(ref stack.StackBase, head * EvmStack.WordSize);
             ref byte second = ref Unsafe.Add(ref first, EvmStack.WordSize);
+            // At depth zero DUP1 reads the slot written by PUSH1.
             StorePushByte(ref first, Unsafe.Add(ref stack.Code, pc + 1));
             if (TSecondPush.IsActive)
                 StorePushByte(ref second, Unsafe.Add(ref stack.Code, pc + 3));

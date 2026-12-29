@@ -195,6 +195,8 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
                 if (!JumpDestinationAnalyzer.IsJumpDestination(destinations, (byte)code[1])) return Operation.Ordinary;
                 return code[2] == JUMP ? Operation.Jump : Operation.JumpIf;
             case POP: return DiscardJump(code[3..], destinations);
+            case DUP1 when code.Length == 3 || Duplicate(code[2..], destinations) == Operation.Ordinary:
+                return Operation.PushDup;
             case >= DUP2 and <= DUP16:
                 return code.Length > 3 && code[3] == ADD ? Operation.PushDupAdd : Operation.PushDup;
             default: return Operation.Ordinary;
