@@ -202,6 +202,87 @@ public partial class FrameCodeRunnerTests
         Assert.That(AssertSameFrame(code, Spec).Exception, Is.EqualTo(EvmExceptionType.None));
     }
 
+    private static byte[] CopyLoop(string prefix, bool swap, string suffix = "00")
+    {
+        string body = swap ? "8082015181840152602081019050" : "8181015183820152602001";
+        int back = prefix.Length / 2;
+        int exit = back + 13 + body.Length / 2;
+        return Bytes.FromHexString($"{prefix}5b8381101561{exit:x4}57{body}61{back:x4}565b{suffix}");
+    }
+
+    [Test]
+    public void Basic_blocks_copy_full_words_in_forward_order(
+        [Values] bool swap, [Values(-64, -1, 0, 1, 17, 31, 32, 33, 192)] int distance)
+    {
+        byte[] input = Enumerable.Range(1, 128).Select(static i => (byte)i).ToArray();
+        // Start at index 1 and copy through index 129. Each MLOAD sees the preceding stores.
+        string prefix = $"60805f5f37608260{Math.Max(0, distance):x2}60{Math.Max(0, -distance):x2}6001";
+        // Append the final index, source, destination and length at MSIZE and return all memory.
+        CodeInfo code = new(CopyLoop(prefix, swap, "5952595259525952595ff3"));
+        _runner.Inner = new BasicBlockRunner(0);
+
+        Outcome outcome = AssertSameFrame(code, Spec, input: input);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(outcome.Exception, Is.EqualTo(EvmExceptionType.None));
+            Assert.That(PublishedProgram(code).Dispatch[prefix.Length / 2 + 1], Is.EqualTo(BasicBlockProgram.Slot(BasicBlockProgram.Operation.CopyLoop)));
+        }
+    }
+
+    [Test]
+    public void Basic_blocks_charge_copy_steps_and_the_exit_marker([Values] bool swap, [Values(0, 1, 32, 33)] int length)
+    {
+        CodeInfo code = new(CopyLoop($"60{length:x2}5f5f5f", swap));
+        _runner.Inner = new BasicBlockRunner(0);
+
+        // The four pushes and marker cost 10. Each step expands memory by one word.
+        ulong end = 10 + ((ulong)length + 31) / 32 * (swap ? 78UL : 70UL);
+        foreach (ulong gas in new[] { end - 1, end, end + 25 })
+            AssertSameFrame(code, Spec, gas);
+        Assert.That(AssertSameFrame(code, Spec, end + 26).Exception, Is.EqualTo(EvmExceptionType.None));
+    }
+
+    [Test]
+    public void Basic_blocks_preserve_the_copy_loop_peak([Range(1017, 1018)] int padding, [Values] bool swap)
+    {
+        string prefix = string.Concat(Enumerable.Repeat("5f", padding)) + "60205f5f5f";
+        CodeInfo code = new(CopyLoop(prefix, swap));
+        _runner.Inner = new BasicBlockRunner(0);
+        EvmExceptionType expected = padding == 1017 ? EvmExceptionType.None : EvmExceptionType.StackOverflow;
+        Assert.That(AssertSameFrame(code, Spec).Exception, Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void Basic_blocks_poll_at_the_first_due_copy_back_edge([Values] bool swap, [Range(-1, 1)] int delta)
+    {
+        // The 53rd short or 46th long iteration lands at opcode 1024 + delta. One more poll
+        // interval fits exactly when that edge polls, but not if it waits another iteration.
+        int words = swap ? 46 + 47 : 53 + 54;
+        string padding = string.Concat(Enumerable.Repeat("5f", (swap ? 4 : 9) + delta));
+        byte[] code = CopyLoop($"{padding}6001610fe05261{words * 32:x4}5f5f5f", swap, "5f5260205ff3");
+        _runner.Inner = new BasicBlockRunner(0);
+        int polls = delta < 0 ? 2 : 3;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(AssertSameFrame(new CodeInfo(code), Spec).Polls, Is.EqualTo(polls));
+            Assert.That(RunCancelled(code, polls), Is.EqualTo(polls));
+            Assert.That(Run(code), Is.EqualTo(Run(code, bare: true)));
+        }
+    }
+
+    [TestCase("5f5f5f", EvmExceptionType.StackUnderflow)]
+    [TestCase("60206104005f5f", EvmExceptionType.None)] // Valid destination beyond the inline buffer.
+    [TestCase("60205f680100000000000000005f", EvmExceptionType.OutOfGas)] // Wide source.
+    [TestCase("6020680100000000000000005f5f", EvmExceptionType.OutOfGas)] // Wide destination.
+    [TestCase("60205f5f68010000000000000000", EvmExceptionType.None)] // The high index limb ends the loop.
+    [TestCase("680100000000000000005f5f5f", EvmExceptionType.OutOfGas)] // Only the high length limb keeps the loop running.
+    public void Basic_blocks_retry_copy_loops_outside_the_fast_path(string prefix, EvmExceptionType expected)
+    {
+        CodeInfo code = new(CopyLoop(prefix, false));
+        _runner.Inner = new BasicBlockRunner(0);
+        Assert.That(AssertSameFrame(code, Spec, 205).Exception, Is.EqualTo(expected));
+    }
+
     [Test]
     public void Basic_blocks_preserve_immediate_memory_offsets([Values("5f", "6001", "6040", "610140", "6103ff", "61ffff")] string offset)
     {

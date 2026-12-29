@@ -27,6 +27,8 @@ internal class BasicBlockProgramTests
     private const string Mask160 = "6001600160a01b03";
     private const string Mask64 = "6001600160401b03";
 
+    private static string CopyLoop(int back, int exit) => $"8381101561{exit:x4}57818101518382015260200161{back:x4}565b";
+
     private static readonly Dictionary<Op, string> _examples = new()
     {
         [Op.Selector] = Arm,
@@ -61,6 +63,7 @@ internal class BasicBlockProgramTests
         [Op.DupNotLt] = "801015" + Branch,
         [Op.DupDupLt] = "808110" + Branch,
         [Op.DupDupNotLt] = "80811015" + Branch,
+        [Op.CopyLoop] = CopyLoop(1, 25),
         [Op.Gt] = "11" + Branch,
         [Op.NotGt] = "1115" + Branch,
         [Op.DupGt] = "8011" + Branch,
@@ -258,10 +261,19 @@ internal class BasicBlockProgramTests
         Assert.That(Decode(code), Is.EqualTo(Op.DupDup));
     }
 
+    [TestCase(0, 25, Op.DupDupNotLt)] // A valid back edge to a different JUMPDEST.
+    [TestCase(1, 24, Op.DupDup)] // The exit points at JUMP instead of JUMPDEST.
+    public void A_copy_loop_requires_its_own_back_edge_and_a_valid_exit(int back, int exit, Op expected)
+    {
+        CodeInfo code = new(Convert.FromHexString("5b5b" + CopyLoop(back, exit)));
+        Assert.That(Decode(code, 2), Is.EqualTo(expected));
+    }
+
     [TestCase(Op.Jump, Op.Ordinary)]
     [TestCase(Op.Call, Op.Push2)]
     [TestCase(Op.AddJump, Op.PushAdd)]
     [TestCase(Op.DupDupLt, Op.DupDup)]
+    [TestCase(Op.CopyLoop, Op.DupDupNotLt)]
     public void A_jump_into_push_data_can_only_fuse_a_safe_prefix(Op operation, Op expected)
     {
         CodeInfo code = new(Convert.FromHexString("605b" + _examples[operation]));

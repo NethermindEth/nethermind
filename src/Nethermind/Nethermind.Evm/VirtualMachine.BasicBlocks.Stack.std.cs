@@ -381,5 +381,77 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             Unsafe.WriteUnaligned(ref lower, Unsafe.ReadUnaligned<EvmWord>(ref Unsafe.Subtract(ref end, dup * EvmStack.WordSize)));
             return TailDispatch(ref stack, gas - cost, ref state, pc + ops, count + ops, NextHandler(ref stack, ref state, pc + ops));
         }
+
+        /// <summary>Runs up to 64 iterations of a forward word copy and its loop test.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType CopyLoop(ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
+        {
+            const int SimpleOps = 19, SwapOps = 22;
+            const ulong TestGas = 5 * GasCostOf.VeryLow + GasCostOf.JumpI;
+            const ulong ExitGas = TestGas + GasCostOf.JumpDest;
+            const ulong StepGas = TestGas + 11 * GasCostOf.VeryLow + GasCostOf.Jump + GasCostOf.JumpDest;
+            if (!FitsStack(stack.Head, 4, 3) || gas < ExitGas) goto Plain;
+
+            ref ulong index = ref Unsafe.As<byte, ulong>(ref stack.PeekBytesByRefUnchecked());
+            ref ulong source = ref Unsafe.Subtract(ref index, 4);
+            ref ulong destination = ref Unsafe.Subtract(ref index, 8);
+            ref ulong length = ref Unsafe.Subtract(ref index, 12);
+            // Both base + index sums fit in uint when each operand fits in 31 bits.
+            if (Vector256.IsHardwareAccelerated)
+            {
+                Vector256<ulong> words = (Vector256.LoadUnsafe(ref index) | Vector256.LoadUnsafe(ref length))
+                    | (Vector256.LoadUnsafe(ref source) | Vector256.LoadUnsafe(ref destination));
+                if ((words & ~Vector256.CreateScalar((ulong)int.MaxValue)) != Vector256<ulong>.Zero) goto Plain;
+            }
+            else
+            {
+                ref UInt256 top = ref Unsafe.As<ulong, UInt256>(ref index);
+                if ((Upper(in top) | Upper(in Unsafe.Subtract(ref top, 1)) | Upper(in Unsafe.Subtract(ref top, 2)) |
+                    Upper(in Unsafe.Subtract(ref top, 3))) != 0) goto Plain;
+
+                [MethodImpl(MethodImplOptions.AggressiveInlining)]
+                static ulong Upper(in UInt256 value) => (value.u0 >> 31) | value.u1 | value.u2 | value.u3;
+            }
+
+            if (index < length)
+            {
+                ulong from = source + index;
+                ulong to = destination + index;
+                // One compiler form increments with DUP2 ADD SWAP1 POP in place of ADD.
+                bool swap = Unsafe.Add(ref stack.Code, pc + 18) == (byte)Instruction.DUP2;
+                ulong stepGas = swap ? StepGas + 2 * GasCostOf.VeryLow + GasCostOf.Base : StepGas;
+                nint stepOps = swap ? SwapOps : SimpleOps;
+                ulong steps = Math.Min(64UL, (length - index + EvmStack.WordSize - 1) / EvmStack.WordSize);
+                // Only the taken back edge polls. Include the first due edge, but no later one.
+                nint remaining = state.CancellationPollAt - count;
+                if ((nint)(steps - 1) * stepOps >= remaining)
+                {
+                    uint beforePoll = (uint)Math.Max(remaining - 1, 0);
+                    steps = 1 + (swap ? beforePoll / SwapOps : beforePoll / SimpleOps);
+                }
+                ulong bytes = steps * EvmStack.WordSize;
+                ulong cost = steps * stepGas;
+                if (gas < cost) goto Plain;
+                ulong remainingGas = gas - cost;
+                if (!state.Memory.TryCopyWords(from, to, bytes, ref remainingGas)) goto Plain;
+                index += bytes;
+                gas = remainingGas;
+                count += (nint)steps * stepOps;
+                if (count >= state.CancellationPollAt)
+                    return ExitOpcode(ref state, true, gas, pc, count, EvmExceptionType.None);
+                if (index < length || gas < ExitGas)
+                    return TailDispatch(ref stack, gas, ref state, pc, count, NextHandler(ref stack, ref state, pc));
+            }
+
+            pc = (nint)EvmStack.ReadPush2(ref Unsafe.Add(ref stack.Code, pc + 5)) + 1;
+            gas -= ExitGas;
+            count += 7;
+            if (count >= state.CancellationPollAt)
+                return ExitOpcode(ref state, true, gas, pc, count, EvmExceptionType.None);
+            return TailDispatch(ref stack, gas, ref state, pc, count, NextHandler(ref stack, ref state, pc));
+
+        Plain:
+            return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
+        }
     }
 }
