@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 using Nethermind.Core;
 using Nethermind.Evm.GasPolicy;
+using Nethermind.Int256;
 using static System.Runtime.CompilerServices.Unsafe;
 
 namespace Nethermind.Evm;
@@ -138,25 +139,7 @@ public static partial class EvmInstructions
         ref byte bBytes = ref stack.Pop1Peek32BytesUnchecked();
         ref byte aBytes = ref Add(ref bBytes, EvmStack.WordSize);
 
-        bool equal;
-        if (Vector128.IsHardwareAccelerated)
-        {
-            Vector128<byte> difference =
-                (ReadUnaligned<Vector128<byte>>(ref aBytes) ^ ReadUnaligned<Vector128<byte>>(ref bBytes)) |
-                (ReadUnaligned<Vector128<byte>>(ref Add(ref aBytes, Vector128<byte>.Count)) ^
-                 ReadUnaligned<Vector128<byte>>(ref Add(ref bBytes, Vector128<byte>.Count)));
-            equal = difference == default;
-        }
-        else
-        {
-            ref ulong a = ref As<byte, ulong>(ref aBytes);
-            ref ulong b = ref As<byte, ulong>(ref bBytes);
-            equal = ((a ^ b)
-                | (Add(ref a, 1) ^ Add(ref b, 1))
-                | (Add(ref a, 2) ^ Add(ref b, 2))
-                | (Add(ref a, 3) ^ Add(ref b, 3))) == 0UL;
-        }
-
+        bool equal = As<byte, UInt256>(ref aBytes) == As<byte, UInt256>(ref bBytes);
         WriteSmallWordToSlot(ref bBytes, equal ? 1UL : 0UL);
         if (TTracingInst.IsActive) stack.ReportPushWord(ref bBytes);
         return EvmExceptionType.None;

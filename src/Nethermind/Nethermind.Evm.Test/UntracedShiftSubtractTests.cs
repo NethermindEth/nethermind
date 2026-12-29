@@ -132,7 +132,7 @@ public class UntracedShiftSubtractTests : VirtualMachineTestsBase
 
     [Test]
     public void Untraced_binary_operations_match_BigInteger(
-        [Values(Instruction.LT, Instruction.GT, Instruction.SLT, Instruction.SGT, Instruction.MUL, Instruction.DIV, Instruction.SDIV, Instruction.MOD)] Instruction op)
+        [Values(Instruction.LT, Instruction.GT, Instruction.SLT, Instruction.SGT, Instruction.EQ, Instruction.MUL, Instruction.DIV, Instruction.SDIV, Instruction.MOD)] Instruction op)
     {
         bool signed = op is Instruction.SLT or Instruction.SGT or Instruction.SDIV;
         BigInteger Decode(UInt256 word) => new(word.ToBigEndian(), isUnsigned: !signed, isBigEndian: true);
@@ -145,6 +145,7 @@ public class UntracedShiftSubtractTests : VirtualMachineTestsBase
                 BigInteger x = Decode(a), y = Decode(b);
                 BigInteger expected = op switch
                 {
+                    Instruction.EQ => x == y ? 1 : 0,
                     Instruction.MUL => x * y,
                     Instruction.DIV or Instruction.SDIV => y.IsZero ? 0 : x / y,
                     Instruction.MOD => y.IsZero ? 0 : x % y,
