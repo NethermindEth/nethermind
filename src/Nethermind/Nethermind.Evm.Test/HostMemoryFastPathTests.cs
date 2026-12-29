@@ -147,6 +147,9 @@ public class HostMemoryFastPathTests
             foreach (ushort offset in (ushort[])[1, 224, 225, 992])
                 yield return Case($"MLOAD at {offset} after a store at 0", setup, [PUSH32, .. WordA, PUSH1, 0, MSTORE, .. Push2(offset), MLOAD, PUSH1, 0, MSTORE, MSIZE, STOP]);
 
+            yield return Case("MLOAD of a gap and a store boundary after expansion", setup,
+                [PUSH1, 96, MLOAD, PUSH32, .. WordA, PUSH1, 64, MSTORE, PUSH0, MLOAD, PUSH1, 95, MLOAD, STOP]);
+
             // The end of the inline memory and the spill into a pooled array.
             foreach (ushort offset in (ushort[])[960, 992, 993, 1000, 1024, 1056])
             {
@@ -340,9 +343,16 @@ public class HostMemoryFastPathTests
         // A reused frame initializes nothing, so the first store at 0 extends the initialized prefix without a gap.
         yield return Fallbacks("Stores growing reused memory", Setup.DirtyInline, twoWords, 0);
         yield return Fallbacks("MLOAD of the last active word", Setup.DirtyInline, [.. twoWords, PUSH1, 32, MLOAD], 0);
-        yield return Fallbacks("MLOAD reaching past the active size", Setup.Fresh, [.. twoWords, PUSH1, 33, MLOAD], 1);
+        yield return Fallbacks("MLOAD reaching past the active size", Setup.Fresh, [.. twoWords, PUSH1, 33, MLOAD], 0);
+        yield return Fallbacks("MLOAD crossing into dirty memory on expansion", Setup.DirtyInline, [.. twoWords, PUSH1, 63, MLOAD], 1);
         yield return Fallbacks("MLOAD reaching past the initialized size", Setup.GrownDirtyArray, [.. twoWords, PUSH1, 33, MLOAD], 1);
         yield return Fallbacks("MLOAD inside the chunk the slow path zeroed", Setup.GrownDirtyArray, [.. twoWords, PUSH1, 33, MLOAD, PUSH1, 224, MLOAD], 1);
+        yield return Fallbacks("Repeated MLOAD of an untouched inline word", Setup.DirtyInline, Repeated(2, PUSH1, 64, MLOAD), 1);
+        yield return Fallbacks("MLOAD spilling then reading an untouched pooled word twice", Setup.DirtyArray,
+            [.. Push2(1024), MLOAD, .. Push2(2048), MLOAD, .. Push2(2048), MLOAD], 2);
+        byte[] expandingLoad = [.. Push2(704), MLOAD];
+        yield return Fallbacks("MLOAD at the first quadratic charge", Setup.DirtyInline, expandingLoad, 0, gas: 3 + 3 + 70);
+        yield return Fallbacks("MLOAD short of expansion gas", Setup.DirtyInline, expandingLoad, 1, gas: 3 + 3 + 69);
         yield return Fallbacks("MLOAD at 2^32", Setup.Fresh, [.. twoWords, PUSH5, 1, 0, 0, 0, 0, MLOAD], 1);
         yield return Fallbacks("MLOAD short of gas", Setup.Fresh, [PUSH1, 0, MLOAD], 1, gas: 5);
         byte[] initialStore = [PUSH1, 0x80, PUSH1, 0x40, MSTORE];
