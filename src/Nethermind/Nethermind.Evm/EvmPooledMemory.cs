@@ -624,7 +624,7 @@ public partial struct EvmPooledMemory
 
         Debug.Assert(end <= MaxMemorySize, "The backing never reaches past the largest addressable size.");
         ulong size = Size;
-        return end > size ? ExpansionCost(size >> 5, (end + (WordSize - 1UL)) >> 5) : 0;
+        return end > size ? ExpansionCostInBytes(size, (end + (WordSize - 1UL)) & ~(WordSize - 1UL)) : 0;
     }
 
     /// <summary>
@@ -667,11 +667,11 @@ public partial struct EvmPooledMemory
         ulong remaining = gas - GasCostOf.VeryLow;
         if (end > Size)
         {
-            ulong words = (end + WordSize - 1) >> 5;
-            ulong expansion = ExpansionCost(Size >> 5, words);
+            ulong newSize = (end + WordSize - 1) & ~(WordSize - 1UL);
+            ulong expansion = ExpansionCostInBytes(Size, newSize);
             if (remaining < expansion) return ref Unsafe.NullRef<byte>();
             remaining -= expansion;
-            Size = words << 5;
+            Size = newSize;
         }
 
         gas = remaining;
@@ -855,28 +855,35 @@ public partial struct EvmPooledMemory
     [MethodImpl(MethodImplOptions.NoInlining)]
     private ulong ComputeMemoryExpansionCost(ulong newSize)
     {
-        // CheckMemoryAccessViolation has already capped newSize at MaxMemorySize (< 2^31), so the
-        // ceiling division cannot overflow uint and the squared terms stay below 2^52. Size is
-        // maintained as a word-aligned invariant by UpdateSize, so no ceiling is required there.
+        // CheckMemoryAccessViolation caps newSize below 2^31, so the square of the biased
+        // byte length fits in 63 bits. The previous size is already word-aligned.
         Debug.Assert(newSize <= MaxMemorySize);
         Debug.Assert(Size % WordSize == 0);
 
-        ulong newActiveWords = (newSize + (WordSize - 1UL)) >> 5;
-        ulong activeWords = Size >> 5;
-        Size = newActiveWords << 5;
+        ulong previousSize = Size;
+        Size = (newSize + (WordSize - 1UL)) & ~(WordSize - 1UL);
 
         // Full Yellow Paper memory cost is bounded above by ~8.8e12 gas, which fits comfortably
         // in ulong -- so the outOfGas propagation that older revisions carried is unreachable.
-        // newActiveWords >= activeWords by the caller's gating condition, so the subtractions are safe.
-        return ExpansionCost(activeWords, newActiveWords);
+        // The caller only expands memory, so the subtraction cannot underflow.
+        return ExpansionCostInBytes(previousSize, Size);
     }
 
-    /// <summary>The Yellow Paper memory cost of growing from <paramref name="activeWords"/> to <paramref name="newActiveWords"/> words.</summary>
+    /// <summary>The Yellow Paper memory expansion cost between two word-aligned byte lengths.</summary>
+    /// <remarks>
+    /// For w = size / 32, floor((w + 256 * Gmemory)^2 / 512) equals C(w) + 128 * Gmemory^2.
+    /// The constant cancels in the difference. Each endpoint must round separately.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ulong ExpansionCost(ulong activeWords, ulong newActiveWords) =>
-        (newActiveWords - activeWords) * GasCostOf.Memory +
-        ((newActiveWords * newActiveWords) >> 9) -
-        ((activeWords * activeWords) >> 9);
+    private static ulong ExpansionCostInBytes(ulong previousSize, ulong newSize) =>
+        BiasedMemoryCost(newSize) - BiasedMemoryCost(previousSize);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong BiasedMemoryCost(ulong size)
+    {
+        ulong biased = size + 256UL * WordSize * GasCostOf.Memory;
+        return (biased * biased) >> 19;
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     public TraceMemory GetTrace()

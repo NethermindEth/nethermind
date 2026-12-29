@@ -354,6 +354,10 @@ public class HostMemoryFastPathTests
         yield return Fallbacks("MSTORE of the last inline word", Setup.Fresh, [PUSH1, 1, PUSH2, 0x03, 0xe0, MSTORE], 0);
         yield return Fallbacks("MSTORE past the inline memory", Setup.Fresh, [PUSH1, 1, PUSH2, 0x03, 0xe1, MSTORE], 1);
         yield return Fallbacks("MSTORE growing memory a word at a time", Setup.DirtyInline, Repeated(40, MSIZE, MSIZE, MSTORE), 1);
+        byte[] crossBoundary = [PUSH0, .. Push2(672), MSTORE, PUSH0, .. Push2(673), MSTORE];
+        // Rounding each endpoint costs four gas for word 23. Rounding the difference would charge three.
+        yield return Fallbacks("MSTORE crossing into word 23", Setup.Fresh, crossBoundary, 0, gas: 2 * (2 + 3 + 3) + 66 + 4);
+        yield return Fallbacks("MSTORE short of the first quadratic charge", Setup.Fresh, crossBoundary, 1, gas: 2 * (2 + 3 + 3) + 66 + 3);
         yield return Fallbacks("MSTORE short of expansion gas", Setup.Fresh, [PUSH1, 1, PUSH1, 0, MSTORE], 1, gas: 3 + 3 + 3 + 2);
         yield return Fallbacks("MSTORE overwriting an unaligned active word", Setup.DirtyInline,
             [.. twoWords, PUSH32, .. WordA, PUSH1, 1, MSTORE], 0, gas: 33);
