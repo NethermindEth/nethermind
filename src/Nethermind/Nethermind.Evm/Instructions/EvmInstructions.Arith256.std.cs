@@ -12,7 +12,27 @@ public static partial class EvmInstructions
 {
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static partial void AddMod256(in UInt256 a, in UInt256 b, in UInt256 m, out UInt256 result)
-        => UInt256.AddMod(in a, in b, in m, out result);
+    {
+        if (m.u3 == 0)
+        {
+            UInt256.AddMod(in a, in b, in m, out result);
+            return;
+        }
+
+        // The lower limbs carry at most once. If ceil((a.u3 + b.u3) / 2) < m.u3, then a + b < 2m.
+        ulong upper = (a.u3 | b.u3) - ((a.u3 ^ b.u3) >> 1);
+        if (upper < m.u3)
+        {
+            bool carry = UInt256.AddOverflow(in a, in b, out UInt256 sum);
+            if (carry || sum >= m)
+                UInt256.Subtract(in sum, in m, out result);
+            else
+                result = sum;
+            return;
+        }
+
+        UInt256.AddMod(in a, in b, in m, out result);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static partial void MulMod256(in UInt256 a, in UInt256 b, in UInt256 m, out UInt256 result)
