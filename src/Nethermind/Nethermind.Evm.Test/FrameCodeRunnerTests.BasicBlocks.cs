@@ -189,6 +189,8 @@ public partial class FrameCodeRunnerTests
     [TestCase("615b0050600356", 1023)] // Both pushes are discarded.
     [TestCase("60018101", 1022)]
     [TestCase("808101", 1022)]
+    [TestCase("63000000001461000357", 1023)]
+    [TestCase("8063000000001461000357", 1022)]
     [TestCase("6001600160a01b038116", 1021)]
     public void Basic_blocks_check_temporary_stack_space(string expression, int limit)
     {

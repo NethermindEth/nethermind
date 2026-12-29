@@ -166,5 +166,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         RecordJumpIf((nint)lookup[(int)Instruction.JUMPI]);
         lookup[(int)Instruction.PUSH2] = AsTableEntry(&RawCalliHelper.ExecuteJumpFast<OnFlag, OffFlag, TCancelable>);
         RecordBody<Push2Opcode<OffFlag, OffFlag>>((nint)lookup[(int)Instruction.PUSH2], OpcodeFlow.Continues);
+        lookup[(int)Instruction.PUSH4] = AsTableEntry(&RawCalliHelper.ExecutePush4Selectors);
+        RecordBody<PushOpcode<EvmInstructions.Op4, OffFlag>>((nint)lookup[(int)Instruction.PUSH4], OpcodeFlow.Continues);
     }
 }
