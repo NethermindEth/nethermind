@@ -90,7 +90,7 @@ public sealed class ModuleWeaver : BaseModuleWeaver
     {
         HashSet<MethodDefinition> expected = [.. _handlers.Values];
         HashSet<MethodDefinition> actual = [];
-        VerifyReachableHandlers(vm, GetMethod(vm, "GenerateOpcodeHandlers"), expected, actual, skipMethodName: "GetFastPathFallback", allowBuildHandlers: true);
+        VerifyReachableHandlers(vm, GetMethod(vm, "GenerateOpcodeHandlers"), expected, HandlerSource.OpcodeTable, actual);
         if (!actual.SetEquals(expected))
             throw new WeavingException("Named opcode handlers are not all reachable from the opcode table factories.");
 
@@ -98,17 +98,29 @@ public sealed class ModuleWeaver : BaseModuleWeaver
             ? GetMethod(vm, "GetFastPathFallback")
             : FindMethod(vm, "GetFastPathFallback");
         if (fastPathFallback is not null)
-            VerifyReachableHandlers(vm, fastPathFallback, expected, actual: null, skipMethodName: null, allowBuildHandlers: false);
+            VerifyReachableHandlers(vm, fastPathFallback, expected, HandlerSource.FastPathFallback);
+
+        // Only the host overlays private handlers on a freshly generated opcode table.
+        if (ModuleDefinition.GetType($"{vm.FullName}/OpcodeTable") is { } table &&
+            FindMethod(table, "CreateBlockHandlers") is { } blockHandlers)
+            VerifyReachableHandlers(vm, blockHandlers, expected, HandlerSource.BlockTable);
     }
+
+    private enum HandlerSource { OpcodeTable, BlockTable, FastPathFallback }
 
     private static void VerifyReachableHandlers(
         TypeDefinition vm,
         MethodDefinition entry,
         HashSet<MethodDefinition> expected,
-        HashSet<MethodDefinition>? actual,
-        string? skipMethodName,
-        bool allowBuildHandlers)
+        HandlerSource source,
+        HashSet<MethodDefinition>? actual = null)
     {
+        string? skipMethodName = source switch
+        {
+            HandlerSource.OpcodeTable => "GetFastPathFallback",
+            HandlerSource.BlockTable => "GenerateOpcodeHandlers",
+            _ => null
+        };
         Stack<MethodDefinition> pending = [];
         HashSet<MethodDefinition> visited = [];
         pending.Push(entry);
@@ -126,8 +138,8 @@ public sealed class ModuleWeaver : BaseModuleWeaver
                 {
                     if (!isVmMember)
                     {
-                        if (!allowBuildHandlers)
-                            throw new WeavingException($"Fast-path fallback references {reference.FullName}, which is not a named opcode handler.");
+                        if (source != HandlerSource.OpcodeTable)
+                            throw new WeavingException($"{entry.Name} references {reference.FullName}, which is not a named opcode handler.");
                         continue;
                     }
 
@@ -135,7 +147,7 @@ public sealed class ModuleWeaver : BaseModuleWeaver
                     // RawCalliHelper calls table entries as exact code, so a shared-generic (fat) pointer would break NativeAOT.
                     if (expected.Contains(target))
                         actual?.Add(target);
-                    else if (!allowBuildHandlers || !IsBuildHandler(target))
+                    else if (source == HandlerSource.FastPathFallback || !IsBuildHandler(target))
                         throw new WeavingException($"Opcode table references {target.FullName}, which is not a named opcode handler.");
                 }
                 else if (isVmMember)
