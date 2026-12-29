@@ -1362,6 +1362,39 @@ public class VirtualMachineTests : VirtualMachineTestsBase
             -3 => a,
             _ => modulusValue
         };
+        AssertModularArithmetic(opcode, a, b, modulus, traced);
+    }
+
+    [Test]
+    public void Addmod_reduces_full_width_sum_at_boundaries(
+        [Range(1, 3)] int multiple, [Range(-1, 1)] int delta, [Values] bool traced)
+    {
+        BigInteger modulus = (BigInteger.One << 254) + 7;
+        // 23 exceeds the low part of even 3m + 1, forcing a carry into the high limb.
+        BigInteger a = (BigInteger.One << 253) + 23;
+        BigInteger b = multiple * modulus + delta - a;
+        AssertModularArithmetic(Instruction.ADDMOD, a, b, modulus, traced);
+    }
+
+    [Test]
+    public void Addmod_reduces_a_sum_below_twice_the_modulus([Values] bool reduced, [Values] bool traced)
+    {
+        BigInteger modulus = (BigInteger.One << 254) + 7;
+        BigInteger a = (BigInteger.One << 252) + (reduced ? BigInteger.Zero : modulus);
+        BigInteger b = (BigInteger.One << 251) - 3;
+        AssertModularArithmetic(Instruction.ADDMOD, a, b, modulus, traced);
+    }
+
+    [Test]
+    public void Addmod_preserves_carry_into_bit_256([Range(-1, 1)] int delta, [Values] bool traced)
+    {
+        BigInteger half = BigInteger.One << 255;
+        BigInteger modulus = half + (BigInteger.One << 192);
+        AssertModularArithmetic(Instruction.ADDMOD, half, half + delta, modulus, traced);
+    }
+
+    private void AssertModularArithmetic(Instruction opcode, BigInteger a, BigInteger b, BigInteger modulus, bool traced)
+    {
         BigInteger expected = modulus.IsZero ? BigInteger.Zero
             : (opcode == Instruction.ADDMOD ? a + b : a * b) % modulus;
         byte[] code = [(byte)Instruction.PUSH32, .. ((UInt256)modulus).ToBigEndian(),
