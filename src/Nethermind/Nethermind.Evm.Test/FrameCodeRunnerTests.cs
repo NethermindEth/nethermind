@@ -482,6 +482,8 @@ public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
     [TestCase("5f805061ffff5700", 20UL)] // Untaken JUMPI ignores its invalid target.
     [TestCase("60ff60", 5UL)] // The second PUSH1 reads a zero from execution padding.
     [TestCase("60ff60", 6UL)]
+    [TestCase("60ff81", 6UL)] // DUP2 has no original word to copy.
+    [TestCase("5f60ff81", 7UL)] // The PUSH fits but the DUP does not.
     [TestCase("5b5f52", 6UL)] // The PUSH succeeds, but MSTORE needs a value below the offset.
     [TestCase("5b5f51", 9UL)] // The pair ends at the last code byte.
     [TestCase("602a5b5f52", 12UL)]

@@ -137,6 +137,16 @@ public partial class FrameCodeRunnerTests
         AssertWordPcAndGas(expression + $"61{expression.Length / 2 + 5:x4}56fe5b", 64);
     }
 
+    [Test]
+    public void Basic_blocks_overwrite_both_push_slots([Values("605b60ff", "60fe80", "60fe81")] string pair)
+    {
+        // Leave two discarded copies of a full-width word above the live stack.
+        CodeInfo code = new(Bytes.FromHexString($"5f19808050505b{pair}5f5260205260405ff3"));
+        _runner.Inner = new BasicBlockRunner(0);
+
+        Assert.That(AssertSameFrame(code, Spec).Exception, Is.EqualTo(EvmExceptionType.None));
+    }
+
     [TestCase("8080", 7)] // DUP1 reads the first duplicate.
     [TestCase("91915050", 3)] // Equal swap depths cancel.
     [TestCase("9182", 6)] // DUP3 reads the original top after SWAP2.
@@ -165,6 +175,8 @@ public partial class FrameCodeRunnerTests
     [TestCase("5f51", 1023)]
     [TestCase("600052", 1023)]
     [TestCase("600101", 1023)] // The result replaces the old top word.
+    [TestCase("605b60ff", 1022)]
+    [TestCase("605b8f", 1022)]
     [TestCase("615b0050600356", 1023)] // Both pushes are discarded.
     [TestCase("60018101", 1022)]
     [TestCase("808101", 1022)]
