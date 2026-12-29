@@ -85,6 +85,24 @@ public class UntracedShiftSubtractTests : VirtualMachineTestsBase
     }
 
     [Test]
+    public void Untraced_sign_extension_matches_BigInteger()
+    {
+        List<(Instruction Op, UInt256 First, UInt256 Second, UInt256 Expected)> cases = [];
+        foreach (UInt256 value in Values())
+        {
+            byte[] bytes = value.ToBigEndian();
+            foreach (UInt256 index in Amounts())
+            {
+                int start = 31 - (int)BigInteger.Min((BigInteger)index, 31);
+                BigInteger signed = new(bytes.AsSpan(start), isUnsigned: false, isBigEndian: true);
+                cases.Add((Instruction.SIGNEXTEND, index, value, (UInt256)(signed & Mask)));
+            }
+        }
+
+        Run(cases);
+    }
+
+    [Test]
     public void Untraced_shifts_match_BigInteger()
     {
         List<(Instruction Op, UInt256 First, UInt256 Second, UInt256 Expected)> cases = [];

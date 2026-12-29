@@ -246,29 +246,22 @@ public static partial class EvmInstructions
             if (TTracingInst.IsActive) stack.ReportPushWord(ref bytesRef);
             return EvmExceptionType.None;
         }
-        // The sign byte is read out of its limb, and the limb is extended in place with an
-        // arithmetic shift down and up: no byte load, no mask. The limbs above it take the fill.
-        ref ulong word = ref As<byte, ulong>(ref bytesRef);
-        int wordIndex = (int)(position >> 3);
-        int keep = (int)(position & (sizeof(ulong) - 1)) * 8 + 8;
-        ref ulong partialWord = ref Add(ref word, wordIndex);
-        long extended = ((long)partialWord << (64 - keep)) >> (64 - keep);
-        partialWord = (ulong)extended;
-        ulong fillWord = (ulong)(extended >> 63);
-        switch (wordIndex)
+        ref byte limb = ref Add(ref bytesRef, (nint)(position & ~(sizeof(ulong) - 1UL)));
+        int shift = (int)(~position & (sizeof(ulong) - 1UL)) * 8;
+        long extended = (ReadUnaligned<long>(ref limb) << shift) >> shift;
+        long fill = extended >> 63;
+
+        WriteUnaligned(ref limb, extended);
+        ref long word = ref As<byte, long>(ref bytesRef);
+        if (position < 16)
         {
-            case 0:
-                Add(ref word, 1) = fillWord;
-                Add(ref word, 2) = fillWord;
-                Add(ref word, 3) = fillWord;
-                break;
-            case 1:
-                Add(ref word, 2) = fillWord;
-                Add(ref word, 3) = fillWord;
-                break;
-            case 2:
-                Add(ref word, 3) = fillWord;
-                break;
+            if (position < 8) Add(ref word, 1) = fill;
+            Add(ref word, 2) = fill;
+            Add(ref word, 3) = fill;
+        }
+        else if (position < 24)
+        {
+            Add(ref word, 3) = fill;
         }
         if (TTracingInst.IsActive) stack.ReportPushWord(ref bytesRef);
         return EvmExceptionType.None;
