@@ -50,7 +50,7 @@ All recon calls are independent — emit them in a single parallel batch.
 > _(list untracked files)_
 > If these should be reviewed, stage them first with `git add`.
 
-This warning is mandatory — do not skip it even if the untracked files appear unrelated.
+Give this warning even if the untracked files appear unrelated.
 
 **Never diff against `master` directly.** `git diff master` compares against the current master tip, which includes commits merged after the branch diverged. Always use the merge base.
 
@@ -74,7 +74,7 @@ List skipped files and reason in scope.
 
 **Step 4a: Fetch small diffs.** Files with **≤1000 changed lines**. Fetch in a single `git diff <base> HEAD -- file1 file2 ...` call. If the combined output would exceed **8000 lines**, split into multiple calls of at most ~8000 lines each.
 
-**Step 4b: Delegate large diffs.** Files with **>1000 changed lines** go to subagents (see Subagent warning). Each subagent runs the full diff, reviews it, and returns only findings. Group 2–3 related large files per subagent when possible. Collect subagent findings for the verification pass (Plan step 7).
+**Step 4b: Delegate large diffs.** Files with **>1000 changed lines** go to subagents (see Subagent warning). Each subagent runs the full diff, reviews it, and returns only findings. Group 2–3 related large files per subagent when possible. Collect subagent findings for the verification pass (Plan step 4).
 
 **Prioritization:** If more than 20 production files survived filtering, review critical paths first (EVM, Engine API, State, Trie, Specs, Blockchain), then the rest.
 
@@ -98,21 +98,13 @@ Review each changed `.cs` file independently. Read the diff, check it, report fi
 
 ## Plan
 
-Follow these steps in order. At each checkpoint, list the findings so far; a category with nothing to report needs no entry.
+Follow these steps in order.
 
 1. **Scope** — Run Phase 1 recon (see Operational constraints). List every changed file grouped by project, noting which were skipped and why. Note which review categories apply.
-2. **Checkpoint: scope** — Report file list and applicable categories.
-3. **Project rules check** — For small files: check the diff against `Codebase Rules`. See "Project rules check" section below. Large files: checked by subagents (Step 4b).
-4. **Checkpoint: rules violations** — List every rule violation with file:line.
-5. **Domain checks** — Apply all domain review sections below as applicable. Large files: checked by subagents (Step 4b). Collect all subagent findings before proceeding.
-6. **Checkpoint: domain** — List every domain finding.
-7. **Verification pass** — Treat each finding from steps 4 and 6 — including subagent findings — as a hypothesis. For each one:
-   1. Identify what specific evidence would **falsify** it.
-   2. Check for that evidence.
-   3. State **KEEP** or **DROP** (verdict first, then rationale).
-   4. If DROP, state what falsified it.
-      Only findings that survive this step appear in the final report.
-8. **Final report** — Compile surviving findings into the report template at the bottom.
+2. **Project rules check** — For small files: check the diff against `Codebase Rules`. See "Project rules check" section below. Large files: checked by subagents (Step 4b).
+3. **Domain checks** — Apply all domain review sections below as applicable. Large files: checked by subagents (Step 4b). Collect all subagent findings before proceeding.
+4. **Verification pass** — Treat each finding from steps 2 and 3 — including subagent findings — as a hypothesis. Look for the specific evidence that would falsify it, and drop the finding if you find it. Only findings that survive appear in the final report.
+5. **Final report** — Compile surviving findings into the report template at the bottom.
 
 ---
 
@@ -136,7 +128,7 @@ Also skip: naming conventions, missing XML docs on `internal`/`private` members,
 
 ## Project rules check
 
-For every changed file, check the diff against `Codebase Rules` in step 3. Those rules define conventions for DI patterns, coding style, robustness, performance, test infrastructure, package management, and `.github` automation.
+For every changed file, check the diff against `Codebase Rules` in step 2. Those rules define conventions for DI patterns, coding style, robustness, performance, test infrastructure, package management, and `.github` automation.
 
 ---
 
@@ -157,7 +149,7 @@ CI runs all tests and fails on regressions — don't flag test failures. Do flag
 
 Only flag when it genuinely affects correctness or usability:
 
-- A new public interface (`IPlugin`, `INethermindPlugin`, JSON-RPC method, Engine API handler, config key) with no XML doc comment — public surfaces need documentation because consumers cannot read intent from implementation
+- A new public interface (`INethermindPlugin`, JSON-RPC method, Engine API handler, config key) with no XML doc comment — public surfaces need documentation because consumers cannot read intent from implementation
 - A comment or doc that **contradicts the code** — misleading docs are worse than no docs
 - A non-obvious consensus rule or algorithm applied with no reference to the EIP or Yellow Paper section — link it so future reviewers can verify
 - Config keys whose units or defaults are ambiguous (e.g., is it milliseconds or seconds?)
@@ -211,7 +203,7 @@ Nethermind is the fastest Ethereum execution client. Guard regressions in hot pa
 
 - `byte[]` passed through a hot call stack where `ReadOnlySpan<byte>` or `Memory<byte>` would avoid copies
 - Blocking I/O call inside an `async` path — ties up thread-pool threads
-- Database reads inside a tight loop without batching via `IBatch` or caching — amplifies I/O significantly
+- Database reads inside a tight loop without batching via `GetMany` (`IBatchReadOnlyDb`) or caching — amplifies I/O significantly
 - LINQ with closures or `ToList()` in per-block or per-transaction logic — allocates on every call
 - Large object allocations that could be pooled with `ObjectPool<T>` or `ArrayPool<T>`
 
@@ -234,14 +226,14 @@ These are the most expensive issues to fix after release and the hardest for aut
 
 - **JSON-RPC method signature changed** — wallets, dApps, indexers, and monitoring tools depend on exact field names, types, and ordering; any removal or rename is a breaking change
 - **Engine API response shape changed** — consensus clients (Lighthouse, Prysm, Teku, Nimbus, Lodestar) call these methods on every slot; a schema change breaks beacon node integration
-- **Public plugin interface modified** (`IPlugin`, `INethermindPlugin`, or any interface in `Nethermind.Core`) without a versioning strategy — third-party plugin authors break silently at runtime
+- **Public plugin interface modified** (`INethermindPlugin`, or any interface in `Nethermind.Core`) without a versioning strategy — third-party plugin authors break silently at runtime
 - **Config key renamed, removed, or type-changed** — existing node operators' config files will silently stop working or apply wrong values
 - **Metric name or log format changed** — breaks dashboards, alerting rules, and log-parsing pipelines in production deployments
 
 ### API design
 
 - A new public interface or class that exposes an implementation detail (e.g., a `RocksDb`-specific type in a `Core` namespace) — internals that leak into the contract become impossible to change later
-- A new method added to an existing `IPlugin` interface without a default implementation — all existing plugin authors break at compile time
+- A new method added to an existing plugin interface such as `INethermindPlugin` without a default implementation — all existing plugin authors break at compile time
 - Two ways of doing the same thing added without deprecating the old one — creates lasting ambiguity for callers
 - A new JSON-RPC or Engine API parameter that is required but has no backwards-compatible default — breaks existing callers that don't send the new field
 - Chain-specific logic added to `Nethermind.Core`, `Nethermind.Evm`, or `Nethermind.Blockchain` instead of the appropriate chain plugin (`Nethermind.Taiko`, `Nethermind.Merge.Plugin`, etc.) — poisons the shared abstraction
@@ -306,4 +298,4 @@ None.
 
 **Rule violations (project rules check) are always reported** — the confidence threshold does not apply. If a rule pattern check matched, report it. You may add a note that the rule may need an exception for this case, but the finding must appear in the report. It is the author's decision to dismiss it, not yours.
 
-For domain findings (step 5), if you are not at least 80% confident that something is a real problem, do not comment. One high-confidence comment is worth more than five uncertain ones.
+For domain findings (step 3), if you are not at least 80% confident that something is a real problem, do not comment. One high-confidence comment is worth more than five uncertain ones.

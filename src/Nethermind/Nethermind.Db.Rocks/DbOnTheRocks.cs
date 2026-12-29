@@ -8,6 +8,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -20,6 +21,7 @@ using Nethermind.Core.Threading;
 using Nethermind.Db.Rocks.Config;
 using Nethermind.Logging;
 using Nethermind.RocksDbBindings;
+using Nethermind.RocksDbBindings.Native;
 using IWriteBatch = Nethermind.Core.IWriteBatch;
 
 namespace Nethermind.Db.Rocks;
@@ -149,11 +151,8 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
             _readAheadReadOptions.SetTailing(true);
         }
 
-        // A pooled seek iterator outlives the read that rented it, so it must see writes made after its creation.
-        // Tailing gives that, at the cost of re-seeking every immutable child whenever a seek goes backwards.
-        // They also don't support SeekForPrev and SeekToLast
+        // Not tailing: tailing iterators ignore range deletes, so a seek would land on keys RemoveRange has removed.
         _seekReadOptions = CreateReadOptions();
-        _seekReadOptions.SetTailing(true);
 
         _iteratorManager = CreateLazyReadAheadIteratorManager(columnFamily);
         _seekIteratorManager = CreateLazySeekIteratorManager(columnFamily);
@@ -167,6 +166,31 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
     private string LogName => _columnFamily is null ? Name : $"{_instance.Name}.{Name}";
 
     internal void HandleFatalDbError(RocksDbException rocksDbException) => _instance.HandleFatalDbError(rocksDbException);
+
+    /// <summary>Whether the iterator is on a key; false means that no key remains.</summary>
+    /// <remarks>A failed read also makes a RocksDB iterator invalid, so only its status tells it from the end of the data.
+    /// Such an error goes to <see cref="HandleFatalDbError"/>, unless a merge operator failed.</remarks>
+    /// <exception cref="RocksDbException">The iterator stopped on a read error.</exception>
+    internal bool IsValidOrThrow(Iterator iterator)
+    {
+        if (iterator.Valid()) return true;
+        ThrowIfIteratorError(iterator);
+        return false;
+    }
+
+    private void ThrowIfIteratorError(Iterator iterator)
+    {
+        try
+        {
+            iterator.ThrowIfError();
+        }
+        catch (RocksDbException e)
+        {
+            // RocksDB reports a failed merge operator as corruption too, but the files are intact and a repair cannot fix it.
+            if (!e.Message.Contains("Merge operator failed", StringComparison.Ordinal)) HandleFatalDbError(e);
+            throw;
+        }
+    }
 
     public void AcknowledgeRepair() => _instance.AcknowledgeRepair();
 
@@ -420,9 +444,7 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         return found;
     }
 
-    // Uses a pool of tailing seek iterators: each one reads a live sequence,
-    // so write-batch atomicity is not guaranteed - dirty or phantom reads are possible
-    internal static bool TryGetCeilingWithIterator(
+    private bool TryGetCeilingWithIterator(
         scoped ReadOnlySpan<byte> lowerBoundIncl, scoped ReadOnlySpan<byte> upperBoundExcl, IteratorManager iteratorManager,
         Span<byte> keyBuffer, out int keyLength, Span<byte> valueBuffer, out int valueLength)
     {
@@ -432,8 +454,10 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         using IteratorManager.RentWrapper wrapper = iteratorManager.Rent(ReadFlags.None);
         Iterator iterator = wrapper.Iterator;
 
+        // A pooled iterator outlives the read that rented it, so it must be moved on to the writes made since.
+        Refresh(iterator);
         iterator.Seek(lowerBoundIncl);
-        if (!iterator.Valid()) return false;
+        if (!IsValidOrThrow(iterator)) return false;
 
         // pooled iterator's read options are fixed at creation, so upper bound is a span compare instead of a native iterator bound
         ReadOnlySpan<byte> key = iterator.GetKeySpan();
@@ -447,11 +471,23 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         return true;
     }
 
+    /// <summary>Moves <paramref name="iterator"/> to the latest state of the database, leaving it unpositioned.</summary>
+    private static unsafe void Refresh(Iterator iterator)
+    {
+        sbyte* error = null;
+        RocksDbNative.rocksdb_iter_refresh((rocksdb_iterator_t*)iterator.Handle, &error);
+        if (error is null) return;
+
+        string message = Marshal.PtrToStringUTF8((nint)error) ?? string.Empty;
+        RocksDbNative.rocksdb_free(error);
+        throw new RocksDbException(message);
+    }
+
     /// <summary> Pool for calls with <see cref="ReadFlags.HintReadAhead"/> - tailing iterators with large read steps. </summary>
     internal DisposableLazy<IteratorManager>? CreateLazyReadAheadIteratorManager(IColumnFamilyHandle? cf) =>
         _readAheadReadOptions is null ? null : CreateLazyIteratorManager(cf, _readAheadReadOptions);
 
-    /// <summary> Pool for ceiling seeks - tailing iterators. </summary>
+    /// <summary> Pool for ceiling seeks. </summary>
     internal DisposableLazy<IteratorManager> CreateLazySeekIteratorManager(IColumnFamilyHandle? cf) =>
         CreateLazyIteratorManager(cf, _seekReadOptions);
 
@@ -1108,16 +1144,7 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
                 IteratorNextWithErrorHandling(iterator);
             }
 
-            try
-            {
-                iterator.ThrowIfError();
-            }
-            catch (RocksDbException e)
-            {
-                HandleFatalDbError(e);
-                throw;
-            }
-
+            ThrowIfIteratorError(iterator);
             return false;
         }
         finally
@@ -1398,6 +1425,14 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
     /// <summary>The whole store, as true open bounds at the native layer - a managed null can marshal as an empty
     /// key, and an [empty, empty) range compacts nothing at all.</summary>
     public void Compact() => CompactOpenRange(_columnFamily, forceBottommost: false);
+
+    /// <inheritdoc/>
+    public void CompactRange(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive)
+    {
+        ThrowIfDisposing();
+        // The native range includes its end; compacting that one key as well is harmless.
+        _db.CompactRange(firstKeyInclusive.ToArray(), lastKeyExclusive.ToArray(), false, _columnFamily);
+    }
 
     /// <summary>Forcing the bottommost level is what makes a dead-weight compaction return space - the default
     /// moves tombstones down and leaves them there - and is exactly wrong for routine compactions, which would
@@ -2113,7 +2148,7 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         using Iterator iterator = CreateIterator(readOptions, cf);
         if (first) iterator.SeekToFirst();
         else iterator.SeekToLast();
-        return iterator.Valid() ? iterator.GetKeySpan().ToArray() : null;
+        return IsValidOrThrow(iterator) ? iterator.GetKeySpan().ToArray() : null;
     }
 
     public ISortedView GetViewBetween(ReadOnlySpan<byte> firstKey, ReadOnlySpan<byte> lastKey, ReadFlags flags = ReadFlags.None) => GetViewBetween(firstKey, lastKey, _columnFamily, flags);
@@ -2164,7 +2199,7 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         Iterator iterator = CreateIterator(readOptions, cf);
         return (flags & ReadFlags.HintRepeatedReads) != 0
             ? new RebindableRocksdbSortedView(iterator, readOptions, this, firstKey.Length, lastKey.Length, totalOrder)
-            : new RocksdbSortedView(iterator, readOptions);
+            : new RocksdbSortedView(iterator, readOptions, this);
     }
 
     /// <inheritdoc/>

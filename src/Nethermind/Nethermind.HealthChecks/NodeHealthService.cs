@@ -82,7 +82,12 @@ namespace Nethermind.HealthChecks
                     AddClUnavailableMessage(messages, errors);
                 }
 
-                healthy = syncHealthy & clAlive & hasPeers;
+                // Only a limit the operator set applies here: the network's own hint is not enforced after the Merge.
+                bool processing = healthChecksConfig.MaxIntervalWithoutProcessedBlock is null
+                    || IsSyncingWithIdleProcessor(syncingResult)
+                    || IsProcessingBlocks(messages, errors);
+
+                healthy = syncHealthy & clAlive & hasPeers & processing;
             }
             else
             {
@@ -134,6 +139,13 @@ namespace Nethermind.HealthChecks
         }
 
         public bool CheckClAlive() => clHealthTracker?.CheckClAlive() ?? true;
+
+        // A syncing node goes without processed blocks for long stretches, so the limit does not apply while its
+        // processor is running with nothing queued. It does apply with a block queued or the processor stopped: a
+        // processor that stalls leaves the node behind, the node then reads as syncing, and exempting every syncing
+        // node would turn the stall the limit is there to report back into a healthy verdict.
+        private bool IsSyncingWithIdleProcessor(SyncingResult syncingResult) =>
+            syncingResult.IsSyncing && blockProcessingQueue.IsEmpty && blockProcessingQueue.IsProcessingBlocks(null);
 
         private ulong? GetBlockProcessorIntervalHint() => healthChecksConfig.MaxIntervalWithoutProcessedBlock ??
                    healthHintService.MaxSecondsIntervalForProcessingBlocksHint();
