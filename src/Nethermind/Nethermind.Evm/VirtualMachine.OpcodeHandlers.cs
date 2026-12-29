@@ -1926,10 +1926,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             EvmInstructions.InstructionMLoad<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
     }
 
-    /// <summary>MSTORE; with <typeparamref name="TFast"/>, untraced dispatch first tries a word that needs no clearing and no new backing.</summary>
+    /// <summary>With <typeparamref name="TFast"/>, untraced MSTORE first tries a word in the current backing.</summary>
     /// <remarks>
-    /// Such a word starts inside the initialized memory, so this covers memory growing a word at a time as well.
-    /// The host also clears the two preceding words for an initial store at 0x40 in reused inline memory.
+    /// This includes appending a word. The host also clears gaps of up to eight words below the store.
     /// Other gaps, short gas or stack, a word that outgrows the backing or an offset of 2^32 or more run the plain
     /// handler. The fast path charges <see cref="GasPolicy.EthereumGasPolicy"/>'s constant and memory expansion
     /// directly, so no other policy gets it.
@@ -1958,14 +1957,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if ((Unsafe.Add(ref offset, 1) | Unsafe.Add(ref offset, 2) | Unsafe.Add(ref offset, 3) | (offset >> 32)) != 0)
                 return false;
 
-            ulong expansionCost = state.Memory.GetWordOverwriteCost(offset);
-            if (gasLeft - GasPolicy.VeryLowGasCost.GasCost >= expansionCost)
-                gasLeft -= GasPolicy.VeryLowGasCost.GasCost + expansionCost;
-            else if (!DispatchFlags.UntracedFastPaths || !state.Memory.TryChargeInitialStore(offset, ref gasLeft))
-                return false;
+            ref byte destination = ref state.Memory.TryReserveStoreWord(offset, ref gasLeft);
+            if (Unsafe.IsNullRef(ref destination)) return false;
 
             ref byte top = ref Unsafe.As<ulong, byte>(ref offset);
-            ref byte destination = ref state.Memory.CommitWordOverwrite(offset);
             // The value sits below the offset in limb layout; memory holds it big-endian, or swizzled.
             if (EvmPooledMemory.IsSwizzled)
                 SwizzledMemory.StoreWord(ref destination, ref Unsafe.As<byte, ulong>(ref top));
