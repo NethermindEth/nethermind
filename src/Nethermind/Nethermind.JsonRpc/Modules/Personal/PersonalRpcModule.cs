@@ -26,8 +26,10 @@ namespace Nethermind.JsonRpc.Modules.Personal
         public ResultWrapper<Address> personal_importRawKey(byte[] keyData, string passphrase)
         {
             PrivateKey privateKey = new(keyData);
-            keyStore.StoreKey(privateKey, passphrase.Secure());
-            return ResultWrapper<Address>.Success(privateKey.Address);
+            Result result = keyStore.StoreKey(privateKey, passphrase.Secure());
+            return result
+                ? ResultWrapper<Address>.Success(privateKey.Address)
+                : ResultWrapper<Address>.Fail(result.Error!);
         }
 
         public ResultWrapper<Address[]> personal_listAccounts()
