@@ -216,6 +216,19 @@ public ref partial struct EvmStack
             word = Avx2.Shuffle(Vector256.Create(last, first), indices);
             return;
         }
+        if (Avx2.IsSupported)
+        {
+            // The low eight shuffle indices select the last load, the rest select the unshared prefix.
+            static ulong RepeatByte(int index) => Vector128.Create((byte)index).AsUInt64().ToScalar();
+
+            ulong first = Unsafe.ReadUnaligned<ulong>(ref value);
+            ulong last = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref value, length - sizeof(ulong)));
+            HalfWord indices = Vector128.Create(RepeatByte(HalfWord.Count - 1), RepeatByte(length - 1)).AsByte() - HalfWord.Indices;
+            // Every byte in the unspecified upper lane is masked out.
+            EvmWord bytes = Vector128.Create(first, last).AsByte().ToVector256Unsafe();
+            word = Avx2.Shuffle(bytes, Vector256.Create(indices, HalfWord.AllBitsSet));
+            return;
+        }
         if (IntPtr.Size == sizeof(uint))
         {
             WriteWordFromBigEndianBytesIn32BitLimbs(ref word, ref value, length);
