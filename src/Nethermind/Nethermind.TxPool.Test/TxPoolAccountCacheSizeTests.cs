@@ -39,7 +39,7 @@ public class TxPoolAccountCacheSizeTests
         CountingReadOnlyStateProvider state = new(accounts);
         Block head = Build.A.Block.WithNumber(10_000_000).WithBaseFeePerGas(1.GWei).TestObject;
         TestBlockTree blockTree = new() { Head = head, BestSuggestedHeader = head.Header };
-        TxPoolConfig config = new() { Size = senderCount };
+        TxPoolConfig config = new() { Size = senderCount, BlobsSupport = BlobsSupportMode.Disabled };
         ChainHeadInfoProvider headInfo = new(new ChainHeadSpecProvider(specProvider, blockTree), blockTree, state, new()) { HasSynced = true };
         await using TxPool txPool = new(
             ecdsa,
