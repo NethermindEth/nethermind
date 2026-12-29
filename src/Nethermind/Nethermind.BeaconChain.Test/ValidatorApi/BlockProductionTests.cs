@@ -113,6 +113,23 @@ public class BlockProductionTests
         Assert.That(node.NewPayloads, Is.EqualTo(new[] { (PayloadHash, blobCount, node.ExecutionRequests) }));
     }
 
+    [Test]
+    public async Task A_pooled_aggregate_whose_signature_fails_on_the_proposal_state_is_left_out_and_the_block_imports()
+    {
+        using ProposingNode node = new(blobCount: 0);
+        await node.Start(ProposalSlot, millisecondsIntoSlot: 100);
+        await node.Api.PrepareBeaconProposers([new ProposerPreparation(Proposer, FeeRecipient)], CancellationToken.None);
+        node.PoolVoteSignedOutsideItsCommittee();
+
+        ProducedBlock produced = await node.Produce(node.RandaoReveal(Proposer));
+        await node.Api.PublishBlock(new SignedBlockContents(node.Sign(produced.Block, Proposer), produced.Blobs, produced.KzgProofs), CancellationToken.None);
+        await node.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(produced.Block.Body!.Attestations, Is.Empty, "the aggregate's signature does not match the proposal state's committee");
+        Assert.That(node.Importer.IsKnown(SszRoots.HashTreeRoot(produced.Block)), Is.True, "the block passed the importer's state transition with every signature checked");
+    }
+
     public enum ProductionFlaw { RandaoOfAnotherValidator, NoFeeRecipient, PayloadOffParent, NoPayload, SlotOfHead }
 
     [TestCase(ProductionFlaw.RandaoOfAnotherValidator, BeaconNodeApiError.InvalidRequest, "randao reveal is not the signature")]
@@ -395,17 +412,35 @@ public class BlockProductionTests
                 Signature = GloasTestFixtures.AggregateSignature(syncSigningRoot, [0, 1, 2, 3]),
             });
             return vote;
-
-            AttestationData Vote(Hash256 sourceRoot) => new()
-            {
-                Slot = 0,
-                BeaconBlockRoot = AnchorRoot,
-                Source = new Checkpoint { Epoch = 0, Root = sourceRoot },
-                Target = new Checkpoint { Epoch = 0, Root = AnchorRoot },
-            };
-
-            Hash256 AttesterSigningRoot(AttestationData data) => Domains.ComputeSigningRoot(SszRoots.HashTreeRoot(data), State.GetDomain(DomainType.BeaconAttester, 0));
         }
+
+        /// <summary>
+        /// Pools committee 0's vote at slot 0 for the anchor with every member's bit set but signed by as many validators outside the
+        /// committee, as an aggregate verified on the shuffling of another branch would be.
+        /// </summary>
+        public void PoolVoteSignedOutsideItsCommittee()
+        {
+            int[] committee = CommitteeCache.Build(State, 0).GetBeaconCommittee(0, 0).ToArray();
+            int[] outsiders = [.. Enumerable.Range(0, ValidatorCount).Except(committee).Take(committee.Length)];
+            AttestationData vote = Vote(Hash256.Zero);
+            _container.Resolve<BlockAttestationPool>().Add(new Attestation
+            {
+                AggregationBits = new BitArray(committee.Length, true),
+                Data = vote,
+                Signature = GloasTestFixtures.AggregateSignature(AttesterSigningRoot(vote), outsiders),
+                CommitteeBits = new BitArray(Presets.MaxCommitteesPerSlot) { [0] = true },
+            });
+        }
+
+        private AttestationData Vote(Hash256 sourceRoot) => new()
+        {
+            Slot = 0,
+            BeaconBlockRoot = AnchorRoot,
+            Source = new Checkpoint { Epoch = 0, Root = sourceRoot },
+            Target = new Checkpoint { Epoch = 0, Root = AnchorRoot },
+        };
+
+        private Hash256 AttesterSigningRoot(AttestationData data) => Domains.ComputeSigningRoot(SszRoots.HashTreeRoot(data), State.GetDomain(DomainType.BeaconAttester, 0));
 
         public BlsSignature RandaoReveal(int validatorIndex) =>
             GloasTestFixtures.Sign(GloasTestFixtures.ValidatorKey(validatorIndex), Domains.ComputeSigningRoot(ImportableBlobBlock.EpochRoot(0), State.GetDomain(DomainType.Randao, 0)));

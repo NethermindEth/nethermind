@@ -208,10 +208,12 @@ public sealed class BeaconBlockProducer(
         {
             if (packed.Count == Presets.MaxAttestationsElectra) break;
             ulong balanceBefore = working.Balances![proposerIndex];
+            attestation.Signature = BlsSignature.Aggregate(signatures);
             try
             {
-                // Its checks all come before its writes, so a refused attestation leaves the state as it was.
-                BlockProcessing.ProcessAttestation(working, attestation, cache, pubkeys, verifySignature: false);
+                // Its checks all come before its writes, so a refused attestation leaves the state as it was. The signature is
+                // checked again because the pool verified it on the head's shuffling, which a reorg may have changed.
+                BlockProcessing.ProcessAttestation(working, attestation, cache, pubkeys, verifySignature: true);
             }
             catch (BeaconStateException)
             {
@@ -221,7 +223,6 @@ public sealed class BeaconBlockProducer(
             // The proposer is rewarded for each participation flag the attestation sets, so no reward means it adds nothing.
             ulong reward = working.Balances[proposerIndex] - balanceBefore;
             if (reward == 0) continue;
-            attestation.Signature = BlsSignature.Aggregate(signatures);
             packed.Add(attestation);
             rewards += reward;
         }
