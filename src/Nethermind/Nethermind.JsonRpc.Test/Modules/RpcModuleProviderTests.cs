@@ -177,7 +177,7 @@ public class RpcModuleProviderTests
     public void TraceChain_bounded_pool_requires_positive_capacity([Values(0, 1)] int capacity)
     {
         BoundedModulePool<IDebugRpcModule> pool = new(Substitute.For<IRpcModuleFactory<IDebugRpcModule>>(), capacity, 0);
-        RpcModuleProvider provider = CreateProvider(new JsonRpcConfig { EnabledModules = [ModuleType.Debug] });
+        IRpcModuleProvider provider = CreateProvider(new JsonRpcConfig { EnabledModules = [ModuleType.Debug] });
         provider.Register(pool);
         JsonRpcContext context = new(RpcEndpoint.Ws);
         ModuleResolution expected = capacity > 0 ? ModuleResolution.Enabled : ModuleResolution.Unknown;
@@ -224,7 +224,7 @@ public class RpcModuleProviderTests
     [Test]
     public void TraceChain_replacement_without_exclusive_capacity_removes_subscription_methods([Values] bool singleton)
     {
-        RpcModuleProvider provider = CreateProvider(new JsonRpcConfig { EnabledModules = [ModuleType.Debug] });
+        IRpcModuleProvider provider = CreateProvider(new JsonRpcConfig { EnabledModules = [ModuleType.Debug] });
         IRpcModuleFactory<IDebugRpcModule> factory = Substitute.For<IRpcModuleFactory<IDebugRpcModule>>();
         provider.Register(new BoundedModulePool<IDebugRpcModule>(factory, 1, 0));
         JsonRpcContext context = new(RpcEndpoint.Ws);

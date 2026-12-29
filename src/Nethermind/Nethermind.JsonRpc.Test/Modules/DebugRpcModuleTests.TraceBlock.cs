@@ -4162,7 +4162,7 @@ public partial class DebugRpcModuleTests
     [TestCase("{fault:function(){},result:function(ctx){if(ctx.txIndex==1)throw new Error('chain failure');return {index:ctx.txIndex};}}", true, null, null, 1)]
     [TestCase("{fault:function(){},result:function(ctx){if(ctx.txIndex==1)throw new Error('chain failure');return {index:ctx.txIndex};}}", true, null, null, 2)]
     [TestCase(null, false, null, null, 0, 2, false)]
-    [TestCase(null, true, null, "Trace data exceeds the limit of 1 bytes.", 0, 4, true)]
+    [TestCase(null, true, null, "Trace data exceeds the limit of 256 bytes.", 0, 4, true)]
     public async Task TraceChain_real_block_matches_block_trace(string? tracer, bool tracerError, string? timeout = null, string? firstError = null, int muxDepth = 0, int limit = 0, bool capBufferedTrace = false)
     {
         DeadlineExecution clock = new() { DeliverOnlyAtTarget = true };
@@ -4171,12 +4171,12 @@ public partial class DebugRpcModuleTests
             {
                 EnableTracingStreamMode = false,
                 EnableInlineJsTracers = true,
-                MaxBufferedTraceLogSize = capBufferedTrace ? 1 : 256 * 1024 * 1024
+                MaxBufferedTraceLogSize = capBufferedTrace ? 256 : 256 * 1024 * 1024
             })
             .Build(builder => builder.AddDecorator<ITransactionProcessorAdapter>((_, inner) => new DeadlineAdapter(inner, clock)));
         ulong first = chain.BlockTree.Head!.Number;
         ulong nonce = chain.WorldStateManager.GlobalStateReader.GetNonce(chain.BlockTree.Head.Header, TestItem.AddressB);
-        Transaction[] transactions = Enumerable.Range(0, 3).Select(index => Build.A.Transaction
+        Transaction[] transactions = capBufferedTrace ? CreateDeadlineTransactions(nonce) : Enumerable.Range(0, 3).Select(index => Build.A.Transaction
             .WithCode(Prepare.EvmCode.PushData(index).PushData(0).Op(Instruction.MSTORE).Return(32, 0).Done)
             .WithNonce(nonce + (ulong)index).WithGasLimit(1_000_000).SignedAndResolved(TestItem.PrivateKeyB).TestObject).ToArray();
         Block block = await chain.AddBlock(transactions);
@@ -4221,7 +4221,12 @@ public partial class DebugRpcModuleTests
                 using (Assert.EnterMultipleScope())
                 {
                     Assert.That((JArray)actual, Has.Count.EqualTo(3));
-                    if (firstError is not null)
+                    if (capBufferedTrace)
+                    {
+                        Assert.That((bool?)actual[0]?["result"]?["failed"], Is.False, notification);
+                        Assert.That((string?)actual[1]?["error"], Is.EqualTo(firstError), notification);
+                    }
+                    else if (firstError is not null)
                     {
                         Assert.That((string?)actual[0]?["error"], Is.EqualTo(firstError), notification);
                         Assert.That(actual[1]!.Type, Is.EqualTo(JTokenType.Null), notification);

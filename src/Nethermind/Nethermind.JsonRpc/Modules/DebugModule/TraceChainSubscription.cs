@@ -143,7 +143,7 @@ internal sealed class TraceChainSubscription : Subscription, IPostAcknowledgemen
             token.ThrowIfCancellationRequested();
             await _produce!(this, token);
         }
-        catch (OperationCanceledException) when (_cancellation.IsCancellationRequested)
+        catch (OperationCanceledException) when (_cancellation.IsCancellationRequested || JsonRpcDuplexClient.IsClosed)
         {
             if (_logger.IsDebug) _logger.Debug($"{Type} subscription {Id} cancelled.");
         }

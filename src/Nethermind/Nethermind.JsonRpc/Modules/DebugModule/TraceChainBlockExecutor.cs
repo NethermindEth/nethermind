@@ -125,6 +125,7 @@ internal sealed class TraceChainBlockTracer(Block block, IBlockTracer<GethLikeTx
         inner.EndTxTrace();
         _transactionCancellation?.Token.ThrowIfCancellationRequested();
         _transactionCancellation?.Dispose();
+        if (TransactionTimedOut) throw new GethTraceDeadlineException();
         _transactionCancellation = null;
         if (cancellation is not null) cancellation.Current = null;
         TransactionIndex = -1;
