@@ -23,8 +23,8 @@ using Nethermind.State.Repositories;
 namespace Nethermind.Blockchain.Historical;
 
 /// <summary>
-/// One value per block, keyed by block number and hash: in a database above the sync pivot, and in a historical store at or
-/// below it, where the values of canonical blocks are moved as the pivot advances.
+/// One value per block, keyed by block number and hash: in a historical store if it takes the value, else in a database. What
+/// the database has of canonical blocks from before the historical store was enabled moves there.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -37,6 +37,9 @@ namespace Nethermind.Blockchain.Historical;
 /// keeps no cursor: what it moved is gone from the database, so the next one starts at the first value that remains. The
 /// values of other blocks at a moved height are deleted. A height without a canonical block, or whose canonical value is
 /// not found, stays as it is.
+/// </para>
+/// <para>
+/// A block is final once the sync pivot reaches it. The historical store then forgets the other blocks at its number.
 /// </para>
 /// </remarks>
 /// <param name="bareHashFallback">Whether to also read and delete values that old versions stored under the bare block hash.</param>
@@ -257,31 +260,24 @@ public sealed class TieredBlockDataStore(
     }
 
     /// <inheritdoc/>
-    /// <remarks>Always writes: to the historical store if the block belongs there, else to the database.</remarks>
+    /// <remarks>Always writes: to the historical store if it takes the value, else to the database.</remarks>
     public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags)
     {
-        if (!TryWriteHistorical(blockNumber, blockHash, value, writeFlags)) WriteToDatabase(blockNumber, blockHash, value, writeFlags);
+        if (!historical.TryWrite(blockNumber, blockHash, value, writeFlags)) WriteToDatabase(blockNumber, blockHash, value, writeFlags);
         return true;
     }
 
-    private bool IsHistorical(ulong blockNumber) => blockNumber <= syncPivotStore.SyncPivot.BlockNumber;
-
-    private bool TryWriteHistorical(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags)
-    {
-        if (!IsHistorical(blockNumber)) return false;
-
-        return historical.TryWrite(blockNumber, blockHash, value, writeFlags);
-    }
-
     /// <summary>Stores the value, sending a write to the database through <paramref name="databaseBatch"/>.</summary>
+    /// <returns>Whether it added the value to the historical store, which does not wait for the batch.</returns>
     [SkipLocalsInit]
-    public void Write(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags, IWriteOnlyKeyValueStore databaseBatch)
+    public bool Write(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags, IWriteOnlyKeyValueStore databaseBatch)
     {
-        if (TryWriteHistorical(blockNumber, blockHash, value, writeFlags)) return;
+        if (historical.TryWrite(blockNumber, blockHash, value, out bool added)) return added;
 
         Span<byte> key = stackalloc byte[KeyLength];
         KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber, blockHash, key);
         databaseBatch.PutSpan(key, value, writeFlags);
+        return false;
     }
 
     [SkipLocalsInit]
@@ -291,8 +287,6 @@ public sealed class TieredBlockDataStore(
         KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber, blockHash, key);
         db.PutSpan(key, value, writeFlags);
     }
-
-    public bool ContainsInHistorical(ulong blockNumber, in ValueHash256 blockHash) => historical.Contains(blockNumber, blockHash);
 
     /// <summary>Deletes the value from the historical store only, leaving the database as it is.</summary>
     public void DeleteFromHistorical(ulong blockNumber, in ValueHash256 blockHash) => historical.Delete(blockNumber, blockHash);
@@ -355,22 +349,8 @@ public sealed class TieredBlockDataStore(
     }
 
     /// <summary>Syncs the write-ahead log of the database, without flushing the memtables, and then flushes the historical store.</summary>
+    /// <remarks>A failed sync throws before the historical store is flushed, as its values may depend on writes in that log.</remarks>
     public void FlushWal()
-    {
-        _flushLock.EnterWriteLock();
-        try
-        {
-            db.Flush(onlyWal: true);
-            historical.Flush();
-        }
-        finally
-        {
-            _flushLock.ExitWriteLock();
-        }
-    }
-
-    /// <summary>As <see cref="FlushWal"/>, but a failed sync of the write-ahead log throws before the historical store is flushed.</summary>
-    private void SyncWalAndFlushHistorical()
     {
         _flushLock.EnterWriteLock();
         try
@@ -388,7 +368,7 @@ public sealed class TieredBlockDataStore(
     public TieredBlockDataStore WithReadOnlyHistoryOver(IDb database) =>
         new(database, bareHashFallback, new ReadOnlyHistoricalBlobStore(historical), converter, syncPivotStore, chainLevels, historyCutoff, logManager);
 
-    /// <summary>Starts moving to the historical store, and again on each sync pivot change.</summary>
+    /// <summary>Starts moving to the historical store and dropping its forks, and again on each sync pivot change.</summary>
     public void StartMoving()
     {
         syncPivotStore.SyncPivotChanged += OnSyncPivotChanged;
@@ -408,6 +388,7 @@ public sealed class TieredBlockDataStore(
                 try
                 {
                     MoveToPivot(cancellationToken);
+                    DropForks();
                 }
                 catch (Exception e) when (e is not OperationCanceledException)
                 {
@@ -418,6 +399,14 @@ public sealed class TieredBlockDataStore(
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
         }
+    }
+
+    /// <summary>Forgets the non-canonical blocks at or below the sync pivot in the historical store, and flushes it.</summary>
+    public void DropForks()
+    {
+        historical.DropForks(syncPivotStore.SyncPivot.BlockNumber, height =>
+            chainLevels.TryGetMainChainBlockWithoutCaching(height, out ValueHash256 blockHash, out _) ? blockHash : null);
+        FlushWal();
     }
 
     /// <summary>Moves the values of canonical blocks at or below the sync pivot, from the history cutoff up, to the historical store.</summary>
@@ -443,7 +432,7 @@ public sealed class TieredBlockDataStore(
             next = MoveChunk(next, end, heights, cancellationToken);
             if (heights.Count == 0) continue;
 
-            SyncWalAndFlushHistorical();
+            FlushWal();
             int rangeStart = 0;
             for (int i = 1; i <= heights.Count; i++)
             {

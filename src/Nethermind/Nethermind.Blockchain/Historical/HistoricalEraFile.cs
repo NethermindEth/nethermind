@@ -30,11 +30,15 @@ namespace Nethermind.Blockchain.Historical;
 /// needs <see cref="Lock"/>, except as noted.
 /// </para>
 /// <para>
+/// A slot holds the last block written for its number. The blob of a block that another one replaced there stays in the file,
+/// and <paramref name="reorgLog"/> has its offset until <see cref="KeepOnly"/> settles the number.
+/// </para>
+/// <para>
 /// The handle is leased for each use, so <paramref name="openFiles"/> can close it while the file is idle; the next use
 /// opens it again.
 /// </para>
 /// </remarks>
-internal sealed class HistoricalEraFile(string path, OpenFileLimit openFiles) : IDisposable
+internal sealed class HistoricalEraFile(string path, ulong firstBlock, OpenFileLimit openFiles, ReorgLog reorgLog) : IDisposable
 {
     public const int SlotCount = 8192;
 
@@ -55,6 +59,7 @@ internal sealed class HistoricalEraFile(string path, OpenFileLimit openFiles) : 
     private int _count = -1;
     private bool _needsSync;
     private bool _needsDirectorySync;
+    private Exception? _syncFailure;
 
     public Lock Lock { get; } = new();
 
@@ -65,11 +70,13 @@ internal sealed class HistoricalEraFile(string path, OpenFileLimit openFiles) : 
         get
         {
             LoadWriteState();
-            return _count == 0;
+            return _count == 0 && reorgLog.GetLastOffset(firstBlock, EndBlock) == 0;
         }
     }
 
-    /// <summary>The payload of the slot when it holds the block. Needs no lock.</summary>
+    private ulong EndBlock => firstBlock + SlotCount;
+
+    /// <summary>The payload of the block at the number of the slot. Needs no lock.</summary>
     public MemoryManager<byte>? Read(int slot, in ValueHash256 blockHash)
     {
         SafeFileHandle? handle = Lease(create: false);
@@ -77,7 +84,7 @@ internal sealed class HistoricalEraFile(string path, OpenFileLimit openFiles) : 
 
         try
         {
-            if (!TryReadBlobHeader(handle, slot, out long offset, out BlobHeader header) || header.BlockHash != blockHash || header.PayloadLength == 0) return null;
+            if (!TryFindBlob(handle, slot, blockHash, out long offset, out BlobHeader header) || header.PayloadLength == 0) return null;
 
             long payloadStart = offset + BlobHeaderLength;
             if (payloadStart + header.StoredLength > RandomAccess.GetLength(handle)) throw CorruptBlob(slot);
@@ -106,18 +113,43 @@ internal sealed class HistoricalEraFile(string path, OpenFileLimit openFiles) : 
         }
     }
 
-    /// <summary>The hash of the block that the slot holds. Needs no lock.</summary>
-    public bool TryGetBlockHash(int slot, out ValueHash256 blockHash)
+    /// <summary>Whether the file has a blob of the block at the number of the slot, even an empty one. Needs no lock.</summary>
+    public bool Contains(int slot, in ValueHash256 blockHash) => TryGetPayloadLength(slot, blockHash, out _);
+
+    /// <summary>As <see cref="Contains"/>, but not for an empty blob, which reads as missing.</summary>
+    public bool ContainsPayload(int slot, in ValueHash256 blockHash) => TryGetPayloadLength(slot, blockHash, out uint payloadLength) && payloadLength > 0;
+
+    private bool TryGetPayloadLength(int slot, in ValueHash256 blockHash, out uint payloadLength)
     {
-        blockHash = default;
+        payloadLength = 0;
         SafeFileHandle? handle = Lease(create: false);
         if (handle is null) return false;
 
         try
         {
-            bool found = TryReadBlobHeader(handle, slot, out _, out BlobHeader header);
-            blockHash = header.BlockHash;
+            bool found = TryFindBlob(handle, slot, blockHash, out _, out BlobHeader header);
+            payloadLength = header.PayloadLength;
             return found;
+        }
+        finally
+        {
+            Release();
+        }
+    }
+
+    /// <summary>Whether the blob of the block is at the offset, which may be any number. Needs no lock.</summary>
+    public bool IsBlobAt(long offset, in ValueHash256 blockHash)
+    {
+        SafeFileHandle? handle = Lease(create: false);
+        if (handle is null) return false;
+
+        try
+        {
+            long length = RandomAccess.GetLength(handle);
+            if (offset < BlobsStart || offset > length - BlobHeaderLength) return false;
+
+            BlobHeader header = ReadBlobHeader(handle, offset);
+            return header.BlockHash == blockHash && offset + BlobHeaderLength + header.StoredLength <= length;
         }
         finally
         {
@@ -135,10 +167,13 @@ internal sealed class HistoricalEraFile(string path, OpenFileLimit openFiles) : 
         return compressed.WrittenSpan;
     }
 
-    /// <summary>Writes a blob after the last committed one and makes it the one the slot holds.</summary>
+    /// <summary>Writes a blob after the last committed one and makes it the one the slot holds, unless the file has it.</summary>
+    /// <returns>Whether it wrote the blob.</returns>
     /// <param name="stored">The payload as <see cref="Encode"/> made it for <paramref name="codec"/>.</param>
-    public void AppendBlob(int slot, HistoricalBlobCodec codec, ReadOnlySpan<byte> stored, uint payloadLength, in ValueHash256 blockHash)
+    public bool AppendBlob(int slot, HistoricalBlobCodec codec, ReadOnlySpan<byte> stored, uint payloadLength, in ValueHash256 blockHash)
     {
+        if (ContainsPayload(slot, blockHash)) return false;
+
         LoadWriteState();
         long offset = _blobsEnd;
         Span<byte> header = stackalloc byte[BlobHeaderLength];
@@ -152,7 +187,17 @@ internal sealed class HistoricalEraFile(string path, OpenFileLimit openFiles) : 
         {
             RandomAccess.Write(handle, header, offset);
             RandomAccess.Write(handle, stored, offset + BlobHeaderLength);
-            if (!_unflushedOffsets.ContainsKey(slot) && ReadOffset(handle, slot) == 0) _count++;
+            long replacedOffset = GetOffset(handle, slot);
+            if (replacedOffset == 0)
+            {
+                _count++;
+            }
+            else
+            {
+                // Before the slot changes, so that a lookup always finds the block in one of them.
+                ValueHash256 replacedHash = ReadBlobHeader(handle, replacedOffset).BlockHash;
+                if (replacedHash != blockHash) reorgLog.Add(firstBlock + (ulong)slot, replacedHash, replacedOffset);
+            }
         }
         finally
         {
@@ -161,10 +206,64 @@ internal sealed class HistoricalEraFile(string path, OpenFileLimit openFiles) : 
 
         _blobsEnd = offset + BlobHeaderLength + stored.Length;
         _unflushedOffsets[slot] = offset;
+        // An empty blob of the same block.
+        reorgLog.Remove(firstBlock + (ulong)slot, blockHash);
+        _needsSync = true;
+        return true;
+    }
+
+    /// <summary>Makes the slot hold the block, and forgets the other blocks at its number.</summary>
+    /// <remarks>Does nothing when the file does not have the block, as the others may still be all there is.</remarks>
+    public void KeepOnly(int slot, in ValueHash256 blockHash)
+    {
+        LoadWriteState();
+        ulong blockNumber = firstBlock + (ulong)slot;
+        SafeFileHandle handle = Lease(create: true)!;
+        try
+        {
+            if (!TryFindBlob(handle, slot, blockHash, out long offset, out _)) return;
+
+            long slotOffset = GetOffset(handle, slot);
+            if (slotOffset == 0) _count++;
+            if (slotOffset != offset) _unflushedOffsets[slot] = offset;
+        }
+        finally
+        {
+            Release();
+        }
+
+        reorgLog.RemoveRange(blockNumber, blockNumber + 1);
         _needsSync = true;
     }
 
+    public void Delete(int slot, in ValueHash256 blockHash)
+    {
+        if (reorgLog.Remove(firstBlock + (ulong)slot, blockHash)) _needsSync = true;
+        // Both, as a crash can leave a block in the slot after it was logged as replaced.
+        if (Contains(slot, blockHash)) ClearSlots(slot, slot + 1);
+    }
+
+    /// <summary>Durably forgets every block at the numbers of the slots.</summary>
+    /// <remarks>Synced here, because pruning saves how far it got as soon as this returns.</remarks>
     public void Clear(int firstSlot, int endSlot)
+    {
+        (ulong from, ulong to) = (firstBlock + (ulong)firstSlot, firstBlock + (ulong)endSlot);
+        ClearSlots(firstSlot, endSlot);
+        reorgLog.RemoveRange(from, to);
+        SafeFileHandle handle = Lease(create: true)!;
+        try
+        {
+            Sync(handle);
+        }
+        finally
+        {
+            Release();
+        }
+
+        reorgLog.DropRemoved(from, to);
+    }
+
+    private void ClearSlots(int firstSlot, int endSlot)
     {
         LoadWriteState();
         SafeFileHandle handle = Lease(create: true)!;
@@ -213,15 +312,35 @@ internal sealed class HistoricalEraFile(string path, OpenFileLimit openFiles) : 
         }
     }
 
+    /// <remarks>
+    /// The system can drop the writes of a failed sync and report nothing on the next one. So after a failure nothing is
+    /// published anymore: a restart forgets the blobs that were not, and they are written again.
+    /// </remarks>
+    private void Sync(SafeFileHandle handle)
+    {
+        if (_syncFailure is not null) throw new IOException($"{path} takes no more writes until a restart, as syncing it failed.", _syncFailure);
+
+        try
+        {
+            RandomAccess.FlushToDisk(handle);
+        }
+        catch (Exception e)
+        {
+            _syncFailure = e;
+            throw;
+        }
+    }
+
     private void FlushTo(SafeFileHandle handle)
     {
-        RandomAccess.FlushToDisk(handle);
+        Sync(handle);
         if (_needsDirectorySync)
         {
             DurableDirectory.Fsync(Path.GetDirectoryName(path)!);
             _needsDirectorySync = false;
         }
 
+        reorgLog.LogAdded(firstBlock, EndBlock);
         if (!_unflushedOffsets.IsEmpty)
         {
             Span<byte> buffer = stackalloc byte[OffsetLength];
@@ -231,10 +350,11 @@ internal sealed class HistoricalEraFile(string path, OpenFileLimit openFiles) : 
                 RandomAccess.Write(handle, buffer, OffsetPosition(entry.Key));
             }
 
-            RandomAccess.FlushToDisk(handle);
+            Sync(handle);
             _unflushedOffsets.Clear();
         }
 
+        reorgLog.DropRemoved(firstBlock, EndBlock);
         _needsSync = false;
     }
 
@@ -244,9 +364,11 @@ internal sealed class HistoricalEraFile(string path, OpenFileLimit openFiles) : 
     /// </remarks>
     public void DeleteFile()
     {
+        reorgLog.DropRemoved(firstBlock, EndBlock);
         File.Delete(path);
         IsDeleted = true;
         Dispose();
+        DurableDirectory.Fsync(Path.GetDirectoryName(path)!);
     }
 
     /// <remarks>Needs no lock.</remarks>
@@ -312,20 +434,45 @@ internal sealed class HistoricalEraFile(string path, OpenFileLimit openFiles) : 
             lastOffset = long.Max(lastOffset, offset);
         }
 
+        lastOffset = long.Max(lastOffset, reorgLog.GetLastOffset(firstBlock, EndBlock));
+
         _blobsEnd = lastOffset == 0 ? BlobsStart : lastOffset + BlobHeaderLength + ReadBlobHeader(handle, lastOffset).StoredLength;
         _count = count;
     }
 
-    private bool TryReadBlobHeader(SafeFileHandle handle, int slot, out long offset, out BlobHeader header)
+    private bool TryFindBlob(SafeFileHandle handle, int slot, in ValueHash256 blockHash, out long offset, out BlobHeader header)
     {
-        header = default;
-        // In memory first: a flush removes the offset from there only after writing it to the file.
-        if (!_unflushedOffsets.TryGetValue(slot, out offset)) offset = ReadOffset(handle, slot);
-        if (offset == 0) return false;
+        offset = GetOffset(handle, slot);
+        while (true)
+        {
+            if (offset != 0)
+            {
+                header = ReadBlobHeader(handle, offset);
+                if (header.BlockHash == blockHash) return true;
+            }
 
-        header = ReadBlobHeader(handle, offset);
-        return true;
+            if (reorgLog.TryGet(firstBlock + (ulong)slot, blockHash, out long replacedOffset))
+            {
+                offset = replacedOffset;
+                header = ReadBlobHeader(handle, offset);
+                return true;
+            }
+
+            // The block may have gone from the log to the slot in between.
+            long latestOffset = GetOffset(handle, slot);
+            if (latestOffset == offset)
+            {
+                header = default;
+                return false;
+            }
+
+            offset = latestOffset;
+        }
     }
+
+    // In memory first: a flush removes the offset from there only after writing it to the file.
+    private long GetOffset(SafeFileHandle handle, int slot) =>
+        _unflushedOffsets.TryGetValue(slot, out long offset) ? offset : ReadOffset(handle, slot);
 
     /// <summary>The handle, opened if needed, which stays open until <see cref="Release"/>.</summary>
     /// <returns><see langword="null"/> when there is nothing to read: the file is disposed or, unless <paramref name="create"/>, absent.</returns>

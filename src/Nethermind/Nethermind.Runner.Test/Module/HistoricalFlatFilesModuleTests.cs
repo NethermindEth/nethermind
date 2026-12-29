@@ -4,15 +4,20 @@
 using System.IO;
 using Autofac;
 using Nethermind.Api;
+using Nethermind.Blockchain.BlockAccessLists;
+using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Historical;
+using Nethermind.Blockchain.Receipts;
 using Nethermind.Config;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Test.IO;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Db;
 using Nethermind.History;
 using Nethermind.Init.Steps;
+using Nethermind.Specs.Forks;
 using NUnit.Framework;
 
 namespace Nethermind.Runner.Test.Module;
@@ -60,6 +65,30 @@ public class HistoricalFlatFilesModuleTests
             foreach (string name in new[] { DbNames.Blocks, DbNames.Receipts, DbNames.BlockAccessLists })
             {
                 Assert.That(container.ResolveKeyed<IHistoricalBlobStore>(name), Is.TypeOf<ReadOnlyHistoricalBlobStore>());
+            }
+        }
+    }
+
+    [Test]
+    public void Writes_what_is_still_deferred_to_the_files_on_shutdown()
+    {
+        using TempPath databasePath = TempPath.GetTempDirectory();
+        Block block = Core.Test.Builders.Build.A.Block.WithNumber(3).WithTransactions(1, London.Instance).WithEncodedBlockAccessList([0xc0]).TestObject;
+        Hash256 blockHash = block.Hash!;
+        using (IContainer container = Build(flatFiles: true, databasePath, DiagnosticMode.None))
+        {
+            // First, so that the writer is created before the other stores.
+            container.Resolve<IBlockStore>().InsertDeferred(block);
+            container.Resolve<IReceiptStorage>().InsertDeferred(block, [Core.Test.Builders.Build.A.Receipt.TestObject], London.Instance);
+            container.Resolve<IBlockAccessListStore>().InsertFromBlockDeferred(block);
+        }
+
+        using IContainer reopened = Build(flatFiles: true, databasePath, DiagnosticMode.None);
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (string name in new[] { DbNames.Blocks, DbNames.Receipts, DbNames.BlockAccessLists })
+            {
+                Assert.That(reopened.ResolveKeyed<IHistoricalBlobStore>(name).Contains(block.Number, blockHash), Is.True, name);
             }
         }
     }

@@ -195,6 +195,29 @@ public class TieredBlockDataStoreTests
     }
 
     [Test]
+    public void Drops_forks_up_to_the_pivot_and_flushes()
+    {
+        foreach (ulong height in new[] { Pivot, Pivot + 1 })
+        {
+            SetCanonical(height);
+            _store.TryWrite(height, HashAt(height), PayloadAt(height), WriteFlags.None);
+            _store.TryWrite(height, HashAt(height, nonce: 1), [1], WriteFlags.None);
+        }
+
+        bool flushed = false;
+        _files.OnFlush = () => flushed = true;
+        _store.DropForks();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(flushed, Is.True);
+            Assert.That(_store.Contains(Pivot, HashAt(Pivot, nonce: 1)), Is.False);
+            Assert.That(_store.Contains(Pivot + 1, HashAt(Pivot + 1, nonce: 1)), Is.True);
+            foreach (ulong height in new[] { Pivot, Pivot + 1 }) Assert.That(ReadFile(height), Is.EqualTo(PayloadAt(height)));
+        }
+    }
+
+    [Test]
     public void Leaves_what_is_to_be_pruned([Values(null, 4UL)] ulong? cutoff)
     {
         _historyCutoff.CutoffBlockNumber.Returns(cutoff);
@@ -445,6 +468,8 @@ public class TieredBlockDataStoreTests
         public bool Contains(ulong blockNumber, in ValueHash256 blockHash) => store.Contains(blockNumber, blockHash);
         public void Delete(ulong blockNumber, in ValueHash256 blockHash) => store.Delete(blockNumber, blockHash);
         public void DeleteRange(ulong fromInclusive, ulong toExclusive) => store.DeleteRange(fromInclusive, toExclusive);
+        public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, out bool added) => store.TryWrite(blockNumber, blockHash, value, out added);
+        public void DropForks(ulong upToInclusive, Func<ulong, ValueHash256?> getCanonicalHash) => store.DropForks(upToInclusive, getCanonicalHash);
         public void Dispose() => store.Dispose();
 
         public void Flush()

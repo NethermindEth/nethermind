@@ -62,25 +62,174 @@ public class HistoricalBlobStoreTests
     }
 
     [Test]
-    public void Takes_a_block_only_into_its_own_slot()
+    public void Writes_a_stored_block_again_only_when_it_was_empty()
     {
         using HistoricalBlobStore store = CreateStore();
-        Write(store, 5, TestItem.KeccakA, [1]);
+        store.TryWrite(5, TestItem.KeccakA, [], WriteFlags.None);
+        store.TryWrite(5, TestItem.KeccakB, [2], WriteFlags.None);
+        store.TryWrite(5, TestItem.KeccakA, [1], WriteFlags.None);
+        long length = EraLength(0);
+
+        store.TryWrite(5, TestItem.KeccakA, [3], WriteFlags.None);
+        store.TryWrite(5, TestItem.KeccakB, [4], WriteFlags.None);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(store.TryWrite(LastBlock, TestItem.KeccakA, [1], WriteFlags.None), Is.True);
-            Assert.That(store.TryWrite(5, TestItem.KeccakB, [2], WriteFlags.None), Is.False);
-            Assert.That(store.TryWrite(5, TestItem.KeccakA, [3], WriteFlags.None), Is.True);
-            Assert.That(Read(store, 5, TestItem.KeccakA), Is.EqualTo(new byte[] { 3 }));
+            Assert.That(EraLength(0), Is.EqualTo(length));
+            Assert.That(Read(store, 5, TestItem.KeccakA), Is.EqualTo(new byte[] { 1 }));
+            Assert.That(Read(store, 5, TestItem.KeccakB), Is.EqualTo(new byte[] { 2 }));
+        }
+    }
+
+    [Test]
+    public void Keeps_the_blocks_of_a_reorg_until_one_is_final([Values(0, 1, 2)] int canonical, [Values] bool reopen)
+    {
+        ValueHash256[] hashes = [TestItem.KeccakA, TestItem.KeccakB, TestItem.KeccakC];
+        HistoricalBlobStore store = CreateStore();
+        WriteAll(5);
+        WriteAll(EraSize);
+        store.Flush();
+        Reopen();
+
+        store.DropForks(4, _ => hashes[canonical]);
+        store.DropForks(5, static _ => null);
+        store.DropForks(5, static _ => TestItem.KeccakD);
+        AssertStored(5, all: true, "nothing final is stored");
+
+        store.DropForks(5, _ => hashes[canonical]);
+        AssertStored(5, all: false, "final");
+        store.Flush();
+        Reopen();
+        AssertStored(5, all: false, "final and flushed");
+        AssertStored(EraSize, all: true, "not final yet");
+        Assert.That(File.Exists(ReorgLogPath(_directory.Path)), Is.True);
+
+        store.DropForks(EraSize, _ => hashes[canonical]);
+        store.Flush();
+        AssertStored(EraSize, all: false, "all final");
+        Assert.That(File.Exists(ReorgLogPath(_directory.Path)), Is.False);
+        store.Dispose();
+
+        void WriteAll(ulong blockNumber)
+        {
+            foreach (ValueHash256 hash in hashes) store.TryWrite(blockNumber, hash, hash.Bytes, WriteFlags.None);
         }
 
-        Write(store, 5, TestItem.KeccakB, [4]);
+        void Reopen()
+        {
+            if (!reopen) return;
+            store.Dispose();
+            store = CreateStore();
+        }
+
+        void AssertStored(ulong blockNumber, bool all, string when)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                for (int i = 0; i < hashes.Length; i++)
+                {
+                    Assert.That(Read(store, blockNumber, hashes[i]), Is.EqualTo(all || i == canonical ? hashes[i].ToByteArray() : null), $"{when}, {i}");
+                }
+            }
+        }
+    }
+
+    [Test]
+    public void Has_every_flushed_block_of_a_reorg_after_a_crash()
+    {
+        using HistoricalBlobStore store = CreateStore();
+        store.TryWrite(5, TestItem.KeccakA, [1], WriteFlags.None);
+        store.Flush();
+        store.TryWrite(5, TestItem.KeccakB, [2], WriteFlags.None);
+        AssertAfterCrash("replaced but not flushed", [1], null);
+
+        store.Flush();
+        AssertAfterCrash("replaced", [1], [2]);
+        AssertAfterCrash("a torn record", [1], [2], static log => [.. log, .. new byte[70]]);
+        AssertAfterCrash("a record of a deleted blob", null, [2], static log => [.. log[..8], .. BitConverter.GetBytes(1L << 40), .. log[16..]]);
+
+        store.DropForks(5, static _ => TestItem.KeccakA);
+        AssertAfterCrash("final but not flushed", [1], [2]);
+
+        store.Flush();
+        AssertAfterCrash("final", [1], null);
+
+        store.TryWrite(5, TestItem.KeccakB, [2], WriteFlags.None);
+        store.Flush();
+        store.TryWrite(6, TestItem.KeccakC, [3], WriteFlags.None);
+        store.DeleteRange(0, 6);
+        AssertAfterCrash("pruned without a flush", null, null);
+
+        // Opens a copy of the files, as the process would find them after it was killed.
+        void AssertAfterCrash(string when, byte[]? first, byte[]? second, Func<byte[], byte[]>? changeLog = null)
+        {
+            using TempPath copy = TempPath.GetTempDirectory();
+            Directory.CreateDirectory(copy.Path);
+            foreach (string file in Directory.GetFiles(_directory.Path)) File.Copy(file, Path.Combine(copy.Path, Path.GetFileName(file)));
+            if (changeLog is not null) File.WriteAllBytes(ReorgLogPath(copy.Path), changeLog(File.ReadAllBytes(ReorgLogPath(copy.Path))));
+
+            using HistoricalBlobStore recovered = new(copy.Path, HistoricalBlobCodec.None, HistoricalBlobStore.MaxOpenFiles);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Read(recovered, 5, TestItem.KeccakA), Is.EqualTo(first), when);
+                Assert.That(Read(recovered, 5, TestItem.KeccakB), Is.EqualTo(second), when);
+            }
+        }
+    }
+
+    [Test]
+    public void Deletes_one_block_of_a_reorg_and_the_file_only_with_the_last([Values] bool deleteReplaced)
+    {
+        (ValueHash256 deleted, ValueHash256 kept) = deleteReplaced ? (TestItem.KeccakA, TestItem.KeccakB) : (TestItem.KeccakB, TestItem.KeccakA);
+        HistoricalBlobStore store = CreateStore();
+        Write(store, 5, TestItem.KeccakA, PayloadOf(1));
+        Write(store, 5, TestItem.KeccakB, PayloadOf(1));
+        store.Flush();
+        store.Delete(5, deleted);
+        store.Dispose();
+
+        store = CreateStore();
+        // Must not land on the blob that is kept, which only the log may point at.
+        Write(store, 6, HashOf(6), PayloadOf(6));
+        store.Delete(6, HashOf(6));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(Read(store, 5, TestItem.KeccakA), Is.Null);
-            Assert.That(Read(store, 5, TestItem.KeccakB), Is.EqualTo(new byte[] { 4 }));
+            Assert.That(store.Contains(5, deleted), Is.False);
+            Assert.That(Read(store, 5, kept), Is.EqualTo(PayloadOf(1)));
         }
+
+        store.Delete(5, kept);
+        Assert.That(Directory.GetFiles(_directory.Path), Is.Empty);
+        store.Dispose();
+    }
+
+    [Test]
+    public void Never_misses_a_block_that_is_replaced_and_then_final()
+    {
+        const ulong blockCount = 2000;
+        using HistoricalBlobStore store = CreateStore();
+        ulong written = 0;
+        Task<int> reader = Task.Run(() =>
+        {
+            int missed = 0;
+            ulong latest;
+            while ((latest = Volatile.Read(ref written)) < blockCount)
+            {
+                if (latest > 0 && !store.Contains(latest, HashOf(latest))) missed++;
+            }
+
+            return missed;
+        });
+
+        for (ulong blockNumber = 1; blockNumber <= blockCount; blockNumber++)
+        {
+            store.TryWrite(blockNumber, HashOf(blockNumber), [1], WriteFlags.None);
+            Volatile.Write(ref written, blockNumber);
+            store.TryWrite(blockNumber, TestItem.KeccakA, [2], WriteFlags.None);
+            store.DropForks(blockNumber, static number => HashOf(number));
+        }
+
+        Assert.That(reader.Result, Is.Zero);
     }
 
     [Test]
@@ -360,6 +509,8 @@ public class HistoricalBlobStoreTests
         using IMemoryOwner<byte>? payload = store.Get(blockNumber, blockHash);
         return payload?.Memory.ToArray();
     }
+
+    private static string ReorgLogPath(string directory) => Path.Combine(directory, "reorg.log");
 
     private string[] EraFiles() => Directory.GetFiles(_directory.Path).Select(Path.GetFileName).Order().ToArray()!;
 

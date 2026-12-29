@@ -40,8 +40,9 @@ public class BlockAccessListStore : IBlockAccessListStore
         if (deferredWriter is { Enabled: true })
         {
             _pending = new DeferredWriteOverlay<byte[]>(deferredWriter, (number, hash, rlp) => Insert(number, hash, rlp));
-            (persistenceBarrier ?? NullStatePersistenceBarrier.Instance).RegisterFlush(_bals.FlushWal);
         }
+
+        (persistenceBarrier ?? NullStatePersistenceBarrier.Instance).RegisterFlush(_bals.FlushWal);
     }
 
     public void Insert(ulong blockNumber, Hash256 blockHash, ReadOnlyBlockAccessList bal)

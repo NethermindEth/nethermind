@@ -169,8 +169,8 @@ public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIn
         }
     }
 
-    // Activate the DBs the writer targets before the writer itself, so Autofac's reverse-activation-order
-    // disposal drains the writer (flushing queued writes) before it closes those DBs.
+    // Activate the DBs and files the writer targets before the writer itself, so Autofac's reverse-activation-order
+    // disposal drains the writer (flushing queued writes) before it closes them.
     private IDeferredBlockDataWriter CreateDeferredWriter(IComponentContext ctx)
     {
         if (receiptConfig.DeferredPersistence)
@@ -180,6 +180,9 @@ public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIn
             ctx.ResolveKeyed<IDb>(DbNames.BlockNumbers);
             ctx.ResolveKeyed<IDb>(DbNames.BlockAccessLists);
             ctx.Resolve<IColumnsDb<ReceiptsColumns>>();
+            ctx.ResolveKeyed<IHistoricalBlobStore>(DbNames.Blocks);
+            ctx.ResolveKeyed<IHistoricalBlobStore>(DbNames.Receipts);
+            ctx.ResolveKeyed<IHistoricalBlobStore>(DbNames.BlockAccessLists);
         }
         return new DeferredBlockDataWriter(receiptConfig.DeferredPersistence, receiptConfig.MaxDeferredWrites, ctx.Resolve<ILogManager>(), ctx.Resolve<IStatePersistenceBarrier>());
     }

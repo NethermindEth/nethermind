@@ -2470,6 +2470,27 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool histori
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Insert_batch_indexes_the_receipts_that_are_stored_when_the_insert_fails()
+    {
+        using HistoricalBlobStore files = new(Path.Combine(_historicalDirectory.Path, "failing"), HistoricalBlobCodec.None, HistoricalBlobStore.MaxOpenFiles);
+        PersistentReceiptStorage storage = new(_receiptsDb, TestTieredBlockDataStore.Over(_receiptsDb.GetColumnDb(ReceiptsColumns.Blocks), new FailingAfterWriteStore(files), _syncPivotStore),
+            _specProvider, _receiptsRecovery, _blockTree, _blockStore, _receiptConfig, _decoder, logManager: _logManager)
+        { MigratedBlockNumber = 0 };
+        (Block block, TxReceipt[] receipts) = PrepareBlock();
+
+        using (IReceiptsInsertBatch batch = storage.StartInsertBatch())
+        {
+            Assert.That(() => batch.Insert(block, receipts), Throws.TypeOf<IOException>());
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(storage.HasBlock(block.Number, block.Hash!), Is.True);
+            Assert.That(storage.FindBlockHash(receipts[0].TxHash!), Is.EqualTo(block.Hash));
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
     public void Insert_batch_does_not_raise_the_migrated_block_number()
     {
         _storage.MigratedBlockNumber = 3;
@@ -3124,6 +3145,24 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool histori
         finally
         {
             foreach (Transaction tx in unhashedTransactions) TxDecoder.TxObjectPool.Return(tx);
+        }
+    }
+
+    private sealed class FailingAfterWriteStore(IHistoricalBlobStore store) : IHistoricalBlobStore
+    {
+        public IHistoricalBlobWriter BeginWrite(ulong blockNumber) => store.BeginWrite(blockNumber);
+        public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags) => TryWrite(blockNumber, blockHash, value, out _);
+        public MemoryManager<byte>? Get(ulong blockNumber, in ValueHash256 blockHash) => store.Get(blockNumber, blockHash);
+        public bool Contains(ulong blockNumber, in ValueHash256 blockHash) => store.Contains(blockNumber, blockHash);
+        public void Delete(ulong blockNumber, in ValueHash256 blockHash) => store.Delete(blockNumber, blockHash);
+        public void DeleteRange(ulong fromInclusive, ulong toExclusive) => store.DeleteRange(fromInclusive, toExclusive);
+        public void DropForks(ulong upToInclusive, Func<ulong, ValueHash256?> getCanonicalHash) => store.DropForks(upToInclusive, getCanonicalHash);
+        public void Flush() => store.Flush();
+
+        public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, out bool added)
+        {
+            store.TryWrite(blockNumber, blockHash, value, out added);
+            throw new IOException("Test failure");
         }
     }
 }

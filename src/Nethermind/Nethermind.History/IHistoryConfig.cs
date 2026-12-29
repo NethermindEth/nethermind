@@ -41,7 +41,7 @@ public interface IHistoryConfig : IConfig
     bool CompactBlocksOnPrune { get; set; }
 
     [ConfigItem(
-        Description = "Whether to keep the blocks, receipts, and block access lists at or below the sync pivot in flat files, in the `history` directory of the database path, instead of RocksDB. Existing data is moved in the background. Once enabled, it cannot be disabled without a resync, as nothing moves the files back.",
+        Description = "Whether to keep the blocks, receipts, and block access lists in flat files, in the `history` directory of the database path, instead of RocksDB. Existing data is moved in the background. Once enabled, it cannot be disabled without a resync, as nothing moves the files back.",
         DefaultValue = "false")]
     bool FlatFiles { get; set; }
 

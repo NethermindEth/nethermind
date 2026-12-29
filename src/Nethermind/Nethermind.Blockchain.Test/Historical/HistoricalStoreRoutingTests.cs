@@ -56,30 +56,24 @@ public class HistoricalStoreRoutingTests
     }
 
     [Test]
-    public void Stores_a_block_historically_up_to_the_pivot_unless_another_one_has_its_slot([Values] StoreKind kind)
+    public void Stores_every_block_historically_whatever_the_pivot_or_the_other_blocks_at_its_number([Values] StoreKind kind)
     {
         StoreUnderTest store = CreateStore(kind, _historical);
-        Block below = BlockAt(Pivot - 1);
         Block atPivot = BlockAt(Pivot);
         Block above = BlockAt(Pivot + 1);
-        Block sibling = BlockAt(Pivot, nonce: 1);
-        foreach (Block block in new[] { below, atPivot, above, sibling }) store.Insert(block);
+        Block sibling = BlockAt(Pivot + 1, nonce: 1);
+        foreach (Block block in new[] { atPivot, above, sibling }) store.Insert(block);
 
         using (Assert.EnterMultipleScope())
         {
-            AssertStored(store, below, historical: true, database: false);
-            AssertStored(store, atPivot, historical: true, database: false);
-            AssertStored(store, above, historical: false, database: true);
-            AssertStored(store, sibling, historical: false, database: true);
+            foreach (Block block in new[] { atPivot, above, sibling }) AssertStored(store, block, historical: true, database: false);
         }
 
-        // Another block becomes canonical below a pivot that was rewound and moved up again.
-        store.Delete(atPivot);
-        store.Insert(sibling);
+        store.Delete(sibling);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(store.Has(atPivot), Is.False);
-            AssertStored(store, sibling, historical: true, database: true);
+            Assert.That(store.Has(sibling), Is.False);
+            AssertStored(store, above, historical: true, database: false);
         }
     }
 
@@ -125,9 +119,9 @@ public class HistoricalStoreRoutingTests
     }
 
     [Test]
-    public async Task Routes_deferred_blocks_by_the_pivot([Values(StoreKind.Blocks, StoreKind.BlockAccessLists)] StoreKind kind)
+    public async Task Stores_deferred_blocks_historically([Values(StoreKind.Blocks, StoreKind.BlockAccessLists)] StoreKind kind)
     {
-        Block block = BlockAt(3);
+        Block block = BlockAt(Pivot + 1);
         await using DeferredBlockDataWriter writer = DeferredWriteTestHelpers.ManualWriter();
         StoreUnderTest store = CreateStore(kind, _historical, writer);
         store.InsertDeferred(block);
@@ -381,6 +375,8 @@ public class HistoricalStoreRoutingTests
         public bool Contains(ulong blockNumber, in ValueHash256 blockHash) => !_lookedUp.Add(blockNumber) && inner.Contains(blockNumber, blockHash);
         public void Delete(ulong blockNumber, in ValueHash256 blockHash) => inner.Delete(blockNumber, blockHash);
         public void DeleteRange(ulong fromInclusive, ulong toExclusive) => inner.DeleteRange(fromInclusive, toExclusive);
+        public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, out bool added) => inner.TryWrite(blockNumber, blockHash, value, out added);
+        public void DropForks(ulong upToInclusive, Func<ulong, ValueHash256?> getCanonicalHash) => inner.DropForks(upToInclusive, getCanonicalHash);
         public void Flush() => inner.Flush();
     }
 }
