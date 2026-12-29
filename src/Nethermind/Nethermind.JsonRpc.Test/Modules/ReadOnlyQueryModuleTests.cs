@@ -296,12 +296,12 @@ public class ReadOnlyQueryModuleTests
         result.Result.ResultType == ResultType.Success ? "{}" : new JObject { ["error"] = result.Result.Error }.ToString();
 
     [Test]
-    public void Basic_block_runner_is_opt_in_independently_for_calls_and_blocks([Values] bool callsEnabled, [Values] bool blocksEnabled)
+    public void Basic_block_runner_can_be_configured_independently_for_calls_and_blocks([Values] bool callsEnabled, [Values] bool blocksEnabled)
     {
         JsonRpcConfig config = new();
         if (callsEnabled) config.EnableBasicBlockRunner = true;
         BlocksConfig blocks = new();
-        if (blocksEnabled) blocks.EnableBasicBlockRunner = true;
+        if (!blocksEnabled) blocks.EnableBasicBlockRunner = false;
         using IContainer root = new ContainerBuilder()
             .AddSingleton<IBlocksConfig>(blocks)
             .AddModule(new BlockProcessingModule(new InitConfig(), blocks))
