@@ -482,6 +482,14 @@ public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
     [TestCase("5f805061ffff5700", 20UL)] // Untaken JUMPI ignores its invalid target.
     [TestCase("60ff60", 5UL)] // The second PUSH1 reads a zero from execution padding.
     [TestCase("60ff60", 6UL)]
+    [TestCase("5b5f52", 6UL)] // The PUSH succeeds, but MSTORE needs a value below the offset.
+    [TestCase("5b5f51", 9UL)] // The pair ends at the last code byte.
+    [TestCase("602a5b5f52", 12UL)]
+    [TestCase("602a5b600052", 6UL)] // Cannot pay for PUSH1.
+    [TestCase("602a5b600052", 9UL)] // Cannot pay for MSTORE.
+    [TestCase("602a5b600052", 12UL)] // One gas short of expanding memory.
+    [TestCase("602a5b600052", 13UL)]
+    [TestCase("602a5b61000052", 13UL)]
     public void Basic_blocks_match_the_interpreter_across_exits(string program, ulong gas)
     {
         byte[] code = Bytes.FromHexString(program);
