@@ -161,6 +161,35 @@ public class EvmStackTests
     }
 
     [Test]
+    public void Stack_reshuffle_at_capacity_moves_only_the_addressed_words(
+        [Values(Dup, Swap)] string op, [Values(1, 16, 235)] int depth)
+    {
+        const int Capacity = EvmStack.MaxStackSize - 1;
+        const int Top = 1 + (Capacity - 1) * EvmStack.WordSize;
+        int source = Top - depth * EvmStack.WordSize;
+        byte[] buffer = new byte[2 + Capacity * EvmStack.WordSize];
+        for (int i = 0; i < buffer.Length; i++) buffer[i] = (byte)(i ^ (i >> 5));
+        byte[] expected = (byte[])buffer.Clone();
+        buffer.AsSpan(source, EvmStack.WordSize).CopyTo(expected.AsSpan(Top));
+        if (op == Swap) buffer.AsSpan(Top, EvmStack.WordSize).CopyTo(expected.AsSpan(source));
+
+        StackPushTracer tracer = new();
+        EvmStack stack = new(op == Dup ? Capacity - 1 : Capacity, tracer, ref buffer[1], ReadOnlySpan<byte>.Empty, null);
+        EvmExceptionType status = op == Dup
+            ? stack.Dup<OnFlag, OnFlag>(depth)
+            : stack.Swap<OnFlag, OnFlag>(depth + 1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(status, Is.EqualTo(EvmExceptionType.None));
+            Assert.That((int)stack.Head, Is.EqualTo(Capacity));
+            Assert.That(buffer.AsSpan(), Is.SequenceEqualTo(expected));
+            Assert.That(new UInt256(tracer.StackItem, isBigEndian: true),
+                Is.EqualTo(new UInt256(expected.AsSpan(Top, EvmStack.WordSize), isBigEndian: false)));
+        }
+    }
+
+    [Test]
     public void PopByte_on_empty_returns_minus_one_and_preserves_head()
     {
         // Sentinel must be distinguishable from a legitimate zero byte; casting to byte
