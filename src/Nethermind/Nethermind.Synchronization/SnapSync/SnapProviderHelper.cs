@@ -831,6 +831,7 @@ namespace Nethermind.Synchronization.SnapSync
 
             for (int i = 0; i < proofs.Count; i++)
             {
+                new NodeRlpReader(proofs[i]).ValidateNode();
                 TrieNode node = new(NodeType.Unknown, proofs[i].ToArray(), isDirty: false);
                 node.IsBoundaryProofNode = true;
 
