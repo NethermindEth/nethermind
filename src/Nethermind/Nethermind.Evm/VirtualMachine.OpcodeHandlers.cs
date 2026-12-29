@@ -1877,6 +1877,18 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool FitsMemoryOffset(ref ulong offset)
+    {
+        if (Vector256.IsHardwareAccelerated)
+        {
+            Vector256<ulong> word = Vector256.LoadUnsafe(ref offset);
+            return (word & ~Vector256.CreateScalar((ulong)uint.MaxValue)) == Vector256<ulong>.Zero;
+        }
+
+        return (Unsafe.Add(ref offset, 1) | Unsafe.Add(ref offset, 2) | Unsafe.Add(ref offset, 3) | (offset >> 32)) == 0;
+    }
+
     /// <summary>MLOAD; with <typeparamref name="TFast"/>, untraced dispatch first tries a word inside the active, initialized memory.</summary>
     /// <remarks>
     /// Every other case - short gas or stack, a word that grows memory or lies past the initialized memory, an offset
@@ -1906,7 +1918,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
             ref byte slot = ref stack.PeekBytesByRefUnchecked();
             ref ulong offset = ref Unsafe.As<byte, ulong>(ref slot);
-            if ((Unsafe.Add(ref offset, 1) | Unsafe.Add(ref offset, 2) | Unsafe.Add(ref offset, 3) | (offset >> 32)) != 0)
+            if (!FitsMemoryOffset(ref offset))
                 return false;
 
             ref byte source = ref state.Memory.GetActiveInitializedWord(offset);
@@ -1954,7 +1966,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 return false;
 
             ref ulong offset = ref Unsafe.As<byte, ulong>(ref stack.PeekBytesByRefUnchecked());
-            if ((Unsafe.Add(ref offset, 1) | Unsafe.Add(ref offset, 2) | Unsafe.Add(ref offset, 3) | (offset >> 32)) != 0)
+            if (!FitsMemoryOffset(ref offset))
                 return false;
 
             ref byte destination = ref state.Memory.TryReserveStoreWord(offset, ref gasLeft);
@@ -2001,7 +2013,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 return false;
 
             ref ulong offset = ref Unsafe.As<byte, ulong>(ref stack.PeekBytesByRefUnchecked());
-            if ((Unsafe.Add(ref offset, 1) | Unsafe.Add(ref offset, 2) | Unsafe.Add(ref offset, 3) | (offset >> 32)) != 0)
+            if (!FitsMemoryOffset(ref offset))
                 return false;
 
             ref byte target = ref state.Memory.GetActiveInitializedByte(offset);
