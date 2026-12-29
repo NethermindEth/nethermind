@@ -3,7 +3,6 @@
 
 using System.Linq;
 using Nethermind.Blockchain.Blocks;
-using Nethermind.Blockchain.Historical;
 using Nethermind.Consensus.AuRa;
 using Nethermind.Core;
 using Nethermind.Core.Test;

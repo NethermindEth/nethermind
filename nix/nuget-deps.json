@@ -140,6 +140,21 @@
     "hash": "sha256-ISiAgjoqPz48qjofKly/8i2E9MxELBSsQ0JLOX44shs="
   },
   {
+    "pname": "K4os.Compression.LZ4",
+    "version": "1.3.10",
+    "hash": "sha256-fnq2VYt4dzrG17TJkH34Dk0OKWa/g5skNtOaUOmy0hs="
+  },
+  {
+    "pname": "K4os.Compression.LZ4.Streams",
+    "version": "1.3.10",
+    "hash": "sha256-WU5o6Ltcrp1kBuPq14SJLb/h3AGklN809E9q0Kna32U="
+  },
+  {
+    "pname": "K4os.Hash.xxHash",
+    "version": "1.0.8",
+    "hash": "sha256-ILTWT8NFB7itGpDloJh65B5ZuWHrN2dOUQdm8gNy4W8="
+  },
+  {
     "pname": "KubernetesClient",
     "version": "21.0.41",
     "hash": "sha256-0eAil6CdXaRu5Q2F5q2I/XkkvoKAWKKSVUeFeFnnkEE="

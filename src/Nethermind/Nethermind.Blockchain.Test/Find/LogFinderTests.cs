@@ -11,7 +11,6 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using Nethermind.Blockchain.Blocks;
-using Nethermind.Blockchain.Historical;
 using Nethermind.Facade.Filters;
 using Nethermind.Facade.Filters.Topics;
 using Nethermind.Blockchain.Find;

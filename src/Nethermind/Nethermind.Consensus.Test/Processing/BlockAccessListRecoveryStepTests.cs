@@ -4,7 +4,6 @@
 using System.Collections.Generic;
 using Autofac;
 using Nethermind.Blockchain.BlockAccessLists;
-using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
 using Nethermind.Consensus.Processing;

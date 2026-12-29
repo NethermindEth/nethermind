@@ -6,7 +6,6 @@ using System.Buffers;
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain.Blocks;
-using Nethermind.Blockchain.Historical;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;

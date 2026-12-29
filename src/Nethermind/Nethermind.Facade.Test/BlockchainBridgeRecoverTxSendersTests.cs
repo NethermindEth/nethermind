@@ -3,7 +3,6 @@
 
 using System.Linq;
 using Autofac;
-using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Receipts;

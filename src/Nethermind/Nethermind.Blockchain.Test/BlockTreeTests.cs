@@ -13,7 +13,6 @@ using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Headers;
-using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Blockchain.Test.Blocks;
 using Nethermind.Blockchain.Visitors;

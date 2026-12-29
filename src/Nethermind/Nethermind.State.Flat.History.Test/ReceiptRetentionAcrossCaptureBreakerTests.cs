@@ -4,7 +4,6 @@
 using System;
 using System.IO;
 using System.Threading;
-using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Receipts;

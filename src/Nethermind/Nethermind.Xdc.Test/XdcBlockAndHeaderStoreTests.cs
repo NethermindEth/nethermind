@@ -5,7 +5,6 @@ using Autofac;
 using Autofac.Builder;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Headers;
-using Nethermind.Blockchain.Historical;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test;

@@ -7,7 +7,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain.BlockAccessLists;
-using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain.Test.Blocks;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
