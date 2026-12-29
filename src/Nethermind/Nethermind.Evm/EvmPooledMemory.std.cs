@@ -4,6 +4,7 @@
 using System;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Evm.CodeAnalysis;
@@ -52,6 +53,35 @@ public partial struct EvmPooledMemory
     /// <param name="length">The length, which the caller must keep at most <see cref="uint.MaxValue"/> as well.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal ref byte GetActiveInitializedRange(ulong offset, ulong length) => ref GetActiveInitialized(offset, length);
+
+    /// <summary>Copies words in ascending order if the current backing and gas cover the full range.</summary>
+    /// <remarks>
+    /// Memory grows monotonically to the farther endpoint. Only the source needs clearing,
+    /// since the loop writes every destination byte. A later load may read an earlier store.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryCopyWords(ulong source, ulong destination, ulong length, scoped ref ulong gas)
+    {
+        Debug.Assert(source <= uint.MaxValue && destination <= uint.MaxValue && gas < ulong.MaxValue);
+        Debug.Assert(length is > 0 and <= 64 * WordSize && length % WordSize == 0);
+        ulong last = Math.Max(source, destination);
+        ulong expansion = GetRangeOverwriteCost(last, length);
+        if (gas < expansion) return false;
+
+        ulong initialized = _initializedSize;
+        gas -= expansion;
+        CommitRangeOverwrite(last, length);
+        ref byte start = ref GetBackingReference();
+        ulong readEnd = source + length;
+        if (readEnd > initialized)
+            Unsafe.InitBlockUnaligned(ref Unsafe.Add(ref start, (nint)initialized), 0, (uint)(readEnd - initialized));
+        ref byte input = ref Unsafe.Add(ref start, (nint)source);
+        ref byte output = ref Unsafe.Add(ref start, (nint)destination);
+        for (nint offset = 0; offset < (nint)length; offset += WordSize)
+            MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Add(ref input, offset), WordSize)
+                .CopyTo(MemoryMarshal.CreateSpan(ref Unsafe.Add(ref output, offset), WordSize));
+        return true;
+    }
 
     /// <summary>Charges the memory setup and any folded instructions, setting Solidity's free memory pointer to 0x80.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
