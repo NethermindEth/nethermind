@@ -64,7 +64,7 @@ public partial class FrameCodeRunnerTests
 
     [Test]
     public void Basic_blocks_recheck_shift_and_push_availability_on_a_fork_change(
-        [Values("6001600160a01b038116", "60003560e01c", "5f3560e01c")] string expression)
+        [Values("6001600160a01b038116", "60003560e01c", "5f3560e01c", "5f51", "5f525f51")] string expression)
     {
         CodeInfo code = new(Bytes.FromHexString("602a195b" + expression + "60005260206000f3"));
         _runner.Inner = new BasicBlockRunner(0);
@@ -153,6 +153,17 @@ public partial class FrameCodeRunnerTests
         Assert.That(AssertSameFrame(code, Spec).Exception, Is.EqualTo(EvmExceptionType.None));
     }
 
+    [Test]
+    public void Basic_blocks_preserve_immediate_memory_offsets([Values("5f", "6001", "6040", "610140", "6103ff", "61ffff")] string offset)
+    {
+        // The first read activates the word, so the subsequent store and load can both run in place.
+        string store = $"{offset}51506781020304050607fe{offset}52";
+        AssertWordPcAndGas(store + offset + "51", 20_000);
+        AssertSameFrame(new CodeInfo(Bytes.FromHexString(store + "6020" + offset + "f3")), Spec);
+    }
+
+    [TestCase("5f51", 1023)]
+    [TestCase("600052", 1023)]
     [TestCase("600101", 1023)] // The result replaces the old top word.
     [TestCase("615b0050600356", 1023)] // Both pushes are discarded.
     [TestCase("60018101", 1022)]
