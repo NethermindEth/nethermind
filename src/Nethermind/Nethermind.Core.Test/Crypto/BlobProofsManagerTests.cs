@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using CkzgLib;
 using Nethermind.Crypto;
@@ -156,6 +157,34 @@ public class BlobProofsManagerTests
             bool ok = BlobCellsHelper.TryRecoverBlobsFromVerifiedCells(sparse, out ShardBlobNetworkWrapper recovered);
             Assert.That(ok, Is.EqualTo(badBlob < 0));
             if (ok) Assert.That(recovered.Blobs, Is.EqualTo(full.Blobs));
+        }
+    }
+
+    [Test]
+    public void Unverified_recovery_recomputes_proofs_and_rejects_cells_of_another_blob(
+        [Values(64, 100)] int supplied,
+        [Values] bool cellOfAnotherBlob)
+    {
+        ShardBlobNetworkWrapper full = BuildValidV1Wrapper(2);
+        BlobCellMask mask = BlobCellMask.FromIndices([.. Enumerable.Range(0, supplied)]);
+        Assert.That(BlobCellsHelper.TryGetFlattenedCells(full, mask, out byte[][] cells), Is.True);
+        if (cellOfAnotherBlob)
+        {
+            cells[supplied - 1] = cells[2 * supplied - 1];
+        }
+
+        ShardBlobNetworkWrapper sparse = full with { Blobs = [], Cells = cells, CellMask = mask, Proofs = new byte[full.Proofs.Length] };
+
+        bool ok = BlobCellsHelper.TryRecoverBlobsFromUnverifiedCells(sparse, out ShardBlobNetworkWrapper recovered);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ok, Is.EqualTo(!cellOfAnotherBlob));
+            if (ok)
+            {
+                Assert.That(recovered.Blobs, Is.EqualTo(full.Blobs));
+                Assert.That(recovered.Proofs, Is.EqualTo(full.Proofs));
+            }
         }
     }
 

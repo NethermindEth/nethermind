@@ -322,14 +322,15 @@ public static class BlobCellsHelper
 
             if (proofs is not null)
             {
-                Span<byte> blobProofs = proofs.AsSpan(blobIndex * ProofsPerBlobLength, ProofsPerBlobLength);
-                Ckzg.RecoverCellsAndKzgProofs(recoveredCells, blobProofs, indices, inputCells, cellsPerBlob, setup);
+                // Proofs are computed only after the commitment matches, so cells of another blob are rejected without computing any proof.
+                if (!KzgPolynomialCommitments.TryRecoverCells(recoveredCells, indices, inputCells, setup)) return false;
 
                 recoveredBlob = recoveredCells.Slice(0, Ckzg.BytesPerBlob).ToArray();
                 Span<byte> recoveredCommitment = stackalloc byte[Ckzg.BytesPerCommitment];
                 Ckzg.BlobToKzgCommitment(recoveredCommitment, recoveredBlob, setup);
                 if (!recoveredCommitment.SequenceEqual(wrapper.Commitments[blobIndex])) return false;
 
+                Span<byte> blobProofs = proofs.AsSpan(blobIndex * ProofsPerBlobLength, ProofsPerBlobLength);
                 Ckzg.ComputeCellsAndKzgProofs(recoveredCells, blobProofs, recoveredBlob, setup);
                 for (int cellPosition = 0; cellPosition < cellsPerBlob; cellPosition++)
                 {
