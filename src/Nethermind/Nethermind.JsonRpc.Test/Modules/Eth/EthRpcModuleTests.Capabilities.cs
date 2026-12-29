@@ -3,7 +3,9 @@
 
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using Autofac;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Synchronization;
 using Nethermind.Core;
@@ -13,6 +15,7 @@ using Nethermind.History;
 using Nethermind.JsonRpc.Modules.Eth;
 using Nethermind.Serialization.Json;
 using Nethermind.State;
+using Newtonsoft.Json.Linq;
 using NJsonSchema;
 using NJsonSchema.Validation;
 using NSubstitute;
@@ -33,7 +36,8 @@ public partial class EthRpcModuleTests
         ulong? lowestInsertedBody = null,
         ulong? lowestInsertedReceipt = null,
         IHistoryConfig? historyConfig = null,
-        IHistoryPruner? historyPruner = null)
+        IHistoryPruner? historyPruner = null,
+        IReceiptConfig? receiptConfig = null)
     {
         Block head = Build.A.Block.WithNumber(headNumber).TestObject;
         IReadOnlyBlockTree blockTree = Substitute.For<IReadOnlyBlockTree>();
@@ -52,6 +56,7 @@ public partial class EthRpcModuleTests
             blockTree,
             boundary,
             syncConfig ?? new SyncConfig(),
+            receiptConfig ?? new ReceiptConfig { TxLookupLimit = 0 },
             syncPointers,
             historyConfig ?? Substitute.For<IHistoryConfig>(),
             historyPruner ?? Substitute.For<IHistoryPruner>()).GetCapabilities();
@@ -291,6 +296,7 @@ public partial class EthRpcModuleTests
             blockTree,
             Substitute.For<IStateBoundary>(),
             new SyncConfig(),
+            new ReceiptConfig(),
             Substitute.For<ISyncPointers>(),
             Substitute.For<IHistoryConfig>(),
             Substitute.For<IHistoryPruner>()).GetCapabilities();
@@ -304,6 +310,74 @@ public partial class EthRpcModuleTests
             Assert.That(caps.Blocks, Is.EqualTo(Disabled));
             Assert.That(caps.Tx, Is.EqualTo(Disabled));
             Assert.That(caps.Logs, Is.EqualTo(Disabled));
+        }
+    }
+
+    // tx and receipts promise lookups by hash, which end at the transaction index and not at the oldest stored receipt.
+    [Test]
+    public async Task Eth_capabilities_tx_and_receipts_start_at_the_oldest_block_found_by_hash()
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .WithReceiptConfig(new ReceiptConfig { TxLookupLimit = 1 })
+            .Build();
+        Block head = chain.BlockTree.Head!;
+        Block parent = chain.BlockTree.FindBlock(head.ParentHash!)!;
+        string headNumber = $"0x{head.Number:x}";
+        // The parent leaves the index on the background writer, when the head is written.
+        chain.Container.Resolve<IDeferredBlockDataWriter>().Drain();
+
+        JToken indexed = JToken.Parse(await chain.TestEthRpc("eth_getTransactionByHash", head.Transactions[0].Hash!.ToString()))["result"]!;
+        JToken unindexed = JToken.Parse(await chain.TestEthRpc("eth_getTransactionByHash", parent.Transactions[0].Hash!.ToString()))["result"]!;
+        JToken storedReceipts = JToken.Parse(await chain.TestEthRpc("eth_getBlockReceipts", $"0x{parent.Number:x}"))["result"]!;
+        JToken capabilities = JToken.Parse(await chain.TestEthRpc("eth_capabilities"))["result"]!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(indexed.Type, Is.EqualTo(JTokenType.Object), "the head transaction is found by hash");
+            Assert.That(unindexed.Type, Is.EqualTo(JTokenType.Null), "the parent's transaction has left the index");
+            Assert.That(storedReceipts.Type, Is.EqualTo(JTokenType.Array), "the parent's receipts are still stored");
+            Assert.That((string?)capabilities["tx"]!["oldestBlock"], Is.EqualTo(headNumber));
+            Assert.That((string?)capabilities["receipts"]!["oldestBlock"], Is.EqualTo(headNumber));
+            Assert.That((string?)capabilities["logs"]!["oldestBlock"], Is.EqualTo("0x0"));
+        }
+    }
+
+    // Head is 1000. A null expectedOldest stands for a disabled resource.
+    [TestCase(null, 0ul, 0ul, null, TestName = "Eth_capabilities_tx_index_unset_limit_indexes_everything")]
+    [TestCase(0ul, 0ul, 0ul, null, TestName = "Eth_capabilities_tx_index_zero_limit_indexes_everything")]
+    [TestCase(2_350_000ul, 0ul, 0ul, null, TestName = "Eth_capabilities_tx_index_head_below_limit_is_not_narrowed")]
+    [TestCase(1001ul, 0ul, 0ul, null, TestName = "Eth_capabilities_tx_index_limit_reaching_genesis_is_not_narrowed")]
+    [TestCase(1000ul, 0ul, 1ul, 1000ul, TestName = "Eth_capabilities_tx_index_limit_of_head_drops_genesis")]
+    [TestCase(100ul, 0ul, 901ul, 100ul, TestName = "Eth_capabilities_tx_index_limit_keeps_the_newest_blocks")]
+    [TestCase(1ul, 0ul, 1000ul, 1ul, TestName = "Eth_capabilities_tx_index_limit_of_one_keeps_only_head")]
+    [TestCase(100ul, 950ul, 950ul, null, TestName = "Eth_capabilities_tx_index_stored_receipts_starting_above_the_index_stay_the_floor")]
+    [TestCase(ulong.MaxValue, 0ul, null, null, TestName = "Eth_capabilities_tx_index_never_written_disables_lookups_by_hash")]
+    public void Eth_capabilities_limits_tx_and_receipts_to_the_transaction_index(ulong? txLookupLimit, ulong oldestStoredReceipt, ulong? expectedOldest, ulong? expectedRetention)
+    {
+        EthCapabilities caps = GetCaps(lowestInsertedReceipt: oldestStoredReceipt, receiptConfig: new ReceiptConfig { TxLookupLimit = txLookupLimit });
+
+        ResourceAvailability indexed = expectedOldest is null
+            ? Disabled
+            : new ResourceAvailability(Disabled: false, expectedOldest, expectedRetention is { } retention ? new DeleteStrategy("window", retention) : null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(caps.Tx, Is.EqualTo(indexed), nameof(caps.Tx));
+            Assert.That(caps.Receipts, Is.EqualTo(indexed), nameof(caps.Receipts));
+            Assert.That(caps.Logs, Is.EqualTo(new ResourceAvailability(Disabled: false, OldestBlock: oldestStoredReceipt)), nameof(caps.Logs));
+        }
+    }
+
+    [Test]
+    public void Eth_capabilities_without_stored_receipts_disables_tx_logs_receipts()
+    {
+        EthCapabilities caps = GetCaps(receiptConfig: new ReceiptConfig { StoreReceipts = false });
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(caps.Tx, Is.EqualTo(Disabled), nameof(caps.Tx));
+            Assert.That(caps.Logs, Is.EqualTo(Disabled), nameof(caps.Logs));
+            Assert.That(caps.Receipts, Is.EqualTo(Disabled), nameof(caps.Receipts));
+            Assert.That(caps.Blocks, Is.EqualTo(Available), nameof(caps.Blocks));
         }
     }
 

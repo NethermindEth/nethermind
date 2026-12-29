@@ -3,6 +3,7 @@
 
 using System;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -17,6 +18,7 @@ public sealed class EthCapabilitiesProvider(
     IReadOnlyBlockTree blockTree,
     IStateBoundary stateBoundary,
     ISyncConfig syncConfig,
+    IReceiptConfig receiptConfig,
     ISyncPointers syncPointers,
     IHistoryConfig historyConfig,
     IHistoryPruner historyPruner) : IEthCapabilitiesProvider
@@ -49,13 +51,29 @@ public sealed class EthCapabilitiesProvider(
         ulong lowestBlock = Math.Max(blockTree.LowestInsertedHeader?.Number ?? 0ul, lowestBody);
 
         ResourceAvailability state = BuildState(head, fastSyncing);
+        ResourceAvailability storedReceipts = BuildResource(receiptsDownloaded && receiptConfig.StoreReceipts, Math.Max(lowestReceipt, historyFloor), historyWindow);
 
         return new EthCapabilities(
             Head: new ChainHead(head.Number, head.Hash!),
             State: state,
-            Receipts: BuildResource(receiptsDownloaded, Math.Max(lowestReceipt, historyFloor), historyWindow),
+            Receipts: LimitToTxIndex(storedReceipts, head.Number),
             Blocks: BuildResource(blockTree.BestSuggestedHeader is not null && bodiesDownloaded, Math.Max(lowestBlock, historyFloor), historyWindow),
-            Stateproofs: state);
+            Stateproofs: state)
+        { Logs = storedReceipts };
+    }
+
+    /// <summary>Narrows stored receipts to the blocks whose transactions can still be found by hash.</summary>
+    private ResourceAvailability LimitToTxIndex(ResourceAvailability storedReceipts, ulong headNumber)
+    {
+        ulong txLookupLimit = receiptConfig.TxLookupLimit ?? 0ul;
+        if (storedReceipts.Disabled || txLookupLimit == 0ul) return storedReceipts;
+        // The index is not written at all.
+        if (txLookupLimit == ulong.MaxValue) return Disabled;
+
+        ulong oldestIndexed = headNumber.SaturatingSub(txLookupLimit - 1);
+        return oldestIndexed > storedReceipts.OldestBlock
+            ? new ResourceAvailability(Disabled: false, OldestBlock: oldestIndexed, DeleteStrategy: BuildWindow(txLookupLimit))
+            : storedReceipts;
     }
 
     private ResourceAvailability BuildState(BlockHeader head, bool fastSyncing)
