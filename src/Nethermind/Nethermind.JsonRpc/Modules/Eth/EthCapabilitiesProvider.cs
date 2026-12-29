@@ -63,6 +63,12 @@ public sealed class EthCapabilitiesProvider(
     }
 
     /// <summary>Narrows stored receipts to the blocks whose transactions can still be found by hash.</summary>
+    /// <remarks>
+    /// A lookup by hash needs the receipt and the index entry, so the result starts at the higher of the two floors
+    /// and keeps the shorter of the two windows. The index range is computed from the configuration, not from the
+    /// index: entries removed under an earlier, lower <see cref="IReceiptConfig.TxLookupLimit"/> are not restored
+    /// when the limit is raised or set to 0, and the blocks they belonged to are still reported.
+    /// </remarks>
     private ResourceAvailability LimitToTxIndex(ResourceAvailability storedReceipts, ulong headNumber)
     {
         ulong txLookupLimit = receiptConfig.TxLookupLimit ?? 0ul;
@@ -70,10 +76,14 @@ public sealed class EthCapabilitiesProvider(
         // The index is not written at all.
         if (txLookupLimit == ulong.MaxValue) return Disabled;
 
-        ulong oldestIndexed = headNumber.SaturatingSub(txLookupLimit - 1);
-        return oldestIndexed > storedReceipts.OldestBlock
-            ? new ResourceAvailability(Disabled: false, OldestBlock: oldestIndexed, DeleteStrategy: BuildWindow(txLookupLimit))
-            : storedReceipts;
+        // Blocks are indexed while within the limit of the best known block, which the head can trail during sync.
+        ulong newest = Math.Max(headNumber, blockTree.BestSuggestedHeader?.Number ?? 0ul);
+        ulong oldestIndexed = newest.SaturatingSub(txLookupLimit - 1);
+        if (oldestIndexed > headNumber) return Disabled;
+
+        // The window is reported even while the other floor is higher: entries start to leave once the head passes it.
+        ulong window = storedReceipts.DeleteStrategy is { } history ? Math.Min(history.RetentionBlocks, txLookupLimit) : txLookupLimit;
+        return new ResourceAvailability(Disabled: false, Math.Max(oldestIndexed, storedReceipts.OldestBlock ?? 0ul), BuildWindow(window));
     }
 
     private ResourceAvailability BuildState(BlockHeader head, bool fastSyncing)
