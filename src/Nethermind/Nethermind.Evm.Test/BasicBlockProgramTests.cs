@@ -161,6 +161,21 @@ internal class BasicBlockProgramTests
     }
 
     [Test]
+    public void Private_slots_still_fit_with_one_more_defined_instruction()
+    {
+        Instruction[] instructions = Enum.GetValues<Instruction>();
+        Instruction next = Enumerable.Range(1, byte.MaxValue).Select(i => (Instruction)i).Except(instructions).First();
+        byte[] slots = new byte[(int)Op.Count];
+        int end = BasicBlockProgram.AssignSlots([.. instructions, next], slots);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(end, Is.EqualTo(slots.Length), "Leave one spare dispatch byte for the next EVM opcode.");
+            Assert.That(slots, Has.None.EqualTo((byte)next));
+        }
+    }
+
+    [Test]
     public void Initial_dispatch_matches_single_byte_lookups([Values(0, 1, 15, 16, 31, 32, 63)] int tail)
     {
         // Visit every byte in mixed order, then exercise the partial vector and STOP padding.

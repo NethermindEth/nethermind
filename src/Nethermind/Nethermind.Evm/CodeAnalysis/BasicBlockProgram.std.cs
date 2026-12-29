@@ -8,8 +8,10 @@ using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
+using System.Threading;
 using Nethermind.Core;
 using Nethermind.Evm.GasPolicy;
+using Nethermind.Logging;
 using static Nethermind.Evm.Instruction;
 
 namespace Nethermind.Evm.CodeAnalysis;
@@ -54,6 +56,7 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
 
     // OpcodeBodySet instances are immutable and interned. A concurrent fork change only repeats validation.
     private static volatile OpcodeBodySet? _validatedBodies;
+    private static int _slotErrorLogged;
 
     public int BodySetId { get; } = bodySetId;
     public byte[] Dispatch { get; } = dispatch;
@@ -61,17 +64,22 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
 
     internal static bool IsPrivate(byte opcode) => _private[opcode];
 
-    static BasicBlockProgram()
+    internal static int AssignSlots(ReadOnlySpan<Instruction> instructions, Span<byte> slots)
     {
         Span<bool> assigned = stackalloc bool[256];
         assigned.Clear();
-        foreach (Instruction instruction in Enum.GetValues<Instruction>()) assigned[(byte)instruction] = true;
+        foreach (Instruction instruction in instructions) assigned[(byte)instruction] = true;
         int slot = (int)Operation.Decode;
-        _slots[slot++] = (byte)INVALID;
+        slots[slot++] = (byte)INVALID;
         // EIP-7979 bypasses the runner. ValidateSlots also requires all three bytes to be undefined.
-        for (int i = 1; i < assigned.Length && slot < _slots.Length; i++)
-            if (!assigned[i] || (Instruction)i is CALLSUB or CALLDEST or RETURNSUB) _slots[slot++] = (byte)i;
+        for (int i = 1; i < assigned.Length && slot < slots.Length; i++)
+            if (!assigned[i] || (Instruction)i is CALLSUB or CALLDEST or RETURNSUB) slots[slot++] = (byte)i;
+        return slot;
+    }
 
+    static BasicBlockProgram()
+    {
+        int slot = AssignSlots(Enum.GetValues<Instruction>(), _slots);
         for (int i = 0; i < _initial.Length; i++)
             _initial[i] = (Instruction)i is LT or GT or EQ or ISZERO or POP or PUSH0 or PUSH1 or PUSH2 or PUSH8 or PUSH20
                 or >= DUP1 and <= SWAP16 ? Slot(Operation.Decode) : (byte)i;
@@ -101,16 +109,33 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
     private static bool ValidateSlots(OpcodeBodySet bodies)
     {
         if (ReferenceEquals(_validatedBodies, bodies)) return true;
-        if (!VirtualMachine<EthereumGasPolicy>.IsInvalidOpcode(bodies[INVALID])) return false;
+        if (!VirtualMachine<EthereumGasPolicy>.IsInvalidOpcode(bodies[INVALID])) return RejectSlot(bodies, (int)Operation.Decode);
         for (int i = (int)Operation.Decode + 1; i < _slots.Length; i++)
         {
             byte slot = _slots[i];
             if (slot == 0 || bodies[(Instruction)slot] is not { IsDefined: false, Flow: OpcodeFlow.Terminates })
-                return false;
+                return RejectSlot(bodies, i);
         }
 
         _validatedBodies = bodies;
         return true;
+    }
+
+    private static bool RejectSlot(OpcodeBodySet bodies, int index)
+    {
+        if (Volatile.Read(ref _slotErrorLogged) != 0) return false;
+
+        ILogger logger = Static.LogManager.GetClassLogger<BasicBlockProgram>();
+        if (logger.IsError && Interlocked.Exchange(ref _slotErrorLogged, 1) == 0)
+        {
+            byte slot = _slots[index];
+            if (slot == 0)
+                logger.Error($"No private EVM dispatch byte is available for {(Operation)index}. Falling back to ordinary dispatch.");
+            else
+                logger.Error($"EVM opcode 0x{slot:x2} conflicts with {(Operation)index} in body set {bodies.Id}. Falling back to ordinary dispatch.");
+        }
+
+        return false;
     }
 
     public static BasicBlockProgram Build(CodeInfo info, OpcodeBodySet bodies, int start)
