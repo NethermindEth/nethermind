@@ -192,7 +192,7 @@ public ref partial struct EvmStack
     /// Each limb is built in a register and the word stored once. Writing the big-endian bytes first
     /// and reversing the slot afterwards costs a reload that overlaps the stores which just wrote it.
     /// <para>
-    /// A limb the value covers is one reversed 8-byte load. The single limb it covers only partly
+    /// The scalar path uses one reversed 8-byte load per full limb. A partial limb
     /// reads the first 8 bytes - in range for every <paramref name="length"/> here - and keeps the
     /// leading <c>length % 8</c> of them. <paramref name="length"/> is a literal at every call site,
     /// so the tests and shifts below fold away.
@@ -205,6 +205,15 @@ public ref partial struct EvmStack
         if (Vector256.IsHardwareAccelerated && length == WordSize)
         {
             word = Unsafe.ReadUnaligned<EvmWord>(ref value).ByteSwap();
+            return;
+        }
+        if (Avx2.IsSupported && length >= HalfWord.Count)
+        {
+            // The low lane reverses the last 16 bytes. Negative indices in the high lane zero the overlap.
+            HalfWord last = Vector128.LoadUnsafe(ref value, (nuint)(length - HalfWord.Count));
+            HalfWord first = Vector128.LoadUnsafe(ref value);
+            EvmWord indices = Vector256.Create(Vector128.Create((byte)(HalfWord.Count - 1)), Vector128.Create((byte)(length - 1))) - EvmWord.Indices;
+            word = Avx2.Shuffle(Vector256.Create(last, first), indices);
             return;
         }
         if (IntPtr.Size == sizeof(uint))
