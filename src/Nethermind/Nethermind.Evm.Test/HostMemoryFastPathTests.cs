@@ -202,7 +202,7 @@ public class HostMemoryFastPathTests
         yield return Case("CALLDATACOPY from empty input", Setup.ActiveWord, [PUSH1, 32, PUSH0, PUSH0, CALLDATACOPY, STOP]);
         yield return Case("CALLDATACOPY with two operands", Setup.ActiveWord, [PUSH0, PUSH0, CALLDATACOPY]);
         yield return Case("CODECOPY unaligned word", Setup.Fresh, [.. twoWords, PUSH1, 32, PUSH1, 1, PUSH1, 1, CODECOPY, STOP]);
-        foreach (byte source in (byte[])[7, 8, 39])
+        foreach (byte source in (byte[])[7, 8, 38, 39, 255])
             yield return Case($"CODECOPY source {source} of 39 bytes", Setup.ActiveWord, [PUSH1, 32, PUSH1, source, PUSH0, CODECOPY, STOP, .. WordA]);
         yield return Case("CODECOPY high source limb", Setup.ActiveWord, [PUSH1, 32, PUSH32, 1, .. new byte[31], PUSH0, CODECOPY, STOP]);
         yield return Case("CODECOPY high destination bits", Setup.ActiveWord, [PUSH1, 32, PUSH0, PUSH5, 1, 0, 0, 0, 0, CODECOPY, STOP, .. WordA]);
@@ -306,7 +306,9 @@ public class HostMemoryFastPathTests
         yield return Fallbacks("CODECOPY to the exact code boundary", Setup.ActiveWord, copy, 0, gas: 3 + 3 + 2 + 6);
         yield return Fallbacks("CODECOPY short of gas", Setup.ActiveWord, copy, 1, gas: 3 + 3 + 2 + 5);
         yield return Fallbacks("CODECOPY into uninitialized memory", Setup.GrownDirtyArray, copy, 1);
-        yield return Fallbacks("CODECOPY requiring padding", Setup.ActiveWord, [PUSH1, 32, PUSH1, 8, PUSH0, CODECOPY, STOP, .. WordA], 1);
+        foreach (byte source in (byte[])[8, 38, 39, 255])
+            yield return Fallbacks($"CODECOPY padding from offset {source}", Setup.ActiveWord,
+                [PUSH1, 32, PUSH1, source, PUSH0, CODECOPY, STOP, .. WordA], 0);
         yield return Fallbacks("CODECOPY with a wide length ending in 32", Setup.ActiveWord, [PUSH32, 1, .. new byte[30], 32, PUSH0, PUSH0, CODECOPY], 1);
         yield return Fallbacks("RETURNDATACOPY past the current output", Setup.ActiveWord, [PUSH1, 32, PUSH0, PUSH0, RETURNDATACOPY], 1);
 

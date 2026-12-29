@@ -1556,7 +1556,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             | destination.u1 | destination.u2 | destination.u3 | ((source.u0 | destination.u0) >> 31)) == 0;
     }
 
-    /// <summary>Copies one complete word into active, initialized memory. Partial reads keep each opcode's own behavior.</summary>
+    /// <summary>Copies one word into active, initialized memory. Code reads are zero-padded and return data must contain the whole word.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool TryCopyWord(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state, bool returnData)
     {
@@ -1571,8 +1571,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         ref UInt256 source = ref Unsafe.Subtract(ref destination, 1);
         if (!CopyOperandsFitInt32(in destination, in source, in length)) return false;
 
-        ulong sourceLength = returnData ? (ulong)state.Vm.ReturnDataBuffer.Length : (ulong)stack.CodeLength;
-        if (source.u0 + EvmStack.WordSize > sourceLength) return false;
+        if (returnData && source.u0 + EvmStack.WordSize > (ulong)state.Vm.ReturnDataBuffer.Length) return false;
         ref byte to = ref state.Memory.GetActiveInitializedWord(destination.u0);
         if (Unsafe.IsNullRef(ref to)) return false;
 
@@ -1584,7 +1583,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             start = ref MemoryMarshal.GetArrayDataReference(array);
         }
 
-        ref byte from = ref Unsafe.Add(ref start, (nint)source.u0);
+        // The execution buffer includes a zero word after the last code byte.
+        ulong offset = returnData ? source.u0 : Math.Min(source.u0, (ulong)stack.CodeLength);
+        ref byte from = ref Unsafe.Add(ref start, (nint)offset);
         MemoryMarshal.CreateReadOnlySpan(ref from, EvmStack.WordSize).CopyTo(MemoryMarshal.CreateSpan(ref to, EvmStack.WordSize));
         gasLeft -= Cost;
         stack.Head -= 3;
