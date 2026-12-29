@@ -491,7 +491,7 @@ public class HostMemoryFastPathTests
             Assert.That(plainNoTraceCancelable.Length, Is.EqualTo(expectedTableLength));
             Assert.That(traced.Length, Is.EqualTo(expectedTableLength));
 
-            foreach (byte opcode in (byte[])[MLOAD, MSTORE, MSTORE8, MCOPY, CALLDATALOAD, CALLDATACOPY, CODECOPY, RETURNDATACOPY, KECCAK256, JUMP, JUMPI, PUSH2, MUL, DIV, MOD])
+            foreach (byte opcode in (byte[])[MLOAD, MSTORE, MSTORE8, MCOPY, CALLDATALOAD, CALLDATACOPY, CODECOPY, RETURNDATACOPY, KECCAK256, JUMP, JUMPI, PUSH2, PUSH4, MUL, DIV, MOD])
             {
                 nint cachedNoTraceEntry = (nint)noTrace[opcode];
                 nint rawNoTraceEntry = (nint)rawNoTrace[opcode];
@@ -520,7 +520,7 @@ public class HostMemoryFastPathTests
 
         using (Assert.EnterMultipleScope())
         {
-            foreach (byte opcode in (byte[])[JUMP, JUMPI, PUSH2])
+            foreach (byte opcode in (byte[])[JUMP, JUMPI, PUSH2, PUSH4])
                 Assert.That((nint)table[opcode], Is.EqualTo((nint)plain[opcode]), ((Instruction)opcode).ToString());
         }
     }

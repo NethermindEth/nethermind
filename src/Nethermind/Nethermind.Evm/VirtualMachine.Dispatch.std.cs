@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -9,6 +10,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics.X86;
 using InlineIL;
 using Nethermind.Core;
+using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Int256;
 
 namespace Nethermind.Evm;
@@ -937,6 +939,99 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 next = Unsafe.Add(ref stack.DispatchCode, pc + 1);
             }
             return true;
+        }
+
+        private const ushort SelectorEqual = (byte)Instruction.EQ | ((byte)Instruction.PUSH2 << 8);
+        private const ushort SelectorPivot = (byte)Instruction.GT | ((byte)Instruction.PUSH2 << 8);
+
+        /// <summary>Pushes a four-byte literal or enters a chain of selector comparisons.</summary>
+        [SkipLocalsInit]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType ExecutePush4Selectors(ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
+        {
+            if (stack.Head >= EvmStack.MaxStackSize - 1 || gas < GasCostOf.VeryLow)
+                return ExecuteOpcode<PushOpcode<EvmInstructions.Op4, OffFlag>, OffFlag, OffFlag, OnFlag>(
+                    ref stack, gas, ref state, pc, count);
+
+            ref byte immediate = ref Unsafe.Add(ref stack.Code, pc + 1);
+            if (Unsafe.Add(ref immediate, 8) == (byte)Instruction.JUMPI
+                && Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref immediate, 4)) is SelectorEqual or SelectorPivot)
+                return TailDispatch(ref stack, gas, ref state, pc, count, (nint)AsTableEntry(&ExecuteSelectorChain));
+
+            _ = stack.Push4Bytes<OffFlag, OffFlag>(ref immediate);
+            return TailDispatch(ref stack, gas - GasCostOf.VeryLow, ref state, pc + 5, count + 1, NextHandler(ref stack, ref state, pc + 5));
+        }
+
+        /// <summary>Executes a PUSH4 comparison and subsequent DUP1 PUSH4 arms until the next ordinary instruction or poll.</summary>
+        /// <remarks>The first arm consumes one word. Its checked PUSH4 leaves room for both pushes in later arms.</remarks>
+        [SkipLocalsInit]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static EvmExceptionType ExecuteSelectorChain(ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
+        {
+            const ushort Start = (byte)Instruction.DUP1 | ((byte)Instruction.PUSH4 << 8);
+            const ulong FirstCost = BasicBlockProgram.SelectorGas - GasCostOf.VeryLow;
+            ref byte immediate = ref Unsafe.Add(ref stack.Code, pc + 1);
+            if (stack.Head == 0 || gas < FirstCost + GasCostOf.JumpDest
+                || !TrySelectorTarget(ref stack, ref immediate, SelectorOperand(ref stack), out int successor))
+                return ExecuteOpcode<PushOpcode<EvmInstructions.Op4, OffFlag>, OffFlag, OffFlag, OnFlag>(
+                    ref stack, gas, ref state, pc, count);
+
+            // A standalone PUSH4 can compare a different word from the following DUP1 arms.
+            stack.Head--;
+            pc += BasicBlockProgram.SelectorBytes - 1;
+            gas -= FirstCost;
+            count += BasicBlockProgram.SelectorOps - 1;
+            ulong operand = stack.Head == 0 ? 0 : SelectorOperand(ref stack);
+            while (true)
+            {
+                if (successor != 0)
+                {
+                    pc = successor;
+                    gas -= GasCostOf.JumpDest;
+                    count++;
+                    if (count >= state.CancellationPollAt)
+                        return ExitOpcode(ref state, true, gas, pc, count, EvmExceptionType.None);
+                }
+
+                if (stack.Head == 0) break;
+
+                ref byte arm = ref Unsafe.Add(ref stack.Code, pc);
+                if (gas < BasicBlockProgram.SelectorGas + GasCostOf.JumpDest
+                    || Unsafe.ReadUnaligned<ushort>(ref arm) != Start || Unsafe.Add(ref arm, 10) != (byte)Instruction.JUMPI
+                    || Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref arm, 6)) is not (SelectorEqual or SelectorPivot)
+                    || !TrySelectorTarget(ref stack, ref Unsafe.Add(ref arm, 2), operand, out successor))
+                    break;
+
+                pc += BasicBlockProgram.SelectorBytes;
+                gas -= BasicBlockProgram.SelectorGas;
+                count += BasicBlockProgram.SelectorOps;
+            }
+
+            return TailDispatch(ref stack, gas, ref state, pc, count, NextHandler(ref stack, ref state, pc));
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static ulong SelectorOperand(ref EvmStack stack)
+        {
+            ref readonly UInt256 value = ref Unsafe.As<byte, UInt256>(ref stack.PeekBytesByRefUnchecked());
+            // Every PUSH4 literal compares below any word wider than 64 bits.
+            return value.IsUint64 ? value.u0 : ulong.MaxValue;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TrySelectorTarget(ref EvmStack stack, ref byte immediate, ulong operand, out int successor)
+        {
+            uint literal = BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<uint>(ref immediate));
+            successor = 0;
+            if (Unsafe.Add(ref immediate, 4) == (byte)Instruction.EQ)
+            {
+                if (literal != operand) return true;
+            }
+            else if (literal <= operand) return true;
+
+            int target = (int)EvmStack.ReadPush2(ref Unsafe.Add(ref immediate, 6));
+            successor = target + 1;
+            return stack.IsJumpDestination(target);
         }
 
         /// <summary>Executes an untraced JUMP, JUMPI or PUSH2, including a jump immediately after the push.</summary>

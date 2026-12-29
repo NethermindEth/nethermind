@@ -627,6 +627,40 @@ public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
         }
     }
 
+    [TestCase("6001", "0000000114", 25UL, false, false)] // One gas short of the target marker.
+    [TestCase("6001", "0000000114", 26UL, false, false)]
+    [TestCase("605b", "0000005b14", 26UL, true, false)] // Taken to PUSH data.
+    [TestCase("6001", "0000005b14", 26UL, true, false)] // Untaken to PUSH data.
+    [TestCase("6001", "0000000111", 26UL, false, false)] // GT at equality.
+    [TestCase("6001", "0000000211", 26UL, false, false)]
+    [TestCase("6001", "0000000114", 47UL, false, true)]
+    [TestCase("6001", "0000000114", 48UL, false, true)]
+    [TestCase("640100000001", "0000000114", 26UL, false, false)]
+    public void Ordinary_selector_arms_match_a_zero_extended_push(string seed, string test, ulong gas, bool intoData, bool afterMiss)
+    {
+        Outcome Execute(string push)
+        {
+            string miss = afterMiss ? $"80{push}000000001461ffff57" : "";
+            string prefix = $"{seed}{miss}80{push}{test}";
+            int target = prefix.Length / 2 + (intoData ? -2 : 5);
+            byte[] code = Bytes.FromHexString($"{prefix}61{target:x4}57005b00");
+            return Run(code, gas: gas, bare: true);
+        }
+
+        Assert.That(Execute("63"), Is.EqualTo(Execute("6400")));
+    }
+
+    [Test]
+    public void A_standalone_push4_consumes_the_first_operand_before_the_next_arm(
+        [Values("", "6002", "60016002", "600168010000000000000001")] string seed)
+    {
+        // With both words present, only reusing the consumed operand or truncating it can take a jump.
+        Outcome Execute(string push) => Run(Bytes.FromHexString(
+            $"{seed}{push}000000011461ffff5780{push}000000021461ffff575f5260205ff3"), bare: true);
+
+        Assert.That(Execute("63"), Is.EqualTo(Execute("6400")));
+    }
+
     [TestCase(0x805b0000UL, false)]
     [TestCase(0x805b0001UL, false)]
     [TestCase(0x805b0002UL, false)]
@@ -653,6 +687,7 @@ public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
         byte[] code = Bytes.FromHexString("5f35" + chain + "005b5f5260205ff3");
         byte[] input = new UInt256(first + (uint)index, 0, 0, highBit ? 1UL << 63 : 0).ToBigEndian();
         Outcome interpreted = Run(code, cancelable: true, input: input, bare: true);
+        Assert.That(interpreted.Polls, Is.EqualTo(index == arms - 1 && !highBit ? 2 : 1));
         _runner.Inner = new BasicBlockRunner(0);
 
         Assert.That(Run(code, cancelable: true, input: input), Is.EqualTo(interpreted));
