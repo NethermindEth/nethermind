@@ -561,7 +561,7 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
         finally
         {
             if (clearFrameViews) ClearFrameViews();
-            if (_depth > 0) _creationOutput = null;
+            if (_depth > 0 || error is null) _creationOutput = null;
             _depth--;
         }
     }

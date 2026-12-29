@@ -27,6 +27,7 @@ using Nethermind.Blockchain.Tracing.GethStyle;
 using NUnit.Framework;
 using Nethermind.Specs;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Threading;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
@@ -3274,25 +3275,21 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     public void Javascript_trace_timeout_interrupts_setup_or_result([Values] bool busyResult)
     {
         using Engine engine = new(Shanghai.Instance);
+        ManualTimeProvider clock = new();
+        TimeSpan timeout = TimeSpan.FromMilliseconds(250);
+        Action expire = () => clock.AdvanceAndFireDueTimers(timeout);
+        using (ScriptObject installer = (ScriptObject)engine.CreateTracer("{install:function(expire){globalThis.expireForTest=expire;}}"))
+            installer.InvokeMethod("install", expire);
         string script = busyResult
-            ? "{fault: function() {}, result: function() { var end = Date.now() + 5000; while (Date.now() < end) {} throw new Error('escape'); }}"
-            : "{fault: function() {}, result: function() { return 7; }, setup: function() { var end = Date.now() + 750; while (Date.now() < end) {} }}";
-        GethTraceOptions options = GethTraceOptions.Default with { Tracer = script, Timeout = TimeSpan.FromMilliseconds(250) };
+            ? "{fault:function(){},result:function(){expireForTest();throw Error('deadline did not interrupt result');}}"
+            : "{fault:function(){},setup:function(){expireForTest();throw Error('deadline did not interrupt setup');},result:function(){return 7;}}";
+        GethTraceOptions options = GethTraceOptions.Default with { Tracer = script, Timeout = timeout, DeadlineClock = clock };
 
-        Stopwatch elapsed = Stopwatch.StartNew();
-        if (busyResult)
+        Assert.That(() =>
         {
             using GethLikeJavaScriptTxTracer tracer = new(engine, new Db(TestState), new Context(), options);
-            Assert.That(() => tracer.BuildResult(), Throws.TypeOf<GethTraceDeadlineException>().With.Message.EqualTo("execution timeout"));
-        }
-        else
-        {
-            Assert.That(() =>
-            {
-                using GethLikeJavaScriptTxTracer tracer = new(engine, new Db(TestState), new Context(), options);
-            }, Throws.TypeOf<GethTraceDeadlineException>().With.Message.EqualTo("execution timeout"));
-        }
-        Assert.That(elapsed.Elapsed, Is.LessThan(TimeSpan.FromSeconds(3)));
+            using GethLikeTxTrace result = tracer.BuildResult();
+        }, Throws.TypeOf<GethTraceDeadlineException>().With.Message.EqualTo("execution timeout"));
     }
 
     [TestCase(2, true)]
