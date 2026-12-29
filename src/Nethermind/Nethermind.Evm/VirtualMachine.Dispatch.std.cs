@@ -7,6 +7,8 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 using InlineIL;
 using Nethermind.Core;
@@ -996,6 +998,15 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 if (stack.Head == 0) break;
 
                 ref byte arm = ref Unsafe.Add(ref stack.Code, pc);
+                while ((Vector256.IsHardwareAccelerated || AdvSimd.Arm64.IsSupported) && gas >= 3 * BasicBlockProgram.SelectorGas
+                    && arm == (byte)Instruction.DUP1 && MissesThreeSelectors(ref arm, operand))
+                {
+                    pc += 3 * BasicBlockProgram.SelectorBytes;
+                    gas -= 3 * BasicBlockProgram.SelectorGas;
+                    count += 3 * BasicBlockProgram.SelectorOps;
+                    arm = ref Unsafe.Add(ref arm, 3 * BasicBlockProgram.SelectorBytes);
+                }
+
                 if (gas < BasicBlockProgram.SelectorGas + GasCostOf.JumpDest
                     || Unsafe.ReadUnaligned<ushort>(ref arm) != Start || Unsafe.Add(ref arm, 10) != (byte)Instruction.JUMPI
                     || Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref arm, 6)) is not (SelectorEqual or SelectorPivot)
@@ -1032,6 +1043,33 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             int target = (int)EvmStack.ReadPush2(ref Unsafe.Add(ref immediate, 6));
             successor = target + 1;
             return stack.IsJumpDestination(target);
+        }
+
+        /// <summary>Checks for three EQ arms with no matching key.</summary>
+        /// <remarks>A match in the low 32 bits leaves the full-width comparison and jump validation to the scalar path.</remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool MissesThreeSelectors(ref byte arm, ulong operand)
+        {
+            // The remaining 32 bytes of the three arms fit in the execution padding even at the last DUP1.
+            Vector256<byte> bytes = Vector256.LoadUnsafe(ref arm, 1);
+            Vector256<byte> shape = Vector256.Create(
+                (byte)Instruction.PUSH4, 0, 0, 0, 0, (byte)Instruction.EQ, (byte)Instruction.PUSH2, 0, 0, (byte)Instruction.JUMPI,
+                (byte)Instruction.DUP1, (byte)Instruction.PUSH4, 0, 0, 0, 0, (byte)Instruction.EQ, (byte)Instruction.PUSH2, 0, 0, (byte)Instruction.JUMPI,
+                (byte)Instruction.DUP1, (byte)Instruction.PUSH4, 0, 0, 0, 0, (byte)Instruction.EQ, (byte)Instruction.PUSH2, 0, 0, (byte)Instruction.JUMPI);
+            Vector256<byte> mismatch = (bytes ^ shape) & ~Vector256.Equals(shape, Vector256<byte>.Zero);
+
+            if (AdvSimd.Arm64.IsSupported)
+            {
+                Vector128<byte> packed = AdvSimd.Arm64.VectorTableLookup((bytes.GetLower(), bytes.GetUpper()),
+                    Vector128.Create((byte)4, 3, 2, 1, 15, 14, 13, 12, 26, 25, 24, 23, 4, 3, 2, 1));
+                return (mismatch.GetLower() | mismatch.GetUpper() | Vector128.Equals(packed.AsUInt32(), Vector128.Create(unchecked((uint)operand))).AsByte()) == Vector128<byte>.Zero;
+            }
+
+            // Each key fits in one 128-bit lane. Repeating keys leaves no sentinel that could match an input.
+            Vector256<byte> keys = Vector256.Shuffle(bytes, Vector256.Create(
+                (byte)4, 3, 2, 1, 15, 14, 13, 12, 4, 3, 2, 1, 15, 14, 13, 12,
+                26, 25, 24, 23, 26, 25, 24, 23, 26, 25, 24, 23, 26, 25, 24, 23));
+            return (mismatch | Vector256.Equals(keys.AsUInt32(), Vector256.Create(unchecked((uint)operand))).AsByte()) == Vector256<byte>.Zero;
         }
 
         /// <summary>Executes an untraced JUMP, JUMPI or PUSH2, including a jump immediately after the push.</summary>

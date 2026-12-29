@@ -231,6 +231,12 @@ public class HostMemoryFastPathTests
         yield return Case("PUSH2 JUMPI ignores an invalid target", Setup.Fresh, [PUSH1, 42, PUSH0, PUSH2, 0xff, 0xff, JUMPI, STOP]);
         yield return Case("PUSH2 JUMPI without a condition", Setup.Fresh, [PUSH2, 0, 4, JUMPI, JUMPDEST]);
 
+        byte[] miss = [DUP1, PUSH4, 0, 0, 0, 1, (byte)Instruction.EQ, PUSH2, 0xff, 0xff, JUMPI];
+        yield return Case("Four untaken selector arms", Setup.Fresh, [PUSH0, .. Repeated(4, miss), STOP]);
+        yield return Case("Selector chain interrupted by STOP", Setup.Fresh, [PUSH0, .. miss, .. miss, STOP, .. miss[1..], .. miss, STOP]);
+        yield return Case("Selector match at the end of a three-arm batch", Setup.Fresh,
+            [PUSH0, .. miss, .. miss, .. miss, DUP1, PUSH4, 0, 0, 0, 0, (byte)Instruction.EQ, PUSH2, 0, 46, JUMPI, STOP, JUMPDEST, GAS, STOP]);
+
         foreach (byte op in (byte[])[MUL, DIV, MOD])
         {
             yield return Case($"Narrow {(Instruction)op}", Setup.Fresh, [PUSH1, 7, PUSH1, 23, op, GAS]);
