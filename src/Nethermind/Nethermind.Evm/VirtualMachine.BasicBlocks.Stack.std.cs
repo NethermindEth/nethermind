@@ -6,7 +6,6 @@ using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 using Nethermind.Core;
-using Nethermind.Core.Extensions;
 using Nethermind.Int256;
 
 namespace Nethermind.Evm;
@@ -165,9 +164,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
             ref byte slot = ref Unsafe.Add(ref stack.StackBase, (head - (TStore.IsActive ? 1 : 0)) * EvmStack.WordSize);
             if (TStore.IsActive)
-                Unsafe.WriteUnaligned(ref memory, Unsafe.ReadUnaligned<EvmWord>(ref slot).ByteSwap());
+                EvmStack.WriteReversedWord(ref memory, ref slot);
             else
-                Unsafe.WriteUnaligned(ref slot, Unsafe.ReadUnaligned<EvmWord>(ref memory).ByteSwap());
+                EvmStack.WriteReversedWord(ref slot, ref memory);
 
             stack.Head = head + (TStore.IsActive ? -1 : 1);
             pc += width + 2;
