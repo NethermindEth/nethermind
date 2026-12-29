@@ -139,7 +139,15 @@ namespace Nethermind.TxPool
             {
                 state = new(tx.Transaction, _accounts, _specProvider.GetCurrentHeadSpec()) { NetworkWrapper = tx.NetworkWrapper };
                 bool canRecycle = false;
-                return FilterTransactions(tx, TxHandlingOptions.None, ref state, ref canRecycle, skipSamplingDeferredFilters: true);
+                AcceptTxResult result = FilterTransactions(tx, TxHandlingOptions.None, ref state, ref canRecycle, skipSamplingDeferredFilters: true);
+                if (result == AcceptTxResult.IntrinsicGasTooLow)
+                {
+                    // The hash commits to the gas limit and the data, so a copy from another peer would be rejected too.
+                    _hashCache.SetForCurrentBlock(tx.Hash!);
+                    _retryCache.Received(in tx.Hash!.ValueHash256);
+                }
+
+                return result;
             }
             finally
             {

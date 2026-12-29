@@ -1709,6 +1709,44 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
+        public void should_settle_sparse_blob_transaction_rejected_for_intrinsic_gas()
+        {
+            _txPool = CreatePool(new TxPoolConfig() { BlobsSupport = BlobsSupportMode.InMemory, Size = 128 }, GetOsakaSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            MempoolTransaction tx = Build.A.Transaction
+                .WithShardBlobTxTypeAndFields(spec: Osaka.Instance)
+                .WithMaxFeePerGas(1.GWei)
+                .WithMaxPriorityFeePerGas(1.GWei)
+                .WithGasLimit(1)
+                .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
+            tx = tx with
+            {
+                NetworkWrapper = tx.NetworkWrapper! with
+                {
+                    Blobs = [],
+                    CellMask = BlobCellMask.Empty,
+                    Cells = null,
+                }
+            };
+            IMessageHandler<PooledTransactionRequestMessage> firstPeer = Substitute.For<IMessageHandler<PooledTransactionRequestMessage>>();
+            IMessageHandler<PooledTransactionRequestMessage> secondPeer = Substitute.For<IMessageHandler<PooledTransactionRequestMessage>>();
+
+            AnnounceResult first = _txPool.NotifyAboutTx(tx.Hash!, firstPeer);
+            AcceptTxResult result = _txPool.ValidateTxForBlobSampling(tx);
+            bool known = _txPool.IsKnown(tx.Hash!);
+            _txPool.ForgetRejectedBlobTransaction(tx.Hash!);
+            AnnounceResult afterForgetting = _txPool.NotifyAboutTx(tx.Hash!, secondPeer);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(first, Is.EqualTo(AnnounceResult.RequestRequired));
+                Assert.That(result, Is.EqualTo(AcceptTxResult.IntrinsicGasTooLow));
+                Assert.That(known, Is.True, "announcements must not request the body again");
+                Assert.That(afterForgetting, Is.EqualTo(AnnounceResult.RequestRequired), "the first request must be settled");
+            }
+        }
+
+        [Test]
         public void should_allow_to_replace_blob_tx_by_the_one_with_network_wrapper_in_higher_version([Values] bool persistentStorage)
         {
             // start with Cancun

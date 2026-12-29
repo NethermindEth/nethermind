@@ -507,7 +507,10 @@ public class Eth72ProtocolHandler(
 
             bool supportsBlobs = txType.SupportsBlobs();
             bool cellAnnouncementBackedOff = supportsBlobs && IsCellAnnouncementBackedOff(hash);
-            bool tracksCells = _blobSupportEnabled && supportsBlobs && !cellAnnouncementBackedOff;
+            // The body of a known hash is not requested, so its cells are of use only if the body is already here.
+            bool isKnown = _txPool.IsKnown(hash);
+            bool tracksCells = _blobSupportEnabled && supportsBlobs && !cellAnnouncementBackedOff
+                && (!isKnown || HasValidatedTransaction(hash));
             if (tracksCells)
             {
                 bool recorded = _sparseBlobPoolPeerRegistry.RecordAnnouncement(this, hash, announcementMask);
@@ -524,7 +527,7 @@ public class Eth72ProtocolHandler(
             }
 
             long requestGeneration = 0;
-            bool shouldRequestTx = !_txPool.IsKnown(hash)
+            bool shouldRequestTx = !isKnown
                 && _txPool.NotifyAboutTx(in hash, this, out requestGeneration) is AnnounceResult.RequestRequired;
 
             if (shouldRequestTx
@@ -1779,6 +1782,18 @@ public class Eth72ProtocolHandler(
         }
     }
 
+    /// <summary>Drops the cell requests of a rejected transaction whose peer stays connected.</summary>
+    /// <remarks>Unlike <see cref="RemoveCellState"/>, keeps the ID of a request already sent, so that the response is
+    /// ignored as stale instead of disconnecting the peer as unrequested.</remarks>
+    private void AbandonCellRequests(ValueHash256 hash)
+    {
+        lock (_cellStateLock)
+        {
+            RemovePendingCellRequestLocked(hash);
+            RemoveActiveSentCellRequest(hash);
+        }
+    }
+
     private void RemoveSentCellRequest(ValueHash256 hash, long requestId)
     {
         if (_sentCellRequests.TryGetValue(hash, out CellRequestState state) && state.RequestId == requestId)
@@ -2035,6 +2050,13 @@ public class Eth72ProtocolHandler(
             {
                 Logger.Trace($"{Node?.ToString("c"):hide} sent sparse blob tx {tx.Hash} and it was {accepted.Value} (chain ID = {tx.Signature?.ChainId})");
             }
+
+            if (accepted.Value == AcceptTxResult.IntrinsicGasTooLow && tx.Hash is not null)
+            {
+                AbandonCellRequests(tx.Hash.ValueHash256);
+                _sparseBlobPoolPeerRegistry.Clear(tx.Hash);
+                return;
+            }
         }
 
         if (tx.Hash is not null)
@@ -2153,11 +2175,12 @@ public class Eth72ProtocolHandler(
             return true;
         }
 
-        bool hasValidatedTransaction = _sparseBlobPoolPeerRegistry.HasRecordedTransaction(hash)
-            || _txPool.TryGetPendingBlobCellMask(hash, out _);
-        return hasValidatedTransaction
+        return HasValidatedTransaction(hash)
             && _sparseBlobPoolPeerRegistry.GetFullProviderAnnouncementCount(hash) >= SparseBlobPoolPeerRegistry.MinSamplerFullProviderAnnouncements;
     }
+
+    private bool HasValidatedTransaction(in ValueHash256 hash) =>
+        _sparseBlobPoolPeerRegistry.HasRecordedTransaction(hash) || _txPool.TryGetPendingBlobCellMask(hash, out _);
 
     private bool TryRequestPendingCells(in ValueHash256 hash, bool retryDue = false)
     {

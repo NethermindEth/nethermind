@@ -1670,6 +1670,56 @@ public class Eth72ProtocolHandlerTests
         _transactionPool.DidNotReceive().SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
     }
 
+    [Test]
+    public void should_not_fetch_cells_of_sparse_transaction_rejected_for_intrinsic_gas([Values] bool announcedAgain)
+    {
+        _blobCustodyTracker.Update(BlobCellMask.FromIndices([2, 7]));
+        MempoolTransaction tx = BuildSamplerBlobTransaction();
+        HandleIncomingStatusMessage();
+        RejectBodyForIntrinsicGas(BuildElidedBlobTransaction(tx));
+
+        if (announcedAgain)
+        {
+            // The pool knows the rejected hash, so this announcement does not bring the body again.
+            _transactionPool.IsKnown(tx.Hash!.ValueHash256).Returns(true);
+            AnnounceBlobTransaction(tx.Hash!, BuildElidedBlobTransaction(tx).GetLength(), TxType.Blob);
+        }
+
+        ((ISparseBlobPoolPeer)_handler).MaintainSparseBlobState(DateTimeOffset.UtcNow + Eth72ProtocolHandler.SamplerProviderWait * 2);
+
+        Assert.That(_deliveredMessages.OfType<GetCellsMessage72>(), Is.Empty);
+        _session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
+    }
+
+    [Test]
+    public void should_ignore_cells_arriving_after_sparse_transaction_was_rejected_for_intrinsic_gas()
+    {
+        RecreateHandler(providerProbabilityPercent: 100);
+        _blobCustodyTracker.Update(BlobCellMask.FromIndices([2, 7]));
+        MempoolTransaction tx = BuildSparseBlobTransaction(out _, out _, out byte[][] fullCells);
+        HandleIncomingStatusMessage();
+        RejectBodyForIntrinsicGas(BuildElidedBlobTransaction(tx));
+        GetCellsMessage72 request = _deliveredMessages.OfType<GetCellsMessage72>().Single();
+
+        using CellsMessage72 response = new(request.RequestId, [tx.Hash!], [fullCells], request.CellMask);
+
+        Assert.That(() => HandleZeroMessage(response, Eth72MessageCode.Cells), Throws.Nothing);
+        _session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
+    }
+
+    private void RejectBodyForIntrinsicGas(MempoolTransaction elidedTx)
+    {
+        _transactionPool.ValidateTxForBlobSampling(Arg.Any<MempoolTransaction>()).Returns(AcceptTxResult.IntrinsicGasTooLow);
+        AnnounceBlobTransaction(elidedTx.Hash!, elidedTx.GetLength(), TxType.Blob);
+        using PooledTransactionsMessage66 response = new(
+            GetLastGetPooledTransactionsRequestId(elidedTx.Hash!),
+            new PooledTransactionsMessage65(new[] { elidedTx }.ToPooledList()));
+
+        HandleZeroMessage(response, Eth66MessageCode.PooledTransactions);
+
+        _transactionPool.Received(1).ValidateTxForBlobSampling(Arg.Any<MempoolTransaction>());
+    }
+
     // One method per case: these read an object back from the process-wide TxDecoder.TxObjectPool, and a
     // [NonParallelizable] on a parameterized method does not keep other fixtures' decoders away (nunit/nunit#3371).
     [Test, NonParallelizable]
