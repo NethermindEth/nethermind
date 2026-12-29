@@ -65,7 +65,6 @@ public sealed class FrameTxValidationTracer(
     /// <summary>Whether the current opcode is a <c>CALL</c> that the initcode of tx.sender executes, which may only target <c>KEYSTORE</c>.</summary>
     private bool _requiresKeystoreTarget;
 
-    /// <summary>The <c>FRAMEPARAM</c> parameter <c>FRAMEPARAM_EXECUTION_GAS_USED</c>.</summary>
     private const ulong FrameParamExecutionGasUsed = 0x0A;
 
     /// <summary>Whether the executing frame is the prefix-opening deploy frame, the only one whose

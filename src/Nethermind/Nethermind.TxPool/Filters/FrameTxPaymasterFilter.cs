@@ -104,8 +104,7 @@ internal sealed class FrameTxPaymasterFilter(
 
     // EIP8141-GAP: no canonical paymaster runtime is pinned yet, so every code-carrying pay target is capped.
     internal static bool IsNonCanonicalPaymaster(Address paymaster, IReadOnlyStateProvider stateProvider) =>
-        stateProvider.TryGetAccount(paymaster, out AccountStruct account) && account.HasCode
-        && !Eip8141Constants.IsDelegatedToDefaultAccount(stateProvider.GetCodeSpan(paymaster));
+        stateProvider.TryGetAccount(paymaster, out AccountStruct account) && account.HasCode;
 
     /// <remarks>Matched on the paymaster too: displacing a tx sponsored elsewhere frees that sponsor's
     /// slot while still taking one here.</remarks>
