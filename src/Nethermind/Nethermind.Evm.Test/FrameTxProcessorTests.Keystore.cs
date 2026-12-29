@@ -313,9 +313,35 @@ public partial class FrameTxProcessorTests
         return tracer.FrameReceipts![^1].ExecutionGasUsed;
     }
 
-    private static ulong KeystoreCallCharge(int authLength, bool keystoreWarm) =>
-        Eip8141Constants.KeystoreCallBaseGas + Eip8141Constants.KeystoreCallWordGas * (ulong)((132 + (authLength + 31) / 32 * 32 + 31) / 32)
+    private static ulong KeystoreCallCharge(int authLength, bool keystoreWarm, bool transaction = false) =>
+        Eip8141Constants.KeystoreCallBaseGas + Eip8141Constants.KeystoreCallWordGas * (ulong)((transaction ? 4 : 5) + (authLength + 31) / 32)
         + (keystoreWarm ? Eip8038Constants.WarmAccess : Eip8038Constants.ColdAccountAccess);
+
+    [Test]
+    public void Execute_KeystoreReadsKeyedPayerBalance_ChargesWarmAccessAfterFrameEntry()
+    {
+        UseBogotaWithFrames(eip7851: true);
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecution));
+        byte[] readBalance = Prepare.EvmCode.Op(Instruction.CALLER).Op(Instruction.BALANCE).Op(Instruction.POP).Done;
+        DeployContract(Eip8141Constants.KeystoreAddress, [.. readBalance, .. StubAnswering(1, 0, 64)]);
+        SetUpKeyedAccount(KeyedAccount, 1.Ether);
+        Transaction tx = FrameTx(0, Frame(FrameMode.Verify, FrameFlags.ApproveExecution),
+            Frame(FrameMode.Verify, FrameFlags.ApprovePayment, KeyedAccount, data: WalletAuth));
+        using FrameReceiptTracer tracer = new();
+
+        TransactionResult result = Process(tx, tracer: tracer);
+
+        const ulong readBalanceGas = GasCostOf.Base + Eip8038Constants.WarmAccess + GasCostOf.Base;
+        const ulong answerGas = 6 * GasCostOf.VeryLow + 2 * (GasCostOf.VeryLow + GasCostOf.Memory);
+        ulong expected = Eip8038Constants.ColdAccountAccess + KeystoreCallCharge(WalletAuth.Length, keystoreWarm: false, transaction: true)
+            + readBalanceGas + answerGas;
+        Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_stateProvider.GetBalance(KeyedAccount), Is.EqualTo(1.Ether - (UInt256)tracer.GasSpent));
+            Assert.That(tracer.FrameReceipts?[1].ExecutionGasUsed, Is.EqualTo(expected));
+        }
+    }
 
     [Test]
     public void Execute_IsValidSignatureFrame_ChargesTheKeystoreCallAsOneChargeAndHaltsOneUnitBelowIt([Values] bool keystoreWarm, [Values] bool oneBelow)
@@ -1438,8 +1464,8 @@ public partial class FrameTxProcessorTests
         }
     }
 
-    private Transaction TransferFromSender(Address to, ulong gasLimit, int value) =>
-        Build.A.Transaction.WithTo(to).WithValue(value).WithData([]).WithGasLimit(gasLimit).WithNonce(_stateProvider.GetNonce(TransferSender.Address))
+    private Transaction TransferFromSender(Address to, ulong gasLimit, int value, byte[]? data = null) =>
+        Build.A.Transaction.WithTo(to).WithValue(value).WithData(data ?? []).WithGasLimit(gasLimit).WithNonce(_stateProvider.GetNonce(TransferSender.Address))
             .WithMaxFeePerGas(1).WithMaxPriorityFeePerGas(1).WithType(TxType.EIP1559).WithChainId(TestBlockchainIds.ChainId).SignedAndResolved(TransferSender).TestObject;
 
     private (TransactionResult Result, CallOutputTracer Tracer) SendFromTransferSender(ITransactionProcessor processor, Address to, ulong gasLimit, int value)
@@ -1585,6 +1611,44 @@ public partial class FrameTxProcessorTests
             Assert.That(slice.HasAccount(Eip8141Constants.DefaultAccountAddress), Is.EqualTo(!ecdsaDisabled));
             Assert.That(accessTracer.AccessList!.Any(entry => entry.Address == Eip8141Constants.DefaultAccountAddress), Is.EqualTo(!ecdsaDisabled));
             Assert.That(prestate.ContainsKey(Eip8141Constants.DefaultAccountAddress), Is.EqualTo(!ecdsaDisabled));
+        }
+    }
+
+    [TestCase(false, false)]
+    [TestCase(false, true)]
+    [TestCase(true, false)]
+    public void Execute_NativeKeystoreCall_RecordsCodeAndSignerRowOnlyInFullPrestate(bool frameTx, bool diffMode)
+    {
+        SetUpKeyedSender();
+        if (!frameTx) DeployContract(TransferSender.Address, [], 1.Ether);
+        Transaction tx = frameTx
+            ? KeyedFrameTx(0, WalletAuth)
+            : TransferFromSender(Sender, 500_000, 0, ValidIsValidSignatureData(Sender));
+        using NativePrestateTracer tracer = new(_stateProvider, PrestateOptions(diffMode), tx.Hash, tx.SenderAddress, tx.To, transaction: tx, releaseSpec: Spec);
+
+        TransactionResult result = Process(tx, tracer: tracer);
+
+        Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+        using GethLikeTxTrace trace = tracer.BuildResult();
+        AddressAsKey keystore = Eip8141Constants.KeystoreAddress;
+        if (diffMode)
+        {
+            NativePrestateTracerDiffMode? diff = trace.CustomTracerResult?.Value as NativePrestateTracerDiffMode;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(diff?.pre?.ContainsKey(keystore), Is.False);
+                Assert.That(diff?.post?.ContainsKey(keystore), Is.False);
+            }
+            return;
+        }
+
+        Dictionary<AddressAsKey, NativePrestateTracerAccount>? prestate = trace.CustomTracerResult?.Value as Dictionary<AddressAsKey, NativePrestateTracerAccount>;
+        NativePrestateTracerAccount? account = prestate?.GetValueOrDefault(keystore);
+        UInt256 slot = Eip8141KeystoreContracts.RowSlot(Sender, Eip8141KeystoreContracts.KeyId(WalletKey.Address));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(account?.Code.ToArray(), Is.EqualTo(Eip8141KeystoreContracts.KeystoreCode));
+            Assert.That(account?.Storage?[slot], Is.EqualTo(Eip8141KeystoreContracts.Row(Eip8141KeystoreContracts.AuthenticatorAddress)));
         }
     }
 

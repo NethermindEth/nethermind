@@ -873,15 +873,13 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             && _codeInfoRepository.GetPrecompile(resolvedTarget, spec) is null
             && RunsDefaultCode(resolvedTarget, spec, out bool usesKeystore))
         {
-            TransactionSubstate defaultCode = ExecuteDefaultVerifyCode(frame, resolvedTarget, frameContext, spec, in accessTracker, usesKeystore, tracer, isTracingInstructions, entryExecution, out gasUsed, out stateGasUsed);
-            // The entry charge warms the target on this path too; a failing default-code frame is a failing
-            // VERIFY frame, which invalidates the transaction, so there is nothing to unwind.
-            if (spec.UseHotAndColdStorage && !defaultCode.IsError && !defaultCode.ShouldRevert)
+            // The Keystore must see the target warm on entry. A failed VERIFY invalidates the transaction.
+            if (spec.UseHotAndColdStorage)
             {
                 accessTracker.WarmUp(resolvedTarget);
             }
 
-            return defaultCode;
+            return ExecuteDefaultVerifyCode(frame, resolvedTarget, frameContext, spec, in accessTracker, usesKeystore, tracer, isTracingInstructions, entryExecution, out gasUsed, out stateGasUsed);
         }
 
         // No pre-EIP-8037 form: EIP-8141 is only composed onto specs carrying it.

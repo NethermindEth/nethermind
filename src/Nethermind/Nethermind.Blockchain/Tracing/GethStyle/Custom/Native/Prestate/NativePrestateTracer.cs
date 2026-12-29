@@ -248,10 +248,12 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
     }
 
     /// <remarks>Each EIP-8141 frame enters its target as a top-level call, after earlier frames may have changed that
-    /// target's delegation, so the delegate it runs is resolved on entry.</remarks>
+    /// target's delegation, so the delegate it runs is resolved on entry.
+    /// Default code calls the Keystore natively, so no CALL opcode records its account.</remarks>
     public override void ReportAction(ulong gas, UInt256 value, Address from, Address to, ReadOnlyMemory<byte> input, ExecutionType callType, bool isPrecompileCall = false)
     {
         if (_isFrameTx && Depth < 0) LookupDelegation(to, duringExecution: true);
+        if (to == Eip8141Constants.KeystoreAddress) LookupAccount(to);
         base.ReportAction(gas, value, from, to, input, callType, isPrecompileCall);
     }
 
