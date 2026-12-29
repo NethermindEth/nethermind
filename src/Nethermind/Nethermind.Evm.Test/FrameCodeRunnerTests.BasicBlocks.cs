@@ -73,7 +73,7 @@ public partial class FrameCodeRunnerTests
 
     [Test]
     public void Basic_blocks_recheck_shift_and_push_availability_on_a_fork_change(
-        [Values("6001600160a01b038116", "60003560e01c", "5f3560e01c", "5f51", "5f525f51", "60051b", "60801c")] string expression)
+        [Values("6001600160401b038116", "6001600160a01b038116", "60003560e01c", "5f3560e01c", "5f51", "5f525f51", "60051b", "60801c")] string expression)
     {
         CodeInfo code = new(Bytes.FromHexString("602a195b" + expression + "60005260206000f3"));
         _runner.Inner = new BasicBlockRunner(0);
@@ -196,6 +196,7 @@ public partial class FrameCodeRunnerTests
 
     [TestCase("8080", 7)] // DUP1 reads the first duplicate.
     [TestCase("91915050", 3)] // Equal swap depths cancel.
+    [TestCase("9093505050", 2)]
     [TestCase("9182", 6)] // DUP3 reads the original top after SWAP2.
     [TestCase("829150", 5)]
     [TestCase("909190", 5)]
@@ -408,7 +409,7 @@ public partial class FrameCodeRunnerTests
 
     [Test]
     public void Basic_blocks_compare_duplicated_operands_at_full_width(
-        [Values("81811015", "818111", "8114", "811415")] string comparison)
+        [Values("818110", "81811015", "818111", "8111", "8114", "811415")] string comparison)
     {
         string prefix = "5f3560015b" + comparison;
         CodeInfo code = new(Bytes.FromHexString($"{prefix}61{prefix.Length / 2 + 5:x4}57005b5f5260205ff3"));
