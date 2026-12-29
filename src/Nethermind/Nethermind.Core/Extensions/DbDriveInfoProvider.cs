@@ -23,7 +23,8 @@ namespace Nethermind.Core.Extensions
                 return null;
 
             IDirectoryInfo directory = fileSystem.DirectoryInfo.New(Path.TrimEndingDirectorySeparator(path));
-            return FindDrive(fileSystem.DriveInfo.GetDrives(), ResolvePath(fileSystem, directory, directory.FullName));
+            string? resolved = ResolvePath(fileSystem, directory);
+            return resolved is null ? null : FindDrive(fileSystem.DriveInfo.GetDrives(), resolved);
         }
 
         /// <summary>
@@ -52,7 +53,7 @@ namespace Nethermind.Core.Extensions
             HashSet<IDriveInfo> seen = [];
             // Ordered, so the top-level drive comes first for callers that take a single drive
             List<IDriveInfo> driveInfos = [];
-            string topPath = ResolvePath(fileSystem, topDir, topDir.FullName);
+            string topPath = ResolvePath(fileSystem, topDir) ?? topDir.FullName;
             AddDriveOf(topPath);
 
             foreach (IDirectoryInfo di in topDir.EnumerateDirectories())
@@ -61,7 +62,7 @@ namespace Nethermind.Core.Extensions
                 if (di.LinkTarget is not null)
                 {
                     // On Unix the lexical path of the link can be on another drive than the directory that holds it
-                    AddDriveOf(ResolvePath(fileSystem, di, OperatingSystem.IsWindows() ? di.FullName : topPath));
+                    AddDriveOf(ResolvePath(fileSystem, di) ?? (OperatingSystem.IsWindows() ? di.FullName : topPath));
                 }
             }
 
@@ -112,11 +113,9 @@ namespace Nethermind.Core.Extensions
         /// <remarks>
         /// On Unix every component is followed from the root, so a database directory under a linked parent directory
         /// resolves to the volume of the link target. On Windows only a linked directory itself is resolved.
-        /// A directory that cannot be resolved (for example, a listed link changed after the directory was listed) falls
-        /// back to <paramref name="fallback"/> with a warning, so it never stops the node from starting. Dangling and
-        /// looping links are not listed as directories on Linux, so they are skipped before this.
+        /// If resolution fails, return null so the caller can choose whether to fall back to the drive holding the link.
         /// </remarks>
-        private static string ResolvePath(IFileSystem fileSystem, IDirectoryInfo dir, string fallback)
+        private static string? ResolvePath(IFileSystem fileSystem, IDirectoryInfo dir)
         {
             try
             {
@@ -127,8 +126,8 @@ namespace Nethermind.Core.Extensions
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 ILogger logger = Static.LogManager.GetClassLogger(typeof(DbDriveInfoProvider));
-                if (logger.IsWarn) logger.Warn($"Cannot resolve the linked database directory {dir.FullName:hide}, so the free space of its target is not monitored: {e.Message:hide}");
-                return fallback;
+                if (logger.IsWarn) logger.Warn($"Cannot resolve the directory {dir.FullName:hide}, so the free space of its target is unknown: {e.Message:hide}");
+                return null;
             }
         }
 

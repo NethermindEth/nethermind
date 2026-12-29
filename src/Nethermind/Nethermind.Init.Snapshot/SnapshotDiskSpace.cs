@@ -42,7 +42,8 @@ internal static class SnapshotDiskSpace
 
     public static void Check(IDriveInfo[] drives, long required, string operation)
     {
-        // GetDriveInfos lists the directory's drive first. Linked subdirectories need not hold the whole snapshot.
+        // Only the database directory's drive, which GetDriveInfos lists first, must hold the whole snapshot.
+        // A linked disk holds only part of the database; the free-space checks still monitor it.
         if (drives is [IDriveInfo drive, ..])
             Check(drive, required, operation);
     }

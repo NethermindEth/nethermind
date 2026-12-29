@@ -36,6 +36,18 @@ public class DbDriveInfoProviderTests
         DbDriveInfoProvider.FindDrive([.. roots.Split('|').Select(Drive)], path)?.RootDirectory.FullName;
 
     [Test]
+    [Platform(Exclude = "MacOsX")]
+    public void Directory_drive_is_unknown_when_the_link_cannot_be_resolved()
+    {
+        IDirectoryInfo link = Dir(Db, Db);
+        link.ResolveLinkTarget(true).Throws(new IOException("Too many levels of symbolic links"));
+        IFileSystem fileSystem = FileSystem(link, [], Drive(Main));
+
+        Assert.That(fileSystem.GetDirectoryDrive(Db), Is.Null,
+            "the drive holding the link need not hold the archive");
+    }
+
+    [Test]
     [NonParallelizable] // swaps the static log manager
     [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
     public void Lists_each_drive_once_with_the_top_level_drive_first()
