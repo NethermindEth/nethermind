@@ -560,11 +560,6 @@ jobs:
               ;;
           esac
 
-          if [[ "${state_layout}" != "flat" ]]; then
-            echo "::error::Only the FlatDB state layout is supported."
-            exit 1
-          fi
-
           if [[ "${arch}" == "arm64" && "${client}" == "geth" ]]; then
             echo "::error::The reproducible-benchmarks-arm runner has the Reth snapshot only; client=geth requires arch=amd64."
             exit 1
@@ -667,6 +662,11 @@ jobs:
           if [[ "${client}" != "nethermind" ]]; then
             should_trigger_publish_docker="false"
             should_wait_for_publish_docker="false"
+          fi
+
+          if [[ "${state_layout}" != "flat" ]]; then
+            echo "::error::Only the FlatDB state layout is supported."
+            exit 1
           fi
 
           case "${payload_set}" in
