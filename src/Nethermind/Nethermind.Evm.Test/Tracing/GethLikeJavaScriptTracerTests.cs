@@ -3280,9 +3280,10 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
         Action expire = () => clock.AdvanceAndFireDueTimers(timeout);
         using (ScriptObject installer = (ScriptObject)engine.CreateTracer("{install:function(expire){globalThis.expireForTest=expire;}}"))
             installer.InvokeMethod("install", expire);
+        const string busyHook = "expireForTest();var end=Date.now()+1000;while(Date.now()<end){}throw Error('deadline did not interrupt tracer');";
         string script = busyResult
-            ? "{fault:function(){},result:function(){expireForTest();throw Error('deadline did not interrupt result');}}"
-            : "{fault:function(){},setup:function(){expireForTest();throw Error('deadline did not interrupt setup');},result:function(){return 7;}}";
+            ? "{fault:function(){},result:function(){" + busyHook + "}}"
+            : "{fault:function(){},setup:function(){" + busyHook + "},result:function(){return 7;}}";
         GethTraceOptions options = GethTraceOptions.Default with { Tracer = script, Timeout = timeout, DeadlineClock = clock };
 
         Assert.That(() =>
