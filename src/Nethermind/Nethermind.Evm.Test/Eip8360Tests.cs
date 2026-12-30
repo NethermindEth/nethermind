@@ -590,7 +590,7 @@ public class Eip8360Tests : VirtualMachineTestsBase
         (Block block, Transaction tx) = BuildFactoryCall();
         tx.GasLimit = 226_000;
 
-        using JsonDocument trace = JsonDocument.Parse(TraceVm(block, tx, streamed));
+        using JsonDocument trace = JsonDocument.Parse(TraceParityVm(block, tx, new TestSpecProvider(PaySpec), streamed, tracer => ExecuteFactoryCall(block, tx, tracer, PaySpec)));
         JsonElement step = trace.RootElement[0].GetProperty("vmTrace").GetProperty("ops").EnumerateArray()
             .Single(static op => op.GetProperty("sub").ValueKind != JsonValueKind.Null).GetProperty("sub").GetProperty("ops").EnumerateArray()
             .Single(static op => op.GetProperty("op").GetString() == nameof(Instruction.PAY));
@@ -603,18 +603,18 @@ public class Eip8360Tests : VirtualMachineTestsBase
         }
     }
 
-    private byte[] TraceVm(Block block, Transaction tx, bool streamed)
+    /// <summary>The replay result with the <c>vmTrace</c> that the buffered or the streaming Parity tracer writes for a transaction.</summary>
+    internal static byte[] TraceParityVm(Block block, Transaction tx, ISpecProvider specProvider, bool streamed, Action<ITxTracer> execute)
     {
         ArrayBufferWriter<byte> sink = new();
         using Utf8JsonWriter writer = new(sink);
-        TestSpecProvider specProvider = new(PaySpec);
         writer.WriteStartArray();
         using StreamingParityLikeBlockTracer? streaming = streamed
             ? new(ParityTraceTypes.VmTrace, ParityTraceStreamMode.Replay, includeTxHash: false, writer, pipeWriter: null, CancellationToken.None, specProvider: specProvider)
             : null;
         ParityLikeBlockTracer tracer = streaming ?? new ParityLikeBlockTracer(ParityTraceTypes.VmTrace, specProvider);
         tracer.StartNewBlockTrace(block);
-        ExecuteFactoryCall(block, tx, ((IBlockTracer)tracer).StartNewTxTrace(tx), PaySpec);
+        execute(((IBlockTracer)tracer).StartNewTxTrace(tx));
         tracer.EndTxTrace();
         tracer.EndBlockTrace();
         if (!streamed) JsonSerializer.Serialize(writer, new ParityTxTraceFromReplay(tracer.BuildResult()), EthereumJsonSerializer.JsonOptions);

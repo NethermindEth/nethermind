@@ -536,12 +536,15 @@ public static partial class EvmInstructions
             }
         }
 
-        if (TTracingInst.IsActive) TraceSelfDestructReady<TGasPolicy, TEip8037, TSpec>(vm, traceAccessCost, chargesNewAccount, traceTransientCreateCost, null, traceStateGasCost);
-
         // EIP-8279: a sweep to another account puts both post balances in the block access list.
         if (TSpec.IsEip8279Enabled && !result.IsZero && !inheritor.Equals(executingAccount)
             && !vm.TryMeterBalData(2 * Eip8279Constants.BalanceBytes))
+        {
+            if (TTracingInst.IsActive) TraceSelfDestructReady<TGasPolicy, TEip8037, TSpec>(vm, traceAccessCost, chargesNewAccount, traceTransientCreateCost, "out of gas");
             goto OutOfGas;
+        }
+
+        if (TTracingInst.IsActive) TraceSelfDestructReady<TGasPolicy, TEip8037, TSpec>(vm, traceAccessCost, chargesNewAccount, traceTransientCreateCost, null, traceStateGasCost);
 
         // Transfer the self-destruct balance without creating an empty beneficiary.
         if (!inheritorAccountExists)

@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Tracing;
+using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
@@ -549,6 +552,41 @@ public class Eip8279Tests : VirtualMachineTestsBase
         (Block block, Transaction tx) = PrepareFloorBindingTx(delegation, gasLimit);
         (ulong gasSpent, CallOutputTracer tracer, _, _) = Execute(block, tx, Spec7851);
         return (gasSpent, tracer);
+    }
+
+    /// <remarks>
+    /// The gas limit affords the new address, and for a creation also the creator's nonce, but not the block access list
+    /// bytes metered after them, once the new-account state gas is charged.
+    /// </remarks>
+    [Test]
+    public void Parity_vm_trace_of_a_step_halting_on_the_meter_reports_no_state_gas(
+        [Values(Instruction.SELFDESTRUCT, Instruction.CREATE, Instruction.PAY)] Instruction opcode,
+        [Values(Eip8279Constants.AddressBytes, Eip8279Constants.AddressBytes + Eip8279Constants.NonceBytes)] ulong affordableBytes,
+        [Values] bool streamed)
+    {
+        Address missing = new("0x000000000000000000000000000000000c0de10a");
+        byte[] code = opcode switch
+        {
+            Instruction.SELFDESTRUCT => Prepare.EvmCode.SELFDESTRUCT(missing).Done,
+            Instruction.PAY => Eip5920Tests.Pay(Prepare.EvmCode, missing, 1).Done,
+            _ => Prepare.EvmCode.Create([], 0).Done
+        };
+        (Block block, Transaction tx) = PrepareFloorBindingTx(code, GasLimit);
+        tx.GasLimit = IntrinsicGasCalculator.Calculate(tx, Spec8279).FloorGas + affordableBytes * Eip8131Constants.FloorGasPerByte;
+        GethLikeTxMemoryTracer structLogger = new(tx, GethTraceOptions.Default, isEip8037Enabled: true);
+
+        using JsonDocument trace = JsonDocument.Parse(Eip8360Tests.TraceParityVm(block, tx, SpecProvider, streamed, tracer =>
+            CreateProcessor().Processor.Execute(tx, new BlockExecutionContext(block.Header, Spec8279), new CompositeTxTracer(tracer, structLogger))));
+
+        JsonElement step = trace.RootElement[0].GetProperty("vmTrace").GetProperty("ops").EnumerateArray().Last();
+        using GethLikeTxTrace structLogs = structLogger.BuildResult();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(step.GetProperty("op").GetString(), Is.EqualTo(opcode.ToString()));
+            Assert.That(step.GetProperty("ex").ValueKind, Is.EqualTo(JsonValueKind.Null));
+            Assert.That(step.TryGetProperty("stateGasCost", out _), Is.False);
+            Assert.That(step.GetProperty("cost").GetUInt64(), Is.EqualTo(structLogs.Entries[^1].Gas), "all the gas the step had");
+        }
     }
 
     private (Block Block, Transaction Tx) PrepareFloorBindingTx(byte[] code, ulong gasLimit)
