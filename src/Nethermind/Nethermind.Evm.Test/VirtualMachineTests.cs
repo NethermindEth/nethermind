@@ -1393,6 +1393,42 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         AssertModularArithmetic(Instruction.ADDMOD, half, half + delta, modulus, traced);
     }
 
+    private static IEnumerable<(BigInteger A, BigInteger B, BigInteger Modulus)> WideAddmodCases()
+    {
+        BigInteger limit = BigInteger.One << 256;
+        BigInteger word = BigInteger.One << 192;
+        BigInteger alternating = (word - 1) / ulong.MaxValue * 0xAAAA_AAAA_5555_5555UL;
+
+        // With tied high limbs the sum can be below m, or it can wrap below m.
+        yield return (word, 1, word + (BigInteger.One << 128));
+        BigInteger high = limit - (word >> 1);
+        yield return (high, high, high + (BigInteger.One << 128));
+
+        // A positive remainder can have bit 255 set.
+        BigInteger unit = BigInteger.One << 253;
+        yield return (7 * unit, 7 * unit, 5 * unit);
+
+        BigInteger threshold = BigInteger.One << 226;
+        yield return (limit - 1, limit - 1, threshold - 1);
+        yield return (limit - 1, limit - 1, threshold);
+
+        // The largest quotient estimate with all discarded modulus bits set needs a correction.
+        BigInteger quotient = int.MaxValue;
+        BigInteger half = quotient * (threshold >> 1);
+        yield return (half, half - 1, threshold + (BigInteger.One << 193) - 1);
+
+        BigInteger modulus = threshold + alternating;
+        BigInteger total = quotient * modulus;
+        for (int delta = -1; delta <= 1; delta++)
+            yield return (total >> 1, total - (total >> 1) + delta, modulus);
+    }
+
+    [Test]
+    public void Addmod_handles_wide_quotient_boundaries(
+        [ValueSource(nameof(WideAddmodCases))] (BigInteger A, BigInteger B, BigInteger Modulus) input,
+        [Values] bool traced)
+        => AssertModularArithmetic(Instruction.ADDMOD, input.A, input.B, input.Modulus, traced);
+
     private void AssertModularArithmetic(Instruction opcode, BigInteger a, BigInteger b, BigInteger modulus, bool traced)
     {
         BigInteger expected = modulus.IsZero ? BigInteger.Zero
