@@ -20,6 +20,7 @@ namespace Nethermind.Synchronization.Reporting
     {
         private readonly ISyncPeerPool _syncPeerPool;
         private readonly ISyncConfig _syncConfig;
+        private readonly ISyncStatusTracker _syncStatusTracker;
         private readonly IPivot _pivot;
         private readonly IBlockFinder _blockFinder;
         private readonly ITimestamper _timestamper;
@@ -45,11 +46,12 @@ namespace Nethermind.Synchronization.Reporting
         private (DateTime Time, ulong HeadTimestamp)? _lastCatchUpSample;
         private readonly TimeSpan _defaultReportingIntervals;
 
-        public SyncReport(ISyncPeerPool syncPeerPool, INodeStatsManager nodeStatsManager, ISyncConfig syncConfig, IPivot pivot, IBlockFinder blockFinder, ITimestamper timestamper, IBlocksConfig blocksConfig, ILogManager logManager, ITimerFactory? timerFactory = null)
+        public SyncReport(ISyncPeerPool syncPeerPool, INodeStatsManager nodeStatsManager, ISyncConfig syncConfig, IPivot pivot, IBlockFinder blockFinder, ITimestamper timestamper, IBlocksConfig blocksConfig, ISyncStatusTracker syncStatusTracker, ILogManager logManager, ITimerFactory? timerFactory = null)
         {
             _logger = logManager?.GetClassLogger<SyncReport>() ?? throw new ArgumentNullException(nameof(logManager));
             _syncPeerPool = syncPeerPool ?? throw new ArgumentNullException(nameof(syncPeerPool));
             _syncConfig = syncConfig ?? throw new ArgumentNullException(nameof(syncConfig));
+            _syncStatusTracker = syncStatusTracker;
             _pivot = pivot ?? throw new ArgumentNullException(nameof(pivot));
             _blockFinder = blockFinder ?? throw new ArgumentNullException(nameof(blockFinder));
             _timestamper = timestamper ?? throw new ArgumentNullException(nameof(timestamper));
@@ -198,13 +200,9 @@ namespace Nethermind.Synchronization.Reporting
                 WriteDbSyncReport();
             }
 
-            // With Full, blocks are still catching up to the head and state sync may not have started.
-            if ((currentSyncMode & (SyncMode.StateNodes | SyncMode.Full)) == SyncMode.StateNodes)
+            if (_reportId % NoProgressStateSyncReportFrequency == 0)
             {
-                if (_reportId % NoProgressStateSyncReportFrequency == 0)
-                {
-                    WriteStateNodesReport();
-                }
+                WriteStateSyncReport(_syncStatusTracker.Current & SyncStatus.StateSync);
             }
 
             if ((currentSyncMode & SyncMode.FastBlocks) == SyncMode.FastBlocks)
@@ -261,7 +259,19 @@ namespace Nethermind.Synchronization.Reporting
             if (_logger.IsTrace) _logger.Trace(builder.ToString());
         }
 
-        private void WriteStateNodesReport() => _logger.Info("Syncing state nodes");
+        private void WriteStateSyncReport(SyncStatus stateSyncPhase)
+        {
+            string? phase = stateSyncPhase switch
+            {
+                SyncStatus.StateWaiting => "waiting for the headers to reach a recent pivot",
+                SyncStatus.SnapRanges => "downloading state ranges",
+                SyncStatus.StateHealing => "healing the state",
+                SyncStatus.StateVerifying => "verifying the state",
+                _ => null
+            };
+
+            if (phase is not null) _logger.Info($"State sync: {phase}");
+        }
 
         private void WriteDbSyncReport() => _logger.Info("Syncing previously downloaded blocks from DB (partial offline mode until it finishes)");
 

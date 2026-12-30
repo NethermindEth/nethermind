@@ -291,19 +291,22 @@ namespace Nethermind.Facade.Test.Eth
                 blockTree.Head.Returns(Build.A.Block.WithHeader(Build.A.BlockHeader.WithNumber(number).TestObject).TestObject);
         }
 
-        [TestCase(true, SyncMode.StateNodes | SyncMode.FastBodies, 3500L, 3500UL)]
-        [TestCase(true, SyncMode.StateNodes, 12000L, 10000UL)]
-        [TestCase(true, SyncMode.FastBodies, 3500L, null)]
-        [TestCase(false, SyncMode.StateNodes, 3500L, null)]
+        [TestCase(true, SyncMode.StateNodes | SyncMode.FastBodies, SyncStatus.None, 3500L, 3500UL)]
+        [TestCase(true, SyncMode.StateNodes, SyncStatus.SnapRanges, 12000L, 10000UL)]
+        [TestCase(true, SyncMode.BeaconHeaders, SyncStatus.SnapRanges, 3500L, 3500UL)]
+        [TestCase(true, SyncMode.FastBodies, SyncStatus.OldBodies, 3500L, null)]
+        [TestCase(false, SyncMode.StateNodes, SyncStatus.SnapRanges, 3500L, null)]
         [NonParallelizable]
-        public void GetFullInfo_reports_snap_progress(bool snapSync, SyncMode syncMode, long rangesProgress, ulong? expectedProcessed)
+        public void GetFullInfo_reports_snap_progress(bool snapSync, SyncMode syncMode, SyncStatus syncStatus, long rangesProgress, ulong? expectedProcessed)
         {
             IBlockTree blockTree = Substitute.For<IBlockTree>();
             blockTree.Head.Returns(Build.A.Block.WithHeader(Build.A.BlockHeader.WithNumber(0UL).TestObject).TestObject);
             IBeaconSyncStrategy beaconSyncStrategy = Substitute.For<IBeaconSyncStrategy>();
             beaconSyncStrategy.GetTargetBlockHeight().Returns(20_000_000UL);
+            ISyncProgressResolver syncProgressResolver = Substitute.For<ISyncProgressResolver>();
+            syncProgressResolver.SyncStatus.Returns(syncStatus);
             EthSyncingInfo ethSyncingInfo = new(blockTree, Substitute.For<ISyncPointers>(), new SyncConfig { SnapSync = snapSync },
-                new StaticSelector(syncMode), Substitute.For<ISyncProgressResolver>(), beaconSyncStrategy, LimboLogs.Instance);
+                new StaticSelector(syncMode), syncProgressResolver, beaconSyncStrategy, LimboLogs.Instance);
 
             SetSyncMetrics(rangesProgress, 1, 2, 3, 4, 5, 6);
             try
@@ -314,6 +317,7 @@ namespace Nethermind.Facade.Test.Eth
                 {
                     Assert.That((syncingResult.StartingBlock, syncingResult.CurrentBlock, syncingResult.HighestBlock), Is.EqualTo((0UL, 0UL, 20_000_000UL)));
                     Assert.That(syncingResult.WarpChunksProcessed, Is.EqualTo(expectedProcessed));
+                    Assert.That(ethSyncingInfo.HaveNotSyncedStateYet(), Is.EqualTo(syncMode != SyncMode.FastBodies));
                     if (expectedProcessed is null)
                     {
                         Assert.That(syncingResult.WarpChunksAmount, Is.Null);

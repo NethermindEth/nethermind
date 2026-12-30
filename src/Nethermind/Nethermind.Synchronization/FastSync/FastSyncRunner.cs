@@ -33,6 +33,7 @@ public class FastSyncRunner(
     ISyncConfig syncConfig,
     [KeyFilter(DbNames.Blocks)] ITunableDb blocksDb,
     [KeyFilter(DbNames.Receipts)] ITunableDb receiptsDb,
+    ISyncStatusTracker syncStatusTracker,
     ILogManager logManager) : IFastSyncRunner
 {
     private readonly ILogger _logger = logManager.GetClassLogger<FastSyncRunner>();
@@ -81,21 +82,22 @@ public class FastSyncRunner(
     private async Task RunHeaders(CancellationToken token)
     {
         if (!syncProgressResolver.IsFastBlocksHeadersFinished())
-            await headersSyncRunner.Run(token);
+            await RunWithStatus(SyncStatus.OldHeaders, headersSyncRunner.Run, token);
     }
 
     private async Task RunBodiesThenReceipts(CancellationToken token)
     {
         if (!syncProgressResolver.IsFastBlocksBodiesFinished())
-            await RunTuned(bodiesFeed, bodiesDispatcher, blocksDb, syncConfig.BlocksDbTuneDbMode, token);
+            await RunTuned(SyncStatus.OldBodies, bodiesFeed, bodiesDispatcher, blocksDb, syncConfig.BlocksDbTuneDbMode, token);
 
         if (!syncProgressResolver.IsFastBlocksReceiptsFinished())
-            await RunTuned(receiptsFeed, receiptsDispatcher, receiptsDb, syncConfig.TuneDbMode, token);
+            await RunTuned(SyncStatus.OldReceipts, receiptsFeed, receiptsDispatcher, receiptsDb, syncConfig.TuneDbMode, token);
     }
 
-    private Task RunBlockAccessLists(CancellationToken token) => RunFeed(blockAccessListsFeed, blockAccessListsDispatcher, token);
+    private Task RunBlockAccessLists(CancellationToken token) => RunFeed(SyncStatus.OldBlockAccessLists, blockAccessListsFeed, blockAccessListsDispatcher, token);
 
-    private static async Task RunTuned<T>(
+    private async Task RunTuned<T>(
+        SyncStatus status,
         IBarrierSyncFeed<T> feed,
         SimpleDispatcher<T> dispatcher,
         ITunableDb db,
@@ -105,7 +107,7 @@ public class FastSyncRunner(
         db.Tune(tuneType);
         try
         {
-            await RunFeed(feed, dispatcher, token);
+            await RunFeed(status, feed, dispatcher, token);
         }
         finally
         {
@@ -114,11 +116,24 @@ public class FastSyncRunner(
         }
     }
 
-    private static async Task RunFeed<T>(IBarrierSyncFeed<T> feed, SimpleDispatcher<T> dispatcher, CancellationToken token) where T : class
+    private async Task RunFeed<T>(SyncStatus status, IBarrierSyncFeed<T> feed, SimpleDispatcher<T> dispatcher, CancellationToken token) where T : class
     {
         feed.InitializeFeed();
-        await dispatcher.Run(token);
+        await RunWithStatus(status, dispatcher.Run, token);
         // The dispatcher may return normally when cancelled, which must not read as a finished download.
         token.ThrowIfCancellationRequested();
+    }
+
+    private async Task RunWithStatus(SyncStatus status, Func<CancellationToken, Task> run, CancellationToken token)
+    {
+        syncStatusTracker.SetSyncStatus(status, status);
+        try
+        {
+            await run(token);
+        }
+        finally
+        {
+            syncStatusTracker.SetSyncStatus(status, SyncStatus.None);
+        }
     }
 }

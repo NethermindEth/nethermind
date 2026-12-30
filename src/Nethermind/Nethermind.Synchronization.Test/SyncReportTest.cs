@@ -51,7 +51,7 @@ namespace Nethermind.Synchronization.Test
                 FastSync = fastSync,
             };
 
-            SyncReport syncReport = new(pool, Substitute.For<INodeStatsManager>(), syncConfig, Substitute.For<IPivot>(), Substitute.For<IBlockFinder>(), Substitute.For<ITimestamper>(), new BlocksConfig(), LimboLogs.Instance, timerFactory);
+            SyncReport syncReport = new(pool, Substitute.For<INodeStatsManager>(), syncConfig, Substitute.For<IPivot>(), Substitute.For<IBlockFinder>(), Substitute.For<ITimestamper>(), new BlocksConfig(), new SyncStatusTracker(), LimboLogs.Instance, timerFactory);
 
             void UpdateMode() =>
                 syncReport.SyncModeSelectorOnChanged(null, new SyncModeChangedEventArgs(SyncMode.None, syncModes.Count > 0 ? syncModes.Dequeue() : SyncMode.Full));
@@ -94,7 +94,7 @@ namespace Nethermind.Synchronization.Test
                 PivotNumber = 100,
             };
 
-            SyncReport syncReport = new(pool, Substitute.For<INodeStatsManager>(), syncConfig, Substitute.For<IPivot>(), Substitute.For<IBlockFinder>(), Substitute.For<ITimestamper>(), new BlocksConfig(), logManager, timerFactory);
+            SyncReport syncReport = new(pool, Substitute.For<INodeStatsManager>(), syncConfig, Substitute.For<IPivot>(), Substitute.For<IBlockFinder>(), Substitute.For<ITimestamper>(), new BlocksConfig(), new SyncStatusTracker(), logManager, timerFactory);
             syncReport.FastBlocksHeaders.Reset(0, 100);
             syncReport.FastBlocksHeaders.CurrentQueued = 0;
             syncReport.FastBlocksBodies.Reset(0, 70);
@@ -142,7 +142,7 @@ namespace Nethermind.Synchronization.Test
                 syncConfig.AncientReceiptsBarrier = 35;
             }
 
-            SyncReport syncReport = new(pool, Substitute.For<INodeStatsManager>(), syncConfig, Substitute.For<IPivot>(), Substitute.For<IBlockFinder>(), Substitute.For<ITimestamper>(), new BlocksConfig(), logManager, timerFactory);
+            SyncReport syncReport = new(pool, Substitute.For<INodeStatsManager>(), syncConfig, Substitute.For<IPivot>(), Substitute.For<IBlockFinder>(), Substitute.For<ITimestamper>(), new BlocksConfig(), new SyncStatusTracker(), logManager, timerFactory);
             syncReport.SyncModeSelectorOnChanged(null, new SyncModeChangedEventArgs(SyncMode.None, SyncMode.FastHeaders | SyncMode.FastBodies | SyncMode.FastReceipts));
             timer.Elapsed += Raise.Event();
 
@@ -196,15 +196,19 @@ namespace Nethermind.Synchronization.Test
             return harness.Reported(BehindMessage);
         }
 
-        [TestCase(SyncMode.StateNodes, ExpectedResult = true)]
-        [TestCase(SyncMode.Full | SyncMode.StateNodes, ExpectedResult = false)]
-        public bool State_sync_is_reported_only_once_blocks_caught_up(SyncMode syncMode)
+        [TestCase(SyncMode.StateNodes, SyncStatus.None, null)]
+        [TestCase(SyncMode.Full | SyncMode.StateNodes, SyncStatus.StateWaiting | SyncStatus.OldHeaders, "waiting for the headers")]
+        [TestCase(SyncMode.StateNodes, SyncStatus.SnapRanges | SyncStatus.OldHeaders, "downloading state ranges")]
+        [TestCase(SyncMode.BeaconHeaders, SyncStatus.StateHealing, "healing the state")]
+        [TestCase(SyncMode.StateNodes, SyncStatus.StateVerifying, "verifying the state")]
+        public void State_sync_report_names_the_running_phase(SyncMode syncMode, SyncStatus status, string? phase)
         {
             using SyncBehindHarness harness = new(syncMode);
+            harness.SyncStatusTracker.SetSyncStatus(status, status);
 
             harness.Tick();
 
-            return harness.Reported("Syncing state nodes");
+            Assert.That(harness.Reported($"State sync: {phase}"), Is.EqualTo(phase is not null));
         }
 
         [Test]
@@ -332,6 +336,7 @@ namespace Nethermind.Synchronization.Test
             private readonly ITimer _timer = Substitute.For<ITimer>();
 
             internal SyncReport SyncReport { get; }
+            internal ISyncStatusTracker SyncStatusTracker { get; }
             internal ManualTimestamper Clock { get; } = new(SyncBehindNow);
             internal TimeSpan TickInterval { get; private set; }
             internal InterfaceLogger Logger { get; } = Substitute.For<InterfaceLogger>();
@@ -368,6 +373,7 @@ namespace Nethermind.Synchronization.Test
                     .AddSingleton(Substitute.For<IWorldStateManager>())
                     .Build();
 
+                SyncStatusTracker = _container.Resolve<ISyncStatusTracker>();
                 SyncReport = (SyncReport)_container.Resolve<ISyncReport>();
                 SyncReport.SyncModeSelectorOnChanged(null, new SyncModeChangedEventArgs(SyncMode.None, syncMode));
             }

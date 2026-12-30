@@ -34,5 +34,8 @@ namespace Nethermind.Synchronization.ParallelSync
         void RecalculateProgressPointers();
 
         (ulong BlockNumber, Hash256? BlockHash) SyncPivot { get; }
+
+        /// <summary>The downloads the sync runners are running now.</summary>
+        SyncStatus SyncStatus { get; }
     }
 }

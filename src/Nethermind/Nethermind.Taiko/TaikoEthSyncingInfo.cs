@@ -59,4 +59,6 @@ public sealed class TaikoEthSyncingInfo(
     public TimeSpan UpdateAndGetSyncTime() => _syncStopwatch.UpdateAndGet(IsSyncing());
 
     public SyncMode SyncMode => inner.SyncMode;
+
+    public SyncStatus SyncStatus => inner.SyncStatus;
 }

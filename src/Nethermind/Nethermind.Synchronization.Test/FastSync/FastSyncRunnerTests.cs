@@ -38,10 +38,12 @@ public class FastSyncRunnerTests
     private ITunableDb _receiptsDb = null!;
     private IStateSyncRunner _stateSyncRunner = null!;
     private IHeadersSyncRunner _headersSyncRunner = null!;
+    private SyncStatusTracker _syncStatusTracker = null!;
 
     [SetUp]
     public void Setup()
     {
+        _syncStatusTracker = new();
         _bodies = new();
         _receipts = new();
         _blockAccessLists = new();
@@ -62,12 +64,17 @@ public class FastSyncRunnerTests
     {
         Task run = CreateRunner().Run(token);
         await Task.WhenAll(_bodies.Started, _blockAccessLists.Started).WaitAsync(token);
+        Assert.That(_syncStatusTracker.Current, Is.EqualTo(SyncStatus.OldBodies | SyncStatus.OldBlockAccessLists));
         _blockAccessLists.Complete();
         Assert.That(_receipts.Started.IsCompleted, Is.False);
 
         _bodies.Complete();
         await _receipts.Started.WaitAsync(token);
-        Assert.That(_bodies.IsFinished, Is.True);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_bodies.IsFinished, Is.True);
+            Assert.That(_syncStatusTracker.Current & ~SyncStatus.OldBlockAccessLists, Is.EqualTo(SyncStatus.OldReceipts));
+        }
 
         _receipts.Complete();
         await run.WaitAsync(token);
@@ -176,6 +183,7 @@ public class FastSyncRunnerTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(_receipts.Started.IsCompleted, Is.False);
+            Assert.That(_syncStatusTracker.Current, Is.EqualTo(SyncStatus.None));
             // The databases may already be disposed on shutdown.
             _blocksDb.Received(cancelled ? 0 : 1).Tune(ITunableDb.TuneType.Default);
         }
@@ -198,6 +206,7 @@ public class FastSyncRunnerTests
         _syncConfig,
         _blocksDb,
         _receiptsDb,
+        _syncStatusTracker,
         LimboLogs.Instance);
 
     private SimpleDispatcher<T> CreateDispatcher<T>(ISimpleSyncFeed<T> feed) where T : class => new(

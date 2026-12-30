@@ -94,7 +94,7 @@ namespace Nethermind.Facade.Eth
                 IsSyncing = true
             };
 
-            if (_syncConfig.SnapSync && (syncMode & SyncMode.StateNodes) != 0)
+            if (_syncConfig.SnapSync && ((syncMode & SyncMode.StateNodes) != 0 || SyncStatus.IsStateSyncing()))
             {
                 result.SyncedAccounts = (ulong)SyncMetrics.SnapSyncedAccounts;
                 result.SyncedStorage = (ulong)SyncMetrics.SnapSyncedStorageSlots;
@@ -113,6 +113,8 @@ namespace Nethermind.Facade.Eth
         public TimeSpan UpdateAndGetSyncTime() => _syncStopwatch.UpdateAndGet(IsSyncing());
 
         public SyncMode SyncMode => _syncModeSelector.Current;
+
+        public SyncStatus SyncStatus => _syncProgressResolver.SyncStatus;
 
         public bool IsSyncing() => GetFullInfo().IsSyncing;
     }

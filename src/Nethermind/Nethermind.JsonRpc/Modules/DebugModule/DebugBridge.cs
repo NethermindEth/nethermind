@@ -390,7 +390,8 @@ public class DebugBridge : IDebugBridge
 
     public SyncReportSummary GetCurrentSyncStage() => new()
     {
-        CurrentStage = _syncModeSelector.Current.ToFlagsString()
+        CurrentStage = _syncModeSelector.Current.ToFlagsString(),
+        SyncStatus = _syncProgressResolver.SyncStatus.ToString()
     };
 
     public bool HaveNotSyncedHeadersYet() => _syncModeSelector.Current.HaveNotSyncedHeadersYet();

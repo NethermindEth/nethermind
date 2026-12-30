@@ -219,7 +219,8 @@ namespace Nethermind.Synchronization.Test
                 syncConfig,
                 Substitute.For<IBarrierSyncFeed<BodiesSyncBatch>>(),
                 receiptFeed,
-                Substitute.For<IBarrierSyncFeed<BlockAccessListsSyncBatch>>()
+                Substitute.For<IBarrierSyncFeed<BlockAccessListsSyncBatch>>(),
+                new SyncStatusTracker()
             );
         }
     }

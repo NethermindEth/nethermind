@@ -143,7 +143,7 @@ internal sealed class XdcExtendedEthModule(
             return Task.FromResult(ResultWrapper<XdcAccountInfo>.Fail(
                 $"No state available for block {header.ToString(BlockHeader.Format.FullHashAndNumber)}",
                 ErrorCodes.ResourceUnavailable,
-                ethSyncingInfo.SyncMode.HaveNotSyncedStateYet()));
+                ethSyncingInfo.HaveNotSyncedStateYet()));
         }
 
         if (!stateReader.TryGetAccount(header, accountAddress, out AccountStruct account))
@@ -164,7 +164,7 @@ internal sealed class XdcExtendedEthModule(
                 return Task.FromResult(ResultWrapper<XdcAccountInfo>.Fail(
                     $"Code {account.CodeHash} of account {accountAddress} is not available",
                     ErrorCodes.ResourceUnavailable,
-                    ethSyncingInfo.SyncMode.HaveNotSyncedStateYet()));
+                    ethSyncingInfo.HaveNotSyncedStateYet()));
             }
 
             codeSize = code.Length;

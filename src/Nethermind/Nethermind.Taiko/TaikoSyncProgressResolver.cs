@@ -59,4 +59,5 @@ public sealed class TaikoSyncProgressResolver(
     public UInt256? GetTotalDifficulty(Hash256 blockHash) => inner.GetTotalDifficulty(blockHash);
     public void RecalculateProgressPointers() => inner.RecalculateProgressPointers();
     public (ulong BlockNumber, Hash256? BlockHash) SyncPivot => inner.SyncPivot;
+    public SyncStatus SyncStatus => inner.SyncStatus;
 }

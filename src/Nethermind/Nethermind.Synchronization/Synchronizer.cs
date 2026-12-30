@@ -36,6 +36,7 @@ namespace Nethermind.Synchronization
         INodeStatsManager nodeStatsManager,
         SyncFeedComponent<BlocksRequest> forwardSyncComponent,
         IFastSyncRunner fastSyncRunner,
+        ISyncStatusTracker syncStatusTracker,
 #pragma warning disable CS9113 // Parameter is unread. But it need to be instantiated to function
         MallocTrimmer mallocTrimmer,
 #pragma warning restore CS9113 // Parameter is unread.
@@ -80,6 +81,8 @@ namespace Nethermind.Synchronization
         private readonly TaskCompletionSource _startupGates = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         private bool _disposed;
+
+        private bool _wasStateSyncing;
 
         /* sync events are used mainly for managing sync peers reputation */
         public event EventHandler<SyncEventArgs>? SyncEvent;
@@ -155,7 +158,12 @@ namespace Nethermind.Synchronization
 
         private void GCOnFeedFinished(object? sender, SyncModeChangedEventArgs e)
         {
-            if (WasAnyModeFinished(e, SyncMode.StateNodes, SyncMode.FastReceipts, SyncMode.FastBlockAccessLists, SyncMode.FastBlocks))
+            // The mode also leaves StateNodes for a beacon mode, during which state sync keeps running.
+            bool isStateSyncing = syncStatusTracker.Current.IsStateSyncing();
+            bool stateSyncFinished = _wasStateSyncing && !isStateSyncing;
+            _wasStateSyncing = isStateSyncing;
+
+            if (stateSyncFinished || WasAnyModeFinished(e, SyncMode.FastReceipts, SyncMode.FastBlockAccessLists, SyncMode.FastBlocks))
             {
                 GC.Collect(2, GCCollectionMode.Aggressive, true, true);
             }
@@ -289,6 +297,7 @@ public class SynchronizerModule(ISyncConfig syncConfig) : Module
 
             .AddSingleton<ISyncModeSelector, MultiSyncModeSelector>()
             .AddSingleton<ISyncProgressResolver, SyncProgressResolver>()
+            .AddSingleton<ISyncStatusTracker, SyncStatusTracker>()
             .AddSingleton<ISyncReport, SyncReport>()
             .AddSingleton<MallocTrimmer>()
             .AddSingleton<ISyncPointers, SyncPointers>()

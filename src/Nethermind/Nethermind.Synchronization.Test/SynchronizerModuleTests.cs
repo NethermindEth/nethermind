@@ -264,6 +264,7 @@ public class SynchronizerModuleTests
             container.Resolve<INodeStatsManager>(),
             container.Resolve<SyncFeedComponent<BlocksRequest>>(),
             container.Resolve<IFastSyncRunner>(),
+            container.Resolve<ISyncStatusTracker>(),
             container.Resolve<MallocTrimmer>(),
             container.Resolve<IProcessExitSource>())
         {

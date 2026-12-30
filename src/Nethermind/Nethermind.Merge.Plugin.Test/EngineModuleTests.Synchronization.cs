@@ -1246,7 +1246,8 @@ public partial class EngineModuleTests
             new SyncConfig(),
             Substitute.For<IBarrierSyncFeed<BodiesSyncBatch>>(),
             Substitute.For<IBarrierSyncFeed<ReceiptsSyncBatch>>(),
-            Substitute.For<IBarrierSyncFeed<BlockAccessListsSyncBatch>>());
+            Substitute.For<IBarrierSyncFeed<BlockAccessListsSyncBatch>>(),
+            new SyncStatusTracker());
 
         MultiSyncModeSelector multiSyncModeSelector = new(syncProgressResolver,
             syncPeerPool, new SyncConfig(), No.BeaconSync,
