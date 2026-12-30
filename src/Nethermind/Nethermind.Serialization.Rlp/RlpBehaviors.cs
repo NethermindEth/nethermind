@@ -67,7 +67,14 @@ public enum RlpBehaviors
     /// Decodes a blob sidecar without its blobs and, with <see cref="Storage"/>, without its cell mask and cells. The
     /// commitments and proofs are kept.
     /// </summary>
-    ExcludeBlobs = 8192
+    ExcludeBlobs = 8192,
+
+    /// <summary>
+    /// Decodes an EIP-8141 frame transaction without its protocol count limits on frames, nonce keys and blob versioned
+    /// hashes, so that a transaction the SSZ types give a root can be bound to a header and rejected afterwards.
+    /// </summary>
+    /// <remarks>Never set it for a transaction that is admitted or executed.</remarks>
+    SkipFrameCountLimits = 16384
 }
 
 internal static class RlpBehaviorsExtensions

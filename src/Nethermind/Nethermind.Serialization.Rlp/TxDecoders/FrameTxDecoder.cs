@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
@@ -19,6 +20,8 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
     : BaseTxDecoder(TxType.FrameTx, transactionFactory)
 {
     private static readonly RlpLimit FramesCountLimit = RlpLimit.For<Transaction>(Eip8141Constants.MaxFrames, nameof(Transaction.Frames));
+
+    private static readonly RlpLimit UnboundedCountLimit = RlpLimit.ForLocal<Transaction>(int.MaxValue - 3, nameof(Transaction.Frames));
 
     // Decode-side allocation guard only — EIP-7594's per-tx blob limit is far tighter and is
     // enforced by the transaction validator.
@@ -56,11 +59,14 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
 
         // EIP8141-DEVIATION: the spec allows chain_id < 2^256; decoded as u64, the codebase-wide ChainId width.
         transaction.ChainId = reader.DecodeULong<TCanonicalChecks>();
-        UInt256[] nonceKeys = FrameTxNonceCalldata.DecodeKeys<TCanonicalChecks>(ref reader);
+        bool skipCountLimits = (rlpBehaviors & RlpBehaviors.SkipFrameCountLimits) != 0;
+        UInt256[] nonceKeys = skipCountLimits
+            ? FrameTxNonceCalldata.DecodeUnboundedKeys<TCanonicalChecks>(ref reader)
+            : FrameTxNonceCalldata.DecodeKeys<TCanonicalChecks>(ref reader);
         transaction.NonceKeys = nonceKeys.Length == 0 ? null : nonceKeys;
         transaction.Nonce = DecodeNonce<TCanonicalChecks>(ref reader);
         transaction.SenderAddress = reader.DecodeAddress();
-        transaction.Frames = DecodeFrames<TCanonicalChecks>(ref reader, source, itemBehaviors);
+        transaction.Frames = DecodeFrames<TCanonicalChecks>(ref reader, source, itemBehaviors, skipCountLimits);
         RlpReader fees = reader.EnterSequence<TCanonicalChecks>(out int feesLength);
         transaction.MaxFee = fees.DecodeUInt256<TCanonicalChecks>();
         if (!fees.HasNext) ThrowShortFeeList();
@@ -68,20 +74,20 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
         transaction.DecodedMaxFeePerGas = FrameTxValidation.ImpliedMaxFeePerGas(transaction.MaxFee, FrameTxValidation.TotalGasLimit(transaction.Frames));
         transaction.MaxFeePerBlobGas = null;
         reader.ExitSequence(in fees, feesLength);
-        transaction.BlobVersionedHashes = DecodeVersionedHashes<TCanonicalChecks>(ref reader, BlobVersionedHashesCountLimit);
+        transaction.BlobVersionedHashes = DecodeVersionedHashes<TCanonicalChecks>(ref reader, skipCountLimits ? UnboundedCountLimit : BlobVersionedHashesCountLimit);
 
         // A frame transaction has no gas_limit field; GasLimit carries the sum of frame gas limits so pre-execution
         // consumers reading it do not see ~0 gas. The processor derives the real tx_gas_limit.
         transaction.GasLimit = FrameTxValidation.TotalGasLimit(transaction.Frames);
 
-        transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(transaction);
+        if (!skipCountLimits) transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(transaction);
     }
 
-    private static TxFrame[] DecodeFrames<TCanonicalChecks>(ref RlpReader reader, Memory<byte> source, RlpBehaviors rlpBehaviors)
+    private static TxFrame[] DecodeFrames<TCanonicalChecks>(ref RlpReader reader, Memory<byte> source, RlpBehaviors rlpBehaviors, bool skipCountLimit)
         where TCanonicalChecks : struct, IFlag
     {
         RlpReader items = reader.EnterSequence<TCanonicalChecks>(out int itemLength);
-        TxFrame[] frames = new TxFrame[items.CountItems<TCanonicalChecks>(FramesCountLimit)];
+        TxFrame[] frames = new TxFrame[items.CountItems<TCanonicalChecks>(skipCountLimit ? UnboundedCountLimit : FramesCountLimit)];
         for (int i = 0; i < frames.Length; i++)
         {
             if (items.IsNextItemEmptyList()) ThrowNullArrayElement(i);
@@ -244,6 +250,15 @@ public static class FrameTxNonceCalldata
         reader.ExitSequence(in items, itemLength);
 
         return buffer[..count].ToArray();
+    }
+
+    internal static UInt256[] DecodeUnboundedKeys<TCanonicalChecks>(ref RlpReader reader) where TCanonicalChecks : struct, IFlag
+    {
+        RlpReader items = reader.EnterSequence<TCanonicalChecks>(out int itemLength);
+        List<UInt256> keys = [];
+        while (items.HasNext) keys.Add(items.DecodeUInt256<TCanonicalChecks>());
+        reader.ExitSequence(in items, itemLength);
+        return [.. keys];
     }
 
     /// <summary>Length in bytes of what <see cref="Encode"/> writes for <paramref name="transaction"/>.</summary>

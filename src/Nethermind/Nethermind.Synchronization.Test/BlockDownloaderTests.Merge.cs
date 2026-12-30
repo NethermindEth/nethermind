@@ -799,6 +799,53 @@ public partial class BlockDownloaderTests
         await Records_block_whose_committed_body_does_not_decode([0xb8, (byte)leaf.Length, .. leaf], [], false);
     }
 
+    [TestCase(Eip8141Constants.MaxFrames + 1, 0)]
+    [TestCase(1, Eip8250Constants.MaxNonceKeys + 1)]
+    public async Task Frame_transaction_body_over_a_count_limit_marks_its_block_invalid(int frameCount, int keyCount)
+    {
+        Transaction tx = new()
+        {
+            Type = TxType.FrameTx,
+            ChainId = 1,
+            SenderAddress = TestItem.AddressA,
+            MaxFee = 1,
+            GasPrice = 0,
+            NonceKeys = keyCount == 0 ? null : [.. Enumerable.Range(1, keyCount).Select(static i => (UInt256)i)],
+            Frames = [.. Enumerable.Repeat(new TxFrame(FrameMode.Default, FrameFlags.None, null, 1, 0, UInt256.Zero, default), frameCount)],
+        };
+        byte[] encoded = TxDecoder.Instance.Encode(tx, RlpBehaviors.SkipTypedWrapping);
+        byte[] leaf = new byte[1 + FrameTxSsz.RootLength];
+        leaf[0] = (byte)TxType.FrameTx;
+        FrameTxSsz.WriteTransactionRoot(tx, leaf.AsSpan(1));
+        PatriciaTree txTrie = new();
+        txTrie.Set(Rlp.Encode(0), leaf);
+        txTrie.UpdateRootHash();
+        (BlockDownloader downloader, IInvalidChainTracker tracker, Context _, IContainer node, BlockHeader child) =
+            CreateMergeDownloaderWithChild(txTrie.RootHash);
+        await using IContainer container = node;
+
+        BlocksRequest request = (await downloader.PrepareRequest(CancellationToken.None))!;
+        byte[] body = Prefixed(0xc0, [.. Prefixed(0xc0, Prefixed(0x80, encoded)), Rlp.EmptyListByte]);
+        request.OwnedBodies = EncodedBodies(body);
+        PeerInfo peerInfo = new(Substitute.For<ISyncPeer>());
+        SyncResponseHandlingResult result = downloader.HandleResponse(request, peerInfo);
+        using BlocksRequest? retry = await downloader.PrepareRequest(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
+            Assert.That(tracker.IsOnKnownInvalidChain(child.Hash!, out _), Is.True);
+            Assert.That(retry, Is.Null);
+        }
+
+        static byte[] Prefixed(byte offset, byte[] content)
+        {
+            if (content.Length <= 55) return [(byte)(offset + content.Length), .. content];
+            byte[] length = BitConverter.GetBytes(content.Length).Reverse().SkipWhile(static b => b == 0).ToArray();
+            return [(byte)(offset + 55 + length.Length), .. length, .. content];
+        }
+    }
+
     [Test]
     public async Task Body_failing_with_a_non_rlp_exception_leaves_its_block_unmarked_and_reports_the_peer()
     {

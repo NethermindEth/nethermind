@@ -80,18 +80,20 @@ public static class FrameTxHash
     }
 
     /// <summary>Writes the SSZ transaction root for a typed frame transaction without copying its frame data.</summary>
+    /// <remarks>Ignores the protocol limits on frame, nonce key and blob hash counts, which the SSZ types do not have, so a
+    /// header can commit to a transaction that validation rejects. Malformed claims and fees of 2^128 or more still throw.</remarks>
     public static void WriteTransactionRoot(Memory<byte> typedEncoding, Span<byte> output)
     {
-        Transaction transaction = Decode(typedEncoding.Span, typedEncoding);
+        Transaction transaction = Decode(typedEncoding.Span, typedEncoding, RlpBehaviors.SkipFrameCountLimits);
         FrameTxSsz.WriteTransactionRoot(transaction, output);
         TxDecoder.TxObjectPool.Return(transaction);
     }
 
-    private static Transaction Decode(ReadOnlySpan<byte> typedEncoding, Memory<byte> source)
+    private static Transaction Decode(ReadOnlySpan<byte> typedEncoding, Memory<byte> source, RlpBehaviors extraBehaviors = RlpBehaviors.None)
     {
         Transaction? transaction = null;
         RlpReader reader = new(typedEncoding);
-        TxDecoder.Instance.Decode(ref reader, ref transaction, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.ExcludeHashes, source);
+        TxDecoder.Instance.Decode(ref reader, ref transaction, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.ExcludeHashes | extraBehaviors, source);
         return transaction ?? throw new RlpReaderException("Expected an EIP-8141 frame transaction.");
     }
 }
