@@ -21,9 +21,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
     /// <summary>The dispatch table the running transaction uses, resolved once by <c>PrepareOpcodes</c>.</summary>
     private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] _opcodeHandlers = null!;
-#if !ZK_EVM
-    private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? _chargeCheckedOpcodeHandlers;
-#endif
 
     private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? _filteredOpcodeHandlers;
     private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? _filteredTracedSource;
@@ -141,46 +138,23 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         // outside the compiled fork range run against rules that do not describe it.
         SpecFlags.Validate(spec);
         OnOpcodeTransactionPrepared();
-        bool pureContext = _txExecutionContext.IsPureContext;
         OpcodeTable table = GetOpcodeTable();
-#if !ZK_EVM
-        bool carriesExecutionGas = CarriesExecutionGas<TTracingInst>();
-        if (carriesExecutionGas && pureContext)
-            table = GetChargeCheckedOpcodeTable();
-        OpcodeTable? chargeCheckedTable = !pureContext && carriesExecutionGas ? GetChargeCheckedOpcodeTable() : null;
-#else
-        OpcodeTable? chargeCheckedTable = null;
-#endif
 
         // Instruction-traced tables are left alone: such runs are short, and rebuilding them would cost more
         // than the promoted code they could pick up.
         if (DispatchFlags.ConstTracing && !TTracingInst.IsActive && _tracerFlags.IsTracingActions)
         {
             if (ShouldRefreshActionOpcodes())
-            {
                 table.RefreshActions();
-                if (chargeCheckedTable is not null)
-                    chargeCheckedTable.RefreshActions();
-            }
 
             _opcodeHandlers = table.GetHandlers<ActionTracingFlag, TCancelable>(spec);
-#if !ZK_EVM
-            _chargeCheckedOpcodeHandlers = chargeCheckedTable?.GetHandlers<ActionTracingFlag, TCancelable>(spec);
-#endif
         }
         else
         {
             if (!TTracingInst.IsActive && ShouldRefreshOpcodes())
-            {
                 table.RefreshNonTraced(spec);
-                if (chargeCheckedTable is not null)
-                    chargeCheckedTable.RefreshNonTraced(spec);
-            }
 
             _opcodeHandlers = table.GetHandlers<TTracingInst, TCancelable>(spec);
-#if !ZK_EVM
-            _chargeCheckedOpcodeHandlers = chargeCheckedTable?.GetHandlers<TTracingInst, TCancelable>(spec);
-#endif
         }
         _executionHandlers = table.GetExecutionHandlers(spec);
         PrepareFrameCodeRunner<TTracingInst>(spec);
@@ -191,7 +165,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 PrepareFilteredOpcodes(mask, table.GetHandlers<SilentInstructionFlag, TCancelable>(spec));
         }
 
-        if (pureContext)
+        if (_txExecutionContext.IsPureContext)
             PreparePureOpcodes<TTracingInst, TCancelable>(spec);
     }
 
@@ -295,8 +269,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         ResolvesPrecodeStubs<TTracingInst>() && typeof(TTracingInst) != typeof(ActionTracingFlag);
 
     /// <param name="opcodeHooks">Whether the CALL, creation and SELFDESTRUCT handlers consult the machine's opcode hooks.</param>
-    /// <param name="checksEveryCharge">Whether fixed-gas bodies check each charge for pure-context dispatch or a defensive fallback table.</param>
-    private sealed unsafe partial class OpcodeTable(bool opcodeHooks, bool checksEveryCharge = false)
+    private sealed unsafe partial class OpcodeTable(bool opcodeHooks)
     {
         public OpcodeTable() : this(opcodeHooks: false) { }
 
@@ -332,7 +305,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if (TracksPrecodeStubs<TTracingInst>())
                 EnsureOpcodeStubResolverInitialized();
             delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers =
-                GenerateOpcodeHandlers<TTracingInst, TCancelable>(spec, opcodeHooks, checksEveryCharge);
+                GenerateOpcodeHandlers<TTracingInst, TCancelable>(spec, opcodeHooks);
             ResolveHandlersIfNeeded<TTracingInst, TCancelable>(handlers);
             return handlers;
         }
