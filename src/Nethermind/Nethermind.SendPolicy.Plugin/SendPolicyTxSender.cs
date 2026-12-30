@@ -33,7 +33,7 @@ public sealed class SendPolicyTxSender(
     {
         Transaction tx = mempoolTx.Transaction;
         if (tx.Type == TxType.FrameTx && FrameTxValidation.ProofClaimError(tx.Frames) is { } claimError)
-            return (tx.Hash!, Refused.WithMessage(claimError));
+            return (tx.Hash ?? Hash256.Zero, Refused.WithMessage(claimError));
 
         // Where the spec does not validate chain ids, the pool accepts a legacy signature for another chain, and block
         // processing recovers it over the chain id it carries; so does the inner sender, which refuses a sender set here
