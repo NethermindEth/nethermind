@@ -91,7 +91,8 @@ public class NodeHealthServiceTests
             .Returns(call => !test.ProcessorStopped && (call.Arg<ulong?>() is not { } limit || test.SecondsSinceProcessedBlock < limit));
         blockProcessingQueue.Count.Returns(test.QueuedBlocks);
         blockProcessingQueue.IsEmpty.Returns(test.QueuedBlocks == 0);
-        blockProcessingQueue.HasFailedSinceLastProcessedBlock.Returns(test.LastBlockFailed);
+        blockProcessingQueue.FirstFailureSinceLastProcessedBlock.Returns(
+            test.SecondsSinceFirstFailedBlock is { } seconds ? DateTime.UtcNow.AddSeconds(-(double)seconds) : null);
         ISyncModeSelector syncModeSelector = new StaticSelector(test.SyncMode);
         syncServer.GetPeerCount().Returns(test.PeerCount);
         IDriveInfo drive = Substitute.For<IDriveInfo>();
@@ -165,7 +166,7 @@ public class NodeHealthServiceTests
             ethSyncingInfo, clHealthTracker, UInt256.Zero, [], false);
 
         // A block leaves the queue after the processor has noted how it went, so time measured from here on is time
-        // since the last processed block.
+        // since it was processed or failed.
         Task SuggestAndWaitUntilRemoved(Block block)
         {
             TaskCompletionSource removed = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -186,11 +187,12 @@ public class NodeHealthServiceTests
         Assert.That(waiting.Healthy, Is.True, "a syncing node that has failed no block is not held to the limit");
 
         await SuggestAndWaitUntilRemoved(failing);
-        Assert.That(() => processor.IsEmpty, Is.True.After(waitMs, 10));
 
+        await Task.Delay(pastTheLimit);
         CheckHealthResult afterFailure = health.CheckHealth();
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(processor.IsEmpty, Is.True);
             Assert.That(afterFailure.Healthy, Is.False, "a syncing node whose last block failed is held to the limit");
             Assert.That(afterFailure.Errors, Is.EqualTo(new[] { "NotProcessingBlocks" }));
             Assert.That(afterFailure.IsSyncing, Is.True);
@@ -231,7 +233,7 @@ public class NodeHealthServiceTests
         public ulong SecondsSinceProcessedBlock { get; set; }
         public int QueuedBlocks { get; set; }
         public bool ProcessorStopped { get; set; }
-        public bool LastBlockFailed { get; set; }
+        public ulong? SecondsSinceFirstFailedBlock { get; set; }
 
         public override string ToString() =>
             $"Lp: {Lp} ExpectedHealthy: {ExpectedHealthy}, ExpectedDescription: {ExpectedMessage}, ExpectedLongDescription: {ExpectedLongMessage}";
@@ -605,7 +607,7 @@ public class NodeHealthServiceTests
                 // A node that fails every block falls behind too, and its queue is empty between attempts.
                 MaxIntervalWithoutProcessedBlock = 60,
                 SecondsSinceProcessedBlock = 600,
-                LastBlockFailed = true,
+                SecondsSinceFirstFailedBlock = 100,
                 ExpectedHealthy = false,
                 ExpectedMessage = "Still syncing. Peers: 10. Stopped processing blocks.",
                 ExpectedErrors = new[] { "NotProcessingBlocks" },
@@ -616,10 +618,11 @@ public class NodeHealthServiceTests
                 Lp = 21,
                 IsSyncing = true,
                 PeerCount = 10,
-                // One failed block is not a stopped processor: the limit still has to pass without a processed one.
+                // One failed block is not a stopped processor: the limit has to pass after it without a processed
+                // one, however long the node waited for blocks before it.
                 MaxIntervalWithoutProcessedBlock = 60,
-                SecondsSinceProcessedBlock = 30,
-                LastBlockFailed = true,
+                SecondsSinceProcessedBlock = 600,
+                SecondsSinceFirstFailedBlock = 30,
                 ExpectedHealthy = true,
                 ExpectedMessage = "Still syncing. Peers: 10.",
                 ExpectedErrors = [],
@@ -632,7 +635,7 @@ public class NodeHealthServiceTests
                 PeerCount = 10,
                 // No limit set: failed blocks are not reported either.
                 SecondsSinceProcessedBlock = 600,
-                LastBlockFailed = true,
+                SecondsSinceFirstFailedBlock = 600,
                 ExpectedHealthy = true,
                 ExpectedMessage = "Still syncing. Peers: 10.",
                 ExpectedErrors = [],

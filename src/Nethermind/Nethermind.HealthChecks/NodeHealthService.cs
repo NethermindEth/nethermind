@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Collections.Generic;
 using System.IO.Abstractions;
 using Autofac.Features.AttributeFilters;
@@ -83,8 +84,8 @@ namespace Nethermind.HealthChecks
                 }
 
                 // Only a limit the operator set applies here: the network's own hint is not enforced after the Merge.
-                bool processing = healthChecksConfig.MaxIntervalWithoutProcessedBlock is null
-                    || IsSyncingWithIdleProcessor(syncingResult)
+                bool processing = healthChecksConfig.MaxIntervalWithoutProcessedBlock is not { } limit
+                    || IsSyncingWithIdleProcessor(syncingResult, limit)
                     || IsProcessingBlocks(messages, errors);
 
                 healthy = syncHealthy & clAlive & hasPeers & processing;
@@ -144,10 +145,13 @@ namespace Nethermind.HealthChecks
         // processor is running with nothing queued. It does apply with a block queued or the processor stopped: a
         // processor that stalls leaves the node behind, the node then reads as syncing, and exempting every syncing
         // node would turn the stall the limit is there to report back into a healthy verdict. It applies as well once
-        // a block has failed with none processed since: a node that fails every block falls behind the same way and
-        // its queue is empty between attempts, while a node waiting for headers or state has no block to fail.
-        private bool IsSyncingWithIdleProcessor(SyncingResult syncingResult) =>
-            syncingResult.IsSyncing && blockProcessingQueue.IsEmpty && !blockProcessingQueue.HasFailedSinceLastProcessedBlock
+        // a block failed and the limit has passed since with none processed: a node that fails every block falls
+        // behind the same way and its queue is empty between attempts, while a node waiting for headers or state has
+        // no block to fail. The time counts from the failure, as the last processed block of a node that waited for
+        // its blocks can be older than the limit already.
+        private bool IsSyncingWithIdleProcessor(SyncingResult syncingResult, ulong limit) =>
+            syncingResult.IsSyncing && blockProcessingQueue.IsEmpty
+            && (blockProcessingQueue.FirstFailureSinceLastProcessedBlock is not { } failedAt || failedAt.AddSeconds(limit) > DateTime.UtcNow)
             && blockProcessingQueue.IsProcessingBlocks(null);
 
         private ulong? GetBlockProcessorIntervalHint() => healthChecksConfig.MaxIntervalWithoutProcessedBlock ??
