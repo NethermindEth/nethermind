@@ -90,7 +90,7 @@ internal static class BeaconApiEndpoints
                     BeaconNodeApiError.InvalidRequest => StatusCodes.Status400BadRequest,
                     BeaconNodeApiError.NotFound => StatusCodes.Status404NotFound,
                     BeaconNodeApiError.NotSupported => StatusCodes.Status501NotImplemented,
-                    BeaconNodeApiError.NotReady => StatusCodes.Status503ServiceUnavailable,
+                    BeaconNodeApiError.NotReady or BeaconNodeApiError.ColumnsUnpublished => StatusCodes.Status503ServiceUnavailable,
                     _ => StatusCodes.Status500InternalServerError,
                 }, e.Message);
             }

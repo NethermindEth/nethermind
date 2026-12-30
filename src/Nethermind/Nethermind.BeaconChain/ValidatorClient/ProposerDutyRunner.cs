@@ -218,6 +218,11 @@ public sealed class ProposerDutyRunner(
             Metrics.BeaconChainValidatorBlocksProposed++;
             if (_logger.IsInfo) _logger.Info($"Proposed block {SszRoots.HashTreeRoot(block)} of slot {slot} for validator {duty.ValidatorIndex} with {produced.Blobs.Count} blobs");
         }
+        catch (BeaconNodeApiException e) when (e.Error == BeaconNodeApiError.ColumnsUnpublished)
+        {
+            Metrics.BeaconChainValidatorBlocksPartiallyPublished++;
+            if (_logger.IsWarn) _logger.Warn($"Published the block of slot {slot} for validator {duty.ValidatorIndex}, but not all of its data column sidecars: {e.Message}");
+        }
         catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             Skip(e is BeaconNodeApiException nodeRefusal ? nodeRefusal.Error.ToString() : "Failed", 1, e.Message);

@@ -166,6 +166,52 @@ public class BlockProductionTests
     }
 
     [Test]
+    public async Task A_block_published_without_one_of_its_columns_publishes_only_that_column_when_published_again()
+    {
+        using ProposingNode node = new(blobCount: 1, genesisAnchor: false);
+        await node.Start(ProposalSlot, millisecondsIntoSlot: 100);
+        await node.Api.PrepareBeaconProposers([new ProposerPreparation(Proposer, FeeRecipient)], CancellationToken.None);
+        ProducedBlock produced = await node.Produce(node.RandaoReveal(Proposer));
+        SignedBlockContents contents = new(node.Sign(produced.Block, Proposer), produced.Blobs, produced.KzgProofs);
+        string columnTopic = GossipTopics.Topic(ForkDigest.Compute(Spec, Spec.GetEpoch(ProposalSlot)), GossipTopics.DataColumnSidecarTopicName(3));
+        node.UnpublishableTopic = columnTopic;
+
+        BeaconNodeApiException? partial = await Assert.ThrowsAsync<BeaconNodeApiException>(async () => await node.Publish(contents));
+        int publishedFirst = node.Published.Count;
+        node.UnpublishableTopic = null;
+        bool integrated = await node.Publish(contents);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(partial!.Error, Is.EqualTo(BeaconNodeApiError.ColumnsUnpublished));
+        Assert.That(publishedFirst, Is.EqualTo(1 + Eip7594DasConstants.NumberOfColumns - 1), "the block and every other column");
+        Assert.That(node.Published.Skip(publishedFirst).Select(static published => published.Topic), Is.EqualTo(new[] { columnTopic }), "the retry passes the already-seen check");
+        Assert.That(integrated, Is.True);
+        Assert.That(node.Importer.IsKnown(SszRoots.HashTreeRoot(produced.Block)), Is.True);
+    }
+
+    [Test]
+    public async Task A_publication_waiting_for_room_in_the_full_import_queue_is_refused_once_the_worker_stops()
+    {
+        using ProposingNode node = new(blobCount: 0, genesisAnchor: false);
+        await node.Start(ProposalSlot, millisecondsIntoSlot: 100);
+        await node.Api.PrepareBeaconProposers([new ProposerPreparation(Proposer, FeeRecipient)], CancellationToken.None);
+        ProducedBlock produced = await node.Produce(node.RandaoReveal(Proposer));
+        while (node.Orchestrator.WorkWriter.TryWrite(new BeaconSyncOrchestrator.PrepareSlotItem(ProposalSlot))) { }
+
+        Task<bool> publication = node.Api.PublishBlock(new SignedBlockContents(node.Sign(produced.Block, Proposer), produced.Blobs, produced.KzgProofs), CancellationToken.None).AsTask();
+        bool waitingForRoom = !publication.IsCompleted;
+        using CancellationTokenSource stopping = new();
+        await stopping.CancelAsync();
+        await Assert.CatchAsync<OperationCanceledException>(async () => await node.Orchestrator.RunWorkerAsync(stopping.Token));
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(waitingForRoom, Is.True);
+        BeaconNodeApiException? refusal = await Assert.ThrowsAsync<BeaconNodeApiException>(async () => await publication.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.That(refusal!.Error, Is.EqualTo(BeaconNodeApiError.NotReady));
+        Assert.That(refusal.Message, Does.Contain("stopped before importing"));
+    }
+
+    [Test]
     public async Task A_block_published_inside_the_clock_allowance_before_its_slot_is_answered_once_its_slot_imports_it()
     {
         using ProposingNode node = new(blobCount: 0, genesisAnchor: false);
@@ -468,7 +514,14 @@ public class BlockProductionTests
         PeerId? IBeaconP2P.LocalPeerId => null;
         Task IBeaconP2P.StartAsync(CancellationToken token) => Task.CompletedTask;
         ITopic IBeaconP2P.GetTopic(string topicId) => new GossipDigestWindowTests.SilentTopic();
-        void IBeaconP2P.Publish(string topicId, byte[] data) => Published.Add((topicId, data));
+        /// <summary>The topic publishing to fails, as with no peer on it.</summary>
+        public string? UnpublishableTopic { get; set; }
+
+        void IBeaconP2P.Publish(string topicId, byte[] data)
+        {
+            if (topicId == UnpublishableTopic) throw new InvalidOperationException("no peer on the topic");
+            Published.Add((topicId, data));
+        }
         public List<(Hash256 BlockHash, int BlobCount, byte[][] Requests)> NewPayloads { get; } = [];
         public int Builds => _builds.Count;
         public IReadOnlyList<(ForkchoiceStateV1 Forkchoice, PayloadAttributes Attributes)> BuildRequests => _builds;

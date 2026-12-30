@@ -26,6 +26,9 @@ public interface IProposerApi
 
     /// <summary><c>POST /eth/v2/beacon/blocks</c>: validates the block as gossip, publishes it and its data column sidecars, and imports it.</summary>
     /// <returns>Whether the published block was imported, for the route's 200, or failed its import, for its 202.</returns>
-    /// <exception cref="BeaconNodeApiException"><see cref="BeaconNodeApiError.InvalidRequest"/> when the block fails validation; it is not published.</exception>
+    /// <exception cref="BeaconNodeApiException">
+    /// <see cref="BeaconNodeApiError.InvalidRequest"/> when the block fails validation; it is not published. <see cref="BeaconNodeApiError.ColumnsUnpublished"/>
+    /// when the block was published but some of its data column sidecars were not; publishing the block again publishes them.
+    /// </exception>
     ValueTask<bool> PublishBlock(SignedBlockContents contents, CancellationToken cancellationToken);
 }

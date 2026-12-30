@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Collections.Concurrent;
+using System.Threading.Channels;
 using CkzgLib;
 using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.Crypto;
@@ -38,6 +40,8 @@ public sealed class ProposerApi(
     ValidatorApiHead apiHead) : IProposerApi
 {
     private static readonly ulong[] AllColumns = CreateAllColumns();
+    // The blocks published without some of their data column sidecars, by root, until they are finalized.
+    private readonly ConcurrentDictionary<Hash256, PartialPublication> _partialPublications = new();
 
     /// <inheritdoc/>
     public ValueTask<DutiesResult<ProposerDuty>> GetProposerDuties(ulong epoch, CancellationToken cancellationToken)
@@ -122,10 +126,14 @@ public sealed class ProposerApi(
     /// The block and its sidecars are then published, and the block is queued to the import worker as one from gossip, with the sidecars of the
     /// columns the node samples. The call returns once the worker has imported it or refused it; a refused block was still published.
     /// </para>
+    /// <para>
+    /// The sidecars that failed to publish are kept under the block's root until it is finalized. Publishing the same block again skips its
+    /// checks, which would refuse it as already seen, and publishes only those sidecars.
+    /// </para>
     /// </remarks>
     /// <exception cref="BeaconNodeApiException">
     /// <see cref="BeaconNodeApiError.InvalidRequest"/> as the interface says; <see cref="BeaconNodeApiError.NotReady"/> before gossip has started,
-    /// or when publishing failed.
+    /// or when publishing the block failed; <see cref="BeaconNodeApiError.ColumnsUnpublished"/> when publishing a data column sidecar failed.
     /// </exception>
     public async ValueTask<bool> PublishBlock(SignedBlockContents contents, CancellationToken cancellationToken)
     {
@@ -134,25 +142,64 @@ public sealed class ProposerApi(
         apiHead.RefuseGloas(spec.GetEpoch(block.Slot));
         (HeadSnapshot head, BeaconStateFulu state) = apiHead.RequireHeadState();
         if (!orchestrator.GossipStarted) throw ValidatorApiHead.NotReady("Gossip has not started yet; the node is still catching up.");
+        ForkDigest digest = ForkDigest.Compute(spec, spec.GetEpoch(block.Slot));
+        Hash256 root = SszRoots.HashTreeRoot(block);
+        ForgetFinalizedPublications(head);
+        if (_partialPublications.TryRemove(root, out PartialPublication? partial))
+            return await PublishColumnsAsync(root, digest, partial, partial.Unpublished, cancellationToken);
+
         if (CheckGossipBlock(head, state, signed) is { } refusal) throw ValidatorApiHead.InvalidRequest(refusal);
         DataColumnSidecar[] columns = DataColumns(signed, contents) ?? throw ValidatorApiHead.InvalidRequest("The blobs or their cell proofs do not match the block's KZG commitments.");
 
-        ForkDigest digest = ForkDigest.Compute(spec, spec.GetEpoch(block.Slot));
         string? failure = apiHead.Publish(GossipTopics.Topic(digest, GossipTopics.BeaconBlock), Snappy.CompressToArray(SignedBeaconBlock.Encode(signed)), "block");
         if (failure is not null) throw ValidatorApiHead.NotReady(failure);
         gossipSeen.MarkProposalSeen(block.Slot, block.ProposerIndex);
+        PartialPublication publication = new(block.Slot, [], new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously));
+        try
+        {
+            // The block is on the network and marked seen, so its import must not depend on the caller.
+            await orchestrator.QueueLocalBlockAsync(signed, root, columns, publication.Integrated, CancellationToken.None);
+        }
+        catch (ChannelClosedException)
+        {
+            throw ValidatorApiHead.NotReady("The block was published, but the node stopped before importing it.");
+        }
+
+        return await PublishColumnsAsync(root, digest, publication, columns, cancellationToken);
+    }
+
+    /// <summary>Publishes <paramref name="columns"/> of the block <paramref name="root"/>, then waits for the block's import.</summary>
+    /// <exception cref="BeaconNodeApiException">
+    /// <see cref="BeaconNodeApiError.ColumnsUnpublished"/> when a column was not published; it is kept, for a retry of the block to publish it.
+    /// </exception>
+    private async ValueTask<bool> PublishColumnsAsync(Hash256 root, ForkDigest digest, PartialPublication publication, DataColumnSidecar[] columns, CancellationToken cancellationToken)
+    {
+        List<DataColumnSidecar> unpublished = [];
+        string? failure = null;
         foreach (DataColumnSidecar column in columns)
         {
             string topic = GossipTopics.Topic(digest, GossipTopics.DataColumnSidecarTopicName(CustodyGroups.ComputeSubnetForDataColumnSidecar(column.Index)));
-            string? columnFailure = apiHead.Publish(topic, Snappy.CompressToArray(DataColumnSidecar.Encode(column)), "data column sidecar");
+            if (apiHead.Publish(topic, Snappy.CompressToArray(DataColumnSidecar.Encode(column)), "data column sidecar") is not { } columnFailure) continue;
+            unpublished.Add(column);
             failure ??= columnFailure;
         }
 
-        TaskCompletionSource<bool> integrated = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        // The block is on the network and marked seen, so its import must not depend on the caller.
-        await orchestrator.QueueLocalBlockAsync(signed, SszRoots.HashTreeRoot(block), columns, integrated, CancellationToken.None);
-        if (failure is not null) throw ValidatorApiHead.NotReady($"The block was published, but not all of its data column sidecars: {failure}");
-        return await integrated.Task.WaitAsync(cancellationToken);
+        if (failure is not null)
+        {
+            _partialPublications[root] = publication with { Unpublished = [.. unpublished] };
+            throw new BeaconNodeApiException(BeaconNodeApiError.ColumnsUnpublished, $"The block was published, but not {unpublished.Count} of its data column sidecars: {failure}");
+        }
+
+        return await publication.Integrated.Task.WaitAsync(cancellationToken);
+    }
+
+    private void ForgetFinalizedPublications(HeadSnapshot head)
+    {
+        ulong finalizedSlot = BeaconStateAccessors.ComputeStartSlotAtEpoch(head.Status.FinalizedEpoch);
+        foreach ((Hash256 root, PartialPublication publication) in _partialPublications)
+        {
+            if (publication.Slot <= finalizedSlot) _partialPublications.TryRemove(root, out _);
+        }
     }
 
     /// <summary>The fulu/p2p-interface.md <c>beacon_block</c> checks of <paramref name="signed"/> the node can make against the head snapshot.</summary>
@@ -219,6 +266,10 @@ public sealed class ProposerApi(
         DataColumnSidecar[] columns = LocalBlobColumns.Create(signed, blobs, AllColumns);
         return columns.Length == AllColumns.Length ? columns : null;
     }
+
+    /// <param name="Unpublished">The data column sidecars of the block that were not published.</param>
+    /// <param name="Integrated">The block's import: whether it was integrated.</param>
+    private sealed record PartialPublication(ulong Slot, DataColumnSidecar[] Unpublished, TaskCompletionSource<bool> Integrated);
 
     private static ulong[] CreateAllColumns()
     {

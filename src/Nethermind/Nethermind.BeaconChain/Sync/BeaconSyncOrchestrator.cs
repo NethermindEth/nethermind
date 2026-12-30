@@ -693,6 +693,7 @@ public sealed class BeaconSyncOrchestrator(
     }
 
     /// <summary>The single consumer of the work and vote channels; completes when the work channel is completed or the token fires.</summary>
+    /// <remarks>The work channel is completed once it stops, so a writer waiting for room in it fails instead of waiting for ever.</remarks>
     internal async Task RunWorkerAsync(CancellationToken token)
     {
         ChannelReader<WorkItem> reader = _work.Reader;
@@ -707,6 +708,7 @@ public sealed class BeaconSyncOrchestrator(
         finally
         {
             peerManager.PeerAdmitted -= OnPeerAdmitted;
+            _work.Writer.TryComplete();
         }
     }
 

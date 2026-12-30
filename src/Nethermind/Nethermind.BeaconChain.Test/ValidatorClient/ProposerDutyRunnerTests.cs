@@ -32,12 +32,15 @@ public class ProposerDutyRunnerTests
     private static readonly byte[][] Proofs = [Bytes.FromHexString("0x03")];
     private static readonly TimeSpan RunBound = TimeSpan.FromSeconds(30);
 
+    public enum Publication { Imported, NotImported, ColumnsUnpublished }
+
     [Test]
-    public async Task Prepares_the_fee_recipient_once_an_epoch_and_at_the_start_of_each_slot_of_its_own_signs_and_publishes_the_nodes_block([Values] bool imported)
+    public async Task Prepares_the_fee_recipient_once_an_epoch_and_at_the_start_of_each_slot_of_its_own_signs_and_publishes_the_nodes_block([Values] Publication publication)
     {
         // Validator 9 is not configured, so the block of its slot is not asked for.
-        Harness harness = new(Spec, new() { [ProposalSlot] = 1, [ProposalSlot + 1] = 9, [ProposalSlot + 2] = 2, [Epoch * Spec.SlotsPerEpoch + Spec.SlotsPerEpoch] = 1 }) { Imported = imported };
-        (ulong proposedBefore, ulong notImportedBefore) = (Metrics.BeaconChainValidatorBlocksProposed, Metrics.BeaconChainValidatorBlocksNotImported);
+        Harness harness = new(Spec, new() { [ProposalSlot] = 1, [ProposalSlot + 1] = 9, [ProposalSlot + 2] = 2, [Epoch * Spec.SlotsPerEpoch + Spec.SlotsPerEpoch] = 1 }) { Publication = publication };
+        (ulong proposedBefore, ulong notImportedBefore, ulong partiallyPublishedBefore) =
+            (Metrics.BeaconChainValidatorBlocksProposed, Metrics.BeaconChainValidatorBlocksNotImported, Metrics.BeaconChainValidatorBlocksPartiallyPublished);
 
         await harness.RunFrom(ProposalSlot, until: (Epoch + 1) * Spec.SlotsPerEpoch + 1);
 
@@ -58,8 +61,11 @@ public class ProposerDutyRunnerTests
         }));
         Assert.That(harness.Published.Select(static contents => SszRoots.HashTreeRoot(contents.SignedBlock.Message!)), Is.EqualTo(harness.SignedHeaders.Select(static header => SszRoots.HashTreeRoot(header))),
             "the header signed has the root of the block published");
-        Assert.That((Metrics.BeaconChainValidatorBlocksProposed - proposedBefore, Metrics.BeaconChainValidatorBlocksNotImported - notImportedBefore), Is.EqualTo(imported ? (3UL, 0UL) : (0UL, 3UL)),
-            "a published block the node failed to import is counted apart");
+        Assert.That(
+            (Metrics.BeaconChainValidatorBlocksProposed - proposedBefore, Metrics.BeaconChainValidatorBlocksNotImported - notImportedBefore,
+                Metrics.BeaconChainValidatorBlocksPartiallyPublished - partiallyPublishedBefore),
+            Is.EqualTo(publication switch { Publication.Imported => (3UL, 0UL, 0UL), Publication.NotImported => (0UL, 3UL, 0UL), _ => (0UL, 0UL, 3UL) }),
+            "a published block the node failed to import or published without all its columns is counted apart");
     }
 
     private static IEnumerable<TestCaseData> FailedProposals()
@@ -165,7 +171,8 @@ public class ProposerDutyRunnerTests
             Node.PublishBlock(default!, default).ReturnsForAnyArgs(call =>
             {
                 Published.Add(call.ArgAt<SignedBlockContents>(0));
-                return new ValueTask<bool>(Imported);
+                if (Publication == Publication.ColumnsUnpublished) throw new BeaconNodeApiException(BeaconNodeApiError.ColumnsUnpublished, "no peer on a column subnet");
+                return new ValueTask<bool>(Publication == Publication.Imported);
             });
             Signer.SignRandaoReveal(default, default, default).ReturnsForAnyArgs(call => new ValueTask<BlsSignature>(RandaoRevealOf(call.ArgAt<BlsPublicKey>(0).Bytes[0] - 0xa0UL, call.ArgAt<ulong>(1))));
             Signer.SignBlock(default, default!, default).ReturnsForAnyArgs(call =>
@@ -184,8 +191,8 @@ public class ProposerDutyRunnerTests
         public List<BeaconBlockHeader> SignedHeaders { get; } = [];
         public List<SignedBlockContents> Published { get; } = [];
 
-        /// <summary>Whether the node imports the blocks published.</summary>
-        public bool Imported { get; init; } = true;
+        /// <summary>How the node answers the publication of a block.</summary>
+        public Publication Publication { get; init; } = Publication.Imported;
 
         /// <summary>The slot whose block pays another fee recipient than the configured one.</summary>
         public ulong? OtherFeeRecipientAt { get; set; }
