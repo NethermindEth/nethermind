@@ -112,15 +112,24 @@ public partial class GethStyleTracer(
         }
 
         transactionProcessorAdapter.CurrentAdapterFactory = processor => new TraceCallTransactionProcessorAdapter(processor, options.BlockOverrides, blobBaseFee);
+        CancellationToken previousCancellation = callRequestState?.CancellationToken ?? default;
         try
         {
-            if (callRequestState is not null) callRequestState.BlobBaseFee = blobBaseFee;
+            if (callRequestState is not null)
+            {
+                callRequestState.BlobBaseFee = blobBaseFee;
+                callRequestState.CancellationToken = cancellationToken;
+            }
             return TraceImpl(block, tx.Hash, cancellationToken, options, useBlockAsBase: true, writer, pipeWriter, batch: batch, prepareCall: prepareCall);
         }
         finally
         {
             transactionProcessorAdapter.CurrentAdapterFactory = previousAdapterFactory;
-            if (callRequestState is not null) callRequestState.BlobBaseFee = null;
+            if (callRequestState is not null)
+            {
+                callRequestState.BlobBaseFee = null;
+                callRequestState.CancellationToken = previousCancellation;
+            }
         }
     }
 
@@ -139,8 +148,10 @@ public partial class GethStyleTracer(
         IBlockTracer<GethLikeTxTrace> tracer = CreateIndexedCallTracer(callHeader, call, options, state, callSpec,
             cancellationToken, writer, pipeWriter, countPrefixLogs, (int)index, logIndex);
         TransactionProcessorAdapterFactory previous = transactionProcessorAdapter.CurrentAdapterFactory;
+        CancellationToken previousCancellation = callRequestState?.CancellationToken ?? default;
         try
         {
+            if (callRequestState is not null) callRequestState.CancellationToken = cancellationToken;
             // Prefix execution uses canonical state and block context. Overrides belong only to the synthetic call.
             CallAtIndexBlockTracer callTracer = new(GethLikeBlockDeadlineTracer.WithCancellation(tracer, cancellationToken), callHeader, (int)index,
                 tracedBlock => PrepareIndexedCall(tracedBlock, call, options, state, callSpec), countPrefixLogs ? logIndex : null, cancellationToken);
@@ -165,7 +176,11 @@ public partial class GethStyleTracer(
         {
             transactionProcessorAdapter.CurrentAdapterFactory = previous;
             tracer.TryDispose();
-            if (callRequestState is not null) callRequestState.BlobBaseFee = null;
+            if (callRequestState is not null)
+            {
+                callRequestState.BlobBaseFee = null;
+                callRequestState.CancellationToken = previousCancellation;
+            }
         }
     }
 
@@ -904,6 +919,9 @@ public partial class GethStyleTracer(
     {
         /// <summary>The synthetic call blob fee, or null during canonical execution.</summary>
         public UInt256? BlobBaseFee { get; set; }
+
+        /// <summary>Cancels synchronous ancestry lookup during a synthetic call.</summary>
+        public CancellationToken CancellationToken { get; internal set; }
     }
 
     public record BlockProcessingComponents(IWorldState WorldState, BlockchainProcessorFacade BlockchainProcessor, IStateReader StateReader, TransactionTraceExecutor? TraceExecutor = null);

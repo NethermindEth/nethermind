@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain.Find;
@@ -26,6 +27,10 @@ namespace Nethermind.Blockchain;
 public sealed class BlockNumberOverrideBlockhashProvider(IBlockhashProvider inner, IBlockFinder blockFinder, bool servesBaseToSuccessor = true) : IBlockhashProvider, IStackIndependentBlockhashLookup
 {
     private Anchor? _anchor;
+    private readonly Func<CancellationToken>? _traceCancellation;
+
+    internal BlockNumberOverrideBlockhashProvider(IBlockhashProvider inner, IBlockFinder blockFinder, Func<CancellationToken> traceCancellation)
+        : this(inner, blockFinder) => _traceCancellation = traceCancellation;
 
     bool IStackIndependentBlockhashLookup.IsStackIndependent => IStackIndependentBlockhashLookup.Declares(inner) && IStackIndependentBlockhashLookup.Declares(blockFinder);
 
@@ -39,42 +44,45 @@ public sealed class BlockNumberOverrideBlockhashProvider(IBlockhashProvider inne
         return anchor.Ancestor is null ? null : inner.GetBlockhash(anchor.Ancestor, number, spec);
     }
 
-    public Task Prefetch(BlockHeader currentBlock, CancellationToken token) => GetAnchor(currentBlock) switch
+    public Task Prefetch(BlockHeader currentBlock, CancellationToken token) => GetAnchor(currentBlock, token) switch
     {
         { Base: null } => inner.Prefetch(currentBlock, token),
         { Ancestor: { } ancestor } => inner.Prefetch(ancestor, token),
         _ => Task.CompletedTask
     };
 
-    private Anchor GetAnchor(BlockHeader currentBlock)
+    private Anchor GetAnchor(BlockHeader currentBlock, CancellationToken prefetchToken = default)
     {
         Anchor? anchor = _anchor;
         // The override may be applied in place to a header that already served the transactions before the call.
         if (anchor is null || !ReferenceEquals(anchor.Current, currentBlock) || anchor.Number != currentBlock.Number)
         {
-            _anchor = anchor = CreateAnchor(currentBlock);
+            _anchor = anchor = CreateAnchor(currentBlock, prefetchToken);
         }
 
         return anchor;
     }
 
-    private Anchor CreateAnchor(BlockHeader currentBlock)
+    private Anchor CreateAnchor(BlockHeader currentBlock, CancellationToken prefetchToken)
     {
         BlockHeader? @base = currentBlock.Hash is null ? null : blockFinder.FindHeader(currentBlock.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
         return @base is null || @base.Number == currentBlock.Number
             ? new Anchor(currentBlock, currentBlock.Number, null, null)
-            : new Anchor(currentBlock, currentBlock.Number, @base, @base.Number < currentBlock.Number ? @base : FindAncestor(@base, currentBlock.Number));
+            : new Anchor(currentBlock, currentBlock.Number, @base, @base.Number < currentBlock.Number ? @base : FindAncestor(@base, currentBlock.Number, _traceCancellation?.Invoke() ?? default, prefetchToken));
     }
 
     /// <summary>Finds the ancestor of <paramref name="header"/> at <paramref name="number"/>, from which the inner provider reaches the whole window.</summary>
-    private BlockHeader? FindAncestor(BlockHeader? header, ulong number)
+    private BlockHeader? FindAncestor(BlockHeader? header, ulong number, CancellationToken traceToken, CancellationToken prefetchToken)
     {
-        while (header is not null && header.Number > number && !blockFinder.IsMainChain(header))
+        while (true)
         {
+            traceToken.ThrowIfCancellationRequested();
+            prefetchToken.ThrowIfCancellationRequested();
+            if (header is null || header.Number == number) return header;
+            if (header.Number < number) return null;
+            if (blockFinder.IsMainChain(header)) return blockFinder.FindHeader(number, BlockTreeLookupOptions.RequireCanonical);
             header = blockFinder.FindParentHeader(header, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
         }
-
-        return header is null || header.Number == number ? header : blockFinder.FindHeader(number, BlockTreeLookupOptions.RequireCanonical);
     }
 
     /// <param name="Current">The header the call runs on.</param>

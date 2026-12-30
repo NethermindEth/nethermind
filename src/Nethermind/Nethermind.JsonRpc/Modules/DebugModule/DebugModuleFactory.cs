@@ -4,6 +4,7 @@
 using System.Diagnostics.CodeAnalysis;
 using Autofac;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Find;
 using Nethermind.Consensus.Rewards;
 using Nethermind.Consensus.Tracing;
 using Nethermind.Core;
@@ -57,7 +58,11 @@ public class DebugModuleFactory(
             .AddScoped<GethStyleTracer.TraceCallRequestState>()
             .AddScoped<IBlobBaseFeeOverrideProvider, TraceCallBlobBaseFeeOverrideProvider>()
             .AddDecorator<ITransactionProcessor.IBlobBaseFeeCalculator, BlobBaseFeeOverrideCalculatorDecorator>()
-            .AddDecorator<IBlockhashProvider, BlockNumberOverrideBlockhashProvider>()
+            .AddDecorator<IBlockhashProvider>((ctx, inner) =>
+            {
+                GethStyleTracer.TraceCallRequestState state = ctx.Resolve<GethStyleTracer.TraceCallRequestState>();
+                return new BlockNumberOverrideBlockhashProvider(inner, ctx.Resolve<IBlockFinder>(), () => state.CancellationToken);
+            })
             .AddSingleton<RewardContractGasLimit>(RewardContractGasLimit.Rpc)
 
             // So the debug rpc change the adapter sometime.
