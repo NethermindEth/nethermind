@@ -79,24 +79,33 @@ public partial class DebugRpcModule
             : ResultWrapper<bool>.Fail(ErrorMessages.SubscriptionNotFound, ErrorCodes.ResourceNotFound, isTemporary: true);
     }
 
-    private static async Task TraceChainAsync(TraceChainSubscription sink, ulong first, ulong last, TraceChainOptions options, GethTraceOptions effective, CancellationToken token)
+    private async Task TraceChainAsync(TraceChainSubscription sink, ulong first, ulong last, TraceChainOptions options, GethTraceOptions effective, CancellationToken token)
     {
         for (ulong number = first + 1; ; number++)
         {
-            if (!await sink.ReplayBlockAsync(number, number == last, options, effective, token) || number == last) break;
+            token.ThrowIfCancellationRequested();
+            // Look up each block when replay reaches it, not when the range is registered.
+            Block block = blockFinder.FindBlock(new BlockParameter(number))
+                ?? throw new InvalidOperationException($"Cannot find block {number}");
+            using (ResultWrapper<string>? stateError = CheckTraceBaseState<string>(block.Header))
+                if (stateError is not null) throw new InvalidOperationException(stateError.Result.Error);
+
+            if (block.Transactions.Length != 0)
+            {
+                if (!await sink.ReplayBlockAsync(block, options, effective, token)) break;
+            }
+            else if (number == last)
+            {
+                await sink.SendAsync(new TraceChainBlock(number, block.Hash!, []), token);
+            }
+            if (number == last) break;
         }
     }
 
-    internal TraceChainBlock TraceChainBlock(ulong number, TraceChainOptions options, GethTraceOptions effective, CancellationToken token)
+    internal TraceChainBlock TraceChainBlock(Block block, TraceChainOptions options, GethTraceOptions effective, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        // Like Geth traceChain, endpoints bound the heights; each block is fetched by number during replay.
-        Block block = blockFinder.FindBlock(new BlockParameter(number))
-            ?? throw new InvalidOperationException($"Cannot find block {number}");
-        using ResultWrapper<string>? stateError = CheckTraceBaseState<string>(block.Header);
-        if (stateError is not null) throw new InvalidOperationException(stateError.Result.Error);
-
         TraceChainTransaction?[] traces = TraceChainReplay(block, options, WithBufferedLimit(effective), token);
-        return new TraceChainBlock(number, block.Hash!, traces);
+        return new TraceChainBlock(block.Number, block.Hash!, traces);
     }
 }

@@ -1574,7 +1574,7 @@ public class DebugModuleTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(notifications, Has.Count.EqualTo(3));
-            Assert.That(replayed, Is.EqualTo(new ulong[] { 1, 2, 3, 4 }));
+            Assert.That(replayed, Is.EqualTo(new ulong[] { 1, 3 }), "empty blocks do not need a replay rental");
         }
         ulong[] expectedBlocks = [1, 3, 4];
         for (int index = 0; index < notifications.Count; index++)
@@ -1643,7 +1643,7 @@ public class DebugModuleTests
         await response.Subscription.Completion.WaitAsync(TimeSpan.FromSeconds(5));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(replayed, Is.EqualTo(4));
+            Assert.That(replayed, Is.EqualTo(2));
             Assert.That(effective.OpcodeStepLimit, Is.EqualTo(2));
             Assert.That(effective.NativeTraceDataBudget?.Used, Is.EqualTo(tracer is "callTracer" or "muxTracer" ? 1234L : (long?)null));
             Assert.That(effective.JavaScriptResultBudget?.Used, Is.EqualTo(tracer is "muxTracer" or "opcountTracer" ? 1234L : (long?)null));

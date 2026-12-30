@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Core;
 using Nethermind.JsonRpc.Modules.Subscribe;
 using Nethermind.Logging;
 
@@ -12,6 +14,9 @@ namespace Nethermind.JsonRpc.Modules.DebugModule;
 
 internal sealed class TraceChainSubscription : Subscription, IPostAcknowledgementActivation
 {
+    // Bound detached block results as well as replay work without holding a module during socket writes.
+    private static readonly ConditionalWeakTable<IJsonRpcDuplexClient, SemaphoreSlim> InFlightBlocks = new();
+    private readonly SemaphoreSlim _inFlightBlock;
     private readonly object _gate = new();
     private readonly CancellationTokenSource _cancellation = new();
     private readonly ISubscriptionRegistration _manager;
@@ -31,6 +36,7 @@ internal sealed class TraceChainSubscription : Subscription, IPostAcknowledgemen
         Func<TraceChainSubscription, CancellationToken, Task> produce) : base(client, 1)
     {
         _manager = manager;
+        _inFlightBlock = InFlightBlocks.GetValue(client, static _ => new SemaphoreSlim(1, 1));
         _logger = logger;
         _produce = produce;
         client.Closed += OnClosed;
@@ -77,15 +83,23 @@ internal sealed class TraceChainSubscription : Subscription, IPostAcknowledgemen
     internal async Task SendAsync(TraceChainBlock result, CancellationToken token)
     {
         using JsonRpcResult message = CreateSubscriptionMessage(result, "debug_subscription");
-        await JsonRpcDuplexClient.SendJsonRpcResult(message, token);
+        try
+        {
+            await JsonRpcDuplexClient.SendJsonRpcResult(message, token);
+        }
+        catch (ObjectDisposedException exception) when (JsonRpcDuplexClient.IsClosed)
+        {
+            throw new OperationCanceledException("The subscription connection is closed.", exception, token);
+        }
     }
 
-    internal async Task<bool> ReplayBlockAsync(ulong number, bool isLast, TraceChainOptions options, GethTraceOptions effective, CancellationToken token)
+    internal async Task<bool> ReplayBlockAsync(Block block, TraceChainOptions options, GethTraceOptions effective, CancellationToken token)
     {
-        token.ThrowIfCancellationRequested();
+        await _inFlightBlock.WaitAsync(token);
         TraceChainBlock? result = null;
         try
         {
+            token.ThrowIfCancellationRequested();
             Action<IRpcModule> returnRental = _returnRental!;
             IRpcModule rented = await _rentalPool!.RentExclusive(token);
             bool transferred = false;
@@ -98,7 +112,7 @@ internal sealed class TraceChainSubscription : Subscription, IPostAcknowledgemen
                     ?? throw new InvalidOperationException("The rented module does not support chain replay.");
                 // Unlink the completed block and join any active parent callback before returning its module.
                 using CancellationTokenSource blockCancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
-                result = module.TraceChainBlock(number, options, effective, blockCancellation.Token);
+                result = module.TraceChainBlock(block, options, effective, blockCancellation.Token);
             }
             finally
             {
@@ -106,12 +120,19 @@ internal sealed class TraceChainSubscription : Subscription, IPostAcknowledgemen
                 else ReturnBlockLease();
             }
             // A batch can hold the socket lock while renting a module for its next item.
-            if (result.Traces.Length != 0 || isLast) await SendAsync(result, token);
+            await SendAsync(result, token);
         }
         finally
         {
-            if (result is not null)
-                foreach (TraceChainTransaction? trace in result.Traces) trace?.Result?.Dispose();
+            try
+            {
+                if (result is not null)
+                    foreach (TraceChainTransaction? trace in result.Traces) trace?.Result?.Dispose();
+            }
+            finally
+            {
+                _inFlightBlock.Release();
+            }
         }
         return !IsDisposed;
     }
