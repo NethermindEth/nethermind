@@ -347,6 +347,35 @@ public class TxTrieTests(bool useEip2718)
         }
     }
 
+    [Test]
+    public void Encoded_root_with_a_frame_does_not_allocate_a_pair_per_transaction()
+    {
+        const int count = 1024;
+        byte[] encodedFrame = FrameWithProof();
+        Transaction frame = TxDecoder.Instance.DecodeCompleteNotNull(encodedFrame, RlpBehaviors.SkipTypedWrapping);
+        Transaction ordinary = Build.A.Transaction.WithNonce(1).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        byte[] ordinaryEncoded = EncodeFrame(ordinary);
+        byte[][] plain = new byte[count][];
+        byte[][] mixed = new byte[count][];
+        Transaction[] transactions = new Transaction[count];
+        Array.Fill(plain, ordinaryEncoded);
+        Array.Fill(mixed, ordinaryEncoded);
+        Array.Fill(transactions, ordinary);
+        mixed[0] = encodedFrame;
+        transactions[0] = frame;
+        TxTrie.CalculateRoot(plain, transactions);
+        TxTrie.CalculateRoot(mixed, transactions);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        TxTrie.CalculateRoot(plain, transactions);
+        long plainBytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        before = GC.GetAllocatedBytesForCurrentThread();
+        TxTrie.CalculateRoot(mixed, transactions);
+        long mixedBytes = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.That(mixedBytes - plainBytes, Is.LessThan(count * 8));
+    }
+
     private static IEnumerable<TestCaseData> FrameRootChanges()
     {
         foreach (string source in new[] { "decoded", "copy", "copyHash", "shallow", "pooled" })

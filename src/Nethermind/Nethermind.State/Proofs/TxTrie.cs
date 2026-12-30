@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using Nethermind.Core;
 using Nethermind.Core.Buffers;
 using Nethermind.Core.Crypto;
@@ -74,11 +75,18 @@ public sealed partial class TxTrie : PatriciaTrie<Transaction>
             if (encodedTransactions[i] is not { Length: > 0 } value) return CalculateSparseRoot(encodedTransactions);
             hasFrame |= value[0] == (byte)TxType.FrameTx;
         }
-        if (!hasFrame) return CalculateRoot(encodedTransactions);
+        if (!hasFrame) return new IndexedTrieRoot.Calculator<byte[], EncodedTransactionEncoder>(encodedTransactions, default).Calculate();
 
-        EncodedTransaction[] items = new EncodedTransaction[encodedTransactions.Length];
-        for (int i = 0; i < items.Length; i++) items[i] = new(encodedTransactions[i], transactions[i]);
-        return new IndexedTrieRoot.Calculator<EncodedTransaction, CachedTransactionEncoder>(items, default).Calculate();
+        EncodedTransaction[] items = ArrayPool<EncodedTransaction>.Shared.Rent(encodedTransactions.Length);
+        try
+        {
+            for (int i = 0; i < encodedTransactions.Length; i++) items[i] = new(encodedTransactions[i], transactions[i]);
+            return new IndexedTrieRoot.Calculator<EncodedTransaction, CachedTransactionEncoder>(items.AsSpan(0, encodedTransactions.Length), default).Calculate();
+        }
+        finally
+        {
+            ArrayPool<EncodedTransaction>.Shared.Return(items, clearArray: true);
+        }
     }
 
     private static Hash256 CalculateSparseRoot(ReadOnlySpan<byte[]> values)
