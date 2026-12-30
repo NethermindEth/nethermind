@@ -179,7 +179,8 @@ public sealed partial class BlockCodeCache : ICodeCache
         public readonly ValueHash256 Hash = hash;
         public readonly CodeInfo Code = code;
         public readonly long Charge = charge;
-        public readonly object Block = block;
+        // The queue lock protects this marker. An entry selected for eviction no longer belongs to the block.
+        public object? Block = block;
 
         /// <summary>The latest transaction to use the code, or 0 if only code outside a transaction has.</summary>
         public long Transaction = transaction;
@@ -214,7 +215,8 @@ public sealed partial class BlockCodeCache : ICodeCache
         {
             lock (_evictable)
             {
-                _evictable.Add((entry, 0));
+                // A transaction can stamp and even evict a warmer's entry before the warmer queues it.
+                if (entry.Block == _block && entry.Transaction == 0) _evictable.Add((entry, 0));
             }
         }
 
@@ -249,25 +251,29 @@ public sealed partial class BlockCodeCache : ICodeCache
             }
         }
 
-        private bool TryDequeue(out (Entry Entry, long Stamp) queued)
+        private Entry? DequeueEvictable()
         {
             lock (_evictable)
             {
-                if (_evictableHead == _evictable.Count)
+                while (_evictableHead < _evictable.Count)
                 {
-                    queued = default;
-                    return false;
+                    (Entry entry, long stamp) = _evictable[_evictableHead];
+                    _evictable[_evictableHead++] = default;
+                    if (_evictableHead == _evictable.Count)
+                    {
+                        _evictable.Clear();
+                        _evictableHead = 0;
+                    }
+
+                    if (entry.Transaction == stamp)
+                    {
+                        // A hit racing removal can still stamp this entry. Prevent it from queuing the evicted code again.
+                        entry.Block = null;
+                        return entry;
+                    }
                 }
 
-                queued = _evictable[_evictableHead];
-                _evictable[_evictableHead++] = default;
-                if (_evictableHead == _evictable.Count)
-                {
-                    _evictable.Clear();
-                    _evictableHead = 0;
-                }
-
-                return true;
+                return null;
             }
         }
 
@@ -278,11 +284,9 @@ public sealed partial class BlockCodeCache : ICodeCache
             if (charge > maxBytes || !_sweepLock.TryEnter()) return false;
             try
             {
-                // A hit can still stamp an entry after the loop reads it; that entry is evicted and its transaction reloads it once.
-                while (Volatile.Read(ref Bytes) + charge > maxBytes && TryDequeue(out (Entry Entry, long Stamp) queued))
+                while (Volatile.Read(ref Bytes) + charge > maxBytes && DequeueEvictable() is { } entry)
                 {
-                    Entry entry = queued.Entry;
-                    if (entry.Transaction == queued.Stamp && Code.TryRemove(new KeyValuePair<ValueHash256, Entry>(entry.Hash, entry)))
+                    if (Code.TryRemove(new KeyValuePair<ValueHash256, Entry>(entry.Hash, entry)))
                     {
                         Interlocked.Add(ref Bytes, -entry.Charge);
                     }

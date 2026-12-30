@@ -362,6 +362,37 @@ public class BlockCodeCacheTests
     }
 
     [Test]
+    public void Code_evicted_during_a_concurrent_hit_is_not_kept_alive()
+    {
+        BlockCodeCache[] caches = new BlockCodeCache[1024];
+        WeakReference evicted = RaceHitsAndEvictions(caches);
+        AssertCollected(evicted);
+        GC.KeepAlive(caches);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference RaceHitsAndEvictions(BlockCodeCache[] caches)
+    {
+        CodeInfo first = new(new byte[LargeCodeLength]);
+        CodeInfo next = new(new byte[LargeCodeLength]);
+        ValueHash256 hash = Hash(0);
+        ValueHash256 replacement = Hash(1);
+        for (int i = 0; i < caches.Length; i++)
+        {
+            BlockCodeCache cache = caches[i] = new(NoopCodeCache.Instance, maxBytes: LargeCodeCharge);
+            cache.Set(in hash, first);
+            Parallel.Invoke(
+                () => { using (cache.BeginTransaction()) cache.Get(in hash); },
+                () => { using (cache.BeginTransaction()) cache.Set(in replacement, next); });
+
+            // If the hit protected the entry, finish the eviction now that both users have returned.
+            using (cache.BeginTransaction()) cache.Set(in replacement, next);
+        }
+
+        return new WeakReference(first);
+    }
+
+    [Test]
     public void Code_a_transaction_stamps_twice_is_not_kept_alive_once_evicted()
     {
         BlockCodeCache cache = new(NoopCodeCache.Instance, maxBytes: LargeCodeCharge);
