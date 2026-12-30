@@ -2506,6 +2506,23 @@ namespace Nethermind.Db.Test
         }
 
         [Test]
+        public void CompactReclaimingBlobFiles_RunsOneRewriteAtATime()
+        {
+            using RocksDbInstance instance = OpenBlocksInstance(new DbConfig(), out IRocksDbConfig tableConfig);
+            using SecondRewriteDbOnTheRocks db = new(instance, tableConfig, LimboLogs.Instance);
+            db.Tune(ITunableDb.TuneType.EnableBlobFiles);
+            SeedBlobValues(db, 100);
+
+            bool completed = db.CompactReclaimingBlobFiles();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(completed, Is.True);
+                Assert.That(db.SecondRewrite!.Result, Is.True);
+                Assert.That(db.Overlapped, Is.False, "the first rewrite to end would restore the options under the other one");
+            }
+        }
+
+        [Test]
         public void CompactReclaimingBlobFiles_WithholdsAnyBlobOptionUntilTheRewriteEnds()
         {
             using RocksDbInstance instance = OpenBlocksInstance(new DbConfig(), out IRocksDbConfig tableConfig);
@@ -2634,7 +2651,7 @@ namespace Nethermind.Db.Test
 
             TestSpecProvider specProvider = new(Byzantium.Instance);
             ReceiptsRecovery recovery = new(new EthereumEcdsa(specProvider.ChainId), specProvider);
-            PersistentReceiptStorage Open(IColumnsDb<ReceiptsColumns> db) => new(db, specProvider, recovery, Substitute.For<IBlockTree>(), Substitute.For<IBlockStore>(), new ReceiptConfig(), logManager: LimboLogs.Instance);
+            PersistentReceiptStorage Open(IColumnsDb<ReceiptsColumns> db) => new(db, TestTieredBlockDataStore.DatabaseOnly(db.GetColumnDb(ReceiptsColumns.Blocks)), specProvider, recovery, Substitute.For<IBlockTree>(), Substitute.For<IBlockStore>(), new ReceiptConfig(), logManager: LimboLogs.Instance);
 
             Block retained = Build.A.Block.WithNumber(200).WithTransactions(Build.A.Transaction.SignedAndResolved().TestObject).WithReceiptsRoot(TestItem.KeccakA).TestObject;
             Open(receiptsDb).Insert(retained, [Build.A.Receipt.WithCalculatedBloom().TestObject], ensureCanonical: false);
@@ -3857,6 +3874,31 @@ namespace Nethermind.Db.Test
 
             _failed = true;
             throw new RocksDbException("simulated failure to persist the options");
+        }
+    }
+
+    // Starts a second rewrite in the middle of the first one.
+    class SecondRewriteDbOnTheRocks(RocksDbInstance instance, IRocksDbConfig config, ILogManager logManager) : DbOnTheRocks(instance, null, "Blocks", config, logManager)
+    {
+        private int _running;
+        private bool _started;
+
+        public Task<bool>? SecondRewrite { get; private set; }
+        public bool Overlapped { get; private set; }
+
+        internal override void CompactOpenRange(IColumnFamilyHandle? cf, bool forceBottommost)
+        {
+            if (Interlocked.Increment(ref _running) > 1) Overlapped = true;
+            if (!_started)
+            {
+                _started = true;
+                SecondRewrite = Task.Run(CompactReclaimingBlobFiles);
+                // It has started long before this ends, and must still be waiting.
+                SecondRewrite.Wait(TimeSpan.FromMilliseconds(300));
+            }
+
+            base.CompactOpenRange(cf, forceBottommost);
+            Interlocked.Decrement(ref _running);
         }
     }
 

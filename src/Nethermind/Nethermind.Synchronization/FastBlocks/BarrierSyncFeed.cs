@@ -19,6 +19,9 @@ public abstract class BarrierSyncFeed<T>(ISyncConfig syncConfig, IDb metadataDb,
 {
     private readonly TimeSpan _emptyRequestDelay = TimeSpan.FromMilliseconds(syncConfig.SyncDispatcherEmptyRequestDelayMs);
 
+    /// <summary>How many blocks the download may pass before its progress is flushed and saved.</summary>
+    protected const ulong DefaultFlushDbInterval = 100000; // About every 10GB of bodies on mainnet
+
     protected abstract ulong? LowestInsertedNumber { get; }
     protected abstract int BarrierWhenStartedMetadataDbKey { get; }
     protected abstract ulong SyncConfigBarrierCalc { get; }
@@ -30,6 +33,11 @@ public abstract class BarrierSyncFeed<T>(ISyncConfig syncConfig, IDb metadataDb,
     protected ulong _pivotNumber;
 
     protected readonly IDb _metadataDb = metadataDb ?? throw new ArgumentNullException(nameof(metadataDb));
+
+    /// <summary>Whether the download has passed enough blocks since its progress was last saved to flush and save it again.</summary>
+    /// <remarks>Always true at the barrier, because the feed finishes only once the saved progress reaches it.</remarks>
+    protected bool ShouldFlush(ulong lowestInsertWithoutGaps, ulong flushDbInterval) =>
+        (LowestInsertedNumber ?? ulong.MaxValue) - lowestInsertWithoutGaps > flushDbInterval || lowestInsertWithoutGaps <= _barrier;
 
     public abstract bool IsFinished { get; }
     protected abstract bool ShouldFinish { get; }

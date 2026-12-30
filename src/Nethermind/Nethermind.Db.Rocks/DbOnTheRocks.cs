@@ -80,6 +80,9 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
     private bool _blobCompactionInProgress;
     private int _compactionsInterrupted;
 
+    // One rewrite at a time, as the first to end restores the options for both. Taken before _tuneLock.
+    private readonly Lock _blobCompactionLock = new();
+
     public bool WasRepairedOnOpen => _instance.WasRepairedOnOpen;
 
     // Striped: every concurrent reader (RPC workers, prewarm workers) updates these per Get, and
@@ -1475,6 +1478,8 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
     /// <inheritdoc/>
     public virtual bool CompactReclaimingBlobFiles()
     {
+        using Lock.Scope _ = _blobCompactionLock.EnterScope();
+
         // This maintenance operation is limited to standalone stores such as the blocks database.
         if (_columnFamily is not null || Volatile.Read(ref _compactionsInterrupted) != 0) return false;
 

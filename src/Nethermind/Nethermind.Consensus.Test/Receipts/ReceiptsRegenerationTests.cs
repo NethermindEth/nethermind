@@ -356,7 +356,7 @@ public class ReceiptsRegenerationTests
         using TestMemColumnsDb<ReceiptsColumns> columns = new();
         columns.SetColumnDb(ReceiptsColumns.Blocks, bodies);
         bodies.Set(TestItem.KeccakA.Bytes, [0xc0]);
-        PersistentReceiptStorage inner = new(columns, _chain.SpecProvider, _chain.Container.Resolve<IReceiptsRecovery>(),
+        PersistentReceiptStorage inner = new(columns, TestTieredBlockDataStore.DatabaseOnly(bodies), _chain.SpecProvider, _chain.Container.Resolve<IReceiptsRecovery>(),
             Substitute.For<IBlockTree>(), _chain.Container.Resolve<IBlockStore>(), new ReceiptConfig())
         { MigratedBlockNumber = 0 };
         ObjectDisposedException error = new(nameof(bodies));
@@ -382,7 +382,7 @@ public class ReceiptsRegenerationTests
         using TestMemColumnsDb<ReceiptsColumns> columns = new();
         columns.SetColumnDb(ReceiptsColumns.Blocks, bodies);
         bodies.Set(block.Hash!.Bytes, [0xc0]);
-        PersistentReceiptStorage inner = new(columns, _chain.SpecProvider, _chain.Container.Resolve<IReceiptsRecovery>(),
+        PersistentReceiptStorage inner = new(columns, TestTieredBlockDataStore.DatabaseOnly(bodies), _chain.SpecProvider, _chain.Container.Resolve<IReceiptsRecovery>(),
             Substitute.For<IBlockTree>(), _chain.Container.Resolve<IBlockStore>(), new ReceiptConfig())
         { MigratedBlockNumber = 0 };
         RegeneratingReceiptFinder finder = new(inner, _chain.BlockFinder, _regenerator);
@@ -410,7 +410,7 @@ public class ReceiptsRegenerationTests
         using ProbeCountingDb bodies = new();
         using TestMemColumnsDb<ReceiptsColumns> columns = new();
         columns.SetColumnDb(ReceiptsColumns.Blocks, bodies);
-        PersistentReceiptStorage storage = new(columns, _chain.SpecProvider, _chain.Container.Resolve<IReceiptsRecovery>(),
+        PersistentReceiptStorage storage = new(columns, TestTieredBlockDataStore.DatabaseOnly(bodies), _chain.SpecProvider, _chain.Container.Resolve<IReceiptsRecovery>(),
             _chain.BlockTree, _chain.Container.Resolve<IBlockStore>(), new ReceiptConfig { DeferredPersistence = false });
         storage.Insert(block, _chain.ReceiptStorage.Get(block));
         storage.ClearCache();
@@ -616,6 +616,7 @@ public class ReceiptsRegenerationTests
         IReceiptsRecovery recovery = chain.Container.Resolve<IReceiptsRecovery>();
         PersistentReceiptStorage storage = new(
             chain.Container.Resolve<IColumnsDb<ReceiptsColumns>>(),
+            TestTieredBlockDataStore.DatabaseOnly(chain.Container.Resolve<IColumnsDb<ReceiptsColumns>>().GetColumnDb(ReceiptsColumns.Blocks)),
             chain.SpecProvider,
             recovery,
             chain.BlockTree,

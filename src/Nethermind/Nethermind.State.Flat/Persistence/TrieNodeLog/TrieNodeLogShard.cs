@@ -108,7 +108,7 @@ internal sealed class TrieNodeLogShard : IAsyncDisposable
         _label = new TrieNodeLogLabel(name);
         _secondLevel = secondLevel;
 
-        TrieNodeLogGeneration.CreateDirectoryDurably(basePath, fileSystem);
+        DurableDirectory.Create(basePath, fileSystem);
         Recover();
         _flushWorker = Task.Run(FlushWorker);
     }

@@ -381,7 +381,8 @@ public class LogFinderTests
             TestMemColumnsDb<ReceiptsColumns> receiptsDb = new();
             receiptsDb.GetColumnDb(ReceiptsColumns.Blocks).Set(Keccak.Zero, []);
             _receiptStorage = persistentStorage = new PersistentReceiptStorage(
-                receiptsDb, specProvider, _receiptsRecovery, _rawBlockTree, _blockStore, new ReceiptConfig { StoreTxHashes = false })
+                receiptsDb,
+                TestTieredBlockDataStore.DatabaseOnly(receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)), specProvider, _receiptsRecovery, _rawBlockTree, _blockStore, new ReceiptConfig { StoreTxHashes = false })
             { MigratedBlockNumber = 0 };
             _logFinder = CreateLogFinder();
         }
@@ -1366,8 +1367,6 @@ public class LogFinderTests
     private sealed class LegacyReceiptFinder(byte[] receiptsData, IReceiptRefDecoder? decoder = null,
         Func<IReceiptsRecovery.IRecoveryContext>? recoveryContextFactory = null) : IReceiptFinder
     {
-        private readonly TestMemDb _blocksDb = new();
-
         public Hash256? FindBlockHash(Hash256 txHash) => null;
         public TxReceipt[] Get(Block block, bool recover = true, bool recoverSender = true) => [];
         public TxReceipt[] Get(Hash256 blockHash, bool recover = true) => [];
@@ -1377,7 +1376,8 @@ public class LogFinderTests
         {
             iterator = new ReceiptsIterator(
                 receiptsData,
-                _blocksDb,
+                null,
+                0,
                 recoveryContextFactory,
                 decoder ?? new ReceiptStorageDecoder());
             return true;
@@ -1449,7 +1449,8 @@ public class LogFinderTests
         receiptsDb.GetColumnDb(ReceiptsColumns.Blocks).Set(Keccak.Zero, []);
 
         return new PersistentReceiptStorage(
-            receiptsDb, _specProvider!, _receiptsRecovery, _rawBlockTree, new BlockStore(new MemDb()),
+            receiptsDb,
+            TestTieredBlockDataStore.DatabaseOnly(receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)), _specProvider!, _receiptsRecovery, _rawBlockTree, TestTieredBlockDataStore.BlockStoreOver(new MemDb()),
             new ReceiptConfig(), new ReceiptArrayStorageDecoder(true)
         )
         { MigratedBlockNumber = 0 };
