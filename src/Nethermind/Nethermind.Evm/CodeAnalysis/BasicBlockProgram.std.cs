@@ -74,6 +74,9 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
         // EIP-7979 bypasses the runner. ValidateSlots also requires all three bytes to be undefined.
         for (int i = 1; i < assigned.Length && slot < slots.Length; i++)
             if (!assigned[i] || (Instruction)i is CALLSUB or CALLDEST or RETURNSUB) slots[slot++] = (byte)i;
+
+        // DecodeBlock forwards raw APPROVE to its fork's terminating handler.
+        if (slot < slots.Length && assigned[(byte)APPROVE]) slots[slot++] = (byte)APPROVE;
         return slot;
     }
 
@@ -112,8 +115,10 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
         if (!VirtualMachine<EthereumGasPolicy>.IsInvalidOpcode(bodies[INVALID])) return RejectSlot(bodies, (int)Operation.Decode);
         for (int i = (int)Operation.Decode + 1; i < _slots.Length; i++)
         {
-            byte slot = _slots[i];
-            if (slot == 0 || bodies[(Instruction)slot] is not { IsDefined: false, Flow: OpcodeFlow.Terminates })
+            Instruction opcode = (Instruction)_slots[i];
+            OpcodeBody body = bodies[opcode];
+            if (opcode == APPROVE && VirtualMachine<EthereumGasPolicy>.IsApproveOpcode(body)) continue;
+            if (opcode == STOP || body is not { IsDefined: false, Flow: OpcodeFlow.Terminates })
                 return RejectSlot(bodies, i);
         }
 
