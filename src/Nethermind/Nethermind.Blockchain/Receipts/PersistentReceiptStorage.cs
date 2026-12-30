@@ -450,19 +450,21 @@ namespace Nethermind.Blockchain.Receipts
         /// <remarks>
         /// Not a pure check: the record is persisted and never lowered. Call it only for a block that is being stored
         /// as canonical, with the number of the best known block. <see cref="EnsureCanonical(Block, ulong?)"/> skips
-        /// on the same answer.
+        /// on the same answer. A caller that can still reject the block asks <see cref="ShouldIndexTxs"/> and records
+        /// the refusal itself once the block is accepted.
         /// </remarks>
         private bool ShouldIndexTxsOrRecordFloor(ulong blockNumber, ulong lastBlockNumber)
         {
-            if (_receiptConfig.TxLookupLimit == ulong.MaxValue
-                || (_receiptConfig.TxLookupLimit is > 0ul and ulong txLookupLimit && lastBlockNumber >= txLookupLimit && blockNumber <= lastBlockNumber - txLookupLimit))
-            {
-                RaiseLowestIndexedTxBlockNumber(blockNumber + 1);
-                return false;
-            }
+            if (ShouldIndexTxs(blockNumber, lastBlockNumber)) return true;
 
-            return true;
+            RaiseLowestIndexedTxBlockNumber(blockNumber + 1);
+            return false;
         }
+
+        /// <summary>Tells whether a canonical block is indexed under the current <see cref="IReceiptConfig.TxLookupLimit"/>. Records nothing.</summary>
+        private bool ShouldIndexTxs(ulong blockNumber, ulong lastBlockNumber) =>
+            _receiptConfig.TxLookupLimit != ulong.MaxValue
+            && !(_receiptConfig.TxLookupLimit is > 0ul and ulong txLookupLimit && lastBlockNumber >= txLookupLimit && blockNumber <= lastBlockNumber - txLookupLimit);
 
         /// <inheritdoc />
         public ulong LowestIndexedTxBlockNumber => Volatile.Read(ref _lowestIndexedTxBlockNumber);
@@ -1499,14 +1501,14 @@ namespace Nethermind.Blockchain.Receipts
                 if (!_storage._storageDecoder.CanEncodeNetworkReceipts) return false;
 
                 Transaction[] transactions = block.Transactions;
-                bool indexTxs = transactions.Length > 0 && _storage.ShouldIndexTxsOrRecordFloor(block.Number, LastBlockNumber);
+                bool indexTxs = transactions.Length > 0 && _storage.ShouldIndexTxs(block.Number, LastBlockNumber);
                 bool needTxHashes = transactions.Length > 0 && (_storage._storageDecoder.StoresTxHashes || indexTxs);
 
                 using ArrayPoolSpan<ValueHash256> txHashes = needTxHashes ? GetOrComputeTransactionHashes(transactions) : default;
                 int stagedBefore = _flatFileWrites.Count;
                 try
                 {
-                    TxReceipt[]? receipts = _storage.WriteNetworkReceipts(block, blockReceipts, withBloom, transactions.Length, txHashes, _bodies, _flatFileWrites);
+                    TxReceipt[]? receipts = _storage.WriteNetworkReceipts(block, blockReceipts, withBloom, transactions.Length, txHashes, _bodies, _flatFileWrites, recordSkippedIndex: transactions.Length > 0 && !indexTxs);
                     if (indexTxs)
                     {
                         _storage.EnsureCanonical(block.Number, block.Hash!, txHashes, LastBlockNumber, _transactions, _txLocationsToDelete);
@@ -1650,7 +1652,7 @@ namespace Nethermind.Blockchain.Receipts
             ulong? lastBlockNumber = null;
             bool indexTxs = ensureCanonical
                 && transactions.Length > 0
-                && ShouldIndexTxsOrRecordFloor(block.Number, (lastBlockNumber = _blockTree.FindBestSuggestedHeader()?.Number ?? 0UL).Value);
+                && ShouldIndexTxs(block.Number, (lastBlockNumber = _blockTree.FindBestSuggestedHeader()?.Number ?? 0UL).Value);
             bool needTxHashes = transactions.Length > 0 && (_storageDecoder.StoresTxHashes || indexTxs);
 
             using ArrayPoolSpan<ValueHash256> txHashes = needTxHashes ? GetOrComputeTransactionHashes(transactions) : default;
@@ -1659,7 +1661,7 @@ namespace Nethermind.Blockchain.Receipts
             _receipts.PreventFlush();
             try
             {
-                insertedReceipts = WriteNetworkReceipts(block, blockReceipts, withBloom, transactions.Length, txHashes, _receiptsDb, flatFileWrites);
+                insertedReceipts = WriteNetworkReceipts(block, blockReceipts, withBloom, transactions.Length, txHashes, _receiptsDb, flatFileWrites, recordSkippedIndex: ensureCanonical && transactions.Length > 0 && !indexTxs);
                 if (indexTxs)
                 {
                     lock (_writeLock)
@@ -1690,12 +1692,16 @@ namespace Nethermind.Blockchain.Receipts
             int expectedCount,
             ReadOnlySpan<ValueHash256> txHashes,
             IWriteOnlyKeyValueStore bodies,
-            StagedFlatFileWrites? flatFileWrites)
+            StagedFlatFileWrites? flatFileWrites,
+            bool recordSkippedIndex)
         {
             IReleaseSpec spec = _specProvider.GetSpec(block.Header);
             TxReceipt[]? insertedReceipts = null;
             using (ArrayPoolSpan<byte> rlp = _storageDecoder.EncodeNetworkReceipts(blockReceipts.Span, withBloom, spec.IsEip658Enabled, expectedCount, txHashes))
             {
+                // Once the receipts are accepted, as rejected ones store no block, and before they are written, as the
+                // record must not trail the stored blocks.
+                if (recordSkippedIndex) RaiseLowestIndexedTxBlockNumber(block.Number + 1);
                 StoreReceipts(bodies, block.Number, block.Hash!, rlp, WriteFlags.None, flatFileWrites);
                 insertedReceipts = DecodeInsertedNetworkReceiptsIfSubscribed(block.Header, spec, rlp, txHashes, block);
             }

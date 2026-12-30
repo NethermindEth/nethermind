@@ -2211,6 +2211,41 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool flatFil
     }
 
     [Test]
+    public void LowestIndexedTxBlockNumber_is_not_raised_by_network_receipts_that_are_rejected([Values] bool inBatch)
+    {
+        Assume.That(useCompactReceipts, "Only compact receipts encode network receipts.");
+        _receiptConfig.TxLookupLimit = ulong.MaxValue;
+        CreateStorage();
+        Block block = Build.A.Block.WithNumber(1).WithTransactions(
+            Build.A.Transaction.WithNonce(0).SignedAndResolved().TestObject,
+            Build.A.Transaction.WithNonce(1).WithType(TxType.EIP1559).SignedAndResolved().TestObject).TestObject;
+        TxReceipt[] receipts = CreateReceipts();
+        foreach (TxReceipt receipt in receipts) receipt.Bloom = new Bloom(receipt.Logs);
+        ReceiptMessageDecoder messageDecoder = new();
+        byte[] validMessage = RlpTestHelper.EncodeSequence([.. receipts.Select(r => messageDecoder.Encode(r, RlpBehaviors.Eip658Receipts))]);
+        byte[] wrongCountMessage = RlpTestHelper.EncodeSequence([messageDecoder.Encode(receipts[0], RlpBehaviors.Eip658Receipts)]);
+
+        bool Insert(byte[] message)
+        {
+            if (!inBatch) return _storage.TryInsertNetworkReceipts(block, message, withBloom: true, ensureCanonical: true);
+
+            using IReceiptsInsertBatch batch = _storage.StartInsertBatch();
+            return batch.TryInsertNetworkReceipts(block, message, withBloom: true);
+        }
+
+        Assert.Throws<InvalidDataException>(() => Insert(wrongCountMessage));
+        ulong afterRejection = _storage.LowestIndexedTxBlockNumber;
+        bool stored = Insert(validMessage);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(afterRejection, Is.Zero, "nothing was stored, so no block was left out of the index");
+            Assert.That(stored, Is.True);
+            Assert.That(_storage.LowestIndexedTxBlockNumber, Is.EqualTo(block.Number + 1), "the stored block is not indexed");
+        }
+    }
+
+    [Test]
     public void LowestIndexedTxBlockNumber_stays_zero_while_every_block_is_indexed()
     {
         _receiptConfig.TxLookupLimit = 0ul;
