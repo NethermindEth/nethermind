@@ -6,11 +6,9 @@ using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.ReqResp;
 using Nethermind.BeaconChain.P2P.ReqResp.Protocols;
 using Nethermind.BeaconChain.Spec;
-using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Db;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Protocols;
@@ -170,18 +168,18 @@ public class StatusFallbackTests
         Hash256 head = Keccak.Compute("head");
         holder.Publish(new StatusMessageV2
         {
-            ForkDigest = ForkDigest.Compute(spec, epoch - 1),
+            ForkDigest = ForkDigest.Compute(spec, epoch - 1).ToArray(),
             HeadRoot = head,
             HeadSlot = 42,
             FinalizedRoot = Hash256.Zero,
             EarliestAvailableSlot = 10,
         }, head);
         if (earliestSource) holder.EarliestAvailableSlotSource = () => 11;
-        Assert.That(holder.CurrentStatus.ForkDigest, Is.EqualTo(ForkDigest.Compute(spec, epoch - 1)));
+        Assert.That(holder.CurrentStatus.ForkDigest, Is.EqualTo(ForkDigest.Compute(spec, epoch - 1).ToArray()));
         time.Set(DateTime.UnixEpoch.AddSeconds(seconds));
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(holder.CurrentStatus.ForkDigest, Is.EqualTo(ForkDigest.Compute(spec, epoch)));
-        Assert.That(holder.CurrentHead.Status.ForkDigest, Is.EqualTo(ForkDigest.Compute(spec, epoch)));
+        Assert.That(holder.CurrentStatus.ForkDigest, Is.EqualTo(ForkDigest.Compute(spec, epoch).ToArray()));
+        Assert.That(holder.CurrentHead.Status.ForkDigest, Is.EqualTo(ForkDigest.Compute(spec, epoch).ToArray()));
         Assert.That(holder.CurrentHead.FullHeadRoot, Is.EqualTo(head));
         Assert.That(holder.CurrentStatus.HeadSlot, Is.EqualTo(42));
         Assert.That(holder.CurrentStatus.EarliestAvailableSlot, Is.EqualTo(earliestSource ? 11 : 10));
@@ -238,7 +236,7 @@ public class StatusFallbackTests
     }
 
     private static BeaconP2P CreateNode() =>
-        new(new BeaconChainConfig { P2PPort = 0 }, BeaconChainSpec.Mainnet, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()),
-            new BeaconChainStatusHolder(BeaconChainSpec.Mainnet, Timestamper.Default), new LocalMetadataSource(), new DataColumnSidecarPool(),
-            new ExecutionPayloadEnvelopePool(), LimboLogs.Instance);
+        new(new BeaconChainConfig { P2PPort = 0 }, BeaconChainSpec.Mainnet, BeaconTestServices.CreateBeaconChainStore(),
+            new BeaconChainStatusHolder(BeaconChainSpec.Mainnet, Timestamper.Default), new LocalMetadataSource(), BeaconTestServices.CreateDataColumnSidecarPool(),
+            BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool(), LimboLogs.Instance);
 }

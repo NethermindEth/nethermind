@@ -7,9 +7,8 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using Nethermind.Core;
+using Nethermind.Core.Threading;
 
-//TODO: Redo clique block producer
-[assembly: InternalsVisibleTo("Nethermind.Consensus.Clique")]
 [assembly: InternalsVisibleTo("Nethermind.Blockchain.Test")]
 
 namespace Nethermind.Consensus.Producers
@@ -63,10 +62,15 @@ namespace Nethermind.Consensus.Producers
             : base(blockHeader, Array.Empty<Transaction>(), uncles, withdrawals) => Transactions = transactions;
 
         public long TxByteLength { get; internal set; }
+        internal BlockMarginalWatermark? ArrivalWatermark { get; set; }
         public IReadOnlySet<Transaction>? TransactionsExemptFromByteLimit { get; set; }
         public Transaction[]? RequiredTransactions { get; set; }
         public Transaction[]? InclusionList { get; set; }
         public CancellationToken AbandonToken { get; internal set; }
+        internal SharedCancellationTokenSource? PayloadRound { get; set; }
+        internal PayloadTransactions? CommittedTransactions { get; set; }
+        internal int ReusedReceiptCount { get; set; }
+        internal PayloadAttributes.WithdrawalCommitment? PreparedWithdrawalsRoot { get; init; }
 
         public override Block WithReplacedHeader(BlockHeader newHeader) => new BlockToProduce(newHeader, Transactions, Uncles, Withdrawals)
         {
@@ -74,6 +78,9 @@ namespace Nethermind.Consensus.Producers
             RequiredTransactions = RequiredTransactions,
             InclusionList = InclusionList,
             AbandonToken = AbandonToken,
+            ArrivalWatermark = ArrivalWatermark,
+            PayloadRound = PayloadRound,
+            PreparedWithdrawalsRoot = PreparedWithdrawalsRoot,
         };
     }
 }

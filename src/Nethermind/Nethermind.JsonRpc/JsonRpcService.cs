@@ -16,6 +16,8 @@ using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Blockchain.Tracing.ParityStyle;
+using Nethermind.Core;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Memory;
@@ -42,7 +44,7 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
 
     public ValueTask<JsonRpcResponse> SendRequestAsync(JsonRpcRequest rpcRequest, JsonRpcContext context, CancellationToken cancellationToken = default)
     {
-        if (context.IsAuthenticated && rpcRequest?.Method?.StartsWith("engine_newPayload", StringComparison.Ordinal) == true)
+        if (context.IsAuthenticated && rpcRequest.Method?.StartsWith("engine_newPayload", StringComparison.Ordinal) == true)
             gcKeeper.CancelPendingGC();
 
         (int? errorCode, string? errorMessage, string methodName, ResolvedMethodInfo? method, bool operatorActionable) = Validate(rpcRequest, context);
@@ -142,6 +144,14 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
             return GetErrorResponse(methodName, ErrorCodes.InvalidParams, "non-array args", in request.IdRef);
         }
 
+        // Let Kestrel publish a disconnect before an inline public HTTP request rents a module.
+        if (method.HasCancellationToken && _jsonRpcConfig.PreferInlineScheduling && !context.IsAuthenticated &&
+            context.RpcEndpoint == RpcEndpoint.Http && cancellationToken.CanBeCanceled)
+        {
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
         // Rented before decoding so that requests the pool queues or sheds do not pay for, or hold, decoded params.
         IRpcModule rpcModule = await _rpcModuleProvider.Rent(method, cancellationToken);
         if (rpcModule is IContextAwareRpcModule contextAwareModule)
@@ -151,6 +161,7 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
         bool returnImmediately = methodName != GetLogsMethodName;
         Action? returnAction = returnImmediately ? null : CreateReturnAction(method, rpcModule);
         IResultWrapper? resultWrapper = null;
+        long requestId = ExternalRequest.NewId();
         CancellationTokenSource? methodCancellation = null;
         CancellationTokenRegistration abortRegistration = default;
         try
@@ -190,7 +201,7 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
                 return value;
             }
 
-            object? invocationResult = Invoke(method, rpcModule, parameters, parameterCount, context);
+            object? invocationResult = Invoke(method, rpcModule, parameters, parameterCount, context, requestId);
             ReturnParameters(parameters, returnParametersToPool);
 
             switch (invocationResult)
@@ -206,10 +217,9 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
                     break;
             }
 
-            // A streamed result executes while the response is written, after this method has returned, on state the
-            // module owns (its overridable world state env). Returning the module now would let the next rental run on
-            // that same env concurrently, so the rental has to last until the response is disposed.
-            if (returnImmediately && resultWrapper is JsonRpcResponse invocationResponse && invocationResponse.TryGetStreamableResult(out _))
+            // Streamed traces and lazy buffered call bundles use the module's world state during serialization.
+            if (returnImmediately && resultWrapper is JsonRpcResponse invocationResponse &&
+                (invocationResponse.RequiresModuleDuringSerialization || invocationResponse.TryGetStreamableResult(out _)))
             {
                 returnImmediately = false;
                 returnAction = CreateReturnAction(method, rpcModule);
@@ -247,6 +257,7 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
         if (resultWrapper is JsonRpcResponse response)
         {
             response = response.WithResponseContext(in request.IdRef, returnAction);
+            response.RequestId = requestId;
             if (response.TryGetStreamableResult(out IStreamableResult? streamable) && streamable is IDeferredExecutionResult)
             {
                 response.Streaming = new StreamingContext(this, request, methodName);
@@ -257,11 +268,15 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
         return HandleUnsupportedResultWrapper(request, methodName, returnAction);
     }
 
-    /// <summary>Invokes the method with <paramref name="context"/> as <see cref="JsonRpcContext.Current"/> until it returns or yields.</summary>
-    private static object? Invoke(ResolvedMethodInfo method, IRpcModule rpcModule, object?[]? parameters, int parameterCount, JsonRpcContext context)
+    /// <summary>
+    /// Invokes the method with <paramref name="context"/> as <see cref="JsonRpcContext.Current"/>, and as the request
+    /// <paramref name="requestId"/> (<see cref="ExternalRequest"/>), until it returns or yields.
+    /// </summary>
+    private static object? Invoke(ResolvedMethodInfo method, IRpcModule rpcModule, object?[]? parameters, int parameterCount, JsonRpcContext context, long requestId)
     {
         JsonRpcContext? outerContext = JsonRpcContext.Current;
         JsonRpcContext.Current = context;
+        using ExternalRequest.Scope request = ExternalRequest.Enter(requestId);
         try
         {
             return parameterCount switch
@@ -726,6 +741,9 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
                 or { InnerException: ConcurrencyLimitReachedException } =>
                 GetErrorResponse(methodName, ErrorCodes.LimitExceeded, "Too many requests", in request.IdRef, returnAction, suppressWarning: true),
 
+            TraceDataLimitExceededException or { InnerException: TraceDataLimitExceededException } =>
+                GetErrorResponse(methodName, ErrorCodes.ClientLimitExceededError, (ex as TraceDataLimitExceededException ?? ex.InnerException)!.Message, in request.IdRef, returnAction),
+
             InsufficientBalanceException or { InnerException: InsufficientBalanceException } =>
                 LogFailureType(ex, GetErrorResponse(methodName, ErrorCodes.InvalidInput, GetInsufficientBalanceMessage(ex), in request.IdRef, returnAction)),
 
@@ -1081,7 +1099,7 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
         GetErrorResponse(methodName ?? string.Empty, errorCode, errorMessage, in id);
 
     private JsonRpcErrorResponse GetErrorResponse(
-        string methodName,
+        string? methodName,
         int errorCode,
         string? errorMessage,
         in JsonRpcId id,
@@ -1120,10 +1138,10 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
             return (ErrorCodes.InvalidRequest, "Invalid request", string.Empty, null, false);
         }
 
-        string methodName = rpcRequest.Method;
+        string? methodName = rpcRequest.Method;
         if (string.IsNullOrWhiteSpace(methodName))
         {
-            return (ErrorCodes.InvalidRequest, "Method is required", methodName, null, false);
+            return (ErrorCodes.InvalidRequest, "Method is required", methodName ?? string.Empty, null, false);
         }
 
         string trimmedMethodName = methodName.Trim();
@@ -1136,7 +1154,7 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
             return (null, null, trimmedMethodName, method, false);
         }
 
-        (int? errorType, string errorMessage, bool operatorActionable) = GetErrorResult(trimmedMethodName, context, result, module);
+        (int? errorType, string? errorMessage, bool operatorActionable) = GetErrorResult(trimmedMethodName, context, result, module);
         return (errorType, errorMessage, trimmedMethodName, null, operatorActionable);
 
         // OperatorActionable is decided here, at the only place that knows *why* the request failed. A namespace
@@ -1144,7 +1162,7 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
         // request, and its message tells the operator how to fix it - so it must not be demoted with the rest of
         // the -32601 traffic. Unknown methods and failed authentication are genuine caller faults.
         [MethodImpl(MethodImplOptions.NoInlining)]
-        static (int? ErrorType, string ErrorMessage, bool OperatorActionable) GetErrorResult(string methodName, JsonRpcContext context, ModuleResolution result, string module) => result switch
+        static (int? ErrorType, string? ErrorMessage, bool OperatorActionable) GetErrorResult(string methodName, JsonRpcContext context, ModuleResolution result, string? module) => result switch
         {
             ModuleResolution.Unknown => (ErrorCodes.MethodNotFound, ErrorMessages.MethodNotFound(methodName), false),
             ModuleResolution.Disabled when context.RpcEndpoint == RpcEndpoint.IPC => (ErrorCodes.MethodNotFound,

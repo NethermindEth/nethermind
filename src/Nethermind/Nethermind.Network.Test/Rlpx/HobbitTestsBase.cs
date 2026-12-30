@@ -12,13 +12,13 @@ namespace Nethermind.Network.Test.Rlpx;
 
 public abstract class HobbitTestsBase
 {
-    private byte[] _frame;
+    private byte[] _frame = null!;
 
-    private IFrameCipher _frameCipherA;
-    private FrameMacProcessor _macProcessorA;
+    private IFrameCipher _frameCipherA = null!;
+    private FrameMacProcessor _macProcessorA = null!;
 
-    private IFrameCipher _frameCipherB;
-    private FrameMacProcessor _macProcessorB;
+    private IFrameCipher _frameCipherB = null!;
+    private FrameMacProcessor _macProcessorB = null!;
 
     [SetUp]
     public void Setup()

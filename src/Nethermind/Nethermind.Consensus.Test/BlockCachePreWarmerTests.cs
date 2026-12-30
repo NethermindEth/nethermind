@@ -40,6 +40,7 @@ using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Specs.Forks;
+using Nethermind.Specs.Test;
 using Nethermind.State;
 using Nethermind.Trie;
 using NUnit.Framework;
@@ -64,9 +65,9 @@ public class BlockCachePreWarmerTests
     private static Address PackedLoopCopy(int i) => new($"0x00000000000000000000000000000000000021{i:x2}");
     private static UInt256 PackedLoopValue(int slot) => (UInt256.One << 72) | (UInt256)(ulong)(slot + 1);
 
-    private IContainer _container;
-    private ILifetimeScope _processingScope;
-    private Nethermind.Core.Crypto.Hash256 _genesisStateRoot;
+    private IContainer _container = null!;
+    private ILifetimeScope _processingScope = null!;
+    private Nethermind.Core.Crypto.Hash256 _genesisStateRoot = null!;
     private readonly KnownParents _parents = new();
 
     [SetUp]
@@ -264,7 +265,7 @@ public class BlockCachePreWarmerTests
             .TestObject;
 
         block.InclusionListTransactions = [Build.A.Transaction.WithGasLimit(21_000).SignedAndResolved(TestItem.PrivateKeyC).TestObject];
-        await RunPreWarmCaches(preWarmer, block, BuildParentHeader(), inclusionListsEnabled ? Bogota.Instance : Amsterdam.Instance);
+        await RunPreWarmCaches(preWarmer, block, BuildParentHeader(), inclusionListsEnabled ? TestReleaseSpecs.FocilBogota : Amsterdam.Instance);
 
         using (Assert.EnterMultipleScope())
         {
@@ -1091,6 +1092,7 @@ public class BlockCachePreWarmerTests
 
         if (speculative) RunSpeculativePreWarm(preWarmer, head, Osaka.Instance);
 
+        Assert.That(preWarmer.GetWarmedProducerAccounts(parent.Hash), speculative && sameParent ? Is.SameAs(preBlockCaches) : Is.Null);
         AddressAsKey sentinel = TestItem.AddressD;
         preBlockCaches.StateCache.Set(in sentinel, new Account(123));
 
@@ -1098,6 +1100,7 @@ public class BlockCachePreWarmerTests
 
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(preWarmer.GetWarmedProducerAccounts(head.Hash), Is.Null);
             Assert.That(preBlockCaches.StateCache.TryGetValue(in sentinel, out _), Is.EqualTo(expectHandoff),
                 "sentinel survives only on a matching-parent handoff");
             Assert.That(nodeStorageCache.Enabled, Is.EqualTo(expectHandoff),
@@ -4831,5 +4834,17 @@ public class BlockCachePreWarmerTests
         });
 
         Assert.That(claims, Is.All.EqualTo(1));
+    }
+
+    [Test]
+    public void CancellationPollTracers_AreMarkedStackIndependent(
+        [Values(typeof(BlockCachePreWarmer.InFlightCancellationTracer), typeof(FootprintRecorder.OutcomeTracer))] Type tracerType)
+    {
+        // Without the marker the EVM runs these cancelable executions on pinned StackPool arrays instead of its stack slab.
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracerType.IsAssignableTo(typeof(IStackIndependentCancellationPoll)), Is.True);
+            Assert.That(tracerType.IsSealed, Is.True, "a subclass would inherit the marker with any IsCancelled override");
+        }
     }
 }

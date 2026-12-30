@@ -31,12 +31,12 @@ namespace Nethermind.Evm.Test;
 
 public class TransactionProcessorFeeTests
 {
-    private TestSpecProvider _specProvider;
-    private IEthereumEcdsa _ethereumEcdsa;
-    private ITransactionProcessor _transactionProcessor;
-    private IWorldState _stateProvider;
-    private IDisposable _worldStateCloser;
-    private OverridableReleaseSpec _spec;
+    private TestSpecProvider _specProvider = null!;
+    private IEthereumEcdsa _ethereumEcdsa = null!;
+    private ITransactionProcessor _transactionProcessor = null!;
+    private IWorldState _stateProvider = null!;
+    private IDisposable _worldStateCloser = null!;
+    private OverridableReleaseSpec _spec = null!;
 
     [SetUp]
     public void Setup()
@@ -727,7 +727,7 @@ public class TransactionProcessorFeeTests
 
 /// <summary>
 /// Verifies that a chain can give <c>eth_call</c> fee rules of its own through the processor's overridable fee steps,
-/// composed by an <see cref="Facade.ICallTransactionProcessorDecorator"/>, while consensus execution keeps its own.
+/// composed by an <see cref="Blockchain.ICallTransactionProcessorDecorator"/>, while consensus execution keeps its own.
 /// </summary>
 public class TransactionProcessorCallFeeTests
 {

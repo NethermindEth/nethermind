@@ -30,8 +30,6 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
         protected internal ISession Session { get; }
         protected long Counter;
         private IProtocolRegistrar? _protocolRegistrar;
-        private EventHandler<ProtocolInitializedEventArgs>? _protocolInitialized;
-        private EventHandler<ProtocolEventArgs>? _subprotocolRequested;
 
         private readonly TaskCompletionSource<MessageBase> _initCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -40,12 +38,22 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
             IMessageSerializationService serializer,
             IBackgroundTaskScheduler backgroundTaskScheduler,
             ILogManager logManager)
+            : this(session, nodeStats, serializer, backgroundTaskScheduler, logManager, TimeProvider.System)
+        {
+        }
+
+        protected ProtocolHandlerBase(ISession session,
+            INodeStatsManager nodeStats,
+            IMessageSerializationService serializer,
+            IBackgroundTaskScheduler backgroundTaskScheduler,
+            ILogManager logManager,
+            TimeProvider? timeProvider)
         {
             StatsManager = nodeStats ?? throw new ArgumentNullException(nameof(nodeStats));
             _serializer = serializer ?? throw new ArgumentNullException(nameof(serializer));
             Session = session ?? throw new ArgumentNullException(nameof(session));
             Logger = logManager?.GetClassLogger<ProtocolHandlerBase>() ?? throw new ArgumentNullException(nameof(logManager));
-            BackgroundTaskScheduler = new BackgroundTaskSchedulerWrapper(this, backgroundTaskScheduler);
+            BackgroundTaskScheduler = new BackgroundTaskSchedulerWrapper(this, backgroundTaskScheduler, timeProvider ?? TimeProvider.System);
         }
 
         protected internal ILogger Logger { get; }
@@ -54,32 +62,13 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
 
         protected BackgroundTaskSchedulerWrapper BackgroundTaskScheduler { get; }
 
-        protected T Deserialize<T>(byte[] data) where T : P2PMessage
-        {
-            int size = data.Length;
-            try
-            {
-                return _serializer.Deserialize<T>(data);
-            }
-            catch (RlpLimitException e)
-            {
-                HandleRlpLimitException<T>(size, e);
-                throw;
-            }
-            catch (RlpReaderException e)
-            {
-                HandleRlpException<T>(size, e);
-                throw;
-            }
-        }
-
         private void HandleRlpException<T>(int dataLength, RlpReaderException e) where T : P2PMessage
         {
             if (Logger.IsTrace) TraceRlpException(typeof(T).Name, e);
             if (Logger.IsTrace || NetworkDiagTracer.IsEnabled) ReportIn($"{typeof(T).Name} - Deserialization exception", dataLength);
         }
 
-        private void HandleRlpLimitException<T>(int dataLength, RlpLimitException e) where T : P2PMessage
+        private protected void HandleRlpLimitException<T>(int dataLength, RlpLimitException e) where T : P2PMessage
         {
             Session.InitiateDisconnect(DisconnectReason.MessageLimitsBreached, e.Message);
             if (Logger.IsTrace) TraceRlpLimitException(typeof(T).Name, e);
@@ -116,36 +105,40 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
             }
         }
 
-        protected internal void Send<T>(T message) where T : P2PMessage
+        protected internal void Send<T>(T message) where T : P2PMessage => SendAndGetSize(message);
+
+        private protected int SendAndGetSize<T>(T message) where T : P2PMessage
         {
             Interlocked.Increment(ref Counter);
             if (Logger.IsTrace) Logger.Trace($"{Counter} Sending {typeof(T).Name}");
             if (NetworkDiagTracer.IsEnabled)
             {
-                string messageString = message.ToString();
+                string messageString = message.ToString() ?? typeof(T).Name;
                 int size = Session.DeliverMessage(message);
                 NetworkDiagTracer.ReportOutgoingMessage(Session.Node?.Address, Name, messageString, size);
+                return size;
             }
             else
-                Session.DeliverMessage(message);
+                return Session.DeliverMessage(message);
         }
 
-        protected async Task CheckProtocolInitTimeout()
+        protected Task CheckProtocolInitTimeout() => CheckProtocolInitTimeout(TimeProvider.System);
+
+        private protected async Task CheckProtocolInitTimeout(TimeProvider timeProvider)
         {
             try
             {
                 Task<MessageBase> receivedInitMsgTask = _initCompletionSource.Task;
                 using CancellationTokenSource delayCancellation = new();
-                Task firstTask = await Task.WhenAny(receivedInitMsgTask, Task.Delay(InitTimeout, delayCancellation.Token));
+                Task firstTask = await Task.WhenAny(receivedInitMsgTask, Task.Delay(InitTimeout, timeProvider, delayCancellation.Token));
 
-                if (firstTask != receivedInitMsgTask)
+                if (firstTask != receivedInitMsgTask && _initCompletionSource.TrySetCanceled())
                 {
                     if (Logger.IsTrace)
                     {
                         Logger.Trace($"Disconnecting due to timeout for protocol init message ({Name}): {Session.RemoteNodeId:hide}");
                     }
 
-                    _initCompletionSource.TrySetCanceled();
                     Session.InitiateDisconnect(DisconnectReason.ProtocolInitTimeout, "protocol init timeout");
                 }
                 else
@@ -192,7 +185,7 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
         {
             bool lateResponse = false;
             long lateResponseId = 0;
-            using (MessageDictionary<TRequest, TData>.ResponseScope response = requests.BeginResponse(message.Content.Span))
+            using (MessageDictionary<TRequest, TData>.ResponseScope response = requests.BeginResponse(message.Content))
             {
                 if (response.IsExpired)
                 {
@@ -201,7 +194,7 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
                 }
                 else
                 {
-                    validate?.Invoke(message.Content.Span, response.Message);
+                    validate?.Invoke(message.Content, response.Message);
                     TResponse responseMessage = Deserialize<TResponse>(message);
                     bool dataSelected = false;
                     try
@@ -255,6 +248,9 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
         protected void HandleInBackground<TReq>(ZeroPacket message, Func<TReq, CancellationToken, ValueTask> handle) where TReq : P2PMessage =>
             BackgroundTaskScheduler.TryScheduleBackgroundTask(DeserializeAndReport<TReq>(message), handle);
 
+        private protected void HandleServingInBackground<TReq>(ZeroPacket message, Func<TReq, CancellationToken, ValueTask> handle) where TReq : P2PMessage =>
+            BackgroundTaskScheduler.TryScheduleBackgroundTask(DeserializeAndReport<TReq>(message), handle, serving: true);
+
         /// <summary>
         /// Deserializes <paramref name="message"/> into a request that leases the packet's buffer, and schedules
         /// <paramref name="handle"/> on the background task scheduler.
@@ -286,32 +282,17 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
             return messageObject;
         }
 
-        public virtual void RegisterWith(ISession session, IProtocolRegistrar registrar)
+        public void Init(IProtocolRegistrar registrar)
         {
-            SetProtocolRegistrar(registrar);
-            registrar.Register(session, this);
-        }
-
-        protected void SetProtocolRegistrar(IProtocolRegistrar registrar) =>
             _protocolRegistrar = registrar ?? throw new ArgumentNullException(nameof(registrar));
+            Init();
+        }
 
-        protected void NotifyProtocolInitialized(ProtocolInitializedEventArgs args)
-        {
-            _protocolInitialized?.Invoke(this, args);
+        protected void NotifyProtocolInitialized(ProtocolInitializedEventArgs args) =>
             _protocolRegistrar?.OnProtocolInitialized(Session, this, args);
-        }
 
-        protected void NotifySubprotocolRequested(string protocolCode, int version)
-        {
-            _subprotocolRequested?.Invoke(this, new ProtocolEventArgs(protocolCode, version));
+        protected void NotifySubprotocolRequested(string protocolCode, int version) =>
             _protocolRegistrar?.OnSubprotocolRequested(Session, this, protocolCode, version);
-        }
-
-        protected void ClearProtocolEvents()
-        {
-            _protocolInitialized = null;
-            _subprotocolRequested = null;
-        }
 
         public abstract void Dispose();
 
@@ -323,20 +304,8 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
 
         public abstract void Init();
 
-        public abstract void HandleMessage(Packet message);
+        public abstract void HandleMessage(ZeroPacket message);
 
         public abstract void DisconnectProtocol(DisconnectReason disconnectReason, string details);
-
-        public virtual event EventHandler<ProtocolInitializedEventArgs> ProtocolInitialized
-        {
-            add => _protocolInitialized += value;
-            remove => _protocolInitialized -= value;
-        }
-
-        public virtual event EventHandler<ProtocolEventArgs> SubprotocolRequested
-        {
-            add => _subprotocolRequested += value;
-            remove => _subprotocolRequested -= value;
-        }
     }
 }

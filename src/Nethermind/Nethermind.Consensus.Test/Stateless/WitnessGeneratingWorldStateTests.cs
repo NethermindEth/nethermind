@@ -45,7 +45,7 @@ public class WitnessGeneratingWorldStateTests
     }
 
     [Test]
-    public void Code_deployed_during_execution_is_omitted_from_the_witness([Values] bool transient)
+    public void Code_deployed_during_execution_is_omitted_from_the_witness([Values] bool transient, [Values] bool readByAddress)
     {
         CountingCodeState state = new();
         (WitnessGeneratingWorldState witnessState, BlockHeader parent) = CreateWitnessState(state);
@@ -60,13 +60,40 @@ public class WitnessGeneratingWorldStateTests
             witnessState.InsertCode(TestItem.AddressA, hash, code, Frontier.Instance);
         }
 
+        if (readByAddress)
+        {
+            witnessState.GetCode(TestItem.AddressA);
+        }
+        else
+        {
+            witnessState.RecordBytecodeAccess(TestItem.AddressA);
+        }
+
+        using Witness witness = witnessState.GetWitness(parent);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(state.Reads, Is.EqualTo(readByAddress ? 1 : 0));
+            Assert.That(witness.Codes, Is.Empty);
+        }
+    }
+
+    [Test]
+    public void Code_read_by_address_is_recorded_once()
+    {
+        CountingCodeState state = new();
+        (WitnessGeneratingWorldState witnessState, BlockHeader parent) = CreateWitnessState(state);
+        byte[] code = [0x5b, 0x00];
+        state.SetCode(code);
+
+        witnessState.GetCode(TestItem.AddressA);
+        witnessState.GetCode(TestItem.AddressA);
         witnessState.RecordBytecodeAccess(TestItem.AddressA);
 
         using Witness witness = witnessState.GetWitness(parent);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(state.Reads, Is.Zero);
-            Assert.That(witness.Codes, Is.Empty);
+            Assert.That(state.Reads, Is.EqualTo(2));
+            Assert.That(witness.Codes, Is.EquivalentTo(new[] { code }));
         }
     }
 

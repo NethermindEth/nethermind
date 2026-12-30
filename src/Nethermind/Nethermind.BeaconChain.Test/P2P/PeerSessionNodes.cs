@@ -10,7 +10,6 @@ using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Db;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Discovery;
 using Nethermind.Libp2p.Core.Dto;
@@ -28,12 +27,12 @@ internal static class PeerSessionNodes
 
     public sealed record Node(BeaconP2P P2P, BeaconChainStatusHolder StatusHolder, BeaconChainConfig Config)
     {
-        public PeerManager CreatePeerManager() => new(P2P, Config, StatusHolder, LimboLogs.Instance);
+        public BeaconPeerManager CreatePeerManager() => new(P2P, Config, StatusHolder, LimboLogs.Instance);
     }
 
     public static StatusMessageV2 Status => new()
     {
-        ForkDigest = ForkDigest.Compute(Spec, Spec.GetEpoch(AnchorSlot)),
+        ForkDigest = ForkDigest.Compute(Spec, Spec.GetEpoch(AnchorSlot)).ToArray(),
         FinalizedRoot = Hash256.Zero,
         FinalizedEpoch = Spec.GetEpoch(AnchorSlot),
         HeadRoot = Hash256.Zero,
@@ -41,19 +40,19 @@ internal static class PeerSessionNodes
         EarliestAvailableSlot = AnchorSlot,
     };
 
-    public static Node Create(IBeaconChainStatusSource? served = null, byte[]? privateKey = null, Lazy<IBeaconSyncPeerPool>? peerPool = null,
+    public static Node Create(IBeaconChainStatusSource? served = null, byte[]? privateKey = null, Lazy<IBeaconPeerManager>? peerPool = null,
         int? quicPort = null, TimeProvider? identifyTime = null)
     {
         BeaconChainConfig config = new() { P2PPort = 0, QuicPort = quicPort.GetValueOrDefault() };
         BeaconChainStatusHolder statusHolder = new(Spec, Timestamper.Default) { CurrentStatus = Status };
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore();
         if (privateKey is not null)
         {
             store.PutMetadata("p2pIdentityKey", privateKey);
         }
 
         BeaconP2P p2p = new(config, Spec, store, served ?? statusHolder, new LocalMetadataSource(),
-            new DataColumnSidecarPool(), new ExecutionPayloadEnvelopePool(), LoopbackTrace.NewNode() ?? LimboLogs.Instance, quicPort, peerPool: peerPool)
+            BeaconTestServices.CreateDataColumnSidecarPool(), BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool(), LoopbackTrace.NewNode() ?? LimboLogs.Instance, quicPort, peerPool: peerPool)
         {
             IdentifyTime = identifyTime ?? TimeProvider.System,
         };
@@ -113,19 +112,8 @@ internal static class PeerSessionNodes
         }
     }
 
-    private static LocalPeer.Session? SessionWith(BeaconP2P node, PeerId peerId)
-    {
-        if (node.LocalPeerForTest is not { } peer)
-        {
-            return null;
-        }
-
-        // The library adds and removes sessions under a lock on the collection, so an unlocked copy can hold a null slot.
-        lock (peer.Sessions)
-        {
-            return peer.Sessions.FirstOrDefault(session => peerId.Equals(session.State.RemotePeerId));
-        }
-    }
+    private static ISession? SessionWith(BeaconP2P node, PeerId peerId) =>
+        node.LocalPeerForTest?.Sessions.FirstOrDefault(session => peerId.Equals(session.RemotePeerId));
 
     public static Multiaddress LoopbackAddress(BeaconP2P node, bool quic = false) => Multiaddress.Decode(LoopbackAddressText(node, quic: quic));
 
@@ -170,7 +158,7 @@ internal sealed class ScriptedStatusSource(Func<int, StatusMessageV2> answer) : 
 
 internal sealed class PlainPeer(ServiceProvider services, LocalPeer peer) : IAsyncDisposable
 {
-    public LocalPeer Peer => peer;
+    public ILocalPeer Peer => peer;
     public Multiaddress Address => peer.ListenAddresses.First();
 
     public static async Task<PlainPeer> StartAsync(Func<IProtocolStackSettings, IdentifyProtocol> identify, CancellationToken token, IBeaconChainStatusSource? statusSource = null,
@@ -194,7 +182,7 @@ internal sealed class PlainPeer(ServiceProvider services, LocalPeer peer) : IAsy
             .BuildServiceProvider();
         // Building the factory is what fills the stack settings the peer runs on.
         services.GetRequiredService<IPeerFactory>();
-        PlainPeer plain = new(services, new NonIdentifyingPeer(services.GetRequiredService<PeerStore>(), services.GetRequiredService<IProtocolStackSettings>(), pingOnDial, identity));
+        PlainPeer plain = new(services, new NonIdentifyingPeer(services.GetRequiredService<IPeerStore>(), services.GetRequiredService<IProtocolStackSettings>(), pingOnDial, identity));
         await plain.Peer.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0")], token);
         return plain;
     }
@@ -205,7 +193,7 @@ internal sealed class PlainPeer(ServiceProvider services, LocalPeer peer) : IAsy
         await services.DisposeAsync();
     }
 
-    private sealed class NonIdentifyingPeer(PeerStore peerStore, IProtocolStackSettings settings, bool pingOnDial, Identity? identity)
+    private sealed class NonIdentifyingPeer(IPeerStore peerStore, IProtocolStackSettings settings, bool pingOnDial, Identity? identity)
         : LocalPeer(identity ?? new Identity(privateKey: null, KeyType.Secp256K1), peerStore, settings, loggerFactory: new Logging.Microsoft.NethermindLoggerFactory(LimboLogs.Instance))
     {
         protected override Task ConnectedTo(ISession session, bool isDialer) => pingOnDial && isDialer

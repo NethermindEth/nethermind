@@ -26,7 +26,7 @@ namespace Nethermind.AuRa.Test.Reward
             _block.Header.Number = blockNumber;
             StaticRewardCalculator calculator = new(blockReward);
             BlockReward[] result = calculator.CalculateRewards(_block);
-            Assert.That(result, Is.EquivalentTo(new[] { new BlockReward(_block.Beneficiary, expectedReward) }).UsingPropertiesComparer());
+            Assert.That(result, Is.EquivalentTo(new[] { new BlockReward(_block.Beneficiary!, expectedReward) }).UsingPropertiesComparer());
         }
 
         [TestCase(0ul, 200ul)]
@@ -37,7 +37,7 @@ namespace Nethermind.AuRa.Test.Reward
             _block.Header.Number = blockNumber;
             StaticRewardCalculator calculator = new(blockReward);
             BlockReward[] result = calculator.CalculateRewards(_block);
-            Assert.That(result, Is.EquivalentTo(new[] { new BlockReward(_block.Beneficiary, expectedReward) }).UsingPropertiesComparer());
+            Assert.That(result, Is.EquivalentTo(new[] { new BlockReward(_block.Beneficiary!, expectedReward) }).UsingPropertiesComparer());
         }
 
         [TestCase(0ul, 0ul)]
@@ -47,7 +47,7 @@ namespace Nethermind.AuRa.Test.Reward
             _block.Header.Number = blockNumber;
             StaticRewardCalculator calculator = new(null);
             BlockReward[] result = calculator.CalculateRewards(_block);
-            Assert.That(result, Is.EquivalentTo(new[] { new BlockReward(_block.Beneficiary, expectedReward) }).UsingPropertiesComparer());
+            Assert.That(result, Is.EquivalentTo(new[] { new BlockReward(_block.Beneficiary!, expectedReward) }).UsingPropertiesComparer());
         }
 
         [TestCase(9ul, 0ul)]
@@ -58,7 +58,7 @@ namespace Nethermind.AuRa.Test.Reward
             _block.Header.Number = blockNumber;
             StaticRewardCalculator calculator = new(blockReward);
             BlockReward[] result = calculator.CalculateRewards(_block);
-            Assert.That(result, Is.EquivalentTo(new[] { new BlockReward(_block.Beneficiary, expectedReward) }).UsingPropertiesComparer());
+            Assert.That(result, Is.EquivalentTo(new[] { new BlockReward(_block.Beneficiary!, expectedReward) }).UsingPropertiesComparer());
         }
 
         [TestCase(1ul, 0ul)]
@@ -68,7 +68,7 @@ namespace Nethermind.AuRa.Test.Reward
             _block.Header.Number = blockNumber;
             StaticRewardCalculator calculator = new(blockReward);
             BlockReward[] result = calculator.CalculateRewards(_block);
-            Assert.That(result, Is.EquivalentTo(new[] { new BlockReward(_block.Beneficiary, expectedReward) }).UsingPropertiesComparer());
+            Assert.That(result, Is.EquivalentTo(new[] { new BlockReward(_block.Beneficiary!, expectedReward) }).UsingPropertiesComparer());
         }
     }
 }

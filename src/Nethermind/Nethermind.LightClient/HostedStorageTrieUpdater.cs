@@ -87,7 +87,7 @@ internal sealed class HostedStorageTrieUpdater(IExecutionStateSource execution, 
                     if (node.IsLeaf)
                     {
                         ValueHash256 key = LeafPath(item.Path, node);
-                        UInt256 value = ExecutionProofVerifier.DecodeStorageRlp(node.Value.AsSpan().ToArray());
+                        UInt256 value = ExecutionProofVerifier.DecodeStorageRlp(node.Value);
                         if (!newLeaves.Add(key)) throw new InvalidDataException("A storage trie contains duplicate leaves.");
                         if (newLeaves.Count > MaxChangedLeaves) throw BudgetExceeded();
                         if (!previous.TryGetValue(key, out UInt256 oldValue) || oldValue != value) changes.Add(key, value);

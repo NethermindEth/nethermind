@@ -287,14 +287,6 @@ public class BeaconChainStoreEnvelopeTests
         Assert.That(column.Count, Is.Zero, "every record the slot entry names is pruned");
     }
 
-    [Test]
-    public void Prune_without_a_spec_is_refused()
-    {
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
-
-        Assert.Throws<InvalidOperationException>(() => store.PruneExecutionPayloadEnvelopes(Sepolia.GloasForkEpoch, ulong.MaxValue));
-    }
-
     public enum Corruption
     {
         NotSnappy,

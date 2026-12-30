@@ -65,6 +65,11 @@ tests.Case("cached baselines are checked before use and retain metadata", () =>
     RpcScriptTests.Assert(steps.IndexOf("Restore the cached master baseline") < steps.IndexOf("Validate the cached master baseline") && steps.IndexOf("Validate the cached master baseline") < steps.IndexOf("Run RPC sweep"), "cache validation ordered too late");
     RpcScriptTests.Assert(WorkflowTest.Text(WorkflowTest.Get(workflow.Document, "concurrency"), "cancel-in-progress") == "false", "baseline refresh can be starved");
 });
+tests.Case("receipt hash default is part of the RPC baseline identity", () =>
+{
+    var shape = CellShapeRegex().Match(WorkflowTest.Text(workflow.Step("resolve", "Resolve configuration"), "run")).Value;
+    Contains(shape, "receipt_store_tx_hashes_default: false");
+});
 tests.Case("image reclamation uses sweep parsing and image-store headroom", () => Contains(StepText("Reclaim root disk before pulling"), "run-rpc-sweep.cs -- --arm-image", "{{.DockerRootDir}}", "have_space 1 /", "have_space \"${MIN_FREE_GB}\" \"${image_roots[@]}\""));
 tests.Case("both node instances receive resolved gas cap", () =>
 {
@@ -162,6 +167,46 @@ foreach (var (config, succeeds) in new[] { ("{}", false), ("{\"clients\":[]}", f
         var result = workflow.Resolve(Input("jsonbench-sweep", config), tests.DirectoryPath);
         RpcScriptTests.Assert((result.Code == 0) == succeeds, result.Log);
         if (succeeds) RpcScriptTests.Assert(JsonNode.Parse(result.Values["tool_config"])!["clients"]!.ToString() == "nethermind@base:image nethermind@candidate:image", "explicit arms overwritten");
+    });
+tests.Case("corpus baseline keeps canonical default and plain arm key", () =>
+{
+    const string image = "registry/nethermind:master";
+    var defaultResult = Input("corpus-baseline"); defaultResult["IN_DOCKER_IMAGE"] = image;
+    var explicitResult = Input("corpus-baseline", new JsonObject { ["clients"] = $"  nethermind@{image}  " }.ToJsonString()); explicitResult["IN_DOCKER_IMAGE"] = image;
+    var baseline = workflow.Resolve(defaultResult, tests.DirectoryPath);
+    var explicitArm = workflow.Resolve(explicitResult, tests.DirectoryPath);
+    RpcScriptTests.Assert(baseline.Code == 0 && explicitArm.Code == 0, baseline.Log + explicitArm.Log);
+    RpcScriptTests.Assert(JsonNode.Parse(baseline.Values["tool_config"])!["clients"]!.ToString() == $"nethermind@{image}", "default baseline arm changed");
+    RpcScriptTests.Assert(explicitArm.Values["image_ref"] == image && baseline.Values["cell_key"] == explicitArm.Values["cell_key"], "plain baseline arm changed image or key");
+});
+tests.Case("corpus baseline resolves a plain explicit image", () =>
+{
+    const string image = "registry/candidate:tag";
+    var result = workflow.Resolve(Input("corpus-baseline", new JsonObject { ["clients"] = $"nethermind@{image}" }.ToJsonString()), tests.DirectoryPath);
+    RpcScriptTests.Assert(result.Code == 0 && result.Values["image_mode"] == "provided" && result.Values["image_ref"] == image, result.Log);
+});
+foreach (var (config, image, message) in new[]
+{
+    ("{\"clients\":\"nethermind@registry/candidate:tag+--Receipt.StoreTxHashes=true\"}", "", "per-arm CLI options"),
+    ("{\"clients\":\"nethermind@registry/candidate:tag#NETHERMIND_RECEIPTCONFIG_STORETXHASHES=true\"}", "", "per-arm environment"),
+    ("{\"clients\":\"nethermind@registry/base:tag nethermind@registry/candidate:tag\"}", "", "multiple arms"),
+    ("{\"clients\":\"reth@registry/reth:tag\"}", "", "other client"),
+    ("{\"clients\":\"nethermind@registry/candidate:tag\"}", "registry/manual:tag", "conflicting manual image"),
+    ("{}", "registry/nethermind:tag+--Flag=1", "docker image options"),
+    ("{}", "registry/nethermind:tag with-space", "docker image whitespace")
+})
+    tests.Case("corpus baseline rejects " + message, () =>
+    {
+        var input = Input("corpus-baseline", config); if (image.Length > 0) input["IN_DOCKER_IMAGE"] = image;
+        var result = workflow.Resolve(input, tests.DirectoryPath);
+        RpcScriptTests.Assert(result.Code != 0 && result.Log.Contains("corpus-baseline", StringComparison.Ordinal), result.Log);
+    });
+foreach (var tool in new[] { "corpus-ab", "jsonbench-sweep" })
+    tests.Case(tool + " keeps per-arm options", () =>
+    {
+        const string clients = "nethermind@registry/base:tag#ENV=1 nethermind@registry/candidate:tag+--Flag=1";
+        var result = workflow.Resolve(Input(tool, new JsonObject { ["clients"] = clients }.ToJsonString()), tests.DirectoryPath);
+        RpcScriptTests.Assert(result.Code == 0 && JsonNode.Parse(result.Values["tool_config"])!["clients"]!.ToString() == clients, result.Log);
     });
 tests.Case("explicit corpus passes replaces default request sizing", () =>
 {

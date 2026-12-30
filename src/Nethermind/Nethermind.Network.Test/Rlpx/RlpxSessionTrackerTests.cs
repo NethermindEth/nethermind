@@ -30,7 +30,7 @@ public class RlpxSessionTrackerTests
         tracker.Track(receivedSession);
         receivedSession.ReceiveMessage(new Packet("p2p", P2PMessageCode.Ping, []));
 
-        Assert.That(dialPolicy.ShouldContact(receivedIp), Is.False, "received traffic should keep the active session filtered");
+        Assert.That(dialPolicy.ShouldContact(receivedIp, exactOnly: false, tracker), Is.False, "received traffic should keep the active session filtered");
 
         IPAddress deliveredIp = IPAddress.Parse("198.51.100.1");
         Session deliveredSession = CreateInitializedSession(deliveredIp);
@@ -38,7 +38,7 @@ public class RlpxSessionTrackerTests
         tracker.Track(deliveredSession);
         deliveredSession.DeliverMessage(PingMessage.Instance);
 
-        Assert.That(dialPolicy.ShouldContact(deliveredIp), Is.False, "sent traffic should keep the active session filtered");
+        Assert.That(dialPolicy.ShouldContact(deliveredIp, exactOnly: false, tracker), Is.False, "sent traffic should keep the active session filtered");
     }
 
     [Test]
@@ -72,6 +72,25 @@ public class RlpxSessionTrackerTests
         Assert.That(notifications, Is.EqualTo(1));
     }
 
-    private static RlpxSessionTracker CreateTracker(RlpxDialPolicy dialPolicy) =>
+    [Test]
+    public void Live_session_source_survives_filter_rotation([Values(ConnectionDirection.In, ConnectionDirection.Out)] ConnectionDirection direction)
+    {
+        RlpxDialPolicy dialPolicy = RlpxDialPolicyTests.CreatePolicy(subnetBucketing: true);
+        RlpxSessionTracker tracker = CreateTracker(dialPolicy);
+        IPAddress source = IPAddress.Parse("2001:db8:ffff::1");
+        Session session = direction == ConnectionDirection.Out ? CreateInitializedSession(source) : CreateHandshakeCompletedInboundSession(source);
+
+        Assert.That(ShouldContact(source), Is.True);
+        tracker.Track(session);
+        for (int i = 0; i < 1000; i++)
+            Assert.That(ShouldContact(IPAddress.Parse($"2001:db8:{i:x}::1")), Is.True);
+        Assert.That(ShouldContact(IPAddress.Parse("2001:db8:ffff::2")), Is.False);
+        session.MarkDisconnected(DisconnectReason.ConnectionClosed, DisconnectType.Remote, "remote closed");
+        Assert.That(ShouldContact(source), Is.True, "the live-session guard must release after the underlying cache entry was evicted");
+
+        bool ShouldContact(IPAddress address) => dialPolicy.ShouldContact(address, exactOnly: false, tracker);
+    }
+
+    internal static RlpxSessionTracker CreateTracker(RlpxDialPolicy dialPolicy) =>
         new(new object(), Substitute.For<ISessionMonitor>(), dialPolicy, LimboLogs.Instance.GetClassLogger<RlpxSessionTrackerTests>(), static () => CancellationToken.None);
 }

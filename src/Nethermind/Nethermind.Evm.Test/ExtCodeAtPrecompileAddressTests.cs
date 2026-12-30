@@ -282,11 +282,13 @@ public class ExtCodeAtPrecompileAddressTests : VirtualMachineTestsBase
 
     private sealed class UntracedTracer : TestAllTracerWithOutput
     {
+        public override bool IsTracingActions => false;
         public override bool IsTracingInstructions => false;
     }
 
     private sealed class UntracedCancelableTracer : TestAllTracerWithOutput, ITxTracer
     {
+        public override bool IsTracingActions => false;
         public override bool IsTracingInstructions => false;
 
         bool ITxTracer.IsCancelable => true;

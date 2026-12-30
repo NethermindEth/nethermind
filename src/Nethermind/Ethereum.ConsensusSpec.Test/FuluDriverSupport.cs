@@ -12,6 +12,7 @@ using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Crypto;
 using Nethermind.Int256;
 using YamlDotNet.RepresentationModel;
 
@@ -269,6 +270,24 @@ public static class FuluDriverSupport
             SecondsPerSlot = Scalar("SLOT_DURATION_MS", spec.SecondsPerSlot * 1000) / 1000,
             Forks = spec.GloasForkEpoch == Presets.FarFutureEpoch ? forks : [.. forks, new(gloasForkVersion, spec.GloasForkEpoch)],
         };
+    }
+
+    /// <summary><see cref="CaseSpec"/>, accepting every signature when the vector turns BLS off, deposit proofs of possession included.</summary>
+    internal static BeaconChainSpec ForkChoiceSpec(string casePath, string fork = "fulu")
+    {
+        BeaconChainSpec spec = CaseSpec(casePath, fork);
+        return ShouldVerifySignatures(casePath) ? spec : spec with { SignatureVerifier = AcceptingSignatureVerifier.Instance };
+    }
+
+    private sealed class AcceptingSignatureVerifier : ISignatureVerifier
+    {
+        public static readonly AcceptingSignatureVerifier Instance = new();
+
+        public bool Verify(Bls.P1Affine publicKey, ReadOnlySpan<byte> signature, ReadOnlySpan<byte> message) => true;
+
+        public bool VerifyBatch(IReadOnlyList<BlsSignatureSet> sets) => true;
+
+        public int FindInvalid(IReadOnlyList<BlsSignatureSet> sets) => -1;
     }
 
     /// <summary>Uses the compiled preset with earlier forks at genesis and Gloas at meta.yaml's fork_epoch (tests/formats/transition/README.md).</summary>

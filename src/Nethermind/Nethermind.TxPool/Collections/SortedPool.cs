@@ -167,16 +167,16 @@ namespace Nethermind.TxPool.Collections
             foreach ((TGroupKey key, EnhancedSortedSet<TValue> bucket) in _buckets)
             {
                 if (where is not null && (bucket.Count == 0 || !where((key, bucket.Min!)))) continue;
-                TValue[] values = bucket is SnapshotBucket cached
-                    ? cached.Snapshot ??= CopyBucketToArray(bucket)
-                    : CopyBucketToArray(bucket);
-                entries[count++] = new(key, values);
+                entries[count++] = new(key, GetReadOnlySnapshot(bucket));
             }
 
             SnapshotDictionary<TGroupKey, TValue[]> snapshot = new(entries, count);
             if (where is null) _productionSnapshot = snapshot;
             return snapshot;
         }
+
+        /// <summary>Gets the latest published membership for RPC readers that can overlap an in-flight pool mutation.</summary>
+        internal SnapshotDictionary<TGroupKey, TValue[]> GetSnapshotForInfo() => _productionSnapshot ?? GetProductionSnapshot();
 
         /// <summary>Reuses cached membership even if a bulk update is removing some of its transactions.</summary>
         internal IDictionary<TGroupKey, TValue[]> GetProductionSnapshotAllowingPreUpdateMembership(out bool preUpdate)
@@ -215,6 +215,16 @@ namespace Nethermind.TxPool.Collections
             ArgumentNullException.ThrowIfNull(group);
             return _buckets.TryGetValue(group, out EnhancedSortedSet<TValue>? bucket) ? CopyBucketToArray(bucket) : [];
         }
+
+        /// <summary>Returns the shared, read-only membership of a single group.</summary>
+        internal TValue[] GetReadOnlyBucketSnapshot(TGroupKey group)
+        {
+            using McsLock.Disposable lockRelease = Lock.Acquire();
+            return _buckets.TryGetValue(group, out EnhancedSortedSet<TValue>? bucket) ? GetReadOnlySnapshot(bucket) : [];
+        }
+
+        private static TValue[] GetReadOnlySnapshot(EnhancedSortedSet<TValue> bucket) =>
+            bucket is SnapshotBucket cached ? cached.Snapshot ??= CopyBucketToArray(bucket) : CopyBucketToArray(bucket);
 
         /// <summary>A bucket that also keeps its items in traversal order, so walking it allocates nothing.</summary>
         /// <remarks>
@@ -372,6 +382,97 @@ namespace Nethermind.TxPool.Collections
             }
 
             return sortedValues;
+        }
+
+        /// <summary>Writes the best eligible bucket first values to <paramref name="destination"/>.</summary>
+        /// <remarks>Must be called while holding the pool lock. The populated prefix of the destination is sorted in comparer order before returning.</remarks>
+        /// <returns>The number of populated entries in the destination.</returns>
+        private protected int GetFirstsNonLocked(Predicate<TValue> isEligible, scoped Span<TValue> destination)
+        {
+            ArgumentNullException.ThrowIfNull(isEligible);
+
+            int capacity = destination.Length;
+            if (capacity <= 0)
+            {
+                return 0;
+            }
+
+            // When every bucket fits, no head is replaced, so the heap is skipped and the sort below orders them.
+            bool allFit = capacity >= _buckets.Count;
+            int count = 0;
+            foreach (KeyValuePair<TGroupKey, EnhancedSortedSet<TValue>> bucket in _buckets)
+            {
+                if (bucket.Value.Count == 0)
+                {
+                    continue;
+                }
+
+                TValue first = bucket.Value.Min!;
+                if (!isEligible(first))
+                {
+                    continue;
+                }
+
+                if (allFit)
+                {
+                    destination[count++] = first;
+                }
+                else if (count < capacity)
+                {
+                    destination[count] = first;
+                    SiftUpMaxHeap(destination, count++);
+                }
+                else if (_sortedComparer.Compare(first, destination[0]) < 0)
+                {
+                    destination[0] = first;
+                    SiftDownMaxHeap(destination, count);
+                }
+            }
+
+            destination[..count].Sort(_sortedComparer);
+            return count;
+        }
+
+        private void SiftUpMaxHeap(Span<TValue> heap, int index)
+        {
+            TValue value = heap[index];
+            while (index > 0)
+            {
+                int parent = (index - 1) >> 1;
+                if (_sortedComparer.Compare(value, heap[parent]) <= 0)
+                {
+                    break;
+                }
+
+                heap[index] = heap[parent];
+                index = parent;
+            }
+
+            heap[index] = value;
+        }
+
+        private void SiftDownMaxHeap(Span<TValue> heap, int count)
+        {
+            TValue value = heap[0];
+            int index = 0;
+            while (index < count / 2)
+            {
+                int child = (index << 1) + 1;
+                if (child + 1 < count && _sortedComparer.Compare(heap[child + 1], heap[child]) > 0)
+                {
+                    child++;
+                }
+
+                if (_sortedComparer.Compare(value, heap[child]) >= 0)
+                {
+                    break;
+                }
+
+                heap[index] = heap[child];
+                index = child;
+            }
+
+            heap[index] = value;
         }
 
         /// <summary>
@@ -562,15 +663,22 @@ namespace Nethermind.TxPool.Collections
         /// <param name="removed">Element removed because of exceeding capacity</param>
         /// <returns>If element was inserted. False if element was already present in pool.</returns>
         public bool TryInsert(TKey key, TValue value, out TValue? removed)
+            => TryInsert(key, value, out removed, out _, capturePreviousTail: false);
+
+        // A producer uses the previous tail to tell a new sender nonce from a replacement or a gap fill.
+        // Read it under the insertion lock so two admissions from the same sender cannot both claim the tail.
+        internal bool TryInsert(TKey key, TValue value, out TValue? removed, out TValue? previousTail, bool capturePreviousTail = true)
         {
             using McsLock.Disposable lockRelease = Lock.Acquire();
 
+            previousTail = default;
             if (CanInsert(key, value))
             {
                 TGroupKey group = MapToGroup(value);
 
                 if (group is not null)
                 {
+                    if (capturePreviousTail && _buckets.TryGetValue(group, out EnhancedSortedSet<TValue>? bucket)) previousTail = bucket.Max;
                     bool inserted = InsertCore(key, value, group);
 
                     if (_cacheMap.Count > _capacity)

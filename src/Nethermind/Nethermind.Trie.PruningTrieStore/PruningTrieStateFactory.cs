@@ -39,8 +39,6 @@ public class PruningTrieStateFactory(
     NodeStorageCache? nodeStorageCache = null
 )
 {
-    private readonly ILogger _logger = logManager.GetClassLogger<PruningTrieStateFactory>();
-
     public (IWorldStateManager, IPruningTrieStateAdminRpcModule, ISnapStateServer) Build()
     {
         IPruningTrieStore trieStore = mainPruningTrieStoreFactory.PruningTrieStore;
@@ -241,5 +239,7 @@ public class MainPruningTrieStoreFactory
         public BlockHeader? GetFinalizedHeader(ulong blockNumber) => finalizedStateProvider.GetFinalizedHeader(blockNumber);
 
         public BlockHeader? FindParentHeader(BlockHeader target) => finalizedStateProvider.FindParentHeader(target);
+
+        public BlockHeader? ForkchoiceHead => finalizedStateProvider.ForkchoiceHead;
     }
 }

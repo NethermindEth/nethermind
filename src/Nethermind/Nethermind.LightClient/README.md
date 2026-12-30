@@ -16,7 +16,9 @@ consensus and execution data come from P2P peers, never an upstream JSON-RPC end
 For a VPS, use the [Docker Compose deployment](Deployment/README.md).
 It includes a persistent light client, Prometheus and provisioned Grafana
 dashboards. RPC and dashboards bind to the host's loopback interface; only
-P2P ports are public. The image has its own release version:
+P2P ports are public. The image is released with Nethermind and shares its
+version: `nethermind/light-client:<version>`, or `latest` for the newest release.
+Until the first stable release publishes it, the deployment defaults to
 `nethermindeth/nethermind:light-client-1.0.1`.
 
 Install the SDK selected by the repository's `global.json`, then run from the
@@ -79,6 +81,9 @@ selection and before a cross-check.
 
 `--network` accepts `mainnet` (default), `hoodi`, `sepolia` and `gnosis`. The listener defaults to
 `http://127.0.0.1:8545`; `--urls` overrides it. `--help` prints the options.
+The default `Info` logs show the sync committee verified at startup, next
+committee verification and rotation, and signer participation when a verified
+beacon head advances.
 `--log-level Debug` adds received beacon-update slots, validation outcomes and
 durable consensus progress to the light-client logs; the default is `Info`.
 Debug also records selected peer admission, advertised capabilities, connection
@@ -223,6 +228,10 @@ Set `--beacon-port`, `--beacon-quic-port` and `--execution-port` to distinct
 ports to run multiple clients on the same host. The beacon port selects both
 TCP and discv5 UDP; the execution port selects both TCP and discovery UDP.
 Set `--beacon-quic-port 0` to disable QUIC.
+
+Beacon and execution peers see the client as `nmlc/v<version>/<os>/<runtime>`,
+which network crawlers list apart from the full node's `Nethermind`.
+`web3_clientVersion` returns the same string.
 
 QUIC uses mutually authenticated TLS 1.3 and its own stream multiplexing. Signed beacon
 ENRs advertise the separate QUIC port; discovered QUIC addresses are tried
@@ -487,7 +496,7 @@ either head. Block queries return `null` for an unknown or unauthenticated hash 
 the authenticated tip; an older block outside this retained window returns an
 explicit unavailable error. If a peer cannot supply a known authenticated block,
 the request returns `-32001` rather than `null`. `eth_getBlockReceipts` also accepts an EIP-1898
-hash/number object. Log queries accept at most 512 inclusive blocks, including ranges
+hash/number object. Log queries accept at most 4,096 inclusive blocks, including ranges
 crossing finality on one pinned authenticated chain. Omitted bounds select
 authenticated `"latest"`; crossing finality verifies the finalized block hash
 on the selected chain. Optimistic ancestry is transient and bounded to 512
@@ -509,8 +518,9 @@ bloom-positive blocks while preserving canonical result order. Bodies, receipts
 and BAL requests share at most three of the four execution request slots, leaving
 capacity for headers; SNAP state requests use a separate request budget.
 These shared downloads have their own concurrency limits, transport permits and
-deadlines. RPC admission bounds callers; a canceled caller does not free shared
-peer work that another caller may still need.
+deadlines. An unavailable body or receipt gets one more supplier search after a
+one-second pause within its download deadline. RPC admission bounds callers. A
+canceled caller does not free shared peer work that another caller may still need.
 Complete finalized numeric-range log results have a separate 32 MiB weighted
 in-memory cache, including verified empty results. Entries bind the normalized
 filter, exact range and authenticated end-block hash. Every lookup still checks
@@ -636,15 +646,21 @@ JSON-RPC 2.0 batches and notifications are supported. A batch executes at most
 limits retain their IDs and receive `-32005`. The first excess request ends the
 batch with a limit error and its ID when readable.
 No request is forwarded without verification. Receipt/log queries fail when
-any block body or receipt set is unavailable; log ranges are capped at 512
+any block body or receipt set is unavailable. Log ranges are capped at 4,096
 inclusive blocks and 10,000 matches.
+Address lists and topic alternatives can use the request body budget. Log filters
+accept at most four topic positions.
+After resolving block selectors, a numbered bound above the authenticated head
+returns `-32602` with the message `requested block range is in the future`.
 Verified block, transaction, receipt, log, fee-history and proof results have an
-8 MiB UTF-8 JSON limit. At most four execution-data requests may fetch and render
-at once; admission happens after freshness waits and before historical header
-downloads. The serialized subscription publisher has separate capacity.
-Excess work receives `-32005` immediately. HTTP batches have a 16 MiB
-response budget. Earlier responses and their IDs are retained when the budget
-is reached; remaining requests receive `-32005` without executing. If the error
+8 MiB UTF-8 JSON limit. `eth_getLogs` and `eth_getFilterLogs` share eight slots
+across HTTP and WebSocket and return `-32005` when all eight are occupied.
+Results hold their slots through response encoding. Other execution-data requests,
+including log change polls, share four slots and receive `-32005` immediately
+when all four are in use. The serialized subscription publisher has separate
+capacity. HTTP batches have a 16 MiB response budget. Earlier responses and
+their IDs are retained when the budget is reached; remaining requests receive
+`-32005` without executing. If the error
 tail itself cannot fit, a final ID-less `-32005` ends the response and the
 remaining items are not executed. Notifications still produce no response, and invalid
 envelopes retain their standard errors. Oversized results fail explicitly rather

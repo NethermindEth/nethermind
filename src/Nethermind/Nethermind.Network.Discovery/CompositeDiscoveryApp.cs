@@ -21,6 +21,7 @@ namespace Nethermind.Network.Discovery;
 public sealed class CompositeDiscoveryApp : IDiscoveryApp
 {
     private readonly INetworkConfig _networkConfig;
+    private readonly IDiscoveryConfig _discoveryConfig;
     private readonly DiscoveryConnectionsPool _connections;
     private readonly IChannelFactory? _channelFactory;
     private readonly KademliaDiscoveryApp[] _discoveryApps;
@@ -56,11 +57,12 @@ public sealed class CompositeDiscoveryApp : IDiscoveryApp
         IChannelFactory? channelFactory = null)
     {
         _networkConfig = networkConfig;
+        _discoveryConfig = discoveryConfig;
         _connections = new DiscoveryConnectionsPool(logManager.GetClassLogger<DiscoveryConnectionsPool>(), discoveryConfig, listenerState);
         _channelFactory = channelFactory;
         _logger = logManager.GetClassLogger<CompositeDiscoveryApp>();
         _discoveryApps = discoveryApps;
-        _compositeNodeSource = new CompositeNodeSource(_discoveryApps);
+        _compositeNodeSource = new CompositeNodeSource(_discoveryApps, logManager);
     }
 
     private static KademliaDiscoveryApp[] CreateDiscoveryApps(
@@ -175,13 +177,16 @@ public sealed class CompositeDiscoveryApp : IDiscoveryApp
         NodeRecord record,
         IPAddress localIp,
         IPEndPoint? preferredEndpoint,
-        [NotNullWhen(true)] out Node? node)
+        [NotNullWhen(true)] out Node? node,
+        PeerAddressPermissions allowNonRoutable)
     {
         Span<AddressFamily> addressFamilies = stackalloc AddressFamily[2];
         int count = DiscoveryAddressSupport.GetSupportedFamilies(localIp, preferredEndpoint, addressFamilies);
         for (int i = 0; i < count; i++)
         {
-            if (Node.TryFromDiscoveryEnr(record, addressFamilies[i], out node))
+            if (Node.TryFromDiscoveryEnr(record, addressFamilies[i], out node) &&
+                PeerAddressPolicy.IsAcceptable(node.DiscoveryAddress.Address,
+                    allowNonRoutable))
             {
                 return true;
             }
@@ -195,7 +200,12 @@ public sealed class CompositeDiscoveryApp : IDiscoveryApp
     {
         try
         {
-            await Task.WhenAll(_connections.StopAsync(), WhenAllDiscoveryApps(static discoveryApp => discoveryApp.StopAsync()));
+            // The apps send through the socket until they stop, so it closes after them. The wait is bounded because
+            // a send that does not observe cancellation can end only when the socket closes.
+            Task appsStopped = WhenAllDiscoveryApps(static discoveryApp => discoveryApp.StopAsync());
+            await appsStopped.WaitAsync(TimeSpan.FromMilliseconds(_discoveryConfig.UdpChannelCloseTimeout))
+                .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            await Task.WhenAll(_connections.StopAsync(), appsStopped);
         }
         finally
         {

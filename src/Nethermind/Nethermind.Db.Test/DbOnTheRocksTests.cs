@@ -13,22 +13,36 @@ using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Api;
+using Nethermind.Blockchain;
+using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Test.Db;
 using Nethermind.Core.Buffers;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test;
+using Nethermind.Core.Test.Builders;
+using Nethermind.Crypto;
+using Nethermind.Db.LogIndex;
 using Nethermind.Db.Rocks;
 using Nethermind.Db.Rocks.Config;
+using Nethermind.Db.Rpc;
+using Nethermind.Init;
 using Nethermind.Init.Modules;
+using Nethermind.JsonRpc;
+using Nethermind.JsonRpc.Client;
 using Nethermind.Logging;
 using Nethermind.RocksDbBindings;
+using Nethermind.Serialization.Json;
 using Nethermind.State.Flat;
+using Nethermind.State.Flat.Migration;
 using Nethermind.State.Flat.Persistence;
+using Nethermind.Specs;
+using Nethermind.Specs.Forks;
 using NSubstitute;
 using NUnit.Framework;
 using Testably.Abstractions;
@@ -40,7 +54,7 @@ namespace Nethermind.Db.Test
     [Parallelizable(ParallelScope.None)]
     public class DbOnTheRocksTests
     {
-        private RocksDbConfigFactory _rocksdbConfigFactory;
+        private RocksDbConfigFactory _rocksdbConfigFactory = null!;
         private DbConfig _dbConfig = new();
         string DbPath => Path.Combine("testdb", TestContext.CurrentContext.Test.ID);
 
@@ -92,6 +106,33 @@ namespace Nethermind.Db.Test
 
             store.KeyWasReadWithFlags([0], ReadFlags.HintCacheMiss);
             store.KeyWasReadWithFlags([1], ReadFlags.HintCacheMiss);
+        }
+
+        [Test]
+        public void TryGet_borrowed_value_stays_intact_while_its_key_is_rewritten_in_the_callback([Values] bool flush)
+        {
+            using DbOnTheRocks db = CreateFreshDb("Blocks");
+            byte[] key = [1];
+            byte[] original = new byte[200_000];
+            byte[] rewritten = new byte[210_000];
+            new Random(42).NextBytes(original);
+            new Random(43).NextBytes(rewritten);
+            db.PutSpan(key, original, WriteFlags.None);
+            if (flush) db.Flush();
+
+            bool borrowedIntactAfterWrite = false;
+            bool found = ((IReadOnlyKeyValueStore)db).TryGet(key, ReadFlags.HintCacheMiss, (borrowed, _) =>
+            {
+                db.PutSpan(key, rewritten, WriteFlags.None);
+                borrowedIntactAfterWrite = borrowed.SequenceEqual(original);
+            }, 0);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(found, Is.True);
+                Assert.That(borrowedIntactAfterWrite, Is.True);
+                Assert.That(((IReadOnlyKeyValueStore)db).Get(key), Is.EqualTo(rewritten));
+            }
         }
 
         [Test]
@@ -239,6 +280,32 @@ namespace Nethermind.Db.Test
         }
 
         [Test]
+        public void Atomic_native_write_failure_is_terminal_and_never_publishes_pending_records()
+        {
+            DbSettings settings = GetRocksDbSettings(DbPath, "Blocks");
+            using (DbOnTheRocks writable = TestRocksDbFactory.OpenDb(DbPath, settings, _dbConfig, _rocksdbConfigFactory, LimboLogs.Instance))
+            {
+                writable.Set([255], [42]);
+                writable.Flush();
+            }
+            using DbOnTheRocks db = (DbOnTheRocks)new ReadOnlyRocksDbFactory(_rocksdbConfigFactory, _dbConfig, DbPath).CreateDb(settings);
+            using IAtomicWriteBatch batch = db.StartAtomicWriteBatch();
+            batch.Set([255], [43], WriteFlags.DisableWAL);
+            for (int i = 0; i < 300; i++) batch.Set(BitConverter.GetBytes(i), [1], WriteFlags.DisableWAL);
+            Assert.Throws<RocksDbNativeException>(() => batch.Commit());
+            batch.Dispose();
+            batch.Dispose();
+            Assert.Throws<ObjectDisposedException>(() => batch.Commit());
+            Assert.Throws<ObjectDisposedException>(batch.Clear);
+            Assert.Throws<ObjectDisposedException>(() => batch.Set([1], [2]));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(((IDb)db).Get([255]), Is.EqualTo(new byte[] { 42 }));
+                for (int i = 0; i < 300; i++) Assert.That(((IDb)db).Get(BitConverter.GetBytes(i)), Is.Null);
+            }
+        }
+
+        [Test]
         public void WriteOptions_is_correct()
         {
             IDbConfig config = new DbConfig();
@@ -372,6 +439,70 @@ namespace Nethermind.Db.Test
             }
         }
 
+        [Test]
+        public void Factory_DatabaseDirectoryHoldsSnapshotExtractionMarker_OpensNoDatabaseUntilItIsRemoved()
+        {
+            DbConfig config = new();
+            InitConfig initConfig = new() { BaseDbPath = DbPath };
+            ReceiptConfig receiptConfig = new();
+            SyncConfig syncConfig = new();
+            using IContainer container = new ContainerBuilder()
+                .AddModule(new DbModule(initConfig, receiptConfig, syncConfig))
+                .AddSingleton<IDbConfig>(config)
+                .AddSingleton<IInitConfig>(initConfig)
+                .AddSingleton<IReceiptConfig>(receiptConfig)
+                .AddSingleton<ISyncConfig>(syncConfig)
+                .AddSingleton<IPruningConfig>(new PruningConfig())
+                .AddSingleton<IHardwareInfo>(new TestHardwareInfo(1.GiB))
+                .AddSingleton<IFileSystem>(new RealFileSystem())
+                .AddSingleton<ILogManager>(LimboLogs.Instance)
+                .Build();
+            IDbFactory dbFactory = container.Resolve<IDbFactory>();
+            string marker = Path.Combine(DbPath, SnapshotExtractionMarker.FileName);
+            File.WriteAllBytes(marker, []);
+
+            IOException single = Assert.Throws<IOException>(() => dbFactory.CreateDb(new DbSettings(DbNames.State, DbNames.State)))!;
+            IOException columns = Assert.Throws<IOException>(() => dbFactory.CreateColumnsDb<ReceiptsColumns>(new DbSettings(DbNames.Receipts, DbNames.Receipts)))!;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(single.Message, Does.Contain(SnapshotExtractionMarker.FileName).And.Contain("empty the directory by hand"));
+                Assert.That(columns.Message, Does.Contain(SnapshotExtractionMarker.FileName));
+                Assert.That(Directory.GetFileSystemEntries(DbPath), Is.EqualTo(new[] { marker }), "a refused open must create nothing");
+            }
+
+            File.Delete(marker);
+            using IDb db = dbFactory.CreateDb(new DbSettings(DbNames.State, DbNames.State));
+            Assert.That(Directory.Exists(Path.Combine(DbPath, DbNames.State)), Is.True);
+        }
+
+        [Test]
+        [NonParallelizable] // Changes the process's current directory.
+        public void Factory_RelativeBasePathAndAnotherCurrentDirectory_FindsTheMarkerWhereTheDatabasesOpen()
+        {
+            string resolvedBasePath = DbPath.GetApplicationResourcePath();
+            Directory.CreateDirectory(resolvedBasePath);
+            File.WriteAllBytes(Path.Combine(resolvedBasePath, SnapshotExtractionMarker.FileName), []);
+            RocksDbFactory factory = new(_rocksdbConfigFactory, _dbConfig, new HyperClockCacheWrapper(), new RealFileSystem(), LimboLogs.Instance, DbPath);
+            string currentDirectory = Environment.CurrentDirectory;
+            DirectoryInfo elsewhere = Directory.CreateTempSubdirectory();
+            try
+            {
+                Environment.CurrentDirectory = elsewhere.FullName;
+                Assert.That(() => factory.CreateDb(new DbSettings(DbNames.State, DbNames.State)),
+                    Throws.TypeOf<IOException>().With.Message.Contain(SnapshotExtractionMarker.FileName),
+                    "a plain relative base path is resolved against the executable's directory, where the databases open");
+            }
+            finally
+            {
+                Environment.CurrentDirectory = currentDirectory;
+                elsewhere.Delete(recursive: true);
+            }
+
+            bool created = Directory.Exists(Path.Combine(resolvedBasePath, DbNames.State));
+            Directory.Delete(resolvedBasePath, recursive: true);
+            Assert.That(created, Is.False, "the refused open must create nothing");
+        }
+
         [TestCase("compression=kLZ4Compression")]
         [TestCase("allow_mmap_reads=false", TestName = "No mmap reads: a page fault per cold contract reads 3.8 GB of fresh code about 3x slower than pread")]
         public void CodeDb_applies_default_option(string option)
@@ -381,6 +512,17 @@ namespace Nethermind.Db.Test
             db.Flush();
 
             Assert.That(ReadOptionsFile(DbPath), Does.Contain(option));
+        }
+
+        [TestCase(null, "ttl=86400")]
+        [TestCase("ttl=0;", "ttl=0", TestName = "The user can turn the receipts ttl off")]
+        public void ReceiptsBlocksColumn_applies_ttl(string? additionalOptions, string expected)
+        {
+            using IContainer container = CreateRocksDbContainer(new DbConfig { ReceiptsBlocksDbAdditionalRocksDbOptions = additionalOptions });
+            using IColumnsDb<ReceiptsColumns> db = container.Resolve<IDbFactory>().CreateColumnsDb<ReceiptsColumns>(new DbSettings(DbNames.Receipts, DbPath));
+
+            string blocksColumn = ReadOptionsFile(DbPath).Split("[CFOptions\"Blocks\"]")[1].Split('[')[0];
+            Assert.That(blocksColumn.Split('\n'), Does.Contain(expected));
         }
 
         [Test]
@@ -779,11 +921,15 @@ namespace Nethermind.Db.Test
             IFileSystem fileSystem = Substitute.For<IFileSystem>();
             fileSystem.File.Returns(file);
 
+            InterfaceLogger logger = Substitute.For<InterfaceLogger>();
+            logger.IsWarn.Returns(true);
+            logger.IsError.Returns(true);
+
             bool exceptionThrown = false;
             bool didShutDown = false;
             try
             {
-                _ = new TestRocksDbFactory(_rocksdbConfigFactory, config, LimboLogs.Instance, "test", fileSystem)
+                _ = new TestRocksDbFactory(_rocksdbConfigFactory, config, new OneLoggerLogManager(new ILogger(logger)), "test", fileSystem)
                 {
                     OpenExceptionMessage = "Corruption: test corruption",
                     OnFatalShutdown = () => didShutDown = true
@@ -795,8 +941,8 @@ namespace Nethermind.Db.Test
             }
 
             Assert.That(exceptionThrown, Is.True);
-            // Genuine "Corruption:" writes the marker (schedules repair on restart) and shuts down.
-            file.Received().WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            // Genuine "Corruption:" writes the marker with its cause (schedules repair on restart) and shuts down.
+            file.Received().WriteAllText(Arg.Any<string>(), "Corruption: test corruption");
             Assert.That(didShutDown, Is.True);
         }
 
@@ -864,6 +1010,138 @@ namespace Nethermind.Db.Test
                 corruptedDb.Dispose();
                 Assert.That(corruptedDb.NativeCloses, Is.EqualTo(1), "failed reads must not leave a lease deferring native close");
             }
+        }
+
+        public enum IteratorRead { MoveNext, MovePrevious, SeekTo, StartBefore, FirstKey, LastKey, TryGetCeiling, TryGetCeilingInSnapshot, SnapshotFirstKey, SnapshotLastKey, GetAll }
+
+        [TestCase(IteratorRead.MoveNext, 1)]
+        [TestCase(IteratorRead.MovePrevious, 1)]
+        [TestCase(IteratorRead.SeekTo, 1)]
+        [TestCase(IteratorRead.StartBefore, 1)]
+        [TestCase(IteratorRead.FirstKey, 0)]
+        [TestCase(IteratorRead.LastKey, 2)]
+        [TestCase(IteratorRead.TryGetCeiling, 1)]
+        [TestCase(IteratorRead.TryGetCeilingInSnapshot, 1)]
+        [TestCase(IteratorRead.SnapshotFirstKey, 0)]
+        [TestCase(IteratorRead.SnapshotLastKey, 2)]
+        [TestCase(IteratorRead.GetAll, 1)]
+        public void Iterator_read_of_a_corrupted_block_throws_writes_marker_and_shuts_down(IteratorRead read, int corruptedBlock)
+        {
+            // Larger than the block size, so every entry gets a data block of its own.
+            const int valueLength = 32768;
+            DbSettings settings = GetRocksDbSettings(DbPath, "Blocks");
+            Random random = new(42);
+
+            using (DbOnTheRocks writable = TestRocksDbFactory.OpenDb(DbPath, settings, new DbConfig(), _rocksdbConfigFactory, LimboLogs.Instance))
+            {
+                for (byte i = 0; i < 3; i++)
+                {
+                    byte[] value = new byte[valueLength];
+                    random.NextBytes(value);
+                    writable.PutSpan([i], value, WriteFlags.None);
+                }
+
+                writable.Flush();
+            }
+
+            string[] sstFiles = Directory.GetFiles(DbPath, "*.sst", SearchOption.AllDirectories);
+            Assert.That(sstFiles, Has.Length.EqualTo(1));
+            byte[] sst = File.ReadAllBytes(sstFiles[0]);
+            sst[corruptedBlock * valueLength + valueLength / 2] ^= byte.MaxValue;
+            File.WriteAllBytes(sstFiles[0], sst);
+
+            bool didShutDown = false;
+            using DbOnTheRocks corruptedDb = (DbOnTheRocks)new TestRocksDbFactory(_rocksdbConfigFactory, new DbConfig(), LimboLogs.Instance, DbPath, new RealFileSystem())
+            {
+                OnFatalShutdown = () => didShutDown = true
+            }.CreateDb(settings);
+            using IKeyValueStoreSnapshot snapshot = corruptedDb.CreateSnapshot();
+            ISortedKeyValueStore db = corruptedDb;
+            ISortedKeyValueStore sortedSnapshot = (ISortedKeyValueStore)snapshot;
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Read, Throws.InstanceOf<RocksDbException>().With.Message.Contains("Corruption"));
+                Assert.That(Directory.GetFiles(DbPath, "corrupt.marker", SearchOption.AllDirectories), Has.Length.EqualTo(1));
+                Assert.That(didShutDown, Is.True);
+            }
+
+            void Read()
+            {
+                switch (read)
+                {
+                    case IteratorRead.MoveNext:
+                        using (ISortedView view = db.GetViewBetween([0], [3]))
+                            while (view.MoveNext()) { }
+                        break;
+                    case IteratorRead.MovePrevious:
+                        using (ISortedView view = db.GetViewBetween([0], [3]))
+                        {
+                            ((ISeekableSortedView)view).SeekTo([2]);
+                            ((IReverseSortedView)view).MovePrevious();
+                        }
+                        break;
+                    case IteratorRead.StartBefore:
+                        using (ISortedView view = db.GetViewBetween([0], [3]))
+                            view.StartBefore([1]);
+                        break;
+                    case IteratorRead.SeekTo:
+                        using (ISortedView view = db.GetViewBetween([0], [3]))
+                            ((ISeekableSortedView)view).SeekTo([1]);
+                        break;
+                    case IteratorRead.TryGetCeiling:
+                        db.TryGetCeiling([1], [3], [], out _, [], out _);
+                        break;
+                    case IteratorRead.TryGetCeilingInSnapshot:
+                        corruptedDb.TryGetCeilingInSnapshot([1], [3], [], out _, [], out _);
+                        break;
+                    case IteratorRead.FirstKey: _ = db.FirstKey; break;
+                    case IteratorRead.LastKey: _ = db.LastKey; break;
+                    case IteratorRead.SnapshotFirstKey: _ = sortedSnapshot.FirstKey; break;
+                    case IteratorRead.SnapshotLastKey: _ = sortedSnapshot.LastKey; break;
+                    case IteratorRead.GetAll: _ = corruptedDb.GetAll().Count(); break;
+                }
+            }
+        }
+
+        [Test]
+        public void Iterator_read_of_a_failed_merge_throws_without_writing_marker_or_shutting_down([Values] bool useGetAll)
+        {
+            DbSettings settings = GetRocksDbSettings(DbPath, "Blocks");
+            settings.MergeOperator = new FailingMergeOperator();
+            bool didShutDown = false;
+            using DbOnTheRocks db = (DbOnTheRocks)new TestRocksDbFactory(_rocksdbConfigFactory, new DbConfig(), LimboLogs.Instance, DbPath, new RealFileSystem())
+            {
+                OnFatalShutdown = () => didShutDown = true
+            }.CreateDb(settings);
+            db.Merge([1], [1]);
+            db.Merge([1], [2]);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(() =>
+                {
+                    if (useGetAll)
+                    {
+                        _ = db.GetAll().Count();
+                        return;
+                    }
+
+                    using ISortedView view = db.GetViewBetween([0], [3]);
+                    view.MoveNext();
+                }, Throws.InstanceOf<RocksDbException>().With.Message.Contains("Merge operator failed"));
+                Assert.That(Directory.GetFiles(DbPath, "corrupt.marker", SearchOption.AllDirectories), Is.Empty);
+                Assert.That(didShutDown, Is.False);
+            }
+        }
+
+        private sealed class FailingMergeOperator : IMergeOperator
+        {
+            public string Name => nameof(FailingMergeOperator);
+            public LogIndexUpdateStats Stats => throw new NotSupportedException();
+            public LogIndexUpdateStats GetAndResetStats() => throw new NotSupportedException();
+            public ArrayPoolList<byte>? FullMerge(ReadOnlySpan<byte> key, RocksDbMergeEnumerator enumerator) => null;
+            public ArrayPoolList<byte>? PartialMerge(ReadOnlySpan<byte> key, RocksDbMergeEnumerator enumerator) => null;
         }
 
         [Test]
@@ -1202,11 +1480,15 @@ namespace Nethermind.Db.Test
             IFileSystem fileSystem = Substitute.For<IFileSystem>();
             fileSystem.File.Returns(file);
 
+            InterfaceLogger logger = Substitute.For<InterfaceLogger>();
+            logger.IsWarn.Returns(true);
+            logger.IsError.Returns(true);
+
             bool exceptionThrown = false;
             bool didShutDown = false;
             try
             {
-                _ = new TestRocksDbFactory(_rocksdbConfigFactory, config, LimboLogs.Instance, "test", fileSystem)
+                _ = new TestRocksDbFactory(_rocksdbConfigFactory, config, new OneLoggerLogManager(new ILogger(logger)), "test", fileSystem)
                 {
                     OpenExceptionMessage = exceptionMessage,
                     OnFatalShutdown = () => didShutDown = true
@@ -1217,9 +1499,15 @@ namespace Nethermind.Db.Test
                 exceptionThrown = true;
             }
 
-            Assert.That(exceptionThrown, Is.True);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(exceptionThrown, Is.True);
+                Assert.That(didShutDown, Is.True);
+            }
             file.DidNotReceive().WriteAllText(Arg.Any<string>(), Arg.Any<string>());
-            Assert.That(didShutDown, Is.True);
+            logger.Received(1).Warn(Arg.Is<string>(s => s.StartsWith("IO error on DB path ", StringComparison.Ordinal)
+                && s.EndsWith($": {exceptionMessage}. Shutting down without repair; fix the cause (for example, free disk space) and restart Nethermind.", StringComparison.Ordinal)));
+            logger.Received(1).Error($"Fast shutdown due to test DB IO error: {exceptionMessage}. Fix the cause (for example, free disk space) and restart Nethermind.", null);
         }
 
         [TestCase(false, TestName = "Repair_does_not_write_repaired_marker_unless_it_persists_until_acknowledge")]
@@ -1343,6 +1631,222 @@ namespace Nethermind.Db.Test
             Assert.That(afterAcknowledge.WasRepairedOnOpen, Is.False);
         }
 
+        // The second round checks that a repair reports only the files it moved itself, not those of an earlier one.
+        [Test]
+        public void Repair_logs_the_table_files_it_moved_to_lost()
+        {
+            string fullPath = DbOnTheRocks.GetFullDbPath(DbPath, DbPath);
+            string lost = Path.Join(fullPath, "lost");
+            DbSettings settings = GetRocksDbSettings(DbPath, "test");
+            string? earlierTable = null;
+            foreach (Hash256 key in new[] { TestItem.KeccakA, TestItem.KeccakB })
+            {
+                using (IDb db = new TestRocksDbFactory(_rocksdbConfigFactory, new DbConfig(), LimboLogs.Instance, DbPath, new RealFileSystem()).CreateDb(settings))
+                {
+                    db.Set(key, [1, 2, 3]);
+                    db.Flush();
+                }
+
+                string tablePath = Directory.GetFiles(fullPath, "*.sst").Single();
+                string table = Path.GetFileName(tablePath);
+                // Garble the whole table so repair cannot read it, like the flipped metaindex byte in #17142.
+                File.WriteAllBytes(tablePath, Enumerable.Repeat((byte)0xFF, (int)new FileInfo(tablePath).Length).ToArray());
+                File.WriteAllText(Path.Join(fullPath, "corrupt.marker"), "marker");
+
+                TestLogger logger = new();
+                using (IDb repaired = new TestRocksDbFactory(_rocksdbConfigFactory, new DbConfig(), new OneLoggerLogManager(new ILogger(logger)), DbPath, new RealFileSystem()).CreateDb(settings))
+                {
+                    string[] logs = logger.GetSnapshot();
+                    string allLogs = $"{Environment.NewLine}{string.Join(Environment.NewLine, logs)}";
+                    using (Assert.EnterMultipleScope())
+                    {
+                        Assert.That(File.Exists(Path.Join(lost, table)), Is.True, "RocksDB repair should move the unreadable table to lost/");
+                        Assert.That(repaired.Get(key), Is.Null, "the key in the dropped table should be gone");
+                        Assert.That(logs.Any(log => log.Contains(lost) && log.Contains(table) && log.Contains("Keys in the 1 table file(s) (.sst) may be missing")), Is.True,
+                            $"no log names {table} under {lost} with the lost table count:{allLogs}");
+                        if (earlierTable is not null)
+                            Assert.That(logs.Any(log => log.Contains(earlierTable)), Is.False, $"the second repair reported {earlierTable} of the first one again:{allLogs}");
+                    }
+                }
+
+                earlierTable = table;
+            }
+        }
+
+        [Test]
+        public void Refused_repaired_db_logs_the_way_forward_at_error()
+        {
+            string fullPath = DbOnTheRocks.GetFullDbPath(DbPath, DbPath);
+            DbSettings settings = GetRocksDbSettings(DbPath, "test");
+            settings.RefuseToOpenAfterRepair = true;
+            using (IDb db = new TestRocksDbFactory(_rocksdbConfigFactory, new DbConfig(), LimboLogs.Instance, DbPath, new RealFileSystem()).CreateDb(settings))
+            {
+                db.Set(TestItem.KeccakA, [1, 2, 3]);
+            }
+
+            File.WriteAllText(RocksDbInstance.RepairedMarkerPath(fullPath), "marker");
+            InterfaceLogger logger = Substitute.For<InterfaceLogger>();
+            logger.IsError.Returns(true);
+
+            Assert.That(() => new TestRocksDbFactory(_rocksdbConfigFactory, new DbConfig(), new OneLoggerLogManager(new ILogger(logger)), DbPath, new RealFileSystem()).CreateDb(settings),
+                Throws.TypeOf<InvalidConfigurationException>().With.Message.Contain("--force-resync"));
+            logger.Received(1).Error(Arg.Is<string>(message =>
+                message.Contains("--force-resync") && message.Contains(RocksDbInstance.RepairedMarkerPath(fullPath))), Arg.Any<Exception?>());
+        }
+
+        [Test]
+        public void Corrupt_marker_on_a_db_with_blob_files_refuses_repair_and_keeps_the_values()
+        {
+            DbConfig config = new() { AdditionalRocksDbOptions = "enable_blob_files=true;min_blob_size=256;blob_compression_type=kNoCompression;" };
+            RocksDbConfigFactory configFactory = new(config, new PruningConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
+            DbSettings settings = GetRocksDbSettings(DbPath, "Blocks");
+            byte[] key = [1, 2, 3];
+            byte[] value = new byte[4096];
+            value.AsSpan().Fill(0xA5);
+            using (DbOnTheRocks db = TestRocksDbFactory.OpenDb(DbPath, settings, config, configFactory, LimboLogs.Instance))
+            {
+                db.PutSpan(key, value, WriteFlags.None);
+                db.Flush();
+            }
+
+            string[] blobFiles = Directory.GetFiles(DbPath, "*.blob", SearchOption.AllDirectories);
+            Assert.That(blobFiles, Is.Not.Empty, "the value has to live in a blob file for a repair to lose it");
+            string corruptMarker = Path.Join(DbOnTheRocks.GetFullDbPath(DbPath, DbPath), "corrupt.marker");
+            File.WriteAllText(corruptMarker, "Corruption: block checksum mismatch");
+
+            // A synced node opens the blocks DB with blob writes off (they are on only during bodies sync), so the
+            // refusal has to follow the files on disk rather than the options of this start.
+            DbConfig restartConfig = new();
+            RocksDbConfigFactory restartConfigFactory = new(restartConfig, new PruningConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
+            bool didShutDown = false;
+            TestRocksDbFactory factory = new(restartConfigFactory, restartConfig, LimboLogs.Instance, DbPath, new RealFileSystem())
+            {
+                OnFatalShutdown = () => didShutDown = true
+            };
+
+            // RocksDB repair rebuilds the MANIFEST without the blob files and the next open deletes them, so a node
+            // that repaired here would lose the value and fail on every start with "Invalid blob file number".
+            Assert.That(() => factory.CreateDb(settings), Throws.InstanceOf<IOException>());
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(didShutDown, Is.True);
+                Assert.That(File.Exists(corruptMarker), Is.True, "the refusal has to hold on every start");
+                Assert.That(blobFiles, Has.All.Matches<string>(File.Exists));
+            }
+
+            File.Delete(corruptMarker);
+            using DbOnTheRocks reopened = TestRocksDbFactory.OpenDb(DbPath, settings, restartConfig, restartConfigFactory, LimboLogs.Instance);
+            Assert.That(GetValue(reopened, key), Is.EqualTo(value));
+        }
+
+        [Test]
+        public void Corrupt_marker_on_a_db_without_blob_files_repairs_and_keeps_the_values()
+        {
+            DbConfig config = new();
+            RocksDbConfigFactory configFactory = new(config, new PruningConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
+            DbSettings settings = GetRocksDbSettings(DbPath, "Blocks");
+            byte[] key = [1, 2, 3];
+            byte[] value = new byte[4096];
+            value.AsSpan().Fill(0xA5);
+            using (DbOnTheRocks db = TestRocksDbFactory.OpenDb(DbPath, settings, config, configFactory, LimboLogs.Instance))
+            {
+                db.PutSpan(key, value, WriteFlags.None);
+                db.Flush();
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Directory.GetFiles(DbPath, "*.sst", SearchOption.AllDirectories), Is.Not.Empty, "the value has to live in a table file");
+                Assert.That(Directory.GetFiles(DbPath, "*.blob", SearchOption.AllDirectories), Is.Empty);
+            }
+
+            string corruptMarker = Path.Join(DbOnTheRocks.GetFullDbPath(DbPath, DbPath), "corrupt.marker");
+            File.WriteAllText(corruptMarker, "Corruption: block checksum mismatch");
+
+            bool didShutDown = false;
+            using DbOnTheRocks repaired = (DbOnTheRocks)new TestRocksDbFactory(configFactory, config, LimboLogs.Instance, DbPath, new RealFileSystem())
+            {
+                OnFatalShutdown = () => didShutDown = true
+            }.CreateDb(settings);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(didShutDown, Is.False);
+                Assert.That(repaired.WasRepairedOnOpen, Is.True);
+                Assert.That(File.Exists(corruptMarker), Is.False);
+                Assert.That(GetValue(repaired, key), Is.EqualTo(value));
+            }
+        }
+
+        [TestCase(typeof(FileNotFoundException))]
+        [TestCase(typeof(UnauthorizedAccessException))]
+        public void Corrupt_marker_on_a_db_with_blob_files_refuses_repair_when_the_marker_cannot_be_read(Type readError)
+        {
+            IFile file = Substitute.For<IFile>();
+            IDirectory directory = Substitute.For<IDirectory>();
+            IFileSystem fileSystem = Substitute.For<IFileSystem>();
+            fileSystem.File.Returns(file);
+            fileSystem.Directory.Returns(directory);
+
+            string fullPath = DbOnTheRocks.GetFullDbPath(DbPath, DbPath);
+            string corruptMarker = Path.Join(fullPath, "corrupt.marker");
+            file.Exists(corruptMarker).Returns(true);
+            file.ReadAllText(corruptMarker).Returns(_ => throw (Exception)Activator.CreateInstance(readError)!);
+            directory.EnumerateFiles(fullPath, "*.blob").Returns([Path.Join(fullPath, "000011.blob")]);
+
+            InterfaceLogger logger = Substitute.For<InterfaceLogger>();
+            logger.IsError.Returns(true);
+
+            bool didRepair = false;
+            bool didShutDown = false;
+            TestRocksDbFactory factory = new(_rocksdbConfigFactory, new DbConfig(), new OneLoggerLogManager(new ILogger(logger)), DbPath, fileSystem)
+            {
+                OnRepair = () => didRepair = true,
+                OnFatalShutdown = () => didShutDown = true
+            };
+
+            Assert.That(() => factory.CreateDb(GetRocksDbSettings(DbPath, "Blocks")), Throws.TypeOf<IOException>());
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(didRepair, Is.False);
+                Assert.That(didShutDown, Is.True);
+                logger.Received(1).Error(Arg.Is<string>(message => message.Contains("--force-resync") && message.Contains(corruptMarker)), Arg.Any<Exception?>());
+                file.DidNotReceive().Delete(corruptMarker);
+            }
+        }
+
+        [Test]
+        public void Corrupted_exception_on_a_db_with_blob_files_advises_restore_or_resync_instead_of_restart()
+        {
+            IFile file = Substitute.For<IFile>();
+            IDirectory directory = Substitute.For<IDirectory>();
+            IFileSystem fileSystem = Substitute.For<IFileSystem>();
+            fileSystem.File.Returns(file);
+            fileSystem.Directory.Returns(directory);
+            directory.EnumerateFiles(Arg.Any<string>(), "*.blob").Returns(["000011.blob"]);
+
+            InterfaceLogger logger = Substitute.For<InterfaceLogger>();
+            logger.IsWarn.Returns(true);
+            logger.IsError.Returns(true);
+
+            bool didShutDown = false;
+            TestRocksDbFactory factory = new(_rocksdbConfigFactory, new DbConfig(), new OneLoggerLogManager(new ILogger(logger)), "test", fileSystem)
+            {
+                OpenExceptionMessage = "Corruption: test corruption",
+                OnFatalShutdown = () => didShutDown = true
+            };
+
+            Assert.That(() => factory.CreateDb(GetRocksDbSettings("test", "test")), Throws.TypeOf<RocksDbException>());
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(didShutDown, Is.True);
+                file.Received().WriteAllText(Arg.Any<string>(), "Corruption: test corruption");
+                logger.Received(1).Warn(Arg.Is<string>(message => message.Contains("--force-resync")));
+                logger.DidNotReceive().Warn(Arg.Is<string>(message => message.Contains("attempt repair")));
+                logger.DidNotReceive().Error(Arg.Is<string>(message => message.Contains("Please restart")), Arg.Any<Exception?>());
+            }
+        }
+
         [Test]
         public void TestExtractOptions()
         {
@@ -1457,6 +1961,36 @@ namespace Nethermind.Db.Test
         }
 
         [Test]
+        public void RemoveRange_HidesTheRangeFromCeilingSeeks([Values] bool flushRows, [Values] bool flushRemoval, [Values] bool seekBeforeRemoval)
+        {
+            // Auto-compaction off, as a removal that is never compacted with the rows it covers must hide them too.
+            IDbConfig config = new DbConfig { AdditionalRocksDbOptions = "disable_auto_compactions=true;" };
+            using DbOnTheRocks db = TestRocksDbFactory.OpenDb(DbPath, GetRocksDbSettings(DbPath, "Blocks"), config, _rocksdbConfigFactory, LimboLogs.Instance);
+
+            db.PutSpan([5], [5], WriteFlags.None);
+            if (flushRows) db.Flush();
+            if (seekBeforeRemoval) Assert.That(TryGetCeiling(out byte before) ? before : -1, Is.EqualTo(5));
+            db.RemoveRange([0], [7]);
+            if (flushRemoval) db.Flush();
+            db.PutSpan([8], [8], WriteFlags.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(GetValue(db, [5]), Is.Null);
+                Assert.That(TryGetCeiling(out byte after) ? after : -1, Is.EqualTo(8), "the seek must skip the removed key");
+            }
+
+            bool TryGetCeiling(out byte found)
+            {
+                Span<byte> key = stackalloc byte[1];
+                Span<byte> value = stackalloc byte[1];
+                bool any = ((ISortedKeyValueStore)db).TryGetCeiling([4], [9], key, out _, value, out _);
+                found = key[0];
+                return any;
+            }
+        }
+
+        [Test]
         public void RemoveRange_OnBlockNumberPrefixedKeys_TakesEveryHashAtEveryHeightInRange()
         {
             IDbConfig config = new DbConfig();
@@ -1520,6 +2054,36 @@ namespace Nethermind.Db.Test
                     "the first retained height must survive: the upper bound is exclusive for the unlink too");
                 Assert.That(GetValue(db, BlockKey(8, 31)), Is.Not.Null);
                 Assert.That(GetValue(db, BlockKey(1, 0x00)), Is.Null);
+            }
+        }
+
+        [Test]
+        public void CompactRange_DropsReplacedValuesOfTheRangeUnlessInterrupted([Values] bool interrupted)
+        {
+            IDbConfig config = new DbConfig { AdditionalRocksDbOptions = "disable_auto_compactions=true;compression=kNoCompression;target_file_size_base=65536;" };
+            using DbOnTheRocks db = TestRocksDbFactory.OpenDb(DbPath, GetRocksDbSettings(DbPath, "Blocks"), config, _rocksdbConfigFactory, LimboLogs.Instance);
+
+            WriteAll(0x01);
+            db.Compact();
+            long before = SstBytes(DbPath);
+            WriteAll(0x02);
+
+            if (interrupted) db.InterruptCompactions();
+            db.CompactRange(BlockKey(33, 0x00), BlockKey(65, 0x00));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(SstBytes(DbPath), interrupted ? Is.GreaterThan(before * 7 / 4) : Is.LessThan(before * 7 / 4));
+                Assert.That(GetValue(db, BlockKey(1, 0xAA))?[0], Is.EqualTo(0x02));
+                Assert.That(GetValue(db, BlockKey(64, 0xAA))?[0], Is.EqualTo(0x02));
+            }
+
+            void WriteAll(byte fill)
+            {
+                byte[] value = new byte[16384];
+                value.AsSpan().Fill(fill);
+                for (ulong number = 1; number <= 64; number++) db.PutSpan(BlockKey(number, 0xAA), value, WriteFlags.None);
+                db.Flush();
             }
         }
 
@@ -1947,6 +2511,23 @@ namespace Nethermind.Db.Test
         }
 
         [Test]
+        public void CompactReclaimingBlobFiles_RunsOneRewriteAtATime()
+        {
+            using RocksDbInstance instance = OpenBlocksInstance(new DbConfig(), out IRocksDbConfig tableConfig);
+            using SecondRewriteDbOnTheRocks db = new(instance, tableConfig, LimboLogs.Instance);
+            db.Tune(ITunableDb.TuneType.EnableBlobFiles);
+            SeedBlobValues(db, 100);
+
+            bool completed = db.CompactReclaimingBlobFiles();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(completed, Is.True);
+                Assert.That(db.SecondRewrite!.Result, Is.True);
+                Assert.That(db.Overlapped, Is.False, "the first rewrite to end would restore the options under the other one");
+            }
+        }
+
+        [Test]
         public void CompactReclaimingBlobFiles_WithholdsAnyBlobOptionUntilTheRewriteEnds()
         {
             using RocksDbInstance instance = OpenBlocksInstance(new DbConfig(), out IRocksDbConfig tableConfig);
@@ -2058,6 +2639,125 @@ namespace Nethermind.Db.Test
                         $"height {number} of another column must be untouched - the tombstone has to be scoped to its column family");
                 }
             }
+        }
+
+        // History pruning drops receipt ranges with a range tombstone, which compaction later moves into a level above
+        // the receipts it covers. A tailing iterator reading such a file fails with "Range tombstones unsupported with
+        // ForwardIterator", and the receipt storage reads the first key of its column when it opens, also through the
+        // wrappers the read-only and RPC diagnostic modes put around the column.
+        [Test]
+        public void Receipt_storage_reopens_over_a_pruned_range_compacted_above_the_receipts(
+            [Values(DiagnosticMode.None, DiagnosticMode.ReadOnlyDb, DiagnosticMode.RpcDb)] DiagnosticMode diagnosticMode)
+        {
+            IDbConfig config = new DbConfig { ReceiptsBlocksDbAdditionalRocksDbOptions = SmallBaseLevelOptions };
+            RocksDbConfigFactory configFactory = new(config, new PruningConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
+            using ColumnsDb<ReceiptsColumns> receiptsDb = TestRocksDbFactory.OpenColumnsDb<ReceiptsColumns>(DbPath, GetRocksDbSettings(DbPath, "Receipts"), config, configFactory);
+            ColumnDb blocks = (ColumnDb)receiptsDb.GetColumnDb(ReceiptsColumns.Blocks);
+
+            TestSpecProvider specProvider = new(Byzantium.Instance);
+            ReceiptsRecovery recovery = new(new EthereumEcdsa(specProvider.ChainId), specProvider);
+            PersistentReceiptStorage Open(IColumnsDb<ReceiptsColumns> db) => new(db, TestTieredBlockDataStore.DatabaseOnly(db.GetColumnDb(ReceiptsColumns.Blocks)), specProvider, recovery, Substitute.For<IBlockTree>(), Substitute.For<IBlockStore>(), new ReceiptConfig(), logManager: LimboLogs.Instance);
+
+            Block retained = Build.A.Block.WithNumber(200).WithTransactions(Build.A.Transaction.SignedAndResolved().TestObject).WithReceiptsRoot(TestItem.KeccakA).TestObject;
+            Open(receiptsDb).Insert(retained, [Build.A.Receipt.WithCalculatedBloom().TestObject], ensureCanonical: false);
+
+            byte[] receipts = new byte[16384];
+            for (ulong number = 1; number <= 128; number++)
+            {
+                blocks.PutSpan(BlockKey(number, 0xAA), receipts, WriteFlags.None);
+            }
+
+            SettleBelowL1(blocks);
+            CompactRemovedRangeIntoL1(blocks, () => blocks.DeleteBlockNumberRange(1, 33));
+
+            TxReceipt[] read = Open(WrapForDiagnosticMode(receiptsDb, diagnosticMode)).Get(retained);
+            Assert.That(read.Select(static receipt => receipt.TxHash), Is.EqualTo(retained.Transactions.Select(static tx => tx.Hash)),
+                "a restart has to open the storage and serve the receipts history pruning kept");
+        }
+
+        // A resync wipe drops each flat column with a range tombstone and gives back only the files it can, so the
+        // files it could not give back may lie below that tombstone once compaction moves it out of L0.
+        [Test]
+        public void Flat_activation_reads_the_columns_over_a_wipe_tombstone_compacted_above_their_data()
+        {
+            DbSettings settings = GetRocksDbSettings(DbPath, nameof(DbNames.Flat));
+            ColumnsDb<FlatDbColumns> OpenFlat(string accountOptions)
+            {
+                IDbConfig config = new DbConfig { FlatAccountDbAdditionalRocksDbOptions = accountOptions };
+                RocksDbConfigFactory configFactory = new(config, new PruningConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
+                return TestRocksDbFactory.OpenColumnsDb<FlatDbColumns>(DbPath, settings, config, configFactory);
+            }
+
+            using (ColumnsDb<FlatDbColumns> filled = OpenFlat(SmallBaseLevelOptions))
+            {
+                ColumnDb filledAccounts = (ColumnDb)filled.GetColumnDb(FlatDbColumns.Account);
+                byte[] value = new byte[16384];
+                foreach (byte[] key in CreateAccountKeys()[..128])
+                {
+                    filledAccounts.PutSpan(key, value, WriteFlags.None);
+                }
+
+                SettleBelowL1(filledAccounts);
+            }
+
+            // Range deletions count the data they cover towards their level's size, so a tombstone covering more than
+            // the base level is compacted down with that data. A base level larger than the data, as on a node whose
+            // wipe left less than that behind, keeps it in L1.
+            using ColumnsDb<FlatDbColumns> flatDb = OpenFlat("level0_file_num_compaction_trigger=1;");
+            ColumnDb accounts = (ColumnDb)flatDb.GetColumnDb(FlatDbColumns.Account);
+            CompactRemovedRangeIntoL1(accounts, () => accounts.RemoveRange([], Enumerable.Repeat((byte)0xFF, 64).ToArray()));
+
+            MemDb patriciaState = new();
+            patriciaState.Set([1], [1]);
+            FlatStateActivationPolicy policy = new(new FlatDbConfig { MigrateFromPruningTrieState = true }, new TestHardwareInfo(32.GiB),
+                new Lazy<IColumnsDb<FlatDbColumns>>(flatDb), new Lazy<IDb>(patriciaState), new SyncConfig(), new InitConfig { BaseDbPath = DbPath },
+                new RealFileSystem(), LimboLogs.Instance);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(policy.ShouldTurnOnFlatDb(), Is.True);
+                Assert.That(BasePersistence.ReadMigrationCursor(flatDb.GetColumnDb(FlatDbColumns.Metadata)), Is.EqualTo(MigrationCursor.Start),
+                    "a flat DB whose data was all removed holds no leftover data to refuse the migration over");
+            }
+        }
+
+        // A base level far smaller than the data pushes it below L1, so the tombstone's own L0 file compacts into L1
+        // above it, rather than into the last level, where it would be dropped with the data it covers.
+        private const string SmallBaseLevelOptions = "max_bytes_for_level_base=1048576;level0_file_num_compaction_trigger=1;compression=kNoCompression;";
+
+        private static void SettleBelowL1(ColumnDb column)
+        {
+            column.Flush();
+            Assert.That(() => column.GatherProperty("rocksdb.num-files-at-level0") + column.GatherProperty("rocksdb.num-files-at-level1"), Is.EqualTo("00").After(10_000, 50),
+                "the data has to settle below L1");
+        }
+
+        private static void CompactRemovedRangeIntoL1(ColumnDb column, Action removeRange)
+        {
+            removeRange();
+            column.Flush();
+            Assert.That(() => column.GatherProperty("rocksdb.num-files-at-level0") + column.GatherProperty("rocksdb.num-files-at-level1"), Is.EqualTo("01").After(10_000, 50),
+                "the tombstone's L0 file has to be compacted into L1, above the data it covers");
+        }
+
+        /// <summary>Wraps the receipts DB as the diagnostic mode does, with an RPC node serving the same receipts.</summary>
+        private static IColumnsDb<ReceiptsColumns> WrapForDiagnosticMode(IColumnsDb<ReceiptsColumns> receiptsDb, DiagnosticMode diagnosticMode)
+        {
+            if (diagnosticMode == DiagnosticMode.ReadOnlyDb) return new ReadOnlyColumnsDb<ReceiptsColumns>(receiptsDb, true);
+            if (diagnosticMode != DiagnosticMode.RpcDb) return receiptsDb;
+
+            const string dbName = "Receipts";
+            IJsonRpcClient rpcClient = Substitute.For<IJsonRpcClient>();
+            rpcClient.Post("debug_getFromDb", Arg.Any<object?[]>()).Returns(call =>
+            {
+                object?[] parameters = call.ArgAt<object?[]>(1);
+                ReceiptsColumns column = Enum.Parse<ReceiptsColumns>(((string)parameters[0]!)[dbName.Length..]);
+                return Task.FromResult<string?>(receiptsDb.GetColumnDb(column).Get(Bytes.FromHexString((string)parameters[1]!))?.ToHexString(true) ?? string.Empty);
+            });
+            IJsonSerializer serializer = Substitute.For<IJsonSerializer>();
+            serializer.Deserialize<JsonRpcSuccessResponse>(Arg.Any<string>())
+                .Returns(static call => new JsonRpcSuccessResponse { Result = call.Arg<string>() is { Length: > 0 } hex ? hex : null });
+            return new ReadOnlyColumnsDb<ReceiptsColumns>(new RpcColumnsDb<ReceiptsColumns>(dbName, serializer, rpcClient, LimboLogs.Instance, receiptsDb), true);
         }
 
         [Test]
@@ -2230,7 +2930,7 @@ namespace Nethermind.Db.Test
         public void GetAll_on_a_prefix_extractor_database_returns_every_key(
             [Values] bool flush,
             [Values] bool ordered,
-            [Values(16, DbOnTheRocks.FullEnumerationBatchSize + 16)] int count)
+            [Values(0, 16, DbOnTheRocks.FullEnumerationBatchSize, DbOnTheRocks.FullEnumerationBatchSize + 16)] int count)
         {
             using DbOnTheRocks db = CreateFreshDb("Code");
 
@@ -2622,18 +3322,43 @@ namespace Nethermind.Db.Test
         }
 
         [Test]
-        public void Smoke_test_large_writes_with_nowal()
+        public void Smoke_test_large_writes_with_nowal([Values] bool bulk)
         {
+            WriteFlags flags = bulk ? WriteFlags.DisableWAL | WriteFlags.Bulk : WriteFlags.DisableWAL;
+            // A plain no-WAL batch is written every 256 writes, a bulk one every 65536.
+            int split = bulk ? 65536 : 256;
+            int count = split + 1000;
             IWriteBatch writeBatch = _db.StartWriteBatch();
 
-            for (int i = 0; i < 1000; i++)
+            void SetRange(int from, int to)
             {
-                writeBatch.Set(i.ToBigEndianByteArray(), i.ToBigEndianByteArray(), WriteFlags.DisableWAL);
+                for (int i = from; i < to; i++)
+                {
+                    writeBatch.Set(i.ToBigEndianByteArray(), i.ToBigEndianByteArray(), flags);
+                }
+            }
+
+            SetRange(0, split - 1);
+            Assert.That(_db.Get(0.ToBigEndianByteArray()), Is.Null, "no write before the split");
+
+            SetRange(split - 1, split);
+            Assert.That(_db.Get(0.ToBigEndianByteArray()), Is.EqualTo(0.ToBigEndianByteArray()), "the split write is written");
+
+            SetRange(split, count);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_db.Get((split - 1).ToBigEndianByteArray()), Is.EqualTo((split - 1).ToBigEndianByteArray()), "the first split is written");
+                Assert.That(_db.Get((count - 1).ToBigEndianByteArray()), Is.Null, "the rest waits for disposal");
             }
 
             writeBatch.Dispose();
 
-            for (int i = 0; i < 1000; i++)
+            for (int i = 0; i < count; i++)
+            {
+                Assert.That(_db.Get(i.ToBigEndianByteArray()), Is.EqualTo(i.ToBigEndianByteArray()));
+            }
+
+            foreach (int i in (int[])[0, split - 1, split, count - 1])
             {
                 AssertCanGetViaAllMethod(_db, i.ToBigEndianByteArray(), i.ToBigEndianByteArray());
             }
@@ -2765,6 +3490,32 @@ namespace Nethermind.Db.Test
                 expectedKeys[boundaryIndex],
                 expectedValues[boundaryIndex],
                 expectedValues[boundaryIndex + 1]);
+        }
+
+        // History pruning removes block ranges with a range tombstone, which a tailing iterator does not apply. An ordered
+        // full enumeration is not tailing, so it has to list exactly the keys outside the removed range.
+        [Test]
+        public void Ordered_full_enumerations_skip_a_removed_range(
+            [Values] bool flushData,
+            [Values] bool flushTombstone,
+            [Values] bool removeEverything)
+        {
+            byte[][] keys = [.. Enumerable.Range(0, 8).Select(static i => new[] { (byte)i })];
+            foreach (byte[] key in keys) _db.PutSpan(key, key, WriteFlags.None);
+            if (flushData) _db.Flush();
+
+            ((IRangeRemovableKeyValueStore)_db).RemoveRange(removeEverything ? [0] : [2], removeEverything ? [8] : [5]);
+            if (flushTombstone) _db.Flush();
+
+            byte[][] expected = removeEverything ? [] : [.. keys.Where(static key => key[0] is < 2 or >= 5)];
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_db.GetAll(ordered: true).Select(static item => item.Key), Is.EqualTo(expected));
+                Assert.That(_db.GetAll(ordered: true).Select(static item => item.Value), Is.EqualTo(expected));
+                Assert.That(_db.GetAllKeys(ordered: true), Is.EqualTo(expected));
+                Assert.That(_db.GetAllValues(ordered: true), Is.EqualTo(expected));
+            }
         }
 
         private (byte[][] Keys, byte[][] Values) SeedFullEnumerationBatches()
@@ -3056,6 +3807,13 @@ namespace Nethermind.Db.Test
             Assert.That(DbOnTheRocks.ExceedsDeadWeight(aggregated, total, ratio), Is.EqualTo(expected));
     }
 
+    file sealed class ReadOnlyRocksDbFactory(IRocksDbConfigFactory rocksDbConfigFactory, IDbConfig config, string basePath)
+        : TestRocksDbFactory(rocksDbConfigFactory, config, LimboLogs.Instance, basePath, new RealFileSystem())
+    {
+        protected override RocksDb DoOpen(string path, DbOptions options, ColumnFamilies? families) =>
+            RocksDb.OpenReadOnly(options, path, errorIfLogFileExists: false);
+    }
+
     class NativeCloseTrackingDbOnTheRocks(
         RocksDbInstance instance,
         IRocksDbConfig config,
@@ -3130,6 +3888,31 @@ namespace Nethermind.Db.Test
 
             _failed = true;
             throw new RocksDbException("simulated failure to persist the options");
+        }
+    }
+
+    // Starts a second rewrite in the middle of the first one.
+    class SecondRewriteDbOnTheRocks(RocksDbInstance instance, IRocksDbConfig config, ILogManager logManager) : DbOnTheRocks(instance, null, "Blocks", config, logManager)
+    {
+        private int _running;
+        private bool _started;
+
+        public Task<bool>? SecondRewrite { get; private set; }
+        public bool Overlapped { get; private set; }
+
+        internal override void CompactOpenRange(IColumnFamilyHandle? cf, bool forceBottommost)
+        {
+            if (Interlocked.Increment(ref _running) > 1) Overlapped = true;
+            if (!_started)
+            {
+                _started = true;
+                SecondRewrite = Task.Run(CompactReclaimingBlobFiles);
+                // It has started long before this ends, and must still be waiting.
+                SecondRewrite.Wait(TimeSpan.FromMilliseconds(300));
+            }
+
+            base.CompactOpenRange(cf, forceBottommost);
+            Interlocked.Decrement(ref _running);
         }
     }
 

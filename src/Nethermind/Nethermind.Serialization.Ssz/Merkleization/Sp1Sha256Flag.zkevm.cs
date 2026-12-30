@@ -5,10 +5,10 @@ namespace Nethermind.Serialization.Ssz.Merkleization;
 
 /// <summary>Whether the guest's zkVM hashes merkle pairs with SP1's SHA-256 extend and compress precompiles.</summary>
 /// <remarks>
-/// Only SP1's runtime exports <c>zkvm_sha256_extend</c> and <c>zkvm_sha256_compress</c>, so the choice cannot be a
+/// Only the SP1 guest links <c>nethermind_sp1_sha256_merkle_pair</c> (its <c>merkle.S</c>), so the choice cannot be a
 /// compile-time symbol here. <see cref="IsActive"/> is <see langword="false"/> as written; the SP1 guest's
-/// <c>substitutions.xml</c> stubs it to <see langword="true"/> at link time. ILC then folds the check, so the SP1
-/// guest calls the precompiles directly and the other guests never reference their symbols.
+/// <c>substitutions.xml</c> stubs it to <see langword="true"/> at link time. ILC then folds the check, so the other
+/// guests never reference the symbol.
 /// </remarks>
 internal readonly struct Sp1Sha256Flag
 {

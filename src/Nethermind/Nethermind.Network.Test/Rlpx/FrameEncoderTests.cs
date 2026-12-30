@@ -42,8 +42,7 @@ public class FrameEncoderTests
     public void Block_is_handled(int transactionCount, bool framingEnabled, string expectedHex)
     {
         Block block = Build.A.Block.WithTransactions(Build.A.Transaction.TestObjectNTimes(transactionCount)).TestObject;
-        using NewBlockMessage newBlockMessage = new();
-        newBlockMessage.Block = block;
+        using NewBlockMessage newBlockMessage = new() { Block = block };
         byte[] packet = [7, .. new NewBlockMessageSerializer().SerializeToArray(newBlockMessage)];
         FrameEncoder encoder = new(null, null);
         if (!framingEnabled)

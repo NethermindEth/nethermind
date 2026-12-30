@@ -16,7 +16,6 @@ using Nethermind.Sockets;
 namespace Nethermind.JsonRpc.WebSockets;
 
 public class JsonRpcWebSocketsModule(IJsonRpcProcessor jsonRpcProcessor,
-    IJsonRpcService jsonRpcService,
     IJsonRpcLocalStats jsonRpcLocalStats,
     ILogManager logManager,
     IJsonSerializer jsonSerializer,
@@ -26,12 +25,12 @@ public class JsonRpcWebSocketsModule(IJsonRpcProcessor jsonRpcProcessor,
     int processingConcurrency,
     long? maxRequestBodySize = null,
     long maxUnsentResponseSize = 0,
-    int sendTimeout = 0) : IWebSocketsModule
+    int sendTimeout = 0,
+    ClientAddressResolver? clientResolver = null) : IWebSocketsModule
 {
     private readonly ConcurrentDictionary<string, ISocketsClient> _clients = new();
 
     private readonly IJsonRpcProcessor _jsonRpcProcessor = jsonRpcProcessor;
-    private readonly IJsonRpcService _jsonRpcService = jsonRpcService;
     private readonly IJsonRpcLocalStats _jsonRpcLocalStats = jsonRpcLocalStats;
     private readonly ILogManager _logManager = logManager;
     private readonly IJsonSerializer _jsonSerializer = jsonSerializer;
@@ -47,12 +46,12 @@ public class JsonRpcWebSocketsModule(IJsonRpcProcessor jsonRpcProcessor,
     {
         int port = context.Connection.LocalPort;
 
-        if (!_jsonRpcUrlCollection.TryGetValue(port, out JsonRpcUrl jsonRpcUrl) || !jsonRpcUrl.RpcEndpoint.HasFlag(RpcEndpoint.Ws))
+        if (!_jsonRpcUrlCollection.TryGetValue(port, out JsonRpcUrl? jsonRpcUrl) || !jsonRpcUrl.RpcEndpoint.HasFlag(RpcEndpoint.Ws))
         {
             throw new InvalidOperationException($"WebSocket-enabled url not defined for port {port}");
         }
 
-        if (jsonRpcUrl.IsAuthenticated && !await _rpcAuthentication.Authenticate(context.Request.Headers.Authorization))
+        if (jsonRpcUrl.IsAuthenticated && !await _rpcAuthentication.Authenticate(context.Request.Headers.Authorization.ToString()))
         {
             throw new InvalidOperationException($"WebSocket connection on port {port} should be authenticated");
         }
@@ -71,7 +70,8 @@ public class JsonRpcWebSocketsModule(IJsonRpcProcessor jsonRpcProcessor,
             context.Connection.RemoteIpAddress,
             context.Request.Headers["X-Forwarded-For"],
             maxUnsentResponseSize,
-            sendTimeout);
+            sendTimeout,
+            clientResolver);
 
         _clients.TryAdd(socketsClient.Id, socketsClient);
 

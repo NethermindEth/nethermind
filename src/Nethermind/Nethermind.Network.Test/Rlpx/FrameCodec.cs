@@ -57,7 +57,7 @@ internal static class FrameCodec
             chunks!.AddRange(content);
             if (merged.IsComplete)
             {
-                packets.Add((packetType, [.. chunks]));
+                packets.Add((packetType, [.. chunks!]));
                 chunks = null;
             }
         }

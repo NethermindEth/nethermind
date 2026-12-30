@@ -20,7 +20,7 @@ public class BeaconChainStoreStatePruningTests
     public void SetUp()
     {
         _db = new MemColumnsDb<BeaconChainDbColumns>();
-        _store = new BeaconChainStore(_db);
+        _store = BeaconTestServices.CreateBeaconChainStore(_db);
         _store.EnsureSchemaVersion();
     }
 
@@ -152,7 +152,7 @@ public class BeaconChainStoreStatePruningTests
         Put(4, slot: 100);
         _store.SetAnchor(Root(3), 64);
 
-        BeaconChainStore reopened = new(_db);
+        BeaconChainStore reopened = BeaconTestServices.CreateBeaconChainStore(_db);
         reopened.EnsureSchemaVersion();
 
         using (Assert.EnterMultipleScope())

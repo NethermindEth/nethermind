@@ -9,7 +9,6 @@ using Nethermind.Logging;
 using Nethermind.Network.Contract.P2P;
 using Nethermind.Network.P2P;
 using Nethermind.Network.P2P.Analyzers;
-using Nethermind.Network.P2P.EventArg;
 using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.P2P.ProtocolHandlers;
 using Nethermind.Network.P2P.Subprotocols.Eth.V65;
@@ -90,20 +89,15 @@ public class SessionMessageMetricsBenchmarks
         public int Enqueue<T>(T message) where T : P2PMessage => MessageSize;
     }
 
-    private sealed class Handler(string code, byte version, int spaceSize) : IZeroProtocolHandler
+    private sealed class Handler(string code, byte version, int spaceSize) : IProtocolHandler
     {
         public string Name => code;
         public byte ProtocolVersion => version;
         public string ProtocolCode => code;
         public int MessageIdSpaceSize => spaceSize;
-        public void Init() { }
-        public void HandleMessage(Packet message) { }
+        public void Init(IProtocolRegistrar registrar) { }
         public void HandleMessage(ZeroPacket message) { }
         public void DisconnectProtocol(DisconnectReason disconnectReason, string details) { }
-        public void RegisterWith(ISession session, IProtocolRegistrar registrar) { }
         public void Dispose() { }
-
-        public event EventHandler<ProtocolInitializedEventArgs> ProtocolInitialized { add { } remove { } }
-        public event EventHandler<ProtocolEventArgs> SubprotocolRequested { add { } remove { } }
     }
 }

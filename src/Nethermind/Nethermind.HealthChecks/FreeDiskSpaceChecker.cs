@@ -40,7 +40,7 @@ namespace Nethermind.HealthChecks
             _timer.Elapsed += CheckDiskSpace;
         }
 
-        private void CheckDiskSpace(object sender, EventArgs e)
+        private void CheckDiskSpace(object? sender, EventArgs e)
         {
             for (int index = 0; index < _drives.Length; index++)
             {
@@ -79,9 +79,9 @@ namespace Nethermind.HealthChecks
 
         public void EnsureEnoughFreeSpaceOnStart(ITimerFactory timerFactory, CancellationToken cancellationToken = default)
         {
-            float minAvailableSpaceThreshold = 2 * _healthChecksConfig.LowStorageSpaceShutdownThreshold;
-            if (_healthChecksConfig.LowStorageSpaceWarningThreshold > 0 && _healthChecksConfig.LowStorageSpaceWarningThreshold > _healthChecksConfig.LowStorageSpaceShutdownThreshold)
-                minAvailableSpaceThreshold = _healthChecksConfig.LowStorageSpaceWarningThreshold / 2.0f;
+            float minAvailableSpaceThreshold = Math.Max(
+                _healthChecksConfig.LowStorageSpaceWarningThreshold / 2.0f,
+                2 * _healthChecksConfig.LowStorageSpaceShutdownThreshold);
 
             if (!IsEnoughDiskSpace(minAvailableSpaceThreshold))
             {

@@ -7,20 +7,24 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Net;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Config;
 using Nethermind.Consensus;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Encoding;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Logging;
+using Nethermind.Network.Config;
 using Nethermind.Network.Contract.P2P;
 using Nethermind.Network.P2P;
 using Nethermind.Network.P2P.Analyzers;
@@ -415,32 +419,49 @@ public class SocketRlpxConnectionTests
     {
         TaskCompletionSource handling = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TimeSpan readTimeout = TimeSpan.FromSeconds(1);
-        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(
+        await using ConnectionUnderTest test = ConnectionUnderTest.Create(
             readTimeout: readTimeout,
             maxQueuedReceiveBytes: 4 * 1024,
             onReceive: _ => handling.Task.Wait());
         // The largest packets that fit one frame each, so each holds its frame buffer, which is larger than its content.
         byte[][] contents = [.. Enumerable.Range(1, 20).Select(static seed => Content(1023, seed))];
         byte[] frames = [.. contents.SelectMany(content => test.Peer.Encode(0x10, content, EncodingMode.Framed))];
-        long received = test.Socket.Received;
+        byte[] sent = [.. FakeHandshakeService.Message, .. frames];
 
-        await test.Peer.SendAsync(frames);
-        Assert.That(() => test.Socket.Received, Is.EqualTo(received + frames.Length).After(5000, 10), "the packets are in the pipe");
-        // The pause outlasts the read timeout and ends halfway between two checks of the idle timer.
-        await Task.Delay(readTimeout * 1.5);
-        int[] heldBuffers = test.Pool.Outstanding;
-        long queuedBytes = test.Connection.QueuedReceiveBytes;
-        bool closedWhilePaused = test.Connection.Closed.IsCompleted;
-        handling.SetResult();
+        // The frames follow the handshake at once, so the frame loop pauses as the read timeout starts, not after a
+        // delay of the test that would count as the peer being idle.
+        int[] heldBuffers;
+        long queuedBytes;
+        bool closedWhilePaused;
+        long resumed;
+        try
+        {
+            test.Start();
+            await test.Peer.SendAsync(sent);
+            await test.Peer.ReceiveHandshakeAsync(test.Cancellation);
+            await test.Initialized.Task.WaitAsync(Timeout);
+            Assert.That(() => test.Socket.Received, Is.EqualTo(sent.Length).After(5000, 10), "the packets are in the pipe");
+            await Task.Delay(readTimeout * 1.5);
+            heldBuffers = test.Pool.Outstanding;
+            queuedBytes = test.Connection.QueuedReceiveBytes;
+            closedWhilePaused = test.Connection.Closed.IsCompleted;
+        }
+        finally
+        {
+            resumed = Stopwatch.GetTimestamp();
+            handling.TrySetResult();
+        }
+
         await test.WaitForEventsAsync(contents.Length);
-        await Task.Delay(readTimeout * 0.7);
+        await test.Connection.Closed.WaitAsync(Timeout);
+        TimeSpan openAfterPause = Stopwatch.GetElapsedTime(resumed);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(heldBuffers, Has.Length.EqualTo(4), "the packets up to 4 KiB, one of them being handled");
             Assert.That(queuedBytes, Is.EqualTo(heldBuffers.Sum()), "the bound counts the buffers the packets hold, not their content");
             Assert.That(closedWhilePaused, Is.False, "a pause isn't a read timeout");
-            Assert.That(test.Connection.Closed.IsCompleted, Is.False, "the read timeout restarts when the pause ends");
+            Assert.That(openAfterPause, Is.GreaterThanOrEqualTo(readTimeout * 0.9), "the read timeout restarts when the pause ends");
             Assert.That(test.Packets, Is.EqualTo(contents.Select(static content => ((byte)0x10, content)).ToArray()));
         }
 
@@ -553,8 +574,8 @@ public class SocketRlpxConnectionTests
             return created;
         });
         Session session = (Session)test.Session;
-        bool initialized = false;
-        protocol!.ProtocolInitialized += (_, _) => initialized = true;
+        IProtocolRegistrar registrar = Substitute.For<IProtocolRegistrar>();
+        protocol!.Init(registrar);
         ConcurrentQueue<DisconnectEventArgs> disconnected = new();
         session.Disconnecting += (_, eventArgs) => disconnected.Enqueue(eventArgs);
         byte[] oversizedScalar = new byte[version == 68 ? 33 : 5];
@@ -568,7 +589,7 @@ public class SocketRlpxConnectionTests
                 forkId, RlpTestHelper.OfEmptyByteArray, Rlp.Encode(1UL), Rlp.Encode(TestItem.KeccakA));
         bool limit = version == 68 && !scalarIsList;
         bool disconnect = limit || privilege == PeerPrivilege.None;
-        DisconnectReason expectedReason = limit ? DisconnectReason.MessageLimitsBreached : DisconnectReason.Exception;
+        DisconnectReason expectedReason = limit ? DisconnectReason.MessageLimitsBreached : DisconnectReason.BreachOfProtocol;
         if (snappy) test.Connection.EnableSnappy();
         EncodingMode mode = snappy ? EncodingMode.Snappy : EncodingMode.Framed;
         try
@@ -579,7 +600,7 @@ public class SocketRlpxConnectionTests
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(initialized, Is.False);
+                registrar.DidNotReceiveWithAnyArgs().OnProtocolInitialized(default!, default!, default!);
                 Assert.That(protocol.HeadHash, Is.Null);
                 Assert.That(disconnected.Select(static args => args.DisconnectReason), Is.EqualTo(disconnect ? [expectedReason] : Array.Empty<DisconnectReason>()));
                 Assert.That(disconnected.Select(static args => args.DisconnectType), Is.EqualTo(disconnect ? [DisconnectType.Local] : Array.Empty<DisconnectType>()));
@@ -592,6 +613,158 @@ public class SocketRlpxConnectionTests
             session.Dispose();
         }
 
+        await test.StopAndAssertBuffersReturnedAsync();
+    }
+
+    [Test]
+    public async Task Stamps_a_packet_when_its_last_frame_arrives([Values] bool registered, [Values] bool chunked)
+    {
+        ManualTimestamper clock = new();
+        ZeroPacket? received = null;
+        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(onReceive: packet => received = packet);
+        PacketReceiptTracker receipts = test.Session.InboundReceipts;
+        receipts.BindClock(clock);
+        if (registered) receipts.Activate();
+        byte[] frames = test.Peer.Encode(0x10, Content(chunked ? Frame.DefaultMaxFrameSize + 100 : 100, 1), EncodingMode.Framed);
+        int firstLength = chunked ? Frame.HeaderSize + Frame.MacSize + Frame.DefaultMaxFrameSize + Frame.MacSize : 1;
+
+        long expectedReceived = test.Socket.Received + firstLength;
+
+        await test.Peer.SendAsync(frames[..firstLength]);
+        Assert.That(() => test.Socket.ReceivedBeforeLastReceive, Is.EqualTo(expectedReceived).After(5000, 10));
+        await Task.Delay(100);
+        Assert.That(receipts.CaptureWatermark(), Is.Zero, "an incomplete packet has no receipt");
+        clock.Add(TimeSpan.FromSeconds(11));
+        await test.Peer.SendAsync(frames[firstLength..]);
+        await test.WaitForEventsAsync(1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(received!.ReceiptSequence, Is.EqualTo(registered ? 1 : 0));
+            Assert.That(received.ReceivedAt, Is.EqualTo(registered ? clock.UtcNowOffset : (DateTimeOffset?)null));
+            Assert.That(receipts.CaptureWatermark(), Is.EqualTo(registered ? 1 : 0));
+            Assert.That(() => receipts.HasCompleted(receipts.CaptureWatermark()), Is.True.After(5000, 10));
+        }
+
+        await test.StopAndAssertBuffersReturnedAsync();
+    }
+
+    [Test]
+    public async Task Completes_the_receipt_of_a_packet_that_fails_and_keeps_receipts_open([Values] bool malformedCompressed)
+    {
+        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(onReceive: static _ => throw new InvalidOperationException("consumer failure"));
+        if (malformedCompressed) test.Connection.EnableSnappy();
+        PacketReceiptTracker receipts = test.Session.InboundReceipts;
+        receipts.Activate();
+
+        await test.Peer.SendAsync(test.Peer.Encode(0x10, malformedCompressed ? [0x80] : [0xc0], EncodingMode.Framed));
+        await test.WaitForEventsAsync(1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(() => receipts.HasCompleted(1), Is.True.After(5000, 10));
+            Assert.That(receipts.CaptureWatermark(), Is.EqualTo(1));
+            Assert.That(receipts.IsClosed, Is.False);
+        }
+
+        await test.StopAndAssertBuffersReturnedAsync();
+        Assert.That(receipts.IsClosed, Is.True, "a stopped connection retires its receipts");
+    }
+
+    [Test]
+    public async Task Keeps_receipts_open_after_a_merger_error()
+    {
+        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync();
+        PacketReceiptTracker receipts = test.Session.InboundReceipts;
+        receipts.Activate();
+
+        await test.Peer.SendAsync([.. EncryptMalformedFrame(test.Peer), .. test.Peer.Encode(0x10, Content(100, 1), EncodingMode.Framed)]);
+        await test.WaitForEventsAsync(2);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receipts.CaptureWatermark(), Is.EqualTo(1));
+            Assert.That(receipts.IsClosed, Is.False);
+        }
+
+        await test.StopAndAssertBuffersReturnedAsync();
+    }
+
+    [Test]
+    public async Task Disconnects_a_privileged_peer_on_its_second_malformed_message([Values] bool privileged, [Values] bool internalFault)
+    {
+        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(privileged: privileged, onReceive: packet =>
+        {
+            if (packet.PacketType == 0x10) throw internalFault ? new InternalRlpReaderException() : new RlpReaderException("malformed message");
+        });
+        const string disconnect = "disconnect BreachOfProtocol";
+        string[] expected = (privileged, internalFault) switch
+        {
+            (_, true) => ["receive 17", "receive 18"],
+            (true, false) => ["receive 17", disconnect, "receive 18"],
+            (false, false) => [disconnect, "receive 17", disconnect, "receive 18"]
+        };
+
+        foreach (byte packetType in (byte[])[0x10, 0x11, 0x10, 0x12])
+        {
+            await test.Peer.SendAsync(test.Peer.Encode(packetType, [0xc0], EncodingMode.Framed));
+        }
+
+        await test.WaitForEventsAsync(expected.Length);
+        Assert.That(test.Events, Is.EqualTo(expected));
+        await test.StopAndAssertBuffersReturnedAsync();
+    }
+
+    private sealed class InternalRlpReaderException() : RlpReaderException("local decoder fault"), IInternalNethermindException;
+
+    [Test]
+    public async Task Queued_disconnect_keeps_the_remote_reason_after_the_connection_closes()
+    {
+        TaskCompletionSource held = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource holding = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        MessageSerializationService serializer = new(SerializerInfo.Create(new DisconnectMessageSerializer()));
+        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(createSession: connection =>
+        {
+            Session created = new(30303, new Node(TestItem.PublicKeyB, "127.0.0.1", 30303), connection, NullDisconnectsAnalyzer.Instance, LimboLogs.Instance);
+            created.AddProtocolHandler(new P2PProtocolHandler(created, new Enode(TestItem.PublicKeyA, IPAddress.Loopback, 30303),
+                Substitute.For<INodeStatsManager>(), serializer, RunImmediatelyScheduler.Instance, LimboLogs.Instance, new NetworkConfig()));
+            return created;
+        });
+        Session session = (Session)test.Session;
+        TaskCompletionSource<DisconnectEventArgs> disconnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.Disconnected += (_, args) => disconnected.TrySetResult(args);
+        // Holds the processing thread, so that the Disconnect waits in its queue while the connection closes.
+        await using ConnectionUnderTest holder = await ConnectionUnderTest.StartAsync(threads: test.Threads, onReceive: _ =>
+        {
+            holding.TrySetResult();
+            held.Task.Wait();
+        });
+        await holder.Peer.SendAsync(holder.Peer.Encode(0x10, [0xc0], EncodingMode.Framed));
+        await holding.Task.WaitAsync(Timeout);
+        try
+        {
+            using DisconnectMessage message = new(EthDisconnectReason.TooManyPeers);
+            await test.Peer.SendAsync(test.Peer.Encode((byte)message.PacketType, serializer.SerializeToArray(message), EncodingMode.Framed));
+            Assert.That(() => test.Connection.QueuedReceiveBytes, Is.GreaterThan(0).After(5000, 10));
+            test.Peer.Socket.Close();
+            await test.Connection.Closed.WaitAsync(Timeout);
+            session.MarkChannelClosed();
+            Assert.That(disconnected.Task.IsCompleted, Is.False);
+        }
+        finally
+        {
+            held.SetResult();
+        }
+
+        DisconnectEventArgs args = await disconnected.Task.WaitAsync(Timeout);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(args.DisconnectReason, Is.EqualTo(DisconnectReason.TooManyPeers));
+            Assert.That(args.DisconnectType, Is.EqualTo(DisconnectType.Remote));
+        }
+
+        session.Dispose();
+        await holder.StopAndAssertBuffersReturnedAsync();
         await test.StopAndAssertBuffersReturnedAsync();
     }
 
@@ -702,13 +875,34 @@ public class SocketRlpxConnectionTests
     {
         await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync();
         test.Connection.EnableSnappy();
-        // The Snappy length prefix declares 17 MiB.
-        byte[] content = [0x80, 0x80, 0x80, 0x11, 0x00];
+        // Snappy rejects a declared length the payload cannot expand to, so the limit is exercised with real data.
+        byte[] content = Snappy.CompressToArray(new byte[SnappyParameters.MaxSnappyLength + 1]);
 
         await test.Peer.SendAsync(test.Peer.Encode(0x10, content, EncodingMode.Framed));
         await test.WaitForEventsAsync(1);
 
         Assert.That(test.Events, Is.EqualTo(new[] { "disconnect BreachOfProtocol" }));
+        await test.StopAndAssertBuffersReturnedAsync();
+    }
+
+    [Test]
+    public async Task Does_not_decompress_a_snappy_packet_the_session_rejects()
+    {
+        const int rejectedLength = 1024 * 1024;
+        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync();
+        test.Session.TryRejectMessage(0x10, rejectedLength).Returns(true);
+        test.Connection.EnableSnappy();
+        byte[] accepted = Content(100, 1);
+
+        await test.Peer.SendAsync([.. test.Peer.Encode(0x10, new byte[rejectedLength], EncodingMode.Snappy), .. test.Peer.Encode(0x11, accepted, EncodingMode.Snappy)]);
+        await test.WaitForEventsAsync(1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(test.Packets, Is.EqualTo(new (byte, byte[])[] { (0x11, accepted) }));
+            Assert.That(test.Pool.Rented, Has.None.GreaterThanOrEqualTo(rejectedLength));
+        }
+
         await test.StopAndAssertBuffersReturnedAsync();
     }
 
@@ -799,8 +993,10 @@ public class SocketRlpxConnectionTests
         byte[]? firstBuffer = null;
         byte[]? nextBuffer = null;
         string? nextProtocol = null;
+        List<long> sequences = [];
         await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(onReceive: packet =>
         {
+            sequences.Add(packet.ReceiptSequence);
             if (firstBuffer is null)
             {
                 firstBuffer = ((PooledPacket)packet).Buffer;
@@ -813,6 +1009,7 @@ public class SocketRlpxConnectionTests
             }
         });
         test.Connection.EnableSnappy();
+        test.Session.InboundReceipts.Activate();
         byte[] first = Content(length, 1);
         byte[] next = [9, 8, 7];
         // The test pool rents exact sizes, so a smaller retained buffer is replaced rather than reused.
@@ -825,6 +1022,7 @@ public class SocketRlpxConnectionTests
         {
             Assert.That(test.Packets, Is.EqualTo(new (byte, byte[])[] { (0x10, first), (0x11, next) }));
             Assert.That(ReferenceEquals(nextBuffer, firstBuffer), Is.EqualTo(reused), "the next packet is decompressed into the retained buffer");
+            Assert.That(sequences, Is.EqualTo(new long[] { 1, 2 }), "the output carries the receipt of its own packet");
             Assert.That(nextProtocol, Is.Null, "the protocol resolved for the previous packet is cleared");
         }
 
@@ -1025,8 +1223,10 @@ public class SocketRlpxConnectionTests
     }
 
     [Test]
+    [NonParallelizable]
     public async Task Stops_taking_packets_at_the_high_watermark_until_they_are_sent()
     {
+        long dropped = Metrics.P2PMessagesDropped;
         TaskCompletionSource sending = new(TaskCreationOptions.RunContinuationsAsynchronously);
         await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync();
         test.Socket.SendGate = sending.Task;
@@ -1043,6 +1243,7 @@ public class SocketRlpxConnectionTests
         {
             Assert.That(queued, Is.EqualTo(30), "3,000,000 bytes of 100,001-byte packets");
             Assert.That(test.Enqueue(content), Is.Zero, "a packet is dropped while the connection is not writable");
+            Assert.That(Metrics.P2PMessagesDropped, Is.EqualTo(dropped + 1), "only the dropped packet is counted");
         }
 
         sending.SetResult();
@@ -1053,13 +1254,20 @@ public class SocketRlpxConnectionTests
 
         Assert.That(() => test.Connection.IsWritable, Is.True.After(5000, 10));
         await test.Connection.DisconnectAsync();
-        Assert.That(test.Connection.IsWritable, Is.False, "a closed connection takes nothing");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(test.Connection.IsWritable, Is.False, "a closed connection takes nothing");
+            Assert.That(test.Enqueue(content), Is.Zero);
+            Assert.That(Metrics.P2PMessagesDropped, Is.EqualTo(dropped + 2), "a packet for a closed connection is counted");
+        }
         await test.StopAndAssertBuffersReturnedAsync();
     }
 
     [Test]
+    [NonParallelizable]
     public async Task Drops_a_packet_whose_sender_checked_writability_before_another_crossed_the_high_watermark()
     {
+        long dropped = Metrics.P2PMessagesDropped;
         TaskCompletionSource sending = new(TaskCreationOptions.RunContinuationsAsynchronously);
         await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync();
         test.Socket.SendGate = sending.Task;
@@ -1091,6 +1299,7 @@ public class SocketRlpxConnectionTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(lateLength, Is.Zero, "the late packet is dropped");
+            Assert.That(Metrics.P2PMessagesDropped, Is.EqualTo(dropped + 1), "the late packet is counted once");
             Assert.That(bulkPackets, Is.EqualTo(30));
             Assert.That(received, Is.EqualTo(((byte)0x10, next)), "the late packet is never sent");
         }
@@ -1155,14 +1364,20 @@ public class SocketRlpxConnectionTests
     }
 
     [Test]
+    [NonParallelizable]
     public async Task Releases_a_packet_serialized_while_the_connection_closes()
     {
+        long dropped = Metrics.P2PMessagesDropped;
         await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync();
         byte[] content = Content(100, 1);
 
         int length = test.Connection.Enqueue(new PayloadMessage(content, () => test.Connection.DisconnectAsync()) { AdaptivePacketType = 0x10 });
 
-        Assert.That(length, Is.EqualTo(content.Length + 1), "the packet counts as sent");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(length, Is.EqualTo(content.Length + 1), "the packet counts as sent");
+            Assert.That(Metrics.P2PMessagesDropped, Is.EqualTo(dropped), "a packet that counts as sent is not counted as dropped");
+        }
         await test.StopAndAssertBuffersReturnedAsync();
     }
 
@@ -1298,6 +1513,9 @@ public class SocketRlpxConnectionTests
     {
         INodeStatsManager stats = Substitute.For<INodeStatsManager>();
         ISyncServer sync = Substitute.For<ISyncServer>();
+        BlockHeader genesis = Build.A.Block.Genesis.TestObject.Header;
+        sync.Genesis.Returns(genesis);
+        sync.Head.Returns(genesis);
         ITxPool txPool = Substitute.For<ITxPool>();
         IGossipPolicy gossip = Substitute.For<IGossipPolicy>();
         IForkInfo forks = Substitute.For<IForkInfo>();
@@ -1392,6 +1610,7 @@ public class SocketRlpxConnectionTests
     {
         private readonly CancellationTokenSource _cancellation = new(Timeout);
         private readonly HandshakeRole _role;
+        private readonly bool _ownsThreads;
         private bool _stopped;
 
         private ConnectionUnderTest(
@@ -1406,7 +1625,8 @@ public class SocketRlpxConnectionTests
             Action<ZeroPacket>? onReceive,
             int overclaimedLength,
             Func<SocketRlpxConnection, ISession>? createSession,
-            ILogManager logManager)
+            ILogManager logManager,
+            RlpxProcessingThreads? threads = null)
         {
             _role = role;
             (EncryptionSecrets initiator, EncryptionSecrets recipient) = NetTestVectors.GetSecretsPair();
@@ -1415,8 +1635,10 @@ public class SocketRlpxConnectionTests
             Socket.MaxReceiveLength = maxReceiveLength;
             Peer = new ScriptedRlpxPeer(peerSocket, remote);
             Handshake = new FakeHandshakeService(local, TestItem.PublicKeyB);
-            Threads = new RlpxProcessingThreads(1, LimboLogs.Instance.GetClassLogger<SocketRlpxConnectionTests>());
-            IMessageSerializationService serializationService = new MessageSerializationService(SerializerInfo.Create(new PayloadSerializer()));
+            _ownsThreads = threads is null;
+            Threads = threads ?? new RlpxProcessingThreads(1, LimboLogs.Instance.GetClassLogger<SocketRlpxConnectionTests>());
+            IMessageSerializationService serializationService = new MessageSerializationService(SerializerInfo.Create(new PayloadSerializer()),
+                SerializerInfo.Create(new StatusMessageSerializer()), SerializerInfo.Create(new StatusMessageSerializer69()));
             Connection = new SocketRlpxConnection(
                 Socket,
                 role,
@@ -1445,6 +1667,7 @@ public class SocketRlpxConnectionTests
             Session = Substitute.For<ISession>();
             Session.Node.Returns(new Node(TestItem.PublicKeyB, "127.0.0.1", 30303, isStatic: privileged));
             Session.RemoteNodeId.Returns(TestItem.PublicKeyB);
+            Session.InboundReceipts.Returns(new PacketReceiptTracker());
             Session.When(static s => s.ReceiveMessage(Arg.Any<ZeroPacket>())).Do(call =>
             {
                 ZeroPacket packet = call.Arg<ZeroPacket>();
@@ -1487,10 +1710,11 @@ public class SocketRlpxConnectionTests
             int maxReceiveLength = int.MaxValue,
             TimeSpan sendLatency = default,
             TimeSpan? readTimeout = null,
+            long? maxQueuedReceiveBytes = null,
             Func<ValueTask>? beforeDecoding = null,
             Action<ZeroPacket>? onReceive = null,
             ILogManager? logManager = null)
-            => new(role, privileged, maxReceiveLength, sendLatency, readTimeout, maxQueuedReceiveBytes: null, beforeDecoding, afterDecoding: null, onReceive, overclaimedLength: 0, createSession: null, logManager ?? LimboLogs.Instance);
+            => new(role, privileged, maxReceiveLength, sendLatency, readTimeout, maxQueuedReceiveBytes, beforeDecoding, afterDecoding: null, onReceive, overclaimedLength: 0, createSession: null, logManager ?? LimboLogs.Instance);
 
         /// <summary>Starts the connection and completes the handshake as the peer.</summary>
         /// <param name="createSession">Creates the session instead of one that records what it is given.</param>
@@ -1504,9 +1728,10 @@ public class SocketRlpxConnectionTests
             Action? afterDecoding = null,
             Action<ZeroPacket>? onReceive = null,
             int overclaimedLength = 0,
-            Func<SocketRlpxConnection, ISession>? createSession = null)
+            Func<SocketRlpxConnection, ISession>? createSession = null,
+            RlpxProcessingThreads? threads = null)
         {
-            ConnectionUnderTest test = new(HandshakeRole.Recipient, privileged, maxReceiveLength, sendLatency, readTimeout, maxQueuedReceiveBytes, beforeDecoding, afterDecoding, onReceive, overclaimedLength, createSession, LimboLogs.Instance);
+            ConnectionUnderTest test = new(HandshakeRole.Recipient, privileged, maxReceiveLength, sendLatency, readTimeout, maxQueuedReceiveBytes, beforeDecoding, afterDecoding, onReceive, overclaimedLength, createSession, LimboLogs.Instance, threads);
             test.Start();
             await test.Peer.SendAsync(FakeHandshakeService.Message);
             await test.Peer.ReceiveHandshakeAsync(test.Cancellation);
@@ -1537,7 +1762,7 @@ public class SocketRlpxConnectionTests
             _stopped = true;
             await Connection.DisconnectAsync();
             await Connection.Completion.WaitAsync(Timeout);
-            await Threads.StopAsync().WaitAsync(Timeout);
+            if (_ownsThreads) await Threads.StopAsync().WaitAsync(Timeout);
             Peer.Socket.Close();
         }
 

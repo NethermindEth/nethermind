@@ -624,7 +624,7 @@ public class GuestOpcodeHandlerTests
 
     /// <remarks>
     /// A new stand-in digest for an input that was hashed shows whether a hash took the word memo's digest or
-    /// <see cref="KeccakCache"/>'s. The memo picks an entry from an XOR of the input's outer words, so inputs that swap
+    /// <see cref="KeccakCache"/>'s. The memo picks an entry from an XOR of the input's selected words, so inputs that swap
     /// two words share one entry. A hash of an input with no stand-in throws after its entry takes the new key.
     /// </remarks>
     [Test]
@@ -635,6 +635,12 @@ public class GuestOpcodeHandlerTests
         byte[] third = [.. first[..16], .. first[24..32], .. first[16..24], .. first[32..]];
 
         AssertWordMemoHash(first, 1, 1);
+        if (length == 64)
+        {
+            byte[] nextMappingKey = first.ToArray();
+            nextMappingKey[31] ^= 1;
+            AssertWordMemoHash(nextMappingKey, 3, 3);
+        }
         AssertWordMemoHash(first, 2, 1);
         AssertWordMemoHash(second, 3, 3);
         Assert.That(() => RunHash(third), Throws.Exception);
@@ -706,12 +712,13 @@ public class GuestOpcodeHandlerTests
 
     /// <remarks>The first run leaves its words in the pooled frame's memory, where the gap of the second run's store lies.</remarks>
     [Test]
-    public void MStore_leaving_a_gap_clears_it([Values(0x10, 0x30, 0x40, 0x45)] int offset)
+    public void MStore_leaving_a_gap_clears_it([Values(0x10, 0x30, 0x40, 0x45)] int offset, [Values] bool fused)
     {
         Run(Code([PUSH32, .. WordB, PUSH1, 0, MSTORE, PUSH32, .. WordB, PUSH1, 32, MSTORE, PUSH32, .. WordB, PUSH1, 64, MSTORE, STOP]), 100);
 
         ulong words = (ulong)(offset + 32 + 31) / 32;
-        AssertSucceedsOnExactlyItsGas(Code([PUSH32, .. WordA, PUSH1, (byte)offset, MSTORE, STOP]), 3 + 3 + 3 + MemoryCost(words),
+        byte[] pushOffset = fused ? [PUSH1, (byte)offset] : [PUSH2, 0, (byte)offset];
+        AssertSucceedsOnExactlyItsGas(Code([PUSH32, .. WordA, .. pushOffset, MSTORE, STOP]), 3 + 3 + 3 + MemoryCost(words),
             [.. new byte[offset], .. WordA, .. new byte[(int)words * 32 - offset - 32]], []);
     }
 

@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Security.Cryptography;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using Nethermind.Core.Extensions;
 using Nethermind.Logging;
@@ -117,59 +116,5 @@ public class BlobHashComputer(ILogManager logManager)
         _logger.Info($"Computed {successCount} versioned hashes from blobsBundle");
 
         return result;
-    }
-
-    /// <summary>
-    /// Extracts blob versioned hashes from the params array of a newPayloadV3/V4 request
-    /// </summary>
-    /// <param name="requestParams">The params JsonArray from a newPayload request</param>
-    /// <returns>A JsonArray of versioned hash hex strings, or empty array if not present</returns>
-    public static JsonArray ExtractBlobVersionedHashes(JsonArray? requestParams)
-    {
-        // blobVersionedHashes is the second parameter (index 1) in newPayloadV3/V4
-        if (requestParams is null || requestParams.Count < 2)
-        {
-            return [];
-        }
-
-        JsonNode? blobHashes = requestParams[1];
-
-        // Handle null or JsonValueKind.Null
-        if (blobHashes is null || blobHashes.GetValueKind() == JsonValueKind.Null)
-        {
-            return [];
-        }
-
-        // Should be a JsonArray
-        if (blobHashes is JsonArray hashArray)
-        {
-            return hashArray;
-        }
-
-        return [];
-    }
-
-    /// <summary>
-    /// Converts a JsonArray of versioned hash hex strings to a string array
-    /// </summary>
-    /// <param name="hashArray">JsonArray of versioned hashes</param>
-    /// <returns>String array of versioned hashes</returns>
-    public static string[] ToStringArray(JsonArray? hashArray)
-    {
-        if (hashArray is null || hashArray.Count == 0)
-        {
-            return [];
-        }
-
-        List<string> result = [with(hashArray.Count)];
-        foreach (JsonNode? token in hashArray)
-        {
-            string? value = token?.ToString();
-            if (!string.IsNullOrEmpty(value))
-            {
-                result.Add(value);
-            }
-        }
-        return result.ToArray();
     }
 }

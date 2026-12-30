@@ -45,6 +45,14 @@ public class TaikoModuleRegistrationTests
         Assert.That(engineModule, Is.SameAs(taikoModule));
     }
 
+    [Test]
+    public void Taiko_module_enables_traced_handler_warmup()
+    {
+        using IContainer container = BuildContainer();
+
+        Assert.That(container.Resolve<IInitConfig>().EvmWarmupTracedHandlers, Is.True);
+    }
+
     private static IContainer BuildContainer() => new ContainerBuilder()
         .AddModule(new TestNethermindModule())
         .AddSingleton(Substitute.For<IBlockFinder>())

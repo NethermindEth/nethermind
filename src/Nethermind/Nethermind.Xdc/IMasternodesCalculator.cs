@@ -9,5 +9,7 @@ namespace Nethermind.Xdc;
 
 public interface IMasternodesCalculator
 {
-    (Address[] Masternodes, Address[] PenalizedNodes) CalculateNextEpochMasternodes(ulong blockNumber, Hash256 parentHash, IXdcReleaseSpec spec);
+    /// <summary>Calculates the masternodes and penalized nodes of the epoch that starts at <paramref name="blockNumber"/>.</summary>
+    /// <returns>The masternodes and penalties, or <c>null</c> when the gap snapshot they derive from is not available.</returns>
+    (Address[] Masternodes, Address[] PenalizedNodes)? CalculateNextEpochMasternodes(ulong blockNumber, Hash256 parentHash, IXdcReleaseSpec spec);
 }

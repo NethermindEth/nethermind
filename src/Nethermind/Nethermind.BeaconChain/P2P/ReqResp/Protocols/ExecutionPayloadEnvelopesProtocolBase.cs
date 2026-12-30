@@ -30,15 +30,15 @@ public abstract class ExecutionPayloadEnvelopesProtocolBase(BeaconChainSpec spec
     /// <c>block.slot != payload.slot_number</c>, so the two epochs agree.
     /// </remarks>
     protected byte[] ContextBytesFor(SignedExecutionPayloadEnvelope envelope) =>
-        ForkDigest.Compute(Spec, Spec.GetEpoch(envelope.Message!.Payload!.SlotNumber));
+        ForkDigest.Compute(Spec, Spec.GetEpoch(envelope.Message!.Payload!.SlotNumber)).ToArray();
 
     /// <param name="overallTimeout">Overrides <see cref="MaxEnvelopesResponseDuration"/>; test-only seam, production call sites omit it.</param>
     /// <param name="timing">Counts the chunks read, when the request is timed.</param>
     /// <exception cref="ReqRespTimeoutException">A bound fired, named in the message.</exception>
-    protected async Task<IReadOnlyList<SignedExecutionPayloadEnvelope>> ReadEnvelopeChunksAsync(Stream stream, int maxEnvelopes, string protocolId, TimeSpan? overallTimeout = null, RequestTiming? timing = null)
+    protected async Task<IReadOnlyList<SignedExecutionPayloadEnvelope>> ReadEnvelopeChunksAsync(Stream stream, int maxEnvelopes, string protocolId, TimeSpan? overallTimeout = null, RequestTiming? timing = null, CancellationToken invocation = default)
     {
         List<SignedExecutionPayloadEnvelope> envelopes = [];
-        using BoundedTimeout timeout = StartBoundedTimeout(TtfbTimeout + RespTimeout, overallTimeout ?? MaxEnvelopesResponseDuration);
+        using BoundedTimeout timeout = StartBoundedTimeout(TtfbTimeout + RespTimeout, overallTimeout ?? MaxEnvelopesResponseDuration, invocation);
         CancellationTokenSource cts = timeout.Cts;
         try
         {
@@ -84,7 +84,7 @@ public abstract class ExecutionPayloadEnvelopesProtocolBase(BeaconChainSpec spec
                 cts.CancelAfter(RespTimeout);
             }
         }
-        catch (OperationCanceledException e) when (cts.IsCancellationRequested)
+        catch (Exception e) when (IsResponseTimeout(e, cts, invocation))
         {
             RecordFailure(protocolId, ReqRespFailureReason.Timeout);
             throw timeout.Expired(envelopes.Count, e);

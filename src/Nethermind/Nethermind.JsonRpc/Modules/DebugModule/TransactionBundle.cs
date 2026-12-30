@@ -12,6 +12,18 @@ public class TransactionBundle
 {
     public TransactionForRpc[] Transactions { get; set; } = [];
 
+    internal static bool HasMultipleCalls(TransactionBundle[] bundles)
+    {
+        bool seenCall = false;
+        foreach (TransactionBundle bundle in bundles)
+        {
+            if (bundle.Transactions.Length == 0) continue;
+            if (seenCall || bundle.Transactions.Length > 1) return true;
+            seenCall = true;
+        }
+        return false;
+    }
+
     public BlockOverride? BlockOverride { get; set; }
 
     public Dictionary<Address, AccountOverride>? StateOverrides { get; set; }

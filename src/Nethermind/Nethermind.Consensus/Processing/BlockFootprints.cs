@@ -37,10 +37,21 @@ internal sealed class BlockFootprints(Block block)
     // cost more than the wake.
     private const int MaxComparisons = 256;
 
+    /// <summary>The number of block gas limits that the stored footprints may spend in total.</summary>
+    /// <remarks>
+    /// Block processing admits no more gas than the block gas limit, so the runs of a valid block spend about that much.
+    /// Warm runs skip that check, and a footprint holds the logs of its run, which cost gas to make. A run on another
+    /// state than the block's can spend more; past the budget, its transaction only loses the hand-off.
+    /// </remarks>
+    internal const int GasLimitsPerBlock = 2;
+
     private readonly Hash256? _blockHash = block.Hash;
     private readonly TransactionFootprint?[] _footprints = new TransactionFootprint?[block.Transactions.Length];
 
+    private readonly ulong _gasBudget = block.GasLimit > ulong.MaxValue / GasLimitsPerBlock ? ulong.MaxValue : block.GasLimit * GasLimitsPerBlock;
+
     private readonly Lock _lock = new();
+    private ulong _storedGas;
     // The writes and reads of each slot point into what is indexed at their position: the footprint stored there, or the
     // writes block processing reported for it, so indexing a footprint copies none of it.
     private readonly Dictionary<StorageCell, Slot> _slots = [];
@@ -48,6 +59,7 @@ internal sealed class BlockFootprints(Block block)
     private readonly bool[] _executed = new bool[block.Transactions.Length];
     private readonly ulong[] _invalidated = new ulong[(block.Transactions.Length + 63) >> 6];
     private int _invalidatedCount;
+    private bool _awaitingSender;
     private int _untrackedCount;
     private int _refreshesRun;
     private int _writesVersion;
@@ -90,11 +102,13 @@ internal sealed class BlockFootprints(Block block)
     /// it under: the footprint at a position is always the one indexed for it.
     /// </remarks>
     /// <param name="seededAt">For a refreshed footprint, the <see cref="WritesVersion"/> its run was seeded at.</param>
-    public void Store(int index, TransactionFootprint footprint, int seededAt = -1) => StoreLocked(index, footprint, seededAt, onlyIfEmpty: false);
+    /// <returns>Whether it was stored: not when block processing has executed the transaction, or the gas the stored
+    /// footprints spent would go past <see cref="GasLimitsPerBlock"/> gas limits.</returns>
+    public bool Store(int index, TransactionFootprint footprint, int seededAt = -1) => StoreLocked(index, footprint, seededAt, onlyIfEmpty: false);
 
     /// <summary>
-    /// Stores <paramref name="footprint"/> unless a footprint is already stored at <paramref name="index"/>, or block
-    /// processing has executed the transaction there.
+    /// Stores <paramref name="footprint"/> unless a footprint is already stored at <paramref name="index"/>, block
+    /// processing has executed the transaction there, or the stored footprints have spent their gas budget.
     /// </summary>
     /// <returns>Whether it was stored.</returns>
     public bool TryStoreIfEmpty(int index, TransactionFootprint footprint) => StoreLocked(index, footprint, -1, onlyIfEmpty: true);
@@ -107,6 +121,10 @@ internal sealed class BlockFootprints(Block block)
             // A run that ends after block processing executed its transaction does not replace the writes it made, so
             // it is not stored either: the footprint at a position is always the one indexed for it.
             if (_executed[index] || (onlyIfEmpty && _footprints[index] is not null)) return false;
+            ulong gas = footprint.Receipt.Gas.SpentGas;
+            ulong storedWithout = _storedGas - (_footprints[index]?.Receipt.Gas.SpentGas ?? 0);
+            if (gas > _gasBudget - storedWithout) return false;
+            _storedGas = storedWithout + gas;
             Volatile.Write(ref _footprints[index], footprint);
             invalidated = IndexLocked(index, footprint, seededAt);
         }
@@ -134,10 +152,13 @@ internal sealed class BlockFootprints(Block block)
     }
 
     /// <summary>The footprint of <paramref name="tx"/>, at <paramref name="index"/> in the block <paramref name="header"/> heads.</summary>
-    public TransactionFootprint? Find(int index, Transaction tx, BlockHeader header)
+    /// <param name="next">The next footprint for prefetch when requested, even if the current position has none.</param>
+    public TransactionFootprint? Find(int index, Transaction tx, BlockHeader header, bool includeNext, out TransactionFootprint? next)
     {
+        next = null;
         TransactionFootprint?[] footprints = _footprints;
         if ((uint)index >= (uint)footprints.Length || _blockHash is null || header.Hash != _blockHash) return null;
+        if (includeNext && index + 1 < footprints.Length) next = Get(index + 1);
         TransactionFootprint? footprint = Volatile.Read(ref footprints[index]);
         return footprint is not null && ReferenceEquals(footprint.Transaction, tx) ? footprint : null;
     }
@@ -171,7 +192,7 @@ internal sealed class BlockFootprints(Block block)
         }
     }
 
-    /// <summary>Takes the first invalidated position after <paramref name="after"/>, dropping the ones before it.</summary>
+    /// <summary>Takes the first ready invalidation after <paramref name="after"/>, dropping the ones before it.</summary>
     public bool TryTakeInvalidated(int after, out int position)
     {
         lock (_lock)
@@ -184,17 +205,40 @@ internal sealed class BlockFootprints(Block block)
                 if (word < _invalidated.Length) Drop(word, (1UL << (first & 63)) - 1);
                 for (; word < _invalidated.Length; word++)
                 {
-                    if (_invalidated[word] == 0) continue;
-                    position = (word << 6) + BitOperations.TrailingZeroCount(_invalidated[word]);
-                    _invalidated[word] &= _invalidated[word] - 1;
-                    _invalidatedCount--;
-                    return true;
+                    for (ulong pending = _invalidated[word]; pending != 0; pending &= pending - 1)
+                    {
+                        int index = (word << 6) + BitOperations.TrailingZeroCount(pending);
+                        // Seeding matches by hash before recovery publishes the sender. Keep the bit for the next wave.
+                        bool missingSender = _footprints[index] is { FromMempool: true, Transaction.SenderAddress: null };
+                        if (missingSender && !_warmPassEnded)
+                        {
+                            _awaitingSender = true;
+                            continue;
+                        }
+
+                        _invalidated[word] &= ~(1UL << (index & 63));
+                        _invalidatedCount--;
+                        if (missingSender) continue;
+                        position = index;
+                        return true;
+                    }
                 }
             }
         }
 
         position = -1;
         return false;
+    }
+
+    /// <summary>Wakes the refresh worker when a new batch of senders may unblock a pending refresh.</summary>
+    public void NotifySendersRecovered()
+    {
+        lock (_lock)
+        {
+            if (!_awaitingSender) return;
+            _awaitingSender = false;
+        }
+        _changed.Release();
     }
 
     /// <summary>Counts a refresh that runs; once the block has run its refreshes, no more are taken.</summary>
@@ -217,7 +261,7 @@ internal sealed class BlockFootprints(Block block)
 
     public void EndWarmPass()
     {
-        _warmPassEnded = true;
+        lock (_lock) _warmPassEnded = true;
         _changed.Release();
     }
 

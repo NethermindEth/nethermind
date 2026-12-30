@@ -39,7 +39,7 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
                 .WithTransactions(source)
                 .OfChainLength(2);
             IBlockTree blockTree = blockTreeBuilder.TestObject;
-            Block block = blockTree.FindBlock(1);
+            Block block = blockTree.FindBlock(1)!;
             TxReceipt[] receipts = source.Get(block)[..receiptCount];
             source.Insert(block, receipts, ensureCanonical: false);
 
@@ -77,11 +77,11 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
                 .WithTransactions(source)
                 .OfChainLength(3);
             IBlockTree blockTree = blockTreeBuilder.TestObject;
-            Block incompleteBlock = blockTree.FindBlock(1);
-            Block completeBlock = blockTree.FindBlock(2);
+            Block incompleteBlock = blockTree.FindBlock(1)!;
+            Block completeBlock = blockTree.FindBlock(2)!;
 
             TxReceipt receipt = Core.Test.Builders.Build.A.Receipt.WithTransactionHash(TestItem.KeccakA).TestObject;
-            source.Insert(incompleteBlock, new TxReceipt[] { receipt, null }, ensureCanonical: false);
+            source.Insert(incompleteBlock, new TxReceipt[] { receipt, null! }, ensureCanonical: false);
 
             InMemoryReceiptStorage destination = new() { MigratedBlockNumber = ulong.MaxValue };
             TestReceiptStorage receiptStorage = new(source, destination);
@@ -123,7 +123,7 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
                 .WithTransactions(source)
                 .OfChainLength(2);
             IBlockTree populatedBlockTree = blockTreeBuilder.TestObject;
-            Block block = populatedBlockTree.FindBlock(1);
+            Block block = populatedBlockTree.FindBlock(1)!;
             Assert.That(source.Get(block), Is.Not.Empty);
             if (recoveryLeavesTransactionHashMissing)
             {
@@ -137,7 +137,7 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
             {
                 migrationBlockTree = Substitute.For<IBlockTree>();
                 migrationBlockTree.Head.Returns(populatedBlockTree.Head);
-                migrationBlockTree.FindBlock(Arg.Any<Hash256>(), BlockTreeLookupOptions.None).Returns((Block)null);
+                migrationBlockTree.FindBlock(Arg.Any<Hash256>(), BlockTreeLookupOptions.None).Returns((Block?)null);
             }
 
             IReceiptsRecovery recovery = Substitute.For<IReceiptsRecovery>();
@@ -184,6 +184,47 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
             }
         }
 
+        [Test]
+        public async Task Applies_the_index_policy_to_receipts_in_the_historical_store_without_rewriting_them([Values(0UL, ulong.MaxValue)] ulong txLookupLimit)
+        {
+            InMemoryReceiptStorage source = new();
+            BlockTreeBuilder blockTreeBuilder = Core.Test.Builders.Build.A.BlockTree()
+                .WithTransactions(source)
+                .OfChainLength(2);
+            IBlockTree blockTree = blockTreeBuilder.TestObject;
+            Block block = blockTree.FindBlock(1)!;
+            // Only the flat file store holds the receipts, so the migration reads none from the database.
+            InMemoryReceiptStorage flatFiles = new() { MigratedBlockNumber = ulong.MaxValue };
+            flatFiles.Insert(block, source.Get(block), ensureCanonical: false);
+            TestReceiptStorage receiptStorage = new(new InMemoryReceiptStorage(), flatFiles);
+            TestMemColumnsDb<ReceiptsColumns> receiptsDb = new();
+            byte[] transactionIndexKey = block.Transactions[0].Hash!.BytesToArray();
+            receiptsDb.GetColumnDb(ReceiptsColumns.Transactions).Set(transactionIndexKey, [1]);
+            receiptsDb.GetColumnDb(ReceiptsColumns.Default).Set(transactionIndexKey, [1]);
+            ISyncModeSelector syncModeSelector = Substitute.For<ISyncModeSelector>();
+            syncModeSelector.Current.Returns(SyncMode.WaitingForBlock);
+
+            ReceiptMigration migration = new(
+                receiptStorage,
+                blockTree,
+                syncModeSelector,
+                blockTreeBuilder.ChainLevelInfoRepository,
+                new ReceiptConfig { StoreReceipts = true, ReceiptsMigration = true, TxLookupLimit = txLookupLimit },
+                receiptsDb,
+                Substitute.For<IReceiptsRecovery>(),
+                LimboLogs.Instance);
+
+            await migration.Run(CancellationToken.None);
+
+            bool neverIndexed = txLookupLimit == ulong.MaxValue;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(flatFiles.FindBlockHash(block.Transactions[0].Hash!), neverIndexed ? Is.Null : Is.EqualTo(block.Hash));
+                Assert.That(receiptsDb.GetColumnDb(ReceiptsColumns.Transactions).Get(transactionIndexKey), neverIndexed ? Is.Null : Is.Not.Null);
+                Assert.That(receiptsDb.GetColumnDb(ReceiptsColumns.Default).Get(transactionIndexKey), Is.Null, "where old versions had the index");
+            }
+        }
+
         [TestCase(null, 0UL, false, false, false, false)] // No change to migrate
         [TestCase(5UL, 5UL, false, false, false, true)] // Explicit command and partially migrated
         [TestCase(null, 5UL, true, false, false, true)] // Partially migrated
@@ -222,12 +263,12 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
             TestMemDb txDb = (TestMemDb)receiptColumnDb.GetColumnDb(ReceiptsColumns.Transactions);
             TestMemDb defaultDb = (TestMemDb)receiptColumnDb.GetColumnDb(ReceiptsColumns.Default);
 
-            // Put the last block receipt encoding
-            Block lastBlock = blockTree.FindBlock((ulong)(chainLength - 1));
+            // Put the last block receipt encoding. The blocks after it have no transactions.
+            Block lastBlock = blockTree.FindBlock((ulong)(chainLength - 3))!;
             TxReceipt[] receipts = inMemoryReceiptStorage.Get(lastBlock);
             using (ArrayPoolSpan<byte> encodedReceipts = receiptArrayStorageDecoder.EncodeToArrayPoolSpan(receipts, RlpBehaviors.Storage))
             {
-                ((IKeyValueStoreWithBatching)blocksDb).PutSpan(Bytes.Concat(lastBlock.Number.ToBigEndianByteArray(), lastBlock.Hash.BytesToArray()).AsSpan(), encodedReceipts);
+                ((IKeyValueStoreWithBatching)blocksDb).PutSpan(Bytes.Concat(lastBlock.Number.ToBigEndianByteArray(), lastBlock.Hash!.BytesToArray()).AsSpan(), encodedReceipts);
             }
 
             ReceiptMigration migration = new(
@@ -255,11 +296,11 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
             if (wasMigrated)
             {
                 int blockNum = commandStartBlockNumber.HasValue ? (int)commandStartBlockNumber.Value : (chainLength - 1);
-                Block[] migratedBlocks = Enumerable.Range(1, blockNum)
+                Block?[] migratedBlocks = Enumerable.Range(1, blockNum)
                     .Select(blockNumber => blockTree.FindBlock((ulong)blockNumber))
                     .ToArray();
-                int txCount = migratedBlocks.Sum(block => block.Transactions.Length);
-                int receiptBlockCount = migratedBlocks.Count(block => block.Transactions.Length > 0);
+                int txCount = migratedBlocks.Sum(block => block!.Transactions.Length);
+                int receiptBlockCount = migratedBlocks.Count(block => block!.Transactions.Length > 0);
                 defaultDb.KeyWasWritten((item => item.Item2 is null), txCount);
                 ((TestMemDb)receiptColumnDb.GetColumnDb(ReceiptsColumns.Blocks)).KeyWasRemoved((_ => true), receiptBlockCount);
                 Assert.That(outMemoryReceiptStorage.Count, Is.EqualTo(txCount));
@@ -268,6 +309,55 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
             {
                 txDb.KeyWasWritten((item => item.Item2 is null), 0);
             }
+        }
+
+        [Test]
+        public async Task Checks_the_encoding_of_receipts_in_the_database_without_visiting_the_blocks_above_them([Values] bool anyInDatabase, [Values] bool sameEncoding, [Values] bool legacyAtHead)
+        {
+            const ulong storedNumber = 1;
+            InMemoryReceiptStorage stored = new(true) { MigratedBlockNumber = 0 };
+            BlockTreeBuilder blockTreeBuilder = Core.Test.Builders.Build.A.BlockTree().WithTransactions(stored).OfChainLength(20);
+            IBlockTree blockTree = blockTreeBuilder.TestObject;
+            Block block = blockTree.FindBlock(storedNumber)!;
+            TestMemColumnsDb<ReceiptsColumns> receiptColumnDb = new();
+            IReceiptMigrationStore migrationStore = Substitute.For<IReceiptMigrationStore>();
+            migrationStore.MigratedBlockNumber.Returns(0UL);
+            migrationStore.GetForMigration(Arg.Any<ulong>(), Arg.Any<Hash256>()).Returns([]);
+            if (anyInDatabase)
+            {
+                migrationStore.GetForMigration(block.Number, block.Hash!).Returns(stored.Get(block));
+                using ArrayPoolSpan<byte> encoded = new ReceiptArrayStorageDecoder(sameEncoding).EncodeToArrayPoolSpan(stored.Get(block), RlpBehaviors.Storage);
+                receiptColumnDb.GetColumnDb(ReceiptsColumns.Blocks).PutSpan(Bytes.Concat(block.Number.ToBigEndianByteArray(), block.Hash!.BytesToArray()), encoded);
+            }
+
+            if (legacyAtHead)
+            {
+                Block head = blockTree.FindBlock(blockTree.Head!.Number)!;
+                migrationStore.GetForMigration(head.Number, head.Hash!).Returns(stored.Get(head));
+                using ArrayPoolSpan<byte> encoded = new ReceiptArrayStorageDecoder(compactEncoding: false).EncodeToArrayPoolSpan(stored.Get(head), RlpBehaviors.Storage);
+                receiptColumnDb.GetColumnDb(ReceiptsColumns.Blocks).PutSpan(head.Hash!.Bytes, encoded);
+            }
+
+            IChainLevelInfoRepository chainLevels = Substitute.For<IChainLevelInfoRepository>();
+            chainLevels.LoadLevel(Arg.Any<ulong>()).Returns(call => blockTreeBuilder.ChainLevelInfoRepository.LoadLevel(call.Arg<ulong>()));
+            ISyncModeSelector syncModeSelector = Substitute.For<ISyncModeSelector>();
+            syncModeSelector.Current.Returns(SyncMode.WaitingForBlock);
+            ReceiptMigration migration = new(
+                migrationStore,
+                blockTree,
+                syncModeSelector,
+                chainLevels,
+                new ReceiptConfig { StoreReceipts = true, ReceiptsMigration = true, CompactReceiptStore = true },
+                receiptColumnDb,
+                Substitute.For<IReceiptsRecovery>(),
+                LimboLogs.Instance);
+
+            await migration.Run(CancellationToken.None);
+
+            bool migrates = legacyAtHead || (anyInDatabase && !sameEncoding);
+            migrationStore.Received(migrates ? 1 : 0).MigratedBlockNumber = ulong.MaxValue;
+            // A migration visits every block.
+            if (!migrates) chainLevels.Received(anyInDatabase ? 1 : 0).LoadLevel(Arg.Any<ulong>());
         }
 
         public enum PostShrinkMigrationScenario
@@ -586,7 +676,7 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
             public void Warn(string text) => Warnings.Add(text);
             public void Debug(string text) { }
             public void Trace(string text) { }
-            public void Error(string text, Exception ex = null) => Errors.Add(text);
+            public void Error(string text, Exception? ex = null) => Errors.Add(text);
             public bool IsInfo => false;
             public bool IsWarn => true;
             public bool IsDebug => false;
@@ -596,7 +686,7 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
 
         private class TestReceiptStorage(IReceiptStorage inStorage, IReceiptMigrationStore outStorage) : IReceiptMigrationStore
         {
-            public Hash256 FindBlockHash(Hash256 txHash) => inStorage.FindBlockHash(txHash);
+            public Hash256? FindBlockHash(Hash256 txHash) => inStorage.FindBlockHash(txHash);
 
             public void InsertForMigration(Block block, TxReceipt[] receipts) => outStorage.Insert(block, receipts);
 
@@ -609,8 +699,8 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
             public bool CanGetReceiptsByHash(ulong blockNumber) => inStorage.CanGetReceiptsByHash(blockNumber);
             public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator) => inStorage.TryGetReceiptsIterator(blockNumber, blockHash, out iterator);
 
-            public void Insert(Block block, TxReceipt[] txReceipts, IReleaseSpec spec, bool ensureCanonical, WriteFlags writeFlags, ulong? lastBlockNumber) => outStorage.Insert(block, txReceipts, spec, ensureCanonical, writeFlags, lastBlockNumber);
-            public void Insert(Block block, TxReceipt[] txReceipts, bool ensureCanonical, WriteFlags writeFlags, ulong? lastBlockNumber) => outStorage.Insert(block, txReceipts, ensureCanonical, writeFlags, lastBlockNumber);
+            public void Insert(Block block, TxReceipt[]? txReceipts, IReleaseSpec spec, bool ensureCanonical, WriteFlags writeFlags, ulong? lastBlockNumber) => outStorage.Insert(block, txReceipts, spec, ensureCanonical, writeFlags, lastBlockNumber);
+            public void Insert(Block block, TxReceipt[]? txReceipts, bool ensureCanonical, WriteFlags writeFlags, ulong? lastBlockNumber) => outStorage.Insert(block, txReceipts, ensureCanonical, writeFlags, lastBlockNumber);
 
             public ulong MigratedBlockNumber
             {
@@ -619,18 +709,17 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
             }
 
             public bool HasBlock(ulong blockNumber, Hash256 hash) => outStorage.HasBlock(blockNumber, hash);
+            public void Flush() => outStorage.Flush();
 
-            public void EnsureCanonical(Block block)
-            {
-            }
+            public void EnsureCanonical(Block block) => outStorage.EnsureCanonical(block);
 
             public void RemoveReceipts(Block block)
             {
             }
 
 #pragma warning disable CS0067
-            public event EventHandler<BlockReplacementEventArgs> NewCanonicalReceipts;
-            public event EventHandler<ReceiptsEventArgs> ReceiptsInserted;
+            public event EventHandler<BlockReplacementEventArgs>? NewCanonicalReceipts;
+            public event EventHandler<ReceiptsEventArgs>? ReceiptsInserted;
 #pragma warning restore CS0067
         }
     }

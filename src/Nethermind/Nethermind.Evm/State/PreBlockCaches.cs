@@ -206,6 +206,21 @@ public class PreBlockCaches
     /// <summary>The state root the account and storage caches reflect, or <see langword="null"/> when unknown.</summary>
     public Hash256? ValidFor => _validFor;
 
+    /// <summary>Reads a warmed account for an independent producer while the caches still reflect its parent.</summary>
+    internal bool TryReadProducerAccount(Hash256 parentRoot, Address address, out Account? account)
+    {
+        account = null;
+        if (!_reconcileLock.TryEnter()) return false;
+        try
+        {
+            return !ConsumerScopeOpen && _validFor == parentRoot && _stateCache.TryGetValue(address, out account);
+        }
+        finally
+        {
+            _reconcileLock.Exit();
+        }
+    }
+
     /// <summary>
     /// Makes the account and storage caches reflect the state at <paramref name="stateRoot"/>: keeps them when they
     /// already do and clears them (together with the per-block precompile cache) otherwise.

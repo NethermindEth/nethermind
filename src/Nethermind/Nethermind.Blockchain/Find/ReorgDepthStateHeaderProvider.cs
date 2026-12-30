@@ -31,4 +31,7 @@ public sealed class ReorgDepthStateHeaderProvider(IBlockTree blockTree) : IState
         if (FinalizedBlockNumber < blockNumber) return null;
         return blockTree.FindHeader(blockNumber, BlockTreeLookupOptions.RequireCanonical);
     }
+
+    /// <inheritdoc />
+    public BlockHeader? ForkchoiceHead => blockTree.Head?.Header;
 }

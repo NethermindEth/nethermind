@@ -34,12 +34,6 @@ namespace Nethermind.Core.Crypto
         public static implicit operator ValueHash256?(Hash256? keccak) => keccak?.ValueHash256;
         public static implicit operator ValueHash256(Hash256? keccak) => keccak?.ValueHash256 ?? default;
 
-        public ValueHash256(byte[] bytes)
-        {
-            Debug.Assert(bytes.Length == ValueHash256.MemorySize);
-            _bytes = Unsafe.As<byte, Vector256<byte>>(ref MemoryMarshal.GetArrayDataReference(bytes));
-        }
-
         /// <exception cref="FormatException"><paramref name="hex"/> is not valid hex or does not decode to exactly 32 bytes.</exception>
         public ValueHash256(string hex)
         {
@@ -143,7 +137,7 @@ namespace Nethermind.Core.Crypto
     }
 
     [DebuggerStepThrough]
-    public sealed class Hash256 : IEquatable<Hash256>, IComparable<Hash256>
+    public sealed partial class Hash256 : IEquatable<Hash256>, IComparable<Hash256>
     {
         public const int Size = 32;
         public static readonly Hash256 Zero = new(default(ValueHash256));
@@ -152,7 +146,11 @@ namespace Nethermind.Core.Crypto
             MemorySizes.ObjectHeaderMethodTable +
             Size;
 
+#if ZK_EVM
+        private ValueHash256 _hash256;
+#else
         private readonly ValueHash256 _hash256;
+#endif
 
         [ThreadStatic]
         private static byte[]? _threadStaticBuffer;
@@ -166,16 +164,6 @@ namespace Nethermind.Core.Crypto
             : this(Extensions.Bytes.FromHexString(hexString)) { }
 
         public Hash256(in ValueHash256 hash256) => _hash256 = hash256;
-
-        public Hash256(byte[] bytes)
-        {
-            if (bytes.Length != Size)
-            {
-                ThrowInvalidLength(bytes.Length, nameof(bytes));
-            }
-
-            _hash256 = new ValueHash256(bytes);
-        }
 
         public Hash256(ReadOnlySpan<byte> bytes)
         {

@@ -80,7 +80,7 @@ namespace Nethermind.Consensus.AuRa
         }
 
         private StepDurationInfo GetStepInfo(ulong timestampInSeconds) =>
-            _stepDurations.TryGetForActivation(timestampInSeconds, out StepDurationInfo currentStepInfo)
+            _stepDurations.TryGetForActivation(timestampInSeconds, out StepDurationInfo? currentStepInfo)
                 ? currentStepInfo
                 : throw new InvalidOperationException($"Couldn't find state step duration information at timestamp {timestampInSeconds}");
 

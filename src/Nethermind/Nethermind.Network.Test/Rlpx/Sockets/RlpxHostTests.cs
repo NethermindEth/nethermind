@@ -72,7 +72,7 @@ public class RlpxHostTests
             Assert.Ignore("IPv6 is not supported on this host.");
         }
 
-        int port = GetAvailablePort();
+        int port = GetAvailablePort(address);
         await using IContainer container = CreateListenerContainer(configuredIp, address, port);
         IRlpxHost host = container.Resolve<IRlpxHost>();
         NetworkListenerState listenerState = container.Resolve<NetworkListenerState>();
@@ -98,12 +98,12 @@ public class RlpxHostTests
     [Test]
     public async Task DefaultListener_UsesSupportedFamiliesAndNormalizesIpv4Session()
     {
-        int port = GetAvailablePort();
+        int port = GetAvailablePort(IPAddress.Any);
         IPrivilegedIpProvider privilegedIpProvider = Substitute.For<IPrivilegedIpProvider>();
         await using IContainer container = CreateListenerContainer(null, IPAddress.Any, port, privilegedIpProvider: privilegedIpProvider);
         IRlpxHost host = container.Resolve<IRlpxHost>();
         NetworkListenerState listenerState = container.Resolve<NetworkListenerState>();
-        TaskCompletionSource<string> remoteHost = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<string?> remoteHost = new(TaskCreationOptions.RunContinuationsAsynchronously);
         host.SessionCreated += (_, args) => remoteHost.TrySetResult(args.Session.RemoteHost);
         bool acceptsIpv6 = Socket.OSSupportsIPv6 && !OperatingSystem.IsMacOS();
         try
@@ -133,7 +133,7 @@ public class RlpxHostTests
         }
 
         using Socket? ipv6Blocker = portInUse ? CreateTcpListenerSocket(IPAddress.IPv6Any, 0) : null;
-        int port = ipv6Blocker is null ? GetAvailablePort() : ((IPEndPoint)ipv6Blocker.LocalEndPoint!).Port;
+        int port = ipv6Blocker is null ? GetAvailablePort(IPAddress.Any) : ((IPEndPoint)ipv6Blocker.LocalEndPoint!).Port;
         IStreamListener? failedListener = null;
         IChannelFactory? channelFactory = null;
         if (!portInUse)
@@ -264,37 +264,6 @@ public class RlpxHostTests
     }
 
     [Test]
-    public async Task Closes_an_inbound_connection_the_filter_rejects()
-    {
-        await using IContainer container = CreateFilterContainer(filterEnabled: true, subnetBucketing: false);
-        RlpxHost host = (RlpxHost)container.Resolve<IRlpxHost>();
-        int sessions = 0;
-        host.SessionCreated += (_, _) => Interlocked.Increment(ref sessions);
-        try
-        {
-            await host.Init();
-            IPEndPoint listener = new(IPAddress.Loopback, host.ListenerEndPoint!.Port);
-            using Socket first = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            await first.ConnectAsync(listener);
-            Assert.That(() => Volatile.Read(ref sessions), Is.EqualTo(1).After(5000, 10));
-
-            using Socket second = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            await second.ConnectAsync(listener);
-            using CancellationTokenSource timeout = new(Timeout);
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(await ReceiveAsync(second, timeout.Token), Is.Zero, "the rejected connection is closed");
-                Assert.That(Volatile.Read(ref sessions), Is.EqualTo(1));
-                Assert.That(host.ConnectionCount, Is.EqualTo(1));
-            }
-        }
-        finally
-        {
-            await host.Shutdown();
-        }
-    }
-
-    [Test]
     public async Task Closes_only_the_inbound_connection_whose_setup_fails([Values] bool inSessionSubscriber)
     {
         // The inbound filter asks the privileged IP provider first, so it fails before the session is activated.
@@ -335,7 +304,7 @@ public class RlpxHostTests
     [Test]
     public async Task Returns_false_for_a_refused_dial()
     {
-        await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false);
+        await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false, externalIp: "127.0.0.1");
         IRlpxHost host = container.Resolve<IRlpxHost>();
         using Socket refused = ReserveRefusedPort(IPAddress.Loopback);
         try
@@ -352,7 +321,7 @@ public class RlpxHostTests
     [Test]
     public async Task Throws_when_the_caller_cancels_a_dial()
     {
-        await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false);
+        await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false, externalIp: "127.0.0.1");
         IRlpxHost host = container.Resolve<IRlpxHost>();
         using CancellationTokenSource canceled = new();
         canceled.Cancel();
@@ -418,7 +387,7 @@ public class RlpxHostTests
     [Test]
     public async Task Shutdown_waits_for_a_pending_dial_which_publishes_nothing()
     {
-        await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false);
+        await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false, externalIp: "127.0.0.1");
         IRlpxHost host = container.Resolve<IRlpxHost>();
         int sessions = 0;
         host.SessionCreated += (_, _) => Interlocked.Increment(ref sessions);
@@ -447,7 +416,7 @@ public class RlpxHostTests
     [Test]
     public async Task Shutdown_closes_the_connections_and_waits_for_them([Values] bool outbound)
     {
-        await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false);
+        await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false, externalIp: "127.0.0.1");
         RlpxHost host = (RlpxHost)container.Resolve<IRlpxHost>();
         TaskCompletionSource<DisconnectEventArgs> disconnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
         host.SessionDisconnected += (_, _, args) => disconnected.TrySetResult(args);

@@ -25,10 +25,10 @@ internal class EpochSwitchManagerTests
     private static readonly ImmutableArray<Address> StandbyAddresses = [TestItem.AddressE, TestItem.AddressF];
     private static readonly ImmutableArray<Signature> SignerSignatures = [TestItem.RandomSignatureA, TestItem.RandomSignatureB];
 
-    private IEpochSwitchManager _epochSwitchManager;
-    private IBlockTree _tree;
-    private ISpecProvider _config;
-    private ISnapshotManager _snapshotManager;
+    private IEpochSwitchManager _epochSwitchManager = null!;
+    private IBlockTree _tree = null!;
+    private ISpecProvider _config = null!;
+    private ISnapshotManager _snapshotManager = null!;
 
     [SetUp]
     public void Setup()
@@ -644,6 +644,33 @@ internal class EpochSwitchManagerTests
         BlockRoundInfo? result = _epochSwitchManager.GetBlockByEpochNumber(epochNumber);
 
         Assert.That(result?.BlockNumber, Is.EqualTo(expectedBlockNumber));
+    }
+
+    [Test]
+    public void GetBlockByEpochNumber_IgnoresNoncanonicalEpochSwitchInCache([Values] bool canonicalHeaderMissing)
+    {
+        ulong epochLength = 5ul;
+        ulong epochNumber = 7ul;
+        XdcReleaseSpec releaseSpec = new()
+        {
+            EpochLength = epochLength,
+            SwitchBlock = 0,
+            V2Configs = [new V2ConfigParams()]
+        };
+        _config.GetSpec(Arg.Any<ForkActivation>()).Returns(releaseSpec);
+        XdcBlockHeader chainHead = GetChainOfBlocks(_tree, _snapshotManager, releaseSpec, 100);
+        _tree.Head.Returns(new Block(chainHead));
+
+        // A replayed noncanonical sibling of the epoch switch block, as a trace of it would process.
+        XdcBlockHeader canonical = (XdcBlockHeader)_tree.FindHeader(epochNumber * epochLength)!;
+        XdcBlockHeader sibling = (XdcBlockHeader)canonical.Clone();
+        sibling.Hash = Keccak.Compute("sibling");
+        Assert.That(_epochSwitchManager.IsEpochSwitchAtBlock(sibling), Is.True, "precondition: the sibling is cached");
+        if (canonicalHeaderMissing) _tree.FindHeader(canonical.Number).Returns((BlockHeader?)null);
+
+        BlockRoundInfo? result = _epochSwitchManager.GetBlockByEpochNumber(epochNumber);
+
+        Assert.That(result?.Hash, canonicalHeaderMissing ? Is.Null : Is.EqualTo(canonical.Hash));
     }
 
     [Test]

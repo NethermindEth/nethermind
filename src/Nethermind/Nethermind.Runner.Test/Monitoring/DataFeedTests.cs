@@ -5,13 +5,19 @@
 
 using System;
 using System.IO;
+using System.Linq;
+using System.Net;
 using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using Autofac;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting.Internal;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Consensus.Processing;
@@ -48,7 +54,7 @@ public class DataFeedTests
 
         IMainProcessingContext mainProcessingContext = Substitute.For<IMainProcessingContext>();
 
-        DataFeed dataFeed = new(
+        using DataFeed dataFeed = new(
             Substitute.For<ITxPool>(),
             Substitute.For<ISpecProvider>(),
             Substitute.For<IReceiptFinder>(),
@@ -63,6 +69,120 @@ public class DataFeedTests
         Assert.That(data, Is.Null);
     }
 
+    [Test]
+    public async Task Processing_feed_does_not_start_after_lifetime_cancellation()
+    {
+        CancellationToken lifetimeToken;
+        using (CancellationTokenSource lifetime = new())
+        {
+            lifetime.Cancel();
+            lifetimeToken = lifetime.Token;
+        }
+
+        IMainProcessingContext mainProcessingContext = Substitute.For<IMainProcessingContext>();
+        using DataFeed dataFeed = new(
+            Substitute.For<ITxPool>(),
+            Substitute.For<ISpecProvider>(),
+            Substitute.For<IReceiptFinder>(),
+            Substitute.For<IBlockTree>(),
+            Substitute.For<ISyncPeerPool>(),
+            mainProcessingContext,
+            LimboLogs.Instance,
+            lifetimeToken);
+        using RecordingResponseBody responseBody = new();
+        DefaultHttpContext context = new();
+        context.Request.QueryString = new QueryString("?events=processed");
+        context.Response.Body = responseBody;
+
+        await dataFeed.ProcessingFeedAsync(context, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(lifetimeToken.IsCancellationRequested, Is.True);
+            Assert.That(context.Response.ContentType, Is.Null);
+            Assert.That(responseBody.EventCount("event:"), Is.Zero);
+        }
+    }
+
+    [Test]
+    [CancelAfter(30_000)]
+    public async Task Processing_feed_stops_when_shared_lifetime_is_cancelled(CancellationToken cancellationToken)
+    {
+        await using FeedHarness harness = await FeedHarness.OpenAsync("?events=processed", cancellationToken);
+
+        await harness.ResponseBody.ProcessedWritten.Task.WaitAsync(cancellationToken);
+        await harness.CancelLifetimeAndWaitAsync(cancellationToken);
+
+        Assert.That(harness.SubscriberCounts, Is.All.EqualTo(0));
+    }
+
+    [Test]
+    [CancelAfter(30_000)]
+    public async Task MapDataFeeds_uses_legacy_dependencies_and_stops_standalone_feed(CancellationToken cancellationToken)
+    {
+        IBlockProcessingQueue processingQueue = Substitute.For<IBlockProcessingQueue>();
+        IMainProcessingContext mainProcessingContext = Substitute.For<IMainProcessingContext>();
+        mainProcessingContext.BlockProcessingQueue.Returns(processingQueue);
+        ApplicationLifetime lifetime = new(Substitute.For<Microsoft.Extensions.Logging.ILogger<ApplicationLifetime>>());
+        LineInterceptingTextWriter? installedConsoleWriter = InstallConsoleWriterIfMissing();
+
+        try
+        {
+            WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
+            builder.Services.AddRouting();
+            builder.Services.AddSingleton(Substitute.For<ITxPool>());
+            builder.Services.AddSingleton(Substitute.For<ISpecProvider>());
+            builder.Services.AddSingleton(Substitute.For<IReceiptFinder>());
+            builder.Services.AddSingleton(Substitute.For<IBlockTree>());
+            builder.Services.AddSingleton(Substitute.For<ISyncPeerPool>());
+            builder.Services.AddSingleton(mainProcessingContext);
+            await using WebApplication application = builder.Build();
+
+            Task? feed = null;
+            using CancellationTokenSource requestCancellation = new();
+            using RecordingResponseBody responseBody = new();
+            try
+            {
+                application.MapDataFeeds(lifetime, localLogFeedEnabled: false);
+                Assert.That(application.Services.GetService<DataFeedFactory>(), Is.Null);
+
+                RouteEndpoint endpoint = ((IEndpointRouteBuilder)application).DataSources
+                    .SelectMany(static source => source.Endpoints)
+                    .OfType<RouteEndpoint>()
+                    .Single(item => item.RoutePattern.RawText == "data/events");
+                DefaultHttpContext request = new()
+                {
+                    RequestServices = application.Services,
+                    RequestAborted = requestCancellation.Token,
+                };
+                request.Request.QueryString = new QueryString("?events=processed");
+                request.Response.Body = responseBody;
+                feed = endpoint.RequestDelegate!(request);
+
+                Assert.That(feed.IsCompleted, Is.False);
+                processingQueue.Received(1).NewProcessingStatistics += Arg.Any<EventHandler<BlockStatistics>>();
+
+                lifetime.StopApplication();
+                await feed.WaitAsync(cancellationToken);
+                processingQueue.Received(1).NewProcessingStatistics -= Arg.Any<EventHandler<BlockStatistics>>();
+            }
+            finally
+            {
+                requestCancellation.Cancel();
+                lifetime.StopApplication();
+                if (feed is not null) await feed.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+            }
+        }
+        finally
+        {
+            if (installedConsoleWriter is not null)
+            {
+                ConsoleWriterField.SetValue(null, null);
+                installedConsoleWriter.Dispose();
+            }
+        }
+    }
+
     [TestCase(null, "processed,log,forkChoice,txLinks,system,peers")]
     [TestCase("", "processed,log,forkChoice,txLinks,system,peers")]
     [TestCase("processed", "processed")]
@@ -70,6 +190,23 @@ public class DataFeedTests
     [TestCase("nodeData,bogus", "processed,log,forkChoice,txLinks,system,peers")]
     public void Requested_events_resolve_to_streamed_entry_types(string? events, string expected) =>
         Assert.That(string.Join(',', DataFeed.ParseRequestedEvents(events)), Is.EqualTo(expected));
+
+    [TestCase(null, "processed,forkChoice,txLinks,system,peers")]
+    [TestCase("log,processed", "processed")]
+    [TestCase("log", "")]
+    public void Console_events_are_excluded_when_unavailable(string? events, string expected) =>
+        Assert.That(string.Join(',', DataFeed.ParseRequestedEvents(events, includeLogs: false)), Is.EqualTo(expected));
+
+    [Test]
+    [CancelAfter(30_000)]
+    public async Task Remote_dashboard_subscriber_receives_no_console_backlog(CancellationToken cancellationToken)
+    {
+        await using FeedHarness harness = await FeedHarness.OpenAsync("?events=processed,log", cancellationToken,
+            localLogFeedEnabled: true, remoteAddress: IPAddress.Parse("192.0.2.1"));
+        await harness.CloseFeedAsync(cancellationToken);
+
+        Assert.That(harness.ResponseBody.EventCount("event: log"), Is.Zero);
+    }
 
     [Test]
     public void Channel_subscription_stops_when_cancelled_before_data_arrives()
@@ -198,13 +335,6 @@ public class DataFeedTests
         return installed;
     }
 
-    private static void RemoveConsoleSubscription(DataFeed dataFeed)
-    {
-        MethodInfo method = typeof(DataFeed).GetMethod("OnConsoleLineWritten", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        EventHandler<string> handler = (EventHandler<string>)method.CreateDelegate(typeof(EventHandler<string>), dataFeed);
-        ConsoleHelpers.LineWritten -= handler;
-    }
-
     /// <summary>A data feed over the production modules, with substituted receipts and processing statistics, opened as an SSE subscription.</summary>
     private sealed class FeedHarness : IAsyncDisposable
     {
@@ -216,7 +346,7 @@ public class DataFeedTests
         private readonly DefaultHttpContext _httpContext = new();
         private Task? _feed;
 
-        private FeedHarness(string? query)
+        private FeedHarness(string? query, bool localLogFeedEnabled, IPAddress? remoteAddress)
         {
             ReceiptFinder = Substitute.For<IReceiptFinder>();
             ReceiptFinder.Get(Arg.Any<Block>(), Arg.Any<bool>(), Arg.Any<bool>()).Returns([]);
@@ -228,8 +358,6 @@ public class DataFeedTests
             BlockTree = _container.Resolve<IBlockTree>();
             BlockchainUtil = _container.Resolve<TestBlockchainUtil>();
 
-            // A cancelled lifetime keeps the feed's periodic refresh loops out of the test.
-            _lifetime.Cancel();
             DataFeed = new DataFeed(
                 _container.Resolve<ITxPool>(),
                 _container.Resolve<ISpecProvider>(),
@@ -238,9 +366,11 @@ public class DataFeedTests
                 _container.Resolve<ISyncPeerPool>(),
                 _container.Resolve<IMainProcessingContext>(),
                 LimboLogs.Instance,
-                _lifetime.Token);
+                _lifetime.Token,
+                localLogFeedEnabled);
 
             _httpContext.Request.QueryString = query is null ? QueryString.Empty : new QueryString(query);
+            _httpContext.Connection.RemoteIpAddress = remoteAddress;
             _httpContext.Response.Body = ResponseBody;
         }
 
@@ -257,9 +387,10 @@ public class DataFeedTests
             (long[])typeof(DataFeed).GetField("_subscribersByType", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(DataFeed)!;
 
         /// <summary>Opens the feed for <paramref name="query"/> and returns once a processing report has reached it.</summary>
-        public static async Task<FeedHarness> OpenAsync(string? query, CancellationToken cancellationToken)
+        public static async Task<FeedHarness> OpenAsync(string? query, CancellationToken cancellationToken,
+            bool localLogFeedEnabled = false, IPAddress? remoteAddress = null)
         {
-            FeedHarness harness = new(query);
+            FeedHarness harness = new(query, localLogFeedEnabled, remoteAddress);
             try
             {
                 await harness.StartAsync(cancellationToken);
@@ -278,8 +409,15 @@ public class DataFeedTests
             await _feed!.WaitAsync(cancellationToken);
         }
 
+        public async Task CancelLifetimeAndWaitAsync(CancellationToken cancellationToken)
+        {
+            _lifetime.Cancel();
+            await _feed!.WaitAsync(cancellationToken);
+        }
+
         public async ValueTask DisposeAsync()
         {
+            _lifetime.Cancel();
             _feedCancellation.Cancel();
             try
             {
@@ -287,7 +425,7 @@ public class DataFeedTests
             }
             finally
             {
-                RemoveConsoleSubscription(DataFeed);
+                DataFeed.Dispose();
                 if (_installedConsoleWriter is not null)
                 {
                     ConsoleWriterField.SetValue(null, null);

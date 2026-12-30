@@ -1,10 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
+using Nethermind.Serialization.Rlp;
+using Nethermind.Specs;
+using Nethermind.Specs.Forks;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -56,7 +60,7 @@ public class PayloadAttributesValidateTests
         ISpecProvider sp = MakeSpecProvider(isAmsterdam);
         PayloadAttributes attrs = BuildAttrs(withSlotNumber);
 
-        PayloadAttributesValidationResult result = attrs.Validate(sp, fcuVersion, out string error);
+        PayloadAttributesValidationResult result = attrs.Validate(sp, fcuVersion, out string? error);
 
         Assert.That(result, Is.EqualTo(expected));
         if (expected == PayloadAttributesValidationResult.Success)
@@ -90,7 +94,7 @@ public class PayloadAttributesValidateTests
         PayloadAttributes attrs = BuildAttrs(withSlotNumber: true);
         attrs.InclusionListTransactions = withInclusionList ? [] : null;
 
-        PayloadAttributesValidationResult result = attrs.Validate(sp, fcuVersion, out string error);
+        PayloadAttributesValidationResult result = attrs.Validate(sp, fcuVersion, out string? error);
 
         using (Assert.EnterMultipleScope())
         {
@@ -114,6 +118,28 @@ public class PayloadAttributesValidateTests
         Assert.That(attrs.GetVersion(), Is.EqualTo(expectedVersion));
     }
 
+    [TestCase(0, PayloadAttributesValidationResult.Success)]
+    [TestCase(1, PayloadAttributesValidationResult.InvalidPayloadAttributes)]
+    public void Validate_applies_the_block_body_withdrawals_limit(int overLimit, PayloadAttributesValidationResult expected)
+    {
+        PayloadAttributes attrs = BuildAttrs(withSlotNumber: false);
+        attrs.Withdrawals = new Withdrawal[BlockBodyDecoder.WithdrawalsCountLimit.Limit + overLimit];
+        Array.Fill(attrs.Withdrawals, new Withdrawal { Address = Address.Zero, AmountInGwei = 1 });
+
+        PayloadAttributesValidationResult result = attrs.Validate(
+            MakeSpecProvider(isAmsterdam: false),
+            PayloadAttributesVersions.V3,
+            out string? error);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(expected));
+            Assert.That(error, expected == PayloadAttributesValidationResult.Success
+                ? Is.Null
+                : Does.Contain($"over limit {BlockBodyDecoder.WithdrawalsCountLimit.Limit}"));
+        }
+    }
+
     [Test]
     public void Validate_accepts_zero_target_gas_limit()
     {
@@ -123,12 +149,31 @@ public class PayloadAttributesValidateTests
         PayloadAttributesValidationResult result = attrs.Validate(
             MakeSpecProvider(isAmsterdam: true),
             PayloadAttributesVersions.V4,
-            out string error);
+            out string? error);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result, Is.EqualTo(PayloadAttributesValidationResult.Success));
             Assert.That(error, Is.Null);
+        }
+    }
+
+    [Test]
+    public void Validate_accepts_Amsterdam_attributes_at_Bogota_with_FCUv4()
+    {
+        PayloadAttributes attrs = BuildAttrs(withSlotNumber: true);
+        TestSingleReleaseSpecProvider specProvider = new(Bogota.Instance);
+
+        PayloadAttributesValidationResult result = attrs.Validate(
+            specProvider,
+            EngineApiVersions.Fcu.V4,
+            out string? error);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(PayloadAttributesValidationResult.Success));
+            Assert.That(error, Is.Null);
+            Assert.That(Bogota.Instance.ExpectedPayloadAttributesVersion(), Is.EqualTo(PayloadAttributesVersions.V4));
         }
     }
 

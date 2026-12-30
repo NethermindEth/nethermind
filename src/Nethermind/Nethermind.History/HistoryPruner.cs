@@ -171,7 +171,7 @@ public class HistoryPruner : IHistoryPruner, IAsyncDisposable
 
         byte[]? balsPointer = _metadataDb.Get(MetadataDbKeys.BlockAccessListPruningDeletePointer);
         (ulong? persistedPointer, ulong? persistedCursor) = ReadPersistedPointers(_metadataDb);
-        _balAdmissionFloor = ulong.Max(balsPointer is null ? 0 : DecodePointer(balsPointer), persistedPointer ?? 0);
+        _balAdmissionFloor = balsPointer is null ? persistedPointer ?? 0 : DecodePointer(balsPointer);
         ulong snapshotPointer = persistedPointer ?? 0;
         ulong barrierFloor = _blockTree.GetLowestBlock(); // still the config barrier here - nothing has raised it yet
         // An absent cursor defaults to the pointer, as at load: on a per-block-pruned database everything below the boundary is gone.
@@ -185,8 +185,7 @@ public class HistoryPruner : IHistoryPruner, IAsyncDisposable
                 _logger.Warn("History.CompactBlocksOnPrune applies only to UseAncientBarriers pruning and is ignored under Rolling.");
             Metrics.PruningCutoffBlocknumber = CutoffBlockNumber;
             Metrics.BlockAccessListPruningCutoffBlocknumber = BalCutoffBlockNumber;
-            // With no pointer yet (pruning just enabled) the first pass starts from the oldest stored block.
-            WarnIfDefaultRetentionPrunesBacklog(persistedPointer ?? ulong.Max(barrierFloor, _minDeletableBlockNumber));
+            if (persistedPointer is { } stored) WarnIfDefaultRetentionPrunesBacklog(stored);
 
             blockProcessingQueue.ProcessingQueueEmpty += OnBlockProcessorQueueEmpty;
             if (!_fastSync)
@@ -370,6 +369,10 @@ public class HistoryPruner : IHistoryPruner, IAsyncDisposable
 
     private void SchedulePruneHistory(CancellationToken cancellationToken, Action? onScheduleRejected)
     {
+        // Access lists exist only from the first post-fork block, so until the head carries one there is nothing to prune.
+        // After the fork, PruneBlockAccessLists moves past the pre-fork heights without deleting them.
+        if (_balPruningOnly && _blockTree.Head?.Header.BlockAccessListHash is null) return;
+
         if (!_disposed && Volatile.Read(ref _currentlyPruning) == 0)
         {
             Task.Run(() =>
@@ -550,15 +553,9 @@ public class HistoryPruner : IHistoryPruner, IAsyncDisposable
         if (oldestBlockNumber is not null)
         {
             UpdateBlocksDeletePointer(oldestBlockNumber.Value);
-            if (frontierFrozen)
-            {
-                _frontierFrozen = true;
-                _lastSavedBlocksDeletePointer = _blocksDeletePointer;
-            }
-            else
-            {
-                SaveDeletePointers();
-            }
+            // Not pruning progress: a lowered barrier backfills below a discovered floor, and a persisted one is never re-derived.
+            _lastSavedBlocksDeletePointer = _blocksDeletePointer;
+            if (frontierFrozen) _frontierFrozen = true;
             return true;
         }
 
@@ -806,7 +803,10 @@ public class HistoryPruner : IHistoryPruner, IAsyncDisposable
                 // It can stop short, and the rest of the chunk stops with it rather than stranding undecided heights.
                 to = RetainSlicedAndReclaimTheRest(from, to, cancellationToken);
 
-                DeleteBlockAccessListsRange(from, to);
+                // An ancient body barrier can lie inside the BAL serving window. In that mode
+                // only the independent BAL pass may advance its cursor.
+                bool pruneBals = _historyConfig.Pruning == PruningModes.Rolling && _balsDeletePointer < to;
+                if (pruneBals) DeleteBlockAccessListsRange(_balsDeletePointer, to);
 
                 if (to > from && !_blobCompactionOwed)
                 {
@@ -814,9 +814,9 @@ public class HistoryPruner : IHistoryPruner, IAsyncDisposable
                     _blobCompactionOwed = true;
                 }
                 _blocksReclaimCursor = to;
-                if (_balsDeletePointer < to)
+                if (pruneBals)
                 {
-                    Metrics.BlockAccessListHeightsReclaimed += (long)(to - ulong.Max(from, _balsDeletePointer));
+                    Metrics.BlockAccessListHeightsReclaimed += (long)(to - _balsDeletePointer);
                     _balsDeletePointer = to;
                     Metrics.OldestStoredBlockAccessListBlockNumber = _balsDeletePointer;
                 }
@@ -1271,6 +1271,16 @@ public class HistoryPruner : IHistoryPruner, IAsyncDisposable
         ulong start = ulong.Max(_balsDeletePointer, _minDeletableBlockNumber);
         if (start >= limit) return;
 
+        // Access lists start at the fork, so a range whose last canonical header has none holds none: move past it without deletes.
+        if (_blockTree.FindHeader(limit - 1, BlockTreeLookupOptions.RequireCanonical) is { BlockAccessListHash: null })
+        {
+            Volatile.Write(ref _balAdmissionFloor, ulong.Max(_balAdmissionFloor, limit));
+            _balsDeletePointer = limit;
+            Metrics.OldestStoredBlockAccessListBlockNumber = _balsDeletePointer;
+            SaveDeletePointers();
+            return;
+        }
+
         ulong reclaimed = 0;
         try
         {
@@ -1352,16 +1362,13 @@ public class HistoryPruner : IHistoryPruner, IAsyncDisposable
         _blocksReclaimCursor = persistedCursor is null
             ? _blocksDeletePointer
             : ulong.Max(persistedCursor.Value, _minDeletableBlockNumber);
-        _lastSavedBlocksReclaimCursor = persistedCursor is null ? ulong.MaxValue : _blocksReclaimCursor;
+        _lastSavedBlocksReclaimCursor = persistedCursor is null && persistedPointer is not null ? ulong.MaxValue : _blocksReclaimCursor;
 
         byte[]? balsVal = _metadataDb.Get(MetadataDbKeys.BlockAccessListPruningDeletePointer);
-        // Until BAL pruning runs once, the BAL pointer trails the blocks pointer because BALs are
-        // deleted alongside blocks in PruneBlocksAndReceipts. Default to the blocks pointer on first load.
-        _balsDeletePointer = balsVal is null
-            ? _blocksDeletePointer
-            : ulong.Max(DecodePointer(balsVal), _blocksDeletePointer);
+        // A body boundary implies BAL pruning only on legacy databases without a separate cursor.
+        _balsDeletePointer = ulong.Max(_minDeletableBlockNumber, balsVal is null ? persistedPointer ?? 0 : DecodePointer(balsVal));
         // ulong.MaxValue is used as sentinel: guarantees SaveDeletePointers saves on the very first call.
-        _lastSavedBalsDeletePointer = balsVal is null ? ulong.MaxValue : _balsDeletePointer;
+        _lastSavedBalsDeletePointer = balsVal is null && persistedPointer is not null ? ulong.MaxValue : _balsDeletePointer;
         Metrics.OldestStoredBlockAccessListBlockNumber = _balsDeletePointer;
 
         byte[]? cleanupVal = _metadataDb.Get(MetadataDbKeys.HistoryPruningSliceCleanupCursor);
@@ -1370,11 +1377,10 @@ public class HistoryPruner : IHistoryPruner, IAsyncDisposable
             : ulong.Max(DecodePointer(cleanupVal), _minDeletableBlockNumber);
         _lastSavedSliceCleanupCursor = cleanupVal is null ? ulong.MaxValue : _sliceCleanupCursor;
 
-        // A frozen frontier must not leak to disk through the first-save sentinels either.
+        // A frozen frontier must not leak to disk through the first-save sentinels either. Only the cleanup
+        // cursor needs it: with no pointer on disk the reclaim cursor and the BAL pointer already count as saved.
         if (_frontierFrozen)
         {
-            _lastSavedBlocksReclaimCursor = _blocksReclaimCursor;
-            _lastSavedBalsDeletePointer = _balsDeletePointer;
             _lastSavedSliceCleanupCursor = _sliceCleanupCursor;
         }
 
@@ -1392,15 +1398,17 @@ public class HistoryPruner : IHistoryPruner, IAsyncDisposable
             _metadataDb.Set(MetadataDbKeys.HistoryPruningBlobCompactionOwed, [_blobCompactionOwed ? (byte)1 : (byte)0]);
 
         _hasLoadedDeletePointers = true;
+        if (_enabled && persistedPointer is null) WarnIfDefaultRetentionPrunesBacklog(_blocksDeletePointer);
         if (_logger.IsDebug) _logger.Debug($"Discovered oldest block stored #{_blocksDeletePointer}, oldest BAL stored #{_balsDeletePointer}.");
         return true;
     }
 
     private void SaveDeletePointers()
     {
-        if (!_hasLoadedDeletePointers)
+        // Without history pruning only the BAL pointer moves; a block boundary loaded by OldestBlockHeader stays off disk.
+        if (!_hasLoadedDeletePointers || !_enabled)
         {
-            if (_hasLoadedBalsDeletePointer && _balsDeletePointer != _lastSavedBalsDeletePointer)
+            if ((_hasLoadedDeletePointers || _hasLoadedBalsDeletePointer) && _balsDeletePointer != _lastSavedBalsDeletePointer)
             {
                 _metadataDb.PutSpan(MetadataDbKeys.BlockAccessListPruningDeletePointer, Rlp.Encode(_balsDeletePointer, stackalloc byte[Rlp.MaxLengthOfUInt64Rlp]));
                 _lastSavedBalsDeletePointer = _balsDeletePointer;

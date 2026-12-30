@@ -19,7 +19,7 @@ namespace Nethermind.Blockchain.Visitors
         bool PreventsAcceptingNewBlocks { get; }
 
         /// <summary>
-        /// Allows for setting total difficulty if this value is missing (null or zero).
+        /// Allows setting missing total difficulty (null or zero) on non-beacon entries. Beacon entries are skipped even when their parent is stored.
         /// </summary>
         bool CalculateTotalDifficultyIfMissing => false;
 
@@ -40,7 +40,7 @@ namespace Nethermind.Blockchain.Visitors
         /// <param name="levelNumber">Level (block) number</param>
         /// <param name="cancellationToken"></param>
         /// <returns><value>false</value> if the visitor wants to stop visiting remaining levels, otherwise <value>true</value></returns>
-        Task<LevelVisitOutcome> VisitLevelStart(ChainLevelInfo chainLevelInfo, ulong levelNumber, CancellationToken cancellationToken);
+        Task<LevelVisitOutcome> VisitLevelStart(ChainLevelInfo? chainLevelInfo, ulong levelNumber, CancellationToken cancellationToken);
 
         /// <summary>
         /// If the block hash is defined on the chain level but is missing from the database.
@@ -73,6 +73,6 @@ namespace Nethermind.Blockchain.Visitors
         /// <param name="levelNumber">Level (block) number</param>
         /// <param name="cancellationToken"></param>
         /// <returns></returns>
-        Task<LevelVisitOutcome> VisitLevelEnd(ChainLevelInfo chainLevelInfo, ulong levelNumber, CancellationToken cancellationToken);
+        Task<LevelVisitOutcome> VisitLevelEnd(ChainLevelInfo? chainLevelInfo, ulong levelNumber, CancellationToken cancellationToken);
     }
 }

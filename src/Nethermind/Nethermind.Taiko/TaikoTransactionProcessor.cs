@@ -54,7 +54,7 @@ public class TaikoTransactionProcessor(
         bool payGasBeneficiary = statusCode == StatusCode.Failure || !substate.DestroyListContains(header.GasBeneficiary);
         if (payGasBeneficiary)
         {
-            WorldState.AddToBalanceAndCreateIfNotExists(header.GasBeneficiary!, tipFees, spec);
+            WorldState.AddToBalanceAndCreateIfNotEmpty(header.GasBeneficiary!, tipFees, spec);
         }
 
         if (!tx.IsAnchorTx && !baseFees.IsZero && spec.FeeCollector is not null)
@@ -68,11 +68,11 @@ public class TaikoTransactionProcessor(
 
                 if (payGasBeneficiary)
                 {
-                    WorldState.AddToBalanceAndCreateIfNotExists(header.GasBeneficiary!, feeCoinbase, spec);
+                    WorldState.AddToBalanceAndCreateIfNotEmpty(header.GasBeneficiary!, feeCoinbase, spec);
                 }
 
                 UInt256 feeTreasury = baseFees - feeCoinbase;
-                WorldState.AddToBalanceAndCreateIfNotExists(spec.FeeCollector, feeTreasury, spec);
+                WorldState.AddToBalanceAndCreateIfNotEmpty(spec.FeeCollector, feeTreasury, spec);
             }
             else
             {

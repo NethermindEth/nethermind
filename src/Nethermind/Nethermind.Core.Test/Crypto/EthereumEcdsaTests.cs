@@ -488,7 +488,9 @@ namespace Nethermind.Core.Test.Crypto
         /// </summary>
         /// <remarks>
         /// The cache is process-wide, so other tests can evict the entry during the hit loop. The loop allows one ECDSA
-        /// recovery for each miss it counts.
+        /// recovery for each miss it counts. The hits are measured in several identical windows and all but the most
+        /// expensive must be clean: a one-off chunk the runtime charges to this thread lands in one window, while a
+        /// hit-path allocation, even an occasional one, shows in more than one.
         /// </remarks>
         [Test]
         public void RecoverAddress_allocates_no_more_than_the_ecdsa_recovery([Values] bool fromEncoding)
@@ -500,8 +502,8 @@ namespace Nethermind.Core.Test.Crypto
             Recover(warmUp, warmUpEncoded);
 
             // On .NET 11 a background GC can count the unused part of this thread's allocation context as allocated
-            // (dotnet/runtime#134724), so each measurement runs again until it is clean. The short windows run on a new
-            // transaction each time, so that every attempt has its own miss and first hit of an entry.
+            // (dotnet/runtime#134724), so each short measurement runs again until it is clean. The short windows run on a
+            // new transaction each time, so that every attempt has its own miss and first hit of an entry.
             Transaction tx = null!;
             byte[] encoded = null!;
             Address? recoveredDirectly = null;
@@ -531,19 +533,21 @@ namespace Nethermind.Core.Test.Crypto
             }
 
             const int lookups = 1000;
-            long hits = 0;
-            long start;
-            for (int run = 0; run < 3; run++)
+            const int windows = 5;
+            ecdsa.Recoveries = 0;
+            Span<long> hits = stackalloc long[windows];
+            for (int window = 0; window < windows; window++)
             {
-                ecdsa.Recoveries = 0;
-                start = GC.GetAllocatedBytesForCurrentThread();
+                int recoveries = ecdsa.Recoveries;
+                long start = GC.GetAllocatedBytesForCurrentThread();
                 for (int i = 0; i < lookups; i++)
                 {
                     Recover(tx, encoded);
                 }
-                hits = GC.GetAllocatedBytesForCurrentThread() - start;
-                if (hits == ecdsa.Recoveries * ecdsaRecovery) break;
+                long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+                hits[window] = allocated - (ecdsa.Recoveries - recoveries) * ecdsaRecovery;
             }
+            hits.Sort();
 
             using (Assert.EnterMultipleScope())
             {
@@ -551,8 +555,8 @@ namespace Nethermind.Core.Test.Crypto
                 Assert.That(missed, Is.EqualTo(TestItem.PrivateKeyA.Address));
                 Assert.That(miss, Is.EqualTo(ecdsaRecovery), "a miss");
                 Assert.That(firstHit, Is.EqualTo(firstHitRecoveries * ecdsaRecovery), "the first hit of an entry");
-                Assert.That(ecdsa.Recoveries, Is.LessThan(lookups / 2), "lookups served from the cache");
-                Assert.That(hits, Is.EqualTo(ecdsa.Recoveries * ecdsaRecovery), "cache hits");
+                Assert.That(ecdsa.Recoveries, Is.LessThan(windows * lookups / 2), "lookups served from the cache");
+                Assert.That(hits[^2], Is.Zero, "cache hits beyond the ECDSA recovery of each miss");
             }
 
             Address? Recover(Transaction transaction, byte[] transactionEncoding) =>

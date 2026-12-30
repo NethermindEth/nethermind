@@ -11,6 +11,7 @@ using Nethermind.BeaconChain.P2P.ReqResp;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Types;
+using Nethermind.Core.Collections;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -51,11 +52,11 @@ public static class BeaconChainMetadataKeys
 /// Children values contain state (1 byte), parent root (32), then child roots (32 each). Stored blocks have complete
 /// child lists; absent parents have pending lists.
 /// StateId indexes use prefix 4 for state-to-block roots and 3 for block-to-state roots, updated with blocks.
-/// SignedBeaconBlockCodec selects the slot's fork shape; without a spec only Fulu blocks are supported.
+/// SignedBeaconBlockCodec selects the slot's fork shape.
 /// </remarks>
 /// <param name="db">The beacon chain columns.</param>
-/// <param name="spec">The fork schedule; null supports only Fulu shapes.</param>
-public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, BeaconChainSpec? spec = null)
+/// <param name="spec">The fork schedule.</param>
+public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, BeaconChainSpec spec)
 {
     /// <summary>Layout version of every column; bump it whenever a change needs an existing database migrated or refused.</summary>
     public const uint CurrentSchemaVersion = 7;
@@ -146,7 +147,7 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
     /// <exception cref="InvalidOperationException">The block's slot is in the Gloas fork.</exception>
     public void PutBlock(Hash256 root, SignedBeaconBlock block)
     {
-        if (spec is not null && SignedBeaconBlockCodec.IsGloasSlot(block.Message!.Slot, spec))
+        if (spec.IsGloasSlot(block.Message!.Slot))
         {
             throw new InvalidOperationException($"{nameof(PutBlock)} cannot store the Gloas block {root} at slot {block.Message.Slot}; use {nameof(PutForkedBlock)}");
         }
@@ -164,11 +165,7 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
     {
         using Lock.Scope summaryScope = _blockSummaryLock.EnterScope();
         Hash256 parentRoot = block.ParentRoot;
-        byte[] ssz = spec is not null
-            ? SignedBeaconBlockCodec.Encode(block, spec)
-            : block is ForkedSignedBeaconBlock.OfFulu fulu
-                ? SignedBeaconBlock.Encode(fulu.Block)
-                : throw new InvalidOperationException($"A store without a {nameof(BeaconChainSpec)} cannot store the {block.GetType().Name} block {root}: it would read back as the Fulu shape");
+        byte[] ssz = SignedBeaconBlockCodec.Encode(block, spec);
 
         byte[] header = SignedBeaconBlockHeader.Encode(CreateSignedHeader(block, bodyRoot));
         using IColumnsWriteBatch<BeaconChainDbColumns> batch = db.StartWriteBatch();
@@ -274,16 +271,24 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
     /// Reads only the block slot keys above the lower of <paramref name="finalizedSlot"/> and the last completed prune's slot, at or below
     /// which every stored block is canonical; before the first completed prune it reads them all.
     /// </remarks>
-    internal List<(Hash256 Root, ulong Slot)> StoredBlocksForPruning(ulong finalizedSlot)
+    internal ArrayPoolList<(Hash256 Root, ulong Slot)> StoredBlocksForPruning(ulong finalizedSlot)
     {
-        List<(Hash256 Root, ulong Slot)> stored = StoredBlocksFrom(GetPrunedThroughSlot() is { } prunedThrough ? Math.Min(prunedThrough, finalizedSlot) + 1 : 0);
-        stored.RemoveAll(block => block.Slot <= finalizedSlot && TryGetCanonicalRoot(block.Slot, out Hash256? canonical) && canonical == block.Root);
+        ArrayPoolList<(Hash256 Root, ulong Slot)> stored = StoredBlocksFrom(GetPrunedThroughSlot() is { } prunedThrough ? Math.Min(prunedThrough, finalizedSlot) + 1 : 0);
+        int kept = 0;
+        for (int i = 0; i < stored.Count; i++)
+        {
+            (Hash256 root, ulong slot) = stored[i];
+            if (slot <= finalizedSlot && TryGetCanonicalRoot(slot, out Hash256? canonical) && canonical == root) continue;
+            stored[kept++] = (root, slot);
+        }
+
+        stored.Truncate(kept);
         return stored;
     }
 
-    private List<(Hash256 Root, ulong Slot)> StoredBlocksFrom(ulong slot)
+    private ArrayPoolList<(Hash256 Root, ulong Slot)> StoredBlocksFrom(ulong slot)
     {
-        List<(Hash256 Root, ulong Slot)> stored = [];
+        ArrayPoolList<(Hash256 Root, ulong Slot)> stored = new(0);
         byte[] lower = BlockSlotKey(slot, Hash256.Zero);
         byte[] upper = [BlockSlotKeyPrefix + 1];
         if (_blockIndex is ISortedKeyValueStore sorted)
@@ -497,7 +502,7 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
         }
 
         ulong slot = SignedBeaconBlockCodec.ReadSlot(ssz);
-        block = new StoredBlock(ssz, slot, spec is not null && SignedBeaconBlockCodec.IsGloasSlot(slot, spec));
+        block = new StoredBlock(ssz, slot, spec.IsGloasSlot(slot));
         return true;
     }
 
@@ -515,14 +520,7 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
             return false;
         }
 
-        if (spec is not null)
-        {
-            block = SignedBeaconBlockCodec.Decode(ssz, spec);
-            return true;
-        }
-
-        SignedBeaconBlock.Decode(ssz, out SignedBeaconBlock fulu);
-        block = new ForkedSignedBeaconBlock.OfFulu(fulu);
+        block = SignedBeaconBlockCodec.Decode(ssz, spec);
         return true;
     }
 
@@ -721,7 +719,7 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
     {
         try
         {
-            return TryReadParentRoot(root.Bytes.ToArray(), out parentRoot);
+            return TryReadParentRoot(root.Bytes, out parentRoot);
         }
         catch (Exception e) when (e is InvalidDataException or InvalidOperationException)
         {
@@ -1095,7 +1093,8 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
     /// <remarks>Only finalized index entries nominate states; a readable state slot must also be finalized before removal (fork-choice.md Store).</remarks>
     private void RemoveStatesThroughSlot(ulong throughSlot, Hash256 keepRoot, IWriteBatch states, IWriteBatch index)
     {
-        foreach (byte[] indexKey in StateSlotIndexKeysThrough(throughSlot))
+        using ArrayPoolList<byte[]> indexKeys = StateSlotIndexKeysThrough(throughSlot);
+        foreach (byte[] indexKey in indexKeys)
         {
             Hash256 root = new(indexKey.AsSpan(sizeof(ulong)));
             if (root == keepRoot)
@@ -1116,13 +1115,13 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
 
     /// <summary>The state slot index keys from slot 0 through <paramref name="throughSlot"/>, ascending.</summary>
     /// <remarks>A sorted store reads no key above the range; one that cannot seek is walked in key order and left at the first key past it.</remarks>
-    private List<byte[]> StateSlotIndexKeysThrough(ulong throughSlot)
+    private ArrayPoolList<byte[]> StateSlotIndexKeysThrough(ulong throughSlot)
     {
         byte[] upper = new byte[StateSlotIndexKeyLength + 1];
         BinaryPrimitives.WriteUInt64BigEndian(upper, throughSlot);
         upper.AsSpan(sizeof(ulong), Hash256.Size).Fill(byte.MaxValue);
 
-        List<byte[]> keys = [];
+        ArrayPoolList<byte[]> keys = new(0);
         if (_stateSlotIndex is ISortedKeyValueStore sorted)
         {
             using ISortedView view = sorted.GetViewBetween(new byte[sizeof(ulong)], upper);
@@ -1290,12 +1289,9 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
     internal void PruneCanonicalBlocks(ulong currentEpoch, ulong replaySlot)
     {
         using Lock.Scope retentionScope = _canonicalRetentionLock.EnterScope();
-        BeaconChainSpec networkSpec = spec ?? throw new InvalidOperationException("Block retention requires a network spec");
-        ulong retention = currentEpoch >= networkSpec.GloasForkEpoch ? MinEpochsForBlockRequests
-            : Presets.MinValidatorWithdrawabilityDelay + Presets.ChurnLimitQuotient / 2;
-        retention = Math.Max(retention, Eip7594DasConstants.MinEpochsForDataColumnSidecarsRequests);
+        ulong retention = Math.Max(spec.GetForkAtEpoch(currentEpoch).MinEpochsForBlockRequests, Eip7594DasConstants.MinEpochsForDataColumnSidecarsRequests);
         ulong epoch = currentEpoch > retention ? currentEpoch - retention : 0;
-        ulong windowStart = epoch > ulong.MaxValue / networkSpec.SlotsPerEpoch ? ulong.MaxValue : epoch * networkSpec.SlotsPerEpoch;
+        ulong windowStart = epoch > ulong.MaxValue / spec.SlotsPerEpoch ? ulong.MaxValue : epoch * spec.SlotsPerEpoch;
         ulong keepFrom = Math.Min(windowStart, replaySlot);
         if (TryGetAnchor(out _, out ulong anchorSlot)) keepFrom = Math.Min(keepFrom, anchorSlot);
         if (!TryGetEarliestBlockSlot(out ulong servedFloor)) return;
@@ -1352,12 +1348,10 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
     /// </remarks>
     /// <param name="currentEpoch">The wall-clock epoch.</param>
     /// <param name="finalizedSlot">The slot of the finalized checkpoint's block, or of an earlier block that replay after a restart starts from.</param>
-    /// <exception cref="InvalidOperationException">This store has no spec, so it knows no epoch length.</exception>
     public void PruneExecutionPayloadEnvelopes(ulong currentEpoch, ulong finalizedSlot)
     {
-        BeaconChainSpec networkSpec = spec ?? throw new InvalidOperationException($"A store without a {nameof(BeaconChainSpec)} knows no epoch length to prune envelopes by");
         ulong windowEpoch = currentEpoch > MinEpochsForBlockRequests ? currentEpoch - MinEpochsForBlockRequests : 0;
-        ulong windowStart = windowEpoch > ulong.MaxValue / networkSpec.SlotsPerEpoch ? ulong.MaxValue : windowEpoch * networkSpec.SlotsPerEpoch;
+        ulong windowStart = windowEpoch > ulong.MaxValue / spec.SlotsPerEpoch ? ulong.MaxValue : windowEpoch * spec.SlotsPerEpoch;
         ulong keepFrom = Math.Min(windowStart, finalizedSlot);
 
         while (PruneExecutionPayloadEnvelopeBatch(keepFrom))
@@ -1709,13 +1703,10 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
     internal ulong? FindIncompleteDataColumnSlot(ulong from, ulong through, ulong? currentEpoch, UInt128? required, out DataColumnShortfall shortfall, CancellationToken cancellationToken = default)
     {
-        if (spec is not null)
+        from = Math.Max(from, spec.FuluForkEpoch > ulong.MaxValue / spec.SlotsPerEpoch ? ulong.MaxValue : spec.FuluForkEpoch * spec.SlotsPerEpoch);
+        if (currentEpoch is { } epoch)
         {
-            from = Math.Max(from, spec.FuluForkEpoch > ulong.MaxValue / spec.SlotsPerEpoch ? ulong.MaxValue : spec.FuluForkEpoch * spec.SlotsPerEpoch);
-            if (currentEpoch is { } epoch)
-            {
-                from = Math.Max(from, DataAvailabilityBoundary.ComputeStartSlot(epoch, spec));
-            }
+            from = Math.Max(from, DataAvailabilityBoundary.ComputeStartSlot(epoch, spec));
         }
 
         shortfall = DataColumnShortfall.None;
@@ -1758,7 +1749,7 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
             }
 
             // gloas/fork-choice.md checks availability when the payload envelope is imported; a builder can withhold it, and then no column was needed.
-            if (spec is not null && SignedBeaconBlockCodec.IsGloasSlot(slot, spec) && !_envelopes.KeyExists(root.Bytes))
+            if (spec.IsGloasSlot(slot) && !_envelopes.KeyExists(root.Bytes))
             {
                 return DataColumnShortfall.None;
             }
@@ -1825,8 +1816,7 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
         }
     }
 
-    internal ulong GetDataColumnRetentionFloor(ulong currentEpoch) => DataAvailabilityBoundary.ComputeStartSlot(currentEpoch,
-        spec ?? throw new InvalidOperationException($"A store without a {nameof(BeaconChainSpec)} knows no retention window to prune data column sidecars by"));
+    internal ulong GetDataColumnRetentionFloor(ulong currentEpoch) => DataAvailabilityBoundary.ComputeStartSlot(currentEpoch, spec);
 
     /// <summary>Deletes every stored data column sidecar below the DataColumnSidecarsByRange/ByRoot retention window as of <paramref name="currentEpoch"/>, then the ones of blocks that are not canonical below <paramref name="finalizedSlot"/>.</summary>
     /// <remarks>
@@ -1838,7 +1828,6 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
     /// </remarks>
     /// <param name="currentEpoch">The wall-clock epoch.</param>
     /// <param name="finalizedSlot">The slot below which the canonical index is final, so a block that differs from it can never become canonical.</param>
-    /// <exception cref="InvalidOperationException">This store has no spec, so it knows no window.</exception>
     public void PruneDataColumnSidecars(ulong currentEpoch, ulong finalizedSlot)
     {
         ulong keepFrom = GetDataColumnRetentionFloor(currentEpoch);
@@ -2094,7 +2083,7 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
 
     /// <returns><c>false</c> when the record is gone.</returns>
     /// <exception cref="InvalidOperationException">The record is too short to be a signed beacon block.</exception>
-    private bool TryReadParentRoot(byte[] blockKey, [NotNullWhen(true)] out Hash256? parentRoot)
+    private bool TryReadParentRoot(ReadOnlySpan<byte> blockKey, [NotNullWhen(true)] out Hash256? parentRoot)
     {
         Span<byte> compressed = _blocks.GetSpan(blockKey);
         try

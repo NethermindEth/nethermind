@@ -11,4 +11,8 @@
     <ProjectReference Include="../DocGen/DocGen.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <PackageReference Include="NJsonSchema" />
+  </ItemGroup>
+
 </Project>

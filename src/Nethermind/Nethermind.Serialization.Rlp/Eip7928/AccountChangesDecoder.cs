@@ -230,6 +230,15 @@ public sealed class AccountChangesDecoder : RlpDecoder<ReadOnlyAccountChanges>
     {
         RlpSequence sequence = writer.StartSequence(lengths.ContentLength);
         writer.Encode(item.Address);
+        // Any item in any of the five lists makes the content longer than that of an account that was only touched.
+        Debug.Assert(item.IsOnlyTouched == (lengths.ContentLength == OnlyTouchedContentLength));
+        if (lengths.ContentLength == OnlyTouchedContentLength)
+        {
+            writer.WriteEncoded(FiveEmptyLists);
+            writer.EndSequence(sequence);
+            return;
+        }
+
         using (ArrayPoolListRef<GeneratedSlotChanges> sortedSlots = item.GetSortedStorageChanges())
         {
             EncodeGeneratedSlotChanges(ref writer, sortedSlots.AsSpan(), lengths.StorageChangesContentLength, rlpBehaviors);
@@ -260,8 +269,16 @@ public sealed class AccountChangesDecoder : RlpDecoder<ReadOnlyAccountChanges>
         return BuildLengths(storageChanges, storageReads, balance, nonce, code);
     }
 
+    /// <summary>The content of an account that was only touched: its address and five empty lists.</summary>
+    private const int OnlyTouchedContentLength = Rlp.LengthOfAddressRlp + 5;
+
+    private static ReadOnlySpan<byte> FiveEmptyLists => [0xc0, 0xc0, 0xc0, 0xc0, 0xc0];
+
     internal static EncodingLengths PrepareEncodingLengths(GeneratedAccountChanges item, RlpBehaviors rlpBehaviors)
     {
+        if (item.IsOnlyTouched)
+            return new EncodingLengths(OnlyTouchedContentLength, 0, 0, 0, 0, 0);
+
         int storageChanges = GeneratedSlotChangesContentLength(item.StorageChanges, rlpBehaviors);
         int storageReads = UInt256ContentLength(item.StorageReads, rlpBehaviors);
         int balance = IndexedContentLength<BalanceChange>(CollectionsMarshal.AsSpan(item.BalanceChanges), BalanceChangeDecoder.Instance, rlpBehaviors);

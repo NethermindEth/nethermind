@@ -25,17 +25,17 @@ namespace Nethermind.Blockchain.Tracing;
 /// over one throws <see cref="StateNotRetainedException"/> instead of reporting the base block's root.
 /// </remarks>
 public class IntermediateRootsBlockTracer(IWorldState worldState, IReleaseSpec spec)
-    : BlockTracerBase<Hash256, IntermediateRootsBlockTracer.IntermediateRootsTxTracer>
+    : BlockTracerBase<Hash256?, IntermediateRootsBlockTracer.IntermediateRootsTxTracer>
 {
     protected override IntermediateRootsTxTracer OnStart(Transaction? tx) =>
         worldState.IsTrieBacked
             ? new(worldState, spec)
             : throw new StateNotRetainedException("Intermediate roots are unavailable: the state at this block is trie-less (historical flat state).");
 
-    protected override Hash256 OnEnd(IntermediateRootsTxTracer txTracer) => txTracer.StateRoot;
+    protected override Hash256? OnEnd(IntermediateRootsTxTracer txTracer) => txTracer.StateRoot;
 
     /// <remarks>A transaction rejected before execution is never marked, so it has no root and adds no entry.</remarks>
-    protected override void AddTrace(Hash256 trace)
+    protected override void AddTrace(Hash256? trace)
     {
         if (trace is not null) base.AddTrace(trace);
     }
@@ -44,7 +44,7 @@ public class IntermediateRootsBlockTracer(IWorldState worldState, IReleaseSpec s
     {
         public override bool IsTracingReceipt => true;
 
-        public Hash256 StateRoot { get; private set; }
+        public Hash256? StateRoot { get; private set; }
 
         public override void MarkAsSuccess(Address recipient, in GasConsumed gasSpent, byte[] output, LogEntry[] logs, Hash256? stateRoot = null) =>
             Capture(stateRoot);

@@ -70,7 +70,7 @@ internal sealed class MinGasPriceFilter(
 
     private AcceptTxResult Reject(Transaction tx, AcceptTxResult result, in UInt256 minimum)
     {
-        Metrics.PendingTransactionsTooLowFee++;
+        Nethermind.TxPool.Metrics.PendingTransactionsTooLowFee++;
         if (_logger.IsTrace) _logger.Trace($"Skipped adding transaction {tx.ToString("  ")}, {result}, minimum is {minimum}.");
         return result;
     }

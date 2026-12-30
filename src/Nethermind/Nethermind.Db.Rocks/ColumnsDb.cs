@@ -127,9 +127,21 @@ public class ColumnsDb<T>(RocksDbInstance instance, IRocksDbConfig tableConfig, 
 
     public IColumnsWriteBatch<T> StartWriteBatch() => new RocksColumnsWriteBatch(this);
 
-    private class RocksColumnsWriteBatch(ColumnsDb<T> columnsDb) : IColumnsWriteBatch<T>
+    /// <inheritdoc/>
+    public IAtomicColumnsWriteBatch<T> StartAtomicWriteBatch() => new AtomicRocksColumnsWriteBatch(this);
+
+    private sealed class AtomicRocksColumnsWriteBatch(ColumnsDb<T> columnsDb)
+        : RocksColumnsWriteBatch(columnsDb, atomic: true), IAtomicColumnsWriteBatch<T>
     {
-        internal readonly DbOnTheRocks.RocksDbWriteBatch WriteBatch = new(columnsDb._anyColumn);
+        public void Commit() =>
+            ((DbOnTheRocks.AtomicRocksDbWriteBatch)WriteBatch).Commit();
+    }
+
+    private class RocksColumnsWriteBatch(ColumnsDb<T> columnsDb, bool atomic = false) : IColumnsWriteBatch<T>
+    {
+        internal readonly DbOnTheRocks.RocksDbWriteBatch WriteBatch = atomic
+                ? (DbOnTheRocks.RocksDbWriteBatch)columnsDb._anyColumn.StartAtomicWriteBatch()
+                : new DbOnTheRocks.RocksDbWriteBatch(columnsDb._anyColumn);
         private readonly ColumnsDb<T> _columnsDb = columnsDb;
 
         public IWriteBatch GetColumnBatch(T key) => new RocksColumnWriteBatch(_columnsDb._columnDbs[key], this);

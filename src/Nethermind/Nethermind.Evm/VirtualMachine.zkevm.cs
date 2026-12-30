@@ -3,6 +3,7 @@
 
 using System;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.GasPolicy;
@@ -70,6 +71,10 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     /// <inheritdoc/>
     /// <remarks>The guest is compiled ahead of time, so a rebuilt table has no promoted code to capture.</remarks>
     private partial bool ShouldRefreshOpcodes() => false;
+
+    /// <inheritdoc/>
+    /// <remarks>The guest compiles no action-tracing dispatch tables.</remarks>
+    private partial bool ShouldRefreshActionOpcodes() => false;
 
     /// <summary>Whether a fresh untraced table for <paramref name="spec"/> runs SLOAD on the guest handler.</summary>
     /// <remarks>Built apart from the shared table, which keeps the handlers of the first fork it prepares.</remarks>
@@ -290,8 +295,11 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     /// <remarks>
     /// A value-less call changes no state but the touch of its target, which matters only to an existing empty account
     /// (EIP-158), and only once the precompile succeeds: a failed call would revert it. The block access list entry
-    /// comes from the code lookup. Swizzled memory, which the precompile input would need converting from, and the
-    /// precompiles <see cref="CanExecutePrecompileCallDirectly"/> excludes take the frame path.
+    /// comes from the code lookup. The EIP-8151 ecrecover takes the frame path.
+    /// <see cref="CanExecutePrecompileCallDirectly"/> also excludes every RIPEMD-160 call, for the touch of an empty
+    /// account at its address, which outlives a failed call (EIP-161) as the frame path replays it; here only a call
+    /// that touches such an account takes the frame path. This method does not call
+    /// <see cref="CanExecutePrecompileCallDirectly"/>, so an override of it does not apply here.
     /// </remarks>
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -307,18 +315,24 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         out bool succeeded)
         where TTargetIsExecuting : struct, IFlag
     {
-        if (EvmPooledMemory.IsSwizzled || IsTracingActions || !CanExecutePrecompileCallDirectly(precompile, target))
+        if (IsTracingActions || IsEip8151EcRecover(precompile, Spec))
+        {
+            succeeded = false;
+            return false;
+        }
+
+        IReleaseSpec spec = Spec;
+        // Read before the precompile runs, as the frame path reads it.
+        bool touches = !spec.IsEip158Enabled || (!TTargetIsExecuting.IsActive && _worldState.AccountExists(target) && _worldState.IsDeadAccount(target));
+        if (touches && target.Equals(VirtualMachineStatics.Ripemd160Address))
         {
             succeeded = false;
             return false;
         }
 
         ref EvmPooledMemory memory = ref VmState.Memory;
-        ReadOnlyMemory<byte> callData = memory.LoadAfterGas(in dataOffset, in dataLength);
+        ReadOnlyMemory<byte> callData = LoadPrecompileInput(ref memory, in dataOffset, in dataLength);
         TGasPolicy childGas = TGasPolicy.CreateChildFrameGas(ref gas, childGasLimit);
-        IReleaseSpec spec = Spec;
-        // Read before the precompile runs, as the frame path reads it.
-        bool touches = !spec.IsEip158Enabled || (!TTargetIsExecuting.IsActive && _worldState.AccountExists(target) && _worldState.IsDeadAccount(target));
         ReadOnlyMemory<byte> outputData;
         if (!TGasPolicy.TryConsumePrecompileGas(ref childGas, precompile, callData, spec))
         {
@@ -327,7 +341,7 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
 
         if (precompile is IdentityPrecompile)
         {
-            outputData = CopyToPrecompileScratch(callData.Span);
+            outputData = EvmPooledMemory.IsSwizzled ? callData : CopyToPrecompileScratch(callData.Span);
         }
         else
         {
@@ -371,8 +385,8 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     /// made only once it succeeds. That is the state the frame path leaves, which makes them first and reverts them all
     /// when the precompile fails. A failed call gives back the new-account state gas the call charged for the target
     /// (EIP-8037). A CALLCODE moves the value from the executing account to itself, which the log leaves out as the
-    /// frame path does. The precompiles <see cref="CanExecutePrecompileCallDirectly"/> excludes, swizzled memory and
-    /// traced runs take the frame path.
+    /// frame path does. The precompiles <see cref="CanExecutePrecompileCallDirectly"/> excludes and traced runs take
+    /// the frame path.
     /// </remarks>
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -393,14 +407,14 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         where TTracingInst : struct, IFlag
     {
         IReleaseSpec spec = Spec;
-        if (TTracingInst.IsActive || EvmPooledMemory.IsSwizzled || IsTracingActions || !CanExecutePrecompileCallDirectly(precompile, target))
+        if (TTracingInst.IsActive || IsTracingActions || !CanExecutePrecompileCallDirectly(precompile, target))
         {
             result = default;
             return false;
         }
 
         ref EvmPooledMemory memory = ref VmState.Memory;
-        ReadOnlyMemory<byte> callData = memory.LoadAfterGas(in dataOffset, in dataLength);
+        ReadOnlyMemory<byte> callData = LoadPrecompileInput(ref memory, in dataOffset, in dataLength);
         TGasPolicy childGas = TGasPolicy.CreateChildFrameGas(ref gas, childGasLimit);
         ReadOnlyMemory<byte> outputData;
         if (!TGasPolicy.TryConsumePrecompileGas(ref childGas, precompile, callData, spec))
@@ -408,7 +422,7 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
 
         if (precompile is IdentityPrecompile)
         {
-            outputData = CopyToPrecompileScratch(callData.Span);
+            outputData = EvmPooledMemory.IsSwizzled ? callData : CopyToPrecompileScratch(callData.Span);
         }
         else
         {
@@ -443,6 +457,18 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         ReturnDataBuffer = default;
         result = stack.PushZero<TTracingInst, OnFlag>();
         return true;
+    }
+
+    /// <summary>Reads call input in the natural byte order that precompiles consume.</summary>
+    /// <remarks>Converting swizzled input into the VM's reusable scratch also gives ID a return buffer independent of EVM memory.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ReadOnlyMemory<byte> LoadPrecompileInput(ref EvmPooledMemory memory, in UInt256 offset, in UInt256 length)
+    {
+        if (!EvmPooledMemory.IsSwizzled) return memory.LoadAfterGas(in offset, in length);
+        Span<byte> source = memory.LoadLaidOutSpanAfterGas(in offset, in length);
+        Memory<byte> input = RentPrecompileScratch(source.Length);
+        SwizzledMemory.Read(ref MemoryMarshal.GetReference(source), input.Span);
+        return input;
     }
 
     /// <summary>The deepest frame <see cref="TryRunStagedFrameNested"/> runs; a deeper one goes through the frame loop.</summary>

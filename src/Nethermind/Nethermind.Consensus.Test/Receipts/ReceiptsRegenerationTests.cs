@@ -21,6 +21,7 @@ using Nethermind.Core.Container;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Eip2930;
 using Nethermind.Core.Specs;
+using Nethermind.Core.Test;
 using Nethermind.Core.Test.Blockchain;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
@@ -81,7 +82,7 @@ public class ReceiptsRegenerationTests
             _chain.Container.Resolve<ILifetimeScope>(),
             [.. _chain.Container.Resolve<IEnumerable<IBlockValidationModule>>()]);
         _envSource = factory.Create(maxConcurrent: 2);
-        _regenerator = new ReceiptsRegenerator(_envSource, _chain.SpecProvider, _chain.EthereumEcdsa, _chain.PoSSwitcher, LimboLogs.Instance);
+        _regenerator = new ReceiptsRegenerator(_envSource, _chain.SpecProvider, ReceiptsRootCalculator.Instance, _chain.EthereumEcdsa, _chain.PoSSwitcher, LimboLogs.Instance);
     }
 
     [OneTimeTearDown]
@@ -104,8 +105,8 @@ public class ReceiptsRegenerationTests
         Assert.That(stored, Is.Not.Empty, "the scenario must produce at least one receipt");
 #pragma warning restore NUnit2045
 
-        Assert.That(_regenerator.TryRegenerate(block, out TxReceipt[] regenerated), Is.True);
-        AssertReceiptsMatch(stored, regenerated, block);
+        Assert.That(_regenerator.TryRegenerate(block, out TxReceipt[]? regenerated), Is.True);
+        AssertReceiptsMatch(stored, regenerated!, block);
     }
 
     // Storage does not persist the post-merge flag, so a queried block re-executes with it cleared; the regenerator
@@ -136,7 +137,7 @@ public class ReceiptsRegenerationTests
     }
 
     private ReceiptsRegenerator Regenerator(IPoSSwitcher poSSwitcher) => new(
-        _envSource, _chain.SpecProvider, _chain.EthereumEcdsa, poSSwitcher, LimboLogs.Instance);
+        _envSource, _chain.SpecProvider, ReceiptsRootCalculator.Instance, _chain.EthereumEcdsa, poSSwitcher, LimboLogs.Instance);
 
     private static PoSSwitcher RealSwitcher(IBlockTree blockTree) => new(
         new MergeConfig(),
@@ -176,15 +177,14 @@ public class ReceiptsRegenerationTests
 
         Block reloaded = new(postMerge.Header.Clone(), postMerge.Body);
         reloaded.Header.IsPostMerge = false;
-        reloaded.Header.TotalDifficulty = null;
 
 #pragma warning disable NUnit2045 // Each state transition must succeed before the following operation or state check.
-        Assert.That(regenerator.TryRegenerate(reloaded, out TxReceipt[] regenerated), Is.True,
+        Assert.That(regenerator.TryRegenerate(reloaded, out TxReceipt[]? regenerated), Is.True,
             "re-execution must read PREVRANDAO from the mix hash, not the zeroed difficulty");
 #pragma warning restore NUnit2045
-        Assert.That(ReceiptsRootCalculator.Instance.GetReceiptsRoot(regenerated, spec, reloaded.Header.ReceiptsRoot),
+        Assert.That(ReceiptsRootCalculator.Instance.GetReceiptsRoot(regenerated!, spec, reloaded.Header.ReceiptsRoot),
             Is.EqualTo(reloaded.Header.ReceiptsRoot));
-        Assert.That(regenerated[0].Logs[0].Data, Is.EqualTo(TestItem.KeccakB.BytesToArray()),
+        Assert.That(regenerated![0].Logs![0].Data, Is.EqualTo(TestItem.KeccakB.BytesToArray()),
             "the logged PREVRANDAO bytes must be the mix hash itself");
     }
 
@@ -197,7 +197,7 @@ public class ReceiptsRegenerationTests
 
         IReceiptFinder inner = Substitute.For<IReceiptFinder>();
         inner.Get(Arg.Any<Block>(), Arg.Any<bool>(), Arg.Any<bool>()).Returns(storedOnDisk ? stored : []);
-        RegeneratingReceiptFinder finder = new(inner, _chain.ReceiptStorage, _chain.BlockFinder, _regenerator);
+        RegeneratingReceiptFinder finder = new(inner, _chain.BlockFinder, _regenerator);
 
         TxReceipt[] served = finder.Get(block);
         if (storedOnDisk)
@@ -213,7 +213,7 @@ public class ReceiptsRegenerationTests
         Hash256 txHash = block.Transactions[0].Hash!;
         IReceiptFinder inner = Substitute.For<IReceiptFinder>();
         inner.FindTransactionIndex(block, txHash).Returns(0);
-        RegeneratingReceiptFinder finder = new(inner, _chain.ReceiptStorage, _chain.BlockFinder, _regenerator);
+        RegeneratingReceiptFinder finder = new(inner, _chain.BlockFinder, _regenerator);
 
         using (Assert.EnterMultipleScope())
         {
@@ -229,9 +229,29 @@ public class ReceiptsRegenerationTests
 
         IReceiptFinder inner = Substitute.For<IReceiptFinder>();
         inner.Get(Arg.Any<Block>(), Arg.Any<bool>(), Arg.Any<bool>()).Returns([]);
-        RegeneratingReceiptFinder finder = new(inner, _chain.ReceiptStorage, _chain.BlockFinder, _regenerator);
+        RegeneratingReceiptFinder finder = new(inner, _chain.BlockFinder, _regenerator);
 
         Assert.That(finder.Get(genesis), Is.Empty);
+    }
+
+    // A chain can commit to receipts in a form the default root rule does not reproduce (XDC's typed sign
+    // transactions), so the regenerated receipts must be checked with the registered calculator.
+    [Test]
+    public async Task TryRegenerate_checks_the_root_with_the_injected_calculator()
+    {
+        Block stored = await AddBlock(BuildTransactions(Scenario.LegacyTransfer));
+        BlockHeader header = stored.Header.Clone();
+        header.ReceiptsRoot = TestItem.KeccakA;
+        Block block = stored.WithReplacedHeader(header);
+        IReceiptsRootCalculator calculator = Substitute.For<IReceiptsRootCalculator>();
+        calculator.GetReceiptsRoot(Arg.Any<TxReceipt[]>(), Arg.Any<IReceiptSpec>(), TestItem.KeccakA).Returns(TestItem.KeccakA);
+        ReceiptsRegenerator regenerator = new(_envSource, _chain.SpecProvider, calculator, _chain.EthereumEcdsa, _chain.PoSSwitcher, LimboLogs.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_regenerator.TryRegenerate(block, out _), Is.False);
+            Assert.That(regenerator.TryRegenerate(block, out _), Is.True);
+        }
     }
 
     [Test]
@@ -242,6 +262,7 @@ public class ReceiptsRegenerationTests
         ReceiptsRegenerator regenerator = new(
             Substitute.For<IShareableOverridableEnvSource<ReceiptsRegenerationEnv>>(),
             new TestSpecProvider(Frontier.Instance),
+            ReceiptsRootCalculator.Instance,
             Substitute.For<IEthereumEcdsa>(),
             NoPoS.Instance,
             LimboLogs.Instance);
@@ -260,14 +281,11 @@ public class ReceiptsRegenerationTests
         ReceiptsRegenerator refusing = new(
             Substitute.For<IShareableOverridableEnvSource<ReceiptsRegenerationEnv>>(),
             new TestSpecProvider(Frontier.Instance),
+            ReceiptsRootCalculator.Instance,
             Substitute.For<IEthereumEcdsa>(),
             NoPoS.Instance,
             LimboLogs.Instance);
-        IReceiptFinder inner = Substitute.For<IReceiptFinder>();
-        inner.Get(Arg.Any<Block>(), Arg.Any<bool>(), Arg.Any<bool>()).Returns([]);
-        IReceiptStorage storage = Substitute.For<IReceiptStorage>();
-        storage.HasBlock(Arg.Any<ulong>(), Arg.Any<Hash256>()).Returns(false);
-        RegeneratingReceiptFinder finder = new(inner, storage, _chain.BlockFinder, refusing);
+        RegeneratingReceiptFinder finder = new(new IteratorReceiptFinder(null), _chain.BlockFinder, refusing);
 
         Assert.Throws<ResourceNotFoundException>(() => finder.Get(block));
         Assert.Throws<ResourceNotFoundException>(() => finder.TryGetReceiptsIterator(block.Number, block.Hash!, out _));
@@ -280,10 +298,11 @@ public class ReceiptsRegenerationTests
         ReceiptsRegenerator regenerator = new(
             Substitute.For<IShareableOverridableEnvSource<ReceiptsRegenerationEnv>>(),
             new TestSpecProvider(Frontier.Instance),
+            ReceiptsRootCalculator.Instance,
             Substitute.For<IEthereumEcdsa>(),
             NoPoS.Instance,
             LimboLogs.Instance);
-        RegeneratingReceiptFinder finder = new(inner, Substitute.For<IReceiptStorage>(), _chain.BlockFinder, regenerator);
+        RegeneratingReceiptFinder finder = new(inner, _chain.BlockFinder, regenerator);
         (ulong Number, ValueHash256 Hash)[] blocks = [(3UL, TestItem.KeccakA.ValueHash256), (5UL, TestItem.KeccakB.ValueHash256)];
 
         if (prefetchBodies is { } flag)
@@ -304,10 +323,10 @@ public class ReceiptsRegenerationTests
 
     private sealed class PrefetchRecordingReceiptFinder : IReceiptFinder
     {
-        public (ulong Number, ValueHash256 Hash)[] LastBlocks { get; private set; }
+        public (ulong Number, ValueHash256 Hash)[] LastBlocks { get; private set; } = null!;
         public bool? LastPrefetchBodies { get; private set; }
 
-        public Hash256 FindBlockHash(Hash256 txHash) => null;
+        public Hash256? FindBlockHash(Hash256 txHash) => null;
         public TxReceipt[] Get(Block block, bool recover = true, bool recoverSender = true) => [];
         public TxReceipt[] Get(Hash256 blockHash, bool recover = true) => [];
         public bool CanGetReceiptsByHash(ulong blockNumber) => true;
@@ -327,6 +346,177 @@ public class ReceiptsRegenerationTests
         {
             LastBlocks = blocks.ToArray();
             LastPrefetchBodies = prefetchBodies;
+        }
+    }
+
+    [Test]
+    public void Iterator_releases_the_stored_value_once_when_the_block_lookup_throws([Values] bool pluginDeclines)
+    {
+        using PinnedTestDb bodies = new();
+        using TestMemColumnsDb<ReceiptsColumns> columns = new();
+        columns.SetColumnDb(ReceiptsColumns.Blocks, bodies);
+        bodies.Set(TestItem.KeccakA.Bytes, [0xc0]);
+        PersistentReceiptStorage inner = new(columns, TestTieredBlockDataStore.DatabaseOnly(bodies), _chain.SpecProvider, _chain.Container.Resolve<IReceiptsRecovery>(),
+            Substitute.For<IBlockTree>(), _chain.Container.Resolve<IBlockStore>(), new ReceiptConfig())
+        { MigratedBlockNumber = 0 };
+        ObjectDisposedException error = new(nameof(bodies));
+        IBlockFinder blockFinder = Substitute.For<IBlockFinder>();
+        blockFinder.FindBlock(TestItem.KeccakA, Arg.Any<BlockTreeLookupOptions>()).Returns(_ => throw error);
+        IReceiptFinder wrapped = pluginDeclines ? new IteratorReceiptFinder(null, inner) : inner;
+        RegeneratingReceiptFinder finder = new(wrapped, blockFinder, _regenerator);
+
+        ObjectDisposedException thrown = Assert.Throws<ObjectDisposedException>(() => finder.TryGetReceiptsIterator(1, TestItem.KeccakA, out _))!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(thrown, Is.SameAs(error));
+            Assert.That(bodies.Released, Is.EqualTo(1));
+            Assert.That(bodies.LiveHandles, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task Iterator_releases_the_stored_empty_value_once_when_regeneration_replaces_it()
+    {
+        Block block = await AddBlock(BuildTransactions(Scenario.ContractCreationWithLog));
+        using PinnedTestDb bodies = new();
+        using TestMemColumnsDb<ReceiptsColumns> columns = new();
+        columns.SetColumnDb(ReceiptsColumns.Blocks, bodies);
+        bodies.Set(block.Hash!.Bytes, [0xc0]);
+        PersistentReceiptStorage inner = new(columns, TestTieredBlockDataStore.DatabaseOnly(bodies), _chain.SpecProvider, _chain.Container.Resolve<IReceiptsRecovery>(),
+            Substitute.For<IBlockTree>(), _chain.Container.Resolve<IBlockStore>(), new ReceiptConfig())
+        { MigratedBlockNumber = 0 };
+        RegeneratingReceiptFinder finder = new(inner, _chain.BlockFinder, _regenerator);
+
+        bool got = finder.TryGetReceiptsIterator(block.Number, block.Hash!, out ReceiptsIterator iterator);
+        int iterated = 0;
+        using (iterator)
+        {
+            while (iterator.TryGetNext(out _)) iterated++;
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(got, Is.True);
+            Assert.That(iterated, Is.EqualTo(block.Transactions.Length));
+            Assert.That(bodies.Released, Is.EqualTo(1));
+            Assert.That(bodies.LiveHandles, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task Iterator_serves_stored_receipts_from_one_read_without_looking_up_the_block()
+    {
+        Block block = await AddBlock(BuildTransactions(Scenario.ContractCreationWithLog));
+        using ProbeCountingDb bodies = new();
+        using TestMemColumnsDb<ReceiptsColumns> columns = new();
+        columns.SetColumnDb(ReceiptsColumns.Blocks, bodies);
+        PersistentReceiptStorage storage = new(columns, TestTieredBlockDataStore.DatabaseOnly(bodies), _chain.SpecProvider, _chain.Container.Resolve<IReceiptsRecovery>(),
+            _chain.BlockTree, _chain.Container.Resolve<IBlockStore>(), new ReceiptConfig { DeferredPersistence = false });
+        storage.Insert(block, _chain.ReceiptStorage.Get(block));
+        storage.ClearCache();
+        long reads = bodies.ReadsCount;
+        int probes = bodies.Probes;
+        IBlockFinder blockFinder = Substitute.For<IBlockFinder>();
+        RegeneratingReceiptFinder finder = new(storage, blockFinder, _regenerator);
+
+        bool got = finder.TryGetReceiptsIterator(block.Number, block.Hash!, out ReceiptsIterator iterator);
+        int iterated = 0;
+        using (iterator)
+        {
+            while (iterator.TryGetNext(out _)) iterated++;
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(got, Is.True);
+            Assert.That(iterated, Is.EqualTo(block.Transactions.Length));
+            Assert.That(bodies.ReadsCount - reads, Is.EqualTo(1));
+            Assert.That(bodies.Probes - probes, Is.Zero);
+            blockFinder.DidNotReceive().FindBlock(Arg.Any<Hash256>(), Arg.Any<BlockTreeLookupOptions>());
+        }
+    }
+
+    private sealed class ProbeCountingDb : TestMemDb, IDb
+    {
+        public int Probes { get; private set; }
+
+        bool IReadOnlyKeyValueStore.KeyExists(ReadOnlySpan<byte> key)
+        {
+            Probes++;
+            return KeyExists(key);
+        }
+    }
+
+    // A plugin can report missing receipts either way.
+    [Test]
+    public async Task Iterator_regenerates_when_the_inner_finder_has_no_receipt([Values] bool innerAnswers)
+    {
+        Block block = await AddBlock(BuildTransactions(Scenario.ContractCreationWithLog));
+        IteratorReceiptFinder inner = new(innerAnswers ? Array.Empty<TxReceipt>() : null);
+        RegeneratingReceiptFinder finder = new(inner, _chain.BlockFinder, _regenerator);
+
+        bool got = finder.TryGetReceiptsIterator(block.Number, block.Hash!, out ReceiptsIterator iterator);
+        int iterated = 0;
+        using (iterator)
+        {
+            while (iterator.TryGetNext(out _)) iterated++;
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(got, Is.True);
+            Assert.That(iterated, Is.EqualTo(block.Transactions.Length));
+            Assert.That(inner.Reads, Is.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public void Iterator_keeps_the_inner_answer_for_a_transactionless_block([Values] bool innerAnswers)
+    {
+        Block genesis = _chain.BlockTree.FindBlock(0, BlockTreeLookupOptions.None)!;
+        IteratorReceiptFinder inner = new(innerAnswers ? Array.Empty<TxReceipt>() : null);
+        RegeneratingReceiptFinder finder = new(inner, _chain.BlockFinder, _regenerator);
+
+        bool got = finder.TryGetReceiptsIterator(genesis.Number, genesis.Hash!, out ReceiptsIterator iterator);
+        using (iterator)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(got, Is.EqualTo(innerAnswers));
+                Assert.That(iterator.TryGetNext(out _), Is.False);
+                Assert.That(inner.Reads, Is.EqualTo(1));
+            }
+        }
+    }
+
+    private sealed class IteratorReceiptFinder(TxReceipt[]? receipts, IReceiptFinder? declinedSource = null) : IReceiptFinder
+    {
+        public int Reads { get; private set; }
+
+        public Hash256? FindBlockHash(Hash256 txHash) => null;
+        public TxReceipt[] Get(Block block, bool recover = true, bool recoverSender = true) => [];
+        public TxReceipt[] Get(Hash256 blockHash, bool recover = true) => [];
+        public bool CanGetReceiptsByHash(ulong blockNumber) => true;
+        public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator)
+        {
+            Reads++;
+            if (declinedSource is not null)
+            {
+                // A plugin that declines the request keeps ownership of the value it inspected.
+                if (declinedSource.TryGetReceiptsIterator(blockNumber, blockHash, out iterator)) iterator.Dispose();
+                return false;
+            }
+
+            if (receipts is null)
+            {
+                iterator = default;
+                return false;
+            }
+
+#pragma warning disable 618
+            iterator = new ReceiptsIterator(receipts);
+#pragma warning restore 618
+            return true;
         }
     }
 
@@ -410,14 +600,14 @@ public class ReceiptsRegenerationTests
         // memory and would pass even with regeneration bypassed - which is exactly the bug this pins.
         ((PersistentReceiptStorage)chain.Container.Resolve<IReceiptStorage>()).ClearCache();
 
-        using ResultWrapper<IEnumerable<ReceiptForRpc>> receipts = chain.Container.Resolve<EthModuleFactory>().Create()
+        using ResultWrapper<IEnumerable<ReceiptForRpc>?> receipts = chain.Container.Resolve<EthModuleFactory>().Create()
             .eth_getBlockReceipts(new BlockParameter(block.Number));
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(receipts.Result.ResultType, Is.EqualTo(ResultType.Success));
             Assert.That(receipts.Data, Has.Exactly(1).Items, "eth_getBlockReceipts must not report a derived block as receipt-less");
-            Assert.That(receipts.Data.First().TransactionHash, Is.EqualTo(transfer.Hash));
+            Assert.That(receipts.Data!.First().TransactionHash, Is.EqualTo(transfer.Hash));
         }
     }
 
@@ -426,6 +616,7 @@ public class ReceiptsRegenerationTests
         IReceiptsRecovery recovery = chain.Container.Resolve<IReceiptsRecovery>();
         PersistentReceiptStorage storage = new(
             chain.Container.Resolve<IColumnsDb<ReceiptsColumns>>(),
+            TestTieredBlockDataStore.DatabaseOnly(chain.Container.Resolve<IColumnsDb<ReceiptsColumns>>().GetColumnDb(ReceiptsColumns.Blocks)),
             chain.SpecProvider,
             recovery,
             chain.BlockTree,
@@ -434,7 +625,6 @@ public class ReceiptsRegenerationTests
 
         return new RegeneratingReceiptFinder(
             new FullInfoReceiptFinder(storage, recovery, chain.BlockFinder),
-            storage,
             chain.BlockFinder,
             chain.Container.Resolve<ReceiptsRegenerator>());
     }
@@ -505,7 +695,7 @@ public class ReceiptsRegenerationTests
 
     private sealed class RecoverReceiptsBlockchain : BasicTestBlockchain
     {
-        public static new async Task<RecoverReceiptsBlockchain> Create(Action<ContainerBuilder> configure = null)
+        public static new async Task<RecoverReceiptsBlockchain> Create(Action<ContainerBuilder>? configure = null)
         {
             RecoverReceiptsBlockchain chain = new();
             await chain.Build(builder =>

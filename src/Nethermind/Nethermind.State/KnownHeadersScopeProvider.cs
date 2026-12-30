@@ -81,5 +81,7 @@ public sealed class KnownHeadersScopeProvider : IWorldStateScopeProvider
         public ulong FinalizedBlockNumber => stateHeaderProvider.FinalizedBlockNumber;
 
         public BlockHeader? GetFinalizedHeader(ulong blockNumber) => stateHeaderProvider.GetFinalizedHeader(blockNumber);
+
+        public BlockHeader? ForkchoiceHead => stateHeaderProvider.ForkchoiceHead;
     }
 }

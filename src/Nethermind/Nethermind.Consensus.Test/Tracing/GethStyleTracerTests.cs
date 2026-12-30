@@ -9,8 +9,10 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
+using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Tracing;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
@@ -21,6 +23,9 @@ using Nethermind.Evm.Tracing;
 using Nethermind.Evm;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Logging;
+using Nethermind.Specs;
+using Nethermind.Specs.Forks;
+using Nethermind.State;
 using Nethermind.State.OverridableEnv;
 using NSubstitute;
 using NUnit.Framework;
@@ -141,7 +146,7 @@ public class GethStyleTracerTests
         DeadlineClock clock = new();
         using CancellationTokenSource external = new();
         Transaction selected = Build.A.Transaction.WithHash(TestItem.KeccakA).TestObject;
-        Transaction following = next == "null" ? null : Build.A.Transaction.WithHash(TestItem.KeccakB).TestObject;
+        Transaction? following = next == "null" ? null : Build.A.Transaction.WithHash(TestItem.KeccakB).TestObject;
         DisposalCountingTracer firstInner = new();
         DisposalCountingTracer secondInner = new();
         IBlockTracer<GethLikeTxTrace> inner = Substitute.For<IBlockTracer<GethLikeTxTrace>>();
@@ -198,7 +203,7 @@ public class GethStyleTracerTests
         DeadlineClock clock = new();
         using CancellationTokenSource external = new();
         Transaction selected = Build.A.Transaction.WithHash(TestItem.KeccakA).TestObject;
-        Transaction following = next == "null" ? null : Build.A.Transaction
+        Transaction? following = next == "null" ? null : Build.A.Transaction
             .WithHash(next == "selected" ? TestItem.KeccakA : TestItem.KeccakB).TestObject;
         IBlockTracer<GethLikeTxTrace> inner = Substitute.For<IBlockTracer<GethLikeTxTrace>>();
         inner.StartNewTxTrace(Arg.Any<Transaction>()).Returns(_ => new DisposalCountingTracer());
@@ -326,7 +331,7 @@ public class GethStyleTracerTests
             if (failure == "success") ProcessTransaction();
             else
             {
-                Exception exception = Assert.Catch(ProcessTransaction);
+                Exception exception = Assert.Catch(ProcessTransaction)!;
                 Assert.That(exception, failure == "start" ? Is.TypeOf<GethTraceDeadlineException>() : Is.TypeOf<InvalidOperationException>());
                 tracer.HandleFailure(exception!);
             }
@@ -390,7 +395,7 @@ public class GethStyleTracerTests
                 tracer.HandleFailure(exception);
                 throw;
             }
-        });
+        })!;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(failure, expire && !cancelExternal ? Is.TypeOf<GethTraceDeadlineException>() : Is.SameAs(original));
@@ -415,6 +420,16 @@ public class GethStyleTracerTests
         clock.Advance(TimeSpan.FromDays(50));
         Assert.That(deadline.Expired, Is.False);
         clock.Advance(TimeSpan.FromDays(50));
+        Assert.That(deadline.Expired, Is.True);
+    }
+
+    [Test]
+    public void Buffered_deadline_expires_for_the_minimum_duration()
+    {
+        DeadlineClock clock = new();
+        using GethTraceDeadline deadline = new(clock: clock);
+        deadline.Start(TimeSpan.MinValue);
+        Assert.That(() => clock.Advance(TimeSpan.FromTicks(1)), Throws.Nothing);
         Assert.That(deadline.Expired, Is.True);
     }
 
@@ -454,14 +469,140 @@ public class GethStyleTracerTests
     }
 
     [Test]
-    public void Buffered_deadline_queued_watcher_cannot_cancel_after_disposal([Values(0, -1, 1)] int seconds)
+    public void Execution_deadline_excludes_paused_time_without_resetting_remaining_budget([Values(1, 2)] int pauses)
+    {
+        DeadlineClock clock = new();
+        using GethTraceDeadline deadline = new(clock: clock);
+        deadline.Start(TimeSpan.FromSeconds(1));
+        for (int i = 0; i < pauses; i++)
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(200));
+            Assert.That(deadline.Expired, Is.False);
+            deadline.Pause();
+            clock.Advance(TimeSpan.FromSeconds(10));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(deadline.Expired, Is.False);
+                Assert.That(clock.Timers[0].Due, Is.EqualTo(Timeout.InfiniteTimeSpan));
+            }
+            deadline.Resume();
+        }
+        clock.Advance(TimeSpan.FromMilliseconds(1_000 - 200 * pauses - 1));
+        Assert.That(deadline.Expired, Is.False);
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        Assert.That(deadline.Expired, Is.True);
+        deadline.Dispose();
+        Assert.That(clock.Timers[0].DisposeCount, Is.EqualTo(1));
+    }
+
+    [Test]
+    public void Paused_deadline_keeps_external_cancellation_provenance()
+    {
+        DeadlineClock clock = new();
+        using CancellationTokenSource external = new();
+        using GethTraceDeadline deadline = new(external.Token, clock);
+        deadline.Start(TimeSpan.FromSeconds(1));
+        deadline.Pause();
+        external.Cancel();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(deadline.Token.IsCancellationRequested, Is.True);
+            Assert.That(deadline.Expired, Is.False);
+            Assert.That(clock.Timers[0].Due, Is.EqualTo(Timeout.InfiniteTimeSpan));
+        }
+        deadline.Resume();
+        Assert.That(deadline.Token.IsCancellationRequested, Is.True);
+    }
+
+    [Test]
+    public void Execution_deadline_excludes_paused_time(
+        [Values(1, 8_640_000)] int seconds, [Values(1, 2)] int repetitions)
+    {
+        DeadlineClock clock = new();
+        using GethTraceDeadline deadline = new(clock: clock);
+        TimeSpan duration = TimeSpan.FromSeconds(seconds);
+        deadline.Start(duration);
+        clock.Advance(TimeSpan.FromMilliseconds(400));
+        for (int i = 0; i < repetitions; i++) deadline.Pause();
+        Assert.That(clock.Timers, Has.Count.EqualTo(1));
+        Assert.That(clock.Timers[0].Due, Is.EqualTo(Timeout.InfiniteTimeSpan));
+        clock.Advance(TimeSpan.FromDays(100));
+        Assert.That(deadline.Expired, Is.False);
+        for (int i = 0; i < repetitions; i++) deadline.Resume();
+        TimeSpan remaining = duration - TimeSpan.FromMilliseconds(400);
+        Assert.That(clock.Timers[0].Due, Is.EqualTo(remaining > TimeSpan.FromMilliseconds(uint.MaxValue - 1)
+            ? TimeSpan.FromMilliseconds(uint.MaxValue - 1) : remaining));
+        clock.Advance(duration - TimeSpan.FromMilliseconds(600));
+        Assert.That(deadline.Expired, Is.False, "the transport interval must not consume execution time");
+        clock.Advance(TimeSpan.FromMilliseconds(200));
+        Assert.That(deadline.Expired, Is.True, "resuming must not reset the execution budget");
+    }
+
+    [Test]
+    public void Execution_deadline_external_cancellation_while_paused_never_rearms([Values] bool disposeWhilePaused)
+    {
+        DeadlineClock clock = new();
+        using CancellationTokenSource external = new();
+        using GethTraceDeadline deadline = new(external.Token, clock);
+        deadline.Start(TimeSpan.FromSeconds(1));
+        CancellationToken token = deadline.Token;
+        deadline.Pause();
+        int changes = clock.Timers[0].ChangeCount;
+        clock.Advance(TimeSpan.FromDays(100));
+        external.Cancel();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(token.IsCancellationRequested, Is.True);
+            Assert.That(deadline.Expired, Is.False);
+        }
+        if (disposeWhilePaused) deadline.Dispose();
+        deadline.Resume();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(clock.Timers[0].ChangeCount, Is.EqualTo(changes));
+            Assert.That(clock.Timers[0].Due, Is.EqualTo(Timeout.InfiniteTimeSpan));
+            Assert.That(clock.Timers[0].DisposeCount, Is.EqualTo(disposeWhilePaused ? 1 : 0));
+        }
+    }
+
+    [Test]
+    public void Execution_deadline_pause_does_not_hide_due_expiry([Values(0, 1)] int ticks, [Values] bool deliver)
+    {
+        DeadlineClock clock = new();
+        using GethTraceDeadline deadline = new(clock: clock);
+        TimeSpan duration = TimeSpan.FromTicks(ticks);
+        deadline.Start(duration);
+        if (deliver) clock.Advance(duration);
+        else clock.Elapse(duration);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(deadline.Expired, Is.EqualTo(deliver));
+            Assert.Throws<GethTraceDeadlineException>(deadline.Pause);
+        }
+        deadline.Resume();
+        clock.Advance(TimeSpan.Zero);
+        Assert.That(deadline.Expired, Is.True);
+    }
+
+    [Test]
+    public void Buffered_deadline_queued_watcher_cannot_cancel_after_disposal(
+        [Values(0, -1, 1)] int seconds, [Values] bool paused)
     {
         DeadlineClock clock = new();
         GethTraceDeadline deadline = new(clock: clock);
         deadline.Start(TimeSpan.FromSeconds(seconds));
         CancellationToken token = deadline.Token;
+        if (paused)
+        {
+            if (seconds > 0) deadline.Pause();
+            else Assert.Throws<GethTraceDeadlineException>(deadline.Pause);
+        }
         deadline.Dispose();
         deadline.Dispose();
+        int changes = clock.Timers[0].ChangeCount;
+        deadline.Resume();
+        Assert.That(clock.Timers[0].ChangeCount, Is.EqualTo(changes));
         Assert.That(clock.Timers[0].FireQueued, Throws.Nothing);
         using (Assert.EnterMultipleScope())
         {
@@ -470,40 +611,85 @@ public class GethStyleTracerTests
         }
     }
 
+    [Test]
+    public void Streaming_deadline_completion_observes_cancellation_while_releasing_owner(
+        [Values] bool beforeEmission, [Values] bool cancelDuringRelease)
+    {
+        using CancellationTokenSource external = new();
+        DeadlineClock clock = new() { OnTimerDispose = cancelDuringRelease ? external.Cancel : null };
+        IBlockTracer<GethLikeTxTrace> inner = Substitute.For<IBlockTracer<GethLikeTxTrace>>();
+        inner.StartNewTxTrace(Arg.Any<Transaction>()).Returns(Substitute.For<ITxTracer>());
+        inner.BuildResult().Returns(Array.Empty<GethLikeTxTrace>());
+        GethTraceDeadlineScope? scope = null;
+        GethTraceOptions options = new() { EnforceExecutionDeadline = true, Timeout = TimeSpan.FromSeconds(1), DeadlineClock = clock };
+        OperationCanceledException failure;
+        using (GethLikeBlockDeadlineTracer tracer = (GethLikeBlockDeadlineTracer)GethLikeBlockDeadlineTracer.Wrap(effective =>
+        {
+            scope = effective.DeadlineScope;
+            return inner;
+        }, options, external.Token, enforceNativeExecutionDeadline: true, completeBeforeEmission: beforeEmission))
+        {
+            using ITxTracer transaction = tracer.StartNewTxTrace(Build.A.Transaction.TestObject);
+            Assert.That(scope, Is.Not.Null);
+            Assert.That(scope!.BeforeEmission is not null, Is.EqualTo(beforeEmission));
+            if (!cancelDuringRelease) external.Cancel();
+            failure = Assert.Throws<OperationCanceledException>(() =>
+            {
+                if (beforeEmission) scope!.BeforeEmission!();
+                else tracer.EndTxTrace();
+            })!;
+        }
+        Assert.That(clock.Timers, Has.Count.EqualTo(1));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(failure.CancellationToken, Is.EqualTo(external.Token));
+            Assert.That(clock.Timers[0].DisposeCount, Is.EqualTo(1));
+        }
+    }
+
     private sealed class DeadlineClock : TimeProvider
     {
         private long _timestamp;
         internal bool DeliverWhenArmed { get; init; }
+        internal Action? OnTimerDispose { get; init; }
         internal List<DeadlineTimer> Timers { get; } = [];
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
         public override long GetTimestamp() => _timestamp;
-        public override ITimer CreateTimer(TimerCallback callback, object state, TimeSpan dueTime, TimeSpan period)
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
-            DeadlineTimer timer = new(callback, state, DeliverWhenArmed) { Due = dueTime };
+            DeadlineTimer timer = new(callback, state!, DeliverWhenArmed, OnTimerDispose) { Due = dueTime };
             Timers.Add(timer);
             return timer;
         }
+        internal void Elapse(TimeSpan elapsed) => _timestamp += elapsed.Ticks;
+
         internal void Advance(TimeSpan elapsed)
         {
-            _timestamp += elapsed.Ticks;
+            Elapse(elapsed);
             foreach (DeadlineTimer timer in Timers) timer.Fire();
         }
     }
 
-    private sealed class DeadlineTimer(TimerCallback callback, object state, bool deliverWhenArmed) : ITimer
+    private sealed class DeadlineTimer(TimerCallback callback, object state, bool deliverWhenArmed, Action? onDispose) : ITimer
     {
         internal TimeSpan Due { get; set; }
         internal int DisposeCount { get; private set; }
         internal bool Disposed => DisposeCount != 0;
+        internal int ChangeCount { get; private set; }
         public bool Change(TimeSpan dueTime, TimeSpan period)
         {
+            ChangeCount++;
             Due = dueTime;
             if (deliverWhenArmed && dueTime == TimeSpan.Zero) Fire();
             return !Disposed;
         }
         internal void Fire() { if (!Disposed) callback(state); }
         internal void FireQueued() => callback(state);
-        public void Dispose() => DisposeCount++;
+        public void Dispose()
+        {
+            DisposeCount++;
+            onDispose?.Invoke();
+        }
         public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
     }
 
@@ -518,33 +704,104 @@ public class GethStyleTracerTests
         Block block = Build.A.Block.WithTransactions(Build.A.Transaction.TestObject).TestObject;
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         blockTree.FindBlock(block.Number, BlockTreeLookupOptions.RequireCanonical).Returns(block);
-
-        GethStyleTracer tracer = new(
-            Substitute.For<IReceiptStorage>(),
-            blockTree,
-            Substitute.For<IBadBlockStore>(),
-            Substitute.For<ISpecProvider>(),
-            new ChangeableTransactionProcessorAdapter(Substitute.For<ITransactionProcessor>()),
-            Substitute.For<IFileSystem>(),
-            Substitute.For<IOverridableEnv<GethStyleTracer.BlockProcessingComponents>>(),
-            NullPrefixStateSeedSource.Instance,
-            Substitute.For<IOverridableCodeInfoRepository>(),
-            LimboLogs.Instance,
-            NoPoS.Instance);
+        GethStyleTracer tracer = CreateTracer(blockTree, new ChangeableTransactionProcessorAdapter(Substitute.For<ITransactionProcessor>()),
+            NullCallTransactionProcessorDecorator.Instance);
 
 #pragma warning disable CS0618
         InvalidOperationException exception = Assert.Throws<InvalidOperationException>(() =>
-            tracer.Trace(block.Number, -1, GethTraceOptions.Default, CancellationToken.None));
+            tracer.Trace(block.Number, -1, GethTraceOptions.Default, CancellationToken.None))!;
 #pragma warning restore CS0618
 
         Assert.That(exception.Message, Does.Contain("the requested tx index was -1"));
     }
 
+    [Test]
+    public void Trace_call_keeps_the_adapter_factory_when_the_call_decorator_throws()
+    {
+        IBlockTree blockTree = Substitute.For<IBlockTree>();
+        blockTree.FindHeader(Arg.Any<BlockParameter>(), Arg.Any<bool>()).Returns(Build.A.BlockHeader.TestObject);
+        ICallTransactionProcessorDecorator callDecorator = Substitute.For<ICallTransactionProcessorDecorator>();
+        callDecorator.AppliesTo.Returns(_ => throw new InvalidOperationException("plugin failure"));
+        ChangeableTransactionProcessorAdapter adapter = new(Substitute.For<ITransactionProcessor>());
+        TransactionProcessorAdapterFactory factory = adapter.CurrentAdapterFactory;
+        GethStyleTracer tracer = CreateTracer(blockTree, adapter, callDecorator);
+
+        InvalidOperationException exception = Assert.Throws<InvalidOperationException>(() =>
+            tracer.Trace(BlockParameter.Latest, Build.A.Transaction.TestObject, GethTraceOptions.Default, CancellationToken.None))!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(exception.Message, Is.EqualTo("plugin failure"));
+            Assert.That(adapter.CurrentAdapterFactory, Is.SameAs(factory), "later traces would run with the call's adapter");
+        }
+    }
+
+    [Test]
+    public void Receipt_replay_uses_parent_state_even_when_call_tracing_uses_block_state()
+    {
+        IBlockProcessor processor = Substitute.For<IBlockProcessor>();
+        BlockchainProcessorFacade facade = new(processor, new TestSingleReleaseSpecProvider(Osaka.Instance), []);
+        Tracer tracer = new(Substitute.For<IStateReader>(), facade, facade,
+            traceOptions: TraceProcessingOptions.ReadOnlyReplay | ProcessingOptions.UseBlockAsBase);
+        Block block = Build.A.Block.TestObject;
+
+        tracer.TraceReceipts(block);
+
+        processor.Received(1).ProcessOne(Arg.Any<Block>(),
+            TraceProcessingOptions.ReadOnlyReplay | ProcessingOptions.ForceSequentialBlockAccessList,
+            Arg.Any<IBlockTracer>(), Arg.Any<IReleaseSpec>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public void Synthetic_call_uses_the_selected_blocks_post_state([Values] bool useNumber)
+    {
+        const ulong height = 13;
+        IBlockTree tree = Build.A.BlockTree().OfChainLength(14).TestObject;
+        IBlockProcessor processor = Substitute.For<IBlockProcessor>();
+        ISpecProvider specs = new TestSingleReleaseSpecProvider(Osaka.Instance);
+        BlockchainProcessorFacade facade = new(processor, specs, []);
+        GethStyleTracer.BlockProcessingComponents components = new(Substitute.For<IWorldState>(), facade, Substitute.For<IStateReader>());
+        IOverridableEnv<GethStyleTracer.BlockProcessingComponents> env = Substitute.For<IOverridableEnv<GethStyleTracer.BlockProcessingComponents>>();
+        env.TryBuildAndOverride(Arg.Is<BlockHeader>(h => h.Number == height), null, null, null, out Arg.Any<Scope<GethStyleTracer.BlockProcessingComponents>?>())
+            .Returns(call =>
+            {
+                call[4] = new Scope<GethStyleTracer.BlockProcessingComponents>(components, Substitute.For<IDisposable>());
+                return true;
+            });
+        GethStyleTracer tracer = CreateTracer(tree, new ChangeableTransactionProcessorAdapter(Substitute.For<ITransactionProcessor>()),
+            Substitute.For<ICallTransactionProcessorDecorator>(), env, specs);
+        Transaction tx = Build.A.Transaction.SignedAndResolved().TestObject;
+
+        using GethLikeTxTrace result = (useNumber
+            ? tracer.Trace(height, tx, GethTraceOptions.Default, CancellationToken.None)
+            : tracer.Trace(new BlockParameter(height), tx, GethTraceOptions.Default, CancellationToken.None))!;
+
+        processor.Received(1).ProcessOne(Arg.Is<Block>(b => b.Number == height),
+            Arg.Is<ProcessingOptions>(o => o.ContainsFlag(ProcessingOptions.UseBlockAsBase)),
+            Arg.Any<IBlockTracer>(), Arg.Any<IReleaseSpec>(), Arg.Any<CancellationToken>());
+    }
+
+    private static GethStyleTracer CreateTracer(IBlockTree blockTree, ChangeableTransactionProcessorAdapter adapter,
+        ICallTransactionProcessorDecorator callDecorator,
+        IOverridableEnv<GethStyleTracer.BlockProcessingComponents>? env = null, ISpecProvider? specs = null) => new(
+        Substitute.For<IReceiptStorage>(),
+        blockTree,
+        Substitute.For<IBadBlockStore>(),
+        specs ?? Substitute.For<ISpecProvider>(),
+        adapter,
+        Substitute.For<IFileSystem>(),
+        env ?? Substitute.For<IOverridableEnv<GethStyleTracer.BlockProcessingComponents>>(),
+        NullPrefixStateSeedSource.Instance,
+        Substitute.For<IOverridableCodeInfoRepository>(),
+        LimboLogs.Instance,
+        NoPoS.Instance,
+        callDecorator);
+
     /// <remarks>
     /// Selectors outside native registrations and shipped JavaScript tracers are compiled as JavaScript
     /// expressions. Evaluation and callback validation are deferred until a transaction is traced.
     /// </remarks>
-    [TestCase("flatCallTracer", true)]
+    [TestCase("unregisteredTracerForDeferredEvaluation", true)]
     [TestCase("_bigInteger", true)]
     public async Task Create_options_tracer_defers_valid_javascript_expression_evaluation(string tracer, bool javascript)
     {

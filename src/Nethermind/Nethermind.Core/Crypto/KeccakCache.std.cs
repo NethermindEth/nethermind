@@ -13,10 +13,13 @@ using Nethermind.Core.Extensions;
 
 namespace Nethermind.Core.Crypto;
 
-// The native cache holds 512k entries by default or 32k in compact hosts. Everything is aligned both to
-// cache lines and to its own boundaries, so there are no misaligned or torn reads. Reads are
-// lock-free through a seqlock — read the sequence, speculatively read the entry, then verify the
-// sequence has not moved — and a write takes a single CAS to lock plus a Volatile.Write to unlock.
+// The native cache holds 512k entries (64 MiB) by default, 32k (4 MiB) in compact hosts,
+// or 64k to 64M when configured (8 MiB to 8 GiB). Every bucket is 128 bytes, so sizing the cache
+// also reserves and eagerly clears that native memory at startup.
+// Everything is aligned both to cache lines and to its own boundaries, so there are no misaligned
+// or torn reads. Reads are lock-free through a seqlock: read the sequence, speculatively read the
+// entry, then verify the sequence has not moved. A write takes a single CAS to lock plus a
+// Volatile.Write to unlock.
 // A failed CAS just moves on rather than waiting: a skipped cache write costs one keccak, nothing
 // more. Everything sizing or indexing this cache lives here rather than in the shared partial,
 // which compiles into the zkEVM guest image too.
@@ -28,14 +31,42 @@ public static unsafe partial class KeccakCache
     internal static nuint Count => BucketMask + 1;
 
     internal const string CompactCacheSwitch = "Nethermind.Core.KeccakCache.Compact";
-    private const uint DefaultBucketMask = (1u << 19) - 1;
-    private const uint CompactBucketMask = (1u << 15) - 1;
-    // The hash tag must stay outside the length and sequence fields at either capacity.
+
+    /// <summary>Provides the one-time host cache sizing handoff.</summary>
+    public static class Configuration
+    {
+        /// <summary>The minimum supported bucket index width.</summary>
+        public const int MinBucketBits = 16;
+
+        /// <summary>The maximum supported bucket index width.</summary>
+        public const int MaxBucketBits = 26;
+
+        private static int _bucketBits;
+
+        /// <summary>Attempts to set the bucket index width before the cache is initialized.</summary>
+        /// <returns><see langword="true"/> when the setting was accepted; otherwise, the cache was already initialized or configured.</returns>
+        /// <param name="bits">The bucket index width, from <see cref="MinBucketBits"/> to <see cref="MaxBucketBits"/>.</param>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="bits"/> is outside the supported range.</exception>
+        public static bool TrySetBucketBits(int bits)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(bits, MinBucketBits);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(bits, MaxBucketBits);
+            return Interlocked.CompareExchange(ref _bucketBits, bits, 0) == 0;
+        }
+
+        internal static int ConsumeBucketBits() => Interlocked.Exchange(ref _bucketBits, -1);
+    }
+
+    private const int DefaultBucketBits = 19;
+    private const int CompactBucketBits = 15;
+    private const uint DefaultBucketMask = (1u << DefaultBucketBits) - 1;
+    // The hash tag is taken from bits outside the default bucket index and shifted above the version field.
     private const uint HashMask = ~DefaultBucketMask;
-    private const uint LockMarker = 0x0000_8000;
-    private const uint VersionMask = 0x0000_7F80;       // Bits 7-14: 8-bit version counter (0-255)
-    private const uint VersionIncrement = 0x0000_0080;  // Bit 7: increment step for version
-    private const uint HashLengthMask = HashMask | 0x7F;  // Hash (bits 19-31) + Length (bits 0-6)
+    private const int HashShift = 32;                              // Moves hash bits 19-31 to bits 51-63
+    private const ulong LockMarker = 0x0000_0000_0000_0080;        // Bit 7
+    private const ulong VersionMask = 0x0007_FFFF_FFFF_FF00;       // Bits 8-50: 43-bit version counter
+    private const ulong VersionIncrement = 0x0000_0000_0000_0100;  // Bit 8: increment step for version
+    private const ulong HashLengthMask = ((ulong)HashMask << HashShift) | 0x7F;  // Hash (bits 51-63) + Length (bits 0-6)
 
     private const int InputLengthOfKeccak = ValueHash256.MemorySize;
     private const int InputLengthOfAddress = Address.Size;
@@ -46,15 +77,40 @@ public static unsafe partial class KeccakCache
 
     static KeccakCache()
     {
-        BucketMask = AppContext.TryGetSwitch(CompactCacheSwitch, out bool compact) && compact
-            ? CompactBucketMask
-            : DefaultBucketMask;
+        int configuredBits = Configuration.ConsumeBucketBits();
+        bool hasConfiguredBits = configuredBits is >= Configuration.MinBucketBits and <= Configuration.MaxBucketBits;
+        bool compact = AppContext.TryGetSwitch(CompactCacheSwitch, out bool compactValue) && compactValue;
+        int selectedBits = compact
+            ? CompactBucketBits
+            : hasConfiguredBits ? configuredBits : DefaultBucketBits;
+        BucketMask = (1u << selectedBits) - 1;
         nuint size = Count * Entry.Size;
+
+        if (hasConfiguredBits)
+            WriteConfigurationDiagnostic(compact, selectedBits, size);
 
         // Aligned, so that no torn reads if fields of Entry are properly aligned.
         Memory = (Entry*)NativeMemory.AlignedAlloc(size, BitOperations.RoundUpToPowerOf2(Entry.Size));
         NativeMemory.Clear(Memory, size);
         GC.AddMemoryPressure((long)size);
+    }
+
+    private static void WriteConfigurationDiagnostic(bool compact, int selectedBits, nuint size)
+    {
+        ulong sizeMiB = (ulong)size / (1024UL * 1024UL);
+        string diagnostic = compact
+            ? $"Keccak cache: compact mode takes precedence; using {selectedBits}-bit ({sizeMiB} MiB) native cache."
+            : $"Keccak cache: using {selectedBits}-bit ({sizeMiB} MiB) native cache.";
+
+        try
+        {
+            Console.Error.WriteLine(diagnostic);
+        }
+        catch (Exception exception)
+        {
+            // A diagnostic stream can be unavailable in an embedded host; cache initialization must still succeed.
+            Debug.WriteLine(exception);
+        }
     }
 
     [SkipLocalsInit]
@@ -66,7 +122,7 @@ public static unsafe partial class KeccakCache
             goto Uncommon;
         }
 
-        ref Entry e = ref GetEntry(input, out uint combined);
+        ref Entry e = ref GetEntry(input, out ulong combined);
         if (TryRead(input, ref e, combined, out keccak256)) return;
         // Cached before the output is written, which may alias the input.
         ValueHash256 digest = ValueKeccak.Compute(input);
@@ -87,7 +143,7 @@ public static unsafe partial class KeccakCache
             Unsafe.SkipInit(out keccak256);
             return false;
         }
-        ref Entry e = ref GetEntry(input, out uint combined);
+        ref Entry e = ref GetEntry(input, out ulong combined);
         return TryRead(input, ref e, combined, out keccak256);
     }
 
@@ -95,12 +151,12 @@ public static unsafe partial class KeccakCache
     internal static void Store(ReadOnlySpan<byte> input, in ValueHash256 keccak256)
     {
         if (input.Length is 0 or > Entry.MaxPayloadLength) return;
-        ref Entry e = ref GetEntry(input, out uint combined);
+        ref Entry e = ref GetEntry(input, out ulong combined);
         Write(input, ref e, combined, in keccak256);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ref Entry GetEntry(ReadOnlySpan<byte> input, out uint combined)
+    private static ref Entry GetEntry(ReadOnlySpan<byte> input, out ulong combined)
     {
         int hashCode = input.FastHash();
         uint index = (uint)hashCode & BucketMask;
@@ -116,23 +172,23 @@ public static unsafe partial class KeccakCache
         }
 
         // The bucket index and tag reject most misses before comparing the complete input.
-        combined = (HashMask & (uint)hashCode) | (uint)input.Length;
+        combined = ((ulong)(HashMask & (uint)hashCode) << HashShift) | (uint)input.Length;
 
         return ref e;
     }
 
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool TryRead(ReadOnlySpan<byte> input, ref Entry e, uint combined, out ValueHash256 keccak256)
+    private static bool TryRead(ReadOnlySpan<byte> input, ref Entry e, ulong combined, out ValueHash256 keccak256)
     {
         // Seqlock pattern: read sequence, speculatively read data, verify sequence unchanged.
         // This is lock-free for reads - no CAS required unless we need to write.
-        uint seq1 = Volatile.Read(ref e.Combined);
+        ulong seq1 = Volatile.Read(ref e.Combined);
 
         // Early exit: lock held or hash/length mismatch (ignoring version bit).
         if ((seq1 & LockMarker) == 0 && (seq1 & HashLengthMask) == combined)
         {
-            // Fast path for 32-byte input - only copy the 32 bytes we need, not full 92-byte Payload
+            // Fast path for 32-byte input - only copy the 32 bytes we need, not full 88-byte Payload
             if (input.Length == InputLengthOfKeccak)
             {
                 // Speculative reads - copy only Vector256 at Aligned32 and the keccak result
@@ -218,14 +274,15 @@ public static unsafe partial class KeccakCache
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void Write(ReadOnlySpan<byte> input, ref Entry e, uint combined, in ValueHash256 keccak256)
+    private static void Write(ReadOnlySpan<byte> input, ref Entry e, ulong combined, in ValueHash256 keccak256)
     {
-        uint existing = Volatile.Read(ref e.Combined);
+        ulong existing = Volatile.Read(ref e.Combined);
 
-        // Increment 8-bit version counter (wraps after 256) to detect ABA in seqlock readers.
-        // 256 writes needed to wrap = ~8-13μs, far exceeding ~50ns read window.
-        uint newVersion = ((existing & VersionMask) + VersionIncrement) & VersionMask;
-        uint toStore = combined | newVersion;
+        // A reader can be descheduled between its speculative reads for any time, and the inputs written
+        // meanwhile can share its hash tag and length, so the version must not wrap within any stall:
+        // 2^43 writes to one entry take days, while an 8-bit version wraps in microseconds.
+        ulong newVersion = ((existing & VersionMask) + VersionIncrement) & VersionMask;
+        ulong toStore = combined | newVersion;
 
         // Try to set to the combined locked state, if not already locked.
         if ((existing & LockMarker) == 0 && Interlocked.CompareExchange(ref e.Combined, toStore | LockMarker, existing) == existing)
@@ -265,24 +322,29 @@ public static unsafe partial class KeccakCache
     public static uint GetBucket(ReadOnlySpan<byte> input) => (uint)input.FastHash() & BucketMask;
 
     /// <summary>
+    /// Gets the sequence word of the input's entry for tests.
+    /// </summary>
+    internal static ulong GetSequence(ReadOnlySpan<byte> input) => Volatile.Read(ref GetEntry(input, out _).Combined);
+
+    /// <summary>
     /// An entry to cache keccak
     /// </summary>
     [StructLayout(LayoutKind.Explicit, Size = Size)]
     private struct Entry
     {
         /// <summary>
-        /// The size will make it 2 CPU cache entries.
+        /// The size of one cache bucket in bytes. Every bucket is eagerly cleared and counted as native memory pressure.
         /// </summary>
         public const int Size = 128;
 
-        private const int PayloadStart = sizeof(uint);
+        private const int PayloadStart = sizeof(ulong);
         private const int ValueStart = Size - ValueHash256.MemorySize;
         public const int MaxPayloadLength = ValueStart - PayloadStart;
 
         /// <summary>
-        /// Represents a combined value for: hash, length and a potential <see cref="KeccakCache.LockMarker"/>.
+        /// Represents a combined value for: hash, version, length and a potential <see cref="KeccakCache.LockMarker"/>.
         /// </summary>
-        [FieldOffset(0)] public uint Combined;
+        [FieldOffset(0)] public ulong Combined;
 
         /// <summary>
         /// The actual value

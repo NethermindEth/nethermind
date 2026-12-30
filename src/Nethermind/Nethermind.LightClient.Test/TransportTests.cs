@@ -579,11 +579,15 @@ public class TransportTests
     {
         await using ExecutionPeers peers = new(1);
         peers.Ordered[0].InvalidData = wrongHash;
-        if (!wrongHash) peers.Ordered[0].BeforeResponse = static (_, _) => Task.FromException(new IOException("Unavailable header."));
+        peers.Ordered[0].BeforeResponse = (_, _) =>
+        {
+            // Expire the deadline before the retry delay is scheduled: a retry loop woken mid-advance
+            // would otherwise see the 15 s cooldown elapsed before the 30 s deadline cancels it.
+            peers.Clock.BeforeNextTimer = () => peers.Clock.Advance(TimeSpan.FromSeconds(30));
+            return wrongHash ? Task.CompletedTask : Task.FromException(new IOException("Unavailable header."));
+        };
         Hash256 hash = new(peers.Header.Hash!.ValueHash256);
         Task<BlockHeader> failed = peers.Transport.GetHeaderByHashAsync(hash, token);
-        await peers.Started.Reader.ReadAsync(token);
-        peers.Clock.Advance(TimeSpan.FromSeconds(30));
         Assert.That(async () => await failed, Throws.TypeOf<RpcException>());
         peers.Ordered[0].InvalidData = false;
         peers.Ordered[0].BeforeResponse = null;
@@ -780,7 +784,6 @@ public class TransportTests
             original.Hash = original.CalculateHash();
         }
         original.Author = new Address("0x1234567890123456789012345678901234567890");
-        original.TotalDifficulty = 42;
         original.IsPostMerge = true;
         original.GasUsedPerDimension = (1, 2);
         Hash256 hash = new(original.Hash!.ValueHash256);
@@ -800,7 +803,6 @@ public class TransportTests
             Assert.That(repeated.BaseFeePerGas, Is.EqualTo(original.BaseFeePerGas));
             Assert.That(repeated.WithdrawalsRoot, Is.EqualTo(original.WithdrawalsRoot));
             Assert.That(repeated.Author, Is.EqualTo(original.Author));
-            Assert.That(repeated.TotalDifficulty, Is.EqualTo(original.TotalDifficulty));
             Assert.That(repeated.IsPostMerge, Is.True);
             Assert.That(repeated.GasUsedPerDimension, Is.EqualTo(original.GasUsedPerDimension));
             Assert.That(repeated.ExtraData, Is.EqualTo(original.ExtraData));
@@ -2067,14 +2069,9 @@ public class TransportTests
         };
         using (SlotsAndProofs incomplete = Response(false))
         {
-            HostedStorageDownload.Page page = HostedStorageDownload.VerifyPage(
+            Assert.That(() => HostedStorageDownload.VerifyPage(
                 new(ValueKeccak.Compute(ExecutionPeers.SnapAddress.Bytes), peers.SnapAccount.ToStruct()), ValueKeccak.Zero,
-                incomplete, Nethermind.Logging.NullLogManager.Instance);
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(page.Slots, Is.Empty);
-                Assert.That(page.More, Is.False);
-            }
+                incomplete, Nethermind.Logging.NullLogManager.Instance), Throws.InstanceOf<InvalidDataException>());
         }
         for (int i = 0; i < peers.Ordered.Length; i++)
         {
@@ -2397,9 +2394,9 @@ public class TransportTests
         yield return new TestCaseData(Frontier.Instance, 42_000UL, 4);
         yield return new TestCaseData(London.Instance, 42_000UL, 2);
         yield return new TestCaseData(Amsterdam.Instance, 48_000UL, 4);
-        yield return new TestCaseData(Eip8141Prototype.Instance, 48_000UL, 4);
+        yield return new TestCaseData(Eip8141Prototype.Instance, 48_000UL, 5);
         yield return new TestCaseData(new ReleaseSpec { IsEip2780Enabled = true, IsEip3529Enabled = true }, 48_000UL, 5);
-        yield return new TestCaseData(new ReleaseSpec { IsEip8141Enabled = true, IsEip3529Enabled = true }, 48_000UL, 5);
+        yield return new TestCaseData(new ReleaseSpec { IsEip8141Enabled = true, IsEip3529Enabled = true }, 48_000UL, 6);
         yield return new TestCaseData(new ReleaseSpec { IsEip3298Enabled = true }, 42_000UL, null);
         yield return new TestCaseData(new ReleaseSpec { IsEip3298Enabled = true, IsEip7778Enabled = true }, 42_000UL, 2);
         yield return new TestCaseData(Frontier.Instance, 10_499UL, 0);
@@ -2870,7 +2867,7 @@ public class TransportTests
         for (int i = 0; i < peers.Ordered.Length; i++)
         {
             bool supported = i < snapPeers;
-            peers.Ordered[i].SyncPeer.TryGetSatelliteProtocol<ISnapSyncPeer>(Protocol.Snap, out Arg.Any<ISnapSyncPeer>()).Returns(call =>
+            peers.Ordered[i].SyncPeer.TryGetSatelliteProtocol<ISnapSyncPeer>(Protocol.Snap, out Arg.Any<ISnapSyncPeer?>()).Returns(call =>
             {
                 call[1] = supported ? snap : null;
                 if (Volatile.Read(ref observing)) entered.TrySetResult();
@@ -3095,7 +3092,7 @@ public class TransportTests
         await using ExecutionPeers peers = new(sibling ? 2 : 1, chainLength: 10);
         ExecutionPeer supplier = peers.Ordered[^1];
         if (sibling) peers.Ordered[0].DivergentAncestors = true;
-        using RpcBackend rpc = new(peers.Transport, () => peers.Head, 11155111, specProvider: peers.Transport.SpecProvider);
+        using RpcBackend rpc = new(peers.Transport, () => peers.Head, 11155111, specProvider: peers.Transport.SpecProvider, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
 
         JsonElement result = await rpc.GetFeeHistoryAsync(10, JsonSerializer.SerializeToElement("finalized"), [], token);
         JsonElement overlapping = await rpc.GetFeeHistoryAsync(5, JsonSerializer.SerializeToElement("0x8"), [], token);
@@ -3569,7 +3566,7 @@ public class TransportTests
         Assert.That(async () => await peers.Transport.GetCodeAsync(peers.SnapAccount, token), Throws.TypeOf<ExecutionDataUnavailableException>());
         Assert.That(HistoryCooldowns(peers).Count, Is.Zero);
         peers.Ordered[0].SyncPeer.DidNotReceive().Disconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
-        snap.Configure().GetByteCodes(Arg.Any<IReadOnlyList<ValueHash256>>(), Arg.Any<CancellationToken>())
+        snap!.Configure().GetByteCodes(Arg.Any<IReadOnlyList<ValueHash256>>(), Arg.Any<CancellationToken>())
             .Returns(_ => Task.FromResult<IByteArrayList>(new ByteArrayListAdapter(new ArrayPoolList<byte[]>([peers.SnapCode]))));
         Assert.That(await peers.Transport.GetCodeAsync(peers.SnapAccount, token), Is.EqualTo(peers.SnapCode));
     }
@@ -3660,6 +3657,79 @@ public class TransportTests
             release.TrySetResult();
             await request.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
+    }
+
+    [Test]
+    [CancelAfter(5000)]
+    public async Task Missing_block_payload_refreshes_supplier_selection_once(
+        [Values(AllocationContexts.Bodies, AllocationContexts.Receipts)] AllocationContexts context,
+        [Values] bool becomesAvailable, CancellationToken token)
+    {
+        await using ExecutionPeers peers = new(1);
+        int attempts = 0;
+        peers.Ordered[0].BeforeResponse = (_, _) =>
+            Interlocked.Increment(ref attempts) == 1 || !becomesAvailable
+                ? Task.FromException(new ExecutionDataUnavailableException("The block payload is unavailable."))
+                : Task.CompletedTask;
+
+        Task request = peers.Request(context, token);
+        peers.Clock.Advance(TimeSpan.FromMilliseconds(999));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(request.IsCompleted, Is.False);
+            Assert.That(peers.Counts(context), Is.EqualTo(new[] { 1 }));
+        }
+
+        peers.Clock.Advance(TimeSpan.FromMilliseconds(1));
+        if (becomesAvailable)
+            await request.WaitAsync(token);
+        else
+            Assert.That(async () => await request.WaitAsync(token), Throws.TypeOf<ExecutionDataUnavailableException>());
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(peers.Counts(context), Is.EqualTo(new[] { 2 }));
+            Assert.That(peers.Clock.ActiveTimerCount, Is.Zero);
+            Assert.That(HistoryCooldowns(peers).Count, Is.Zero);
+        }
+    }
+
+    [Test]
+    [CancelAfter(5000)]
+    public async Task Missing_block_payload_remains_unavailable_when_retry_deadline_expires(
+        [Values(AllocationContexts.Bodies, AllocationContexts.Receipts)] AllocationContexts context,
+        [Values] bool retryStarts, CancellationToken token)
+    {
+        await using ExecutionPeers peers = new(1);
+        ExecutionPeer peer = peers.Ordered[0];
+        ExecutionDataUnavailableException missing = new("The block payload is unavailable.");
+        TaskCompletionSource retryScheduled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int attempts = 0;
+        peer.BeforeResponse = (_, stopping) =>
+        {
+            if (Interlocked.Increment(ref attempts) != 1) return Task.Delay(Timeout.InfiniteTimeSpan, stopping);
+            peers.Clock.AfterNextTimer = retryScheduled.SetResult;
+            return Task.FromException(missing);
+        };
+        peers.Pool.RemovePeer(peer.SyncPeer);
+
+        Task request = peers.Request(context, token);
+        peers.Clock.Advance(TimeSpan.FromSeconds(retryStarts ? 27 : 28));
+        peers.Pool.AddPeer(peer.SyncPeer);
+        peers.Clock.Advance(TimeSpan.FromSeconds(1));
+        await peers.Started.Reader.ReadAsync(token);
+        await retryScheduled.Task.WaitAsync(token);
+
+        peers.Clock.Advance(TimeSpan.FromSeconds(1));
+        if (retryStarts)
+        {
+            await peers.Started.Reader.ReadAsync(token);
+            peers.Clock.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        Assert.That(async () => await request.WaitAsync(token),
+            Throws.TypeOf<ExecutionDataUnavailableException>().With.Message.EqualTo(missing.Message));
+        Assert.That(attempts, Is.EqualTo(retryStarts ? 2 : 1));
     }
 
     [Test]
@@ -4849,7 +4919,7 @@ public class TransportTests
             BlockHeader initial = EmptyHeader();
             initial.Bloom = Bloom.Empty;
             initial.Hash = initial.CalculateHash();
-            services.Resolve<IBlockTree>().Insert(initial, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+            services.Resolve<IBlockTree>().Insert(initial, null, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
             Sessions = [new(this, services, initial, 1001, version), new(this, services, initial, 1002, version)];
             foreach (ReceiptPeer peer in Sessions) Pool.AddPeer(peer.SyncPeer);
             Primary = Sessions.Single(peer => ReferenceEquals(peer.SyncPeer, Pool.InitializedPeers.First().SyncPeer));
@@ -4935,7 +5005,7 @@ public class TransportTests
     {
         private readonly ISession _session = Substitute.For<ISession>();
         private readonly IMessageSerializationService _serializer;
-        private readonly IZeroProtocolHandler _handler;
+        private readonly IProtocolHandler _handler;
         private readonly ConcurrentDictionary<long, ReceiptRequest> _pending = new();
         private int _bodyRequests;
         private int _leases;
@@ -4988,7 +5058,7 @@ public class TransportTests
                         break;
                 }
             });
-            _handler.Init();
+            _handler.Init(Substitute.For<IProtocolRegistrar>());
             if (version >= 69)
             {
                 using StatusMessage69 status = new()
@@ -5035,7 +5105,7 @@ public class TransportTests
 
         private void SendReply(ReceiptRequest request, TxReceipt[][] receipts, bool partial)
         {
-            ArrayPoolList<TxReceipt[]> blocks = new(receipts.Length);
+            ArrayPoolList<TxReceipt[]?> blocks = new(receipts.Length);
             blocks.AddRange(receipts);
             if (_version >= 70)
             {
@@ -5081,7 +5151,7 @@ public class TransportTests
         /// <summary>A received packet that counts the content leases its handler has not released yet.</summary>
         private sealed class LeaseCountingPacket(ReceiptPeer peer, byte[] content) : ZeroPacket
         {
-            public override Memory<byte> Content => content;
+            public override ReadOnlySpan<byte> Content => content;
 
             public override IMemoryOwner<byte> LeaseContent()
             {
@@ -5109,20 +5179,22 @@ public class TransportTests
         return encoded.AsReadOnlyMemory().ToArray();
     }
 
-    private static IZeroProtocolHandler CreateProtocolHandler(IContainer services, ISession session, string protocol, int version)
+    private static IProtocolHandler CreateProtocolHandler(IContainer services, ISession session, string protocol, int version)
     {
+        // A substitute does not run the interface's default member, and the tracker's constructor is not visible here.
+        session.InboundReceipts.Returns((PacketReceiptTracker)Activator.CreateInstance(typeof(PacketReceiptTracker), nonPublic: true)!);
         IProtocolHandler? created = null;
         foreach (IProtocolHandlerFactory factory in services.Resolve<IProtocolHandlerFactory[]>())
             if (factory.ProtocolCode == protocol && factory.TryCreate(session, version, out created)) break;
-        Assert.That(created, Is.AssignableTo<IZeroProtocolHandler>());
-        return (IZeroProtocolHandler)created!;
+        Assert.That(created, Is.AssignableTo<IProtocolHandler>());
+        return (IProtocolHandler)created!;
     }
 
     private sealed class SnapSession : IDisposable
     {
         private readonly ISession _session = Substitute.For<ISession>();
         private readonly IMessageSerializationService _serializer;
-        private readonly IZeroProtocolHandler _handler;
+        private readonly IProtocolHandler _handler;
         private readonly TaskCompletionSource<(int Type, byte[] Rlp)> _response = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         internal SnapSession(IContainer services, int version)
@@ -5460,6 +5532,32 @@ public class TransportTests
 
     [Test]
     [CancelAfter(30_000)]
+    public async Task Rebroadcast_of_a_shared_hash_announces_the_retained_variant(CancellationToken token)
+    {
+        await using ExecutionPeers peers = new(1);
+        BoundedTransactionRelay relay = (BoundedTransactionRelay)Services(peers.Transport).Resolve<ITxPool>();
+        Transaction first = EvmExecutorTests.CreateProvedFrameSubmission(1);
+        Transaction second = EvmExecutorTests.CreateProvedFrameSubmission(2);
+
+        await peers.Transport.BroadcastTransactionAsync(new MempoolTransaction(first, null) { PayerAddress = EvmExecutorTests.Contract }, token);
+        await peers.Transport.BroadcastTransactionAsync(new MempoolTransaction(second, null) { PayerAddress = EvmExecutorTests.Contract }, token);
+        Transaction[] announced = peers.Ordered[0].SyncPeer.ReceivedCalls()
+            .Where(call => call.GetMethodInfo().Name == nameof(ISyncPeer.SendNewTransaction))
+            .Select(call => (Transaction)call.GetArguments()[0]!)
+            .ToArray();
+        Hash256 announcedFullHash = FrameTxHash.ComputeFullHash(announced[1]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(second.Hash, Is.EqualTo(first.Hash));
+            Assert.That(announced, Has.Length.EqualTo(2));
+            Assert.That(announcedFullHash, Is.EqualTo(FrameTxHash.ComputeFullHash(first)));
+            Assert.That(relay.TryGetPendingTransactionByFullHash(announcedFullHash.ValueHash256, out _), Is.True);
+        }
+    }
+
+    [Test]
+    [CancelAfter(30_000)]
     public async Task A_full_relay_returns_the_rpc_limit_error(CancellationToken token)
     {
         await using ExecutionPeerTransport transport = new("sepolia", Nethermind.Logging.LimboLogs.Instance,
@@ -5586,7 +5684,7 @@ public class TransportTests
             Assert.That(genesis!.Header.Hash, Is.EqualTo(expected));
             Assert.That(genesis.Header.CalculateHash(), Is.EqualTo(expected));
             Assert.That(genesis.Header.StateRoot, Is.EqualTo(server.Genesis.StateRoot));
-            Assert.That(server.Head.TotalDifficulty, Is.EqualTo(server.Genesis.Difficulty));
+            Assert.That(server.GetTotalDifficulty(server.Head), Is.EqualTo(server.Genesis.Difficulty));
             Assert.That(server.Head.Timestamp, Is.EqualTo(server.Genesis.Timestamp));
             Assert.That(server.Head.StateRoot, Is.EqualTo(server.Genesis.StateRoot));
             Assert.That(Capacity(caches.StateCache), Is.EqualTo(4));
@@ -6656,7 +6754,7 @@ public class TransportTests
             initial.Bloom = Bloom.Empty;
             initial.Hash = initial.CalculateHash();
             // Admission must not queue a refresh that can overwrite scripted initialization.
-            Services(owner.Transport).Resolve<IBlockTree>().Insert(initial, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+            Services(owner.Transport).Resolve<IBlockTree>().Insert(initial, null, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
             SyncPeer.HeadHash = initial.Hash;
             SyncPeer.GetHeadBlockHeader(Arg.Any<Hash256?>(), Arg.Any<CancellationToken>()).Returns(async call =>
             {
@@ -6716,7 +6814,7 @@ public class TransportTests
             {
                 ISnapSyncPeer snap = Substitute.For<ISnapSyncPeer>();
                 snap.SnapProtocolVersion.Returns(snap2 ? (byte)2 : (byte)1);
-                SyncPeer.TryGetSatelliteProtocol<ISnapSyncPeer>(Protocol.Snap, out Arg.Any<ISnapSyncPeer>()).Returns(call =>
+                SyncPeer.TryGetSatelliteProtocol<ISnapSyncPeer>(Protocol.Snap, out Arg.Any<ISnapSyncPeer?>()).Returns(call =>
                 {
                     call[1] = snap;
                     return true;
@@ -6800,6 +6898,7 @@ public class TransportTests
         private readonly List<ClockTimer> _timers = [];
         private long _ticks;
         internal Action? BeforeNextTimer;
+        internal Action? AfterNextTimer;
         internal int ActiveTimerCount { get { lock (_lock) return _timers.Count; } }
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
         public override long GetTimestamp() { lock (_lock) return _ticks; }
@@ -6812,6 +6911,7 @@ public class TransportTests
                 _timers.Add(timer);
                 timer.Change(dueTime, period);
             }
+            Interlocked.Exchange(ref AfterNextTimer, null)?.Invoke();
             return timer;
         }
 

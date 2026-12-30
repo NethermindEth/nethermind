@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 # SPDX-License-Identifier: LGPL-3.0-only
 
-FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:11.0.100-resolute@sha256:2794448a07118a6eaf00f29ab5d2bf44928517ce5ff86505a63a69230374f599 AS build
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:11.0.101-resolute@sha256:d50f6bd1a60bcc7a16eb0ea542e5663a7ddba5308a35f106c53e5c4465873831 AS build
 
 ARG BUILD_CONFIG=release
 ARG CI=true
@@ -26,7 +26,7 @@ RUN arch=$([ "$TARGETARCH" = "amd64" ] && echo "x64" || echo "$TARGETARCH") && \
 # A temporary symlink to support the old executable name
 RUN ln -sr /publish/nethermind /publish/Nethermind.Runner
 
-FROM mcr.microsoft.com/dotnet/aspnet:11.0.0-resolute@sha256:ca396ece3f2a2e62c7a03f1d7d710b8bc7e8c9dea5597d091178d9f5bfca13f0
+FROM mcr.microsoft.com/dotnet/aspnet:11.0.1-resolute@sha256:7307feb1b08419ff3d001b9f0280fbc090f5ec31f8de3caddac5b460e9e284a9
 
 ARG COMMIT_HASH=unknown
 ARG VERSION=unknown
@@ -48,6 +48,9 @@ LABEL org.opencontainers.image.title="Nethermind" \
 
 WORKDIR /nethermind
 
+# Makes /nethermind, with the volumes below, the per-user data directory, so --data-dir and Init.DataDir still take precedence
+ENV XDG_DATA_HOME=/
+
 VOLUME /nethermind/keystore
 VOLUME /nethermind/logs
 VOLUME /nethermind/nethermind_db
@@ -55,6 +58,6 @@ VOLUME /nethermind/nethermind_db
 EXPOSE 8545 8551 30303 30303/udp
 
 COPY --from=build /publish .
-COPY scripts/entrypoint.sh .
+COPY --chmod=0755 scripts/entrypoint.sh .
 
 ENTRYPOINT ["./entrypoint.sh"]

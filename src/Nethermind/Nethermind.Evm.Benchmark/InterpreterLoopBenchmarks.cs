@@ -16,7 +16,6 @@ using Nethermind.Evm.Tracing;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Specs;
-using Nethermind.Specs.Forks;
 
 namespace Nethermind.Evm.Benchmark
 {
@@ -126,6 +125,7 @@ namespace Nethermind.Evm.Benchmark
                 new StackAccessTracker(),
                 _stateProvider.TakeSnapshot()))
             {
+                vmState.MarkTopLevelStackEphemeral(_virtualMachine);
                 _virtualMachine.ExecuteTransaction<OffFlag>(vmState, _stateProvider, _tracer);
             }
 

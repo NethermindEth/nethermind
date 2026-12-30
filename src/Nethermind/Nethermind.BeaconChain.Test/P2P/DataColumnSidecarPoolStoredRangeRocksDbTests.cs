@@ -133,7 +133,7 @@ public class DataColumnSidecarPoolStoredRangeRocksDbTests
             byte[] state = new byte[StateLength];
             using (ColumnsDb<BeaconChainDbColumns> db = Open(path, cache))
             {
-                BeaconChainStore store = new(db);
+                BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(db);
                 for (ulong slot = 1; slot <= StateCount; slot++)
                 {
                     BinaryPrimitives.WriteUInt64LittleEndian(state.AsSpan(40), slot);
@@ -144,7 +144,7 @@ public class DataColumnSidecarPoolStoredRangeRocksDbTests
             }
 
             using ColumnsDb<BeaconChainDbColumns> reopened = Open(path, cache);
-            BeaconChainStore reopenedStore = new(reopened);
+            BeaconChainStore reopenedStore = BeaconTestServices.CreateBeaconChainStore(reopened);
             Stopwatch prune = Stopwatch.StartNew();
             reopenedStore.SetAnchor(RootAt(32), 32);
             prune.Stop();

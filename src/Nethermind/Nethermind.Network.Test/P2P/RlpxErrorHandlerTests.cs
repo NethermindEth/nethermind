@@ -33,10 +33,12 @@ public class RlpxErrorHandlerTests
             IsTrusted = privilege == PeerPrivilege.Trusted,
         });
         bool disconnect = expectedReason is not null && privilege == PeerPrivilege.None;
+        int privilegedRlpViolations = 0;
 
-        bool handled = RlpxErrorHandler.TryHandle(session, exception, LimboLogs.Instance.GetClassLogger<RlpxErrorHandlerTests>());
+        bool handled = RlpxErrorHandler.TryHandle(session, exception, LimboLogs.Instance.GetClassLogger<RlpxErrorHandlerTests>(), ref privilegedRlpViolations);
 
-        Assert.That(handled, Is.EqualTo(expectedReason is null || privilege == PeerPrivilege.None), "a privileged peer's error is passed on");
+        Assert.That(handled, Is.EqualTo(expectedReason is null || privilege == PeerPrivilege.None || exception is RlpReaderException),
+            "a privileged peer's error is passed on, except its first malformed message, which is tolerated");
         if (disconnect)
         {
             session.Received(1).InitiateDisconnect(expectedReason!.Value, Arg.Any<string>());
@@ -53,6 +55,7 @@ public class RlpxErrorHandlerTests
         [
             ("Generic_exception_uses_generic_reason", new Exception(), DisconnectReason.Exception),
             ("Corrupted_frame_uses_generic_reason", new InvalidFrameException("malformed frame"), DisconnectReason.Exception),
+            ("Malformed_RLP_is_a_protocol_breach", new RlpReaderException("malformed message"), DisconnectReason.BreachOfProtocol),
             ("RLP_limit_uses_message_limits_reason", new RlpLimitException("message exceeds decode limits"), DisconnectReason.MessageLimitsBreached),
             ("Connection_reset_uses_connection_reset_reason", new SocketException((int)SocketError.ConnectionReset), DisconnectReason.ConnectionReset),
             ("Internal_exception_does_not_disconnect", new TestInternalNethermindException(), null),
@@ -73,7 +76,8 @@ public class RlpxErrorHandlerTests
     {
         TestLogger logger = new() { IsDebug = false, IsInfo = false, IsWarn = false, IsError = false };
 
-        RlpxErrorHandler.TryHandle(Substitute.For<ISession>(), exception, new ILogger(logger));
+        int privilegedRlpViolations = 0;
+        RlpxErrorHandler.TryHandle(Substitute.For<ISession>(), exception, new ILogger(logger), ref privilegedRlpViolations);
 
         Assert.That(logger.LogList, Has.Some.Contains(exception.GetType().Name));
     }

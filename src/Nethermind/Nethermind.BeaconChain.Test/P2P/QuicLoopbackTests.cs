@@ -101,7 +101,7 @@ public class QuicLoopbackTests
         {
             Addresses = [unavailableQuic, tcp],
         };
-        PeerManager manager = client.CreatePeerManager();
+        BeaconPeerManager manager = client.CreatePeerManager();
         await manager.DialDiscoveredPeersAsync(Single(candidate), token);
 
         Assert.That(manager.PeerCount, Is.EqualTo(1));

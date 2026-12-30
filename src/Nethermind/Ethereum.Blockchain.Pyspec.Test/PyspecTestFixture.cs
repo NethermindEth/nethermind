@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Frozen;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
@@ -137,13 +138,16 @@ public abstract class PyspecBogotaEngineBlockchainTestFixture() : PyspecLinuxX64
     public async Task Test(PyspecTestRef testRef) => Assert.That((await RunTest(PyspecLoader.LoadTest<BlockchainTest>(testRef))).Pass, Is.True);
 
     public static IEnumerable<TestCaseData> LoadTests() =>
-        PyspecLoader.LoadCases<BlockchainTest>(
+        LoadFocilTests();
+
+    private static IEnumerable<TestCaseData> LoadFocilTests() => PyspecLoader.LoadCases<BlockchainTest>(
             new LoadPyspecTestsStrategy
             {
                 ArchiveVersion = Constants.FOCIL_ARCHIVE_VERSION,
                 ArchiveName = Constants.FOCIL_ARCHIVE_NAME,
             },
-            "fixtures/blockchain_tests_engine/for_bogota");
+            "fixtures/blockchain_tests_engine/for_bogota",
+            new Dictionary<string, string> { ["Bogota"] = "Eip7805Prototype" }.ToFrozenDictionary());
 }
 
 // Loads only `for_amsterdam` because parallel-BAL execution is gated on EIP-7928.
@@ -204,7 +208,8 @@ public abstract class PyspecTransactionTestFixture<TSelf> : TransactionTestBase
 /// on demand inside the test body via <see cref="PyspecLoader.LoadTest{T}"/>, so discovery
 /// only retains these small handles instead of every parsed fixture for the whole run.
 /// </summary>
-public sealed record PyspecTestRef(string File, long Offset, int Length, int Index, TestType TestType);
+#nullable enable
+public sealed record PyspecTestRef(string File, long Offset, int Length, int Index, TestType TestType, FrozenDictionary<string, string>? ForkAliases = null);
 
 /// <summary>
 /// NUnit-retained handle to a single zkEVM stateless case (one block of one fixture).
@@ -213,7 +218,7 @@ public sealed record PyspecStatelessRef(string File, long Offset, int Length, in
 
 internal static class PyspecLoader
 {
-    private static readonly ConcurrentDictionary<string, Lazy<IReadOnlyList<RefEntry>>> s_refsCache = new();
+    private static readonly ConcurrentDictionary<DiscoveryKey, Lazy<IReadOnlyList<RefEntry>>> s_refsCache = new();
     private static readonly ConcurrentDictionary<string, Lazy<IReadOnlyList<StatelessEntry>>> s_statelessCache = new();
 
     // Bounded parallel expansion over fixture files, concatenated in file order so chunking
@@ -224,19 +229,24 @@ internal static class PyspecLoader
 
     private sealed record RefEntry(PyspecTestRef Ref, string Name, string Category);
     private sealed record StatelessEntry(PyspecStatelessRef Ref, string DisplayName);
+#nullable enable
+    private readonly record struct DiscoveryKey(string? ArchiveVersion, string? ArchiveName, string TestsDir, string? TestType, FrozenDictionary<string, string> Aliases);
+#nullable restore
 
     public static IEnumerable<TestCaseData> LoadCases<T, TSelf>(string root, string suffix) where T : EthereumTest =>
         LoadCases<T>(new LoadPyspecTestsStrategy(),
             $"fixtures/{root}/for_{TestDirectoryHelper.GetDirectoryByConvention<TSelf>(suffix)}");
 
-    public static IEnumerable<TestCaseData> LoadCases<T>(LoadPyspecTestsStrategy strategy, string testsDir) where T : EthereumTest
+#nullable enable
+    public static IEnumerable<TestCaseData> LoadCases<T>(LoadPyspecTestsStrategy strategy, string testsDir, FrozenDictionary<string, string>? forkAliases = null) where T : EthereumTest
     {
         int index = 0;
-        foreach (RefEntry entry in TestChunkFilter.FilterByChunk(GetRefs<T>(strategy, testsDir)))
+        foreach (RefEntry entry in TestChunkFilter.FilterByChunk(GetRefs<T>(strategy, testsDir, forkAliases)))
         {
             yield return new TestCaseData(entry.Ref).SetName(GetTestCaseName(entry.Name, entry.Category, index++));
         }
     }
+#nullable restore
 
     /// <summary>
     /// Materializes the fixture case referenced by <paramref name="testRef"/> from its
@@ -256,10 +266,11 @@ internal static class PyspecLoader
             stream.Seek(testRef.Offset, SeekOrigin.Begin);
             byte[] property = new byte[testRef.Length];
             stream.ReadExactly(property);
-            List<T> tests = ConvertProperty<T>(testRef.File, Path.GetDirectoryName(testRef.File) ?? string.Empty, testRef.TestType, property);
+            List<T> tests = ConvertProperty<T>(testRef.File, Path.GetDirectoryName(testRef.File) ?? string.Empty, testRef.TestType, property, testRef.ForkAliases ?? FrozenDictionary<string, string>.Empty);
             if ((uint)testRef.Index >= (uint)tests.Count)
                 throw new InvalidOperationException($"Pyspec fixture '{testRef.File}' property holds {tests.Count} tests but case #{testRef.Index} was requested.");
-            return tests[testRef.Index];
+            T result = tests[testRef.Index];
+            return result;
         }
         catch (Exception e) when (e is IOException or JsonException)
         {
@@ -310,17 +321,18 @@ internal static class PyspecLoader
     public static BlockchainTest LoadZkEvmTest(PyspecTestRef testRef) =>
         ZkEvmFixtures.ZkEvmMutatedWitnessIndex.StampMutatedBlocks([LoadTest<BlockchainTest>(testRef)]).First();
 
-    private static IReadOnlyList<RefEntry> GetRefs<T>(LoadPyspecTestsStrategy strategy, string testsDir) where T : EthereumTest
+    private static IReadOnlyList<RefEntry> GetRefs<T>(LoadPyspecTestsStrategy strategy, string testsDir, FrozenDictionary<string, string>? forkAliases = null) where T : EthereumTest
     {
-        string key = $"{strategy.ArchiveVersion}\0{strategy.ArchiveName}\0{testsDir}\0{typeof(T).FullName}";
-        return s_refsCache.GetOrAdd(key, _ => new(() => BuildRefs<T>(strategy, testsDir), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+        FrozenDictionary<string, string> aliases = forkAliases ?? ForkAliases.Capture();
+        DiscoveryKey key = new(strategy.ArchiveVersion, strategy.ArchiveName, testsDir, typeof(T).FullName, aliases);
+        return s_refsCache.GetOrAdd(key, _ => new(() => BuildRefs<T>(strategy, testsDir, aliases), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
     }
 
     // One pass over the fixture set: parse each file, record a small handle per case,
     // then drop the parsed objects. Only the handles are retained, so discovery holds
     // megabytes instead of the whole parsed set, and fixture variants sharing a
     // directory share the cached result.
-    private static IReadOnlyList<RefEntry> BuildRefs<T>(LoadPyspecTestsStrategy strategy, string testsDir) where T : EthereumTest
+    private static IReadOnlyList<RefEntry> BuildRefs<T>(LoadPyspecTestsStrategy strategy, string testsDir, FrozenDictionary<string, string> aliases) where T : EthereumTest
     {
         string rootDir = strategy.ResolveTestsRoot(testsDir);
         if (!Directory.Exists(rootDir))
@@ -329,7 +341,7 @@ internal static class PyspecLoader
         TestType testType = LoadPyspecTestsStrategy.GetTestType(testsDir);
         return ExpandFiles(rootDir, testType, (file, directory, type) =>
         {
-            if (!TryLoadSlicedTests<T>(file, directory, type, out List<SlicedTest<T>> tests))
+            if (!TryLoadSlicedTests<T>(file, directory, type, aliases, out List<SlicedTest<T>> tests))
                 return [new RefEntry(new PyspecTestRef(file, 0, 0, 0, type), UnloadableCaseName(rootDir, file), string.Empty)];
 
             List<RefEntry> refs = [];
@@ -337,7 +349,7 @@ internal static class PyspecLoader
             {
                 T test = sliced.Test;
                 string name = test.Name ?? test.ToString() ?? test.GetType().Name;
-                refs.Add(new RefEntry(new PyspecTestRef(file, sliced.Offset, sliced.Length, sliced.Index, type), name, test.Category ?? string.Empty));
+                refs.Add(new RefEntry(new PyspecTestRef(file, sliced.Offset, sliced.Length, sliced.Index, type, aliases), name, test.Category ?? string.Empty));
             }
 
             return refs;
@@ -359,7 +371,7 @@ internal static class PyspecLoader
         TestType testType = LoadPyspecTestsStrategy.GetTestType(testsDir);
         return ExpandFiles(rootDir, testType, (file, directory, type) =>
         {
-            if (!TryLoadSlicedTests<BlockchainTest>(file, directory, type, out List<SlicedTest<BlockchainTest>> tests))
+            if (!TryLoadSlicedTests<BlockchainTest>(file, directory, type, FrozenDictionary<string, string>.Empty, out List<SlicedTest<BlockchainTest>> tests))
                 return [new StatelessEntry(new PyspecStatelessRef(file, 0, 0, 0, 0), UnloadableCaseName(rootDir, file))];
 
             List<StatelessEntry> refs = [];
@@ -428,7 +440,7 @@ internal static class PyspecLoader
 
     private sealed record SlicedTest<T>(T Test, long Offset, int Length, int Index) where T : EthereumTest;
 
-    private static bool TryLoadSlicedTests<T>(string file, string directory, TestType testType, out List<SlicedTest<T>> tests) where T : EthereumTest
+    private static bool TryLoadSlicedTests<T>(string file, string directory, TestType testType, FrozenDictionary<string, string> aliases, out List<SlicedTest<T>> tests) where T : EthereumTest
     {
         tests = [];
         if (Path.GetFileName(file).StartsWith('.'))
@@ -448,7 +460,7 @@ internal static class PyspecLoader
                     throw new JsonException("Missing fixture value.");
                 reader.Skip();
                 int length = checked((int)(reader.BytesConsumed - offset));
-                List<T> propertyTests = ConvertProperty<T>(file, directory, testType, json.AsSpan((int)offset, length));
+                List<T> propertyTests = ConvertProperty<T>(file, directory, testType, json.AsSpan((int)offset, length), aliases);
                 for (int index = 0; index < propertyTests.Count; index++)
                     tests.Add(new SlicedTest<T>(propertyTests[index], offset, length, index));
             }
@@ -466,7 +478,7 @@ internal static class PyspecLoader
 
     // Same per-file pipeline as TestLoadStrategy.LoadTestsFromDirectories: parse, apply
     // fixture exclusions (inside FileTestsSource), then default the category to the directory.
-    private static List<T> ConvertProperty<T>(string file, string directory, TestType testType, ReadOnlySpan<byte> property) where T : EthereumTest
+    private static List<T> ConvertProperty<T>(string file, string directory, TestType testType, ReadOnlySpan<byte> property, FrozenDictionary<string, string> aliases) where T : EthereumTest
     {
         byte[] json = new byte[property.Length + 2];
         json[0] = (byte)'{';
@@ -474,7 +486,7 @@ internal static class PyspecLoader
         json[^1] = (byte)'}';
 
         List<T> tests = [];
-        foreach (EthereumTest test in new FileTestsSource(file).LoadTests(json, testType))
+        foreach (EthereumTest test in new FileTestsSource(file).LoadTests(json, testType, aliases))
         {
             if (test is T typed)
             {

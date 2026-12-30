@@ -10,14 +10,14 @@ public sealed class ConsoleProgressReporter : IMetricsReporter
     private readonly SemaphoreSlim _semaphore;
     private int _messageCount = 1;
 
-    public ConsoleProgressReporter() => _semaphore = new SemaphoreSlim(1);
+    public ConsoleProgressReporter() => _semaphore = new SemaphoreSlim(1, 1);
 
     public async Task Message(CancellationToken token = default)
     {
+        await _semaphore.WaitAsync(token);
+
         try
         {
-            await _semaphore.WaitAsync(token);
-
             if (_messageCount == 1)
             {
                 Console.Error.Write($"Progress: 1");

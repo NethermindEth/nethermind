@@ -7,6 +7,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
@@ -66,7 +67,7 @@ public class BoundedModulePoolTests
             Substitute.For<IBlockchainBridgeFactory>(),
             filterStore,
             new FilterManager(filterStore, Substitute.For<IMainProcessingContext>(), txPool, Substitute.For<IReceiptMonitor>(),
-                LimboLogs.Instance, Substitute.For<ISpecProvider>(), blockTree, new ReceiptConfig()),
+                LimboLogs.Instance, Substitute.For<ISpecProvider>(), blockTree, new ReceiptConfig(), NullBlockTimestampMsProvider.Instance),
             Substitute.For<ISpecProvider>(),
             Substitute.For<IReceiptStorage>(),
             Substitute.For<IGasPriceOracle>(),
@@ -79,12 +80,14 @@ public class BoundedModulePoolTests
                 blockTree.AsReadOnly(),
                 Substitute.For<IStateBoundary>(),
                 new SyncConfig(),
+                new ReceiptConfig(),
                 Substitute.For<ISyncPointers>(),
                 Substitute.For<IHistoryConfig>(),
                 Substitute.For<IHistoryPruner>()),
-            new BlockForRpcFactory(),
-            new HashesOnlyBlockReader(new MemDb(), new HeaderDecoder(), new ChainLevelInfoRepository(new MemDb()), Substitute.For<IHeaderStore>(), blockTree, Substitute.For<ISpecProvider>()),
-            Substitute.For<IReceiptStorage>()),
+            new BlockForRpcFactory(blockTree, NullBlockTimestampMsProvider.Instance),
+            new HashesOnlyBlockReader(Substitute.For<IBlockStore>(), new HeaderDecoder(), new ChainLevelInfoRepository(new MemDb()), Substitute.For<IHeaderStore>(), blockTree),
+            Substitute.For<IReceiptStorage>(),
+            NullBlockTimestampMsProvider.Instance),
              1, 1000);
 
         return Task.CompletedTask;

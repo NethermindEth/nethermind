@@ -12,6 +12,7 @@ using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Resettables;
+using Nethermind.Core.Specs;
 using Nethermind.Core.Timers;
 using Nethermind.Int256;
 using Nethermind.Logging;
@@ -148,10 +149,22 @@ namespace Nethermind.TxPool
             }
         }
 
-        private static MempoolTransaction PrecomputeBlobAnnouncement(MempoolTransaction tx) =>
-            tx.Transaction.CarriesBlobs && tx.Transaction is not LightTransaction
-                ? tx with { Transaction = new LightTransaction(tx), NetworkWrapper = null }
-                : tx;
+        private static MempoolTransaction PrecomputeBlobAnnouncement(MempoolTransaction tx)
+        {
+            Transaction transaction = tx.Transaction;
+            if (!transaction.CarriesBlobs || transaction is LightTransaction) return tx;
+
+            // Keep the frame pricing inputs so rebroadcast can reprice under the current spec without retaining the blob sidecar.
+            return tx with
+            {
+                Transaction = new LightTransaction(tx)
+                {
+                    Frames = transaction.Frames,
+                    FrameCalldataStats = transaction.FrameCalldataStats,
+                },
+                NetworkWrapper = null
+            };
+        }
 
         public void AnnounceOnce(ITxPoolPeer peer, MempoolTransaction[] txs)
         {
@@ -199,7 +212,8 @@ namespace Nethermind.TxPool
 
         private void OnInsertedTx(object? sender, SortedPool<ValueHash256, MempoolTransaction, AddressAsKey>.SortedPoolEventArgs args)
         {
-            if (HasExpiryDeadline(args.Value.Transaction)) Interlocked.Increment(ref _expiringFrameTxCount);
+            Transaction insertedTx = args.Value.Transaction;
+            if (HasExpiryDeadline(insertedTx)) Interlocked.Increment(ref _expiringFrameTxCount);
         }
 
         private void OnRemovedTx(object? sender, SortedPool<ValueHash256, MempoolTransaction, AddressAsKey>.SortedPoolRemovedEventArgs args)
@@ -253,7 +267,9 @@ namespace Nethermind.TxPool
 
             if (_txPoolConfig.PeerNotificationThreshold > 0)
             {
-                (IList<Transaction>? transactionsToSend, IList<Transaction>? hashesToSend) = GetPersistentTxsToSend();
+                (ArrayPoolList<Transaction>? transactionsToSend, ArrayPoolList<Transaction>? hashesToSend) = GetPersistentTxsToSend();
+                using ArrayPoolList<Transaction>? ownedTransactions = transactionsToSend;
+                using ArrayPoolList<Transaction>? ownedHashes = hashesToSend;
 
                 if (transactionsToSend is not null)
                 {
@@ -279,7 +295,7 @@ namespace Nethermind.TxPool
             }
         }
 
-        internal (IList<Transaction>? TransactionsToSend, IList<Transaction>? HashesToSend) GetPersistentTxsToSend()
+        internal (ArrayPoolList<Transaction>? TransactionsToSend, ArrayPoolList<Transaction>? HashesToSend) GetPersistentTxsToSend()
         {
             // PeerNotificationThreshold is a declared in config max percent of transactions in persistent broadcast,
             // which will be sent after processing of every block. numberOfPersistentTxsToBroadcast is equal to
@@ -287,20 +303,22 @@ namespace Nethermind.TxPool
             int numberOfPersistentTxsToBroadcast =
                 Math.Min(_txPoolConfig.PeerNotificationThreshold * _persistentTxs.Count / 100 + 1, _persistentTxs.Count);
 
-            List<Transaction>? persistentTxsToSend = null;
-            List<Transaction>? persistentHashesToSend = null;
+            ArrayPoolList<Transaction>? persistentTxsToSend = null;
+            ArrayPoolList<Transaction>? persistentHashesToSend = null;
 
             bool broadcastAllTxs = _txPoolConfig.PeerNotificationThreshold == 100;
             IEnumerable<MempoolTransaction> txsToPickFrom = broadcastAllTxs
                 ? _persistentTxs.GetSnapshot()
                 : _persistentTxs.GetFirsts();
 
+            IReleaseSpec spec = _headInfo.SpecProvider.GetCurrentHeadSpec();
             foreach (MempoolTransaction mempoolTx in txsToPickFrom)
             {
                 Transaction tx = mempoolTx.Transaction;
                 if (numberOfPersistentTxsToBroadcast > 0)
                 {
-                    if (!tx.CanPayBaseFee(_headInfo.CurrentBaseFee))
+                    if (!tx.CanPayBaseFee(_headInfo.CurrentBaseFee)
+                        || !FrameTxValidation.CoversRequiredMaxFee(tx, spec, _headInfo.CurrentBaseFee, _headInfo.CurrentFeePerBlobGas))
                     {
                         continue;
                     }
@@ -480,6 +498,17 @@ namespace Nethermind.TxPool
         public bool TryGetPersistentTx(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? transaction)
         {
             if (_persistentTxs.TryGetValue(hash, out transaction) && !transaction.CarriesBlobs)
+            {
+                return true;
+            }
+
+            transaction = null;
+            return false;
+        }
+
+        public bool TryGetPersistentTxByFullHash(in ValueHash256 fullHash, [NotNullWhen(true)] out MempoolTransaction? transaction)
+        {
+            if (_persistentTxs.TryGetValueByFullHash(in fullHash, out transaction) && !transaction.CarriesBlobs)
             {
                 return true;
             }

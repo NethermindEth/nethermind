@@ -3,6 +3,7 @@
 
 using System;
 using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -33,7 +34,7 @@ using Nethermind.History;
 
 namespace Nethermind.Synchronization.FastBlocks
 {
-    public class ReceiptsSyncFeed : BarrierSyncFeed<ReceiptsSyncBatch?>
+    public class ReceiptsSyncFeed : BarrierSyncFeed<ReceiptsSyncBatch>
     {
         protected override ulong? LowestInsertedNumber => _syncPointers.LowestInsertedReceiptBlockNumber;
         protected override int BarrierWhenStartedMetadataDbKey => MetadataDbKeys.ReceiptsBarrierWhenStarted;
@@ -48,9 +49,13 @@ namespace Nethermind.Synchronization.FastBlocks
         }
 
         protected override Func<bool> HasPivot =>
-            () => _receiptStorage.HasBlock(_blockTree.SyncPivot.BlockNumber, _blockTree.SyncPivot.BlockHash);
+            () => _blockTree.SyncPivot is (ulong pivotNumber, { } pivotHash) && _receiptStorage.HasBlock(pivotNumber, pivotHash);
 
-        private readonly FastBlocksAllocationStrategy _approximateAllocationStrategy = new(TransferSpeedType.Receipts, 0, true);
+        /// <summary>How many bodies of a batch are read at once. The reads mostly wait for the disk, so it does not depend on the cores.</summary>
+        internal const int BodyReadConcurrency = 32;
+
+        // Only sizes the next request, which is not built yet; its own allocation checks the exact range.
+        private readonly FastBlocksRequestSizeStrategy _approximateAllocationStrategy;
 
         private readonly IBlockTree _blockTree;
         private readonly IBlockStore _blockStore;
@@ -62,15 +67,15 @@ namespace Nethermind.Synchronization.FastBlocks
         private readonly ISyncPeerPool _syncPeerPool;
         private readonly IHistoryPruner _historyPruner;
         private readonly ReceiptDownloadStrategy _receiptDownloadStrategy;
+        private readonly ulong _flushDbInterval;
         private bool _receiptStorageTakesEncoded = true;
 
         private SyncStatusList _syncStatusList;
 
-        private bool ShouldFinish => !_syncConfig.DownloadReceiptsInFastSync || AllDownloaded;
+        protected override bool ShouldFinish => !_syncConfig.DownloadReceiptsInFastSync || AllDownloaded;
         private bool AllDownloaded => (_syncPointers.LowestInsertedReceiptBlockNumber ?? ulong.MaxValue) <= _barrier;
 
         public override bool IsFinished => AllDownloaded;
-        public override string FeedName => nameof(ReceiptsSyncFeed);
 
         public ReceiptsSyncFeed(
             ISpecProvider specProvider,
@@ -84,8 +89,9 @@ namespace Nethermind.Synchronization.FastBlocks
             ISyncReport syncReport,
             IHistoryPruner historyPruner,
             [KeyFilter(DbNames.Metadata)] IDb metadataDb,
-            ILogManager logManager)
-            : base(metadataDb, specProvider, logManager?.GetClassLogger<ReceiptsSyncFeed>() ?? default)
+            ILogManager logManager,
+            ulong flushDbInterval = DefaultFlushDbInterval)
+            : base(syncConfig, metadataDb, specProvider, logManager?.GetClassLogger<ReceiptsSyncFeed>() ?? default)
         {
             _receiptStorage = receiptStorage;
             _receiptsRootCalculator = receiptsRootCalculator;
@@ -96,6 +102,7 @@ namespace Nethermind.Synchronization.FastBlocks
             _blockTree = blockTree;
             _blockStore = blockStore;
             _historyPruner = historyPruner;
+            _flushDbInterval = flushDbInterval;
             _receiptDownloadStrategy = new(_blockTree, _receiptStorage, _syncReport, _historyPruner);
 
             if (!_syncConfig.FastSync)
@@ -104,6 +111,8 @@ namespace Nethermind.Synchronization.FastBlocks
             }
 
             _pivotNumber = 0; // First reset in `InitializeFeed`.
+            ResetSyncStatusList();
+            _approximateAllocationStrategy = new(TransferSpeedType.Receipts, () => _syncStatusList.LowestInsertWithoutGaps);
         }
 
         public override void InitializeFeed()
@@ -118,74 +127,83 @@ namespace Nethermind.Synchronization.FastBlocks
                 ResetSyncStatusList();
                 InitializeMetadataDb();
             }
-            base.InitializeFeed();
             _syncReport.FastBlocksReceipts.Reset(0, _pivotNumber - _barrier);
         }
 
+        [MemberNotNull(nameof(_syncStatusList))]
         private void ResetSyncStatusList() => _syncStatusList = new SyncStatusList(
                 _blockTree,
                 _pivotNumber,
                 _syncPointers.LowestInsertedReceiptBlockNumber,
                 _barrier);
 
-        protected override SyncMode ActivationSyncModes { get; }
-            = SyncMode.FastReceipts & ~SyncMode.FastBlocks;
-
-        public override bool IsMultiFeed => true;
-
-        public override AllocationContexts Contexts => AllocationContexts.Receipts;
-
-        private bool ShouldBuildANewBatch()
+        protected override void OnFinished()
         {
-            if (ShouldFinish)
-            {
-                ResetSyncStatusList();
-                Finish();
-                PostFinishCleanUp();
-                return false;
-            }
-            return true;
-        }
-
-        private void PostFinishCleanUp()
-        {
+            ResetSyncStatusList();
             _syncReport.FastBlocksReceipts.Update(_pivotNumber - _barrier);
             _syncReport.FastBlocksReceipts.MarkEnd();
         }
 
-        public override async Task<ReceiptsSyncBatch?> PrepareRequest(CancellationToken token = default)
+        protected override async Task<ReceiptsSyncBatch?> TryPrepareBatch(CancellationToken token)
         {
             ReceiptsSyncBatch? batch = null;
-            if (ShouldBuildANewBatch())
+            // Set the request size depending on the approximate allocation strategy.
+            int requestSize =
+                (await _syncPeerPool.EstimateRequestLimit(RequestType.Receipts, _approximateAllocationStrategy, AllocationContexts.Receipts, token))
+                ?? GethSyncLimits.MaxReceiptFetch;
+
+            BlockInfo?[] infos;
+            while (!_syncStatusList.TryGetInfosForBatch(requestSize, _receiptDownloadStrategy, out infos))
             {
-                // Set the request size depending on the approximate allocation strategy.
-                int requestSize =
-                    (await _syncPeerPool.EstimateRequestLimit(RequestType.Receipts, _approximateAllocationStrategy, AllocationContexts.Receipts, token))
-                    ?? GethSyncLimits.MaxReceiptFetch;
+                token.ThrowIfCancellationRequested();
+                if (ShouldFlush(_syncStatusList.LowestInsertWithoutGaps, _flushDbInterval)) Flush();
+                UpdateSyncReport();
+            }
 
-                BlockInfo?[] infos;
-                while (!_syncStatusList.TryGetInfosForBatch(requestSize, _receiptDownloadStrategy, out infos))
+            if (infos[0] is not null)
+            {
+                try
                 {
-                    token.ThrowIfCancellationRequested();
-                    _syncPointers.LowestInsertedReceiptBlockNumber = _syncStatusList.LowestInsertWithoutGaps;
-                    UpdateSyncReport();
-                }
-
-                if (infos[0] is not null)
-                {
+                    // The dispatch loop builds one batch at a time, so on a cold disk these reads limit the whole feed.
+                    int firstEmpty = Array.IndexOf(infos, null);
+                    int[] counts = new int[firstEmpty < 0 ? infos.Length : firstEmpty];
+                    ParallelUnbalancedWork.For(0, counts.Length,
+                        new ParallelOptions { MaxDegreeOfParallelism = BodyReadConcurrency, CancellationToken = token },
+                        i => counts[i] = GetExpectedReceiptCount(infos[i]!));
                     batch = new ReceiptsSyncBatch(infos)
                     {
+                        ExpectedReceiptCounts = counts,
                         Prioritized = true
                     };
                 }
+                catch (OperationCanceledException)
+                {
+                    RestorePending(infos);
+                    throw;
+                }
+                catch (Exception exception)
+                {
+                    RestorePending(infos);
+                    if (_logger.IsDebug) _logger.Debug($"Could not read the bodies of a receipts batch, retrying later: {exception.Message}");
+                }
             }
 
-            _syncPointers.LowestInsertedReceiptBlockNumber = _syncStatusList.LowestInsertWithoutGaps;
+            if (ShouldFlush(_syncStatusList.LowestInsertWithoutGaps, _flushDbInterval))
+            {
+                Flush();
+            }
 
             return batch;
         }
 
-        public override SyncResponseHandlingResult HandleResponse(ReceiptsSyncBatch? batch, PeerInfo peer = null)
+        private void Flush()
+        {
+            ulong lowestInsertedAtPoint = _syncStatusList.LowestInsertWithoutGaps;
+            _receiptStorage.Flush();
+            _syncPointers.LowestInsertedReceiptBlockNumber = lowestInsertedAtPoint;
+        }
+
+        public override SyncResponseHandlingResult HandleResponse(ReceiptsSyncBatch? batch, PeerInfo? peer = null)
         {
             batch?.MarkHandlingStart();
             try
@@ -197,22 +215,50 @@ namespace Nethermind.Synchronization.FastBlocks
                 }
 
                 int added = InsertReceipts(batch);
-                return added == 0 ? SyncResponseHandlingResult.NoProgress : SyncResponseHandlingResult.OK;
-            }
-            catch (Exception)
-            {
-                foreach (BlockInfo? batchInfo in batch.Infos)
+                if (batch.RequestTimedOut) return SyncResponseHandlingResult.Emptish;
+                if (added != 0) return SyncResponseHandlingResult.OK;
+                if (batch.Response?.Count == 0)
                 {
-                    if (batchInfo is null) break;
-                    _syncStatusList.MarkPending(batchInfo);
+                    if (FastBlocksBatch.IsBelowAvailableHistory(batch.Infos, batch.EarliestBlockNumberAtRequest))
+                        return SyncResponseHandlingResult.Emptish;
+                    PeerInfo? source = batch.ResponseSourcePeer ?? peer;
+                    if (source?.RecordHistoryEmpty(AllocationContexts.Receipts, batch.Infos) == true)
+                        return SyncResponseHandlingResult.Emptish;
                 }
-
+                return SyncResponseHandlingResult.NoProgress;
+            }
+            catch (Exception) when (batch is not null)
+            {
+                RestorePending(batch.Infos);
                 throw;
             }
             finally
             {
                 batch?.Dispose();
                 batch?.MarkHandlingEnd();
+            }
+        }
+
+        private int GetExpectedReceiptCount(BlockInfo info)
+        {
+            using MemoryManager<byte>? blockRlp = _blockStore.GetOwnedRlp(info.BlockNumber, info.BlockHash);
+            if (blockRlp is not null)
+            {
+                RlpReader block = new RlpReader(blockRlp.Memory.Span).EnterSequence(out _);
+                block.SkipItem(); // Header
+                return block.EnterSequence(out _).CountItems();
+            }
+
+            Block? cached = _blockTree.FindBlock(info.BlockHash,
+                BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.ExcludeTxHashes, blockNumber: info.BlockNumber);
+            return cached?.Transactions.Length ?? -1;
+        }
+
+        private void RestorePending(BlockInfo?[] infos)
+        {
+            foreach (BlockInfo? info in infos)
+            {
+                if (info is not null) _syncStatusList.MarkPending(info);
             }
         }
 
@@ -452,6 +498,7 @@ namespace Nethermind.Synchronization.FastBlocks
                                     preparedBatch!.InsertPrepared(item.StorageWrite!);
                                     insertedBlocks.Add(blockInfo.BlockNumber);
                                     validResponsesCount++;
+                                    batch.ResponseSourcePeer?.RecordHistoryData(AllocationContexts.Receipts, blockInfo.BlockNumber);
                                 }
                                 catch (InvalidDataException)
                                 {
@@ -489,6 +536,8 @@ namespace Nethermind.Synchronization.FastBlocks
 
                                             insertedBlocks.Add(blockInfo.BlockNumber);
                                             validResponsesCount++;
+                                            // Receipts inserted still encoded never load the block.
+                                            batch.ResponseSourcePeer?.RecordHistoryData(AllocationContexts.Receipts, blockInfo.BlockNumber);
                                         }
                                         catch (InvalidDataException)
                                         {
@@ -606,7 +655,7 @@ namespace Nethermind.Synchronization.FastBlocks
             {
                 if (prepared.Outcome == ReceiptPreparationOutcome.Encoded && Volatile.Read(ref _receiptStorageTakesEncoded))
                 {
-                    NetworkBlockReceipts network = (NetworkBlockReceipts)response;
+                    NetworkBlockReceipts network = (NetworkBlockReceipts)response!;
                     using MemoryManager<byte>? blockRlp = _blockStore.GetOwnedRlp(blockInfo.BlockNumber, blockInfo.BlockHash);
                     if (blockRlp is not null)
                     {
@@ -629,7 +678,7 @@ namespace Nethermind.Synchronization.FastBlocks
                 }
 
                 TxReceipt[] receipts = prepared.Outcome == ReceiptPreparationOutcome.Encoded
-                    ? DecodeKeptEncoded(prepared.Spec!, (NetworkBlockReceipts)response, index)
+                    ? DecodeKeptEncoded(prepared.Spec!, (NetworkBlockReceipts)response!, index)
                     : prepared.Receipts!;
                 if (preparedBatch.TryPrepare(block, receipts, prepared.Spec!, out result.StorageWrite))
                 {

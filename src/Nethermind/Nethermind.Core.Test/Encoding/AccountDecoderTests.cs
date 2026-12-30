@@ -37,10 +37,11 @@ namespace Nethermind.Core.Test.Encoding
 
         [Test]
         public void Encode_matches_the_writer_encoding(
-            [Values(0UL, 1UL, 127UL, 128UL, 255UL, 256UL, ulong.MaxValue)] ulong nonce, [ValueSource(nameof(Words))] UInt256 balance, [Values] bool slim, [Values] bool hasStorageAndCode)
+            [Values(0UL, 1UL, 127UL, 128UL, 255UL, 256UL, ulong.MaxValue)] ulong nonce, [ValueSource(nameof(Words))] UInt256 balance, [Values] bool slim, [Values] bool hasStorage, [Values] bool hasCode)
         {
             Account account = new(nonce, balance);
-            if (hasStorageAndCode) account = account.WithChangedCodeHash(TestItem.KeccakA).WithChangedStorageRoot(TestItem.KeccakB);
+            if (hasStorage) account = account.WithChangedStorageRoot(TestItem.KeccakB);
+            if (hasCode) account = account.WithChangedCodeHash(TestItem.KeccakA);
             AccountDecoder decoder = new(slim);
             byte[] expected = new byte[decoder.GetLength(account)];
             RlpWriter writer = RlpWriter.ContentWriter(expected);

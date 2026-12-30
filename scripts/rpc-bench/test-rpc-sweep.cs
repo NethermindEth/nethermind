@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 #:property DefineConstants=SCRIPT_TEST
 #:include run-rpc-sweep.cs
+#:include node-configuration.helpers.cs
 #:include rpc-script-tests.helpers.cs
 
 using System.Text.Json.Nodes;
@@ -45,6 +46,18 @@ tests.Case("arm labels include full flags digest and separate environment", () =
     var second = SweepArm.Parse("nethermind@repo:image+--SharedLongPrefixAcrossBothArms=two", "fallback");
     RpcScriptTests.Assert(first.Label.StartsWith("nethermind_image_BAR_1_", StringComparison.Ordinal) && first.Label != second.Label, "labels collide");
     RpcScriptTests.Assert(first.Environment == "NETHERMIND_FOOCONFIG_BAR=1" && second.Environment == "" && !first.Flags.Contains('#'), "environment leaked");
+});
+tests.Case("nethermind receipt tx hash default yields to environment and CLI overrides", () =>
+{
+    var defaultEnvironment = NodeConfiguration.EnvironmentVariables("nethermind", "NETHERMIND_EXPERIMENTAL_X=1");
+    RpcScriptTests.Assert(defaultEnvironment.SequenceEqual(["NETHERMIND_EXPERIMENTAL_X=1", "NETHERMIND_RECEIPTCONFIG_STORETXHASHES=false"]), "default receipt setting missing");
+    foreach (var explicitSetting in new[] { "NETHERMIND_RECEIPTCONFIG_STORETXHASHES=true", "NETHERMIND_RECEIPTCONFIG_STORETXHASHES=false", "NETHERMIND_RECEIPTCONFIG_STORETXHASHES" })
+        RpcScriptTests.Assert(NodeConfiguration.EnvironmentVariables("nethermind", explicitSetting).SequenceEqual([explicitSetting]), "explicit receipt environment setting was changed");
+    RpcScriptTests.Assert(NodeConfiguration.EnvironmentVariables("nethermind", "nethermind_receiptconfig_storetxhashes=true").SequenceEqual(["nethermind_receiptconfig_storetxhashes=true", "NETHERMIND_RECEIPTCONFIG_STORETXHASHES=false"]), "case-sensitive receipt environment key was not enforced");
+    RpcScriptTests.Assert(NodeConfiguration.EnvironmentVariables("geth", "").Length == 0, "non-Nethermind client received receipt setting");
+    var values = new Dictionary<string, string>(StringComparer.Ordinal) { ["CLIENT"] = "nethermind", ["ADDITIONAL_FLAGS"] = "--Receipt.StoreTxHashes=true" };
+    var arguments = NodeConfiguration.Arguments((name, fallback) => values.GetValueOrDefault(name, fallback));
+    RpcScriptTests.Assert(arguments[^1] == "--Receipt.StoreTxHashes=true", "explicit CLI receipt setting was not kept last");
 });
 tests.Case("explicit empty rates and tracer survive defaults", () =>
 {

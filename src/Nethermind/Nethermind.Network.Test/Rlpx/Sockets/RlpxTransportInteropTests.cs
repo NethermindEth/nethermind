@@ -49,8 +49,9 @@ public class RlpxTransportInteropTests
     public async Task Nodes_exchange_messages_and_deliver_a_disconnect_reason()
     {
         using CancellationTokenSource cancellation = new(Timeout);
-        IContainer server = CreateNode(TestItem.PrivateKeyA);
-        IContainer client = CreateNode(TestItem.PrivateKeyB);
+        (int serverPort, int clientPort) = GetDistinctAvailablePorts();
+        IContainer server = CreateNode(TestItem.PrivateKeyA, serverPort);
+        IContainer client = CreateNode(TestItem.PrivateKeyB, clientPort);
         try
         {
             await StartNetwork(server);
@@ -89,12 +90,55 @@ public class RlpxTransportInteropTests
         }
     }
 
+    /// <summary>
+    /// A dial that loses a crossing-dial conflict is disconnected before its handshake completes, so the Disconnect
+    /// follows the Hello before the peer's Hello arrives, and goes out uncompressed.
+    /// </summary>
+    [Test]
+    public async Task Disconnect_sent_before_the_peers_hello_is_read_despite_snappy()
+    {
+        using CancellationTokenSource cancellation = new(Timeout);
+        (int serverPort, int clientPort) = GetDistinctAvailablePorts();
+        IContainer server = CreateNode(TestItem.PrivateKeyA, serverPort);
+        IContainer client = CreateNode(TestItem.PrivateKeyB, clientPort);
+        try
+        {
+            await StartNetwork(server);
+            await StartNetwork(client);
+
+            client.Resolve<IRlpxHost>().SessionCreated += static (_, args) =>
+                args.Session.InitiateDisconnect(DisconnectReason.ReplacingSessionWithOppositeDirection, "crossing dial");
+            TaskCompletionSource<DisconnectEventArgs> serverDisconnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            server.Resolve<IRlpxHost>().SessionDisconnected += (_, _, args) => serverDisconnected.TrySetResult(args);
+
+            IEnode serverEnode = server.Resolve<IEnode>();
+            await client.Resolve<IRlpxHost>().ConnectAsync(new Node(serverEnode.PublicKey, new IPEndPoint(serverEnode.HostIp, serverEnode.Port)), cancellation.Token);
+
+            DisconnectEventArgs disconnect = await serverDisconnected.Task.WaitAsync(cancellation.Token);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(disconnect.DisconnectType, Is.EqualTo(DisconnectType.Remote));
+                Assert.That(disconnect.DisconnectReason, Is.EqualTo(DisconnectReason.AlreadyConnected));
+                Assert.That(disconnect.Details, Is.EqualTo("message"));
+            }
+        }
+        finally
+        {
+            foreach (IContainer node in (IContainer[])[client, server])
+            {
+                await node.Resolve<IRlpxHost>().Shutdown();
+                await node.DisposeAsync();
+            }
+        }
+    }
+
     [Test]
     public async Task Socket_host_stops_with_the_node()
     {
         using CancellationTokenSource cancellation = new(Timeout);
-        IContainer server = CreateNode(TestItem.PrivateKeyA);
-        IContainer client = CreateNode(TestItem.PrivateKeyB);
+        (int serverPort, int clientPort) = GetDistinctAvailablePorts();
+        IContainer server = CreateNode(TestItem.PrivateKeyA, serverPort);
+        IContainer client = CreateNode(TestItem.PrivateKeyB, clientPort);
         try
         {
             await StartNetwork(server);
@@ -124,10 +168,10 @@ public class RlpxTransportInteropTests
         }
     }
 
-    private static IContainer CreateNode(PrivateKey nodeKey)
+    private static IContainer CreateNode(PrivateKey nodeKey, int port)
     {
         ConfigProvider configProvider = new(
-            new NetworkConfig { P2PPort = GetAvailablePort(), FilterPeersByRecentIp = false },
+            new NetworkConfig { P2PPort = port, FilterPeersByRecentIp = false },
             new SyncConfig());
 
         ChainSpec chainSpec = new()
@@ -193,10 +237,17 @@ public class RlpxTransportInteropTests
         }
     }
 
-    private static int GetAvailablePort()
+    /// <summary>Picks two free loopback ports that differ from each other.</summary>
+    /// <remarks>
+    /// Both listeners stay open until both ports are read. A port is free again once its listener closes, and the nodes
+    /// bind only later, so two separate picks can return the same port and the second node then fails to bind.
+    /// </remarks>
+    private static (int First, int Second) GetDistinctAvailablePorts()
     {
-        using TcpListener listener = new(IPAddress.Loopback, 0);
-        listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port;
+        using TcpListener first = new(IPAddress.Loopback, 0);
+        using TcpListener second = new(IPAddress.Loopback, 0);
+        first.Start();
+        second.Start();
+        return (((IPEndPoint)first.LocalEndpoint).Port, ((IPEndPoint)second.LocalEndpoint).Port);
     }
 }

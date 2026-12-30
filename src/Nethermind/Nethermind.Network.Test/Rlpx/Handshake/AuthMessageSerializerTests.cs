@@ -24,12 +24,14 @@ public class AuthMessageSerializerTests
 
     private void TestEncodeDecode(IEthereumEcdsa ecdsa)
     {
-        AuthMessage authMessage = new();
-        authMessage.EphemeralPublicHash = new Hash256(new byte[AuthMessageSerializer.EphemeralHashLength]);
-        authMessage.Nonce = new byte[AuthMessageSerializer.NonceLength];
-        authMessage.Signature = ecdsa.Sign(_privateKey, Keccak.Compute("anything"));
+        AuthMessage authMessage = new()
+        {
+            EphemeralPublicHash = new Hash256(new byte[AuthMessageSerializer.EphemeralHashLength]),
+            Nonce = new byte[AuthMessageSerializer.NonceLength],
+            Signature = ecdsa.Sign(_privateKey, Keccak.Compute("anything")),
+            PublicKey = _privateKey.PublicKey
+        };
         _random.NextBytes(authMessage.EphemeralPublicHash.Bytes);
-        authMessage.PublicKey = _privateKey.PublicKey;
         _random.NextBytes(authMessage.Nonce);
         authMessage.IsTokenUsed = true;
         byte[] bytes = _serializer.SerializeToArray(authMessage);

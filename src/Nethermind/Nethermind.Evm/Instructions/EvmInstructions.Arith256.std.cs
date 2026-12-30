@@ -30,6 +30,10 @@ public static partial class EvmInstructions
         => UInt256.Mod(in a, in b, out result);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static partial void Exp256(in UInt256 a, in UInt256 exponent, out UInt256 result)
+        => UInt256.Exp(in a, in exponent, out result);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static partial void SignedDivide256(in UInt256 a, in UInt256 b, out UInt256 result)
     {
         Unsafe.SkipInit(out result);

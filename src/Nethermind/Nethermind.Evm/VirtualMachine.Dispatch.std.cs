@@ -19,7 +19,16 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// <summary>The authoritative frame gas policy; scalar execution gas is synchronized through this reference.</summary>
         public ref TGasPolicy Gas;
         public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>* OpcodeHandlers;
+        /// <summary>The pinned table used after the remaining code-byte budget stops proving deferred charges affordable.</summary>
+        public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>* ChargeCheckedOpcodeHandlers;
         public VirtualMachine<TGasPolicy> Vm;
+
+        /// <summary>The running frame's memory, which the memory fast paths reach without going through <see cref="Vm"/>.</summary>
+        /// <remarks>
+        /// Captured as the chain starts, so it holds for that frame only. A handler that stages a call or create frame, or
+        /// halts, must leave the chain.
+        /// </remarks>
+        public ref EvmPooledMemory Memory;
 
         /// <summary>Where the chain stopped. Written only as the chain leaves.</summary>
         /// <remarks>
@@ -48,14 +57,104 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where TTracingInst : struct, IFlag =>
         !TTracingInst.IsActive && typeof(TGasPolicy) == typeof(GasPolicy.EthereumGasPolicy);
 
+    /// <summary>Whether dispatch handlers for <typeparamref name="TTracingInst"/> emit action-level stack-underflow details.</summary>
+    /// <remarks>
+    /// Only traced and action-tracing tables carry this reporting. Ordinary untraced tables omit it so
+    /// unchecked handlers drop the pre-execution stack-head capture and underflow tail call.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TracesActionUnderflow<TTracingInst>()
+        where TTracingInst : struct, IFlag =>
+        DispatchFlags.ConstTracing && (TTracingInst.IsActive || typeof(TTracingInst) == typeof(ActionTracingFlag));
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void SetExecutionGas(ref TGasPolicy gas, ulong value) =>
         Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value = value;
+
+    /// <summary>Whether <typeparamref name="TOpcode"/> runs untraced as a fused body on the carried gas.</summary>
+    /// <remarks>
+    /// Its charges leave a failed charge's gas in place (<c>EvmInstructions.ChargeFixedGas</c>), so the handler reports
+    /// that gas from the carried gas when it exits; see <see cref="ReportCarriedGasHalt"/>.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool RunsFusedOnCarriedGas<TOpcode, TTracingInst>()
+        where TTracingInst : struct, IFlag =>
+        CarriesExecutionGas<TTracingInst>()
+        && (typeof(TOpcode) == typeof(Push2Opcode<OffFlag, OffFlag>) || typeof(TOpcode) == typeof(Push2Opcode<OffFlag, OnFlag>)
+            || typeof(TOpcode) == typeof(JumpOpcode<OffFlag>));
+
+    /// <summary>Passes the out-of-gas halt of a fused body run on the carried gas to the frame's policy.</summary>
+    /// <param name="frameGas">The frame's policy.</param>
+    /// <param name="gas">The carried gas, which the failed charge left as it found it.</param>
+    /// <returns>The execution gas the halted frame keeps: none, as a failed charge on the frame's policy leaves it.</returns>
+    /// <remarks>
+    /// Reported on the exit path from the gas the handler carries anyway, rather than rebuilt after the body from the gas
+    /// the handler started with, which would keep that gas live across the body and cost the hot path a register.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong ReportCarriedGasHalt(ref TGasPolicy frameGas, ulong gas)
+    {
+        TGasPolicy.OnFixedGasOutOfGas(ref frameGas, gas);
+        return 0;
+    }
+
+    /// <summary>Whether deferred fixed-gas charges (<see cref="DefersFixedGas"/>) overdrew the carried <paramref name="gas"/>.</summary>
+    /// <remarks>
+    /// An overdraw wraps the carried gas to above <see cref="long.MaxValue"/>, but a frame may also hold that much: an
+    /// uncapped call does. The carried gas only falls between the points where the frame's policy takes it, so it is
+    /// above the policy's only after a wrap. The policy is read only when the sign bit is set, so the common case costs
+    /// one test.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool GasOverdrawn(ulong gas, ref DispatchState state) =>
+        (long)gas < 0 && gas > GetExecutionGas(ref state.Gas);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ulong HandlerGas<TTracingInst>(ref TGasPolicy gas)
         where TTracingInst : struct, IFlag =>
         CarriesExecutionGas<TTracingInst>() ? GetExecutionGas(ref gas) : 0;
+
+    /// <summary>Whether <typeparamref name="TOpcode"/> is safe to run in a bounded deferred-charge fallthrough run.</summary>
+    /// <remarks>
+    /// The byte-length budget covers at most <see cref="GasCostOf.Mid"/> for every byte. Bodies without a checked
+    /// entry, or bodies that can redirect control flow, therefore stop the run even when their declared fixed cost is low.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool CanDeferFixedGas<TOpcode, TTracingInst>()
+        where TOpcode : struct, IOpcodeBody
+        where TTracingInst : struct, IFlag =>
+        CarriesExecutionGas<TTracingInst>()
+        && TOpcode.HasCheckedBody
+        && !TOpcode.MayJump
+        && TOpcode.FixedGasCost <= GasCostOf.Mid;
+
+    /// <summary>Whether this table may defer <typeparamref name="TOpcode"/>'s fixed charge.</summary>
+    /// <typeparam name="TDeferredGas">Whether the selected table carries deferred fixed-gas bodies.</typeparam>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool DefersFixedGas<TOpcode, TTracingInst, TDeferredGas>()
+        where TOpcode : struct, IOpcodeBody
+        where TTracingInst : struct, IFlag
+        where TDeferredGas : struct, IFlag =>
+        TDeferredGas.IsActive && CanDeferFixedGas<TOpcode, TTracingInst>();
+
+    /// <summary>Whether the remaining code bytes can cost more than the gas carried by this frame.</summary>
+    /// <remarks>Division avoids multiplying a code length by the cap before comparing a full-width unsigned gas value.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool DeferredRunIsUnaffordable(ulong gas, nint programCounter, nint codeLength) =>
+        (nuint)programCounter < (nuint)codeLength && (nuint)(codeLength - programCounter) > gas / GasCostOf.Mid;
+
+    /// <summary>Selects the charge-checked table before resolving a successor after a noneligible boundary.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void SelectChargeCheckedOpcodeHandlers<TTracingInst>(ref DispatchState state, ulong gas, nint programCounter, nint codeLength)
+        where TTracingInst : struct, IFlag
+    {
+        if (!CarriesExecutionGas<TTracingInst>())
+            return;
+
+        delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>* chargeCheckedHandlers = state.ChargeCheckedOpcodeHandlers;
+        if (chargeCheckedHandlers != null && chargeCheckedHandlers != state.OpcodeHandlers && DeferredRunIsUnaffordable(gas, programCounter, codeLength))
+            state.OpcodeHandlers = chargeCheckedHandlers;
+    }
 
     /// <summary>Stores <paramref name="handler"/> under the table's declared entry type.</summary>
     /// <remarks>
@@ -113,28 +212,38 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             "Dispatch must run over CodeInfo's own bytes, which carry the padding it may read into.");
 
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers = _opcodeHandlers;
-        Debug.Assert(!TablesHaveFastPaths<TTracingInst>() || handlers.Length == 2 * FallbackHandlersOffset,
-            "A table with fast paths must carry the plain handlers its fallbacks read.");
+        delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? chargeCheckedHandlers = _chargeCheckedOpcodeHandlers;
+        Debug.Assert(handlers.Length == OpcodeTableSize,
+            "Every dispatch table must carry one entry per opcode byte.");
+        if (chargeCheckedHandlers is not null)
+            Debug.Assert(chargeCheckedHandlers.Length == OpcodeTableSize,
+                "Every charge-checked dispatch table must carry one entry per opcode byte.");
 
-        // Safety: the opcode table remains pinned for the complete tail-call chain. Every bytecode read is
-        // preceded by a program-counter bounds check, or lands in the padding that follows
-        // CodeInfo.ExecutionCodeSpan, and a byte is a valid index into its first 256 entries.
-        // A table that holds a fast path carries the plain handlers its fallbacks read in the 256 entries
-        // from FallbackHandlersOffset; a 256-entry table must hold none.
+        // Safety: both tables remain pinned for the complete tail-call chain. Every bytecode read is preceded by a
+        // program-counter bounds check, or lands in the padding that follows CodeInfo.ExecutionCodeSpan, and a byte
+        // is a valid index into either 256-entry table.
         fixed (delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>* opcodeHandlers = &handlers[0])
+        fixed (delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>* chargeCheckedOpcodeHandlers = chargeCheckedHandlers)
         {
+            delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>* selectedOpcodeHandlers = opcodeHandlers;
+            if (chargeCheckedOpcodeHandlers != null && CarriesExecutionGas<TTracingInst>()
+                && DeferredRunIsUnaffordable(GetExecutionGas(ref gas), programCounter, stack.CodeLength))
+                selectedOpcodeHandlers = chargeCheckedOpcodeHandlers;
+
             if (!TCancelable.IsActive)
             {
                 DispatchState state = new()
                 {
                     // Safety: the tail-call chain is fully contained in this invocation, so the reference cannot outlive gas.
                     Gas = ref Unsafe.AsRef(in gas),
-                    OpcodeHandlers = opcodeHandlers,
+                    OpcodeHandlers = selectedOpcodeHandlers,
+                    ChargeCheckedOpcodeHandlers = chargeCheckedOpcodeHandlers,
                     Vm = this,
+                    Memory = ref VmState.Memory,
                 };
 
                 byte opcode = Unsafe.Add(ref stack.Code, programCounter);
-                EvmExceptionType ordinaryExceptionType = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)(nint)opcodeHandlers[opcode])(
+                EvmExceptionType ordinaryExceptionType = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)(nint)selectedOpcodeHandlers[opcode])(
                     ref stack, HandlerGas<TTracingInst>(ref gas), ref state, programCounter, 0);
                 OpCodeCount += (int)state.OpCodeCount;
                 programCounter = state.FinalProgramCounter;
@@ -148,8 +257,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             {
                 // Safety: the tail-call chain is fully contained in this invocation, so the reference cannot outlive gas.
                 Gas = ref Unsafe.AsRef(in gas),
-                OpcodeHandlers = opcodeHandlers,
+                OpcodeHandlers = selectedOpcodeHandlers,
+                ChargeCheckedOpcodeHandlers = chargeCheckedOpcodeHandlers,
                 Vm = this,
+                Memory = ref VmState.Memory,
                 // At or below zero once a runner ran a whole interval: the first taken jump then polls.
                 CancellationPollAt = CancellationPollInterval - opCodesSincePoll,
             };
@@ -163,7 +274,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             while (true)
             {
                 byte opcode = Unsafe.Add(ref stack.Code, pc);
-                exceptionType = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)(nint)opcodeHandlers[opcode])(
+                exceptionType = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)(nint)cancelableState.OpcodeHandlers[opcode])(
                     ref stack, HandlerGas<TTracingInst>(ref gas), ref cancelableState, pc, opCodeCount);
 
                 // A poll unwind is the only successful return with a spent budget and a successor.
@@ -271,15 +382,21 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         /// <summary>Untraced PUSH2 counting its fused opcodes in the chain's counter.</summary>
         /// <remarks>The machine goes by reference, so only a fused EIP-7979 <c>CALLSUB</c> loads it.</remarks>
+        /// <typeparam name="TCarriedGas">Whether <paramref name="gas"/> holds only the carried gas; see <see cref="RunsFusedOnCarriedGas"/>.</typeparam>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static EvmExceptionType ExecuteUntracedPush2<TOpcode>(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state, ref nint pc, ref nint opCodeCount) =>
+        private static EvmExceptionType ExecuteUntracedPush2<TOpcode, TCarriedGas>(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state, ref nint pc, ref nint opCodeCount, out bool tookJump)
+            where TCarriedGas : struct, IFlag =>
             typeof(TOpcode) == typeof(Push2Opcode<OffFlag, OnFlag>)
-                ? EvmInstructions.InstructionPush2Core<TGasPolicy, OffFlag, OffFlag, OnFlag>(ref stack, ref gas, ref state.Vm, ref pc, ref opCodeCount)
-                : EvmInstructions.InstructionPush2Core<TGasPolicy, OffFlag, OffFlag, OffFlag>(ref stack, ref gas, ref Unsafe.NullRef<VirtualMachine<TGasPolicy>>(), ref pc, ref opCodeCount);
+                ? EvmInstructions.InstructionPush2Core<TGasPolicy, OffFlag, OffFlag, OnFlag, TCarriedGas>(ref stack, ref gas, ref state.Vm, ref pc, ref opCodeCount, out tookJump)
+                : EvmInstructions.InstructionPush2Core<TGasPolicy, OffFlag, OffFlag, OffFlag, TCarriedGas>(ref stack, ref gas, ref Unsafe.NullRef<VirtualMachine<TGasPolicy>>(), ref pc, ref opCodeCount, out tookJump);
 
+        /// <typeparam name="TDeferredGas">
+        /// Whether the selected table carries the deferred form of a fixed-gas body; <see cref="CanDeferFixedGas{TOpcode, TTracingInst}"/>
+        /// still limits which bodies may use it.
+        /// </typeparam>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static EvmExceptionType ExecuteOpcode<TOpcode, TTracingInst, TCancelable, TContinuable>(
+        internal static EvmExceptionType ExecuteOpcode<TOpcode, TTracingInst, TCancelable, TContinuable, TDeferredGas>(
             ref EvmStack stack,
             ulong gas,
             ref DispatchState state,
@@ -289,9 +406,16 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             where TTracingInst : struct, IFlag
             where TCancelable : struct, IFlag
             where TContinuable : struct, IFlag
+            where TDeferredGas : struct, IFlag
         {
             bool carriesExecutionGas = CarriesExecutionGas<TTracingInst>();
-            nint traceStackHead = DispatchFlags.ConstTracing && !TOpcode.HasCheckedBody && TOpcode.StackInputs > 0 ? stack.Head : 0;
+            nint traceStackHead = TracesActionUnderflow<TTracingInst>() && !TOpcode.HasCheckedBody && !TOpcode.ReportsOwnUnderflow && TOpcode.StackInputs > 0
+                ? stack.Head
+                : 0;
+            // A noneligible handler may follow a deferred fixed charge, so check the carried gas before its body can
+            // observe a wrapped value. The predicate also excludes fixed-tagged bodies without a checked entry.
+            if (carriesExecutionGas && !CanDeferFixedGas<TOpcode, TTracingInst>() && GasOverdrawn(gas, ref state))
+                return ExitOpcode(ref state, carriesExecutionGas, gas, pc, opCodeCount, EvmExceptionType.OutOfGas);
 
             // Only a traced run reads the opcode out of the bytecode. The read costs two dependent loads.
             if (TTracingInst.IsActive && typeof(TTracingInst) != typeof(SilentInstructionFlag))
@@ -312,9 +436,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     goto FastPathComplete;
                 }
 
-                // A tail call, so the fast case stays frameless. The plain handler starts the opcode over from the
-                // unchanged arguments, and it and this handler both dispatch their successor through the same table.
-                nint fallback = (nint)(state.OpcodeHandlers + FallbackHandlersOffset)[Unsafe.Add(ref stack.Code, pc)];
+                // A direct tail call to the named plain handler adds no call or table lookup to the fast handler.
+                // The plain handler starts the opcode over from the unchanged arguments and dispatches its successor through the same table.
+                nint fallback = GetFastPathFallback<TOpcode, TTracingInst, TCancelable, TDeferredGas>();
+                Debug.Assert(fallback != 0, "Every HasUntracedFastPath body must map to a plain fallback handler.");
                 IL.EnsureLocal(in fallback);
 
                 IL.Emit.Ldarg(nameof(stack));
@@ -343,31 +468,95 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if (!TTracingInst.IsActive
                 && (typeof(TOpcode) == typeof(Push2Opcode<OffFlag, OffFlag>) || typeof(TOpcode) == typeof(Push2Opcode<OffFlag, OnFlag>)))
             {
+                bool tookJump;
                 if (carriesExecutionGas)
                 {
                     LoadFixedGas(out TGasPolicy localGas, gas);
-                    exceptionType = ExecuteUntracedPush2<TOpcode>(ref stack, ref localGas, ref state, ref pc, ref opCodeCount);
-                    if (exceptionType == EvmExceptionType.OutOfGas) ReportFixedGasHalt(ref state.Gas, FusedPush2HaltGas(gas, ref stack.Code, pc), exceptionType);
+                    exceptionType = ExecuteUntracedPush2<TOpcode, OnFlag>(ref stack, ref localGas, ref state, ref pc, ref opCodeCount, out tookJump);
+                    if (exceptionType != EvmExceptionType.None)
+                    {
+                        gas = GetExecutionGas(ref localGas);
+                        goto Exit;
+                    }
                     gas = GetExecutionGas(ref localGas);
                 }
                 else
                 {
-                    exceptionType = ExecuteUntracedPush2<TOpcode>(ref stack, ref state.Gas, ref state, ref pc, ref opCodeCount);
+                    exceptionType = ExecuteUntracedPush2<TOpcode, OffFlag>(ref stack, ref state.Gas, ref state, ref pc, ref opCodeCount, out tookJump);
+                    if (exceptionType != EvmExceptionType.None)
+                        goto Exit;
                 }
+
+                if (!TContinuable.IsActive)
+                    goto Exit;
+
+                Debug.Assert(state.Vm.ReturnData is null,
+                    "A handler that stages ReturnData must report a non-None status, or dispatch will continue past the halt");
+
+                SelectChargeCheckedOpcodeHandlers<TTracingInst>(ref state, gas, pc, stack.CodeLength);
+
+                // Each outcome resolves its own successor and transfers from its own site, so the predictor gets
+                // a taken-jump entry and a fall-through/plain-PUSH2 entry to learn separately (matching ExecuteJumpIfOpcode).
+                if (tookJump)
+                {
+                    if (TCancelable.IsActive && opCodeCount >= state.CancellationPollAt)
+                        goto Exit;
+
+                    nint taken = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)];
+                    IL.EnsureLocal(in taken);
+
+                    IL.Emit.Ldarg(nameof(stack));
+                    IL.Emit.Ldarg(nameof(gas));
+                    IL.Emit.Ldarg(nameof(state));
+                    IL.Emit.Ldarg(nameof(pc));
+                    IL.Emit.Ldarg(nameof(opCodeCount));
+                    IL.Push(taken);
+                    IL.Emit.Tail();
+                    IL.Emit.Calli(new StandAloneMethodSig(
+                        CallingConventions.Standard,
+                        TypeRef.Type<EvmExceptionType>(),
+                        TypeRef.Type<EvmStack>().MakeByRefType(),
+                        TypeRef.Type<ulong>(),
+                        TypeRef.Type<DispatchState>().MakeByRefType(),
+                        TypeRef.Type<nint>(),
+                        TypeRef.Type<nint>()));
+                    IL.Emit.Ret();
+                    throw IL.Unreachable();
+                }
+
+                nint fallthrough = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)];
+                IL.EnsureLocal(in fallthrough);
+
+                IL.Emit.Ldarg(nameof(stack));
+                IL.Emit.Ldarg(nameof(gas));
+                IL.Emit.Ldarg(nameof(state));
+                IL.Emit.Ldarg(nameof(pc));
+                IL.Emit.Ldarg(nameof(opCodeCount));
+                IL.Push(fallthrough);
+                IL.Emit.Tail();
+                IL.Emit.Calli(new StandAloneMethodSig(
+                    CallingConventions.Standard,
+                    TypeRef.Type<EvmExceptionType>(),
+                    TypeRef.Type<EvmStack>().MakeByRefType(),
+                    TypeRef.Type<ulong>(),
+                    TypeRef.Type<DispatchState>().MakeByRefType(),
+                    TypeRef.Type<nint>(),
+                    TypeRef.Type<nint>()));
+                IL.Emit.Ret();
+                throw IL.Unreachable();
             }
             else if (!TTracingInst.IsActive && typeof(TOpcode) == typeof(JumpOpcode<OffFlag>))
             {
                 if (carriesExecutionGas)
                 {
                     LoadFixedGas(out TGasPolicy localGas, gas);
-                    exceptionType = EvmInstructions.InstructionJumpCore<TGasPolicy, OffFlag>(
+                    exceptionType = EvmInstructions.InstructionJumpCore<TGasPolicy, OffFlag, OnFlag>(
                         ref stack, ref localGas, null!, ref pc, ref opCodeCount);
-                    if (exceptionType == EvmExceptionType.OutOfGas) ReportFixedGasHalt(ref state.Gas, FusedJumpHaltGas<GasPolicy.JumpGasCost>(gas), exceptionType);
                     gas = GetExecutionGas(ref localGas);
                 }
                 else
                 {
-                    exceptionType = EvmInstructions.InstructionJumpCore<TGasPolicy, OffFlag>(
+                    exceptionType = EvmInstructions.InstructionJumpCore<TGasPolicy, OffFlag, OffFlag>(
                         ref stack, ref state.Gas, null!, ref pc, ref opCodeCount);
                 }
             }
@@ -379,8 +568,27 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             {
                 if (carriesExecutionGas)
                 {
-                    LoadFixedGas(out TGasPolicy localGas, gas);
-                    if (!TOpcode.TryConsumeGas(ref localGas) || !CheckedStackFits<TOpcode>(in stack))
+                    Unsafe.SkipInit(out TGasPolicy localGas);
+                    bool failed;
+                    bool fixedGas = TOpcode.FixedGasCost != ulong.MaxValue;
+                    if (fixedGas)
+                    {
+                        long stackBounds = 0;
+                        if (TOpcode.StackInputs > 0)
+                            stackBounds = (long)stack.Head - TOpcode.StackInputs;
+                        if (TOpcode.StackGrowth > 0)
+                            stackBounds |= EvmStack.MaxStackSize - (long)TOpcode.StackGrowth - 1L - (long)stack.Head;
+                        failed = DefersFixedGas<TOpcode, TTracingInst, TDeferredGas>()
+                            ? stackBounds < 0
+                            : (gas < TOpcode.FixedGasCost) | (stackBounds < 0);
+                    }
+                    else
+                    {
+                        LoadFixedGas(out localGas, gas);
+                        failed = !TOpcode.TryConsumeGas(ref localGas) || !CheckedStackFits<TOpcode>(in stack);
+                    }
+
+                    if (failed)
                     {
                         // A failed check leaves through a tail call. Reporting it here would put a call into the
                         // handler, and RyuJIT then saves callee-saved registers on every path, including the one
@@ -407,8 +615,20 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         throw IL.Unreachable();
                     }
 
-                    ExecuteCheckedBodyAfterChecks<TOpcode>(ref stack, ref localGas, ref state, ref pc);
-                    gas = GetExecutionGas(ref localGas);
+                    if (fixedGas)
+                        LoadFixedGas(out localGas, gas - TOpcode.FixedGasCost);
+
+                    if (typeof(TOpcode) == typeof(Math2Opcode<EvmInstructions.OpMul, OffFlag>) &&
+                        (Instruction)Unsafe.Add(ref stack.Code, pc) == Instruction.ADD)
+                    {
+                        gas = GetExecutionGas(ref localGas);
+                        EvmInstructions.MultiplyAndAdd(ref stack, ref gas, ref pc, ref opCodeCount);
+                    }
+                    else
+                    {
+                        ExecuteCheckedBodyAfterChecks<TOpcode>(ref stack, ref localGas, ref state, ref pc);
+                        gas = GetExecutionGas(ref localGas);
+                    }
                     exceptionType = EvmExceptionType.None;
                 }
                 else
@@ -418,7 +638,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     exceptionType = checkedResult.Exception;
                     if (exceptionType != EvmExceptionType.None)
                     {
-                        if (DispatchFlags.ConstTracing && state.Vm.IsTracingActions && exceptionType == EvmExceptionType.StackUnderflow)
+                        if (TracesActionUnderflow<TTracingInst>() && state.Vm.IsTracingActions && exceptionType == EvmExceptionType.StackUnderflow)
                             state.Vm.TraceActionErrorDetails($"stack underflow ({stack.Head} <=> {TOpcode.StackInputs})");
                         return ExitOpcode(ref state, carriesExecutionGas, gas, pc, opCodeCount, exceptionType);
                     }
@@ -446,15 +666,18 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if (!TContinuable.IsActive)
                 goto Exit;
 
-            // The counter is final here, so the target resolves before the halt checks instead of after them.
+            if (!TOpcode.HasCheckedBody && exceptionType != EvmExceptionType.None)
+                goto Exit;
+
+            if (!CanDeferFixedGas<TOpcode, TTracingInst>())
+                SelectChargeCheckedOpcodeHandlers<TTracingInst>(ref state, gas, pc, stack.CodeLength);
+
+            // The counter is final here, so the target resolves after the halt and gas-table checks.
             // Its load chain then overlaps the rest of the handler. Zero means the counter ran off the end of
             // the code. No table entry is null, so zero cannot mean anything else.
             nint next = 0;
             if (ReadsPastCodeEnd<TTracingInst>() || (nuint)pc < (nuint)stack.CodeLength)
                 next = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)];
-
-            if (!TOpcode.HasCheckedBody && exceptionType != EvmExceptionType.None)
-                goto Exit;
 
             Debug.Assert(state.Vm.ReturnData is null,
                 "A handler that stages ReturnData must report a non-None status, or dispatch will continue past the halt");
@@ -492,33 +715,36 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             throw IL.Unreachable();
 
         Exit:
-            if (DispatchFlags.ConstTracing && !TOpcode.HasCheckedBody && TOpcode.StackInputs > 0 &&
+            if (RunsFusedOnCarriedGas<TOpcode, TTracingInst>() && exceptionType == EvmExceptionType.OutOfGas)
+                gas = ReportCarriedGasHalt(ref state.Gas, gas);
+            Debug.Assert(TracesActionUnderflow<TTracingInst>() || !DispatchFlags.ConstTracing || !state.Vm.IsTracingActions
+                || exceptionType != EvmExceptionType.StackUnderflow
+                || TOpcode.HasCheckedBody || TOpcode.ReportsOwnUnderflow
+                || (TOpcode.StackInputs == 0 && (!TContinuable.IsActive || TOpcode.TraceStackInputs is null)),
+                "Action-tracing transactions must dispatch through a table that reports unchecked stack-underflow details.");
+            if (TracesActionUnderflow<TTracingInst>() && !TOpcode.HasCheckedBody && !TOpcode.ReportsOwnUnderflow && TOpcode.StackInputs > 0 &&
                 exceptionType == EvmExceptionType.StackUnderflow)
             {
                 // Reported through a tail call for the same reason as a failed check: the trace string is the only
                 // call site in an otherwise leaf unchecked handler such as JUMP.
                 ExitOpcode(ref state, carriesExecutionGas, gas, pc, opCodeCount, exceptionType);
-                nint underflow = (nint)(delegate*<ref EvmStack, ref DispatchState, nint, nint, EvmExceptionType>)&ReportUncheckedUnderflow<TOpcode>;
+                nint underflow = (nint)(delegate*<ref DispatchState, nint, EvmExceptionType>)&ReportUncheckedUnderflow<TOpcode>;
                 IL.EnsureLocal(in underflow);
                 IL.EnsureLocal(in traceStackHead);
 
-                IL.Emit.Ldarg(nameof(stack));
                 IL.Emit.Ldarg(nameof(state));
                 IL.Push(traceStackHead);
-                IL.Emit.Ldarg(nameof(pc));
                 IL.Push(underflow);
                 IL.Emit.Tail();
                 IL.Emit.Calli(new StandAloneMethodSig(
                     CallingConventions.Standard,
                     TypeRef.Type<EvmExceptionType>(),
-                    TypeRef.Type<EvmStack>().MakeByRefType(),
                     TypeRef.Type<DispatchState>().MakeByRefType(),
-                    TypeRef.Type<nint>(),
                     TypeRef.Type<nint>()));
                 IL.Emit.Ret();
                 throw IL.Unreachable();
             }
-            if (DispatchFlags.ConstTracing && TContinuable.IsActive && TOpcode.TraceStackInputs is int traceStackInputs &&
+            if (TracesActionUnderflow<TTracingInst>() && TContinuable.IsActive && !TOpcode.ReportsOwnUnderflow && TOpcode.TraceStackInputs is int traceStackInputs &&
                 exceptionType == EvmExceptionType.StackUnderflow && state.Vm.IsTracingActions)
             {
                 // These bodies keep the depth they started with when they underflow, so it is read on failure rather than before every run.
@@ -533,18 +759,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// </summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static EvmExceptionType ReportUncheckedUnderflow<TOpcode>(
-            ref EvmStack stack,
             ref DispatchState state,
-            nint traceStackHead,
-            nint pc)
+            nint traceStackHead)
             where TOpcode : struct, IOpcodeBody
         {
             if (state.Vm.IsTracingActions)
-            {
-                Instruction opcode = (Instruction)Unsafe.Add(ref stack.Code, pc - 1);
-                if (opcode is not (Instruction.CALL or Instruction.CALLCODE or Instruction.DELEGATECALL or Instruction.STATICCALL))
-                    state.Vm.TraceActionErrorDetails($"stack underflow ({traceStackHead} <=> {TOpcode.StackInputs})");
-            }
+                state.Vm.TraceActionErrorDetails($"stack underflow ({traceStackHead} <=> {TOpcode.StackInputs})");
             return EvmExceptionType.StackUnderflow;
         }
 
@@ -562,6 +782,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             nint opCodeCount)
             where TOpcode : struct, IOpcodeBody
         {
+            // A deferred charge before this opcode already ran out of gas, so that opcode failed first.
+            if (GasOverdrawn(gas, ref state))
+                return ExitOpcode(ref state, carriesExecutionGas: true, gas, pc, opCodeCount, EvmExceptionType.OutOfGas);
+
             LoadFixedGas(out TGasPolicy localGas, gas);
             if (!TOpcode.TryConsumeGas(ref localGas))
             {
@@ -578,6 +802,13 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static EvmExceptionType ExitOpcode(ref DispatchState state, bool carriesExecutionGas, ulong gas, nint pc, nint opCodeCount, EvmExceptionType exceptionType)
         {
+            if (carriesExecutionGas && GasOverdrawn(gas, ref state))
+            {
+                // A deferred fixed-gas charge ran out of gas: the frame halts exceptionally with none left.
+                gas = 0;
+                if (exceptionType is EvmExceptionType.None or EvmExceptionType.Stop or EvmExceptionType.Revert)
+                    exceptionType = EvmExceptionType.OutOfGas;
+            }
             if (carriesExecutionGas)
                 SetExecutionGas(ref state.Gas, gas);
             state.OpCodeCount = opCodeCount;
@@ -597,6 +828,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             where TCancelable : struct, IFlag
         {
             bool carriesExecutionGas = CarriesExecutionGas<TTracingInst>();
+            // JUMPI is a noneligible boundary, so check that an earlier deferred charge did not wrap the carried gas.
+            if (carriesExecutionGas && GasOverdrawn(gas, ref state))
+                return ExitOpcode(ref state, carriesExecutionGas, gas, pc, opCodeCount, EvmExceptionType.OutOfGas);
 
             VirtualMachine<TGasPolicy> vm = state.Vm;
 
@@ -615,7 +849,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             {
                 LoadFixedGas(out TGasPolicy localGas, gas);
                 exceptionType = EvmInstructions.InstructionJumpIfCore(ref stack, ref localGas, ref pc, ref opCodeCount);
-                if (exceptionType == EvmExceptionType.OutOfGas) ReportFixedGasHalt(ref state.Gas, FusedJumpHaltGas<GasPolicy.JumpIGasCost>(gas), exceptionType);
                 gas = GetExecutionGas(ref localGas);
             }
             else
@@ -643,6 +876,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             {
                 if (!ReadsPastCodeEnd<TTracingInst>() && (nuint)pc >= (nuint)stack.CodeLength)
                     goto Exit;
+
+                SelectChargeCheckedOpcodeHandlers<TTracingInst>(ref state, gas, pc, stack.CodeLength);
 
                 if (TCancelable.IsActive && opCodeCount >= state.CancellationPollAt)
                     goto Exit;
@@ -672,6 +907,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 if (!ReadsPastCodeEnd<TTracingInst>() && (nuint)fallthroughPc >= (nuint)stack.CodeLength)
                     goto Exit;
 
+                SelectChargeCheckedOpcodeHandlers<TTracingInst>(ref state, gas, fallthroughPc, stack.CodeLength);
+
                 nint notTaken = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, fallthroughPc)];
                 IL.EnsureLocal(in notTaken);
 
@@ -696,6 +933,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             throw IL.Unreachable();
 
         Exit:
+            if (carriesExecutionGas && exceptionType == EvmExceptionType.OutOfGas)
+                gas = ReportCarriedGasHalt(ref state.Gas, gas);
             return ExitOpcode(ref state, carriesExecutionGas, gas, pc, opCodeCount, exceptionType);
         }
     }

@@ -5,8 +5,11 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages;
+using Nethermind.Network.P2P.Subprotocols.Eth.V69.Messages;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Specs;
 using NUnit.Framework;
+using ReceiptsMessageSerializer63 = Nethermind.Network.P2P.Subprotocols.Eth.V63.Messages.ReceiptsMessageSerializer;
 
 namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
 {
@@ -26,7 +29,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
 
             using Network.P2P.Subprotocols.Eth.V63.Messages.ReceiptsMessage ethMessage = deserializedMessage.EthMessage;
 
-            TxReceipt txReceipt = ethMessage.TxReceipts[0][0];
+            TxReceipt txReceipt = ethMessage.TxReceipts[0]![0];
 
             using (Assert.EnterMultipleScope())
             {
@@ -35,7 +38,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
                 Assert.That(txReceipt.GasUsedTotal, Is.EqualTo(1));
                 Assert.That(txReceipt.Bloom, Is.EqualTo(Bloom.Empty));
 
-                Assert.That(txReceipt.Logs[0].Address, Is.EqualTo(new Address("0x0000000000000000000000000000000000000011")));
+                Assert.That(txReceipt.Logs![0].Address, Is.EqualTo(new Address("0x0000000000000000000000000000000000000011")));
                 Assert.That(txReceipt.Logs[0].Topics[0], Is.EqualTo(new Hash256("0x000000000000000000000000000000000000000000000000000000000000dead")));
                 Assert.That(txReceipt.Logs[0].Topics[1], Is.EqualTo(new Hash256("0x000000000000000000000000000000000000000000000000000000000000beef")));
                 Assert.That(txReceipt.Logs[0].Data, Is.EqualTo(Bytes.FromHexString("0x0100ff")));
@@ -48,6 +51,15 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
             using ReceiptsMessage message = new(1111, ethMessage);
 
             SerializerTester.Test(serializer, message, rlp);
+        }
+
+        [Test]
+        public void Deserialize_rejects_a_missing_receipts_list([Values] bool eth69)
+        {
+            ReceiptsMessageSerializer63 serializer63 = new(MainnetSpecProvider.Instance);
+            ReceiptsMessageSerializer serializer = eth69 ? new ReceiptsMessageSerializer69(MainnetSpecProvider.Instance) : new ReceiptsMessageSerializer(serializer63);
+
+            Assert.Throws(Is.InstanceOf<RlpReaderException>(), () => serializer.Deserialize(Bytes.FromHexString("c101")));
         }
     }
 }

@@ -47,7 +47,7 @@ public class EvmWarmer(
 
         EthereumVirtualMachine.WarmUpEvmInstructions(
             childContainerScope.Resolve<IWorldState>(), childContainerScope.Resolve<ICodeInfoRepository>(),
-            specProvider, GetWarmupActivation());
+            specProvider, GetWarmupActivation(), initConfig.EvmWarmupTracedHandlers);
 
         return Task.CompletedTask;
     }

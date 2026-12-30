@@ -126,7 +126,7 @@ internal sealed class ScriptedRlpxPeer
             chunks!.AddRange(content);
             if (merged.IsComplete)
             {
-                return (packetType, [.. chunks]);
+                return (packetType, [.. chunks!]);
             }
         }
     }

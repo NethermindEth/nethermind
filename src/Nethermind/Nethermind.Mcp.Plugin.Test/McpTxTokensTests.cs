@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -630,17 +631,20 @@ public class McpTxTokensTests
             .Override(nameof(IEthRpcModule.eth_call), eth);
         McpToolExecutor executor = node.Chain.Container.Resolve<McpToolExecutor>();
         McpPriceReader reader = node.Chain.Container.Resolve<McpPriceReader>();
+        // The budget runs from before the lookup's worker is scheduled, and a worker that starts with the budget spent
+        // returns without calling the feed. One second leaves the worker time to reach the stalled call first.
         Task<CallToolResult> call = executor.ExecuteLocalAsync("optional-price", async token =>
         {
             (McpPriceQuote? quote, string reason) = await reader.ReadOptionalAsync(executor, "native", BlockParameter.Latest,
-                TimeSpan.FromMilliseconds(50), token);
+                TimeSpan.FromSeconds(1), token);
             return executor.Success(new { price = quote?.PriceUsd, reason });
         }, CancellationToken.None);
         CallToolResult result;
         try
         {
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             result = await call.WaitAsync(TimeSpan.FromSeconds(5));
+            // Read, not awaited: a continuation of this signal would queue behind the feed call on the worker it holds.
+            Assert.That(entered.Task.IsCompleted, Is.True, "the lookup must reach the feed call, which is still held, within its budget");
         }
         finally
         {
@@ -862,6 +866,22 @@ public class McpTxTokensTests
             Assert.That(found[TestItem.AddressA].Symbol, Is.EqualTo("SLOW"));
             Assert.That(skipped, Is.Zero);
         }
+    }
+
+    [Test]
+    public void Detached_token_lookup_runs_for_the_request_that_created_it()
+    {
+        long request = ExternalRequest.NewId();
+        ConcurrentBag<long> seen = [];
+        IEthRpcModule worker = SlowToken(out _, () => seen.Add(ExternalRequest.Current));
+        McpDetachedEth detached;
+        using (ExternalRequest.Enter(request))
+            detached = new(_ => Task.FromResult<(IEthRpcModule?, IDisposable?)>((worker, null)), static _ => Assert.Fail("nothing is abandoned"));
+
+        McpTxTokens.LookUp(new McpTokenMetadata(), Substitute.For<IEthRpcModule>(), [TestItem.AddressA, TestItem.AddressB], BlockParameter.Latest, 10,
+            CancellationToken.None, static () => false, detached);
+
+        Assert.That(seen, Is.Not.Empty.And.All.EqualTo(request));
     }
 
     // A token whose every eth_call runs `duringCall` first; `calls` counts the eth_calls made.

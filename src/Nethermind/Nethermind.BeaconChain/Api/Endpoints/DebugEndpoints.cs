@@ -125,7 +125,7 @@ internal sealed class DebugEndpoints(BeaconChainSpec spec, BeaconChainStore stor
         }
 
         ApiState state = resolved.State;
-        return ApiResults.VersionedEnvelope(ResponseEnvelope.ForkName(state.Fork),
+        return ApiResults.VersionedEnvelope(state.Fork.Name,
             ResponseEnvelope.ExecutionOptimistic(spec, store, view, resolved.Root),
             ResponseEnvelope.IsFinalized(spec, store, view, state, resolved.Root),
             s => state.Electra is { } electra

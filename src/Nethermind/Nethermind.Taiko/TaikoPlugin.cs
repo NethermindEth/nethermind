@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using Nethermind.Api;
 using Nethermind.Api.Extensions;
 using Nethermind.Api.Steps;
 using Nethermind.Blockchain;
@@ -88,6 +89,9 @@ public class TaikoModule : Module
 
             // Taiko does not use blobs on L2, so blob transactions must be rejected at the mempool boundary.
             .Intercept<ITxPoolConfig>(txPoolConfig => txPoolConfig.BlobsSupport = BlobsSupportMode.Disabled)
+
+            // Taiko's ZkGasBlockTracer traces instructions on every block, so keep detailed tracing tables warm at startup.
+            .Intercept<IInitConfig>(initConfig => initConfig.EvmWarmupTracedHandlers = true)
 
             // Sync modification
             .AddSingleton<IPoSSwitcher>(AlwaysPoS.Instance)

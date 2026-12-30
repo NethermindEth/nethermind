@@ -24,8 +24,8 @@ namespace Nethermind.Blockchain.Receipts
         {
         }
 
-        public void Insert(Block block, TxReceipt[] txReceipts, IReleaseSpec spec, bool ensureCanonical = true, WriteFlags writeFlags = WriteFlags.None, ulong? lastBlockNumber = null) { }
-        public void Insert(Block block, TxReceipt[] txReceipts, bool ensureCanonical, WriteFlags writeFlags, ulong? lastBlockNumber = null) { }
+        public void Insert(Block block, TxReceipt[]? txReceipts, IReleaseSpec spec, bool ensureCanonical = true, WriteFlags writeFlags = WriteFlags.None, ulong? lastBlockNumber = null) { }
+        public void Insert(Block block, TxReceipt[]? txReceipts, bool ensureCanonical, WriteFlags writeFlags, ulong? lastBlockNumber = null) { }
         public void InsertForMigration(Block block, TxReceipt[] receipts) { }
         public TxReceipt?[] GetForMigration(ulong blockNumber, Hash256 blockHash) => [];
 
@@ -42,6 +42,10 @@ namespace Nethermind.Blockchain.Receipts
         public ulong MigratedBlockNumber { get; set; } = 0;
 
         public bool HasBlock(ulong blockNumber, Hash256 hash) => false;
+
+        public void Flush()
+        {
+        }
 
         public void EnsureCanonical(Block block)
         {

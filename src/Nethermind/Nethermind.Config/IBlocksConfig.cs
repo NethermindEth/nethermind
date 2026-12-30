@@ -80,6 +80,19 @@ public interface IBlocksConfig : IConfig
     bool PreWarmHandoff { get; set; }
 
     /// <summary>
+    /// Whether parallel execution of a block with a block access list (EIP-7928) takes over a transaction's mempool
+    /// pre-warm run instead of executing it.
+    /// </summary>
+    /// <remarks>
+    /// Requires <see cref="PreWarming"/> with the mempool, <see cref="PreWarmHandoff"/> and
+    /// <see cref="ParallelExecution"/>. A run is taken over only where every value it read is the one the parent state and
+    /// the access list leave before the transaction, and every change it makes is the one the access list records for it.
+    /// The built-in configuration defaults to true. Plugins that omit this option execute every transaction.
+    /// </remarks>
+    [ConfigItem(Description = "Take over mempool pre-warm runs in parallel execution of blocks with a block access list. Requires PreWarming with the mempool, PreWarmHandoff and ParallelExecution.", DefaultValue = "true", HiddenFromDocs = true)]
+    bool BalFootprintReuse { get => false; set { } }
+
+    /// <summary>
     /// Whether the transaction block processing is executing gets a storage discovery of its own once it has read
     /// <see cref="PreWarmInFlightReadAheadColdReads"/> values past the pre-block caches.
     /// </summary>
@@ -112,6 +125,11 @@ public interface IBlocksConfig : IConfig
 
     [ConfigItem(Description = "Builds blocks on main (non-readonly) state", DefaultValue = "false", HiddenFromDocs = true)]
     bool BuildBlocksOnMainState { get; set; }
+
+    /// <summary>Whether eligible local payload rebuilds reuse transaction execution and state finalization work. The built-in configuration defaults to true.</summary>
+    /// <remarks>Plugins that omit this option keep full execution on every build.</remarks>
+    [ConfigItem(Description = "Reuse matching transaction prefixes and state trie updates when rebuilding local payloads. Set to false to execute every transaction and compute the state root from the parent on each build.", DefaultValue = "true")]
+    bool BuildPayloadsIncrementally { get => false; set { } }
 
     [ConfigItem(
         Description = "Parallelize transaction execution when Block Level Access Lists are available. Experimental Amsterdam/BAL path; disabling falls back to sequential execution and the option is ignored for blocks without BAL bodies.",

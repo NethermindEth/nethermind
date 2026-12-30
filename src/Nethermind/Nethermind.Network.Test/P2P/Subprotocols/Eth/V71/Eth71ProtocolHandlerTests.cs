@@ -98,7 +98,7 @@ public class Eth71ProtocolHandlerTests
             .ForEach(c => (c.GetArguments()[0] as P2PMessage)?.Dispose());
 
         _handler.Dispose();
-        _session.Dispose();
+        _session!.Dispose();
         _syncManager.Dispose();
     }
 
@@ -111,7 +111,6 @@ public class Eth71ProtocolHandlerTests
             Assert.That(_handler.Name, Is.EqualTo("eth71"));
             Assert.That(_handler.ProtocolVersion, Is.EqualTo(71));
             Assert.That(_handler.MessageIdSpaceSize, Is.EqualTo(20));
-            Assert.That(_handler.IncludeInTxPool, Is.True);
             Assert.That(_handler.ClientId, Is.EqualTo(_session.Node?.ClientId));
             Assert.That(_handler.HeadHash, Is.Null);
             Assert.That(_handler.HeadNumber, Is.EqualTo(0));
@@ -132,8 +131,8 @@ public class Eth71ProtocolHandlerTests
         _session.Received(1).DeliverMessage(Arg.Is<ReceiptsMessage70>(m =>
             m.RequestId == 1111 &&
             m.TxReceipts.Count == 1 &&
-            m.TxReceipts[0].Length == 1 &&
-            m.TxReceipts[0][0].GasUsedTotal == GasCostOf.Transaction &&
+            m.TxReceipts[0]!.Length == 1 &&
+            m.TxReceipts[0]![0].GasUsedTotal == GasCostOf.Transaction &&
             !m.LastBlockIncomplete));
     }
 

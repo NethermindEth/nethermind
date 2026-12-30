@@ -22,6 +22,12 @@ public class JavaScriptObjectConverter : JsonConverter<IJavaScriptObject>
     // The serializer's own limit when JsonSerializerOptions.MaxDepth is 0.
     private const int DefaultMaxDepth = 64;
 
+    // The serializer writes host objects and arrays with nested calls, so their nesting above a script value is limited well below the stack size.
+    private const int MaxHostDepth = 16;
+
+    [ThreadStatic]
+    private static int _walkedDepth;
+
     public override bool CanConvert(Type objectType) => typeof(IJavaScriptObject).IsAssignableFrom(objectType);
 
     /// <summary>
@@ -33,10 +39,18 @@ public class JavaScriptObjectConverter : JsonConverter<IJavaScriptObject>
     /// does; a cycle the walk follows reaches that limit too. Script scalars are written by their converters directly
     /// when the serializer would apply nothing around them; any other value is passed to the serializer.
     /// </remarks>
-    /// <exception cref="JavaScriptResultDepthException">The value nests deeper than the maximum depth.</exception>
+    /// <exception cref="JavaScriptResultDepthException">
+    /// The value nests deeper than the maximum depth, or is inside more than <see cref="MaxHostDepth"/> nested host values.
+    /// </exception>
     public override void Write(Utf8JsonWriter writer, IJavaScriptObject o, JsonSerializerOptions options)
     {
         int maxDepth = options.MaxDepth == 0 ? DefaultMaxDepth : options.MaxDepth;
+        int hostDepth = writer.CurrentDepth - _walkedDepth;
+        if (hostDepth > MaxHostDepth)
+        {
+            throw new JavaScriptResultDepthException(MaxHostDepth, inHostValues: true);
+        }
+
         Stack<IDisposable>? open = null;
         try
         {
@@ -45,7 +59,7 @@ public class JavaScriptObjectConverter : JsonConverter<IJavaScriptObject>
             {
                 if (next is not IJavaScriptObject script)
                 {
-                    WriteValue(writer, next, options, maxDepth, isProperty: open?.Peek() is IEnumerator<KeyValuePair<string, object>>);
+                    WriteValue(writer, next, options, maxDepth, hostDepth, isProperty: open?.Peek() is IEnumerator<KeyValuePair<string, object>>);
                 }
                 else if (Open(writer, script, maxDepth) is { } enumerator)
                 {
@@ -158,7 +172,7 @@ public class JavaScriptObjectConverter : JsonConverter<IJavaScriptObject>
     /// serializer, which starts at the current depth and rejects a value at the limit; the check here only makes that
     /// rejection the same error as for a script object.
     /// </remarks>
-    private static void WriteValue(Utf8JsonWriter writer, object? value, JsonSerializerOptions options, int maxDepth, bool isProperty)
+    private static void WriteValue(Utf8JsonWriter writer, object? value, JsonSerializerOptions options, int maxDepth, int hostDepth, bool isProperty)
     {
         // The serializer applies any other number handling around its own number converters.
         if (options.NumberHandling == JsonNumberHandling.Strict && TryWriteScalar(writer, value, options, isProperty))
@@ -167,7 +181,16 @@ public class JavaScriptObjectConverter : JsonConverter<IJavaScriptObject>
         }
 
         ThrowIfTooDeep(writer, maxDepth);
-        TypeInfoJsonSerializer.Serialize(writer, value, options);
+        int outerWalkedDepth = _walkedDepth;
+        _walkedDepth = writer.CurrentDepth - hostDepth;
+        try
+        {
+            TypeInfoJsonSerializer.Serialize(writer, value, options);
+        }
+        finally
+        {
+            _walkedDepth = outerWalkedDepth;
+        }
     }
 
     private static bool TryWriteScalar(Utf8JsonWriter writer, object? value, JsonSerializerOptions options, bool isProperty)

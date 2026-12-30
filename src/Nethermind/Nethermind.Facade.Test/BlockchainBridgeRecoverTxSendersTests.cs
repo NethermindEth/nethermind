@@ -177,7 +177,7 @@ public class BlockchainBridgeRecoverTxSendersTests(bool compactReceipts)
     {
         Block block = BuildBlock(TestItem.PrivateKeyA, TestItem.PrivateKeyB, TestItem.PrivateKeyC);
         StoreReceipts(block, TestItem.AddressD, null, TestItem.AddressE);
-        Block copy = Rlp.Decode<Block>(Rlp.Encode(block));
+        Block copy = Rlp.Decode<Block>(Rlp.Encode(block))!;
 
         _blockchainBridge.RecoverTxSenders(block);
         CreateStorage().Get(copy);
@@ -191,7 +191,7 @@ public class BlockchainBridgeRecoverTxSendersTests(bool compactReceipts)
     /// </summary>
     private TxReceipt[] MoveReceiptsIntoCache(Block block)
     {
-        TxReceipt[] receipts = _receiptFinder.Inner.Get(Rlp.Decode<Block>(Rlp.Encode(block)));
+        TxReceipt[] receipts = _receiptFinder.Inner.Get(Rlp.Decode<Block>(Rlp.Encode(block))!);
         _receiptsDb.GetColumnDb(ReceiptsColumns.Blocks).Remove(block.Hash!.Bytes);
         return receipts;
     }
@@ -201,6 +201,7 @@ public class BlockchainBridgeRecoverTxSendersTests(bool compactReceipts)
         ISpecProvider specProvider = _container.Resolve<ISpecProvider>();
         return new PersistentReceiptStorage(
             _receiptsDb,
+            TestTieredBlockDataStore.DatabaseOnly(_receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)),
             specProvider,
             new ReceiptsRecovery(_ecdsa, specProvider),
             Substitute.For<IBlockTree>(),

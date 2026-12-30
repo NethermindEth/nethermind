@@ -12,6 +12,7 @@ using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus.ExecutionRequests;
+using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Rewards;
 using Nethermind.Consensus.Validators;
 using Nethermind.Consensus.Withdrawals;
@@ -50,7 +51,7 @@ public partial class BlockProcessor(
     IBlockAccessListManager balManager)
     : IBlockProcessor
 {
-    private static readonly ParallelOptions SmallBloomOptions = new() { MaxDegreeOfParallelism = 2 };
+    private static readonly ParallelOptions TwoThreadOptions = new() { MaxDegreeOfParallelism = 2 };
     protected readonly ISpecProvider _specProvider = specProvider;
     protected readonly IWorldState _stateProvider = stateProvider;
     protected readonly IBlockAccessListManager _balManager = balManager;
@@ -60,7 +61,7 @@ public partial class BlockProcessor(
     private readonly Lazy<BlockAccessListSystemContractHandler> _balSystemContractHandler = new(() => new(balManager));
     private readonly Lazy<SystemContractHandler> _standardSystemContractHandler = new(() =>
         new(beaconBlockRootHandler, blockHashStore, withdrawalProcessor, executionRequestsProcessor));
-    private ISystemContractHandler _systemContractHandler;
+    private ISystemContractHandler _systemContractHandler = null!;
 
     /// <summary>
     /// We use a single receipt tracer for all blocks. Internally receipt tracer forwards most of the calls
@@ -78,6 +79,9 @@ public partial class BlockProcessor(
     {
         if (_logger.IsTrace) _logger.Trace($"Processing block {suggestedBlock.ToString(Block.Format.Short)} ({options})");
 
+        // Per block as well as per transaction, so a block without transactions cannot slip a spec past a folded build.
+        CompiledForkRange.Validate(spec);
+
         _balManager.PrepareForProcessing(suggestedBlock, spec, options);
 
         _systemContractHandler = _balManager.Enabled ? _balSystemContractHandler.Value : _standardSystemContractHandler.Value;
@@ -89,6 +93,7 @@ public partial class BlockProcessor(
         try
         {
             receipts = ProcessBlock(block, blockTracer, options, spec, token);
+            if (!ZkEvmFlag.IsActive && blockTracer is PayloadImprovementTracer { Discarded: true }) return (block, receipts);
             processed = true;
             ValidateProcessedBlock(suggestedBlock, options, block, receipts);
             _blockTransactionsExecutor.PublishTransactionProcessedEvents();
@@ -97,11 +102,9 @@ public partial class BlockProcessor(
         {
             if (_balManager.ParallelExecutionEnabled)
             {
-                // Some checks run only on the parallel path, so a false positive on a valid block must stand out from
-                // ordinary invalid blocks, even when a sequential retry later accepts it.
+                // Some checks run only on the parallel path, so record these rejections separately.
                 Interlocked.Increment(ref Blockchain.Metrics.ParallelBlockAccessListRejections);
                 if (_logger.IsWarn) _logger.Warn($"Parallel validation rejected block {suggestedBlock.ToString(Block.Format.FullHashAndNumber)} for its block access list: {ex.Message}");
-                if (HasFrameTransaction(suggestedBlock)) throw new BlockAccessListSequentialRetryException(suggestedBlock.Header, ex.Message, ex);
             }
 
             KeepGeneratedBlockAccessList(suggestedBlock, block.GeneratedBlockAccessList);
@@ -156,9 +159,9 @@ public partial class BlockProcessor(
 
     /// <summary>
     /// EIP-7928: a producer's transaction selection leaves room for the end-of-block steps, so a built block over
-    /// <c>block_gas_limit / ITEM_COST</c> means that reserve missed some end-of-block work. Such a block is invalid
-    /// everywhere, so it is rejected here instead of being returned as a payload; the payload keeps its previous best
-    /// build and the executor reserves the excess in later builds on the same parent.
+    /// <see cref="Eip7928Constants.MaxItems(ulong, IReleaseSpec)"/> means that reserve missed some end-of-block work.
+    /// Such a block is invalid everywhere, so it is rejected here instead of being returned as a payload; the payload
+    /// keeps its previous best build and the executor reserves the excess in later builds on the same parent.
     /// </summary>
     /// <remarks>
     /// A block without transactions is rejected too, but reserves nothing: transactions never remove items, so its
@@ -173,10 +176,12 @@ public partial class BlockProcessor(
             return;
         }
 
-        int itemCount = blockAccessList.ItemCount;
-        if (!Eip7928Constants.ExceedsItemLimit(itemCount, block.Header.GasLimit)) return;
+        int itemCount = block is BlockToProduce { CommittedTransactions.AccessList: { } retained }
+            ? retained.ItemCount
+            : blockAccessList.ItemCount;
+        ulong maxItems = Eip7928Constants.MaxItems(block.Header.GasLimit, _specProvider.GetSpec(block.Header));
+        if (!Eip7928Constants.ExceedsMaxItems(itemCount, maxItems)) return;
 
-        ulong maxItems = block.Header.GasLimit / Eip7928Constants.ItemCost;
         string error = BlockErrorMessages.BlockAccessListGasLimitExceeded((ulong)itemCount, maxItems);
         if (block.Transactions.Length == 0)
         {
@@ -228,19 +233,30 @@ public partial class BlockProcessor(
 
         _balManager.Setup(block);
 
-        // EIP-8253: the fork-block nonce bump precedes every pre-execution system call.
-        _balManager.ApplyZeroNonceStorageAccountsTransition(header, spec);
-        _systemContractHandler.StoreBeaconRoot(block, spec, NullTxTracer.Instance);
-        _systemContractHandler.ApplyBlockhashStateChanges(header, spec);
-        CommitState(spec);
+        bool prepared = false;
+        PrepareIncrementalPayloadState(block, blockTracer, spec, ref prepared);
+        if (!prepared) ApplyPreExecutionChanges(block, spec, blockTracer);
 
         TxReceipt[] receipts = _blockTransactionsExecutor.ProcessTransactions(block, options, ReceiptsTracer, token);
+
+        if (!ZkEvmFlag.IsActive && blockTracer is PayloadImprovementTracer { Discarded: true }) return receipts;
 
         // Signal that transactions are done — subscribers can cancel background work (e.g. prewarmer)
         // to free the thread pool for blooms, receipts root, state root parallel work below
         TransactionsExecuted?.Invoke(block);
 
         return FinalizeBlock(block, blockTracer, options, spec, receipts);
+    }
+
+    partial void PrepareIncrementalPayloadState(Block block, IBlockTracer tracer, IReleaseSpec spec, ref bool prepared);
+
+    private protected virtual void ApplyPreExecutionChanges(Block block, IReleaseSpec spec, IBlockTracer blockTracer)
+    {
+        // EIP-8253: the fork-block nonce bump precedes every pre-execution system call.
+        _balManager.ApplyZeroNonceStorageAccountsTransition(block.Header, spec);
+        _systemContractHandler.StoreBeaconRoot(block, spec, NullTxTracer.Instance);
+        _systemContractHandler.ApplyBlockhashStateChanges(block.Header, spec);
+        CommitState(spec);
     }
 
     protected virtual TxReceipt[] FinalizeBlock(Block block, IBlockTracer blockTracer, ProcessingOptions options,
@@ -266,13 +282,14 @@ public partial class BlockProcessor(
         (Bloom BlockBloom, Hash256 ReceiptsRoot) receiptResults = default;
         // EIP-7668: ProcessBlock set the zero-length header bloom and the receipts were built with it, so no blooms are computed.
         bool bloomsRemoved = spec.IsEip7668Enabled;
+        int firstNewReceipt = ZkEvmFlag.IsActive ? 0 : (block as BlockToProduce)?.ReusedReceiptCount ?? 0;
         bool inBackground = TComputesCommitments.IsActive && ShouldCalculateReceiptsInBackground(receipts);
         // Receipts are immutable apart from their blooms now; overlap with the first state commit too.
-        using ParallelUnbalancedWork.BackgroundWork? bloomWork = inBackground && !bloomsRemoved ? StartBloomComputation(receipts) : null;
+        using ParallelUnbalancedWork.BackgroundWork? bloomWork = inBackground && !bloomsRemoved ? StartBloomComputation(receipts, firstNewReceipt) : null;
         using ParallelUnbalancedWork.BackgroundWork? receiptWork = bloomWork is not null
             ? bloomWork.ContinueWith(() => receiptResults = (AccumulateBlockBloom(receipts), CalculateReceiptsRoot(receipts, spec, block)))
             : inBackground
-                ? ParallelUnbalancedWork.BackgroundFor(0, 1, SmallBloomOptions, _ => receiptResults = (Bloom.ZeroLength, CalculateReceiptsRoot(receipts, spec, block)))
+                ? ParallelUnbalancedWork.BackgroundFor(0, 1, TwoThreadOptions, _ => receiptResults = (Bloom.ZeroLength, CalculateReceiptsRoot(receipts, spec, block)))
                 : null;
 
         CommitState(spec);
@@ -286,7 +303,7 @@ public partial class BlockProcessor(
         {
             if (!bloomsRemoved)
             {
-                CalculateBlooms(receipts);
+                CalculateBlooms(receipts, firstNewReceipt);
             }
 
             header.ReceiptsRoot = CalculateReceiptsRoot(receipts, spec, block);
@@ -303,8 +320,19 @@ public partial class BlockProcessor(
 
         ReceiptsTracer.EndBlockTrace(accumulateBlockBloom: receiptWork is null && TComputesCommitments.IsActive && !bloomsRemoved);
 
+        // The last system call has finished the producer's BAL. Join its encoder before the next build can reset the list.
+        BlockAccessListManager? producerBal = !ZkEvmFlag.IsActive && inBackground && block is BlockToProduce { PayloadRound: not null }
+            && _balManager is BlockAccessListManager { Enabled: true } manager ? manager : null;
+        (byte[] Bytes, Hash256 Hash) encodedBal = default;
+        using ParallelUnbalancedWork.BackgroundWork? balWork = producerBal?.PrepareBlockAccessList(block) is { } generated
+            ? ParallelUnbalancedWork.BackgroundFor(0, 1, TwoThreadOptions, _ => encodedBal = producerBal.EncodeBlockAccessList(block, generated))
+            : null;
+
         if (TComputesCommitments.IsActive)
         {
+            if (!ZkEvmFlag.IsActive && block is BlockToProduce { PayloadRound: not null } candidate &&
+                _stateProvider.ScopeProvider is PayloadFinalizationScopeProvider finalizer)
+                finalizer.BeginFinalization(candidate, _stateProvider as WorldState, spec.BlockLevelAccessListsEnabled);
             CommitStateAndStorageRoots(spec);
         }
         else
@@ -328,7 +356,15 @@ public partial class BlockProcessor(
             (header.Bloom, header.ReceiptsRoot) = receiptResults;
         }
 
-        _balManager.SetBlockAccessList(block);
+        if (balWork is not null)
+        {
+            balWork.WaitForCompletion();
+            (block.EncodedBlockAccessList, header.BlockAccessListHash) = encodedBal;
+        }
+        else if (producerBal is null)
+        {
+            _balManager.SetBlockAccessList(block);
+        }
 
         if (TComputesCommitments.IsActive)
         {
@@ -366,17 +402,6 @@ public partial class BlockProcessor(
 
     private static partial bool ShouldCalculateReceiptsInBackground(TxReceipt[] receipts);
 
-    private static int CountLogs(TxReceipt[] receipts)
-    {
-        int count = 0;
-        foreach (TxReceipt? t in receipts)
-        {
-            count += t.Logs?.Length ?? 0;
-        }
-
-        return count;
-    }
-
     private static Bloom AccumulateBlockBloom(TxReceipt[] receipts)
     {
         Bloom blockBloom = new();
@@ -395,12 +420,12 @@ public partial class BlockProcessor(
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static ParallelUnbalancedWork.BackgroundWork StartBloomComputation(TxReceipt[] receipts)
+    private static ParallelUnbalancedWork.BackgroundWork StartBloomComputation(TxReceipt[] receipts, int firstNewReceipt)
     {
         long started = ExecutionMetricsFlag.IsActive ? Stopwatch.GetTimestamp() : 0;
         ParallelOptions options = receipts.Length <= Environment.ProcessorCount
-            ? SmallBloomOptions : ParallelUnbalancedWork.DefaultOptions;
-        return ParallelUnbalancedWork.BackgroundFor(0, receipts.Length, options,
+            ? TwoThreadOptions : ParallelUnbalancedWork.DefaultOptions;
+        return ParallelUnbalancedWork.BackgroundFor(firstNewReceipt, receipts.Length, options,
             i => receipts[i].CalculateBloom(), () =>
             {
                 if (ExecutionMetricsFlag.IsActive)
@@ -409,14 +434,14 @@ public partial class BlockProcessor(
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void CalculateBlooms(TxReceipt[] receipts)
+    private static void CalculateBlooms(TxReceipt[] receipts, int firstNewReceipt)
     {
         using MetricsTimer<BloomsTimeSink> _ = new();
 
         // Parallel scheduling overhead exceeds the bloom computation cost for small blocks.
-        if (receipts.Length <= Environment.ProcessorCount)
+        if (receipts.Length - firstNewReceipt <= Environment.ProcessorCount)
         {
-            foreach (TxReceipt? t in receipts)
+            foreach (TxReceipt t in receipts.AsSpan(firstNewReceipt))
             {
                 t.CalculateBloom();
             }
@@ -425,7 +450,7 @@ public partial class BlockProcessor(
         }
 
         ParallelUnbalancedWork.For(
-            0,
+            firstNewReceipt,
             receipts.Length,
             ParallelUnbalancedWork.DefaultOptions,
             receipts,

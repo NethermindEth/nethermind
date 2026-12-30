@@ -25,7 +25,7 @@ public class XdcGasLimitCalculatorTests
         blocksConfig.TargetBlockGasLimit.Returns(targetGasLimit);
 
         XdcGasLimitCalculator calculator = new(specProvider, blocksConfig);
-        BlockHeader parentHeader = CreateParentHeader(1000UL);
+        BlockHeader parentHeader = CreateParentHeader(1000UL, targetGasLimit + 1);
         IXdcReleaseSpec xdcSpec = CreateXdcSpec(isDynamicGasLimitBlock: false);
 
         specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(xdcSpec);
@@ -37,8 +37,9 @@ public class XdcGasLimitCalculatorTests
         Assert.That(result, Is.EqualTo(targetGasLimit));
     }
 
-    [Test]
-    public void GetGasLimit_WhenDynamicGasLimitNotEnabledAndTargetBlockGasLimitIsNull_ReturnsDefaultXdcGasLimit()
+    [TestCase(84_000_000UL, 84_082_030UL)]
+    [TestCase(419_999_999UL, 420_000_000UL)]
+    public void GetGasLimit_BeforeActivationWithNoTarget_StepsTowardsTheXdcDefault(ulong parentLimit, ulong expected)
     {
         // Arrange
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
@@ -46,7 +47,7 @@ public class XdcGasLimitCalculatorTests
         blocksConfig.TargetBlockGasLimit.Returns((ulong?)null);
 
         XdcGasLimitCalculator calculator = new(specProvider, blocksConfig);
-        BlockHeader parentHeader = CreateParentHeader(1000UL);
+        BlockHeader parentHeader = CreateParentHeader(1000UL, parentLimit);
         IXdcReleaseSpec xdcSpec = CreateXdcSpec(isDynamicGasLimitBlock: false);
 
         specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(xdcSpec);
@@ -55,7 +56,7 @@ public class XdcGasLimitCalculatorTests
         ulong result = calculator.GetGasLimit(parentHeader);
 
         // Assert
-        Assert.That(result, Is.EqualTo(XdcConstants.DefaultTargetGasLimit));
+        Assert.That(result, Is.EqualTo(expected));
     }
 
     [Test]
@@ -113,29 +114,35 @@ public class XdcGasLimitCalculatorTests
     }
 
     [Test]
-    public void GetGasLimit_AtDynamicGasLimitBlockBoundary_TransitionsToTargetAdjusted([Values] bool dynamicBlockActive)
+    public void GetGasLimit_UsesOverrideOnlyAfterActivation([Values] bool active)
     {
-        // Arrange
-        const ulong targetGasLimit = 100_000_000UL;
+        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
+        IXdcReleaseSpec spec = CreateXdcSpec(active);
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(spec);
+        IBlocksConfig blocksConfig = Substitute.For<IBlocksConfig>();
+        blocksConfig.TargetBlockGasLimit.Returns(84_000_001UL);
+        XdcGasLimitCalculator calculator = new(specProvider, blocksConfig);
+
+        ulong result = calculator.GetGasLimit(CreateParentHeader(1), 83_999_999UL);
+
+        Assert.That(result, Is.EqualTo(active ? 83_999_999UL : 84_000_001UL));
+    }
+
+    [Test]
+    public void GetGasLimit_RespectsParentBoundAcrossFork([Values] bool dynamicBlockActive, [Values] bool increase)
+    {
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
         IBlocksConfig blocksConfig = Substitute.For<IBlocksConfig>();
-        blocksConfig.TargetBlockGasLimit.Returns(targetGasLimit);
-
-        XdcGasLimitCalculator calculator = new(specProvider, blocksConfig);
-        BlockHeader parentHeader = CreateParentHeader(1UL);
+        blocksConfig.TargetBlockGasLimit.Returns(increase ? 100_000_000UL : 50_000_000UL);
+        BlockHeader parent = CreateParentHeader(1UL);
         IXdcReleaseSpec spec = CreateXdcSpec(isDynamicGasLimitBlock: dynamicBlockActive);
         specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(spec);
+        XdcGasLimitCalculator calculator = new(specProvider, blocksConfig);
 
-        ulong result = calculator.GetGasLimit(parentHeader);
+        ulong result = calculator.GetGasLimit(parent);
 
-        if (dynamicBlockActive)
-        {
-            Assert.That(result, Is.InRange(parentHeader.GasLimit - 100000UL, parentHeader.GasLimit + 100000UL));
-        }
-        else
-        {
-            Assert.That(result, Is.EqualTo(targetGasLimit));
-        }
+        ulong step = parent.GasLimit / spec.GasLimitBoundDivisor - 1;
+        Assert.That(result, Is.EqualTo(increase ? parent.GasLimit + step : parent.GasLimit - step));
     }
 
     [Test]

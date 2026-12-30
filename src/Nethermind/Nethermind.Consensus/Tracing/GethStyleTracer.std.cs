@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.IO;
 using System.IO.Abstractions;
 using System.IO.Pipelines;
 using System.Linq;
@@ -40,7 +41,7 @@ using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Consensus.Tracing;
 
-public class GethStyleTracer(
+public partial class GethStyleTracer(
     [KeyFilter(IReceiptFinder.RegenerableKey)] IReceiptFinder receiptFinder,
     IBlockTree blockTree,
     IBadBlockStore badBlockStore,
@@ -52,8 +53,10 @@ public class GethStyleTracer(
     IOverridableCodeInfoRepository codeInfoRepository,
     ILogManager logManager,
     IPoSSwitcher poSSwitcher,
+    ICallTransactionProcessorDecorator callDecorator,
     IParallelBlockTracer? parallelTracer = null,
-    GethStyleTracer.TraceCallRequestState? callRequestState = null
+    GethStyleTracer.TraceCallRequestState? callRequestState = null,
+    IBlockExecutionContextFactory? blockExecutionContextFactory = null
 ) : IGethStyleTracer
 {
     private readonly ILogger _logger = logManager.GetClassLogger<GethStyleTracer>();
@@ -83,19 +86,36 @@ public class GethStyleTracer(
 
         // The call replaces the whole body, so only the header is read.
         BlockHeader header = blockTree.FindHeader(blockParameter) ?? throw new InvalidOperationException($"Cannot find block {blockParameter}");
+        return TraceCall(header, tx, options, cancellationToken, writer, pipeWriter);
+    }
+
+    private GethLikeTxTrace? TraceCall(BlockHeader header, Transaction tx, GethTraceOptions options, CancellationToken cancellationToken, Utf8JsonWriter? writer, PipeWriter? pipeWriter, CallBatch? batch = null)
+    {
         Block block = new(header.Clone(), BlockBody.WithOneTransactionOnly(tx));
         TransactionProcessorAdapterFactory previousAdapterFactory = transactionProcessorAdapter.CurrentAdapterFactory;
-        (BlockHeader callHeader, IReleaseSpec callSpec) = PrepareCallHeader(block, options);
+        (BlockHeader callHeader, _) = PrepareCallHeader(block, options);
         UInt256? blobBaseFee = GetCallBlobBaseFee(tx, options);
-        transactionProcessorAdapter.CurrentAdapterFactory = processor =>
-            blobBaseFee is not null || options.BlockOverrides?.PrevRandao is not null
-                ? CreateCallAdapter(processor, callHeader, callSpec, options.BlockOverrides, blobBaseFee)
-                : new TraceCallTransactionProcessorAdapter(processor, options.BlockOverrides, blobBaseFee);
+        // Only the call adapter hands the processor it runs the block execution context, which a wrapped processor needs.
+        // It is built when the call starts, from the header of the block being processed, which carries what the
+        // preprocessor steps fill in, with the call's own post-merge classification.
+        Action<Block>? prepareCall = null;
+        if (blobBaseFee is not null || options.BlockOverrides?.PrevRandao is not null || callDecorator.Wraps(RpcCallKind.TraceCall))
+        {
+            prepareCall = processed =>
+            {
+                BlockHeader processedHeader = processed.Header.Clone();
+                processedHeader.IsPostMerge = callHeader.IsPostMerge;
+                IReleaseSpec spec = specProvider.GetSpec(processedHeader);
+                transactionProcessorAdapter.CurrentAdapterFactory = processor =>
+                    CreateCallAdapter(processor, processedHeader, spec, options.BlockOverrides, blobBaseFee);
+            };
+        }
 
+        transactionProcessorAdapter.CurrentAdapterFactory = processor => new TraceCallTransactionProcessorAdapter(processor, options.BlockOverrides, blobBaseFee);
         try
         {
             if (callRequestState is not null) callRequestState.BlobBaseFee = blobBaseFee;
-            return TraceImpl(block, tx.Hash, cancellationToken, options, useBlockAsBase: true, writer, pipeWriter);
+            return TraceImpl(block, tx.Hash, cancellationToken, options, useBlockAsBase: true, writer, pipeWriter, batch: batch, prepareCall: prepareCall);
         }
         finally
         {
@@ -113,17 +133,18 @@ public class GethStyleTracer(
         IWorldState state = scope.Component.WorldState;
         bool wantsLogIndex = index > 0 && WantsLogIndex(options);
         using ArrayPoolList<int>? firstLogIndexes = wantsLogIndex ? FirstLogIndexes(block) : null;
-        bool tracePreceding = wantsLogIndex && firstLogIndexes is null;
+        // Without receipts the prefix logs are counted while the prefix replays; the prefix itself is not traced.
+        bool countPrefixLogs = wantsLogIndex && firstLogIndexes is null;
         BlockLogIndex? logIndex = wantsLogIndex ? new(firstLogIndexes?[(int)index] ?? 0) : null;
         IBlockTracer<GethLikeTxTrace> tracer = CreateIndexedCallTracer(callHeader, call, options, state, callSpec,
-            cancellationToken, writer, pipeWriter, tracePreceding, (int)index, logIndex);
+            cancellationToken, writer, pipeWriter, countPrefixLogs, (int)index, logIndex);
         TransactionProcessorAdapterFactory previous = transactionProcessorAdapter.CurrentAdapterFactory;
         try
         {
             // Prefix execution uses canonical state and block context. Overrides belong only to the synthetic call.
             CallAtIndexBlockTracer callTracer = new(GethLikeBlockDeadlineTracer.WithCancellation(tracer, cancellationToken), callHeader, (int)index,
-                tracedBlock => PrepareIndexedCall(tracedBlock, call, options, state, callSpec));
-            IBlockTracer boundary = TransactionTraceBoundary.WrapAt(callTracer, call.Hash, (int)index, tracePreceding ? null : prefixSeeds, block);
+                tracedBlock => PrepareIndexedCall(tracedBlock, call, options, state, callSpec), countPrefixLogs ? logIndex : null, cancellationToken);
+            IBlockTracer boundary = TransactionTraceBoundary.WrapAt(callTracer, call.Hash, (int)index, countPrefixLogs ? null : prefixSeeds, block);
             scope.Component.BlockchainProcessor.Process(replay, TraceProcessingOptions.ReadOnlyReplay, boundary, cancellationToken);
             if (!callTracer.IsPrepared) throw new InvalidOperationException($"The synthetic call at index {index} in block {block.Hash} was not prepared for tracing.");
             // The replay ends at the selected call; an earlier transaction may have the same hash.
@@ -160,13 +181,13 @@ public class GethStyleTracer(
 
     private IBlockTracer<GethLikeTxTrace> CreateIndexedCallTracer(BlockHeader header, Transaction call,
         GethTraceOptions options, IWorldState state, IReleaseSpec spec, CancellationToken cancellationToken,
-        Utf8JsonWriter? writer, PipeWriter? pipeWriter, bool tracePreceding, int callIndex, BlockLogIndex? logIndex)
+        Utf8JsonWriter? writer, PipeWriter? pipeWriter, bool countPrefixLogs, int callIndex, BlockLogIndex? logIndex)
     {
-        GethTraceOptions filtered = options with { TxHash = tracePreceding ? null : call.Hash, ExecutionCancellationToken = cancellationToken };
+        GethTraceOptions filtered = options with { TxHash = call.Hash, ExecutionCancellationToken = cancellationToken, IsTraceCall = true };
         return writer is null
             ? GethLikeBlockDeadlineTracer.Wrap(
                 effective => CreateOptionsTracer(header, filtered with { DeadlineScope = effective.DeadlineScope }, state, specProvider,
-                    logIndex is null ? null : (_, _) => tracePreceding ? logIndex : new BlockLogIndex(logIndex.Next)),
+                    logIndex is null ? null : (_, _) => countPrefixLogs ? logIndex : new BlockLogIndex(logIndex.Next)),
                 options with { TxHash = call.Hash }, cancellationToken, callIndex)
             : new GethLikeBlockStreamingMemoryTracer(filtered, writer, pipeWriter, cancellationToken, (long)spec.GasCosts.DestroyRefund);
     }
@@ -174,8 +195,7 @@ public class GethStyleTracer(
     private static Block CreateCallReplay(Block block, Transaction call, ulong index)
     {
         if (block.IsGenesis) throw new GenesisNotTraceableException();
-        if (index >= (ulong)Math.Max(block.Transactions.Length, 1))
-            throw new ArgumentOutOfRangeException(nameof(index));
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, (ulong)Math.Max(block.Transactions.Length, 1));
 
         Transaction[] transactions = new Transaction[(int)index + 1];
         block.Transactions.AsSpan(0, (int)index).CopyTo(transactions);
@@ -192,20 +212,17 @@ public class GethStyleTracer(
         if (options.NoBaseFee) tracedBlock.Header.BaseFeePerGas = UInt256.Zero;
         state.ApplyStateOverrides(codeInfoRepository, options.StateOverrides, callSpec, tracedBlock.Header.Number, merkleize: false);
         transactionProcessorAdapter.CurrentAdapterFactory = processor =>
-        {
-            // This Ethereum context does not invoke chain-specific BlockProcessor context overrides (for example XDC).
-            return CreateCallAdapter(processor, tracedBlock.Header, callSpec, options.BlockOverrides, blobBaseFee);
-        };
+            CreateCallAdapter(processor, tracedBlock.Header, callSpec, options.BlockOverrides, blobBaseFee);
     }
 
     private static UInt256? GetCallBlobBaseFee(Transaction call, GethTraceOptions options) =>
         call.MaxFeePerBlobGas is { IsZero: true } ? UInt256.Zero : options.BlockOverrides?.BlobBaseFee;
 
-    private static TraceCallTransactionProcessorAdapter CreateCallAdapter(ITransactionProcessor processor,
+    private TraceCallTransactionProcessorAdapter CreateCallAdapter(ITransactionProcessor processor,
         BlockHeader header, IReleaseSpec spec, BlockOverride? overrides, UInt256? blobBaseFee)
     {
-        TraceCallTransactionProcessorAdapter adapter = new(processor, overrides, blobBaseFee);
-        adapter.SetBlockExecutionContext(new BlockExecutionContext(header, spec));
+        TraceCallTransactionProcessorAdapter adapter = new(callDecorator.DecorateFor(processor, RpcCallKind.TraceCall), overrides, blobBaseFee);
+        adapter.SetBlockExecutionContext(blockExecutionContextFactory?.Create(header, spec) ?? new BlockExecutionContext(header, spec));
         return adapter;
     }
 
@@ -220,12 +237,12 @@ public class GethStyleTracer(
             Hash256? prevRandao = overrides?.PrevRandaoFor(context.Spec);
             if (blobBaseFee is { } fee)
             {
-                processor.SetBlockExecutionContext(BlockExecutionContext.WithPrevRandaoAndBlobBaseFee(
-                    context.Header, context.Spec, prevRandao?.ValueHash256 ?? context.PrevRandao, fee));
+                processor.SetBlockExecutionContext(context.With(prevRandao?.ValueHash256 ?? context.PrevRandao, fee));
             }
             else if (prevRandao is not null)
             {
-                processor.SetBlockExecutionContext(BlockExecutionContext.WithPrevRandao(context.Header, context.Spec, prevRandao.ValueHash256));
+                // Keeps the context's blob base fee, which a chain-specific context may not derive from the header.
+                processor.SetBlockExecutionContext(context.With(prevRandao.ValueHash256, new UInt256(context.BlobBaseFee.Bytes, isBigEndian: true)));
             }
             else
             {
@@ -237,30 +254,68 @@ public class GethStyleTracer(
     /// <summary>Prepares the call when the transaction at <paramref name="callIndex"/> of the traced block starts.</summary>
     /// <remarks>The replay runs copies of the block's transactions, the call included, so the call is recognised by its
     /// position in the block the processor traces rather than by the instance the caller built.</remarks>
-    private sealed class CallAtIndexBlockTracer(IBlockTracer inner, BlockHeader callHeader, int callIndex, Action<Block> prepareCall) : IBlockTracer
+    private sealed class CallAtIndexBlockTracer(IBlockTracer inner, BlockHeader? callHeader, int callIndex, Action<Block>? prepareCall,
+        BlockLogIndex? prefixLogIndex = null, CancellationToken cancellationToken = default) : IBlockTracer
     {
+        private readonly PrefixLogCounter? _prefix = prefixLogIndex is null ? null : new(prefixLogIndex, cancellationToken);
         private Block _block = null!;
+        private bool _countingPrefix;
         public bool IsPrepared { get; private set; }
         public bool IsTracingRewards => inner.IsTracingRewards;
         public void StartNewBlockTrace(Block block)
         {
             _block = block;
             // Tracers capture the call context now; prefix execution still uses its separate canonical header.
-            inner.StartNewBlockTrace(block.WithReplacedHeader(callHeader));
+            inner.StartNewBlockTrace(callHeader is null ? block : block.WithReplacedHeader(callHeader));
         }
         public ITxTracer StartNewTxTrace(Transaction? transaction)
         {
             Transaction[] transactions = _block.Transactions;
             if (transaction is not null && (uint)callIndex < (uint)transactions.Length && ReferenceEquals(transaction, transactions[callIndex]))
             {
-                prepareCall(_block);
+                prepareCall?.Invoke(_block);
                 IsPrepared = true;
+            }
+            _countingPrefix = !IsPrepared && transaction is not null && _prefix is not null;
+            if (_countingPrefix)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                _prefix!.Reset();
+                return _prefix;
             }
             return inner.StartNewTxTrace(transaction);
         }
-        public void EndTxTrace() => inner.EndTxTrace();
+        public void EndTxTrace()
+        {
+            if (!_countingPrefix) inner.EndTxTrace();
+        }
         public void EndBlockTrace() => inner.EndBlockTrace();
         public void ReportReward(Address author, string rewardType, UInt256 rewardValue) => inner.ReportReward(author, rewardType, rewardValue);
+    }
+
+    private sealed class PrefixLogCounter(BlockLogIndex index, CancellationToken cancellationToken) : TxTracer, ITxTracer, IFrameTxReceiptTracer, ITxOutputTracingFilter
+    {
+        private int _frameLogCount;
+        public override bool IsTracingReceipt => true;
+        public bool IsTracingOutput => false;
+        bool ITxTracer.IsCancelable => cancellationToken.CanBeCanceled;
+        bool ITxTracer.IsCancelled => cancellationToken.IsCancellationRequested;
+
+        public void Reset() => _frameLogCount = 0;
+
+        public override void MarkAsSuccess(Address recipient, in GasConsumed gasSpent, byte[] output, LogEntry[] logs, Hash256? stateRoot = null) =>
+            index.Next += logs.Length;
+
+        public override void MarkAsFailed(Address recipient, in GasConsumed gasSpent, byte[] output, string? error, Hash256? stateRoot = null) =>
+            index.Next += _frameLogCount;
+
+        public void ReportFrameTxReceipt(Address payer, TxFrameReceipt[] frameReceipts)
+        {
+            foreach (TxFrameReceipt receipt in frameReceipts)
+            {
+                _frameLogCount += receipt.Logs.Length;
+            }
+        }
     }
 
     public GethLikeTxTrace? Trace(Hash256 txHash, GethTraceOptions traceOptions, CancellationToken cancellationToken, Utf8JsonWriter? writer = null, PipeWriter? pipeWriter = null)
@@ -293,10 +348,10 @@ public class GethStyleTracer(
 
         block = new Block(block.Header.Clone(), BlockBody.WithOneTransactionOnly(tx));
         using Scope<BlockProcessingComponents> scope = blockProcessingEnv.BuildAndOverride(block.Header, options.StateOverrides);
-        IBlockTracer<GethLikeTxTrace> blockTracer = CreateOptionsTracer(block.Header, options with { TxHash = tx.Hash }, scope.Component.WorldState, specProvider, null, cancellationToken);
+        IBlockTracer<GethLikeTxTrace> blockTracer = CreateOptionsTracer(block.Header, options with { TxHash = tx.Hash, IsTraceCall = true }, scope.Component.WorldState, specProvider, null, cancellationToken);
         try
         {
-            scope.Component.BlockchainProcessor.Process(block, TraceProcessingOptions.ReadOnlyReplay, blockTracer.WithCancellation(cancellationToken), cancellationToken);
+            scope.Component.BlockchainProcessor.Process(block, TraceProcessingOptions.ReadOnlyReplay | ProcessingOptions.UseBlockAsBase, blockTracer.WithCancellation(cancellationToken), cancellationToken);
             return blockTracer.BuildResult().SingleOrDefault();
         }
         finally
@@ -308,7 +363,7 @@ public class GethStyleTracer(
     public IReadOnlyCollection<GethLikeTxTrace> TraceBlock(BlockParameter blockParameter, GethTraceOptions options, CancellationToken cancellationToken, Utf8JsonWriter? writer = null, PipeWriter? pipeWriter = null)
     {
         Block? block = FindBlockForTrace(blockParameter);
-        return TraceBlockImpl(block, options, cancellationToken, writer, pipeWriter, includeErrorResult: options.Tracer is { Length: > 0 });
+        return TraceBlockImpl(block, options, cancellationToken, writer, pipeWriter, includeErrorResult: options.Tracer is { Length: > 0 }, enforceNativeExecutionDeadline: true);
     }
 
     private Block? FindBlockForTrace(BlockParameter selector)
@@ -326,7 +381,8 @@ public class GethStyleTracer(
         TraceBlockImpl(GetBlockToTrace(blockRlp), options, cancellationToken, writer, pipeWriter, allowIndexed: false, processingOptions: TraceProcessingOptions.ReadOnlySigned);
 
     public IReadOnlyCollection<GethLikeTxTrace> TraceBlock(Block block, GethTraceOptions options, CancellationToken cancellationToken, Utf8JsonWriter? writer = null, PipeWriter? pipeWriter = null) =>
-        TraceBlockImpl(block, options, cancellationToken, writer, pipeWriter, allowIndexed: false, processingOptions: TraceProcessingOptions.ReadOnlySigned);
+        TraceBlockImpl(block, options, cancellationToken, writer, pipeWriter, allowIndexed: false,
+            processingOptions: TraceProcessingOptions.ReadOnlySigned, enforceNativeExecutionDeadline: false);
 
     public IReadOnlyCollection<Hash256> TraceBlockIntermediateRoots(Hash256 blockHash, GethTraceOptions options, CancellationToken cancellationToken)
     {
@@ -353,7 +409,7 @@ public class GethStyleTracer(
             // Mirror geth: a rejected transaction ends the replay, returning the roots of the transactions before it.
             if (_logger.IsDebug) _logger.Debug($"Intermediate roots replay of block {block.ToString(Block.Format.FullHashAndNumber)} stopped: {e.Message}");
         }
-        return tracer.BuildResult();
+        return tracer.BuildResult().OfType<Hash256>().ToArray();
     }
 
     public StorageRangeVisitor StorageRangeAt(Block block, int txIndex, Address address, in ValueHash256 startKey, int limit, CancellationToken cancellationToken)
@@ -454,7 +510,8 @@ public class GethStyleTracer(
 
     private GethLikeTxTrace? TraceImpl(Block block, Hash256? txHash, CancellationToken cancellationToken, GethTraceOptions options,
         bool useBlockAsBase = false, Utf8JsonWriter? writer = null, PipeWriter? pipeWriter = null, bool allowIndexed = true,
-        ProcessingOptions processingOptions = TraceProcessingOptions.ReadOnlyReplay, int txIndex = -1)
+        ProcessingOptions processingOptions = TraceProcessingOptions.ReadOnlyReplay, int txIndex = -1, CallBatch? batch = null,
+        Action<Block>? prepareCall = null, bool enforceNativeExecutionDeadline = false)
     {
         ArgumentNullException.ThrowIfNull(txHash);
 
@@ -468,11 +525,12 @@ public class GethStyleTracer(
         // The scope is opened before the block override lands on the header: the parent lookup keys on the
         // header's number, and an overridden number (zero included) would resolve the wrong state, or none.
         // A synthetic call applies its state overrides when it starts, without merkleizing them, as an indexed call does.
-        using Scope<BlockProcessingComponents> scope = useBlockAsBase
+        using Scope<BlockProcessingComponents>? scope = batch is not null ? null : useBlockAsBase
             ? blockProcessingEnv.BuildAndOverride(block.Header, stateOverride: null, blockOverride: options.BlockOverrides)
             : blockProcessingEnv.BuildAndOverrideAtTarget(block.Header, options.StateOverrides);
+        BlockProcessingComponents components = batch?.Components ?? scope!.Component;
 
-        if (!useBlockAsBase)
+        if (!useBlockAsBase || batch is not null)
         {
             options.BlockOverrides?.ApplyOverrides(block.Header);
         }
@@ -484,44 +542,55 @@ public class GethStyleTracer(
         bool unaltered = allowIndexed && options.StateOverrides is null && options.BlockOverrides is null && !options.NoBaseFee;
         if (txIndex < 0 && !useBlockAsBase && unaltered) txIndex = TransactionTraceBoundary.FindIndex(receiptFinder, prefixSeeds, block, txHash);
         BlockLogIndex? logIndex = null;
-        bool tracePreceding = false;
+        bool countPrefixLogs = false;
         if (!useBlockAsBase && WantsLogIndex(options))
         {
-            // Stored receipts describe only the unaltered canonical body; anything else numbers its logs from the
-            // transactions it runs, which then have to be traced too.
+            // Only the unaltered canonical body can take its prefix log count from stored receipts.
             if (txIndex < 0) txIndex = TransactionTraceBoundary.IndexOf(block.Transactions, txHash);
             using ArrayPoolList<int>? firstLogIndexes = unaltered && txIndex >= 0 ? FirstLogIndexes(block) : null;
-            tracePreceding = firstLogIndexes is null;
-            logIndex = new BlockLogIndex(tracePreceding ? 0 : firstLogIndexes![txIndex]);
+            countPrefixLogs = firstLogIndexes is null;
+            logIndex = new BlockLogIndex(countPrefixLogs ? 0 : firstLogIndexes![txIndex]);
         }
 
-        options = options with { ExecutionCancellationToken = cancellationToken };
-        GethTraceOptions filtered = options with { TxHash = tracePreceding ? null : txHash };
+        options = options with { ExecutionCancellationToken = cancellationToken, IsTraceCall = useBlockAsBase };
         IReleaseSpec spec = specProvider.GetSpec(block.Header);
         long destroyRefund = (long)spec.GasCosts.DestroyRefund;
-        IBlockTracer<GethLikeTxTrace> tracer = writer is null
-            ? GethLikeBlockDeadlineTracer.Wrap(
-                effective => CreateOptionsTracer(block.Header, filtered with { DeadlineScope = effective.DeadlineScope }, scope.Component.WorldState, specProvider, logIndex is null ? null : (_, _) => logIndex),
-                options with { TxHash = txHash }, cancellationToken)
-            : new GethLikeBlockStreamingMemoryTracer(filtered, writer, pipeWriter, cancellationToken, destroyRefund);
+        IBlockTracer<GethLikeTxTrace> tracer = GethLikeBlockDeadlineTracer.Wrap(
+            effective => writer is null
+                ? CreateOptionsTracer(block.Header, effective, components.WorldState, specProvider, logIndex is null ? null : (_, _) => logIndex)
+                : new GethLikeBlockStreamingMemoryTracer(effective, writer, pipeWriter, cancellationToken, destroyRefund),
+            options.TxHash == txHash ? options : options with { TxHash = txHash }, cancellationToken, enforceNativeExecutionDeadline: enforceNativeExecutionDeadline);
 
         try
         {
             IBlockTracer traced = GethLikeBlockDeadlineTracer.WithCancellation(tracer, cancellationToken);
             CallAtIndexBlockTracer? overridesTracer = null;
-            if (useBlockAsBase && options.StateOverrides is { } stateOverrides)
+            if (batch is not null && (!batch.Preparation.Prepared || options.StateOverrides is not null))
             {
-                IWorldState state = scope.Component.WorldState;
+                traced = overridesTracer = new CallAtIndexBlockTracer(traced, options.StateOverrides is null ? null : block.Header, 0,
+                    b => batch.Prepare(b.Transactions[0], codeInfoRepository, spec, b.Number));
+            }
+            else if (useBlockAsBase && options.StateOverrides is { } stateOverrides)
+            {
+                IWorldState state = components.WorldState;
                 traced = overridesTracer = new CallAtIndexBlockTracer(traced, block.Header, 0,
                     _ => state.ApplyStateOverrides(codeInfoRepository, stateOverrides, spec, block.Number, merkleize: false));
             }
+            if (countPrefixLogs)
+            {
+                traced = new CallAtIndexBlockTracer(traced, null, txIndex, null, logIndex, cancellationToken);
+            }
+            CallAtIndexBlockTracer? callTracer = null;
+            if (prepareCall is not null) traced = callTracer = new CallAtIndexBlockTracer(traced, null, 0, prepareCall);
 
-            // A seed skips the prefix, whose logs a traced prefix is there to count.
+            // Counting prefix logs requires replaying the prefix.
             IBlockTracer executionTracer = TransactionTraceBoundary.WrapAt(
-                traced, txHash, txIndex, !useBlockAsBase && unaltered && !tracePreceding ? prefixSeeds : null);
-            scope.Component.BlockchainProcessor.Process(block, processingOptions, executionTracer, cancellationToken);
-            if (overridesTracer is { IsPrepared: false }) throw new InvalidOperationException($"The state overrides of the call in block {block.Number} were not applied.");
-            return (tracePreceding ? KeepTrace(tracer.BuildResult(), txHash) : tracer.BuildResult()).SingleOrDefault();
+                traced, txHash, txIndex, !useBlockAsBase && unaltered && !countPrefixLogs ? prefixSeeds : null);
+            if (executionTracer is TransactionTraceBoundary boundary) boundary.CallBatch = batch?.Preparation;
+            components.BlockchainProcessor.Process(block, useBlockAsBase ? processingOptions | ProcessingOptions.UseBlockAsBase : processingOptions, executionTracer, cancellationToken);
+            if (options.StateOverrides is not null && overridesTracer is { IsPrepared: false }) throw new InvalidOperationException($"The state overrides of the call in block {block.Number} were not applied.");
+            if (callTracer is { IsPrepared: false }) throw new InvalidOperationException($"The call in block {block.Number} was not prepared for tracing.");
+            return tracer.BuildResult().SingleOrDefault();
         }
         catch (Exception exception) when (tracer is GethLikeBlockDeadlineTracer deadline)
         {
@@ -542,10 +611,7 @@ public class GethStyleTracer(
     public static IBlockTracer<GethLikeTxTrace> CreateOptionsTracer(BlockHeader block, GethTraceOptions options, IWorldState worldState, ISpecProvider specProvider, Func<Block, Transaction, BlockLogIndex>? logIndex = null) =>
         options switch
         {
-            { Tracer: GethLikeBlockMuxTracer.TracerName } => new GethLikeBlockMuxTracer(options,
-                child => child.Tracer != GethLikeBlockMuxTracer.TracerName && IsJavaScriptTracer(child)
-                    ? new GethLikeBlockJavaScriptTracer(worldState, specProvider.GetSpec(block), child)
-                    : CreateOptionsTracer(block, child, worldState, specProvider, logIndex)),
+            { Tracer: GethLikeBlockMuxTracer.TracerName } => CreateMuxTracer(block, options, worldState, specProvider, logIndex),
             { Tracer: var t } when GethLikeNativeTracerFactory.IsNativeTracer(t) => new GethLikeBlockNativeTracer(options.TxHash, CreateNativeTracerFactory(options, worldState, specProvider, logIndex)),
             { Tracer.Length: > 0, CaptureJavaScriptErrors: true } => new RecoveringJavaScriptBlockTracer(
                 () => new GethLikeBlockJavaScriptTracer(worldState, specProvider.GetSpec(block), options), options.TxHash, options.DeadlineScope),
@@ -553,12 +619,25 @@ public class GethStyleTracer(
             _ => new GethLikeBlockMemoryTracer(options, (long)specProvider.GetSpec(block).GasCosts.DestroyRefund),
         };
 
+    private static GethLikeBlockMuxTracer CreateMuxTracer(BlockHeader block, GethTraceOptions options, IWorldState worldState, ISpecProvider specProvider,
+        Func<Block, Transaction, BlockLogIndex>? logIndex, bool validateWorkerCount = true)
+    {
+        if (validateWorkerCount && JavaScriptTracerWorker.IsRunnerProcess)
+            ThrowIfJavaScriptChildrenExceed(options.TracerConfig, JavaScriptTracerWorker.MaxWorkers);
+        return new GethLikeBlockMuxTracer(options,
+            child => child.Tracer == GethLikeBlockMuxTracer.TracerName
+                ? CreateMuxTracer(block, child, worldState, specProvider, logIndex, validateWorkerCount: false)
+                : IsJavaScriptTracer(child)
+                    ? new GethLikeBlockJavaScriptTracer(worldState, specProvider.GetSpec(block), child)
+                    : CreateOptionsTracer(block, child, worldState, specProvider, logIndex));
+    }
+
     private static NativeTracerFactory CreateNativeTracerFactory(GethTraceOptions options, IWorldState worldState, ISpecProvider specProvider, Func<Block, Transaction, BlockLogIndex>? logIndex) =>
         (b, tx) => GethLikeNativeTracerFactory.CreateTracer(
             logIndex is null ? options : options with { LogIndex = logIndex(b, tx) }, b, tx, worldState, specProvider.GetSpec(b.Header));
 
     private IReadOnlyCollection<GethLikeTxTrace> TraceBlockImpl(Block? block, GethTraceOptions options, CancellationToken cancellationToken, Utf8JsonWriter? writer = null, PipeWriter? pipeWriter = null, bool allowIndexed = true,
-        ProcessingOptions processingOptions = TraceProcessingOptions.ReadOnlyReplay, bool includeErrorResult = false)
+        ProcessingOptions processingOptions = TraceProcessingOptions.ReadOnlyReplay, bool includeErrorResult = false, bool enforceNativeExecutionDeadline = false)
     {
         ArgumentNullException.ThrowIfNull(block);
 
@@ -574,7 +653,8 @@ public class GethStyleTracer(
         // replay. The block-level options the sequential path ignores stay with it.
         if (writer is null && options.TxHash is { } target && options.BlockOverrides is null && !options.NoBaseFee)
         {
-            GethLikeTxTrace? single = TraceImpl(block, target, cancellationToken, options, allowIndexed: allowIndexed, processingOptions: processingOptions);
+            GethLikeTxTrace? single = TraceImpl(block, target, cancellationToken, options, allowIndexed: allowIndexed,
+                processingOptions: processingOptions, enforceNativeExecutionDeadline: enforceNativeExecutionDeadline);
             IReadOnlyCollection<GethLikeTxTrace> filtered = single is null ? [] : [single];
             return new GethLikeTxTraceCollection(filtered);
         }
@@ -582,15 +662,16 @@ public class GethStyleTracer(
         bool streamsNative = writer is not null && options.TxHash is null && GethLikeNativeTracerFactory.IsNativeTracer(options.Tracer);
         bool wantsLogIndex = block.Transactions.Length != 0 && WantsLogIndex(options);
         if (allowIndexed && (writer is null || streamsNative) && options.TxHash is null && options.StateOverrides is null && parallelTracer is not null && !IsJavaScriptTracer(options)
-            && TryGetParallelLogIndex(block, wantsLogIndex, out Func<Block, Transaction, BlockLogIndex>? parallelLogIndex))
+            && TryGetParallelLogIndex(block, wantsLogIndex, out Func<Block, Transaction, BlockLogIndex>? parallelLogIndex)
+            && FindParent(block) is { } parent)
         {
             Func<IWorldState, Hash256, IBlockTracer<GethLikeTxTrace>> forTransaction =
                 (state, txHash) => GethLikeBlockDeadlineTracer.Wrap(
                     effective => CreateOptionsTracer(block.Header, effective, state, specProvider, parallelLogIndex),
-                    options with { TxHash = txHash }, cancellationToken);
+                    options with { TxHash = txHash }, cancellationToken, enforceNativeExecutionDeadline: enforceNativeExecutionDeadline || writer is not null);
             if (writer is null)
             {
-                if (parallelTracer.TryTrace(block, FindParent(block), forTransaction, afterTransactions: null, cancellationToken, out IReadOnlyList<GethLikeTxTrace>? parallel))
+                if (parallelTracer.TryTrace(block, parent, forTransaction, afterTransactions: null, cancellationToken, out IReadOnlyList<GethLikeTxTrace>? parallel))
                     return new GethLikeTxTraceCollection(parallel);
             }
             else
@@ -599,7 +680,7 @@ public class GethStyleTracer(
                 bool streamed;
                 try
                 {
-                    streamed = parallelTracer.TryStream(block, FindParent(block), forTransaction, afterTransactions: null, stream, cancellationToken);
+                    streamed = parallelTracer.TryStream(block, parent, forTransaction, afterTransactions: null, stream, cancellationToken);
                 }
                 finally
                 {
@@ -610,41 +691,45 @@ public class GethStyleTracer(
             }
         }
 
-        // The replay numbers logs from the body it runs, so a filtered trace still traces the transactions before
-        // its target to count their logs.
+        // The replay numbers logs from the body it runs, so a filtered trace counts the logs of the transactions
+        // before its target without tracing them.
         Hash256? keptTxHash = wantsLogIndex ? options.TxHash : null;
-        if (keptTxHash is not null)
-        {
-            options = options with { TxHash = null };
-        }
-
+        int keptTxIndex = keptTxHash is null ? -1 : TransactionTraceBoundary.IndexOf(block.Transactions, keptTxHash);
         BlockLogIndex? sharedLogIndex = wantsLogIndex ? new() : null;
 
         using Scope<BlockProcessingComponents> scope = blockProcessingEnv.BuildAndOverrideAtTarget(block.Header, options.StateOverrides);
 
         long destroyRefund = (long)specProvider.GetSpec(block.Header).GasCosts.DestroyRefund;
         Func<Block, Transaction, BlockLogIndex>? logIndex = sharedLogIndex is null ? null : (_, _) => sharedLogIndex;
-        IBlockTracer<GethLikeTxTrace> tracer = writer is null
-            ? GethLikeBlockDeadlineTracer.Wrap(
-                effective => CreateOptionsTracer(block.Header, options with { DeadlineScope = effective.DeadlineScope }, scope.Component.WorldState, specProvider, logIndex),
-                options with { TxHash = keptTxHash ?? options.TxHash }, cancellationToken)
-            : streamsNative
-                ? new GethLikeBlockNativeStreamingTracer(CreateNativeTracerFactory(options, scope.Component.WorldState, specProvider, logIndex), writer, pipeWriter, cancellationToken, includeErrorResult)
-                : new GethLikeBlockEnvelopeStreamingTracer(options, writer, pipeWriter, cancellationToken, destroyRefund);
+        IBlockTracer<GethLikeTxTrace> tracer = GethLikeBlockDeadlineTracer.Wrap(
+            effective => writer is null
+                ? CreateOptionsTracer(block.Header, effective, scope.Component.WorldState, specProvider, logIndex)
+                : streamsNative
+                    ? new GethLikeBlockNativeStreamingTracer(CreateNativeTracerFactory(effective, scope.Component.WorldState, specProvider, logIndex), writer, pipeWriter, cancellationToken, includeErrorResult, effective.DeadlineScope)
+                    : new GethLikeBlockEnvelopeStreamingTracer(effective, writer, pipeWriter, cancellationToken, destroyRefund),
+            options, cancellationToken,
+            enforceNativeExecutionDeadline: enforceNativeExecutionDeadline || writer is not null, completeBeforeEmission: streamsNative);
 
         try
         {
-            IBlockTracer executionTracer = TransactionTraceBoundary.Wrap(GethLikeBlockDeadlineTracer.WithCancellation(tracer, cancellationToken), keptTxHash);
+            IBlockTracer traced = GethLikeBlockDeadlineTracer.WithCancellation(tracer, cancellationToken);
+            if (keptTxIndex > 0)
+            {
+                traced = new CallAtIndexBlockTracer(traced, null, keptTxIndex, null, sharedLogIndex, cancellationToken);
+            }
+
+            IBlockTracer executionTracer = TransactionTraceBoundary.Wrap(traced, keptTxHash);
             scope.Component.BlockchainProcessor.Process(block, processingOptions, executionTracer, cancellationToken);
             // On the streaming path traces are written straight to the writer; the returned collection
             // is discarded by the caller, so avoid wrapping an empty BuildResult in a fresh collection.
             if (writer is not null) return Array.Empty<GethLikeTxTrace>();
 
-            return new GethLikeTxTraceCollection(keptTxHash is null ? tracer.BuildResult() : KeepTrace(tracer.BuildResult(), keptTxHash));
+            return new GethLikeTxTraceCollection(tracer.BuildResult());
         }
-        catch (Exception exception) when (tracer is GethLikeBlockDeadlineTracer deadline)
+        catch (Exception exception)
         {
-            deadline.HandleFailure(exception);
+            if (tracer is GethLikeBlockDeadlineTracer deadline) deadline.HandleFailure(exception);
+            else if (tracer is not IDisposable) DisposeCompletedTraces(tracer, exception);
             throw;
         }
         finally
@@ -666,16 +751,16 @@ public class GethStyleTracer(
             && NativeCallTracerConfig.FromJson(options.TracerConfig, EthereumJsonSerializer.JsonOptions).WithLog;
     }
 
-    private static List<GethLikeTxTrace> KeepTrace(IReadOnlyCollection<GethLikeTxTrace> traces, Hash256 txHash)
+    private static void DisposeCompletedTraces(IBlockTracer<GethLikeTxTrace> tracer, Exception failure)
     {
-        List<GethLikeTxTrace> kept = [];
-        foreach (GethLikeTxTrace trace in traces)
+        try
         {
-            if (trace.TxHash == txHash) kept.Add(trace);
-            else trace.Dispose();
+            foreach (GethLikeTxTrace trace in tracer.BuildResult()) trace.Dispose();
         }
-
-        return kept;
+        catch (Exception cleanupFailure)
+        {
+            failure.Data[nameof(DisposeCompletedTraces)] ??= cleanupFailure;
+        }
     }
 
     /// <summary>Seeds each parallel worker's log index from the block's receipts, resolved once on the calling thread.</summary>
@@ -775,8 +860,26 @@ public class GethStyleTracer(
     }
 
     /// <summary>A JavaScript tracer owns a script engine; one per worker at once is not a cost a block trace should pay.</summary>
-    private static bool IsJavaScriptTracer(GethTraceOptions options) =>
-        options.Tracer is { Length: > 0 } tracer && !GethLikeNativeTracerFactory.IsNativeTracer(tracer);
+    private static bool IsJavaScriptTracer(GethTraceOptions options) => IsJavaScriptTracer(options.Tracer);
+
+    private static bool IsJavaScriptTracer(string? tracer) =>
+        tracer is { Length: > 0 } && !GethLikeNativeTracerFactory.IsNativeTracer(tracer);
+
+    internal static void ThrowIfJavaScriptChildrenExceed(JsonElement? config, int maxJavaScriptChildren)
+    {
+        int remaining = maxJavaScriptChildren;
+        CountChildren(config);
+
+        void CountChildren(JsonElement? children)
+        {
+            foreach ((string name, JsonElement child) in GethLikeBlockMuxTracer.ParseConfig(children))
+            {
+                if (name == GethLikeBlockMuxTracer.TracerName) CountChildren(child);
+                else if (IsJavaScriptTracer(name) && --remaining < 0)
+                    throw new InvalidDataException($"{GethLikeBlockMuxTracer.TracerName} supports at most {maxJavaScriptChildren} JavaScript tracers.");
+            }
+        }
+    }
 
     private BlockHeader? FindParent(Block block)
     {
@@ -793,17 +896,8 @@ public class GethStyleTracer(
         return parent;
     }
 
-    private static Block GetBlockToTrace(byte[] blockRlp)
-    {
-        Block block = Rlp.Decode<Block>(blockRlp)
-            ?? throw new RlpReaderException("Block decoded as null.");
-        if (block.TotalDifficulty is null)
-        {
-            block.Header.TotalDifficulty = 1;
-        }
-
-        return block;
-    }
+    private static Block GetBlockToTrace(byte[] blockRlp) =>
+        Rlp.Decode<Block>(blockRlp) ?? throw new RlpReaderException("Block decoded as null.");
 
     /// <summary>Holds fee overrides while executing a synthetic trace call.</summary>
     public sealed class TraceCallRequestState

@@ -7,14 +7,17 @@ using System.Collections.Generic;
 using System.Numerics;
 using System.Text.Json;
 using System.Threading;
+using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Core;
+using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Specs;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Modules;
 using Nethermind.Crypto;
 using Nethermind.Db;
 using Nethermind.Int256;
@@ -39,15 +42,15 @@ public abstract class VirtualMachineTestsBase
     protected const ulong DefaultBlockNumber = MainnetSpecProvider.ByzantiumBlockNumber;
     protected const ulong DefaultTimestamp = 0UL;
 
-    private IEthereumEcdsa _ethereumEcdsa;
-    protected ITransactionProcessor _processor;
-    private IDb _stateDb;
-    private IDisposable _worldStateCloser;
+    private IEthereumEcdsa _ethereumEcdsa = null!;
+    protected ITransactionProcessor _processor = null!;
+    private IDb _stateDb = null!;
+    private IDisposable _worldStateCloser = null!;
 
-    protected EthereumVirtualMachine Machine { get; private set; }
-    protected CacheCodeInfoRepository CodeInfoRepository { get; private set; }
-    protected IWorldState TestState { get; private set; }
-    protected IDbProvider DbProvider { get; private set; }
+    protected EthereumVirtualMachine Machine { get; private set; } = null!;
+    protected CacheCodeInfoRepository CodeInfoRepository { get; private set; } = null!;
+    protected IWorldState TestState { get; private set; } = null!;
+    protected IDbProvider DbProvider { get; private set; } = null!;
     protected static Address Contract { get; } = new("0xd75a3a95360e44a3874e691fb48d77855f127069");
     protected static Address Sender { get; } = TestItem.AddressA;
     protected static Address Recipient { get; } = TestItem.AddressB;
@@ -74,6 +77,9 @@ public abstract class VirtualMachineTestsBase
     /// <summary>The frame code runner this fixture's machine is constructed with; none by default.</summary>
     protected virtual FrameCodeRunner<EthereumGasPolicy>? CreateFrameCodeRunner() => null;
 
+    /// <summary>Storage-read registrations this fixture's machine is constructed with; none by default.</summary>
+    protected virtual StorageReadCallRegistry? CreateStorageReadCallRegistry() => null;
+
     [SetUp]
     public virtual void Setup()
     {
@@ -86,7 +92,7 @@ public abstract class VirtualMachineTestsBase
         _ethereumEcdsa = new EthereumEcdsa(SpecProvider.ChainId);
         IBlockhashProvider blockhashProvider = new TestBlockhashProvider(SpecProvider);
         CodeInfoRepository = new EthereumCodeInfoRepository(TestState);
-        Machine = new EthereumVirtualMachine(blockhashProvider, SpecProvider, logManager, CreateFrameCodeRunner());
+        Machine = new EthereumVirtualMachine(blockhashProvider, SpecProvider, logManager, CreateFrameCodeRunner(), CreateStorageReadCallRegistry());
         _processor = new EthereumTransactionProcessor(BlobBaseFeeCalculator.Instance, SpecProvider, TestState, Machine, CodeInfoRepository, logManager);
     }
 
@@ -154,9 +160,9 @@ public abstract class VirtualMachineTestsBase
         {
             ParityLikeTxTracer tracer = new(block, transaction, ParityTraceTypes.Trace | ParityTraceTypes.StateDiff | ParityTraceTypes.VmTrace);
             _processor.Execute(transaction, context, tracer);
-            foreach (ParityVmOperationTrace operation in tracer.BuildResult().VmTrace.Operations)
+            foreach (ParityVmOperationTrace operation in tracer.BuildResult().VmTrace!.Operations!)
             {
-                operations.Add((operation.Cost, operation.Sub is not null, operation.Push?.Length ?? 0));
+                operations.Add((operation!.Cost, operation.Sub is not null, operation.Push?.Length ?? 0));
             }
 
             return operations;
@@ -244,7 +250,7 @@ public abstract class VirtualMachineTestsBase
     /// deprecated. Please use activation instead of blockNumber.
     /// </summary>
     protected TestAllTracerWithOutput Execute(ulong blockNumber, ulong gasLimit, byte[] code,
-        ulong blockGasLimit = DefaultBlockGasLimit, byte[][] blobVersionedHashes = null)
+        ulong blockGasLimit = DefaultBlockGasLimit, byte[][]? blobVersionedHashes = null)
     {
         (Block block, Transaction transaction) = PrepareTx((blockNumber, Timestamp), gasLimit, code,
             blockGasLimit: blockGasLimit, blobVersionedHashes: blobVersionedHashes);
@@ -254,7 +260,7 @@ public abstract class VirtualMachineTestsBase
     }
 
     protected TestAllTracerWithOutput Execute(ForkActivation activation, ulong gasLimit, byte[] code,
-        ulong blockGasLimit = DefaultBlockGasLimit, byte[][] blobVersionedHashes = null)
+        ulong blockGasLimit = DefaultBlockGasLimit, byte[][]? blobVersionedHashes = null)
     {
         (Block block, Transaction transaction) = PrepareTx(activation, gasLimit, code,
             blockGasLimit: blockGasLimit, blobVersionedHashes: blobVersionedHashes);
@@ -306,7 +312,7 @@ public abstract class VirtualMachineTestsBase
         byte[][]? blobVersionedHashes = null,
         ulong excessBlobGas = 0,
         ulong slotNumber = 0,
-        Transaction transaction = null,
+        Transaction? transaction = null,
         ulong gasPrice = 1)
     {
         senderRecipientAndMiner ??= SenderRecipientAndMiner.Default;
@@ -355,10 +361,10 @@ public abstract class VirtualMachineTestsBase
     /// deprecated. Please use activation instead of blockNumber.
     /// </summary>
     protected (Block block, Transaction transaction) PrepareTx(ulong blockNumber, ulong gasLimit, byte[] code,
-        byte[] input, UInt256 value, SenderRecipientAndMiner senderRecipientAndMiner = null, ulong gasPrice = 1) => PrepareTx((blockNumber, Timestamp), gasLimit, code, input, value, senderRecipientAndMiner);
+        byte[] input, UInt256 value, SenderRecipientAndMiner? senderRecipientAndMiner = null, ulong gasPrice = 1) => PrepareTx((blockNumber, Timestamp), gasLimit, code, input, value, senderRecipientAndMiner);
 
-    protected (Block block, Transaction transaction) PrepareTx(ForkActivation activation, ulong gasLimit, byte[] code,
-        byte[] input, UInt256 value, SenderRecipientAndMiner senderRecipientAndMiner = null)
+    protected (Block block, Transaction transaction) PrepareTx(ForkActivation activation, ulong gasLimit, byte[]? code,
+        byte[] input, UInt256 value, SenderRecipientAndMiner? senderRecipientAndMiner = null)
     {
         senderRecipientAndMiner ??= SenderRecipientAndMiner.Default;
 
@@ -394,7 +400,7 @@ public abstract class VirtualMachineTestsBase
     }
 
     protected (Block block, Transaction transaction) PrepareInitTx(ForkActivation activation, ulong gasLimit, byte[] code,
-        SenderRecipientAndMiner senderRecipientAndMiner = null)
+        SenderRecipientAndMiner? senderRecipientAndMiner = null)
     {
         senderRecipientAndMiner ??= SenderRecipientAndMiner.Default;
         TestState.CreateAccount(senderRecipientAndMiner.Sender, 100.Ether);
@@ -415,7 +421,7 @@ public abstract class VirtualMachineTestsBase
     protected Block BuildBlock(ForkActivation activation, SenderRecipientAndMiner senderRecipientAndMiner) => BuildBlock(activation, senderRecipientAndMiner, null);
 
     protected virtual Block BuildBlock(ForkActivation activation, SenderRecipientAndMiner senderRecipientAndMiner,
-        Transaction tx, ulong blockGasLimit = DefaultBlockGasLimit, ulong excessBlobGas = 0, ulong slotNumber = 0)
+        Transaction? tx, ulong blockGasLimit = DefaultBlockGasLimit, ulong excessBlobGas = 0, ulong slotNumber = 0)
     {
         senderRecipientAndMiner ??= SenderRecipientAndMiner.Default;
         return Build.A.Block.WithNumber(activation.BlockNumber)
@@ -475,6 +481,24 @@ public abstract class VirtualMachineTestsBase
             byte[] actualValue = storageValue3.ToMinimalBigEndian();
             Assert.That(actualValue, Is.EqualTo(expectedValue.ToBigEndian().WithoutLeadingZeros().ToArray()), $"storage {storageCell}, call {_callIndex}");
         }
+    }
+
+    /// <summary>Executes <paramref name="tx"/> with the production transaction processor, recording a block access list over <see cref="VirtualMachineTestsBase.TestState"/>.</summary>
+    protected BlockAccessListAtIndex ExecuteRecordingBlockAccessList(Block block, Transaction tx, bool parallel)
+    {
+        using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule())
+            .AddSingleton<ISpecProvider>(SpecProvider)
+            .Build();
+        using ILifetimeScope scope = container.BeginLifetimeScope(builder => builder
+            .AddSingleton<IWorldState>(TestState)
+            .AddDecorator<IWorldState>((_, inner) => new TracedAccessWorldState(inner, parallel)));
+        TracedAccessWorldState tracedState = (TracedAccessWorldState)scope.Resolve<IWorldState>();
+        tracedState.SetGeneratingBlockAccessList(new BlockAccessListAtIndex());
+
+        scope.Resolve<ITransactionProcessor>().Execute(tx, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), NullTxTracer.Instance);
+
+        return tracedState.GetGeneratingBlockAccessList()!;
     }
 
     protected void AssertCodeHash(Address address, Hash256 codeHash) => Assert.That(TestState.GetCodeHash(address), Is.EqualTo(codeHash), "code hash");

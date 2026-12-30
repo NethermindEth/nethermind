@@ -75,7 +75,6 @@ public class OneTimeChainProcessorTests : ChainProcessorTestsBase
             .WithNumber(1)
             .WithParentHash(TestItem.KeccakA)
             .WithStateRoot(Keccak.EmptyTreeHash)
-            .WithTotalDifficulty(2_000_000L)
             .TestObject;
         BranchProcessor.Allow(block);
 

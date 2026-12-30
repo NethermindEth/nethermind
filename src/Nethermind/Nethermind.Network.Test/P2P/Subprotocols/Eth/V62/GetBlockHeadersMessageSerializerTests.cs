@@ -134,6 +134,17 @@ public class GetBlockHeadersMessageSerializerTests
         Assert.Throws<RlpLimitException>(() => serializer.Deserialize(bytes));
     }
 
+    [TestCase("cd89010000000000000000018080", TestName = "Deserialize_rejects_start_block_above_ulong")]
+    [TestCase("cd89000000000000000005018080", TestName = "Deserialize_rejects_start_block_with_leading_zeros")]
+    [TestCase("c6820005018080", TestName = "Deserialize_rejects_short_start_block_with_leading_zero")]
+    [TestCase("c400010201", TestName = "Deserialize_rejects_start_block_zero_byte")]
+    public void Deserialize_rejects_non_canonical_start_block(string hex)
+    {
+        GetBlockHeadersMessageSerializer serializer = new();
+
+        Assert.Throws(Is.InstanceOf<RlpReaderException>(), () => serializer.Deserialize(Bytes.FromHexString(hex)));
+    }
+
     private static byte[] BuildSerializedMessageWithStartBlockSelector(int startBlockLength)
     {
         byte[] startBlockSelector = new byte[startBlockLength];

@@ -28,9 +28,9 @@ namespace Nethermind.TxPool.Test.Collections
     public class DistinctValueSortedPoolTests
     {
         private const int Capacity = 16;
-        private ITransactionComparerProvider _transactionComparerProvider;
+        private ITransactionComparerProvider _transactionComparerProvider = null!;
 
-        private static Transaction[] GenerateTransactions(int count = Capacity, UInt256? gasPrice = null, Address address = null, ulong? nonce = null) =>
+        private static Transaction[] GenerateTransactions(int count = Capacity, UInt256? gasPrice = null, Address? address = null, ulong? nonce = null) =>
             Enumerable.Range(0, count).Select(i =>
             {
                 UInt256 iUint256 = (UInt256)i;
@@ -130,7 +130,7 @@ namespace Nethermind.TxPool.Test.Collections
 
         private class WithFinalizerComparer : IEqualityComparer<WithFinalizer>
         {
-            public bool Equals(WithFinalizer x, WithFinalizer y) => x?.Index == y?.Index;
+            public bool Equals(WithFinalizer? x, WithFinalizer? y) => x?.Index == y?.Index;
 
             public int GetHashCode(WithFinalizer obj) => obj.Index.GetHashCode();
         }
@@ -171,7 +171,7 @@ namespace Nethermind.TxPool.Test.Collections
             int capacityMultiplier = 10;
             int expectedAllCount = Capacity * capacityMultiplier;
 
-            WithFinalizer newOne;
+            WithFinalizer? newOne;
             for (int i = 0; i < expectedAllCount; i++)
             {
                 newOne = new WithFinalizer();

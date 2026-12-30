@@ -14,7 +14,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages
     /// The bodies are not decoded here: each stays encoded until a consumer decodes it, so a consumer that only
     /// stores bodies does not decode their transactions.
     /// </remarks>
-    public class BlockBodiesMessageSerializer(BlockBodyDecoder blockBodyDecoder = null) : IMessageSerializer<BlockBodiesMessage>
+    public class BlockBodiesMessageSerializer(BlockBodyDecoder? blockBodyDecoder = null) : IMessageSerializer<BlockBodiesMessage>
     {
         private static readonly RlpLimit RlpLimit = RlpLimit.For<BlockBodiesMessage>(NethermindSyncLimits.MaxBodyFetch, nameof(BlockBodiesMessage.Bodies));
         private readonly BlockBodyDecoder _blockBodyDecoder = blockBodyDecoder ?? BlockBodyDecoder.Instance;
@@ -23,7 +23,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages
         {
             RlpWriter writer = RlpWriter.ContentWriter(destination);
             RlpSequence sequence = writer.StartSequence(MessageSequence.GetContentLength(destination.Length));
-            OwnedBlockBodies bodies = message.Bodies;
+            OwnedBlockBodies bodies = message.Bodies!;
             for (int i = 0; i < bodies.Count; i++)
             {
                 writer.WriteEncoded(bodies.GetEncoded(i).Span);
@@ -37,7 +37,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages
 
         private static int GetContentLength(BlockBodiesMessage message)
         {
-            OwnedBlockBodies bodies = message.Bodies;
+            OwnedBlockBodies bodies = message.Bodies!;
             int length = 0;
             for (int i = 0; i < bodies.Count; i++)
             {

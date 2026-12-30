@@ -2,10 +2,6 @@
 
   <Import Project="../tests.props" />
 
-  <PropertyGroup>
-    <Nullable>annotations</Nullable>
-  </PropertyGroup>
-
   <ItemGroup>
     <Using Include="Nethermind.Core.Test.Pruning" />
   </ItemGroup>

@@ -23,14 +23,19 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
     public readonly JournalSet<Address> DestroyList => _trackingState.DestroyList;
     public readonly HashSet<AddressAsKey> CreateList => _trackingState.CreateList;
 
+    /// <summary>EIP-7851 <c>SETSELFDELEGATE</c> recordings not yet written, or <see langword="null"/> if none was ever made.</summary>
+    internal readonly PendingDelegationJournal? PendingDelegations => _trackingState.PendingDelegations;
+
     private bool _isTracingAccess = isTracingAccess;
     private TrackingState _trackingState = TrackingState.RentState();
 
-    // Word-sized: every call frame stores all four, and zkVMs charge a 32-bit store several times a 64-bit one.
+    // Word-sized: every call frame stores all six, and zkVMs charge a 32-bit store several times a 64-bit one.
     private nint _addressesSnapshots;
     private nint _storageKeysSnapshots;
     private nint _destroyListSnapshots;
     private nint _logsSnapshots;
+    private nint _pendingDelegationsSnapshots;
+    private nint _vouchStorageSnapshots;
 
     public readonly bool IsCold(Address? address) => address is null || !_trackingState.AccessedAddresses.Contains(address);
 
@@ -54,14 +59,14 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
     /// </remarks>
     public readonly void ClearAccessList()
     {
-        _trackingState.AccessedAddresses.Clear();
+        _trackingState.ClearAccessedAddresses();
         _trackingState.AccessedStorageCells.Clear();
-        _trackingState.ForgetWarm();
         _trackingState.PrecompilesCleared = true;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public readonly bool WarmUp(Address address)
-        => _trackingState.AccessedAddresses.Add(address);
+        => _trackingState.WarmUpAddress(address);
 
     /// <returns><see langword="true"/> when the cell was cold.</returns>
     /// <remarks>
@@ -70,6 +75,7 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
     /// storage account is otherwise warmed before the frame runs. The top-level account of a cleared call then turns warm
     /// with its first storage access, and a later access to it is charged as warm.
     /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public readonly bool WarmUp(in StorageCell storageCell)
     {
         if (!_trackingState.WarmUp(in storageCell)) return false;
@@ -96,6 +102,23 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
     public readonly void ToBeDestroyed(Address address) => _trackingState.DestroyList.Add(address);
 
     public readonly void WasCreated(Address address) => _trackingState.CreateList.Add(address);
+
+    internal readonly void RecordPendingDelegation(Address address, byte[] delegation)
+        => (_trackingState.PendingDelegations ??= new()).Record(address, delegation);
+
+    /// <summary>Sets the EIP-8565 vouch storage of <paramref name="address"/> at <paramref name="key"/>, to a non-zero
+    /// value when <paramref name="vouches"/> holds and to zero otherwise.</summary>
+    /// <remarks>Kept for the whole transaction, across EIP-8141 frames, and undone with the frame, failed frame or
+    /// unrolled atomic batch that wrote it.</remarks>
+    internal readonly void Vouch(Address address, in UInt256 key, bool vouches)
+    {
+        if (vouches) (_trackingState.VouchStorage ??= new()).Set(new StorageCell(address, in key), true);
+        else _trackingState.VouchStorage?.Set(new StorageCell(address, in key), false);
+    }
+
+    /// <summary>Returns whether the EIP-8565 vouch storage of <paramref name="address"/> holds a non-zero value at <paramref name="key"/>.</summary>
+    internal readonly bool IsVouched(Address address, in UInt256 key)
+        => _trackingState.VouchStorage?.Contains(new StorageCell(address, in key)) == true;
 
     /// <summary>
     /// EIP-8360 <c>TCREATE</c> accounts of the current transaction, with the balance each had at the start of the transaction,
@@ -146,6 +169,9 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
         _storageKeysSnapshots = _trackingState.AccessedStorageCells.TakeSnapshot();
         _destroyListSnapshots = _trackingState.DestroyList.TakeSnapshot();
         _logsSnapshots = _trackingState.Logs.TakeSnapshot();
+        // Allocated on the first recording, so a frame entered before it has nothing to restore beyond.
+        _pendingDelegationsSnapshots = _trackingState.PendingDelegations?.TakeSnapshot() ?? 0;
+        _vouchStorageSnapshots = _trackingState.VouchStorage?.TakeSnapshot() ?? 0;
     }
 
     public readonly void Restore()
@@ -156,10 +182,11 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
         {
             _trackingState.AccessedAddresses.Restore((int)_addressesSnapshots);
             _trackingState.AccessedStorageCells.Restore((int)_storageKeysSnapshots);
-            _trackingState.ForgetWarm();
         }
         _trackingState.DestroyList.Restore((int)_destroyListSnapshots);
         _trackingState.Logs.Restore((int)_logsSnapshots);
+        _trackingState.PendingDelegations?.Restore((int)_pendingDelegationsSnapshots);
+        _trackingState.VouchStorage?.Restore((int)_vouchStorageSnapshots);
     }
 
     public void Dispose()
@@ -189,59 +216,31 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
         public JournalCollection<LogEntry> Logs { get; } = [];
         public JournalSet<Address> DestroyList { get; } = new(Address.EqualityComparer);
         public HashSet<AddressAsKey> CreateList { get; } = [with(AddressAsKey.EqualityComparer)];
+        public PendingDelegationJournal? PendingDelegations;
+        public VouchStorage? VouchStorage;
         public Dictionary<AddressAsKey, UInt256>? TransientCreates;
         public bool PrecompilesCleared;
 
-        private StorageCell _lastWarmCell;
-        private bool _hasLastWarmCell;
-
-        /// <remarks>
-        /// A loop reading one slot asks this of the same cell every iteration, and the set probe costs about as
-        /// much as the storage read that follows it. Remembering the last cell found warm answers the repeat
-        /// from an inlined compare. Only <see cref="StackAccessTracker.Restore"/> and the pooled reset can take a cell back out of
-        /// the set, and both forget it; adding never invalidates, so a remembered cell cannot go stale warm.
-        /// </remarks>
-        public bool IsCold(in StorageCell storageCell)
+        public void ClearAccessedAddresses()
         {
-            if (IsKnownWarm(in storageCell)) return false;
-
-            if (AccessedStorageCells.Contains(storageCell))
-            {
-                RememberWarm(in storageCell);
-                return false;
-            }
-
-            return true;
+            AccessedAddresses.Clear();
+            ForgetAddressHits();
         }
 
-        public bool WarmUp(in StorageCell storageCell)
-        {
-            if (IsKnownWarm(in storageCell)) return false;
-
-            bool wasCold = AccessedStorageCells.Add(storageCell);
-            RememberWarm(in storageCell);
-            return wasCold;
-        }
-
-        private bool IsKnownWarm(in StorageCell storageCell) => _hasLastWarmCell && _lastWarmCell.Equals(in storageCell);
-
-        private void RememberWarm(in StorageCell storageCell)
-        {
-            _lastWarmCell = storageCell;
-            _hasLastWarmCell = true;
-        }
-
-        public void ForgetWarm() => _hasLastWarmCell = false;
+        partial void ForgetAddressHits();
+        partial void ClearWarmthHints();
 
         private void Clear()
         {
-            ForgetWarm();
             AccessedAddresses.Clear();
             AccessedStorageCells.Clear();
             Logs.Clear();
             DestroyList.Clear();
             CreateList.Clear();
+            PendingDelegations?.Clear();
+            VouchStorage?.Clear();
             TransientCreates = null;
+            ClearWarmthHints();
             PrecompilesCleared = false;
         }
     }

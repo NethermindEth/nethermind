@@ -635,7 +635,7 @@ public class Eip4758Tests : VirtualMachineTestsBase
         using GethLikeTxTrace trace = tracer.BuildResult();
         NativePrestateTracerDiffMode diff = (NativePrestateTracerDiffMode)trace.CustomTracerResult!.Value;
 #pragma warning disable NUnit2045 // Later checks and actions require these output variables in the enclosing scope.
-        Assert.That(diff.post.TryGetValue(victim, out NativePrestateTracerAccount? victimPost), Is.EqualTo(enabled));
+        Assert.That(diff.post!.TryGetValue(victim, out NativePrestateTracerAccount? victimPost), Is.EqualTo(enabled));
 #pragma warning restore NUnit2045
         Assert.That(diff.post.TryGetValue(Existing, out NativePrestateTracerAccount? beneficiaryPost), Is.True);
         using (Assert.EnterMultipleScope())

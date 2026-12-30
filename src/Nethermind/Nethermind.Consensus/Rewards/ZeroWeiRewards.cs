@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Core;
+using Nethermind.Core.Exceptions;
 
 namespace Nethermind.Consensus.Rewards
 {
@@ -14,6 +15,7 @@ namespace Nethermind.Consensus.Rewards
 
         public static ZeroWeiRewards Instance { get; } = new();
 
-        public BlockReward[] CalculateRewards(Block block) => new[] { new BlockReward(block.Beneficiary, 0) };
+        public BlockReward[] CalculateRewards(Block block) =>
+            [new BlockReward(block.Beneficiary ?? throw new InvalidBlockException(block, "Cannot reward a block without a beneficiary."), 0)];
     }
 }

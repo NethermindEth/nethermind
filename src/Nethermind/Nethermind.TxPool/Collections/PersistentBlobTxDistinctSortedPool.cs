@@ -27,6 +27,7 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
     private readonly ITxStorage _blobTxStorage;
     private readonly IBlobTxMetadataStorage? _blobTxMetadataStorage;
     private readonly LruCache<ValueHash256, MempoolTransaction> _blobTxCache;
+    private readonly int _blobTxCacheSize;
     private readonly LruCache<ValueHash256, MempoolTransaction> _blobTxMetadataCache;
     private readonly ILogger _logger;
     private readonly Dictionary<ValueHash256, PendingBlobUpdate> _pendingBlobUpdates = [];
@@ -77,6 +78,7 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
         _blobTxStorage = blobTxStorage ?? throw new ArgumentNullException(nameof(blobTxStorage));
         _blobTxMetadataStorage = blobTxStorage as IBlobTxMetadataStorage;
         _blobTxCache = new(txPoolConfig.BlobCacheSize, txPoolConfig.BlobCacheSize, "blob txs cache");
+        _blobTxCacheSize = Math.Max(txPoolConfig.BlobCacheSize, 1);
         _blobTxMetadataCache = new(txPoolConfig.BlobCacheSize, txPoolConfig.BlobCacheSize, "blob tx metadata cache");
         _maxPendingBlobUpdates = Math.Max(1, txPoolConfig.BlobCacheSize);
         _logger = logManager?.GetClassLogger<PersistentBlobTxDistinctSortedPool>() ?? throw new ArgumentNullException(nameof(logManager));
@@ -153,6 +155,9 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
 
         return false;
     }
+
+    public override bool TryGetMempoolTransaction(ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? blobTx)
+        => TryGetFullBlobTransactionOutsideLock(hash, out blobTx);
 
     protected override bool TryGetMempoolTransactionNonLocked(ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? fullBlobTx)
     {
@@ -283,7 +288,6 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
             }
         }
 
-        bool readCompleted = false;
         try
         {
             bool loaded = _blobTxStorage is IBlobTxElidedReadStorage elidedReadStorage
@@ -295,7 +299,7 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
                 return false;
             }
 
-            readCompleted = TryCompleteValueWithoutBlobsRead(hash, lightTx, lightCellMask, loadedTx, out blobTx);
+            bool readCompleted = TryCompleteValueWithoutBlobsRead(hash, lightTx, lightCellMask, loadedTx, out blobTx);
             if (readCompleted)
             {
                 TryPersistMetadataRecord(loadedTx);
@@ -404,6 +408,72 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
 
         return _blobTxCache.TryGet(hash, out blobTx);
     }
+
+    /// <remarks>
+    /// The full forms are cached only as they are added or read, so after a restart, or once newer transactions have
+    /// pushed them out of the cache, the transactions a block is about to include are answered from storage when
+    /// engine_getBlobs asks for them. Walking the pool in its own order (each sender's best transaction, then that
+    /// sender's following nonces) and loading the misses outside the lock moves those reads off the request path.
+    /// </remarks>
+    public override int WarmBestBlobs(int maxBlobs) => WarmBestBlobs(maxBlobs, CancellationToken.None);
+
+    internal override int WarmBestBlobs(int maxBlobs, CancellationToken cancellationToken)
+    {
+        if (maxBlobs <= 0) return 0;
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // The miss buffer starts empty so an all-hit pass rents nothing.
+        using ArrayPoolListRef<ValueHash256> misses = new(0);
+        using (McsLock.Disposable lockRelease = Lock.Acquire())
+        {
+            int firstCapacity = Math.Min(maxBlobs, _buckets.Count);
+            using ArrayPoolListRef<MempoolTransaction> firsts = new(firstCapacity, firstCapacity);
+            int firstCount = GetFirstsNonLocked(IsFullBlobTransaction, firsts.AsSpan());
+            int blobs = 0;
+            // Loading more than the cache holds would evict what was just loaded.
+            int cacheCandidates = 0;
+            foreach (MempoolTransaction first in firsts.AsSpan()[..firstCount])
+            {
+                if (!_buckets.TryGetValue(MapToGroup(first), out EnhancedSortedSet<MempoolTransaction>? bucket)) continue;
+
+                foreach (MempoolTransaction lightTx in bucket)
+                {
+                    // A partial transaction blocks this sender's following nonces.
+                    if (!IsFullBlobTransaction(lightTx)) break;
+                    if (blobs >= maxBlobs || cacheCandidates == _blobTxCacheSize) break;
+
+                    blobs += lightTx.Transaction.GetBlobCount();
+                    ValueHash256 hash = lightTx.Hash!.ValueHash256;
+                    if (!_pendingBlobUpdates.ContainsKey(hash))
+                    {
+                        if (_blobTxCache.TryGet(hash, out _))
+                        {
+                            cacheCandidates++;
+                        }
+                        else
+                        {
+                            misses.Add(hash);
+                            cacheCandidates++;
+                        }
+                    }
+                }
+
+                if (blobs >= maxBlobs || cacheCandidates == _blobTxCacheSize) break;
+            }
+        }
+
+        int loaded = 0;
+        foreach (ValueHash256 hash in misses.AsSpan())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (TryGetFullBlobTransactionOutsideLock(hash, out _, cancellationToken)) loaded++;
+        }
+
+        return loaded;
+    }
+
+    private static bool IsFullBlobTransaction(MempoolTransaction transaction) =>
+        transaction.Transaction is LightTransaction { BlobCellMask.IsFull: true };
 
     public override int TryGetBlobsAndProofsV1(
          byte[][] requestedBlobVersionedHashes,
@@ -665,7 +735,7 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
         out byte[][]? cells,
         out byte[][]? proofs)
     {
-        if (!TryLoadBlobCellsCandidates(requestedBlobVersionedHash, requestedMask, out List<BlobCellsCandidate>? loadedCandidates, out bool hasV1Candidate))
+        if (!TryLoadBlobCellsCandidates(requestedBlobVersionedHash, requestedMask, out ArrayPoolList<BlobCellsCandidate>? loadedCandidates, out bool hasV1Candidate))
         {
             availableMask = default;
             cells = hasV1Candidate ? [] : default;
@@ -673,6 +743,7 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
             return hasV1Candidate;
         }
 
+        using ArrayPoolList<BlobCellsCandidate> ownedCandidates = loadedCandidates;
         return TryBuildBlobCellsAndProofsResponse(
             loadedCandidates,
             requestedBlobVersionedHash,
@@ -710,12 +781,12 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
             return found;
         }
 
-        List<BlobCellsCandidate>?[] allCandidates = new List<BlobCellsCandidate>?[count];
+        ArrayPoolList<BlobCellsCandidate>?[] allCandidates = new ArrayPoolList<BlobCellsCandidate>?[count];
         int emptyV1Found = 0;
         int candidateEntries = 0;
         for (int i = 0; i < count; i++)
         {
-            if (TryLoadBlobCellsCandidates(requestedBlobVersionedHashes[i], requestedMask, out List<BlobCellsCandidate>? loadedCandidates, out bool hasV1Candidate))
+            if (TryLoadBlobCellsCandidates(requestedBlobVersionedHashes[i], requestedMask, out ArrayPoolList<BlobCellsCandidate>? loadedCandidates, out bool hasV1Candidate))
             {
                 allCandidates[i] = loadedCandidates;
                 candidateEntries++;
@@ -735,23 +806,30 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
             }
         }
 
-        return emptyV1Found + BuildBlobCellsAndProofsResponses(
-            allCandidates,
-            requestedBlobVersionedHashes,
-            requestedMask,
-            availableMasks,
-            cells,
-            proofs,
-            candidateEntries);
+        try
+        {
+            return emptyV1Found + BuildBlobCellsAndProofsResponses(
+                allCandidates,
+                requestedBlobVersionedHashes,
+                requestedMask,
+                availableMasks,
+                cells,
+                proofs,
+                candidateEntries);
+        }
+        finally
+        {
+            DisposeCandidates(allCandidates);
+        }
     }
 
     private bool TryLoadBlobCellsCandidates(
         byte[] requestedBlobVersionedHash,
         BlobCellMask requestedMask,
-        [NotNullWhen(true)] out List<BlobCellsCandidate>? loadedCandidates,
+        [NotNullWhen(true)] out ArrayPoolList<BlobCellsCandidate>? loadedCandidates,
         out bool hasV1Candidate)
     {
-        List<PersistentBlobCellsCandidate>? candidates;
+        using ArrayPoolListRef<PersistentBlobCellsCandidate> candidates = new(0);
         hasV1Candidate = false;
         using (McsLock.Disposable lockRelease = Lock.Acquire())
         {
@@ -761,7 +839,6 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
                 return false;
             }
 
-            candidates = [with(Math.Min(txHashes.Count, MaxBlobCellCandidates))];
             BlobCellMask capturedMask = BlobCellMask.Empty;
             foreach (Hash256 hash in CollectionsMarshal.AsSpan(txHashes))
             {
@@ -793,7 +870,7 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
         }
 
         candidates.Sort(static (x, y) => y.AvailableMask.Count.CompareTo(x.AvailableMask.Count));
-        List<BlobCellsCandidate> resolvedCandidates = [with(Math.Min(candidates.Count, requestedMask.Count))];
+        ArrayPoolList<BlobCellsCandidate> resolvedCandidates = [with(Math.Min(candidates.Count, requestedMask.Count))];
         BlobCellMask loadedMask = BlobCellMask.Empty;
         int candidateLoads = 0;
         for (int i = 0;
@@ -825,6 +902,7 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
 
         if (resolvedCandidates.Count == 0)
         {
+            resolvedCandidates.Dispose();
             loadedCandidates = null;
             hasV1Candidate = false;
             return false;
@@ -834,7 +912,10 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
         return true;
     }
 
-    private bool TryGetFullBlobTransactionOutsideLock(ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? fullBlobTx)
+    private bool TryGetFullBlobTransactionOutsideLock(
+        ValueHash256 hash,
+        [NotNullWhen(true)] out MempoolTransaction? fullBlobTx,
+        CancellationToken cancellationToken = default)
     {
         MempoolTransaction? lightTx;
         BlobCellMask lightCellMask;
@@ -863,12 +944,15 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
                 : BlobCellMask.Empty;
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         if (lightTx.SenderAddress is null
             || !_blobTxStorage.TryGet(hash, lightTx.SenderAddress, lightTx.Timestamp, out fullBlobTx))
         {
             fullBlobTx = default;
             return false;
         }
+
+        cancellationToken.ThrowIfCancellationRequested();
 
         using (McsLock.Disposable lockRelease = Lock.Acquire())
         {
@@ -916,6 +1000,7 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
     {
         fullBlobTx.PayerAddress = lightTx.PayerAddress;
         fullBlobTx.PayerExposure = lightTx.PayerExposure;
+        fullBlobTx.FrameMaxGas = lightTx.FrameMaxGas;
     }
 
     protected override bool Remove(ValueHash256 hash, out MempoolTransaction? tx)

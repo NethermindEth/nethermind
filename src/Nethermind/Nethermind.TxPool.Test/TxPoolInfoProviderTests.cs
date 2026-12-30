@@ -17,10 +17,10 @@ namespace Nethermind.TxPool.Test;
 [FixtureLifeCycle(LifeCycle.InstancePerTestCase)]
 public class TxPoolInfoProviderTests
 {
-    private Address _address;
-    private IAccountStateProvider _stateReader;
-    private ITxPoolInfoProvider _infoProvider;
-    private ITxPool _txPool;
+    private Address _address = null!;
+    private IAccountStateProvider _stateReader = null!;
+    private ITxPoolInfoProvider _infoProvider = null!;
+    private ITxPool _txPool = null!;
 
     [SetUp]
     public void Setup()
@@ -261,7 +261,6 @@ public class TxPoolInfoProviderTests
     public void Keyed_transactions_of_one_sender_are_all_pending_and_listed_separately()
     {
         MempoolTransaction[] keyed = [KeyedTransaction([1]), KeyedTransaction([2]), KeyedTransaction([3])];
-        _stateReader.GetNonce(_address).Returns(7UL);
         _txPool.GetPendingTransactionsBySender()
             .Returns(new Dictionary<AddressAsKey, MempoolTransaction[]> { { _address, keyed } });
 
@@ -275,6 +274,7 @@ public class TxPoolInfoProviderTests
             Assert.That(counts.Pending, Is.EqualTo(keyed.Length));
             Assert.That(counts.Queued, Is.Zero);
         }
+        _stateReader.DidNotReceive().GetNonce(_address);
     }
 
     private Transaction KeyedTransaction(UInt256[] nonceKeys) =>

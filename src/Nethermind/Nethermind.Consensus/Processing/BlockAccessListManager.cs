@@ -179,6 +179,8 @@ public partial class BlockAccessListManager(
                 _suggestedChargeableStorageReads = (ulong)suggested.TotalStorageReads - SystemContractStorageReads(suggested);
             }
             _gasRemaining = suggestedBlock.GasUsed;
+            if (ParallelExecutionEnabled)
+                PrepareSlicePrecompute(suggestedBlock.Transactions.Length);
         }
 
         _balWarmupTask = StartBalReadWarmup(suggestedBlock);
@@ -203,7 +205,7 @@ public partial class BlockAccessListManager(
 
         try
         {
-            return stateProvider.HintBal(suggestedBlock.BlockAccessList);
+            return Nethermind.State.WorldState.HintBalForParallelApply(stateProvider, suggestedBlock.BlockAccessList);
         }
         catch (Exception ex)
         {
@@ -270,7 +272,12 @@ public partial class BlockAccessListManager(
     public ITransactionProcessorAdapter GetTxProcessor(uint? balIndex = null)
     {
         CheckInitialized();
-        return _txProcessorWithWorldStateManager.Get(balIndex).TxProcessorAdapter;
+        TxProcessorWithWorldState worker = _txProcessorWithWorldStateManager.Get(balIndex);
+        if (worker.TxProcessor is BalFootprintTransactionProcessor reuse)
+        {
+            reuse.SuggestedValidationIndex = _suggestedValidationIndex;
+        }
+        return worker.TxProcessorAdapter;
     }
 
     public void NextTransaction()
@@ -293,6 +300,41 @@ public partial class BlockAccessListManager(
         return slice is null ? 0 : _currentGeneratedBlockAccessList.CountNewItems(slice);
     }
 
+    internal bool TryMergeProductionSlice(long remaining, out int added)
+    {
+        BlockAccessListAtIndex slice = _txProcessorWithWorldStateManager!.Get(null).WorldState.GetGeneratingBlockAccessList()!;
+        return GeneratedBlockAccessList.TryMergeWithinBudget(slice, remaining, out added);
+    }
+
+    internal void AdvanceMergedProductionSlice() => _txProcessorWithWorldStateManager!.NextTransaction();
+
+    internal int CountRetainedProductionItems(int remainingCapacity)
+    {
+        BlockAccessListAtIndex slice = _txProcessorWithWorldStateManager!.Get(null).WorldState.GetGeneratingBlockAccessList()!;
+        int retainedItems = slice.ChangeCapacity + slice.AccountCount;
+        foreach (AccountChangesAtIndex account in slice.AccountChanges)
+        {
+            retainedItems += account.StorageReads.Count + account.StorageChangeCount;
+            if (retainedItems > remainingCapacity) break;
+        }
+        return retainedItems;
+    }
+
+    internal BlockAccessListAtIndex RetainProductionSlice(bool advance = true, bool merged = false)
+    {
+        TracedAccessWorldState state = _txProcessorWithWorldStateManager!.Get(null).WorldState;
+        BlockAccessListAtIndex slice = state.GetGeneratingBlockAccessList()!;
+        if (!merged) GeneratedBlockAccessList.Merge(slice);
+        state.SetGeneratingBlockAccessList(new(8, 4) { Index = advance ? slice.Index + 1 : slice.Index });
+        return slice;
+    }
+
+    internal void ApplyProductionSlice(BlockAccessListAtIndex slice)
+    {
+        GeneratedBlockAccessList.Merge(slice);
+        _txProcessorWithWorldStateManager!.NextTransaction();
+    }
+
     public void Rollback()
     {
         if (Enabled)
@@ -311,6 +353,7 @@ public partial class BlockAccessListManager(
             // still merges per-tx slots into the target in order, preserving incremental
             // validation semantics.
             _parallelTxProcessorWithWorldStateManager!.Value.Return(balIndex);
+            PrecomputeSliceValidation(balIndex);
         }
     }
 
@@ -344,8 +387,9 @@ public partial class BlockAccessListManager(
         => _txProcessorWithWorldStateManager!.MergeAndReturnBal(
             balIndex,
             _currentGeneratedBlockAccessList,
-            RegisterGeneratedSlice);
+            OnSliceMerged);
 
+    [MemberNotNull(nameof(_txProcessorWithWorldStateManager), nameof(_gasRemaining), nameof(_blockExecutionContext))]
     private void CheckInitialized()
     {
         if (_txProcessorWithWorldStateManager is null) ThrowNotInitialized(nameof(_txProcessorWithWorldStateManager));
@@ -368,6 +412,8 @@ public partial class BlockAccessListManager(
         _validatedRowCount = 0;
         _hasGeneratedRequiredReadAccountMismatch = false;
         _currentGeneratedBlockAccessList = null;
+        _preBlockStorageWipes.Clear();
+        _preBlockStorageWriteBacks.Clear();
     }
 
     [DoesNotReturn]

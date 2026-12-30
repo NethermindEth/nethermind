@@ -24,7 +24,7 @@ public class EngineInclusionListExpectationTests
     [TestCase("""{"inclusionListSatisfied": true}""", null, ExpectedResult = "engine_forkchoiceUpdatedV5 returned VALID and reported inclusionListSatisfied=null, expected True", TestName = "Field absent where one was expected")]
     [TestCase("""{"inclusionListSatisfied": false}""", true, ExpectedResult = "engine_forkchoiceUpdatedV5 returned VALID and reported inclusionListSatisfied=True, expected False", TestName = "Unsatisfied expectation contradicts")]
     public string? Forkchoice_response_is_checked_against_the_fixture(string json, bool? reported) =>
-        BlockchainTestBase.DescribeFcuInclusionListMismatch(ForkchoiceResponse(reported), _serializer.Deserialize<TestEngineNewPayloadsJson>(json), fcuVersion: 5);
+        BlockchainTestBase.DescribeFcuInclusionListMismatch(ForkchoiceResponse(reported), _serializer.Deserialize<TestEngineNewPayloadsJson>(json)!, fcuVersion: 5);
 
     // A head that never became VALID reports no compliance either, so the message must not read as an
     // EIP-7805 contradiction.
@@ -32,7 +32,7 @@ public class EngineInclusionListExpectationTests
     public void Non_valid_head_is_named_rather_than_blamed_on_the_inclusion_list() =>
         Assert.That(BlockchainTestBase.DescribeFcuInclusionListMismatch(
                 ForkchoiceResponse(null, PayloadStatus.Syncing),
-                _serializer.Deserialize<TestEngineNewPayloadsJson>("""{"inclusionListSatisfied": true}"""), fcuVersion: 5),
+                _serializer.Deserialize<TestEngineNewPayloadsJson>("""{"inclusionListSatisfied": true}""")!, fcuVersion: 5),
             Is.EqualTo("engine_forkchoiceUpdatedV5 returned SYNCING and reported inclusionListSatisfied=null, expected True"));
 
     // A version that cannot carry the field must fail rather than read as an absent one.
@@ -40,7 +40,7 @@ public class EngineInclusionListExpectationTests
     public void Fork_choice_version_that_cannot_report_compliance_is_a_mismatch() =>
         Assert.That(BlockchainTestBase.DescribeFcuInclusionListMismatch(
                 ResultWrapper<ForkchoiceUpdatedV1Result>.Success(new ForkchoiceUpdatedV1Result()),
-                _serializer.Deserialize<TestEngineNewPayloadsJson>("""{"inclusionListSatisfied": true}"""), fcuVersion: 4),
+                _serializer.Deserialize<TestEngineNewPayloadsJson>("""{"inclusionListSatisfied": true}""")!, fcuVersion: 4),
             Does.StartWith("engine_forkchoiceUpdatedV4 answered with ForkchoiceUpdatedV1Result, which cannot report inclusionListSatisfied"));
 
     private static ResultWrapper<ForkchoiceUpdatedV2Result> ForkchoiceResponse(bool? inclusionListSatisfied, string status = PayloadStatus.Valid) =>

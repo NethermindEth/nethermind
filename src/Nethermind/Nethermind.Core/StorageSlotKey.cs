@@ -27,7 +27,7 @@ internal readonly struct StorageSlotKey(in UInt256 index) : IEquatable<StorageSl
     public override bool Equals(object? obj) => obj is StorageSlotKey other && Equals(other);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public override int GetHashCode() => UInt256Comparer.Instance.GetHashCode(Index);
+    public override int GetHashCode() => UInt256Comparer.GetHashCode(in Index);
 
     public static implicit operator StorageSlotKey(in UInt256 index) => new(in index);
 

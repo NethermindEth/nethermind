@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Nethermind.Core;
 using Nethermind.Int256;
 using Nethermind.Logging;
@@ -19,14 +20,15 @@ namespace Nethermind.State
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public override void Set(in StorageCell cell, in UInt256 value)
         {
+            if (TryCoalesceUpdate(in cell, in value)) return;
             if (value.IsZero)
             {
                 SetZero(in cell);
                 return;
             }
 
-            ref HeadChange head = ref _intraBlockCache.GetValueRefOrAddDefault(cell, out bool exists);
-            if (exists && value == head.Value) return;
+            ref nint head = ref _intraBlockCache.GetValueRefOrAddDefault(cell, out bool exists);
+            if (exists && value == CollectionsMarshal.AsSpan(_changes)[(int)(uint)head].Value) return;
             PushUpdate(in cell, in value, ref head, exists);
         }
 
@@ -34,14 +36,14 @@ namespace Nethermind.State
         private void SetZero(in StorageCell cell)
         {
             if (_intraBlockCache.Count == 0) return;
-            ref HeadChange head = ref _intraBlockCache.GetValueRefOrNullRef(cell);
-            if (Unsafe.IsNullRef(ref head) || head.Value.IsZero) return;
+            ref nint head = ref _intraBlockCache.GetValueRefOrNullRef(cell);
+            if (Unsafe.IsNullRef(ref head) || CollectionsMarshal.AsSpan(_changes)[(int)(uint)head].Value.IsZero) return;
             PushUpdate(in cell, in UInt256.Zero, ref head, exists: true);
         }
 
-        protected override void ClearSlot(in StorageCell cell, ref HeadChange head, bool exists)
+        protected override void ClearSlot(in StorageCell cell, ref nint head, bool exists)
         {
-            if (!head.Value.IsZero) base.ClearSlot(in cell, ref head, exists);
+            if (!CollectionsMarshal.AsSpan(_changes)[(int)(uint)head].Value.IsZero) base.ClearSlot(in cell, ref head, exists);
         }
 
         /// <summary>

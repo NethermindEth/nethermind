@@ -3,7 +3,6 @@
 
 using System.ComponentModel;
 using System.Reflection;
-using System.Text;
 using Nethermind.Config;
 using Spectre.Console;
 
@@ -15,74 +14,48 @@ internal static class ConfigGenerator
     {
         path = Path.Join(path, "docs", "fundamentals");
 
-        string startMark = "<!--[start autogen]-->";
-        string endMark = "<!--[end autogen]-->";
-        IEnumerable<string> excluded = [];
         IOrderedEnumerable<Type> types = NethermindAssemblies
             .GetExportedTypes()
-            .Where(t => t.IsInterface && typeof(IConfig).IsAssignableFrom(t) &&
-                !excluded.Any(x => t.FullName?.Contains(x, StringComparison.Ordinal) ?? false))
+            .Where(t => t.IsInterface && typeof(IConfig).IsAssignableFrom(t) && t != typeof(IConfig))
             .OrderBy(t => t.Name);
-        string fileName = Path.Join(path, "configuration.md");
-        string tempFileName = Path.Join(path, "~configuration.md");
+        int keys = 0;
 
-        // Delete the temp file if it exists
-        File.Delete(tempFileName);
-
-        using StreamReader readStream = new(File.OpenRead(fileName));
-        using StreamWriter writeStream = new(File.OpenWrite(tempFileName));
-
-        writeStream.NewLine = "\n";
-
-        string? line = string.Empty;
-
-        do
+        DocsFile.ReplaceAutogen(Path.Join(path, "configuration.md"), writer =>
         {
-            line = readStream.ReadLine();
+            writer.WriteLine($"""
+                The options and their defaults below are those of Nethermind {NethermindAssemblies.Version}.
 
-            writeStream.WriteLine(line);
-        }
-        while (!line?.Equals(startMark, StringComparison.Ordinal) ?? false);
+                """);
 
-        writeStream.WriteLine();
+            foreach (Type type in types)
+                keys += WriteMarkdown(writer, type);
+        });
 
-        foreach (Type type in types)
-            WriteMarkdown(writeStream, type);
-
-        bool skip = true;
-
-        for (line = readStream.ReadLine(); line is not null; line = readStream.ReadLine())
-        {
-            if (skip)
-            {
-                if (line?.Equals(endMark, StringComparison.Ordinal) ?? false)
-                    skip = false;
-                else
-                    continue;
-            }
-
-            writeStream.WriteLine(line);
-        }
-
-        readStream.Close();
-        writeStream.Close();
-
-        File.Move(tempFileName, fileName, true);
-
-        AnsiConsole.MarkupLine($"[green]Updated[/] {fileName}");
+        AnsiConsole.MarkupLine($"[green]Documented[/] {keys} configuration options");
     }
 
-    private static void WriteMarkdown(StreamWriter file, Type configType)
+    /// <summary>
+    /// Gets the options shown in the docs: those with a <see cref="ConfigItemAttribute"/> not hidden from docs,
+    /// in categories not hidden from docs.
+    /// </summary>
+    internal static IReadOnlyList<(PropertyInfo Property, ConfigItemAttribute Attribute)> GetDocumentedItems(Type configType)
     {
-        ConfigCategoryAttribute? categoryAttr = configType.GetCustomAttribute<ConfigCategoryAttribute>();
+        if (configType.GetCustomAttribute<ConfigCategoryAttribute>()?.HiddenFromDocs ?? false)
+            return [];
 
-        if (categoryAttr?.HiddenFromDocs ?? false)
-            return;
+        return configType.GetProperties(BindingFlags.Instance | BindingFlags.Public)
+            .Select(p => (Property: p, Attribute: p.GetCustomAttribute<ConfigItemAttribute>()!))
+            .Where(p => p.Attribute is { HiddenFromDocs: false })
+            .OrderBy(p => p.Property.Name)
+            .ToList();
+    }
 
-        IOrderedEnumerable<PropertyInfo> props = configType.GetProperties(BindingFlags.Instance | BindingFlags.Public).OrderBy(p => p.Name);
+    private static int WriteMarkdown(StreamWriter file, Type configType)
+    {
+        IReadOnlyList<(PropertyInfo Property, ConfigItemAttribute Attribute)> items = GetDocumentedItems(configType);
 
-        if (!props.Any())
-            return;
+        if (items.Count == 0)
+            return 0;
 
         static (string, string) GetValue(PropertyInfo prop) =>
             prop.PropertyType == typeof(bool) ? ("true|false", "[true|false]") : ("<value>", "<value>");
@@ -94,14 +67,9 @@ internal static class ConfigGenerator
 
             """);
 
-        foreach (PropertyInfo prop in props)
+        foreach ((PropertyInfo prop, ConfigItemAttribute configAttr) in items)
         {
-            ConfigItemAttribute? configAttr = prop.GetCustomAttribute<ConfigItemAttribute>();
-
-            if (configAttr?.HiddenFromDocs ?? true)
-                continue;
-
-            string description = EscapeForMdx(configAttr!.Description).Replace("\n", "\n  ").TrimEnd(' ');
+            string description = MdxText.Escape(configAttr.Description).Replace("\n", "\n  ").TrimEnd(' ');
             string cliAlias = string.IsNullOrWhiteSpace(configAttr.CliOptionAlias)
                 ? $"{moduleName}-{prop.Name}"
                 : configAttr.CliOptionAlias;
@@ -143,6 +111,8 @@ internal static class ConfigGenerator
             file.WriteLine();
             file.WriteLine();
         }
+
+        return items.Count;
     }
 
     private static bool WriteAllowedValues(StreamWriter file, Type type)
@@ -167,7 +137,7 @@ internal static class ConfigGenerator
             foreach (FieldInfo field in fields)
             {
                 DescriptionAttribute? attr = field.GetCustomAttribute<DescriptionAttribute>();
-                string? description = string.IsNullOrEmpty(attr?.Description) ? null : $": {EscapeForMdx(attr.Description)}";
+                string? description = string.IsNullOrEmpty(attr?.Description) ? null : $": {MdxText.Escape(attr.Description)}";
 
                 file.WriteLine($"  - `{field.Name}`{description}");
             }
@@ -178,31 +148,6 @@ internal static class ConfigGenerator
         }
 
         return false;
-    }
-
-    /// <summary>
-    /// Escapes <c>&lt;</c> and <c>{</c>, which MDX parses as JSX in plain text, skipping backtick code spans
-    /// where a backslash would render verbatim.
-    /// </summary>
-    private static string EscapeForMdx(string text)
-    {
-        if (text.AsSpan().IndexOfAny('<', '{') < 0)
-            return text;
-
-        StringBuilder sb = new(text.Length + 8);
-        bool inCodeSpan = false;
-
-        foreach (char c in text)
-        {
-            if (c == '`')
-                inCodeSpan = !inCodeSpan;
-            else if (!inCodeSpan && c is '<' or '{')
-                sb.Append('\\');
-
-            sb.Append(c);
-        }
-
-        return sb.ToString();
     }
 
     private static void WriteDefaultValue(StreamWriter file, ConfigItemAttribute attr, bool indentAsNewLine)
@@ -216,7 +161,7 @@ internal static class ConfigGenerator
 
                   Defaults to:
 
-                  {EscapeForMdx(attr.DefaultValue).Replace("\n", "\n  ")}
+                  {MdxText.Escape(attr.DefaultValue).Replace("\n", "\n  ")}
                 """);
         }
         else

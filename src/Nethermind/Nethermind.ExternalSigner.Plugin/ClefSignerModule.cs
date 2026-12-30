@@ -33,7 +33,7 @@ public class ClefSignerModule(IMiningConfig miningConfig) : Module
 
         if (!Uri.TryCreate(miningConfig.Signer, UriKind.Absolute, out Uri? uri))
         {
-            throw new ConfigurationErrorsException($"{miningConfig.Signer} must be a valid uri.");
+            throw new ConfigurationErrorsException("Mining.Signer must be a valid absolute URI.");
         }
 
         builder

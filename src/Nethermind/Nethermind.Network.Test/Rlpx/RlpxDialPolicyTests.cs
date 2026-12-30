@@ -8,6 +8,9 @@ using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Logging;
+using Nethermind.Network.Config;
+using Nethermind.Network.P2P;
+using Nethermind.Network.P2P.Analyzers;
 using Nethermind.Network.Rlpx;
 using Nethermind.Stats.Model;
 using NSubstitute;
@@ -25,7 +28,7 @@ public class RlpxDialPolicyTests
         RequireIpv6();
         RlpxDialPolicy policy = CreatePolicy();
         Node node = CreateDualStackNode(30303, 30304);
-        Assert.That(policy.ShouldContact(IPAddress.IPv6Loopback), Is.True);
+        Assert.That(ShouldContact(policy, IPAddress.IPv6Loopback), Is.True);
 
         List<IPEndPoint> dialed = [];
         bool connected = await policy.ConnectAsync(node, Dial(dialed, connects: false), CancellationToken.None);
@@ -50,7 +53,7 @@ public class RlpxDialPolicyTests
         {
             Assert.That(connected, Is.False);
             Assert.That(dialed, Has.Count.EqualTo(2), "the fallback was dialed");
-            Assert.That(policy.ShouldContact(IPAddress.IPv6Loopback), Is.True,
+            Assert.That(ShouldContact(policy, IPAddress.IPv6Loopback), Is.True,
                 "a failed speculative fallback must not suppress inbound peers from the same filter bucket");
         }
     }
@@ -144,8 +147,32 @@ public class RlpxDialPolicyTests
         // Exact-match filtering would otherwise block the second attempt from the same IP.
         RlpxDialPolicy policy = CreatePolicy(subnetBucketing: false, privilegedIpProvider);
 
-        Assert.That(policy.ShouldContact(privilegedIp), Is.True, "first attempt accepted");
-        Assert.That(policy.ShouldContact(privilegedIp), Is.True, "privileged IP is never rate-limited");
+        Assert.That(ShouldContact(policy, privilegedIp), Is.True, "first attempt accepted");
+        Assert.That(ShouldContact(policy, privilegedIp), Is.True, "privileged IP is never rate-limited");
+    }
+
+    [Test]
+    public void Privileged_address_can_start_a_handshake_when_the_ordinary_lane_is_full()
+    {
+        IPAddress privileged = IPAddress.Parse("192.0.2.3");
+        IPrivilegedIpProvider privileges = Substitute.For<IPrivilegedIpProvider>();
+        privileges.IsPrivileged(privileged).Returns(true);
+        RlpxDialPolicy policy = CreatePolicy(privilegedIpProvider: privileges, maxPendingInboundConnections: 1);
+        RlpxSessionTracker sessions = RlpxSessionTrackerTests.CreateTracker(policy);
+        TaskCompletionSource closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        PendingInboundAdmission? Admit(IPAddress address) => policy.TryAdmitInbound(
+            new Session(30303, Substitute.For<IRlpxConnection>(), NullDisconnectsAnalyzer.Instance, LimboLogs.Instance), closed.Task, address, sessions);
+
+        try
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Admit(IPAddress.Parse("192.0.2.1")), Is.Not.Null);
+                Assert.That(Admit(IPAddress.Parse("192.0.2.2")), Is.Null);
+                Assert.That(Admit(privileged), Is.Not.Null);
+            }
+        }
+        finally { closed.SetResult(); }
     }
 
     private static void RequireIpv6()
@@ -156,10 +183,26 @@ public class RlpxDialPolicyTests
         }
     }
 
-    internal static RlpxDialPolicy CreatePolicy(bool subnetBucketing = true, IPrivilegedIpProvider? privilegedIpProvider = null) =>
-        new(NodeFilter.Create(50, filterEnabled: true, subnetBucketing, currentIp: null),
-            privilegedIpProvider ?? Substitute.For<IPrivilegedIpProvider>(),
+    internal static RlpxDialPolicy CreatePolicy(bool subnetBucketing = true, IPrivilegedIpProvider? privilegedIpProvider = null, int maxPendingInboundConnections = 50)
+    {
+        // The advertised loopback address makes every address class dialable.
+        IIPResolver.NethermindIp addresses = new(IPAddress.Loopback, IPAddress.Loopback);
+        NetworkConfig networkConfig = new()
+        {
+            MaxActivePeers = 50,
+            P2PPort = 1,
+            FilterPeersByRecentIp = true,
+            FilterPeersBySameSubnet = subnetBucketing,
+            MaxPendingInboundConnections = maxPendingInboundConnections
+        };
+        return new RlpxDialPolicy(networkConfig, addresses, privilegedIpProvider ?? Substitute.For<IPrivilegedIpProvider>(),
+            new PeerAddressPolicy(addresses, new LocalAddressSource(LimboLogs.Instance, static () => [])),
+            new NetworkListenerState(IPAddress.Loopback, IPAddress.Loopback, LimboLogs.Instance),
             LimboLogs.Instance.GetClassLogger<RlpxDialPolicyTests>());
+    }
+
+    private static bool ShouldContact(RlpxDialPolicy policy, IPAddress address) =>
+        policy.ShouldContact(address, exactOnly: false, RlpxSessionTrackerTests.CreateTracker(policy));
 
     private static Func<Node, CancellationToken, Task<bool>> Dial(List<IPEndPoint> dialed, bool connects) => (node, _) =>
     {

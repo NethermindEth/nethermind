@@ -6,4 +6,6 @@ namespace Nethermind.Stateless.Execution.IO;
 public readonly partial struct WitnessNode
 {
     private static partial bool CanPlaceInInput => true;
+
+    private static partial bool HoldsNodes => true;
 }

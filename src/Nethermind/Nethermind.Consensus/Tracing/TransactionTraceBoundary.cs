@@ -12,6 +12,12 @@ using Nethermind.Int256;
 
 namespace Nethermind.Consensus.Tracing;
 
+internal sealed class CallBatchPreparation
+{
+    public bool CanReuse { get; set; }
+    public bool Prepared { get; set; }
+}
+
 /// <summary>Marks completion of a requested transaction without changing the block presented to tracers.</summary>
 public sealed class TransactionTraceBoundary : IBlockTracer
 {
@@ -33,6 +39,7 @@ public sealed class TransactionTraceBoundary : IBlockTracer
     private bool _suppressed;
     internal bool IsComplete { get; private set; }
     internal IBlockTracer Inner => _inner;
+    internal CallBatchPreparation? CallBatch { get; set; }
 
     internal IPrefixStateSeedSource? Seeds => _seeds;
     internal Block? SeedBlock { get; private init; }
@@ -73,9 +80,6 @@ public sealed class TransactionTraceBoundary : IBlockTracer
     /// <returns>The index, or -1 to find the target by hash: a replayed prefix hashes its transactions anyway.</returns>
     internal static int FindIndex(IReceiptFinder receipts, IPrefixStateSeedSource? seeds, Block block, Hash256 transactionHash) =>
         seeds is not null && seeds.MayCover(block) ? receipts.FindTransactionIndex(block, transactionHash) : -1;
-
-    internal static IBlockTracer WrapAtStoredIndex(IBlockTracer tracer, IReceiptFinder receipts, IPrefixStateSeedSource? seeds, Block block, Hash256? transactionHash) =>
-        transactionHash is null || tracer.IsTracingRewards ? tracer : WrapAt(tracer, transactionHash, FindIndex(receipts, seeds, block, transactionHash), seeds);
 
     /// <summary>Wraps a tracer that wants only what comes after the transactions: the seed for the end of the block
     /// stays armed through the rewards and withdrawals, so they are applied and traced on the state the last

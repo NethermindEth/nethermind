@@ -8,7 +8,6 @@ using Nethermind.Int256;
 using Nethermind.Xdc.Types;
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using Nethermind.Xdc.Spec;
 
 namespace Nethermind.Xdc.RPC;
@@ -68,12 +67,19 @@ internal static class RpcHelpers
         };
     }
 
-    public static PublicApiSnapshot BuildRpcSnapshot(this Snapshot snapshot) => new()
+    public static PublicApiSnapshot BuildRpcSnapshot(this Snapshot snapshot)
     {
-        Number = (ulong)snapshot.BlockNumber,
-        Hash = snapshot.HeaderHash,
-        Signers = snapshot.NextEpochCandidates.ToHashSet(),
-    };
+        Dictionary<Address, PublicApiSnapshot.Empty> signers = [with(snapshot.NextEpochCandidates.Length)];
+        foreach (Address signer in snapshot.NextEpochCandidates)
+            signers.TryAdd(signer, PublicApiSnapshot.Empty.Instance);
+
+        return new()
+        {
+            Number = (ulong)snapshot.BlockNumber,
+            Hash = snapshot.HeaderHash,
+            Signers = signers,
+        };
+    }
 
     public static PublicApiMissedRoundsMetadata CalculateMissingRounds(
         this XdcBlockHeader header,

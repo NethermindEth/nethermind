@@ -284,7 +284,7 @@ public class GuestWorldStateTests
     /// with a revert between, and the retry then reads the slot's original.
     /// </remarks>
     [Test]
-    public void Clear_after_a_reverted_clear_matches_world_state()
+    public void Clear_after_a_reverted_clear_matches_world_state([Values] bool readBeforeRetry, [Values] bool readAcrossCommit)
     {
         Address address = TestItem.Addresses[100];
         StorageCell cell = new(address, 1);
@@ -294,10 +294,17 @@ public class GuestWorldStateTests
             builder.Set(cell, 7);
         }, state =>
         {
+            if (readAcrossCommit)
+            {
+                state.Get(cell, out _);
+                state.Commit(Cancun.Instance, NullStateTracer.Instance, commitRoots: false);
+            }
             Snapshot snapshot = state.TakeSnapshot();
             state.ClearStorage(address);
-            state.Set(cell, 5);
+            if (readAcrossCommit) state.Get(cell, out _);
+            else state.Set(cell, 5);
             state.Restore(snapshot);
+            if (readBeforeRetry) state.Get(in cell, out _);
             state.ClearStorage(address);
             state.Get(cell, out UInt256 current);
             state.GetOriginal(cell, out UInt256 original);
@@ -430,7 +437,7 @@ public class GuestWorldStateTests
     }
 
     /// <summary>Runs <paramref name="steps"/> on a <see cref="WorldState"/> and on a <see cref="GuestWorldState"/> over the same pre-state.</summary>
-    private static (string Expected, string Actual) RunOnBoth(Action<WorldState> addState, Func<IWorldState, string> steps)
+    private static (string Expected, string Actual) RunOnBoth(Action<WorldState>? addState, Func<IWorldState, string> steps)
     {
         return (RunOn(guest: false), RunOn(guest: true));
 
@@ -476,7 +483,7 @@ public class GuestWorldStateTests
         $"{state.GetBalance(address)} {state.GetCodeHash(address)}";
 
     /// <remarks>A, B and C exist, A and B with code and storage; D, E and F do not.</remarks>
-    private static (IWorldState State, BlockHeader Base) CreatePreState(bool guest, Action<WorldState> addState = null, MemDb codeDb = null)
+    private static (IWorldState State, BlockHeader Base) CreatePreState(bool guest, Action<WorldState>? addState = null, MemDb? codeDb = null)
     {
         TrieStoreScopeProvider scopeProvider = new(
             new TestRawTrieStore(new NodeStorage(new MemDb())), codeDb ?? new MemDb(), UnavailableStateHeaderProvider.Instance, LimboLogs.Instance);

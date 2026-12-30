@@ -16,7 +16,7 @@ public class DataColumnSidecarPoolRetentionTests
     [Test]
     public void A_flood_of_lower_slot_columns_never_evicts_a_higher_slot_column_before_a_lower_one([Values] bool gloas)
     {
-        DataColumnSidecarPool pool = new(Capacity);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(Capacity);
         ulong[] held = [100, 101, 102, 103];
         foreach (ulong slot in held) Add(pool, gloas, slot);
 
@@ -34,7 +34,7 @@ public class DataColumnSidecarPoolRetentionTests
     [Test]
     public void Earliest_completely_servable_slot_is_the_first_slot_given_until_eviction_raises_it([Values] bool gloas)
     {
-        DataColumnSidecarPool pool = new(Capacity);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(Capacity);
         ulong beforeAny = pool.EarliestCompletelyServableSlot;
 
         Add(pool, gloas, 10, column: 0);
@@ -68,7 +68,7 @@ public class DataColumnSidecarPoolRetentionTests
     {
         foreach (bool gloas in new[] { false, true })
         {
-            DataColumnSidecarPool pool = new(Capacity);
+            DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(Capacity);
             foreach (ulong slot in held) Add(pool, gloas, slot);
             ulong before = pool.EarliestCompletelyServableSlot;
 
@@ -81,7 +81,7 @@ public class DataColumnSidecarPoolRetentionTests
     [Test]
     public void A_slot_whose_column_was_refused_stays_below_the_mark_after_the_recent_set_drops_it([Values] bool gloas)
     {
-        DataColumnSidecarPool pool = new(Capacity);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(Capacity);
         Add(pool, gloas, 10);
         for (ulong slot = 20; slot < 20 + Capacity; slot++) Add(pool, gloas, slot);
 
@@ -96,7 +96,7 @@ public class DataColumnSidecarPoolRetentionTests
     [Test]
     public void A_column_below_every_held_slot_is_still_found_after_the_retained_set_refuses_it([Values] bool gloas)
     {
-        DataColumnSidecarPool pool = new(Capacity);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(Capacity);
         ulong[] held = [100, 101, 102, 103];
         foreach (ulong slot in held) Add(pool, gloas, slot);
 
@@ -104,6 +104,7 @@ public class DataColumnSidecarPoolRetentionTests
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(Enumerable.Range(0, Capacity).Select(c => Holds(pool, gloas, 50, (ulong)c)), Is.All.True, "the refused columns are held for import");
+        if (!gloas) Assert.That(pool.TryGetHeldColumns(RootFor(50), 50, Capacity, out _), Is.True, "and count toward reconstruction");
         Assert.That(held.Select(slot => Holds(pool, gloas, slot)), Is.All.True, "and still displace no higher slot");
         Assert.That(pool.EarliestCompletelyServableSlot, Is.EqualTo(100UL), "a column held only for import is not counted as retained");
     }
@@ -112,7 +113,7 @@ public class DataColumnSidecarPoolRetentionTests
     public void At_the_lowest_held_slot_a_new_column_evicts_the_oldest_one_of_that_slot([Values] bool gloas)
     {
         const ulong headSlot = 200;
-        DataColumnSidecarPool pool = new(Capacity);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(Capacity);
         Hash256[] forged = [.. Enumerable.Range(0, Capacity).Select(i => Keccak.Compute($"forged {i}"))];
         foreach (Hash256 root in forged) Add(pool, gloas, headSlot, root);
         Hash256 genuine = Keccak.Compute("genuine");
@@ -128,7 +129,7 @@ public class DataColumnSidecarPoolRetentionTests
     [Test]
     public void Earliest_completely_servable_slot_spans_both_forks()
     {
-        DataColumnSidecarPool pool = new(Capacity);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(Capacity);
         Add(pool, gloas: false, 20);
         Add(pool, gloas: true, 30);
         ulong both = pool.EarliestCompletelyServableSlot;
@@ -143,7 +144,7 @@ public class DataColumnSidecarPoolRetentionTests
     [Test]
     public void Replacing_a_held_sidecar_keeps_one_entry_and_serves_the_replacement()
     {
-        DataColumnSidecarPool pool = new(1);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(1);
         Hash256 root = RootFor(7);
         DataColumnSidecar first = Fulu(7, Column);
         DataColumnSidecar second = Fulu(7, Column);
@@ -162,7 +163,7 @@ public class DataColumnSidecarPoolRetentionTests
         const int Writers = 4;
         const int Readers = 4;
         const int Operations = 20_000;
-        DataColumnSidecarPool pool = new(Capacity);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(Capacity);
         using Barrier start = new(Writers + Readers);
 
         Task[] tasks =

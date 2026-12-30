@@ -21,13 +21,13 @@ namespace Nethermind.Facade;
 
 internal static class AccessListExecutor
 {
-    // Convergence loop: mirrors Geth's AccessList() — run with the current AL, discover touched
-    // slots, repeat until the AL stabilizes. Gas and error come from the final (warm) run, so
-    // cold-read overcounting is eliminated and OOG due to AL intrinsic cost is surfaced.
-    // Starts from the caller-supplied AL so user-provided entries are preserved and counted.
+    private const int MaxIterations = 32;
+
+    // Start with the caller's access list and add touched slots until the list stabilizes or MaxIterations is reached.
+    // On convergence, the final warm run reports gas and errors, including out-of-gas from the access list's intrinsic cost.
     internal static (CallOutput Output, EvmExceptionType Failure) Create(IWorldState nonceSource, BlockHeader header, Transaction tx, IReleaseSpec spec,
         IEthereumEcdsa ecdsa, ulong chainId, bool optimize, Func<ITxTracer, TransactionResult> run,
-        CancellationToken cancellationToken, int maxIterations = int.MaxValue)
+        CancellationToken cancellationToken)
     {
         // Loop-invariant: the addresses to filter from the discovered AL depend only on header
         // and tx, neither of which change between iterations. Compute once and reuse.
@@ -41,11 +41,14 @@ internal static class AccessListExecutor
         // without an opcode naming them, such as delegation targets and created contracts.
         AccessTxTracer? accessTracer = optimize ? null : new(addressBuffer);
         OpcodeAccessListTracer? opcodeTracer = optimize ? new(addressBuffer) : null;
+        // HasConverged compares counts, so the caller's list is first put in the form both tracers report:
+        // each entry once, and no excluded address without a storage key.
         AccessList? previousAccessList = tx.AccessList;
-        if (opcodeTracer is not null)
+        if (opcodeTracer is not null || previousAccessList is { IsEmpty: false })
         {
-            opcodeTracer.Reset(previousAccessList);
-            previousAccessList = opcodeTracer.BuildAccessList();
+            OpcodeAccessListTracer startingList = opcodeTracer ?? new(addressBuffer);
+            startingList.Reset(previousAccessList);
+            previousAccessList = startingList.BuildAccessList();
         }
 
         CallOutputTracer outputTracer = new OutputlessCallTracer();
@@ -56,7 +59,7 @@ internal static class AccessListExecutor
         do
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (iterations++ == maxIterations)
+            if (iterations++ == MaxIterations)
                 return (new() { Error = "Access list did not converge within the iteration limit.", InputError = true }, default);
             accessTracer?.Reset();
             opcodeTracer?.Reset(previousAccessList);
@@ -103,7 +106,7 @@ internal static class AccessListExecutor
         int idx;
         if (!optimize)
         {
-            buffer[0] = header.GasBeneficiary;
+            buffer[0] = header.GasBeneficiary!;
             idx = 1;
         }
         else
@@ -113,10 +116,10 @@ internal static class AccessListExecutor
             // The nonce comes from the executing world state: the header's state root does not
             // reflect an unmerkleized override, so a nonce override would resolve to the wrong
             // CREATE address here.
-            UInt256 senderNonce = tx.IsContractCreation ? nonceSource.GetNonce(tx.SenderAddress) : UInt256.Zero;
-            buffer[0] = tx.SenderAddress;
+            UInt256 senderNonce = tx.IsContractCreation ? nonceSource.GetNonce(tx.SenderAddress!) : UInt256.Zero;
+            buffer[0] = tx.SenderAddress!;
             buffer[1] = tx.GetRecipient(senderNonce);
-            buffer[2] = header.GasBeneficiary;
+            buffer[2] = header.GasBeneficiary!;
             idx = 3;
 
             // Geth also excludes the authority of every EIP-7702 authorization it does not skip outright.
@@ -230,7 +233,7 @@ internal static class AccessListExecutor
         // Count comparison is sufficient because each run starts from `previous`: WarmUp(tx.AccessList)
         // pre-populates the warm-address set with its entries, and OpcodeAccessListTracer is seeded with
         // them, making `discovered` monotonically non-decreasing (discovered ⊇ previous). Equal counts
-        // therefore imply equal content.
+        // therefore imply equal content, given that the first `previous` is in the tracers' form too.
         (int addrs, int keys) previousCount = previous?.Count ?? (0, 0);
         (int addrs, int keys) discoveredCount = discovered?.Count ?? (0, 0);
         return previousCount == discoveredCount;

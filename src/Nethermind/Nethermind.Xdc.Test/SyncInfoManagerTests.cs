@@ -13,6 +13,7 @@ namespace Nethermind.Xdc.Test;
 public class SyncInfoManagerTests
 {
     private const ulong KnownRound = 5;
+    private const ulong CurrentRound = 8;
 
     // A stale, invalid or missing certificate is skipped on its own - a null round stands for the
     // certificate a peer leaves out, which both RLP decoders return as null for an empty list.
@@ -25,7 +26,7 @@ public class SyncInfoManagerTests
     {
         QuorumCertificate qc = round is null ? null! : Qc(round.Value);
         IQuorumCertificateManager qcManager = Substitute.For<IQuorumCertificateManager>();
-        qcManager.VerifyCertificate(qc, out Arg.Any<string>()).Returns(isValid);
+        qcManager.VerifyCertificate(qc, out Arg.Any<string?>()).Returns(isValid);
 
         string? error = CreateManager(qcManager, Substitute.For<ITimeoutCertificateManager>()).ProcessQuorumCertificate(qc);
 
@@ -35,6 +36,8 @@ public class SyncInfoManagerTests
 
     /// <inheritdoc cref="ProcessQuorumCertificate_CommitsOnlyAFresherValidCertificate"/>
     [TestCase(10ul, true, true)]
+    [TestCase(CurrentRound, true, true)]
+    [TestCase(CurrentRound - 1, true, false)]
     [TestCase(KnownRound, true, false)]
     [TestCase(1ul, true, false)]
     [TestCase(10ul, false, false)]
@@ -56,7 +59,7 @@ public class SyncInfoManagerTests
     {
         QuorumCertificate qc = Qc(10);
         IQuorumCertificateManager qcManager = Substitute.For<IQuorumCertificateManager>();
-        qcManager.VerifyCertificate(qc, out Arg.Any<string>()).Returns(true);
+        qcManager.VerifyCertificate(qc, out Arg.Any<string?>()).Returns(true);
         qcManager.When(m => m.CommitCertificate(qc)).Throw(new IncomingMessageBlockNotFoundException(Keccak.Zero, 10));
 
         SyncInfoManager manager = CreateManager(qcManager, Substitute.For<ITimeoutCertificateManager>());
@@ -80,6 +83,7 @@ public class SyncInfoManagerTests
         IXdcConsensusContext xdcContext = Substitute.For<IXdcConsensusContext>();
         xdcContext.HighestQC.Returns(Qc(KnownRound));
         xdcContext.HighestTC.Returns(Tc(KnownRound));
+        xdcContext.CurrentRound.Returns(CurrentRound);
         return new SyncInfoManager(xdcContext, qcManager, timeoutManager);
     }
 

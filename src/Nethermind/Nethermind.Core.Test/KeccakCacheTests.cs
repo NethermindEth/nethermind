@@ -4,6 +4,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -19,20 +20,82 @@ namespace Nethermind.Core.Test
     [TestFixture]
     public class KeccakCacheTests
     {
-        [Test]
-        [CancelAfter(60_000)]
-        public async Task Native_cache_preserves_hashes_at_both_capacities(CancellationToken token)
+        private const string ChildMode = "NETHERMIND_KECCAK_CACHE_TEST";
+
+        [ModuleInitializer]
+        [SuppressMessage("Usage", "CA2255", Justification = "Configures the isolated Keccak cache child before NUnit discovers tests.")]
+        internal static void ConfigureChildCache()
         {
-            const string ChildMode = "NETHERMIND_KECCAK_CACHE_TEST";
             string? mode = Environment.GetEnvironmentVariable(ChildMode);
-            if (mode is "default" or "compact")
+            int? bits = mode switch
             {
-                bool compact = mode == "compact";
-                AssertNativeCache(compact ? 1 << 15 : 1 << 19);
-                if (compact) AssertBucketCollisions();
-                return;
+                "bits17" => 17,
+                "bits20" or "compactOverride" => 20,
+                _ => null
+            };
+
+            if (bits is int selectedBits && !KeccakCache.Configuration.TrySetBucketBits(selectedBits))
+                throw new InvalidOperationException($"Could not configure the Keccak cache to {selectedBits} bits before test discovery.");
+
+            if (mode is not null)
+            {
+                // Run the child checks before the test platform starts: NUnit discovery of this assembly alone
+                // takes seconds, and the parent spawns a child per variant within its CancelAfter budget.
+                int exitCode = 0;
+                try { AssertChildCache(mode); }
+                catch (Exception e)
+                {
+                    Console.Error.WriteLine($"{mode}: {e}");
+                    exitCode = 1;
+                }
+                Environment.Exit(exitCode);
+            }
+        }
+
+        private static void AssertChildCache(string mode)
+        {
+            bool compact = mode is "compact" or "compactOverride";
+            int expectedCapacity = mode switch
+            {
+                "compact" or "compactOverride" => 1 << 15,
+                "bits17" => 1 << 17,
+                "bits20" => 1 << 20,
+                "default" or "invalid" or "late" => 1 << 19,
+                _ => throw new UnreachableException()
+            };
+
+            int? configuredBits = mode switch
+            {
+                "bits17" => 17,
+                "bits20" or "compactOverride" => 20,
+                _ => null
+            };
+            if (configuredBits is int bits)
+                Assert.That(KeccakCache.Configuration.TrySetBucketBits(bits), Is.False);
+            else if (mode == "invalid")
+            {
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(() => KeccakCache.Configuration.TrySetBucketBits(15), Throws.TypeOf<ArgumentOutOfRangeException>());
+                    Assert.That(() => KeccakCache.Configuration.TrySetBucketBits(27), Throws.TypeOf<ArgumentOutOfRangeException>());
+                }
+            }
+            else if (mode == "late")
+            {
+                _ = KeccakCache.Compute(new byte[32]);
+                Assert.That(KeccakCache.Configuration.TrySetBucketBits(20), Is.False);
             }
 
+            AssertNativeCache(expectedCapacity);
+            if (configuredBits is int bitsAfterUse)
+                Assert.That(KeccakCache.Configuration.TrySetBucketBits(bitsAfterUse), Is.False);
+            if (compact) AssertBucketCollisions();
+        }
+
+        [Test]
+        [CancelAfter(60_000)]
+        public async Task Native_cache_preserves_hashes_at_each_capacity(CancellationToken token)
+        {
             Assert.That(KeccakCache.Count, Is.EqualTo((nuint)(1 << 19)));
 
             ProcessStartInfo start = new(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
@@ -51,13 +114,11 @@ namespace Nethermind.Core.Test
             start.ArgumentList.Add("--runtimeconfig");
             start.ArgumentList.Add(runtimeConfig);
             start.ArgumentList.Add(assembly);
-            start.ArgumentList.Add("--filter");
-            start.ArgumentList.Add($"FullyQualifiedName~{nameof(Native_cache_preserves_hashes_at_both_capacities)}");
             try
             {
-                foreach (string variant in new[] { "default", "compact" })
+                foreach (string variant in new[] { "default", "compact", "bits17", "bits20", "invalid", "compactOverride", "late" })
                 {
-                    properties[KeccakCache.CompactCacheSwitch] = variant == "compact";
+                    properties[KeccakCache.CompactCacheSwitch] = variant is "compact" or "compactOverride";
                     await File.WriteAllTextAsync(runtimeConfig, config.ToJsonString(), token);
                     start.Environment[ChildMode] = variant;
                     using Process child = Process.Start(start)!;
@@ -69,7 +130,19 @@ namespace Nethermind.Core.Test
                         if (!child.HasExited) child.Kill(entireProcessTree: true);
                         await child.WaitForExitAsync(CancellationToken.None);
                     }
-                    Assert.That(child.ExitCode, Is.Zero, $"{variant}: {await output}\n{await error}");
+                    string outputText = await output;
+                    string errorText = await error;
+                    Assert.That(child.ExitCode, Is.Zero, $"{variant}: {outputText}\n{errorText}");
+
+                    string? expectedDiagnostic = variant switch
+                    {
+                        "bits17" => "Keccak cache: using 17-bit (16 MiB) native cache.",
+                        "bits20" => "Keccak cache: using 20-bit (128 MiB) native cache.",
+                        "compactOverride" => "Keccak cache: compact mode takes precedence; using 15-bit (4 MiB) native cache.",
+                        _ => null
+                    };
+                    if (expectedDiagnostic is not null)
+                        Assert.That(errorText, Does.Contain(expectedDiagnostic), variant);
                 }
             }
             finally { File.Delete(runtimeConfig); }
@@ -79,8 +152,8 @@ namespace Nethermind.Core.Test
         {
             Assert.That(KeccakCache.Count, Is.EqualTo((nuint)capacity));
             Random random = new(7919);
-            Span<byte> buffer = stackalloc byte[92];
-            foreach (int length in new[] { 20, 32, 64, 92 })
+            Span<byte> buffer = stackalloc byte[88];
+            foreach (int length in new[] { 20, 32, 64, 88 })
             {
                 Span<byte> input = buffer[..length];
                 for (int i = 0; i < 16; i++)
@@ -133,7 +206,7 @@ namespace Nethermind.Core.Test
         }
 
         [Test]
-        public void Unsupported_lengths_are_not_cached([Values(0, 93, 128, 192)] int length)
+        public void Unsupported_lengths_are_not_cached([Values(0, 89, 128, 192)] int length)
         {
             byte[] input = new byte[length];
             new Random(513).NextBytes(input);
@@ -247,7 +320,7 @@ namespace Nethermind.Core.Test
         [Test]
         [NonParallelizable]
         public void Compute_WithUnalignedInput_MatchesUncachedHash(
-            [Values(20, 32, 63, 64, 65, 92)] int length,
+            [Values(20, 32, 63, 64, 65, 88)] int length,
             [Values(0, 1, 7, 15)] int offset,
             [Values] bool storeComputedHash)
         {
@@ -313,6 +386,28 @@ namespace Nethermind.Core.Test
                 if (KeccakCache.TryGet(input, out ValueHash256 cached))
                     Assert.That(cached, Is.EqualTo(expectedValues[idx]), $"cached iteration {i}, index {idx}");
             });
+        }
+
+        [Test]
+        [NonParallelizable]
+        public void Sequence_does_not_repeat_across_writes_to_one_entry()
+        {
+            const int writes = 100_000;
+            byte[] bytes = new byte[48];
+            new Random(789).NextBytes(bytes);
+            ValueHash256 expected = ValueKeccak.Compute(bytes);
+            KeccakCache.Store(bytes, in expected);
+
+            const ulong versionMask = 0x0007_FFFF_FFFF_FF00;
+            const ulong versionStep = 0x100;
+            ulong previous = KeccakCache.GetSequence(bytes) & versionMask;
+            for (int i = 1; i <= writes; i++)
+            {
+                KeccakCache.Store(bytes, in expected);
+                ulong version = KeccakCache.GetSequence(bytes) & versionMask;
+                Assert.That(version, Is.EqualTo(previous + versionStep), $"version step at write {i}");
+                previous = version;
+            }
         }
     }
 }

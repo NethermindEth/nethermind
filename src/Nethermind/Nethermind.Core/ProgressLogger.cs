@@ -15,6 +15,7 @@ namespace Nethermind.Core
         public const int SpeedPaddingLength = 7;
         public const int BlockPaddingLength = 10;
         public const int PrefixAlignment = -13;
+        private const long SkippedTrackingDisabled = -1;
 
         private readonly ITimestamper _timestamper;
         private readonly ILogger _logger;
@@ -54,7 +55,18 @@ namespace Nethermind.Core
             CurrentValue = value;
         }
 
-        public void IncrementSkipped(int skipped = 1) => Interlocked.Add(ref _skipped, skipped);
+        public void IncrementSkipped(int skipped = 1)
+        {
+            if (skipped == 0) return;
+
+            if (Volatile.Read(ref _skipped) == SkippedTrackingDisabled &&
+                Interlocked.CompareExchange(ref _skipped, skipped, SkippedTrackingDisabled) == SkippedTrackingDisabled)
+            {
+                return;
+            }
+
+            Interlocked.Add(ref _skipped, skipped);
+        }
 
         public void SetMeasuringPoint(bool resetCompletion = true)
         {
@@ -66,7 +78,7 @@ namespace Nethermind.Core
                 LastValue = CurrentValue;
             }
 
-            if (_skipped != -1) _skipped = 0;
+            if (_skipped != SkippedTrackingDisabled) _skipped = 0;
         }
 
         public bool HasStarted => UtcStartTime.HasValue;
@@ -88,11 +100,11 @@ namespace Nethermind.Core
             UtcStartTime = _timestamper.UtcNow;
             StartValue = CurrentValue = LastValue = startValue;
             if (CurrentQueued != -1) CurrentQueued = 0;
-            if (_skipped != -1) _skipped = 0;
+            if (_skipped != SkippedTrackingDisabled) _skipped = 0;
             TargetValue = total;
         }
 
-        private long _skipped = -1;
+        private long _skipped = SkippedTrackingDisabled;
 
         private ulong StartValue { get; set; }
 
@@ -134,7 +146,7 @@ namespace Nethermind.Core
         {
             get
             {
-                if (_skipped == -1) return -1;
+                if (_skipped == SkippedTrackingDisabled) return SkippedTrackingDisabled;
                 if (UtcEndTime is not null)
                 {
                     return 0;

@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Diagnostics;
+using Nethermind.Blockchain.FlatFiles;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Db;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 #pragma warning disable 618
@@ -13,38 +14,38 @@ namespace Nethermind.Blockchain.Receipts
 {
     public ref struct ReceiptsIterator
     {
-        private readonly IDb _blocksDb;
+        private readonly IPinnedValueOwner? _owner;
+        private readonly nint _handle;
         private readonly int _length;
         private RlpReader _reader;
         private readonly RlpReader _start;
-        private readonly ReadOnlySpan<byte> _data;
 
         private readonly TxReceipt[]? _receipts;
         private int _receiptIndex;
 
-        private readonly Func<IReceiptsRecovery.IRecoveryContext>? _recoveryContextFactory;
-        private readonly Func<IReceiptsRecovery.IRecoveryContext>? _logRecoveryContextFactory;
+        private readonly Func<IReceiptsRecovery.IRecoveryContext?>? _recoveryContextFactory;
+        private readonly Func<IReceiptsRecovery.IRecoveryContext?>? _logRecoveryContextFactory;
         private IReceiptsRecovery.IRecoveryContext? _recoveryContext;
         private IReceiptsRecovery.ISelectiveLogRecoveryContext? _selectiveLogRecoveryContext;
         private readonly IReceiptsRecovery.IDeferredLogRecoveryContext? _deferredRecoveryContext;
         // 0 until the first log recovery, as _receiptIndex is at least 1 after TryGetNext.
         private int _logRecoveryReceiptIndex;
         private ValueHash256 _logRecoveryTransactionHash;
-        private readonly IReceiptRefDecoder _receiptRefDecoder;
+        private readonly IReceiptRefDecoder? _receiptRefDecoder;
         private readonly IReceiptRefTopicDecoder? _receiptRefTopicDecoder;
         private bool _recoveryContextConfigured;
         private readonly ReadOnlySpan<byte> _txHashes;
         private readonly Hash256? _blockHash;
         private readonly ulong _blockNumber;
 
-        public ReceiptsIterator(scoped in Span<byte> receiptsData, IDb blocksDb, Func<IReceiptsRecovery.IRecoveryContext?>? recoveryContextFactory, IReceiptRefDecoder receiptRefDecoder,
+        public ReceiptsIterator(scoped in ReadOnlySpan<byte> receiptsData, IPinnedValueOwner? owner, nint handle, Func<IReceiptsRecovery.IRecoveryContext?>? recoveryContextFactory, IReceiptRefDecoder receiptRefDecoder,
             Func<IReceiptsRecovery.IRecoveryContext?>? logRecoveryContextFactory = null)
         {
             RlpReader reader = new(receiptsData);
             ReceiptArrayStorageDecoder.TrySkipCompactPrefix(ref reader, out ReadOnlySpan<byte> txHashes);
-            _data = receiptsData;
             _txHashes = txHashes;
-            _blocksDb = blocksDb;
+            _owner = owner;
+            _handle = handle;
             _receipts = null;
             _receiptIndex = 0;
             _recoveryContextFactory = recoveryContextFactory;
@@ -65,9 +66,9 @@ namespace Nethermind.Blockchain.Receipts
             _start = _reader;
         }
 
-        internal ReceiptsIterator(scoped in Span<byte> receiptsData, IDb blocksDb, IReceiptRefDecoder receiptRefDecoder,
+        internal ReceiptsIterator(scoped in ReadOnlySpan<byte> receiptsData, IPinnedValueOwner? owner, nint handle, IReceiptRefDecoder receiptRefDecoder,
             IReceiptsRecovery.IDeferredLogRecoveryContext recoveryContext, Hash256? blockHash = null, ulong blockNumber = 0)
-            : this(receiptsData, blocksDb, null, receiptRefDecoder)
+            : this(receiptsData, owner, handle, null, receiptRefDecoder)
         {
             _deferredRecoveryContext = recoveryContext;
             _selectiveLogRecoveryContext = recoveryContext;
@@ -83,7 +84,7 @@ namespace Nethermind.Blockchain.Receipts
         {
             _reader = new RlpReader();
             _length = receipts.Length;
-            _blocksDb = null;
+            _owner = null;
             _receipts = receipts;
             _receiptIndex = 0;
             _recoveryContextConfigured = true;
@@ -102,6 +103,7 @@ namespace Nethermind.Blockchain.Receipts
                         return false;
                     }
 
+                    Debug.Assert(_receiptRefDecoder is not null);
                     _receiptRefDecoder.DecodeStructRef(ref _reader, RlpBehaviors.Storage | RlpBehaviors.TrustedInput, out current);
                     _recoveryContext?.RecoverReceiptData(ref current);
                     _receiptIndex++;
@@ -120,6 +122,11 @@ namespace Nethermind.Blockchain.Receipts
             current = new TxReceiptStructRef();
             return false;
         }
+
+        /// <summary>Whether no receipt is left to iterate, as for a block without receipts or one whose receipts are not stored.</summary>
+        public readonly bool IsEmpty => _receipts is null
+            ? _reader.BytesRead >= _length || _reader.IsNextItemEmptyList()
+            : _receiptIndex >= _length;
 
         /// <summary>Returns how many receipts are left to iterate, reading only their RLP length prefixes.</summary>
         public readonly int CountRemaining() =>
@@ -236,6 +243,7 @@ namespace Nethermind.Blockchain.Receipts
                 _reader = _start;
                 for (int i = 0; i < _receiptIndex; i++)
                 {
+                    Debug.Assert(_receiptRefDecoder is not null);
                     _receiptRefDecoder.DecodeStructRef(ref _reader, RlpBehaviors.Storage | RlpBehaviors.TrustedInput, out current);
                     _recoveryContext?.RecoverReceiptData(ref current);
                 }
@@ -246,21 +254,24 @@ namespace Nethermind.Blockchain.Receipts
 
         public readonly void Dispose()
         {
-            if (_receipts is null && !_data.IsEmpty)
-            {
-                _blocksDb?.DangerousReleaseMemory(_data);
-            }
+            _owner?.ReleasePinned(_handle);
             _recoveryContext?.Dispose();
             _selectiveLogRecoveryContext?.Dispose();
         }
 
-        public readonly LogEntriesIterator IterateLogs(TxReceiptStructRef receipt) =>
-            receipt.Logs is null
-                ? new LogEntriesIterator(receipt.LogsRlp, _receiptRefDecoder)
-                : new LogEntriesIterator(receipt.Logs);
+        public readonly LogEntriesIterator IterateLogs(TxReceiptStructRef receipt)
+        {
+            if (receipt.Logs is not null) return new LogEntriesIterator(receipt.Logs);
 
-        public readonly Hash256[] DecodeTopics(RlpReader reader) =>
-            _receiptRefDecoder.DecodeTopics(reader, RlpBehaviors.TrustedInput);
+            Debug.Assert(_receiptRefDecoder is not null);
+            return new LogEntriesIterator(receipt.LogsRlp, _receiptRefDecoder);
+        }
+
+        public readonly Hash256[] DecodeTopics(RlpReader reader)
+        {
+            Debug.Assert(_receiptRefDecoder is not null);
+            return _receiptRefDecoder.DecodeTopics(reader, RlpBehaviors.TrustedInput);
+        }
 
         /// <summary>Starts decoding the topics of a log read without them, as when <see cref="LogEntryStructRef.Topics"/> is null, one at a time.</summary>
         /// <returns><c>false</c> when the decoder is not an <see cref="IReceiptRefTopicDecoder"/>; use <see cref="DecodeTopics"/> instead.</returns>

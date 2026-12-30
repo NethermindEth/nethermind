@@ -31,7 +31,7 @@ namespace Nethermind.Consensus.Transactions
 
         public TxFilterPipelineBuilder WithBaseFeeFilter()
         {
-            _filterPipeline.AddTxFilter(new BaseFeeTxFilter());
+            _filterPipeline.AddTxFilter(new BaseFeeTxFilter { IncludeRejectionMessage = false });
             return this;
         }
 

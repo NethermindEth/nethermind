@@ -43,6 +43,10 @@ public sealed class HalfPathFallbackPersistence(IPersistence inner, INodeStorage
         inner.CreateWriteBatch(from, to, flags);
 
     /// <inheritdoc/>
+    public IPersistence.IAtomicPersistenceBatch CreateAtomicWriteBatch(in StateId from, in StateId to, WriteFlags flags = WriteFlags.None) =>
+        inner.CreateAtomicWriteBatch(from, to, flags);
+
+    /// <inheritdoc/>
     public void Flush() => inner.Flush();
 
     /// <inheritdoc/>

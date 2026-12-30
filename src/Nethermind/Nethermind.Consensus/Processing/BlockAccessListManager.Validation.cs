@@ -14,6 +14,7 @@ using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.GasPolicy;
+using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using static Nethermind.Consensus.Processing.BlockProcessor;
 using static Nethermind.State.BlockAccessListBasedWorldState;
@@ -23,9 +24,9 @@ namespace Nethermind.Consensus.Processing;
 /// <summary>
 /// Incremental + per-tx validation paths. Hot during block processing:
 ///   * <see cref="IncrementalValidation"/> awaits each worker's gas result, runs the
-///     EIP-8037 2D inclusion check on the cumulative gas, then merges the per-tx BAL slice
+///     transaction inclusion check on the cumulative gas, then merges the per-tx BAL slice
 ///     and calls <see cref="ValidateBlockAccessList"/>.
-///   * <see cref="CheckPerTxInclusion"/> is the EIP-8037 worst-case 2D inclusion check.
+///   * <see cref="CheckPerTxInclusion"/> checks the available gas for the active fork.
 ///   * <see cref="ValidateBlockAccessList"/> tries the column-index fast path first and
 ///     falls through to a precise streaming comparison on mismatch.
 /// </summary>
@@ -61,8 +62,18 @@ public partial class BlockAccessListManager
                 // Surface the worker's original tx-rejection reason before running any
                 // downstream gas accounting. Otherwise CheckGasUsed can mask the true cause,
                 // unlike the sequential path, which never reaches accounting on a rejected tx.
-                if (gasResult.Exception is not null)
-                    throw new ParallelExecutionException(gasResult.Exception);
+                if (gasResult.Exception is { } failure)
+                {
+                    // EIP-8141: an invalid frame's accesses need not be declared. Earlier changes have passed
+                    // in-order validation, so the frame alone can distinguish its own error from a missing access.
+                    if (failure is InvalidBlockLevelAccessListException { UndeclaredAccess: true } && tx.Type == TxType.FrameTx)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        TransactionResult result = _parallelTxProcessorWithWorldStateManager!.Value.RetryFrame(block, j);
+                        if (!result) BlockValidationTransactionsExecutor.ThrowInvalidTransactionException(result, block.Header, tx, j);
+                    }
+                    throw new ParallelExecutionException(failure);
+                }
 
                 totalExecutionGas += gasResult.BlockGasUsed;
                 totalStateGas += gasResult.BlockStateGasUsed;
@@ -106,11 +117,18 @@ public partial class BlockAccessListManager
         }
     }
 
-    // EIP-8037 worst-case 2D inclusion check. Only fires when EIP-8037 is active; legacy and
-    // pre-EIP-8037 blocks rely solely on the post-execution running max(R,S) check.
     internal static void CheckPerTxInclusion(Block block, int index, Transaction tx, IReleaseSpec spec, ulong cumulativeExecution, ulong cumulativeState)
     {
-        if (!spec.IsEip8037Enabled) return;
+        if (!spec.IsEip8037Enabled)
+        {
+            if (tx.GasLimit > block.Header.GasLimit.SaturatingSub(cumulativeExecution))
+            {
+                BlockValidationTransactionsExecutor.ThrowInvalidTransactionException(
+                    TransactionResult.BlockGasLimitExceeded, block.Header, tx, index);
+            }
+
+            return;
+        }
 
         Eip8037BlockGasInclusionCheck.Outcome outcome;
         if (Eip8037BlockGasInclusionCheck.TryGetBlockGasReservations(tx, spec, out ulong executionReservation, out ulong stateReservation))
@@ -210,6 +228,7 @@ public partial class BlockAccessListManager
             {
                 if (!gen.ChangesAtIndexEqual(sug, index))
                 {
+                    if (gen.HasNoChangesAtIndex(index)) ThrowSurplusChanges(block, gen.Address, index);
                     ThrowIncorrectChanges(block, gen.Address, index);
                 }
                 continue;
@@ -252,35 +271,43 @@ public partial class BlockAccessListManager
             ThrowIncorrectChanges(block, overflowAddress, overflowIndex);
         }
 
-        // Pass 1: every account generated touched must match suggested at this row (lane compare)
-        // or be a tolerated generated-only entry.
+        // Membership comes from the suggested bitmap, which never changes: workers indexing later rows keep setting
+        // bits in the generated one, so two passes reading it could both skip an account. This row is final, though,
+        // so its contents decide between incorrect and surplus changes.
+        // Pass 1: every declared account must match suggested at this row.
+        foreach (int ordinal in sug.EnumerateMarkedOrdinals())
+        {
+            if (gen.Lanes.ChangesAtRowEqualForOrdinal(sug.Lanes, row, ordinal)) continue;
+            if (gen.Lanes.HasAt(row, ordinal)) ThrowIncorrectChanges(block, sug.AddressOf(ordinal), index);
+            ThrowSurplusChanges(block, sug.AddressOf(ordinal), index);
+        }
+
+        // Pass 2: accounts only generated touched must be tolerated generated-only entries. Workers only mark
+        // declared accounts, so this set is the in-order validator's alone.
         foreach (int ordinal in gen.EnumerateMarkedOrdinals())
         {
+            if (sug.HasAccount(ordinal)) continue;
+
             Address address = gen.AddressOf(ordinal);
-
-            if (sug.HasAccount(ordinal))
-            {
-                if (!gen.Lanes.ChangesAtRowEqualForOrdinal(sug.Lanes, row, ordinal)) ThrowIncorrectChanges(block, address, index);
-                continue;
-            }
-
             bool hasChargeableReads = index == 0 && address == Address.SystemUser && gen.HasStorageReadsForOrdinal(ordinal);
             if (IsToleratedGeneratedOnlyAccount(address, index, hasNoChangesAtIndex: !gen.Lanes.HasAt(row, ordinal), hasChargeableReads)) continue;
 
             ThrowMissingAccountChanges(block, address, index);
         }
 
-        // Pass 2: accounts only in suggested must carry no changes at this row (else surplus).
-        foreach (int ordinal in sug.EnumerateMarkedOrdinals())
-        {
-            if (gen.HasAccount(ordinal)) continue; // already handled in Pass 1
-            if (sug.Lanes.HasAt(row, ordinal)) ThrowSurplusChanges(block, sug.AddressOf(ordinal), index);
-        }
-
         // Storage-read gas budget — counts already tracked block-cumulative on both sides.
         ulong surplusReads = _suggestedChargeableStorageReads.SaturatingSub(_generatedChargeableStorageReads);
         ThrowIfStorageReadBudgetExceeded(block, surplusReads, validateStorageReads);
     }
+
+    /// <summary>Sizes and clears the per-transaction flags that <see cref="PrecomputeSliceValidation"/> sets.</summary>
+    private partial void PrepareSlicePrecompute(int txCount);
+
+    /// <summary>Runs on the worker, after it stashed the slice and before it publishes the transaction's gas result.</summary>
+    private partial void PrecomputeSliceValidation(uint balIndex);
+
+    /// <summary>Clears and returns whether a worker already indexed the slice at <paramref name="balIndex"/>.</summary>
+    private partial bool TryTakePrecomputedSlice(uint balIndex);
 
     /// <summary>
     /// Hook called by <see cref="ITxProcessorWithWorldStateManager.MergeAndReturnBal"/> after each
@@ -297,6 +324,14 @@ public partial class BlockAccessListManager
     {
         if (_generatedValidationIndex is null)
         {
+            return;
+        }
+
+        if (ParallelExecutionEnabled && TryTakePrecomputedSlice(slice.Index))
+        {
+            _generatedChargeableStorageReads += slice.CoveredStorageReads;
+
+            _hasGeneratedValidationIndexUpdates = true;
             return;
         }
 
@@ -360,6 +395,8 @@ public partial class BlockAccessListManager
         Eip7251Constants.ConsolidationRequestPredeployAddress,
         Eip8282Constants.BuilderDepositRequestPredeployAddress,
         Eip8282Constants.BuilderExitRequestPredeployAddress,
+        Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress,
+        Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress,
     ];
 
     private static bool IsSystemContract(Address address)
@@ -406,6 +443,12 @@ public partial class BlockAccessListManager
             // EIP-8282 predeploy addresses are fixed; the spec has no override for them.
             if (!HasCanonicalCode(Eip8282Constants.BuilderDepositRequestPredeployAddress, Eip8282Constants.BuilderDepositCodeHash)) calls++;
             if (!HasCanonicalCode(Eip8282Constants.BuilderExitRequestPredeployAddress, Eip8282Constants.BuilderExitCodeHash)) calls++;
+        }
+
+        if (spec.PqRegistrationRequestsEnabled)
+        {
+            if (!IsCanonicalPredeploy(spec.Eip8483ValidatorContractAddress, Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, Eip8483Constants.PqValidatorRegistrationCodeHash)) calls++;
+            if (!IsCanonicalPredeploy(spec.Eip8483BuilderContractAddress, Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress, Eip8483Constants.PqBuilderRegistrationCodeHash)) calls++;
         }
 
         return calls * (Eip8037Constants.SystemCallBaseGasLimit / GasCostOf.ColdSLoad);

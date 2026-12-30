@@ -7,6 +7,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Threading;
 using Nethermind.Logging;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
@@ -47,8 +48,42 @@ public class BlockValidatorTests
     }
 
 
+    [Test]
+    public void Body_validation_checks_each_uncle_header_hash([Values(0, 1)] int index)
+    {
+        BlockHeader first = Build.A.BlockHeader.WithNumber(1).TestObject;
+        BlockHeader second = Build.A.BlockHeader.WithNumber(2).TestObject;
+        Block block = Build.A.Block.WithUncles(first, second).TestObject;
+        Assert.That(_blockValidator.ValidateBodyAgainstHeader(block.Header, block.Body), Is.True);
+
+        block.Uncles[index].Hash = Keccak.Zero;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_blockValidator.ValidateBodyAgainstHeader(block.Header, block.Body, out string? error), Is.False);
+            Assert.That(error, Is.EqualTo(BlockErrorMessages.InvalidUnclesHash));
+            Assert.That(BlockValidator.ValidateUnclesHashMatches(block, out Hash256 calculated), Is.False);
+            Assert.That(calculated, Is.EqualTo(block.Header.UnclesHash));
+        }
+    }
+
+    [Test]
+    public void Suggested_block_checks_stored_uncle_hashes_only_when_requested([Values] bool validateHashes)
+    {
+        BlockValidator validator = new(Always.Valid, Always.Valid, Always.Valid,
+            new TestSingleReleaseSpecProvider(Byzantium.Instance), LimboLogs.Instance);
+        BlockHeader parent = Build.A.BlockHeader.TestObject;
+        BlockHeader uncle = Build.A.BlockHeader.WithNumber(1).TestObject;
+        Block block = Build.A.Block.WithParent(parent).WithUncles(uncle).TestObject;
+        uncle.Hash = Keccak.Zero;
+
+        bool valid = validator.ValidateSuggestedBlock(block, parent, out string? error, validateHashes);
+
+        Assert.That(valid, Is.EqualTo(!validateHashes), error);
+    }
+
     /// <summary>
-    /// The header hash is the one check <c>validateHashes</c> turns off, so an inverted branch on the way to the
+    /// The header hash is one check <c>validateHashes</c> turns off, so an inverted branch on the way to the
     /// header validator would silently disable it on every path, sync included.
     /// </summary>
     [TestCase(true, false, TestName = "ValidateSuggestedBlock_ValidatingHashes_RejectsAMismatchedHeaderHash")]
@@ -156,6 +191,36 @@ public class BlockValidatorTests
         {
             Assert.That(blockValidator.ValidateSuggestedBlock(block, parent, out _), Is.EqualTo(false));
             Assert.That(blockValidator.ValidateOrphanedBlock(block, out _), Is.EqualTo(true));
+        }
+    }
+
+    [TestCase(10, false)]
+    [TestCase(100, false)]
+    [TestCase(100, true)]
+    public void The_first_malformed_transaction_decides_the_error(int transactionCount, bool singleWorker)
+    {
+        using ParallelUnbalancedWork.WorkerScope? scope = singleWorker ? ParallelUnbalancedWork.BeginLimitedWorkerScope(1) : null;
+        int first = transactionCount / 2, second = transactionCount - 1;
+        Transaction[] transactions = new Transaction[transactionCount];
+        for (int i = 0; i < transactions.Length; i++) transactions[i] = Build.A.Transaction.WithNonce((ulong)i).TestObject;
+        ITxValidator txValidator = Substitute.For<ITxValidator>();
+        txValidator.IsWellFormed(Arg.Any<Transaction>(), Arg.Any<IReleaseSpec>(), Arg.Any<ulong>()).Returns(call =>
+        {
+            int index = Array.IndexOf(transactions, call.Arg<Transaction>());
+            return index == first || index == second ? new ValidationResult($"malformed {index}") : ValidationResult.Success;
+        });
+        BlockValidator validator = new(txValidator, Always.Valid, Always.Valid, new TestSpecProvider(Prague.Instance), LimboLogs.Instance);
+        BlockHeader parent = Build.A.BlockHeader.TestObject;
+        Block block = Build.A.Block.WithParent(parent).WithTransactions(transactions).TestObject;
+
+        bool valid = validator.ValidateSuggestedBlock(block, parent, out string? error, validateHashes: false);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(valid, Is.False);
+            Assert.That(error, Is.EqualTo($"malformed {first}"));
+            int expectedChecks = transactionCount == 100 && !singleWorker && !Core.Cpu.RuntimeInformation.IsSingleProcessor ? 1 : 0;
+            txValidator.Received(expectedChecks).IsWellFormed(transactions[second], Arg.Any<IReleaseSpec>(), Arg.Any<ulong>());
         }
     }
 
@@ -355,21 +420,43 @@ public class BlockValidatorTests
         AssertValidation(expectedValid, isValid, error, "BlockAccessListGasLimitExceeded");
     }
 
-    [TestCase(0u, true)]
-    [TestCase(1u, true)]
-    [TestCase(2u, true)]
-    [TestCase(3u, true)]
-    [TestCase(4u, false)]
-    public void ValidateSuggestedBlock_enforces_bal_index_bounds(uint index, bool expectedValid)
+    [Test]
+    public void ValidateSuggestedBlock_allows_the_eip8483_system_items_on_top_of_the_bal_item_gas_limit()
     {
         BlockHeader parent = Build.A.BlockHeader.TestObject;
-        ReadOnlyAccountChanges accountChanges = Build.An.AccountChanges
-            .WithAddress(TestItem.AddressA)
-            .WithBalanceChanges(new BalanceChange(index, 1))
+        ReadOnlyBlockAccessList bal = Build.A.BlockAccessList.WithPrecompileChanges(parent.Hash!, timestamp: 12).TestObject;
+        Block suggestedBlock = Build.A.Block
+            .WithParent(parent)
+            .WithGasLimit(49_999ul)
+            .WithBlobGasUsed(0)
+            .WithWithdrawals([])
+            .WithBal(bal)
             .TestObject;
+        BlockValidator sut = new(new TxValidator(TestBlockchainIds.ChainId), Always.Valid, Always.Valid,
+            new CustomSpecProvider(((ForkActivation)0, Eip8483Prototype.Instance)), LimboLogs.Instance);
+
+        bool isValid = sut.ValidateSuggestedBlock(suggestedBlock, parent, out string? error);
+
+        Assert.That(isValid, Is.True, error);
+    }
+
+    public enum ChangeFamily { Balance, Nonce, Code, Storage }
+
+    [Test]
+    public void ValidateSuggestedBlock_enforces_bal_index_bounds([Range(0, 4)] int index, [Values] ChangeFamily family)
+    {
+        BlockHeader parent = Build.A.BlockHeader.TestObject;
+        uint[] indices = index == 0 ? [0] : [0, (uint)index];
+        ReadOnlyAccountChanges accountChanges = new(TestItem.AddressA,
+            family == ChangeFamily.Storage ? [new ReadOnlySlotChanges(1, indices.Select(i => new StorageChange(i, 1)).ToArray())] : [],
+            [],
+            family == ChangeFamily.Balance ? indices.Select(i => new BalanceChange(i, 1)).ToArray() : [],
+            family == ChangeFamily.Nonce ? indices.Select(i => new NonceChange(i, 1)).ToArray() : [],
+            family == ChangeFamily.Code ? indices.Select(i => new CodeChange(i, [0])).ToArray() : []);
         ReadOnlyBlockAccessList bal = Build.A.BlockAccessList
             .WithAccountChanges(accountChanges)
             .TestObject;
+        bal = Rlp.Decode<ReadOnlyBlockAccessList>(Rlp.Encode(bal))!;
         Block suggestedBlock = Build.A.Block
             .WithParent(parent)
             .WithGasLimit(1_000_000ul)
@@ -382,7 +469,7 @@ public class BlockValidatorTests
 
         bool isValid = sut.ValidateSuggestedBlock(suggestedBlock, parent, out string? error);
 
-        AssertValidation(expectedValid, isValid, error, "InvalidBlockLevelAccessList");
+        AssertValidation(index <= 3, isValid, error, "InvalidBlockLevelAccessList");
     }
 
     [Test]
@@ -424,7 +511,9 @@ public class BlockValidatorTests
         using (Assert.EnterMultipleScope())
         {
             AssertValidation(excessTransactions == 0, isValid, error, "Block gas limit exceeded");
-            int expectedValidated = excessTransactions == 0 ? txCount : txCount - excessTransactions + 1;
+            int expectedValidated = Core.Cpu.RuntimeInformation.IsSingleProcessor && excessTransactions > 0
+                ? txCount - excessTransactions + 1
+                : txCount;
             txValidator.Received(expectedValidated).IsWellFormed(Arg.Any<Transaction>(), Arg.Any<IReleaseSpec>(), gasLimit);
         }
     }
@@ -628,16 +717,16 @@ public class BlockValidatorTests
 
     /// <summary>A self-transfer priced between the two charges is valid only for its own sender, so that one is recovered.</summary>
     [Test]
-    public void ValidateSuggestedBlock_Eip2780_recovers_the_sender_of_a_self_transfer_below_the_non_self_charge()
+    public void ValidateSuggestedBlock_Eip2780_recovers_the_sender_of_a_self_transfer_below_the_non_self_charge([Values] bool sideBySide)
     {
-        (Block block, BlockHeader parent) = Eip2780Block(Eip2780Transfer(TestItem.PrivateKeyA, TestItem.AddressA, gasLimit: 15_000));
+        (Block block, BlockHeader parent) = Eip2780Block(AfterPadding(sideBySide, Eip2780Transfer(TestItem.PrivateKeyA, TestItem.AddressA, gasLimit: 15_000)));
 
         bool isValid = AmsterdamSut().ValidateSuggestedBlock(block, parent, out string? error);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(isValid, Is.True, error);
-            Assert.That(block.Transactions[0].SenderAddress, Is.EqualTo(TestItem.AddressA));
+            Assert.That(block.Transactions[^1].SenderAddress, Is.EqualTo(TestItem.AddressA));
         }
     }
 
@@ -684,9 +773,9 @@ public class BlockValidatorTests
     }
 
     [Test]
-    public void ValidateSuggestedBlock_Eip2780_rejects_a_transfer_to_someone_else_below_its_intrinsic_gas()
+    public void ValidateSuggestedBlock_Eip2780_rejects_a_transfer_to_someone_else_below_its_intrinsic_gas([Values] bool sideBySide)
     {
-        (Block block, BlockHeader parent) = Eip2780Block(Eip2780Transfer(TestItem.PrivateKeyA, TestItem.AddressB, gasLimit: 15_000));
+        (Block block, BlockHeader parent) = Eip2780Block(AfterPadding(sideBySide, Eip2780Transfer(TestItem.PrivateKeyA, TestItem.AddressB, gasLimit: 15_000)));
 
         bool isValid = AmsterdamSut().ValidateSuggestedBlock(block, parent, out string? error);
 
@@ -708,6 +797,12 @@ public class BlockValidatorTests
             .WithMaxPriorityFeePerGas(1_000_000_000)
             .Signed(new EthereumEcdsa(TestBlockchainIds.ChainId), signer)
             .TestObject;
+
+    /// <summary>With <paramref name="sideBySide"/>, puts <paramref name="transaction"/> after enough valid transfers to take the side-by-side well-formed pass.</summary>
+    private static Transaction[] AfterPadding(bool sideBySide, Transaction transaction) =>
+        sideBySide
+            ? [.. Enumerable.Range(0, 63).Select(static _ => Eip2780Transfer(TestItem.PrivateKeyB, TestItem.AddressC, gasLimit: 50_000)), transaction]
+            : [transaction];
 
     private static (Block Block, BlockHeader Parent) Eip2780Block(params Transaction[] transactions)
     {

@@ -90,16 +90,14 @@ public sealed class FlatStorageTree(
 
     private NodeRecordTrie GetTrie() => _trie ??= CreateTrie();
 
-    private NodeRecordTrie CreateTrie()
-    {
-        INodeRecordBuffer buffer = _bundle.NodeRecordBuffer!;
-        return new NodeRecordTrie(_bundle, AddressHash, buffer.ResolveRoot(AddressHash, _rootBeforeTrie.ValueHash256));
-    }
+    private NodeRecordTrie CreateTrie() => new(_bundle, AddressHash, _bundle.ResolveRoot(AddressHash, _rootBeforeTrie.ValueHash256));
 
     private (ValueHash256 Hash, ulong Pointer) PreBlockRoot => (Volatile.Read(ref _preBlockRoot) ?? ResolvePreBlockRoot()).Value;
 
     private StrongBox<(ValueHash256 Hash, ulong Pointer)> ResolvePreBlockRoot()
     {
+        // A warmer thread must not read the bundle's snapshots, so it finds the root by hash. A record of another branch changes only
+        // which nodes are warmed: warmed nodes come from persistence by path, as the trie opened by CreateTrie loads them.
         StrongBox<(ValueHash256 Hash, ulong Pointer)> resolved = new(_bundle.NodeRecordBuffer!.ResolveRoot(AddressHash, _storageRoot.ValueHash256));
         Volatile.Write(ref _preBlockRoot, resolved);
         return resolved;
@@ -154,7 +152,7 @@ public sealed class FlatStorageTree(
         _earlySource = _bundle.CreateBackgroundTrieSource(AddressHash);
         try
         {
-            _earlyRoot = _bundle.NodeRecordBuffer!.ResolveRoot(AddressHash, _rootBeforeTrie.ValueHash256);
+            _earlyRoot = _bundle.ResolveRoot(AddressHash, _rootBeforeTrie.ValueHash256);
         }
         catch
         {
