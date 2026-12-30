@@ -2679,10 +2679,11 @@ namespace Nethermind.TxPool.Test
             // second half (poolSize, 2x poolSize - 1) should be indexed
             for (int i = 0; i < poolSize * 2; i++)
             {
+                byte[] blobHash = blobTxs[i].BlobVersionedHashes?[0] ?? throw new AssertionException("The transaction has no blob hash.");
                 // if blobs are unique, we expect index to have 10 keys (poolSize, 2x poolSize - 1) with 1 value each
                 if (uniqueBlobs)
                 {
-                    Assert.That(blobPool.BlobIndex.TryGetValue(blobTxs[i].BlobVersionedHashes![0]!, out List<Hash256>? txHashes), Is.EqualTo(i >= poolSize));
+                    Assert.That(blobPool.BlobIndex.TryGetValue(blobHash, out HashSet<Hash256>? txHashes), Is.EqualTo(i >= poolSize));
                     if (i >= poolSize)
                     {
                         Assert.That(txHashes, Is.EqualTo(new[] { blobTxs[i].Hash! }));
@@ -2691,13 +2692,46 @@ namespace Nethermind.TxPool.Test
                 // if blobs are not unique, we expect index to have 1 key with 10 values (poolSize, 2x poolSize - 1)
                 else
                 {
-#pragma warning disable NUnit2045 // The blob index lookup must succeed before its list count is read.
-                    Assert.That(blobPool.BlobIndex.TryGetValue(blobTxs[i].BlobVersionedHashes![0]!, out List<Hash256>? values), Is.True);
+#pragma warning disable NUnit2045 // The blob index lookup must succeed before its count is read.
+                    Assert.That(blobPool.BlobIndex.TryGetValue(blobHash, out HashSet<Hash256>? values), Is.True);
 #pragma warning restore NUnit2045
                     Assert.That(values!.Count, Is.EqualTo(poolSize));
                     Assert.That(values.Contains(blobTxs[i].Hash!), Is.EqualTo(i >= poolSize));
                 }
             }
+        }
+
+        [Test]
+        public void Blob_repeated_in_one_tx_is_indexed_once_and_its_removal_keeps_other_txs()
+        {
+            IComparer<MempoolTransaction> comparer = new TransactionComparerProvider(_specProvider, _blockTree).GetDefaultComparer();
+            BlobTxDistinctSortedPool blobPool = new(2, comparer, LimboLogs.Instance);
+            MempoolTransaction other = CreateBlobTx(TestItem.PrivateKeyB);
+            byte[] blob = other.NetworkWrapper?.Blobs[0] ?? throw new AssertionException("The transaction has no blob.");
+
+            IBlobProofsBuilder blobProofsBuilder = IBlobProofsManager.For(ProofVersion.V0);
+            ShardBlobNetworkWrapper wrapper = blobProofsBuilder.AllocateWrapper(blob, blob, blob);
+            blobProofsBuilder.ComputeProofsAndCommitments(wrapper);
+            byte[][] blobHashes = blobProofsBuilder.ComputeHashes(wrapper);
+            byte[] blobHash = blobHashes[0];
+            Transaction repeatingTx = Build.A.Transaction
+                .WithType(TxType.Blob)
+                .WithMaxFeePerBlobGas(1)
+                .WithBlobVersionedHashes(blobHashes)
+                .WithMaxFeePerGas(1.GWei)
+                .WithMaxPriorityFeePerGas(1.GWei)
+                .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).TestObject;
+            MempoolTransaction repeating = new(repeatingTx, wrapper);
+
+            blobPool.TryInsert(repeating.Hash, ForBlobPool(repeating), out _);
+            blobPool.TryInsert(other.Hash, ForBlobPool(other), out _);
+            Assert.That(blobPool.BlobIndex[blobHash], Is.EquivalentTo(new[] { repeating.Hash, other.Hash }));
+
+            blobPool.TryRemove(repeating.Hash, out _);
+            Assert.That(blobPool.BlobIndex.GetValueOrDefault(blobHash), Is.EqualTo(new[] { other.Hash }));
+
+            blobPool.TryRemove(other.Hash, out _);
+            Assert.That(blobPool.BlobIndex, Is.Empty);
         }
 
         [Test]
@@ -2756,8 +2790,8 @@ namespace Nethermind.TxPool.Test
 
             // we expect index to have 1 key with poolSize/2 values (50% of txs were removed)
             Assert.That(blobPool.BlobIndex.Count, Is.EqualTo(1));
-#pragma warning disable NUnit2045 // The blob index lookup must succeed before its list count is read.
-            Assert.That(blobPool.BlobIndex.TryGetValue(expectedBlobVersionedHash!, out List<Hash256>? values), Is.True);
+#pragma warning disable NUnit2045 // The blob index lookup must succeed before its count is read.
+            Assert.That(blobPool.BlobIndex.TryGetValue(expectedBlobVersionedHash ?? throw new AssertionException("No transaction was added."), out HashSet<Hash256>? values), Is.True);
 #pragma warning restore NUnit2045
             Assert.That(values!.Count, Is.EqualTo(poolSize / 2));
         }
