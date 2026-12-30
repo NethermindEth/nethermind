@@ -148,8 +148,6 @@ public sealed class FlatFileStore : IFlatFileStore, IDisposable
 
     public void Flush()
     {
-        if (_access == FileAccess.Read) return;
-
         foreach (KeyValuePair<ulong, FlatFile> entry in _files)
         {
             lock (entry.Value.Lock)
@@ -159,16 +157,13 @@ public sealed class FlatFileStore : IFlatFileStore, IDisposable
         }
     }
 
+    /// <remarks>
+    /// Does not flush, as only the owner can sync the database writes that the blocks depend on before that. What is not
+    /// flushed is read back at the next start.
+    /// </remarks>
     public void Dispose()
     {
-        try
-        {
-            Flush();
-        }
-        finally
-        {
-            foreach (KeyValuePair<ulong, FlatFile> entry in _files) entry.Value.Dispose();
-        }
+        foreach (KeyValuePair<ulong, FlatFile> entry in _files) entry.Value.Dispose();
     }
 
     private void CreateDirectory()

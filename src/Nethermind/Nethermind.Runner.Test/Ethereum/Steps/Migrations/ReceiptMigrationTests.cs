@@ -200,6 +200,7 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
             TestMemColumnsDb<ReceiptsColumns> receiptsDb = new();
             byte[] transactionIndexKey = block.Transactions[0].Hash!.BytesToArray();
             receiptsDb.GetColumnDb(ReceiptsColumns.Transactions).Set(transactionIndexKey, [1]);
+            receiptsDb.GetColumnDb(ReceiptsColumns.Default).Set(transactionIndexKey, [1]);
             ISyncModeSelector syncModeSelector = Substitute.For<ISyncModeSelector>();
             syncModeSelector.Current.Returns(SyncMode.WaitingForBlock);
 
@@ -220,6 +221,7 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
             {
                 Assert.That(flatFiles.FindBlockHash(block.Transactions[0].Hash!), neverIndexed ? Is.Null : Is.EqualTo(block.Hash));
                 Assert.That(receiptsDb.GetColumnDb(ReceiptsColumns.Transactions).Get(transactionIndexKey), neverIndexed ? Is.Null : Is.Not.Null);
+                Assert.That(receiptsDb.GetColumnDb(ReceiptsColumns.Default).Get(transactionIndexKey), Is.Null, "where old versions had the index");
             }
         }
 
@@ -310,7 +312,7 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
         }
 
         [Test]
-        public async Task Checks_the_encoding_of_receipts_in_the_database_without_visiting_the_blocks_above_them([Values] bool anyInDatabase, [Values] bool sameEncoding)
+        public async Task Checks_the_encoding_of_receipts_in_the_database_without_visiting_the_blocks_above_them([Values] bool anyInDatabase, [Values] bool sameEncoding, [Values] bool legacyAtHead)
         {
             const ulong storedNumber = 1;
             InMemoryReceiptStorage stored = new(true) { MigratedBlockNumber = 0 };
@@ -326,6 +328,14 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
                 migrationStore.GetForMigration(block.Number, block.Hash!).Returns(stored.Get(block));
                 using ArrayPoolSpan<byte> encoded = new ReceiptArrayStorageDecoder(sameEncoding).EncodeToArrayPoolSpan(stored.Get(block), RlpBehaviors.Storage);
                 receiptColumnDb.GetColumnDb(ReceiptsColumns.Blocks).PutSpan(Bytes.Concat(block.Number.ToBigEndianByteArray(), block.Hash!.BytesToArray()), encoded);
+            }
+
+            if (legacyAtHead)
+            {
+                Block head = blockTree.FindBlock(blockTree.Head!.Number)!;
+                migrationStore.GetForMigration(head.Number, head.Hash!).Returns(stored.Get(head));
+                using ArrayPoolSpan<byte> encoded = new ReceiptArrayStorageDecoder(compactEncoding: false).EncodeToArrayPoolSpan(stored.Get(head), RlpBehaviors.Storage);
+                receiptColumnDb.GetColumnDb(ReceiptsColumns.Blocks).PutSpan(head.Hash!.Bytes, encoded);
             }
 
             IChainLevelInfoRepository chainLevels = Substitute.For<IChainLevelInfoRepository>();
@@ -344,7 +354,7 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
 
             await migration.Run(CancellationToken.None);
 
-            bool migrates = anyInDatabase && !sameEncoding;
+            bool migrates = legacyAtHead || (anyInDatabase && !sameEncoding);
             migrationStore.Received(migrates ? 1 : 0).MigratedBlockNumber = ulong.MaxValue;
             // A migration visits every block.
             if (!migrates) chainLevels.Received(anyInDatabase ? 1 : 0).LoadLevel(Arg.Any<ulong>());

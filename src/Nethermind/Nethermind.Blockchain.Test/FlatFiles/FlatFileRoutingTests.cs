@@ -260,6 +260,9 @@ public class FlatFileRoutingTests
             Assert.That(database.GetColumnDb(ReceiptsColumns.Blocks).KeyExists(KeyOf(block)), Is.True);
             Assert.That(storage.GetForMigration(block.Number, block.Hash!), Has.Length.EqualTo(ReceiptsOf(block).Length));
         }
+
+        storage.Insert(block, ReceiptsOf(block));
+        Assert.That(storage.GetForMigration(block.Number, block.Hash!), Is.Empty, "the database has what may be an older version");
     }
 
     private void AssertStored(StoreUnderTest store, Block block, bool flatFiles, bool database)

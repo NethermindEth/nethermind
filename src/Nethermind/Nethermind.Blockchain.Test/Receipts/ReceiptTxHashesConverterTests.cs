@@ -33,7 +33,7 @@ public class ReceiptTxHashesConverterTests
         if (bodyStored) blockStore.Insert(block);
         CollectingWriter writer = new();
 
-        new ReceiptTxHashesConverter(blockStore).Write(block.Number, block.Hash!, Encode(block, stored), writer);
+        new ReceiptTxHashesConverter(new Lazy<IBlockStore>(blockStore)).Write(block.Number, block.Hash!, Encode(block, stored), writer);
 
         Assert.That(writer.Payload, Is.EqualTo(Encode(block, expected)));
     }

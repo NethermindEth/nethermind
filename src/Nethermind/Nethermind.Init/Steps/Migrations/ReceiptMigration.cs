@@ -317,7 +317,9 @@ namespace Nethermind.Init.Steps.Migrations
                 // Receipts in the flat file store are already in their final form, but the index policy still applies to them.
                 if (block.Transactions.Length > 0 && _migrationStore.HasBlock(block.Number, blockHash))
                 {
-                    ApplyTransactionIndexPolicy(block, block.Transactions.Select(static tx => tx.Hash!).ToArray(), indexed: false);
+                    Hash256[] hashes = block.Transactions.Select(static tx => tx.Hash!).ToArray();
+                    ApplyTransactionIndexPolicy(block, hashes, indexed: false);
+                    DeleteLegacyTransactionIndex(hashes);
                 }
 
                 return true;
@@ -359,20 +361,23 @@ namespace Nethermind.Init.Steps.Migrations
 
             _migrationStore.InsertForMigration(block, completeReceipts);
 
-            // It used to be that the tx index is stored in the default column so we are moving it into transactions column
-            {
-                using IWriteBatch writeBatch = _receiptsDb.StartWriteBatch().GetColumnBatch(ReceiptsColumns.Default);
-                for (int i = 0; i < transactionHashes.Length; i++)
-                {
-                    writeBatch[transactionHashes[i].Bytes] = null;
-                }
-            }
+            DeleteLegacyTransactionIndex(transactionHashes);
 
             // Receipts are now prefixed with block number.
             _receiptsBlockDb.Delete(blockHash);
 
             ApplyTransactionIndexPolicy(block, transactionHashes, indexed: true);
             return true;
+        }
+
+        // It used to be that the tx index is stored in the default column so we are moving it into transactions column
+        private void DeleteLegacyTransactionIndex(Hash256[] transactionHashes)
+        {
+            using IWriteBatch writeBatch = _receiptsDb.StartWriteBatch().GetColumnBatch(ReceiptsColumns.Default);
+            for (int i = 0; i < transactionHashes.Length; i++)
+            {
+                writeBatch[transactionHashes[i].Bytes] = null;
+            }
         }
 
         /// <param name="indexed">Whether the transactions were just indexed, as inserting the receipts does.</param>
@@ -464,16 +469,15 @@ namespace Nethermind.Init.Steps.Migrations
         private ulong SkipBlocksNotInDatabase(ulong blockNumber)
         {
             if (_receiptsBlockDb is not ISortedKeyValueStore sortedDb) return blockNumber;
+            // Old versions stored receipts under the bare block hash, which does not tell the number. Those keys are the last ones.
+            if (sortedDb.LastKey?.Length == Hash256.Size) return blockNumber;
 
             Span<byte> from = stackalloc byte[TieredBlockDataStore.KeyLength];
             Span<byte> to = stackalloc byte[TieredBlockDataStore.KeyLength];
             KeyValueStoreExtensions.GetBlockNumPrefixedKey(0, default, from);
             KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber + 1, default, to);
             using ISortedView view = sortedDb.GetViewBetween(from, to);
-            if (view.StartBefore(to)) return BinaryPrimitives.ReadUInt64BigEndian(view.CurrentKey);
-
-            // Old versions stored receipts under the bare block hash, which does not tell the number. Those keys are the last ones.
-            return sortedDb.LastKey?.Length == Hash256.Size ? blockNumber : 0;
+            return view.StartBefore(to) ? BinaryPrimitives.ReadUInt64BigEndian(view.CurrentKey) : 0;
         }
 
         private bool IsMigrationNeeded(ulong blockNumber, Hash256 blockHash, TxReceipt[] receipts)

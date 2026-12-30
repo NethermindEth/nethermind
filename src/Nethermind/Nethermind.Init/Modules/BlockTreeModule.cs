@@ -145,7 +145,7 @@ public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIn
     {
         if (!receiptConfig.CompactReceiptStore || !receiptConfig.StoreTxHashes) return FlatFileValueCopier.Instance;
 
-        return new ReceiptTxHashesConverter(ctx.Resolve<IBlockStore>());
+        return new ReceiptTxHashesConverter(ctx.Resolve<Lazy<IBlockStore>>());
     }
 
     private IFlatFileStore CreateFlatFileStore(string directoryName)
@@ -182,9 +182,9 @@ public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIn
             ctx.ResolveKeyed<IDb>(DbNames.BlockNumbers);
             ctx.ResolveKeyed<IDb>(DbNames.BlockAccessLists);
             ctx.Resolve<IColumnsDb<ReceiptsColumns>>();
-            ctx.ResolveKeyed<IFlatFileStore>(DbNames.Blocks);
-            ctx.ResolveKeyed<IFlatFileStore>(DbNames.Receipts);
-            ctx.ResolveKeyed<IFlatFileStore>(DbNames.BlockAccessLists);
+            ctx.ResolveKeyed<TieredBlockDataStore>(DbNames.Blocks);
+            ctx.ResolveKeyed<TieredBlockDataStore>(DbNames.Receipts);
+            ctx.ResolveKeyed<TieredBlockDataStore>(DbNames.BlockAccessLists);
         }
         return new DeferredBlockDataWriter(receiptConfig.DeferredPersistence, receiptConfig.MaxDeferredWrites, ctx.Resolve<ILogManager>(), ctx.Resolve<IStatePersistenceBarrier>());
     }

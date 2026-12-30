@@ -315,6 +315,35 @@ public class TieredBlockDataStoreTests
     }
 
     [Test]
+    public async Task Waits_for_the_only_background_flush_when_disposed_and_then_flushes_unless_the_database_cannot_be_synced([Values] bool syncFails)
+    {
+        using ManualResetEventSlim started = new();
+        using ManualResetEventSlim finish = new();
+        int flushes = 0;
+        _files.OnFlush = () =>
+        {
+            Interlocked.Increment(ref flushes);
+            started.Set();
+            finish.Wait();
+        };
+        for (ulong number = 1; number <= 8192; number++) _store.TryWrite(number, HashAt(number), [1], WriteFlags.None);
+        Assert.That(started.Wait(10_000), Is.True);
+        for (ulong number = 8193; number <= 3 * 8192; number++) _store.TryWrite(number, HashAt(number), [1], WriteFlags.None);
+
+        Task disposing = _store.DisposeAsync().AsTask();
+        bool waited = !disposing.IsCompleted;
+        _database.FailWalSync = syncFails;
+        finish.Set();
+        await disposing;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(waited, Is.True);
+            Assert.That(flushes, Is.EqualTo(syncFails ? 1 : 2));
+        }
+    }
+
+    [Test]
     public void Deletes_no_range_from_the_files_when_the_database_cannot_be_synced()
     {
         _store.TryWrite(1, HashAt(1), [1], WriteFlags.None);

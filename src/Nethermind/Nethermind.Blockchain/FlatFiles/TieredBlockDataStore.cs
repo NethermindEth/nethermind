@@ -62,8 +62,9 @@ public sealed class TieredBlockDataStore(
     private const ulong ReclaimInterval = 8192;
     private const long FlushInterval = 8192;
     private static readonly TimeSpan ProgressInterval = TimeSpan.FromSeconds(30);
-    // In the database from before a move deletes anything there until the blob files are given back, across restarts.
-    private static ReadOnlySpan<byte> ReclaimPendingKey => "flat-files-reclaim-pending"u8;
+    // In the database from before a move deletes anything there until the blob files are given back, across restarts. The zero
+    // sorts it before the bare block hashes of old versions, which are known by being last.
+    private static ReadOnlySpan<byte> ReclaimPendingKey => "\0flat-files-reclaim-pending"u8;
 
     private readonly ILogger _logger = logManager.GetClassLogger<TieredBlockDataStore>();
     private readonly Channel<bool> _wakeUps = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
@@ -71,6 +72,7 @@ public sealed class TieredBlockDataStore(
     private readonly ReaderWriterLockSlim _flushLock = new(LockRecursionPolicy.SupportsRecursion);
     private Task _moving = Task.CompletedTask;
     private Task _flushing = Task.CompletedTask;
+    private int _isFlushing;
     private long _flatFileWrites;
     private int _disposed;
 
@@ -91,9 +93,14 @@ public sealed class TieredBlockDataStore(
     }
 
     /// <summary>The value for a migration to rewrite, in memory that the caller disposes.</summary>
-    /// <remarks>Only the database is read, as the flat file store is never rewritten: a value there reads as missing.</remarks>
+    /// <remarks>
+    /// The flat file store is never rewritten, so a value there reads as missing. So does one that the database has too, which
+    /// may be older.
+    /// </remarks>
     public MemoryManager<byte>? GetForMigration(ulong blockNumber, in ValueHash256 blockHash)
     {
+        if (flatFiles.Contains(blockNumber, blockHash)) return null;
+
         MemoryManager<byte>? value = GetUnderBlockKey(blockNumber, blockHash);
         if (value is not null || !bareHashFallback) return value;
 
@@ -282,11 +289,24 @@ public sealed class TieredBlockDataStore(
     {
         if (!flatFiles.TryWrite(blockNumber, blockHash, value, writeFlags)) return false;
 
-        if (Interlocked.Increment(ref _flatFileWrites) % FlushInterval == 0 && !_stop.IsCancellationRequested) _flushing = Task.Run(FlushInBackground);
+        if (Interlocked.Increment(ref _flatFileWrites) % FlushInterval == 0
+            && !_stop.IsCancellationRequested
+            // One at a time, so that disposing waits for all of them.
+            && Interlocked.Exchange(ref _isFlushing, 1) == 0)
+        {
+            _flushing = Task.Run(FlushInBackground);
+        }
+
         return true;
     }
 
     private void FlushInBackground()
+    {
+        TryFlushWal();
+        Volatile.Write(ref _isFlushing, 0);
+    }
+
+    private void TryFlushWal()
     {
         try
         {
@@ -294,7 +314,7 @@ public sealed class TieredBlockDataStore(
         }
         catch (Exception e)
         {
-            if (_logger.IsError) _logger.Error($"Flushing the flat files of {name} failed. A later flush retries.", e);
+            if (_logger.IsError) _logger.Error($"Flushing the flat files of {name} failed. The next flush retries, also after a restart.", e);
         }
     }
 
@@ -570,6 +590,7 @@ public sealed class TieredBlockDataStore(
         await _stop.CancelAsync();
         await _moving;
         await _flushing;
+        if (flatFiles.TakesWrites) TryFlushWal();
         _stop.Dispose();
     }
 

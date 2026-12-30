@@ -190,12 +190,16 @@ internal sealed class FlatFile(string path, ulong firstBlock, FileAccess access,
             _slotLogLength = records.Length * SlotLogRecordLength;
             foreach (SlotLogRecord record in records)
             {
-                if (!TryReadLoggedBlob(handle, record, out ValueHash256 blockHash)) continue;
+                if (!TryReadLoggedBlob(handle, record, out BlobHeader header)) continue;
 
+                ValueHash256 blockHash = header.BlockHash;
+                // Even a blob that is not used anymore stays, as its records are read again until the log is deleted.
+                _blobsEnd = long.Max(_blobsEnd, record.Offset + BlobHeaderLength + header.StoredLength);
                 _needsSync = true;
                 if (record.IsDeletion)
                 {
-                    if (!TryForget(handle, record.SlotIndex, blockHash)) _unflushedSlots.TryRemove(record.SlotIndex, out _);
+                    // Emptied by the next flush too, as clearing the slot may not have been synced.
+                    if (!TryForget(handle, record.SlotIndex, blockHash) || GetSlot(handle, record.SlotIndex).Offset == 0) _unflushedSlots[record.SlotIndex] = default;
                     continue;
                 }
 
@@ -214,18 +218,17 @@ internal sealed class FlatFile(string path, ulong firstBlock, FileAccess access,
         }
     }
 
-    private static bool TryReadLoggedBlob(SafeFileHandle handle, in SlotLogRecord record, out ValueHash256 blockHash)
+    private static bool TryReadLoggedBlob(SafeFileHandle handle, in SlotLogRecord record, out BlobHeader header)
     {
-        blockHash = default;
+        header = default;
         long length = RandomAccess.GetLength(handle);
         if (record.SlotIndex >= SlotCount || record.Offset < BlobsStart || record.Offset > length - BlobHeaderLength) return false;
 
-        BlobHeader header = ReadBlobHeader(handle, record.Offset);
+        header = ReadBlobHeader(handle, record.Offset);
         if (header.StoredLength > length - BlobHeaderLength - record.Offset || header.StoredLength > Array.MaxLength - BlobHeaderLength) return false;
 
         using ArrayPoolSpan<byte> blob = new(BlobHeaderLength + (record.IsDeletion ? 0 : (int)header.StoredLength));
         ReadExactly(handle, blob, record.Offset);
-        blockHash = header.BlockHash;
         return ChecksumOf(record.Slot, blob[..BlobHeaderLength], blob[BlobHeaderLength..]) == record.Checksum;
     }
 
@@ -396,7 +399,8 @@ internal sealed class FlatFile(string path, ulong firstBlock, FileAccess access,
         int cleared = 0;
         for (int i = 0; i < slots.Length; i++)
         {
-            if (slots[i].Offset != 0 || _unflushedSlots.ContainsKey(firstSlot + i)) cleared++;
+            Slot held = _unflushedSlots.TryGetValue(firstSlot + i, out Slot unflushed) ? unflushed : slots[i];
+            if (held.Offset != 0) cleared++;
         }
 
         slots.Clear();
@@ -570,13 +574,14 @@ internal sealed class FlatFile(string path, ulong firstBlock, FileAccess access,
         // Loaded from the log.
         foreach ((int slot, Slot value) in _unflushedSlots)
         {
-            if (ReadSlot(handle, slot).Offset == 0) count++;
+            if (ReadSlot(handle, slot).Offset != 0) count--;
+            if (value.Offset != 0) count++;
             lastOffset = long.Max(lastOffset, value.Offset);
         }
 
         lastOffset = long.Max(lastOffset, reorgLog.GetLastOffset(firstBlock, EndBlock));
 
-        _blobsEnd = lastOffset == 0 ? BlobsStart : lastOffset + BlobHeaderLength + ReadBlobHeader(handle, lastOffset).StoredLength;
+        _blobsEnd = long.Max(_blobsEnd, lastOffset == 0 ? BlobsStart : lastOffset + BlobHeaderLength + ReadBlobHeader(handle, lastOffset).StoredLength);
         _count = count;
     }
 

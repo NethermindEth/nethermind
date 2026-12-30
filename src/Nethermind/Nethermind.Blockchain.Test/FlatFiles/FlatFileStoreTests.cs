@@ -283,6 +283,79 @@ public class FlatFileStoreTests
     }
 
     [Test]
+    public void Keeps_a_replaced_and_deleted_block_deleted_over_several_restarts_without_a_flush()
+    {
+        using (FlatFileStore store = CreateStore())
+        {
+            store.TryWrite(5, TestItem.KeccakA, [1], WriteFlags.None);
+            store.TryWrite(6, TestItem.KeccakB, [2], WriteFlags.None);
+            store.TryWrite(5, TestItem.KeccakA, [3], WriteFlags.None);
+            store.Delete(5, TestItem.KeccakA);
+        }
+
+        using (FlatFileStore reopened = CreateStore()) reopened.TryWrite(7, TestItem.KeccakC, [4], WriteFlags.None);
+        using FlatFileStore reopenedAgain = CreateStore();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(SlotOnDisk(6).Offset, Is.Zero, "closing the store does not flush it");
+            Assert.That(reopenedAgain.Contains(5, TestItem.KeccakA), Is.False);
+            Assert.That(Read(reopenedAgain, 6, TestItem.KeccakB), Is.EqualTo(new byte[] { 2 }));
+            Assert.That(Read(reopenedAgain, 7, TestItem.KeccakC), Is.EqualTo(new byte[] { 4 }));
+        }
+    }
+
+    [Test]
+    public void Empties_a_slot_again_whose_clearing_may_not_have_been_synced_before_the_restart([Values] bool writtenAfter)
+    {
+        using (FlatFileStore store = CreateStore())
+        {
+            store.TryWrite(5, TestItem.KeccakA, [1], WriteFlags.None);
+            store.TryWrite(6, TestItem.KeccakA, [1], WriteFlags.None);
+            store.Flush();
+        }
+
+        byte[] slot = new byte[64];
+        using (FlatFileStore store = CreateStore())
+        {
+            using (FileStream file = OpenFirstFile())
+            {
+                file.Position = 64 + 5 * 64;
+                file.ReadExactly(slot);
+            }
+
+            store.Delete(5, TestItem.KeccakA);
+            if (writtenAfter) store.TryWrite(5, TestItem.KeccakB, [2], WriteFlags.None);
+        }
+
+        using (FlatFileStore recovered = CreateStore())
+        {
+            // The cleared page is dropped, as it never reached the disk.
+            using (FileStream file = OpenFirstFile())
+            {
+                file.Position = 64 + 5 * 64;
+                file.Write(slot);
+            }
+
+            Assert.That(recovered.Contains(5, TestItem.KeccakA), Is.False);
+            recovered.Flush();
+        }
+
+        using FlatFileStore reopened = CreateStore();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reopened.Contains(5, TestItem.KeccakA), Is.False);
+            Assert.That(reopened.Contains(5, TestItem.KeccakB), Is.EqualTo(writtenAfter));
+            Assert.That(reopened.Contains(6, TestItem.KeccakA), Is.True);
+        }
+
+        reopened.Delete(5, TestItem.KeccakB);
+        reopened.Delete(6, TestItem.KeccakA);
+        Assert.That(StoredFiles(), Is.Empty, "the count of its blocks is right");
+
+        FileStream OpenFirstFile() => new(Path.Combine(_directory.Path, "000000.flat"), FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+    }
+
+    [Test]
     public void Syncs_the_database_before_a_range_deletion_makes_other_blocks_durable([Values] bool syncFails)
     {
         using FlatFileStore store = CreateStore();
@@ -522,6 +595,7 @@ public class FlatFileStoreTests
         {
             store.TryWrite(5, TestItem.KeccakA, [1], WriteFlags.None);
             store.TryWrite(5, TestItem.KeccakB, [2], WriteFlags.None);
+            store.Flush();
         }
 
         // Seen as synced when the log is written anew, as whether the old one ever was cannot be told.
@@ -550,7 +624,11 @@ public class FlatFileStoreTests
     public void Syncs_a_reopened_file_and_its_directory_once_a_block_was_found_there([Values("write", "read", "contains")] string how)
     {
         Assume.That(Environment.IsPrivilegedProcess, Is.False, "root ignores the directory permissions");
-        using (FlatFileStore store = CreateStore()) store.TryWrite(5, TestItem.KeccakA, [1], WriteFlags.None);
+        using (FlatFileStore store = CreateStore())
+        {
+            store.TryWrite(5, TestItem.KeccakA, [1], WriteFlags.None);
+            store.Flush();
+        }
 
         using FlatFileStore reopened = CreateStore();
         using (Assert.EnterMultipleScope())
