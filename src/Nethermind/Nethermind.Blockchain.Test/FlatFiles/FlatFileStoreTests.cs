@@ -485,6 +485,39 @@ public class FlatFileStoreTests
     }
 
     [Test]
+    public void Keeps_the_logged_value_of_a_replaced_block_until_its_newer_one_is_flushed([Values] bool slotLogLost)
+    {
+        using (FlatFileStore store = CreateStore())
+        {
+            store.TryWrite(5, TestItem.KeccakA, [1], WriteFlags.None);
+            store.TryWrite(5, TestItem.KeccakB, [2], WriteFlags.None);
+            store.Flush();
+            store.TryWrite(5, TestItem.KeccakA, [3], WriteFlags.None);
+        }
+
+        using (FlatFileStore recovered = CreateStore()) recovered.TryWrite(6, TestItem.KeccakC, [4], WriteFlags.None);
+        if (slotLogLost) File.Delete(SlotLogPath);
+
+        using (FlatFileStore recoveredAgain = CreateStore())
+        {
+            AssertStored(recoveredAgain);
+            recoveredAgain.Flush();
+        }
+
+        using FlatFileStore reopened = CreateStore();
+        AssertStored(reopened);
+
+        void AssertStored(FlatFileStore store)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Read(store, 5, TestItem.KeccakA), Is.EqualTo(new byte[] { slotLogLost ? (byte)1 : (byte)3 }));
+                Assert.That(Read(store, 5, TestItem.KeccakB), Is.EqualTo(new byte[] { 2 }));
+            }
+        }
+    }
+
+    [Test]
     public void Reads_files_it_may_not_write_and_changes_nothing_with_read_access([Values] bool flushed)
     {
         FlatFileStore killed = CreateStore();

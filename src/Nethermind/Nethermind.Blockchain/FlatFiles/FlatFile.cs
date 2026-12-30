@@ -563,8 +563,8 @@ internal sealed class FlatFile(string path, ulong firstBlock, FileAccess access,
     {
         // A deleted slot can still be on disk only until this sync. Its blob may be the last one, which is overwritten next.
         Sync(handle);
-        // Likewise for a record of a blob that is gone.
-        reorgLog.DropRemoved(firstBlock, EndBlock);
+        // Likewise for a record of a blob that is gone. One that a loaded slot replaces has to stay until the next flush syncs that slot.
+        if (_unflushedSlots.IsEmpty) reorgLog.DropRemoved(firstBlock, EndBlock);
 
         using ArrayPoolSpan<byte> slots = new(SlotCount * SlotLength);
         ReadExactly(handle, slots, SlotPosition(0));
