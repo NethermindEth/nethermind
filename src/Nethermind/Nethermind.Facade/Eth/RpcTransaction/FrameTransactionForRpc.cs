@@ -123,6 +123,8 @@ public class FrameTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction
         tx.Frames = frames;
         tx.BlobVersionedHashes = BlobVersionedHashes;
         ApplyFeeBudget(tx, spec);
+        if (!FrameTxValidation.AreFeesBelow2To128(tx))
+            return FrameTxValidation.FeeTooHigh;
         return tx;
     }
 

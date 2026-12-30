@@ -20,7 +20,9 @@ using Nethermind.Evm.State;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Facade.Eth.RpcTransaction;
+using Nethermind.Facade.Proxy.Models.Simulate;
 using Nethermind.Int256;
+using Nethermind.JsonRpc;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
@@ -875,6 +877,26 @@ public partial class EthRpcModuleTests
         string response = await CallFrameWithAccountNonce(nonce, maxFeePerGas: UInt256.One << 120);
 
         Assert.That(JToken.Parse(response)["error"]?["message"]?.Value<string>(), Does.Contain(FrameTxValidation.FeeTooHigh), response);
+    }
+
+    [Test]
+    public async Task FrameRpc_SimulateWithMaxFeeAt2To128_IsRejectedAsInvalidInput()
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
+        FrameTransactionForRpc request = FrameGasRequest();
+        request.MaxFeePerGas = null;
+        request.MaxPriorityFeePerGas = null;
+        request.MaxFee = UInt256.One << 128;
+        SimulatePayload<TransactionForRpc> payload = new() { BlockStateCalls = [new() { Calls = [request] }] };
+
+        string response = await ctx.Test.TestEthRpc("eth_simulateV1", payload);
+
+        JToken? error = JToken.Parse(response)["error"];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error?["message"]?.Value<string>(), Does.Contain(FrameTxValidation.FeeTooHigh), response);
+            Assert.That(error?["code"]?.Value<int>(), Is.Not.EqualTo(ErrorCodes.InternalError), response);
+        }
     }
 
     [Test]
