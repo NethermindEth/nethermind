@@ -79,7 +79,7 @@ try
             return 2;
         }
         var version = ScriptVersion.Read(Path.Combine(root, bootnode ? "tools/Bootnode/Nethermind.Bootnode/Nethermind.Bootnode.csproj"
-            : lightClient ? lightClientDirectory + "/Nethermind.LightClient.csproj" : "src/Nethermind/Directory.Build.props"));
+            : "src/Nethermind/Directory.Build.props"));
         var tag = "nethermind-label-check:" + dockerfile.Replace('/', '-').Replace('.', '-');
         List<string> build = ["buildx", "build", root, "-f", Path.Combine(root, dockerfile), "-t", tag,
             "--build-arg", $"COMMIT_HASH={commit}", "--build-arg", $"VERSION={version}", "--build-arg", $"BUILD_TIMESTAMP={timestamp}", "--load"];

@@ -156,11 +156,13 @@ internal class XdcSealValidator(
         if (!HasValidSealEncoding(xdcHeader)) return false;
         if (header.Author is null)
         {
-            // XDPoSChain recovers the seal with plain Ecrecover: no low-S rule, and no signer from a recovery byte above 1.
-            if (xdcHeader.Validator is null || xdcHeader.Validator.Length != 65 || xdcHeader.Validator[64] > 1)
+            if (xdcHeader.Validator is null || xdcHeader.Validator.Length != 65)
                 return false;
 
             Signature signature = new(xdcHeader.Validator.AsSpan(0, 64), xdcHeader.Validator[64]);
+            // XDPoSChain recovers no signer from a recovery byte above 1, and its verifyMsgSignature also requires a low S.
+            if (!signature.IsCanonical())
+                return false;
 
             ValueHash256 hash = HeaderDecoder.ComputeValueHash(xdcHeader, RlpBehaviors.ForSealing);
             Address? signer = _ethereumEcdsa.RecoverAddress(signature, in hash);

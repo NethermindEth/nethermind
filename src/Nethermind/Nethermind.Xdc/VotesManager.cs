@@ -46,6 +46,7 @@ internal class VotesManager : IVotesManager, IDisposable
     private readonly ILogger _logger;
 
     private readonly XdcPool<Vote> _votePool = new();
+    private readonly RelayFilter _relayFilter = new();
     private static readonly VoteDecoder _voteDecoder = new();
     private static readonly EthereumEcdsa _ethereumEcdsa = new(0);
     private readonly ConcurrentDictionary<ulong, byte> _qcBuildStartedByRound = new();
@@ -221,14 +222,14 @@ internal class VotesManager : IVotesManager, IDisposable
     {
         if (vote.ProposedBlockInfo.Round < _ctx.CurrentRound)
         {
-            if (relay) BroadcastVote(vote);
+            if (relay) RelayVote(vote);
             if (_logger.IsDebug) _logger.Debug($"Discarded stale vote for round {vote.ProposedBlockInfo.Round}, current round is {_ctx.CurrentRound}.");
             return Task.CompletedTask;
         }
 
         // Collect votes
         if (!_votePool.TryAdd(vote)) return Task.CompletedTask;
-        if (relay) BroadcastVote(vote);
+        if (relay) RelayVote(vote);
         _ = _forensicsProcessor.ProcessVoteEquivocation(vote);
 
         if (_blockTree.FindHeader(vote.ProposedBlockInfo.Hash, vote.ProposedBlockInfo.BlockNumber) is not XdcBlockHeader proposedHeader)
@@ -381,7 +382,7 @@ internal class VotesManager : IVotesManager, IDisposable
             return Task.CompletedTask;
         }
 
-        if (!IsPlausibleGapNumber(vote.GapNumber, currentBlockNumber))
+        if (!ISnapshotManager.IsPlausibleGapNumber(vote.GapNumber, currentBlockNumber, _specProvider.GetXdcSpec(currentBlockNumber, _ctx.CurrentRound)))
         {
             if (_logger.IsDebug) _logger.Debug($"Discarded vote for round {vote.ProposedBlockInfo.Round}: gap number {vote.GapNumber} cannot back a vote near head #{currentBlockNumber}.");
             return Task.CompletedTask;
@@ -394,19 +395,6 @@ internal class VotesManager : IVotesManager, IDisposable
     }
 
     private static ulong Distance(ulong a, ulong b) => a > b ? a - b : b - a;
-
-    /// <remarks>
-    /// The gap number selects the snapshot a vote is verified against, before its signature is checked, so it is
-    /// bounded first. A vote for a block near the head is backed by a gap block at most two epochs and a gap below
-    /// it, which three epochs cover; 0 is the gap of an epoch that starts within the first gap of the chain.
-    /// Mirrors XinFinOrg/XDPoSChain#2921.
-    /// </remarks>
-    private bool IsPlausibleGapNumber(ulong gapNumber, ulong headNumber)
-    {
-        IXdcReleaseSpec spec = _specProvider.GetXdcSpec(headNumber, _ctx.CurrentRound);
-        return Distance(gapNumber, headNumber) <= 3 * spec.EpochLength
-            && (gapNumber == 0 || ISnapshotManager.IsTimeForSnapshot(gapNumber, spec));
-    }
 
     private bool IsVerified(Vote vote)
     {
@@ -454,6 +442,12 @@ internal class VotesManager : IVotesManager, IDisposable
         bool isKnownSigner = snapshot.NextEpochCandidates.Any(x => x == vote.Signer);
         if (!isKnownSigner && _logger.IsDebug) _logger.Debug($"Rejected vote for round {vote.ProposedBlockInfo.Round}: signer {vote.Signer} not in candidate set.");
         return isKnownSigner;
+    }
+
+    private void RelayVote(Vote vote)
+    {
+        if (vote.IsMyVote || _relayFilter.TryAdmit(_ctx.CurrentRound, vote.ProposedBlockInfo.Round, vote.Signer!, scope: 0, vote.Hash.ValueHash256))
+            BroadcastVote(vote);
     }
 
     private void BroadcastVote(Vote vote)

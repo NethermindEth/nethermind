@@ -2484,6 +2484,8 @@ public partial class EngineModuleTests
 
         public bool IsProcessingBlocks(ulong? maxProcessingInterval) => inner.IsProcessingBlocks(maxProcessingInterval);
 
+        public DateTime? FirstFailureSinceLastProcessedBlock => inner.FirstFailureSinceLastProcessedBlock;
+
         public ValueTask Enqueue(Block block, ProcessingOptions processingOptions) => inner.Enqueue(block, processingOptions);
 
         public Task<BlockVerdict> EnqueueAndWaitForVerdictAsync(Block block, ProcessingOptions processingOptions) => inner.EnqueueAndWaitForVerdictAsync(block, processingOptions);

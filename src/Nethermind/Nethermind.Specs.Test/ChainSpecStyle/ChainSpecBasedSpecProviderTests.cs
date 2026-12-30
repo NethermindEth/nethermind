@@ -1055,6 +1055,7 @@ public class ChainSpecBasedSpecProviderTests
             Parameters = new ChainParameters
             {
                 Eip8141TransitionTimestamp = eip8141Timestamp,
+                Eip6780TransitionTimestamp = eip8141Timestamp,
                 Eip8246TransitionTimestamp = eip8141Timestamp,
                 Eip7843TransitionTimestamp = eip8141Timestamp,
                 Eip8250TransitionTimestamp = eip8250Timestamp,
@@ -1085,11 +1086,14 @@ public class ChainSpecBasedSpecProviderTests
         }
     }
 
-    [TestCase(null, null, true)]
-    [TestCase(10ul, null, false)]
-    [TestCase(null, 10ul, false)]
-    [TestCase(10ul, 10ul, false)]
-    public void Eip8141_without_eip4758_or_eip8246_is_rejected(ulong? eip4758, ulong? eip8246, bool rejected)
+    [TestCase(null, null, null, true)]
+    [TestCase(null, 10ul, null, true)]
+    [TestCase(null, null, 10ul, true)]
+    [TestCase(null, 10ul, 10ul, false)]
+    [TestCase(10ul, null, null, false)]
+    [TestCase(10ul, null, 10ul, false)]
+    [TestCase(null, 20ul, 10ul, true)]
+    public void Eip8141_without_eip4758_or_both_eip6780_and_eip8246_is_rejected(ulong? eip4758, ulong? eip6780, ulong? eip8246, bool rejected)
     {
         ChainSpec chainSpec = new()
         {
@@ -1097,6 +1101,7 @@ public class ChainSpecBasedSpecProviderTests
             {
                 Eip8141TransitionTimestamp = 10,
                 Eip4758TransitionTimestamp = eip4758,
+                Eip6780TransitionTimestamp = eip6780,
                 Eip8246TransitionTimestamp = eip8246,
             },
             EngineChainSpecParametersProvider = TestChainSpecParametersProvider.NethDev

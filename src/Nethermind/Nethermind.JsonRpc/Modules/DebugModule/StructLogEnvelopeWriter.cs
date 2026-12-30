@@ -36,6 +36,7 @@ internal static class StructLogEnvelopeWriter
     {
         GethLikeTxTrace? trace = null;
         Exception? failure = null;
+        bool executionTimedOut = false;
 
         writer.WriteStartObject();
         writer.WritePropertyName("structLogs"u8);
@@ -45,31 +46,40 @@ internal static class StructLogEnvelopeWriter
         {
             trace = runTrace(writer, pipeWriter, cancellationToken);
         }
+        catch (GethTraceDeadlineException) when (isSingleResult)
+        {
+            executionTimedOut = true;
+            cancellationToken.ThrowIfCancellationRequested();
+            throw;
+        }
         catch (Exception ex) when ((!isSingleResult || ex is not (TraceDurationFormatException or RpcErrorException)) && !cancellationToken.IsCancellationRequested)
         {
             failure = ex;
         }
         finally
         {
-            writer.WriteEndArray();
-            string? errorMessage;
-            int errorCode;
-            if (failure is not null)
+            if (!executionTimedOut)
             {
-                errorMessage = FormatErrorMessage(failure);
-                errorCode = ResolveErrorCode(failure);
+                writer.WriteEndArray();
+                string? errorMessage;
+                int errorCode;
+                if (failure is not null)
+                {
+                    errorMessage = FormatErrorMessage(failure);
+                    errorCode = ResolveErrorCode(failure);
+                }
+                else if (trace is null)
+                {
+                    errorMessage = "tracing failed: trace not found";
+                    errorCode = ErrorCodes.ResourceNotFound;
+                }
+                else
+                {
+                    errorMessage = null;
+                    errorCode = default;
+                }
+                WriteFooter(writer, trace, errorMessage, errorCode, fallbackGas);
             }
-            else if (trace is null)
-            {
-                errorMessage = "tracing failed: trace not found";
-                errorCode = ErrorCodes.ResourceNotFound;
-            }
-            else
-            {
-                errorMessage = null;
-                errorCode = default;
-            }
-            WriteFooter(writer, trace, errorMessage, errorCode, fallbackGas);
         }
 
         LogFailure(logger, failure);

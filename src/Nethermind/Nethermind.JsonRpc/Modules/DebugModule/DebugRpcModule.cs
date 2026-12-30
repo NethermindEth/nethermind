@@ -149,7 +149,10 @@ public class DebugRpcModule(
             return stateError;
         }
 
-        options = WithOpcodeStepLimit(options);
+        options = WithOpcodeStepLimit(options) ?? GethTraceOptions.Default;
+        // JavaScript tracers already own their deadline.
+        if (string.IsNullOrEmpty(options.Tracer) || GethLikeNativeTracerFactory.IsNativeTracer(options.Tracer))
+            options = options with { EnforceExecutionDeadline = true };
         if (CanStreamStructLogs(options))
         {
             return ResultWrapper<GethLikeTxTrace>.Success(BuildStreamingResult(

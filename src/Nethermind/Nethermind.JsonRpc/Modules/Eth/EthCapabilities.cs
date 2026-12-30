@@ -11,13 +11,13 @@ namespace Nethermind.JsonRpc.Modules.Eth;
 /// Follows ethereum/execution-apis#755.
 /// </summary>
 /// <remarks>
-/// Tx and Logs alias Receipts because both lookups flow through receipt storage, so their coverage
-/// equals receipt coverage. <c>JsonPropertyOrder</c> mirrors the spec's example key order for doc
-/// parity — JSON object key order is not part of the wire contract.
+/// Tx aliases Receipts because both are looked up by transaction hash, so both end where the transaction index
+/// does. Logs are read from the stored receipts of a block and need no index. <c>JsonPropertyOrder</c> mirrors the
+/// spec's example key order for doc parity — JSON object key order is not part of the wire contract.
 /// </remarks>
 /// <param name="Head">The current chain head.</param>
 /// <param name="State">Historical account and storage state availability.</param>
-/// <param name="Receipts">Receipt lookup availability (also exposed as <see cref="Tx"/> and <see cref="Logs"/>).</param>
+/// <param name="Receipts">Receipt lookup availability (also exposed as <see cref="Tx"/>).</param>
 /// <param name="Blocks">Historical block and header availability.</param>
 /// <param name="Stateproofs">Proof / trie-node availability (eth_getProof depth window).</param>
 public record EthCapabilities(
@@ -31,9 +31,9 @@ public record EthCapabilities(
     [JsonPropertyOrder(2)]
     public ResourceAvailability Tx => Receipts;
 
-    /// <summary>Historical log search / filter availability — same as <see cref="Receipts"/>.</summary>
+    /// <summary>Historical log search / filter availability — every block whose receipts are stored.</summary>
     [JsonPropertyOrder(3)]
-    public ResourceAvailability Logs => Receipts;
+    public ResourceAvailability Logs { get; init; } = Receipts;
 }
 
 /// <summary>Head block number and hash.</summary>
