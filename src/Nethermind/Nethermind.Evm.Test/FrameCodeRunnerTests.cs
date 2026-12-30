@@ -305,7 +305,10 @@ public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
         // The longer contract ends with an unreachable STOP so it runs one fewer opcode than its length.
         string tail = threshold == 2048 ? "00" : "0000";
         CodeInfo code = new(Bytes.FromHexString(string.Concat(Enumerable.Repeat("5f50", threshold / 2 - 1)) + tail));
-        if (prewarming) code.StampCodeHash(ValueKeccak.Compute(code.CodeSpan));
+        ValueHash256 hash = ValueKeccak.Compute(code.CodeSpan);
+        BlockCodeCache cache = new(prewarming ? new StaticCodeCache(maxCapacity: 64) : NoopCodeCache.Instance);
+        cache.Set(in hash, code);
+        long charge = cache.Bytes;
         BlockRunnerProbe probe = new(prewarming ? BasicBlockRunner.ForBlockProcessing(prewarming: true) : new BasicBlockRunner());
         _runner.Inner = probe;
 
@@ -328,8 +331,10 @@ public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
 
             Assert.That(Run(code, Spec, new()), Is.EqualTo(first));
             Assert.That(probe.Result, Is.EqualTo(EvmExceptionType.Stop));
-            object? program = code.FrameCodeRunnerState;
-            Assert.That(program, Is.TypeOf<BasicBlockProgram>());
+            BasicBlockProgram program = PublishedProgram(code);
+            int length = code.CodeLength;
+            Assert.That(charge, Is.EqualTo(length + (length >> 3) + BlockCodeCache.EntryOverheadBytes + program.Dispatch.Length));
+            Assert.That(cache.Bytes, Is.EqualTo(charge));
             if (prewarming) Assert.That(program, Is.SameAs(prepared));
             Assert.That(Run(code, Spec, new()), Is.EqualTo(first));
             Assert.That(code.FrameCodeRunnerState, Is.SameAs(program));

@@ -23,7 +23,7 @@ namespace Nethermind.Evm;
 /// paying cold access for that code, and earlier transactions cannot fill the cap to leave a later one without retention.
 /// The process-wide cache is probed first, so a block it serves pays nothing here.
 /// </remarks>
-public sealed class BlockCodeCache : ICodeCache
+public sealed partial class BlockCodeCache : ICodeCache
 {
     /// <summary>The default cap on retained memory: about 14k contracts of 64 KiB.</summary>
     public static readonly long DefaultMaxBytes = 1.GiB;
@@ -86,6 +86,8 @@ public sealed class BlockCodeCache : ICodeCache
         return entry.Code;
     }
 
+    static partial void AddDispatchMapCharge(int codeLength, ref long charge);
+
     public void Set(in ValueHash256 codeHash, CodeInfo codeInfo)
     {
         _inner.Set(in codeHash, codeInfo);
@@ -99,6 +101,7 @@ public sealed class BlockCodeCache : ICodeCache
 
         // Racing loads may each pass the check, overshooting the cap by at most one code per thread.
         long charge = codeInfo.CodeLength + (codeInfo.CodeLength >> 3) + EntryOverheadBytes;
+        AddDispatchMapCharge(codeInfo.CodeLength, ref charge);
         long transaction = _currentTransaction;
         if (Volatile.Read(ref _retained.Bytes) + charge > _maxBytes && (transaction == 0 || !_retained.TryMakeRoom(charge, _maxBytes)))
         {

@@ -22,7 +22,7 @@ public class BlockCodeCacheTxAdapterTests
     public void Past_the_cap_a_transaction_evicts_the_code_of_one_that_finished()
     {
         // Room for one code only.
-        BlockCodeCache cache = new(NoopCodeCache.Instance, maxBytes: 2 * CodeLength);
+        BlockCodeCache cache = new(NoopCodeCache.Instance, maxBytes: 5 * CodeLength / 2);
         CodeInfo[] codes = [new(new byte[CodeLength]), new(new byte[CodeLength])];
         ITransactionProcessorAdapter inner = Substitute.For<ITransactionProcessorAdapter>();
         inner.Execute(Arg.Any<Transaction>(), Arg.Any<ITxTracer>()).Returns(call =>

@@ -34,6 +34,8 @@ public sealed class BasicBlockRunner : FrameCodeRunner<EthereumGasPolicy>
 
     internal BasicBlockRunner(int threshold) => _threshold = threshold;
 
+    internal static bool CanMapLength(int codeLength) => codeLength is >= 3 and <= BasicBlockProgram.MaxCodeLength;
+
     // Seeding the dispatch map costs one lookup per code byte. A zero threshold forces immediate execution.
     private int Threshold(CodeInfo codeInfo) => _threshold == 0 ? 0 : Math.Max(_threshold, codeInfo.CodeLength);
 
@@ -42,7 +44,7 @@ public sealed class BasicBlockRunner : FrameCodeRunner<EthereumGasPolicy>
         scoped ref EvmStack stack, scoped ref EthereumGasPolicy gas,
         ref nint programCounter, ref int opCodesSincePoll, FrameRunFlags flags)
     {
-        if (!vm.CanRunBasicBlocks || bodies.UsesCallDestinations || codeInfo.CodeLength is < 3 or > BasicBlockProgram.MaxCodeLength)
+        if (!vm.CanRunBasicBlocks || bodies.UsesCallDestinations || !CanMapLength(codeInfo.CodeLength))
             return Declined;
 
         object? cached = Volatile.Read(ref CodeState(codeInfo));

@@ -14,7 +14,35 @@ namespace Nethermind.Evm.Test;
 public class BlockCodeCacheTests
 {
     private const int LargeCodeLength = StaticCodeCache.MediumCodeSize + 1;
-    private const long LargeCodeCharge = LargeCodeLength + (LargeCodeLength >> 3) + BlockCodeCache.EntryOverheadBytes;
+    private const long LargeCodeCharge = 2 * LargeCodeLength + (LargeCodeLength >> 3)
+        + BlockCodeCache.EntryOverheadBytes + CodeInfo.ExecutionPadding;
+
+    [TestCase(0, false)]
+    [TestCase(2, false)]
+    [TestCase(3, true)]
+    [TestCase(BasicBlockProgram.MaxCodeLength, true)]
+    [TestCase(BasicBlockProgram.MaxCodeLength + 1, false)]
+    public void Retention_reserves_one_padded_map_for_eligible_code(int length, bool eligible)
+    {
+        long charge = length + (length >> 3) + BlockCodeCache.EntryOverheadBytes;
+        if (eligible) charge += length + CodeInfo.ExecutionPadding;
+        StaticCodeCache inner = new(maxCapacity: 64);
+        BlockCodeCache cache = new(inner, maxBytes: charge);
+        CodeInfo code = new(new byte[length]);
+        ValueHash256 hash = ValueKeccak.Compute(code.CodeSpan);
+
+        cache.WithLimit(charge - 1).Set(in hash, code);
+        Assert.That(cache.Bytes, Is.Zero);
+
+        cache.Set(in hash, code);
+        cache.Set(in hash, code);
+        inner.Clear();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(cache.Bytes, Is.EqualTo(charge));
+            Assert.That(cache.Get(in hash), Is.SameAs(code));
+        }
+    }
 
     [Test]
     public void A_cycle_over_more_code_than_the_process_wide_cache_holds_is_loaded_once()
