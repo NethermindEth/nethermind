@@ -227,13 +227,13 @@ public class AdminModuleTests
     public async Task AdminDataDir_ResolvedThroughDiWiring_ReturnsAbsoluteDataDir(string? dataDir)
     {
         const string baseDbPath = "nethermind_db/mainnet";
-        using TempPath workingDirectory = TempPath.GetTempDirectory();
-        Directory.CreateDirectory(workingDirectory.Path);
         string originalDirectory = Directory.GetCurrentDirectory();
 
         string expected;
         string? result;
-        Directory.SetCurrentDirectory(workingDirectory.Path);
+        // The working directory is process-wide, so concurrently running fixtures can hold a handle to it on Windows;
+        // use one that is never deleted, unlike a per-test temporary directory.
+        Directory.SetCurrentDirectory(Path.GetTempPath());
         try
         {
             expected = Path.GetFullPath(Path.Combine(PathUtils.ExecutingDirectory, dataDir ?? string.Empty));

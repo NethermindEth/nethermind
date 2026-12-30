@@ -84,10 +84,18 @@ public class InitDatabaseSnapshotTests
         }
     }
 
-    [Test]
-    public async Task Execute_FreeSpaceBelowExtractionEstimate_ThrowsIOException()
+    [TestCase(false, TestName = "Execute_FreeSpaceBelowExtractionEstimate_ThrowsIOException")]
+    [TestCase(true, IncludePlatform = "Linux", TestName = "Execute_FreeSpaceBelowExtractionEstimateOfALinkedArchive_ThrowsIOException")] // creating links needs a privilege on Windows
+    public async Task Execute_FreeSpaceBelowExtractionEstimate_ThrowsIOException(bool linked)
     {
         long snapshotSize = WriteSnapshotTar();
+        if (linked)
+        {
+            string target = Path.Combine(_tempDir.Path, "elsewhere.tar");
+            File.Move(_snapshotPath, target);
+            File.CreateSymbolicLink(_snapshotPath, target);
+        }
+
         AdvanceCheckpoint(SnapshotStage.Verified);
         InitDatabaseSnapshot step = new(_api, DrivesWithFreeSpace(snapshotSize));
 
@@ -119,6 +127,110 @@ public class InitDatabaseSnapshotTests
                 "the error must name the option that turns the snapshot off");
             Assert.That(File.Exists(_snapshotPath), Is.False,
                 "no bytes should be downloaded when free space is insufficient");
+        }
+    }
+
+    // Free space in multiples of the archive size. A null first argument puts both directories on the same mount.
+    [TestCase(1.0, 1.5, null, TestName = "Execute_SnapshotDirectoryOnAnotherDrive_NeedsOnlyTheExtractionOnTheDatabaseDrive")]
+    [TestCase(0.9, 3.0, "snapshot", TestName = "Execute_SnapshotDirectoryDriveCannotHoldTheArchive_ThrowsIOExceptionBeforeDownloading")]
+    [TestCase(1.0, 1.4, "database", TestName = "Execute_DatabaseDriveCannotHoldTheExtraction_ThrowsIOExceptionBeforeDownloading")]
+    [TestCase(2.0, 2.0, "database", TestName = "Execute_SnapshotDirectoryMountSharesTheDatabaseDisk_NeedsTheDownloadAndTheExtractionTogether")]
+    [TestCase(null, 2.0, "database", TestName = "Execute_SnapshotDirectoryOnTheDatabaseDrive_NeedsTheDownloadAndTheExtractionTogether")]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task Execute_SnapshotDirectory_ChecksTheDriveEachStageWritesTo(
+        double? snapshotDriveFree, double databaseDriveFree, string? refused)
+    {
+        using FlakySnapshotServer server = new();
+        server.Content = TestArchive.BuildTar();
+        _snapshotConfig.DownloadUrl = server.Url;
+        long size = server.Content.Length;
+        string root = Path.GetPathRoot(_snapshotPath)!;
+        IDriveInfo databaseDrive = Drive(snapshotDriveFree is null ? root : _dbPath, (long)(size * databaseDriveFree));
+        IDriveInfo snapshotDrive = snapshotDriveFree is double free ? Drive(root, (long)(size * free)) : databaseDrive;
+        IFileSystem fileSystem = RealFilesOn(snapshotDriveFree is null ? [databaseDrive] : [snapshotDrive, databaseDrive]);
+        _api.FileSystem.Returns(fileSystem);
+        InitDatabaseSnapshot step = new(_api, [databaseDrive]);
+
+        if (refused is null)
+        {
+            await step.Execute(CancellationToken.None);
+
+            Assert.That(File.Exists(Path.Combine(_dbPath, "state.bin")), Is.True,
+                "each drive holds what is written to it, so the snapshot must be restored");
+            return;
+        }
+
+        IOException exception = (await Assert.ThrowsAsync<IOException>(() => step.Execute(CancellationToken.None)))!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            IDriveInfo expected = refused == "snapshot" ? snapshotDrive : databaseDrive;
+            Assert.That(exception.Message, Does.Contain($"Insufficient disk space on '{expected.RootDirectory.FullName}'"));
+            Assert.That(File.Exists(_snapshotPath), Is.False, "no bytes should be downloaded when free space is insufficient");
+        }
+    }
+
+    [Test]
+    public async Task Execute_ArchiveFileIsALink_DoesNotChargeTheSnapshotDirectoryDrive()
+    {
+        using FlakySnapshotServer server = new() { Content = TestArchive.BuildTar() };
+        _snapshotConfig.DownloadUrl = server.Url;
+        long size = server.Content.Length;
+        IDriveInfo databaseDrive = Drive(_dbPath, size * 3);
+        IDriveInfo snapshotDrive = Drive(Path.GetPathRoot(_snapshotPath)!, size / 2);
+        IFileSystem fileSystem = RealFilesOn(snapshotDrive, databaseDrive);
+        IFileInfoFactory realFiles = fileSystem.FileInfo;
+        // As Windows reports a link to a file that is not there yet. The download writes a plain file in its place.
+        IFileInfo link = Substitute.For<IFileInfo>();
+        link.LinkTarget.Returns(Path.Combine(_tempDir.Path, "elsewhere.tar"));
+        IFileInfoFactory files = Substitute.For<IFileInfoFactory>();
+        files.New(Arg.Any<string>()).Returns(call => realFiles.New(call.Arg<string>()));
+        files.New(_snapshotPath).Returns(link);
+        fileSystem.FileInfo.Returns(files);
+        _api.FileSystem.Returns(fileSystem);
+
+        await new InitDatabaseSnapshot(_api, [databaseDrive]).Execute(CancellationToken.None);
+
+        Assert.That(File.Exists(Path.Combine(_dbPath, "state.bin")), Is.True,
+            "the download follows the link, so the drive of the snapshot directory need not hold the archive");
+    }
+
+    [Test]
+    public void CheckDownload_UnknownArchiveDrive_NeedsTheDownloadAndTheExtractionTogether() =>
+        Assert.That(() => SnapshotDiskSpace.CheckDownload([Drive("/db", 2_000)], archive: null, totalSize: 1_000, existingSize: 0),
+            Throws.TypeOf<IOException>().With.Message.Contains("download and extract"));
+
+    // A FUSE file system without statfs reports no blocks at all, yet takes writes.
+    [TestCase(2_500, false)]
+    [TestCase(2_499, true)]
+    public void CheckDownload_ArchiveDriveReportsNoSize_FallsBackToTheCombinedEstimate(long databaseFree, bool refused)
+    {
+        IDriveInfo[] database = [Drive("/db", databaseFree)];
+        IDriveInfo archive = Drive("/mnt/fuse", freeSpace: 0, totalSize: 0);
+
+        Assert.That(() => SnapshotDiskSpace.CheckDownload(database, archive, totalSize: 1_000, existingSize: 0),
+            refused ? Throws.TypeOf<IOException>().With.Message.Contains("'/db' to download and extract") : Throws.Nothing);
+    }
+
+    [Test]
+    [Platform(Include = "Linux")]
+    [SupportedOSPlatform("linux")]
+    public async Task Execute_SnapshotDirectoryAllowsWritesButNotListing_RestoresTheDatabase()
+    {
+        using FlakySnapshotServer server = new() { Content = TestArchive.BuildTar() };
+        _snapshotConfig.DownloadUrl = server.Url;
+        string directory = _snapshotConfig.SnapshotDirectory;
+        UnixFileMode original = File.GetUnixFileMode(directory);
+        try
+        {
+            File.SetUnixFileMode(directory, UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            await new InitDatabaseSnapshot(_api, DrivesWithFreeSpace(long.MaxValue)).Execute(CancellationToken.None);
+
+            Assert.That(File.Exists(Path.Combine(_dbPath, "state.bin")), Is.True);
+        }
+        finally
+        {
+            File.SetUnixFileMode(directory, original);
         }
     }
 
@@ -1804,12 +1916,25 @@ public class InitDatabaseSnapshotTests
             "precondition: the extraction must fail after writing the files");
     }
 
-    private static IDriveInfo[] DrivesWithFreeSpace(long freeSpace)
+    private static IDriveInfo[] DrivesWithFreeSpace(long freeSpace) => [Drive("/", freeSpace)];
+
+    private static IFileSystem RealFilesOn(params IDriveInfo[] mounts)
+    {
+        IFileSystem real = new RealFileSystem();
+        IFileSystem fileSystem = Substitute.For<IFileSystem>();
+        fileSystem.FileInfo.Returns(real.FileInfo);
+        fileSystem.DirectoryInfo.Returns(real.DirectoryInfo);
+        fileSystem.DriveInfo.GetDrives().Returns(mounts);
+        return fileSystem;
+    }
+
+    private static IDriveInfo Drive(string root, long freeSpace, long totalSize = long.MaxValue)
     {
         IDriveInfo drive = Substitute.For<IDriveInfo>();
         drive.AvailableFreeSpace.Returns(freeSpace);
-        drive.RootDirectory.FullName.Returns("/");
-        return [drive];
+        drive.TotalSize.Returns(totalSize);
+        drive.RootDirectory.FullName.Returns(root);
+        return drive;
     }
 
     private sealed class SnapshotServer : IDisposable

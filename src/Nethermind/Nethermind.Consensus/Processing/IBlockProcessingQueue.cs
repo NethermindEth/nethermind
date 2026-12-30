@@ -22,7 +22,8 @@ namespace Nethermind.Consensus.Processing
         Task StopAsync(bool processRemainingBlocks = false);
 
         /// <summary>
-        /// Whether blocks have been taken from the queue recently, within <paramref name="maxProcessingInterval"/> seconds.
+        /// Whether the processor is running and, when <paramref name="maxProcessingInterval"/> is given, is paused or has
+        /// recorded progress within that many seconds.
         /// </summary>
         bool IsProcessingBlocks(ulong? maxProcessingInterval);
 

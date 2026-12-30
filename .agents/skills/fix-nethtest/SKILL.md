@@ -38,9 +38,9 @@ A quick check: `grep -l '"blocks"' <file>` or `grep -l '"transaction"' <file>`.
 dotnet build src/Nethermind/Nethermind.Test.Runner/Nethermind.Test.Runner.csproj -c release --verbosity quiet
 
 # Run state test
-dotnet run --project src/Nethermind/Nethermind.Test.Runner/Nethermind.Test.Runner.csproj -c release -- -t -i "<test-file>"
+dotnet run --project src/Nethermind/Nethermind.Test.Runner/Nethermind.Test.Runner.csproj -c release -- --stateTest -t -i "<test-file>"
 
-# Run blockchain test (add -b flag)
+# Run blockchain test (-b instead of --stateTest)
 dotnet run --project src/Nethermind/Nethermind.Test.Runner/Nethermind.Test.Runner.csproj -c release -- -b -t -i "<test-file>"
 ```
 
@@ -67,11 +67,11 @@ Then classify the failure from the trace:
 | Trace signal | Failure class | Likely cause area |
 |---|---|---|
 | `"error":"BadInstruction"` on a known opcode | **Opcode not available** | Spec flag gate or instruction runtime guard |
-| `"error":"BadInstruction"` on unknown opcode | **Unimplemented opcode** | Missing opcode in `EvmInstructions.cs` |
+| `"error":"BadInstruction"` on unknown opcode | **Unimplemented opcode** | Missing opcode in `VirtualMachine.OpcodeHandlers.cs` |
 | `"error":"OutOfGas"` | **Gas accounting** | Gas cost calculation or intrinsic gas |
 | `"error":"StackUnderflow"` or `"error":"StackOverflow"` | **Stack effect** | Usually expected behavior of the bytecode, not a bug |
 | No EVM error but wrong state root | **State mismatch** | Wrong storage writes, balance changes, or header field defaults |
-| `"loadFailure"` in result | **Parse error** | Unsupported JSON field or missing deserialization |
+| `"pass":false` with no trace and an `"error"` about loading the file | **Parse error** | Unsupported JSON field or missing deserialization |
 | Block validation fails (blockchain tests) | **Header issue** | Missing header fields or wrong defaults for fork |
 
 ---
@@ -86,7 +86,7 @@ This is the most common failure pattern for new forks. Follow these steps:
    - `op` field = opcode byte value
    - `opName` field = human-readable name
 
-2. **Check opcode registration** in `src/Nethermind/Nethermind.Evm/Instructions/EvmInstructions.cs`:
+2. **Check opcode registration** in `src/Nethermind/Nethermind.Evm/VirtualMachine.OpcodeHandlers.cs`:
    - Find the line `lookup[(int)Instruction.<OPNAME>] = ...`
    - Note the spec flag gate: `if (spec.<FlagName>)` wrapping it
 
@@ -161,7 +161,7 @@ This is the most common failure pattern for new forks. Follow these steps:
 | State test execution + header | `Ethereum.Test.Base/GeneralStateTestBase.cs` |
 | Blockchain test execution | `Ethereum.Test.Base/BlockchainTestBase.cs` |
 | Test JSON parsing | `Ethereum.Test.Base/JsonToEthereumTest.cs` |
-| Opcode registration + spec gates | `Nethermind.Evm/Instructions/EvmInstructions.cs` |
+| Opcode registration + spec gates | `Nethermind.Evm/VirtualMachine.OpcodeHandlers.cs` |
 | Instruction implementations | `Nethermind.Evm/Instructions/EvmInstructions.*.cs` |
 | Spec flag extensions | `Nethermind.Core/Specs/IReleaseSpecExtensions.cs` |
 | Fork definitions | `Nethermind.Specs/Forks/*.cs` |

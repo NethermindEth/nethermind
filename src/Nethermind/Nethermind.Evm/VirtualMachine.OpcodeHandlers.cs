@@ -109,19 +109,50 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     private static bool TablesHaveFastPaths<TTracingInst>() where TTracingInst : struct, IFlag =>
         !TTracingInst.IsActive && DispatchFlags.UntracedFastPaths && typeof(TGasPolicy) == typeof(GasPolicy.EthereumGasPolicy);
 
+    /// <summary>Set only while a table whose fixed-gas bodies check every charge is built.</summary>
+    /// <remarks>Read by the handler factories, so the hundreds of entries a table build makes need not each pass it on.</remarks>
+    [ThreadStatic]
+    private static bool _buildsChargeCheckedTable;
+
+    private readonly ref struct ChargeCheckedTableBuildScope
+    {
+        private readonly bool _previous;
+
+        public ChargeCheckedTableBuildScope(bool checksEveryCharge)
+        {
+            _previous = _buildsChargeCheckedTable;
+            _buildsChargeCheckedTable = checksEveryCharge;
+        }
+
+        public void Dispose() => _buildsChargeCheckedTable = _previous;
+    }
+
+    /// <param name="spec">The fork whose opcode set the table describes.</param>
+    /// <param name="opcodeHooks">Whether the CALL, creation and SELFDESTRUCT handlers consult the machine's opcode hooks.</param>
+    /// <param name="checksEveryCharge">
+    /// Whether the fixed-gas bodies check their charge as they run rather than leave it to the next opcode that charges
+    /// another way. Only untraced tables under <see cref="GasPolicy.EthereumGasPolicy"/> ever defer the check.
+    /// </param>
     internal static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]
-        GenerateOpcodeHandlers<TTracingInst, TCancelable>(IReleaseSpec spec, bool opcodeHooks = false)
+        GenerateOpcodeHandlers<TTracingInst, TCancelable>(IReleaseSpec spec, bool opcodeHooks = false, bool checksEveryCharge = false)
         where TTracingInst : struct, IFlag
-        where TCancelable : struct, IFlag =>
-        TTracingInst.IsActive
+        where TCancelable : struct, IFlag
+    {
+        using ChargeCheckedTableBuildScope scope = new(checksEveryCharge);
+        return TTracingInst.IsActive
             ? GenerateOpcodeHandlersCore<TTracingInst, OnFlag, TCancelable>(spec, opcodeHooks, useFastPaths: true)
             : GenerateOpcodeHandlersCore<TTracingInst, OffFlag, TCancelable>(spec, opcodeHooks, useFastPaths: true);
+    }
 
     /// <summary>Builds the untraced dispatch table without fast paths, for differential tests comparing fast and plain handlers.</summary>
+    /// <param name="checksEveryCharge">As for <see cref="GenerateOpcodeHandlers{TTracingInst, TCancelable}"/>.</param>
     internal static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]
-        GeneratePlainOpcodeHandlers<TCancelable>(IReleaseSpec spec)
-        where TCancelable : struct, IFlag =>
-        GenerateOpcodeHandlersCore<OffFlag, OffFlag, TCancelable>(spec, opcodeHooks: false, useFastPaths: false);
+        GeneratePlainOpcodeHandlers<TCancelable>(IReleaseSpec spec, bool checksEveryCharge = false)
+        where TCancelable : struct, IFlag
+    {
+        using ChargeCheckedTableBuildScope scope = new(checksEveryCharge);
+        return GenerateOpcodeHandlersCore<OffFlag, OffFlag, TCancelable>(spec, opcodeHooks: false, useFastPaths: false);
+    }
 
     /// <typeparam name="TBodyTracing">
     /// Normalized instruction-tracing flag (<see cref="OffFlag"/> or <see cref="OnFlag"/>) passed to opcode bodies so
@@ -1776,15 +1807,28 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if ((Unsafe.Add(ref offset, 1) | Unsafe.Add(ref offset, 2) | Unsafe.Add(ref offset, 3) | (offset >> 32)) != 0)
                 return false;
 
-            ulong expansionCost = state.Memory.GetWordOverwriteCost(offset);
-            if (gasLeft - GasPolicy.VeryLowGasCost.GasCost < expansionCost)
-                return false;
+            ref byte destination = ref (EvmPooledMemory.IsSwizzled
+                ? ref Unsafe.NullRef<byte>()
+                : ref state.Memory.GetActiveInitializedWord(offset));
+            ref byte top = ref Unsafe.NullRef<byte>();
+            if (!Unsafe.IsNullRef(ref destination))
+            {
+                gasLeft -= GasPolicy.VeryLowGasCost.GasCost;
+                top = ref stack.PeekBytesByRefUnchecked();
+            }
+            else
+            {
+                ulong expansionCost = state.Memory.GetWordOverwriteCost(offset);
+                if (gasLeft - GasPolicy.VeryLowGasCost.GasCost < expansionCost)
+                    return false;
 
-            gasLeft -= GasPolicy.VeryLowGasCost.GasCost + expansionCost;
-            // The slot and the memory are found again after the charge rather than held through it, where each would
-            // take a callee-saved register; the charge writes through a reference, so the JIT reloads them.
-            ref byte top = ref stack.PeekBytesByRefUnchecked();
-            ref byte destination = ref state.Memory.CommitWordOverwrite(Unsafe.As<byte, ulong>(ref top));
+                gasLeft -= GasPolicy.VeryLowGasCost.GasCost + expansionCost;
+                // The slot and the memory are found again after the charge rather than held through it, where each would
+                // take a callee-saved register; the charge writes through a reference, so the JIT reloads them.
+                top = ref stack.PeekBytesByRefUnchecked();
+                destination = ref state.Memory.CommitWordOverwrite(Unsafe.As<byte, ulong>(ref top));
+            }
+
             // The value sits below the offset in limb layout; memory holds it big-endian, or swizzled.
             if (EvmPooledMemory.IsSwizzled)
                 SwizzledMemory.StoreWord(ref destination, ref Unsafe.As<byte, ulong>(ref top));

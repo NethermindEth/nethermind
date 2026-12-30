@@ -8,8 +8,8 @@ using Nethermind.Core.Extensions;
 namespace Nethermind.Core.Test;
 
 /// <summary>
-/// Bytecode for the two EIP-8483 post-quantum registration predeploys (sys-asm a20561b0) and the leanXMSS verifier
-/// they <c>STATICCALL</c> (ethereum/lean-xmss 85ea0cc2, vendored in sys-asm a20561b0) used to seed test-chain genesis.
+/// Bytecode for the two EIP-8483 post-quantum registration predeploys (sys-asm 7ac11570) and the leanXMSS verifier
+/// they <c>STATICCALL</c> (ethereum/lean-xmss 85ea0cc2, vendored in sys-asm 7ac11570) used to seed test-chain genesis.
 /// </summary>
 public static class Eip8483TestConstants
 {

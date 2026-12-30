@@ -95,6 +95,20 @@ public class XdcChainSpecEngineParameters : IChainSpecEngineParameters
     /// <see cref="TipTrc21Fee"/> and <see cref="Gas50xBlock"/> must be scheduled at or before it.
     /// </remarks>
     public ulong? TipBaseFeeBurn { get; set; }
+
+    /// <summary>Block from which the foundation share of the epoch reward goes to <see cref="NewFoundationWalletAddr"/>.</summary>
+    /// <remarks>
+    /// <c>TIPFoundationWalletBlock</c> of XDPoSChain. The default leaves the rule inactive. It must not precede
+    /// <see cref="TipProportionalReward"/> when both are set.
+    /// </remarks>
+    public ulong? TipFoundationWallet { get; set; }
+
+    /// <summary>Receives the foundation share from <see cref="TipFoundationWallet"/>, which requires it.</summary>
+    public Address? NewFoundationWalletAddr { get; set; }
+
+    /// <summary>Block from which an epoch switch header must list its validators in the expected order, not only as a set.</summary>
+    /// <remarks><c>TIPValidatorOrderBlock</c> of XDPoSChain. The default leaves the rule inactive.</remarks>
+    public ulong? TipValidatorOrder { get; set; }
     [JsonConverter(typeof(XdcToWeiConverter))]
     public UInt256 MasternodeReward { get; set; }
     [JsonConverter(typeof(XdcToWeiConverter))]
@@ -156,6 +170,8 @@ public class XdcChainSpecEngineParameters : IChainSpecEngineParameters
 
     public void ApplyToChainSpec(ChainSpec chainSpec)
     {
+        CheckFoundationWalletFork();
+
         if (TipBaseFeeBurn is not { } burnBlock) return;
 
         Require("EIP-1559", chainSpec.Parameters.Eip1559Transition);
@@ -169,6 +185,18 @@ public class XdcChainSpecEngineParameters : IChainSpecEngineParameters
             if (block > burnBlock)
                 throw new InvalidDataException($"Unsupported fork ordering: {prerequisite} enabled at block {block}, but {nameof(TipBaseFeeBurn)} enabled at block {burnBlock}");
         }
+    }
+
+    private void CheckFoundationWalletFork()
+    {
+        if (TipFoundationWallet is not { } walletBlock) return;
+
+        if (NewFoundationWalletAddr is null || NewFoundationWalletAddr == Address.Zero)
+            throw new InvalidDataException($"{nameof(NewFoundationWalletAddr)} is required when {nameof(TipFoundationWallet)} is scheduled at block {walletBlock}");
+        if (NewFoundationWalletAddr == FoundationWalletAddr)
+            throw new InvalidDataException($"{nameof(NewFoundationWalletAddr)} {NewFoundationWalletAddr} equals {nameof(FoundationWalletAddr)}");
+        if (TipProportionalReward > walletBlock)
+            throw new InvalidDataException($"Unsupported fork ordering: {nameof(TipProportionalReward)} enabled at block {TipProportionalReward}, but {nameof(TipFoundationWallet)} enabled at block {walletBlock}");
     }
 
     public void ApplyToReleaseSpec(ReleaseSpec spec, ulong startBlock, ulong? startTimestamp) => spec.BaseFeeCalculator = new XdcBaseFeeCalculator(this);
@@ -185,6 +213,10 @@ public class XdcChainSpecEngineParameters : IChainSpecEngineParameters
             blockNumbers.Add(TipProportionalReward.Value);
         if (TipBaseFeeBurn is not null)
             blockNumbers.Add(TipBaseFeeBurn.Value);
+        if (TipFoundationWallet is not null)
+            blockNumbers.Add(TipFoundationWallet.Value);
+        if (TipValidatorOrder is not null)
+            blockNumbers.Add(TipValidatorOrder.Value);
         // Without its own release spec boundary the flag would only flip on whichever transition encloses it.
         if (DynamicGasLimitBlock is not null)
             blockNumbers.Add(DynamicGasLimitBlock.Value);

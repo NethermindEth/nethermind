@@ -1,17 +1,26 @@
 name: CI change guard
 
-# workflow_run runs this file from the default branch, so a PR cannot weaken the check that reviews it.
+# pull_request_target runs this file from the default branch, so a PR cannot weaken the check that reviews it.
+# Observed 21-29 Dec 2026 (#17000): every workflow_run run of this file was rejected at startup with
+# "Event 'workflow_run' is not allowed to trigger Actions workflows"; the cause was not confirmed.
 # Never check out or execute PR code here: the token can set commit statuses.
+# A review does not start this event: after approving or dismissing, re-run the check or add or remove a label.
 on:
-  workflow_run:
-    workflows: [CI change guard trigger]
-    types: [completed]
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited, closed, labeled, unlabeled]
 
 permissions: {}
 
 jobs:
   plan:
     name: Plan CI change guard
+    # PR labeler adds and removes labels with an app token, and each of those label events starts a run of this file.
+    # Labels are not an input to the verdict, so label events sent by a bot are skipped; one sent by a person still runs.
+    # A skipped run sets no status, and its guard job cannot take a real one's concurrency slot: the only group needs matrix.sha.
+    # Re-running a skipped run skips again: re-run the one the status links to.
+    if: >-
+      !contains(fromJSON('["labeled","unlabeled"]'), github.event.action) ||
+      github.event.sender.type != 'Bot'
     runs-on: ubuntu-latest
     permissions:
       pull-requests: read
@@ -22,13 +31,12 @@ jobs:
         id: commits
         uses: actions/github-script@v8
         env:
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-          TRIGGER_TITLE: ${{ github.event.workflow_run.display_title }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          # Only set on synchronize: the commit the push replaced, so another PR still on it cannot keep a status set while this PR shared it.
+          PREVIOUS_SHA: ${{ github.event.before }}
         with:
           script: |
-            // The previous head comes from the PR-controlled trigger, which is harmless: only open PRs whose live head matches it are evaluated.
-            const previousSha = /([0-9a-f]{40})$/.exec(process.env.TRIGGER_TITLE ?? '')?.[1];
-            const shas = new Set([process.env.HEAD_SHA, previousSha].filter(Boolean));
+            const shas = new Set([process.env.HEAD_SHA, process.env.PREVIOUS_SHA].filter(Boolean));
             const openPrs = await github.paginate(github.rest.pulls.list, { ...context.repo, state: 'open', per_page: 100 });
             // Only skips commits; a PR that moves onto a skipped commit later triggers its own run for it.
             const commits = [...shas].filter(sha => openPrs.some(p => p.head.sha === sha));
@@ -178,8 +186,8 @@ jobs:
             const membershipKey = prs => prs.map(p => `${p.number}:${p.base.ref}`).join();
 
             // The status belongs to the commit, so every open PR whose head is that commit must pass, whatever branch it comes from.
-            // Every input is read inside this commit's concurrency slot, and every event that changes one queues another run here,
-            // so the last run sees the final state; only a change racing the last reads can briefly leave a stale success.
+            // Every input is read inside this commit's concurrency slot, and pushes, edits, closes and a person's label changes queue another run
+            // here, so the last of those runs sees the final state. A dismissal or a change request queues none: see the file header.
             async function checkCommit(sha) {
               // A run that dies before its verdict must not leave an older success in place.
               await setStatus(sha, 'pending', 'Checking CI owner approval');
@@ -206,7 +214,7 @@ jobs:
                   await setStatus(sha, 'failure', failures.length === 1
                     ? failures[0]
                     : `${failures.length} PRs on this commit lack a valid CI change approval; see the run log`);
-                  core.setFailed(failures.join('\n'));
+                  core.setFailed(`${failures.join('\n')}\nAfter an approval, re-run this check or add or remove a label.`);
                   return;
                 }
 
