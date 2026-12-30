@@ -3,16 +3,13 @@
 
 using System;
 using System.Buffers;
-using System.Runtime.CompilerServices;
 using System.Threading;
-using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Db;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State.Repositories;
@@ -74,7 +71,7 @@ public sealed class HashesOnlyBlockReader : IDisposable
 {
     private static readonly WithdrawalDecoder WithdrawalDecoder = new();
 
-    private readonly IDb _blockDb;
+    private readonly IBlockStore _blockStore;
     private readonly IHeaderDecoder _headerDecoder;
     private readonly IChainLevelInfoRepository _chainLevels;
     private readonly IHeaderStore _headerStore;
@@ -84,16 +81,16 @@ public sealed class HashesOnlyBlockReader : IDisposable
     private ulong _headNumber;
 
     public HashesOnlyBlockReader(
-        [KeyFilter(DbNames.Blocks)] IDb blockDb,
+        IBlockStore blockStore,
         IHeaderDecoder headerDecoder,
         IChainLevelInfoRepository chainLevels,
         IHeaderStore headerStore,
         IBlockTree blockTree)
-        : this(blockDb, headerDecoder, chainLevels, headerStore, blockTree, BlockStore.CacheSize, HashesOnlyBlockCache.DefaultByteBudget)
+        : this(blockStore, headerDecoder, chainLevels, headerStore, blockTree, BlockStore.CacheSize, HashesOnlyBlockCache.DefaultByteBudget)
     {
     }
 
-    /// <param name="blockDb">The blocks database the block store writes.</param>
+    /// <param name="blockStore">The block store the blocks are read from.</param>
     /// <param name="headerDecoder">The chain's header decoder.</param>
     /// <param name="chainLevels">The chain levels the block tree reads.</param>
     /// <param name="headerStore">The header store, for the number of a block requested by hash.</param>
@@ -101,7 +98,7 @@ public sealed class HashesOnlyBlockReader : IDisposable
     /// <param name="headWindow">How many blocks below the head are left to the block tree.</param>
     /// <param name="cacheByteBudget">The estimated size the cached blocks may take.</param>
     internal HashesOnlyBlockReader(
-        IDb blockDb,
+        IBlockStore blockStore,
         IHeaderDecoder headerDecoder,
         IChainLevelInfoRepository chainLevels,
         IHeaderStore headerStore,
@@ -109,7 +106,7 @@ public sealed class HashesOnlyBlockReader : IDisposable
         ulong headWindow,
         long cacheByteBudget)
     {
-        _blockDb = blockDb;
+        _blockStore = blockStore;
         _headerDecoder = headerDecoder;
         _chainLevels = chainLevels;
         _headerStore = headerStore;
@@ -216,13 +213,10 @@ public sealed class HashesOnlyBlockReader : IDisposable
         }
     }
 
-    /// <summary>Reads a stored block the way the block store finds it, by number-prefixed key and then by hash alone.</summary>
-    [SkipLocalsInit]
+    /// <summary>Reads a stored block without decoding its transactions.</summary>
     internal HashesOnlyBlock? Read(ulong blockNumber, Hash256 blockHash)
     {
-        Span<byte> dbKey = stackalloc byte[40];
-        KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber, blockHash, dbKey);
-        MemoryManager<byte>? memoryOwner = BlockStore.ReadBlockMemory(_blockDb, dbKey) ?? BlockStore.ReadBlockMemory(_blockDb, blockHash.Bytes);
+        MemoryManager<byte>? memoryOwner = _blockStore.GetOwnedRlp(blockNumber, blockHash);
         if (memoryOwner is null)
         {
             return null;

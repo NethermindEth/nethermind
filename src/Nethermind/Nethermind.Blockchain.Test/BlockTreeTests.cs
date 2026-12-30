@@ -655,7 +655,7 @@ public class BlockTreeTests
         BlockTreeBuilder overlayBuilder = BuildTree(overlayBlocksDb);
         BlockTree overlayTree = new(overlayBuilder.BlockStore, overlayBuilder.HeaderStore, blocksInfosDb, overlayBuilder.MetadataDb,
             overlayBuilder.BadBlockStore, overlayBuilder.BlockAccessListStore, overlayBuilder.ChainLevelInfoRepository, MainnetSpecProvider.Instance,
-            overlayBuilder.SyncConfig, overlayBuilder.StateBoundary, LimboLogs.Instance, new BlockTreeMutationLock())
+            overlayBuilder.SyncConfig, overlayBuilder.SyncPivotStore, overlayBuilder.StateBoundary, LimboLogs.Instance, new BlockTreeMutationLock())
         {
             ClearStaleMarkersOnForcedHeadUpdate = clearStaleMarkers
         };
@@ -2346,7 +2346,7 @@ public class BlockTreeTests
         Block genesisBlock = Build.A.Block.Genesis.TestObject;
         Block headBlock = genesisBlock;
 
-        BlockStore blockStore = new(new MemDb());
+        BlockStore blockStore = TestTieredBlockDataStore.BlockStoreOver(new MemDb());
         blockStore.Insert(genesisBlock);
 
         TestMemDb headersDb = new();
@@ -2534,7 +2534,7 @@ public class BlockTreeTests
     [Test, MaxTime(Timeout.MaxTestTime)]
     public async Task When_deleting_invalid_block_deletes_its_descendants([Values] bool deferBalWrites)
     {
-        BlockStore blockStore = new(new MemDb());
+        BlockStore blockStore = TestTieredBlockDataStore.BlockStoreOver(new MemDb());
         MemDb blockInfosDb = new();
         await using DeferredBlockDataWriter deferredWriter = deferBalWrites
             ? DeferredWriteTestHelpers.ManualWriter()
@@ -2543,7 +2543,7 @@ public class BlockTreeTests
             .WithoutSettingHead
             .WithBlockInfoDb(blockInfosDb)
             .WithBlockStore(blockStore);
-        IBlockAccessListStore balStore = builder.BlockAccessListStore = new BlockAccessListStore(builder.BlockAccessListsDb, deferredWriter: deferredWriter);
+        IBlockAccessListStore balStore = builder.BlockAccessListStore = new BlockAccessListStore(TestTieredBlockDataStore.DatabaseOnly(builder.BlockAccessListsDb), deferredWriter: deferredWriter);
         BlockTree tree = builder.TestObject;
         Block block0 = Build.A.Block.WithNumber(0).WithDifficulty(1).TestObject;
         Block block1 = Build.A.Block.WithNumber(1).WithDifficulty(2).WithParent(block0).TestObject;
@@ -2586,7 +2586,7 @@ public class BlockTreeTests
     [Test, MaxTime(Timeout.MaxTestTime)]
     public void When_deleting_invalid_block_deletes_its_descendants_even_if_not_first()
     {
-        BlockStore blockStore = new(new MemDb());
+        BlockStore blockStore = TestTieredBlockDataStore.BlockStoreOver(new MemDb());
         MemDb blockInfosDb = new();
         ChainLevelInfoRepository repository = new(blockInfosDb);
 
@@ -4228,7 +4228,7 @@ public class BlockTreeTests
         {
             Hash256 uncleHash = new("0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347");
             BlockTree tree = Build.A.BlockTree(HoodiSpecProvider.Instance)
-                .WithBlockStore(new BlockStore(blocksDb))
+                .WithBlockStore(new BlockStore(blocksDb, TestTieredBlockDataStore.DatabaseOnly(blocksDb)))
                 .WithBlocksNumberDb(blockNumberDb)
                 .WithHeadersDb(headersDb)
                 .WithChainLevelInfoRepository(chainLevelInfoRepository)
@@ -4304,7 +4304,7 @@ public class BlockTreeTests
         // Assume Nethermind got restarted
         {
             BlockTree tree = Build.A.BlockTree(HoodiSpecProvider.Instance)
-                .WithBlockStore(new BlockStore(blocksDb))
+                .WithBlockStore(new BlockStore(blocksDb, TestTieredBlockDataStore.DatabaseOnly(blocksDb)))
                 .WithBlocksNumberDb(blockNumberDb)
                 .WithHeadersDb(headersDb)
                 .WithChainLevelInfoRepository(chainLevelInfoRepository)
@@ -6634,6 +6634,7 @@ public class BlockTreeTests
         builder.ChainLevelInfoRepository,
         MainnetSpecProvider.Instance,
         builder.SyncConfig,
+        builder.SyncPivotStore,
         builder.StateBoundary,
         LimboLogs.Instance,
         new BlockTreeMutationLock())

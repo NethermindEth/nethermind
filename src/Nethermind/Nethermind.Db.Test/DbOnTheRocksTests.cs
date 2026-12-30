@@ -20,12 +20,14 @@ using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Test.Db;
 using Nethermind.Core.Buffers;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
+using Nethermind.Db.LogIndex;
 using Nethermind.Db.Rocks;
 using Nethermind.Db.Rocks.Config;
 using Nethermind.Db.Rpc;
@@ -510,6 +512,17 @@ namespace Nethermind.Db.Test
             db.Flush();
 
             Assert.That(ReadOptionsFile(DbPath), Does.Contain(option));
+        }
+
+        [TestCase(null, "ttl=86400")]
+        [TestCase("ttl=0;", "ttl=0", TestName = "The user can turn the receipts ttl off")]
+        public void ReceiptsBlocksColumn_applies_ttl(string? additionalOptions, string expected)
+        {
+            using IContainer container = CreateRocksDbContainer(new DbConfig { ReceiptsBlocksDbAdditionalRocksDbOptions = additionalOptions });
+            using IColumnsDb<ReceiptsColumns> db = container.Resolve<IDbFactory>().CreateColumnsDb<ReceiptsColumns>(new DbSettings(DbNames.Receipts, DbPath));
+
+            string blocksColumn = ReadOptionsFile(DbPath).Split("[CFOptions\"Blocks\"]")[1].Split('[')[0];
+            Assert.That(blocksColumn.Split('\n'), Does.Contain(expected));
         }
 
         [Test]
@@ -999,16 +1012,20 @@ namespace Nethermind.Db.Test
             }
         }
 
-        public enum IteratorRead { MoveNext, SeekTo, FirstKey, LastKey, TryGetCeiling, SnapshotFirstKey, SnapshotLastKey }
+        public enum IteratorRead { MoveNext, MovePrevious, SeekTo, StartBefore, FirstKey, LastKey, TryGetCeiling, TryGetCeilingInSnapshot, SnapshotFirstKey, SnapshotLastKey, GetAll }
 
         [TestCase(IteratorRead.MoveNext, 1)]
+        [TestCase(IteratorRead.MovePrevious, 1)]
         [TestCase(IteratorRead.SeekTo, 1)]
+        [TestCase(IteratorRead.StartBefore, 1)]
         [TestCase(IteratorRead.FirstKey, 0)]
         [TestCase(IteratorRead.LastKey, 2)]
         [TestCase(IteratorRead.TryGetCeiling, 1)]
+        [TestCase(IteratorRead.TryGetCeilingInSnapshot, 1)]
         [TestCase(IteratorRead.SnapshotFirstKey, 0)]
         [TestCase(IteratorRead.SnapshotLastKey, 2)]
-        public void Iterator_read_throws_on_a_corrupted_block_instead_of_reporting_no_more_keys(IteratorRead read, int corruptedBlock)
+        [TestCase(IteratorRead.GetAll, 1)]
+        public void Iterator_read_of_a_corrupted_block_throws_writes_marker_and_shuts_down(IteratorRead read, int corruptedBlock)
         {
             // Larger than the block size, so every entry gets a data block of its own.
             const int valueLength = 32768;
@@ -1033,12 +1050,21 @@ namespace Nethermind.Db.Test
             sst[corruptedBlock * valueLength + valueLength / 2] ^= byte.MaxValue;
             File.WriteAllBytes(sstFiles[0], sst);
 
-            using DbOnTheRocks corruptedDb = TestRocksDbFactory.OpenDb(DbPath, settings, new DbConfig(), _rocksdbConfigFactory, LimboLogs.Instance);
+            bool didShutDown = false;
+            using DbOnTheRocks corruptedDb = (DbOnTheRocks)new TestRocksDbFactory(_rocksdbConfigFactory, new DbConfig(), LimboLogs.Instance, DbPath, new RealFileSystem())
+            {
+                OnFatalShutdown = () => didShutDown = true
+            }.CreateDb(settings);
             using IKeyValueStoreSnapshot snapshot = corruptedDb.CreateSnapshot();
             ISortedKeyValueStore db = corruptedDb;
             ISortedKeyValueStore sortedSnapshot = (ISortedKeyValueStore)snapshot;
 
-            Assert.That(Read, Throws.InstanceOf<RocksDbException>().With.Message.Contains("Corruption"));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Read, Throws.InstanceOf<RocksDbException>().With.Message.Contains("Corruption"));
+                Assert.That(Directory.GetFiles(DbPath, "corrupt.marker", SearchOption.AllDirectories), Has.Length.EqualTo(1));
+                Assert.That(didShutDown, Is.True);
+            }
 
             void Read()
             {
@@ -1048,6 +1074,17 @@ namespace Nethermind.Db.Test
                         using (ISortedView view = db.GetViewBetween([0], [3]))
                             while (view.MoveNext()) { }
                         break;
+                    case IteratorRead.MovePrevious:
+                        using (ISortedView view = db.GetViewBetween([0], [3]))
+                        {
+                            ((ISeekableSortedView)view).SeekTo([2]);
+                            ((IReverseSortedView)view).MovePrevious();
+                        }
+                        break;
+                    case IteratorRead.StartBefore:
+                        using (ISortedView view = db.GetViewBetween([0], [3]))
+                            view.StartBefore([1]);
+                        break;
                     case IteratorRead.SeekTo:
                         using (ISortedView view = db.GetViewBetween([0], [3]))
                             ((ISeekableSortedView)view).SeekTo([1]);
@@ -1055,12 +1092,56 @@ namespace Nethermind.Db.Test
                     case IteratorRead.TryGetCeiling:
                         db.TryGetCeiling([1], [3], [], out _, [], out _);
                         break;
+                    case IteratorRead.TryGetCeilingInSnapshot:
+                        corruptedDb.TryGetCeilingInSnapshot([1], [3], [], out _, [], out _);
+                        break;
                     case IteratorRead.FirstKey: _ = db.FirstKey; break;
                     case IteratorRead.LastKey: _ = db.LastKey; break;
                     case IteratorRead.SnapshotFirstKey: _ = sortedSnapshot.FirstKey; break;
                     case IteratorRead.SnapshotLastKey: _ = sortedSnapshot.LastKey; break;
+                    case IteratorRead.GetAll: _ = corruptedDb.GetAll().Count(); break;
                 }
             }
+        }
+
+        [Test]
+        public void Iterator_read_of_a_failed_merge_throws_without_writing_marker_or_shutting_down([Values] bool useGetAll)
+        {
+            DbSettings settings = GetRocksDbSettings(DbPath, "Blocks");
+            settings.MergeOperator = new FailingMergeOperator();
+            bool didShutDown = false;
+            using DbOnTheRocks db = (DbOnTheRocks)new TestRocksDbFactory(_rocksdbConfigFactory, new DbConfig(), LimboLogs.Instance, DbPath, new RealFileSystem())
+            {
+                OnFatalShutdown = () => didShutDown = true
+            }.CreateDb(settings);
+            db.Merge([1], [1]);
+            db.Merge([1], [2]);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(() =>
+                {
+                    if (useGetAll)
+                    {
+                        _ = db.GetAll().Count();
+                        return;
+                    }
+
+                    using ISortedView view = db.GetViewBetween([0], [3]);
+                    view.MoveNext();
+                }, Throws.InstanceOf<RocksDbException>().With.Message.Contains("Merge operator failed"));
+                Assert.That(Directory.GetFiles(DbPath, "corrupt.marker", SearchOption.AllDirectories), Is.Empty);
+                Assert.That(didShutDown, Is.False);
+            }
+        }
+
+        private sealed class FailingMergeOperator : IMergeOperator
+        {
+            public string Name => nameof(FailingMergeOperator);
+            public LogIndexUpdateStats Stats => throw new NotSupportedException();
+            public LogIndexUpdateStats GetAndResetStats() => throw new NotSupportedException();
+            public ArrayPoolList<byte>? FullMerge(ReadOnlySpan<byte> key, RocksDbMergeEnumerator enumerator) => null;
+            public ArrayPoolList<byte>? PartialMerge(ReadOnlySpan<byte> key, RocksDbMergeEnumerator enumerator) => null;
         }
 
         [Test]
@@ -1880,6 +1961,36 @@ namespace Nethermind.Db.Test
         }
 
         [Test]
+        public void RemoveRange_HidesTheRangeFromCeilingSeeks([Values] bool flushRows, [Values] bool flushRemoval, [Values] bool seekBeforeRemoval)
+        {
+            // Auto-compaction off, as a removal that is never compacted with the rows it covers must hide them too.
+            IDbConfig config = new DbConfig { AdditionalRocksDbOptions = "disable_auto_compactions=true;" };
+            using DbOnTheRocks db = TestRocksDbFactory.OpenDb(DbPath, GetRocksDbSettings(DbPath, "Blocks"), config, _rocksdbConfigFactory, LimboLogs.Instance);
+
+            db.PutSpan([5], [5], WriteFlags.None);
+            if (flushRows) db.Flush();
+            if (seekBeforeRemoval) Assert.That(TryGetCeiling(out byte before) ? before : -1, Is.EqualTo(5));
+            db.RemoveRange([0], [7]);
+            if (flushRemoval) db.Flush();
+            db.PutSpan([8], [8], WriteFlags.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(GetValue(db, [5]), Is.Null);
+                Assert.That(TryGetCeiling(out byte after) ? after : -1, Is.EqualTo(8), "the seek must skip the removed key");
+            }
+
+            bool TryGetCeiling(out byte found)
+            {
+                Span<byte> key = stackalloc byte[1];
+                Span<byte> value = stackalloc byte[1];
+                bool any = ((ISortedKeyValueStore)db).TryGetCeiling([4], [9], key, out _, value, out _);
+                found = key[0];
+                return any;
+            }
+        }
+
+        [Test]
         public void RemoveRange_OnBlockNumberPrefixedKeys_TakesEveryHashAtEveryHeightInRange()
         {
             IDbConfig config = new DbConfig();
@@ -1943,6 +2054,36 @@ namespace Nethermind.Db.Test
                     "the first retained height must survive: the upper bound is exclusive for the unlink too");
                 Assert.That(GetValue(db, BlockKey(8, 31)), Is.Not.Null);
                 Assert.That(GetValue(db, BlockKey(1, 0x00)), Is.Null);
+            }
+        }
+
+        [Test]
+        public void CompactRange_DropsReplacedValuesOfTheRangeUnlessInterrupted([Values] bool interrupted)
+        {
+            IDbConfig config = new DbConfig { AdditionalRocksDbOptions = "disable_auto_compactions=true;compression=kNoCompression;target_file_size_base=65536;" };
+            using DbOnTheRocks db = TestRocksDbFactory.OpenDb(DbPath, GetRocksDbSettings(DbPath, "Blocks"), config, _rocksdbConfigFactory, LimboLogs.Instance);
+
+            WriteAll(0x01);
+            db.Compact();
+            long before = SstBytes(DbPath);
+            WriteAll(0x02);
+
+            if (interrupted) db.InterruptCompactions();
+            db.CompactRange(BlockKey(33, 0x00), BlockKey(65, 0x00));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(SstBytes(DbPath), interrupted ? Is.GreaterThan(before * 7 / 4) : Is.LessThan(before * 7 / 4));
+                Assert.That(GetValue(db, BlockKey(1, 0xAA))?[0], Is.EqualTo(0x02));
+                Assert.That(GetValue(db, BlockKey(64, 0xAA))?[0], Is.EqualTo(0x02));
+            }
+
+            void WriteAll(byte fill)
+            {
+                byte[] value = new byte[16384];
+                value.AsSpan().Fill(fill);
+                for (ulong number = 1; number <= 64; number++) db.PutSpan(BlockKey(number, 0xAA), value, WriteFlags.None);
+                db.Flush();
             }
         }
 
@@ -2370,6 +2511,23 @@ namespace Nethermind.Db.Test
         }
 
         [Test]
+        public void CompactReclaimingBlobFiles_RunsOneRewriteAtATime()
+        {
+            using RocksDbInstance instance = OpenBlocksInstance(new DbConfig(), out IRocksDbConfig tableConfig);
+            using SecondRewriteDbOnTheRocks db = new(instance, tableConfig, LimboLogs.Instance);
+            db.Tune(ITunableDb.TuneType.EnableBlobFiles);
+            SeedBlobValues(db, 100);
+
+            bool completed = db.CompactReclaimingBlobFiles();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(completed, Is.True);
+                Assert.That(db.SecondRewrite!.Result, Is.True);
+                Assert.That(db.Overlapped, Is.False, "the first rewrite to end would restore the options under the other one");
+            }
+        }
+
+        [Test]
         public void CompactReclaimingBlobFiles_WithholdsAnyBlobOptionUntilTheRewriteEnds()
         {
             using RocksDbInstance instance = OpenBlocksInstance(new DbConfig(), out IRocksDbConfig tableConfig);
@@ -2498,7 +2656,7 @@ namespace Nethermind.Db.Test
 
             TestSpecProvider specProvider = new(Byzantium.Instance);
             ReceiptsRecovery recovery = new(new EthereumEcdsa(specProvider.ChainId), specProvider);
-            PersistentReceiptStorage Open(IColumnsDb<ReceiptsColumns> db) => new(db, specProvider, recovery, Substitute.For<IBlockTree>(), Substitute.For<IBlockStore>(), new ReceiptConfig(), logManager: LimboLogs.Instance);
+            PersistentReceiptStorage Open(IColumnsDb<ReceiptsColumns> db) => new(db, TestTieredBlockDataStore.DatabaseOnly(db.GetColumnDb(ReceiptsColumns.Blocks)), specProvider, recovery, Substitute.For<IBlockTree>(), Substitute.For<IBlockStore>(), new ReceiptConfig(), logManager: LimboLogs.Instance);
 
             Block retained = Build.A.Block.WithNumber(200).WithTransactions(Build.A.Transaction.SignedAndResolved().TestObject).WithReceiptsRoot(TestItem.KeccakA).TestObject;
             Open(receiptsDb).Insert(retained, [Build.A.Receipt.WithCalculatedBloom().TestObject], ensureCanonical: false);
@@ -3730,6 +3888,31 @@ namespace Nethermind.Db.Test
 
             _failed = true;
             throw new RocksDbException("simulated failure to persist the options");
+        }
+    }
+
+    // Starts a second rewrite in the middle of the first one.
+    class SecondRewriteDbOnTheRocks(RocksDbInstance instance, IRocksDbConfig config, ILogManager logManager) : DbOnTheRocks(instance, null, "Blocks", config, logManager)
+    {
+        private int _running;
+        private bool _started;
+
+        public Task<bool>? SecondRewrite { get; private set; }
+        public bool Overlapped { get; private set; }
+
+        internal override void CompactOpenRange(IColumnFamilyHandle? cf, bool forceBottommost)
+        {
+            if (Interlocked.Increment(ref _running) > 1) Overlapped = true;
+            if (!_started)
+            {
+                _started = true;
+                SecondRewrite = Task.Run(CompactReclaimingBlobFiles);
+                // It has started long before this ends, and must still be waiting.
+                SecondRewrite.Wait(TimeSpan.FromMilliseconds(300));
+            }
+
+            base.CompactOpenRange(cf, forceBottommost);
+            Interlocked.Decrement(ref _running);
         }
     }
 

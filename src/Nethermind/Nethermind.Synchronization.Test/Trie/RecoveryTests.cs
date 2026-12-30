@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
@@ -617,12 +618,11 @@ public class RecoveryTests
     }
 
     [Test]
-    [NonParallelizable]
     public void Completed_losing_range_attempts_return_owned_buffers_without_extra_samples()
     {
-        (TreePath, byte[])[][] seeded = new (TreePath, byte[])[3][];
-        for (int i = 0; i < seeded.Length; i++) seeded[i] = SafeArrayPool<(TreePath, byte[])>.Shared.Rent(1);
-        foreach ((TreePath, byte[])[] buffer in seeded) SafeArrayPool<(TreePath, byte[])>.Shared.Return(buffer);
+        // Other renters can take buffers from the shared pool before we observe them.
+        RecordingNodePool pool = new();
+        SnapRangeRecovery snapRecovery = new(_syncPeerPool, LimboLogs.Instance, _stats) { TimeProvider = _timeProvider, NodePool = pool };
 
         List<CountedBytes> proofs = [];
         _snapSyncPeer.GetAccountRange(Arg.Any<AccountRange>(), Arg.Any<CancellationToken>()).Returns(_ =>
@@ -631,29 +631,50 @@ public class RecoveryTests
             proofs.Add(proof);
             return Task.FromResult(new AccountsAndProofs { Proofs = proof });
         });
-        Task<IOwnedReadOnlyList<(TreePath, byte[])>?> recovery = Recover(_snapRecovery, _peerEth67);
+        Task<IOwnedReadOnlyList<(TreePath, byte[])>?> recovery = Recover(snapRecovery, _peerEth67);
         Assert.That(recovery.IsCompletedSuccessfully, Is.True);
-        using IOwnedReadOnlyList<(TreePath, byte[])>? winner = recovery.GetAwaiter().GetResult();
-        AssertRecoveredNode(winner);
-        AssertSpeedSamples(1);
-        using (Assert.EnterMultipleScope())
+        using (IOwnedReadOnlyList<(TreePath, byte[])>? winner = recovery.GetAwaiter().GetResult())
         {
-            Assert.That(winner!.Count, Is.EqualTo(1));
-            Assert.That(winner[0].Item2.Length, Is.EqualTo(_nodeRlp.Length));
-            Assert.That(proofs.Count, Is.EqualTo(3));
-            Assert.That(proofs.Select(proof => proof.DisposeCalls), Is.EqualTo(new[] { 1, 1, 1 }));
+            // Wait.AnyWhere can finish before the discarded results' disposal continuations run.
+            Assert.That(SpinWait.SpinUntil(() => pool.Returned.Count >= 2, TimeSpan.FromSeconds(5)), Is.True,
+                "both losing node lists must return their buffers");
+            AssertRecoveredNode(winner);
+            AssertSpeedSamples(1);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(winner!.Count, Is.EqualTo(1));
+                Assert.That(winner[0].Item2.Length, Is.EqualTo(_nodeRlp.Length));
+                Assert.That(proofs.Count, Is.EqualTo(3));
+                Assert.That(proofs.Select(proof => proof.DisposeCalls), Is.EqualTo(new[] { 1, 1, 1 }));
+                Assert.That(pool.Rented.Count, Is.EqualTo(3), "one node buffer per completed attempt");
+                Assert.That(pool.Returned.Count, Is.EqualTo(2), "the winner stays owned by the caller");
+            }
         }
 
-        (TreePath, byte[])[][] returned = new (TreePath, byte[])[3][];
-        for (int i = 0; i < returned.Length; i++) returned[i] = SafeArrayPool<(TreePath, byte[])>.Shared.Rent(1);
-        try
+        using (Assert.EnterMultipleScope())
         {
-            Assert.That(returned.Count(buffer => seeded.Contains(buffer)), Is.EqualTo(2), "both losing node lists must return their buffers while the winner stays owned");
-            AssertRecoveredNode(winner);
+            Assert.That(pool.Returned.Count, Is.EqualTo(3));
+            Assert.That(pool.Returned.ToHashSet().SetEquals(pool.Rented), Is.True, "each rented buffer must return exactly once");
         }
-        finally
+    }
+
+    private sealed class RecordingNodePool : ArrayPool<(TreePath, byte[])>
+    {
+        public ConcurrentQueue<(TreePath, byte[])[]> Rented { get; } = new();
+        public ConcurrentQueue<(TreePath, byte[])[]> Returned { get; } = new();
+
+        public override (TreePath, byte[])[] Rent(int minimumLength)
         {
-            foreach ((TreePath, byte[])[] buffer in returned) SafeArrayPool<(TreePath, byte[])>.Shared.Return(buffer);
+            (TreePath, byte[])[] array = new (TreePath, byte[])[minimumLength];
+            Rented.Enqueue(array);
+            return array;
+        }
+
+        public override void Return((TreePath, byte[])[] array, bool clearArray = false)
+        {
+            // A premature return must also fail the check of the winner's contents.
+            Array.Clear(array);
+            Returned.Enqueue(array);
         }
     }
 

@@ -181,7 +181,7 @@ public class RocksDbReader(DbOnTheRocks mainDb,
             {
                 using Iterator iterator = _mainDb.CreateIterator(_options, _columnFamily);
                 iterator.SeekToFirst();
-                return iterator.IsValidOrThrow() ? iterator.GetKeySpan().ToArray() : null;
+                return _mainDb.IsValidOrThrow(iterator) ? iterator.GetKeySpan().ToArray() : null;
             }
             finally
             {
@@ -199,7 +199,7 @@ public class RocksDbReader(DbOnTheRocks mainDb,
             {
                 using Iterator iterator = _mainDb.CreateIterator(_options, _columnFamily);
                 iterator.SeekToLast();
-                return iterator.IsValidOrThrow() ? iterator.GetKeySpan().ToArray() : null;
+                return _mainDb.IsValidOrThrow(iterator) ? iterator.GetKeySpan().ToArray() : null;
             }
             finally
             {
@@ -222,7 +222,7 @@ public class RocksDbReader(DbOnTheRocks mainDb,
             readOptions.SetIterateBounds(lowerBoundInclusive, upperBoundExclusive);
             using Iterator iterator = _mainDb.CreateIterator(readOptions, _columnFamily);
             iterator.SeekToFirst();
-            if (!iterator.IsValidOrThrow()) return false;
+            if (!_mainDb.IsValidOrThrow(iterator)) return false;
 
             ReadOnlySpan<byte> key = iterator.GetKeySpan();
             ReadOnlySpan<byte> value = iterator.GetValueSpan();
@@ -250,6 +250,6 @@ public class RocksDbReader(DbOnTheRocks mainDb,
         Iterator iterator = _mainDb.CreateIterator(readOptions, _columnFamily);
         return (flags & ReadFlags.HintRepeatedReads) != 0
             ? new RebindableRocksdbSortedView(iterator, readOptions, _mainDb, firstKey.Length, lastKey.Length, totalOrder)
-            : new RocksdbSortedView(iterator, readOptions);
+            : new RocksdbSortedView(iterator, readOptions, _mainDb);
     }
 }

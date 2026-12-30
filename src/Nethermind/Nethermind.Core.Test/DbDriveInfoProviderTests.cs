@@ -36,6 +36,39 @@ public class DbDriveInfoProviderTests
         DbDriveInfoProvider.FindDrive([.. roots.Split('|').Select(Drive)], path)?.RootDirectory.FullName;
 
     [Test]
+    [Platform(Exclude = "MacOsX")]
+    public void Directory_drive_is_unknown_when_the_link_cannot_be_resolved()
+    {
+        IDirectoryInfo link = Dir(Db, Db);
+        link.ResolveLinkTarget(true).Throws(new IOException("Too many levels of symbolic links"));
+        IFileSystem fileSystem = FileSystem(link, [], Drive(Main));
+
+        Assert.That(fileSystem.GetDirectoryDrive(Db), Is.Null,
+            "the drive holding the link need not hold the archive");
+    }
+
+    // The Windows way of resolving, where only a linked directory itself is followed, on any platform.
+    [TestCase("no link", ExpectedResult = "main")]
+    [TestCase("the directory is a link", ExpectedResult = "other")]
+    [TestCase("a parent is a link", ExpectedResult = null)]
+    public string? Directory_drive_is_unknown_under_a_link_that_is_not_followed(string link)
+    {
+        IDirectoryInfo root = Dir(Root);
+        root.Parent.Returns((IDirectoryInfo?)null);
+        IDirectoryInfo main = Dir(Main, link == "a parent is a link" ? Other : null);
+        main.Parent.Returns(root);
+        string state = Path.Combine(Other, "state");
+        IDirectoryInfo db = link == "the directory is a link" ? Dir(Db, state, state) : Dir(Db);
+        db.Parent.Returns(main);
+        IDriveInfo mainDrive = Drive(Main), otherDrive = Drive(Other);
+        IFileSystem fileSystem = FileSystem(db, [], mainDrive, otherDrive);
+
+        IDriveInfo? drive = DbDriveInfoProvider.GetDirectoryDrive(fileSystem, Db, followEveryLink: false);
+
+        return drive is null ? null : drive == mainDrive ? "main" : "other";
+    }
+
+    [Test]
     [NonParallelizable] // swaps the static log manager
     [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
     public void Lists_each_drive_once_with_the_top_level_drive_first()

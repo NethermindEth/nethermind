@@ -21,6 +21,8 @@ using Nethermind.Crypto;
 using Nethermind.Db;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
+using Nethermind.Evm;
+using Nethermind.Evm.Tracing;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Network.Contract.Messages;
@@ -7136,6 +7138,48 @@ namespace Nethermind.TxPool.Test
                 Assert.That(whilePooled, Is.EqualTo(AcceptTxResult.NonCanonicalPaymasterLimitReached),
                     "the pooled record still holds its sponsor's slot");
                 Assert.That(afterRemoval, Is.EqualTo(AcceptTxResult.Accepted), "and frees it once, on removal");
+            }
+        }
+
+        [Test]
+        public async Task Restored_blob_carrying_frame_tx_follows_its_senders_delegate_by_code_hash_once_judged_again()
+        {
+            Address delegateAddress = TestItem.AddressE;
+            byte[] delegateCode = [(byte)Instruction.STOP];
+            _stateProvider.InsertCode(delegateCode, delegateAddress);
+            MempoolTransaction tx = SponsoredBlobFrameTx(TestItem.PrivateKeyA);
+            _stateProvider.InsertCode([.. Eip7702Constants.DelegationHeader, .. delegateAddress.Bytes], TestItem.AddressA);
+            EnsureSenderBalance(TestItem.AddressF, UInt256.MaxValue);
+            FrameTxSimulationResult accepted = FrameTxSimulationResult.Accept(TestItem.AddressF,
+                senderDelegate: new FrameTxCodeDependency(delegateAddress, ValueKeccak.Compute(delegateCode)));
+            TxPoolConfig config = new() { BlobsSupport = BlobsSupportMode.StorageWithReorgs, FrameTxMaxVerifyGas = 200_000, FrameTxRevalidationDeferralBudget = 0 };
+            BlobTxStorage storage = new();
+            IFrameTxPrefixSimulator simulator = Substitute.For<IFrameTxPrefixSimulator>();
+            SimulatesAs(simulator, accepted);
+            _txPool = CreatePool(config, GetBogotaSpecProvider(), txStorage: storage, frameTxPrefixSimulator: simulator);
+            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+
+            await _txPool.DisposeAsync();
+            _txPool = CreatePool(config, GetBogotaSpecProvider(), txStorage: storage, frameTxPrefixSimulator: simulator);
+            SimulatesAs(simulator, FrameTxSimulationResult.RejectIndeterminate("budget exhausted"));
+            Block head = Build.A.Block.WithNumber(1).TestObject;
+            await RaiseBlockAddedToMainAndWaitForNewHead(head);
+            SimulatesAs(simulator, accepted);
+
+            int touchedUnjudged = await TouchDelegate();
+            int touchedJudged = await TouchDelegate();
+            _stateProvider.InsertCode([(byte)Instruction.INVALID], delegateAddress);
+            int changed = await TouchDelegate();
+
+            Assert.That((touchedUnjudged, touchedJudged, changed), Is.EqualTo((1, 0, 1)));
+
+            async Task<int> TouchDelegate()
+            {
+                simulator.ClearReceivedCalls();
+                head = Build.A.Block.WithNumber(head.Number + 1).WithParent(head).TestObject;
+                head.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { delegateAddress };
+                await RaiseBlockAddedToMainAndWaitForNewHead(head);
+                return simulator.ReceivedCalls().Count();
             }
         }
 

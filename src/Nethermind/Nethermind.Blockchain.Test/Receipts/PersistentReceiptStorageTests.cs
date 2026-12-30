@@ -13,6 +13,7 @@ using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Api;
 using Nethermind.Blockchain.Blocks;
+using Nethermind.Blockchain.FlatFiles;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
@@ -43,11 +44,13 @@ using Testably.Abstractions;
 namespace Nethermind.Blockchain.Test.Receipts;
 
 
-[TestFixture(true)]
-[TestFixture(false)]
+[TestFixture(true, false)]
+[TestFixture(false, false)]
+[TestFixture(true, true)]
+[TestFixture(false, true)]
 [Parallelizable(ParallelScope.All)]
 [FixtureLifeCycle(LifeCycle.InstancePerTestCase)]
-public class PersistentReceiptStorageTests(bool useCompactReceipts)
+public class PersistentReceiptStorageTests(bool useCompactReceipts, bool flatFiles)
 {
     private readonly TestSpecProvider _specProvider = new(Byzantium.Instance);
     private TestMemColumnsDb<ReceiptsColumns> _receiptsDb = null!;
@@ -60,6 +63,9 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
     private IStateHistoryCaptureStatus _captureStatus = null!;
     private ILogManager _logManager = null!;
     private InterfaceLogger _logger = null!;
+    private readonly TempPath _flatFilesDirectory = TempPath.GetTempDirectory();
+    private IFlatFileStore _flatFiles = NullFlatFileStore.Instance;
+    private readonly ISyncPivotStore _syncPivotStore = Substitute.For<ISyncPivotStore>();
 
     [SetUp]
     public void SetUp()
@@ -76,11 +82,22 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         ILogger logger = new(_logger);
         _logManager = Substitute.For<ILogManager>();
         _logManager.GetClassLogger<PersistentReceiptStorage>().Returns(logger);
+        if (flatFiles)
+        {
+            _syncPivotStore.SyncPivot.Returns((ulong.MaxValue, Keccak.Zero));
+            _flatFiles = new FlatFileStore(_flatFilesDirectory.Path, FlatFileCodec.None, FlatFileStore.MaxOpenFiles, FileAccess.ReadWrite);
+        }
+
         CreateStorage();
     }
 
     [TearDown]
-    public void TearDown() => _receiptsDb.Dispose();
+    public void TearDown()
+    {
+        _receiptsDb.Dispose();
+        (_flatFiles as IDisposable)?.Dispose();
+        _flatFilesDirectory.Dispose();
+    }
 
     [Test]
     public void InMemoryReceiptStorage_RemoveReceiptsByHash_TakesOnlyThatBlock()
@@ -409,6 +426,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         _captureStatus = captureStatus;
         _storage = new PersistentReceiptStorage(
             _receiptsDb,
+            TestTieredBlockDataStore.Over(_receiptsDb.GetColumnDb(ReceiptsColumns.Blocks), _flatFiles, _syncPivotStore),
             _specProvider,
             _receiptsRecovery,
             _blockTree,
@@ -422,14 +440,13 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
     }
 
     [Test]
-    public void Prefetch_reads_the_receipts_and_bodies_of_the_blocks([Values] bool legacyHashKeys, [Values(null, true, false)] bool? prefetchBodies)
+    public void Prefetch_reads_the_receipts_and_bodies_of_the_blocks([Values(null, true, false)] bool? prefetchBodies)
     {
         using PrefetchingTestDb receiptsBlocksDb = new();
-        if (legacyHashKeys) receiptsBlocksDb.Set(Keccak.Zero, [1]);
         TestMemColumnsDb<ReceiptsColumns> receiptsDb = new();
         receiptsDb.SetColumnDb(ReceiptsColumns.Blocks, receiptsBlocksDb);
         using PrefetchingTestDb blocksDb = new();
-        PersistentReceiptStorage storage = new(receiptsDb, _specProvider, _receiptsRecovery, _blockTree, new BlockStore(blocksDb), _receiptConfig, _decoder, logManager: _logManager);
+        PersistentReceiptStorage storage = new(receiptsDb, TestTieredBlockDataStore.DatabaseOnly(receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)), _specProvider, _receiptsRecovery, _blockTree, new BlockStore(blocksDb, TestTieredBlockDataStore.DatabaseOnly(blocksDb)), _receiptConfig, _decoder, logManager: _logManager);
         Block block = Build.A.Block.WithNumber(3).TestObject;
         byte[] key = Bytes.Concat(block.Number.ToBigEndianByteArray(), block.Hash!.BytesToArray());
         (ulong Number, ValueHash256 Hash)[] blocks = [(block.Number, block.Hash!.ValueHash256)];
@@ -446,7 +463,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         bool expectsBodies = prefetchBodies ?? true;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(receiptsBlocksDb.Prefetches, legacyHashKeys ? Is.Empty : Is.EqualTo(new[] { new[] { key } }));
+            Assert.That(receiptsBlocksDb.Prefetches, Is.EqualTo(new[] { new[] { key } }));
             Assert.That(blocksDb.Prefetches, expectsBodies ? Is.EqualTo(new[] { new[] { key } }) : Is.Empty);
         }
     }
@@ -483,6 +500,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
     [Test]
     public void Network_receipts_store_the_same_receipts_and_index_as_decoded_ones([Values] bool eip658, [Values] bool eip7668, [Values] bool inBatch)
     {
+        Assume.That(!flatFiles, "Inspects the receipts database.");
         IReleaseSpec spec = eip658 ? Byzantium.Instance : SpuriousDragon.Instance;
         _specProvider.NextForkSpec = eip7668 ? new OverridableReleaseSpec(spec) { IsEip7668Enabled = true } : spec;
         Block block = Build.A.Block.WithNumber(1).WithTransactions(
@@ -507,7 +525,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         byte[] message = RlpTestHelper.EncodeSequence([.. receipts.Select(receipt => decoder.Encode(receipt, behaviors))]);
         TestMemColumnsDb<ReceiptsColumns> otherDb = new();
         otherDb.GetColumnDb(ReceiptsColumns.Blocks).Set(Keccak.Zero, Array.Empty<byte>());
-        PersistentReceiptStorage other = new(otherDb, _specProvider, _receiptsRecovery, _blockTree, _blockStore, _receiptConfig, _decoder)
+        PersistentReceiptStorage other = new(otherDb, TestTieredBlockDataStore.DatabaseOnly(otherDb.GetColumnDb(ReceiptsColumns.Blocks)), _specProvider, _receiptsRecovery, _blockTree, _blockStore, _receiptConfig, _decoder)
         { MigratedBlockNumber = 0 };
 
         // Sync stores receipts against blocks from the database, whose transactions have no senders.
@@ -993,7 +1011,11 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         }
 
         // Only the cached blocks are still served once the stored receipts are gone.
-        foreach (Block block in blocks) _receiptsDb.GetColumnDb(ReceiptsColumns.Blocks).Remove(StoredReceiptsKey(block));
+        foreach (Block block in blocks)
+        {
+            _receiptsDb.GetColumnDb(ReceiptsColumns.Blocks).Remove(StoredReceiptsKey(block));
+            _flatFiles.Delete(block.Number, block.Hash!.ValueHash256);
+        }
         using (Assert.EnterMultipleScope())
         {
             Assert.That(_storage.Get(blocks[0]), Is.Empty);
@@ -1022,7 +1044,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         columns.GetColumnDb(Arg.Any<ReceiptsColumns>()).Returns(call =>
             call.Arg<ReceiptsColumns>() == ReceiptsColumns.Transactions ? index : _receiptsDb.GetColumnDb(call.Arg<ReceiptsColumns>()));
         columns.StartWriteBatch().Returns(_ => _receiptsDb.StartWriteBatch());
-        return new PersistentReceiptStorage(columns, _specProvider, _receiptsRecovery, _blockTree, _blockStore,
+        return new PersistentReceiptStorage(columns, TestTieredBlockDataStore.DatabaseOnly(columns.GetColumnDb(ReceiptsColumns.Blocks)), _specProvider, _receiptsRecovery, _blockTree, _blockStore,
             _receiptConfig, _decoder, writer, barrier, _logManager);
     }
 
@@ -1041,7 +1063,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
             _ => _receiptsDb.GetColumnDb(call.Arg<ReceiptsColumns>())
         });
         columns.StartWriteBatch().Returns(_ => _receiptsDb.StartWriteBatch());
-        PersistentReceiptStorage storage = new(columns, _specProvider, _receiptsRecovery, _blockTree, _blockStore,
+        PersistentReceiptStorage storage = new(columns, TestTieredBlockDataStore.DatabaseOnly(columns.GetColumnDb(ReceiptsColumns.Blocks)), _specProvider, _receiptsRecovery, _blockTree, _blockStore,
             _receiptConfig, _decoder, logManager: _logManager)
         { MigratedBlockNumber = 0 };
         (Block block, TxReceipt[] receipts) = PrepareBlock();
@@ -1083,7 +1105,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
             ? blocks
             : _receiptsDb.GetColumnDb(call.Arg<ReceiptsColumns>()));
         columns.StartWriteBatch().Returns(_ => _receiptsDb.StartWriteBatch());
-        PersistentReceiptStorage storage = new(columns, _specProvider, _receiptsRecovery, _blockTree, _blockStore,
+        PersistentReceiptStorage storage = new(columns, TestTieredBlockDataStore.DatabaseOnly(columns.GetColumnDb(ReceiptsColumns.Blocks)), _specProvider, _receiptsRecovery, _blockTree, _blockStore,
             _receiptConfig, _decoder, logManager: _logManager);
         Block block = Build.A.Block.WithNumber(1).WithTransactions(
             Build.A.Transaction.WithNonce(0).SignedAndResolved().TestObject,
@@ -1117,12 +1139,16 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
 
         public ReadOnlySpan<byte> GetNativeSlice(scoped ReadOnlySpan<byte> key, out nint handle, ReadFlags flags = ReadFlags.None)
         {
-            byte[]? value = Get(key, flags)?.ToArray();
-            if (value is null)
+            byte[]? stored = Get(key, flags);
+            if (stored is null)
             {
                 handle = 0;
                 return null;
             }
+
+            // Pinned, as a native slice does not move while it is lent.
+            byte[] value = GC.AllocateUninitializedArray<byte>(stored.Length, pinned: true);
+            stored.CopyTo(value, 0);
 
             handle = ++Lent;
             _borrowed.Add(handle, value);
@@ -1187,22 +1213,22 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
     [MaxTime(Timeout.MaxTestTime)]
     public void ReceiptsIterator_releases_a_malformed_stored_value(byte[] stored)
     {
-        (PersistentReceiptStorage storage, IndexReadDb blocks) = CreateStorageWithTrackedBlocks();
+        (PersistentReceiptStorage storage, PinnedReadDb blocks) = CreateStorageOver(new PinnedReadDb());
         (Block block, _) = PrepareBlock();
         blocks.Set(StoredReceiptsKey(block), stored);
 
         Assert.Catch<RlpReaderException>(() => storage.TryGetReceiptsIterator(block.Number, block.Hash!, out _));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(blocks.SpanReads, Is.EqualTo(1));
-            Assert.That(blocks.Releases, Is.EqualTo(1));
+            Assert.That(blocks.Lent, Is.EqualTo(1));
+            Assert.That(blocks.Outstanding, Is.Zero);
         }
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
     public void ReceiptsIterator_keeps_a_well_formed_stored_value_until_disposed()
     {
-        (PersistentReceiptStorage storage, IndexReadDb blocks) = CreateStorageWithTrackedBlocks();
+        (PersistentReceiptStorage storage, PinnedReadDb blocks) = CreateStorageOver(new PinnedReadDb());
         (Block block, TxReceipt[] receipts) = PrepareBlock();
         storage.Insert(block, receipts);
         storage.ClearCache();
@@ -1214,8 +1240,8 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
             {
                 Assert.That(iterator.TryGetNext(out TxReceiptStructRef receipt), Is.True);
                 Assert.That(receipt.GasUsedTotal, Is.EqualTo(receipts[0].GasUsedTotal));
-                Assert.That(blocks.SpanReads, Is.EqualTo(1));
-                Assert.That(blocks.Releases, Is.Zero);
+                Assert.That(blocks.Lent, Is.EqualTo(1));
+                Assert.That(blocks.Outstanding, Is.EqualTo(1));
             }
         }
         finally
@@ -1223,18 +1249,75 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
             iterator.Dispose();
         }
 
-        Assert.That(blocks.Releases, Is.EqualTo(1));
+        Assert.That(blocks.Outstanding, Is.Zero);
     }
 
-    private (PersistentReceiptStorage Storage, IndexReadDb Blocks) CreateStorageWithTrackedBlocks()
+    [Test]
+    public void ReceiptsIterator_keeps_the_native_value_until_disposed([Values] bool legacyKey)
     {
-        IndexReadDb blocks = new();
+        (PersistentReceiptStorage storage, PinnedReadDb blocks) = CreateStorageOver(new PinnedReadDb());
+        (Block block, TxReceipt[] receipts) = PrepareBlock();
+        storage.Insert(block, receipts);
+        storage.ClearCache();
+        if (legacyKey)
+        {
+            blocks.Set(block.Hash!, blocks.Get(StoredReceiptsKey(block))!);
+            blocks.Set(StoredReceiptsKey(block), []);
+        }
+
+        Assert.That(storage.TryGetReceiptsIterator(block.Number, block.Hash!, out ReceiptsIterator iterator), Is.True);
+        try
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(blocks.Outstanding, Is.EqualTo(1));
+                Assert.That(iterator.TryGetNext(out TxReceiptStructRef receipt), Is.True);
+                Assert.That(receipt.GasUsedTotal, Is.EqualTo(receipts[0].GasUsedTotal));
+            }
+        }
+        finally
+        {
+            iterator.Dispose();
+        }
+
+        Assert.That(blocks.Outstanding, Is.Zero);
+    }
+
+    [Test]
+    public void ReceiptsIterator_releases_an_empty_or_malformed_native_value([Values] bool malformed)
+    {
+        (PersistentReceiptStorage storage, PinnedReadDb blocks) = CreateStorageOver(new PinnedReadDb());
+        (Block block, _) = PrepareBlock();
+        blocks.Set(block.Hash!, malformed ? [0x01] : []);
+
+        if (malformed)
+        {
+            Assert.Catch<RlpReaderException>(() => storage.TryGetReceiptsIterator(block.Number, block.Hash!, out _));
+        }
+        else
+        {
+            Assert.That(storage.TryGetReceiptsIterator(block.Number, block.Hash!, out ReceiptsIterator iterator), Is.True);
+            using ReceiptsIterator empty = iterator;
+            Assert.That(empty.TryGetNext(out _), Is.False);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(blocks.Lent, Is.EqualTo(1));
+            Assert.That(blocks.Outstanding, Is.Zero);
+        }
+    }
+
+    private (PersistentReceiptStorage Storage, IndexReadDb Blocks) CreateStorageWithTrackedBlocks() => CreateStorageOver(new IndexReadDb());
+
+    private (PersistentReceiptStorage Storage, TDb Blocks) CreateStorageOver<TDb>(TDb blocks) where TDb : IDb
+    {
         IColumnsDb<ReceiptsColumns> columns = Substitute.For<IColumnsDb<ReceiptsColumns>>();
         columns.GetColumnDb(Arg.Any<ReceiptsColumns>()).Returns(call => call.Arg<ReceiptsColumns>() == ReceiptsColumns.Blocks
             ? blocks
             : _receiptsDb.GetColumnDb(call.Arg<ReceiptsColumns>()));
         columns.StartWriteBatch().Returns(_ => _receiptsDb.StartWriteBatch());
-        PersistentReceiptStorage storage = new(columns, _specProvider, _receiptsRecovery, _blockTree, _blockStore,
+        PersistentReceiptStorage storage = new(columns, TestTieredBlockDataStore.DatabaseOnly(columns.GetColumnDb(ReceiptsColumns.Blocks)), _specProvider, _receiptsRecovery, _blockTree, _blockStore,
             _receiptConfig, _decoder, logManager: _logManager)
         { MigratedBlockNumber = 0 };
         return (storage, blocks);
@@ -1730,6 +1813,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
     [Test]
     public void Adds_should_prefix_key_with_blockNumber()
     {
+        Assume.That(!flatFiles, "Inspects the receipts database.");
         (Block block, _) = InsertBlock();
 
         Span<byte> blockNumPrefixed = stackalloc byte[40];
@@ -1742,6 +1826,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
     [Test]
     public void Adds_should_forward_write_flags()
     {
+        Assume.That(!flatFiles, "Inspects the receipts database.");
         (Block block, _) = InsertBlock(writeFlags: WriteFlags.DisableWAL);
 
         Span<byte> blockNumPrefixed = stackalloc byte[40];
@@ -1789,7 +1874,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
     }
 
     [Test]
-    public void Adds_should_attempt_hash_key_first_if_inserted_with_hashkey()
+    public void Reads_the_hash_key_after_the_block_number_prefixed_key()
     {
         (Block block, TxReceipt[] receipts) = PrepareBlock();
 
@@ -1804,7 +1889,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         block.Hash!.Bytes.CopyTo(blockNumPrefixed[8..]);
 
         TestMemDb blocksDb = (TestMemDb)_receiptsDb.GetColumnDb(ReceiptsColumns.Blocks);
-        blocksDb.KeyWasRead(blockNumPrefixed.ToArray(), times: 0);
+        blocksDb.KeyWasRead(blockNumPrefixed.ToArray(), times: 1);
         blocksDb.KeyWasRead(block.Hash.BytesToArray(), times: 1);
     }
 
@@ -1873,6 +1958,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
     [Test, MaxTime(Timeout.MaxTestTime)]
     public void Log_recovery_takes_the_stored_transaction_hash_without_reading_the_body()
     {
+        Assume.That(!flatFiles, "Inspects the receipts database.");
         Assume.That(useCompactReceipts, "Only compact receipts store the transaction hashes.");
         (Block block, TxReceipt[] _) = InsertBlock();
         _storage.ClearCache();
@@ -1897,6 +1983,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
     [MaxTime(Timeout.MaxTestTime)]
     public void Stores_the_transaction_hashes_only_when_configured(bool storeTxHashes, int marker)
     {
+        Assume.That(!flatFiles, "Inspects the receipts database.");
         Assume.That(useCompactReceipts, "Only compact receipts store the transaction hashes.");
         _receiptConfig.StoreTxHashes = storeTxHashes;
         CreateStorage(configuredDecoder: true);
@@ -1910,7 +1997,9 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
     /// A plugin replaces the compact receipt format by registering a <see cref="RlpDecoderKey.Storage"/> decoder, so
     /// compact receipts must be written and read with the registered decoder, not core's.
     /// </summary>
+    /// <remarks>The registration is global, so the fixtures do not run it at the same time.</remarks>
     [Test, MaxTime(Timeout.MaxTestTime)]
+    [NonParallelizable]
     public void Compact_receipts_use_the_registered_storage_decoder()
     {
         Assume.That(useCompactReceipts, "Only compact receipts use the storage decoder.");
@@ -1938,7 +2027,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
             Assert.That(single, Is.TypeOf<MarkedTxReceipt>(), "single receipt read with the registered decoder");
             Assert.That(decoder.MarkedRefReads, Is.EqualTo(1), "iterator reads with the registered decoder");
             Assert.That(_storage.Get(block), Has.Exactly(1).TypeOf<MarkedTxReceipt>(), "block receipts read with the registered decoder");
-            Assert.That(((IReceiptMigrationStore)_storage).GetForMigration(block.Number, block.Hash!), Has.Exactly(1).TypeOf<MarkedTxReceipt>(), "migration reads with the registered decoder");
+            Assert.That(((IReceiptMigrationStore)_storage).GetForMigration(block.Number, block.Hash!), Has.Exactly(flatFiles ? 0 : 1).TypeOf<MarkedTxReceipt>(), "migration reads the database with the registered decoder");
         }
     }
 
@@ -1976,6 +2065,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
     [Test, MaxTime(Timeout.MaxTestTime)]
     public void Log_recovery_reads_the_body_for_compact_receipts_without_transaction_hashes()
     {
+        Assume.That(!flatFiles, "Inspects the receipts database.");
         Assume.That(useCompactReceipts, "Only compact receipts store the transaction hashes.");
         (Block block, TxReceipt[] receipts) = InsertBlock();
         _storage.ClearCache();
@@ -2384,6 +2474,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
             Assert.That(_storage.HasBlock(high.Number, high.Hash!), Is.True);
             Assert.That(_storage.HasBlock(low.Number, low.Hash!), Is.True);
             Assert.That(_storage.HasBlock(mismatched.Number, mismatched.Hash!), Is.False);
+            Assert.That(_receiptsDb.GetColumnDb(ReceiptsColumns.Transactions).KeyExists(mismatched.Transactions[0].Hash!), Is.False);
             Assert.That(_storage.FindBlockHash(lowReceipts[0].TxHash!), Is.EqualTo(low.Hash));
             Assert.That(_storage.MigratedBlockNumber, Is.EqualTo(low.Number));
             Assert.That(_receiptsDb.GetColumnDb(ReceiptsColumns.Default).Get(Keccak.Compute(nameof(PersistentReceiptStorage.MigratedBlockNumber)))!
@@ -2395,6 +2486,162 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
             .WithTransactions(Build.A.Transaction.WithNonce(nonce).SignedAndResolved().TestObject)
             .WithReceiptsRoot(TestItem.KeccakA)
             .TestObject;
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Insert_batch_that_fails_to_commit_leaves_nothing_for_a_retry_to_skip_and_keeps_what_was_stored([Values] bool storedBefore)
+    {
+        IColumnsDb<ReceiptsColumns> columns = Substitute.For<IColumnsDb<ReceiptsColumns>>();
+        columns.GetColumnDb(Arg.Any<ReceiptsColumns>()).Returns(call => _receiptsDb.GetColumnDb(call.Arg<ReceiptsColumns>()));
+        IColumnsWriteBatch<ReceiptsColumns> failing = Substitute.For<IColumnsWriteBatch<ReceiptsColumns>>();
+        IColumnsWriteBatch<ReceiptsColumns> discarded = new TestMemColumnsDb<ReceiptsColumns>().StartWriteBatch();
+        failing.GetColumnBatch(Arg.Any<ReceiptsColumns>()).Returns(call => discarded.GetColumnBatch(call.Arg<ReceiptsColumns>()));
+        failing.When(static batch => batch.Dispose()).Do(static _ => throw new IOException("Test failure"));
+        columns.StartWriteBatch().Returns(failing, _receiptsDb.StartWriteBatch());
+        PersistentReceiptStorage storage = new(columns, TestTieredBlockDataStore.Over(columns.GetColumnDb(ReceiptsColumns.Blocks), _flatFiles, _syncPivotStore),
+            _specProvider, _receiptsRecovery, _blockTree, _blockStore, _receiptConfig, _decoder, logManager: _logManager)
+        { MigratedBlockNumber = 0 };
+        (Block block, TxReceipt[] receipts) = PrepareBlock();
+        if (storedBefore)
+        {
+            storage.Insert(block, receipts);
+            storage.ClearCache();
+        }
+
+        IReceiptsInsertBatch failed = storage.StartInsertBatch();
+        failed.Insert(block, receipts);
+        // Must not cache receipts that are not committed.
+        TxReceipt[] readBeforeCommit = storage.Get(block);
+        Assert.That(failed.Dispose, Throws.TypeOf<IOException>());
+        bool storedAfterFailure = storage.HasBlock(block.Number, block.Hash!);
+        TxReceipt[] readAfterFailure = storage.Get(block);
+
+        using (IReceiptsInsertBatch retry = storage.StartInsertBatch()) retry.Insert(block, receipts);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(readBeforeCommit, storedBefore ? Has.Length.EqualTo(receipts.Length) : Is.Empty);
+            Assert.That(storedAfterFailure, Is.EqualTo(storedBefore));
+            Assert.That(readAfterFailure, storedBefore ? Has.Length.EqualTo(receipts.Length) : Is.Empty);
+            Assert.That(storage.HasBlock(block.Number, block.Hash!), Is.True);
+            Assert.That(storage.FindBlockHash(receipts[0].TxHash!), Is.EqualTo(block.Hash));
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Insert_that_fails_to_index_leaves_no_flat_file_receipts_for_a_retry_to_skip_and_no_stale_cached_ones([Values] bool fromNetwork, [Values] bool storedBefore)
+    {
+        IDb transactions = Substitute.For<IDb>();
+        transactions.StartWriteBatch().Returns(static _ => throw new IOException("Test failure"));
+        IColumnsDb<ReceiptsColumns> columns = Substitute.For<IColumnsDb<ReceiptsColumns>>();
+        columns.GetColumnDb(Arg.Any<ReceiptsColumns>()).Returns(call =>
+            call.Arg<ReceiptsColumns>() == ReceiptsColumns.Transactions ? transactions : _receiptsDb.GetColumnDb(call.Arg<ReceiptsColumns>()));
+        ReceiptArrayStorageDecoder decoder = fromNetwork ? new ReceiptArrayStorageDecoder(compactEncoding: true) : _decoder;
+        PersistentReceiptStorage storage = new(columns, TestTieredBlockDataStore.Over(_receiptsDb.GetColumnDb(ReceiptsColumns.Blocks), _flatFiles, _syncPivotStore),
+            _specProvider, _receiptsRecovery, _blockTree, _blockStore, _receiptConfig, decoder, logManager: _logManager)
+        { MigratedBlockNumber = 0 };
+        (Block block, TxReceipt[] receipts) = PrepareBlock();
+        if (storedBefore)
+        {
+            storage.Insert(block, [.. receipts.Select(static receipt => new TxReceipt(receipt) { GasUsedTotal = 1 })], ensureCanonical: false);
+            Assert.That(storage.Get(block)[0].GasUsedTotal, Is.EqualTo(1));
+        }
+
+        foreach (TxReceipt receipt in receipts) receipt.GasUsedTotal = 2;
+        byte[] message = RlpTestHelper.EncodeSequence([.. receipts.Select(static receipt => new ReceiptMessageDecoder().Encode(receipt, RlpBehaviors.Eip658Receipts))]);
+
+        Assert.That(() =>
+        {
+            if (fromNetwork) storage.TryInsertNetworkReceipts(block, message, withBloom: true, ensureCanonical: true);
+            else storage.Insert(block, receipts, ensureCanonical: true);
+        }, Throws.TypeOf<IOException>());
+        using (Assert.EnterMultipleScope())
+        {
+            // The database stores the new receipts before their index.
+            Assert.That(storage.HasBlock(block.Number, block.Hash!), Is.EqualTo(storedBefore || !flatFiles));
+            Assert.That(storage.Get(block).FirstOrDefault()?.GasUsedTotal, Is.EqualTo(!flatFiles ? 2 : storedBefore ? 1 : null));
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Insert_batch_commits_the_flat_file_receipts_of_the_blocks_that_were_indexed_only([Values] BatchInsert insert)
+    {
+        Assume.That(flatFiles, Is.True, "the database stores the receipts in the same batch");
+        IColumnsWriteBatch<ReceiptsColumns> columnsBatch = Substitute.For<IColumnsWriteBatch<ReceiptsColumns>>();
+        columnsBatch.GetColumnBatch(ReceiptsColumns.Transactions).Returns(new BatchThatFailsTheSecondWrite());
+        IColumnsDb<ReceiptsColumns> columns = Substitute.For<IColumnsDb<ReceiptsColumns>>();
+        columns.GetColumnDb(Arg.Any<ReceiptsColumns>()).Returns(call => _receiptsDb.GetColumnDb(call.Arg<ReceiptsColumns>()));
+        columns.StartWriteBatch().Returns(columnsBatch);
+        PersistentReceiptStorage storage = new(columns, TestTieredBlockDataStore.Over(_receiptsDb.GetColumnDb(ReceiptsColumns.Blocks), _flatFiles, _syncPivotStore),
+            _specProvider, _receiptsRecovery, _blockTree, _blockStore, _receiptConfig, new ReceiptArrayStorageDecoder(compactEncoding: true), logManager: _logManager)
+        { MigratedBlockNumber = 0 };
+        (Block Block, TxReceipt[] Receipts)[] inserts = [.. Enumerable.Range(1, 3).Select(number => PrepareBlock(Build.A.Block
+            .WithNumber((ulong)number)
+            .WithTransactions(Build.A.Transaction.WithNonce((ulong)number).SignedAndResolved().TestObject)
+            .WithReceiptsRoot(TestItem.KeccakA)
+            .TestObject))];
+
+        using (IPreparedReceiptsInsertBatch batch = (IPreparedReceiptsInsertBatch)storage.StartInsertBatch())
+        {
+            Insert(batch, inserts[0]);
+            Assert.That(() => Insert(batch, inserts[1]), Throws.TypeOf<IOException>());
+            Insert(batch, inserts[2]);
+        }
+
+        Assert.That(inserts.Select(entry => _flatFiles.Contains(entry.Block.Number, entry.Block.Hash!)), Is.EqualTo(new[] { true, false, true }));
+
+        void Insert(IPreparedReceiptsInsertBatch batch, (Block Block, TxReceipt[] Receipts) entry)
+        {
+            switch (insert)
+            {
+                case BatchInsert.Decoded:
+                    batch.Insert(entry.Block, entry.Receipts);
+                    break;
+                case BatchInsert.Network:
+                    batch.TryInsertNetworkReceipts(entry.Block, RlpTestHelper.EncodeSequence([.. entry.Receipts.Select(static receipt => new ReceiptMessageDecoder().Encode(receipt, RlpBehaviors.Eip658Receipts))]), withBloom: true);
+                    break;
+                default:
+                    Assert.That(batch.TryPrepare(entry.Block, entry.Receipts, _specProvider.GetSpec(entry.Block.Header), out PreparedReceiptsInsert? prepared), Is.True);
+                    batch.InsertPrepared(prepared!);
+                    break;
+            }
+        }
+    }
+
+    public enum BatchInsert { Decoded, Network, Prepared }
+
+    private sealed class BatchThatFailsTheSecondWrite : IWriteBatch
+    {
+        private int _writes;
+
+        public void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None)
+        {
+            if (++_writes == 2) throw new IOException("Test failure");
+        }
+
+        public void Merge(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, WriteFlags flags = WriteFlags.None) => throw new NotSupportedException();
+        public void Clear() { }
+        public void Dispose() { }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Insert_batch_indexes_the_receipts_that_are_stored_when_the_commit_fails_halfway()
+    {
+        using FlatFileStore files = new(Path.Combine(_flatFilesDirectory.Path, "failing"), FlatFileCodec.None, FlatFileStore.MaxOpenFiles, FileAccess.ReadWrite);
+        PersistentReceiptStorage storage = new(_receiptsDb, TestTieredBlockDataStore.Over(_receiptsDb.GetColumnDb(ReceiptsColumns.Blocks), new FailingAfterWriteStore(files), _syncPivotStore),
+            _specProvider, _receiptsRecovery, _blockTree, _blockStore, _receiptConfig, _decoder, logManager: _logManager)
+        { MigratedBlockNumber = 0 };
+        (Block block, TxReceipt[] receipts) = PrepareBlock();
+
+        IReceiptsInsertBatch batch = storage.StartInsertBatch();
+        batch.Insert(block, receipts);
+        Assert.That(batch.Dispose, Throws.TypeOf<IOException>());
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(storage.HasBlock(block.Number, block.Hash!), Is.True);
+            Assert.That(storage.FindBlockHash(receipts[0].TxHash!), Is.EqualTo(block.Hash));
+        }
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
@@ -2507,7 +2754,8 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         {
             _decoder = new ReceiptArrayStorageDecoder(useCompactReceipts);
             _storage = new PersistentReceiptStorage(
-                _receiptsDb, _specProvider, _receiptsRecovery, _blockTree, _blockStore, _receiptConfig, _decoder)
+                _receiptsDb,
+                TestTieredBlockDataStore.DatabaseOnly(_receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)), _specProvider, _receiptsRecovery, _blockTree, _blockStore, _receiptConfig, _decoder)
             { MigratedBlockNumber = 0 };
         }
 
@@ -3021,7 +3269,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
 
         using TestMemColumnsDb<ReceiptsColumns> db = new();
         ReceiptConfig config = new() { StoreTxHashes = false };
-        PersistentReceiptStorage storage = new(db, _specProvider, _receiptsRecovery, _blockTree, _blockStore, config, ReceiptArrayStorageDecoder.WithoutTxHashes);
+        PersistentReceiptStorage storage = new(db, TestTieredBlockDataStore.DatabaseOnly(db.GetColumnDb(ReceiptsColumns.Blocks)), _specProvider, _receiptsRecovery, _blockTree, _blockStore, config, ReceiptArrayStorageDecoder.WithoutTxHashes);
 
         Block block = Build.A.Block.WithNumber(1).WithTransactions(
             Build.A.Transaction.WithNonce(0).SignedAndResolved().TestObject,
@@ -3052,5 +3300,23 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         {
             foreach (Transaction tx in unhashedTransactions) TxDecoder.TxObjectPool.Return(tx);
         }
+    }
+
+    private sealed class FailingAfterWriteStore(IFlatFileStore store) : IFlatFileStore
+    {
+        public bool TakesWrites => true;
+        public IFlatFileWriter BeginWrite(ulong blockNumber) => store.BeginWrite(blockNumber);
+        public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags)
+        {
+            store.TryWrite(blockNumber, blockHash, value, writeFlags);
+            throw new IOException("Test failure");
+        }
+
+        public MemoryManager<byte>? Get(ulong blockNumber, in ValueHash256 blockHash) => store.Get(blockNumber, blockHash);
+        public bool Contains(ulong blockNumber, in ValueHash256 blockHash) => store.Contains(blockNumber, blockHash);
+        public void Delete(ulong blockNumber, in ValueHash256 blockHash) => store.Delete(blockNumber, blockHash);
+        public void DeleteRange(ulong fromInclusive, ulong toExclusive, Action syncDatabase) => store.DeleteRange(fromInclusive, toExclusive, syncDatabase);
+        public void DropForks(ulong upToInclusive, Func<ulong, ValueHash256?> getCanonicalHash) => store.DropForks(upToInclusive, getCanonicalHash);
+        public void Flush() => store.Flush();
     }
 }
