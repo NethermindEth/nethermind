@@ -145,6 +145,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             Bind(Operation.CopyLoop, &RawCalliHelper.CopyLoop);
             Bind(Operation.ReplaceSum, &RawCalliHelper.ReplaceSum);
             Bind(Operation.DupMStore, &RawCalliHelper.DupMStore);
+            Bind(Operation.DupLoad, &RawCalliHelper.DupLoad);
             return handlers;
 
             void Bind(Operation operation, delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType> handler)
