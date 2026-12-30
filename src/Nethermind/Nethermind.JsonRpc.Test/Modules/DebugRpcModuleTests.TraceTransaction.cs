@@ -449,7 +449,39 @@ public partial class DebugRpcModuleTests
     }
 
     [Test]
-    public async Task Debug_traceTransaction_streamed_deadline_excludes_reader_wait_and_aborts_if_execution_expires([Values] bool expires)
+    public async Task Debug_traceCall_streamed_deadline_before_commit_returns_rpc_error([Values] bool indexed)
+    {
+        DeadlineExecution clock = new() { Expiry = "before" };
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .Build(builder => builder.AddDecorator<ITransactionProcessorAdapter>((_, inner) => new DeadlineAdapter(inner, clock)));
+        ulong nonce = chain.ReadOnlyState.GetNonce(TestItem.AddressB);
+        Block block = await chain.AddBlock(CreateDeadlineTransactions(nonce));
+        clock.Target = indexed ? nonce : nonce + 3;
+        clock.Enabled = true;
+        var call = new { from = TestItem.AddressB, to = TestItem.AddressC, nonce = $"0x{clock.Target:x}", gas = "0x186a0" };
+        var options = new { timeout = "1s", streamMode = true, txIndex = indexed ? "0x0" : null };
+        using MemoryStream stream = new();
+        PipeWriter writer = PipeWriter.Create(stream, new StreamPipeWriterOptions(leaveOpen: true));
+        try
+        {
+            await RpcTest.TestStreamedRequest(WithDeadlineClock(chain.DebugRpcModule, clock), writer, "debug_traceCall", call, block.Hash!, options);
+        }
+        finally
+        {
+            await writer.CompleteAsync();
+        }
+        JToken response = JToken.Parse(Encoding.UTF8.GetString(stream.ToArray()));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(response["result"], Is.Null);
+            Assert.That((int?)response["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidInput));
+            Assert.That((string?)response["error"]?["message"], Is.EqualTo("execution timeout"));
+        }
+    }
+
+    [Test]
+    public async Task Trace_streamed_deadline_excludes_reader_wait_and_aborts_if_execution_expires(
+        [Values("transaction", "call", "indexed-call")] string method, [Values] bool expires)
     {
         DeadlineExecution clock = new() { Expiry = expires ? "after" : "reset" };
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
@@ -462,8 +494,8 @@ public partial class DebugRpcModuleTests
             code[i + 2] = (byte)Instruction.POP;
         }
         Transaction tx = Build.A.Transaction.WithCode(code).WithNonce(nonce).WithGasLimit(1_000_000).SignedAndResolved(TestItem.PrivateKeyB).TestObject;
-        await chain.AddBlock(tx);
-        clock.Target = nonce;
+        Block block = await chain.AddBlock(tx);
+        clock.Target = method == "call" ? nonce + 1 : nonce;
         clock.Enabled = true;
         Pipe pipe = new(new PipeOptions(pauseWriterThreshold: 1, resumeWriterThreshold: 1));
         using CancellationTokenSource testWait = new(TimeSpan.FromSeconds(10));
@@ -472,8 +504,18 @@ public partial class DebugRpcModuleTests
         {
             try
             {
-                await RpcTest.TestStreamedRequest(WithDeadlineClock(chain.DebugRpcModule, clock), pipe.Writer, "debug_traceTransaction",
-                    tx.Hash!, new { timeout = "1s", streamMode = true });
+                IDebugRpcModule module = WithDeadlineClock(chain.DebugRpcModule, clock);
+                if (method == "transaction")
+                {
+                    await RpcTest.TestStreamedRequest(module, pipe.Writer, "debug_traceTransaction",
+                        tx.Hash!, new { timeout = "1s", streamMode = true });
+                }
+                else
+                {
+                    var call = new { from = TestItem.AddressB, nonce = $"0x{clock.Target:x}", gas = "0xf4240", data = code.ToHexString(true) };
+                    var options = new { timeout = "1s", streamMode = true, txIndex = method == "indexed-call" ? "0x0" : null };
+                    await RpcTest.TestStreamedRequest(module, pipe.Writer, "debug_traceCall", call, block.Hash!, options);
+                }
             }
             finally { await pipe.Writer.CompleteAsync(); }
         });
@@ -489,8 +531,8 @@ public partial class DebugRpcModuleTests
                 }
                 if (!expires)
                 {
-                    clock.Advance(nonce);
-                    clock.Advance(nonce);
+                    clock.Advance(clock.Target);
+                    clock.Advance(clock.Target);
                 }
                 foreach (ReadOnlyMemory<byte> segment in first.Buffer) bytes.Write(segment.Span);
             }

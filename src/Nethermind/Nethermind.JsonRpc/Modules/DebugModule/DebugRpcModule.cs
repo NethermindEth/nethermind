@@ -244,7 +244,7 @@ public class DebugRpcModule(
             return headerError;
         }
 
-        (bool hasJavaScript, bool hasInline) = ClassifyTracer(options?.Tracer, options?.TracerConfig);
+        (_, bool hasInline) = ClassifyTracer(options?.Tracer, options?.TracerConfig);
         if (hasInline && !jsonRpcConfig.EnableInlineJsTracers) return ResultWrapper<GethLikeTxTrace>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
 
         blockParameter = new BlockParameter(header!.Hash!);
@@ -293,7 +293,7 @@ public class DebugRpcModule(
             OpcodeStepLimit = options?.Limit ?? 0,
             Limit = 0,
             NoBaseFee = !call.ShouldSetBaseFee(),
-            EnforceExecutionDeadline = options?.EnforceExecutionDeadline == true || hasJavaScript
+            EnforceExecutionDeadline = true
         };
 
         UInt256? rejectedBlobBaseFee = GetRejectedTraceCallBlobBaseFee(tx, header!, effective);

@@ -115,7 +115,7 @@ public partial class GethStyleTracer(
         try
         {
             if (callRequestState is not null) callRequestState.BlobBaseFee = blobBaseFee;
-            return TraceImpl(block, tx.Hash, cancellationToken, options, useBlockAsBase: true, writer, pipeWriter, batch: batch, prepareCall: prepareCall);
+            return TraceImpl(block, tx.Hash, cancellationToken, options, useBlockAsBase: true, writer, pipeWriter, batch: batch, prepareCall: prepareCall, enforceNativeExecutionDeadline: batch is null);
         }
         finally
         {
@@ -184,12 +184,12 @@ public partial class GethStyleTracer(
         Utf8JsonWriter? writer, PipeWriter? pipeWriter, bool countPrefixLogs, int callIndex, BlockLogIndex? logIndex)
     {
         GethTraceOptions filtered = options with { TxHash = call.Hash, ExecutionCancellationToken = cancellationToken, IsTraceCall = true };
-        return writer is null
-            ? GethLikeBlockDeadlineTracer.Wrap(
-                effective => CreateOptionsTracer(header, filtered with { DeadlineScope = effective.DeadlineScope }, state, specProvider,
-                    logIndex is null ? null : (_, _) => countPrefixLogs ? logIndex : new BlockLogIndex(logIndex.Next)),
-                options with { TxHash = call.Hash }, cancellationToken, callIndex)
-            : new GethLikeBlockStreamingMemoryTracer(filtered, writer, pipeWriter, cancellationToken, (long)spec.GasCosts.DestroyRefund);
+        return GethLikeBlockDeadlineTracer.Wrap(
+            effective => writer is null
+                ? CreateOptionsTracer(header, effective, state, specProvider,
+                    logIndex is null ? null : (_, _) => countPrefixLogs ? logIndex : new BlockLogIndex(logIndex.Next))
+                : new GethLikeBlockStreamingMemoryTracer(effective, writer, pipeWriter, cancellationToken, (long)spec.GasCosts.DestroyRefund),
+            filtered, cancellationToken, callIndex, enforceNativeExecutionDeadline: true);
     }
 
     private static Block CreateCallReplay(Block block, Transaction call, ulong index)
