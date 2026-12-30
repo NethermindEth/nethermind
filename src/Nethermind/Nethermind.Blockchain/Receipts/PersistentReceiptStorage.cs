@@ -867,15 +867,21 @@ namespace Nethermind.Blockchain.Receipts
         }
 
         [SkipLocalsInit]
-        private Span<byte> GetOwnedReceiptData(ulong blockNumber, Hash256 blockHash)
+        private ReceiptsIterator.ReceiptData GetIteratorData(ulong blockNumber, Hash256 blockHash)
         {
+            if (_receiptsDb is IReadOnlyNativeKeyValueStore)
+            {
+                ReadOnlySpan<byte> bytes = GetReceiptData(blockNumber, blockHash, out nint handle);
+                return new(bytes, _receiptsDb, handle);
+            }
+
             Span<byte> blockNumPrefixed = stackalloc byte[40];
             GetReceiptKeys(blockNumber, blockHash, blockNumPrefixed, out ReadOnlySpan<byte> firstKey, out ReadOnlySpan<byte> secondKey);
             Span<byte> receiptsData = _receiptsDb.GetSpan(firstKey);
-            if (!receiptsData.IsEmpty) return receiptsData;
+            if (!receiptsData.IsEmpty) return new(receiptsData, _receiptsDb);
 
             _receiptsDb.DangerousReleaseMemory(receiptsData);
-            return _receiptsDb.GetSpan(secondKey);
+            return new(_receiptsDb.GetSpan(secondKey), _receiptsDb);
         }
 
         private static void GetBlockNumPrefixedKey(ulong blockNumber, Hash256 blockHash, Span<byte> output)
@@ -990,39 +996,40 @@ namespace Nethermind.Blockchain.Receipts
                 return false;
             }
 
-            Span<byte> receiptsData = GetOwnedReceiptData(blockNumber, blockHash);
+            ReceiptsIterator.ReceiptData data = GetIteratorData(blockNumber, blockHash);
             try
             {
-                IReceiptRefDecoder refDecoder = _storageDecoder.GetRefDecoder(receiptsData);
-                if (_defaultReceiptsRecovery is not null && ReceiptArrayStorageDecoder.IsCompactEncoding(receiptsData))
+                bool compact = ReceiptArrayStorageDecoder.IsCompactEncoding(data.Bytes);
+                IReceiptRefDecoder refDecoder = ReceiptArrayStorageDecoder.GetRefDecoder(compact);
+                if (_defaultReceiptsRecovery is not null && compact)
                 {
                     IReceiptsRecovery.IDeferredLogRecoveryContext context = _defaultReceiptsRecovery.CreateDeferredLogRecoveryContext(
                         new RecoveryBlockSource(this, blockNumber, blockHash));
-                    iterator = new ReceiptsIterator(receiptsData, _receiptsDb, refDecoder, context, blockHash, blockNumber);
+                    iterator = new ReceiptsIterator(data, refDecoder, context, blockHash, blockNumber);
                     return true;
                 }
-                iterator = CreateRecoveryIterator(receiptsData, blockNumber, blockHash, refDecoder);
+                iterator = CreateRecoveryIterator(data, blockNumber, blockHash, refDecoder, compact);
                 return true;
             }
             catch
             {
                 // No iterator took the value, so nothing else will release it; a malformed one throws here.
-                _receiptsDb.DangerousReleaseMemory(receiptsData);
+                data.Dispose();
                 throw;
             }
         }
 
-        private ReceiptsIterator CreateRecoveryIterator(Span<byte> receiptsData, ulong blockNumber, Hash256 blockHash, IReceiptRefDecoder refDecoder)
+        private ReceiptsIterator CreateRecoveryIterator(ReceiptsIterator.ReceiptData data, ulong blockNumber, Hash256 blockHash, IReceiptRefDecoder refDecoder, bool compact)
         {
             Func<IReceiptsRecovery.IRecoveryContext?> recoveryContextFactory = static () => null;
             Func<IReceiptsRecovery.IRecoveryContext?>? logRecoveryContextFactory = null;
-            if (ReceiptArrayStorageDecoder.IsCompactEncoding(receiptsData))
+            if (compact)
             {
                 recoveryContextFactory = () => _receiptsRecovery.CreateRecoveryContext(GetRecoveryBlock(blockNumber, blockHash));
                 logRecoveryContextFactory = () => _receiptsRecovery.CreateLogRecoveryContext(GetRecoveryBlock(blockNumber, blockHash));
             }
 
-            return new ReceiptsIterator(receiptsData, _receiptsDb, recoveryContextFactory, refDecoder, logRecoveryContextFactory);
+            return new ReceiptsIterator(data, recoveryContextFactory, refDecoder, logRecoveryContextFactory);
         }
 
         private readonly struct RecoveryBlockSource(PersistentReceiptStorage storage, ulong blockNumber, Hash256 blockHash)

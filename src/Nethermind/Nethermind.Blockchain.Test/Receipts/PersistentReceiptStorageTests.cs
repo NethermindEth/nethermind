@@ -1226,9 +1226,72 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         Assert.That(blocks.Releases, Is.EqualTo(1));
     }
 
+    [Test]
+    public void ReceiptsIterator_keeps_the_native_value_until_disposed([Values] bool legacyKey)
+    {
+        using PinnedReadDb blocks = new();
+        PersistentReceiptStorage storage = CreateStorageWithTrackedBlocks(blocks);
+        (Block block, TxReceipt[] receipts) = PrepareBlock();
+        storage.Insert(block, receipts);
+        storage.ClearCache();
+        if (legacyKey)
+        {
+            blocks.Set(block.Hash!, blocks.Get(StoredReceiptsKey(block))!);
+            blocks.Set(StoredReceiptsKey(block), []);
+        }
+
+        Assert.That(storage.TryGetReceiptsIterator(block.Number, block.Hash!, out ReceiptsIterator iterator), Is.True);
+        try
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(blocks.Outstanding, Is.EqualTo(1));
+                Assert.That(iterator.TryGetNext(out TxReceiptStructRef receipt), Is.True);
+                Assert.That(receipt.GasUsedTotal, Is.EqualTo(receipts[0].GasUsedTotal));
+            }
+        }
+        finally
+        {
+            iterator.Dispose();
+        }
+
+        Assert.That(blocks.Outstanding, Is.Zero);
+    }
+
+    [Test]
+    public void ReceiptsIterator_releases_an_empty_or_malformed_native_value([Values] bool malformed)
+    {
+        using PinnedReadDb blocks = new();
+        PersistentReceiptStorage storage = CreateStorageWithTrackedBlocks(blocks);
+        (Block block, _) = PrepareBlock();
+        blocks.Set(block.Hash!, malformed ? [0x01] : []);
+
+        if (malformed)
+        {
+            Assert.Catch<RlpReaderException>(() => storage.TryGetReceiptsIterator(block.Number, block.Hash!, out _));
+        }
+        else
+        {
+            Assert.That(storage.TryGetReceiptsIterator(block.Number, block.Hash!, out ReceiptsIterator iterator), Is.True);
+            using ReceiptsIterator empty = iterator;
+            Assert.That(empty.TryGetNext(out _), Is.False);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(blocks.Lent, Is.EqualTo(1));
+            Assert.That(blocks.Outstanding, Is.Zero);
+        }
+    }
+
     private (PersistentReceiptStorage Storage, IndexReadDb Blocks) CreateStorageWithTrackedBlocks()
     {
         IndexReadDb blocks = new();
+        return (CreateStorageWithTrackedBlocks(blocks), blocks);
+    }
+
+    private PersistentReceiptStorage CreateStorageWithTrackedBlocks(IDb blocks)
+    {
         IColumnsDb<ReceiptsColumns> columns = Substitute.For<IColumnsDb<ReceiptsColumns>>();
         columns.GetColumnDb(Arg.Any<ReceiptsColumns>()).Returns(call => call.Arg<ReceiptsColumns>() == ReceiptsColumns.Blocks
             ? blocks
@@ -1237,7 +1300,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         PersistentReceiptStorage storage = new(columns, _specProvider, _receiptsRecovery, _blockTree, _blockStore,
             _receiptConfig, _decoder, logManager: _logManager)
         { MigratedBlockNumber = 0 };
-        return (storage, blocks);
+        return storage;
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]

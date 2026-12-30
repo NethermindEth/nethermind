@@ -71,6 +71,33 @@ public class SnapshotDownloaderTests
             "a complete file must be recognized via 416 and left as is");
     }
 
+    // How many bytes the file behind the link holds; null for a file that is not there yet.
+    [TestCase(null, TestName = "DownloadAsync_LinkToAMissingFile_DownloadsExactContent")]
+    [TestCase(30_000, TestName = "DownloadAsync_LinkToAPartialFile_ResumesFromItsSize")]
+    [Platform(Include = "Linux")] // creating links needs a privilege on Windows
+    public async Task DownloadAsync_DestinationIsALink_ContinuesFromTheSizeOfTheFileBehindIt(int? downloaded)
+    {
+        byte[] content = BuildContent();
+        _server.Content = content;
+        // The link is reached through a linked directory and leaves it with "..", which the file system applies to
+        // the directory the link is really in. Resolving the link from the path as written finds another file.
+        string directory = Path.Combine(_tempDir.Path, "disk", "snapshots");
+        Directory.CreateDirectory(directory);
+        string target = Path.Combine(_tempDir.Path, "disk", "elsewhere.tar.zst");
+        File.CreateSymbolicLink(Path.Combine(directory, "snapshot.tar.zst"), Path.Combine("..", "elsewhere.tar.zst"));
+        Directory.CreateSymbolicLink(Path.Combine(_tempDir.Path, "linked"), directory);
+        // Zeros instead of the content show where the download continued: starting over would replace them.
+        byte[] onDisk = new byte[downloaded ?? 0];
+        if (downloaded is not null)
+            File.WriteAllBytes(target, onDisk);
+        using SnapshotDownloader downloader = new(LimboLogs.Instance);
+
+        await downloader.DownloadAsync(_server.Url, Path.Combine(_tempDir.Path, "linked", "snapshot.tar.zst"), CancellationToken.None);
+
+        Assert.That(File.ReadAllBytes(target), Is.EqualTo((byte[])[.. onDisk, .. content[onDisk.Length..]]),
+            "the download must continue from the size of the file behind the link, not from the length of the link");
+    }
+
     [Test]
     public async Task DownloadAsync_ServerRedirects_FollowsAndDownloads()
     {

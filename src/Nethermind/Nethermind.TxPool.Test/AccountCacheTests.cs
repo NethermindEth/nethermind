@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using Nethermind.Core;
@@ -196,6 +197,32 @@ public class AccountCacheTests
             Assert.That(counting.AccountReads(target), Is.EqualTo(2), "reads after the first lookup");
             Assert.That(Lookup(cache, target), Is.EqualTo(new Read(true, AfterEviction)), "second lookup after the race");
             Assert.That(counting.AccountReads(target), Is.EqualTo(2), "reads after the second lookup");
+        }
+    }
+
+    // Addresses spread evenly over the shards, so a cache holds exactly its capacity of them.
+    [TestCase(0, TxPool.AccountCache.MinCapacity, TestName = "Holds_the_smallest_capacity_when_given_less")]
+    [TestCase(40_000, 40_000, TestName = "Holds_the_capacity_it_is_given")]
+    public void Second_lookup_of_as_many_accounts_as_the_capacity_reads_no_state(int capacity, int accounts)
+    {
+        CountingAccounts provider = new();
+        TxPool.AccountCache cache = new(provider, capacity);
+        Address[] addresses = new Address[accounts];
+        for (int i = 0; i < accounts; i++)
+        {
+            byte[] bytes = new byte[Address.Size];
+            BinaryPrimitives.WriteInt32BigEndian(bytes, i + 1);
+            bytes[^1] = (byte)(i % 16);
+            addresses[i] = new Address(bytes);
+        }
+
+        foreach (Address address in addresses) cache.TryGetAccount(address, out _);
+        foreach (Address address in addresses) cache.TryGetAccount(address, out _);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(provider.Reads, Has.Count.EqualTo(accounts));
+            Assert.That(provider.Reads.Values, Is.All.EqualTo(1));
         }
     }
 

@@ -235,7 +235,7 @@ public class InitDatabaseSnapshot(
         await CheckDiskSpaceBeforeDownloadAsync(downloader, url, destinationPath, cancellationToken).ConfigureAwait(false);
 
         TimeSpan retryDelay = TimeSpan.FromSeconds(InitialRetryDelaySeconds);
-        long lastSize = GetFileSize(destinationPath);
+        long lastSize = SnapshotDownloader.GetFileSize(destinationPath);
 
         while (true)
         {
@@ -252,7 +252,7 @@ public class InitDatabaseSnapshot(
             }
             catch (Exception e) when (e is IOException or HttpRequestException)
             {
-                long currentSize = GetFileSize(destinationPath);
+                long currentSize = SnapshotDownloader.GetFileSize(destinationPath);
                 if (currentSize > lastSize)
                     retryDelay = TimeSpan.FromSeconds(InitialRetryDelaySeconds);
                 lastSize = currentSize;
@@ -265,12 +265,6 @@ public class InitDatabaseSnapshot(
         }
 
         checkpoint.Advance(SnapshotStage.Downloaded);
-    }
-
-    private long GetFileSize(string path)
-    {
-        IFileInfo file = api.FileSystem.FileInfo.New(path);
-        return file.Exists ? file.Length : 0;
     }
 
     private async Task<bool> VerifyChecksumAsync(
@@ -303,7 +297,7 @@ public class InitDatabaseSnapshot(
         if (checkpoint.Read() >= SnapshotStage.Extracted)
             return;
 
-        SnapshotDiskSpace.Check(drives, SnapshotDiskSpace.GetRequiredSpaceForExtraction(GetFileSize(snapshotPath)), "extract");
+        SnapshotDiskSpace.Check(drives, SnapshotDiskSpace.GetRequiredSpaceForExtraction(SnapshotDownloader.GetFileSize(snapshotPath)), "extract");
 
         // A stop requested by now leaves no marker behind for an extraction that would not run.
         cancellationToken.ThrowIfCancellationRequested();
@@ -330,7 +324,7 @@ public class InitDatabaseSnapshot(
     private async Task CheckDiskSpaceBeforeDownloadAsync(
         SnapshotDownloader downloader, string url, string destinationPath, CancellationToken cancellationToken)
     {
-        long existingSize = GetFileSize(destinationPath);
+        long existingSize = SnapshotDownloader.GetFileSize(destinationPath);
         long? totalSize;
         try
         {
@@ -359,11 +353,11 @@ public class InitDatabaseSnapshot(
 
     private async Task<byte[]> ComputeChecksumAsync(string filePath, CancellationToken cancellationToken)
     {
-        long fileSize = new FileInfo(filePath).Length;
         using IncrementalHash hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] buffer = ArrayPool<byte>.Shared.Rent(ChecksumBufferSize);
         await using FileStream fileStream = new(filePath, FileMode.Open, FileAccess.Read,
             FileShare.None, bufferSize: 1, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        long fileSize = fileStream.Length;
         long bytesHashed = 0;
         DateTime nextLog = DateTime.UtcNow.AddSeconds(ChecksumProgressIntervalSeconds);
 

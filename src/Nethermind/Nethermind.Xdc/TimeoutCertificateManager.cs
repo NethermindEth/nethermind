@@ -64,6 +64,8 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
         this._signer = signer;
         _logger = logManager.GetClassLogger<TimeoutCertificateManager>();
         _timeoutTimer.TimeoutElapsed += (s, e) => OnCountdownTimer();
+        // Every round advance cleans the pool, as a QC can keep advancing the round without a timeout certificate
+        _consensusContext.NewRoundSetEvent += (s, e) => CleanupTimeouts(e.NewRound - 1);
     }
 
     public Task HandleTimeoutVote(Timeout timeout)
@@ -168,8 +170,6 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
             _logger.Info($"Timeout certificate for round {timeoutCertificate.Round} received. Advancing round to {timeoutCertificate.Round + 1}.");
             _consensusContext.SetNewRound(timeoutCertificate.Round + 1);
         }
-
-        CleanupTimeouts(timeoutCertificate.Round);
     }
 
     private void CleanupTimeouts(ulong round)
@@ -195,6 +195,20 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
             return false;
         }
 
+        if (_blockTree.Head?.Header is not XdcBlockHeader xdcHeader)
+        {
+            errorMessage = "No head block to verify the timeout certificate against";
+            return false;
+        }
+
+        IXdcReleaseSpec spec = _specProvider.GetXdcSpec(xdcHeader, timeoutCertificate.Round);
+        if (timeoutCertificate.GapNumber > xdcHeader.Number
+            || !ISnapshotManager.IsPlausibleGapNumber(timeoutCertificate.GapNumber, xdcHeader.Number, spec))
+        {
+            errorMessage = $"Gap number {timeoutCertificate.GapNumber} cannot back a timeout certificate near head #{xdcHeader.Number}";
+            return false;
+        }
+
         Snapshot? snapshot = _snapshotManager.GetSnapshotByGapNumber(timeoutCertificate.GapNumber);
         if (snapshot is null)
         {
@@ -216,8 +230,6 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
             return false;
         }
 
-        XdcBlockHeader xdcHeader = (_blockTree.Head?.Header as XdcBlockHeader)!;
-        IXdcReleaseSpec spec = _specProvider.GetXdcSpec(xdcHeader, timeoutCertificate.Round);
         EpochSwitchInfo? epochInfo = _epochSwitchManager.GetTimeoutCertificateEpochInfo(timeoutCertificate);
         if (epochInfo is null)
         {
