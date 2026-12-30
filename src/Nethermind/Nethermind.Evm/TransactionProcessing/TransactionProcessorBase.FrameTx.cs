@@ -648,7 +648,8 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
 
     /// <summary>Simulates a frame transaction's validation prefix against read-only head state for mempool
     /// admission, resolving the payer under the <c>MAX_VERIFY_GAS</c> bound.</summary>
-    /// <remarks>Nonce equality is deliberately not required: the prefix never reads the account nonce.</remarks>
+    /// <remarks>Nonce equality is deliberately not required: only a deploy frame reads the account nonce, which it requires
+    /// to be zero together with the transaction nonce.</remarks>
     private TransactionResult SimulateFrameValidationPrefix(Transaction tx, ITxTracer tracer, ExecutionOptions opts, BlockHeader header, IReleaseSpec spec)
     {
         Address sender = tx.SenderAddress!;
@@ -688,6 +689,16 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
                 if (isDeployFrame && WorldState.IsContract(sender))
                 {
                     return TransactionResult.ErrorType.MalformedTransaction.WithDetail("deploy frame targets an already-deployed tx.sender");
+                }
+
+                if (isDeployFrame && tx.Nonce != 0)
+                {
+                    return TransactionResult.ErrorType.MalformedTransaction.WithDetail("deploy frame requires a zero transaction nonce");
+                }
+
+                if (isDeployFrame && WorldState.GetNonce(sender) != 0)
+                {
+                    return TransactionResult.ErrorType.MalformedTransaction.WithDetail("deploy frame requires a zero tx.sender account nonce");
                 }
 
                 frameContext.CurrentFrameIndex = i;

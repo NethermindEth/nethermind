@@ -8,7 +8,6 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Blockchain;
-using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Container;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
@@ -28,7 +27,7 @@ namespace Nethermind.Blockchain.Test;
 [TestFixture]
 public class FrameTxPrefixSimulatorCodeCacheTests
 {
-    private static readonly Address Factory = TestItem.AddressB;
+    private static readonly Address Factory = Eip7997Constants.FactoryAddress;
     private static readonly byte[] Salt = new byte[32];
 
     [Test]
@@ -54,7 +53,7 @@ public class FrameTxPrefixSimulatorCodeCacheTests
                 new FunctionalGenesisPostProcessor(_ =>
                 {
                     worldState.CreateAccount(Factory, UInt256.Zero);
-                    worldState.InsertCode(Factory, Prepare.EvmCode.Create2(initCode, Salt, 0).Done, specProvider.GenesisSpec);
+                    worldState.InsertCode(Factory, Eip7997Constants.FactoryCode, specProvider.GenesisSpec);
                     worldState.CreateAccount(deployed, 10.Ether);
                     worldState.RecalculateStateRoot();
                 }));
@@ -63,7 +62,7 @@ public class FrameTxPrefixSimulatorCodeCacheTests
         IFrameTxPrefixSimulator simulator = chain.Container.Resolve<IFrameTxPrefixSimulator>();
         ICodeCache mainCache = chain.Container.Resolve<ICodeCache>();
 
-        FrameTxSimulationResult result = simulator.Simulate(DeployTx(deployed), local: true);
+        FrameTxSimulationResult result = simulator.Simulate(DeployTx(deployed, initCode), local: true);
 
         using (Assert.EnterMultipleScope())
         {
@@ -74,7 +73,7 @@ public class FrameTxPrefixSimulatorCodeCacheTests
         }
     }
 
-    private static Transaction DeployTx(Address deployed) => new()
+    private static Transaction DeployTx(Address deployed, byte[] initCode) => new()
     {
         Type = TxType.FrameTx,
         ChainId = TestBlockchainIds.ChainId,
@@ -82,7 +81,7 @@ public class FrameTxPrefixSimulatorCodeCacheTests
         SenderAddress = deployed,
         Frames =
         [
-            new TxFrame(FrameMode.Default, FrameFlags.None, Factory, executionGasLimit: 200_000, stateGasLimit: 200_000, UInt256.Zero, default),
+            new TxFrame(FrameMode.Default, FrameFlags.None, Factory, executionGasLimit: 200_000, stateGasLimit: 200_000, UInt256.Zero, Bytes.Concat(Salt, initCode)),
             new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 200_000, UInt256.Zero, default),
         ],
         GasPrice = 1.GWei,

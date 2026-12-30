@@ -3,7 +3,9 @@
 
 using System;
 using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
 using System.Threading;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Int256;
@@ -494,9 +496,33 @@ public static class FrameTxValidation
     }
 
     /// <summary>Whether a frame transaction starts with a public-mempool validation prefix recognized by EIP-8141.</summary>
+    /// <remarks>A deploy frame must also create <c>tx.sender</c>, the one check here that hashes the frame data.</remarks>
     public static bool HasRecognizedValidationPrefix(Transaction transaction) =>
         transaction.Frames is { Length: > 0 } frames
-        && RecognizedPrefixLength(frames, transaction.SenderAddress) is not null;
+        && RecognizedPrefixLength(frames, transaction.SenderAddress) is not null
+        && DeploysSenderIfPresent(frames, transaction.SenderAddress);
+
+    private static bool DeploysSenderIfPresent(TxFrame[] frames, Address? sender)
+    {
+        int index = ProtocolVerifierFrameCount(frames);
+        return index >= frames.Length || !IsDeployFrame(frames[index]) || DeploymentAddress(frames[index].Data.Span) == sender;
+    }
+
+    /// <summary>The address the EIP-7997 factory creates for deploy-frame data <c>salt || initcode</c>:
+    /// <c>keccak256(0xff || FACTORY_ADDRESS || salt || keccak256(initcode))[12:]</c>.</summary>
+    [SkipLocalsInit]
+    private static Address DeploymentAddress(ReadOnlySpan<byte> data)
+    {
+        const int SaltOffset = 1 + Address.Size;
+        const int InitCodeHashOffset = SaltOffset + Eip7997Constants.SaltLength;
+        Span<byte> preimage = stackalloc byte[InitCodeHashOffset + Keccak.Size];
+        preimage[0] = 0xff;
+        Eip7997Constants.FactoryAddress.Bytes.CopyTo(preimage[1..]);
+        data[..Eip7997Constants.SaltLength].CopyTo(preimage[SaltOffset..]);
+        ValueKeccak.Compute(data[Eip7997Constants.SaltLength..]).BytesAsSpan.CopyTo(preimage[InitCodeHashOffset..]);
+        ValueHash256 hash = ValueKeccak.Compute(preimage);
+        return new Address(in hash);
+    }
 
     /// <summary>
     /// The number of leading frames forming a validation prefix EIP-8141 recognizes for the public
@@ -511,7 +537,9 @@ public static class FrameTxValidation
             return next + 1;
         }
 
-        if (next + 1 < frames.Length
+        bool behindDeployFrame = next > 0 && IsDeployFrame(frames[next - 1]);
+        if (!behindDeployFrame
+            && next + 1 < frames.Length
             && IsOnlyVerifyFrame(frames[next], sender)
             && IsPayFrame(frames[next + 1]))
         {
@@ -542,10 +570,14 @@ public static class FrameTxValidation
         && frame.Data.Length is > 0 and <= Eip8272Constants.MaxRecentRootReferences * Eip8272Constants.RecentRootTupleLength
         && frame.Data.Length % Eip8272Constants.RecentRootTupleLength == 0;
 
-    /// <summary>True if <paramref name="frame"/> is a deploy frame: any default-mode frame carrying no
-    /// approval scope, so it can never approve a payer.</summary>
+    /// <summary>True if <paramref name="frame"/> is a deploy frame: a default-mode frame with zero flags that calls the
+    /// EIP-7997 factory with at least a salt as data.</summary>
+    /// <remarks>Position is not checked, nor whether the factory creates the sender, which needs hashing.</remarks>
     public static bool IsDeployFrame(TxFrame frame) =>
-        frame.Mode == FrameMode.Default && frame.Flags == FrameFlags.None;
+        frame.Mode == FrameMode.Default
+        && frame.Flags == FrameFlags.None
+        && frame.Target == Eip7997Constants.FactoryAddress
+        && frame.Data.Length >= Eip7997Constants.SaltLength;
 
     /// <summary>True if <paramref name="frame"/> is a self-relay VERIFY frame approving both execution and payment for <paramref name="sender"/>.</summary>
     public static bool IsSelfVerifyFrame(TxFrame frame, Address? sender) =>
