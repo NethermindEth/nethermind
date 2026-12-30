@@ -2,18 +2,20 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Core.Crypto;
-using Nethermind.Stateless.AotGenerator;
 using NUnit.Framework;
 
-#pragma warning disable IDE0130 // What the linked KnownCodes takes from a guest build, in the namespace it looks in.
-namespace Nethermind.Stateless.Execution.IO
-#pragma warning restore IDE0130
+#pragma warning disable IDE0130 // What the linked KnownCodes takes from a guest build, in the namespaces it looks in.
+namespace Nethermind.Core
 {
     internal static class ZiskFlag
     {
         internal static bool IsActive => false;
     }
+}
 
+namespace Nethermind.Stateless.Execution.IO
+#pragma warning restore IDE0130
+{
     /// <summary>Stands in for the table a guest build renders from its profile.</summary>
     internal static class KnownCodeTable
     {

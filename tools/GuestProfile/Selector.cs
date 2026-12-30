@@ -65,8 +65,7 @@ internal static class Selector
             if (code.Counts is not { } counts) continue;
             // Every code counts towards the whole, the ones too rare to trace too.
             allDispatches += ProfileStats.Total(counts);
-            // Statistics from before version 3 count init code too, which no witness carries and no trace can run in.
-            if (code.ExecutedBlocks < minBlocks || code.WitnessBlocks == 0) continue;
+            if (code.ExecutedBlocks < minBlocks) continue;
             CodeMap map = new(code.Code);
             int index = codes.Count;
             codes.Add((hash, code, map));
@@ -181,15 +180,17 @@ internal static class Selector
     private static double Score(Candidate c) => c.Rows == 0 ? 0 : c.Saved / c.Rows;
 
     /// <summary>Which way the conditional jump at <paramref name="pc"/> went more often: <see langword="true"/> when it
-    /// jumped. A fall-through position that is no jump destination is reached only by falling through.</summary>
+    /// jumped, <see langword="null"/> when the counts do not tell.</summary>
+    /// <remarks>A fall-through position that is a jump destination counts the jumps to it from elsewhere too, so its count
+    /// is only the most that fell through: where that leaves the jump the minority, either way may be the hotter.</remarks>
     private static bool? Hotter(CodeMap map, long[] counts, int pc)
     {
         long runs = counts[pc];
         if (runs == 0) return null;
         int fall = pc + 1;
         long fell = fall < counts.Length ? counts[fall] : 0;
-        if (map.Destinations.Contains(fall)) fell = Math.Min(fell, runs);
-        return runs - fell >= fell;
+        if (runs - fell >= fell) return true;
+        return map.Destinations.Contains(fall) ? null : false;
     }
 
     /// <summary>Sets how far the trace is worth taking and what it saves, from the runs still entering its start and
@@ -230,7 +231,6 @@ internal static class Selector
                 long runs = counts[op.Pc];
                 int fall = op.Pc + 1;
                 long fell = fall < counts.Length ? counts[fall] : 0;
-                if (map.Destinations.Contains(fall)) fell = Math.Min(fell, runs);
                 double share = runs == 0 ? 0 : (trace.Follow[i] ? runs - fell : fell) / (double)runs;
                 flow *= share;
             }

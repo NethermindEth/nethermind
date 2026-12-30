@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.IO.Compression;
 using Nethermind.Core.Crypto;
 using Nethermind.GuestProfile;
 using NUnit.Framework;
@@ -31,14 +32,39 @@ public class SelectorTests
         Assert.That(backward, Is.EqualTo(forward));
     }
 
-    [TestCase(2, 1)]
-    [TestCase(0, 0, Description = "Init code, as statistics from before version 3 counted it")]
-    public void Only_a_code_some_witness_carried_is_traced(long witnessBlocks, int traced)
+    [TestCase(128, false, Description = "The jump back to it hides that the conditional jump never falls through")]
+    [TestCase(64, true, Description = "At most half the runs fall through, so the jump is the hotter way")]
+    [TestCase(0, true)]
+    public void A_trace_goes_past_a_conditional_jump_into_a_JUMPDEST_only_where_the_counts_tell_which_way(long fallRuns, bool goesOn)
     {
-        ProfileStats stats = Stats([[0x60, 0x01, 0x50, 0x00]], witnessBlocks);
-        Select(stats, maxTraces: 10);
+        // CALLDATASIZE x7  PUSH1 14  JUMPI  10: JUMPDEST  POP  STOP  STOP  14: JUMPDEST  PUSH1 1  PUSH1 10  JUMP
+        byte[] code = Convert.FromHexString("36191919191919600e575b5000005b6001600a56");
+        ProfileStats stats = Stats([code]);
+        CodeStats added = stats.Codes.Values.Single();
+        foreach (int pc in new[] { 10, 11, 12 }) added.Counts![pc] = fallRuns;
+        added.Counts![13] = 0;
+        Select(stats, maxTraces: 1);
 
-        Assert.That(GuestProfile.Read(ProfilePath).Count(static code => code.Traces.Length > 0), Is.EqualTo(traced));
+        TraceSpec trace = GuestProfile.Read(ProfilePath).Single().Traces.Single();
+        Assert.That((trace.Start, trace.Branches), Is.EqualTo((0, goesOn ? new[] { true } : [])));
+    }
+
+    [Test]
+    public void Statistics_that_mix_in_init_code_are_refused()
+    {
+        Stats([[0x60, 0x01, 0x50, 0x00]]).Save(StatsPath);
+        byte[] raw;
+        using (GZipStream gzip = new(File.OpenRead(StatsPath), CompressionMode.Decompress))
+        using (MemoryStream plain = new())
+        {
+            gzip.CopyTo(plain);
+            raw = plain.ToArray();
+        }
+
+        raw[4] = 2; // The version, after the magic.
+        using (GZipStream gzip = new(File.Create(StatsPath), CompressionLevel.Fastest)) gzip.Write(raw);
+
+        Assert.That(() => ProfileStats.Load(StatsPath), Throws.TypeOf<InvalidDataException>().With.Message.Contains("collect them again"));
     }
 
     [Test]
@@ -62,7 +88,7 @@ public class SelectorTests
     private string ProfilePath => Path.Join(_directory, "test.nmgp");
 
     /// <summary>Two blocks that ran every instruction of each code 128 times.</summary>
-    private static ProfileStats Stats(byte[][] codes, long witnessBlocks = 2)
+    private static ProfileStats Stats(byte[][] codes)
     {
         ProfileStats stats = new() { Blocks = 2 };
         stats.BlockNumbers.UnionWith([1, 2]);
@@ -70,7 +96,7 @@ public class SelectorTests
         {
             CodeStats added = stats.GetOrAdd(ValueKeccak.Compute(code), code);
             added.ExecutedBlocks = 2;
-            added.WitnessBlocks = witnessBlocks;
+            added.WitnessBlocks = 2;
             added.Counts = new long[code.Length];
             foreach (Op op in Segments.Parse(code)) added.Counts[op.Pc] = 128;
         }

@@ -23,10 +23,9 @@ internal sealed class CodeStats(byte[] code)
 
 /// <summary>The statistics the profile is selected from: per code, how often blocks carried and ran it.</summary>
 /// <remarks>
-/// A gzip stream of: the magic <c>NMPS</c>, a version u16, the block count u64, the instructions init code ran
-/// u64 (version 3 on), the count of runs of profiled block
-/// numbers u32 followed by each run as its first and last number u64 (version 2 on), and the code count u32, then per
-/// code the hash (32 bytes), the code length u32 and the code, the witness and executed block counts u64, and the count
+/// A gzip stream of: the magic <c>NMPS</c>, a version u16, the block count u64, the instructions init code ran u64, the
+/// count of runs of profiled block numbers u32 followed by each run as its first and last number u64, and the code count
+/// u32, then per code the hash (32 bytes), the code length u32 and the code, the witness and executed block counts u64, and the count
 /// of positions that ran u32 followed by each as position u32 and count u64. Integers are little-endian.
 /// </remarks>
 internal sealed class ProfileStats
@@ -40,15 +39,10 @@ internal sealed class ProfileStats
     public long Blocks { get; set; }
 
     /// <summary>How many instructions init code ran. No trace can run there, so they are in no code's counts.</summary>
-    /// <remarks>Statistics from before version 3 counted them under the hash of the init code.</remarks>
     public long InitCodeRuns { get; set; }
 
     /// <summary>The numbers of the blocks the statistics hold, so that a later run can leave them out.</summary>
-    /// <remarks>Version 1 did not keep them: statistics read from it hold <see cref="Blocks"/> blocks that are not here.</remarks>
     public HashSet<long> BlockNumbers { get; } = [];
-
-    /// <summary>How many of the <see cref="Blocks"/> are not in <see cref="BlockNumbers"/>, from version 1.</summary>
-    public long UnnumberedBlocks => Blocks - BlockNumbers.Count;
 
     public CodeStats GetOrAdd(in ValueHash256 hash, ReadOnlySpan<byte> code)
     {
@@ -57,6 +51,8 @@ internal sealed class ProfileStats
         return stats;
     }
 
+    /// <remarks>Only the current version: earlier ones counted init code under the hash of its bytes, where nothing tells
+    /// it from the same bytes run as a contract, so what they hold must be collected again.</remarks>
     public static ProfileStats Load(string path)
     {
         ProfileStats stats = new();
@@ -66,19 +62,18 @@ internal sealed class ProfileStats
         using GZipStream gzip = new(file, CompressionMode.Decompress);
         using BinaryReader reader = new(gzip);
         ushort version = reader.ReadUInt32() == Magic ? reader.ReadUInt16() : (ushort)0;
-        if (version is < 1 or > Version)
-            throw new InvalidDataException($"{path} is not profile statistics of version 1 to {Version}");
+        if (version != Version)
+            throw new InvalidDataException(version == 0
+                ? $"{path} is not profile statistics"
+                : $"{path} is profile statistics of version {version}, not {Version}: collect them again");
 
         stats.Blocks = reader.ReadInt64();
-        if (version >= 3) stats.InitCodeRuns = reader.ReadInt64();
-        if (version >= 2)
+        stats.InitCodeRuns = reader.ReadInt64();
+        uint runs = reader.ReadUInt32();
+        for (uint r = 0; r < runs; r++)
         {
-            uint runs = reader.ReadUInt32();
-            for (uint r = 0; r < runs; r++)
-            {
-                long first = reader.ReadInt64(), last = reader.ReadInt64();
-                for (long number = first; number <= last; number++) stats.BlockNumbers.Add(number);
-            }
+            long first = reader.ReadInt64(), last = reader.ReadInt64();
+            for (long number = first; number <= last; number++) stats.BlockNumbers.Add(number);
         }
 
         uint count = reader.ReadUInt32();

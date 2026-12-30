@@ -23,7 +23,7 @@ dotnet run -c Release --project tools/GuestProfile -- select \
 dotnet run -c Release --project tools/GuestProfile -- coverage --profile mainnet.nmgp --inputs test
 ```
 
-`collect` follows the head until stopped unless `--to` is given, and saves the statistics every `--save-every` blocks. The statistics record which blocks they hold, and a later run leaves those out, so it can be stopped and resumed over the same range. `--keep-every` needs `--keep-dir`. A run with `--to` fails if it could neither profile nor keep any block of its range, as on a node without `debug_getRawBlock` or `debug_executionWitness`.
+`collect` follows the head until stopped unless `--to` is given, and saves the statistics every `--save-every` blocks. The statistics record which blocks they hold, and a later run leaves those out, so it can be stopped and resumed over the same range. `--keep-every` needs `--keep-dir`. A run with `--to` fails if it could neither profile nor keep any block of its range, as on a node without `debug_getRawBlock` or `debug_executionWitness`, or if it is interrupted; what it collected is saved.
 
 ## Building the guest with a profile
 

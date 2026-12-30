@@ -38,9 +38,6 @@ internal static class Collector
 
         ProfileStats stats = ProfileStats.Load(statsPath);
         Console.WriteLine($"Statistics {statsPath}: {stats.Blocks} blocks, {stats.Codes.Count} codes so far");
-        if (stats.UnnumberedBlocks > 0)
-            Console.WriteLine($"{stats.UnnumberedBlocks} of those blocks come from statistics that did not record their numbers: " +
-                "a range that holds them counts them again");
 
         // The node's JSON-RPC errors, such as a method it lacks, come through the log.
         EthereumJsonSerializer serializer = new([new OwnedReadOnlyListConverter()]);
@@ -59,6 +56,7 @@ internal static class Collector
         Task producer = Produce(client, specProvider, start, to, parallel, [.. stats.BlockNumbers], fetched.Writer, cancellationToken);
 
         int sinceSave = 0, profiled = 0, kept = 0, failed = 0;
+        bool interrupted = false;
         try
         {
             await foreach (Fetched block in fetched.Reader.ReadAllAsync(cancellationToken))
@@ -129,12 +127,25 @@ internal static class Collector
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            interrupted = true;
         }
         finally
         {
             stats.Save(statsPath);
             Console.WriteLine($"Saved {statsPath}: {stats.Blocks} blocks, {stats.Codes.Count} codes; " +
                 $"this run profiled {profiled}, kept {kept}, failed on {failed}");
+        }
+
+        if (interrupted)
+        {
+            // Stopping is how a run along the head ends, while a bounded one has blocks left.
+            if (to is null) return 0;
+            Console.Error.WriteLine($"Interrupted before the end of the range at {to}");
+
+            // Last, as the requests under way may take longer than the command line gives an interrupted command.
+            await producer.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (producer.Exception is { } fault) Console.Error.WriteLine($"Fetching failed: {fault.GetBaseException().Message}");
+            return 1;
         }
 
         // A bounded run that gets no block from the node is broken, such as on a node without the debug methods.
@@ -229,6 +240,8 @@ internal static class Collector
         }
         finally
         {
+            // The workers use the slots and the client, so none outlives this.
+            await Task.WhenAll(running).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             writer.TryComplete();
         }
     }
@@ -245,6 +258,8 @@ internal static class Collector
 
         Block? block = DecodeBlock(Convert.FromHexString(rlpHex[2..]));
         if (block is null) return new Fetched(number, null, null, "the block does not decode");
+        // Under the wrong number it could count twice, or be both profiled and kept for testing.
+        if ((long)block.Number != number) return new Fetched(number, null, null, $"the node returned block {block.Number} instead");
 
         using Witness? witness = await client.Post<Witness>("debug_executionWitness", hex);
         if (witness is null) return new Fetched(number, null, null, "the node returned no witness from debug_executionWitness");

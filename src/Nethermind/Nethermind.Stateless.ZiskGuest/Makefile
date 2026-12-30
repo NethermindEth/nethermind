@@ -67,9 +67,12 @@ aot-generator:
 	dotnet build -c release $(AOT_GENERATOR)
 .PHONY: aot-generator
 
-# Rendered every build, as the profile may change without its file getting newer; the generator rewrites the file only
-# when its bytes change, so known-codes.o is assembled again only then.
-$(GUEST_DIR)/known-codes.o: $(GUEST_DIR)/known-codes.bin
+# Rendered every build, as the profile may change without its file getting newer; the generator rewrites a file only
+# when its bytes change, so known-codes.o is assembled again only then. It writes known-codes.inc along with the .bin, and
+# either can change alone: codes split elsewhere are the same bytes under another name.
+$(GUEST_DIR)/known-codes.o: $(GUEST_DIR)/known-codes.bin $(GUEST_DIR)/known-codes.inc
+$(GUEST_DIR)/known-codes.inc: $(GUEST_DIR)/known-codes.bin
+	@test -f $@
 $(GUEST_DIR)/known-codes.bin: FORCE aot-generator
 	dotnet run -c release --no-build --project $(AOT_GENERATOR) -- $(abspath $(GUEST_PROFILE)) known-code-bytes $@
 

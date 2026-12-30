@@ -71,6 +71,10 @@ public partial class StatelessBlockProcessingEnv(
     /// <summary>Creates the provider of world-state scopes over the witness.</summary>
     private static partial IWorldStateScopeProvider CreateScopeProvider(Witness witness, ILogManager logManager);
 
+    /// <summary>Makes <paramref name="processor"/>, which runs the system calls, report them where a tool asked for it.</summary>
+    /// <remarks>Implemented on the host only: the guest has no tracing.</remarks>
+    partial void TraceSystemCalls(ref ITransactionProcessor processor);
+
     private BlockProcessor GetProcessor()
     {
         using ArrayPoolList<BlockHeader>? readOnlyCollection = _blockTree is null ? witness.DecodeHeaders() : null;
@@ -101,6 +105,9 @@ public partial class StatelessBlockProcessingEnv(
             logManager
         );
 
+        ITransactionProcessor systemCallProcessor = txProcessor;
+        TraceSystemCalls(ref systemCallProcessor);
+
         return new BlockProcessor(
             specProvider,
             _blockValidator ?? CreateBlockValidator(statelessBlockTree),
@@ -108,11 +115,11 @@ public partial class StatelessBlockProcessingEnv(
             txExecutor,
             WorldState,
             NullReceiptStorage.Instance,
-            new BeaconBlockRootHandler(txProcessor, WorldState),
+            new BeaconBlockRootHandler(systemCallProcessor, WorldState),
             new BlockhashStore(WorldState),
             logManager,
             new WithdrawalProcessor(WorldState, logManager),
-            new ExecutionRequestsProcessor(txProcessor),
+            new ExecutionRequestsProcessor(systemCallProcessor),
             blockAccessListManager
         );
     }

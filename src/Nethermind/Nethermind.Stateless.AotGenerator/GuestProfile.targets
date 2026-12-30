@@ -5,7 +5,8 @@
     stub for that part. Set by the importer:
       ZkGuestProfilePart  segments or known-codes
       ZkGuestProfileStub  the file the rendered part replaces
-    and by the build: ZkGuestProfile, the profile (see Nethermind.Stateless.AotGenerator). Without it, the stub builds.
+    and by the build: ZkGuestProfile, the profile (see Nethermind.Stateless.AotGenerator). Without it, the stub builds,
+    as it does in an editor's design-time build, which renders nothing.
   -->
   <PropertyGroup>
     <_UsesGuestProfile Condition="'$(EnableZkEvm)' == 'true' and '$(ZkGuestProfile)' != ''">true</_UsesGuestProfile>
@@ -14,8 +15,8 @@
   <ItemGroup Condition="'$(_UsesGuestProfile)' == 'true'">
     <!-- OutputItemType carries the generator's path out of the reference, as for the RPC JSON context generator. -->
     <ProjectReference Include="$(MSBuildThisFileDirectory)Nethermind.Stateless.AotGenerator.csproj" OutputItemType="_GuestProfileGenerator" ReferenceOutputAssembly="false" PrivateAssets="all" GlobalPropertiesToRemove="EnableZkEvm;ZkGuestProfile;GuestInput;RuntimeIdentifier;SelfContained;PublishSingleFile" UndefineProperties="EnableZkEvm;ZkGuestProfile;GuestInput;RuntimeIdentifier;SelfContained;PublishSingleFile" />
-    <Compile Remove="$(ZkGuestProfileStub)" />
-    <None Include="$(ZkGuestProfileStub)" />
+    <Compile Remove="$(ZkGuestProfileStub)" Condition="'$(DesignTimeBuild)' != 'true'" />
+    <None Include="$(ZkGuestProfileStub)" Condition="'$(DesignTimeBuild)' != 'true'" />
     <CustomAdditionalCompileInputs Include="$(ZkGuestProfile)" />
   </ItemGroup>
 

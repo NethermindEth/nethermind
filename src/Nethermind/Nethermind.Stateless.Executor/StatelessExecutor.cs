@@ -113,6 +113,8 @@ public static partial class StatelessExecutor
         return false;
     }
 
+    static partial void TraceSystemCalls(StatelessBlockProcessingEnv blockProcessingEnv, IBlockTracer? blockTracer);
+
     private static bool Execute(Block suggestedBlock, Witness witness, ISpecProvider specProvider, IReleaseSpec spec,
         bool validateHashes, IBlockTracer? blockTracer = null)
     {
@@ -156,6 +158,7 @@ public static partial class StatelessExecutor
 
         StatelessBlockProcessingEnv blockProcessingEnv = new(
             witness, specProvider, Always.Valid, NullLogManager.Instance, blockTree, blockValidator);
+        TraceSystemCalls(blockProcessingEnv, blockTracer);
 
         if (!blockProcessingEnv.WorldState.TryBeginScope(parentHeader, out IDisposable? scope))
         {

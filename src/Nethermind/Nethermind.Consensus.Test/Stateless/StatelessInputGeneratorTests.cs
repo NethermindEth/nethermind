@@ -5,6 +5,7 @@
 
 using System;
 using System.Buffers.Binary;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -31,6 +32,7 @@ using Nethermind.Db;
 using Nethermind.Evm;
 using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.State;
+using Nethermind.Evm.Tracing;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Serialization.Rlp.Eip7928;
@@ -101,6 +103,44 @@ public class StatelessInputGeneratorTests
                 Assert.That(HeaderValidator.ValidateHash(reconstructed.Header), Is.EqualTo(mutation is "valid" or "requests"));
                 encoded = Reencode(encoded, input);
             }
+        }
+    }
+
+    [Test]
+    [NonParallelizable]
+    public async Task Tracing_reports_the_system_calls_and_keeps_what_they_return()
+    {
+        (Block block, Witness witness, ISpecProvider specProvider) = CreateBlock(amsterdam: false, currentChainActivation: true);
+        using (witness)
+        {
+            byte[] encoded = (await InputGenerator.EncodeInput(block, witness, specProvider))!;
+            CalledContracts called = new();
+            // A valid block has the requests its system calls returned.
+            Assert.That(StatelessExecutor.Trace(encoded, called), Is.True);
+
+            IReleaseSpec spec = specProvider.GetSpec(block.Header);
+            Assert.That(called.Contracts, Is.EquivalentTo(
+                new[] { spec.DepositContractAddress, spec.Eip7002ContractAddress, spec.Eip7251ContractAddress }));
+        }
+    }
+
+    private sealed class CalledContracts : BlockTracer
+    {
+        public HashSet<Address> Contracts { get; } = [];
+        public override ITxTracer StartNewTxTrace(Transaction? tx) => new Instructions(Contracts);
+
+        private sealed class Instructions : TxTracer
+        {
+            private readonly HashSet<Address> _contracts;
+
+            public Instructions(HashSet<Address> contracts)
+            {
+                _contracts = contracts;
+                IsTracingInstructions = true;
+            }
+
+            public override void StartOperation(int pc, Instruction opcode, ulong gas, in ExecutionEnvironment env) =>
+                _contracts.Add(env.ExecutingAccount);
         }
     }
 

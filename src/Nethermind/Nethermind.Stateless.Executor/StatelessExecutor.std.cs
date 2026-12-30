@@ -28,7 +28,11 @@ public static partial class StatelessExecutor
             KzgPolynomialCommitments.InitializeAsync().GetAwaiter().GetResult();
     }
 
-    /// <summary>Executes the stateless input <paramref name="data"/> as the guest does, reporting it to <paramref name="blockTracer"/>.</summary>
+    static partial void TraceSystemCalls(StatelessBlockProcessingEnv blockProcessingEnv, IBlockTracer? blockTracer) =>
+        blockProcessingEnv.SystemCallTracer = blockTracer;
+
+    /// <summary>Executes the stateless input <paramref name="data"/> as the guest does, reporting it to
+    /// <paramref name="blockTracer"/>, the system calls too, each as a trace of no transaction.</summary>
     /// <returns>Whether the block is valid.</returns>
     /// <remarks>Host only: for tools that study what the guest runs, such as the guest profile collector
     /// (<c>tools/GuestProfile</c>). The guest build has no tracing.</remarks>
