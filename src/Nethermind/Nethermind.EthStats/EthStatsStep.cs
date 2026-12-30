@@ -42,7 +42,7 @@ public class EthStatsStep(
 {
     private readonly ILogger _logger = logManager.GetClassLogger<EthStatsStep>();
 
-    private IEthStatsIntegration _ethStatsIntegration = null!;
+    private IEthStatsIntegration? _ethStatsIntegration;
     public async Task Execute(CancellationToken cancellationToken)
     {
         string instanceId = $"{ethStatsConfig.Name}-{Keccak.Compute(enode!.Info)}";
@@ -93,7 +93,8 @@ public class EthStatsStep(
 
     public ValueTask DisposeAsync()
     {
-        _ethStatsIntegration.Dispose();
+        // Null when Execute failed before creating it, for example on an invalid configuration.
+        _ethStatsIntegration?.Dispose();
         return ValueTask.CompletedTask;
     }
 }
