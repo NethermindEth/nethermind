@@ -1,0 +1,10 @@
+{
+  "revision": "167373172d216586b0e03b56f36c08484b1a51b3",
+  "scope": "Previous native profile genesis; kept only to check that the current loaders reject it.",
+  "files": {
+    "l2-genesis.json": {
+      "source": "crates/eez-proof-signer/tests/fixtures/native-offline-bidirectional/l2-genesis.json",
+      "sha256": "de34f0f93542bdd00401d9ba0dee30e2bbd0f9e32b3cd12c0a4cee48fda68782"
+    }
+  }
+}

@@ -9,5 +9,6 @@
     <Using Include="NUnit.Framework" />
     <ProjectReference Include="../Nethermind.LightClient/Nethermind.LightClient.csproj" />
     <Content Include="TestData/**/*" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../Nethermind.Eez.Test/Fixtures/rollupx/native-replay/l2-genesis.json" Link="TestData/Eez/rollupx-native-replay-genesis.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
