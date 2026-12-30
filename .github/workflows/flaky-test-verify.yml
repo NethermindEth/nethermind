@@ -76,7 +76,7 @@ jobs:
         if: inputs.master_red
         working-directory: src/Nethermind
         run: |
-          declare -A tests
+          declare -A tests builds
           fail() { echo "Failed to $1. No fix will be published." >> "$GITHUB_STEP_SUMMARY"; exit 1; }
           while IFS= read -r project; do
             [[ "$project" =~ ^(Nethermind|Ethereum)\.[[:alnum:]_.]+\.Test$ && -f "$project/$project.csproj" ]] || fail "validate original test project"
@@ -84,10 +84,10 @@ jobs:
           done < "$RUNNER_TEMP/fix/failed-projects.txt"
           while IFS= read -r project; do
             [[ "$project" =~ ^[[:alnum:]_.]+$ && -f "$project/$project.csproj" ]] || fail "validate original build project"
-            dotnet build "$project/$project.csproj" -c release || fail "build $project"
+            builds["$project"]=1
           done < "$RUNNER_TEMP/fix/failed-builds.txt"
           while read -r project; do
-            dotnet build "$project/$project.csproj" -c release || fail "build $project"
+            builds["$project"]=1
             if [[ "$project" == *.Test ]]; then
               tests["$project"]=1
             elif [ -f "$project.Test/$project.Test.csproj" ]; then
@@ -97,8 +97,13 @@ jobs:
             fi
           done < "$RUNNER_TEMP/projects"
           [ "${#tests[@]}" -gt 0 ] || fail "find a test project"
+          for project in "${!builds[@]}"; do
+            dotnet build "$project/$project.csproj" -c release || fail "build $project"
+          done
           for test in "${!tests[@]}"; do
-            dotnet test --project "$test/$test.csproj" -c release || fail "test $test"
+            skip=()
+            [ -n "${builds[$test]:-}" ] && skip=(--no-build)
+            dotnet test --project "$test/$test.csproj" -c release "${skip[@]}" || fail "test $test"
           done
 
       - if: failure() && inputs.master_red && steps.projects.outcome == 'skipped'

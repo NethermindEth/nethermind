@@ -97,7 +97,13 @@ jobs:
         run: |
           today=$(date -u +%F)
           first=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=master-red-$SIGNATURE&per_page=100" \
-            --jq "[.artifacts[] | select(.expired == false and (.created_at | startswith(\"$today\")))] | min_by(.id).workflow_run.id // $GITHUB_RUN_ID")
+            --jq '.artifacts[] | select(.expired == false) | "\(.id) \(.workflow_run.id) \(.created_at)"' |
+            while read -r id run created; do
+              if [[ "$created" == "$today"* ]] || [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .status)" != completed ]; then
+                echo "$id $run"
+              fi
+            done | sort -n | awk 'NR == 1 { print $2 }')
+          first=${first:-$GITHUB_RUN_ID}
           if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && [ "$first" != "$GITHUB_RUN_ID" ]; then
             echo "Another run already works on this failure"
             exit 0
