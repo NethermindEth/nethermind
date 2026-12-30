@@ -118,6 +118,18 @@ public class FrameTxSszTests
         }
     }
 
+    [TestCase(null)]
+    [TestCase(31)]
+    [TestCase(33)]
+    [TestCase(41)]
+    public void Writing_the_root_rejects_a_blob_versioned_hash_that_is_not_32_bytes(int? length)
+    {
+        Transaction tx = DecodeMixedTransaction();
+        tx.BlobVersionedHashes = [length is { } size ? new byte[size] : null];
+
+        Assert.That(() => FrameTxSsz.WriteTransactionRoot(tx, new byte[FrameTxSsz.RootLength]), Throws.TypeOf<RlpReaderException>().With.Message.EqualTo("A blob versioned hash must be 32 bytes."));
+    }
+
     [TestCaseSource(nameof(SignedFieldChanges))]
     public void Signature_hash_commits_to_each_field(Action<Transaction> change)
     {

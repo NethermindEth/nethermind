@@ -83,7 +83,12 @@ public static class FrameTxSsz
         Chunk nonceKeys = ListRoot(roots[..keys.Length]);
         for (int i = 0; i < frames.Length; i++) roots[i] = FrameRoot(frames[i], sender);
         Chunk frameList = ListRoot(roots[..frames.Length]);
-        for (int i = 0; i < blobs.Length; i++) roots[i] = BytesChunk(blobs[i]);
+        for (int i = 0; i < blobs.Length; i++)
+        {
+            if (blobs[i] is not { Length: Hash256.Size } blob)
+                throw new RlpReaderException("A blob versioned hash must be 32 bytes.");
+            roots[i] = BytesChunk(blob);
+        }
 
         return Selected(Container([
             Number(tx.ChainId ?? 0), nonceKeys, Number(tx.Nonce), BytesChunk(sender.Bytes), frameList,
