@@ -92,7 +92,7 @@ public sealed class FrameTxContext(
             }
             else
             {
-                FrameTxSigHash.Compute(transaction, prefix);
+                FrameTxSigHash.Get(transaction, prefix);
             }
 
             _sigHashPrefixLength = Math.Max(_sigHashPrefixLength, length);

@@ -315,6 +315,11 @@ namespace Nethermind.Core
         public bool TryGetFrameRoot(Span<byte> root) =>
             FrameRootCache is { } cache && cache.Matches(this) && cache.Root.TryCopyTo(root);
 
+        /// <summary>Copies the leading bytes of the cached 40-byte signature hash if it still matches this transaction and the destination is no longer than it.</summary>
+        public bool TryGetFrameWideSigHash(Span<byte> output) =>
+            FrameRootCache is { } cache && cache.Matches(this) && output.Length <= cache.WideSigHash.Length
+            && cache.WideSigHash[..output.Length].TryCopyTo(output);
+
         private FrameData EnsureFrameData() => _frameData ?? Interlocked.CompareExchange(ref _frameData, new FrameData(), null) ?? _frameData!;
 
         /// <summary>

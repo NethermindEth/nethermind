@@ -42,6 +42,8 @@ public class FrameTxSszTests
         FrameTxSigHash.Compute(tx, wide);
         byte[] root = new byte[FrameTxSsz.RootLength];
         FrameTxSsz.WriteTransactionRoot(tx, root);
+        byte[] cachedWide = new byte[FrameTxSigHash.WideLength];
+        byte[] cachedNarrow = new byte[Hash256.Size];
 
         using (Assert.EnterMultipleScope())
         {
@@ -51,6 +53,10 @@ public class FrameTxSszTests
             Assert.That(tx.Hash, Is.EqualTo(txHash));
             Assert.That(tx.FrameSigHash, Is.EqualTo(txHash));
             Assert.That(FrameTxSigHash.Compute(tx), Is.EqualTo(txHash));
+            Assert.That(tx.TryGetFrameWideSigHash(cachedWide), Is.True);
+            Assert.That(cachedWide, Is.EqualTo(expectedWide));
+            Assert.That(tx.TryGetFrameWideSigHash(cachedNarrow), Is.True);
+            Assert.That(cachedNarrow, Is.EqualTo(expectedWide.AsSpan(0, Hash256.Size).ToArray()));
             Assert.That(TxDecoder.Instance.ComputeValueHash(tx, RlpBehaviors.SkipTypedWrapping, forSigning: true,
                 isEip155Enabled: true, chainId: 1), Is.EqualTo(txHash.ValueHash256));
             Assert.That(tx.CalculateHash(), Is.EqualTo(txHash));
@@ -68,6 +74,26 @@ public class FrameTxSszTests
                 TxFrame.ResolveClaim(frame.GetClaim(), wide, claim);
                 Assert.That(claim, Is.EqualTo(Bytes.FromHexString(resolvedClaim)));
             }
+        }
+    }
+
+    [Test]
+    public void Wide_signature_hash_is_not_served_after_a_signed_field_changes()
+    {
+        Transaction tx = FrameTxTestFrames.FrameTx(FrameTxTestFrames.SelfVerify());
+        FrameTxHash.SetHashes(tx);
+        byte[] before = new byte[FrameTxSigHash.WideLength];
+        FrameTxSigHash.Get(tx, before);
+        tx.Nonce++;
+        byte[] after = new byte[FrameTxSigHash.WideLength];
+        byte[] expected = new byte[FrameTxSigHash.WideLength];
+        FrameTxSigHash.Get(tx, after);
+        FrameTxSigHash.Compute(tx, expected);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(after, Is.EqualTo(expected));
+            Assert.That(after, Is.Not.EqualTo(before));
         }
     }
 

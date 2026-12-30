@@ -9,6 +9,7 @@ namespace Nethermind.Core;
 internal sealed class FrameTxRootCache
 {
     private readonly byte[] _root;
+    private readonly byte[] _wideSigHash;
     private readonly Memory<byte> _preHash;
     private readonly ulong _chainId;
     private readonly ulong _nonce;
@@ -19,9 +20,10 @@ internal sealed class FrameTxRootCache
     private readonly UInt256[] _nonceKeys;
     private readonly byte[][] _blobs;
 
-    internal FrameTxRootCache(Transaction tx, ReadOnlySpan<byte> root)
+    internal FrameTxRootCache(Transaction tx, ReadOnlySpan<byte> root, ReadOnlySpan<byte> wideSigHash)
     {
         _root = root.ToArray();
+        _wideSigHash = wideSigHash.ToArray();
         _preHash = tx.PreHash;
         _chainId = tx.ChainId ?? 0;
         _nonce = tx.Nonce;
@@ -34,6 +36,8 @@ internal sealed class FrameTxRootCache
     }
 
     internal ReadOnlySpan<byte> Root => _root;
+
+    internal ReadOnlySpan<byte> WideSigHash => _wideSigHash;
 
     internal bool Matches(Transaction tx)
     {

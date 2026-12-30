@@ -21,19 +21,21 @@ public static class FrameTxHash
     public static void SetHashes(Transaction transaction)
     {
         Span<byte> root = stackalloc byte[FrameTxSsz.RootLength];
-        Hash256 sigHash = FrameTxSsz.ComputeHashes(transaction, root);
+        Span<byte> wide = stackalloc byte[FrameTxSigHash.WideLength];
+        Hash256 sigHash = FrameTxSsz.ComputeHashes(transaction, root, wide);
         transaction.Hash = sigHash;
         transaction.FrameSigHash = sigHash;
         transaction.FullHash = new Hash256(root[..Hash256.Size]);
-        transaction.FrameRootCache = new(transaction, root);
+        transaction.FrameRootCache = new(transaction, root, wide);
     }
 
     internal static void SetEncodedHash(Transaction transaction)
     {
         Transaction decoded = Decode(transaction.PreHash.Span, transaction.PreHash);
         Span<byte> root = stackalloc byte[FrameTxSsz.RootLength];
-        transaction.SetHashKeepingPreHashNoLock(FrameTxSsz.ComputeHashes(decoded, root));
-        transaction.FrameRootCache = new(transaction, root);
+        Span<byte> wide = stackalloc byte[FrameTxSigHash.WideLength];
+        transaction.SetHashKeepingPreHashNoLock(FrameTxSsz.ComputeHashes(decoded, root, wide));
+        transaction.FrameRootCache = new(transaction, root, wide);
         TxDecoder.TxObjectPool.Return(decoded);
     }
 

@@ -35,6 +35,12 @@ public static class FrameTxSigHash
     /// <summary>Writes the first <c>output.Length</c> bytes of the signature hash, up to <see cref="WideLength"/>.</summary>
     public static void Compute(Transaction transaction, Span<byte> output) => FrameTxSsz.WriteSignatureHash(transaction, output);
 
+    /// <summary>Writes the first <c>output.Length</c> bytes of the signature hash, read from the memo kept on decoding when it still matches.</summary>
+    public static void Get(Transaction transaction, Span<byte> output)
+    {
+        if (!transaction.TryGetFrameWideSigHash(output)) Compute(transaction, output);
+    }
+
     /// <summary>The signature hash of <paramref name="transaction"/>, memoized on decoding or else computed.</summary>
     public static ValueHash256 GetValue(Transaction transaction)
     {

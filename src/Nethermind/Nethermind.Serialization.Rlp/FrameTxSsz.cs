@@ -38,14 +38,13 @@ public static class FrameTxSsz
     }
 
     /// <summary>Computes the RPC and peer hashes together so the common payload is Merkleized once.</summary>
-    internal static Hash256 ComputeHashes(Transaction tx, Span<byte> root)
+    internal static Hash256 ComputeHashes(Transaction tx, Span<byte> root, Span<byte> wideSignatureHash)
     {
         Chunk payload = PayloadRoot(tx);
-        Span<byte> signature = stackalloc byte[Hash256.Size];
-        WriteSignatureHash(payload, signature);
+        WriteSignatureHash(payload, wideSignatureHash);
         Chunk transactionRoot = Hash(payload, ProofsRoot(tx));
         transactionRoot[..].CopyTo(root);
-        return new Hash256(signature);
+        return new Hash256(wideSignatureHash[..Hash256.Size]);
     }
 
     private static void WriteSignatureHash(in Chunk payload, Span<byte> output)
