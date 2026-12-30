@@ -3073,7 +3073,8 @@ public sealed class BeaconSyncOrchestrator(
 
     private void AnswerLocalBlock(LocalBlockItem item, BlockImportResult result)
     {
-        bool integrated = result == BlockImportResult.Imported;
+        // Known already when another import of the same block won the race.
+        bool integrated = result is BlockImportResult.Imported or BlockImportResult.AlreadyKnown;
         item.Integrated.TrySetResult(integrated);
         if (!integrated && _logger.IsWarn) _logger.Warn($"The block {item.Root} this node published for slot {item.Block.Message!.Slot} was not imported: {result}");
     }
