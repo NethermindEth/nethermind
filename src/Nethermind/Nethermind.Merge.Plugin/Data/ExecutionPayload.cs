@@ -290,7 +290,7 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
             Author = FeeRecipient,
             IsPostMerge = true,
             WithdrawalsRoot = BuildWithdrawalsRoot(),
-            TxRoot = TransactionsRoot ??= PendingRoot?.GetTransactionsRoot(Transactions) ?? TxTrie.CalculateRoot(Transactions),
+            TxRoot = TransactionsRoot ??= PendingRoot?.GetTransactionsRoot(Transactions) ?? (_transactions is { } decoded ? TxTrie.CalculateRoot(Transactions, decoded) : TxTrie.CalculateRoot(Transactions)),
         };
 
     internal PayloadAttributes.WithdrawalCommitment? PreparedWithdrawals { get; set; }
