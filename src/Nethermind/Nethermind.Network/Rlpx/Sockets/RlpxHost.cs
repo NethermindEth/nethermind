@@ -204,7 +204,7 @@ public sealed class RlpxHost : IRlpxHost, IStoppableService
             if (!shuttingDown)
             {
                 _listener = listener;
-                _acceptLoop = Task.Run(AcceptLoopAsync);
+                _acceptLoop = Task.Run(() => AcceptLoopAsync(listener));
             }
         }
 
@@ -244,9 +244,8 @@ public sealed class RlpxHost : IRlpxHost, IStoppableService
     private static void ThrowAlreadyInitialized()
         => throw new InvalidOperationException($"{nameof(RlpxHost)} already initialized.");
 
-    private async Task AcceptLoopAsync()
+    private async Task AcceptLoopAsync(IStreamListener listener)
     {
-        IStreamListener listener = _listener!;
         try
         {
             while (true)
@@ -282,7 +281,29 @@ public sealed class RlpxHost : IRlpxHost, IStoppableService
         }
         finally
         {
+            // Connections would otherwise keep queueing on a port that nobody accepts from.
+            ReleaseListener();
             _listenerClosed.TrySetResult();
+        }
+    }
+
+    /// <summary>Disposes the listener unless the accept loop or the shutdown already took it.</summary>
+    private void ReleaseListener()
+    {
+        IStreamListener? listener;
+        lock (_lock)
+        {
+            listener = _listener;
+            _listener = null;
+        }
+
+        try
+        {
+            listener?.Dispose();
+        }
+        catch (Exception e)
+        {
+            if (_logger.IsError) _logger.Error("Failed to close the RLPx listener", e);
         }
     }
 
@@ -561,19 +582,17 @@ public sealed class RlpxHost : IRlpxHost, IStoppableService
     private async Task ShutdownAsync()
     {
         Task[] dials;
-        IStreamListener? listener;
         Task acceptLoop;
         lock (_lock)
         {
             _shuttingDown = true;
             dials = [.. _pendingDials];
-            listener = _listener;
             acceptLoop = _acceptLoop;
         }
 
         // Ends the accept loop and the pending dials, and the close delays of the sessions.
         _shutdown.Cancel();
-        listener?.Dispose();
+        ReleaseListener();
         await acceptLoop;
         await Task.WhenAll(dials);
         if (_logger.IsDebug) _logger.Debug("Closed the RLPx listener");

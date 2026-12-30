@@ -495,6 +495,7 @@ public class RlpxHostTests
 
         listener.Fail(new IOException("listener"));
         Assert.That(() => listenerState.RlpxAddress, Is.Null.After(5000, 10));
+        Assert.That(listener.Disposals, Is.EqualTo(1), "the failed listener is released without waiting for the shutdown");
         await host.Shutdown();
 
         using CancellationTokenSource timeout = new(Timeout);
@@ -502,6 +503,38 @@ public class RlpxHostTests
         {
             Assert.That(host.ConnectionCount, Is.Zero);
             Assert.That(await ReceiveAsync(peer, timeout.Token), Is.Zero, "the peer sees the connection close");
+            Assert.That(listener.Disposals, Is.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public async Task Shutdown_completes_when_the_socket_of_a_pending_inbound_connection_fails_to_dispose()
+    {
+        ScriptedListener listener = new();
+        await using IContainer container = CreateScriptedContainer(listener);
+        RlpxHost host = (RlpxHost)container.Resolve<IRlpxHost>();
+        IStreamSocket socket = Substitute.For<IStreamSocket>();
+        socket.RemoteEndpoint.Returns(new IPEndPoint(IPAddress.Parse("203.0.113.1"), 30303));
+        socket.ReceiveAsync(Arg.Any<Memory<byte>>(), Arg.Any<CancellationToken>()).Returns(static call => WaitForCancellation(call.Arg<CancellationToken>()));
+        socket.When(static s => s.Dispose()).Do(static _ => throw new IOException("dispose"));
+        await host.Init();
+        await listener.Accepting.Task.WaitAsync(Timeout);
+
+        listener.Accept(socket);
+        Assert.That(() => host.PendingInboundConnections, Is.EqualTo(1).After(5000, 10));
+        await host.Shutdown().WaitAsync(Timeout);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(host.PendingInboundConnections, Is.Zero);
+            Assert.That(host.ConnectionCount, Is.Zero);
+            socket.Received(1).Dispose();
+        }
+
+        static async ValueTask<int> WaitForCancellation(CancellationToken cancellationToken)
+        {
+            await Task.Delay(System.Threading.Timeout.Infinite, cancellationToken);
+            return 0;
         }
     }
 
@@ -622,7 +655,10 @@ public class RlpxHostTests
     /// <param name="acceptedOnShutdown">The connection that the accept returns when the host shuts down, if any.</param>
     private sealed class ScriptedListener(IStreamSocket? acceptedOnShutdown = null) : IStreamListener
     {
-        private readonly TaskCompletionSource<IStreamSocket> _accept = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private TaskCompletionSource<IStreamSocket> _accept = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _disposals;
+
+        public int Disposals => Volatile.Read(ref _disposals);
 
         /// <summary>Completes once the host waits for a connection.</summary>
         public TaskCompletionSource Accepting { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -634,19 +670,28 @@ public class RlpxHostTests
         public async ValueTask<IStreamSocket> AcceptAsync(CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            TaskCompletionSource<IStreamSocket> accept = _accept;
             // The shutdown cancels the accept after the host is marked as shutting down, so the connection arrives then.
             using CancellationTokenRegistration registration = cancellationToken.Register(() =>
             {
-                if (acceptedOnShutdown is null) _accept.TrySetCanceled(cancellationToken);
-                else _accept.TrySetResult(acceptedOnShutdown);
+                if (acceptedOnShutdown is null) accept.TrySetCanceled(cancellationToken);
+                else accept.TrySetResult(acceptedOnShutdown);
             });
             Accepting.TrySetResult();
-            return await _accept.Task;
+            return await accept.Task;
         }
+
+        /// <summary>Ends the pending accept with a connection; the next accept waits again.</summary>
+        public void Accept(IStreamSocket socket) =>
+            Interlocked.Exchange(ref _accept, new(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult(socket);
 
         /// <summary>Ends the pending accept with an error, as a listener that fails while the host runs.</summary>
         public void Fail(Exception exception) => _accept.TrySetException(exception);
 
-        public void Dispose() => _accept.TrySetException(new ObjectDisposedException(nameof(ScriptedListener)));
+        public void Dispose()
+        {
+            Interlocked.Increment(ref _disposals);
+            _accept.TrySetException(new ObjectDisposedException(nameof(ScriptedListener)));
+        }
     }
 }

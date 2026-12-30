@@ -248,7 +248,16 @@ internal sealed class SocketRlpxConnection(
         _idleTimer?.Dispose();
         _receiveCancellation.Cancel();
         _sendCancellation.Cancel();
-        _socket.Dispose();
+        try
+        {
+            _socket.Dispose();
+        }
+        catch (Exception e)
+        {
+            // A socket from a channel factory may fail to dispose; whoever waits for the close must still be notified.
+            if (_logger.IsDebug) _logger.Debug($"Failed to dispose an RLPx socket: {e}");
+        }
+
         _session?.InboundReceipts.Close();
         Interlocked.Exchange(ref _queueCapacity, null)?.TrySetResult();
         _closed.TrySetResult();
