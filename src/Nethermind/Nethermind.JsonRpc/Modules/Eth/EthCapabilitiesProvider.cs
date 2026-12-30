@@ -19,6 +19,7 @@ public sealed class EthCapabilitiesProvider(
     IStateBoundary stateBoundary,
     ISyncConfig syncConfig,
     IReceiptConfig receiptConfig,
+    IReceiptStorage receiptStorage,
     ISyncPointers syncPointers,
     IHistoryConfig historyConfig,
     IHistoryPruner historyPruner) : IEthCapabilitiesProvider
@@ -65,25 +66,35 @@ public sealed class EthCapabilitiesProvider(
     /// <summary>Narrows stored receipts to the blocks whose transactions can still be found by hash.</summary>
     /// <remarks>
     /// A lookup by hash needs the receipt and the index entry, so the result starts at the higher of the two floors
-    /// and keeps the shorter of the two windows. The index range is computed from the configuration, not from the
-    /// index: entries removed under an earlier, lower <see cref="IReceiptConfig.TxLookupLimit"/> are not restored
-    /// when the limit is raised or set to 0, and the blocks they belonged to are still reported.
+    /// and keeps the shorter of the two windows. The index starts at the higher of what the current
+    /// <see cref="IReceiptConfig.TxLookupLimit"/> keeps and what the storage recorded as no longer indexed: entries
+    /// removed under an earlier, lower limit are not restored when the limit is raised or set to 0.
     /// </remarks>
     private ResourceAvailability LimitToTxIndex(ResourceAvailability storedReceipts, ulong headNumber)
     {
+        if (storedReceipts.Disabled) return storedReceipts;
+
         ulong txLookupLimit = receiptConfig.TxLookupLimit ?? 0ul;
-        if (storedReceipts.Disabled || txLookupLimit == 0ul) return storedReceipts;
         // The index is not written at all.
         if (txLookupLimit == ulong.MaxValue) return Disabled;
 
-        // Blocks are indexed while within the limit of the best known block, which the head can trail during sync.
-        ulong newest = Math.Max(headNumber, blockTree.BestSuggestedHeader?.Number ?? 0ul);
-        ulong oldestIndexed = newest.SaturatingSub(txLookupLimit - 1);
+        ulong oldestIndexed = receiptStorage.LowestIndexedTxBlockNumber;
+        if (txLookupLimit != 0ul)
+        {
+            // Blocks are indexed while within the limit of the best known block, which the head can trail during sync.
+            ulong newest = Math.Max(headNumber, blockTree.BestSuggestedHeader?.Number ?? 0ul);
+            oldestIndexed = Math.Max(oldestIndexed, newest.SaturatingSub(txLookupLimit - 1));
+        }
+
         if (oldestIndexed > headNumber) return Disabled;
+
+        ulong oldest = Math.Max(oldestIndexed, storedReceipts.OldestBlock ?? 0ul);
+        // Without a limit nothing leaves the index, so only the history window applies.
+        if (txLookupLimit == 0ul) return storedReceipts with { OldestBlock = oldest };
 
         // The window is reported even while the other floor is higher: entries start to leave once the head passes it.
         ulong window = storedReceipts.DeleteStrategy is { } history ? Math.Min(history.RetentionBlocks, txLookupLimit) : txLookupLimit;
-        return new ResourceAvailability(Disabled: false, Math.Max(oldestIndexed, storedReceipts.OldestBlock ?? 0ul), BuildWindow(window));
+        return new ResourceAvailability(Disabled: false, oldest, BuildWindow(window));
     }
 
     private ResourceAvailability BuildState(BlockHeader head, bool fastSyncing)

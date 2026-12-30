@@ -392,7 +392,7 @@ namespace Nethermind.Init.Steps.Migrations
             bool neverIndexTx = _receiptConfig.TxLookupLimit == ulong.MaxValue;
             if (neverIndexTx || txIndexExpired)
             {
-                if (!_migrationStore.TryDeleteTransactionIndexForMigration(transactionHashes))
+                if (!_migrationStore.TryDeleteTransactionIndexForMigration(block.Number, transactionHashes))
                 {
                     using IWriteBatch writeBatch = _txIndexDb.StartWriteBatch();
                     foreach (Hash256 txHash in transactionHashes)

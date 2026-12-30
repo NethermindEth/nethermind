@@ -40,7 +40,7 @@ public interface IReceiptConfig : IConfig
     [ConfigItem(Description = "Whether to compact receipts transaction index database size at the expense of RPC performance.", DefaultValue = "true")]
     bool CompactTxIndex { get; set; }
 
-    [ConfigItem(Description = "The number of recent blocks to maintain transaction index for. `0` to never remove indices, `18446744073709551615` to never index. Raising the value or setting `0` does not restore entries already removed, and `eth_capabilities` computes its `tx` and `receipts` range from this value, so it then also reports the blocks whose entries are gone.", DefaultValue = "2350000")]
+    [ConfigItem(Description = "The number of recent blocks to maintain transaction index for. `0` to never remove indices, `18446744073709551615` to never index. Raising the value or setting `0` does not restore entries already removed; `eth_capabilities` reports `tx` and `receipts` from the lowest block still indexed.", DefaultValue = "2350000")]
     ulong? TxLookupLimit { get; set; }
 
     [ConfigItem(Description = "The number of recent blocks whose decoded receipts are kept in memory, so that reading them again neither reads nor decodes them. The supported minimum is 1. Values below 1 use one entry. Processed blocks are added as they are stored.", DefaultValue = "128")]

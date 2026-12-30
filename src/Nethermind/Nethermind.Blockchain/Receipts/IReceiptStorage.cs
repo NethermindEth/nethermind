@@ -42,6 +42,15 @@ namespace Nethermind.Blockchain.Receipts
         /// <exception cref="System.IO.InvalidDataException">The receipts and the transactions differ in number.</exception>
         bool TryInsertNetworkReceipts(Block block, ReadOnlyMemory<byte> blockReceipts, bool withBloom, bool ensureCanonical) => false;
 
+        /// <summary>The lowest block from which the transaction index is known to reach the head.</summary>
+        /// <remarks>
+        /// Raised when entries are removed and when a canonical block is stored without being indexed, and kept across
+        /// restarts, so it does not depend on the current <see cref="IReceiptConfig.TxLookupLimit"/>. It never goes
+        /// down: entries written again below it are not counted. <c>0</c> when nothing was recorded, which includes a
+        /// database last written by a version that did not record it.
+        /// </remarks>
+        ulong LowestIndexedTxBlockNumber => 0;
+
         bool HasBlock(ulong blockNumber, Hash256 hash);
         void RemoveReceipts(Block block);
 

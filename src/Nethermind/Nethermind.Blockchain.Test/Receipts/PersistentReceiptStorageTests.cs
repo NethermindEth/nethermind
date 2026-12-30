@@ -928,12 +928,13 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool flatFil
         Hash256 transactionHash = receipts[0].TxHash!;
 
         Hash256? warmedBlockHash = _storage.FindBlockHash(transactionHash);
-        bool indexDeleted = ((IReceiptMigrationStore)_storage).TryDeleteTransactionIndexForMigration([transactionHash]);
+        bool indexDeleted = ((IReceiptMigrationStore)_storage).TryDeleteTransactionIndexForMigration(block.Number, [transactionHash]);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(warmedBlockHash, Is.EqualTo(block.Hash));
             Assert.That(indexDeleted, Is.True);
+            Assert.That(_storage.LowestIndexedTxBlockNumber, Is.EqualTo(block.Number + 1));
             Assert.That(_storage.FindBlockHash(transactionHash), Is.Null);
             Assert.That(_storage.HasBlock(block.Number, block.Hash!), Is.True);
             Assert.That(_storage.Get(block), Is.Not.Empty);
@@ -2156,6 +2157,91 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool flatFil
         else
         {
             Assert.That(_receiptsDb.GetColumnDb(ReceiptsColumns.Transactions)[txHashBytes], Is.Not.Null);
+        }
+    }
+
+    [Test]
+    public void LowestIndexedTxBlockNumber_follows_the_pruned_index_and_outlives_the_limit()
+    {
+        _receiptConfig.TxLookupLimit = 1000ul;
+        CreateStorage();
+        (Block block, TxReceipt[] receipts) = InsertBlock();
+        _blockTree.FindBestSuggestedHeader().Returns(block.Header);
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(block));
+        ulong beforePruning = _storage.LowestIndexedTxBlockNumber;
+
+        Block newHead = Build.A.Block.WithNumber(1001).TestObject;
+        _blockTree.FindBestSuggestedHeader().Returns(newHead.Header);
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(newHead));
+        // The old index is pruned in a Task.Run, which the thread pool of a loaded runner can start well after a second.
+        Assert.That(() => _storage.LowestIndexedTxBlockNumber, Is.EqualTo(block.Number + 1).After(10000, 50), "the block above the pruned one");
+        Assert.That(
+            () => _receiptsDb.GetColumnDb(ReceiptsColumns.Transactions)[receipts[0].TxHash!.Bytes],
+            Is.Null.After(10000, 50));
+
+        // A restart with the limit lifted: nothing is removed any more, and what was removed stays removed.
+        _receiptConfig.TxLookupLimit = 0ul;
+        CreateStorage();
+        Block later = Build.A.Block.WithNumber(5000).TestObject;
+        _blockTree.FindBestSuggestedHeader().Returns(later.Header);
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(later));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(beforePruning, Is.Zero, "nothing has left the index yet");
+            Assert.That(_storage.LowestIndexedTxBlockNumber, Is.EqualTo(block.Number + 1), "read back by a new instance and kept without a limit");
+            Assert.That(_storage.FindBlockHash(receipts[0].TxHash!), Is.Null);
+        }
+    }
+
+    [TestCase(1000ul, TestName = "LowestIndexedTxBlockNumber_rises_above_a_block_stored_beyond_the_limit")]
+    [TestCase(ulong.MaxValue, TestName = "LowestIndexedTxBlockNumber_rises_above_a_block_stored_while_the_index_is_off")]
+    public void LowestIndexedTxBlockNumber_rises_above_a_block_stored_without_being_indexed(ulong txLookupLimit)
+    {
+        _receiptConfig.TxLookupLimit = txLookupLimit;
+        CreateStorage();
+
+        (Block block, TxReceipt[] receipts) = InsertBlock(headNumber: 1001ul);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_receiptsDb.GetColumnDb(ReceiptsColumns.Transactions)[receipts[0].TxHash!.Bytes], Is.Null);
+            Assert.That(_storage.LowestIndexedTxBlockNumber, Is.EqualTo(block.Number + 1));
+        }
+    }
+
+    [Test]
+    public void LowestIndexedTxBlockNumber_stays_zero_while_every_block_is_indexed()
+    {
+        _receiptConfig.TxLookupLimit = 0ul;
+        CreateStorage();
+
+        (Block block, TxReceipt[] receipts) = InsertBlock(headNumber: 5_000_000ul);
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(block));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_storage.FindBlockHash(receipts[0].TxHash!), Is.EqualTo(block.Hash));
+            Assert.That(_storage.LowestIndexedTxBlockNumber, Is.Zero);
+        }
+    }
+
+    [Test]
+    public void SweepTransactionIndex_raises_LowestIndexedTxBlockNumber_once_it_removes_an_entry()
+    {
+        IDb txIndex = _receiptsDb.GetColumnDb(ReceiptsColumns.Transactions);
+        txIndex.Set(TestItem.KeccakB, Rlp.Encode(50UL));
+        _storage.SweepTransactionIndex(retainedFromBlock: 10, resumeFrom: null, maxEntries: 100, isHeightRetained: null, CancellationToken.None, out _);
+        ulong nothingRemoved = _storage.LowestIndexedTxBlockNumber;
+
+        txIndex.Set(TestItem.KeccakA, Rlp.Encode(5UL));
+        _storage.SweepTransactionIndex(retainedFromBlock: 10, resumeFrom: null, maxEntries: 100, isHeightRetained: null, CancellationToken.None, out int removed);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(nothingRemoved, Is.Zero);
+            Assert.That(removed, Is.EqualTo(1));
+            Assert.That(_storage.LowestIndexedTxBlockNumber, Is.EqualTo(10ul));
         }
     }
 
