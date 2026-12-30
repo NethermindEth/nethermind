@@ -930,6 +930,60 @@ public partial class EthRpcModuleTests
         }
     }
 
+    private static FrameTransactionForRpc FrameRequestAtTheBudgetLimit(TestSpecProvider specProvider)
+    {
+        FrameTransactionForRpc request = UnsignedFrameRequest();
+        foreach (FrameForRpc frame in request.Frames ?? []) frame.StateGas = 0;
+        request.MaxFeePerGas = 1;
+        UInt256 gasAtNonceZero = request.ToTransaction(true, null, specProvider.GenesisSpec).Data!.MaxFee;
+        request.MaxFeePerGas = (UInt256.One << 128) / gasAtNonceZero - 1;
+        return request;
+    }
+
+    [Test]
+    public async Task FrameRpc_CreateAccessListBudgetPushedTo2To128ByTheResolvedNonce_IsRejectedAsInvalidInput()
+    {
+        TestSpecProvider specProvider = new(Eip8250Prototype.Instance);
+        using Context ctx = await Context.Create(specProvider);
+        FrameTransactionForRpc request = FrameRequestAtTheBudgetLimit(specProvider);
+        Dictionary<string, object> overrides = new() { [TestItem.AddressC.ToString()] = new { nonce = "0x80", balance = OneEther } };
+
+        string response = await ctx.Test.TestEthRpc("eth_createAccessList", request, "latest", overrides);
+
+        JToken? error = JToken.Parse(response)["error"];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error?["message"]?.Value<string>(), Does.Contain(FrameTxValidation.FeeTooHigh), response);
+            Assert.That(error?["code"]?.Value<int>(), Is.EqualTo(ErrorCodes.InvalidInput), response);
+        }
+    }
+
+    [Test]
+    public async Task FrameRpc_SuppliedNonceIsPricedAtTheNonceTheCallRuns([Values("eth_call", "eth_createAccessList")] string method, [Values(0, 128)] int stateNonce)
+    {
+        TestSpecProvider specProvider = new(Eip8250Prototype.Instance);
+        using Context ctx = await Context.Create(specProvider);
+        FrameTransactionForRpc request = FrameRequestAtTheBudgetLimit(specProvider);
+        request.Nonce = 128;
+        Dictionary<string, object> overrides = new() { [TestItem.AddressC.ToString()] = new { nonce = $"0x{stateNonce:x}", balance = OneEther } };
+
+        string response = await ctx.Test.TestEthRpc(method, request, "latest", overrides);
+
+        JToken? error = JToken.Parse(response)["error"];
+        if (stateNonce == 128)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(error?["message"]?.Value<string>(), Does.Contain(FrameTxValidation.FeeTooHigh), response);
+                Assert.That(error?["code"]?.Value<int>(), Is.EqualTo(ErrorCodes.InvalidInput), response);
+            }
+        }
+        else
+        {
+            Assert.That(error, Is.Null, response);
+        }
+    }
+
     [Test]
     public async Task FrameGas_FilledBudgetAboveTheFeeCap([Values("eth_estimateGas", "eth_fillTransaction")] string method)
     {
