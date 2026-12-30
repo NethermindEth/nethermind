@@ -771,9 +771,10 @@ public sealed class TrieStore : ITrieStore, IPruningTrieStore
             ParallelPersistBlockCommitSet(blockCommitSet, persistedNodeRecorder);
         }
 
+        // This snapshot can delete the nodes of older states, so those states age out from here.
         if (shouldTrackPastKey && candidateSets.Count > 0)
         {
-            _retentionBaseBlockNumber = LastPersistedBlockNumber;
+            _retentionBaseBlockNumber = Math.Max(_retentionBaseBlockNumber, LastPersistedBlockNumber);
         }
 
         AnnounceReorgBoundaries();
@@ -1113,8 +1114,7 @@ public sealed class TrieStore : ITrieStore, IPruningTrieStore
     // Lowest block number of a commit set still waiting in the queue, captured when a prune pass starts.
     private ulong _lowestQueuedCommitBlockNumber = ulong.MaxValue;
 
-    // Block from which the retention window of HasRoot is counted: the last persisted block of the latest snapshot
-    // that tracked past keys, of the latest full cache persist, or the base block after a restart.
+    // HasRoot keeps states from this block up; set by a snapshot that tracked past keys, a full cache persist or a restart.
     private ulong _retentionBaseBlockNumber;
 
     private BlockCommitter? _currentBlockCommitter = null;
@@ -1403,7 +1403,7 @@ public sealed class TrieStore : ITrieStore, IPruningTrieStore
         // Persisting every commit set is what a shutdown does, so keep the same retention window as after a restart.
         if (commitSetCount > 0)
         {
-            _retentionBaseBlockNumber = LastPersistedBlockNumber;
+            _retentionBaseBlockNumber = Math.Max(_retentionBaseBlockNumber, LastPersistedBlockNumber);
         }
         if (_logger.IsInfo) _logger.Info($"Saving all commit set took {Stopwatch.GetElapsedTime(start)} for {commitSetCount} commit sets.");
 
@@ -1505,9 +1505,8 @@ public sealed class TrieStore : ITrieStore, IPruningTrieStore
         // Reject blocks whose state may have been partially pruned (root exists but child nodes don't)
         if (_deleteOldNodes)
         {
-            // Snapshots taken without a finalized block delete nothing, so they do not move the retention base.
-            ulong retentionBase = _retentionBaseBlockNumber;
-            if (retentionBase > 0 && retentionBase >= _maxDepth && blockNumber < retentionBase - _maxDepth)
+            // Snapshots without a finalized block delete nothing, so only states below the retention base age out.
+            if (blockNumber < _retentionBaseBlockNumber && blockNumber < LastPersistedBlockNumber.SaturatingSub(_maxDepth))
             {
                 return false;
             }

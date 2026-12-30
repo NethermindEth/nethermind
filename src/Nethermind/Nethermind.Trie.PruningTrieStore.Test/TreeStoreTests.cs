@@ -1193,6 +1193,63 @@ namespace Nethermind.Trie.PruningTrieStore.Test
             }
         }
 
+        [Test]
+        public void HasRoot_rejects_states_older_than_a_snapshot_that_deleted_nodes_after_a_restart()
+        {
+            if (scheme == INodeStorage.KeyScheme.Hash) Assert.Ignore("Past keys are tracked by path only");
+
+            const ulong pruningBoundary = 8;
+            const ulong restartBlock = 40;
+            const ulong finalizedBlock = 42;
+            const ulong lastBlock = 160;
+            MemDb memDb = new();
+            BlockHeader genesis = Build.A.BlockHeader.WithNumber(0).WithStateRoot(Keccak.EmptyTreeHash).TestObject;
+            Dictionary<ulong, Hash256> roots = [];
+
+            BlockHeader head = genesis;
+            TestFinalizedStateProvider beforeRestartFinality = new(pruningBoundary);
+            using (TrieStore beforeRestart = CreatePastKeyTrieStore(memDb, beforeRestartFinality, shouldPrune: false))
+            {
+                beforeRestartFinality.SetFinalizedPoint(genesis);
+                PatriciaTree tree = new(beforeRestart.GetTrieStore(null), LimboLogs.Instance);
+                for (ulong number = 1; number <= restartBlock; number++)
+                {
+                    head = CommitRandomBlock(beforeRestart, tree, head, (int)number);
+                    roots[number] = head.StateRoot!;
+                }
+
+                beforeRestart.PersistCache(default);
+            }
+
+            TestFinalizedStateProvider finality = new(pruningBoundary);
+            using TrieStore trieStore = CreatePastKeyTrieStore(memDb, finality, shouldPrune: true);
+            finality.SetFinalizedPoint(genesis);
+            PatriciaTree afterRestartTree = new(trieStore.GetTrieStore(null), LimboLogs.Instance);
+            for (ulong number = restartBlock + 1; number <= lastBlock; number++)
+            {
+                head = CommitRandomBlock(trieStore, afterRestartTree, head, (int)number);
+                roots[number] = head.StateRoot!;
+                // Finality stops at this block, so one snapshot tracks past keys and deletes the older nodes.
+                if (number == finalizedBlock) finality.SetFinalizedPoint(head);
+            }
+
+            Assert.That(trieStore.LastPersistedBlockNumber, Is.EqualTo(lastBlock - pruningBoundary));
+            for (ulong number = 1; number <= lastBlock; number++)
+            {
+                bool hasRoot = trieStore.HasRoot(roots[number], number);
+                if (number >= finalizedBlock) Assert.That(hasRoot, Is.True, $"State {number} is kept since the last snapshot that deleted nodes");
+                if (hasRoot) Assert.That(CountMissingNodes(afterRestartTree, roots[number]), Is.Zero, $"HasRoot accepts state {number}");
+            }
+        }
+
+        private TrieStore CreatePastKeyTrieStore(MemDb memDb, TestFinalizedStateProvider finalizedStateProvider, bool shouldPrune) =>
+            CreateTrieStore(
+                // Persisted nodes stay cached, so a snapshot that tracks past keys finds the replaced ones to delete.
+                pruningStrategy: new TestPruningStrategy(shouldPrune, deleteObsoleteKeys: true) { ShouldPrunePersistedEnabled = false },
+                kvStore: memDb,
+                pruningConfig: new PruningConfig { PruningBoundary = 8, TrackPastKeys = true, PruneDelayMilliseconds = 0 },
+                finalizedStateProvider: finalizedStateProvider);
+
         private static BlockHeader CommitRandomBlock(TrieStore trieStore, PatriciaTree tree, BlockHeader parent, int seed)
         {
             using (trieStore.BeginScope(parent))
