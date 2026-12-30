@@ -375,6 +375,35 @@ public class ReceiptsRegenerationTests
     }
 
     [Test]
+    public async Task Iterator_releases_the_stored_empty_value_once_when_regeneration_replaces_it()
+    {
+        Block block = await AddBlock(BuildTransactions(Scenario.ContractCreationWithLog));
+        using PinnedTestDb bodies = new();
+        using TestMemColumnsDb<ReceiptsColumns> columns = new();
+        columns.SetColumnDb(ReceiptsColumns.Blocks, bodies);
+        bodies.Set(block.Hash!.Bytes, [0xc0]);
+        PersistentReceiptStorage inner = new(columns, _chain.SpecProvider, _chain.Container.Resolve<IReceiptsRecovery>(),
+            Substitute.For<IBlockTree>(), _chain.Container.Resolve<IBlockStore>(), new ReceiptConfig())
+        { MigratedBlockNumber = 0 };
+        RegeneratingReceiptFinder finder = new(inner, _chain.BlockFinder, _regenerator);
+
+        bool got = finder.TryGetReceiptsIterator(block.Number, block.Hash!, out ReceiptsIterator iterator);
+        int iterated = 0;
+        using (iterator)
+        {
+            while (iterator.TryGetNext(out _)) iterated++;
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(got, Is.True);
+            Assert.That(iterated, Is.EqualTo(block.Transactions.Length));
+            Assert.That(bodies.Released, Is.EqualTo(1));
+            Assert.That(bodies.LiveHandles, Is.Zero);
+        }
+    }
+
+    [Test]
     public async Task Iterator_serves_stored_receipts_from_one_read_without_looking_up_the_block()
     {
         Block block = await AddBlock(BuildTransactions(Scenario.ContractCreationWithLog));
@@ -418,7 +447,7 @@ public class ReceiptsRegenerationTests
         }
     }
 
-    // A plugin can report missing receipts either way, even when the separate storage has the block.
+    // A plugin can report missing receipts either way.
     [Test]
     public async Task Iterator_regenerates_when_the_inner_finder_has_no_receipt([Values] bool innerAnswers)
     {
