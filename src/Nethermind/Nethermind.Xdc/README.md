@@ -428,15 +428,17 @@ On a fresh database (`xdc-testnet` for Apothem):
 nethermind --config xdc --Sync.SnapSync true --FlatDb.Enabled true
 ```
 
-Requires a snap-capable peer with `Sync.SnapServingEnabled`, HalfPath or flat storage, and retained states
-covering all gap blocks and the pivot throughout sync. Increase `Sync.SnapServingMaxDepth` and retention
-(`Pruning.PruningBoundary` for HalfPath, `FlatDb.MinReorgDepth` for flat); the default 128-block snap window is
-too short. Larger windows cannot recover pruned states. Set matching `Sync.PivotNumber`, `Sync.PivotHash` and
-`Sync.PivotTotalDifficulty` for a recent canonical pivot.
+FlatDB is required by these bundled XDC profiles. `FlatDb.Enabled=false` is rejected at startup. Use a
+snap-capable peer with `Sync.SnapServingEnabled`. That serving peer must retain states covering every gap block and
+the pivot throughout sync. On that peer, increase `Sync.SnapServingMaxDepth` and `FlatDb.MinReorgDepth`, plus the
+applicable force-persist backstop (`FlatDb.MaxReorgDepth`, or `FlatDb.LongFinalityMaxReorgDepth` when long finality
+is enabled). The default 128-block snap window is too short. Larger windows cannot recover pruned states. Set
+matching `Sync.PivotNumber`, `Sync.PivotHash` and `Sync.PivotTotalDifficulty` for a recent canonical pivot.
 
 Gap states require full trie verification even with `Sync.VerifyTrieOnStateSyncFinished=false`, which can be
-slow for large states. Flat storage cannot serve legacy `GetNodeData` requests from XDPoSChain peers, so bundled
-XDC profiles keep it disabled.
+slow for large states. Flat storage cannot serve legacy `GetNodeData` requests from XDPoSChain peers; that is a
+legacy compatibility limitation, separate from SNAP's `GetAccountRange` and `GetByteCodes` requests, which require
+snap-capable peers.
 
 ---
 
