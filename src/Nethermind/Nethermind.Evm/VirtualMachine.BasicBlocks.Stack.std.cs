@@ -258,6 +258,33 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
         }
 
+        /// <summary>Stores the current top word at the offset selected by the preceding DUP.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType DupMStore(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
+        {
+            nint head = stack.Head;
+            nint source = head + ((int)Instruction.DUP1 - 1) - Unsafe.Add(ref stack.Code, pc);
+            // DUP still needs a free slot even though the pair consumes a word.
+            if ((nuint)(source | head) >= EvmStack.MaxStackSize - 1 || gas < 2 * GasCostOf.VeryLow) goto Plain;
+
+            ref ulong offset = ref Unsafe.As<byte, ulong>(ref Unsafe.Add(ref stack.StackBase, source * EvmStack.WordSize));
+            if (!FitsMemoryOffset(ref offset)) goto Plain;
+
+            ulong remaining = gas - GasCostOf.VeryLow;
+            ref byte destination = ref state.Memory.TryReserveStoreWord(offset, ref remaining);
+            if (Unsafe.IsNullRef(ref destination)) goto Plain;
+
+            nint top = head - 1;
+            EvmStack.WriteReversedWord(ref destination, ref Unsafe.Add(ref stack.StackBase, top * EvmStack.WordSize));
+            stack.Head = top;
+            pc += 2;
+            return TailDispatch(ref stack, remaining, ref state, pc, count + 2, NextHandler(ref stack, ref state, pc));
+
+        Plain:
+            return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
+        }
+
         /// <summary>Executes PUSH1 followed by another PUSH1 or a DUP.</summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static EvmExceptionType FastPair<TSecondPush>(

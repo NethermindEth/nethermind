@@ -99,6 +99,7 @@ internal class BasicBlockProgramTests
         [Op.Push0MStore] = "5f52",
         [Op.Push1MStore] = "604052",
         [Op.Push2MStore] = "61014052",
+        [Op.DupMStore] = "8152",
         [Op.DupDup] = "8f80",
         [Op.SwapDup] = "9f8f",
         [Op.DupSwap] = "809f",
@@ -264,6 +265,7 @@ internal class BasicBlockProgramTests
 
     [TestCase("60fe80", Op.PushDup)]
     [TestCase("60fe8051", Op.PushDup)]
+    [TestCase("60fe8052", Op.PushDup)]
     [TestCase("60fe8082", Op.Ordinary)] // DUP1 DUP3
     [TestCase("60fe8001", Op.Ordinary)] // DUP1 ADD
     public void Push_dup1_preserves_existing_fusions(string hex, Op expected) =>

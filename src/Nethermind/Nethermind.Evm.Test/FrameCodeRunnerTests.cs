@@ -545,6 +545,14 @@ public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
     [TestCase("602a5b600052", 12UL)] // One gas short of expanding memory.
     [TestCase("602a5b600052", 13UL)]
     [TestCase("602a5b61000052", 13UL)]
+    [TestCase("5f5b8152", 9UL)] // DUP2 needs a second word.
+    [TestCase("5f60015b8152", 11UL)] // Only DUP2 fits.
+    [TestCase("5f60015b8152", 14UL)] // One gas short of expanding memory.
+    [TestCase("5f60015b8152", 15UL)]
+    [TestCase("61010160015b81526020610101f3", 49UL)]
+    [TestCase("61040060015b81526020610400f3", 120UL)] // The store must grow past the inline backing.
+    [TestCase("6401000000005b8052", 30UL)] // The offset exceeds 32 bits.
+    [TestCase("680100000000000000005b8052", 30UL)] // The low limb is zero.
     public void Basic_blocks_match_the_interpreter_across_exits(string program, ulong gas)
     {
         byte[] code = Bytes.FromHexString(program);
