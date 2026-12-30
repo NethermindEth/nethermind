@@ -23,9 +23,6 @@ public interface IBlockKeyedStore
 
     void Delete(ulong blockNumber, in ValueHash256 blockHash);
 
-    /// <summary>Drops every value in <c>[fromInclusive, toExclusive)</c>, whatever its block hash.</summary>
-    void DeleteRange(ulong fromInclusive, ulong toExclusive);
-
     /// <summary>Makes the values written so far durable, throwing on failure.</summary>
     void Flush();
 }

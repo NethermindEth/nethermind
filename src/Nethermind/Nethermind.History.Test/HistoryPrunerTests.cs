@@ -2979,7 +2979,7 @@ public class HistoryPrunerTests
                 foreach (string name in new[] { DbNames.Blocks, DbNames.Receipts, DbNames.BlockAccessLists })
                 {
                     containerBuilder.AddKeyedSingleton<IFlatFileStore>(name, _ =>
-                        new FlatFileStore(Path.Combine(flatFilesDirectory, name), FlatFileCodec.None, FlatFileStore.MaxOpenFiles));
+                        new FlatFileStore(Path.Combine(flatFilesDirectory, name), FlatFileCodec.None, FlatFileStore.MaxOpenFiles, FileAccess.ReadWrite));
                     containerBuilder.AddKeyedSingleton(name, noCutoff);
                 }
 

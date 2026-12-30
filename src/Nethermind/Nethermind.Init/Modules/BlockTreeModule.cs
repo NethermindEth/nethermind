@@ -152,12 +152,14 @@ public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIn
     {
         if (!historyConfig.FlatFiles) return NullFlatFileStore.Instance;
 
-        FlatFileStore store = new(Path.Combine(HistoryDirectory, directoryName), historyConfig.FlatFilesCompression, FlatFileStore.MaxOpenFiles);
         // Its database writes stay in memory, so the files must not change either.
-        if (initConfig.DiagnosticMode == DiagnosticMode.ReadOnlyDb) return new ReadOnlyFlatFileStore(store);
+        if (initConfig.DiagnosticMode == DiagnosticMode.ReadOnlyDb) return new ReadOnlyFlatFileStore(OpenFlatFileStore(directoryName, FileAccess.Read));
 
-        return store;
+        return OpenFlatFileStore(directoryName, FileAccess.ReadWrite);
     }
+
+    private FlatFileStore OpenFlatFileStore(string directoryName, FileAccess access) =>
+        new(Path.Combine(HistoryDirectory, directoryName), historyConfig.FlatFilesCompression, FlatFileStore.MaxOpenFiles, access);
 
     private void ThrowIfFlatFilesWereDisabled()
     {

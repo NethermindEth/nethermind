@@ -62,7 +62,7 @@ public class FlatFileStoreTests
     }
 
     [Test]
-    public void Writes_a_stored_block_again_only_when_it_was_empty()
+    public void Writes_a_stored_block_again_only_when_its_value_differs()
     {
         using FlatFileStore store = CreateStore();
         store.TryWrite(5, TestItem.KeccakA, [], WriteFlags.None);
@@ -70,14 +70,26 @@ public class FlatFileStoreTests
         store.TryWrite(5, TestItem.KeccakA, [1], WriteFlags.None);
         long length = FileLength(0);
 
-        store.TryWrite(5, TestItem.KeccakA, [3], WriteFlags.None);
-        store.TryWrite(5, TestItem.KeccakB, [4], WriteFlags.None);
+        store.TryWrite(5, TestItem.KeccakA, [1], WriteFlags.None);
+        store.TryWrite(5, TestItem.KeccakB, [2], WriteFlags.None);
+        Assert.That(FileLength(0), Is.EqualTo(length));
 
-        using (Assert.EnterMultipleScope())
+        store.TryWrite(5, TestItem.KeccakA, [3], WriteFlags.None);
+        AssertReplaced(store);
+        store.TryWrite(5, TestItem.KeccakB, [4], WriteFlags.None);
+        store.TryWrite(5, TestItem.KeccakB, [2], WriteFlags.None);
+        AssertReplaced(store);
+        store.Dispose();
+        using FlatFileStore reopened = CreateStore();
+        AssertReplaced(reopened);
+
+        static void AssertReplaced(FlatFileStore store)
         {
-            Assert.That(FileLength(0), Is.EqualTo(length));
-            Assert.That(Read(store, 5, TestItem.KeccakA), Is.EqualTo(new byte[] { 1 }));
-            Assert.That(Read(store, 5, TestItem.KeccakB), Is.EqualTo(new byte[] { 2 }));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Read(store, 5, TestItem.KeccakA), Is.EqualTo(new byte[] { 3 }));
+                Assert.That(Read(store, 5, TestItem.KeccakB), Is.EqualTo(new byte[] { 2 }));
+            }
         }
     }
 
@@ -162,7 +174,7 @@ public class FlatFileStoreTests
         store.TryWrite(5, TestItem.KeccakB, [2], WriteFlags.None);
         store.Flush();
         store.TryWrite(6, TestItem.KeccakC, [3], WriteFlags.None);
-        store.DeleteRange(0, 6);
+        store.DeleteRange(0, 6, static () => { });
         AssertAfterCrash("pruned without a flush", null, null);
 
         // Opens a copy of the files, as the process would find them after it was killed.
@@ -173,7 +185,7 @@ public class FlatFileStoreTests
             foreach (string file in Directory.GetFiles(_directory.Path)) File.Copy(file, Path.Combine(copy.Path, Path.GetFileName(file)));
             if (changeLog is not null) File.WriteAllBytes(ReorgLogPath(copy.Path), changeLog(File.ReadAllBytes(ReorgLogPath(copy.Path))));
 
-            using FlatFileStore recovered = new(copy.Path, FlatFileCodec.None, FlatFileStore.MaxOpenFiles);
+            using FlatFileStore recovered = new(copy.Path, FlatFileCodec.None, FlatFileStore.MaxOpenFiles, FileAccess.ReadWrite);
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(Read(recovered, 5, TestItem.KeccakA), Is.EqualTo(first), when);
@@ -208,6 +220,7 @@ public class FlatFileStoreTests
         AssertStored("killed before the log was deleted", 8);
 
         recovered.DropForks(5, static _ => TestItem.KeccakB);
+        recovered.Flush();
         recovered.Delete(7, HashOf(7));
         recovered = CreateStore(codec);
         using (Assert.EnterMultipleScope())
@@ -217,7 +230,7 @@ public class FlatFileStoreTests
             Assert.That(recovered.Contains(7, HashOf(7)), Is.False, "deleted");
         }
 
-        recovered.DeleteRange(0, BlocksPerFile);
+        recovered.DeleteRange(0, BlocksPerFile, static () => { });
         Assert.That(Directory.GetFiles(_directory.Path), Is.Empty);
 
         void AssertStored(string when, params ulong[] more)
@@ -228,6 +241,147 @@ public class FlatFileStoreTests
                 Assert.That(Read(recovered, 5, TestItem.KeccakB), Is.EqualTo(PayloadOf(6)), when);
                 foreach (ulong blockNumber in (ulong[])[4, 7, .. more]) Assert.That(Read(recovered, blockNumber, HashOf(blockNumber)), Is.EqualTo(PayloadOf(blockNumber)), $"{when}, {blockNumber}");
             }
+        }
+    }
+
+    [Test]
+    public void Forgets_deleted_blocks_after_the_process_was_killed_without_flushing_the_others([Values] bool flushedBefore)
+    {
+        FlatFileStore killed = CreateStore();
+        Write(killed, 4, TestItem.KeccakA, PayloadOf(4));
+        Write(killed, 5, TestItem.KeccakA, PayloadOf(5));
+        Write(killed, 5, TestItem.KeccakB, PayloadOf(6));
+        Write(killed, 6, TestItem.KeccakA, PayloadOf(7));
+        if (flushedBefore) killed.Flush();
+        Write(killed, 7, TestItem.KeccakA, PayloadOf(8));
+        killed.Delete(4, TestItem.KeccakA);
+        killed.Delete(5, TestItem.KeccakA);
+        Write(killed, 6, TestItem.KeccakB, PayloadOf(9));
+        killed.Delete(6, TestItem.KeccakB);
+        AssertStored(killed);
+        Assert.That(SlotOnDisk(7).Offset, Is.Zero, "not flushed");
+
+        // The killed store is left as it is, and its files are taken over.
+        AssertStored(CreateStore());
+        FlatFileStore flushed = CreateStore();
+        flushed.Flush();
+        AssertStored(flushed);
+        AssertStored(CreateStore());
+
+        static void AssertStored(FlatFileStore store)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(store.Contains(4, TestItem.KeccakA), Is.False);
+                Assert.That(store.Contains(5, TestItem.KeccakA), Is.False);
+                Assert.That(Read(store, 5, TestItem.KeccakB), Is.EqualTo(PayloadOf(6)));
+                Assert.That(Read(store, 6, TestItem.KeccakA), Is.EqualTo(PayloadOf(7)));
+                Assert.That(store.Contains(6, TestItem.KeccakB), Is.False);
+                Assert.That(Read(store, 7, TestItem.KeccakA), Is.EqualTo(PayloadOf(8)));
+            }
+        }
+    }
+
+    [Test]
+    public void Syncs_the_database_before_a_range_deletion_makes_other_blocks_durable([Values] bool syncFails)
+    {
+        using FlatFileStore store = CreateStore();
+        Write(store, 5, HashOf(5), PayloadOf(5));
+        Write(store, 6, HashOf(6), PayloadOf(6));
+        ulong? slotAtSync = null;
+
+        Action deletion = () => store.DeleteRange(0, 6, () =>
+        {
+            slotAtSync = SlotOnDisk(6).Offset;
+            if (syncFails) throw new IOException("Test failure");
+        });
+
+        Assert.That(deletion, syncFails ? Throws.TypeOf<IOException>() : Throws.Nothing);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(slotAtSync, Is.Zero);
+            Assert.That(store.Contains(5, HashOf(5)), Is.EqualTo(syncFails));
+            Assert.That(SlotOnDisk(6).Offset, syncFails ? Is.Zero : Is.Not.Zero);
+        }
+    }
+
+    [Test]
+    public void Writes_a_slot_again_that_a_flush_before_the_restart_may_not_have_synced()
+    {
+        FlatFileStore killed = CreateStore();
+        Write(killed, 5, HashOf(5), PayloadOf(5));
+        byte[] log = File.ReadAllBytes(SlotLogPath);
+        killed.Flush();
+        (ulong, ValueHash256) slot = SlotOnDisk(5);
+        File.WriteAllBytes(SlotLogPath, log);
+
+        using FlatFileStore recovered = CreateStore();
+        // The page with the slot is dropped, as it never reached the disk.
+        using (FileStream file = new(Path.Combine(_directory.Path, "000000.flat"), FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+        {
+            file.Position = 64 + 5 * 64;
+            file.Write(new byte[64]);
+        }
+
+        recovered.Flush();
+        Assert.That(SlotOnDisk(5), Is.EqualTo(slot));
+    }
+
+    [Test]
+    public void Reads_files_it_may_not_write_and_changes_nothing_with_read_access([Values] bool flushed)
+    {
+        FlatFileStore killed = CreateStore();
+        Write(killed, 5, HashOf(5), PayloadOf(5));
+        if (flushed) killed.Flush();
+        string[] files = Directory.GetFiles(_directory.Path);
+        byte[][] contents = files.Select(File.ReadAllBytes).ToArray();
+        foreach (string file in files) File.SetAttributes(file, FileAttributes.ReadOnly);
+
+        using (FlatFileStore store = new(_directory.Path, FlatFileCodec.None, FlatFileStore.MaxOpenFiles, FileAccess.Read))
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(store.Contains(5, HashOf(5)), Is.True);
+                Assert.That(Read(store, 5, HashOf(5)), Is.EqualTo(PayloadOf(5)));
+                Assert.That(store.Contains(BlocksPerFile, HashOf(BlocksPerFile)), Is.False);
+            }
+        }
+
+        string missing = Path.Combine(_directory.Path, "missing");
+        using (FlatFileStore store = new(missing, FlatFileCodec.None, FlatFileStore.MaxOpenFiles, FileAccess.Read))
+        {
+            Assert.That(store.Contains(5, HashOf(5)), Is.False);
+        }
+
+        foreach (string file in files) File.SetAttributes(file, FileAttributes.Normal);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Directory.Exists(missing), Is.False);
+            Assert.That(Directory.GetFiles(_directory.Path), Is.EquivalentTo(files));
+            Assert.That(files.Select(File.ReadAllBytes), Is.EqualTo(contents));
+        }
+    }
+
+    [Test]
+    [Platform(Include = "Linux")]
+    [SupportedOSPlatform("linux")]
+    public void Syncs_the_names_of_directories_that_are_there_already([Values("", "history")] string synced)
+    {
+        Assume.That(Environment.IsPrivilegedProcess, Is.False, "root ignores the directory permissions");
+        string directory = Path.Combine(_directory.Path, "history", "blocks");
+        Directory.CreateDirectory(directory);
+
+        // A sync of a directory cannot open it without the permission to read it.
+        string unreadable = Path.Combine(_directory.Path, synced);
+        UnixFileMode mode = File.GetUnixFileMode(unreadable);
+        File.SetUnixFileMode(unreadable, mode & ~UnixFileMode.UserRead);
+        try
+        {
+            Assert.That(() => new FlatFileStore(directory, FlatFileCodec.None, FlatFileStore.MaxOpenFiles, FileAccess.ReadWrite), Throws.TypeOf<IOException>());
+        }
+        finally
+        {
+            File.SetUnixFileMode(unreadable, mode);
         }
     }
 
@@ -275,6 +429,35 @@ public class FlatFileStoreTests
         store.Delete(5, kept);
         Assert.That(Directory.GetFiles(_directory.Path), Is.Empty);
         store.Dispose();
+    }
+
+    [Test]
+    public void Keeps_the_slot_of_a_replaced_block_when_the_reorg_log_cannot_be_written()
+    {
+        using (FlatFileStore store = CreateStore())
+        {
+            store.TryWrite(5, TestItem.KeccakA, [1], WriteFlags.None);
+            store.Flush();
+            (ulong, ValueHash256) slot = SlotOnDisk(5);
+            store.TryWrite(5, TestItem.KeccakB, [2], WriteFlags.None);
+
+            // A directory at its path makes the log unwritable.
+            Directory.CreateDirectory(ReorgLogPath(_directory.Path));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(store.Flush, Throws.Exception);
+                Assert.That(SlotOnDisk(5), Is.EqualTo(slot));
+            }
+
+            Directory.Delete(ReorgLogPath(_directory.Path));
+        }
+
+        using FlatFileStore reopened = CreateStore();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Read(reopened, 5, TestItem.KeccakA), Is.EqualTo(new byte[] { 1 }));
+            Assert.That(Read(reopened, 5, TestItem.KeccakB), Is.EqualTo(new byte[] { 2 }));
+        }
     }
 
     [Test]
@@ -364,7 +547,7 @@ public class FlatFileStoreTests
     [Test]
     [Platform(Include = "Linux")]
     [SupportedOSPlatform("linux")]
-    public void Syncs_a_reopened_file_and_its_directory_once_a_block_was_found_there([Values] bool byWrite)
+    public void Syncs_a_reopened_file_and_its_directory_once_a_block_was_found_there([Values("write", "read", "contains")] string how)
     {
         Assume.That(Environment.IsPrivilegedProcess, Is.False, "root ignores the directory permissions");
         using (FlatFileStore store = CreateStore()) store.TryWrite(5, TestItem.KeccakA, [1], WriteFlags.None);
@@ -373,7 +556,8 @@ public class FlatFileStoreTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(FlushFails(), Is.False, "nothing relied on the file");
-            if (byWrite) reopened.TryWrite(5, TestItem.KeccakA, [1], WriteFlags.None);
+            if (how == "write") reopened.TryWrite(5, TestItem.KeccakA, [1], WriteFlags.None);
+            else if (how == "read") Assert.That(Read(reopened, 5, TestItem.KeccakA), Is.EqualTo(new byte[] { 1 }));
             else Assert.That(reopened.Contains(5, TestItem.KeccakA), Is.True);
             Assert.That(FlushFails(), Is.True, "found");
             Assert.That(FlushFails(), Is.True, "not synced yet");
@@ -503,7 +687,7 @@ public class FlatFileStoreTests
         store.Delete(1, TestItem.KeccakA);
         Assert.That(store.Contains(1, HashOf(1)), Is.True, "deleting another block at the same height");
 
-        store.DeleteRange(0, 3);
+        store.DeleteRange(0, 3, static () => { });
         using (Assert.EnterMultipleScope())
         {
             Assert.That(store.Contains(1, HashOf(1)), Is.False);
@@ -511,7 +695,7 @@ public class FlatFileStoreTests
             Assert.That(StoredFiles(), Has.Length.EqualTo(2));
         }
 
-        if (byRange) store.DeleteRange(2, BlocksPerFile);
+        if (byRange) store.DeleteRange(2, BlocksPerFile, static () => { });
         else store.Delete(3, HashOf(3));
         using (Assert.EnterMultipleScope())
         {
@@ -539,7 +723,7 @@ public class FlatFileStoreTests
         File.SetUnixFileMode(_directory.Path, mode & ~UnixFileMode.UserWrite);
         try
         {
-            Assert.That(() => store.DeleteRange(0, BlocksPerFile), Throws.InstanceOf<UnauthorizedAccessException>());
+            Assert.That(() => store.DeleteRange(0, BlocksPerFile, static () => { }), Throws.InstanceOf<UnauthorizedAccessException>());
         }
         finally
         {
@@ -549,7 +733,7 @@ public class FlatFileStoreTests
         Write(store, 2, HashOf(2), PayloadOf(2));
         Assert.That(Read(store, 2, HashOf(2)), Is.EqualTo(PayloadOf(2)));
 
-        store.DeleteRange(0, BlocksPerFile);
+        store.DeleteRange(0, BlocksPerFile, static () => { });
         Assert.That(StoredFiles(), Is.Empty);
         store.Dispose();
     }
@@ -563,7 +747,7 @@ public class FlatFileStoreTests
         File.WriteAllBytes(Path.Combine(_directory.Path, "000000.flat"), content);
 
         using FlatFileStore store = CreateStore();
-        if (unknownMagic && length == 600_000)
+        if (unknownMagic && length > 0)
         {
             Assert.That(() => store.Contains(1, HashOf(1)), Throws.InstanceOf<InvalidDataException>());
             return;
@@ -605,7 +789,7 @@ public class FlatFileStoreTests
         const int blockCount = 64;
         // Over four files, so that a limit of one file closes the handles that readers use.
         const ulong blockSpacing = BlocksPerFile / 16;
-        using FlatFileStore store = new(_directory.Path, codec, maxOpenFiles);
+        using FlatFileStore store = new(_directory.Path, codec, maxOpenFiles, FileAccess.ReadWrite);
         using CancellationTokenSource finished = new();
         Task[] readers = Enumerable.Range(0, 4).Select(reader => Task.Run(() =>
         {
@@ -623,7 +807,7 @@ public class FlatFileStoreTests
         {
             for (ulong blockNumber = 0; blockNumber < blockCount * blockSpacing; blockNumber += blockSpacing) Write(store, blockNumber, HashOf(blockNumber), PayloadOf(blockNumber));
             store.Flush();
-            store.DeleteRange(0, blockCount * blockSpacing);
+            store.DeleteRange(0, blockCount * blockSpacing, static () => { });
         }
 
         finished.Cancel();
@@ -637,7 +821,7 @@ public class FlatFileStoreTests
     {
         const int maxOpenFiles = 2;
         const ulong fileCount = 6;
-        using (FlatFileStore store = new(_directory.Path, codec, maxOpenFiles))
+        using (FlatFileStore store = new(_directory.Path, codec, maxOpenFiles, FileAccess.ReadWrite))
         {
             for (ulong fileNumber = 0; fileNumber < fileCount; fileNumber++) Write(store, fileNumber * BlocksPerFile, HashOf(fileNumber * BlocksPerFile), PayloadOf(fileNumber * BlocksPerFile));
             Assert.That(OpenEraFiles(), Is.LessThanOrEqualTo(maxOpenFiles));
@@ -653,7 +837,7 @@ public class FlatFileStoreTests
             }
         }
 
-        using FlatFileStore reopened = new(_directory.Path, codec, maxOpenFiles);
+        using FlatFileStore reopened = new(_directory.Path, codec, maxOpenFiles, FileAccess.ReadWrite);
         using (Assert.EnterMultipleScope())
         {
             for (ulong blockNumber = 0; blockNumber < fileCount * BlocksPerFile; blockNumber += BlocksPerFile)
@@ -664,7 +848,7 @@ public class FlatFileStoreTests
         }
     }
 
-    private FlatFileStore CreateStore(FlatFileCodec codec = FlatFileCodec.None) => new(_directory.Path, codec, FlatFileStore.MaxOpenFiles);
+    private FlatFileStore CreateStore(FlatFileCodec codec = FlatFileCodec.None) => new(_directory.Path, codec, FlatFileStore.MaxOpenFiles, FileAccess.ReadWrite);
 
     [SupportedOSPlatform("linux")]
     private int OpenEraFiles() => new DirectoryInfo("/proc/self/fd").EnumerateFileSystemInfos()

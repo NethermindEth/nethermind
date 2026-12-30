@@ -46,7 +46,7 @@ public class TieredBlockDataStoreTests
     {
         _syncPivotStore.SyncPivot.Returns((Pivot, TestItem.KeccakA));
         _historyCutoff.CutoffBlockNumber.Returns((ulong?)null);
-        _files = new FailingFlushStore(new FlatFileStore(_directory.Path, FlatFileCodec.None, FlatFileStore.MaxOpenFiles));
+        _files = new FailingFlushStore(new FlatFileStore(_directory.Path, FlatFileCodec.None, FlatFileStore.MaxOpenFiles, FileAccess.ReadWrite));
         _store = new TieredBlockDataStore("blocks", _database, bareHashFallback: true, _files, FlatFileValueCopier.Instance, _syncPivotStore, _chainLevels, _historyCutoff, LimboLogs.Instance);
     }
 
@@ -243,14 +243,14 @@ public class TieredBlockDataStoreTests
         _files.FailFlush = true;
 
         Assert.That(() => _store.MoveToPivot(CancellationToken.None), Throws.TypeOf<IOException>());
-        Assert.That(_database.Count, Is.EqualTo(Pivot));
+        Assert.That(_database.ValueCount, Is.EqualTo(Pivot));
 
         // The next pass finds the entries in both places.
         _files.FailFlush = false;
         _store.MoveToPivot(CancellationToken.None);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(_database.Count, Is.Zero);
+            Assert.That(_database.ValueCount, Is.Zero);
             for (ulong height = 1; height <= Pivot; height++) Assert.That(ReadFile(height), Is.EqualTo(PayloadAt(height)));
         }
     }
@@ -294,8 +294,35 @@ public class TieredBlockDataStoreTests
         {
             Assert.That(() => _store.MoveToPivot(CancellationToken.None), Throws.TypeOf<IOException>());
             Assert.That(filesFlushed, Is.False);
-            Assert.That(_database.Count, Is.EqualTo(Pivot));
+            Assert.That(_database.ValueCount, Is.EqualTo(Pivot));
         }
+    }
+
+    [Test]
+    public void Flushes_after_many_writes_before_moving_starts()
+    {
+        int flushes = 0;
+        _files.OnFlush = () => Interlocked.Increment(ref flushes);
+        for (ulong number = 1; number < 8192; number++) _store.TryWrite(number, HashAt(number), [1], WriteFlags.None);
+        Assert.That(Volatile.Read(ref flushes), Is.Zero);
+
+        // As the writes of receipts, which hold off flushes until their index is written.
+        _store.PreventFlush();
+        _store.TryWrite(8192, HashAt(8192), [1], WriteFlags.None);
+        _store.AllowFlush();
+
+        Assert.That(() => Volatile.Read(ref flushes), Is.EqualTo(1).After(10_000, 10));
+    }
+
+    [Test]
+    public void Deletes_no_range_from_the_files_when_the_database_cannot_be_synced()
+    {
+        _store.TryWrite(1, HashAt(1), [1], WriteFlags.None);
+        _database.FailWalSync = true;
+
+        Assert.That(() => _store.DeleteRange(1, 2), Throws.TypeOf<IOException>());
+        Assert.That(_files.Contains(1, HashAt(1)), Is.True);
+        _database.FailWalSync = false;
     }
 
     [Test]
@@ -337,7 +364,7 @@ public class TieredBlockDataStoreTests
         List<(ulong From, ulong To)> reclaimed = _database.Reclaimed;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(_database.Count, Is.EqualTo(1));
+            Assert.That(_database.ValueCount, Is.EqualTo(1));
             Assert.That(InDatabase(gap), Is.True);
             Assert.That(reclaimed, Has.Count.EqualTo(2));
             Assert.That(reclaimed, Has.None.Matches<(ulong From, ulong To)>(static range => range.From <= gap && gap < range.To));
@@ -374,7 +401,7 @@ public class TieredBlockDataStoreTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(missed, Is.Zero);
-            Assert.That(_database.Count, Is.Zero);
+            Assert.That(_database.ValueCount, Is.Zero);
         }
     }
 
@@ -384,16 +411,55 @@ public class TieredBlockDataStoreTests
         StoreCanonicalChain(Pivot + 2);
 
         _store.StartMoving();
-        Assert.That(() => _database.Count, Is.EqualTo(2).After(10_000, 10));
+        Assert.That(() => _database.ValueCount, Is.EqualTo(2).After(10_000, 10));
 
         MovePivot(Pivot + 1);
-        Assert.That(() => _database.Count, Is.EqualTo(1).After(10_000, 10));
+        Assert.That(() => _database.ValueCount, Is.EqualTo(1).After(10_000, 10));
 
         await _store.DisposeAsync();
         Assert.That(_database.CountsWhenBlobFilesReclaimed, Is.EqualTo(new[] { 2 }), "once, after the first pass moved everything");
         MovePivot(Pivot + 2);
         await Task.Delay(50);
-        Assert.That(_database.Count, Is.EqualTo(1));
+        Assert.That(_database.ValueCount, Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task Reclaims_the_blob_files_after_a_restart_only_until_that_succeeded([Values] bool interrupted)
+    {
+        StoreCanonicalChain(Pivot);
+        // Stopped before it reclaimed.
+        _store.MoveToPivot(CancellationToken.None);
+        _database.InterruptReclaiming = interrupted;
+        await StartAndStop();
+        await StartAndStop();
+
+        Assert.That(_database.CountsWhenBlobFilesReclaimed, Has.Count.EqualTo(interrupted ? 2 : 1));
+
+        async Task StartAndStop()
+        {
+            TieredBlockDataStore store = new("blocks", _database, bareHashFallback: true, _files, FlatFileValueCopier.Instance, _syncPivotStore, _chainLevels, _historyCutoff, LimboLogs.Instance);
+            int flushes = 0;
+            _files.OnFlush = () => flushes++;
+            store.StartMoving();
+            Assert.That(() => flushes, Is.Positive.After(10_000, 10));
+            // Disposing waits for the pass, which flushes just before it reclaims.
+            await store.DisposeAsync();
+        }
+    }
+
+    [Test]
+    public void Keeps_a_value_that_was_written_again_while_it_moves()
+    {
+        StoreCanonicalChain(1);
+        _files.OnBeginWrite = () => _files.TryWrite(1, HashAt(1), [7], WriteFlags.None);
+
+        _store.MoveToPivot(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ReadFile(1), Is.EqualTo(new byte[] { 7 }));
+            Assert.That(_database.ValueCount, Is.Zero);
+        }
     }
 
     private void MovePivot(ulong number)
@@ -436,16 +502,18 @@ public class TieredBlockDataStoreTests
 
     private sealed class RecordingDb : TestMemDb, IRangeRemovableKeyValueStore, IDbMeta
     {
+        public int ValueCount => Keys.Count(static key => key.Length == TieredBlockDataStore.KeyLength);
         public List<int> CountsWhenBlobFilesReclaimed { get; } = [];
 
         bool IDbMeta.CompactReclaimingBlobFiles()
         {
-            CountsWhenBlobFilesReclaimed.Add(Count);
-            return true;
+            CountsWhenBlobFilesReclaimed.Add(ValueCount);
+            return !InterruptReclaiming;
         }
 
         public List<(ulong From, ulong To)> Reclaimed { get; } = [];
         public bool FailWalSync { get; set; }
+        public bool InterruptReclaiming { get; set; }
 
         void IDbMeta.SyncWal()
         {
@@ -470,14 +538,20 @@ public class TieredBlockDataStoreTests
     {
         public bool FailFlush { get; set; }
         public Action? OnFlush { get; set; }
+        public Action? OnBeginWrite { get; set; }
 
         public bool TakesWrites => store.TakesWrites;
-        public IFlatFileWriter BeginWrite(ulong blockNumber) => store.BeginWrite(blockNumber);
+        public IFlatFileWriter BeginWrite(ulong blockNumber)
+        {
+            OnBeginWrite?.Invoke();
+            return store.BeginWrite(blockNumber);
+        }
+
         public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags) => store.TryWrite(blockNumber, blockHash, value, writeFlags);
         public MemoryManager<byte>? Get(ulong blockNumber, in ValueHash256 blockHash) => store.Get(blockNumber, blockHash);
         public bool Contains(ulong blockNumber, in ValueHash256 blockHash) => store.Contains(blockNumber, blockHash);
         public void Delete(ulong blockNumber, in ValueHash256 blockHash) => store.Delete(blockNumber, blockHash);
-        public void DeleteRange(ulong fromInclusive, ulong toExclusive) => store.DeleteRange(fromInclusive, toExclusive);
+        public void DeleteRange(ulong fromInclusive, ulong toExclusive, Action syncDatabase) => store.DeleteRange(fromInclusive, toExclusive, syncDatabase);
         public void DropForks(ulong upToInclusive, Func<ulong, ValueHash256?> getCanonicalHash) => store.DropForks(upToInclusive, getCanonicalHash);
         public void Dispose() => store.Dispose();
 

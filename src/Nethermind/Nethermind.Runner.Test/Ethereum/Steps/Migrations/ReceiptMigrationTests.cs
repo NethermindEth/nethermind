@@ -261,8 +261,8 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
             TestMemDb txDb = (TestMemDb)receiptColumnDb.GetColumnDb(ReceiptsColumns.Transactions);
             TestMemDb defaultDb = (TestMemDb)receiptColumnDb.GetColumnDb(ReceiptsColumns.Default);
 
-            // Put the last block receipt encoding
-            Block lastBlock = blockTree.FindBlock((ulong)(chainLength - 1))!;
+            // Put the last block receipt encoding. The blocks after it have no transactions.
+            Block lastBlock = blockTree.FindBlock((ulong)(chainLength - 3))!;
             TxReceipt[] receipts = inMemoryReceiptStorage.Get(lastBlock);
             using (ArrayPoolSpan<byte> encodedReceipts = receiptArrayStorageDecoder.EncodeToArrayPoolSpan(receipts, RlpBehaviors.Storage))
             {
@@ -307,6 +307,47 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
             {
                 txDb.KeyWasWritten((item => item.Item2 is null), 0);
             }
+        }
+
+        [Test]
+        public async Task Checks_the_encoding_of_receipts_in_the_database_without_visiting_the_blocks_above_them([Values] bool anyInDatabase, [Values] bool sameEncoding)
+        {
+            const ulong storedNumber = 1;
+            InMemoryReceiptStorage stored = new(true) { MigratedBlockNumber = 0 };
+            BlockTreeBuilder blockTreeBuilder = Core.Test.Builders.Build.A.BlockTree().WithTransactions(stored).OfChainLength(20);
+            IBlockTree blockTree = blockTreeBuilder.TestObject;
+            Block block = blockTree.FindBlock(storedNumber)!;
+            TestMemColumnsDb<ReceiptsColumns> receiptColumnDb = new();
+            IReceiptMigrationStore migrationStore = Substitute.For<IReceiptMigrationStore>();
+            migrationStore.MigratedBlockNumber.Returns(0UL);
+            migrationStore.GetForMigration(Arg.Any<ulong>(), Arg.Any<Hash256>()).Returns([]);
+            if (anyInDatabase)
+            {
+                migrationStore.GetForMigration(block.Number, block.Hash!).Returns(stored.Get(block));
+                using ArrayPoolSpan<byte> encoded = new ReceiptArrayStorageDecoder(sameEncoding).EncodeToArrayPoolSpan(stored.Get(block), RlpBehaviors.Storage);
+                receiptColumnDb.GetColumnDb(ReceiptsColumns.Blocks).PutSpan(Bytes.Concat(block.Number.ToBigEndianByteArray(), block.Hash!.BytesToArray()), encoded);
+            }
+
+            IChainLevelInfoRepository chainLevels = Substitute.For<IChainLevelInfoRepository>();
+            chainLevels.LoadLevel(Arg.Any<ulong>()).Returns(call => blockTreeBuilder.ChainLevelInfoRepository.LoadLevel(call.Arg<ulong>()));
+            ISyncModeSelector syncModeSelector = Substitute.For<ISyncModeSelector>();
+            syncModeSelector.Current.Returns(SyncMode.WaitingForBlock);
+            ReceiptMigration migration = new(
+                migrationStore,
+                blockTree,
+                syncModeSelector,
+                chainLevels,
+                new ReceiptConfig { StoreReceipts = true, ReceiptsMigration = true, CompactReceiptStore = true },
+                receiptColumnDb,
+                Substitute.For<IReceiptsRecovery>(),
+                LimboLogs.Instance);
+
+            await migration.Run(CancellationToken.None);
+
+            bool migrates = anyInDatabase && !sameEncoding;
+            migrationStore.Received(migrates ? 1 : 0).MigratedBlockNumber = ulong.MaxValue;
+            // A migration visits every block.
+            if (!migrates) chainLevels.Received(anyInDatabase ? 1 : 0).LoadLevel(Arg.Any<ulong>());
         }
 
         public enum PostShrinkMigrationScenario

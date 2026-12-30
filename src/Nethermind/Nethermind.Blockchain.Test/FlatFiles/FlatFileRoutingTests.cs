@@ -4,6 +4,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Nethermind.Blockchain.BlockAccessLists;
@@ -45,7 +46,7 @@ public class FlatFileRoutingTests
     public void SetUp()
     {
         _syncPivotStore.SyncPivot.Returns((Pivot, TestItem.KeccakA));
-        _flatFiles = new FlatFileStore(_directory.Path, FlatFileCodec.None, FlatFileStore.MaxOpenFiles);
+        _flatFiles = new FlatFileStore(_directory.Path, FlatFileCodec.None, FlatFileStore.MaxOpenFiles, FileAccess.ReadWrite);
     }
 
     [TearDown]
@@ -128,6 +129,25 @@ public class FlatFileRoutingTests
         writer.Pump();
 
         AssertStored(store, block, flatFiles: true, database: false);
+    }
+
+    [Test]
+    public async Task Persistence_barrier_makes_the_flat_files_durable([Values] StoreKind kind, [Values] bool deferred)
+    {
+        Block block = BlockAt(Pivot + 1);
+        StatePersistenceBarrier barrier = new();
+        await using DeferredBlockDataWriter writer = DeferredWriteTestHelpers.ManualWriter();
+        StoreUnderTest store = CreateStore(kind, _flatFiles, deferred ? writer : null, barrier);
+        if (deferred) store.InsertDeferred(block);
+        else store.Insert(block);
+        writer.Pump();
+
+        barrier.FlushDeferred();
+
+        // Without the log of the slots, which would bring back what was not flushed.
+        Assert.That(Directory.GetFiles(_directory.Path, "*.log"), Is.Empty);
+        using FlatFileStore recovered = new(_directory.Path, FlatFileCodec.None, FlatFileStore.MaxOpenFiles, FileAccess.ReadWrite);
+        Assert.That(recovered.Contains(block.Number, block.Hash!), Is.True);
     }
 
     [Test]
@@ -267,14 +287,14 @@ public class FlatFileRoutingTests
     private static TxReceipt[] ReceiptsOf(Block block) =>
         [Build.A.Receipt.WithLogs(Build.A.LogEntry.WithData(PayloadOf(block)).TestObject).WithCalculatedBloom().TestObject];
 
-    private StoreUnderTest CreateStore(StoreKind kind, IFlatFileStore flatFiles, IDeferredBlockDataWriter? writer = null)
+    private StoreUnderTest CreateStore(StoreKind kind, IFlatFileStore flatFiles, IDeferredBlockDataWriter? writer = null, IStatePersistenceBarrier? barrier = null)
     {
         switch (kind)
         {
             case StoreKind.Blocks:
                 {
                     TestMemDb database = new();
-                    BlockStore store = new(database, Tiered(database, flatFiles), deferredWriter: writer);
+                    BlockStore store = new(database, Tiered(database, flatFiles), deferredWriter: writer, persistenceBarrier: barrier);
                     return new StoreUnderTest(database, block => store.Insert(block), store.InsertDeferred,
                         block => store.HasBlock(block.Number, block.Hash!),
                         block => store.Delete(block.Number, block.Hash!), store.DeleteRange,
@@ -300,7 +320,7 @@ public class FlatFileRoutingTests
             case StoreKind.BlockAccessLists:
                 {
                     TestMemDb database = new();
-                    BlockAccessListStore store = new(Tiered(database, flatFiles), deferredWriter: writer);
+                    BlockAccessListStore store = new(Tiered(database, flatFiles), deferredWriter: writer, persistenceBarrier: barrier);
                     return new StoreUnderTest(database, block => store.Insert(block.Number, block.Hash!, PayloadOf(block)),
                         block =>
                         {
@@ -322,9 +342,9 @@ public class FlatFileRoutingTests
             default:
                 {
                     TestMemColumnsDb<ReceiptsColumns> database = new();
-                    PersistentReceiptStorage storage = CreateReceiptStorage(database, flatFiles, kind == StoreKind.CompactReceipts);
+                    PersistentReceiptStorage storage = CreateReceiptStorage(database, flatFiles, kind == StoreKind.CompactReceipts, writer, barrier);
                     return new StoreUnderTest((TestMemDb)database.GetColumnDb(ReceiptsColumns.Blocks),
-                        block => { storage.Insert(block, ReceiptsOf(block)); storage.ClearCache(); }, static _ => throw new NotSupportedException(),
+                        block => { storage.Insert(block, ReceiptsOf(block)); storage.ClearCache(); }, block => storage.InsertDeferred(block, ReceiptsOf(block), Byzantium.Instance),
                         block => storage.HasBlock(block.Number, block.Hash!),
                         block => storage.RemoveReceipts(block.Number, block.Hash!), storage.RemoveReceiptsRange,
                         [
@@ -349,13 +369,13 @@ public class FlatFileRoutingTests
 
     private TieredBlockDataStore Tiered(IDb database, IFlatFileStore flatFiles) => TestTieredBlockDataStore.Over(database, flatFiles, _syncPivotStore);
 
-    private PersistentReceiptStorage CreateReceiptStorage(TestMemColumnsDb<ReceiptsColumns> database, IFlatFileStore flatFiles, bool compact)
+    private PersistentReceiptStorage CreateReceiptStorage(TestMemColumnsDb<ReceiptsColumns> database, IFlatFileStore flatFiles, bool compact, IDeferredBlockDataWriter? writer = null, IStatePersistenceBarrier? barrier = null)
     {
         TestSpecProvider specProvider = new(Byzantium.Instance);
         IBlockStore blockStore = Substitute.For<IBlockStore>();
         blockStore.GetReceiptRecoveryBlock(Arg.Any<ulong>(), Arg.Any<Hash256>()).Returns(static call => new ReceiptRecoveryBlock(BlockAt(call.Arg<ulong>())));
         return new PersistentReceiptStorage(database, Tiered(database.GetColumnDb(ReceiptsColumns.Blocks), flatFiles), specProvider, new ReceiptsRecovery(new EthereumEcdsa(specProvider.ChainId), specProvider),
-            Substitute.For<IBlockTree>(), blockStore, new ReceiptConfig(), new ReceiptArrayStorageDecoder(compact))
+            Substitute.For<IBlockTree>(), blockStore, new ReceiptConfig(), new ReceiptArrayStorageDecoder(compact), deferredWriter: writer, persistenceBarrier: barrier)
         { MigratedBlockNumber = 0 };
     }
 
@@ -391,7 +411,7 @@ public class FlatFileRoutingTests
         public MemoryManager<byte>? Get(ulong blockNumber, in ValueHash256 blockHash) => _lookedUp.Add(blockNumber) ? null : inner.Get(blockNumber, blockHash);
         public bool Contains(ulong blockNumber, in ValueHash256 blockHash) => !_lookedUp.Add(blockNumber) && inner.Contains(blockNumber, blockHash);
         public void Delete(ulong blockNumber, in ValueHash256 blockHash) => inner.Delete(blockNumber, blockHash);
-        public void DeleteRange(ulong fromInclusive, ulong toExclusive) => inner.DeleteRange(fromInclusive, toExclusive);
+        public void DeleteRange(ulong fromInclusive, ulong toExclusive, Action syncDatabase) => inner.DeleteRange(fromInclusive, toExclusive, syncDatabase);
         public void DropForks(ulong upToInclusive, Func<ulong, ValueHash256?> getCanonicalHash) => inner.DropForks(upToInclusive, getCanonicalHash);
         public void Flush() => inner.Flush();
     }

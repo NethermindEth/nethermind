@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
@@ -9,6 +10,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.FlatFiles;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -434,7 +436,7 @@ namespace Nethermind.Init.Steps.Migrations
 
             if (_migrationStore.MigratedBlockNumber == ulong.MaxValue) return;
             ulong blockNumber = _blockTree.Head?.Number ?? 0UL;
-            while (blockNumber > 0)
+            while ((blockNumber = SkipBlocksNotInDatabase(blockNumber)) > 0)
             {
                 ChainLevelInfo? level = _chainLevelInfoRepository.LoadLevel(blockNumber);
                 BlockInfo? firstBlockInfo = level?.BlockInfos.FirstOrDefault();
@@ -455,6 +457,23 @@ namespace Nethermind.Init.Steps.Migrations
 
                 blockNumber--;
             }
+        }
+
+        /// <summary>The highest block number up to <paramref name="blockNumber"/> that may have receipts in the database.</summary>
+        /// <remarks>Receipts in the flat file store are not migrated, and there can be millions of blocks of them in a row.</remarks>
+        private ulong SkipBlocksNotInDatabase(ulong blockNumber)
+        {
+            if (_receiptsBlockDb is not ISortedKeyValueStore sortedDb) return blockNumber;
+
+            Span<byte> from = stackalloc byte[TieredBlockDataStore.KeyLength];
+            Span<byte> to = stackalloc byte[TieredBlockDataStore.KeyLength];
+            KeyValueStoreExtensions.GetBlockNumPrefixedKey(0, default, from);
+            KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber + 1, default, to);
+            using ISortedView view = sortedDb.GetViewBetween(from, to);
+            if (view.StartBefore(to)) return BinaryPrimitives.ReadUInt64BigEndian(view.CurrentKey);
+
+            // Old versions stored receipts under the bare block hash, which does not tell the number. Those keys are the last ones.
+            return sortedDb.LastKey?.Length == Hash256.Size ? blockNumber : 0;
         }
 
         private bool IsMigrationNeeded(ulong blockNumber, Hash256 blockHash, TxReceipt[] receipts)

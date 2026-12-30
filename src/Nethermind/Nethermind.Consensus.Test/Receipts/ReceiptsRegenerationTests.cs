@@ -41,7 +41,6 @@ using Nethermind.State.Flat.History;
 using Nethermind.State.OverridableEnv;
 using NSubstitute;
 using NUnit.Framework;
-using Nethermind.Core.Test;
 
 namespace Nethermind.Consensus.Test.Receipts;
 

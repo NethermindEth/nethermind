@@ -24,6 +24,6 @@ public sealed class NullFlatFileStore : IFlatFileStore
     public MemoryManager<byte>? Get(ulong blockNumber, in ValueHash256 blockHash) => null;
     public bool Contains(ulong blockNumber, in ValueHash256 blockHash) => false;
     public void Delete(ulong blockNumber, in ValueHash256 blockHash) { }
-    public void DeleteRange(ulong fromInclusive, ulong toExclusive) { }
+    public void DeleteRange(ulong fromInclusive, ulong toExclusive, Action syncDatabase) { }
     public void Flush() { }
 }

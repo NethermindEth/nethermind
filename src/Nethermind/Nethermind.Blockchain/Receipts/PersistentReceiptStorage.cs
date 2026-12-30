@@ -1246,17 +1246,20 @@ namespace Nethermind.Blockchain.Receipts
 
         private void InsertCore(Block block, TxReceipt[]? txReceipts, IReleaseSpec spec, bool ensureCanonical, WriteFlags writeFlags, ulong? lastBlockNumber, bool storeBody = true, bool toDatabase = false)
         {
-            // Until the index is written, so a flush cannot make the receipts durable without it.
+            using StagedFlatFileWrites flatFileWrites = new(capacity: 1);
+            // Until the receipts are written too, so a flush cannot make them durable without the index.
             _receipts.PreventFlush();
             try
             {
-                txReceipts = WriteBody(block, txReceipts, spec, storeBody ? _receiptsDb : null, writeFlags, toDatabase, flatFileWrites: null);
-                CacheInserted(block, txReceipts);
+                txReceipts = WriteBody(block, txReceipts, spec, storeBody ? _receiptsDb : null, writeFlags, toDatabase, flatFileWrites);
 
                 if (ensureCanonical)
                 {
                     EnsureCanonical(block, lastBlockNumber);
                 }
+
+                flatFileWrites.WriteTo(_receipts);
+                CacheInserted(block, txReceipts);
             }
             finally
             {
@@ -1266,7 +1269,7 @@ namespace Nethermind.Blockchain.Receipts
             ReceiptsInserted?.Invoke(this, new(block.Header, txReceipts));
         }
 
-        private TxReceipt[] WriteBody(Block block, TxReceipt[]? txReceipts, IReleaseSpec spec, IWriteOnlyKeyValueStore? bodies, WriteFlags writeFlags, bool toDatabase, ArrayPoolList<(ulong, Hash256, ArrayPoolSpan<byte>)>? flatFileWrites)
+        private TxReceipt[] WriteBody(Block block, TxReceipt[]? txReceipts, IReleaseSpec spec, IWriteOnlyKeyValueStore? bodies, WriteFlags writeFlags, bool toDatabase, StagedFlatFileWrites? flatFileWrites)
         {
             txReceipts = PrepareReceiptsForWrite(block, txReceipts, spec, out RlpBehaviors behaviors);
 
@@ -1281,7 +1284,7 @@ namespace Nethermind.Blockchain.Receipts
         }
 
         /// <param name="flatFileWrites">Receives the receipts when they go to the flat file store, for a batch to write there.</param>
-        private void StoreReceipts(IWriteOnlyKeyValueStore database, ulong blockNumber, Hash256 blockHash, ReadOnlySpan<byte> rlp, WriteFlags writeFlags, ArrayPoolList<(ulong, Hash256, ArrayPoolSpan<byte>)>? flatFileWrites)
+        private void StoreReceipts(IWriteOnlyKeyValueStore database, ulong blockNumber, Hash256 blockHash, ReadOnlySpan<byte> rlp, WriteFlags writeFlags, StagedFlatFileWrites? flatFileWrites)
         {
             if (flatFileWrites is null || !_receipts.StoresInFlatFiles)
             {
@@ -1289,9 +1292,32 @@ namespace Nethermind.Blockchain.Receipts
                 return;
             }
 
-            ArrayPoolSpan<byte> copy = new(rlp.Length);
-            rlp.CopyTo(copy);
-            flatFileWrites.Add((blockNumber, blockHash, copy));
+            flatFileWrites.Add(blockNumber, blockHash, rlp);
+        }
+
+        /// <summary>Receipts for the flat file store, written there only after their transaction index is committed.</summary>
+        /// <remarks>Sync skips a block that has receipts, so they must not be there without the index.</remarks>
+        private sealed class StagedFlatFileWrites(int capacity) : IDisposable
+        {
+            private readonly ArrayPoolList<(ulong BlockNumber, Hash256 BlockHash, ArrayPoolSpan<byte> Rlp)> _writes = [with(capacity)];
+
+            public void Add(ulong blockNumber, Hash256 blockHash, ReadOnlySpan<byte> rlp)
+            {
+                ArrayPoolSpan<byte> copy = new(rlp.Length);
+                rlp.CopyTo(copy);
+                _writes.Add((blockNumber, blockHash, copy));
+            }
+
+            public void WriteTo(TieredBlockDataStore receipts)
+            {
+                foreach ((ulong blockNumber, Hash256 blockHash, ArrayPoolSpan<byte> rlp) in _writes) receipts.TryWrite(blockNumber, blockHash, rlp, WriteFlags.None);
+            }
+
+            public void Dispose()
+            {
+                foreach ((_, _, ArrayPoolSpan<byte> rlp) in _writes) rlp.Dispose();
+                _writes.Dispose();
+            }
         }
 
         [SkipLocalsInit]
@@ -1373,8 +1399,7 @@ namespace Nethermind.Blockchain.Receipts
             private readonly IWriteBatch _bodies;
             private readonly IWriteBatch _transactions;
             private readonly ArrayPoolList<(BlockHeader Header, TxReceipt[]? Receipts, bool Cache)> _inserted = [with(16)];
-            // Written only after the commit: sync skips a block that has receipts, so they must not be there without its index.
-            private readonly ArrayPoolList<(ulong BlockNumber, Hash256 BlockHash, ArrayPoolSpan<byte> Rlp)> _flatFileWrites = [with(16)];
+            private readonly StagedFlatFileWrites _flatFileWrites = new(capacity: 16);
             private readonly ArrayPoolList<ValueHash256>? _txLocationsToDelete;
             private ulong _lowestBlockNumber = ulong.MaxValue;
             private ulong? _lastBlockNumber;
@@ -1503,10 +1528,7 @@ namespace Nethermind.Blockchain.Receipts
                             _batch.Dispose();
                         }
 
-                        foreach ((ulong blockNumber, Hash256 blockHash, ArrayPoolSpan<byte> rlp) in _flatFileWrites)
-                        {
-                            _storage._receipts.TryWrite(blockNumber, blockHash, rlp, WriteFlags.None);
-                        }
+                        _flatFileWrites.WriteTo(_storage._receipts);
                     }
                     finally
                     {
@@ -1526,7 +1548,6 @@ namespace Nethermind.Blockchain.Receipts
                 finally
                 {
                     _inserted.Dispose();
-                    foreach ((_, _, ArrayPoolSpan<byte> rlp) in _flatFileWrites) rlp.Dispose();
                     _flatFileWrites.Dispose();
                     _txLocationsToDelete?.Dispose();
                 }
@@ -1551,12 +1572,12 @@ namespace Nethermind.Blockchain.Receipts
             bool needTxHashes = transactions.Length > 0 && (_storageDecoder.StoresTxHashes || indexTxs);
 
             using ArrayPoolSpan<ValueHash256> txHashes = needTxHashes ? GetOrComputeTransactionHashes(transactions) : default;
+            using StagedFlatFileWrites flatFileWrites = new(capacity: 1);
             TxReceipt[]? insertedReceipts;
             _receipts.PreventFlush();
             try
             {
-                insertedReceipts = WriteNetworkReceipts(block, blockReceipts, withBloom, transactions.Length, txHashes, _receiptsDb, flatFileWrites: null);
-                _receiptsCache.Delete(block.Hash);
+                insertedReceipts = WriteNetworkReceipts(block, blockReceipts, withBloom, transactions.Length, txHashes, _receiptsDb, flatFileWrites);
                 if (indexTxs)
                 {
                     lock (_writeLock)
@@ -1565,6 +1586,9 @@ namespace Nethermind.Blockchain.Receipts
                         EnsureCanonical(block.Number, block.Hash!, txHashes, lastBlockNumber, writeBatch);
                     }
                 }
+
+                flatFileWrites.WriteTo(_receipts);
+                _receiptsCache.Delete(block.Hash);
             }
             finally
             {
@@ -1583,7 +1607,7 @@ namespace Nethermind.Blockchain.Receipts
             int expectedCount,
             ReadOnlySpan<ValueHash256> txHashes,
             IWriteOnlyKeyValueStore bodies,
-            ArrayPoolList<(ulong, Hash256, ArrayPoolSpan<byte>)>? flatFileWrites)
+            StagedFlatFileWrites? flatFileWrites)
         {
             IReleaseSpec spec = _specProvider.GetSpec(block.Header);
             TxReceipt[]? insertedReceipts = null;

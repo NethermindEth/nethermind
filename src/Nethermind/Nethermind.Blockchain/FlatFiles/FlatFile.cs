@@ -31,7 +31,8 @@ namespace Nethermind.Blockchain.FlatFiles;
 /// </para>
 /// <para>
 /// The slots in memory are also in a log beside the file, which <see cref="LoadUnflushed"/> reads back after the process was
-/// killed. The log is not synced, as it is not for a power loss, so a record has a checksum of its blob.
+/// killed. It has the deletions since the last flush too. The log is not synced, as it is not for a power loss, so a record
+/// has a checksum of its blob.
 /// </para>
 /// <para>
 /// A slot holds the last block written for its number. The blob of a block that another one replaced there stays in the file,
@@ -42,7 +43,7 @@ namespace Nethermind.Blockchain.FlatFiles;
 /// opens it again.
 /// </para>
 /// </remarks>
-internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit openFiles, ReorgLog reorgLog) : IDisposable
+internal sealed class FlatFile(string path, ulong firstBlock, FileAccess access, OpenFileLimit openFiles, ReorgLog reorgLog) : IDisposable
 {
     public const int SlotCount = 8192;
 
@@ -98,23 +99,25 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
             long payloadStart = offset + BlobHeaderLength;
             if (payloadStart + header.StoredLength > RandomAccess.GetLength(handle)) throw CorruptBlob(slot);
 
+            NeedFirstFlush();
             PooledBlobMemory payload = new((int)header.PayloadLength);
-            if (header.Codec == FlatFileCodec.None)
+            try
             {
-                ReadExactly(handle, payload.GetSpan(), payloadStart);
+                if (header.Codec == FlatFileCodec.None)
+                {
+                    ReadExactly(handle, payload.GetSpan(), payloadStart);
+                    return payload;
+                }
+
+                using Stream decompressor = LZ4Stream.Decode(new BlobStream(handle, payloadStart, payloadStart + header.StoredLength));
+                decompressor.ReadExactly(payload.GetSpan());
                 return payload;
             }
-
-            byte[] stored = ArrayPool<byte>.Shared.Rent((int)header.StoredLength);
-            ReadExactly(handle, stored.AsSpan(0, (int)header.StoredLength), payloadStart);
-            MemoryStream storedStream = new(stored, 0, (int)header.StoredLength);
-            using (Stream decompressor = LZ4Stream.Decode(storedStream))
+            catch
             {
-                decompressor.ReadExactly(payload.GetSpan());
+                ((IDisposable)payload).Dispose();
+                throw;
             }
-
-            ArrayPool<byte>.Shared.Return(stored);
-            return payload;
         }
         finally
         {
@@ -131,25 +134,6 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
         try
         {
             if (!TryFindOffset(handle, slot, blockHash, out _)) return false;
-
-            NeedFirstFlush();
-            return true;
-        }
-        finally
-        {
-            Release();
-        }
-    }
-
-    /// <summary>As <see cref="Contains"/>, but not for an empty blob, which reads as missing.</summary>
-    public bool ContainsPayload(int slot, in ValueHash256 blockHash)
-    {
-        SafeFileHandle? handle = Lease(create: false);
-        if (handle is null) return false;
-
-        try
-        {
-            if (!TryFindBlob(handle, slot, blockHash, out _, out BlobHeader header) || header.PayloadLength == 0) return false;
 
             NeedFirstFlush();
             return true;
@@ -208,13 +192,20 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
             {
                 if (!TryReadLoggedBlob(handle, record, out ValueHash256 blockHash)) continue;
 
-                _firstLoadedOffset = long.Min(_firstLoadedOffset, record.Offset);
                 _needsSync = true;
-                // A flush that did not finish may have written it already.
-                if (!TryFindOffset(handle, record.Slot, blockHash, out long offset) || offset != record.Offset)
+                if (record.IsDeletion)
                 {
-                    SetUnflushedSlot(record.Slot, GetSlot(handle, record.Slot), new Slot(record.Offset, blockHash));
+                    if (!TryForget(handle, record.SlotIndex, blockHash)) _unflushedSlots.TryRemove(record.SlotIndex, out _);
+                    continue;
                 }
+
+                _firstLoadedOffset = long.Min(_firstLoadedOffset, record.Offset);
+                Slot logged = new(record.Offset, blockHash);
+                Slot current = GetSlot(handle, record.SlotIndex);
+                // A flush that did not finish may have written it already. As its sync may have failed, the next one writes it again.
+                if (current == logged) _unflushedSlots[record.SlotIndex] = logged;
+                // That flush may also have logged it as replaced, which it stays.
+                else if (!reorgLog.TryGet(firstBlock + (ulong)record.SlotIndex, blockHash, out long offset) || offset != record.Offset) SetUnflushedSlot(record.SlotIndex, current, logged);
             }
         }
         finally
@@ -227,12 +218,12 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
     {
         blockHash = default;
         long length = RandomAccess.GetLength(handle);
-        if (record.Slot is < 0 or >= SlotCount || record.Offset < BlobsStart || record.Offset > length - BlobHeaderLength) return false;
+        if (record.SlotIndex >= SlotCount || record.Offset < BlobsStart || record.Offset > length - BlobHeaderLength) return false;
 
         BlobHeader header = ReadBlobHeader(handle, record.Offset);
         if (header.StoredLength > length - BlobHeaderLength - record.Offset || header.StoredLength > Array.MaxLength - BlobHeaderLength) return false;
 
-        using ArrayPoolSpan<byte> blob = new(BlobHeaderLength + (int)header.StoredLength);
+        using ArrayPoolSpan<byte> blob = new(BlobHeaderLength + (record.IsDeletion ? 0 : (int)header.StoredLength));
         ReadExactly(handle, blob, record.Offset);
         blockHash = header.BlockHash;
         return ChecksumOf(record.Slot, blob[..BlobHeaderLength], blob[BlobHeaderLength..]) == record.Checksum;
@@ -261,7 +252,7 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
         // Before the slot changes, so that a lookup always finds the block in one of them.
         if (replaced.Offset != 0 && replaced.BlockHash != value.BlockHash) reorgLog.Add(blockNumber, replaced.BlockHash, replaced.Offset);
         _unflushedSlots[slot] = value;
-        // An empty blob of the same block.
+        // An older value of the same block.
         reorgLog.Remove(blockNumber, value.BlockHash);
     }
 
@@ -275,13 +266,10 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
         return compressed.WrittenSpan;
     }
 
-    /// <summary>Writes a blob after the last committed one and makes it the one the slot holds, unless the file has it.</summary>
-    /// <returns>Whether it wrote the blob.</returns>
+    /// <summary>Writes a blob after the last committed one and makes it the one the slot holds.</summary>
     /// <param name="stored">The payload as <see cref="Encode"/> made it for <paramref name="codec"/>.</param>
-    public bool AppendBlob(int slot, FlatFileCodec codec, ReadOnlySpan<byte> stored, uint payloadLength, in ValueHash256 blockHash)
+    public void AppendBlob(int slot, FlatFileCodec codec, ReadOnlySpan<byte> stored, uint payloadLength, in ValueHash256 blockHash)
     {
-        if (ContainsPayload(slot, blockHash)) return false;
-
         LoadWriteState();
         long offset = _blobsEnd;
         Span<byte> header = stackalloc byte[BlobHeaderLength];
@@ -307,7 +295,6 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
 
         _blobsEnd = offset + BlobHeaderLength + stored.Length;
         _needsSync = true;
-        return true;
     }
 
     /// <summary>Makes the slot hold the block, and forgets the other blocks at its number.</summary>
@@ -334,32 +321,21 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
         _needsSync = true;
     }
 
+    /// <remarks>Logged rather than flushed, as a flush would also make other blocks durable, which may depend on database writes that are not.</remarks>
     public void Delete(int slot, in ValueHash256 blockHash)
     {
         // Before the block is forgotten, so that no blob is written over its own, which a read may still use.
         LoadWriteState();
-        if (reorgLog.Remove(firstBlock + (ulong)slot, blockHash)) _needsSync = true;
-        // Both, as a crash can leave a block in the slot after it was logged as replaced.
-        if (Contains(slot, blockHash) && !TryRestoreReplaced(slot)) ClearSlots(slot, slot + 1);
-        // So that the log does not bring the block back.
-        if (_slotLogLength > 0) Flush();
-    }
-
-    /// <summary>Makes the slot hold the block that it still holds on disk, if another one replaced that since the last flush.</summary>
-    /// <remarks>The log file does not have the replaced block yet, so a crash after clearing the slot on disk would lose it.</remarks>
-    private bool TryRestoreReplaced(int slot)
-    {
-        ulong blockNumber = firstBlock + (ulong)slot;
         SafeFileHandle handle = Lease(create: true)!;
         try
         {
-            ValueHash256 replacedHash = ReadSlot(handle, slot).BlockHash;
-            if (!reorgLog.TryGet(blockNumber, replacedHash, out long offset)) return false;
+            if (!TryFindOffset(handle, slot, blockHash, out long offset)) return;
 
-            _unflushedSlots[slot] = new Slot(offset, replacedHash);
-            reorgLog.Remove(blockNumber, replacedHash);
+            Span<byte> header = stackalloc byte[BlobHeaderLength];
+            ReadExactly(handle, header, offset);
+            LogUnflushed(new SlotLogRecord(~slot, offset, ChecksumOf(~slot, header, stored: default)));
             _needsSync = true;
-            return true;
+            if (!TryForget(handle, slot, blockHash)) ClearSlots(handle, slot, slot + 1);
         }
         finally
         {
@@ -367,16 +343,40 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
         }
     }
 
-    /// <summary>Durably forgets every block at the numbers of the slots.</summary>
-    /// <remarks>Synced here, because pruning saves how far it got as soon as this returns.</remarks>
-    public void Clear(int firstSlot, int endSlot)
+    /// <summary>Forgets the block, unless that takes clearing the slot.</summary>
+    /// <returns>Whether the slot is right: it holds another block, or again the one that it still holds on disk.</returns>
+    private bool TryForget(SafeFileHandle handle, int slot, in ValueHash256 blockHash)
     {
+        ulong blockNumber = firstBlock + (ulong)slot;
+        // Both, as a crash can leave a block in the slot after it was logged as replaced.
+        reorgLog.Remove(blockNumber, blockHash);
+        if (GetSlot(handle, slot).BlockHash != blockHash) return true;
+
+        // The reorg log file does not have a block that was replaced since the last flush, so a crash after clearing the slot on
+        // disk would lose it.
+        ValueHash256 replacedHash = ReadSlot(handle, slot).BlockHash;
+        if (!reorgLog.TryGet(blockNumber, replacedHash, out long offset)) return false;
+
+        _unflushedSlots[slot] = new Slot(offset, replacedHash);
+        reorgLog.Remove(blockNumber, replacedHash);
+        return true;
+    }
+
+    /// <summary>Durably forgets every block at the numbers of the slots.</summary>
+    /// <remarks>
+    /// Synced here, because pruning saves how far it got as soon as this returns. That flushes the other blocks too, so
+    /// <paramref name="syncDatabase"/> comes first. The lock keeps out blocks whose database writes it would miss.
+    /// </remarks>
+    public void Clear(int firstSlot, int endSlot, Action syncDatabase)
+    {
+        if (_needsSync) syncDatabase();
         (ulong from, ulong to) = (firstBlock + (ulong)firstSlot, firstBlock + (ulong)endSlot);
-        ClearSlots(firstSlot, endSlot);
-        reorgLog.RemoveRange(from, to);
+        LoadWriteState();
         SafeFileHandle handle = Lease(create: true)!;
         try
         {
+            ClearSlots(handle, firstSlot, endSlot);
+            reorgLog.RemoveRange(from, to);
             FlushTo(handle);
         }
         finally
@@ -386,20 +386,6 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
 
         // For the deletion of the log of the slots, which would bring the blocks back after a power loss.
         DurableDirectory.Fsync(Path.GetDirectoryName(path)!);
-    }
-
-    private void ClearSlots(int firstSlot, int endSlot)
-    {
-        LoadWriteState();
-        SafeFileHandle handle = Lease(create: true)!;
-        try
-        {
-            ClearSlots(handle, firstSlot, endSlot);
-        }
-        finally
-        {
-            Release();
-        }
     }
 
     private void ClearSlots(SafeFileHandle handle, int firstSlot, int endSlot)
@@ -487,6 +473,8 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
     /// <summary>Writes the loaded blobs again, so that the next sync covers them even if one failed before the restart.</summary>
     private void RewriteLoaded(SafeFileHandle handle)
     {
+        if (_firstLoadedOffset == long.MaxValue) return;
+
         long end = RandomAccess.GetLength(handle);
         using ArrayPoolSpan<byte> buffer = new(RewriteChunkLength);
         for (long position = _firstLoadedOffset; position < end; position += RewriteChunkLength)
@@ -506,6 +494,8 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
     public void DeleteFile()
     {
         reorgLog.DropRemoved(firstBlock, EndBlock);
+        File.Delete(_slotLogPath);
+        _slotLogLength = 0;
         File.Delete(path);
         IsDeleted = true;
         Dispose();
@@ -562,7 +552,7 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
     private void LoadWriteState(SafeFileHandle handle)
     {
         // A deleted slot can still be on disk only until this sync. Its blob may be the last one, which is overwritten next.
-        RandomAccess.FlushToDisk(handle);
+        Sync(handle);
         // Likewise for a record of a blob that is gone.
         reorgLog.DropRemoved(firstBlock, EndBlock);
 
@@ -677,7 +667,7 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
     /// <returns><see langword="null"/> when the file holds nothing yet, unless <paramref name="create"/>.</returns>
     private SafeFileHandle? Open(bool create)
     {
-        SafeFileHandle handle = File.OpenHandle(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+        SafeFileHandle handle = File.OpenHandle(path, access == FileAccess.Read ? FileMode.Open : FileMode.OpenOrCreate, access, FileShare.ReadWrite | FileShare.Delete);
         try
         {
             if (HasMagic(handle)) return handle;
@@ -702,11 +692,12 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
     {
         Span<byte> magic = stackalloc byte[Magic.Length];
         magic.Clear();
-        bool hasSlots = RandomAccess.GetLength(handle) >= BlobsStart;
-        if (hasSlots) ReadExactly(handle, magic, 0);
-        if (magic.SequenceEqual(Magic)) return true;
+        long length = RandomAccess.GetLength(handle);
+        if (length >= Magic.Length) ReadExactly(handle, magic, 0);
+        if (length >= BlobsStart && magic.SequenceEqual(Magic)) return true;
 
-        // Without a magic the file was never synced, so it holds nothing that was reported durable.
+        // Without a magic the file was never synced, so it holds nothing that was reported durable. The magic is written after
+        // the file has its slots, so a shorter file with one is of another version.
         if (magic.ContainsAnyExcept((byte)0)) throw new InvalidDataException($"{path} is not a flat file of a supported version.");
 
         return false;
@@ -757,13 +748,47 @@ internal sealed class FlatFile(string path, ulong firstBlock, OpenFileLimit open
         [field: FieldOffset(0)] long Offset,
         [field: FieldOffset(sizeof(long))] ValueHash256 BlockHash);
 
+    /// <param name="Slot">The slot the blob was written for, or its complement when the block of the blob was deleted.</param>
     [StructLayout(LayoutKind.Explicit, Size = SlotLogRecordLength)]
     private readonly record struct SlotLogRecord(
         [field: FieldOffset(0)] int Slot,
         [field: FieldOffset(sizeof(long))] long Offset,
-        [field: FieldOffset(2 * sizeof(long))] ulong Checksum);
+        [field: FieldOffset(2 * sizeof(long))] ulong Checksum)
+    {
+        public bool IsDeletion => Slot < 0;
+        public int SlotIndex => IsDeletion ? ~Slot : Slot;
+    }
 
     private readonly record struct BlobHeader(FlatFileCodec Codec, uint StoredLength, uint PayloadLength, ValueHash256 BlockHash);
+
+    /// <summary>Reads the stored payload of a blob as it is decompressed.</summary>
+    private sealed class BlobStream(SafeFileHandle handle, long position, long end) : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+        public override int Read(Span<byte> buffer)
+        {
+            int read = RandomAccess.Read(handle, buffer[..(int)long.Min(buffer.Length, end - position)], position);
+            position += read;
+            return read;
+        }
+
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
 
     private sealed class PooledBlobMemory(int length) : MemoryManager<byte>
     {

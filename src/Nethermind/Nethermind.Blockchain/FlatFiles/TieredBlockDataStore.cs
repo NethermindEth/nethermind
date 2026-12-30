@@ -60,13 +60,18 @@ public sealed class TieredBlockDataStore(
     private const int MaxChunkEntries = 256;
     private const long MaxChunkBytes = 32 * 1024 * 1024;
     private const ulong ReclaimInterval = 8192;
+    private const long FlushInterval = 8192;
     private static readonly TimeSpan ProgressInterval = TimeSpan.FromSeconds(30);
+    // In the database from before a move deletes anything there until the blob files are given back, across restarts.
+    private static ReadOnlySpan<byte> ReclaimPendingKey => "flat-files-reclaim-pending"u8;
 
     private readonly ILogger _logger = logManager.GetClassLogger<TieredBlockDataStore>();
     private readonly Channel<bool> _wakeUps = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
     private readonly CancellationTokenSource _stop = new();
     private readonly ReaderWriterLockSlim _flushLock = new(LockRecursionPolicy.SupportsRecursion);
     private Task _moving = Task.CompletedTask;
+    private Task _flushing = Task.CompletedTask;
+    private long _flatFileWrites;
     private int _disposed;
 
     /// <inheritdoc/>
@@ -265,8 +270,32 @@ public sealed class TieredBlockDataStore(
     /// <remarks>Always writes: to the flat file store if it takes the value, else to the database.</remarks>
     public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags)
     {
-        if (!flatFiles.TryWrite(blockNumber, blockHash, value, writeFlags)) WriteToDatabase(blockNumber, blockHash, value, writeFlags);
+        if (!TryWriteToFlatFiles(blockNumber, blockHash, value, writeFlags)) WriteToDatabase(blockNumber, blockHash, value, writeFlags);
         return true;
+    }
+
+    /// <remarks>
+    /// Flushes now and then, as what is not flushed takes memory, and an import does not flush. On another thread, as the caller
+    /// may hold a lock that a write waits for under <see cref="PreventFlush"/>.
+    /// </remarks>
+    private bool TryWriteToFlatFiles(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags)
+    {
+        if (!flatFiles.TryWrite(blockNumber, blockHash, value, writeFlags)) return false;
+
+        if (Interlocked.Increment(ref _flatFileWrites) % FlushInterval == 0 && !_stop.IsCancellationRequested) _flushing = Task.Run(FlushInBackground);
+        return true;
+    }
+
+    private void FlushInBackground()
+    {
+        try
+        {
+            FlushWal();
+        }
+        catch (Exception e)
+        {
+            if (_logger.IsError) _logger.Error($"Flushing the flat files of {name} failed. A later flush retries.", e);
+        }
     }
 
     /// <summary>Whether writes go to the flat file store, which cannot be part of a database batch.</summary>
@@ -277,7 +306,7 @@ public sealed class TieredBlockDataStore(
     [SkipLocalsInit]
     public void Write(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags, IWriteOnlyKeyValueStore databaseBatch)
     {
-        if (flatFiles.TryWrite(blockNumber, blockHash, value, writeFlags)) return;
+        if (TryWriteToFlatFiles(blockNumber, blockHash, value, writeFlags)) return;
 
         Span<byte> key = stackalloc byte[KeyLength];
         KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber, blockHash, key);
@@ -304,10 +333,11 @@ public sealed class TieredBlockDataStore(
         flatFiles.Delete(blockNumber, blockHash);
     }
 
+    /// <summary>Drops every value in <c>[fromInclusive, toExclusive)</c>, whatever its block hash.</summary>
     public void DeleteRange(ulong fromInclusive, ulong toExclusive)
     {
         db.DeleteBlockNumberRange(fromInclusive, toExclusive);
-        flatFiles.DeleteRange(fromInclusive, toExclusive);
+        flatFiles.DeleteRange(fromInclusive, toExclusive, db.SyncWal);
     }
 
     /// <inheritdoc cref="KeyValueStoreExtensions.ReclaimBlockNumberRange"/>
@@ -389,10 +419,10 @@ public sealed class TieredBlockDataStore(
             {
                 try
                 {
-                    // The first pass reclaims whatever it moved, as one before a restart may have moved the blocks.
+                    // The first pass reclaims whatever was moved, also by one before a restart.
                     reclaimBlobFiles |= MoveToPivot(cancellationToken) >= ReclaimInterval;
                     DropForks();
-                    if (reclaimBlobFiles) ReclaimBlobFiles(cancellationToken);
+                    if (reclaimBlobFiles && db.KeyExists(ReclaimPendingKey)) ReclaimBlobFiles(cancellationToken);
                     reclaimBlobFiles = false;
                 }
                 catch (Exception e) when (e is not OperationCanceledException)
@@ -414,7 +444,7 @@ public sealed class TieredBlockDataStore(
     private void ReclaimBlobFiles(CancellationToken cancellationToken)
     {
         using CancellationTokenRegistration interruption = cancellationToken.Register(db.InterruptCompactions);
-        db.CompactReclaimingBlobFiles();
+        if (db.CompactReclaimingBlobFiles()) db.Remove(ReclaimPendingKey);
     }
 
     /// <summary>Forgets the non-canonical blocks at or below the sync pivot in the flat file store, and flushes it.</summary>
@@ -449,6 +479,7 @@ public sealed class TieredBlockDataStore(
             next = MoveChunk(next, end, heights, cancellationToken);
             if (heights.Count == 0) continue;
 
+            if (moved == 0) db.Set(ReclaimPendingKey, [1]);
             FlushWal();
             int rangeStart = 0;
             for (int i = 1; i <= heights.Count; i++)
@@ -518,6 +549,9 @@ public sealed class TieredBlockDataStore(
         if (!ContainsInDatabase(height, blockHash)) return false;
 
         using IFlatFileWriter writer = flatFiles.BeginWrite(height);
+        // Written again meanwhile, which is newer than what the database has.
+        if (flatFiles.Contains(height, blockHash)) return true;
+
         // Under the lock, not from the view, which still shows a value that was deleted since.
         using MemoryManager<byte>? payload = GetUnderBlockKey(height, blockHash);
         if (payload is null) return false;
@@ -535,6 +569,7 @@ public sealed class TieredBlockDataStore(
         syncPivotStore.SyncPivotChanged -= OnSyncPivotChanged;
         await _stop.CancelAsync();
         await _moving;
+        await _flushing;
         _stop.Dispose();
     }
 

@@ -85,7 +85,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool flatFil
         if (flatFiles)
         {
             _syncPivotStore.SyncPivot.Returns((ulong.MaxValue, Keccak.Zero));
-            _flatFiles = new FlatFileStore(_flatFilesDirectory.Path, FlatFileCodec.None, FlatFileStore.MaxOpenFiles);
+            _flatFiles = new FlatFileStore(_flatFilesDirectory.Path, FlatFileCodec.None, FlatFileStore.MaxOpenFiles, FileAccess.ReadWrite);
         }
 
         CreateStorage();
@@ -2529,9 +2529,37 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool flatFil
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Insert_that_fails_to_index_leaves_no_flat_file_receipts_for_a_retry_to_skip([Values] bool fromNetwork)
+    {
+        Assume.That(flatFiles, Is.True, "the database stores the receipts first");
+        IDb transactions = Substitute.For<IDb>();
+        transactions.StartWriteBatch().Returns(static _ => throw new IOException("Test failure"));
+        IColumnsDb<ReceiptsColumns> columns = Substitute.For<IColumnsDb<ReceiptsColumns>>();
+        columns.GetColumnDb(Arg.Any<ReceiptsColumns>()).Returns(call =>
+            call.Arg<ReceiptsColumns>() == ReceiptsColumns.Transactions ? transactions : _receiptsDb.GetColumnDb(call.Arg<ReceiptsColumns>()));
+        ReceiptArrayStorageDecoder decoder = fromNetwork ? new ReceiptArrayStorageDecoder(compactEncoding: true) : _decoder;
+        PersistentReceiptStorage storage = new(columns, TestTieredBlockDataStore.Over(_receiptsDb.GetColumnDb(ReceiptsColumns.Blocks), _flatFiles, _syncPivotStore),
+            _specProvider, _receiptsRecovery, _blockTree, _blockStore, _receiptConfig, decoder, logManager: _logManager)
+        { MigratedBlockNumber = 0 };
+        (Block block, TxReceipt[] receipts) = PrepareBlock();
+        byte[] message = RlpTestHelper.EncodeSequence([.. receipts.Select(static receipt => new ReceiptMessageDecoder().Encode(receipt, RlpBehaviors.Eip658Receipts))]);
+
+        Assert.That(() =>
+        {
+            if (fromNetwork) storage.TryInsertNetworkReceipts(block, message, withBloom: true, ensureCanonical: true);
+            else storage.Insert(block, receipts, ensureCanonical: true);
+        }, Throws.TypeOf<IOException>());
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(storage.HasBlock(block.Number, block.Hash!), Is.False);
+            Assert.That(storage.Get(block), Is.Empty);
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
     public void Insert_batch_indexes_the_receipts_that_are_stored_when_the_commit_fails_halfway()
     {
-        using FlatFileStore files = new(Path.Combine(_flatFilesDirectory.Path, "failing"), FlatFileCodec.None, FlatFileStore.MaxOpenFiles);
+        using FlatFileStore files = new(Path.Combine(_flatFilesDirectory.Path, "failing"), FlatFileCodec.None, FlatFileStore.MaxOpenFiles, FileAccess.ReadWrite);
         PersistentReceiptStorage storage = new(_receiptsDb, TestTieredBlockDataStore.Over(_receiptsDb.GetColumnDb(ReceiptsColumns.Blocks), new FailingAfterWriteStore(files), _syncPivotStore),
             _specProvider, _receiptsRecovery, _blockTree, _blockStore, _receiptConfig, _decoder, logManager: _logManager)
         { MigratedBlockNumber = 0 };
@@ -3219,7 +3247,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool flatFil
         public MemoryManager<byte>? Get(ulong blockNumber, in ValueHash256 blockHash) => store.Get(blockNumber, blockHash);
         public bool Contains(ulong blockNumber, in ValueHash256 blockHash) => store.Contains(blockNumber, blockHash);
         public void Delete(ulong blockNumber, in ValueHash256 blockHash) => store.Delete(blockNumber, blockHash);
-        public void DeleteRange(ulong fromInclusive, ulong toExclusive) => store.DeleteRange(fromInclusive, toExclusive);
+        public void DeleteRange(ulong fromInclusive, ulong toExclusive, Action syncDatabase) => store.DeleteRange(fromInclusive, toExclusive, syncDatabase);
         public void DropForks(ulong upToInclusive, Func<ulong, ValueHash256?> getCanonicalHash) => store.DropForks(upToInclusive, getCanonicalHash);
         public void Flush() => store.Flush();
     }

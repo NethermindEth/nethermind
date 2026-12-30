@@ -27,18 +27,23 @@ public sealed class FlatFileStore : IFlatFileStore, IDisposable
 
     private readonly string _directory;
     private readonly FlatFileCodec _codec;
+    private readonly FileAccess _access;
     private readonly OpenFileLimit _openFiles;
     private readonly ReorgLog _reorgLog;
     private readonly ConcurrentDictionary<ulong, FlatFile> _files = new();
 
-    public FlatFileStore(string directory, FlatFileCodec codec, int maxOpenFiles)
+    /// <param name="access">With <see cref="FileAccess.Read"/>, nothing on disk changes and only reads work.</param>
+    public FlatFileStore(string directory, FlatFileCodec codec, int maxOpenFiles, FileAccess access)
     {
         _directory = directory;
         _codec = codec;
+        _access = access;
         _openFiles = new OpenFileLimit(maxOpenFiles);
         _reorgLog = new ReorgLog(Path.Combine(directory, ReorgLogName));
 
-        DurableDirectory.Create(directory, new RealFileSystem());
+        if (access != FileAccess.Read) CreateDirectory();
+        else if (!Directory.Exists(directory)) return;
+
         foreach (string path in Directory.EnumerateFiles(directory, "*" + FileExtension))
         {
             if (ulong.TryParse(Path.GetFileNameWithoutExtension(path), NumberStyles.None, CultureInfo.InvariantCulture, out ulong fileNumber))
@@ -64,7 +69,10 @@ public sealed class FlatFileStore : IFlatFileStore, IDisposable
     /// <remarks>Compresses before it takes the lock of the file, which the writes of its other blocks wait for.</remarks>
     public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags)
     {
-        if (_files.TryGetValue(blockNumber / FlatFile.SlotCount, out FlatFile? existing) && existing.ContainsPayload(SlotOf(blockNumber), blockHash)) return true;
+        using (MemoryManager<byte>? existing = Get(blockNumber, blockHash))
+        {
+            if (existing is not null && existing.GetSpan().SequenceEqual(value)) return true;
+        }
 
         using PooledBufferWriter compressed = new();
         ReadOnlySpan<byte> stored = FlatFile.Encode(_codec, value, compressed);
@@ -102,7 +110,7 @@ public sealed class FlatFileStore : IFlatFileStore, IDisposable
         }
     }
 
-    public void DeleteRange(ulong fromInclusive, ulong toExclusive)
+    public void DeleteRange(ulong fromInclusive, ulong toExclusive, Action syncDatabase)
     {
         if (fromInclusive >= toExclusive) return;
 
@@ -118,7 +126,7 @@ public sealed class FlatFileStore : IFlatFileStore, IDisposable
             {
                 if (file.IsDeleted) continue;
 
-                file.Clear(firstSlot, endSlot);
+                file.Clear(firstSlot, endSlot, syncDatabase);
                 RemoveIfEmpty(fileNumber, file);
             }
         }
@@ -140,6 +148,8 @@ public sealed class FlatFileStore : IFlatFileStore, IDisposable
 
     public void Flush()
     {
+        if (_access == FileAccess.Read) return;
+
         foreach (KeyValuePair<ulong, FlatFile> entry in _files)
         {
             lock (entry.Value.Lock)
@@ -161,7 +171,16 @@ public sealed class FlatFileStore : IFlatFileStore, IDisposable
         }
     }
 
-    private FlatFile OpenFile(string path, ulong fileNumber) => new(path, fileNumber * FlatFile.SlotCount, _openFiles, _reorgLog);
+    private void CreateDirectory()
+    {
+        DurableDirectory.Create(_directory, new RealFileSystem());
+        // The directory and its parent may be there from a process that stopped before it synced their names.
+        string parent = Path.GetDirectoryName(Path.GetFullPath(_directory))!;
+        DurableDirectory.Fsync(parent);
+        DurableDirectory.Fsync(Path.GetDirectoryName(parent) ?? parent);
+    }
+
+    private FlatFile OpenFile(string path, ulong fileNumber) => new(path, fileNumber * FlatFile.SlotCount, _access, _openFiles, _reorgLog);
 
     private static int SlotOf(ulong blockNumber) => (int)(blockNumber % FlatFile.SlotCount);
 
