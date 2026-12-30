@@ -22,7 +22,9 @@ using NUnit.Framework;
 
 namespace Nethermind.State.Flat.Test.Sync.Snap;
 
-[TestFixture]
+/// <remarks>The trie node counters are process-wide and one test asserts exact deltas. NUnit still overlaps parallel
+/// tests with a <c>[NonParallelizable]</c> method; only a top-level non-parallel fixture runs alone.</remarks>
+[TestFixture, NonParallelizable]
 public class FlatSnapTreesTests
 {
     private static SubstitutablePersistenceReader Reader() => Substitute.For<SubstitutablePersistenceReader>();
@@ -336,7 +338,7 @@ public class FlatSnapTreesTests
 
     private static readonly ValueHash256 SlotUnderZero = PathHash("01");
 
-    [Test, NonParallelizable]
+    [Test]
     public void Snap_range_counts_inline_encodings_but_hashes_only_the_root()
     {
         using FlatSnapStorageTree tree = NewStorageTree(Reader(), Keccak.Zero);

@@ -26,6 +26,9 @@ using NUnit.Framework;
 
 namespace Nethermind.Store.Test.NodeBuffer;
 
+/// <remarks>The trie node counters are process-wide and some tests assert exact deltas. NUnit still overlaps parallel
+/// tests with a <c>[NonParallelizable]</c> method; only a top-level non-parallel fixture runs alone.</remarks>
+[TestFixture, NonParallelizable]
 internal class NodeRecordBulkSetTests
 {
     private const int SmallGenerationBytes = 64 * 1024;
@@ -355,7 +358,7 @@ internal class NodeRecordBulkSetTests
         }
     }
 
-    [Test, NonParallelizable]
+    [Test]
     public void Rejected_write_batch_does_not_count_an_unencoded_root()
     {
         using NodeRecordBuffer buffer = new(0, SmallGenerationBytes);
@@ -374,8 +377,7 @@ internal class NodeRecordBulkSetTests
         }
     }
 
-    // The counters are process-wide. Isolate the deltas from other fixtures.
-    [Test, NonParallelizable]
+    [Test]
     public void Trie_node_counters_count_encoded_hashed_and_decoded_nodes([Values] bool warmUp)
     {
         List<(Hash256 key, byte[]? value)> items = PatriciaTreeBulkSetterTests.GenRandomOfLength(100, seed: 6);
