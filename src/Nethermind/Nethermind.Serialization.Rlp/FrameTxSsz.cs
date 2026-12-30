@@ -15,6 +15,7 @@ namespace Nethermind.Serialization.Rlp;
 
 /// <summary>Computes the SHAKE256/320 SSZ roots of EIP-8141 frame transactions and receipts.</summary>
 /// <remarks>EIP-8526 uses 40-byte chunks throughout the tree, including the zero padding of basic values.</remarks>
+[SkipLocalsInit]
 public static class FrameTxSsz
 {
     /// <summary>Length in bytes of each SHAKE256/320 tree node and root.</summary>
