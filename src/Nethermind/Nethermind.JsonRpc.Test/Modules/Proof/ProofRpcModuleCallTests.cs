@@ -972,6 +972,36 @@ public class ProofRpcModuleCallTests
         Assert.That(execute, Throws.InstanceOf<InvalidTransactionException>().With.Message.Contain(FrameTxValidation.FeeTooHigh));
     }
 
+    [Test]
+    public async Task Proof_call_prices_the_budget_at_the_resolved_nonce_not_the_supplied_one()
+    {
+        byte[] code = Prepare.EvmCode.PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
+        TestSpecProvider specProvider = new(Eip8250Prototype.Instance);
+        using TestRpcBlockchain blockchain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build(builder => builder
+            .AddSingleton<ISpecProvider>(specProvider)
+            .WithGenesisPostProcessor((block, state, provider) =>
+            {
+                block.Header.BaseFeePerGas = 1;
+                state.InsertCode(TestItem.AddressC, code, provider.GenesisSpec);
+            }));
+        FrameTransactionForRpc call = new()
+        {
+            From = TestItem.AddressC,
+            To = TestItem.AddressC,
+            MaxFeePerGas = 1,
+            MaxPriorityFeePerGas = 0,
+            Frames = [new FrameForRpc(FrameTxTestFrames.SelfVerify(50_000)) { StateGas = 100_000 }],
+        };
+        UInt256 gasAtNonceZero = call.ToTransaction(true, null, specProvider.GenesisSpec).Data!.MaxFee;
+        call.MaxFeePerGas = (UInt256.One << 128) / gasAtNonceZero - 1;
+        call.Nonce = 0x80;
+        Assert.That(call.ToTransaction(true, null, specProvider.GenesisSpec).IsError, Is.True, "the supplied nonce alone must overflow");
+
+        using ResultWrapper<CallResultWithProof> result = blockchain.ProofRpcModule.proof_call(call, BlockParameter.Latest);
+
+        Assert.That(result.Data, Is.Not.Null, result.Result.Error);
+    }
+
     /// <summary>A call with the fields and signature of a signed transaction runs as its <c>from</c>, the zero address when omitted.</summary>
     [Test]
     public async Task Proof_call_runs_a_signed_call_as_its_from([Values] bool fromOmitted)

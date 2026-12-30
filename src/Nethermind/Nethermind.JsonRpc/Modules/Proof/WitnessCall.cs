@@ -58,7 +58,7 @@ internal sealed class WitnessCall(
 
         // Pass spec so that on pre-Berlin chains type-defaulted transactions are downgraded to Legacy
         // — matches eth_call / trace_call / debug_traceCall.
-        Result<Transaction> txResult = callRequest.ToCallTransaction(specProvider.GetSpec(sourceHeader), jsonRpcConfig.GasCap);
+        Result<Transaction> txResult = FrameTransactionForRpc.ToCallTransactionAtStateNonce(callRequest, specProvider.GetSpec(sourceHeader), jsonRpcConfig.GasCap);
         if (!txResult.Success(out Transaction? tx, out string? error))
         {
             return ResultWrapper<CallResultWithProof>.Fail(error, ErrorCodes.InvalidInput);

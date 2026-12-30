@@ -90,6 +90,28 @@ public class FrameTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction
         return FrameTxValidation.AreFeesBelow2To128(tx) ? null : FrameTxValidation.FeeTooHigh;
     }
 
+    /// <summary>Converts a call whose plain nonce the call state resolves, so the budget is not priced at a nonce that is replaced.</summary>
+    public static Result<Transaction> ToCallTransactionAtStateNonce(TransactionForRpc call, IReleaseSpec spec, ulong? gasCap, bool validateFeeCapOrder = true, bool checksFork = true)
+    {
+        ulong? suppliedNonce = null;
+        FrameTransactionForRpc? restore = null;
+        if (call is FrameTransactionForRpc { MaxFee: null, NonceKeys: null or { Length: 0 }, Nonce: not null } stateNonceCall && spec.IsEip8250Enabled)
+        {
+            suppliedNonce = stateNonceCall.Nonce;
+            restore = stateNonceCall;
+            stateNonceCall.Nonce = null;
+        }
+
+        try
+        {
+            return call.ToCallTransaction(spec, gasCap, validateFeeCapOrder: validateFeeCapOrder, checksFork: checksFork);
+        }
+        finally
+        {
+            if (restore is not null) restore.Nonce = suppliedNonce;
+        }
+    }
+
     public override Result<Transaction> ToTransaction(bool validateUserInput = false, ulong? gasCap = null, IReleaseSpec? spec = null)
     {
         if (validateUserInput && MaxFee is not null && (MaxFeePerGas is not null || MaxFeePerBlobGas is not null))
