@@ -257,6 +257,23 @@ public class SnapshotBundleWarmerTests
     }
 
     [Test]
+    public void Warm_up_ends_at_an_extension_with_an_empty_key()
+    {
+        // One flipped bit in the hex prefix of a one-nibble extension, 0x10 to 0x00, makes its key empty.
+        byte[] rootRlp = FlatTestHelpers.ExtensionRlp([0], FlatTestHelpers.LeafRlp(0x80));
+        rootRlp[1] ^= 0x10;
+        ValueHash256 rootHash = ValueKeccak.Compute(rootRlp);
+        using WarmedNodeBuffer warmed = new(1);
+        using ForwardingNodeRecordBuffer buffer = new(FlatTestHelpers.NewTestBuffer()) { LocateLimit = 10_000 };
+        DictionaryNodeSource source = new(new Dictionary<TreePath, byte[]> { [TreePath.Empty] = rootRlp }, warmed, null);
+
+        source.WarmUp(buffer, (rootHash, 0), ValueKeccak.Zero, forDelete: false);
+        source.WarmUp(buffer, (rootHash, 0), ValueKeccak.Zero, forDelete: false);
+
+        Assert.That(source.FetchCount, Is.EqualTo(1), "the walk does not follow a key that leaves it at the same path");
+    }
+
+    [Test]
     public void Returned_transient_resource_clears_warmed_nodes([Values] bool storage)
     {
         ResourcePool.Usage usage = ResourcePool.Usage.MainBlockProcessing;

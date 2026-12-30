@@ -97,7 +97,7 @@ internal static class BufferWarmUp
             {
                 int length = Key(rlp, nodeKey);
                 if (frame.Record.Kind == NodeRecordKind.Leaf) reachedKey = path.Length + length == MaxKeyNibbles && path.Append(nodeKey[..length]) == keyPath;
-                else if (length <= MaxKeyNibbles - path.Length)
+                else if (length > 0 && length <= MaxKeyNibbles - path.Length)
                 {
                     childPath.AppendMut(nodeKey[..length]);
                     if (keyPath.StartsWith(childPath)) frame.ChildSlot = 0;
