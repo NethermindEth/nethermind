@@ -3021,8 +3021,6 @@ public sealed class BeaconSyncOrchestrator(
         if (item.Produced.Task.IsCompleted) return;
         try
         {
-            if (item.Slot < slotClock.CurrentSlot)
-                throw new BeaconNodeApiException(BeaconNodeApiError.InvalidRequest, $"Slot {item.Slot} is behind the current slot {slotClock.CurrentSlot}.");
             if (_importedSinceHeadStep || _importer!.IsHeadStale) await RunHeadStepAsync(token);
             if (_importer is not BlockImporter importer || _lastHead is not { } head)
                 throw new BeaconNodeApiException(BeaconNodeApiError.NotReady, "The node has no head to build a block on.");
@@ -3030,8 +3028,10 @@ public sealed class BeaconSyncOrchestrator(
                 throw new BeaconNodeApiException(BeaconNodeApiError.InvalidRequest, $"Slot {item.Slot} is not after the head at slot {head.HeadSlot}.");
             if (ValidForkchoice(head) is not { } sent)
                 throw new BeaconNodeApiException(BeaconNodeApiError.NotReady, $"The execution layer has not confirmed the head {head.HeadRoot} VALID.");
-            // The head step may have outlasted the caller's wait.
+            // The head step may have outlasted the caller's wait or the slot.
             if (item.Produced.Task.IsCompleted) return;
+            if (item.Slot < slotClock.CurrentSlot)
+                throw new BeaconNodeApiException(BeaconNodeApiError.InvalidRequest, $"Slot {item.Slot} is behind the current slot {slotClock.CurrentSlot}.");
             item.Produced.TrySetResult(await beaconBlockProducer.ProduceAsync(importer, head.HeadRoot, sent.Head, sent.Safe, sent.Finalized, item.Slot, item.RandaoReveal, item.Graffiti));
         }
         catch (Exception e)
