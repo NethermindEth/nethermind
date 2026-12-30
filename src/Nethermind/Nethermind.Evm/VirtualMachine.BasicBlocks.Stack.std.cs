@@ -258,6 +258,72 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
         }
 
+        /// <summary>Loads a memory or call data word at the offset selected by DUP.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType DupLoad(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
+        {
+            ushort pair = Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref stack.Code, pc));
+            nint head = stack.Head;
+            const ulong Cost = 2 * GasCostOf.VeryLow;
+            nint source = head - 1 - (pair & 15);
+            if ((nuint)(source | head) >= EvmStack.MaxStackSize - 1 || gas < Cost) goto Plain;
+
+            ref byte slot = ref Unsafe.Add(ref stack.StackBase, head * EvmStack.WordSize);
+            ref ulong offset = ref Unsafe.As<byte, ulong>(ref Unsafe.Add(ref stack.StackBase, source * EvmStack.WordSize));
+            // Share the scalar limb checks. The vector test can branch directly to each load's fallback.
+            if (!Vector256.IsHardwareAccelerated && !FitsMemoryOffset(ref offset)) goto Outside;
+
+            scoped ref byte word = ref Unsafe.NullRef<byte>();
+            if (pair >= (int)Instruction.MLOAD << 8)
+            {
+                if (Vector256.IsHardwareAccelerated && !FitsMemoryOffset(ref offset)) goto Plain;
+                word = ref state.Memory.GetActiveInitializedWord(offset);
+                if (Unsafe.IsNullRef(ref word)) goto Plain;
+            }
+            else
+            {
+                if (Vector256.IsHardwareAccelerated && !FitsMemoryOffset(ref offset)) goto Outside;
+                long remaining = stack.InputDataLength - (long)offset;
+                if (remaining < EvmStack.WordSize)
+                {
+                    if (remaining <= 0) goto Outside;
+                    return TailDispatch(ref stack, gas, ref state, pc, count, (nint)AsTableEntry(&ReadPaddedInput));
+                }
+                word = ref Unsafe.Add(ref Unsafe.AsRef(in stack.InputData), (nuint)offset);
+            }
+
+            EvmStack.WriteReversedWord(ref slot, ref word);
+
+        Loaded:
+            stack.Head = head + 1;
+            pc += 2;
+            return TailDispatch(ref stack, gas - Cost, ref state, pc, count + 2, NextHandler(ref stack, ref state, pc));
+
+        Outside:
+            if (!Vector256.IsHardwareAccelerated && pair >= (int)Instruction.MLOAD << 8) goto Plain;
+            Unsafe.InitBlockUnaligned(ref slot, 0, EvmStack.WordSize);
+            goto Loaded;
+
+        Plain:
+            return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static EvmExceptionType ReadPaddedInput(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
+        {
+            nint head = stack.Head;
+            nint source = head - 1 - (Unsafe.Add(ref stack.Code, pc) & 15);
+            nuint offset = Unsafe.As<byte, nuint>(ref Unsafe.Add(ref stack.StackBase, source * EvmStack.WordSize));
+            ref byte slot = ref Unsafe.Add(ref stack.StackBase, head * EvmStack.WordSize);
+            ref byte tail = ref Unsafe.Add(ref Unsafe.AsRef(in stack.InputData), offset);
+            _ = stack.WriteRightPaddedBytes<OffFlag>(ref slot, ref tail, (uint)((nuint)stack.InputDataLength - offset));
+            stack.Head = head + 1;
+            pc += 2;
+            return TailDispatch(ref stack, gas - 2 * GasCostOf.VeryLow, ref state, pc, count + 2, NextHandler(ref stack, ref state, pc));
+        }
+
         /// <summary>Stores the current top word at the offset selected by the preceding DUP.</summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static EvmExceptionType DupMStore(

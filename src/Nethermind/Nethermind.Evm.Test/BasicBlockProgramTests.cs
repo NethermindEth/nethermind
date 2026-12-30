@@ -92,6 +92,7 @@ internal class BasicBlockProgramTests
         [Op.CheckedMultiply] = "8082028215828483041417",
         [Op.PushPush] = "605b60fe",
         [Op.PushDup] = "605b81",
+        [Op.DupLoad] = "8f35",
         [Op.Push0MLoad] = "5f51",
         [Op.Push1MLoad] = "604051",
         [Op.Push2MLoad] = "61014051",
@@ -279,6 +280,7 @@ internal class BasicBlockProgramTests
     }
 
     [TestCase("60fe80", Op.PushDup)]
+    [TestCase("60fe8035", Op.PushDup)]
     [TestCase("60fe8051", Op.PushDup)]
     [TestCase("60fe8052", Op.PushDup)]
     [TestCase("60fe8082", Op.Ordinary)] // DUP1 DUP3

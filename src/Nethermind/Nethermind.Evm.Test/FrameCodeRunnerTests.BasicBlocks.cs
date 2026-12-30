@@ -378,6 +378,51 @@ public partial class FrameCodeRunnerTests
         AssertSameFrame(code, Spec);
     }
 
+    [Test]
+    public void Basic_blocks_read_a_word_at_a_duplicated_offset(
+        [Values(Instruction.MLOAD, Instruction.CALLDATALOAD)] Instruction load, [Values(1, 2, 16)] int depth,
+        [Values("6001", "63ffffffff", "640100000001", "67ffffffffffffffff", "68010000000000000001")] string offset)
+    {
+        string init = load == Instruction.MLOAD ? "5f35600152" : "";
+        string prefix = $"{init}{offset}{string.Concat(Enumerable.Repeat("5f", depth - 1))}5b";
+        string discard = string.Concat(Enumerable.Repeat("50", depth - 1));
+        CodeInfo code = new(Bytes.FromHexString($"{prefix}{(int)Instruction.DUP1 + depth - 1:x2}{(byte)load:x2}604052{discard}60605260406040f3"));
+        _runner.Inner = new BasicBlockRunner(0);
+        foreach (int length in new[] { 33, 32, 0 })
+        {
+            byte[] input = Enumerable.Range(1, length).Select(i => (byte)i).ToArray();
+            Outcome outcome = AssertSameFrame(code, Spec, input: input);
+            if (load == Instruction.CALLDATALOAD || offset == "6001")
+                Assert.That(outcome.Exception, Is.EqualTo(EvmExceptionType.None));
+            Assert.That(PublishedProgram(code).Dispatch[prefix.Length / 2], Is.EqualTo(BasicBlockProgram.Slot(BasicBlockProgram.Operation.DupLoad)));
+        }
+    }
+
+    [Test]
+    public void Basic_blocks_continue_through_adjacent_padded_loads()
+    {
+        // DUP1 and DUP3 read at offsets one and zero. Each DUP4 selects the destination of the next store.
+        CodeInfo code = new(Bytes.FromHexString("60205f60015b803582358352835260405ff3"));
+        _runner.Inner = new BasicBlockRunner(0);
+
+        foreach (int length in new[] { 33, 32, 31, 17, 16, 9, 8, 2, 1, 0 })
+        {
+            byte[] input = Enumerable.Range(1, length).Select(i => (byte)i).ToArray();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(AssertSameFrame(code, Spec, 20, input).Exception, Is.EqualTo(EvmExceptionType.OutOfGas));
+                Assert.That(AssertSameFrame(code, Spec, 44, input).Exception, Is.EqualTo(EvmExceptionType.None));
+            }
+        }
+
+        byte[] dispatch = PublishedProgram(code).Dispatch;
+        byte load = BasicBlockProgram.Slot(BasicBlockProgram.Operation.DupLoad);
+        byte store = BasicBlockProgram.Slot(BasicBlockProgram.Operation.DupMStore);
+        Assert.That(new[] { dispatch[6], dispatch[8], dispatch[10], dispatch[12] }, Is.EqualTo(new[] { load, load, store, store }));
+    }
+
+    [TestCase("8f35", 1023)]
+    [TestCase("8f51", 1023)]
     [TestCase("5f51", 1023)]
     [TestCase("600052", 1023)]
     [TestCase("8152", 1023)]

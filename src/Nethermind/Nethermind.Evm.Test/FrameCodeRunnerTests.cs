@@ -464,8 +464,8 @@ public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
     public void Basic_blocks_run_the_active_approve_handler(
         [Values] bool cancelable, [Values(FrameFlags.None, FrameFlags.ApproveExecution)] FrameFlags flags)
     {
-        // APPROVE returns 64 bytes after one store. The second word costs the final three gas.
-        CodeInfo code = new(Bytes.FromHexString("602a5f52600260405faafe"));
+        // DUP1 CALLDATALOAD reads zero from empty input. APPROVE returns 64 bytes, expanding memory by one word.
+        CodeInfo code = new(Bytes.FromHexString("602a5f52600260408035aafe"));
         TxFrame frame = new(FrameMode.Verify, flags, Recipient, 1_000_000, UInt256.Zero, ReadOnlyMemory<byte>.Empty);
         FrameTxContext Context() => new(Recipient, 0, [frame], new Transaction(), null, UInt256.Zero, UInt256.Zero, UInt256.Zero);
         byte marker = BasicBlockProgram.IsPrivate((byte)Instruction.APPROVE)
@@ -477,7 +477,7 @@ public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
             Osaka spec = new() { IsEip8141Enabled = enabled };
             OpcodeBodySet bodies = VirtualMachine<EthereumGasPolicy>.GetOpcodeBodySet(spec);
             Assert.That(VirtualMachine<EthereumGasPolicy>.IsApproveOpcode(bodies[Instruction.APPROVE]), Is.EqualTo(enabled));
-            foreach (ulong gas in new[] { 21UL, 22UL })
+            foreach (ulong gas in new[] { 25UL, 26UL })
             {
                 FrameTxContext context = Context();
                 Outcome expected = Run(code, spec, new(cancelable), gas, bare: true, frameContext: Context());
@@ -485,11 +485,12 @@ public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
                 using (Assert.EnterMultipleScope())
                 {
                     Assert.That(actual, Is.EqualTo(expected));
-                    Assert.That(context.SenderApproved, Is.EqualTo(enabled && gas == 22 && flags == FrameFlags.ApproveExecution));
+                    Assert.That(context.SenderApproved, Is.EqualTo(enabled && gas == 26 && flags == FrameFlags.ApproveExecution));
                     BasicBlockProgram program = PublishedProgram(code);
                     Assert.That(program.BodySetId, Is.EqualTo(bodies.Id));
-                    Assert.That(program.Dispatch[9], Is.EqualTo(marker));
-                    if (!enabled || gas < 22)
+                    Assert.That(program.Dispatch[8], Is.EqualTo(BasicBlockProgram.Slot(Operation.DupLoad)));
+                    Assert.That(program.Dispatch[10], Is.EqualTo(marker));
+                    if (!enabled || gas < 26)
                         Assert.That(actual.Exception, Is.EqualTo(enabled ? EvmExceptionType.OutOfGas : EvmExceptionType.BadInstruction));
                     else
                         Assert.That(actual.Revert, Is.EqualTo(flags == FrameFlags.None));
@@ -582,6 +583,13 @@ public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
     [TestCase("60ff81", 6UL)] // DUP2 has no original word to copy.
     [TestCase("5f60ff81", 7UL)] // The PUSH fits but the DUP does not.
     [TestCase("5b5f52", 6UL)] // The PUSH succeeds, but MSTORE needs a value below the offset.
+    [TestCase("5f5b8151", 9UL)] // DUP2 lacks its second operand.
+    [TestCase("5f5b8051", 11UL)] // One gas short of expanding memory.
+    [TestCase("5f5b8051", 12UL)]
+    [TestCase("5f5b8035", 8UL)] // The DUP succeeds before CALLDATALOAD fails.
+    [TestCase("5f5b8035", 9UL)]
+    [TestCase("5f5f525f5b8051", 18UL)]
+    [TestCase("5f5f525f5b8051", 19UL)]
     [TestCase("5b5f51", 9UL)] // The pair ends at the last code byte.
     [TestCase("602a5b5f52", 12UL)]
     [TestCase("602a5b600052", 6UL)] // Cannot pay for PUSH1.
