@@ -1,10 +1,13 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.IO.Abstractions;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Services;
@@ -12,11 +15,15 @@ using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
+using Nethermind.Core.Exceptions;
+using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Evm.Tracing;
 using Nethermind.Facade.Eth;
 using Nethermind.Int256;
 using Nethermind.JsonRpc;
 using Nethermind.Logging;
+using Nethermind.State;
 using Nethermind.Synchronization;
 using NSubstitute;
 using NUnit.Framework;
@@ -115,6 +122,85 @@ public class NodeHealthServiceTests
 
         CheckHealthResult result = nodeHealthService.CheckHealth();
         AssertHealth(result, test.ExpectedHealthy, test.ExpectedMessage, test.ExpectedLongMessage, test.IsSyncing, test.ExpectedErrors);
+    }
+
+    /// <summary>
+    /// The post-Merge health check against a real <see cref="BlockchainProcessor"/> instead of a substitute for its
+    /// queue. A node that fails every block falls behind until it reads as syncing, and its queue is empty between
+    /// attempts, which is also what a node waiting for headers or state looks like. Only the second one is healthy.
+    /// </summary>
+    [Test, MaxTime(TestTimeouts.MaxTestTime)]
+    public async Task Syncing_node_is_reported_while_its_last_block_failed_and_not_while_it_only_waits()
+    {
+        const int waitMs = 10_000;
+        const ulong limitSeconds = 1;
+        TimeSpan pastTheLimit = TimeSpan.FromMilliseconds(1_300);
+
+        Block genesis = Build.A.Block.WithNumber(0).WithNonce(0).WithDifficulty(0).TestObject;
+        Block failing = Build.A.Block.WithNumber(1).WithNonce(1).WithParent(genesis).WithDifficulty(2).TestObject;
+        Block valid = Build.A.Block.WithNumber(1).WithNonce(2).WithParent(genesis).WithDifficulty(2).TestObject;
+
+        IBlockTree blockTree = Build.A.BlockTree().WithoutSettingHead.TestObject;
+        IStateReader stateReader = Substitute.For<IStateReader>();
+        stateReader.HasStateForBlock(Arg.Any<BlockHeader>()).Returns(true);
+        IBranchProcessor branchProcessor = Substitute.For<IBranchProcessor>();
+        branchProcessor.Process(Arg.Any<BlockHeader?>(), Arg.Any<IReadOnlyList<Block>>(), Arg.Any<ProcessingOptions>(), Arg.Any<IBlockTracer>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                IReadOnlyList<Block> blocks = call.Arg<IReadOnlyList<Block>>();
+                return blocks[^1].Hash == failing.Hash ? throw new InvalidBlockException(failing, "fails") : blocks.ToArray();
+            });
+
+        await using BlockchainProcessor processor = new(blockTree, branchProcessor, [], stateReader, LimboLogs.Instance,
+            new BlockchainProcessor.Options(), Substitute.For<IProcessingStats>(), new BlockTreeMutationLock(), new BlockProcessingTracker());
+
+        ISyncServer syncServer = Substitute.For<ISyncServer>();
+        syncServer.GetPeerCount().Returns(10);
+        IEthSyncingInfo ethSyncingInfo = Substitute.For<IEthSyncingInfo>();
+        ethSyncingInfo.GetFullInfo().Returns(new SyncingResult { IsSyncing = true, CurrentBlock = 0, HighestBlock = 100, SyncMode = SyncMode.Full });
+        IClHealthTracker clHealthTracker = Substitute.For<IClHealthTracker>();
+        clHealthTracker.CheckClAlive().Returns(true);
+        NodeHealthService health = new(syncServer, processor, Substitute.For<IBlockProducerRunner>(),
+            new HealthChecksConfig { MaxIntervalWithoutProcessedBlock = limitSeconds }, Substitute.For<IHealthHintService>(),
+            ethSyncingInfo, clHealthTracker, UInt256.Zero, [], false);
+
+        // A block leaves the queue after the processor has noted how it went, so time measured from here on is time
+        // since the last processed block.
+        Task SuggestAndWaitUntilRemoved(Block block)
+        {
+            TaskCompletionSource removed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            processor.BlockRemoved += (_, args) =>
+            {
+                if (args.BlockHash == block.Hash) removed.TrySetResult();
+            };
+            Assert.That(blockTree.SuggestBlock(block), Is.EqualTo(AddBlockResult.Added));
+            return removed.Task.WaitAsync(TimeSpan.FromMilliseconds(waitMs));
+        }
+
+        processor.Start();
+        await SuggestAndWaitUntilRemoved(genesis);
+        Assert.That(blockTree.Head?.Hash, Is.EqualTo(genesis.Hash));
+
+        await Task.Delay(pastTheLimit);
+        CheckHealthResult waiting = health.CheckHealth();
+        Assert.That(waiting.Healthy, Is.True, "a syncing node that has failed no block is not held to the limit");
+
+        await SuggestAndWaitUntilRemoved(failing);
+        Assert.That(() => processor.IsEmpty, Is.True.After(waitMs, 10));
+
+        CheckHealthResult afterFailure = health.CheckHealth();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(afterFailure.Healthy, Is.False, "a syncing node whose last block failed is held to the limit");
+            Assert.That(afterFailure.Errors, Is.EqualTo(new[] { "NotProcessingBlocks" }));
+            Assert.That(afterFailure.IsSyncing, Is.True);
+        }
+
+        await SuggestAndWaitUntilRemoved(valid);
+        Assert.That(blockTree.Head?.Hash, Is.EqualTo(valid.Hash));
+
+        await Task.Delay(pastTheLimit);
+        Assert.That(health.CheckHealth().Healthy, Is.True, "a processed block ends it: the node only waits again");
     }
 
     private static void AssertHealth(CheckHealthResult result, bool expectedHealthy, string expectedMessage, string expectedLongMessage, bool expectedIsSyncing, IEnumerable<string> expectedErrors)

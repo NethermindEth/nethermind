@@ -530,7 +530,6 @@ public class BlockchainProcessorTests
 
         public ProcessingTestContext HasFailedSinceLastProcessedBlock(bool expected)
         {
-            // The test learns of a new head before the processor has noted the block as processed, so the answer can lag by a moment.
             Assert.That(() => _processor.HasFailedSinceLastProcessedBlock, Is.EqualTo(expected).After(ProcessingWait, 10));
             return this;
         }
@@ -2111,7 +2110,7 @@ public class BlockchainProcessorTests
     [Test, MaxTime(Timeout.MaxTestTime)]
     public async Task HasFailedSinceLastProcessedBlock_is_set_by_a_failed_block_until_one_is_processed()
     {
-        ProcessingTestContext context = When.ProcessingBlocks
+        await using ProcessingTestContext context = When.ProcessingBlocks
             .FullyProcessed(_block0).BecomesGenesis()
             .FullyProcessed(_block1D2).BecomesNewHead()
             .HasFailedSinceLastProcessedBlock(false)

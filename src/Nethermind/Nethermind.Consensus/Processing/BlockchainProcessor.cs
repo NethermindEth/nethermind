@@ -102,7 +102,7 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
     private Task? _processorTask;
     private DateTime _lastProcessedBlock;
     // Whether the last queue entry that was not skipped failed. Only written while a queue entry is processed, and
-    // entries are processed one at a time; the health check reads it from its own thread.
+    // entries are processed one at a time; read from other threads.
     private volatile bool _lastQueueEntryFailed;
     // The last total difficulty looked up for the metric, and the last block that has it; both null when it was unknown.
     private UInt256? _lastTotalDifficulty;
