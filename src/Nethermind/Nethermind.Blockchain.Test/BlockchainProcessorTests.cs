@@ -25,6 +25,7 @@ using Nethermind.Core.Test;
 using Nethermind.Core.Test.Blockchain;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
+using Nethermind.Crypto;
 using Nethermind.Evm.Tracing;
 using Nethermind.Int256;
 using Nethermind.Logging;
@@ -86,6 +87,161 @@ public class BlockchainProcessorTests
     {
         public override Block? FindBlock(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) =>
             blockHash == failingHash ? throw new IOException() : base.FindBlock(blockHash, options, blockNumber);
+    }
+
+    public enum OverLimitBlock { Recovers, IsDeletedWhileQueued, FailsToLoad, FailsToRecover }
+
+    [Test]
+    public async Task Block_over_the_recovery_limit_is_loaded_only_when_its_recovery_starts([Values] OverLimitBlock firstOverLimitBlock)
+    {
+        TimeSpan hangGuard = TimeSpan.FromMinutes(1);
+        ConcurrentDictionary<Hash256, int> loads = new();
+        FailingReadBlockTree? failingReads = null;
+        HeldRecoveryStep recovery = new(loads);
+        IBranchProcessor branchProcessor = Substitute.For<IBranchProcessor>();
+        branchProcessor.Process(Arg.Any<BlockHeader>(), Arg.Any<IReadOnlyList<Block>>(), Arg.Any<ProcessingOptions>(), Arg.Any<IBlockTracer>(), Arg.Any<CancellationToken>())
+            .Returns(call => call.Arg<IReadOnlyList<Block>>().ToArray());
+        await using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule())
+            .AddDecorator<IBlockTree>((_, blockTree) => new LoadCountingBlockTree(failingReads = new FailingReadBlockTree(blockTree), loads))
+            .AddLast<IBlockPreprocessorStep>(_ => recovery)
+            .AddSingleton(branchProcessor)
+            .Build();
+        // Released before the container is disposed: stopping the processor waits for the recovery loop.
+        using HeldRecoveryStep releasedOnExit = recovery;
+        IBlockTree blockTree = container.Resolve<IBlockTree>();
+        BlockchainProcessor processor = (BlockchainProcessor)container.Resolve<IMainProcessingContext>().BlockchainProcessor;
+        processor.SoftMaxRecoveryQueueSizeInTx = 2;
+        ConcurrentQueue<Hash256> removed = new();
+        processor.BlockRemoved += (_, args) => removed.Enqueue(args.BlockHash);
+
+        // The first block skips the recovery queue, the second is held in recovery and the next two fill the queue.
+        const int firstOverLimit = 4;
+        Block[] blocks = new Block[6];
+        for (int i = 0; i < blocks.Length; i++)
+        {
+            BlockBuilder builder = Build.A.Block.WithNumber((ulong)i).WithTransactions(Build.A.Transaction.SignedAndResolved().TestObject);
+            blocks[i] = (i == 0 ? builder : builder.WithParent(blocks[i - 1])).TestObject;
+            blockTree.SuggestBlock(blocks[i], BlockTreeSuggestOptions.None);
+        }
+
+        Hash256[] hashes = [.. blocks.Select(static block => block.GetOrCalculateHash())];
+        processor.Start();
+        // The second round fails if the first left the recovery queue's size off.
+        for (int round = 0; round < 2; round++)
+        {
+            processor.Pause();
+            Task recoveryHeld = recovery.Hold();
+            loads.Clear();
+            removed.Clear();
+
+            List<Task<BlockVerdict>> verdicts = [];
+            foreach (Block block in blocks)
+            {
+                verdicts.Add(processor.EnqueueAndWaitForVerdictAsync(block, ProcessingOptions.ForceProcessing | ProcessingOptions.ReadOnlyChain));
+                if (verdicts.Count == 2) await recoveryHeld.WaitAsync(hangGuard);
+            }
+
+            Task[] removals = [.. hashes.Select(hash => processor.WaitUntilRemovedAsync(hash).AsTask())];
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(hashes.Where(loads.ContainsKey), Is.Empty, "loaded while queued");
+                Assert.That(removals.Any(removal => removal.IsCompleted), Is.False, "every block is queued, so every wait is pending");
+            }
+
+            // Only a deletion outlasts the first round.
+            OverLimitBlock expected = round == 0 || firstOverLimitBlock == OverLimitBlock.IsDeletedWhileQueued ? firstOverLimitBlock : OverLimitBlock.Recovers;
+            if (round == 0)
+            {
+                switch (firstOverLimitBlock)
+                {
+                    case OverLimitBlock.IsDeletedWhileQueued: blockTree.DeleteBranchWithoutBadBlockReport(blocks[firstOverLimit].Header); break;
+                    case OverLimitBlock.FailsToLoad: failingReads?.FailNextRead(hashes[firstOverLimit]); break;
+                    case OverLimitBlock.FailsToRecover: recovery.FailRecovery(hashes[firstOverLimit]); break;
+                }
+            }
+
+            recovery.Release();
+            if (expected != OverLimitBlock.Recovers)
+            {
+                // Read before processing resumes: a processed block clears the failure.
+                await removals[firstOverLimit].WaitAsync(hangGuard);
+                Assert.That(processor.FirstFailureSinceLastProcessedBlock.HasValue, Is.EqualTo(expected == OverLimitBlock.FailsToRecover), "only a failed recovery counts as a processing failure");
+            }
+
+            processor.Resume();
+
+            BlockVerdict[] answers = await Task.WhenAll(verdicts).WaitAsync(hangGuard);
+            await Task.WhenAll(removals).WaitAsync(hangGuard);
+            Assert.That(() => processor.Count, Is.Zero.After((int)hangGuard.TotalMilliseconds, 10));
+            (ProcessingResult[] overLimitResults, int?[] overLimitLoads) = ExpectedOverLimit(expected);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(answers[..firstOverLimit].Select(answer => answer.Result), Is.All.EqualTo(ProcessingResult.Success));
+                Assert.That(answers[firstOverLimit..].Select(answer => answer.Result), Is.EqualTo(overLimitResults));
+                Assert.That(removed, Is.EquivalentTo(hashes), "each copy is removed once");
+                Assert.That(hashes[1..].Select(recovery.LoadsAtRecovery), Is.EqualTo((int?[])[0, 0, 0, .. overLimitLoads]), "loaded once when recovery starts, and only over the limit");
+            }
+        }
+    }
+
+    /// <summary>What the first block over the limit and its child end as, and their loads when recovery started.</summary>
+    private static (ProcessingResult[] Results, int?[] LoadsAtRecovery) ExpectedOverLimit(OverLimitBlock first) => first switch
+    {
+        OverLimitBlock.IsDeletedWhileQueued => ([ProcessingResult.MissingBlock, ProcessingResult.MissingBlock], [null, null]),
+        OverLimitBlock.FailsToLoad => ([ProcessingResult.QueueException, ProcessingResult.Success], [null, 1]),
+        OverLimitBlock.FailsToRecover => ([ProcessingResult.Exception, ProcessingResult.Success], [1, 1]),
+        _ => ([ProcessingResult.Success, ProcessingResult.Success], [1, 1])
+    };
+
+    private sealed class LoadCountingBlockTree(IBlockTree inner, ConcurrentDictionary<Hash256, int> loads) : BlockTreeTestDouble(inner)
+    {
+        public override Block? FindBlock(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null)
+        {
+            loads.AddOrUpdate(blockHash, 1, static (_, count) => count + 1);
+            return base.FindBlock(blockHash, options, blockNumber);
+        }
+    }
+
+    private sealed class HeldRecoveryStep(ConcurrentDictionary<Hash256, int> loads) : IBlockPreprocessorStep, IDisposable
+    {
+        private readonly ManualResetEventSlim _released = new(true);
+        private readonly ConcurrentDictionary<Hash256, int> _loadsAtRecovery = new();
+        private TaskCompletionSource _held = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private Hash256? _failing;
+
+        /// <summary><c>null</c> when the block's recovery has not started.</summary>
+        public int? LoadsAtRecovery(Hash256 blockHash) => _loadsAtRecovery.TryGetValue(blockHash, out int count) ? count : null;
+
+        /// <summary>Holds the next recovery; the task completes once the loop has reached it.</summary>
+        public Task Hold()
+        {
+            _loadsAtRecovery.Clear();
+            _held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _released.Reset();
+            return _held.Task;
+        }
+
+        /// <summary>Must be called while a recovery is held.</summary>
+        public void FailRecovery(Hash256 blockHash) => _failing = blockHash;
+
+        public void Release() => _released.Set();
+
+        public void Dispose() => Release();
+
+        public void RecoverData(Block block) { }
+
+        public void RecoverDataForQueuedProcessing(Block block)
+        {
+            // Processing a block runs this step again; its recovery came first.
+            Hash256 blockHash = block.GetOrCalculateHash();
+            _loadsAtRecovery.TryAdd(blockHash, loads.GetValueOrDefault(blockHash));
+            _held.TrySetResult();
+            _released.Wait();
+            if (blockHash != _failing) return;
+            _failing = null;
+            throw new InvalidOperationException();
+        }
     }
 
     [Test]

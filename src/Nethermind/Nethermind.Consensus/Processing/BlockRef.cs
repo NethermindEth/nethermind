@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Diagnostics.CodeAnalysis;
 using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -30,6 +31,7 @@ namespace Nethermind.Consensus.Processing
         public Block? Block { get; set; }
         public ProcessingOptions ProcessingOptions { get; }
 
+        [MemberNotNullWhen(true, nameof(Block))]
         public bool Resolve(IBlockTree blockTree)
         {
             if (IsInDb)
@@ -44,7 +46,7 @@ namespace Nethermind.Consensus.Processing
                 IsInDb = false;
             }
 
-            return true;
+            return Block is not null;
         }
 
         public override string ToString() => Block?.ToString() ?? BlockHash.ToString();

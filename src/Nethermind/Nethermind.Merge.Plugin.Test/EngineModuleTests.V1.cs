@@ -1408,6 +1408,39 @@ public partial class EngineModuleTests
     }
 
     /// <summary>
+    /// A payload the recovery queue holds only by hash is read back from the block tree. A read that throws is a
+    /// queue failure, not a verdict on the block, so the CL is answered SYNCING and sends the payload again.
+    /// </summary>
+    [Test]
+    public async Task newPayloadV1_answers_syncing_when_a_block_over_the_recovery_limit_fails_to_load()
+    {
+        FailingReadBlockTree? failingReads = null;
+        using MergeTestBlockchain chain = await CreateBlockchain(null, new MergeConfig { NewPayloadBlockProcessingTimeout = 30_000 },
+            configurer: builder => builder.AddDecorator<IBlockTree>((_, inner) => failingReads = new FailingReadBlockTree(inner)));
+        ExecutionPayload payload = await CreateBlockRequest(chain, CreateParentBlockRequestOnHead(chain.BlockTree), TestItem.AddressA);
+        BlockchainProcessor processor = (BlockchainProcessor)chain.BlockchainProcessor;
+        Block head = chain.BlockTree.Head ?? throw new InvalidOperationException("The chain has no head");
+
+        // Occupies the queue, so the payload goes through the recovery queue.
+        processor.Pause();
+        await EnqueueOffThread(chain, Sibling(head), ProcessingOptions.ForceProcessing | ProcessingOptions.DoNotUpdateHead);
+        processor.SoftMaxRecoveryQueueSizeInTx = 0;
+        processor.BlockAdded += (_, e) => failingReads?.FailNextRead(e.Block.Hash);
+        ConcurrentQueue<(Hash256, ProcessingResult)> removed = new();
+        processor.BlockRemoved += (_, e) => removed.Enqueue((e.BlockHash, e.ProcessingResult));
+
+        ResultWrapper<PayloadStatusV1> response = await chain.EngineRpcModule.engine_newPayloadV1(payload);
+        await processor.WaitUntilRemovedAsync(payload.BlockHash).AsTask().WaitAsync(GateTimeout);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(response.ErrorCode, Is.EqualTo(ErrorCodes.None));
+            Assert.That(response.Data?.Status, Is.EqualTo(PayloadStatus.Syncing));
+            Assert.That(removed, Is.EqualTo(new[] { (payload.BlockHash, ProcessingResult.QueueException) }));
+        }
+    }
+
+    /// <summary>
     /// The wait is only for a head that has its verdict and is committing. A head queued behind another block has
     /// none yet, so the forkchoice answers SYNCING at once, as it did before the wait existed, rather than after the
     /// block ahead of it and its own processing.

@@ -21,7 +21,7 @@ public enum ProcessingResult
     Success,
 
     /// <summary>
-    /// Queue exception on adding block
+    /// Queue exception on adding block, or on loading it once queued
     /// </summary>
     QueueException,
 
