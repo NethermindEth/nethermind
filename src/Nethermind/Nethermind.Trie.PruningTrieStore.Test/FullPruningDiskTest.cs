@@ -176,46 +176,45 @@ public class FullPruningDiskTest
     {
         PruningTriggerEventArgs args = new();
         chain.PruningTrigger.Prune += Raise.Event<EventHandler<PruningTriggerEventArgs>>(args);
-        if (args.Status != PruningStatus.Starting) return;
+        PruningStatus expected = onlyFirstRuns && time > 0 ? PruningStatus.Delayed : PruningStatus.Starting;
+        Assert.That(args.Status, Is.EqualTo(expected), $"round {time}");
+        if (expected != PruningStatus.Starting) return;
+
         Task pruning = chain.FullPruner.LastRun;
+        // Pruning advances on processed head blocks and on the state they let the trie store persist, not on time.
+        // Every block is awaited as head, so the next one extends it.
+        // The test's own deadline bounds each wait, as the copy holds the state locks and can stall a block.
+        TestBlockchainUtil blocks = chain.Container.Resolve<TestBlockchainUtil>();
         for (ulong i = 0ul; i < Reorganization.MaxDepth + 2ul; i++)
         {
-            await chain.AddBlock();
+            await blocks.AddBlockAndWaitForHead(false, cancellationToken);
         }
 
         HashSet<byte[]> allItems = chain.DbProvider.StateDb.GetAllValues().ToHashSet(Bytes.EqualityComparer);
-        // Pruning advances on processed head blocks and on the state they let the trie store persist, not on time.
-        // Every block is awaited as head, so the next one extends it, and no thread-pool thread is held while waiting.
-        // The test's own deadline bounds the wait, as the copy holds the state locks and can stall a block.
-        TestBlockchainUtil blocks = chain.Container.Resolve<TestBlockchainUtil>();
         while (!pruning.IsCompleted)
         {
             await blocks.AddBlockAndWaitForHead(false, cancellationToken);
         }
 
         await pruning;
+        await WriteFileStructure(chain);
 
-        if (!onlyFirstRuns || time == 0)
+        Assert.That(
+            () => chain.PruningDb.InnerDbName,
+            Is.EqualTo($"State{time + 1}").After(500, 100)
+            );
+
+        HashSet<byte[]> currentItems = chain.DbProvider.StateDb.GetAllValues().ToHashSet(Bytes.EqualityComparer);
+        // Exclude the OldestStateBlock floor FullPruner records in the state DB on a successful
+        // prune — it's absent from the pre-prune snapshot. (BestPersistedState lives in the
+        // BlockInfos DB, so it never shows up here.)
+        byte[]? boundaryValue = chain.DbProvider.StateDb[StateBoundaryStore.OldestStateBlockKey];
+        Assert.That(boundaryValue, Is.Not.Null, "FullPruner should record the OldestStateBlock floor on a successful prune");
+        currentItems.Remove(boundaryValue!);
+        using (Assert.EnterMultipleScope())
         {
-            await WriteFileStructure(chain);
-
-            Assert.That(
-                () => chain.PruningDb.InnerDbName,
-                Is.EqualTo($"State{time + 1}").After(500, 100)
-                );
-
-            HashSet<byte[]> currentItems = chain.DbProvider.StateDb.GetAllValues().ToHashSet(Bytes.EqualityComparer);
-            // Exclude the OldestStateBlock floor FullPruner records in the state DB on a successful
-            // prune — it's absent from the pre-prune snapshot. (BestPersistedState lives in the
-            // BlockInfos DB, so it never shows up here.)
-            byte[]? boundaryValue = chain.DbProvider.StateDb[StateBoundaryStore.OldestStateBlockKey];
-            Assert.That(boundaryValue, Is.Not.Null, "FullPruner should record the OldestStateBlock floor on a successful prune");
-            currentItems.Remove(boundaryValue!);
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(currentItems.IsSubsetOf(allItems), Is.True);
-                Assert.That(currentItems.Count, Is.GreaterThan(0));
-            }
+            Assert.That(currentItems.IsSubsetOf(allItems), Is.True);
+            Assert.That(currentItems.Count, Is.GreaterThan(0));
         }
     }
 
