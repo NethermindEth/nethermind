@@ -289,6 +289,14 @@ public class LmsTests
         Assert.That(() => plain.Sign(message, new byte[plain.SignatureLength - 1]), Throws.InstanceOf<ArgumentException>(), "short signature buffer");
         Assert.That(() => HssPrivateKey.FromSeed([], new byte[32], new byte[16]), Throws.InstanceOf<ArgumentException>(), "no levels");
         Assert.That(() => HssPrivateKey.FromSeed(new LmsLevel[9].Select(_ => levels[0]).ToArray(), new byte[32], new byte[16]), Throws.InstanceOf<ArgumentException>(), "nine levels");
+        // NIST SP 800-208, section 4: every level uses the hash function of the top tree.
+        LmsLevel wide = new(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W8), narrow = new(LmsParameters.Sha256M24H5, LmotsParameters.Sha256N24W8);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(() => HssPrivateKey.FromSeed([wide, narrow], new byte[32], new byte[16]), Throws.InstanceOf<ArgumentException>(), "a shorter hash below the top tree");
+            Assert.That(() => HssPrivateKey.FromSeed([narrow, wide], new byte[24], new byte[16]), Throws.InstanceOf<ArgumentException>(), "a longer hash below the top tree");
+            Assert.That(() => HssPrivateKey.Generate([narrow, narrow, wide]), Throws.InstanceOf<ArgumentException>(), "a generated key with two hash sizes");
+        }
         Assert.That(() => hss.Sign(message, new byte[hss.SignatureLength - 1]), Throws.InstanceOf<ArgumentException>(), "HSS: short signature buffer");
         LmsPrivateKey disposed = Key(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W1, "disposed");
         disposed.Dispose();
@@ -421,6 +429,7 @@ public class LmsTests
                 Assert.That(() => LmsPrivateKey.ImportState(bad), Throws.InstanceOf<ArgumentException>(), "unknown version");
                 bad = (byte[])state.Clone();
                 BinaryPrimitives.WriteUInt32BigEndian(bad.AsSpan(10), (1u << 10) + 1);
+                LmsState.Seal(bad);
                 Assert.That(() => LmsPrivateKey.ImportState(bad), Throws.InstanceOf<ArgumentException>(), "index beyond the tree");
             }
             byte[] next = new byte[key.SignatureLength];
@@ -429,7 +438,7 @@ public class LmsTests
         }
 
         // A key at its last index continues for one signature, and an exhausted key stays exhausted after import.
-        using (LmsPrivateKey key = LmsPrivateKey.FromSeed(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W1, TestData.Bytes("last", 32), TestData.Bytes("last id", 16), 1, 31))
+        using (LmsPrivateKey key = LmsPrivateKey.FromSeedAndIndex(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W1, TestData.Bytes("last", 32), TestData.Bytes("last id", 16), 31))
         {
             using LmsPrivateKey restored = LmsPrivateKey.ImportState(key.ExportState());
             byte[] signature = new byte[key.SignatureLength];
@@ -470,6 +479,104 @@ public class LmsTests
             }
         }
         Assert.That(() => HssPrivateKey.ImportState(hss.ExportState().AsSpan(0, hss.StateLength - 1)), Throws.InstanceOf<ArgumentException>(), "HSS: short state");
+
+        // A key with two hash sizes cannot be made any more, but the state of one is still read. Here the state of
+        // a key gets the shorter hash for its lower level: the parameter sets of level 1 are the bytes 10 to 17.
+        LmsLevel wide = new(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W8);
+        using HssPrivateKey uniform = HssPrivateKey.FromSeed([wide, wide], TestData.Bytes("mixed seed", 32), TestData.Bytes("mixed id", 16));
+        byte[] mixedState = uniform.ExportState();
+        BinaryPrimitives.WriteUInt32BigEndian(mixedState.AsSpan(10), LmsParameters.Sha256M24H5.TypeCode);
+        BinaryPrimitives.WriteUInt32BigEndian(mixedState.AsSpan(14), LmotsParameters.Sha256N24W8.TypeCode);
+        LmsState.Seal(mixedState);
+        using HssPrivateKey mixed = HssPrivateKey.ImportState(mixedState);
+        byte[] mixedSignature = new byte[mixed.SignatureLength];
+        mixed.Sign(message, mixedSignature);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(mixedSignature.Length, Is.Not.EqualTo(uniform.SignatureLength), "the lower level has the shorter hash");
+            Assert.That(HssVerifier.Verify(mixed.PublicKey, message, mixedSignature), Is.True, "a stored key with two hash sizes still signs");
+        }
+    }
+
+    /// <summary>
+    /// A state with one changed bit is refused, wherever the bit is: in the seed or the tree it would give a key
+    /// whose signatures do not verify, in the index one that signs with a used one-time key. So is a state of a
+    /// wrong length, with a good checksum or in the format before the checksum; a whole state of that format is
+    /// still read.
+    /// </summary>
+    [Test]
+    public void StateChecksum()
+    {
+        byte[] message = TestData.Bytes("checksum", 10);
+        using LmsPrivateKey lms = Key(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W8, "checksum");
+        LmsLevel[] levels = [new(LmsParameters.Sha256M24H5, LmotsParameters.Sha256N24W8), new(LmsParameters.Sha256M24H5, LmotsParameters.Sha256N24W4)];
+        using HssPrivateKey hss = HssPrivateKey.FromSeed(levels, TestData.Bytes("checksum seed", 24), TestData.Bytes("checksum id", 16));
+        byte[] signature = new byte[lms.SignatureLength], hssSignature = new byte[hss.SignatureLength];
+        for (int i = 0; i < 3; i++)
+        {
+            lms.Sign(message, signature);
+            hss.Sign(message, hssSignature);
+        }
+
+        (byte[] PublicKey, ulong Remaining, byte[] Signature) Lms(byte[] state)
+        {
+            using LmsPrivateKey key = LmsPrivateKey.ImportState(state);
+            byte[] next = new byte[key.SignatureLength];
+            key.Sign(message, next);
+            return (key.PublicKey.ToArray(), key.RemainingSignatures, next);
+        }
+        (byte[] PublicKey, ulong Remaining, byte[] Signature) Hss(byte[] state)
+        {
+            using HssPrivateKey key = HssPrivateKey.ImportState(state);
+            byte[] next = new byte[key.SignatureLength];
+            key.Sign(message, next);
+            return (key.PublicKey.ToArray(), key.RemainingSignatures, next);
+        }
+
+        (string Name, Func<byte[], int> Export, Func<byte[], (byte[] PublicKey, ulong Remaining, byte[] Signature)> Use)[] cases =
+            [("LMS", buffer => lms.ExportState(buffer), Lms), ("LMS with the tree", buffer => lms.ExportState(buffer, true), Lms), ("HSS", buffer => hss.ExportState(buffer), Hss)];
+        foreach ((string name, Func<byte[], int> export, Func<byte[], (byte[] PublicKey, ulong Remaining, byte[] Signature)> use) in cases)
+        {
+            // The state is the start of a longer buffer; the rest stays as it was.
+            byte[] wide = new byte[4096];
+            wide.AsSpan().Fill(0xA5);
+            byte[] state = wide[..export(wide)];
+            Assert.That(wide.AsSpan(state.Length).ToArray(), Is.All.EqualTo(0xA5), $"{name}: the buffer after the state");
+            (byte[] publicKey, ulong remaining, byte[] next) = use(state);
+
+            // Not InstanceOf: a damaged state that got past the checks would end in an ArgumentOutOfRangeException.
+            for (int bit = 0; bit < 8 * state.Length; bit++)
+            {
+                state[bit >> 3] ^= (byte)(1 << (bit & 7));
+                Assert.That(() => use(state), Throws.TypeOf<ArgumentException>(), $"{name}: bit {bit}");
+                state[bit >> 3] ^= (byte)(1 << (bit & 7));
+            }
+
+            byte[] body = state[..^32];
+            foreach (byte[] wrongLength in new byte[][] { body[..^1], [.. body, 0] })
+            {
+                byte[] resealed = [.. wrongLength, .. new byte[32]];
+                LmsState.Seal(resealed);
+                wrongLength[0] = 1;
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(() => use(resealed), Throws.TypeOf<ArgumentException>(), $"{name}: {wrongLength.Length} bytes and their checksum");
+                    Assert.That(() => use(wrongLength), Throws.TypeOf<ArgumentException>(), $"{name}: {wrongLength.Length} bytes without checksum");
+                }
+            }
+            foreach (byte[] start in new byte[][] { [1], [1, 1], [1, 1, 0, 0, 0], [2], [2, 1, 0], state[..31] })
+                Assert.That(() => use(start), Throws.TypeOf<ArgumentException>(), $"{name}: only the first {start.Length} bytes, format {start[0]}");
+
+            byte[] legacy = body;
+            legacy[0] = 1;
+            (byte[] legacyPublicKey, ulong legacyRemaining, byte[] legacyNext) = use(legacy);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(legacyPublicKey, Is.EqualTo(publicKey), $"{name}: the key of a state without checksum");
+                Assert.That(legacyRemaining, Is.EqualTo(remaining), $"{name}: the index of a state without checksum");
+                Assert.That(legacyNext, Is.EqualTo(next), $"{name}: the signature of a state without checksum");
+            }
+        }
     }
 
     /// <summary>The number of threads changes nothing; the partly stored tree of height 25 gives the same paths.</summary>

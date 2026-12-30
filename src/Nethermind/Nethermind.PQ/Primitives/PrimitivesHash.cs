@@ -236,18 +236,16 @@ internal static class PrimitivesHash
     }
 
     /// <summary>Keccak-256 of the concatenation of four pieces; the 32-byte result goes to <paramref name="output"/>.</summary>
+    /// <remarks>The pieces are absorbed one after another: their lengths are never added, so they can add up to more than an array holds.</remarks>
     internal static void Keccak256Of(ReadOnlySpan<byte> first, ReadOnlySpan<byte> second, ReadOnlySpan<byte> third, ReadOnlySpan<byte> fourth, Span<byte> output)
     {
-        int length = first.Length + second.Length + third.Length + fourth.Length;
-        byte[]? rented = null;
-        Span<byte> input = length <= 512 ? stackalloc byte[length] : (rented = ArrayPool<byte>.Shared.Rent(length)).AsSpan(0, length);
-        first.CopyTo(input);
-        second.CopyTo(input[first.Length..]);
-        third.CopyTo(input[(first.Length + second.Length)..]);
-        fourth.CopyTo(input[(first.Length + second.Length + third.Length)..]);
-        Keccak.Keccak256(input, output);
-        if (rented is not null) ArrayPool<byte>.Shared.Return(rented, clearArray: true);
-        else input.Clear();
+        KeccakSponge sponge = new(Keccak.Rate256, Keccak.KeccakSuffix);
+        sponge.Absorb(first);
+        sponge.Absorb(second);
+        sponge.Absorb(third);
+        sponge.Absorb(fourth);
+        sponge.Squeeze(output[..32]);
+        sponge.Clear();
     }
 
     /// <summary>
@@ -258,6 +256,12 @@ internal static class PrimitivesHash
         ReadOnlySpan<byte> message, int digestLength, Span<byte> digests)
     {
         ReadOnlySpan<byte> parameter = context.PublicParameter;
+        // Eight copies of a message this long do not fit in one array.
+        if (8L * (parameter.Length + 16 + randomizerLength + (long)message.Length) > Array.MaxLength)
+        {
+            MessageDigestEach(context, address, randomizers, randomizerLength, message, digestLength, digests);
+            return;
+        }
         int length = parameter.Length + 16 + randomizerLength + message.Length;
         byte[]? rented = null;
         Span<byte> inputs = 8 * length <= 1024 ? stackalloc byte[8 * length] : (rented = ArrayPool<byte>.Shared.Rent(8 * length)).AsSpan(0, 8 * length);
@@ -284,6 +288,14 @@ internal static class PrimitivesHash
         {
             if (rented is not null) ArrayPool<byte>.Shared.Return(rented);
         }
+    }
+
+    /// <summary>What <see cref="MessageDigestX8"/> computes, one randomizer after another and without a copy of the message.</summary>
+    internal static void MessageDigestEach(PrimitivesContext context, KeyAddress address, ReadOnlySpan<byte> randomizers, int randomizerLength,
+        ReadOnlySpan<byte> message, int digestLength, Span<byte> digests)
+    {
+        for (int k = 0; k < 8; k++)
+            MessageDigest(context, address, randomizers.Slice(k * randomizerLength, randomizerLength), message, digests.Slice(k * digestLength, digestLength));
     }
 
     /// <summary>Reads <paramref name="width"/> bits (at most 24) starting at bit <paramref name="bit"/> of the bytes, most significant bit first.</summary>

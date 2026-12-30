@@ -88,7 +88,7 @@ public class XmssTests
     public void SignatureGeneration(JsonElement group, JsonElement test)
     {
         byte[] publicKey = Hex(group, "publicKey"), message = Hex(test, "message"), expected = Hex(test, "signature");
-        using XmssPrivateKey key = XmssPrivateKey.FromSeed(ByOid(group), Hex(group, "skSeed"), Hex(group, "skPrf"), Hex(group, "publicSeed"), -1, test.GetProperty("q").GetUInt32());
+        using XmssPrivateKey key = XmssPrivateKey.FromSeedAndIndex(ByOid(group), Hex(group, "skSeed"), Hex(group, "skPrf"), Hex(group, "publicSeed"), test.GetProperty("q").GetUInt32(), -1);
         Assert.That(key.PublicKey.ToArray(), Is.EqualTo(publicKey), "public key");
         byte[] signature = new byte[key.SignatureLength];
         key.Sign(message, signature);
@@ -212,7 +212,7 @@ public class XmssTests
         Assert.That(() => XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, new byte[31], new byte[32], new byte[32]), Throws.InstanceOf<ArgumentException>(), "short SK_SEED");
         Assert.That(() => XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, new byte[32], new byte[33], new byte[32]), Throws.InstanceOf<ArgumentException>(), "long SK_PRF");
         Assert.That(() => XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, new byte[32], new byte[32], []), Throws.InstanceOf<ArgumentException>(), "no PUB_SEED");
-        Assert.That(() => XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, new byte[32], new byte[32], new byte[32], 1, 1025), Throws.InstanceOf<ArgumentOutOfRangeException>(), "index beyond the tree");
+        Assert.That(() => XmssPrivateKey.FromSeedAndIndex(XmssParameters.Sha2_10_256, new byte[32], new byte[32], new byte[32], 1025), Throws.InstanceOf<ArgumentOutOfRangeException>(), "index beyond the tree");
         // Zero or fewer threads mean all processors, and give the same key.
         using (XmssPrivateKey oneThread = XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, new byte[32], new byte[32], new byte[32], 1))
             foreach (int threads in new[] { 0, -1, -7 })
@@ -281,7 +281,7 @@ public class XmssTests
     public void Exhaustion()
     {
         byte[] message = TestData.Bytes("xmss exhaustion", 20);
-        using (XmssPrivateKey key = XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, Seed("e1"), Seed("e2"), Seed("e3"), 1, 1020))
+        using (XmssPrivateKey key = XmssPrivateKey.FromSeedAndIndex(XmssParameters.Sha2_10_256, Seed("e1"), Seed("e2"), Seed("e3"), 1020))
         {
             Assert.That(key.RemainingSignatures, Is.EqualTo(4UL));
             byte[] signature = new byte[key.SignatureLength];
@@ -309,11 +309,11 @@ public class XmssTests
             Assert.That(restored.RemainingSignatures, Is.EqualTo(0UL));
             Assert.That(() => restored.Sign(message, untouched), Throws.InstanceOf<InvalidOperationException>(), "an imported exhausted key");
         }
-        using (XmssPrivateKey key = XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, Seed("e1"), Seed("e2"), Seed("e3"), 1, 1024))
+        using (XmssPrivateKey key = XmssPrivateKey.FromSeedAndIndex(XmssParameters.Sha2_10_256, Seed("e1"), Seed("e2"), Seed("e3"), 1024))
             Assert.That(() => key.Sign(message, new byte[key.SignatureLength]), Throws.InstanceOf<InvalidOperationException>(), "a key made at the end");
 
         // Concurrent signing: every index once.
-        using (XmssPrivateKey key = XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, Seed("c1"), Seed("c2"), Seed("c3"), 1, 1010))
+        using (XmssPrivateKey key = XmssPrivateKey.FromSeedAndIndex(XmssParameters.Sha2_10_256, Seed("c1"), Seed("c2"), Seed("c3"), 1010))
         {
             uint[] counts = new uint[14];
             int failures = 0;
@@ -443,13 +443,16 @@ public class XmssTests
                 byte[] state = key.ExportState();
                 Assert.That(state.Length, Is.EqualTo(4 + 3 + 128));
                 using XmssMtPrivateKey restored = XmssMtPrivateKey.ImportState(state);
+                using XmssMtPrivateKey rebuilt = XmssMtPrivateKey.FromSeedAndIndex(XmssMtParameters.Sha2_20_4_256, Seed("u1"), Seed("u2"), Seed("u3"), key.NextIndex);
                 Assert.That(restored.NextIndex, Is.EqualTo(key.NextIndex));
-                byte[] fromRestored = new byte[key.SignatureLength], fromOriginal = new byte[key.SignatureLength];
+                byte[] fromRestored = new byte[key.SignatureLength], fromRebuilt = new byte[key.SignatureLength], fromOriginal = new byte[key.SignatureLength];
                 restored.Sign(message, fromRestored);
+                rebuilt.Sign(message, fromRebuilt);
                 key.Sign(message, fromOriginal);
                 using (Assert.EnterMultipleScope())
                 {
                     Assert.That(fromRestored, Is.EqualTo(fromOriginal), "the imported XMSS^MT key signs like the original");
+                    Assert.That(fromRebuilt, Is.EqualTo(fromOriginal), "the XMSS^MT key of the seeds and the index signs like the original");
                     Assert.That(XmssMtVerifier.Verify(key.PublicKey, message, fromRestored), Is.True);
                 }
             }
@@ -480,12 +483,12 @@ public class XmssTests
     public void Parallelism()
     {
         byte[] message = TestData.Bytes("xmss parallel", 7);
-        using XmssPrivateKey one = XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, Seed("p1"), Seed("p2"), Seed("p3"), 1, 77);
+        using XmssPrivateKey one = XmssPrivateKey.FromSeedAndIndex(XmssParameters.Sha2_10_256, Seed("p1"), Seed("p2"), Seed("p3"), 77);
         byte[] expected = new byte[one.SignatureLength];
         one.Sign(message, expected);
         foreach (int threads in new[] { 2, 3, 7, -1, 0 })
         {
-            using XmssPrivateKey many = XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, Seed("p1"), Seed("p2"), Seed("p3"), threads, 77);
+            using XmssPrivateKey many = XmssPrivateKey.FromSeedAndIndex(XmssParameters.Sha2_10_256, Seed("p1"), Seed("p2"), Seed("p3"), 77, threads);
             Assert.That(many.PublicKey.ToArray(), Is.EqualTo(one.PublicKey.ToArray()), $"{threads} threads");
             byte[] signature = new byte[expected.Length];
             many.Sign(message, signature);

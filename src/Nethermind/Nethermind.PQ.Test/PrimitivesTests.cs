@@ -323,6 +323,69 @@ public class PrimitivesTests
         }
     }
 
+    /// <summary>
+    /// The message digests under eight randomizers: hashed at once, and one after another as for a message too long
+    /// for that, against the reference.
+    /// </summary>
+    [Test]
+    public void EightDigests()
+    {
+        const int randomizerLength = TargetSumParameters.RandomizerLength;
+        byte[] randomizers = TestData.Bytes("eight randomizers", 8 * randomizerLength);
+        KeyAddress address = Addresses[1];
+        foreach ((PrimitivesContext context, PrimitivesReference.Setting setting) in Settings)
+            foreach (int digestLength in new[] { 1, 32, 33, 80 })
+                for (int m = 0; m < 6; m++)
+                {
+                    byte[] message = Message(m), atOnce = new byte[8 * digestLength], each = new byte[8 * digestLength];
+                    byte[] expected = Enumerable.Range(0, 8).SelectMany(k =>
+                        PrimitivesReference.Digest(setting, address.Tree, address.Index, randomizers[(k * randomizerLength)..((k + 1) * randomizerLength)], message, digestLength)).ToArray();
+                    PrimitivesHash.MessageDigestX8(context, address, randomizers, randomizerLength, message, digestLength, atOnce);
+                    PrimitivesHash.MessageDigestEach(context, address, randomizers, randomizerLength, message, digestLength, each);
+                    string name = $"P={context.PublicParameter.Length}, {message.Length} bytes, digest of {digestLength} bytes";
+                    using (Assert.EnterMultipleScope())
+                    {
+                        Assert.That(atOnce, Is.EqualTo(expected), $"{name}: at once");
+                        Assert.That(each, Is.EqualTo(expected), $"{name}: one after another");
+                    }
+                }
+    }
+
+    /// <summary>
+    /// Messages whose hash input does not fit in one array. The target-sum signer hashes a message under eight
+    /// randomizers at once from one buffer: signatures for the longest message that this buffer holds and for the next
+    /// length. The digest of a message of the largest array size.
+    /// </summary>
+    [Test, Explicit("Takes long"), Category("LongRunning")]
+    public void LongMessages()
+    {
+        (PrimitivesContext context, PrimitivesReference.Setting setting) = Settings[0];
+        TargetSumParameters p = new(12, 2, 6);
+        byte[] publicKey = new byte[context.N], signature = new byte[TargetSum.SignatureLength(context, p)];
+        TargetSum.GenerateKey(context, p, Seed, publicKey);
+        int referenceAttempts = 0;
+        PrimitivesReference.OneTime reference = PrimitivesReference.TargetSum(setting, Seed, p.Dimension, p.Base, p.TargetSum, count => referenceAttempts = count);
+        int limit = Array.MaxLength / 8 - context.PublicParameter.Length - 16 - TargetSumParameters.RandomizerLength;
+        foreach (int length in new[] { limit, limit + 1 })
+        {
+            byte[] message = new byte[length];
+            new Random(length).NextBytes(message);
+            TargetSum.Sign(context, p, Seed, message, signature, out int attempts);
+            byte[] expected = reference.Sign(message, 0, 0);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(signature, Is.EqualTo(expected), $"target sum, {length} bytes: signature");
+                Assert.That(attempts, Is.EqualTo(referenceAttempts), $"target sum, {length} bytes: attempts");
+                Assert.That(TargetSum.Verify(context, p, publicKey, message, signature), Is.True, $"target sum, {length} bytes: verify");
+            }
+        }
+
+        byte[] largest = new byte[Array.MaxLength], randomizer = TestData.Bytes("long randomizer", TargetSumParameters.RandomizerLength), digest = new byte[32];
+        new Random(1).NextBytes(largest);
+        PrimitivesHash.MessageDigest(context, Addresses[1], randomizer, largest, digest);
+        Assert.That(digest, Is.EqualTo(PrimitivesReference.Digest(setting, Addresses[1].Tree, Addresses[1].Index, randomizer, largest, digest.Length)), "digest of the largest message");
+    }
+
     private static void CompareForest(bool fors, ForestParameters p, PrimitivesContext context, PrimitivesReference.Setting setting, int messages, bool changes)
     {
         string name = $"{(fors ? "FORS" : "HORS")} a={p.A} k={p.K} n={context.N} P={context.PublicParameter.Length}";

@@ -141,6 +141,10 @@ public sealed class MerkleSignatureKey : IDisposable
     /// Builds the tree from the seed. <paramref name="maxDegreeOfParallelism"/> is the number of threads for the leaves; zero or less
     /// means all processors. The result does not depend on it.
     /// </summary>
+    /// <param name="nextIndex">
+    /// The index of the first one-time key that no released signature has used: zero for a new key. A caller that builds
+    /// a key again from its seed has to pass the index it stored, or the key signs with one-time keys a second time.
+    /// </param>
     public static MerkleSignatureKey Create(PrimitivesContext context, OneTimeScheme scheme, int height, ReadOnlySpan<byte> seed, uint tree = 0, long nextIndex = 0, int maxDegreeOfParallelism = 1)
     {
         if (height is < 1 or > MaximumHeight) throw new ArgumentOutOfRangeException(nameof(height));

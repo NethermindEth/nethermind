@@ -13,8 +13,10 @@ namespace Nethermind.PQ.Xmss;
 /// </summary>
 /// <remarks>
 /// <see cref="Sign"/> takes the index before it computes anything, so a failure never leads to a second use of an
-/// index; persist <see cref="ExportState"/> after every signature and before it is released. The state is in the
-/// layout of the reference implementation with the OID in front: OID, index, SK_SEED, SK_PRF, root, PUB_SEED.
+/// index; persist <see cref="ExportState"/> after every signature and before it is released. Signing is serialised by
+/// a lock that does not cover the caller's storage: threads that share the key have to sign, export and store as one
+/// step, or one of them can replace a newer stored state with an older one. The state is in the layout of the
+/// reference implementation with the OID in front: OID, index, SK_SEED, SK_PRF, root, PUB_SEED.
 /// </remarks>
 public sealed class XmssPrivateKey : IDisposable
 {
@@ -60,9 +62,23 @@ public sealed class XmssPrivateKey : IDisposable
         finally { CryptographicOperations.ZeroMemory(seeds); }
     }
 
-    /// <summary>Builds the key of three 32-byte seeds, with the next signature at <paramref name="nextIndex"/>.</summary>
+    /// <summary>Builds the key of three 32-byte seeds, before its first signature.</summary>
+    /// <remarks>
+    /// The WOTS+ secrets depend on the seeds and the address of the one-time key, not on the parameter set. Seeds that
+    /// already made a key must not be used with another parameter set: the two keys would sign with the same one-time
+    /// keys.
+    /// </remarks>
     /// <param name="maxDegreeOfParallelism">The number of threads to use; zero or less means all processors.</param>
-    public static XmssPrivateKey FromSeed(XmssParameters parameters, ReadOnlySpan<byte> skSeed, ReadOnlySpan<byte> skPrf, ReadOnlySpan<byte> publicSeed, int maxDegreeOfParallelism = 1, uint nextIndex = 0)
+    public static XmssPrivateKey FromSeed(XmssParameters parameters, ReadOnlySpan<byte> skSeed, ReadOnlySpan<byte> skPrf, ReadOnlySpan<byte> publicSeed, int maxDegreeOfParallelism = 1) =>
+        FromSeedAndIndex(parameters, skSeed, skPrf, publicSeed, 0, maxDegreeOfParallelism);
+
+    /// <summary>
+    /// Builds the key of three 32-byte seeds whose next signature uses index <paramref name="nextIndex"/>, for a caller
+    /// that stores the seeds and the index rather than <see cref="ExportState(Span{byte})"/> output.
+    /// </summary>
+    /// <param name="nextIndex">The first index that no released signature has used.</param>
+    /// <param name="maxDegreeOfParallelism">The number of threads to use; zero or less means all processors.</param>
+    public static XmssPrivateKey FromSeedAndIndex(XmssParameters parameters, ReadOnlySpan<byte> skSeed, ReadOnlySpan<byte> skPrf, ReadOnlySpan<byte> publicSeed, uint nextIndex, int maxDegreeOfParallelism = 1)
     {
         ArgumentNullException.ThrowIfNull(parameters);
         return new XmssPrivateKey(parameters, XmssCore.Create(parameters.Shape, skSeed, skPrf, publicSeed, nextIndex, maxDegreeOfParallelism));
@@ -90,6 +106,10 @@ public sealed class XmssPrivateKey : IDisposable
     /// <summary>
     /// Restores a key from state. The tree is computed again (the cost of key generation) and the root in the state is checked.
     /// </summary>
+    /// <remarks>
+    /// The root depends on SK_SEED and PUB_SEED only. SK_PRF and the index are taken as they are, so the caller has to
+    /// keep the stored state intact.
+    /// </remarks>
     /// <param name="maxDegreeOfParallelism">The number of threads to use; zero or less means all processors.</param>
     public static XmssPrivateKey ImportState(ReadOnlySpan<byte> state, int maxDegreeOfParallelism = 1)
     {
@@ -110,6 +130,12 @@ public sealed class XmssPrivateKey : IDisposable
 /// many trees (milliseconds for 60/12, about a second for 60/6, as long as a XMSS-SHA2_20_256 key generation per
 /// layer for 40/2 and 60/3). The derivation and the state layout are those of <see cref="XmssPrivateKey"/>.
 /// </summary>
+/// <remarks>
+/// The state of the sets with h = 40 has six index bytes where the reference implementation has five: the index of a
+/// used-up key, 2^40, needs the sixth. Signing is serialised by a lock that does not cover the caller's storage:
+/// threads that share the key have to sign, export and store as one step, or one of them can replace a newer stored
+/// state with an older one.
+/// </remarks>
 public sealed class XmssMtPrivateKey : IDisposable
 {
     private readonly XmssCore _core;
@@ -154,9 +180,23 @@ public sealed class XmssMtPrivateKey : IDisposable
         finally { CryptographicOperations.ZeroMemory(seeds); }
     }
 
-    /// <summary>Builds the key of three 32-byte seeds, with the next signature at <paramref name="nextIndex"/>.</summary>
+    /// <summary>Builds the key of three 32-byte seeds, before its first signature.</summary>
+    /// <remarks>
+    /// The WOTS+ secrets depend on the seeds and the address of the one-time key, not on the parameter set. Seeds that
+    /// already made a key must not be used with another parameter set: the two keys would sign with the same one-time
+    /// keys.
+    /// </remarks>
     /// <param name="maxDegreeOfParallelism">The number of threads to use; zero or less means all processors.</param>
-    public static XmssMtPrivateKey FromSeed(XmssMtParameters parameters, ReadOnlySpan<byte> skSeed, ReadOnlySpan<byte> skPrf, ReadOnlySpan<byte> publicSeed, int maxDegreeOfParallelism = 1, ulong nextIndex = 0)
+    public static XmssMtPrivateKey FromSeed(XmssMtParameters parameters, ReadOnlySpan<byte> skSeed, ReadOnlySpan<byte> skPrf, ReadOnlySpan<byte> publicSeed, int maxDegreeOfParallelism = 1) =>
+        FromSeedAndIndex(parameters, skSeed, skPrf, publicSeed, 0, maxDegreeOfParallelism);
+
+    /// <summary>
+    /// Builds the key of three 32-byte seeds whose next signature uses index <paramref name="nextIndex"/>, for a caller
+    /// that stores the seeds and the index rather than <see cref="ExportState(Span{byte})"/> output.
+    /// </summary>
+    /// <param name="nextIndex">The first index that no released signature has used.</param>
+    /// <param name="maxDegreeOfParallelism">The number of threads to use; zero or less means all processors.</param>
+    public static XmssMtPrivateKey FromSeedAndIndex(XmssMtParameters parameters, ReadOnlySpan<byte> skSeed, ReadOnlySpan<byte> skPrf, ReadOnlySpan<byte> publicSeed, ulong nextIndex, int maxDegreeOfParallelism = 1)
     {
         ArgumentNullException.ThrowIfNull(parameters);
         return new XmssMtPrivateKey(parameters, XmssCore.Create(parameters.Shape, skSeed, skPrf, publicSeed, nextIndex, maxDegreeOfParallelism));
@@ -184,6 +224,10 @@ public sealed class XmssMtPrivateKey : IDisposable
     /// <summary>
     /// Restores a key from state. The current tree of every layer is computed again and the root in the state is checked.
     /// </summary>
+    /// <remarks>
+    /// The root depends on SK_SEED and PUB_SEED only. SK_PRF and the index are taken as they are, so the caller has to
+    /// keep the stored state intact.
+    /// </remarks>
     /// <param name="maxDegreeOfParallelism">The number of threads to use; zero or less means all processors.</param>
     public static XmssMtPrivateKey ImportState(ReadOnlySpan<byte> state, int maxDegreeOfParallelism = 1)
     {
