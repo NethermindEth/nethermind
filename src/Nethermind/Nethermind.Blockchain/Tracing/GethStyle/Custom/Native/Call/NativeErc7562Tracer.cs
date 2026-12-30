@@ -25,6 +25,7 @@ namespace Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Call;
 internal sealed class NativeErc7562Tracer : GethLikeNativeTxTracer, ITxTracer
 {
     internal const string TracerName = "erc7562Tracer";
+    internal sealed class UnsupportedFrameTransactionException() : GethTraceException("erc7562Tracer does not support EIP-8141 frame transactions");
     private readonly NativeCallTracer _inner;
     private readonly Collector _collector;
     private readonly GethTraceOptions _options;
@@ -36,7 +37,7 @@ internal sealed class NativeErc7562Tracer : GethLikeNativeTxTracer, ITxTracer
     {
         (bool withLog, bool[] ignored) = ParseConfig(options.TracerConfig);
         if (tx.SupportsFrames)
-            throw new GethTraceException("erc7562Tracer does not support EIP-8141 frame transactions");
+            throw new UnsupportedFrameTransactionException();
         _options = options;
         _dataBudget = options.NativeTraceDataBudget?.CreateChild();
         _metadataBudget = _dataBudget?.CreateChild();

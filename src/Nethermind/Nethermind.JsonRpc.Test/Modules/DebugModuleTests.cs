@@ -1137,6 +1137,27 @@ public class DebugModuleTests
     }
 
     [Test]
+    public async Task DebugTraceTransaction_Erc7562_unsupported_frame_transaction_returns_input_error()
+    {
+        BlockHeader parent = Build.A.BlockHeader.WithNumber(1).TestObject;
+        BlockHeader header = Build.A.BlockHeader.WithParent(parent).TestObject;
+        _debugBridge.GetTransactionBlockHash(TestItem.KeccakA).Returns(header.Hash);
+        _blockFinder.FindHeader(header.Hash!).Returns(header);
+        _blockFinder.FindHeader(header.ParentHash!, BlockTreeLookupOptions.None, parent.Number).Returns(parent);
+        _blockchainBridge.HasStateForBlock(parent).Returns(true);
+        _debugBridge.GetTransactionTrace(header.Hash!, TestItem.KeccakA, Arg.Any<CancellationToken>(), Arg.Any<GethTraceOptions>(),
+            Arg.Any<Utf8JsonWriter?>(), Arg.Any<PipeWriter?>()).Returns(_ => throw new NativeErc7562Tracer.UnsupportedFrameTransactionException());
+
+        string response = await SerializedRequest("debug_traceTransaction", TestItem.KeccakA, new { tracer = "erc7562Tracer" });
+        JToken error = JToken.Parse(response)["error"]!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((int?)error["code"], Is.EqualTo(ErrorCodes.InvalidInput), response);
+            Assert.That((string?)error["message"], Is.EqualTo("erc7562Tracer does not support EIP-8141 frame transactions"), response);
+        }
+    }
+
+    [Test]
     public async Task DebugTraceTransaction_buffered_trace_runs_on_the_dispatcher_token()
     {
         BlockHeader parent = Build.A.BlockHeader.WithNumber(1).TestObject;

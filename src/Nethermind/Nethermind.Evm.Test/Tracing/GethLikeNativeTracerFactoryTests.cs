@@ -394,7 +394,7 @@ public class GethLikeNativeTracerFactoryTests
         TraceDataBudget budget = new(4096);
         Assert.That(() => GethLikeNativeTracerFactory.CreateTracer(
                 new() { Tracer = "erc7562Tracer", NativeTraceDataBudget = budget }, _block, tx, null!, Cancun.Instance),
-            Throws.TypeOf<GethTraceException>().With.Message.EqualTo("erc7562Tracer does not support EIP-8141 frame transactions"));
+            Throws.TypeOf<NativeErc7562Tracer.UnsupportedFrameTransactionException>().With.Message.EqualTo("erc7562Tracer does not support EIP-8141 frame transactions"));
         Assert.That(budget.Used, Is.Zero);
     }
 
