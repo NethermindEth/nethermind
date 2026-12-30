@@ -20,12 +20,14 @@ internal sealed class PausingReadOnlyStateProvider(IReadOnlyStateProvider inner)
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
 
-    private readonly TaskCompletionSource _paused = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    // An event, not a task: the reading thread sets it and parks right after, and a task continuation queued to the
+    // thread pool at that point would sit in that thread's own queue until another worker steals it.
+    private readonly ManualResetEventSlim _paused = new();
     private readonly ManualResetEventSlim _resume = new();
     private Address? _armed;
     private Task? _reader;
 
-    /// <summary>Runs <paramref name="read"/> on the thread pool and waits for one account read of
+    /// <summary>Runs <paramref name="read"/> on a thread of its own and waits for one account read of
     /// <paramref name="address"/> to copy its result and pause. The test must ensure that the intended reader is the
     /// first matching caller.</summary>
     public Task<T> StartPausedRead<T>(Address address, Func<T> read)
@@ -33,14 +35,15 @@ internal sealed class PausingReadOnlyStateProvider(IReadOnlyStateProvider inner)
         if (_reader is not null) throw new InvalidOperationException("Only one read can be paused.");
 
         Volatile.Write(ref _armed, address);
-        Task<T> reader = Task.Run(read);
+        // The read stays parked until the test resumes it, so it must neither wait for a pool worker nor hold one.
+        Task<T> reader = Task.Factory.StartNew(read, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         _reader = reader;
-        if (!Task.WhenAny(_paused.Task, reader).Wait(Timeout))
+        if (WaitHandle.WaitAny([_paused.WaitHandle, ((IAsyncResult)reader).AsyncWaitHandle], Timeout) == WaitHandle.WaitTimeout)
         {
             throw new TimeoutException($"The read of {address} did not pause within {Timeout}.");
         }
 
-        if (!_paused.Task.IsCompleted)
+        if (!_paused.IsSet)
         {
             throw new InvalidOperationException($"The read finished without reading {address}.", reader.Exception);
         }
@@ -64,6 +67,7 @@ internal sealed class PausingReadOnlyStateProvider(IReadOnlyStateProvider inner)
         }
 
         _resume.Dispose();
+        _paused.Dispose();
     }
 
     public bool TryGetAccount(Address address, out AccountStruct account)
@@ -74,7 +78,7 @@ internal sealed class PausingReadOnlyStateProvider(IReadOnlyStateProvider inner)
         Address? armed = Volatile.Read(ref _armed);
         if (armed is not null && armed == address && Interlocked.CompareExchange(ref _armed, null, armed) == armed)
         {
-            _paused.SetResult();
+            _paused.Set();
             if (!_resume.Wait(Timeout))
             {
                 throw new TimeoutException($"The paused read of {address} was not resumed within {Timeout}.");

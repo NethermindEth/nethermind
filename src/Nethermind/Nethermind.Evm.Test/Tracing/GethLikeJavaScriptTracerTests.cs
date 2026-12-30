@@ -27,6 +27,7 @@ using Nethermind.Blockchain.Tracing.GethStyle;
 using NUnit.Framework;
 using Nethermind.Specs;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Threading;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
@@ -3191,23 +3192,43 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     public void Javascript_trace_timeout_interrupts_setup_or_result([Values] bool busyResult)
     {
         using Engine engine = new(Shanghai.Instance);
+        // Both loops outlast the limit asserted at the end, so only the interrupt can end the trace in time.
         string script = busyResult
             ? "{fault: function() {}, result: function() { var end = Date.now() + 5000; while (Date.now() < end) {} throw new Error('escape'); }}"
-            : "{fault: function() {}, result: function() { return 7; }, setup: function() { var end = Date.now() + 750; while (Date.now() < end) {} }}";
-        GethTraceOptions options = GethTraceOptions.Default with { Tracer = script, Timeout = TimeSpan.FromMilliseconds(250) };
+            : "{fault: function() {}, result: function() { return 7; }, setup: function() { var end = Date.now() + 5000; while (Date.now() < end) {} }}";
+        TimeSpan timeout = TimeSpan.FromMilliseconds(250);
+        ManualTimeProvider clock = new();
+        GethTraceOptions options = GethTraceOptions.Default with { Tracer = script, Timeout = timeout, DeadlineClock = clock };
+        // The system clock hands an expired deadline to the thread pool, which may run it late: with one processor the
+        // pool starts with one worker and adds another only after about half a second without progress. This thread
+        // delivers the deadline itself, once the tracer has armed it and the script has had the timeout to start.
+        Thread deadline = new(() =>
+        {
+            if (!SpinWait.SpinUntil(() => clock.TimerCreated.IsCompleted, TimeSpan.FromSeconds(5))) return;
+            Thread.Sleep(timeout);
+            clock.AdvanceAndFireTimer(timeout);
+        });
 
         Stopwatch elapsed = Stopwatch.StartNew();
-        if (busyResult)
+        deadline.Start();
+        try
         {
-            using GethLikeJavaScriptTxTracer tracer = new(engine, new Db(TestState), new Context(), options);
-            Assert.That(() => tracer.BuildResult(), Throws.TypeOf<GethTraceDeadlineException>().With.Message.EqualTo("execution timeout"));
-        }
-        else
-        {
-            Assert.That(() =>
+            if (busyResult)
             {
                 using GethLikeJavaScriptTxTracer tracer = new(engine, new Db(TestState), new Context(), options);
-            }, Throws.TypeOf<GethTraceDeadlineException>().With.Message.EqualTo("execution timeout"));
+                Assert.That(() => tracer.BuildResult(), Throws.TypeOf<GethTraceDeadlineException>().With.Message.EqualTo("execution timeout"));
+            }
+            else
+            {
+                Assert.That(() =>
+                {
+                    using GethLikeJavaScriptTxTracer tracer = new(engine, new Db(TestState), new Context(), options);
+                }, Throws.TypeOf<GethTraceDeadlineException>().With.Message.EqualTo("execution timeout"));
+            }
+        }
+        finally
+        {
+            deadline.Join();
         }
         Assert.That(elapsed.Elapsed, Is.LessThan(TimeSpan.FromSeconds(3)));
     }
