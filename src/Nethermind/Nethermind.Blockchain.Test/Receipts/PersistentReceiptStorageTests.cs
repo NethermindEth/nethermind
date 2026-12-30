@@ -1252,6 +1252,62 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool flatFil
         Assert.That(blocks.Outstanding, Is.Zero);
     }
 
+    [Test]
+    public void ReceiptsIterator_keeps_the_native_value_until_disposed([Values] bool legacyKey)
+    {
+        (PersistentReceiptStorage storage, PinnedReadDb blocks) = CreateStorageOver(new PinnedReadDb());
+        (Block block, TxReceipt[] receipts) = PrepareBlock();
+        storage.Insert(block, receipts);
+        storage.ClearCache();
+        if (legacyKey)
+        {
+            blocks.Set(block.Hash!, blocks.Get(StoredReceiptsKey(block))!);
+            blocks.Set(StoredReceiptsKey(block), []);
+        }
+
+        Assert.That(storage.TryGetReceiptsIterator(block.Number, block.Hash!, out ReceiptsIterator iterator), Is.True);
+        try
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(blocks.Outstanding, Is.EqualTo(1));
+                Assert.That(iterator.TryGetNext(out TxReceiptStructRef receipt), Is.True);
+                Assert.That(receipt.GasUsedTotal, Is.EqualTo(receipts[0].GasUsedTotal));
+            }
+        }
+        finally
+        {
+            iterator.Dispose();
+        }
+
+        Assert.That(blocks.Outstanding, Is.Zero);
+    }
+
+    [Test]
+    public void ReceiptsIterator_releases_an_empty_or_malformed_native_value([Values] bool malformed)
+    {
+        (PersistentReceiptStorage storage, PinnedReadDb blocks) = CreateStorageOver(new PinnedReadDb());
+        (Block block, _) = PrepareBlock();
+        blocks.Set(block.Hash!, malformed ? [0x01] : []);
+
+        if (malformed)
+        {
+            Assert.Catch<RlpReaderException>(() => storage.TryGetReceiptsIterator(block.Number, block.Hash!, out _));
+        }
+        else
+        {
+            Assert.That(storage.TryGetReceiptsIterator(block.Number, block.Hash!, out ReceiptsIterator iterator), Is.True);
+            using ReceiptsIterator empty = iterator;
+            Assert.That(empty.TryGetNext(out _), Is.False);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(blocks.Lent, Is.EqualTo(1));
+            Assert.That(blocks.Outstanding, Is.Zero);
+        }
+    }
+
     private (PersistentReceiptStorage Storage, IndexReadDb Blocks) CreateStorageWithTrackedBlocks() => CreateStorageOver(new IndexReadDb());
 
     private (PersistentReceiptStorage Storage, TDb Blocks) CreateStorageOver<TDb>(TDb blocks) where TDb : IDb

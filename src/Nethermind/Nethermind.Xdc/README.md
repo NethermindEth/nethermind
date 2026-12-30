@@ -223,14 +223,14 @@ HandleTimeoutVote (own or received)
          └─ ProcessTimeoutCertificate → HighestTC, SetNewRound(round + 1)
 ```
 
-Timeouts referring to an epoch far from the head are discarded.
+Timeouts and timeout certificates referring to an epoch far from the head are discarded.
 
 ### SyncInfo
 
 [`SyncInfoManager`](SyncInfoManager.cs) exchanges `(HighestQC, HighestTC)` so a lagging node can jump to the
 current round without waiting for blocks. Incoming `SyncInfo` is rejected when both certificates are at or
 below what the node already knows, or when either certificate fails verification; otherwise the TC is processed
-and the QC committed.
+and the QC committed. A TC for a round below the current one is skipped, as it cannot advance the round.
 
 ### Fork choice
 

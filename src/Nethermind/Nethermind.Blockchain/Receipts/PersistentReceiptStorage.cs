@@ -956,15 +956,16 @@ namespace Nethermind.Blockchain.Receipts
             ReadOnlySpan<byte> receiptsData = _receipts.GetPinned(blockNumber, blockHash, out nint handle);
             try
             {
-                IReceiptRefDecoder refDecoder = _storageDecoder.GetRefDecoder(receiptsData);
-                if (_defaultReceiptsRecovery is not null && ReceiptArrayStorageDecoder.IsCompactEncoding(receiptsData))
+                bool compact = ReceiptArrayStorageDecoder.IsCompactEncoding(receiptsData);
+                IReceiptRefDecoder refDecoder = ReceiptArrayStorageDecoder.GetRefDecoder(compact);
+                if (_defaultReceiptsRecovery is not null && compact)
                 {
                     IReceiptsRecovery.IDeferredLogRecoveryContext context = _defaultReceiptsRecovery.CreateDeferredLogRecoveryContext(
                         new RecoveryBlockSource(this, blockNumber, blockHash));
                     iterator = new ReceiptsIterator(receiptsData, _receipts, handle, refDecoder, context, blockHash, blockNumber);
                     return true;
                 }
-                iterator = CreateRecoveryIterator(receiptsData, handle, blockNumber, blockHash, refDecoder);
+                iterator = CreateRecoveryIterator(receiptsData, handle, blockNumber, blockHash, refDecoder, compact);
                 return true;
             }
             catch
@@ -975,11 +976,11 @@ namespace Nethermind.Blockchain.Receipts
             }
         }
 
-        private ReceiptsIterator CreateRecoveryIterator(ReadOnlySpan<byte> receiptsData, nint handle, ulong blockNumber, Hash256 blockHash, IReceiptRefDecoder refDecoder)
+        private ReceiptsIterator CreateRecoveryIterator(ReadOnlySpan<byte> receiptsData, nint handle, ulong blockNumber, Hash256 blockHash, IReceiptRefDecoder refDecoder, bool compact)
         {
             Func<IReceiptsRecovery.IRecoveryContext?> recoveryContextFactory = static () => null;
             Func<IReceiptsRecovery.IRecoveryContext?>? logRecoveryContextFactory = null;
-            if (ReceiptArrayStorageDecoder.IsCompactEncoding(receiptsData))
+            if (compact)
             {
                 recoveryContextFactory = () => _receiptsRecovery.CreateRecoveryContext(GetRecoveryBlock(blockNumber, blockHash));
                 logRecoveryContextFactory = () => _receiptsRecovery.CreateLogRecoveryContext(GetRecoveryBlock(blockNumber, blockHash));
