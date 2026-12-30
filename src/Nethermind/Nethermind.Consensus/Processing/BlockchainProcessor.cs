@@ -101,9 +101,9 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
     private Task? _recoveryTask;
     private Task? _processorTask;
     private DateTime _lastProcessedBlock;
-    // Whether the last queue entry that was not skipped failed. Only touched while a queue entry is processed, and
-    // entries are processed one at a time.
-    private bool _lastQueueEntryFailed;
+    // Whether the last queue entry that was not skipped failed. Only written while a queue entry is processed, and
+    // entries are processed one at a time; the health check reads it from its own thread.
+    private volatile bool _lastQueueEntryFailed;
     // The last total difficulty looked up for the metric, and the last block that has it; both null when it was unknown.
     private UInt256? _lastTotalDifficulty;
     private Hash256? _lastTotalDifficultyBlockHash;
@@ -963,6 +963,8 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
     public bool IsProcessingBlocks(ulong? maxProcessingInterval) =>
         _processorTask?.IsCompleted == false && _recoveryTask?.IsCompleted == false &&
         (_pauseGate.IsPaused || maxProcessingInterval is null || _lastProcessedBlock.AddSeconds(maxProcessingInterval.Value) > DateTime.UtcNow);
+
+    public bool HasFailedSinceLastProcessedBlock => _lastQueueEntryFailed;
 
     private void UpdateTotalDifficultyMetric(Block lastProcessed)
     {

@@ -84,6 +84,7 @@ public class NodeHealthServiceTests
             .Returns(call => !test.ProcessorStopped && (call.Arg<ulong?>() is not { } limit || test.SecondsSinceProcessedBlock < limit));
         blockProcessingQueue.Count.Returns(test.QueuedBlocks);
         blockProcessingQueue.IsEmpty.Returns(test.QueuedBlocks == 0);
+        blockProcessingQueue.HasFailedSinceLastProcessedBlock.Returns(test.LastBlockFailed);
         ISyncModeSelector syncModeSelector = new StaticSelector(test.SyncMode);
         syncServer.GetPeerCount().Returns(test.PeerCount);
         IDriveInfo drive = Substitute.For<IDriveInfo>();
@@ -144,6 +145,7 @@ public class NodeHealthServiceTests
         public ulong SecondsSinceProcessedBlock { get; set; }
         public int QueuedBlocks { get; set; }
         public bool ProcessorStopped { get; set; }
+        public bool LastBlockFailed { get; set; }
 
         public override string ToString() =>
             $"Lp: {Lp} ExpectedHealthy: {ExpectedHealthy}, ExpectedDescription: {ExpectedMessage}, ExpectedLongDescription: {ExpectedLongMessage}";
@@ -504,6 +506,47 @@ public class NodeHealthServiceTests
                 SecondsSinceProcessedBlock = 600,
                 QueuedBlocks = 1,
                 ProcessorStopped = true,
+                ExpectedHealthy = true,
+                ExpectedMessage = "Still syncing. Peers: 10.",
+                ExpectedErrors = [],
+                ExpectedLongMessage = "The node is still syncing, CurrentBlock: 4, HighestBlock: 15. Peers: 10."
+            };
+            yield return new CheckHealthPostMergeTest()
+            {
+                Lp = 20,
+                IsSyncing = true,
+                PeerCount = 10,
+                // A node that fails every block falls behind too, and its queue is empty between attempts.
+                MaxIntervalWithoutProcessedBlock = 60,
+                SecondsSinceProcessedBlock = 600,
+                LastBlockFailed = true,
+                ExpectedHealthy = false,
+                ExpectedMessage = "Still syncing. Peers: 10. Stopped processing blocks.",
+                ExpectedErrors = new[] { "NotProcessingBlocks" },
+                ExpectedLongMessage = "The node is still syncing, CurrentBlock: 4, HighestBlock: 15. Peers: 10. The node stopped processing blocks."
+            };
+            yield return new CheckHealthPostMergeTest()
+            {
+                Lp = 21,
+                IsSyncing = true,
+                PeerCount = 10,
+                // One failed block is not a stopped processor: the limit still has to pass without a processed one.
+                MaxIntervalWithoutProcessedBlock = 60,
+                SecondsSinceProcessedBlock = 30,
+                LastBlockFailed = true,
+                ExpectedHealthy = true,
+                ExpectedMessage = "Still syncing. Peers: 10.",
+                ExpectedErrors = [],
+                ExpectedLongMessage = "The node is still syncing, CurrentBlock: 4, HighestBlock: 15. Peers: 10."
+            };
+            yield return new CheckHealthPostMergeTest()
+            {
+                Lp = 22,
+                IsSyncing = true,
+                PeerCount = 10,
+                // No limit set: failed blocks are not reported either.
+                SecondsSinceProcessedBlock = 600,
+                LastBlockFailed = true,
                 ExpectedHealthy = true,
                 ExpectedMessage = "Still syncing. Peers: 10.",
                 ExpectedErrors = [],

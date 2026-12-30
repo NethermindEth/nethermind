@@ -528,6 +528,13 @@ public class BlockchainProcessorTests
             return this;
         }
 
+        public ProcessingTestContext HasFailedSinceLastProcessedBlock(bool expected)
+        {
+            // The test learns of a new head before the processor has noted the block as processed, so the answer can lag by a moment.
+            Assert.That(() => _processor.HasFailedSinceLastProcessedBlock, Is.EqualTo(expected).After(ProcessingWait, 10));
+            return this;
+        }
+
         public ProcessingTestContext Paused()
         {
             _processor.Pause();
@@ -2046,13 +2053,13 @@ public class BlockchainProcessorTests
         Task removed = context.WaitUntilRemoved(block2);
         context.Processed(block1);
         await removed.WaitAsync(TimeSpan.FromSeconds(10));
-        context.Sleep(2000).IsProcessingBlocks(false, 1);
+        context.Sleep(2000).IsProcessingBlocks(false, 1).HasFailedSinceLastProcessedBlock(true);
 
         Task retry = Task.Run(() => context.EnqueuedAgain(block2));
         Assert.That(ranAgain.Wait(10_000), Is.True, "the retry should run the first block of the branch again");
         context.IsProcessingBlocks(false, 1);
 
-        context.Processed(block2).BecomesNewHead().IsProcessingBlocks(true, 1);
+        context.Processed(block2).BecomesNewHead().IsProcessingBlocks(true, 1).HasFailedSinceLastProcessedBlock(false);
         await retry;
     }
 
@@ -2096,6 +2103,29 @@ public class BlockchainProcessorTests
             .IsProcessingBlocks(true, 1)
             .Recovered(_block2D4)
             .Processed(_block2D4).BecomesNewHead();
+
+    /// <summary>
+    /// What the health check reads to tell a syncing node that fails every block from one that waits for blocks: a
+    /// failed block sets it, only a processed one clears it, and a skipped one says nothing either way.
+    /// </summary>
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public async Task HasFailedSinceLastProcessedBlock_is_set_by_a_failed_block_until_one_is_processed()
+    {
+        ProcessingTestContext context = When.ProcessingBlocks
+            .FullyProcessed(_block0).BecomesGenesis()
+            .FullyProcessed(_block1D2).BecomesNewHead()
+            .HasFailedSinceLastProcessedBlock(false)
+            .FullyProcessedFail(_block2D4).IsDeletedAsInvalid()
+            .HasFailedSinceLastProcessedBlock(true);
+
+        BlockVerdict skipped = await context.EnqueueForVerdict(_block1D2).WaitAsync(TimeSpan.FromSeconds(10));
+        await skipped.Removed.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.That(skipped.Result, Is.EqualTo(ProcessingResult.ProcessingError), "skipped as no better than the head");
+
+        context.HasFailedSinceLastProcessedBlock(true)
+            .FullyProcessed(_blockB2D4).BecomesNewHead()
+            .HasFailedSinceLastProcessedBlock(false);
+    }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
     public void ProcessorIsNotStarted_returns_false() => When.ProcessorIsNotStarted

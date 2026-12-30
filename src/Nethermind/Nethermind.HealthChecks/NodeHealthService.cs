@@ -143,9 +143,12 @@ namespace Nethermind.HealthChecks
         // A syncing node goes without processed blocks for long stretches, so the limit does not apply while its
         // processor is running with nothing queued. It does apply with a block queued or the processor stopped: a
         // processor that stalls leaves the node behind, the node then reads as syncing, and exempting every syncing
-        // node would turn the stall the limit is there to report back into a healthy verdict.
+        // node would turn the stall the limit is there to report back into a healthy verdict. It applies as well once
+        // a block has failed with none processed since: a node that fails every block falls behind the same way and
+        // its queue is empty between attempts, while a node waiting for headers or state has no block to fail.
         private bool IsSyncingWithIdleProcessor(SyncingResult syncingResult) =>
-            syncingResult.IsSyncing && blockProcessingQueue.IsEmpty && blockProcessingQueue.IsProcessingBlocks(null);
+            syncingResult.IsSyncing && blockProcessingQueue.IsEmpty && !blockProcessingQueue.HasFailedSinceLastProcessedBlock
+            && blockProcessingQueue.IsProcessingBlocks(null);
 
         private ulong? GetBlockProcessorIntervalHint() => healthChecksConfig.MaxIntervalWithoutProcessedBlock ??
                    healthHintService.MaxSecondsIntervalForProcessingBlocksHint();
