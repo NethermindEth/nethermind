@@ -5,6 +5,7 @@ using System.Buffers;
 using System.IO.Abstractions;
 using System.Security.Cryptography;
 using Autofac.Features.AttributeFilters;
+using Microsoft.Win32.SafeHandles;
 using Nethermind.Api;
 using Nethermind.Api.Steps;
 using Nethermind.Core.Extensions;
@@ -102,10 +103,10 @@ public class InitDatabaseSnapshot(
         {
             if (_logger.IsWarn)
                 _logger.Warn($"The snapshot checkpoint indicates a completed extraction, but the database at {dbPath:hide} is missing or empty. Reinitializing from the snapshot.");
-            checkpoint.Advance(SnapshotDownloader.FileExists(snapshotPath) ? SnapshotStage.Downloaded : SnapshotStage.Started);
+            checkpoint.Advance(HasArchive(snapshotPath) ? SnapshotStage.Downloaded : SnapshotStage.Started);
         }
 
-        if (checkpoint.Read() >= SnapshotStage.Downloaded && !SnapshotDownloader.FileExists(snapshotPath))
+        if (checkpoint.Read() >= SnapshotStage.Downloaded && !HasArchive(snapshotPath))
         {
             if (_logger.IsWarn)
                 _logger.Warn($"The snapshot checkpoint indicates a completed download, but no archive exists at {snapshotPath:hide}. Restarting the download.");
@@ -201,6 +202,10 @@ public class InitDatabaseSnapshot(
         }
     }
 
+    // An archive holds data. File.Exists is also true for a link that leads to no file, and an empty file is what the
+    // removal of an archive behind a link leaves.
+    private static bool HasArchive(string path) => SnapshotDownloader.GetFileSize(path) > 0;
+
     // No directory part, so not rooted either.
     private static bool IsPlainFileName(string name) => name is not ("" or "." or "..") && Path.GetFileName(name) == name;
 
@@ -293,7 +298,14 @@ public class InitDatabaseSnapshot(
         if (checkpoint.Read() >= SnapshotStage.Extracted)
             return;
 
-        SnapshotDiskSpace.Check(drives, SnapshotDiskSpace.GetRequiredSpaceForExtraction(SnapshotDownloader.GetFileSize(snapshotPath)), "extract");
+        // Open until the extraction is over: a node that reaches the same archive through a link of its own empties it
+        // when it is done with it, unless the archive is open. One emptied before this is found here, ahead of the marker.
+        using SafeFileHandle archive = File.OpenHandle(snapshotPath);
+        long archiveSize = RandomAccess.GetLength(archive);
+        if (archiveSize == 0)
+            throw new IOException("The snapshot archive is empty. Restart to download it again.");
+
+        SnapshotDiskSpace.Check(drives, SnapshotDiskSpace.GetRequiredSpaceForExtraction(archiveSize), "extract");
 
         // A stop requested by now leaves no marker behind for an extraction that would not run.
         cancellationToken.ThrowIfCancellationRequested();

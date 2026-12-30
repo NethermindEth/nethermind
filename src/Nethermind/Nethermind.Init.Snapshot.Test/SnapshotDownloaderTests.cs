@@ -71,6 +71,30 @@ public class SnapshotDownloaderTests
             "a complete file must be recognized via 416 and left as is");
     }
 
+    // As a node that reaches the same archive through a link of its own and empties it when it is done with it, after
+    // this download has read the size to continue from. The server answers for that size: with nothing, or with the rest.
+    [TestCase(100_000, TestName = "DownloadAsync_CompleteFileEmptiedWhileResuming_ThrowsIOException")]
+    [TestCase(30_000, TestName = "DownloadAsync_PartialFileEmptiedWhileResuming_ThrowsIOException")]
+    public void DownloadAsync_FileEmptiedWhileResuming_ThrowsIOException(int downloaded)
+    {
+        byte[] content = BuildContent();
+        _server.Content = content;
+        File.WriteAllBytes(_destinationPath, content[..downloaded]);
+        _server.BeforeResponse = _ =>
+        {
+            File.WriteAllBytes(_destinationPath, []);
+            return Task.CompletedTask;
+        };
+        using SnapshotDownloader downloader = new(LimboLogs.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.ThrowsAsync<IOException>(() => downloader.DownloadAsync(_server.Url, _destinationPath, CancellationToken.None),
+                "an emptied file must be reported for a retry, not taken for complete");
+            Assert.That(new FileInfo(_destinationPath).Length, Is.Zero, "the rest of the archive must not be written to the start of the file");
+        }
+    }
+
     // How many bytes the file behind the link holds; null for a file that is not there yet.
     [TestCase(null, TestName = "DownloadAsync_LinkToAMissingFile_DownloadsExactContent")]
     [TestCase(30_000, TestName = "DownloadAsync_LinkToAPartialFile_ResumesFromItsSize")]

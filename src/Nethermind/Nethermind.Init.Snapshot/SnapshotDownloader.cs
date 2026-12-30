@@ -53,6 +53,8 @@ internal sealed class SnapshotDownloader(ILogManager logManager) : IDisposable
 
         if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
         {
+            ThrowIfResized(GetFileSize(destinationPath), existingSize);
+
             if (_logger.IsInfo)
                 _logger.Info("Snapshot file already fully downloaded (server returned 416).");
             return;
@@ -65,6 +67,8 @@ internal sealed class SnapshotDownloader(ILogManager logManager) : IDisposable
 
         await using Stream contentStream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
         await using FileStream fileStream = new(destinationPath, fileMode, FileAccess.Write, FileShare.None, BufferSize, useAsync: true);
+        if (fileMode == FileMode.Append)
+            ThrowIfResized(fileStream.Length, existingSize);
 
         ulong initialProgress = fileMode == FileMode.Append ? (ulong)existingSize : 0UL;
         using ProgressReporter progress = new("Snapshot download", logManager, (ulong)(totalSize ?? 0), ProgressInterval);
@@ -110,16 +114,6 @@ internal sealed class SnapshotDownloader(ILogManager logManager) : IDisposable
         }
     }
 
-    /// <summary>Whether there is an archive at <paramref name="path"/>.</summary>
-    /// <remarks>
-    /// <see cref="File.Exists"/> is also true for a link that leads to no file, so a link counts only when the file
-    /// behind it holds data. An empty one is what <see cref="DeleteFile"/> leaves.
-    /// </remarks>
-    /// <exception cref="IOException">The file behind a link is locked by another process, or the link leads back to itself.</exception>
-    /// <exception cref="UnauthorizedAccessException">The file behind a link cannot be read, or is a directory.</exception>
-    internal static bool FileExists(string path) =>
-        new FileInfo(path).LinkTarget is null ? File.Exists(path) : GetFileSize(path) > 0;
-
     /// <summary>Removes the archive at <paramref name="path"/>.</summary>
     /// <remarks>
     /// A link is kept, as the place the operator chose for the archive, and the file behind it is emptied instead of
@@ -147,6 +141,14 @@ internal sealed class SnapshotDownloader(ILogManager logManager) : IDisposable
             if (logger.IsWarn)
                 logger.Warn($"Could not empty the snapshot file behind the link {path:hide}, so it stays on disk and the next snapshot download finds it there. Remove the file or the link by hand. Error: {(SensitiveLogMasking.Enabled ? e.GetType().Name : e.Message)}");
         }
+    }
+
+    // The server was asked to continue a file of a certain size, and its answer fits no other. A node that reaches the
+    // same archive through a link of its own empties it when it is done with it. The caller retries from the new size.
+    private static void ThrowIfResized(long size, long resumedFrom)
+    {
+        if (size != resumedFrom)
+            throw new IOException("The snapshot file changed while its download was being resumed.");
     }
 
     private static (FileMode fileMode, long bytesToSkip, long? totalSize) ResolveCopyStrategy(

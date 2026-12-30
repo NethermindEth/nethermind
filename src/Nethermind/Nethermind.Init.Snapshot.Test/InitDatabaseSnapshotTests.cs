@@ -320,6 +320,26 @@ public class InitDatabaseSnapshotTests
         }
     }
 
+    // An archive emptied after its download, as by a node that reaches it through a link of its own, or sent empty.
+    [Test]
+    public async Task Execute_ArchiveIsEmptyAtExtraction_LeavesNoMarkerAndDownloadsAgainOnRestart()
+    {
+        using FlakySnapshotServer server = new() { SupportsRanges = false };
+        _snapshotConfig.DownloadUrl = server.Url;
+        InitDatabaseSnapshot step = new(_api, DrivesWithFreeSpace(long.MaxValue));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.ThrowsAsync<IOException>(() => step.Execute(CancellationToken.None));
+            Assert.That(File.Exists(MarkerPath), Is.False, "nothing was extracted, so the database directory must not be claimed");
+        }
+
+        server.Content = TestArchive.BuildTar();
+        await step.Execute(CancellationToken.None);
+
+        Assert.That(File.Exists(Path.Combine(_dbPath, "state.bin")), Is.True, "the restart must download the archive again");
+    }
+
     [TestCase(false, false, TestName = "Execute_LinkedArchiveExtracted_RemovesTheArchiveAndKeepsTheLink")]
     [TestCase(true, false, TestName = "Execute_LinkedArchiveFailsItsChecksum_RemovesTheArchiveAndKeepsTheLink")]
     [TestCase(false, true, TestName = "Execute_LinkedArchiveOpenElsewhere_KeepsItAndCompletes")]
