@@ -58,7 +58,7 @@ internal class NodeRecordCodecTests
         TrieNode node = new(NodeType.Unknown, rlp);
         node.ResolveNode(NullTrieNodeResolver.Instance, TreePath.Empty);
         TreePath rootPath = TreePath.Empty;
-        Hash256 expectedHash = node.GenerateKey(NullTrieNodeResolver.Instance, ref rootPath);
+        Hash256 expectedHash = node.GenerateKey(NullTrieNodeResolver.Instance, ref rootPath)!;
 
         using (Assert.EnterMultipleScope())
         {
@@ -179,7 +179,7 @@ internal class NodeRecordCodecTests
         {
             byte[] keyAfterFirst = new byte[view.KeyLength(1)];
             view.CopyKey(1, keyAfterFirst);
-            Assert.That(keyAfterFirst, Is.EqualTo(node.Key[1..]), "key after the first nibble");
+            Assert.That(keyAfterFirst, Is.EqualTo(node.Key![1..]), "key after the first nibble");
         }
 
         if (node.IsLeaf) Assert.That(view.LeafValue.ToArray(), Is.EqualTo(node.Value.ToArray()), "value");

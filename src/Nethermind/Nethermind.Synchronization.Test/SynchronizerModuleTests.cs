@@ -10,6 +10,8 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
 using Nethermind.Core;
+using Nethermind.Core.Collections;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
@@ -19,12 +21,12 @@ using Nethermind.State;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
 using Nethermind.Synchronization.Blocks;
-using Nethermind.Synchronization.DbTuner;
 using Nethermind.Synchronization.FastBlocks;
 using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
 using Nethermind.Synchronization.Reporting;
+using Nethermind.Synchronization.SnapSync;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -32,6 +34,34 @@ namespace Nethermind.Synchronization.Test;
 
 public class SynchronizerModuleTests
 {
+    [Test]
+    public void Snap_feed_records_only_verified_work_through_registered_stats_manager()
+    {
+        ISnapProvider provider = Substitute.For<ISnapProvider>();
+        INodeStatsManager stats = Substitute.For<INodeStatsManager>();
+        using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule())
+            .AddModule(new SynchronizerModule(new TestSyncConfig()))
+            .AddSingleton(provider)
+            .AddSingleton(stats)
+            .Build();
+        ISimpleSyncFeed<SnapSyncBatch> feed = container.Resolve<ISimpleSyncFeed<SnapSyncBatch>>();
+        ISyncPeer peer = Substitute.For<ISyncPeer>();
+        Node node = new(TestItem.PublicKeyA, "127.0.0.1", 30303);
+        peer.Node.Returns(node);
+        byte[] code = new byte[256];
+        using SnapSyncBatch batch = new()
+        {
+            CodesRequest = new ArrayPoolList<ValueHash256>([ValueKeccak.Compute(code)]),
+            CodesResponse = new ByteArrayListAdapter(new ArrayPoolList<byte[]>([code])),
+            ResponseMilliseconds = 2
+        };
+
+        Assert.That(feed.HandleResponse(batch, new PeerInfo(peer)), Is.EqualTo(SyncResponseHandlingResult.OK));
+
+        stats.Received(1).ReportTransferSpeedEvent(node, TransferSpeedType.SnapRanges, 128);
+    }
+
     [Test]
     public void SyncPeerPool_should_use_INetworkConfig_MaxActivePeers()
     {
@@ -67,7 +97,7 @@ public class SynchronizerModuleTests
             .AddSingleton(Substitute.For<IWorldStateManager>())
             .Build();
 
-        ISyncFeed<BlockAccessListsSyncBatch> feed = container.Resolve<ISyncFeed<BlockAccessListsSyncBatch>>();
+        IBarrierSyncFeed<BlockAccessListsSyncBatch> feed = container.Resolve<IBarrierSyncFeed<BlockAccessListsSyncBatch>>();
 
         Assert.That(feed, Is.TypeOf<BlockAccessListsSyncFeed>());
     }
@@ -89,28 +119,21 @@ public class SynchronizerModuleTests
     }
 
     [Test, CancelAfter(30_000)]
-    public async Task Synchronizer_dispose_waits_for_state_sync_runner(CancellationToken cancellationToken)
+    public async Task Synchronizer_dispose_waits_for_fast_sync_runner(CancellationToken cancellationToken)
     {
-        // Start launches the state sync runner fire-and-forget; container teardown disposes the
+        // Start launches the fast sync runner fire-and-forget; container teardown disposes the
         // databases right after DisposeAsync returns, so DisposeAsync must join that task the same way
         // it joins the feed tasks. The runner is gated to model in-flight snap/state sync work.
         TaskCompletionSource runnerGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        CancellationToken runnerToken = default;
-        IStateSyncRunner stateSyncRunner = Substitute.For<IStateSyncRunner>();
-        stateSyncRunner.Run(Arg.Any<CancellationToken>()).Returns(ci =>
-        {
-            runnerToken = ci.Arg<CancellationToken>();
-            return runnerGate.Task;
-        });
-
-        await using IContainer container = BuildSyncContainer(stateSyncRunner);
+        TaskCompletionSource<CancellationToken> runnerStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using IContainer container = BuildSyncContainer(GatedFastSyncRunner(runnerStarted, runnerGate));
 
         // Resolved rather than constructed: the join only runs on a real node because Autofac owns the concrete
         // Synchronizer and disposes it in reverse activation order, ahead of the databases.
         ISynchronizer synchronizer = container.Resolve<ISynchronizer>();
 
         synchronizer.Start();
-        _ = stateSyncRunner.Received(1).Run(Arg.Any<CancellationToken>());
+        CancellationToken runnerToken = await runnerStarted.Task.WaitAsync(cancellationToken);
 
         Task disposeTask = synchronizer.DisposeAsync().AsTask();
 
@@ -128,7 +151,9 @@ public class SynchronizerModuleTests
             // DisposeAsync cancels the sync token before it joins anything, so once the runner has seen the
             // cancellation, everything left is the join itself.
             await WaitForCancellation(runnerToken, cancellationToken);
-            Assert.That(disposeTask.IsCompleted, Is.False, "DisposeAsync must wait for the state sync runner");
+            // Longer than the five seconds the other feeds get.
+            await Task.Delay(TimeSpan.FromSeconds(6), cancellationToken);
+            Assert.That(disposeTask.IsCompleted, Is.False, "DisposeAsync must wait for the fast sync runner");
         }
         finally
         {
@@ -141,25 +166,25 @@ public class SynchronizerModuleTests
     }
 
     [Test, CancelAfter(30_000)]
-    public async Task Synchronizer_dispose_gives_up_on_a_state_sync_runner_that_outlives_its_budget(CancellationToken cancellationToken)
+    public async Task Synchronizer_dispose_gives_up_on_a_fast_sync_runner_that_outlives_its_budget(CancellationToken cancellationToken)
     {
         // The join is bounded on purpose: the runner sets ProcessTerminationTimeout to infinite, so a wait with no
         // ceiling here is a node that hangs on SIGTERM instead of one that crashes. What the operator gets instead is
         // a line naming the consequence, because the databases are disposed the moment DisposeAsync returns.
         TaskCompletionSource runnerGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        IStateSyncRunner stateSyncRunner = Substitute.For<IStateSyncRunner>();
-        stateSyncRunner.Run(Arg.Any<CancellationToken>()).Returns(runnerGate.Task);
+        TaskCompletionSource<CancellationToken> runnerStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         TestLogger logger = new() { IsInfo = false, IsDebug = false, IsTrace = false };
         const int budgetMs = 50;
 
-        await using IContainer container = BuildSyncContainer(stateSyncRunner, logManager: new OneLoggerLogManager(new(logger)));
+        await using IContainer container = BuildSyncContainer(GatedFastSyncRunner(runnerStarted, runnerGate), logManager: new OneLoggerLogManager(new(logger)));
 
         // The budget is an internal test knob with no DI surface, so this one Synchronizer is constructed rather than
         // resolved - out of the container's own components, so the graph under test is still the production one.
         await using Synchronizer synchronizer = ResolveSynchronizer(container, budgetMs);
 
         synchronizer.Start();
+        await runnerStarted.Task.WaitAsync(cancellationToken);
 
         try
         {
@@ -167,7 +192,7 @@ public class SynchronizerModuleTests
             await synchronizer.DisposeAsync().AsTask().WaitAsync(cancellationToken);
 
             Assert.That(
-                logger.LogList.Where(static l => l.Contains($"State sync did not stop within {budgetMs}ms")),
+                logger.LogList.Where(static l => l.Contains($"Fast sync runner did not stop within {budgetMs}ms")),
                 Is.Not.Empty,
                 $"WARN/ERROR lines: {string.Join(" | ", logger.LogList)}");
         }
@@ -176,38 +201,6 @@ public class SynchronizerModuleTests
             // Unconditional: nothing else will ever release a runner substituted as a gate.
             runnerGate.TrySetResult();
         }
-    }
-
-    [Test, CancelAfter(30_000)]
-    public async Task Synchronizer_dispose_waits_for_fast_headers_runner_past_the_feeds_budget(CancellationToken cancellationToken)
-    {
-        TaskCompletionSource runnerGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        CancellationToken runnerToken = default;
-        IHeadersSyncRunner headersSyncRunner = Substitute.For<IHeadersSyncRunner>();
-        headersSyncRunner.Run(Arg.Any<CancellationToken>()).Returns(ci =>
-        {
-            runnerToken = ci.Arg<CancellationToken>();
-            return runnerGate.Task;
-        });
-
-        await using IContainer container = BuildSyncContainer(headersSyncRunner: headersSyncRunner);
-        ISynchronizer synchronizer = container.Resolve<ISynchronizer>();
-        synchronizer.Start();
-
-        Task disposeTask = synchronizer.DisposeAsync().AsTask();
-        try
-        {
-            await WaitForCancellation(runnerToken, cancellationToken);
-            // Longer than the five seconds the other feeds get.
-            await Task.Delay(TimeSpan.FromSeconds(6), cancellationToken);
-            Assert.That(disposeTask.IsCompleted, Is.False, "DisposeAsync must wait for the fast headers runner");
-        }
-        finally
-        {
-            runnerGate.TrySetResult();
-        }
-
-        await disposeTask.WaitAsync(cancellationToken);
     }
 
     [Test]
@@ -238,23 +231,21 @@ public class SynchronizerModuleTests
     /// collaborators a test drives are substituted.
     /// </summary>
     private static IContainer BuildSyncContainer(
-        IStateSyncRunner? stateSyncRunner = null,
+        IFastSyncRunner? fastSyncRunner = null,
         ISyncFeed<BlocksRequest>? forwardSyncFeed = null,
         ILogManager? logManager = null,
-        bool fastSync = true,
-        IHeadersSyncRunner? headersSyncRunner = null)
+        bool fastSync = true)
     {
         SyncConfig syncConfig = new() { FastSync = fastSync, SnapSync = fastSync };
 
         ContainerBuilder builder = new ContainerBuilder()
             .AddModule(new TestNethermindModule(new ConfigProvider(syncConfig)))
             .AddModule(new SynchronizerModule(syncConfig))
-            .AddSingleton(stateSyncRunner ?? Substitute.For<IStateSyncRunner>())
+            .AddSingleton(fastSyncRunner ?? Substitute.For<IFastSyncRunner>())
             .AddSingleton(Substitute.For<IWorldStateManager>());
 
         if (forwardSyncFeed is not null) builder.AddSingleton(forwardSyncFeed);
         if (logManager is not null) builder.AddSingleton(logManager);
-        if (headersSyncRunner is not null) builder.RegisterInstance(headersSyncRunner).Named<IHeadersSyncRunner>(nameof(HeadersSyncRunner));
 
         return builder.Build();
     }
@@ -272,17 +263,23 @@ public class SynchronizerModuleTests
             container.Resolve<ILogManager>(),
             container.Resolve<INodeStatsManager>(),
             container.Resolve<SyncFeedComponent<BlocksRequest>>(),
-            container.Resolve<IStateSyncRunner>(),
-            container.ResolveNamed<IHeadersSyncRunner>(nameof(HeadersSyncRunner)),
-            container.Resolve<SyncFeedComponent<BodiesSyncBatch>>(),
-            container.Resolve<SyncFeedComponent<ReceiptsSyncBatch>>(),
-            container.Resolve<SyncFeedComponent<BlockAccessListsSyncBatch>>(),
-            container.Resolve<SyncDbTuner>(),
+            container.Resolve<IFastSyncRunner>(),
             container.Resolve<MallocTrimmer>(),
             container.Resolve<IProcessExitSource>())
         {
             StateSyncTerminationTimeout = stateSyncTerminationTimeout,
         };
+
+    private static IFastSyncRunner GatedFastSyncRunner(TaskCompletionSource<CancellationToken> started, TaskCompletionSource gate)
+    {
+        IFastSyncRunner fastSyncRunner = Substitute.For<IFastSyncRunner>();
+        fastSyncRunner.Run(Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            started.TrySetResult(call.Arg<CancellationToken>());
+            return gate.Task;
+        });
+        return fastSyncRunner;
+    }
 
     private static async Task WaitForCancellation(CancellationToken watched, CancellationToken cancellationToken)
     {

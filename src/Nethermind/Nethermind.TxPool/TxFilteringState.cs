@@ -25,6 +25,10 @@ public ref struct TxFilteringState(Transaction tx, IAccountStateProvider account
     /// implementation outside it cannot have done the verification this claims.</remarks>
     public bool FrameProofsVerified { get; internal set; }
 
+    /// <summary>Set when a proof frame claim was evaluated and failed, so another copy of the transaction that differs
+    /// only in its proof bytes may still be valid.</summary>
+    internal bool FrameProofsRejected { get; set; }
+
     /// <summary>Set when a gossiped frame transaction was deferred only because its proof verification or
     /// simulation yielded to this node's own concurrent work, so the pool may fetch it again rather than treat
     /// it as received.</summary>

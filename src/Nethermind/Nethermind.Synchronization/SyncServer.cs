@@ -23,6 +23,7 @@ using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Threading;
 using Nethermind.Db;
@@ -72,7 +73,7 @@ namespace Nethermind.Synchronization
         private readonly ulong _pivotNumber;
         private readonly Hash256 _pivotHash;
         private BlockHeader? _pivotHeader;
-        private CancellationTokenSource _rangeBroadcastCts = new();
+        private CancellationTokenSource? _rangeBroadcastCts;
         private Task _rangeBroadcastTask = Task.CompletedTask;
         private readonly Lock _rangeBroadcastLock = new();
 
@@ -140,7 +141,7 @@ namespace Nethermind.Synchronization
         }
 
         public ulong NetworkId => _blockTree.NetworkId;
-        public BlockHeader Genesis => _blockTree.Genesis;
+        public BlockHeader Genesis => _blockTree.Genesis ?? throw new InvalidOperationException("The genesis block is not loaded");
 
         public BlockHeader? Head
         {
@@ -151,7 +152,7 @@ namespace Nethermind.Synchronization
                     return null;
                 }
 
-                bool headIsGenesis = _blockTree.Head.Hash == _blockTree.Genesis.Hash;
+                bool headIsGenesis = _blockTree.Head.Hash == _blockTree.Genesis?.Hash;
                 if (headIsGenesis)
                 {
                     _pivotHeader ??= _blockTree.FindHeader(_pivotHash, BlockTreeLookupOptions.None);
@@ -253,18 +254,31 @@ namespace Nethermind.Synchronization
                     if (_logger.IsInfo) _logger.Info($"Peer {nodeWhoSentTheBlock:hide} sent block {block} with total difficulty {totalDifficulty} higher than TTD {_specProvider.TerminalTotalDifficulty}");
                 }
 
-                Block? parent = _blockTree.FindBlock(block.ParentHash);
+                Block? parent = block.ParentHash is null ? null : _blockTree.FindBlock(block.ParentHash);
                 if (parent is not null)
                 {
-                    if (!_blockValidator.ValidateSuggestedBlock(block, parent.Header, out _))
+                    bool aheadOfClock = false;
+                    if (!_blockValidator.ValidateSuggestedBlock(block, parent.Header, out string? error))
                     {
-                        ThrowOnInvalidBlock(block, nodeWhoSentTheBlock);
+                        aheadOfClock = error == BlockErrorMessages.FutureSealParameters;
+                        if (!aheadOfClock) ThrowOnInvalidBlock(block, nodeWhoSentTheBlock);
                     }
 
                     if (!ValidateSeal(block, nodeWhoSentTheBlock))
                     {
                         ThrowOnInvalidBlock(block, nodeWhoSentTheBlock);
                     }
+
+                    if (aheadOfClock)
+                    {
+                        // The hash stays in _recentlySuggested, so repeated announcements are not validated again. Forward sync imports the block later.
+                        if (_logger.IsDebug) _logger.Debug($"Peer {nodeWhoSentTheBlock:hide} sent block {block.ToString(Block.Format.Short)} that is ahead of the local clock.");
+                        return;
+                    }
+
+                    PeerInfo? servingPeer = _pool.GetPeer(nodeWhoSentTheBlock.Node);
+                    if (servingPeer is not null && ReferenceEquals(servingPeer.SyncPeer, nodeWhoSentTheBlock))
+                        servingPeer.RecordServedHead(block.Number);
 
                     // The block tree calculates its own total difficulty; the announced one is broadcast as received.
                     BroadcastBlock(block, totalDifficulty, false, nodeWhoSentTheBlock);
@@ -280,7 +294,7 @@ namespace Nethermind.Synchronization
                 }
                 else
                 {
-                    LogBlockAuthorNicely(block, totalDifficulty, nodeWhoSentTheBlock);
+                    _recentlySuggested.Delete(block.Hash);
                     if (_logger.IsDebug) _logger.Debug($"Peer {nodeWhoSentTheBlock:hide} sent block with unknown parent {block}, best suggested {_blockTree.BestSuggestedHeader}.");
                 }
             }
@@ -309,11 +323,12 @@ namespace Nethermind.Synchronization
 
         private void UpdatePeerInfoBasedOnBlockData(Block block, UInt256 totalDifficulty, ISyncPeer syncPeer)
         {
-            if (syncPeer.TotalDifficulty is { } peerTD && totalDifficulty > peerTD)
+            Hash256? expectedHash = syncPeer.HeadHash;
+            ulong expectedNumber = syncPeer.HeadNumber;
+            if (syncPeer.TotalDifficulty is { } peerTD && totalDifficulty > peerTD
+                && syncPeer.TrySetHead(expectedHash, expectedNumber, block.Hash!, block.Number))
             {
-                if (_logger.IsTrace) _logger.Trace($"ADD NEW BLOCK Updating header of {syncPeer:hide} from {syncPeer.HeadNumber} {syncPeer.TotalDifficulty} to {block.Number} {totalDifficulty}");
-                syncPeer.HeadNumber = block.Number;
-                syncPeer.HeadHash = block.Hash;
+                if (_logger.IsTrace) _logger.Trace($"ADD NEW BLOCK Updating header of {syncPeer:hide} from {expectedNumber} {peerTD} to {block.Number} {totalDifficulty}");
                 syncPeer.TotalDifficulty = totalDifficulty;
             }
         }
@@ -407,11 +422,11 @@ namespace Nethermind.Synchronization
         {
             if (!_gossipPolicy.CanGossipBlocks) return;
 
-            if (number > syncPeer.HeadNumber)
+            Hash256? expectedHash = syncPeer.HeadHash;
+            ulong expectedNumber = syncPeer.HeadNumber;
+            if (number > expectedNumber && syncPeer.TrySetHead(expectedHash, expectedNumber, hash, number))
             {
                 if (_logger.IsTrace) _logger.Trace($"HINT Updating header of {syncPeer:hide} from {syncPeer.HeadNumber} {syncPeer.TotalDifficulty} to {number}");
-                syncPeer.HeadNumber = number;
-                syncPeer.HeadHash = hash;
 
                 if (!_recentlySuggested.Contains(hash) && !_blockTree.IsKnownBlock(number, hash))
                 {

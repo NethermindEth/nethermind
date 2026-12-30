@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.Core.Crypto;
 using Nethermind.State.Flat.Persistence;
 
 namespace Nethermind.State.Flat;
@@ -18,14 +19,16 @@ public class FlatStateBoundary(IPersistence persistence) : IStateBoundary
 {
     public ulong? RetentionWindowBlocks => null;
 
-    public ulong? OldestStateBlock => CurrentPersistedBlock();
+    public ulong? OldestStateBlock => CurrentPersistedState()?.BlockNumber;
 
-    public ulong? BestPersistedState => CurrentPersistedBlock();
+    public ulong? BestPersistedState => CurrentPersistedState()?.BlockNumber;
 
-    private ulong? CurrentPersistedBlock()
+    public ValueHash256? BestPersistedStateRoot => CurrentPersistedState()?.StateRoot;
+
+    private StateId? CurrentPersistedState()
     {
         using IPersistence.IPersistenceReader reader = persistence.CreateReader();
-        ulong blockNumber = reader.CurrentState.BlockNumber;
-        return blockNumber != ulong.MaxValue ? blockNumber : null;
+        StateId state = reader.CurrentState;
+        return state.BlockNumber != ulong.MaxValue ? state : null;
     }
 }

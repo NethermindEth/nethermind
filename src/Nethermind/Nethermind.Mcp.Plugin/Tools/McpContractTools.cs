@@ -964,7 +964,7 @@ internal sealed class McpContractTools(
     {
         cancellation.ThrowIfCancellationRequested();
         Hash256 node = McpEns.NameHash(name);
-        byte[] addrCall = Concat(McpEns.AddrSelector, node.Bytes.ToArray());
+        byte[] addrCall = Concat(McpEns.AddrSelector, node.Bytes);
         CallOutcome outcome = CallContract(eth, universalResolver, Concat(McpEns.ResolveSelector, EncodeTwoBytes(McpEns.DnsEncode(name), addrCall)), block, UniversalResolverCallGas, cancellation);
         if (outcome.Transient)
         {
@@ -1024,7 +1024,7 @@ internal sealed class McpContractTools(
     {
         cancellation.ThrowIfCancellationRequested();
         return chain.EnsRegistryIsAuthoritative && chain.EnsRegistryAddress is { } registry
-            ? ReadAddress(CallContract(eth, registry, Concat(McpEns.OwnerSelector, node.Bytes.ToArray()), block, InternalGas, cancellation).Data)
+            ? ReadAddress(CallContract(eth, registry, Concat(McpEns.OwnerSelector, node.Bytes), block, InternalGas, cancellation).Data)
             : null;
     }
 
@@ -1032,9 +1032,9 @@ internal sealed class McpContractTools(
     {
         cancellation.ThrowIfCancellationRequested();
         Hash256 node = McpEns.NameHash(name);
-        CallOutcome ownerCall = CallContract(eth, registry, Concat(McpEns.OwnerSelector, node.Bytes.ToArray()), block, InternalGas, cancellation);
+        CallOutcome ownerCall = CallContract(eth, registry, Concat(McpEns.OwnerSelector, node.Bytes), block, InternalGas, cancellation);
         cancellation.ThrowIfCancellationRequested();
-        CallOutcome resolverCall = CallContract(eth, registry, Concat(McpEns.ResolverSelector, node.Bytes.ToArray()), block, InternalGas, cancellation);
+        CallOutcome resolverCall = CallContract(eth, registry, Concat(McpEns.ResolverSelector, node.Bytes), block, InternalGas, cancellation);
         if (ownerCall.Transient || resolverCall.Transient)
         {
             return new EnsResolution(node, null, null, null, "none", null, Transient: true);
@@ -1045,7 +1045,7 @@ internal sealed class McpContractTools(
         if (resolver is not null)
         {
             cancellation.ThrowIfCancellationRequested();
-            CallOutcome addressCall = CallContract(eth, resolver, Concat(McpEns.AddrSelector, node.Bytes.ToArray()), block, InternalGas, cancellation);
+            CallOutcome addressCall = CallContract(eth, resolver, Concat(McpEns.AddrSelector, node.Bytes), block, InternalGas, cancellation);
             if (addressCall.Transient)
             {
                 return new EnsResolution(node, owner, resolver, null, "resolver", null, Transient: true);
@@ -1074,7 +1074,7 @@ internal sealed class McpContractTools(
             cancellation.ThrowIfCancellationRequested();
             string parent = string.Join('.', labels[i..]);
             CallOutcome parentCall = CallContract(eth, registry,
-                Concat(McpEns.ResolverSelector, McpEns.NameHash(parent).Bytes.ToArray()), block, InternalGas, cancellation);
+                Concat(McpEns.ResolverSelector, McpEns.NameHash(parent).Bytes), block, InternalGas, cancellation);
             if (parentCall.Transient)
             {
                 return new EnsResolution(node, owner, null, null, "none", null, Transient: true);
@@ -1106,7 +1106,7 @@ internal sealed class McpContractTools(
             }
 
             cancellation.ThrowIfCancellationRequested();
-            byte[] innerCall = Concat(McpEns.AddrSelector, node.Bytes.ToArray());
+            byte[] innerCall = Concat(McpEns.AddrSelector, node.Bytes);
             CallOutcome outcome = CallContract(eth, parentResolver, Concat(McpEns.ResolveSelector, EncodeTwoBytes(McpEns.DnsEncode(name), innerCall)), block, InternalGas, cancellation);
             if (outcome.Transient)
             {
@@ -1146,7 +1146,7 @@ internal sealed class McpContractTools(
         if (chain.EnsUniversalResolverAddress is { } universalResolver)
         {
             // ENSIP-19: reverse(address bytes, coin type) returns the primary name only after checking it resolves back to the address.
-            CallOutcome outcome = CallContract(eth, universalResolver, Concat(McpEns.ReverseSelector, EncodeBytesAndWord(account.Bytes.ToArray(), McpEns.EthCoinType)),
+            CallOutcome outcome = CallContract(eth, universalResolver, Concat(McpEns.ReverseSelector, EncodeBytesAndWord(account.Bytes, McpEns.EthCoinType)),
                 block, UniversalResolverCallGas, cancellation);
             if (outcome.Data is { Length: > 0 } data)
             {
@@ -1209,14 +1209,14 @@ internal sealed class McpContractTools(
     {
         cancellation.ThrowIfCancellationRequested();
         Hash256 reverseNode = McpEns.NameHash(McpEns.ReverseName(account));
-        Address? resolver = ReadAddress(CallContract(eth, registry, Concat(McpEns.ResolverSelector, reverseNode.Bytes.ToArray()), block, InternalGas, cancellation).Data);
+        Address? resolver = ReadAddress(CallContract(eth, registry, Concat(McpEns.ResolverSelector, reverseNode.Bytes), block, InternalGas, cancellation).Data);
         if (resolver is null)
         {
             return null;
         }
 
         cancellation.ThrowIfCancellationRequested();
-        byte[]? data = CallContract(eth, resolver, Concat(McpEns.NameSelector, reverseNode.Bytes.ToArray()), block, InternalGas, cancellation).Data;
+        byte[]? data = CallContract(eth, resolver, Concat(McpEns.NameSelector, reverseNode.Bytes), block, InternalGas, cancellation).Data;
         if (data is null || !McpAbiCodec.TryDecode([McpAbiType.Bytes], data, out object?[]? values, out _)
             || DecodePrimaryName(values[0]) is not { Length: > 0 } reverseName)
         {
@@ -1324,14 +1324,14 @@ internal sealed class McpContractTools(
     }
 
     // ABI-encodes (bytes, uint256) by hand, for the Universal Resolver's reverse(bytes,uint256).
-    private static byte[] EncodeBytesAndWord(byte[] bytes, ulong value)
+    private static byte[] EncodeBytesAndWord(ReadOnlySpan<byte> bytes, ulong value)
     {
         int padded = (bytes.Length + 31) / 32 * 32;
         byte[] result = new byte[96 + padded];
         BinaryPrimitives.WriteUInt64BigEndian(result.AsSpan(24, 8), 64);
         BinaryPrimitives.WriteUInt64BigEndian(result.AsSpan(56, 8), value);
         BinaryPrimitives.WriteUInt64BigEndian(result.AsSpan(88, 8), (ulong)bytes.Length);
-        bytes.CopyTo(result, 96);
+        bytes.CopyTo(result.AsSpan(96));
         return result;
     }
 
@@ -1360,11 +1360,11 @@ internal sealed class McpContractTools(
         return word;
     }
 
-    private static byte[] Concat(byte[] first, byte[] second)
+    private static byte[] Concat(ReadOnlySpan<byte> first, ReadOnlySpan<byte> second)
     {
         byte[] result = new byte[first.Length + second.Length];
-        first.CopyTo(result, 0);
-        second.CopyTo(result, first.Length);
+        first.CopyTo(result);
+        second.CopyTo(result.AsSpan(first.Length));
         return result;
     }
 

@@ -147,6 +147,35 @@ namespace Nethermind.JsonRpc.Test.Data
         }
 
         [Test]
+        public void Block_parameter_honors_reader_options_in_a_stringified_object()
+        {
+            JsonSerializerOptions options = OptionsWithStrictness(strictQuantity: false);
+            options.AllowTrailingCommas = true;
+            options.ReadCommentHandling = JsonCommentHandling.Skip;
+            string json = JsonSerializer.Serialize($$"""{/*hash*/"blockHash":"{{TestItem.KeccakA}}",}""");
+            Assert.That(JsonSerializer.Deserialize<BlockParameter>(json, options)!.BlockHash, Is.EqualTo(TestItem.KeccakA));
+        }
+
+        [Test]
+        public void Reads_an_object_written_as_a_string_only_once()
+        {
+            const string hash = "0xd4e56740f876aef8c010b86a40d5f56745a118d0906a34e69aec8c0db1cb8fa3";
+            string asString = JsonSerializer.Serialize($$"""{"blockHash":"{{hash}}"}""");
+            IJsonSerializer serializer = new EthereumJsonSerializer();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(serializer.Deserialize<BlockParameter>(asString)!.BlockHash, Is.EqualTo(new Hash256(hash)));
+                Assert.That(() => serializer.Deserialize<BlockParameter>(JsonSerializer.Serialize(asString)), Throws.InstanceOf<FormatException>(),
+                    "a string that holds a string");
+                Assert.That(() => serializer.Deserialize<BlockParameter>($$"""{"blockNumber":{{asString}}}"""), Throws.InstanceOf<FormatException>(),
+                    "a block number that holds an object as a string");
+                Assert.That(() => serializer.Deserialize<BlockParameter>("""{"blockNumber":{"blockNumber":"0xa"}}"""), Throws.InstanceOf<FormatException>(),
+                    "a block number that holds an object");
+            }
+        }
+
+        [Test]
         public void Cannot_read_object_with_both_block_hash_and_block_number()
         {
             IJsonSerializer serializer = new EthereumJsonSerializer();

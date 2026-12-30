@@ -3003,7 +3003,9 @@ public class MempoolFootprintsTests
             Transaction recordedTx = Build.A.Transaction.WithType(TxType.EIP1559).WithMaxFeePerGas(2.GWei).WithMaxPriorityFeePerGas(1.GWei)
                 .SignedAndResolved(TestItem.PrivateKeys[i]).TestObject;
             StateEffect fee = new() { Kind = EffectKind.AddToBalanceAndCreateIfNotExists, Cell = new StorageCell(recorded.Coinbase, 0), Value = Fee };
-            recorded.Record(new TransactionFootprint(recordedTx, [], [], [fee], 0, default, default, default), predicted, Osaka.Instance);
+            StateEffect write = new() { Kind = EffectKind.SetStorage, Cell = new StorageCell(TestItem.AddressC, (UInt256)i), Value = 1 };
+            StateEffect nextWrite = new() { Kind = EffectKind.SetStorage, Cell = new StorageCell(TestItem.AddressC, (UInt256)(i + 10)), Value = 2 };
+            recorded.Record(new TransactionFootprint(recordedTx, [], [], [fee, write, nextWrite], 0, default, default, default), predicted, Osaka.Instance);
             txs[i] = new Transaction();
             recordedTx.CopyTo(txs[i], copyHash: true);
         }
@@ -3035,6 +3037,38 @@ public class MempoolFootprintsTests
             Assert.That(footprints.Get(0)?.FromMempool, seedFirst ? Is.True : Is.Null);
             Assert.That(footprints.Get(1), Is.SameAs(warmed), "the warm run that got there first keeps its footprint");
             Assert.That(footprints.Get(2)?.FromMempool, Is.True);
+        }
+    }
+
+    public enum HintCancellation { None, OnFirstAccount, OnFirstSlot }
+
+    [Test]
+    public void Runs_taken_over_have_their_writes_hinted_once_every_run_is_stored([Values] HintCancellation cancellationPoint)
+    {
+        (MempoolFootprints recorded, Block block) = RecordedRuns(4);
+        BlockFootprints footprints = new(block);
+        footprints.Store(1, new TransactionFootprint(block.Transactions[1], [], [], [], 0, default, default, default));
+        // Block processing executed the last transaction, so the store refuses its run.
+        footprints.QueueExecuted(3, default);
+        footprints.ApplyExecuted();
+
+        using IWorldStateScopeProvider.IScope scope = Substitute.For<IWorldStateScopeProvider.IScope>();
+        using CancellationTokenSource cancellation = new();
+        if (cancellationPoint == HintCancellation.OnFirstAccount) scope.When(s => s.HintWarmAccount(TestItem.AddressF)).Do(_ => cancellation.Cancel());
+        if (cancellationPoint == HintCancellation.OnFirstSlot) scope.When(s => s.HintWarmSlot(TestItem.AddressC, UInt256.Zero)).Do(_ => cancellation.Cancel());
+        int stored = recorded.SeedWhereEmpty(block, Osaka.Instance, footprints, Started.None, cancellation.Token, scope);
+
+        bool all = cancellationPoint == HintCancellation.None;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(stored, Is.EqualTo(2), "the hints start once every run is stored");
+            scope.Received(all ? 2 : 1).HintWarmAccount(TestItem.AddressF);
+            scope.Received(all ? 2 : 0).HintWarmAccount(TestItem.AddressC);
+            scope.Received(cancellationPoint == HintCancellation.OnFirstAccount ? 0 : 1).HintWarmSlot(TestItem.AddressC, UInt256.Zero);
+            scope.Received(all ? 1 : 0).HintWarmSlot(TestItem.AddressC, (UInt256)10);
+            scope.DidNotReceive().HintWarmSlot(TestItem.AddressC, UInt256.One);
+            scope.Received(all ? 1 : 0).HintWarmSlot(TestItem.AddressC, (UInt256)2);
+            scope.DidNotReceive().HintWarmSlot(TestItem.AddressC, (UInt256)3);
         }
     }
 

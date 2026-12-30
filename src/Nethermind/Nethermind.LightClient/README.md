@@ -16,7 +16,9 @@ consensus and execution data come from P2P peers, never an upstream JSON-RPC end
 For a VPS, use the [Docker Compose deployment](Deployment/README.md).
 It includes a persistent light client, Prometheus and provisioned Grafana
 dashboards. RPC and dashboards bind to the host's loopback interface; only
-P2P ports are public. The image has its own release version:
+P2P ports are public. The image is released with Nethermind and shares its
+version: `nethermind/light-client:<version>`, or `latest` for the newest release.
+Until the first stable release publishes it, the deployment defaults to
 `nethermindeth/nethermind:light-client-1.0.1`.
 
 Install the SDK selected by the repository's `global.json`, then run from the
@@ -226,6 +228,10 @@ Set `--beacon-port`, `--beacon-quic-port` and `--execution-port` to distinct
 ports to run multiple clients on the same host. The beacon port selects both
 TCP and discv5 UDP; the execution port selects both TCP and discovery UDP.
 Set `--beacon-quic-port 0` to disable QUIC.
+
+Beacon and execution peers see the client as `nmlc/v<version>/<os>/<runtime>`,
+which network crawlers list apart from the full node's `Nethermind`.
+`web3_clientVersion` returns the same string.
 
 QUIC uses mutually authenticated TLS 1.3 and its own stream multiplexing. Signed beacon
 ENRs advertise the separate QUIC port; discovered QUIC addresses are tried

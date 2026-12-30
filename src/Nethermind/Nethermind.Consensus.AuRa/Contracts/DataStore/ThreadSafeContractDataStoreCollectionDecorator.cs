@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 
 namespace Nethermind.Consensus.AuRa.Contracts.DataStore
@@ -44,7 +45,7 @@ namespace Nethermind.Consensus.AuRa.Contracts.DataStore
             }
         }
 
-        public bool TryGetValue(T key, out T value)
+        public bool TryGetValue(T key, [MaybeNullWhen(false)] out T value)
         {
             // ReSharper disable once InconsistentlySynchronizedField
             if (_inner is not IDictionaryContractDataStoreCollection<T> dictionaryContractDataStoreCollection)

@@ -28,5 +28,33 @@ public class ReceiptConfigTests
         StandardConfigTests.CheckDefault(property, new ReceiptConfig());
     }
 
+    [Test]
+    public void Earlier_direct_implementations_use_defaults_for_new_cache_options()
+    {
+        IReceiptConfig config = new EarlierReceiptConfig();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(config.ReceiptsCacheSize, Is.EqualTo(128));
+            Assert.That(config.TxLookupCacheSize, Is.EqualTo(65536));
+        }
+    }
+
     private static IEnumerable<string> PropertyNames() => typeof(IReceiptConfig).GetProperties().Select(static p => p.Name);
+
+    private sealed class EarlierReceiptConfig : IReceiptConfig
+    {
+        public bool StoreReceipts { get; set; }
+        public bool DeriveFromState { get; set; }
+        public bool ReceiptsMigration { get; set; }
+        public int ReceiptsMigrationDegreeOfParallelism { get; set; }
+        public bool ForceReceiptsMigration { get; set; }
+        public bool CompactReceiptStore { get; set; }
+        public bool StoreTxHashes { get; set; }
+        public bool CompactTxIndex { get; set; }
+        public ulong? TxLookupLimit { get; set; }
+        public bool DeferredPersistence { get; set; }
+        public int MaxDeferredWrites { get; set; }
+        public int MaxBlockDepth { get; set; }
+    }
 }

@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Reflection;
@@ -34,7 +35,7 @@ internal static class ScopeProviderTestExtensions
 {
     // Test convenience overload: begins a scope with a throwaway metrics accumulator for tests that
     // call the scope provider directly and do not assert on the folded counters.
-    public static IWorldStateScopeProvider.IScope BeginScope(this IWorldStateScopeProvider provider, BlockHeader baseBlock)
+    public static IWorldStateScopeProvider.IScope BeginScope(this IWorldStateScopeProvider provider, BlockHeader? baseBlock)
         => provider.BeginScope(baseBlock, new LocalMetrics());
 }
 
@@ -46,11 +47,11 @@ public class ScopeProviderTests(bool useFlat)
     private class Context : IDisposable
     {
         public IWorldStateScopeProvider ScopeProvider { get; }
-        public TestMemDb Kv { get; }
-        public TestMemDb CodeKv { get; }
-        private readonly IContainer _container;
+        public TestMemDb Kv { get; } = null!;
+        public TestMemDb CodeKv { get; } = null!;
+        private readonly IContainer _container = null!;
 
-        public Context(bool useFlat, IStateHeaderProvider stateHeaderProvider, TestMemDb kv = null, TestMemDb codeKv = null)
+        public Context(bool useFlat, IStateHeaderProvider stateHeaderProvider, TestMemDb? kv = null, TestMemDb? codeKv = null)
         {
             if (useFlat)
             {
@@ -83,7 +84,7 @@ public class ScopeProviderTests(bool useFlat)
         using (Assert.EnterMultipleScope())
         {
             Assert.That(ctx.ScopeProvider.HasStateForTargetBlock(target), Is.True);
-            Assert.That(ctx.ScopeProvider.TryBeginScopeAtTarget(target, new LocalMetrics(), out IWorldStateScopeProvider.IScope scope), Is.True);
+            Assert.That(ctx.ScopeProvider.TryBeginScopeAtTarget(target, new LocalMetrics(), out IWorldStateScopeProvider.IScope? scope), Is.True);
             Assert.That(scope, Is.Not.Null);
             Assert.That(scope!.Get(TestItem.AddressA), Is.Not.Null);
             scope.Dispose();
@@ -99,10 +100,10 @@ public class ScopeProviderTests(bool useFlat)
         stateHeaderProvider.Parent = HeaderAt(stateRoot, 1);
         BlockHeader target = Build.A.BlockHeader.WithParent(stateHeaderProvider.Parent).WithTimestamp(24680).TestObject;
 
-        Assert.That(ctx.ScopeProvider.TryBeginScopeAtTarget(target, new LocalMetrics(), out IWorldStateScopeProvider.IScope firstScope), Is.True);
+        Assert.That(ctx.ScopeProvider.TryBeginScopeAtTarget(target, new LocalMetrics(), out IWorldStateScopeProvider.IScope? firstScope), Is.True);
         firstScope!.Dispose();
 
-        Assert.That(ctx.ScopeProvider.TryBeginScopeAtTarget(target, new LocalMetrics(), out IWorldStateScopeProvider.IScope secondScope), Is.True);
+        Assert.That(ctx.ScopeProvider.TryBeginScopeAtTarget(target, new LocalMetrics(), out IWorldStateScopeProvider.IScope? secondScope), Is.True);
         secondScope!.Dispose();
     }
 
@@ -117,12 +118,12 @@ public class ScopeProviderTests(bool useFlat)
         using (Assert.EnterMultipleScope())
         {
             Assert.That(ctx.ScopeProvider.HasStateForTargetBlock(target), Is.False);
-            Assert.That(ctx.ScopeProvider.TryBeginScopeAtTarget(target, new LocalMetrics(), out IWorldStateScopeProvider.IScope scope), Is.False);
+            Assert.That(ctx.ScopeProvider.TryBeginScopeAtTarget(target, new LocalMetrics(), out IWorldStateScopeProvider.IScope? scope), Is.False);
             Assert.That(scope, Is.Null);
         }
 
         stateHeaderProvider.Parent = parent;
-        Assert.That(ctx.ScopeProvider.TryBeginScopeAtTarget(target, new LocalMetrics(), out IWorldStateScopeProvider.IScope retriedScope), Is.True);
+        Assert.That(ctx.ScopeProvider.TryBeginScopeAtTarget(target, new LocalMetrics(), out IWorldStateScopeProvider.IScope? retriedScope), Is.True);
         retriedScope!.Dispose();
     }
 
@@ -136,7 +137,7 @@ public class ScopeProviderTests(bool useFlat)
         using (Assert.EnterMultipleScope())
         {
             Assert.That(ctx.ScopeProvider.HasStateForTargetBlock(target), Is.False);
-            Assert.That(ctx.ScopeProvider.TryBeginScopeAtTarget(target, new LocalMetrics(), out IWorldStateScopeProvider.IScope scope), Is.False);
+            Assert.That(ctx.ScopeProvider.TryBeginScopeAtTarget(target, new LocalMetrics(), out IWorldStateScopeProvider.IScope? scope), Is.False);
             Assert.That(scope, Is.Null);
         }
     }
@@ -149,7 +150,7 @@ public class ScopeProviderTests(bool useFlat)
         BlockHeader target = Build.A.BlockHeader.WithNumber(0).WithStateRoot(TestItem.KeccakA).TestObject;
 
         // ThrowOnLookup is the assertion: a genesis target that consulted the block tree would fail right here.
-        Assert.That(ctx.ScopeProvider.TryBeginScopeAtTarget(target, new LocalMetrics(), out IWorldStateScopeProvider.IScope scope), Is.True);
+        Assert.That(ctx.ScopeProvider.TryBeginScopeAtTarget(target, new LocalMetrics(), out IWorldStateScopeProvider.IScope? scope), Is.True);
         scope!.Dispose();
     }
 
@@ -165,12 +166,12 @@ public class ScopeProviderTests(bool useFlat)
 #pragma warning disable NUnit2045 // Keep prerequisite acquisition outside a grouped scope; its output is used by later assertions or subsequent setup/disposal.
         Assert.That(decorated.HasStateForTargetBlock(firstTarget), Is.True);
 #pragma warning restore NUnit2045
-        Assert.That(decorated.TryBeginScopeAtTarget(firstTarget, new LocalMetrics(), out IWorldStateScopeProvider.IScope firstScope), Is.True);
+        Assert.That(decorated.TryBeginScopeAtTarget(firstTarget, new LocalMetrics(), out IWorldStateScopeProvider.IScope? firstScope), Is.True);
         firstScope!.Dispose();
 #pragma warning disable NUnit2045 // Keep prerequisite acquisition outside a grouped scope; its output is used by later assertions or subsequent setup/disposal.
         Assert.That(decorated.HasStateForTargetBlock(secondTarget), Is.True);
 #pragma warning restore NUnit2045
-        Assert.That(decorated.TryBeginScopeAtTarget(secondTarget, new LocalMetrics(), out IWorldStateScopeProvider.IScope secondScope), Is.True);
+        Assert.That(decorated.TryBeginScopeAtTarget(secondTarget, new LocalMetrics(), out IWorldStateScopeProvider.IScope? secondScope), Is.True);
         secondScope!.Dispose();
 
         using (Assert.EnterMultipleScope())
@@ -192,7 +193,7 @@ public class ScopeProviderTests(bool useFlat)
 #pragma warning disable NUnit2045 // Keep prerequisite acquisition outside a grouped scope; its output is used by later assertions or subsequent setup/disposal.
         Assert.That(decorated.HasStateForTargetBlock(target), Is.True);
 #pragma warning restore NUnit2045
-        Assert.That(decorated.TryBeginScopeAtTarget(target, new LocalMetrics(), out IWorldStateScopeProvider.IScope scope), Is.True);
+        Assert.That(decorated.TryBeginScopeAtTarget(target, new LocalMetrics(), out IWorldStateScopeProvider.IScope? scope), Is.True);
         scope!.Dispose();
 
         using (Assert.EnterMultipleScope())
@@ -214,7 +215,7 @@ public class ScopeProviderTests(bool useFlat)
 #pragma warning disable NUnit2045 // The call establishes an output or mutable state needed by later assertions; keep the success prerequisite fail-fast.
         Assert.That(state.HasStateForTargetBlock(target), Is.False);
 #pragma warning restore NUnit2045
-        Assert.That(state.TryBeginScopeAtTarget(target, out IDisposable failedScope), Is.False);
+        Assert.That(state.TryBeginScopeAtTarget(target, out IDisposable? failedScope), Is.False);
         Assert.That(provider.LastTarget, Is.SameAs(target), "the refused open still forwarded its own header");
         Assert.That(failedScope, Is.Null);
         Assert.That(state.IsInScope, Is.False);
@@ -224,7 +225,7 @@ public class ScopeProviderTests(bool useFlat)
 #pragma warning disable NUnit2045 // Keep prerequisite acquisition outside a grouped scope; its output is used by later assertions or subsequent setup/disposal.
         Assert.That(state.HasStateForTargetBlock(reopened), Is.True);
 #pragma warning restore NUnit2045
-        Assert.That(state.TryBeginScopeAtTarget(reopened, out IDisposable scope), Is.True);
+        Assert.That(state.TryBeginScopeAtTarget(reopened, out IDisposable? scope), Is.True);
         Assert.That(provider.LastTarget, Is.SameAs(reopened), "the accepted open forwarded its own header");
         Assert.That(state.IsInScope, Is.True);
         Assert.That(() => state.TryBeginScopeAtTarget(reopened, out _), Throws.InvalidOperationException);
@@ -265,7 +266,7 @@ public class ScopeProviderTests(bool useFlat)
 
         using (IWorldStateScopeProvider.IScope scope = ctx.ScopeProvider.BeginScope(Build.A.BlockHeader.WithStateRoot(stateRoot).WithNumber(1).TestObject))
         {
-            for (int i = 0; i < count; i++) Assert.That(scope.Get(addresses[i]).Balance, Is.EqualTo((UInt256)(100 + i)));
+            for (int i = 0; i < count; i++) Assert.That(scope.Get(addresses[i])!.Balance, Is.EqualTo((UInt256)(100 + i)));
         }
     }
 
@@ -300,7 +301,7 @@ public class ScopeProviderTests(bool useFlat)
 
         for (int i = 0; i < count; i++)
         {
-            Assert.That(scope.Get(addresses[i]).Balance, Is.EqualTo((UInt256)(i + 1)));
+            Assert.That(scope.Get(addresses[i])!.Balance, Is.EqualTo((UInt256)(i + 1)));
         }
 
         // The root is the oracle for the batched key hashes: a wrong hash files an account under a
@@ -440,7 +441,7 @@ public class ScopeProviderTests(bool useFlat)
     public void Test_NullAccountWithNonEmptyStorageStaysDeleted([Values] bool accountInPreState)
     {
         using Context ctx = new(useFlat, UnavailableStateHeaderProvider.Instance);
-        BlockHeader baseBlock = accountInPreState ? HeaderAt(CommitBaseState(ctx), 1) : null;
+        BlockHeader? baseBlock = accountInPreState ? HeaderAt(CommitBaseState(ctx), 1) : null;
         using IWorldStateScopeProvider.IScope scope = ctx.ScopeProvider.BeginScope(baseBlock);
 
         // Simulates the EIP-161 scenario: storage is flushed for an account that was
@@ -708,7 +709,7 @@ public class ScopeProviderTests(bool useFlat)
     /// Models the driver: caches prepared for the base state, then a block-processing world state over a consumer
     /// scope that reads everything into them.
     /// </summary>
-    private static (PreBlockCaches Caches, WorldState Consumer) WarmConsumerCaches(Context ctx, Hash256 baseRoot, PreBlockCachesConfig config = null, ILogManager logManager = null)
+    private static (PreBlockCaches Caches, WorldState Consumer) WarmConsumerCaches(Context ctx, Hash256 baseRoot, PreBlockCachesConfig? config = null, ILogManager? logManager = null)
     {
         PreBlockCaches caches = config is null ? NewCaches() : new PreBlockCaches(config);
         PrewarmerScopeProvider consumerProvider = new(ctx.ScopeProvider, new PrewarmerState(caches, isPrewarmer: false), logManager ?? LimboLogs.Instance);
@@ -752,8 +753,8 @@ public class ScopeProviderTests(bool useFlat)
     private static Account CachedAccount(PreBlockCaches caches, Address address)
     {
         AddressAsKey key = address;
-        Assert.That(caches.StateCache.TryGetValue(in key, out Account account), Is.True, $"{address} is cached");
-        return account;
+        Assert.That(caches.StateCache.TryGetValue(in key, out Account? account), Is.True, $"{address} is cached");
+        return account!;
     }
 
     /// <summary>Whether a storage read of <paramref name="cell"/> would be answered from the storage cache.</summary>
@@ -998,10 +999,10 @@ public class ScopeProviderTests(bool useFlat)
         using (Assert.EnterMultipleScope())
         {
             Assert.That(carried, Is.EqualTo(committedRoot));
-            Assert.That(caches.StateCache.TryGetValue(in keyA, out Account account), Is.EqualTo(committedRoot));
+            Assert.That(caches.StateCache.TryGetValue(in keyA, out Account? account), Is.EqualTo(committedRoot));
             Assert.That(caches.StorageCache.TryGetValue(in SlotC5, out _), Is.EqualTo(committedRoot));
             Assert.That(testLogger.LogList, Is.EqualTo(expectedLogs));
-            if (committedRoot) Assert.That(account.Balance, Is.EqualTo((UInt256)400));
+            if (committedRoot) Assert.That(account!.Balance, Is.EqualTo((UInt256)400));
         }
     }
 
@@ -1725,7 +1726,7 @@ public class ScopeProviderTests(bool useFlat)
     /// <summary>A snapshot whose write the test drives, so it can observe where and when the write-back runs.</summary>
     private sealed class TestSnapshot(
         Action<IWorldStateScopeProvider.IWorldStateWriteBatch> write,
-        Exception disposeFailure = null) : IWorldStateScopeProvider.IBlockChangeSnapshot
+        Exception? disposeFailure = null) : IWorldStateScopeProvider.IBlockChangeSnapshot
     {
         public int WriteThreadId { get; private set; }
 
@@ -1775,8 +1776,8 @@ public class ScopeProviderTests(bool useFlat)
         {
             Assert.That(caches.PrepareFor(TestItem.KeccakB), Is.True, "preparing for the next block joins the write-back and keeps what it brought");
             Assert.That(caches.TryReadProducerAccount(TestItem.KeccakA, TestItem.AddressA, out _), Is.False);
-            Assert.That(caches.TryReadProducerAccount(TestItem.KeccakB, TestItem.AddressA, out Account account), Is.True);
-            Assert.That(account.Balance, Is.EqualTo((UInt256)400));
+            Assert.That(caches.TryReadProducerAccount(TestItem.KeccakB, TestItem.AddressA, out Account? account), Is.True);
+            Assert.That(account!.Balance, Is.EqualTo((UInt256)400));
             Assert.That(snapshot.Disposed, Is.True, "the block's collections go back once written");
         }
     }
@@ -1840,16 +1841,16 @@ public class ScopeProviderTests(bool useFlat)
     private static void LockEntryHolding(SeqlockCache<AddressAsKey, Account> cache, Address address)
     {
         Array entries = (Array)typeof(SeqlockCache<AddressAsKey, Account>)
-            .GetField("_entries", BindingFlags.NonPublic | BindingFlags.Instance)
-            .GetValue(cache);
+            .GetField("_entries", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .GetValue(cache)!;
         AddressAsKey key = address;
         for (int i = 0; i < entries.Length; i++)
         {
-            object entry = entries.GetValue(i);
-            if (!key.Equals((AddressAsKey)entry.GetType().GetField("Key").GetValue(entry))) continue;
+            object entry = entries.GetValue(i)!;
+            if (!key.Equals((AddressAsKey)entry.GetType().GetField("Key")!.GetValue(entry)!)) continue;
 
-            FieldInfo header = entry.GetType().GetField("HashEpochSeqLock");
-            header.SetValue(entry, (long)header.GetValue(entry) | long.MinValue);
+            FieldInfo header = entry.GetType().GetField("HashEpochSeqLock")!;
+            header.SetValue(entry, (long)header.GetValue(entry)! | long.MinValue);
             entries.SetValue(entry, i);
             return;
         }
@@ -1868,7 +1869,7 @@ public class ScopeProviderTests(bool useFlat)
         IWorldStateScopeProvider.IScope baseScope = Substitute.For<IWorldStateScopeProvider.IScope>();
         baseScope.RootHash.Returns(TestItem.KeccakA);
         IWorldStateScopeProvider baseProvider = Substitute.For<IWorldStateScopeProvider>();
-        baseProvider.TryBeginScope(Arg.Any<BlockHeader>(), Arg.Any<LocalMetrics>(), out Arg.Any<IWorldStateScopeProvider.IScope>()).Returns(call => call.Succeed(2, baseScope));
+        baseProvider.TryBeginScope(Arg.Any<BlockHeader>(), Arg.Any<LocalMetrics>(), out Arg.Any<IWorldStateScopeProvider.IScope?>()).Returns(call => call.Succeed(2, baseScope));
         PrewarmerScopeProvider consumer = new(baseProvider, new PrewarmerState(caches, isPrewarmer: false), LimboLogs.Instance);
 
         bool ran = false;
@@ -1897,7 +1898,7 @@ public class ScopeProviderTests(bool useFlat)
         caches.ConsumerScopeOpened += () => throw new InvalidOperationException("join failed");
         IWorldStateScopeProvider.IScope baseScope = Substitute.For<IWorldStateScopeProvider.IScope>();
         IWorldStateScopeProvider baseProvider = Substitute.For<IWorldStateScopeProvider>();
-        baseProvider.TryBeginScope(Arg.Any<BlockHeader>(), Arg.Any<LocalMetrics>(), out Arg.Any<IWorldStateScopeProvider.IScope>()).Returns(call => call.Succeed(2, baseScope));
+        baseProvider.TryBeginScope(Arg.Any<BlockHeader>(), Arg.Any<LocalMetrics>(), out Arg.Any<IWorldStateScopeProvider.IScope?>()).Returns(call => call.Succeed(2, baseScope));
         PrewarmerScopeProvider consumer = new(baseProvider, new PrewarmerState(caches, isPrewarmer: false), LimboLogs.Instance);
 
         Assert.That(() => consumer.BeginScope(Build.A.BlockHeader.TestObject), Throws.InvalidOperationException);
@@ -1984,7 +1985,7 @@ public class ScopeProviderTests(bool useFlat)
         bool openDuringBaseDispose = false;
         baseScope.When(s => s.Dispose()).Do(_ => openDuringBaseDispose = caches.ConsumerScopeOpen);
         IWorldStateScopeProvider baseProvider = Substitute.For<IWorldStateScopeProvider>();
-        baseProvider.TryBeginScope(Arg.Any<BlockHeader>(), Arg.Any<LocalMetrics>(), out Arg.Any<IWorldStateScopeProvider.IScope>()).Returns(call => call.Succeed(2, baseScope));
+        baseProvider.TryBeginScope(Arg.Any<BlockHeader>(), Arg.Any<LocalMetrics>(), out Arg.Any<IWorldStateScopeProvider.IScope?>()).Returns(call => call.Succeed(2, baseScope));
         PrewarmerScopeProvider consumer = new(baseProvider, new PrewarmerState(caches, isPrewarmer: false), LimboLogs.Instance);
 
         using (consumer.BeginScope(Build.A.BlockHeader.TestObject))
@@ -2057,7 +2058,7 @@ public class ScopeProviderTests(bool useFlat)
     {
         IWorldStateScopeProvider.IScope inner = Substitute.For<IWorldStateScopeProvider.IScope>();
         IWorldStateScopeProvider innerProvider = Substitute.For<IWorldStateScopeProvider>();
-        innerProvider.TryBeginScope(Arg.Any<BlockHeader>(), Arg.Any<LocalMetrics>(), out Arg.Any<IWorldStateScopeProvider.IScope>()).Returns(call => call.Succeed(2, inner));
+        innerProvider.TryBeginScope(Arg.Any<BlockHeader>(), Arg.Any<LocalMetrics>(), out Arg.Any<IWorldStateScopeProvider.IScope?>()).Returns(call => call.Succeed(2, inner));
 
         IWorldStateScopeProvider decorated = new WorldStateMetricsScopeProvider(
             new WorldStateScopeOperationLogger(innerProvider, LimboLogs.Instance), _ => { });
@@ -2068,7 +2069,7 @@ public class ScopeProviderTests(bool useFlat)
         Address addressA = TestItem.AddressA;
         using (main.BeginScope(null))
         {
-            caches.MainScope.HintWarmAccount(addressA);
+            caches.MainScope!.HintWarmAccount(addressA);
             caches.MainScope.HintWarmSlot(addressA, (UInt256)1);
         }
 
@@ -2444,10 +2445,10 @@ public class ScopeProviderTests(bool useFlat)
     {
         public bool TryResult { get; set; } = true;
         public List<BlockHeader> Targets { get; } = [];
-        public BlockHeader LastTarget { get; private set; }
-        public LocalMetrics LastMetrics { get; private set; }
+        public BlockHeader LastTarget { get; private set; } = null!;
+        public LocalMetrics LastMetrics { get; private set; } = null!;
 
-        public bool HasRoot(BlockHeader baseBlock) => true;
+        public bool HasRoot(BlockHeader? baseBlock) => true;
 
         public bool HasStateForTargetBlock(BlockHeader targetBlock)
         {
@@ -2456,7 +2457,7 @@ public class ScopeProviderTests(bool useFlat)
             return TryResult;
         }
 
-        public bool TryBeginScopeAtTarget(BlockHeader targetBlock, LocalMetrics metrics, out IWorldStateScopeProvider.IScope scope)
+        public bool TryBeginScopeAtTarget(BlockHeader targetBlock, LocalMetrics metrics, [NotNullWhen(true)] out IWorldStateScopeProvider.IScope? scope)
         {
             LastTarget = targetBlock;
             Targets.Add(targetBlock);
@@ -2471,7 +2472,7 @@ public class ScopeProviderTests(bool useFlat)
             return true;
         }
 
-        public bool TryBeginScope(BlockHeader baseBlock, LocalMetrics metrics, out IWorldStateScopeProvider.IScope scope)
+        public bool TryBeginScope(BlockHeader? baseBlock, LocalMetrics metrics, [NotNullWhen(true)] out IWorldStateScopeProvider.IScope? scope)
         {
             scope = Substitute.For<IWorldStateScopeProvider.IScope>();
             return true;

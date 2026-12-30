@@ -89,7 +89,7 @@ public class StateProviderCodeFlushTests
 
     private sealed class RecordingCodeDb : IWorldStateScopeProvider.ICodeDb, IWorldStateScopeProvider.ICodeSetter
     {
-        private byte[] _code;
+        private byte[] _code = null!;
         public int Writes { get; private set; }
         public bool Fail { get; init; }
         public ReadOnlyMemory<byte> GetCode(in ValueHash256 codeHash) => _code;

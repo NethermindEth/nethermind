@@ -90,13 +90,17 @@ public static class Presets
     public const int SyncCommitteeSize = Minimal ? 32 : 512;
     public static readonly ulong EpochsPerSyncCommitteePeriod = Minimal ? 8UL : IsGnosis ? 512UL : 256UL;
 
+    /// <summary><c>TARGET_AGGREGATORS_PER_SYNC_SUBCOMMITTEE</c> (altair/validator.md is_sync_committee_aggregator).</summary>
+    public const ulong TargetAggregatorsPerSyncSubcommittee = 16;
+
     // Bellatrix — updated penalty values (still in force for Electra rewards/penalties)
     public const ulong InactivityPenaltyQuotientBellatrix = 16_777_216;
     public const ulong ProportionalSlashingMultiplierBellatrix = 3;
 
     // Capella — withdrawals
     internal const int DefaultMaxWithdrawalsPerPayload = Minimal ? 4 : 16;
-    public static readonly int MaxWithdrawalsPerPayload = IsGnosis ? 8 : DefaultMaxWithdrawalsPerPayload;
+    internal const int GnosisMaxWithdrawalsPerPayload = 8;
+    public static readonly int MaxWithdrawalsPerPayload = IsGnosis ? GnosisMaxWithdrawalsPerPayload : DefaultMaxWithdrawalsPerPayload;
     public static readonly int MaxValidatorsPerWithdrawalsSweep = Minimal ? 16 : IsGnosis ? 8_192 : 16_384;
 
     // Electra — gwei values
@@ -149,8 +153,7 @@ public static class Presets
     /// <summary><c>MIN_BUILDER_WITHDRAWABILITY_DELAY</c>, in epochs.</summary>
     public const ulong MinBuilderWithdrawabilityDelay = Minimal ? 2 : 64;
 
-    // Operation list bounds enforced at runtime rather than by the SSZ type (progressive lists,
-    // unlike the pre-Gloas bounded lists they replace, carry no compile-time length limit).
+    // Operation list limits, enforced when the SSZ decodes and when a block is processed.
     public const int MaxProposerSlashings = 16;
     public const int MaxAttesterSlashingsElectra = 1;
     public const int MaxAttestationsElectra = 8;
@@ -158,6 +161,7 @@ public static class Presets
     public const int MaxBlsToExecutionChanges = 16;
     /// <summary><c>MAX_PAYLOAD_ATTESTATIONS</c> (specs/gloas/beacon-chain.md "Max operations per block").</summary>
     public const int MaxPayloadAttestations = 4;
+    internal const ulong MaxTransactionsPerPayload = 1_048_576;
     public const int MaxDepositRequestsPerPayload = 8_192;
     public const int MaxWithdrawalRequestsPerPayload = 16;
     public const int MaxConsolidationRequestsPerPayload = 2;

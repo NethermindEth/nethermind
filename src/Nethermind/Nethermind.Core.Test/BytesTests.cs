@@ -841,6 +841,84 @@ namespace Nethermind.Core.Test
             }
         }
 
+        [Test]
+        public void FastHash_FoldsFourLanesBeforeTheTail([Values(65, 128, 151)] int length)
+        {
+            Require(AesIsSupported, "AES path");
+            byte[] input = new byte[length];
+            for (int i = 0; i < length; i++) input[i] = (byte)i;
+            Vector128<byte> seed = Vector128.Create(1234u).AsByte();
+
+            Vector128<byte> Mix(Vector128<byte> state, int offset)
+            {
+                Vector128<byte> block = MemoryMarshal.Read<Vector128<byte>>(input.AsSpan(offset));
+                return AesRound(AesRound(state ^ block) ^ seed) ^ seed;
+            }
+
+            int end = length / 64 * 64;
+            Vector128<byte> Lane(int index)
+            {
+                Vector128<byte> state = seed;
+                for (int offset = index * 16; offset < end; offset += 64) state = Mix(state, offset);
+                return state;
+            }
+
+            Vector128<byte> left = AesRound(Lane(0)) ^ Lane(1);
+            Vector128<byte> right = AesRound(Lane(2)) ^ Lane(3);
+            Vector128<byte> folded = AesRound(AesRound(left) ^ right) ^ seed;
+            for (int offset = end; offset < length; offset += 16) folded = Mix(folded, Math.Min(offset, length - 16));
+
+            Vector128<ulong> result = (AesRound(folded) ^ SpanExtensions.ComputeAesFinalSeed()).AsUInt64();
+            int expected = (int)SpanExtensions.MumFold(result.GetElement(0), result.GetElement(1));
+            Assert.That(FastHashAes(input, 1234u), Is.EqualTo(expected));
+        }
+
+        [Test]
+        public void Address_and_slot_use_distinct_round_keys()
+        {
+            Require(AesIsSupported, "AES path");
+            byte[] input = new byte[52];
+            for (int i = 0; i < input.Length; i++) input[i] = (byte)(i + 1);
+            Vector128<byte> seed = SpanExtensions.ComputeAesPairSeed();
+            Vector128<byte> final = SpanExtensions.ComputeAesFinalSeed();
+            Vector128<byte> second = final ^ Vector128.Create(0x9E3779B97F4A7C15UL, 0xBF58476D1CE4E5B9UL).AsByte();
+            Vector128<byte> third = seed ^ Vector128.Create(0x94D049BB133111EBUL, 0x2545F4914F6CDD1DUL).AsByte();
+            Vector128<byte> fourth = final ^ Vector128.Create(0xD6E8FEB86659FD93UL, 0xA0761D6478BD642FUL).AsByte();
+            Vector128<byte> fifth = seed ^ Vector128.Create(0xE7037ED1A0B428DBUL, 0x8EBC6AF09C88C6E3UL).AsByte();
+
+            Vector128<byte> state = seed ^ MemoryMarshal.Read<Vector128<byte>>(input);
+            state = AesRound(AesRound(state) ^ seed) ^ seed;
+            state ^= Vector128.CreateScalar(MemoryMarshal.Read<uint>(input.AsSpan(16))).AsByte();
+            state = AesRound(AesRound(state) ^ second) ^ second;
+            state ^= MemoryMarshal.Read<Vector128<byte>>(input.AsSpan(20));
+            state = AesRound(AesRound(state) ^ third) ^ third;
+            state ^= MemoryMarshal.Read<Vector128<byte>>(input.AsSpan(36));
+            Vector128<ulong> result = (AesRound(AesRound(state) ^ fourth) ^ fifth).AsUInt64();
+            long expected = SpanExtensions.MumFold(result.GetElement(0), result.GetElement(1));
+            Assert.That(SpanExtensions.FastHash64ForAddressAndSlot(ref input[0], ref input[20]), Is.EqualTo(expected));
+        }
+
+        [Test]
+        public void FastHash_MixesEachBlockTwiceBeforeAddingMoreInput([Values(32, 48, 64)] int length)
+        {
+            Require(AesIsSupported, "AES path");
+            byte[] input = new byte[length];
+            for (int i = 0; i < length; i++) input[i] = (byte)i;
+
+            Vector128<byte> seed = Vector128.Create(1234u).AsByte();
+            Vector128<byte> state = seed;
+            for (int offset = 0; offset < length; offset += 16)
+            {
+                state ^= MemoryMarshal.Read<Vector128<byte>>(input.AsSpan(offset));
+                state = AesRound(state) ^ seed;
+                state = AesRound(state) ^ seed;
+            }
+
+            Vector128<ulong> result = (AesRound(state) ^ SpanExtensions.ComputeAesFinalSeed()).AsUInt64();
+            int expected = (int)SpanExtensions.MumFold(result.GetElement(0), result.GetElement(1));
+            Assert.That(FastHashAes(input, 1234u), Is.EqualTo(expected));
+        }
+
         [TestCaseSource(nameof(FastHashSeedCases))]
         public void FastHash_SeedAffectsOutput(int length, uint seed1, uint seed2)
         {
@@ -1413,6 +1491,14 @@ namespace Nethermind.Core.Test
             };
 
             Assert.That(memory.IsNull(), Is.EqualTo(expected));
+        }
+
+        [Test]
+        public void SliceWithZeroPaddingEmptyOnError_is_empty_when_length_exceeds_int_range([Values(0x8000_0000u, uint.MaxValue)] uint length)
+        {
+            ReadOnlySpan<byte> sliced = new ReadOnlySpan<byte>([1, 2, 3]).SliceWithZeroPaddingEmptyOnError(2u, length);
+
+            Assert.That(sliced.IsEmpty, Is.True);
         }
     }
 }

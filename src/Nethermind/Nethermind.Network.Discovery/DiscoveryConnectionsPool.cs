@@ -95,18 +95,20 @@ public sealed class DiscoveryConnectionsPool(
     private static IDatagramSocket Bind(Func<IPAddress, IDatagramSocket> socketFactory, IPAddress address, int port)
     {
         IDatagramSocket socket = socketFactory(address);
+        bool transferred = false;
         try
         {
-            return NetworkHelper.HandlePortTakenError(() =>
+            IDatagramSocket bound = NetworkHelper.HandlePortTakenError(() =>
             {
                 socket.Bind(new IPEndPoint(address, port));
                 return socket;
             }, port);
+            transferred = true;
+            return bound;
         }
-        catch
+        finally
         {
-            socket.Dispose();
-            throw;
+            if (!transferred) socket.Dispose();
         }
     }
 
@@ -141,13 +143,20 @@ public sealed class DiscoveryConnectionsPool(
                     continue;
                 }
 
+                PooledUdpReceiveResult packet = PooledUdpReceiveResult.Copy(buffer.AsSpan(0, receivedBytes), senders.GetOrAdd(senderAddress));
+                bool transferred = false;
                 try
                 {
-                    onReceive(PooledUdpReceiveResult.Copy(buffer.AsSpan(0, receivedBytes), senders.GetOrAdd(senderAddress)));
+                    onReceive(packet);
+                    transferred = true;
                 }
                 catch (Exception e)
                 {
                     if (_logger.IsError) _logger.Error("Exception when processing discovery messages", e);
+                }
+                finally
+                {
+                    if (!transferred) packet.Dispose();
                 }
             }
         }

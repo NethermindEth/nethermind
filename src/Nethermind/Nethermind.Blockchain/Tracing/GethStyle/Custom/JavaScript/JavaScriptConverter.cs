@@ -67,8 +67,6 @@ public static class JavaScriptConverter
 
     private static Engine CurrentEngine => Engine.CurrentEngine ?? throw new InvalidOperationException("No engine set");
 
-    public static ITypedArray<byte> ToTypedScriptArray(this byte[] array) => CurrentEngine.CreateUint8Array(array);
-
     public static ITypedArray<byte> ToTypedScriptArray(this ReadOnlySpan<byte> span) => CurrentEngine.CreateUint8Array(span);
 
     public static ITypedArray<byte> ToTypedScriptArray(this ReadOnlyMemory<byte> memory) => CurrentEngine.CreateUint8Array(memory.Span);

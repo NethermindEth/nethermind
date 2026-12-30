@@ -3,10 +3,10 @@
 
 using System;
 using System.Buffers;
-using System.Collections.Generic;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Text.Json;
+using Nethermind.Blockchain.Tracing.ParityStyle;
+using Nethermind.Core.Collections;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
@@ -25,6 +25,7 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
     private readonly NativeCallTracer _inner;
     private readonly IReleaseSpec _spec;
     private readonly GethTraceOptions _options;
+    private readonly TraceDataBudget? _dataBudget;
     private readonly JsonConfig _config;
     private readonly string? _blockHash;
     private readonly ulong _blockNumber;
@@ -46,7 +47,14 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
             _txHash = tx.Hash?.ToString();
             _position = PositionOf(block.Transactions, tx);
         }
-        _inner = new NativeCallTracer(tx, spec, options with { Tracer = NativeCallTracer.CallTracer, TracerConfig = null });
+        // Charged per transaction; the call frames charge a child of it, given back once the flat JSON replaces them.
+        _dataBudget = options.NativeTraceDataBudget?.CreateChild();
+        _inner = new NativeCallTracer(tx, spec, options with
+        {
+            Tracer = NativeCallTracer.CallTracer,
+            TracerConfig = null,
+            NativeTraceDataBudget = _dataBudget
+        });
         IsTracingActions = true;
         IsTracingStack = false;
         IsTracingOpLevelStorage = false;
@@ -156,8 +164,8 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
             if (!root.CallsSpan.IsEmpty)
             {
                 // Preorder walk: path holds the trace address of the current frame, parents its ancestors.
-                List<NativeCallTracerCallFrame> parents = [];
-                List<int> path = [];
+                using ArrayPoolListRef<NativeCallTracerCallFrame> parents = new(0);
+                using ArrayPoolListRef<int> path = new(0);
                 NativeCallTracerCallFrame parent = root;
                 int next = 0;
                 while (true)
@@ -167,7 +175,7 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
                     {
                         NativeCallTracerCallFrame child = calls[next];
                         path.Add(next);
-                        WriteFrame(writer, child, CollectionsMarshal.AsSpan(path), child.CallsSpan.Length);
+                        WriteFrame(writer, child, path.AsSpan(), child.CallsSpan.Length);
                         parents.Add(parent);
                         parent = child;
                         next = 0;
@@ -184,11 +192,17 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
             }
             writer.WriteEndArray();
         }
-        return _result = new GethLikeTxTrace
+        // The flat frames are kept as their JSON, which can be larger than the call frames charged for them.
+        _dataBudget?.Add(buffer.WrittenCount);
+        GethLikeTxTrace result = new()
         {
             TxHash = trace.TxHash,
-            CustomTracerResult = new GethLikeCustomTrace { Value = JsonElement.Parse(buffer.WrittenSpan) }
+            CustomTracerResult = new GethLikeCustomTrace { Value = JsonElement.Parse(buffer.WrittenSpan) },
+            RetainedData = _dataBudget
         };
+        // The result keeps only the JSON, and the call frames are disposed with their trace.
+        trace.ReleaseRetainedData();
+        return _result = result;
     }
 
     private void WriteFrame(Utf8JsonWriter writer, NativeCallTracerCallFrame frame, ReadOnlySpan<int> path, int children)

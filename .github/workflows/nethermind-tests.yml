@@ -70,6 +70,7 @@ jobs:
             list: >-
               Nethermind.BalRecorder.Test
               Nethermind.Mining.Test
+              Nethermind.PQ.Test
               Nethermind.Sockets.Test
               Nethermind.State.Flat.History.Test
               Nethermind.Taiko.Test
@@ -94,7 +95,6 @@ jobs:
           - name: Nethermind tests 4
             list: >-
               Nethermind.Blockchain.Test
-              Nethermind.Clique.Test
               Nethermind.EthStats.Test
               Nethermind.Flashbots.Test
               Nethermind.Logging.NLog.Test

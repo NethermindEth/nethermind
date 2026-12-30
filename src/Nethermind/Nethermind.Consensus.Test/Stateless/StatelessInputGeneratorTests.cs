@@ -17,6 +17,7 @@ using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Stateless;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
+using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
@@ -32,6 +33,7 @@ using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.State;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Serialization.Rlp.Eip7928;
 using Nethermind.Serialization.Ssz;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
@@ -78,10 +80,10 @@ public class StatelessInputGeneratorTests
                         SszExecutionRequests requests = input.NewPayloadRequest.ExecutionRequests;
                         requests.Deposits = [];
                         input.NewPayloadRequest.ExecutionRequests = requests;
-                        payload.BlockHash = input.NewPayloadRequest.ToBlock(requestsEnabled: true)!.Header.CalculateHash();
+                        payload.BlockHash = input.NewPayloadRequest.ToBlock(requestsEnabled: true, systemItemAllowance: false)!.Header.CalculateHash();
                         break;
                 }
-                Block reconstructed = input.NewPayloadRequest.ToBlock(requestsEnabled: true)!;
+                Block reconstructed = input.NewPayloadRequest.ToBlock(requestsEnabled: true, systemItemAllowance: false)!;
                 Assert.That(HeaderValidator.ValidateHash(reconstructed.Header), Is.EqualTo(mutation is "valid" or "requests"));
                 encoded = Reencode(encoded, input);
             }
@@ -129,7 +131,7 @@ public class StatelessInputGeneratorTests
 
             // The declared block hash no longer matches either, so only the decode step pins the empty-entry rule.
             StatelessInput<SszExecutionPayload>.Decode(modified.AsSpan(sizeof(ushort)), out StatelessInput<SszExecutionPayload> decoded);
-            Assert.That(() => decoded.NewPayloadRequest.ToBlock(requestsEnabled: true), Throws.InvalidOperationException);
+            Assert.That(() => decoded.NewPayloadRequest.ToBlock(requestsEnabled: true, systemItemAllowance: false), Throws.InvalidOperationException);
 
             StatelessValidationResult.Decode(StatelessExecutor.Execute(modified), out StatelessValidationResult result);
             Assert.That(result.IsSuccess, Is.False);
@@ -196,6 +198,62 @@ public class StatelessInputGeneratorTests
     }
 
     [Test]
+    public void Direct_execution_rejects_the_AuRa_withdrawal_contract_spec([Values] bool auRa)
+    {
+        (Block block, Witness witness, ISpecProvider supported) = CreateBlock(amsterdam: false);
+        using (witness)
+        {
+            ISpecProvider specProvider = auRa ? new AuRaTestSpecProvider(supported.GetSpec(block.Header)) : supported;
+            Assert.That(StatelessExecutor.Execute(block, witness, specProvider), Is.EqualTo(!auRa));
+        }
+    }
+
+    [Test]
+    public void Trusted_execution_support_matches_the_guest_for_an_AuRa_withdrawal_chain([Values] bool gnosis)
+    {
+        ulong chainId = gnosis ? BlockchainIds.Gnosis : BlockchainIds.Mainnet;
+        (Block block, Witness witness, ISpecProvider supported) = CreateBlock(amsterdam: false, currentChainActivation: true,
+            requests: !gnosis, chainId: chainId);
+        using (witness)
+        {
+            Assert.That(StatelessExecutor.Execute(block, witness, supported), Is.True);
+
+            byte[] input = TrustedInput.Write(chainId, block, witness);
+            StatelessValidationResult.Decode(StatelessExecutor.ExecuteTrusted(input), out StatelessValidationResult result);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(StatelessExecutor.SupportsTrustedExecution(input), Is.EqualTo(!gnosis));
+                Assert.That(result.IsSuccess, Is.EqualTo(!gnosis));
+            }
+        }
+    }
+
+    [Test]
+    [NonParallelizable]
+    public async Task Encoded_execution_rejects_an_AuRa_withdrawal_chain_with_its_metadata([Values] bool gnosis)
+    {
+        ulong chainId = gnosis ? BlockchainIds.Gnosis : BlockchainIds.Mainnet;
+        (Block block, Witness witness, ISpecProvider supported) = CreateBlock(amsterdam: false, currentChainActivation: true,
+            requests: !gnosis, chainId: chainId);
+        using (witness)
+        {
+            byte[] encoded = (await InputGenerator.EncodeInput(block, witness, supported))!;
+            StatelessValidationResult.Decode(StatelessExecutor.Execute(encoded), out StatelessValidationResult result);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.IsSuccess, Is.EqualTo(!gnosis));
+                Assert.That(result.ChainId, Is.EqualTo(chainId));
+                Assert.That(result.NewPayloadRequestRoot, Is.Not.EqualTo(Hash256.Zero));
+            }
+        }
+    }
+
+    private sealed class AuRaTestSpecProvider(IReleaseSpec spec) : TestSpecProvider(spec), ISpecProvider
+    {
+        public string SealEngine => SealEngineType.AuRa;
+    }
+
+    [Test]
     public void Direct_execution_rejects_missing_or_unrelated_parent([Values] bool unrelatedParent)
     {
         Block block = Build.A.Block.WithParentBeaconBlockRoot(TestItem.KeccakA).TestObject;
@@ -249,12 +307,12 @@ public class StatelessInputGeneratorTests
             if (amsterdam)
             {
                 StatelessInput<SszExecutionPayloadAmsterdam>.Decode(encoded.AsSpan(sizeof(ushort)), out StatelessInput<SszExecutionPayloadAmsterdam> input);
-                restored = input.NewPayloadRequest.ToBlock(requestsEnabled: true)!;
+                restored = input.NewPayloadRequest.ToBlock(requestsEnabled: true, systemItemAllowance: false)!;
             }
             else
             {
                 StatelessInput<SszExecutionPayload>.Decode(encoded.AsSpan(sizeof(ushort)), out StatelessInput<SszExecutionPayload> input);
-                restored = input.NewPayloadRequest.ToBlock(requestsEnabled: true)!;
+                restored = input.NewPayloadRequest.ToBlock(requestsEnabled: true, systemItemAllowance: false)!;
             }
 
             using (Assert.EnterMultipleScope())
@@ -282,7 +340,7 @@ public class StatelessInputGeneratorTests
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(input.NewPayloadRequest.ToBlock(requestsEnabled: true)!.Header.CalculateHash(), Is.EqualTo(block.Hash));
+                Assert.That(input.NewPayloadRequest.ToBlock(requestsEnabled: true, systemItemAllowance: false)!.Header.CalculateHash(), Is.EqualTo(block.Hash));
                 Assert.That(result.IsSuccess, Is.True);
             }
         }
@@ -303,7 +361,7 @@ public class StatelessInputGeneratorTests
         Assert.That(BinaryPrimitives.ReadUInt16BigEndian(encoded), Is.EqualTo(ProtocolFork.Current.ToRevision1SchemaId()));
         StatelessInput<SszExecutionPayload>.Decode(encoded.AsSpan(sizeof(ushort)), out StatelessInput<SszExecutionPayload> input);
 
-        Block restored = input.NewPayloadRequest.ToBlock(requestsEnabled)!;
+        Block restored = input.NewPayloadRequest.ToBlock(requestsEnabled, systemItemAllowance: false)!;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(restored.Header.RequestsHash, Is.EqualTo(block.Header.RequestsHash));
@@ -338,7 +396,29 @@ public class StatelessInputGeneratorTests
         byte[] encoded = NewPayloadRequest<SszExecutionPayload>.Encode(NewPayloadRequest<SszExecutionPayload>.From(block, SszExecutionPayload.From(block)));
         NewPayloadRequest<SszExecutionPayload>.Decode(encoded, out NewPayloadRequest<SszExecutionPayload> decoded);
 
-        Assert.That(decoded.ToBlock(requestsEnabled: true)!.Header.RequestsHash, Is.EqualTo(block.Header.RequestsHash));
+        Assert.That(decoded.ToBlock(requestsEnabled: true, systemItemAllowance: false)!.Header.RequestsHash, Is.EqualTo(block.Header.RequestsHash));
+    }
+
+    /// <remarks>Four items at a gas limit that pays for three: over the EIP-7928 limit, within it with EIP-8483's system items.</remarks>
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Block_access_list_item_limit_includes_the_system_items_only_with_eip8483(bool systemItemAllowance)
+    {
+        ReadOnlyBlockAccessList blockAccessList = Build.A.BlockAccessList
+            .WithAccountChanges(Build.An.AccountChanges.WithAddress(TestItem.AddressA).WithStorageReads(0, 1, 2).TestObject)
+            .TestObject;
+        Block block = Build.A.Block.WithParentBeaconBlockRoot(TestItem.KeccakA).WithWithdrawals([]).WithSlotNumber(0)
+            .WithGasLimit(3 * Eip7928Constants.ItemCost).WithEncodedBlockAccessList(BlockAccessListDecoder.EncodeToBytes(blockAccessList))
+            .TestObject;
+        byte[] encoded = NewPayloadRequest<SszExecutionPayloadAmsterdam>.Encode(
+            NewPayloadRequest<SszExecutionPayloadAmsterdam>.From(block, SszExecutionPayloadAmsterdam.From(block)));
+        NewPayloadRequest<SszExecutionPayloadAmsterdam>.Decode(encoded, out NewPayloadRequest<SszExecutionPayloadAmsterdam> decoded);
+
+        if (systemItemAllowance)
+            Assert.That(decoded.ToBlock(requestsEnabled: true, systemItemAllowance)!.EncodedBlockAccessList, Is.Not.Null);
+        else
+            Assert.That(() => decoded.ToBlock(requestsEnabled: true, systemItemAllowance),
+                Throws.InvalidOperationException.With.Message.StartsWith("BlockAccessListGasLimitExceeded"));
     }
 
     [Test]
@@ -390,10 +470,18 @@ public class StatelessInputGeneratorTests
             new TestSpecProvider(Osaka.Instance), new CancellationToken(canceled: true)), Throws.InstanceOf<OperationCanceledException>());
     }
 
-    internal static (Block Block, Witness Witness, ISpecProvider SpecProvider) CreateBlock(bool amsterdam, bool currentChainActivation = false, bool requests = true, byte[]? recoveryCall = null)
+    internal static (Block Block, Witness Witness, ISpecProvider SpecProvider) CreateBlock(bool amsterdam,
+        bool currentChainActivation = false, bool requests = true, byte[]? recoveryCall = null, ulong chainId = BlockchainIds.Mainnet)
     {
-        IReleaseSpec spec = amsterdam ? Amsterdam.Instance : Osaka.Instance;
-        ISpecProvider specProvider = new TestSpecProvider(spec);
+        ulong parentNumber = currentChainActivation ? 30_000_000UL : 0;
+        ulong parentTimestamp = currentChainActivation
+            ? chainId == BlockchainIds.Gnosis ? GnosisSpecProvider.OsakaTimestamp : MainnetSpecProvider.OsakaBlockTimestamp
+            : 1_000_000UL;
+        ForkActivation activation = (parentNumber + 1, parentTimestamp + 12);
+        IReleaseSpec spec = chainId == BlockchainIds.Gnosis
+            ? StatelessSpecProvider.Create(chainId, ProtocolFork.Current, activation).GetSpec(activation)
+            : amsterdam ? Amsterdam.Instance : Osaka.Instance;
+        ISpecProvider specProvider = new TestSpecProvider(spec) { ChainId = chainId };
         using IContainer container = new ContainerBuilder()
             .AddModule(new TestNethermindModule(spec))
             // The witness is assembled from trie nodes persisted in StateDb.
@@ -423,8 +511,8 @@ public class StatelessInputGeneratorTests
             }
             state.Commit(spec);
             state.CommitTree(0);
-            parent = Build.A.BlockHeader.WithNumber(currentChainActivation ? 30_000_000 : 0)
-                .WithTimestamp(currentChainActivation ? MainnetSpecProvider.OsakaBlockTimestamp : 1_000_000UL).WithStateRoot(state.StateRoot).TestObject;
+            parent = Build.A.BlockHeader.WithNumber(parentNumber)
+                .WithTimestamp(parentTimestamp).WithStateRoot(state.StateRoot).TestObject;
         }
 
         using StableLockScope stableState = container.Resolve<MainPruningTrieStoreFactory>().PruningTrieStore.PrepareStableState(CancellationToken.None);

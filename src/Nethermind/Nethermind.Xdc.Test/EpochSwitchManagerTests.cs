@@ -25,10 +25,10 @@ internal class EpochSwitchManagerTests
     private static readonly ImmutableArray<Address> StandbyAddresses = [TestItem.AddressE, TestItem.AddressF];
     private static readonly ImmutableArray<Signature> SignerSignatures = [TestItem.RandomSignatureA, TestItem.RandomSignatureB];
 
-    private IEpochSwitchManager _epochSwitchManager;
-    private IBlockTree _tree;
-    private ISpecProvider _config;
-    private ISnapshotManager _snapshotManager;
+    private IEpochSwitchManager _epochSwitchManager = null!;
+    private IBlockTree _tree = null!;
+    private ISpecProvider _config = null!;
+    private ISnapshotManager _snapshotManager = null!;
 
     [SetUp]
     public void Setup()

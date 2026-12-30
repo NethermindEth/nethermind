@@ -19,8 +19,8 @@ namespace Nethermind.Network.Test.Rlpx
     [TestFixture]
     public class ZeroNettyPacketSplitterTests
     {
-        private IByteBuffer _input;
-        private IByteBuffer _output;
+        private IByteBuffer _input = null!;
+        private IByteBuffer _output = null!;
 
         [SetUp]
         public void Setup()
@@ -76,8 +76,10 @@ namespace Nethermind.Network.Test.Rlpx
             Transaction a = Build.A.Transaction.TestObject;
             Transaction b = Build.A.Transaction.TestObject;
             Block block = Build.A.Block.WithTransactions(a, b).TestObject;
-            using NewBlockMessage newBlockMessage = new();
-            newBlockMessage.Block = block;
+            using NewBlockMessage newBlockMessage = new()
+            {
+                Block = block
+            };
 
             NewBlockMessageSerializer newBlockMessageSerializer = new();
             Packet packet = new("eth", 7, newBlockMessageSerializer.SerializeToArray(newBlockMessage));
@@ -99,8 +101,10 @@ namespace Nethermind.Network.Test.Rlpx
         {
             Transaction[] a = Build.A.Transaction.TestObjectNTimes(64);
             Block block = Build.A.Block.WithTransactions(a).TestObject;
-            using NewBlockMessage newBlockMessage = new();
-            newBlockMessage.Block = block;
+            using NewBlockMessage newBlockMessage = new()
+            {
+                Block = block
+            };
 
             NewBlockMessageSerializer newBlockMessageSerializer = new();
             Packet packet = new("eth", 7, newBlockMessageSerializer.SerializeToArray(newBlockMessage));
@@ -123,8 +127,10 @@ namespace Nethermind.Network.Test.Rlpx
         {
             Transaction[] a = Build.A.Transaction.TestObjectNTimes(64);
             Block block = Build.A.Block.WithTransactions(a).TestObject;
-            using NewBlockMessage newBlockMessage = new();
-            newBlockMessage.Block = block;
+            using NewBlockMessage newBlockMessage = new()
+            {
+                Block = block
+            };
 
             NewBlockMessageSerializer newBlockMessageSerializer = new();
             Packet packet = new("eth", 7, newBlockMessageSerializer.SerializeToArray(newBlockMessage));

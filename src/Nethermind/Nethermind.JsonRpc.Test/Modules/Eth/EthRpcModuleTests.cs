@@ -28,6 +28,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Eip2930;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Messages;
+using Nethermind.Core.Precompiles;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Blockchain;
 using Nethermind.Core.Test.Builders;
@@ -59,7 +60,9 @@ using Newtonsoft.Json.Linq;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
 using NUnit.Framework;
+using Nethermind.Db;
 using Nethermind.State;
+using Nethermind.State.Flat;
 
 namespace Nethermind.JsonRpc.Test.Modules.Eth;
 
@@ -201,8 +204,14 @@ public partial class EthRpcModuleTests
     public async Task Eth_get_transaction_by_hash()
     {
         using Context ctx = await Context.Create();
-        string serialized = await ctx.Test.TestEthRpc("eth_getTransactionByHash", ctx.Test.BlockTree.FindHeadBlock()!.Transactions.Last().Hash!.ToString());
-        Assert.That(JToken.Parse(serialized), Is.EqualTo(JToken.Parse("""{"jsonrpc":"2.0","result":{"hash":"0x7126cf20a0ad8bd51634837d9049615c34c1bff5e1a54e5663f7e23109bff48b","nonce":"0x2","blockHash":"0x29f141925d2d8e357ae5b6040c97aa12d7ac6dfcbe2b20e7b616d8907ac8e1f3","blockNumber":"0x3","blockTimestamp":"0x5e47e919","transactionIndex":"0x1","from":"0xb7705ae4c6f81b66cdb323c65f4e8133690fc099","to":"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358","value":"0x1","gasPrice":"0x1","gas":"0x5208","input":"0x","chainId":"0x1","type":"0x0","v":"0x25","s":"0x575361bb330bf38b9a89dd8279d42a20d34edeaeede9739a7c2bdcbe3242d7bb","r":"0xe7c5ff3cba254c4fe8f9f12c3f202150bb9a0aebeee349ff2f4acb23585f56bd"},"id":67}""")).Using(JToken.EqualityComparer));
+        Hash256 transactionHash = ctx.Test.BlockTree.FindHeadBlock()!.Transactions.Last().Hash!;
+        using ResultWrapper<TransactionForRpc?> directResult = ctx.Test.EthRpcModule.eth_getTransactionByHash(transactionHash);
+        string serialized = await ctx.Test.TestEthRpc("eth_getTransactionByHash", transactionHash.ToString());
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(directResult, Is.TypeOf<DirectTransactionResult>());
+            Assert.That(JToken.Parse(serialized), Is.EqualTo(JToken.Parse("""{"jsonrpc":"2.0","result":{"hash":"0x7126cf20a0ad8bd51634837d9049615c34c1bff5e1a54e5663f7e23109bff48b","nonce":"0x2","blockHash":"0x29f141925d2d8e357ae5b6040c97aa12d7ac6dfcbe2b20e7b616d8907ac8e1f3","blockNumber":"0x3","blockTimestamp":"0x5e47e919","transactionIndex":"0x1","from":"0xb7705ae4c6f81b66cdb323c65f4e8133690fc099","to":"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358","value":"0x1","gasPrice":"0x1","gas":"0x5208","input":"0x","chainId":"0x1","type":"0x0","v":"0x25","s":"0x575361bb330bf38b9a89dd8279d42a20d34edeaeede9739a7c2bdcbe3242d7bb","r":"0xe7c5ff3cba254c4fe8f9f12c3f202150bb9a0aebeee349ff2f4acb23585f56bd"},"id":67}""")).Using(JToken.EqualityComparer));
+        }
     }
 
     [Test]
@@ -314,7 +323,6 @@ public partial class EthRpcModuleTests
                 @this.Container.Resolve<FilterStore>(),
                 @this.Container.Resolve<FilterManager>(),
                 @this.BlockFinder,
-                @this.BlockTree,
                 @this.ReceiptFinder,
                 @this.StateReader,
                 txPool,
@@ -2165,6 +2173,24 @@ public partial class EthRpcModuleTests
         }
     }
 
+    // Zero values under a cut proof are the answer for an account or slot that does not exist, so a lost node must fail.
+    [Test]
+    public async Task Eth_get_proof_fails_on_a_missing_trie_node([Values(FlatDbColumns.StateTopNodes, FlatDbColumns.StorageNodes)] FlatDbColumns lostColumn)
+    {
+        using Context ctx = await Context.Create(useFlatDb: true);
+        ctx.Test.WorldStateManager.FlushCache(CancellationToken.None);
+        ctx.Test.Container.Resolve<IColumnsDb<FlatDbColumns>>().GetColumnDb(lostColumn).Clear();
+
+        string serialized = await ctx.Test.TestEthRpc("eth_getProof", TestItem.AddressA.Bytes.ToHexString(true), new[] { "0x1" }, "latest");
+
+        JToken? error = JToken.Parse(serialized)["error"];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((int?)error?["code"], Is.EqualTo(ErrorCodes.ResourceNotFound), serialized);
+            Assert.That((string?)error?["message"], Does.StartWith("missing trie node"));
+        }
+    }
+
     [Test]
     public async Task Eth_get_block_by_number_empty_param()
     {
@@ -2998,6 +3024,36 @@ public partial class EthRpcModuleTests
         }
 
         string serialized = await test.TestEthRpc("eth_createAccessList", transaction, "0x0", null, optimize);
+        Assert.That(serialized, Is.EqualTo(expected));
+    }
+
+    // The given list adds nothing the run would not find, so the answer is the one for no given list. It has as many
+    // addresses and keys as the list the run finds, while missing an address and a key of it.
+    [TestCase(true, TestName = "Eth_create_access_list_reports_the_gas_of_the_list_it_returns_when_the_given_list_repeats_an_entry")]
+    [TestCase(false, TestName = "Eth_create_access_list_reports_the_gas_of_the_list_it_returns_when_the_given_list_names_a_precompile")]
+    public async Task Eth_create_access_list_reports_the_gas_of_the_list_it_returns(bool repeatedEntry)
+    {
+        using TestRpcBlockchain test = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build(new TestSpecProvider(Berlin.Instance));
+
+        (byte[] code, AccessListForRpc _) = GetTestAccessList();
+        AccessListTransactionForRpc transaction = test.JsonSerializer.Deserialize<AccessListTransactionForRpc>($"{{\"type\":\"0x1\", \"data\": \"{code.ToHexString(true)}\"}}")
+            ?? throw new InvalidOperationException("Expected an access-list transaction.");
+        string expected = await test.TestEthRpc("eth_createAccessList", transaction, "0x0", null, false);
+
+        Address createdContract = new("0xbd770416a3345f91e4b34576cb804a576fa48eb1");
+        AccessList.Builder given = new();
+        if (repeatedEntry)
+        {
+            given.AddAddress(createdContract).AddStorage(UInt256.One).AddAddress(createdContract).AddStorage(UInt256.One);
+        }
+        else
+        {
+            given.AddAddress(PrecompiledAddresses.ECRecover).AddAddress(createdContract).AddStorage(UInt256.One).AddStorage((UInt256)2);
+        }
+
+        transaction.AccessList = AccessListForRpc.FromAccessList(given.Build());
+        string serialized = await test.TestEthRpc("eth_createAccessList", transaction, "0x0", null, false);
+
         Assert.That(serialized, Is.EqualTo(expected));
     }
 
@@ -3842,7 +3898,7 @@ public partial class EthRpcModuleTests
         string serialized = await ctx.Test.TestEthRpc("eth_sign", keyAddress, message.ToHexString(true));
 
         JsonRpcResponse<string> response = ctx.Test.JsonSerializer.Deserialize<JsonRpcResponse<string>>(serialized)!;
-        Address recovered = new EthereumEcdsa(1).RecoverAddress(new Signature(response.Result), Eip191Hasher.HashMessage(message))!;
+        Address recovered = new EthereumEcdsa(1).RecoverAddress(new Signature(response.Result!), Eip191Hasher.HashMessage(message))!;
 
         Assert.That(recovered, Is.EqualTo(new Address(keyAddress)));
     }

@@ -430,9 +430,9 @@ public class BlockDecoderTests
     }
 
     /// <summary>EIP-8141 § Transaction Hash: every path that hashes an encoded block gives a frame transaction its
-    /// identifying hash, not the hash of its encoding.</summary>
+    /// signature hash, not the hash of its encoding.</summary>
     [Test]
-    public void Frame_transaction_hash_is_the_identifying_hash_on_every_encoded_block_path()
+    public void Frame_transaction_hash_is_the_signature_hash_on_every_encoded_block_path()
     {
         // The "mixed" vector of the EIP's test cases.
         byte[] frameTxEncoding = Bytes.FromHexString(
@@ -440,7 +440,7 @@ public class BlockDecoderTests
         Transaction frameTx = TxDecoder.Instance.Decode(frameTxEncoding, RlpBehaviors.SkipTypedWrapping)!;
         // Without a hash, so receipt recovery from a block in memory has to compute it.
         Transaction unhashed = TxDecoder.Instance.Decode(frameTxEncoding, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.ExcludeHashes)!;
-        Hash256 expected = new("0xf047b076196e5f31371374d598e195f9aec6b4e7058a883a283de287a708fa78");
+        Hash256 expected = new("0x7838dee39c2d283c38d2c4dd2cc884ed8901f2e5d1d6b21aa98ffa4b8fb4ea10");
         Transaction legacy = Build.A.Transaction.WithNonce(1).WithType(TxType.Legacy).Signed().TestObject;
         Block block = Build.A.Block.WithNumber(1).WithBaseFeePerGas(1).WithTransactions(legacy, frameTx).TestObject;
         BlockDecoder decoder = new();

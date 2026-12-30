@@ -354,7 +354,7 @@ public sealed class McpNodeCapabilities(
         long? oldestBody = floors.Body ?? Oldest(capabilities?.Blocks);
         long? oldestReceipt = !receiptConfig.StoreReceipts ? null
             : receiptConfig.DeriveFromState ? oldestBody
-            : floors.Receipt ?? Oldest(capabilities?.Receipts);
+            : floors.Receipt ?? Oldest(capabilities?.Logs);
         long? stateRetention = capabilities?.State.DeleteStrategy is { } stateWindow ? ToLong(stateWindow.RetentionBlocks) : null;
 
         // The detected summary names the configured boundary; the window actually kept is what eth_capabilities reports.

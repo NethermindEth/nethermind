@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
+using Nethermind.Core.Test.Threading;
 using Nethermind.Crypto;
 using Nethermind.Kademlia;
 using Nethermind.Logging;
@@ -28,9 +29,24 @@ namespace Nethermind.Network.Discovery.Test.Discv5;
 
 public class KademliaAdapterTests
 {
+    private readonly List<PeerAddressPolicy> _ownedPolicies = [];
+
+    private PeerAddressPolicy OwnPolicy(PeerAddressPolicy policy)
+    {
+        _ownedPolicies.Add(policy);
+        return policy;
+    }
+
+    private void DisposePolicies()
+    {
+        foreach (PeerAddressPolicy policy in _ownedPolicies) policy.Dispose();
+        _ownedPolicies.Clear();
+    }
+
     private IKademlia<PublicKey, Node> _kademlia = null!;
     private IRoutingTable<Node, ValueHash256> _routingTable = null!;
     private PacketCodec? _packetCodec;
+    private readonly List<KademliaAdapter> _adapters = [];
 
     [SetUp]
     public void SetUp()
@@ -40,10 +56,88 @@ public class KademliaAdapterTests
     }
 
     [TearDown]
-    public void TearDown()
+    public async Task TearDown()
     {
+        foreach (KademliaAdapter adapter in _adapters) await adapter.DisposeAsync();
+        _adapters.Clear();
+        DisposePolicies();
         _packetCodec?.Dispose();
         _packetCodec = null;
+    }
+
+    [Test]
+    [CancelAfter(10000)]
+    public async Task Ping_deadline_while_waiting_for_dispatch_reports_a_local_refusal(CancellationToken token)
+    {
+        ManualTimeProvider clock = new();
+        TaskCompletionSource sendStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        IDatagramSocket socket = Substitute.For<IDatagramSocket>();
+        socket.SendToAsync(Arg.Any<ReadOnlyMemory<byte>>(), Arg.Any<IPEndPoint>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                sendStarted.TrySetResult();
+                return new ValueTask(Task.Delay(Timeout.InfiniteTimeSpan, call.Arg<CancellationToken>()));
+            });
+        DiscoveryV5Transport transport = new(LimboLogs.Instance);
+        transport.BindSocket(socket);
+        KademliaAdapter adapter = CreateAdapter(transport: transport, timeProvider: clock);
+
+        Task<bool> ping = adapter.Ping(new Node(TestItem.PublicKeyB, "8.8.8.8", 30303), token);
+        await sendStarted.Task.WaitAsync(token);
+        clock.AdvanceAndFireTimer(TimeSpan.FromSeconds(2));
+
+        using (Assert.EnterMultipleScope())
+        {
+            await Assert.ThrowsAsync<KademliaRequestNotSentException>(async () => await ping);
+            Assert.That(adapter.ResponseHandlerCount, Is.Zero);
+        }
+    }
+
+    [Test]
+    public void GetNodesAtDistances_ShouldRejectExcessInputBeforeWalking()
+    {
+        Assert.Throws<ArgumentException>(() => CreateAdapter().GetNodesAtDistances(new int[258]));
+        _kademlia.DidNotReceive().GetAllAtDistance(Arg.Any<int>());
+    }
+
+    [Test]
+    public void GetNodesAtDistances_ShouldCapUniqueDistances()
+    {
+        int[] distances = new int[257];
+        for (int i = 0; i < distances.Length; i++) distances[i] = i;
+        _kademlia.GetAllAtDistance(Arg.Any<int>()).Returns([]);
+        _kademlia.ClearReceivedCalls();
+
+        Assert.That(CreateAdapter().GetNodesAtDistances(distances), Is.Empty);
+
+        for (int i = 0; i < distances.Length; i++) _kademlia.Received(i < 8 ? 1 : 0).GetAllAtDistance(i);
+    }
+
+    [Test]
+    public void GetNodesAtDistances_ShouldWalkRepeatedDistanceOnce()
+    {
+        int[] distances = new int[257];
+        Array.Fill(distances, 10);
+        _kademlia.GetAllAtDistance(10).Returns([]);
+        _kademlia.ClearReceivedCalls();
+
+        Assert.That(CreateAdapter().GetNodesAtDistances(distances), Is.Empty);
+
+        _kademlia.Received(1).GetAllAtDistance(10);
+    }
+
+    [Test]
+    public void GetNodesAtDistances_ShouldCapResponseRecords()
+    {
+        Node[] nodes = new Node[17];
+        for (int i = 0; i < nodes.Length; i++)
+        {
+            byte[] key = new byte[64];
+            BitConverter.TryWriteBytes(key.AsSpan(), i + 1);
+            nodes[i] = CreateNode(new PublicKey(key), i + 1);
+        }
+        _kademlia.GetAllAtDistance(10).Returns(nodes);
+        Assert.That(CreateAdapter().GetNodesAtDistances([10]), Has.Length.EqualTo(16));
     }
 
     [Test]
@@ -101,48 +195,6 @@ public class KademliaAdapterTests
         }
 
         Assert.That(adapter.TryAcceptChallenge(endpoint), Is.False);
-    }
-
-    [Test]
-    public void AddressBurstLimiter_AllocatesFiltersAsBurstGrows()
-    {
-        const int filterSize = 8192;
-        const int burst = 16;
-        TimeSpan window = TimeSpan.FromHours(1);
-        IPAddress address = IPAddress.Parse("192.0.2.1");
-        _ = NodeFilter.CreateExact(filterSize, window).TryAccept(address);
-
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        NodeFilter filter = NodeFilter.CreateExact(filterSize, window);
-        long filterBytes = GC.GetAllocatedBytesForCurrentThread() - before;
-        GC.KeepAlive(filter);
-
-        before = GC.GetAllocatedBytesForCurrentThread();
-        AddressBurstLimiter limiter = new(burst, filterSize, window);
-        long constructionBytes = GC.GetAllocatedBytesForCurrentThread() - before;
-        Assert.That(constructionBytes, Is.InRange(filterBytes, filterBytes * 2));
-
-        for (int i = 0; i < burst; i++)
-        {
-            before = GC.GetAllocatedBytesForCurrentThread();
-            bool accepted = limiter.TryAccept(address);
-            long acceptanceBytes = GC.GetAllocatedBytesForCurrentThread() - before;
-
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(accepted, Is.True);
-                Assert.That(acceptanceBytes, i == 0 ? Is.LessThan(filterBytes) : Is.InRange(filterBytes, filterBytes * 2));
-            }
-        }
-
-        before = GC.GetAllocatedBytesForCurrentThread();
-        bool rejected = !limiter.TryAccept(address);
-        long rejectionBytes = GC.GetAllocatedBytesForCurrentThread() - before;
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(rejected, Is.True);
-            Assert.That(rejectionBytes, Is.LessThan(filterBytes));
-        }
     }
 
     [Test]
@@ -272,11 +324,11 @@ public class KademliaAdapterTests
         Node node = CreateNode(TestItem.PublicKeyB, 2);
         node.SetVerifiedEnr(retainedRecord);
 
-        Assert.That(KademliaAdapter.GetFindNodeRecord(node, allowNonRoutableRelays: false), Is.SameAs(retainedRecord));
+        Assert.That(KademliaAdapter.GetFindNodeRecord(node, allowNonRoutableRelays: PeerAddressPermissions.None), Is.SameAs(retainedRecord));
 
         node.ObserveEnrSequence(2);
 
-        Assert.That(KademliaAdapter.GetFindNodeRecord(node, allowNonRoutableRelays: false), Is.Null);
+        Assert.That(KademliaAdapter.GetFindNodeRecord(node, allowNonRoutableRelays: PeerAddressPermissions.None), Is.Null);
     }
 
     [Test]
@@ -351,8 +403,30 @@ public class KademliaAdapterTests
             KademliaAdapter.IsAcceptableNodeRecord(
                 NodeRecord.FromEnrString(record.ToString()),
                 testCase.ExpectedNodeId,
-                testCase.AllowNonRoutable),
+                testCase.AllowNonRoutable ? PeerAddressPermissions.All : PeerAddressPermissions.None),
             Is.EqualTo(testCase.ExpectedResult));
+    }
+
+    [TestCase(false, "8.8.8.8", 30304)]
+    [TestCase(true, "2606:4700:4700::1111", 30305)]
+    public void Discovery_endpoint_can_prefer_the_family_with_a_tcp_endpoint(bool preferTcp, string expectedIp, int expectedPort)
+    {
+        NodeRecord record = TestEnrBuilder.BuildSigned(TestItem.PrivateKeyB, IPAddress.Parse("8.8.8.8"), tcpPort: null, udpPort: 30304,
+            configureExtras: enr =>
+            {
+                enr.SetEntry(new Ip6Entry(IPAddress.Parse("2606:4700:4700::1111")));
+                enr.SetEntry(new Tcp6Entry(30306));
+                enr.SetEntry(new Udp6Entry(30305));
+            });
+
+        bool found = KademliaAdapter.TryGetAcceptableDiscoveryEndpoint(record, PeerAddressPermissions.None,
+            listenerAddress: null, preferredEndpoint: null, out IPEndPoint? endpoint, preferTcp);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(found, Is.True);
+            Assert.That(endpoint, Is.EqualTo(new IPEndPoint(IPAddress.Parse(expectedIp), expectedPort)));
+        }
     }
 
     [TestCase("10.0.0.1", "2606:4700:4700::1111", "::1", "2606:4700:4700::1111", 30306, 30305)]
@@ -379,7 +453,7 @@ public class KademliaAdapterTests
 
         bool result = KademliaAdapter.TryGetAcceptableNode(
             record,
-            allowNonRoutable: false,
+            allowNonRoutable: PeerAddressPermissions.None,
             localIp: IPAddress.Parse(localIp),
             node: out Node? node);
 
@@ -393,7 +467,7 @@ public class KademliaAdapterTests
             Assert.That(node!.Host, Is.EqualTo(expectedIp));
             Assert.That(node.Port, Is.EqualTo(expectedTcpPort));
             Assert.That(node.DiscoveryPort, Is.EqualTo(expectedUdpPort));
-            Assert.That(KademliaAdapter.IsAcceptableNodeRecord(record, node.Id.Hash, allowNonRoutable: false), Is.True);
+            Assert.That(KademliaAdapter.IsAcceptableNodeRecord(record, node.Id.Hash, allowNonRoutable: PeerAddressPermissions.None), Is.True);
         }
     }
 
@@ -426,7 +500,7 @@ public class KademliaAdapterTests
 
         bool result = KademliaAdapter.TryGetAcceptableNode(
             record,
-            allowNonRoutable,
+            allowNonRoutable ? PeerAddressPermissions.All : PeerAddressPermissions.None,
             localIp: IPAddress.IPv6Any,
             sourceEndpoint: IPEndPoint.Parse(source),
             node: out Node? node);
@@ -443,6 +517,9 @@ public class KademliaAdapterTests
     public async Task Handshake_StoresRecordOnlyWhenItAdvertisesPacketSource([Values] bool advertisesSource)
     {
         IPEndPoint source = IPEndPoint.Parse("8.8.8.8:30304");
+        Node known = Node.FromDiscoveryEndpoint(TestItem.PublicKeyB, source);
+        known.ValidatedProtocol = true;
+        ConfigureStoredNode(known);
         NodeRecord remoteRecord = TestEnrBuilder.BuildSigned(
             TestItem.PrivateKeyB,
             advertisesSource ? source.Address : IPAddress.Parse("1.1.1.1"),
@@ -514,7 +591,7 @@ public class KademliaAdapterTests
 
         bool result = KademliaAdapter.TryGetAcceptableNode(
             record,
-            allowNonRoutable: false,
+            allowNonRoutable: PeerAddressPermissions.None,
             localIp: IPAddress.Parse(localIp),
             node: out Node? node);
 
@@ -538,7 +615,7 @@ public class KademliaAdapterTests
 
         bool result = KademliaAdapter.TryGetAcceptableNode(
             record,
-            allowNonRoutable: false,
+            allowNonRoutable: PeerAddressPermissions.None,
             localIp: IPAddress.Parse(localIp),
             node: out Node? node);
 
@@ -619,7 +696,8 @@ public class KademliaAdapterTests
         }
     }
 
-    private KademliaAdapter CreateAdapter(Node? currentNode = null, IPAddress? localIp = null, DiscoveryV5Transport? transport = null)
+    private KademliaAdapter CreateAdapter(Node? currentNode = null, IPAddress? localIp = null, DiscoveryV5Transport? transport = null,
+        TimeProvider? timeProvider = null)
     {
         currentNode ??= CreateNode(TestItem.PublicKeyA, 1);
         INodeRecordProvider nodeRecordProvider = Substitute.For<INodeRecordProvider>();
@@ -633,7 +711,7 @@ public class KademliaAdapterTests
             new CryptoRandom(),
             new EthereumEcdsa(0));
 
-        return new(
+        KademliaAdapter adapter = new(
             new Lazy<IKademlia<PublicKey, Node>>(_kademlia),
             _routingTable,
             transport ?? new DiscoveryV5Transport(LimboLogs.Instance),
@@ -644,7 +722,13 @@ public class KademliaAdapterTests
             new CryptoRandom(),
             ValueHash256KademliaDistance.Instance,
             LimboLogs.Instance,
-            listenerState);
+            listenerState, OwnPolicy(new PeerAddressPolicy(new IIPResolver.NethermindIp(IPAddress.Any, currentNode.DiscoveryAddress.Address),
+                new LocalAddressSource(LimboLogs.Instance, () => []))))
+        {
+            RequestTimeProvider = timeProvider ?? TimeProvider.System
+        };
+        _adapters.Add(adapter);
+        return adapter;
     }
 
     private void ConfigureStoredNode(Node node)

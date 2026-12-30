@@ -231,6 +231,9 @@ public class StatelessBlockTree : IBlockTree, IBlockhashCache, IHeaderFinder, IS
         set => throw new NotSupportedException();
     }
 
+    /// <inheritdoc/>
+    public void ReplaceSyncPivot((ulong BlockNumber, Hash256 BlockHash) pivot) => throw new NotSupportedException();
+
     public void NewOldestBlock(ulong oldestBlock) => throw new NotImplementedException();
 
     public void DeleteOldBlockRange(ulong fromInclusive, ulong toExclusive) => throw new NotImplementedException();

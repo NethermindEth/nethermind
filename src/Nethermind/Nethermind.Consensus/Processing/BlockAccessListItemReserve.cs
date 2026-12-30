@@ -13,7 +13,7 @@ namespace Nethermind.Consensus.Processing;
 
 /// <summary>
 /// Upper bound on the EIP-7928 items the end-of-block steps can add, reserved during transaction selection so the
-/// block stays within <c>block_gas_limit / ITEM_COST</c>.
+/// block stays within <see cref="Eip7928Constants.MaxItems(ulong, IReleaseSpec)"/>.
 /// </summary>
 /// <remarks>
 /// Withdrawals and the request-queue system calls (EIP-7002, EIP-7251, EIP-8282, EIP-8483) spend no block gas. Withdrawals add

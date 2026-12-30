@@ -14,4 +14,7 @@ internal static class XdcAcceptTxResult
 
     public static AcceptTxResult BlackListedSender { get; } = BlackListedAddress.WithMessage("Transaction sender is blacklisted");
     public static AcceptTxResult BlackListedRecipient { get; } = BlackListedAddress.WithMessage("Transaction recipient is blacklisted");
+
+    // The reference client's message alone, so JSON-RPC reports it without a code before it.
+    public static AcceptTxResult SpecialTransactionRefused { get; } = new("don't allow transaction sent to BlockSigners & RandomizeSMC smart contract via API");
 }

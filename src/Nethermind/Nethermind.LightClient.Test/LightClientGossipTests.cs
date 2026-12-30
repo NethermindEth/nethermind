@@ -342,8 +342,8 @@ public class LightClientGossipTests
         }
     }
 
-    [TestCase(31ul, 3498, false)]
-    [TestCase(31ul, 3499, true)]
+    [TestCase(31ul, 3499, false)]
+    [TestCase(31ul, 3500, true)]
     [TestCase(32ul, 2499, false)]
     [TestCase(32ul, 2500, true)]
     [TestCase(33ul, 2499, false)]

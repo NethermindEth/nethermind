@@ -25,17 +25,17 @@ namespace Nethermind.CensorshipDetector.Plugin.Test;
 [TestFixture]
 public class CensorshipDetectorTests
 {
-    private ILogManager _logManager;
-    private TestReadOnlyStateProvider _stateProvider;
-    private IBlockTree _blockTree;
-    private IBranchProcessor _branchProcessor;
-    private ISpecProvider _specProvider;
-    private IEthereumEcdsa _ethereumEcdsa;
-    private IComparer<MempoolTransaction> _comparer;
-    private ITransactionComparerProvider _transactionComparerProvider;
-    private IMainProcessingContext _mainProcessingContext;
-    private TxPool.TxPool _txPool;
-    private CensorshipDetector _censorshipDetector;
+    private ILogManager _logManager = null!;
+    private TestReadOnlyStateProvider _stateProvider = null!;
+    private IBlockTree _blockTree = null!;
+    private IBranchProcessor _branchProcessor = null!;
+    private ISpecProvider _specProvider = null!;
+    private IEthereumEcdsa _ethereumEcdsa = null!;
+    private IComparer<MempoolTransaction> _comparer = null!;
+    private ITransactionComparerProvider _transactionComparerProvider = null!;
+    private IMainProcessingContext _mainProcessingContext = null!;
+    private TxPool.TxPool _txPool = null!;
+    private CensorshipDetector _censorshipDetector = null!;
 
     [SetUp]
     public void Setup()
@@ -287,7 +287,7 @@ public class CensorshipDetectorTests
                         WithTo(address).
                         SignedAndResolved(_ethereumEcdsa, privateKey).
                         TestObject;
-        _stateProvider.CreateAccount(tx.SenderAddress, 1_000_000.Wei);
+        _stateProvider.CreateAccount(tx.SenderAddress!, 1_000_000.Wei);
         AcceptTxResult result = _txPool.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast);
         Assert.That(result, Is.EqualTo(AcceptTxResult.Accepted));
         return tx;

@@ -310,7 +310,7 @@ public class FlatStateActivationPolicyTests
     private static FlatStateActivationPolicy CreatePolicy(
         bool enabled, bool importFromPruning, bool flatHasData, bool patriciaHasData,
         FlatLayout layout, long availableMemoryBytes, ILogManager logManager, bool wipedForSync = false,
-        bool fastSync = false, bool snapSync = false, string[] sstFiles = null, string baseDbPath = "/data", bool historyEnabled = false)
+        bool fastSync = false, bool snapSync = false, string[]? sstFiles = null, string baseDbPath = "/data", bool historyEnabled = false)
     {
         Flags flags = (enabled ? Flags.Enabled : Flags.None)
             | (importFromPruning ? Flags.ImportFromPruningTrieState : Flags.None)
@@ -322,11 +322,25 @@ public class FlatStateActivationPolicyTests
         return CreateSetup(flags, layout, availableMemoryBytes, logManager, historyEnabled: historyEnabled, sstFiles: sstFiles, baseDbPath: baseDbPath).Policy;
     }
 
+    [TestCase(DiagnosticMode.ReadOnlyDb)]
+    [TestCase(DiagnosticMode.RpcDb)]
+    public void Diagnostic_overlay_requires_atomic_writes_only_for_active_flat_snap(DiagnosticMode diagnosticMode)
+    {
+        const Flags flat = Flags.Enabled | Flags.FastSync | Flags.SnapSync;
+        Assert.Throws<InvalidConfigurationException>(() => CreateSetup(flat, FlatLayout.Flat, 32.GiB, LimboLogs.Instance, diagnosticMode: diagnosticMode));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(CreateSetup(flat, FlatLayout.Flat, 32.GiB, LimboLogs.Instance, diagnosticMode: diagnosticMode, syncEnabled: false).Policy.ShouldTurnOnFlatDb(), Is.True);
+            Assert.That(CreateSetup(flat | Flags.PatriciaHasData, FlatLayout.Flat, 32.GiB, LimboLogs.Instance, diagnosticMode: diagnosticMode).Policy.ShouldTurnOnFlatDb(), Is.False);
+        }
+    }
+
     private readonly record struct PolicySetup(FlatStateActivationPolicy Policy, SpyFlatColumnsDb FlatDb);
 
     private static PolicySetup CreateSetup(Flags flags, FlatLayout layout, long availableMemoryBytes, ILogManager logManager,
         FlatDbOnRepair onRepair = FlatDbOnRepair.Resync, bool historyEnabled = false, HistoryRetentionMode historyRetention = HistoryRetentionMode.None,
-        string[] sstFiles = null, string baseDbPath = "/data", SpyFlatColumnsDb flatDb = null, bool trieNodeLogEnabled = false)
+        string[]? sstFiles = null, string baseDbPath = "/data", SpyFlatColumnsDb? flatDb = null, bool trieNodeLogEnabled = false,
+        DiagnosticMode diagnosticMode = default, bool syncEnabled = true)
     {
         IFlatDbConfig flatDbConfig = Substitute.For<IFlatDbConfig>();
         flatDbConfig.MigrateFromPruningTrieState.Returns(flags.HasFlag(Flags.MigrateFromPruningTrieState));
@@ -356,9 +370,11 @@ public class FlatStateActivationPolicyTests
         ISyncConfig syncConfig = Substitute.For<ISyncConfig>();
         syncConfig.FastSync.Returns(flags.HasFlag(Flags.FastSync));
         syncConfig.SnapSync.Returns(flags.HasFlag(Flags.SnapSync));
+        syncConfig.SynchronizationEnabled.Returns(syncEnabled);
 
         IInitConfig initConfig = Substitute.For<IInitConfig>();
         initConfig.BaseDbPath.Returns(baseDbPath);
+        initConfig.DiagnosticMode.Returns(diagnosticMode);
         IDirectory directory = Substitute.For<IDirectory>();
         string flatPath = DbOnTheRocks.GetFullDbPath(DbNames.Flat, baseDbPath);
         directory.EnumerateFiles(Arg.Any<string>(), "*.sst").Returns(call =>

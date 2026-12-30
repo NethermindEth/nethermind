@@ -622,8 +622,6 @@ namespace Nethermind.Serialization.Rlp
             return 1 + LengthOfLength(contentLength) + contentLength;
         }
 
-        public static int LengthOf(byte[]? array) => LengthOf(array.AsSpan());
-
         public static int LengthOf(Memory<byte>? memory) => LengthOf(memory.GetValueOrDefault().Span);
 
         public static int LengthOf(in ReadOnlyMemory<byte> memory) => LengthOf(memory.Span);

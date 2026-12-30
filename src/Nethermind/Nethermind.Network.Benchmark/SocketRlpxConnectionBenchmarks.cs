@@ -153,7 +153,7 @@ public class SocketRlpxConnectionBenchmarks
     {
         private int _received;
         private int _target;
-        private TaskCompletionSource _reached;
+        private TaskCompletionSource _reached = null!;
 
         public TaskCompletionSource Initialized { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -185,7 +185,7 @@ public class SocketRlpxConnectionBenchmarks
 
         public bool IsClosing => false;
         public PublicKey RemoteNodeId => TestItem.PublicKeyA;
-        public string RemoteHost { get; set; } = "127.0.0.1";
+        public string? RemoteHost { get; set; } = "127.0.0.1";
         public int RemotePort { get; set; } = 30303;
         public Node Node { get; } = new(TestItem.PublicKeyA, "127.0.0.1", 30303);
 
@@ -201,7 +201,7 @@ public class SocketRlpxConnectionBenchmarks
         public Guid SessionId { get; } = Guid.NewGuid();
         public DateTime LastPingUtc { get; set; }
         public DateTime LastPongUtc { get; set; }
-        public IPingSender PingSender { get; set; } = null!;
+        public IPingSender? PingSender { get; set; }
         public bool TryRejectMessage(int packetType, int size) => false;
         public int DeliverMessage<T>(T message) where T : P2PMessage => throw new NotSupportedException();
         public void EnableSnappy() => throw new NotSupportedException();

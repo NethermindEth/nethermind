@@ -18,7 +18,7 @@ namespace Nethermind.JsonRpc.Modules
     {
         public static SearchResult<Hash256> SearchForReceiptBlockHash(this IReceiptFinder receiptFinder, Hash256 txHash)
         {
-            Hash256 blockHash = receiptFinder.FindBlockHash(txHash);
+            Hash256? blockHash = receiptFinder.FindBlockHash(txHash);
             return blockHash is null
                 ? new SearchResult<Hash256>($"{txHash} receipt could not be found", ErrorCodes.ResourceNotFound)
                 : new SearchResult<Hash256>(blockHash);
@@ -29,7 +29,7 @@ namespace Nethermind.JsonRpc.Modules
             SearchResult<Block> searchResult = blockFinder.SearchForBlock(blockParameter);
             return searchResult.IsError
                 ? ResultWrapper<IEnumerable<ReceiptForRpc>?>.Success(null)
-                : receiptFinder.GetBlockReceipts(searchResult.Object, blockFinder, specProvider);
+                : receiptFinder.GetBlockReceipts(searchResult.Object!, blockFinder, specProvider);
         }
 
         internal static ResultWrapper<IEnumerable<ReceiptForRpc>?> GetBlockReceipts(this IReceiptFinder receiptFinder, Block block, IBlockFinder blockFinder, ISpecProvider specProvider, ulong? blockTimestampMs = null)
@@ -42,12 +42,16 @@ namespace Nethermind.JsonRpc.Modules
             }
 
             IReleaseSpec spec = specProvider.GetSpec(block.Header);
-            UInt256? feePerBlobGas = null;
             // EIP-8116: logIndex counts within the receipt.
-            ReceiptsForRpc<ReceiptForRpc> result = new(receipts, transactions, spec.IsEip8116Enabled, (target, receipt, transaction, logIndexStart) =>
-                target.Populate(transaction.Hash, receipt, block.Timestamp, transaction.GetGasInfo(spec, block.Header, ref feePerBlobGas), logIndexStart, blockTimestampMs));
+            return new DirectBlockReceiptsResult(block, receipts, spec, spec.IsEip8116Enabled, blockTimestampMs);
+        }
 
-            return ResultWrapper<IEnumerable<ReceiptForRpc>?>.Success(result);
+        /// <summary>Builds the RPC receipts of <paramref name="block"/> from its stored <paramref name="receipts"/>.</summary>
+        internal static ReceiptsForRpc<ReceiptForRpc> CreateReceiptsForRpc(Block block, TxReceipt[] receipts, IReleaseSpec spec, bool logIndexPerReceipt, ulong? blockTimestampMs)
+        {
+            UInt256? feePerBlobGas = null;
+            return new(receipts, block.Transactions, logIndexPerReceipt, (target, receipt, transaction, logIndexStart) =>
+                target.Populate(transaction.Hash!, receipt, block.Timestamp, transaction.GetGasInfo(spec, block.Header, ref feePerBlobGas), logIndexStart, blockTimestampMs));
         }
     }
 }

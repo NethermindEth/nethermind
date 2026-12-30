@@ -64,6 +64,7 @@ public class ByTotalDifficultyPeerAllocationStrategyTests
         INodeStats nodeStats = Substitute.For<INodeStats>();
         nodeStats.GetAverageTransferSpeed(TransferSpeedType.Headers).Returns(headersSpeed);
         stats.GetOrAdd(node).Returns(nodeStats);
+        stats.GetStatsOrNull(node).Returns(nodeStats);
         return new PeerInfo(syncPeer);
     }
 }

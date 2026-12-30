@@ -32,12 +32,14 @@ internal sealed class GethLikeBlockDeadlineTracer(
     public bool IsTracingRewards => inner.IsTracingRewards;
 
     internal static IBlockTracer<GethLikeTxTrace> Wrap(
-        Func<GethTraceOptions, IBlockTracer<GethLikeTxTrace>> createTracer, GethTraceOptions options, CancellationToken external, int? transactionIndex = null)
+        Func<GethTraceOptions, IBlockTracer<GethLikeTxTrace>> createTracer, GethTraceOptions options, CancellationToken external, int? transactionIndex = null, bool enforceNativeExecutionDeadline = false, bool completeBeforeEmission = false)
     {
         if (!options.EnforceExecutionDeadline || options.ParsedTimeout.Error is not null
-            || !SupportsExecutionDeadline(options.Tracer, options.TracerConfig)) return createTracer(options);
-        GethTraceDeadlineScope scope = new();
-        return new GethLikeBlockDeadlineTracer(createTracer(options with { DeadlineScope = scope }), options, external, scope, transactionIndex);
+            || !enforceNativeExecutionDeadline && !SupportsExecutionDeadline(options.Tracer, options.TracerConfig)) return createTracer(options);
+        GethTraceDeadlineScope scope = new() { External = external };
+        GethLikeBlockDeadlineTracer tracer = new(createTracer(options with { DeadlineScope = scope }), options, external, scope, transactionIndex);
+        if (completeBeforeEmission) scope.BeforeEmission = tracer.CompleteExecution;
+        return tracer;
     }
 
     private static bool SupportsExecutionDeadline(string? tracer, JsonElement? config)
@@ -61,6 +63,7 @@ internal sealed class GethLikeBlockDeadlineTracer(
     {
         if (tracer is not GethLikeBlockDeadlineTracer deadline) return tracer.WithCancellation(external);
         deadline._external = external;
+        deadline._scope.External = external;
         return deadline;
     }
 
@@ -89,11 +92,11 @@ internal sealed class GethLikeBlockDeadlineTracer(
             current = inner.StartNewTxTrace(tx);
             if (current == NullTxTracer.Instance && _scope.HasRecoverableSetupFailure)
             {
-                ReleaseDeadline();
+                ReleaseDeadline(trackExpiry: false);
                 return current.WithCancellation(_external);
             }
             TimeSpan duration = options.ResolveTimeout() ?? GethTraceDeadline.DefaultTimeout;
-            _deadline.Start(duration);
+            if (!_deadline.HasStarted || duration <= TimeSpan.Zero) _deadline.Start(duration);
             CheckDeadline();
             return current.WithCancellation(_deadline.Token);
         }
@@ -128,6 +131,7 @@ internal sealed class GethLikeBlockDeadlineTracer(
         {
             ReleaseDeadline();
         }
+        CheckDeadline();
     }
 
     private void CheckDeadline()
@@ -152,7 +156,14 @@ internal sealed class GethLikeBlockDeadlineTracer(
         return result;
     }
 
-    private void ReleaseDeadline()
+    private void CompleteExecution()
+    {
+        CheckDeadline();
+        ReleaseDeadline();
+        CheckDeadline();
+    }
+
+    private void ReleaseDeadline(bool trackExpiry = true)
     {
         _scope.Current = null;
         GethTraceDeadline? deadline = _deadline;
@@ -160,12 +171,14 @@ internal sealed class GethLikeBlockDeadlineTracer(
         if (deadline is null) return;
         deadline.Dispose();
         // Disposal serializes with the watcher, so capture its final delivery state afterward.
-        _expired |= deadline.Expired;
+        if (trackExpiry) _expired |= deadline.Expired;
     }
 
     internal void HandleFailure(Exception exception)
     {
         Exception failure = exception is OperationCanceledException && Expired ? new GethTraceDeadlineException() : exception;
+        if (failure is GethTraceDeadlineException && inner is GethLikeBlockEnvelopeStreamingTracer envelope)
+            envelope.AbandonEnvelope();
         try { Dispose(); }
         catch (Exception cleanupException)
         {
@@ -198,6 +211,7 @@ internal sealed class GethTraceDeadlineScope
 {
     internal GethTraceDeadline? Current { get; set; }
     internal bool HasRecoverableSetupFailure { get; set; }
+    internal Action? BeforeEmission { get; set; }
     internal CancellationToken External { get; set; }
 }
 

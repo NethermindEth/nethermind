@@ -64,7 +64,7 @@ namespace Nethermind.JsonRpc.Data
             }
         }
 
-        public Hash256 TransactionHash { get; set; }
+        public Hash256 TransactionHash { get; set; } = null!;
         public long TransactionIndex { get; set; }
         public Hash256? BlockHash { get; set; }
         public ulong BlockNumber { get; set; }
@@ -96,7 +96,7 @@ namespace Nethermind.JsonRpc.Data
         public UInt256? BlobGasPrice { get; set; }
 
         public UInt256? EffectiveGasPrice { get; set; }
-        public Address From { get; set; }
+        public Address? From { get; set; }
 
         [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
         public Address? To { get; set; }

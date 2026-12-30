@@ -24,4 +24,11 @@ public interface IStateSyncPivot
     /// <summary>Consumes a completed intermediate state after healing and any required verification.</summary>
     /// <param name="pivot">The completed state, available for read-only processing.</param>
     void OnStateSynced(BlockHeader pivot) { }
+
+    /// <summary>
+    /// Returns <c>true</c> if a snap sync checkpoint anchored at the sync pivot block itself can be resumed, because this
+    /// policy selects the sync pivot as the state sync pivot. Checkpoints above the sync pivot are resumable regardless.
+    /// </summary>
+    /// <param name="anchor">The checkpoint anchor, at the sync pivot number.</param>
+    bool CanResumeAtSyncPivot(BlockHeader anchor) => false;
 }

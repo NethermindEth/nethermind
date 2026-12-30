@@ -140,13 +140,21 @@ the expected leader.
 
 [`VotesManager.VerifyVotingRules`](VotesManager.cs) admits a vote only when all hold:
 
-1. no vote has been cast at a round ≥ `CurrentRound` (no double voting);
+1. no vote has been cast at a round ≥ `CurrentRound` (no double voting), including before a restart;
 2. the block's round equals `CurrentRound`;
 3. `LockQC` is unset, **or** the block's parent QC round is above `LockQC`'s round, **or** the block descends
    from the locked block (ancestry walk).
 
 Votes received from peers are additionally dropped when they are too far from the head block or the current
 round.
+
+`CastVote` stores the round in the `XdcVotes` database before signing. The node keeps syncing but does not vote if the
+stored round cannot be read, or if the database was repaired after corruption, since a repair can drop the record or
+restore an older one. It then logs an error and counts each skipped vote in a metric. To clear the record, stop the
+node and delete the `XdcVotes` database folder. Do this only when:
+
+- the node refuses to vote for one of those reasons, and the network has moved past the rounds it may have voted in; or
+- all masternodes roll the chain back together, since they would otherwise refuse to vote again in the replayed rounds.
 
 ### Quorum certificates
 
@@ -215,14 +223,14 @@ HandleTimeoutVote (own or received)
          └─ ProcessTimeoutCertificate → HighestTC, SetNewRound(round + 1)
 ```
 
-Timeouts referring to an epoch far from the head are discarded.
+Timeouts and timeout certificates referring to an epoch far from the head are discarded.
 
 ### SyncInfo
 
 [`SyncInfoManager`](SyncInfoManager.cs) exchanges `(HighestQC, HighestTC)` so a lagging node can jump to the
 current round without waiting for blocks. Incoming `SyncInfo` is rejected when both certificates are at or
 below what the node already knows, or when either certificate fails verification; otherwise the TC is processed
-and the QC committed.
+and the QC committed. A TC for a round below the current one is skipped, as it cannot advance the round.
 
 ### Fork choice
 
@@ -378,6 +386,8 @@ Votes and timeouts are signed over the Keccak hash of their RLP encoding, and al
 
 Votes and timeouts are ignored entirely while the node is syncing (unless it is bootstrapping from genesis), and
 re-broadcast is deduplicated so a message is forwarded to a peer at most once.
+[`RelayFilter`](RelayFilter.cs) also forwards only one vote per signer and round, and one timeout per signer, round
+and gap number, for rounds within 10 of the current one.
 
 [`XdcP2PCapabilityResolver`](XdcP2PCapabilityResolver.cs) replaces the default resolver so the node advertises
 exactly `eth/100`, `eth/164` and `eth/165` — one per registered handler. A peer that shares no capability at all
@@ -401,6 +411,11 @@ those blocks. XDC therefore rebuilds them as part of state sync:
   reachable epoch switch and the pivot.
 - [`XdcStateSyncPivot`](XdcStateSyncPivot.cs) walks those gap blocks as intermediate sync targets, storing each
   snapshot as its state becomes available, before finalising on the real pivot.
+- On a subnet, [`SubnetStateSyncSnapshotManager`](SubnetStateSyncSnapshotManager.cs) takes each gap snapshot's
+  penalties from the header after the gap block, as recomputing them needs block bodies below the pivot. Its
+  candidates are still read in stake order from the gap state, since their order picks the masternodes and the
+  header's order isn't validated. This is why a subnet's pivot must not be a gap block (see
+  [Setting up a subnet](#setting-up-a-subnet)).
 - [`XdcBeaconSyncStrategy`](XdcBeaconSyncStrategy.cs) neutralises the merge/beacon code paths and reports the
   configured pivot as the sync target. Once the pivot state is synced, it also holds full sync back until old bodies
   sync has stored the bodies below the pivot that the first epoch rewards read.
@@ -451,7 +466,7 @@ closed on mainnet.
 ### Fees and blacklist
 
 - Post-`TipTrc21Fee`, gas fees are paid to the **candidate owner** of the block beneficiary rather than the
-  beneficiary itself.
+  beneficiary itself. From `TIPBaseFeeBurn` the owner receives only the tip and the base fee is burned.
 - Post-`BlackListHFNumber`, transactions with a blacklisted sender or recipient are rejected during execution,
   and on pool admission, so they are never gossiped.
 
@@ -468,11 +483,13 @@ value, and forces blob base fee to zero, since XDC enables the `BLOBBASEFEE` opc
   can build an invalid successor after the gas limit moves towards another target.
   From the fork onwards, an unset target keeps the parent limit. Callers can override the target, but the XDC
   producer uses the configured value. The genesis exception for applying the raw target ends at the fork.
-- [`XdcBaseFeeCalculator`](XdcBaseFeeCalculator.cs) returns a constant **12.5 gwei** base fee when EIP-1559 is
-  enabled, mirroring the reference client.
+- [`XdcBaseFeeCalculator`](XdcBaseFeeCalculator.cs) returns a fixed base fee when EIP-1559 is enabled, mirroring
+  the reference client: **12.5 gwei**, or **625 gwei** from `Gas2500xBlock`.
 
 ### Transaction pool
 
+- [`FreeSpecialTransactionFilter`](TxPool/FreeSpecialTransactionFilter.cs) marks the fee-exempt transactions
+  free before hashing, so a full pool admits them instead of rejecting them as underpriced.
 - [`SignTransactionFilter`](TxPool/SignTransactionFilter.cs) accepts fee-exempt transactions only from current
   epoch candidates, and only when the signed block is recent.
 - [`BlackListedAddressFilter`](TxPool/BlackListedAddressFilter.cs) rejects transactions with a blacklisted
@@ -485,19 +502,22 @@ value, and forces blob base fee to zero, since XDC enables the `BLOBBASEFEE` opc
   through them.
 - [`XdcTransactionComparerProvider`](TxPool/XdcTransactionComparerProvider.cs) orders the pool with XDC's
   fee semantics.
+- [`XdcTxSender`](XdcTxSender.cs) refuses the fee-exempt transactions sent over JSON-RPC, with the reference
+  client's message. The node's own [`SignTransactionManager`](SignTransactionManager.cs) submits straight to the pool.
 
 ---
 
 ## Storage
 
-Both are registered by [`XdcModule`](XdcModule.cs):
+All three are registered by [`XdcModule`](XdcModule.cs):
 
 | Database | Contents | Written by |
 | --- | --- | --- |
 | `XdcSnapshots` | RLP-encoded candidate snapshots, keyed by gap block hash | [`SnapshotManager`](SnapshotManager.cs) |
 | `XdcRewards` | JSON epoch-reward breakdowns, keyed by epoch block hash | [`RewardsStore`](RewardsStore.cs) |
+| `XdcVotes` | The highest round this node voted in | [`VotesManager`](VotesManager.cs) |
 
-Neither has dedicated RocksDB tuning options, which is why
+None has dedicated RocksDB tuning options, which is why
 [`XdcRocksDbConfigFactory`](XdcRocksDbConfigFactory.cs) exists.
 
 [`XdcHeaderStore`](XdcHeaderStore.cs), [`XdcBlockStore`](XdcBlockStore.cs) and
@@ -573,6 +593,7 @@ on the block number *and* the consensus round.
 | `switchEpoch` | epoch | Epoch number corresponding to `switchBlock`, used to number V2 epochs |
 | `reward` | XDC | Per-epoch reward pool used before `TIPUpgradeReward` |
 | `foundationWalletAddr` | address | Receives 10% of every signer reward |
+| `newFoundationWalletAddr` | address | Replaces `foundationWalletAddr` from `TIPFoundationWallet`, which requires it |
 | `masternodeVotingContract` | address | Candidate list, stake and owner lookups |
 | `blockSignerContract` | address | Target of signing transactions |
 | `randomizeSMCBinary` | address | Randomize contract; fee-exempt |
@@ -595,6 +616,18 @@ on the block number *and* the consensus round.
 | `TIPUpgradeReward` | Fixed-rate masternode/protector/observer rewards and minted-record accounting |
 | `TIPUpgradePenalty` | New penalty comeback rules (`LimitPenaltyEpoch`, `MinimumSigningTx`) |
 | `DynamicGasLimitBlock` | Keep the parent gas limit when the target is unset and allow caller overrides |
+| `Gas50xBlock` | Transaction pool gas price floor raised 50×, from 0.25 to 12.5 gwei |
+| `Gas2500xBlock` | Gas price floor and base fee raised to 2500× the default, 625 gwei |
+| `TIPProportionalReward` | Signers paid in proportion to the sign slots they signed; enables the per-role reward tiers |
+| `TIPBaseFeeBurn` | Base fee burned; the masternode owner receives only the tip |
+| `TIPFoundationWallet` | Foundation share of the epoch reward paid to `newFoundationWalletAddr`; not scheduled on any network |
+| `TIPValidatorOrder` | Epoch switch validators must be in the expected order, not only the same set; not scheduled on any network. On subnets, leave `TIPValidatorOrder` unset until all clients enforce validator order at the same height |
+
+Standard Ethereum forks use the usual `eip*Transition` parameters, set to the reference client's gates: the Berlin and
+Shanghai EIPs it ties to EIP-1559 activate at `eip1559Transition`, and Prague (EIP-2028, 2537, 2935, 7623, 7702) at
+its `PragueBlock`, scheduled on Apothem only. Typed transactions follow their own EIP: access-list transactions are
+accepted from `eip2930Transition` and dynamic-fee transactions from `eip1559Transition`; there is no
+`eip2718Transition`.
 
 ### `v2Configs` — round-scoped parameters
 
@@ -642,6 +675,7 @@ Example — mainnet's current entry:
 | Block production | [`XdcSubnetBlockProducer`](XdcSubnetBlockProducer.cs) | Subnet header fields |
 | Epoch switching | [`SubnetEpochSwitchManager`](SubnetEpochSwitchManager.cs) | Epoch numbering without the V1 era |
 | Snapshots | [`SubnetSnapshotManager`](SubnetSnapshotManager.cs) / [`SubnetSnapshot`](Types/SubnetSnapshot.cs) | Snapshots also carry `NextEpochPenalties` |
+| State-sync snapshots | [`SubnetStateSyncSnapshotManager`](SubnetStateSyncSnapshotManager.cs) | Gap snapshot penalties come from the header after the gap block |
 | Masternodes | [`SubnetMasternodesCalculator`](SubnetMasternodesCalculator.cs) | Penalties come from the snapshot, not recomputed |
 | Penalties | [`SubnetPenaltyHandler`](SubnetPenaltyHandler.cs) | Penalties are supplied by the snapshot |
 | Seal validation | [`XdcSubnetSealValidator`](XdcSubnetSealValidator.cs) | Subnet header/seal shape |
@@ -821,6 +855,8 @@ dotnet run --project src/Nethermind/Nethermind.Runner -c release -- --config ./x
   and nothing else, so a Go node pointed at it never finishes state sync. The first switch selects the
   patricia trie store, the second makes its nodes hash-keyed; `StateDbKeyScheme` applies only to a new
   database, so changing either on a node that already has state means resyncing it.
+- With `FastSync`, `Sync.PivotNumber` must not be a gap block (`number % epoch == epoch - gap`): that block's
+  snapshot takes its penalties from the header after it, which is above the pivot, so sync stops with an error.
 - A relative `ChainSpecPath` resolves against the executable's directory, so either drop the chainspec into
   the build output's `chainspec/` folder or give an absolute path. Embedded chainspecs are probed before the
   filesystem — even for an absolute path — so give the file a name that doesn't collide with a shipped one

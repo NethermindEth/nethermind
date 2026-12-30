@@ -155,9 +155,30 @@ public class CompositeDiscoveryAppTests
         }
     }
 
-    [TestCase("0.0.0.0", "2001:db8::1", "192.0.2.1", 30304)]
-    [TestCase("2001:db8::5", "192.0.2.1", "2001:db8::1", 30305)]
-    [TestCase("::", "2001:db8::1", "2001:db8::1", 30305)]
+    [Test]
+    public async Task StopAsync_ClosesSocketWhenAppCannotStopWithoutIt()
+    {
+        NetworkListenerState listenerState = new(IPAddress.Loopback, IPAddress.Loopback, LimboLogs.Instance);
+        TaskCompletionSource socketClosed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        listenerState.Changed += (_, _) =>
+        {
+            if (listenerState.DiscoveryAddress is null) socketClosed.TrySetResult();
+        };
+        CompositeDiscoveryApp app = new(
+            new NetworkConfig { DiscoveryPort = 30303 },
+            new DiscoveryConfig { UdpChannelCloseTimeout = 100 },
+            LimboLogs.Instance,
+            listenerState,
+            [new RecordingDiscoveryApp(stopping: socketClosed.Task)],
+            new LocalChannelFactory(nameof(StopAsync_ClosesSocketWhenAppCannotStopWithoutIt), new NetworkConfig()));
+        await app.StartAsync();
+
+        Assert.That(async () => await app.StopAsync().WaitAsync(TimeSpan.FromSeconds(10)), Throws.Nothing);
+    }
+
+    [TestCase("0.0.0.0", "2001:4860::1", "8.8.8.1", 30304)]
+    [TestCase("2001:4860::5", "8.8.8.1", "2001:4860::1", 30305)]
+    [TestCase("::", "2001:4860::1", "2001:4860::1", 30305)]
     public void TryCreateReachableDiscoveryNode_SelectsReachableFamily(
         string localIp,
         string preferredIp,
@@ -170,7 +191,7 @@ public class CompositeDiscoveryAppTests
             record,
             IPAddress.Parse(localIp),
             new IPEndPoint(IPAddress.Parse(preferredIp), 40404),
-            out Node? node);
+            out Node? node, allowNonRoutable: PeerAddressPermissions.None);
 
         using (Assert.EnterMultipleScope())
         {
@@ -189,14 +210,14 @@ public class CompositeDiscoveryAppTests
     {
         NodeRecord record = new();
         record.SetEntry(new SecP256k1Entry(TestItem.PrivateKeyA.CompressedPublicKey));
-        record.SetEntry(new Ip6Entry(IPAddress.Parse("2001:db8::1")));
+        record.SetEntry(new Ip6Entry(IPAddress.Parse("2001:4860::1")));
         record.SetEntry(new Udp6Entry(30305));
 
         bool result = CompositeDiscoveryApp.TryCreateReachableDiscoveryNode(
             record,
             IPAddress.Any,
             preferredEndpoint: null,
-            out Node? node);
+            out Node? node, allowNonRoutable: PeerAddressPermissions.None);
 
         using (Assert.EnterMultipleScope())
         {
@@ -508,7 +529,7 @@ public class CompositeDiscoveryAppTests
 
     [TestCase("::1", "127.0.0.2", "127.0.0.2", Description = "IPv4 sender on a dual-stack listener")]
     [TestCase("::1", "::ffff:127.0.0.2", "127.0.0.2")]
-    [TestCase("::1", "2001:db8::2", "2001:db8::2")]
+    [TestCase("::1", "2001:4860::2", "2001:4860::2")]
     [TestCase("127.0.0.1", "127.0.0.2", "127.0.0.2")]
     public async Task Receive_ReportsSenderInCanonicalForm(string listenerAddress, string senderAddress, string expectedAddress)
     {
@@ -656,10 +677,10 @@ public class CompositeDiscoveryAppTests
     {
         NodeRecord record = new();
         record.SetEntry(new SecP256k1Entry(TestItem.PrivateKeyA.CompressedPublicKey));
-        record.SetEntry(new IpEntry(IPAddress.Parse("192.0.2.1")));
+        record.SetEntry(new IpEntry(IPAddress.Parse("8.8.8.1")));
         record.SetEntry(new TcpEntry(30303));
         record.SetEntry(new UdpEntry(30304));
-        record.SetEntry(new Ip6Entry(IPAddress.Parse("2001:db8::1")));
+        record.SetEntry(new Ip6Entry(IPAddress.Parse("2001:4860::1")));
         record.SetEntry(new Tcp6Entry(30306));
         record.SetEntry(new Udp6Entry(30305));
         return record;
@@ -770,7 +791,9 @@ public class CompositeDiscoveryAppTests
     /// <summary>
     /// Records how <see cref="CompositeDiscoveryApp"/> drives a protocol, optionally forwarding every datagram.
     /// </summary>
-    private sealed class RecordingDiscoveryApp(bool forwardAll = false) : KademliaDiscoveryApp(
+    /// <param name="forwardAll">Whether to forward every datagram.</param>
+    /// <param name="stopping">What stopping the protocol waits for, if anything.</param>
+    private sealed class RecordingDiscoveryApp(bool forwardAll = false, Task? stopping = null) : KademliaDiscoveryApp(
         "test discovery",
         new NetworkConfig { ExternalIp = "127.0.0.1" },
         new FixedIpResolver(new NetworkConfig { ExternalIp = "127.0.0.1" }),
@@ -808,7 +831,7 @@ public class CompositeDiscoveryAppTests
         protected override Task StopAsyncCore()
         {
             StopAsyncCoreCalls++;
-            return Task.CompletedTask;
+            return stopping ?? Task.CompletedTask;
         }
     }
 }

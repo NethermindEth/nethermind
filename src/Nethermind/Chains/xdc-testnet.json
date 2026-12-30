@@ -90,6 +90,7 @@
         "TIPUpgradeReward": 83600000,
         "TIPUpgradePenalty": 83600000,
         "TIPProportionalReward": 84733000,
+        "TIPBaseFeeBurn": 87065000,
 
         "blackListedAddresses": [
           "0x5248bfb72fd4f234e062d3e9bb76f08643004fcd",
@@ -197,20 +198,19 @@
     "eip1884Transition": 23779191,
     "eip2200Transition": 23779191,
 
-    "eip2565Transition": 61290000,
-    "eip2718Transition": 61290000,
-    "eip2930Transition": 61290000,
+    "eip2565Transition": 71550000,
+    "eip2930Transition": 71550000,
 
     "eip1559Transition": 71550000,
     "eip2929Transition": 71550000,
     "eip3198Transition": 61290000,
     "eip3529Transition": 71550000,
-    "eip3541Transition": 61290000,
+    "eip3541Transition": 71550000,
     "eip3554Transition": 61290000,
 
     "eip4399Transition": 61290000,
 
-    "eip3651Transition": 61290000,
+    "eip3651Transition": 71550000,
     "eip3855Transition": 61290000,
     "eip3860Transition": 71550000,
     "eip6049Transition": 61290000,

@@ -101,6 +101,42 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         yield return new TestCaseData(GasCostOf.Transaction, "01").SetName("Checked_ADD_without_execution_gas");
     }
 
+    private static readonly TestCaseData[] ChargeCheckedAdmissionCases =
+    [
+        new TestCaseData("600100", GasCostOf.Transaction + GasCostOf.VeryLow - 1, 1)
+            .SetName("At_frame_entry"),
+        new TestCaseData("600160010a600100",
+            GasCostOf.Transaction + 2 * GasCostOf.VeryLow + GasCostOf.Exp + GasCostOf.ExpByteEip160 + GasCostOf.VeryLow - 1, 4)
+            .SetName("After_dynamic_EXP"),
+        new TestCaseData("6001600160016001600101010101",
+            GasCostOf.Transaction + 6 * GasCostOf.VeryLow + GasCostOf.VeryLow - 1, 7)
+            .SetName("Before_later_ADDs"),
+    ];
+
+    private static IEnumerable<TestCaseData> DeferredRunAffordabilityCases()
+    {
+        const nint programCounter = 7;
+        nint[] remainingCodeLengths = [1, 2, 3, 16, 1024, 1_000_000];
+        foreach (nint remainingCodeLength in remainingCodeLengths)
+        {
+            nint codeLength = programCounter + remainingCodeLength;
+            ulong exactGas = checked((ulong)remainingCodeLength * GasCostOf.Mid);
+            yield return new TestCaseData(exactGas - 1, programCounter, codeLength, true)
+                .SetName($"Below_remaining_code_charge_{remainingCodeLength}");
+            yield return new TestCaseData(exactGas, programCounter, codeLength, false)
+                .SetName($"At_remaining_code_charge_{remainingCodeLength}");
+        }
+
+        yield return new TestCaseData(0UL, (nint)0, (nint)0, false)
+            .SetName("Empty_code");
+        yield return new TestCaseData(0UL, (nint)4, (nint)4, false)
+            .SetName("At_end_of_code");
+        yield return new TestCaseData(ulong.MaxValue, (nint)0, nint.MaxValue, IntPtr.Size == sizeof(long))
+            .SetName("Full_width_gas_at_max_native_code_length");
+        yield return new TestCaseData(ulong.MaxValue, (nint)0, (nint)1_000_000, false)
+            .SetName("Full_width_gas");
+    }
+
     // Each case runs under both untraced drivers and with/without action tracing, covering both OffFlag and ActionTracingFlag tables.
     private static IEnumerable<TestCaseData> UntracedCompletionCases()
     {
@@ -166,6 +202,27 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         Assert.That(receipt.GasSpent, Is.EqualTo(GasCostOf.Transaction));
     }
 
+    [TestCaseSource(nameof(ChargeCheckedAdmissionCases))]
+    public void Stock_dispatch_stops_at_the_first_unaffordable_fixed_charge(string bytecode, ulong gasLimit, int expectedOpCodeCount)
+    {
+        TestAllTracerWithOutput receipt = ExecuteUntraced(gasLimit, Bytes.FromHexString(bytecode), blockGasLimit: gasLimit);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Failure), "status");
+            Assert.That(receipt.Error, Is.EqualTo(nameof(EvmExceptionType.OutOfGas)), "error");
+            Assert.That(receipt.GasSpent, Is.EqualTo(gasLimit), "exceptional halt consumes all gas");
+            Assert.That(Machine.OpCodeCount, Is.EqualTo(expectedOpCodeCount), "opcode count");
+        }
+    }
+
+    [TestCaseSource(nameof(DeferredRunAffordabilityCases))]
+    public void Deferred_run_affordability_uses_remaining_code_length_and_checked_boundary(
+        ulong gas, nint programCounter, nint codeLength, bool expected) =>
+        Assert.That(
+            VirtualMachine<EthereumGasPolicy>.DeferredRunIsUnaffordable(gas, programCounter, codeLength),
+            Is.EqualTo(expected));
+
     [Test]
     public void Explicit_fork_activation_does_not_leak_into_later_PrepareTx_calls()
     {
@@ -230,7 +287,7 @@ public class VirtualMachineTests : VirtualMachineTestsBase
             .MakeGenericType(typeof(EthereumGasPolicy));
         MethodInfo template = dispatchType.GetMethod(opcode == Instruction.JUMPI ? "ExecuteJumpIfOpcode" : "ExecuteOpcode",
             BindingFlags.Static | BindingFlags.NonPublic)!;
-        MethodInfo handler = Array.Find(dispatchType.GetMethods(BindingFlags.Static | BindingFlags.NonPublic), method =>
+        MethodInfo? handler = Array.Find(dispatchType.GetMethods(BindingFlags.Static | BindingFlags.NonPublic), method =>
             method.Name.Equals("Op" + opcode, StringComparison.OrdinalIgnoreCase)
             && method.GetGenericArguments().Length == template.GetGenericArguments().Length
             && method.GetParameters().Length == template.GetParameters().Length);
@@ -238,10 +295,47 @@ public class VirtualMachineTests : VirtualMachineTestsBase
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(handler.GetMethodBody()!.GetILAsByteArray()!.Length, Is.EqualTo(template.GetMethodBody()!.GetILAsByteArray()!.Length),
+            Assert.That(handler!.GetMethodBody()!.GetILAsByteArray()!.Length, Is.EqualTo(template.GetMethodBody()!.GetILAsByteArray()!.Length),
                 "the named entry point must contain the dispatch body rather than a forwarding wrapper");
             Assert.That(handler.GetMethodImplementationFlags(), Is.EqualTo(template.GetMethodImplementationFlags()));
             Assert.That(handler.GetCustomAttributesData().Select(a => a.AttributeType), Is.EquivalentTo(template.GetCustomAttributesData().Select(a => a.AttributeType)));
+        }
+    }
+
+    /// <summary>
+    /// The tables of a machine that observes halt gas check every fixed-gas charge, so they need handlers of their own
+    /// for the fixed-gas bodies only; every other entry is the handler the ordinary table has, and a traced table, which
+    /// checks every charge anyway, is the same either way.
+    /// </summary>
+    [Test]
+    public unsafe void Charge_checked_tables_differ_only_in_fixed_gas_handlers([Values] bool traced)
+    {
+        IReleaseSpec spec = Osaka.Instance;
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] ordinary = traced
+            ? VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OnFlag, OffFlag>(spec)
+            : VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OffFlag, OffFlag>(spec);
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] chargeChecked = traced
+            ? VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OnFlag, OffFlag>(spec, checksEveryCharge: true)
+            : VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OffFlag, OffFlag>(spec, checksEveryCharge: true);
+
+        Instruction[] fixedGas =
+        [
+            Instruction.ADD, Instruction.LT, Instruction.ISZERO, Instruction.AND, Instruction.SHR, Instruction.CALLER,
+            Instruction.CALLDATALOAD, Instruction.POP, Instruction.JUMPDEST, Instruction.PUSH0, Instruction.PUSH1,
+            Instruction.PUSH32, Instruction.DUP1, Instruction.SWAP1,
+        ];
+        Instruction[] otherwise =
+        [
+            Instruction.STOP, Instruction.EXP, Instruction.KECCAK256, Instruction.GAS, Instruction.MLOAD, Instruction.MSTORE,
+            Instruction.SSTORE, Instruction.JUMP, Instruction.JUMPI, Instruction.PUSH2, Instruction.CALL, Instruction.RETURN,
+            Instruction.INVALID,
+        ];
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (Instruction instruction in fixedGas)
+                Assert.That((nint)chargeChecked[(int)instruction], traced ? Is.EqualTo((nint)ordinary[(int)instruction]) : Is.Not.EqualTo((nint)ordinary[(int)instruction]), $"{instruction}");
+            foreach (Instruction instruction in otherwise)
+                Assert.That((nint)chargeChecked[(int)instruction], Is.EqualTo((nint)ordinary[(int)instruction]), $"{instruction}");
         }
     }
 
@@ -272,10 +366,10 @@ public class VirtualMachineTests : VirtualMachineTestsBase
                 ?? throw new AssertionException("VirtualMachine.GenerateOpcodeHandlers was renamed or removed.");
             delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] actions =
                 (delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[])
-                generate.MakeGenericMethod(actionFlag, typeof(OffFlag)).Invoke(null, [spec, false])!;
+                generate.MakeGenericMethod(actionFlag, typeof(OffFlag)).Invoke(null, [spec, false, false])!;
             delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] actionsCancelable =
                 (delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[])
-                generate.MakeGenericMethod(actionFlag, typeof(OnFlag)).Invoke(null, [spec, false])!;
+                generate.MakeGenericMethod(actionFlag, typeof(OnFlag)).Invoke(null, [spec, false, false])!;
 
             AssertNonJumpHandlersShared(actions, actionsCancelable, traced: false, eip7979);
             using (Assert.EnterMultipleScope())
@@ -584,6 +678,7 @@ public class VirtualMachineTests : VirtualMachineTestsBase
     [TestCase(23_000_000UL, MainnetSpecProvider.PragueBlockTimestamp)]
     [TestCase(25_000_000UL, MainnetSpecProvider.OsakaBlockTimestamp)]
     [TestCase(25_000_000UL, MainnetSpecProvider.BPO2BlockTimestamp)]
+    [TestCase(25_000_000UL, MainnetSpecProvider.AmsterdamBlockTimestamp)]
     [TestCase(20_000_000UL, 99UL, true)]
     [TestCase(20_000_000UL, 100UL, true)]
     public unsafe void Warm_up_populates_the_processing_specs_opcode_tables(ulong number, ulong timestamp, bool customSchedule = false)
@@ -1121,7 +1216,7 @@ public class VirtualMachineTests : VirtualMachineTestsBase
 
         _processor.Execute(transaction, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), tracer);
 
-        string expectedError = !sufficientGas ? nameof(EvmExceptionType.OutOfGas)
+        string? expectedError = !sufficientGas ? nameof(EvmExceptionType.OutOfGas)
             : !sufficientStack ? nameof(EvmExceptionType.StackUnderflow) : null;
         using (Assert.EnterMultipleScope())
         {
@@ -1142,7 +1237,7 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         Dictionary<string, Instruction[]> coveredBodies = CheckedBodyOpcodes;
         HashSet<Instruction> coveredOpcodes = [.. StackGrowingOpcodes()];
         foreach (TestCaseData testCase in FixedCostOpcodeGasCases())
-            coveredOpcodes.Add((Instruction)testCase.Arguments[0]);
+            coveredOpcodes.Add((Instruction)testCase.Arguments[0]!);
 
         using (Assert.EnterMultipleScope())
         {
@@ -1153,10 +1248,10 @@ public class VirtualMachineTests : VirtualMachineTestsBase
 
                 // Include conditional checked bodies even when this host disables their fast path.
                 string name = body.Name.Split('`')[0];
-                bool covered = coveredBodies.TryGetValue(name, out Instruction[] opcodes);
+                bool covered = coveredBodies.TryGetValue(name, out Instruction[]? opcodes);
                 Assert.That(covered, Is.True, $"Add boundary cases for {name}.");
                 if (covered)
-                    foreach (Instruction opcode in opcodes)
+                    foreach (Instruction opcode in opcodes!)
                         Assert.That(coveredOpcodes, Does.Contain(opcode), $"Missing {name}: {opcode}.");
             }
         }
@@ -1399,7 +1494,7 @@ public class VirtualMachineTests : VirtualMachineTestsBase
 
         _processor.Execute(transaction, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), tracer);
 
-        string expectedError = !sufficientGas ? nameof(EvmExceptionType.OutOfGas)
+        string? expectedError = !sufficientGas ? nameof(EvmExceptionType.OutOfGas)
             : depth == 1024 ? nameof(EvmExceptionType.StackOverflow) : null;
         using (Assert.EnterMultipleScope())
         {
@@ -1869,7 +1964,7 @@ public class VirtualMachineTests : VirtualMachineTestsBase
             Assert.That(gethTrace.Entries[^1].Opcode, Is.EqualTo(nameof(Instruction.STOP)));
             Assert.That(gethTrace.Entries[^1].ProgramCounter, Is.EqualTo(code.Length));
             Assert.That(gethTrace.Entries[^1].GetStackWord(0), Is.EqualTo((UInt256)value));
-            Assert.That(parityTrace.VmTrace.Operations, Has.Count.EqualTo(1));
+            Assert.That(parityTrace.VmTrace!.Operations, Has.Count.EqualTo(1));
             Assert.That(countingTracer.StartedOperations, Is.EqualTo(2));
             Assert.That(countingTracer.CompletedOperations, Is.EqualTo(2));
         }

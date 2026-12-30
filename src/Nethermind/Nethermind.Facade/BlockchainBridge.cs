@@ -87,7 +87,7 @@ namespace Nethermind.Facade
             [NotNullWhen(true)] out BlockHeader? header,
             out int logIndexStart)
         {
-            Hash256 blockHash = receiptStorage.FindBlockHash(txHash);
+            Hash256? blockHash = receiptStorage.FindBlockHash(txHash);
             if (blockHash is not null)
             {
                 header = blockTree.FindHeader(blockHash, BlockTreeLookupOptions.RequireCanonical);
@@ -198,7 +198,7 @@ namespace Nethermind.Facade
             {
                 TransactionForRpcContext extraData = new(
                     chainId: specProvider.ChainId,
-                    blockHash: header.Hash,
+                    blockHash: header.Hash!,
                     blockNumber: header.Number,
                     txIndex: txReceipt!.Index,
                     blockTimestamp: header.Timestamp,
@@ -213,7 +213,7 @@ namespace Nethermind.Facade
                 return true;
             }
 
-            if (checkTxnPool && txPool.TryGetPendingTransaction(txHash, out MempoolTransaction transaction))
+            if (checkTxnPool && txPool.TryGetPendingTransaction(txHash, out MempoolTransaction? transaction))
             {
                 result = new TransactionLookupResult(transaction.Transaction, TransactionForRpcContext.ForPending(specProvider, blockTree.Head?.Header, blocksConfig.SecondsPerSlot), transaction.NetworkWrapper);
                 return true;

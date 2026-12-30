@@ -23,4 +23,7 @@ public interface IBlockValidator : IHeaderValidator
     /// its type and encoding. Check only what those give, such as the transaction root, and not other transaction fields.
     /// </remarks>
     bool ValidateBodyAgainstHeader(BlockHeader header, BlockBody toBeValidated, [NotNullWhen(false)] out string? error);
+
+    bool ValidateBodyAgainstHeader(BlockHeader header, BlockBody body, ref BlockBodyValidationCache cache, [NotNullWhen(false)] out string? error) =>
+        ValidateBodyAgainstHeader(header, body, out error);
 }

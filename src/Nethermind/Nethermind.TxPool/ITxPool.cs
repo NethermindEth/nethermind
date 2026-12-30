@@ -24,6 +24,9 @@ namespace Nethermind.TxPool
         /// <summary>The supplied cells or proofs are invalid for the target transaction.</summary>
         InvalidCells,
 
+        /// <summary>The stored proofs could not verify the new cells below the recovery threshold.</summary>
+        UnverifiedProofs,
+
         /// <summary>The incoming cells verified, but recovery of the stored transaction failed.</summary>
         RecoveryFailed,
     }
@@ -77,6 +80,12 @@ namespace Nethermind.TxPool
         void RemovePeer(ITxPoolPeer peer);
 
         AnnounceResult NotifyAboutTx(in ValueHash256 txhash, IMessageHandler<PooledTransactionRequestMessage> retryHandler);
+        /// <summary>Defers a tracked request after local admission refuses to send it.</summary>
+        /// <remarks>The default returns false; implementations without retry tracking do not retain unsent requests.</remarks>
+        /// <param name="hash">The transaction hash whose request was not sent.</param>
+        /// <param name="handler">The actual requesting handler retained for retry.</param>
+        /// <returns>Whether the tracked request retains this handler for retry.</returns>
+        bool TryDeferTransactionRequest(in ValueHash256 hash, IMessageHandler<PooledTransactionRequestMessage> handler) => false;
 
         /// <summary>Registers an announced transaction and returns the request-attempt identity used for correlation.</summary>
         /// <remarks>The default keeps existing pool implementations compatible while leaving the attempt untracked.</remarks>
@@ -163,6 +172,13 @@ namespace Nethermind.TxPool
         /// <summary>Checks whether a transaction hash is already known.</summary>
         bool IsKnown(in ValueHash256 hash);
         bool TryGetPendingTransaction(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? transaction);
+
+        /// <summary>Gets the pending frame transaction that the p2p announcement hash <paramref name="fullHash"/> names (EIPs#12974).</summary>
+        bool TryGetPendingTransactionByFullHash(in ValueHash256 fullHash, [NotNullWhen(true)] out MempoolTransaction? transaction)
+        {
+            transaction = null;
+            return false;
+        }
 
         /// <summary>
         /// Gets a pending transaction for metadata-only consumers. Blob and cell payloads are
@@ -292,6 +308,21 @@ namespace Nethermind.TxPool
         /// </summary>
         /// <returns>The outcome of the merge attempt.</returns>
         BlobCellMergeResult MergeBlobCells(Hash256 hash, BlobCellMask cellMask, byte[][] cells);
+        /// <summary>Verifies and merges cells, reporting the cells newly retained by this call.</summary>
+        /// <remarks>Decorators must forward this overload and its added mask to preserve useful-cell credit. The default reports no newly retained cells.</remarks>
+        BlobCellMergeResult MergeBlobCells(Hash256 hash, BlobCellMask cellMask, byte[][] cells, out BlobCellMask addedMask)
+        {
+            addedMask = BlobCellMask.Empty;
+            return MergeBlobCells(hash, cellMask, cells);
+        }
+
+        /// <summary>Verifies new cells against independent proofs using the retained blob commitments.</summary>
+        BlobCellMergeResult MergeBlobCellsWithProofs(Hash256 hash, BlobCellMask cellMask, byte[][] cells, byte[] proofs, out BlobCellMask addedMask)
+        {
+            addedMask = BlobCellMask.Empty;
+            return BlobCellMergeResult.UnverifiedProofs;
+        }
+
         ulong GetLatestPendingNonce(Address address);
         event EventHandler<TxEventArgs> NewPending;
         /// <summary>Raised when a pending sparse transaction acquires its full blob sidecar.</summary>

@@ -730,7 +730,7 @@ public class EthSimulateTestsBlocksAndTransactions
         {
             BlockStateCalls =
             [
-                new() { BlockOverrides = new BlockOverride { Number = checked(chain.Bridge.HeadBlock.Number + 130) }, Calls = [] },
+                new() { BlockOverrides = new BlockOverride { Number = checked(chain.Bridge.HeadBlock!.Number + 130) }, Calls = [] },
                 new() { BlockOverrides = new BlockOverride { Number = checked(chain.Bridge.HeadBlock.Number + 260) }, Calls = [] }
             ]
         };
@@ -758,7 +758,7 @@ public class EthSimulateTestsBlocksAndTransactions
                 new() { BlockOverrides = new BlockOverride { Time = ulong.MaxValue }, Calls = [] },
                 new()
                 {
-                    BlockOverrides = fillGap ? new BlockOverride { Number = checked(chain.Bridge.HeadBlock.Number + 3) } : null,
+                    BlockOverrides = fillGap ? new BlockOverride { Number = checked(chain.Bridge.HeadBlock!.Number + 3) } : null,
                     Calls = []
                 }
             ]

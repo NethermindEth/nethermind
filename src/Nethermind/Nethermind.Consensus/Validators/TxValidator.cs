@@ -184,6 +184,11 @@ public sealed class IntrinsicGasTxValidator : ITxValidator
             return TxErrorMessages.InvalidTransactionForm;
         }
 
+        if ((options & TxValidationOptions.SkipIntrinsicGas) != 0)
+        {
+            return ValidationResult.Success;
+        }
+
         IntrinsicGas<EthereumGasPolicy> intrinsicGas = (options & TxValidationOptions.SkipIntrinsicGasMemo) != 0
             ? EthereumGasPolicy.CalculateIntrinsicGasWithoutMemo(transaction, releaseSpec)
             : EthereumGasPolicy.CalculateIntrinsicGas(transaction, releaseSpec, blockGasLimit);
@@ -285,11 +290,13 @@ public sealed class FrameTxFieldsTxValidator : ITxValidator
 }
 
 /// <summary>The frame-transaction rules of <see cref="FrameTxFieldsTxValidator"/> whose verdict a change of
-/// head specification can flip: the EIP-7906 ASSERT gate and the spec-priced execution-gas reservation.</summary>
+/// head specification can flip: the EIP-7906 ASSERT gate, the spec-priced execution-gas reservation and the
+/// EIP-8037 cap on the total gas.</summary>
 /// <remarks>
 /// An ASSERT frame admitted after EIP-7906 is invalid on a head below it, and a repricing of the intrinsic or
 /// floored gas moves the reservation across the EIP-7825 cap while <see cref="GasLimitCapTxValidator"/> skips
 /// frame transactions. This therefore also runs in <see cref="HeadTxValidator"/>.
+/// The total-gas leg applies the EIP-8037 cap unconditionally, because frame transactions are specified on top of EIP-8037.
 /// What that validator checks and this one does not is either fork-independent frame shape, or the EIP-7594 blob
 /// leg, which is fork-priced but re-checked at the head by <see cref="MaxBlobCountBlobTxValidator"/> — a
 /// blob-carrying frame transaction falls through its type arm into the same bound. Out of scope here is
@@ -326,14 +333,18 @@ public sealed class FrameTxHeadFieldsTxValidator : ITxValidator
             return ValidationResult.Success;
         }
 
-        // Not saturated at 2^64 - 1, so the error reports the real intrinsic plus execution gas.
-        if (!FrameTxValidation.TryCalculateExecutionReservation(transaction, releaseSpec, out UInt128 executionReservation))
+        if (!FrameTxValidation.TryCalculateExecutionReservation(transaction, releaseSpec, out UInt128 executionReservation, out ulong maxGas))
         {
             return FrameTxValidation.FrameGasOverflow;
         }
 
-        return executionReservation > Eip7825Constants.DefaultTxGasLimitCap
-            ? FrameTxValidation.FrameExecutionGasExceedsCap(executionReservation, Eip7825Constants.DefaultTxGasLimitCap)
+        if (executionReservation > Eip7825Constants.DefaultTxGasLimitCap)
+        {
+            return FrameTxValidation.FrameExecutionGasExceedsCap(executionReservation, Eip7825Constants.DefaultTxGasLimitCap);
+        }
+
+        return maxGas > Eip8037Constants.TxMaxTotalGasLimit
+            ? TxErrorMessages.TxGasLimitCapExceeded(maxGas, Eip8037Constants.TxMaxTotalGasLimit)
             : ValidationResult.Success;
     }
 }

@@ -190,9 +190,8 @@
     "eip1884Transition": 38383838,
     "eip2200Transition": 38383838,
 
-    "eip2565Transition": 98802000,
-    "eip2718Transition": 0,
-    "eip2930Transition": 0,
+    "eip2565Transition": 98800200,
+    "eip2930Transition": 98800200,
 
     "eip1559Transition": 98800200,
     "eip2929Transition": 98800200,

@@ -212,7 +212,8 @@ namespace Nethermind.TxPool
 
         private void OnInsertedTx(object? sender, SortedPool<ValueHash256, MempoolTransaction, AddressAsKey>.SortedPoolEventArgs args)
         {
-            if (HasExpiryDeadline(args.Value.Transaction)) Interlocked.Increment(ref _expiringFrameTxCount);
+            Transaction insertedTx = args.Value.Transaction;
+            if (HasExpiryDeadline(insertedTx)) Interlocked.Increment(ref _expiringFrameTxCount);
         }
 
         private void OnRemovedTx(object? sender, SortedPool<ValueHash256, MempoolTransaction, AddressAsKey>.SortedPoolRemovedEventArgs args)
@@ -266,7 +267,9 @@ namespace Nethermind.TxPool
 
             if (_txPoolConfig.PeerNotificationThreshold > 0)
             {
-                (IList<Transaction>? transactionsToSend, IList<Transaction>? hashesToSend) = GetPersistentTxsToSend();
+                (ArrayPoolList<Transaction>? transactionsToSend, ArrayPoolList<Transaction>? hashesToSend) = GetPersistentTxsToSend();
+                using ArrayPoolList<Transaction>? ownedTransactions = transactionsToSend;
+                using ArrayPoolList<Transaction>? ownedHashes = hashesToSend;
 
                 if (transactionsToSend is not null)
                 {
@@ -292,7 +295,7 @@ namespace Nethermind.TxPool
             }
         }
 
-        internal (IList<Transaction>? TransactionsToSend, IList<Transaction>? HashesToSend) GetPersistentTxsToSend()
+        internal (ArrayPoolList<Transaction>? TransactionsToSend, ArrayPoolList<Transaction>? HashesToSend) GetPersistentTxsToSend()
         {
             // PeerNotificationThreshold is a declared in config max percent of transactions in persistent broadcast,
             // which will be sent after processing of every block. numberOfPersistentTxsToBroadcast is equal to
@@ -300,8 +303,8 @@ namespace Nethermind.TxPool
             int numberOfPersistentTxsToBroadcast =
                 Math.Min(_txPoolConfig.PeerNotificationThreshold * _persistentTxs.Count / 100 + 1, _persistentTxs.Count);
 
-            List<Transaction>? persistentTxsToSend = null;
-            List<Transaction>? persistentHashesToSend = null;
+            ArrayPoolList<Transaction>? persistentTxsToSend = null;
+            ArrayPoolList<Transaction>? persistentHashesToSend = null;
 
             bool broadcastAllTxs = _txPoolConfig.PeerNotificationThreshold == 100;
             IEnumerable<MempoolTransaction> txsToPickFrom = broadcastAllTxs
@@ -495,6 +498,17 @@ namespace Nethermind.TxPool
         public bool TryGetPersistentTx(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? transaction)
         {
             if (_persistentTxs.TryGetValue(hash, out transaction) && !transaction.CarriesBlobs)
+            {
+                return true;
+            }
+
+            transaction = null;
+            return false;
+        }
+
+        public bool TryGetPersistentTxByFullHash(in ValueHash256 fullHash, [NotNullWhen(true)] out MempoolTransaction? transaction)
+        {
+            if (_persistentTxs.TryGetValueByFullHash(in fullHash, out transaction) && !transaction.CarriesBlobs)
             {
                 return true;
             }

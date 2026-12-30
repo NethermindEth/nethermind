@@ -16,9 +16,12 @@ namespace Nethermind.Synchronization.Blocks;
 /// </remarks>
 public interface IForwardSyncController
 {
-    public Task<BlocksRequest> PrepareRequest(CancellationToken token = default);
+    public Task<BlocksRequest?> PrepareRequest(CancellationToken token = default);
     public SyncResponseHandlingResult HandleResponse(BlocksRequest response, PeerInfo? peer);
 
     public int DownloadRequestBufferSize { get; }
     public void PruneDownloadBuffer();
+
+    /// <summary>Makes the next requests drop the buffered blocks that are no longer on the branch being downloaded.</summary>
+    public void OnFeedWakeUp();
 }

@@ -21,9 +21,9 @@ namespace Nethermind.Network.Test.Rlpx.Handshake;
 [Parallelizable(ParallelScope.Self)]
 public class EciesCipherTests
 {
-    private IMessageSerializationService _messageSerializationService;
-    private TestRandom _cryptoRandom;
-    private IEciesCipher _eciesCipher;
+    private IMessageSerializationService _messageSerializationService = null!;
+    private TestRandom _cryptoRandom = null!;
+    private IEciesCipher _eciesCipher = null!;
 
     [SetUp]
     public void Setup()
