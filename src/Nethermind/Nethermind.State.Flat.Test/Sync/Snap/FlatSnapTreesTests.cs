@@ -336,6 +336,26 @@ public class FlatSnapTreesTests
 
     private static readonly ValueHash256 SlotUnderZero = PathHash("01");
 
+    [Test, NonParallelizable]
+    public void Snap_range_counts_inline_encodings_but_hashes_only_the_root()
+    {
+        using FlatSnapStorageTree tree = NewStorageTree(Reader(), Keccak.Zero);
+        ValueHash256 adjacent = PathHash("01" + new string('0', 61) + "1");
+        long encodings = Nethermind.Trie.Metrics.TreeNodeRlpEncodings;
+        long hashes = Nethermind.Trie.Metrics.TreeNodeHashCalculations;
+
+        tree.BulkSetAndUpdateRootHash([
+            new PathWithStorageSlot(SlotUnderZero, Rlp.Encode(new byte[] { 1 })),
+            new PathWithStorageSlot(adjacent, Rlp.Encode(new byte[] { 2 }))]);
+
+        // Two small leaves and their branch fit inline below the 63-nibble extension.
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Nethermind.Trie.Metrics.TreeNodeRlpEncodings - encodings, Is.EqualTo(4));
+            Assert.That(Nethermind.Trie.Metrics.TreeNodeHashCalculations - hashes, Is.EqualTo(1));
+        }
+    }
+
     [Test]
     public void StorageTree_Commit_without_a_proof_cleans_beside_the_rebuilt_trie_only_when_bounds_are_set([Values] bool setBounds)
     {

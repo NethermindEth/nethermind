@@ -355,8 +355,27 @@ internal class NodeRecordBulkSetTests
         }
     }
 
-    // The counters are process-wide, so other tests may add to them: only lower bounds hold.
-    [Test]
+    [Test, NonParallelizable]
+    public void Rejected_write_batch_does_not_count_an_unencoded_root()
+    {
+        using NodeRecordBuffer buffer = new(0, SmallGenerationBytes);
+        BatchCountingStore store = new(new DictionaryNodeSource(new Dictionary<TreePath, byte[]>(), NewWarmedNodeBuffer(1), null).Over(buffer), rejectWrites: true);
+        long before = Trie.Metrics.TreeNodeRlpEncodings;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.Throws<InvalidOperationException>(() =>
+            {
+                using ArrayPoolListRef<PatriciaTree.BulkSetEntry> entries = Entries([(CollapseKeyA, ExistingValue)]);
+                NodeRecordBulkSet.BulkSet(store, null, (ValueKeccak.EmptyTreeHash, 0), entries, canParallelize: false);
+            });
+            Assert.That(store.Batches, Is.EqualTo(1));
+            Assert.That(Trie.Metrics.TreeNodeRlpEncodings - before, Is.Zero);
+        }
+    }
+
+    // The counters are process-wide. Isolate the deltas from other fixtures.
+    [Test, NonParallelizable]
     public void Trie_node_counters_count_encoded_hashed_and_decoded_nodes([Values] bool warmUp)
     {
         List<(Hash256 key, byte[]? value)> items = PatriciaTreeBulkSetterTests.GenRandomOfLength(100, seed: 6);
@@ -370,6 +389,7 @@ internal class NodeRecordBulkSetTests
         using NodeRecordBuffer buffer = new(0, SmallGenerationBytes);
         using NodeRecordBufferPin retain = buffer.PinHead();
         if (warmUp) source.WarmUp(buffer, root, items[0].key.ValueHash256, forDelete: false);
+        long warmUpDecodings = Trie.Metrics.TreeNodeRlpDecodings - decodings;
         BulkSet(buffer, source, null, root, [(items[0].key, NewValue)], canParallelize: false);
         decodings = Trie.Metrics.TreeNodeRlpDecodings - decodings;
 
@@ -378,7 +398,8 @@ internal class NodeRecordBulkSetTests
             Assert.That(encodings, Is.GreaterThanOrEqualTo(persisted.Count), "encodings of the nodes a bulk set wrote");
             Assert.That(hashes, Is.GreaterThanOrEqualTo(persisted.Count), "hashes of the nodes a bulk set wrote");
             Assert.That(source.FetchCount, Is.Positive, "nodes read from the source");
-            Assert.That(decodings, Is.GreaterThanOrEqualTo(source.FetchCount), "decodings of the nodes read from the source");
+            Assert.That(warmUpDecodings, Is.EqualTo(warmUp ? source.FetchCount : 0), "decodings during warm-up");
+            Assert.That(decodings, Is.EqualTo(source.FetchCount), "each fetched RLP is decoded once, even with warm-up");
         }
     }
 
@@ -976,7 +997,7 @@ internal class NodeRecordBulkSetTests
         public void Dispose() => committer.Dispose();
     }
 
-    private sealed class BatchCountingStore(INodeRecordStore store) : INodeRecordStore
+    private sealed class BatchCountingStore(INodeRecordStore store, bool rejectWrites = false) : INodeRecordStore
     {
         private int _batches;
 
@@ -987,6 +1008,7 @@ internal class NodeRecordBulkSetTests
         public INodeRecordWriteBatch StartWriteBatch(int alignedTotalLength)
         {
             Interlocked.Increment(ref _batches);
+            if (rejectWrites) throw new InvalidOperationException("Batch rejected");
             return store.StartWriteBatch(alignedTotalLength);
         }
 
