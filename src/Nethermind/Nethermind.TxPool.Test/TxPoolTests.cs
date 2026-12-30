@@ -6600,16 +6600,18 @@ namespace Nethermind.TxPool.Test
         {
             PrivateKey signer = TestItem.PrivateKeys[9];
             Address paymaster = TestItem.AddressE;
+            Address holderPaymaster = TestItem.AddressD;
             ISpecProvider specProvider = Eip8151And8298SpecProvider();
             IReleaseSpec spec = specProvider.GenesisSpec;
             IWorldState state = TestWorldStateFactory.CreateForTest();
             List<(Address Address, byte[] Code)> accounts =
             [
                 (TestItem.AddressA, ApproveCode(FrameFlags.ApproveExecution)),
-                (TestItem.AddressB, OwnerCheckCode(signer)),
+                (TestItem.AddressB, ApproveCode(FrameFlags.ApproveExecution)),
+                (holderPaymaster, OwnerCheckCode(signer, FrameFlags.ApprovePayment)),
                 (paymaster, ApproveCode(FrameFlags.ApprovePayment)),
             ];
-            BlockHeader stateHead = IWorldState.PreGenesis;
+            BlockHeader stateHead = IWorldState.PreGenesis!;
             foreach ((Address address, byte[] code) in accounts)
             {
                 stateHead = WithCode(state, spec, stateHead, address, code, 1.Ether);
@@ -6621,7 +6623,7 @@ namespace Nethermind.TxPool.Test
             _txPool = CreatePool(new TxPoolConfig { FrameTxMaxVerifyGas = 0, FrameTxMaxPendingPerDelegatingCode = 1 }, specProvider, frameTxPrefixSimulator: simulator);
 
             Transaction sponsored = OpaqueFrameTx(TestItem.AddressA, paymaster);
-            Transaction holder = OpaqueFrameTx(TestItem.AddressB);
+            Transaction holder = OpaqueFrameTx(TestItem.AddressB, holderPaymaster);
             // The paymaster recovers no signer yet, so the sponsored transaction takes no slot.
             AcceptTxResult[] admitted = slotTaken
                 ? [_txPool.SubmitTx(sponsored, TxHandlingOptions.None), _txPool.SubmitTx(holder, TxHandlingOptions.None)]
