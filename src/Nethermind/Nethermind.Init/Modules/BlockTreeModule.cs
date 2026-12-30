@@ -136,7 +136,8 @@ public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIn
     private void AddTieredStore(ContainerBuilder builder, string name, string directoryName, bool bareHashFallback, Func<Lazy<IHistoryPruner>, IHistoryCutoff> createCutoff, Func<IComponentContext, IDb> resolveDb,
         Func<IComponentContext, IFlatFileValueConverter> resolveConverter) =>
         builder
-            .AddKeyedSingleton<IFlatFileStore>(name, _ => CreateFlatFileStore(directoryName))
+            .AddKeyedSingleton<FlatFileStore>(name, _ => OpenFlatFileStore(directoryName))
+            .AddKeyedSingleton<IFlatFileStore>(name, ctx => GetFlatFileStore(ctx, name))
             .AddKeyedSingleton<IHistoryCutoff>(name, ctx => createCutoff(ctx.Resolve<Lazy<IHistoryPruner>>()))
             .AddKeyedSingleton<TieredBlockDataStore>(name, ctx => new TieredBlockDataStore(name, resolveDb(ctx), bareHashFallback, ctx.ResolveKeyed<IFlatFileStore>(name), resolveConverter(ctx), ctx.Resolve<ISyncPivotStore>(),
                 ctx.Resolve<IChainLevelInfoRepository>(), ctx.ResolveKeyed<IHistoryCutoff>(name), ctx.Resolve<ILogManager>()));
@@ -148,18 +149,19 @@ public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIn
         return new ReceiptTxHashesConverter(ctx.Resolve<Lazy<IBlockStore>>());
     }
 
-    private IFlatFileStore CreateFlatFileStore(string directoryName)
+    // Its database writes stay in memory, so the files must not change either.
+    private bool FlatFilesAreReadOnly => initConfig.DiagnosticMode == DiagnosticMode.ReadOnlyDb;
+
+    private IFlatFileStore GetFlatFileStore(IComponentContext ctx, string name)
     {
         if (!historyConfig.FlatFiles) return NullFlatFileStore.Instance;
 
-        // Its database writes stay in memory, so the files must not change either.
-        if (initConfig.DiagnosticMode == DiagnosticMode.ReadOnlyDb) return new ReadOnlyFlatFileStore(OpenFlatFileStore(directoryName, FileAccess.Read));
-
-        return OpenFlatFileStore(directoryName, FileAccess.ReadWrite);
+        FlatFileStore flatFiles = ctx.ResolveKeyed<FlatFileStore>(name);
+        return FlatFilesAreReadOnly ? new ReadOnlyFlatFileStore(flatFiles) : flatFiles;
     }
 
-    private FlatFileStore OpenFlatFileStore(string directoryName, FileAccess access) =>
-        new(Path.Combine(HistoryDirectory, directoryName), historyConfig.FlatFilesCompression, FlatFileStore.MaxOpenFiles, access);
+    private FlatFileStore OpenFlatFileStore(string directoryName) =>
+        new(Path.Combine(HistoryDirectory, directoryName), historyConfig.FlatFilesCompression, FlatFileStore.MaxOpenFiles, FlatFilesAreReadOnly ? FileAccess.Read : FileAccess.ReadWrite);
 
     private void ThrowIfFlatFilesWereDisabled()
     {

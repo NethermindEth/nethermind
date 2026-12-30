@@ -1261,6 +1261,12 @@ namespace Nethermind.Blockchain.Receipts
                 flatFileWrites.WriteTo(_receipts);
                 CacheInserted(block, txReceipts);
             }
+            catch
+            {
+                // The database may have the new receipts already.
+                _receiptsCache.Delete(block.Hash);
+                throw;
+            }
             finally
             {
                 _receipts.AllowFlush();
@@ -1306,6 +1312,15 @@ namespace Nethermind.Blockchain.Receipts
                 ArrayPoolSpan<byte> copy = new(rlp.Length);
                 rlp.CopyTo(copy);
                 _writes.Add((blockNumber, blockHash, copy));
+            }
+
+            public int Count => _writes.Count;
+
+            /// <summary>Drops the receipts added after the first <paramref name="count"/>.</summary>
+            public void Truncate(int count)
+            {
+                for (int i = count; i < _writes.Count; i++) _writes[i].Rlp.Dispose();
+                _writes.Truncate(count);
             }
 
             public void WriteTo(TieredBlockDataStore receipts)
@@ -1419,10 +1434,20 @@ namespace Nethermind.Blockchain.Receipts
             public void Insert(Block block, TxReceipt[]? receipts)
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
-                TxReceipt[] written = _storage.WriteBody(block, receipts, _storage._specProvider.GetSpec(block.Header), _bodies, WriteFlags.None, toDatabase: false, _flatFileWrites);
-                _storage.EnsureCanonical(block, LastBlockNumber, _transactions, _txLocationsToDelete);
-                _inserted.Add((block.Header, written, HasAllSenders(block)));
-                _lowestBlockNumber = Math.Min(_lowestBlockNumber, block.Number);
+                int stagedBefore = _flatFileWrites.Count;
+                try
+                {
+                    TxReceipt[] written = _storage.WriteBody(block, receipts, _storage._specProvider.GetSpec(block.Header), _bodies, WriteFlags.None, toDatabase: false, _flatFileWrites);
+                    _storage.EnsureCanonical(block, LastBlockNumber, _transactions, _txLocationsToDelete);
+                    _inserted.Add((block.Header, written, HasAllSenders(block)));
+                    _lowestBlockNumber = Math.Min(_lowestBlockNumber, block.Number);
+                }
+                catch
+                {
+                    // The caller may still commit the blocks before this one.
+                    _flatFileWrites.Truncate(stagedBefore);
+                    throw;
+                }
             }
 
             public bool TryInsertNetworkReceipts(Block block, ReadOnlyMemory<byte> blockReceipts, bool withBloom)
@@ -1435,15 +1460,24 @@ namespace Nethermind.Blockchain.Receipts
                 bool needTxHashes = transactions.Length > 0 && (_storage._storageDecoder.StoresTxHashes || indexTxs);
 
                 using ArrayPoolSpan<ValueHash256> txHashes = needTxHashes ? GetOrComputeTransactionHashes(transactions) : default;
-                TxReceipt[]? receipts = _storage.WriteNetworkReceipts(block, blockReceipts, withBloom, transactions.Length, txHashes, _bodies, _flatFileWrites);
-                if (indexTxs)
+                int stagedBefore = _flatFileWrites.Count;
+                try
                 {
-                    _storage.EnsureCanonical(block.Number, block.Hash!, txHashes, LastBlockNumber, _transactions, _txLocationsToDelete);
-                }
+                    TxReceipt[]? receipts = _storage.WriteNetworkReceipts(block, blockReceipts, withBloom, transactions.Length, txHashes, _bodies, _flatFileWrites);
+                    if (indexTxs)
+                    {
+                        _storage.EnsureCanonical(block.Number, block.Hash!, txHashes, LastBlockNumber, _transactions, _txLocationsToDelete);
+                    }
 
-                _inserted.Add((block.Header, receipts, false));
-                _lowestBlockNumber = Math.Min(_lowestBlockNumber, block.Number);
-                return true;
+                    _inserted.Add((block.Header, receipts, false));
+                    _lowestBlockNumber = Math.Min(_lowestBlockNumber, block.Number);
+                    return true;
+                }
+                catch
+                {
+                    _flatFileWrites.Truncate(stagedBefore);
+                    throw;
+                }
             }
 
             public bool TryPrepare(Block block, TxReceipt[]? receipts, IReleaseSpec spec, [NotNullWhen(true)] out PreparedReceiptsInsert? prepared)
@@ -1487,6 +1521,7 @@ namespace Nethermind.Blockchain.Receipts
                 }
 
                 prepared.ConsumeBuffers(out ArrayPoolSpan<byte> encodedRlp, out ArrayPoolSpan<ValueHash256> txHashes);
+                int stagedBefore = _flatFileWrites.Count;
                 try
                 {
                     BlockHeader header = prepared.Header;
@@ -1504,6 +1539,11 @@ namespace Nethermind.Blockchain.Receipts
                     }
 
                     _lowestBlockNumber = Math.Min(_lowestBlockNumber, header.Number);
+                }
+                catch
+                {
+                    _flatFileWrites.Truncate(stagedBefore);
+                    throw;
                 }
                 finally
                 {
@@ -1588,10 +1628,11 @@ namespace Nethermind.Blockchain.Receipts
                 }
 
                 flatFileWrites.WriteTo(_receipts);
-                _receiptsCache.Delete(block.Hash);
             }
             finally
             {
+                // Also after a failure, as the database may have the new receipts already.
+                _receiptsCache.Delete(block.Hash);
                 _receipts.AllowFlush();
             }
 

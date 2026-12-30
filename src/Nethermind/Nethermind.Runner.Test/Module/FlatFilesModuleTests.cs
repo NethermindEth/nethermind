@@ -80,6 +80,25 @@ public class FlatFilesModuleTests
     }
 
     [Test]
+    public void Closes_the_files_with_the_container([Values(DiagnosticMode.None, DiagnosticMode.ReadOnlyDb)] DiagnosticMode diagnosticMode)
+    {
+        using TempPath databasePath = TempPath.GetTempDirectory();
+        using (FlatFileStore written = new(Path.Combine(databasePath.Path, "history", "blocks"), FlatFileCodec.None, FlatFileStore.MaxOpenFiles, FileAccess.ReadWrite))
+        {
+            written.TryWrite(3, Keccak.Zero, [1], WriteFlags.None);
+        }
+
+        IFlatFileStore flatFiles;
+        using (IContainer container = Build(flatFiles: true, databasePath, diagnosticMode))
+        {
+            flatFiles = container.ResolveKeyed<IFlatFileStore>(DbNames.Blocks);
+            Assert.That(flatFiles.Contains(3, Keccak.Zero), Is.True);
+        }
+
+        Assert.That(flatFiles.Contains(3, Keccak.Zero), Is.False, "a closed store finds nothing");
+    }
+
+    [Test]
     public void Writes_what_is_still_deferred_to_the_files_on_shutdown()
     {
         using TempPath databasePath = TempPath.GetTempDirectory();

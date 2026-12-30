@@ -156,7 +156,7 @@ namespace Nethermind.Synchronization.FastBlocks
             while (!_syncStatusList.TryGetInfosForBatch(requestSize, _receiptDownloadStrategy, out infos))
             {
                 token.ThrowIfCancellationRequested();
-                Flush();
+                if (ShouldFlush(_syncStatusList.LowestInsertWithoutGaps, _flushDbInterval)) Flush();
                 UpdateSyncReport();
             }
 

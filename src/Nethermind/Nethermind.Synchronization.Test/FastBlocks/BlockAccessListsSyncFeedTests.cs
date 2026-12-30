@@ -134,6 +134,29 @@ public class BlockAccessListsSyncFeedTests
     }
 
     [Test]
+    public async Task Flushes_once_when_every_remaining_height_was_pruned_meanwhile()
+    {
+        SetUpThreeBlockFeed();
+        // More than one call to the status list goes over.
+        const ulong pivot = 20_000;
+        _blockTree.SyncPivot.Returns((pivot, TestItem.KeccakA));
+        _syncPointers.LowestInsertedBlockAccessListBlockNumber = pivot - 1;
+        _blockTree.FindCanonicalBlockInfo(Arg.Any<ulong>()).Returns(static call => new BlockInfo(TestItem.KeccakA, 0) { BlockNumber = call.Arg<ulong>() });
+        _blockTree.FindHeader(TestItem.KeccakA, blockNumber: Arg.Any<ulong?>()).Returns(static call =>
+            Build.A.BlockHeader.WithNumber(call.Arg<ulong?>()!.Value).WithBlockAccessListHash(TestItem.KeccakB).TestObject);
+        _feed.InitializeFeed();
+        _historyPruner.BalCutoffBlockNumber.Returns(pivot);
+
+        BlockAccessListsSyncBatch? batch = await _feed.PrepareRequest();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(batch, Is.Null);
+            _blockAccessListStore.Received(1).Flush();
+        }
+    }
+
+    [Test]
     public async Task Stores_only_block_access_lists_in_an_encoding_newPayload_accepts([Values] bool canonical)
     {
         // Either list matches the commitment of every header.

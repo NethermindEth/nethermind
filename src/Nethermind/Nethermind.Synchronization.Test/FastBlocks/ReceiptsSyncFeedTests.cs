@@ -348,6 +348,27 @@ public class ReceiptsSyncFeedTests
         Assert.That(_feed.IsFinished, Is.False);
     }
 
+    [Test]
+    public async Task Flushes_once_when_every_receipt_is_there_already()
+    {
+        // More than one call to the status list goes over.
+        _blockTree.SyncPivot.Returns((20_000UL, Keccak.Zero));
+        _syncConfig.PivotNumber = 20_000;
+        _syncPointers.LowestInsertedReceiptBlockNumber = 20_000;
+        _blockTree.FindCanonicalBlockInfo(Arg.Any<ulong>()).Returns(static call => new BlockInfo(TestItem.KeccakA, 0) { BlockNumber = call.Arg<ulong>() });
+        _receiptStorage.HasBlock(Arg.Any<ulong>(), Arg.Any<Hash256>()).Returns(true);
+        _feed.InitializeFeed();
+
+        ReceiptsSyncBatch? batch = await _feed.PrepareRequest();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(batch, Is.Null);
+            Assert.That(_feed.IsFinished, Is.True);
+            _receiptStorage.Received(1).Flush();
+        }
+    }
+
     private void LoadScenario(Scenario scenario) =>
         LoadScenario(scenario, _syncConfig);
 

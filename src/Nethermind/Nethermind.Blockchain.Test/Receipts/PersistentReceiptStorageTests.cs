@@ -2529,9 +2529,8 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool flatFil
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
-    public void Insert_that_fails_to_index_leaves_no_flat_file_receipts_for_a_retry_to_skip([Values] bool fromNetwork)
+    public void Insert_that_fails_to_index_leaves_no_flat_file_receipts_for_a_retry_to_skip_and_no_stale_cached_ones([Values] bool fromNetwork, [Values] bool storedBefore)
     {
-        Assume.That(flatFiles, Is.True, "the database stores the receipts first");
         IDb transactions = Substitute.For<IDb>();
         transactions.StartWriteBatch().Returns(static _ => throw new IOException("Test failure"));
         IColumnsDb<ReceiptsColumns> columns = Substitute.For<IColumnsDb<ReceiptsColumns>>();
@@ -2542,6 +2541,13 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool flatFil
             _specProvider, _receiptsRecovery, _blockTree, _blockStore, _receiptConfig, decoder, logManager: _logManager)
         { MigratedBlockNumber = 0 };
         (Block block, TxReceipt[] receipts) = PrepareBlock();
+        if (storedBefore)
+        {
+            storage.Insert(block, [.. receipts.Select(static receipt => new TxReceipt(receipt) { GasUsedTotal = 1 })], ensureCanonical: false);
+            Assert.That(storage.Get(block)[0].GasUsedTotal, Is.EqualTo(1));
+        }
+
+        foreach (TxReceipt receipt in receipts) receipt.GasUsedTotal = 2;
         byte[] message = RlpTestHelper.EncodeSequence([.. receipts.Select(static receipt => new ReceiptMessageDecoder().Encode(receipt, RlpBehaviors.Eip658Receipts))]);
 
         Assert.That(() =>
@@ -2551,9 +2557,71 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool flatFil
         }, Throws.TypeOf<IOException>());
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(storage.HasBlock(block.Number, block.Hash!), Is.False);
-            Assert.That(storage.Get(block), Is.Empty);
+            // The database stores the new receipts before their index.
+            Assert.That(storage.HasBlock(block.Number, block.Hash!), Is.EqualTo(storedBefore || !flatFiles));
+            Assert.That(storage.Get(block).FirstOrDefault()?.GasUsedTotal, Is.EqualTo(!flatFiles ? 2 : storedBefore ? 1 : null));
         }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Insert_batch_commits_the_flat_file_receipts_of_the_blocks_that_were_indexed_only([Values] BatchInsert insert)
+    {
+        Assume.That(flatFiles, Is.True, "the database stores the receipts in the same batch");
+        IColumnsWriteBatch<ReceiptsColumns> columnsBatch = Substitute.For<IColumnsWriteBatch<ReceiptsColumns>>();
+        columnsBatch.GetColumnBatch(ReceiptsColumns.Transactions).Returns(new BatchThatFailsTheSecondWrite());
+        IColumnsDb<ReceiptsColumns> columns = Substitute.For<IColumnsDb<ReceiptsColumns>>();
+        columns.GetColumnDb(Arg.Any<ReceiptsColumns>()).Returns(call => _receiptsDb.GetColumnDb(call.Arg<ReceiptsColumns>()));
+        columns.StartWriteBatch().Returns(columnsBatch);
+        PersistentReceiptStorage storage = new(columns, TestTieredBlockDataStore.Over(_receiptsDb.GetColumnDb(ReceiptsColumns.Blocks), _flatFiles, _syncPivotStore),
+            _specProvider, _receiptsRecovery, _blockTree, _blockStore, _receiptConfig, new ReceiptArrayStorageDecoder(compactEncoding: true), logManager: _logManager)
+        { MigratedBlockNumber = 0 };
+        (Block Block, TxReceipt[] Receipts)[] inserts = [.. Enumerable.Range(1, 3).Select(number => PrepareBlock(Build.A.Block
+            .WithNumber((ulong)number)
+            .WithTransactions(Build.A.Transaction.WithNonce((ulong)number).SignedAndResolved().TestObject)
+            .WithReceiptsRoot(TestItem.KeccakA)
+            .TestObject))];
+
+        using (IPreparedReceiptsInsertBatch batch = (IPreparedReceiptsInsertBatch)storage.StartInsertBatch())
+        {
+            Insert(batch, inserts[0]);
+            Assert.That(() => Insert(batch, inserts[1]), Throws.TypeOf<IOException>());
+            Insert(batch, inserts[2]);
+        }
+
+        Assert.That(inserts.Select(entry => _flatFiles.Contains(entry.Block.Number, entry.Block.Hash!)), Is.EqualTo(new[] { true, false, true }));
+
+        void Insert(IPreparedReceiptsInsertBatch batch, (Block Block, TxReceipt[] Receipts) entry)
+        {
+            switch (insert)
+            {
+                case BatchInsert.Decoded:
+                    batch.Insert(entry.Block, entry.Receipts);
+                    break;
+                case BatchInsert.Network:
+                    batch.TryInsertNetworkReceipts(entry.Block, RlpTestHelper.EncodeSequence([.. entry.Receipts.Select(static receipt => new ReceiptMessageDecoder().Encode(receipt, RlpBehaviors.Eip658Receipts))]), withBloom: true);
+                    break;
+                default:
+                    Assert.That(batch.TryPrepare(entry.Block, entry.Receipts, _specProvider.GetSpec(entry.Block.Header), out PreparedReceiptsInsert? prepared), Is.True);
+                    batch.InsertPrepared(prepared!);
+                    break;
+            }
+        }
+    }
+
+    public enum BatchInsert { Decoded, Network, Prepared }
+
+    private sealed class BatchThatFailsTheSecondWrite : IWriteBatch
+    {
+        private int _writes;
+
+        public void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None)
+        {
+            if (++_writes == 2) throw new IOException("Test failure");
+        }
+
+        public void Merge(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, WriteFlags flags = WriteFlags.None) => throw new NotSupportedException();
+        public void Clear() { }
+        public void Dispose() { }
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]

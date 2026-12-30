@@ -94,6 +94,41 @@ public class FlatFileStoreTests
     }
 
     [Test]
+    public void Replaces_a_value_whose_payload_is_damaged([Values] FlatFileCodec codec, [Values] bool truncated)
+    {
+        using (FlatFileStore store = CreateStore(codec))
+        {
+            Write(store, 5, HashOf(5), PayloadOf(5));
+            store.Flush();
+        }
+
+        using (FileStream file = new(Path.Combine(_directory.Path, "000000.flat"), FileMode.Open))
+        {
+            if (truncated)
+            {
+                file.SetLength(file.Length - 1);
+            }
+            else
+            {
+                // The first byte of the payload, after the slots and the header of the blob.
+                file.Position = 64 + (long)BlocksPerFile * 64 + 41;
+                int first = file.ReadByte();
+                file.Position--;
+                file.WriteByte((byte)~first);
+            }
+        }
+
+        using (FlatFileStore repaired = CreateStore(codec))
+        {
+            repaired.TryWrite(5, HashOf(5), PayloadOf(5), WriteFlags.None);
+            repaired.Flush();
+        }
+
+        using FlatFileStore reopened = CreateStore(codec);
+        Assert.That(Read(reopened, 5, HashOf(5)), Is.EqualTo(PayloadOf(5)));
+    }
+
+    [Test]
     public void Keeps_the_blocks_of_a_reorg_until_one_is_final([Values(0, 1, 2)] int canonical, [Values] bool reopen)
     {
         ValueHash256[] hashes = [TestItem.KeccakA, TestItem.KeccakB, TestItem.KeccakC];
@@ -520,9 +555,12 @@ public class FlatFileStoreTests
     [Test]
     public void Reads_files_it_may_not_write_and_changes_nothing_with_read_access([Values] bool flushed)
     {
-        FlatFileStore killed = CreateStore();
-        Write(killed, 5, HashOf(5), PayloadOf(5));
-        if (flushed) killed.Flush();
+        using (FlatFileStore killed = CreateStore())
+        {
+            Write(killed, 5, HashOf(5), PayloadOf(5));
+            if (flushed) killed.Flush();
+        }
+
         string[] files = Directory.GetFiles(_directory.Path);
         byte[][] contents = files.Select(File.ReadAllBytes).ToArray();
         foreach (string file in files) File.SetAttributes(file, FileAttributes.ReadOnly);

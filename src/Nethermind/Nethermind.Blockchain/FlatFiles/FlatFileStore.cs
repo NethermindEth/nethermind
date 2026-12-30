@@ -69,13 +69,10 @@ public sealed class FlatFileStore : IFlatFileStore, IDisposable
     /// <remarks>Compresses before it takes the lock of the file, which the writes of its other blocks wait for.</remarks>
     public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags)
     {
-        using (MemoryManager<byte>? existing = Get(blockNumber, blockHash))
-        {
-            if (existing is not null && existing.GetSpan().SequenceEqual(value)) return true;
-        }
-
         using PooledBufferWriter compressed = new();
         ReadOnlySpan<byte> stored = FlatFile.Encode(_codec, value, compressed);
+        if (_files.TryGetValue(blockNumber / FlatFile.SlotCount, out FlatFile? existing)
+            && existing.HasBlob(SlotOf(blockNumber), _codec, stored, (uint)value.Length, blockHash)) return true;
 
         (FlatFile file, int slot) = LockForWrite(blockNumber);
         try

@@ -144,6 +144,32 @@ internal sealed class FlatFile(string path, ulong firstBlock, FileAccess access,
         }
     }
 
+    /// <summary>Whether the blob of the block is just as <see cref="AppendBlob"/> would write it. Needs no lock.</summary>
+    /// <remarks>Compares the stored bytes, as a damaged payload that is to be replaced may not decompress.</remarks>
+    public bool HasBlob(int slot, FlatFileCodec codec, ReadOnlySpan<byte> stored, uint payloadLength, in ValueHash256 blockHash)
+    {
+        SafeFileHandle? handle = Lease(create: false);
+        if (handle is null) return false;
+
+        try
+        {
+            if (!TryFindBlob(handle, slot, blockHash, out long offset, out BlobHeader header)
+                || header.Codec != codec || header.StoredLength != (uint)stored.Length || header.PayloadLength != payloadLength
+                || offset + BlobHeaderLength + stored.Length > RandomAccess.GetLength(handle)) return false;
+
+            using ArrayPoolSpan<byte> existing = new(stored.Length);
+            ReadExactly(handle, existing, offset + BlobHeaderLength);
+            if (!stored.SequenceEqual(existing)) return false;
+
+            NeedFirstFlush();
+            return true;
+        }
+        finally
+        {
+            Release();
+        }
+    }
+
     /// <summary>Makes the next flush sync the file if none did since it was opened.</summary>
     /// <remarks>
     /// The process may have stopped before it synced what is found now, or the name of the file. The caller does not write the
