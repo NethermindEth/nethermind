@@ -985,6 +985,25 @@ public partial class EthRpcModuleTests
     }
 
     [Test]
+    public async Task FrameRpc_FillTransaction_KeepsTheSuppliedNonce([Values(5, 128)] int nonce)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8250Prototype.Instance));
+        FrameTransactionForRpc request = UnsignedFrameRequest();
+        request.MaxFeePerGas = 1_000_000_000;
+        request.Nonce = (ulong)nonce;
+
+        string response = await ctx.Test.TestEthRpc("eth_fillTransaction", request);
+
+        JToken parsed = JToken.Parse(response);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(parsed["error"], Is.Null, response);
+            Assert.That(parsed["result"]!["tx"]!["nonce"]!.Value<string>(), Is.EqualTo($"0x{nonce:x}"), response);
+            Assert.That(request.Nonce, Is.EqualTo((ulong)nonce));
+        }
+    }
+
+    [Test]
     public async Task FrameGas_FilledBudgetAboveTheFeeCap([Values("eth_estimateGas", "eth_fillTransaction")] string method)
     {
         using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));

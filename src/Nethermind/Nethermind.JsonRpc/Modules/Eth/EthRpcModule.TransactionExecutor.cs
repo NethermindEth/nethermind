@@ -78,10 +78,24 @@ namespace Nethermind.JsonRpc.Modules.Eth
                 if (AcceptsZeroBlobFeeCap)
                     call = BlobTransactionForRpc.WithZeroBlobFeeCapOmitted(call);
 
-                if (call is FrameTransactionForRpc { MaxFee: null, NonceKeys: null or { Length: 0 }, Nonce: not null } stateNonceCall && spec.IsEip8250Enabled)
+                ulong? suppliedNonce = null;
+                FrameTransactionForRpc? stateNonceCall = call as FrameTransactionForRpc;
+                if (stateNonceCall is { MaxFee: null, NonceKeys: null or { Length: 0 }, Nonce: not null } && spec.IsEip8250Enabled)
+                {
+                    suppliedNonce = stateNonceCall.Nonce;
                     stateNonceCall.Nonce = null;
+                }
 
-                Result<Transaction> result = call.ToCallTransaction(spec, _rpcConfig.GasCap, validateFeeCapOrder: ValidatesFeeCapOrder, checksFork: ChecksFork);
+                Result<Transaction> result;
+                try
+                {
+                    result = call.ToCallTransaction(spec, _rpcConfig.GasCap, validateFeeCapOrder: ValidatesFeeCapOrder, checksFork: ChecksFork);
+                }
+                finally
+                {
+                    if (suppliedNonce is not null) stateNonceCall!.Nonce = suppliedNonce;
+                }
+
                 if (result.IsError) return result;
 
                 Transaction tx = result.Data;
