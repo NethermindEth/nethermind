@@ -326,6 +326,27 @@ public class TxTrieTests(bool useEip2718)
         }
     }
 
+    [Test]
+    public void Encoded_root_reuses_warm_frame_root_and_keeps_other_encodings([Values] bool warm)
+    {
+        byte[] encoded = FrameWithProof();
+        byte[] other = Bytes.FromHexString(FrameTxSszTests.NoProofsTransaction);
+        Transaction frame = TxDecoder.Instance.DecodeCompleteNotNull(encoded, RlpBehaviors.SkipTypedWrapping | (warm ? RlpBehaviors.None : RlpBehaviors.ExcludeHashes));
+        Transaction ordinary = Build.A.Transaction.WithNonce(1).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        byte[] ordinaryEncoded = EncodeFrame(ordinary);
+        Hash256 expected = TxTrie.CalculateRoot([ordinary, frame]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(TxTrie.CalculateRoot([ordinaryEncoded, encoded], [ordinary, frame]), Is.EqualTo(expected));
+            Assert.That(TxTrie.CalculateRoot([ordinaryEncoded, other], [ordinary, frame]),
+                warm ? Is.EqualTo(expected) : Is.Not.EqualTo(expected));
+            Assert.That(TxTrie.CalculateRoot([other, ordinaryEncoded], [frame, ordinary]),
+                warm ? Is.EqualTo(TxTrie.CalculateRoot([frame, ordinary])) : Is.Not.EqualTo(TxTrie.CalculateRoot([frame, ordinary])));
+            Assert.That(TxTrie.CalculateRoot([ordinaryEncoded, []], [ordinary, frame]), Is.EqualTo(TxTrie.CalculateRoot([ordinaryEncoded, []])));
+        }
+    }
+
     private static IEnumerable<TestCaseData> FrameRootChanges()
     {
         foreach (string source in new[] { "decoded", "copy", "copyHash", "shallow", "pooled" })

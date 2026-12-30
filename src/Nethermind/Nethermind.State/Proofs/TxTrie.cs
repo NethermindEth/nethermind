@@ -65,6 +65,22 @@ public sealed partial class TxTrie : PatriciaTrie<Transaction>
         return new IndexedTrieRoot.Calculator<byte[], EncodedTransactionEncoder>(encodedTransactions, default).Calculate();
     }
 
+    public static Hash256 CalculateRoot(ReadOnlySpan<byte[]> encodedTransactions, ReadOnlySpan<Transaction> transactions)
+    {
+        ArgumentOutOfRangeException.ThrowIfNotEqual(transactions.Length, encodedTransactions.Length);
+        bool hasFrame = false;
+        for (int i = 0; i < encodedTransactions.Length; i++)
+        {
+            if (encodedTransactions[i] is not { Length: > 0 } value) return CalculateSparseRoot(encodedTransactions);
+            hasFrame |= value[0] == (byte)TxType.FrameTx;
+        }
+        if (!hasFrame) return CalculateRoot(encodedTransactions);
+
+        EncodedTransaction[] items = new EncodedTransaction[encodedTransactions.Length];
+        for (int i = 0; i < items.Length; i++) items[i] = new(encodedTransactions[i], transactions[i]);
+        return new IndexedTrieRoot.Calculator<EncodedTransaction, CachedTransactionEncoder>(items, default).Calculate();
+    }
+
     private static Hash256 CalculateSparseRoot(ReadOnlySpan<byte[]> values)
     {
         bool canBeParallel = values.Length > MinItemsForParallelRootHash;
@@ -108,6 +124,17 @@ public sealed partial class TxTrie : PatriciaTrie<Transaction>
             if (item.Type == TxType.FrameTx) EncodeFrame(ref writer, item.PreHash, item);
             else _txDecoder.Encode(ref writer, item, RlpBehaviors.SkipTypedWrapping);
         }
+    }
+
+    private readonly record struct EncodedTransaction(byte[] Encoded, Transaction Transaction);
+
+    private readonly struct CachedTransactionEncoder : IndexedTrieRoot.IValueEncoder<EncodedTransaction>
+    {
+        public IndexedTrieRoot.LeafBatching Batching => IndexedTrieRoot.LeafBatching.Encoded;
+        public void PreparePositions(ReadOnlySpan<EncodedTransaction> items, int start, int end) { }
+        public ReadOnlySpan<byte> GetEncodedValue(EncodedTransaction item) => item.Encoded[0] == (byte)TxType.FrameTx ? default : item.Encoded;
+        public int GetLength(EncodedTransaction item) => item.Encoded[0] == (byte)TxType.FrameTx ? FrameLeafLength : item.Encoded.Length;
+        public void Encode(ref RlpWriter writer, EncodedTransaction item) => EncodeFrame(ref writer, item.Encoded, item.Transaction);
     }
 
     private readonly struct EncodedTransactionEncoder : IndexedTrieRoot.IValueEncoder<byte[]>

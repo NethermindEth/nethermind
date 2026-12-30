@@ -29,7 +29,7 @@ internal sealed class PayloadTransactions
             Encoded[i] = checkpoints[i].Encoded ??= Encode(transactions[i]);
         for (; i < Encoded.Length; i++)
             Encoded[i] = Encode(transactions[i]);
-        _root = TxTrie.CalculateRoot(Encoded);
+        _root = TxTrie.CalculateRoot(Encoded, transactions);
 
         static byte[] Encode(Transaction tx) => Rlp.Encode(tx, RlpBehaviors.SkipTypedWrapping);
     }
