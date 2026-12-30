@@ -1641,7 +1641,7 @@ public partial class BeaconSyncOrchestratorTests
         orchestrator.PtcReader = (_, slot) => importer.Ptc(slot);
         orchestrator.ApiStateReader = apiStateReader;
         orchestrator.ApiCheckpointStateReader = apiCheckpointStateReader;
-        orchestrator.Initialize(importer, new ForkedSignedBeaconBlock.OfFulu(anchorBlock), anchorRoot);
+        orchestrator.Initialize(importer, TestChain.NoAnchorState, new ForkedSignedBeaconBlock.OfFulu(anchorBlock), anchorRoot);
         rangeSync.VerifyBlockSignature = _ => Task.FromResult(blockSignature);
         router.Consumer().Target = orchestrator;
         return new Harness(orchestrator, importer, engine, pool, router, statusHolder, timestamper, envelopePool, payloadArrivals);

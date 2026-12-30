@@ -315,7 +315,7 @@ public partial class BeaconSyncOrchestratorTests
     private static void Initialize(BeaconSyncOrchestrator orchestrator, ScriptedImporter importer, ulong anchorSlot)
     {
         (SignedBeaconBlock anchorBlock, Hash256 anchorRoot, SignedBeaconBlock[] _) = TestChain.BuildLinkedChain(anchorSlot);
-        orchestrator.Initialize(importer, new ForkedSignedBeaconBlock.OfFulu(anchorBlock), anchorRoot);
+        orchestrator.Initialize(importer, TestChain.NoAnchorState, new ForkedSignedBeaconBlock.OfFulu(anchorBlock), anchorRoot);
         orchestrator.GossipStarted = true;
     }
 

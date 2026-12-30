@@ -69,6 +69,7 @@ public sealed class ValidatorNode : IDisposable, IBeaconP2P
     public BeaconSyncOrchestrator Orchestrator => _container.Resolve<BeaconSyncOrchestrator>();
     public GossipRouter Gossip => _container.Resolve<GossipRouter>();
     public ExecutionPayloadArrivals PayloadArrivals => _container.Resolve<ExecutionPayloadArrivals>();
+    public IGossipMessageHandler<GossipAttestation> AttestationHandler => _container.Resolve<IGossipMessageHandler<GossipAttestation>>();
     public GossipSeen GossipSeen => _container.Resolve<GossipSeen>();
     /// <summary>Takes what <see cref="Gossip"/> passes; the orchestrator only once a test makes it the target.</summary>
     public GossipConsumerStub GossipConsumer { get; } = new();

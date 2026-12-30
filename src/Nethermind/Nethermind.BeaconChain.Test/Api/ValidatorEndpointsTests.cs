@@ -408,6 +408,7 @@ public class ValidatorEndpointsTests : BeaconApiFixture
     [TestCase("GET", "/eth/v1/validator/sync_committee_contribution?slot=1&subcommittee_index=0", null, null, TestName = "A sync committee contribution without a block root")]
     [TestCase("POST", "/eth/v1/validator/contribution_and_proofs", """[{"message":{"aggregator_index":"1","selection_proof":"0x00","contribution":{"slot":"1"}},"signature":"0x00"}]""", null, TestName = "A contribution missing its fields")]
     [TestCase("POST", "/eth/v1/validator/prepare_beacon_proposer", """[{"validator_index":"1","fee_recipient":"0x00fe"}]""", null, TestName = "A preparation with a short fee recipient")]
+    [TestCase("POST", "/eth/v1/validator/prepare_beacon_proposer", """[{"validator_index":"1","fee_recipient":"0x00000000000000000000000000000000000000f"}]""", null, TestName = "A preparation with a fee recipient one hex digit short")]
     [TestCase("POST", "/eth/v1/validator/duties/ptc/5", "[]", null, TestName = "PTC duties without validator indices")]
     [TestCase("GET", "/eth/v1/validator/payload_attestation_data", null, null, TestName = "Payload attestation data without a slot")]
     [TestCase("POST", "/eth/v1/beacon/pool/payload_attestations", "[]", "fulu", TestName = "Payload attestations of a fork before Gloas")]

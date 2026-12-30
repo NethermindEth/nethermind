@@ -393,7 +393,7 @@ public class AttesterApiTests
         node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
         int validator = CommitteeCache.Build(state, HeadEpoch).GetBeaconCommittee(HeadSlot, 0)[0];
         ulong subnet = HeadSlot % Presets.SlotsPerEpoch;
-        node.Gossip.JoinTopic(GossipTopics.BeaconAttestationTopicNames[subnet]);
+        node.Gossip.JoinTopic(GossipTopics.BeaconAttestationTopicNames[subnet], node.AttestationHandler);
         AttestationData data = await node.Attester.ProduceAttestationData(HeadSlot, 0, CancellationToken.None);
         AttestationData otherHead = await node.Attester.ProduceAttestationData(HeadSlot, 0, CancellationToken.None);
         otherHead.BeaconBlockRoot = BoundaryRoot;

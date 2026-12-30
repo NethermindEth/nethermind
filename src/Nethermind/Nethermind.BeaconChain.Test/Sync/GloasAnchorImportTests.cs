@@ -55,7 +55,7 @@ public class GloasAnchorImportTests
         router.Start(_ => topic, ForkDigest.Compute(chain.Spec, chain.Spec.GetEpoch(child.Bid.Slot)), [0]);
         IBlockImporter importer = CreateFactoryImporter(chain, anchor, engine, store, clock);
         BeaconSyncOrchestrator orchestrator = CreateOrchestrator(chain, store, engine, clock, router);
-        orchestrator.Initialize(importer, anchor.Forked, anchor.Root);
+        orchestrator.Initialize(importer, TestChain.NoAnchorState, anchor.Forked, anchor.Root);
         List<MessageValidity> given = [];
         GossipVerdict verdict = new(validity => { given.Add(validity); return true; }, null);
         DataColumnSidecarGloas sidecar = DataColumnSidecarGloasTestFixture.BuildSidecar(0, child.Bid.Slot, child.Root);
@@ -105,7 +105,7 @@ public class GloasAnchorImportTests
         IBlockImporter importer = container.Resolve<IBlockImporterFactory>().Create(anchor.State, anchor.Block, anchor.BlockRoot);
         BeaconSyncOrchestrator orchestrator = container.Resolve<BeaconSyncOrchestrator>();
         orchestrator.GossipStarted = true;
-        orchestrator.Initialize(importer, anchor.Block, anchor.BlockRoot);
+        orchestrator.Initialize(importer, anchor.State, anchor.Block, anchor.BlockRoot);
 
         using (Assert.EnterMultipleScope())
         {
@@ -543,7 +543,7 @@ public class GloasAnchorImportTests
         SignedGloasChain.EnvelopeEngine restartedEngine = new();
         IBlockImporter restarted = CreateFactory(chain, ((ForkedBeaconState.OfGloas)anchorState).State.Validators!, restartedEngine, store, clock).Create(anchorState, anchorBlock!, anchorRoot!);
         BeaconSyncOrchestrator orchestrator = CreateOrchestrator(chain, store, restartedEngine, clock);
-        orchestrator.Initialize(restarted, anchorBlock!, anchorRoot!);
+        orchestrator.Initialize(restarted, anchorState, anchorBlock!, anchorRoot!);
         await orchestrator.ReplayStoredBlocksAsync(CancellationToken.None);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
@@ -562,7 +562,7 @@ public class GloasAnchorImportTests
         importer.ComputeHead().Returns(new HeadView(anchor.Root, ForkSlot, Keccak.Zero, null, null, new CheckpointRef(1, anchor.Root), new CheckpointRef(1, anchor.Root)));
         BeaconSyncOrchestrator orchestrator = CreateOrchestrator(chain, chain.CreateStore(), engine, new SlotClock(chain.Spec, Timestamper.Default));
 
-        orchestrator.Initialize(importer, anchor.Forked, anchor.Root);
+        orchestrator.Initialize(importer, TestChain.NoAnchorState, anchor.Forked, anchor.Root);
         await orchestrator.RunHeadStepAsync(CancellationToken.None);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();

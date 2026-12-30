@@ -11,6 +11,7 @@ using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.SyncCommittee;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
+using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
 using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
@@ -112,8 +113,7 @@ public sealed class BeaconBlockProducer(
             : await StartBuild(headExecHash, safeExecHash, finalizedExecHash, Attributes(preState, feeRecipient));
         (ExecutionPayload payload, ExecutionRequests requests, SszKzgCommitment[] commitments, BlobsBundleV2 bundle, UInt256 payloadValue) = await GetPayload(payloadId);
 
-        BeaconStateFulu working = preState.Clone();
-        (Attestation[] packed, ulong attestationRewards) = PackAttestations(working, cache, slot, proposerIndex);
+        (BeaconStateFulu working, Attestation[] packed, ulong attestationRewards) = PackAttestations(preState, cache, slot, proposerIndex);
         (SyncAggregate syncAggregate, ulong syncRewards) = PackSyncAggregate(working, cache, slot - 1, headRoot, proposerIndex);
         BeaconBlock block = new()
         {
@@ -197,37 +197,59 @@ public sealed class BeaconBlockProducer(
         }
     }
 
-    /// <summary>The attestations the block includes, run in order on <paramref name="working"/>, and the proposer's reward for them in Gwei.</summary>
-    private (Attestation[] Packed, ulong Rewards) PackAttestations(BeaconStateFulu working, EpochCache cache, ulong slot, int proposerIndex)
+    /// <summary>The attestations the block includes, the state after running them in order on <paramref name="preState"/>, and the proposer's reward for them in Gwei.</summary>
+    /// <remarks>
+    /// The greedy pass skips signatures, so only the packed attestations are verified, on <paramref name="preState"/>: the pool verified
+    /// them on the head's shuffling, which a reorg may have changed. The pass reruns on a fresh state without any that fail.
+    /// </remarks>
+    private (BeaconStateFulu Working, Attestation[] Packed, ulong Rewards) PackAttestations(BeaconStateFulu preState, EpochCache cache, ulong slot, int proposerIndex)
     {
         List<(Attestation Attestation, BlsSignature[] Signatures)> candidates = attestations.GetOnChainCandidates(slot);
         candidates.Sort(static (first, second) => BlockAttestationPool.Count(second.Attestation.AggregationBits!).CompareTo(BlockAttestationPool.Count(first.Attestation.AggregationBits!)));
-        using ArrayPoolList<Attestation> packed = new(Presets.MaxAttestationsElectra);
-        ulong rewards = 0;
-        foreach ((Attestation attestation, BlsSignature[] signatures) in candidates)
+        HashSet<Attestation> refused = [];
+        while (true)
         {
-            if (packed.Count == Presets.MaxAttestationsElectra) break;
-            ulong balanceBefore = working.Balances![proposerIndex];
-            attestation.Signature = BlsSignature.Aggregate(signatures);
-            try
+            BeaconStateFulu working = preState.Clone();
+            using ArrayPoolList<Attestation> packed = new(Presets.MaxAttestationsElectra);
+            ulong rewards = 0;
+            foreach ((Attestation attestation, BlsSignature[] signatures) in candidates)
             {
-                // Its checks all come before its writes, so a refused attestation leaves the state as it was. The signature is
-                // checked again because the pool verified it on the head's shuffling, which a reorg may have changed.
-                BlockProcessing.ProcessAttestation(working, attestation, cache, pubkeys, verifySignature: true);
-            }
-            catch (BeaconStateException)
-            {
-                continue;
+                if (packed.Count == Presets.MaxAttestationsElectra) break;
+                if (refused.Contains(attestation)) continue;
+                ulong balanceBefore = working.Balances![proposerIndex];
+                try
+                {
+                    // Its checks all come before its writes, so a refused attestation leaves the state as it was.
+                    BlockProcessing.ProcessAttestation(working, attestation, cache, pubkeys, verifySignature: false);
+                }
+                catch (BeaconStateException)
+                {
+                    continue;
+                }
+
+                // The proposer is rewarded for each participation flag the attestation sets, so no reward means it adds nothing.
+                ulong reward = working.Balances[proposerIndex] - balanceBefore;
+                if (reward == 0) continue;
+                attestation.Signature = BlsSignature.Aggregate(signatures);
+                packed.Add(attestation);
+                rewards += reward;
             }
 
-            // The proposer is rewarded for each participation flag the attestation sets, so no reward means it adds nothing.
-            ulong reward = working.Balances[proposerIndex] - balanceBefore;
-            if (reward == 0) continue;
-            packed.Add(attestation);
-            rewards += reward;
+            int refusedBefore = refused.Count;
+            foreach (Attestation attestation in packed)
+            {
+                if (!HasValidSignature(preState, attestation, cache)) refused.Add(attestation);
+            }
+
+            if (refused.Count == refusedBefore) return (working, packed.AsSpan().ToArray(), rewards);
         }
+    }
 
-        return (packed.AsSpan().ToArray(), rewards);
+    private bool HasValidSignature(BeaconStateFulu state, Attestation attestation, EpochCache cache)
+    {
+        CommitteeCache committees = cache.GetCommitteeCache(state, attestation.Data!.Target!.Epoch);
+        IndexedAttestation indexed = new() { AttestingIndices = state.GetAttestingIndices(attestation, committees), Data = attestation.Data, Signature = attestation.Signature };
+        return BlockProcessing.IsValidIndexedAttestation(state, indexed, pubkeys, verifySignature: true);
     }
 
     /// <summary>The sync aggregate the block includes, and the proposer's balance gain from it in Gwei, which counts its own participation when it is a member.</summary>

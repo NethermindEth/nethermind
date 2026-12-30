@@ -39,7 +39,7 @@ namespace Nethermind.BeaconChain.Attestations;
 /// </para>
 /// <para>Thread safety: every member may be called from any thread and concurrently.</para>
 /// </remarks>
-public sealed class AttestationSubnets(BeaconChainSpec spec, IGossipRouter gossip, LocalMetadataSource metadata, BeaconDiscovery discovery, HeadSnapshotHolder headSnapshots, CommitteeCacheLru committees, ILogManager logManager)
+public sealed class AttestationSubnets(BeaconChainSpec spec, IGossipRouter gossip, IGossipMessageHandler<GossipAttestation> handler, LocalMetadataSource metadata, BeaconDiscovery discovery, HeadSnapshotHolder headSnapshots, CommitteeCacheLru committees, ILogManager logManager)
 {
     /// <summary>phase0/p2p-interface.md <c>SUBNETS_PER_NODE</c>.</summary>
     public const int SubnetsPerNode = 2;
@@ -114,7 +114,7 @@ public sealed class AttestationSubnets(BeaconChainSpec spec, IGossipRouter gossi
                     bool join = wanted.Contains(subnet);
                     if (joined is not null && join == joined.Contains(subnet)) continue;
                     string name = GossipTopics.BeaconAttestationTopicNames[subnet];
-                    if (join) gossip.JoinTopic(name);
+                    if (join) gossip.JoinTopic(name, handler);
                     else gossip.LeaveTopic(name);
                 }
 

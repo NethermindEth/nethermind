@@ -105,7 +105,7 @@ public partial class BeaconSyncOrchestratorTests
             gloasColumnsByRoot: ids => delayedColumns && ++columnRequests == 1 ? []
                 : [.. ids[0].Columns!.Select(c => DataColumnSidecarGloasTestFixture.BuildSidecar(c, ColumnSlot, root))]);
         Harness harness = CreateHarness(wallSlot: wallSlot, store: store, peers: [peer], sidecarPool: sidecars, discovery: discovery);
-        if (anchor) harness.Orchestrator.Initialize(harness.Importer, parent, root);
+        if (anchor) harness.Orchestrator.Initialize(harness.Importer, TestChain.NoAnchorState, parent, root);
         harness.Importer.Known.UnionWith([AnchorRoot(), root]);
         harness.Importer.UnverifiedPayloads.Add(root);
         harness.Importer.Head = CreateHead(root, ColumnSlot, finalizedEpoch: Spec.GetEpoch(ColumnSlot));
@@ -698,7 +698,7 @@ public partial class BeaconSyncOrchestratorTests
                 container.Resolve<BeaconChainStore>().PutExecutionPayloadEnvelope(envelope.Message!.BeaconBlockRoot!, envelope);
                 return ExecutionPayloadEnvelopeImportResult.Valid;
             }
-        }, new ForkedSignedBeaconBlock.OfFulu(anchorBlock), anchorRoot);
+        }, TestChain.NoAnchorState, new ForkedSignedBeaconBlock.OfFulu(anchorBlock), anchorRoot);
 
         await orchestrator.ImportEnvelopeAsync(EnvelopeFor(TestItem.KeccakA, EnvelopeBlockSlot), CancellationToken.None);
 

@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using Nethermind.BeaconChain.Attestations;
+using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.Pubsub;
 
-namespace Nethermind.BeaconChain.P2P.Gossip;
+namespace Nethermind.BeaconChain.Attestations;
 
 /// <summary>A <c>beacon_attestation_{subnet_id}</c> message with its subnet, and the vote its check produces.</summary>
 /// <param name="Message">The attestation as sent.</param>

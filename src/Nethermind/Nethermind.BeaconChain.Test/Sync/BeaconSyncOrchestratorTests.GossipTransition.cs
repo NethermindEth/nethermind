@@ -212,7 +212,7 @@ public partial class BeaconSyncOrchestratorTests
         container.Resolve<BeaconChainStore>().EnsureSchemaVersion();
         ulong anchorSlot = startEpoch * spec.SlotsPerEpoch;
         (SignedBeaconBlock anchorBlock, Hash256 anchorRoot, SignedBeaconBlock[] _) = TestChain.BuildLinkedChain(anchorSlot);
-        orchestrator.Initialize(new ScriptedImporter { Head = CreateHead(TestItem.KeccakA, anchorSlot, finalizedEpoch: startEpoch - 1) }, new ForkedSignedBeaconBlock.OfFulu(anchorBlock), anchorRoot);
+        orchestrator.Initialize(new ScriptedImporter { Head = CreateHead(TestItem.KeccakA, anchorSlot, finalizedEpoch: startEpoch - 1) }, TestChain.NoAnchorState, new ForkedSignedBeaconBlock.OfFulu(anchorBlock), anchorRoot);
         return container;
     }
 
