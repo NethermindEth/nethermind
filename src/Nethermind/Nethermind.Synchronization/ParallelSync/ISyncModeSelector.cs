@@ -18,6 +18,11 @@ namespace Nethermind.Synchronization.ParallelSync
 
         void Update();
 
+        /// <summary>Replaces the flags in <paramref name="mask"/> with <paramref name="value"/> and raises <see cref="Changed"/>, even when nothing changes.</summary>
+        /// <param name="mask">The flags the caller owns. The others are kept, as the sync runners run in parallel.</param>
+        /// <param name="value">The flags to set, all within <paramref name="mask"/>.</param>
+        void SetMode(SyncMode mask, SyncMode value);
+
         async Task WaitUntilMode(Func<SyncMode, bool> predicate, CancellationToken cancellationToken)
         {
             TaskCompletionSource completionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);

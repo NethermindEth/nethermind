@@ -3,8 +3,6 @@
 
 using System;
 using System.Text;
-using System.Threading;
-using System.Threading.Tasks;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
@@ -15,7 +13,6 @@ using Nethermind.Logging;
 using Nethermind.Stats;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
-using ITimer = Nethermind.Core.Timers.ITimer;
 
 namespace Nethermind.Synchronization.Reporting
 {
@@ -29,6 +26,7 @@ namespace Nethermind.Synchronization.Reporting
         private readonly ulong _syncBehindThresholdSeconds;
         private readonly ulong _caughtUpThresholdSeconds;
         private readonly ILogger _logger;
+        private SyncMode _currentMode = SyncMode.None;
 
         private readonly SyncPeersReport _syncPeersReport;
         private int _reportId;
@@ -94,6 +92,22 @@ namespace Nethermind.Synchronization.Reporting
             }
         }
 
+        public void SyncModeSelectorOnChanged(object? sender, SyncModeChangedEventArgs e)
+        {
+            _currentMode = e.Current;
+            if (e.Previous.NotSyncing() && e.Current == SyncMode.Full ||
+                e.Previous == SyncMode.Full && e.Current.NotSyncing())
+            {
+                return;
+            }
+
+            if (e.Previous != e.Current)
+            {
+                // Repeat of "Changing state" so only output as confirm in debug
+                if (_logger.IsDebug) _logger.Debug($"Sync mode changed from {e.Previous.ToFlagsString()} to {e.Current.ToFlagsString()}");
+            }
+        }
+
         private DateTime StartTime { get; }
 
         private void TimerOnElapsed(object? sender, EventArgs e)
@@ -138,51 +152,6 @@ namespace Nethermind.Synchronization.Reporting
 
         public ProgressLogger BeaconHeaders { get; init; }
 
-        private readonly Lock _syncStatusLock = new();
-        private volatile SyncStatus _syncStatus = SyncStatus.Disconnected;
-
-        public SyncStatus SyncStatus => _syncStatus;
-
-        public event EventHandler<SyncStatusChangedEventArgs>? SyncStatusChanged;
-
-        public void SetSyncStatus(SyncStatus mask, SyncStatus value)
-        {
-            lock (_syncStatusLock)
-            {
-                SyncStatus previous = _syncStatus;
-                _syncStatus = (previous & ~mask) | value;
-                try
-                {
-                    SyncStatusChanged?.Invoke(this, new SyncStatusChangedEventArgs(previous, _syncStatus));
-                }
-                catch (Exception e)
-                {
-                    // A failing subscriber must not stop the download that reports its status.
-                    if (_logger.IsError) _logger.Error("Sync status subscriber failed", e);
-                }
-            }
-        }
-
-        public async Task WaitUntilSyncStatus(Func<SyncStatus, bool> predicate, CancellationToken cancellationToken)
-        {
-            TaskCompletionSource completionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            void OnChanged(object? _, SyncStatusChangedEventArgs args)
-            {
-                if (predicate(args.Current)) completionSource.TrySetResult();
-            }
-
-            SyncStatusChanged += OnChanged;
-            try
-            {
-                if (predicate(SyncStatus)) return;
-                await completionSource.Task.WaitAsync(cancellationToken);
-            }
-            finally
-            {
-                SyncStatusChanged -= OnChanged;
-            }
-        }
-
         private bool _reportedFastBlocksSummary;
         private uint _nodeInfoType;
 
@@ -195,16 +164,16 @@ namespace Nethermind.Synchronization.Reporting
                 return;
             }
 
-            SyncStatus syncStatus = SyncStatus;
+            SyncMode currentSyncMode = _currentMode;
             if (_logger.IsDebug) WriteSyncConfigReport();
 
             if (!_reportedFastBlocksSummary && HasAllEnded(FastBlocksHeaders, FastBlocksBodies, FastBlocksReceipts, FastBlockAccessLists))
             {
                 _reportedFastBlocksSummary = true;
-                WriteFastBlocksReport(syncStatus);
+                WriteFastBlocksReport(currentSyncMode);
             }
 
-            if ((syncStatus | SyncStatus.Full) != SyncStatus.Full)
+            if ((currentSyncMode | SyncMode.Full) != SyncMode.Full)
             {
                 if (_reportId % PeerCountFrequency == 0)
                 {
@@ -219,27 +188,32 @@ namespace Nethermind.Synchronization.Reporting
                 }
             }
 
-            if ((syncStatus & SyncStatus.Disconnected) != 0 && _syncConfig.SynchronizationEnabled)
+            if ((currentSyncMode & SyncMode.Disconnected) != 0 && _syncConfig.SynchronizationEnabled)
             {
                 WriteNotStartedReport();
             }
 
+            if (currentSyncMode == SyncMode.DbLoad)
+            {
+                WriteDbSyncReport();
+            }
+
             if (_reportId % NoProgressStateSyncReportFrequency == 0)
             {
-                WriteStateSyncReport(syncStatus & SyncStatus.StateSync);
+                WriteStateSyncReport(currentSyncMode & SyncMode.StateSync);
             }
 
-            if ((syncStatus & SyncStatus.FastBlocks) != 0)
+            if ((currentSyncMode & SyncMode.FastBlocks) != 0)
             {
-                WriteFastBlocksReport(syncStatus);
+                WriteFastBlocksReport(currentSyncMode);
             }
 
-            if ((syncStatus & SyncStatus.Full) == SyncStatus.Full)
+            if ((currentSyncMode & SyncMode.Full) == SyncMode.Full)
             {
                 WriteFullSyncReport();
             }
 
-            if ((syncStatus & SyncStatus.BeaconHeaders) == SyncStatus.BeaconHeaders)
+            if ((currentSyncMode & SyncMode.BeaconHeaders) == SyncMode.BeaconHeaders)
             {
                 WriteBeaconSyncReport();
             }
@@ -283,19 +257,21 @@ namespace Nethermind.Synchronization.Reporting
             if (_logger.IsTrace) _logger.Trace(builder.ToString());
         }
 
-        private void WriteStateSyncReport(SyncStatus stateSyncPhase)
+        private void WriteStateSyncReport(SyncMode stateSyncPhase)
         {
             string? phase = stateSyncPhase switch
             {
-                SyncStatus.StateWaiting => "waiting for the headers to reach a recent pivot",
-                SyncStatus.SnapRanges => "downloading state ranges",
-                SyncStatus.StateHealing => "healing the state",
-                SyncStatus.StateVerifying => "verifying the state",
+                SyncMode.StateWaiting => "waiting for the headers to reach a recent pivot",
+                SyncMode.SnapRanges => "downloading state ranges",
+                SyncMode.StateHealing => "healing the state",
+                SyncMode.StateVerifying => "verifying the state",
                 _ => null
             };
 
             if (phase is not null) _logger.Info($"State sync: {phase}");
         }
+
+        private void WriteDbSyncReport() => _logger.Info("Syncing previously downloaded blocks from DB (partial offline mode until it finishes)");
 
         private void WriteNotStartedReport() => _logger.Info($"Waiting for peers... {Math.Round((DateTime.UtcNow - StartTime).TotalSeconds)}s");
 
@@ -316,20 +292,20 @@ namespace Nethermind.Synchronization.Reporting
             FullSyncBlocksDownloaded.LogProgress();
         }
 
-        private void WriteFastBlocksReport(SyncStatus syncStatus)
+        private void WriteFastBlocksReport(SyncMode currentSyncMode)
         {
-            LogProgressIfActive(syncStatus, SyncStatus.FastHeaders, FastBlocksHeaders);
-            LogProgressIfActive(syncStatus, SyncStatus.FastBodies, FastBlocksBodies);
-            LogProgressIfActive(syncStatus, SyncStatus.FastReceipts, FastBlocksReceipts);
-            LogProgressIfActive(syncStatus, SyncStatus.FastBlockAccessLists, FastBlockAccessLists);
+            LogProgressIfActive(currentSyncMode, SyncMode.FastHeaders, FastBlocksHeaders);
+            LogProgressIfActive(currentSyncMode, SyncMode.FastBodies, FastBlocksBodies);
+            LogProgressIfActive(currentSyncMode, SyncMode.FastReceipts, FastBlocksReceipts);
+            LogProgressIfActive(currentSyncMode, SyncMode.FastBlockAccessLists, FastBlockAccessLists);
         }
 
         private void WriteBeaconSyncReport() => BeaconHeaders.LogProgress();
 
         private void WriteSyncBehindReport(DateTime now)
         {
-            SyncStatus syncStatus = SyncStatus;
-            if ((syncStatus & (SyncStatus.Full | SyncStatus.WaitingForBlock)) == 0) return;
+            SyncMode currentSyncMode = _currentMode;
+            if ((currentSyncMode & (SyncMode.Full | SyncMode.WaitingForBlock)) == 0) return;
 
             // Head stays at genesis during fast sync, so its age says nothing about sync progress.
             Block? head = _blockFinder.Head;
@@ -357,7 +333,7 @@ namespace Nethermind.Synchronization.Reporting
             _lastCatchUpSample = (now, head.Timestamp);
 
             // The head cannot advance until state sync completes, so an estimate would only ever say the gap is not closing.
-            string eta = !syncStatus.HaveNotSyncedStateYet() ? FormatCatchUpEta(previousSample, now, head.Timestamp, secondsBehind) : "";
+            string eta = !currentSyncMode.HaveNotSyncedStateYet() ? FormatCatchUpEta(previousSample, now, head.Timestamp, secondsBehind) : "";
             string message = $"Head block is {FormatSeconds(secondsBehind)} old: the node is behind the chain or the chain is not producing blocks.{eta}";
 
             // Only a node that had already reached the tip is worth warning about; on a first sync
@@ -413,9 +389,9 @@ namespace Nethermind.Synchronization.Reporting
             return $"{minutes}m {seconds}s";
         }
 
-        private static void LogProgressIfActive(SyncStatus syncStatus, SyncStatus download, ProgressLogger progressLogger)
+        private static void LogProgressIfActive(SyncMode currentSyncMode, SyncMode mode, ProgressLogger progressLogger)
         {
-            if ((syncStatus & download) != 0 && progressLogger.HasStarted)
+            if ((currentSyncMode & mode) == mode && progressLogger.HasStarted)
             {
                 progressLogger.LogProgress();
             }

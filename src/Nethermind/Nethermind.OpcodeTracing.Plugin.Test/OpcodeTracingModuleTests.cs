@@ -20,7 +20,6 @@ using Nethermind.OpcodeTracing.Plugin.Tracing;
 using Nethermind.Synchronization.ParallelSync;
 using NSubstitute;
 using NUnit.Framework;
-using Nethermind.Synchronization.Reporting;
 using Module = Autofac.Module;
 
 namespace Nethermind.OpcodeTracing.Plugin.Test;
@@ -75,7 +74,7 @@ public class OpcodeTracingModuleTests
     public void RealTime_mode_logs_when_the_node_starts_waiting_for_blocks()
     {
         TestLogger logger = new();
-        ISyncReport syncReport = Substitute.For<ISyncReport>();
+        ISyncModeSelector syncModeSelector = Substitute.For<ISyncModeSelector>();
         using IContainer container = BuildContainer(new OpcodeTracingConfig
         {
             Enabled = true,
@@ -83,11 +82,11 @@ public class OpcodeTracingModuleTests
             StartBlock = 7,
             EndBlock = 9,
             OutputDirectory = _tempDir
-        }, syncReport, new OneLoggerLogManager(new ILogger(logger)));
+        }, syncModeSelector, new OneLoggerLogManager(new ILogger(logger)));
 
         ResolveMainProcessingTracers(container);
-        container.Resolve<ISyncReport>();
-        syncReport.SyncStatusChanged += Raise.EventWith(new SyncStatusChangedEventArgs(SyncStatus.Full, SyncStatus.WaitingForBlock));
+        container.Resolve<ISyncModeSelector>();
+        syncModeSelector.Changed += Raise.EventWith(new SyncModeChangedEventArgs(SyncMode.Full, SyncMode.WaitingForBlock));
 
         Assert.That(logger.LogList, Has.One.Contains("waiting for new blocks in range 7-9"));
     }
@@ -129,14 +128,14 @@ public class OpcodeTracingModuleTests
         }
     }
 
-    private static IContainer BuildContainer(IOpcodeTracingConfig config, ISyncReport? syncReport = null, ILogManager? logManager = null) =>
+    private static IContainer BuildContainer(IOpcodeTracingConfig config, ISyncModeSelector? syncModeSelector = null, ILogManager? logManager = null) =>
         new ContainerBuilder()
             .AddSingleton<ILogManager>(logManager ?? LimboLogs.Instance)
             .AddSingleton<IInitConfig>(new InitConfig())
             .AddSingleton(Substitute.For<IBlockTree>())
             .AddSingleton(Substitute.For<ISpecProvider>())
             .AddSingleton(Substitute.For<IEthereumEcdsa>())
-            .AddSingleton(syncReport ?? Substitute.For<ISyncReport>())
+            .AddSingleton(syncModeSelector ?? Substitute.For<ISyncModeSelector>())
             .AddSingleton(Substitute.For<IReadOnlyTxProcessingEnvFactory>())
             .AddModule(new OpcodeTracingModule(config))
             .Build();

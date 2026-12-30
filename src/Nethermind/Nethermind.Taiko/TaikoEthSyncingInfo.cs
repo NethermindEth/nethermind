@@ -46,7 +46,7 @@ public sealed class TaikoEthSyncingInfo(
                 CurrentBlock = headNumberOrZero,
                 HighestBlock = bestSuggestedNumber,
                 StartingBlock = 0UL,
-                SyncStatus = inner.SyncStatus,
+                SyncMode = inner.SyncMode,
                 IsSyncing = true
             };
         }
@@ -58,5 +58,5 @@ public sealed class TaikoEthSyncingInfo(
 
     public TimeSpan UpdateAndGetSyncTime() => _syncStopwatch.UpdateAndGet(IsSyncing());
 
-    public SyncStatus SyncStatus => inner.SyncStatus;
+    public SyncMode SyncMode => inner.SyncMode;
 }

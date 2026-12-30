@@ -13,11 +13,11 @@ internal static class GetBlobsSyncGate
     /// <summary>Whether getBlobs should return a top-level null for the node's current sync state.</summary>
     /// <remarks>
     /// Historical body and receipt downloads can continue while the node follows the head.
-    /// Beacon control also sets <see cref="SyncStatus.WaitingForBlock"/> during catch-up,
+    /// Beacon control also sets <see cref="SyncMode.WaitingForBlock"/> during catch-up,
     /// so a waiting node that reports syncing can serve only within the reported head-distance tolerance.
-    /// The waiting bit comes from the report's status, so that it matches the reported heights.
-    /// A report whose status is <see cref="SyncStatus.None"/> falls back to <see cref="IEthSyncingInfo.SyncStatus"/>,
-    /// for providers that leave the status out.
+    /// The waiting bit comes from the report's mode, so that it matches the reported heights.
+    /// A report whose mode is <see cref="SyncMode.None"/> falls back to <see cref="IEthSyncingInfo.SyncMode"/>,
+    /// for providers that leave the mode out.
     /// </remarks>
     internal static bool IsBehindHead(IEthSyncingInfo? ethSyncingInfo)
     {
@@ -26,8 +26,8 @@ internal static class GetBlobsSyncGate
         SyncingResult info = ethSyncingInfo.GetFullInfo();
         if (!info.IsSyncing) return false;
 
-        SyncStatus status = info.SyncStatus != SyncStatus.None ? info.SyncStatus : ethSyncingInfo.SyncStatus;
-        return (status & SyncStatus.WaitingForBlock) == 0
+        SyncMode mode = info.SyncMode != SyncMode.None ? info.SyncMode : ethSyncingInfo.SyncMode;
+        return (mode & SyncMode.WaitingForBlock) == 0
             || info.HighestBlock.SaturatingSub(info.CurrentBlock) > EthSyncingInfo.MaxDistanceForSynced;
     }
 }

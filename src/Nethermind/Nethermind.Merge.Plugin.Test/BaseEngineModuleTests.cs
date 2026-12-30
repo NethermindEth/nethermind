@@ -47,7 +47,6 @@ using NUnit.Framework;
 using Nethermind.Consensus.Transactions;
 using Nethermind.History;
 using Nethermind.Init.Modules;
-using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.Merge.Plugin.Test;
 
@@ -310,7 +309,7 @@ public abstract partial class BaseEngineModuleTests
                 .AddSingleton(Substitute.For<ISyncPeerPool>())
                 .AddSingleton(Substitute.For<ISyncPointers>())
                 .AddSingleton(Substitute.For<ISyncProgressResolver>())
-                .AddSingleton<ISyncReport>(new NullSyncReport { SyncStatus = SyncStatus.All })
+                .AddSingleton<ISyncModeSelector>(new StaticSelector(SyncMode.All))
                 .AddSingleton(Substitute.For<IPeerRefresher>())
                 .WithGenesisPostProcessor((block, _) =>
                 {

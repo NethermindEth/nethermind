@@ -21,6 +21,6 @@ namespace Nethermind.Facade.Eth
         /// </remarks>
         TimeSpan UpdateAndGetSyncTime();
 
-        SyncStatus SyncStatus { get; }
+        SyncMode SyncMode { get; }
     }
 }

@@ -56,7 +56,6 @@ using Nethermind.Trie.NodeBuffer;
 using Nethermind.Synchronization.ParallelSync;
 using NSubstitute;
 using NUnit.Framework;
-using Nethermind.Synchronization.Reporting;
 using Newtonsoft.Json.Linq;
 
 namespace Nethermind.Merge.Plugin.Test;
@@ -3313,7 +3312,7 @@ public partial class EngineModuleTests
     {
         using MergeTestBlockchain chain =
             await CreateBlockchain(null, new MergeConfig() { TerminalTotalDifficulty = "0" },
-                configurer: builder => builder.AddSingleton<ISyncReport>(new NullSyncReport { SyncStatus = SyncStatus.Full }));
+                configurer: builder => builder.AddSingleton<ISyncModeSelector>(StaticSelector.Full));
         IEngineRpcModule rpc = chain.EngineRpcModule;
 
         IReadOnlyList<ExecutionPayload> blocks = await ProduceBranchV1(rpc, chain, 4, CreateParentBlockRequestOnHead(chain.BlockTree), setHead: true);

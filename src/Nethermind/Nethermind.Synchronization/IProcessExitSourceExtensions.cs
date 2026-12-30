@@ -5,7 +5,6 @@ using System;
 using Nethermind.Config;
 using Nethermind.Logging;
 using Nethermind.Synchronization.ParallelSync;
-using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.Synchronization;
 
@@ -13,7 +12,7 @@ public static class IProcessExitSourceExtensions
 {
     public static void WatchForExit(
         this IProcessExitSource exitSource,
-        ISyncReport syncReport,
+        ISyncModeSelector syncMode,
         ILogManager logManager,
         TimeSpan? exitConditionDuration = null)
     {
@@ -24,9 +23,9 @@ public static class IProcessExitSourceExtensions
         exitConditionDuration ??= TimeSpan.FromSeconds(5);
 
         DateTime lastExitConditionTime = DateTime.MaxValue;
-        syncReport.SyncStatusChanged += ((sender, args) =>
+        syncMode.Changed += ((sender, args) =>
         {
-            if (args.Current is SyncStatus.WaitingForBlock or SyncStatus.None)
+            if (args.Current is SyncMode.WaitingForBlock or SyncMode.None)
             {
                 if (lastExitConditionTime == DateTime.MaxValue)
                 {

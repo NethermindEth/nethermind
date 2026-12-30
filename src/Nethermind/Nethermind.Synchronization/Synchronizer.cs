@@ -115,14 +115,16 @@ namespace Nethermind.Synchronization
 
             if (syncConfig.ExitOnSynced)
             {
-                exitSource.WatchForExit(syncReport, logManager, TimeSpan.FromSeconds(syncConfig.ExitOnSyncedWaitTimeSec));
+                exitSource.WatchForExit(SyncModeSelector, logManager, TimeSpan.FromSeconds(syncConfig.ExitOnSyncedWaitTimeSec));
             }
 
             WireMultiSyncModeSelector();
 
+            SyncModeSelector.Changed += syncReport.SyncModeSelectorOnChanged;
+
             if (syncConfig.GCOnFeedFinished)
             {
-                syncReport.SyncStatusChanged += GCOnFeedFinished;
+                SyncModeSelector.Changed += GCOnFeedFinished;
             }
 
             // Mode selection only begins once startup prerequisites are met: the DB block load has finished
@@ -151,13 +153,13 @@ namespace Nethermind.Synchronization
             }
         }
 
-        private void GCOnFeedFinished(object? sender, SyncStatusChangedEventArgs e)
+        private void GCOnFeedFinished(object? sender, SyncModeChangedEventArgs e)
         {
-            // The runners also clear their status when they are stopped by a shutdown.
+            // The runners also clear their modes when they are stopped by a shutdown.
             if (_syncCancellation is not { IsCancellationRequested: false }) return;
 
-            bool stateSyncFinished = (e.Previous & SyncStatus.StateSync) != 0 && (e.Current & SyncStatus.StateSync) == 0;
-            bool oldBlocksFinished = (e.Previous & ~e.Current & SyncStatus.FastBlocks) != 0;
+            bool stateSyncFinished = (e.Previous & SyncMode.StateSync) != 0 && (e.Current & SyncMode.StateSync) == 0;
+            bool oldBlocksFinished = (e.Previous & ~e.Current & SyncMode.FastBlocks) != 0;
             if (stateSyncFinished || oldBlocksFinished)
             {
                 GC.Collect(2, GCCollectionMode.Aggressive, true, true);

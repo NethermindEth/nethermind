@@ -367,7 +367,7 @@ public class SyncServerTests
         BlockTree localBlockTree = Build.A.BlockTree().OfChainLength(9).TestObject;
         StaticSelector staticSelector = syncMode switch
         {
-            SyncMode.StateNodes => StaticSelector.StateNodes,
+            SyncMode.StateNodes => StaticSelector.StateNodesWithFastBlocks,
             _ => StaticSelector.Full,
         };
         ctx.SyncServer = ctx.CreateSyncServer(localBlockTree, syncModeSelector: staticSelector);

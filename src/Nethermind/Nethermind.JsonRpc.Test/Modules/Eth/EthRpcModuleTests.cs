@@ -955,12 +955,12 @@ public partial class EthRpcModuleTests
     }
 
     // Retained state is answered; state the node no longer keeps is 4444, but a node still syncing state keeps -32002.
-    [TestCase(SyncStatus.Full, ErrorCodes.PrunedHistoryUnavailable)]
-    [TestCase(SyncStatus.StateNodes, ErrorCodes.ResourceUnavailable)]
-    public async Task Eth_get_proof_no_state_maps_by_sync_mode(SyncStatus syncStatus, int expectedCode)
+    [TestCase(SyncMode.Full, ErrorCodes.PrunedHistoryUnavailable)]
+    [TestCase(SyncMode.StateNodes, ErrorCodes.ResourceUnavailable)]
+    public async Task Eth_get_proof_no_state_maps_by_sync_mode(SyncMode syncMode, int expectedCode)
     {
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
-            .WithSyncStatus(syncStatus)
+            .WithSyncMode(syncMode)
             .WithFlatDb(false)
             .WithConfig(new JsonRpcConfig { Timeout = -1 })
             .Build();
@@ -975,7 +975,7 @@ public partial class EthRpcModuleTests
     public async Task Eth_get_proof_unprocessed_block_is_not_reported_as_pruned([Values] bool aheadOfHead)
     {
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
-            .WithSyncStatus(SyncStatus.Full)
+            .WithSyncMode(SyncMode.Full)
             .WithConfig(new JsonRpcConfig { Timeout = -1 })
             .Build();
         Block head = chain.BlockTree.Head!;
@@ -1688,7 +1688,7 @@ public partial class EthRpcModuleTests
     [Test]
     public async Task Eth_get_logs_unprocessed_block_is_not_reported_as_pruned([Values] bool aheadOfHead, [Values] bool viaFilter, [Values] bool bloomMatches, [Values] bool range)
     {
-        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).WithSyncStatus(SyncStatus.Full).Build();
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).WithSyncMode(SyncMode.Full).Build();
         Block unprocessed = SuggestUnprocessedBlock(chain, aheadOfHead);
         string blocks = range ? $"\"fromBlock\":\"0x1\",\"toBlock\":\"{unprocessed.Hash}\"" : $"\"blockHash\":\"{unprocessed.Hash}\"";
         // An empty header bloom matches only a filter that does not name an address.
@@ -1707,7 +1707,7 @@ public partial class EthRpcModuleTests
     [Test]
     public async Task Eth_get_logs_unprocessed_block_while_receipts_sync_is_reported_as_not_synced()
     {
-        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).WithSyncStatus(SyncStatus.FastReceipts).Build();
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).WithSyncMode(SyncMode.FastReceipts).Build();
         Block unprocessed = SuggestUnprocessedBlock(chain, aheadOfHead: true);
 
         string serialized = await chain.TestEthRpc("eth_getLogs", $"{{\"blockHash\":\"{unprocessed.Hash}\"}}");

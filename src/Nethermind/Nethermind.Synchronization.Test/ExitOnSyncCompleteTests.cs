@@ -8,7 +8,6 @@ using Nethermind.Logging;
 using Nethermind.Synchronization.ParallelSync;
 using NSubstitute;
 using NUnit.Framework;
-using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.Synchronization.Test;
 
@@ -18,15 +17,15 @@ public class ExitOnSyncCompleteTests
     [Test]
     public async Task TestWillExit()
     {
-        ISyncReport syncStatus = Substitute.For<ISyncReport>();
+        ISyncModeSelector syncMode = Substitute.For<ISyncModeSelector>();
         IProcessExitSource exitSource = Substitute.For<IProcessExitSource>();
         TimeSpan exitConditionDuration = TimeSpan.FromMilliseconds(10);
 
-        exitSource.WatchForExit(syncStatus, LimboLogs.Instance, exitConditionDuration: exitConditionDuration);
+        exitSource.WatchForExit(syncMode, LimboLogs.Instance, exitConditionDuration: exitConditionDuration);
 
-        syncStatus.SyncStatusChanged += Raise.EventWith(this, new SyncStatusChangedEventArgs(SyncStatus.All, SyncStatus.WaitingForBlock));
+        syncMode.Changed += Raise.EventWith(this, new SyncModeChangedEventArgs(SyncMode.All, SyncMode.WaitingForBlock));
         await Task.Delay(exitConditionDuration * 2);
-        syncStatus.SyncStatusChanged += Raise.EventWith(this, new SyncStatusChangedEventArgs(SyncStatus.All, SyncStatus.WaitingForBlock));
+        syncMode.Changed += Raise.EventWith(this, new SyncModeChangedEventArgs(SyncMode.All, SyncMode.WaitingForBlock));
 
         exitSource.Received().Exit(0);
     }
@@ -34,15 +33,15 @@ public class ExitOnSyncCompleteTests
     [Test]
     public async Task TestWillNotExitIfStillSyncing()
     {
-        ISyncReport syncStatus = Substitute.For<ISyncReport>();
+        ISyncModeSelector syncMode = Substitute.For<ISyncModeSelector>();
         IProcessExitSource exitSource = Substitute.For<IProcessExitSource>();
         TimeSpan exitConditionDuration = TimeSpan.FromMilliseconds(10);
 
-        exitSource.WatchForExit(syncStatus, LimboLogs.Instance, exitConditionDuration: exitConditionDuration);
+        exitSource.WatchForExit(syncMode, LimboLogs.Instance, exitConditionDuration: exitConditionDuration);
 
-        syncStatus.SyncStatusChanged += Raise.EventWith(this, new SyncStatusChangedEventArgs(SyncStatus.All, SyncStatus.WaitingForBlock));
+        syncMode.Changed += Raise.EventWith(this, new SyncModeChangedEventArgs(SyncMode.All, SyncMode.WaitingForBlock));
         await Task.Delay(exitConditionDuration);
-        syncStatus.SyncStatusChanged += Raise.EventWith(this, new SyncStatusChangedEventArgs(SyncStatus.All, SyncStatus.FastBlocks));
+        syncMode.Changed += Raise.EventWith(this, new SyncModeChangedEventArgs(SyncMode.All, SyncMode.FastBlocks));
 
         exitSource.DidNotReceive().Exit(0);
     }

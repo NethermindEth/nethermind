@@ -22,7 +22,6 @@ using NSubstitute;
 using NUnit.Framework;
 using Nethermind.Core.Extensions;
 using Nethermind.Synchronization.ParallelSync;
-using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.HealthChecks.Test;
 
@@ -61,7 +60,7 @@ public class NodeHealthServiceTests
             blockFinder.FindBestSuggestedHeader().Returns(GetBlockHeader(2).TestObject);
         }
 
-        IEthSyncingInfo ethSyncingInfo = new EthSyncingInfo(blockFinder, Substitute.For<ISyncPointers>(), syncConfig, Substitute.For<ISyncReport>(), Substitute.For<ISyncProgressResolver>(), Synchronization.No.BeaconSync, LimboLogs.Instance);
+        IEthSyncingInfo ethSyncingInfo = new EthSyncingInfo(blockFinder, Substitute.For<ISyncPointers>(), syncConfig, Substitute.For<ISyncModeSelector>(), Substitute.For<ISyncProgressResolver>(), Synchronization.No.BeaconSync, LimboLogs.Instance);
         IClHealthTracker tracker = Substitute.For<IClHealthTracker>();
         NodeHealthService nodeHealthService =
             new(syncServer, blockProcessingQueue, blockProducerRunner, new HealthChecksConfig(),
@@ -85,7 +84,7 @@ public class NodeHealthServiceTests
             .Returns(call => !test.ProcessorStopped && (call.Arg<ulong?>() is not { } limit || test.SecondsSinceProcessedBlock < limit));
         blockProcessingQueue.Count.Returns(test.QueuedBlocks);
         blockProcessingQueue.IsEmpty.Returns(test.QueuedBlocks == 0);
-        ISyncReport syncReport = new NullSyncReport { SyncStatus = test.SyncStatus };
+        ISyncModeSelector syncModeSelector = new StaticSelector(test.SyncMode);
         syncServer.GetPeerCount().Returns(test.PeerCount);
         IDriveInfo drive = Substitute.For<IDriveInfo>();
         drive.AvailableFreeSpace.Returns(_freeSpaceBytes);
@@ -105,7 +104,7 @@ public class NodeHealthServiceTests
         }
 
         IEthSyncingInfo ethSyncingInfo = new EthSyncingInfo(blockFinder, Substitute.For<ISyncPointers>(),
-            new SyncConfig(), syncReport, Substitute.For<ISyncProgressResolver>(), Synchronization.No.BeaconSync, new TestLogManager());
+            new SyncConfig(), syncModeSelector, Substitute.For<ISyncProgressResolver>(), Synchronization.No.BeaconSync, new TestLogManager());
         IClHealthTracker tracker = Substitute.For<IClHealthTracker>();
         tracker.CheckClAlive().Returns(test.ClAlive);
         NodeHealthService nodeHealthService =
@@ -139,7 +138,7 @@ public class NodeHealthServiceTests
         public string ExpectedLongMessage { get; set; } = null!;
         public string[] ExpectedErrors { get; set; } = null!;
         public bool ClAlive { get; set; } = true;
-        public SyncStatus SyncStatus { get; set; }
+        public SyncMode SyncMode { get; set; }
         public double AvailableDiskSpacePercent { get; set; } = 11;
         public ulong? MaxIntervalWithoutProcessedBlock { get; set; }
         public ulong SecondsSinceProcessedBlock { get; set; }
@@ -389,7 +388,7 @@ public class NodeHealthServiceTests
                 ExpectedHealthy = false,
                 ExpectedMessage = "Sync degraded. Peers: 10.",
                 ExpectedErrors = new[] { "SyncDegraded" },
-                SyncStatus = SyncStatus.Disconnected,
+                SyncMode = SyncMode.Disconnected,
                 ExpectedLongMessage = "Sync degraded(no useful peers), CurrentBlock: 4, HighestBlock: 15. Peers: 10."
             };
             yield return new CheckHealthPostMergeTest()

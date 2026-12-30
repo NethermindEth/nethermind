@@ -23,7 +23,6 @@ using Nethermind.State.Repositories;
 using Nethermind.Synchronization.ParallelSync;
 using NSubstitute;
 using NUnit.Framework;
-using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
 {
@@ -47,13 +46,13 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
             InMemoryReceiptStorage destination = new() { MigratedBlockNumber = ulong.MaxValue };
             TestReceiptStorage receiptStorage = new(source, destination);
             TestMemColumnsDb<ReceiptsColumns> receiptColumnDb = new();
-            ISyncReport syncReport = Substitute.For<ISyncReport>();
-            syncReport.SyncStatus.Returns(SyncStatus.WaitingForBlock);
+            ISyncModeSelector syncModeSelector = Substitute.For<ISyncModeSelector>();
+            syncModeSelector.Current.Returns(SyncMode.WaitingForBlock);
 
             ReceiptMigration migration = new(
                 receiptStorage,
                 blockTree,
-                syncReport,
+                syncModeSelector,
                 blockTreeBuilder.ChainLevelInfoRepository,
                 new ReceiptConfig { StoreReceipts = true, ReceiptsMigration = true },
                 receiptColumnDb,
@@ -87,13 +86,13 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
             InMemoryReceiptStorage destination = new() { MigratedBlockNumber = ulong.MaxValue };
             TestReceiptStorage receiptStorage = new(source, destination);
             TestMemColumnsDb<ReceiptsColumns> receiptColumnDb = new();
-            ISyncReport syncReport = Substitute.For<ISyncReport>();
-            syncReport.SyncStatus.Returns(SyncStatus.WaitingForBlock);
+            ISyncModeSelector syncModeSelector = Substitute.For<ISyncModeSelector>();
+            syncModeSelector.Current.Returns(SyncMode.WaitingForBlock);
 
             ReceiptMigration migration = new(
                 receiptStorage,
                 blockTree,
-                syncReport,
+                syncModeSelector,
                 blockTreeBuilder.ChainLevelInfoRepository,
                 new ReceiptConfig { StoreReceipts = true, ReceiptsMigration = true },
                 receiptColumnDb,
@@ -150,14 +149,14 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
                         : ReceiptsRecoveryResult.Success);
             InMemoryReceiptStorage destination = new() { MigratedBlockNumber = ulong.MaxValue };
             TestReceiptStorage receiptStorage = new(source, destination);
-            ISyncReport syncReport = Substitute.For<ISyncReport>();
-            syncReport.SyncStatus.Returns(SyncStatus.WaitingForBlock);
+            ISyncModeSelector syncModeSelector = Substitute.For<ISyncModeSelector>();
+            syncModeSelector.Current.Returns(SyncMode.WaitingForBlock);
             CollectingLogger logger = new();
 
             ReceiptMigration migration = new(
                 receiptStorage,
                 migrationBlockTree,
-                syncReport,
+                syncModeSelector,
                 blockTreeBuilder.ChainLevelInfoRepository,
                 new ReceiptConfig { StoreReceipts = true, ReceiptsMigration = true },
                 new TestMemColumnsDb<ReceiptsColumns>(),
@@ -215,8 +214,8 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
             TestReceiptStorage receiptStorage = new(inMemoryReceiptStorage, outMemoryReceiptStorage);
             ReceiptArrayStorageDecoder receiptArrayStorageDecoder = new(receiptIsCompact);
 
-            ISyncReport syncReport = Substitute.For<ISyncReport>();
-            syncReport.SyncStatus.Returns(SyncStatus.WaitingForBlock);
+            ISyncModeSelector syncModeSelector = Substitute.For<ISyncModeSelector>();
+            syncModeSelector.Current.Returns(SyncMode.WaitingForBlock);
 
             TestMemColumnsDb<ReceiptsColumns> receiptColumnDb = new();
             TestMemDb blocksDb = (TestMemDb)receiptColumnDb.GetColumnDb(ReceiptsColumns.Blocks);
@@ -234,7 +233,7 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
             ReceiptMigration migration = new(
                 receiptStorage,
                 blockTree,
-                syncReport,
+                syncModeSelector,
                 chainLevelInfoRepository,
                 receiptConfig,
                 receiptColumnDb,
@@ -336,13 +335,13 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
                 blocksDb.PutSpan(Bytes.Concat(seeded.Number.ToBigEndianByteArray(), seeded.Hash!.BytesToArray()).AsSpan(), encoded);
             }
 
-            ISyncReport syncReport = Substitute.For<ISyncReport>();
-            syncReport.SyncStatus.Returns(SyncStatus.WaitingForBlock);
+            ISyncModeSelector syncModeSelector = Substitute.For<ISyncModeSelector>();
+            syncModeSelector.Current.Returns(SyncMode.WaitingForBlock);
 
             ReceiptMigration migration = new(
                 receiptStorage,
                 blockTree,
-                syncReport,
+                syncModeSelector,
                 chainLevelInfoRepository,
                 receiptConfig,
                 receiptColumnDb,
@@ -415,11 +414,11 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
         {
             IChainLevelInfoRepository chainLevelInfoRepository = Substitute.For<IChainLevelInfoRepository>();
             chainLevelInfoRepository.LoadLevel(Arg.Any<ulong>()).Returns(_ => throw new InvalidOperationException("Test failure"));
-            ISyncReport syncReport = Substitute.For<ISyncReport>();
-            syncReport.SyncStatus.Returns(SyncStatus.WaitingForBlock);
+            ISyncModeSelector syncModeSelector = Substitute.For<ISyncModeSelector>();
+            syncModeSelector.Current.Returns(SyncMode.WaitingForBlock);
             CollectingLogger logger = new();
 
-            ReceiptMigration migration = CreateExplicitMigration(chainLevelInfoRepository, syncReport, new OneLoggerLogManager(new ILogger(logger)));
+            ReceiptMigration migration = CreateExplicitMigration(chainLevelInfoRepository, syncModeSelector, new OneLoggerLogManager(new ILogger(logger)));
 
             await migration.Run(0, 1);
             await Task.WhenAny(migration._migrationTask!);
@@ -434,8 +433,8 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
         {
             TaskCompletionSource<CancellationToken> firstToken = new(TaskCreationOptions.RunContinuationsAsynchronously);
             TaskCompletionSource finishFirst = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            ISyncReport selector = Substitute.For<ISyncReport>();
-            selector.WaitUntilSyncStatus(Arg.Any<Func<SyncStatus, bool>>(), Arg.Any<CancellationToken>()).Returns(call =>
+            ISyncModeSelector selector = Substitute.For<ISyncModeSelector>();
+            selector.WaitUntilMode(Arg.Any<Func<SyncMode, bool>>(), Arg.Any<CancellationToken>()).Returns(call =>
                 !firstToken.TrySetResult(call.Arg<CancellationToken>()) ? Task.CompletedTask
                 : waitHonoursCancellation ? Task.Delay(Timeout.Infinite, call.Arg<CancellationToken>())
                 : finishFirst.Task);
@@ -463,8 +462,8 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
         {
             TaskCompletionSource<CancellationToken> firstToken = new(TaskCreationOptions.RunContinuationsAsynchronously);
             TaskCompletionSource finishFirst = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            ISyncReport selector = Substitute.For<ISyncReport>();
-            selector.WaitUntilSyncStatus(Arg.Any<Func<SyncStatus, bool>>(), Arg.Any<CancellationToken>()).Returns(call =>
+            ISyncModeSelector selector = Substitute.For<ISyncModeSelector>();
+            selector.WaitUntilMode(Arg.Any<Func<SyncMode, bool>>(), Arg.Any<CancellationToken>()).Returns(call =>
                 firstToken.TrySetResult(call.Arg<CancellationToken>()) ? finishFirst.Task : Task.CompletedTask);
             IChainLevelInfoRepository levels = Substitute.For<IChainLevelInfoRepository>();
             ReceiptMigration migration = CreateExplicitMigration(levels, selector, LimboLogs.Instance);
@@ -502,7 +501,7 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
             levels.Received(1).LoadLevel(3);
         }
 
-        private static ReceiptMigration CreateExplicitMigration(IChainLevelInfoRepository levels, ISyncReport selector, ILogManager logManager) =>
+        private static ReceiptMigration CreateExplicitMigration(IChainLevelInfoRepository levels, ISyncModeSelector selector, ILogManager logManager) =>
             new(new TestReceiptStorage(new InMemoryReceiptStorage(), new InMemoryReceiptStorage()),
                 Substitute.For<IBlockTree>(),
                 selector,

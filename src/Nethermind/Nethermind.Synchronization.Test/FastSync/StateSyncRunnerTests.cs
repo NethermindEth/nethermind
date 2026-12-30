@@ -27,7 +27,6 @@ using NSubstitute;
 using NUnit.Framework;
 
 using Nethermind.Core.Test.Threading;
-using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.Synchronization.Test.FastSync;
 
@@ -529,17 +528,18 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
     }
 
     [Test]
-    public async Task Reports_each_phase_and_clears_it_at_the_end([Values] bool verified)
+    public async Task Sets_each_phase_and_clears_it_at_the_end([Values] bool verified)
     {
-        List<SyncStatus> phases = [];
-        ISyncReport tracker = Substitute.For<ISyncReport>();
-        tracker.When(static t => t.SetSyncStatus(SyncStatus.StateSync, Arg.Any<SyncStatus>())).Do(call =>
+        List<SyncMode> phases = [];
+        ISyncModeSelector syncModeSelector = Substitute.For<ISyncModeSelector>();
+        syncModeSelector.Current.Returns(SyncMode.StateNodes);
+        syncModeSelector.When(static s => s.SetMode(SyncMode.StateSync, Arg.Any<SyncMode>())).Do(call =>
         {
-            SyncStatus phase = call.ArgAt<SyncStatus>(1);
+            SyncMode phase = call.ArgAt<SyncMode>(1);
             if (phases.Count == 0 || phases[^1] != phase) phases.Add(phase);
         });
         using IContainer container = BuildRunnerContainer(builder => builder
-            .AddSingleton(tracker)
+            .AddSingleton(syncModeSelector)
             .AddDecorator<ITreeSyncStore>((_, inner) => new VerificationTreeSyncStore(inner, (_, _) => verified)));
         ISyncConfig syncConfig = container.Resolve<ISyncConfig>();
         syncConfig.SnapSync = true;
@@ -553,7 +553,7 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
 
         Assert.That(phases, Is.EqualTo(new[]
         {
-            SyncStatus.StateWaiting, SyncStatus.SnapRanges, SyncStatus.StateWaiting, SyncStatus.StateHealing, SyncStatus.StateVerifying, SyncStatus.None
+            SyncMode.StateWaiting, SyncMode.SnapRanges, SyncMode.StateWaiting, SyncMode.StateHealing, SyncMode.StateVerifying, SyncMode.None
         }));
     }
 
@@ -917,7 +917,7 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
         peerPool.AllPeers.Returns(_ => [new PeerInfo(peer)]);
 
         MultiSyncModeSelector selector = new(progress, peerPool, container.Resolve<ISyncConfig>(), No.BeaconSync,
-            new TotalDifficultyBetterPeerStrategy(_logManager), Substitute.For<ISyncReport>(), _logManager);
+            new TotalDifficultyBetterPeerStrategy(_logManager), _logManager);
         await selector.StopAsync();
         selector.Update();
 

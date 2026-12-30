@@ -4,20 +4,13 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Nethermind.Blockchain.Find;
-using Nethermind.Blockchain.Synchronization;
-using Nethermind.Config;
-using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Core.Timers;
 using Nethermind.Db;
 using Nethermind.Logging;
-using Nethermind.Stats;
 using Nethermind.Synchronization.FastBlocks;
 using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
-using Nethermind.Synchronization.Reporting;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -45,13 +38,13 @@ public class FastSyncRunnerTests
     private ITunableDb _receiptsDb = null!;
     private IStateSyncRunner _stateSyncRunner = null!;
     private IHeadersSyncRunner _headersSyncRunner = null!;
-    private SyncReport _syncReport = null!;
+    private MultiSyncModeSelector _syncModeSelector = null!;
 
     [SetUp]
     public void Setup()
     {
-        _syncReport = new(Substitute.For<ISyncPeerPool>(), Substitute.For<INodeStatsManager>(), _syncConfig, Substitute.For<IPivot>(), Substitute.For<IBlockFinder>(), Substitute.For<ITimestamper>(), new BlocksConfig(), LimboLogs.Instance, Substitute.For<ITimerFactory>());
-        _syncReport.SetSyncStatus(SyncStatus.Selected, SyncStatus.None);
+        _syncModeSelector = new(Substitute.For<ISyncProgressResolver>(), Substitute.For<ISyncPeerPool>(), _syncConfig, No.BeaconSync, Substitute.For<IBetterPeerStrategy>(), LimboLogs.Instance);
+        _syncModeSelector.SetMode(SyncMode.Selected, SyncMode.None);
         _bodies = new();
         _receipts = new();
         _blockAccessLists = new();
@@ -72,7 +65,7 @@ public class FastSyncRunnerTests
     {
         Task run = CreateRunner().Run(token);
         await Task.WhenAll(_bodies.Started, _blockAccessLists.Started).WaitAsync(token);
-        Assert.That(_syncReport.SyncStatus, Is.EqualTo(SyncStatus.FastSync | SyncStatus.FastBodies | SyncStatus.FastBlockAccessLists));
+        Assert.That(_syncModeSelector.Current, Is.EqualTo(SyncMode.FastSync | SyncMode.FastBodies | SyncMode.FastBlockAccessLists));
         _blockAccessLists.Complete();
         Assert.That(_receipts.Started.IsCompleted, Is.False);
 
@@ -81,12 +74,12 @@ public class FastSyncRunnerTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(_bodies.IsFinished, Is.True);
-            Assert.That(_syncReport.SyncStatus & ~SyncStatus.FastBlockAccessLists, Is.EqualTo(SyncStatus.FastSync | SyncStatus.FastReceipts));
+            Assert.That(_syncModeSelector.Current & ~SyncMode.FastBlockAccessLists, Is.EqualTo(SyncMode.FastSync | SyncMode.FastReceipts));
         }
 
         _receipts.Complete();
         await run.WaitAsync(token);
-        Assert.That(_syncReport.SyncStatus, Is.EqualTo(SyncStatus.None));
+        Assert.That(_syncModeSelector.Current, Is.EqualTo(SyncMode.None));
         Received.InOrder(() =>
         {
             _blocksDb.Tune(ITunableDb.TuneType.AggressiveHeavyWrite);
@@ -192,7 +185,7 @@ public class FastSyncRunnerTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(_receipts.Started.IsCompleted, Is.False);
-            Assert.That(_syncReport.SyncStatus & ~SyncStatus.FastBlockAccessLists, Is.EqualTo(SyncStatus.FastSync | SyncStatus.FastBodies));
+            Assert.That(_syncModeSelector.Current & ~SyncMode.FastBlockAccessLists, Is.EqualTo(SyncMode.FastSync | SyncMode.FastBodies));
             // The databases may already be disposed on shutdown.
             _blocksDb.Received(cancelled ? 0 : 1).Tune(ITunableDb.TuneType.Default);
         }
@@ -206,15 +199,15 @@ public class FastSyncRunnerTests
         _receipts.Complete();
 
         Task run = CreateRunner().Run(token);
-        await _syncReport.WaitUntilSyncStatus(static status => status == SyncStatus.None, token);
+        await ((ISyncModeSelector)_syncModeSelector).WaitUntilMode(static mode => mode == SyncMode.None, token);
         Assert.That(run.IsCompleted, Is.False);
 
         _progress.IsFastBlockAccessListsFinished().Returns(false);
-        await _syncReport.WaitUntilSyncStatus(static status => status == SyncStatus.FastBlockAccessLists, token);
+        await ((ISyncModeSelector)_syncModeSelector).WaitUntilMode(static mode => mode == SyncMode.FastBlockAccessLists, token);
 
         _blockAccessLists.Complete();
         await run.WaitAsync(token);
-        Assert.That(_syncReport.SyncStatus, Is.EqualTo(SyncStatus.None));
+        Assert.That(_syncModeSelector.Current, Is.EqualTo(SyncMode.None));
     }
 
     private void CompleteAll()
@@ -234,7 +227,7 @@ public class FastSyncRunnerTests
         _syncConfig,
         _blocksDb,
         _receiptsDb,
-        _syncReport,
+        _syncModeSelector,
         LimboLogs.Instance);
 
     private SimpleDispatcher<T> CreateDispatcher<T>(ISimpleSyncFeed<T> feed) where T : class => new(

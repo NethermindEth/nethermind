@@ -18,7 +18,6 @@ using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State.Repositories;
 using Nethermind.Synchronization.ParallelSync;
-using Nethermind.Synchronization.Reporting;
 using Timer = System.Timers.Timer;
 
 namespace Nethermind.Init.Steps.Migrations
@@ -36,7 +35,7 @@ namespace Nethermind.Init.Steps.Migrations
         [NotNull]
         private readonly IBlockTree? _blockTree;
         [NotNull]
-        private readonly ISyncReport? _syncReport;
+        private readonly ISyncModeSelector? _syncModeSelector;
         [NotNull]
         private readonly IChainLevelInfoRepository? _chainLevelInfoRepository;
 
@@ -49,7 +48,7 @@ namespace Nethermind.Init.Steps.Migrations
         public ReceiptMigration(
             IReceiptMigrationStore migrationStore,
             IBlockTree blockTree,
-            ISyncReport syncReport,
+            ISyncModeSelector syncModeSelector,
             IChainLevelInfoRepository chainLevelInfoRepository,
             IReceiptConfig receiptConfig,
             IColumnsDb<ReceiptsColumns> receiptsDb,
@@ -59,7 +58,7 @@ namespace Nethermind.Init.Steps.Migrations
         {
             _migrationStore = migrationStore ?? throw new StepDependencyException(nameof(migrationStore));
             _blockTree = blockTree ?? throw new StepDependencyException(nameof(blockTree));
-            _syncReport = syncReport ?? throw new StepDependencyException(nameof(syncReport));
+            _syncModeSelector = syncModeSelector ?? throw new StepDependencyException(nameof(syncModeSelector));
             _chainLevelInfoRepository = chainLevelInfoRepository ?? throw new StepDependencyException(nameof(chainLevelInfoRepository));
             _receiptConfig = receiptConfig ?? throw new StepDependencyException("receiptConfig");
             _receiptsDb = receiptsDb;
@@ -95,7 +94,7 @@ namespace Nethermind.Init.Steps.Migrations
         {
             try
             {
-                await _syncReport.WaitUntilSyncStatus(CanMigrate, token);
+                await _syncModeSelector.WaitUntilMode(CanMigrate, token);
                 RunMigration(from, to, false, token);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -115,13 +114,13 @@ namespace Nethermind.Init.Steps.Migrations
                 if (_receiptConfig.ReceiptsMigration)
                 {
                     ResetMigrationIndexIfNeeded();
-                    await _syncReport.WaitUntilSyncStatus(CanMigrate, cancellationToken);
+                    await _syncModeSelector.WaitUntilMode(CanMigrate, cancellationToken);
                     RunIfNeeded(cancellationToken);
                 }
             }
         }
 
-        private static bool CanMigrate(SyncStatus syncStatus) => syncStatus.NotSyncing();
+        private static bool CanMigrate(SyncMode syncMode) => syncMode.NotSyncing();
 
         private void RunIfNeeded(CancellationToken cancellationToken)
         {
@@ -129,7 +128,7 @@ namespace Nethermind.Init.Steps.Migrations
             ulong migrateToBlockNumber = 0;
             if (_migrationStore.MigratedBlockNumber == ulong.MaxValue)
             {
-                migrateToBlockNumber = _syncReport.SyncStatus.NotSyncing()
+                migrateToBlockNumber = _syncModeSelector.Current.NotSyncing()
                     ? _blockTree.Head?.Number ?? 0UL
                     : _blockTree.BestKnownNumber;
             }

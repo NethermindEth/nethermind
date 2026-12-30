@@ -17,7 +17,6 @@ using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
 using NSubstitute;
 using NUnit.Framework;
-using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.Synchronization.Test.ParallelSync
 {
@@ -878,13 +877,10 @@ namespace Nethermind.Synchronization.Test.ParallelSync
                         }
 
                         TotalDifficultyBetterPeerStrategy bestPeerStrategy = new(LimboLogs.Instance);
-                        SyncStatus syncStatus = SyncStatus.None;
-                        ISyncReport syncReport = Substitute.For<ISyncReport>();
-                        syncReport.When(static r => r.SetSyncStatus(SyncStatus.Selected, Arg.Any<SyncStatus>())).Do(call => syncStatus = call.ArgAt<SyncStatus>(1));
-                        MultiSyncModeSelector selector = new(SyncProgressResolver, SyncPeerPool, SyncConfig, BeaconSyncStrategy, bestPeerStrategy, syncReport, LimboLogs.Instance);
+                        MultiSyncModeSelector selector = new(SyncProgressResolver, SyncPeerPool, SyncConfig, BeaconSyncStrategy, bestPeerStrategy, LimboLogs.Instance);
                         selector.StopAsync().Wait();
                         selector.Update();
-                        Assert.That((selector.Current, syncStatus), Is.EqualTo((syncMode, (SyncStatus)syncMode)), "the status mirrors the mode");
+                        Assert.That(selector.Current, Is.EqualTo(syncMode));
 
                         foreach ((ulong pivotNumber, SyncMode syncModeAfterMove) in _pivotMoves)
                         {

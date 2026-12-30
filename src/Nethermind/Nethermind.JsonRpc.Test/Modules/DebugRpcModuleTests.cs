@@ -51,7 +51,6 @@ using Nethermind.State;
 using Newtonsoft.Json.Linq;
 using NSubstitute;
 using NUnit.Framework;
-using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.JsonRpc.Test.Modules;
 
@@ -97,8 +96,6 @@ public partial class DebugRpcModuleTests
         await chain.AddBlock();
         ulong head = chain.BlockTree.Head!.Number;
         Assert.That(head, Is.GreaterThan(2UL));
-        // Create the feeds before the scenario changes the config they validate.
-        chain.Container.Resolve<ISyncProgressResolver>();
         ISyncConfig syncConfig = chain.Container.Resolve<ISyncConfig>();
         IReceiptConfig receiptConfig = chain.Container.Resolve<IReceiptConfig>();
         ISyncPointers pointers = chain.Container.Resolve<ISyncPointers>();
@@ -672,16 +669,16 @@ public partial class DebugRpcModuleTests
         [Values("number", "hash", "canonical-hash", "safe", "finalized")] string selectorKind,
         [Values] bool streaming, [Values(null, "0x0")] string? txIndex, [Values] bool temporary)
     {
-        ISyncReport syncReport = Substitute.For<ISyncReport>();
+        ISyncModeSelector syncModeSelector = Substitute.For<ISyncModeSelector>();
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
             .WithConfig(new JsonRpcConfig { EnableTracingStreamMode = streaming })
-            .Build(builder => builder.AddSingleton<ISyncReport>(syncReport));
+            .Build(builder => builder.AddSingleton<ISyncModeSelector>(syncModeSelector));
         Block block = await AddTraceCallPrefixTransfers(chain, 2);
         await chain.AddBlock();
         if (selectorKind is "safe" or "finalized")
             chain.BlockTree.ForkChoiceUpdated(block.Hash!, block.Hash!);
         chain.BlockTree.DeleteOldBlock(block.Number, block.Hash!);
-        syncReport.SyncStatus.Returns(temporary ? SyncStatus.FastHeaders : SyncStatus.None);
+        syncModeSelector.Current.Returns(temporary ? SyncMode.FastHeaders : SyncMode.None);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(chain.BlockTree.FindHeader(block.Hash!), Is.Not.Null);
@@ -733,10 +730,10 @@ public partial class DebugRpcModuleTests
     public async Task Debug_traceCall_missing_block_preserves_temporary_status(
         [Values("number", "hash", "safe", "finalized")] string selectorKind, [Values] bool indexed, [Values] bool temporary)
     {
-        ISyncReport syncReport = Substitute.For<ISyncReport>();
+        ISyncModeSelector syncModeSelector = Substitute.For<ISyncModeSelector>();
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
-            .Build(builder => builder.AddSingleton<ISyncReport>(syncReport));
-        syncReport.SyncStatus.Returns(temporary ? SyncStatus.FastHeaders : SyncStatus.None);
+            .Build(builder => builder.AddSingleton<ISyncModeSelector>(syncModeSelector));
+        syncModeSelector.Current.Returns(temporary ? SyncMode.FastHeaders : SyncMode.None);
         BlockParameter selector = selectorKind switch
         {
             "hash" => new(TestItem.KeccakA),

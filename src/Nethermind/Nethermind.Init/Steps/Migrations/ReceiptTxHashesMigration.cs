@@ -18,7 +18,6 @@ using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State.Repositories;
 using Nethermind.Synchronization.ParallelSync;
-using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.Init.Steps.Migrations;
 
@@ -42,7 +41,7 @@ public sealed class ReceiptTxHashesMigration(
     IBlockStore blockStore,
     IBlockTree blockTree,
     IChainLevelInfoRepository chainLevels,
-    ISyncReport syncReport,
+    ISyncModeSelector syncModeSelector,
     IBlockProcessingQueue blockProcessingQueue,
     IHistoryPruner historyPruner,
     ITimestamper timestamper,
@@ -92,7 +91,7 @@ public sealed class ReceiptTxHashesMigration(
     {
         try
         {
-            await syncReport.WaitUntilSyncStatus(static status => status.NotSyncing(), cancellationToken);
+            await syncModeSelector.WaitUntilMode(static mode => mode.NotSyncing(), cancellationToken);
             await Migrate(cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

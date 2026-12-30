@@ -46,7 +46,6 @@ using Nethermind.Stats;
 using Nethermind.History;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
-using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.JsonRpc.Test.Modules
 {
@@ -65,7 +64,7 @@ namespace Nethermind.JsonRpc.Test.Modules
         public IGasPriceOracle GasPriceOracle { get; private set; } = null!;
         public IProtocolsManager ProtocolsManager { get; private set; } = null!;
         public IReceiptConfig ReceiptConfig { get; private set; } = new ReceiptConfig();
-        public SyncStatus SyncStatus { get; private set; } = SyncStatus.All;
+        public SyncMode SyncMode { get; private set; } = SyncMode.All;
 
         public IKeyStore KeyStore { get; } = new MemKeyStore(TestItem.PrivateKeys, Path.Combine("testKeyStoreDir", Path.GetRandomFileName()));
         public IWallet TestWallet { get; private set; } =
@@ -152,9 +151,9 @@ namespace Nethermind.JsonRpc.Test.Modules
                 return this;
             }
 
-            public Builder<T> WithSyncStatus(SyncStatus syncStatus)
+            public Builder<T> WithSyncMode(SyncMode syncMode)
             {
-                _blockchain.SyncStatus = syncStatus;
+                _blockchain.SyncMode = syncMode;
                 return this;
             }
 
@@ -212,7 +211,7 @@ namespace Nethermind.JsonRpc.Test.Modules
             @this.SpecProvider,
             @this.GasPriceOracle,
             new EthSyncingInfo(@this.BlockTree, Substitute.For<ISyncPointers>(), @this.Container.Resolve<ISyncConfig>(),
-            new NullSyncReport { SyncStatus = @this.SyncStatus }, Substitute.For<ISyncProgressResolver>(), Synchronization.No.BeaconSync, @this.LogManager),
+            new StaticSelector(@this.SyncMode), Substitute.For<ISyncProgressResolver>(), Synchronization.No.BeaconSync, @this.LogManager),
             @this.FeeHistoryOracle ??
             new FeeHistoryOracle(@this.BlockTree, @this.ReceiptStorage, @this.SpecProvider, @this.RpcConfig),
             @this.ProtocolsManager,

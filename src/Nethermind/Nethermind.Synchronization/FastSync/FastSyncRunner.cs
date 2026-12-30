@@ -12,7 +12,6 @@ using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Synchronization.FastBlocks;
 using Nethermind.Synchronization.ParallelSync;
-using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.Synchronization.FastSync;
 
@@ -34,7 +33,7 @@ public class FastSyncRunner(
     ISyncConfig syncConfig,
     [KeyFilter(DbNames.Blocks)] ITunableDb blocksDb,
     [KeyFilter(DbNames.Receipts)] ITunableDb receiptsDb,
-    ISyncReport syncReport,
+    ISyncModeSelector syncModeSelector,
     ILogManager logManager) : IFastSyncRunner
 {
     private readonly ILogger _logger = logManager.GetClassLogger<FastSyncRunner>();
@@ -48,7 +47,7 @@ public class FastSyncRunner(
             await Task.Delay(_pollInterval, token);
         }
 
-        syncReport.SetSyncStatus(SyncStatus.FastSync, SyncStatus.FastSync);
+        syncModeSelector.SetMode(SyncMode.FastSync, SyncMode.FastSync);
         bool[] succeeded = await Task.WhenAll(
             RunAndLog("State", stateSyncRunner.Run, token),
             RunAndLog("Old headers", RunHeaders, token));
@@ -57,7 +56,7 @@ public class FastSyncRunner(
         if (!Array.TrueForAll(succeeded, static success => success)) return;
 
         await Task.WhenAll(
-            // First, to report its status before the other can clear the last one.
+            // First, to set its mode before the other can clear the last one.
             RunAndLog("Old block access lists", RunBlockAccessLists, token),
             RunAndLog("Old bodies and receipts", RunBodiesThenReceipts, token));
     }
@@ -85,18 +84,18 @@ public class FastSyncRunner(
     private async Task RunHeaders(CancellationToken token)
     {
         if (!syncProgressResolver.IsFastBlocksHeadersFinished())
-            await RunWithStatus(SyncStatus.FastHeaders, headersSyncRunner.Run(token));
+            await RunWithMode(SyncMode.FastHeaders, headersSyncRunner.Run(token));
     }
 
     private async Task RunBodiesThenReceipts(CancellationToken token)
     {
         if (!syncProgressResolver.IsFastBlocksBodiesFinished())
-            await RunWithStatus(SyncStatus.FastBodies, RunTuned(bodiesFeed, bodiesDispatcher, blocksDb, syncConfig.BlocksDbTuneDbMode, token));
+            await RunWithMode(SyncMode.FastBodies, RunTuned(bodiesFeed, bodiesDispatcher, blocksDb, syncConfig.BlocksDbTuneDbMode, token));
 
         if (!syncProgressResolver.IsFastBlocksReceiptsFinished())
-            await RunWithStatus(SyncStatus.FastReceipts, RunTuned(receiptsFeed, receiptsDispatcher, receiptsDb, syncConfig.TuneDbMode, token));
+            await RunWithMode(SyncMode.FastReceipts, RunTuned(receiptsFeed, receiptsDispatcher, receiptsDb, syncConfig.TuneDbMode, token));
 
-        syncReport.SetSyncStatus(SyncStatus.FastSync, SyncStatus.None);
+        syncModeSelector.SetMode(SyncMode.FastSync, SyncMode.None);
     }
 
     private async Task RunBlockAccessLists(CancellationToken token)
@@ -106,26 +105,26 @@ public class FastSyncRunner(
         // which can take until the next fork.
         while (!run.IsCompleted)
         {
-            SetStatus(SyncStatus.FastBlockAccessLists, !syncProgressResolver.IsFastBlockAccessListsFinished());
+            SetMode(SyncMode.FastBlockAccessLists, !syncProgressResolver.IsFastBlockAccessListsFinished());
             await Task.WhenAny(run, Task.Delay(_pollInterval, CancellationToken.None));
         }
 
         await run;
-        SetStatus(SyncStatus.FastBlockAccessLists, false);
+        SetMode(SyncMode.FastBlockAccessLists, false);
     }
 
     // The flag stays set when the download fails, as the data is still missing.
-    private async Task RunWithStatus(SyncStatus status, Task run)
+    private async Task RunWithMode(SyncMode mode, Task run)
     {
-        SetStatus(status, true);
+        SetMode(mode, true);
         await run;
-        SetStatus(status, false);
+        SetMode(mode, false);
     }
 
-    private void SetStatus(SyncStatus status, bool isSet)
+    private void SetMode(SyncMode mode, bool isSet)
     {
-        if (isSet) syncReport.SetSyncStatus(status, status);
-        else syncReport.SetSyncStatus(status, SyncStatus.None);
+        if (isSet) syncModeSelector.SetMode(mode, mode);
+        else syncModeSelector.SetMode(mode, SyncMode.None);
     }
 
     private static async Task RunTuned<T>(

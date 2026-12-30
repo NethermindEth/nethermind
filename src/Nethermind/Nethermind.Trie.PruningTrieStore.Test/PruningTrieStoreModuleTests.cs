@@ -33,7 +33,6 @@ using Nethermind.Synchronization.SnapSync;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
 using NSubstitute;
 using NUnit.Framework;
-using Nethermind.Synchronization.Reporting;
 using Nethermind.Trie.PruningTrieStore.Modules;
 
 namespace Nethermind.Trie.PruningTrieStore.Test;
@@ -169,11 +168,11 @@ public class PruningTrieStoreModuleTests
 
     [Test]
     public async Task Pruning_trigger_defers_during_state_sync_and_starts_after_completion(
-        [Values(SyncStatus.StateNodes, SyncStatus.StateNodes | SyncStatus.FastHeaders)] SyncStatus syncing)
+        [Values(SyncMode.StateNodes, SyncMode.StateNodes | SyncMode.FastHeaders)] SyncMode syncing)
     {
         using TempPath tempPath = TempPath.GetTempDirectory();
-        ISyncReport selector = Substitute.For<ISyncReport>();
-        selector.SyncStatus.Returns(syncing);
+        ISyncModeSelector selector = Substitute.For<ISyncModeSelector>();
+        selector.Current.Returns(syncing);
         InterfaceLogger logger = Substitute.For<InterfaceLogger>();
         logger.IsInfo.Returns(true);
         ILogManager logs = new OneLoggerLogManager(new ILogger(logger));
@@ -205,7 +204,7 @@ public class PruningTrieStoreModuleTests
                 Assert.That(db.CanStartPruning, Is.True);
             }
             logger.Received(1).Info(refusal);
-            selector.SyncStatus.Returns(SyncStatus.Full);
+            selector.Current.Returns(SyncMode.Full);
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(admin.admin_prune().Data, Is.EqualTo(PruningStatus.Starting));
@@ -236,11 +235,11 @@ public class PruningTrieStoreModuleTests
             .Intercept<IPruningConfig>(config => config.Mode = PruningMode.Full)
             .Build();
         IWorldStateManager worldState = container.Resolve<IWorldStateManager>();
-        ISyncReport selector = container.Resolve<ISyncReport>();
+        ISyncModeSelector selector = container.Resolve<ISyncModeSelector>();
         using (Assert.EnterMultipleScope())
         {
             Assert.That(worldState, Is.SameAs(container.Resolve<IWorldStateManager>()));
-            Assert.That(selector, Is.SameAs(container.Resolve<ISyncReport>()));
+            Assert.That(selector, Is.SameAs(container.Resolve<ISyncModeSelector>()));
         }
     }
 

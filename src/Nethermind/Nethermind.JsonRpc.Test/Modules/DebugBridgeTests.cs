@@ -44,7 +44,6 @@ using Nethermind.Trie.PruningTrieStore;
 using Nethermind.TxPool;
 using NSubstitute;
 using NUnit.Framework;
-using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.JsonRpc.Test.Modules;
 
@@ -214,15 +213,16 @@ public class DebugBridgeTests
         IDebugRpcModule debug = container.Resolve<IRpcModuleFactory<IDebugRpcModule>>().Create();
         ISyncModeSelector selector = container.Resolve<ISyncModeSelector>();
         if (history != HistoricalSync.ReceiptsInactive) selector.Update();
-        // The sync runners are not started here, so their status has to be set.
-        container.Resolve<ISyncReport>().SetSyncStatus(SyncStatus.FastBlocks, history switch
+        SyncMode backfill = history switch
         {
-            HistoricalSync.Headers => SyncStatus.FastHeaders,
-            HistoricalSync.Bodies => SyncStatus.FastBodies,
-            HistoricalSync.Receipts => SyncStatus.FastReceipts,
-            HistoricalSync.AccessLists or HistoricalSync.AccessListActivationGap => SyncStatus.FastBlockAccessLists,
-            _ => SyncStatus.None
-        });
+            HistoricalSync.Headers => SyncMode.FastHeaders,
+            HistoricalSync.Bodies => SyncMode.FastBodies,
+            HistoricalSync.Receipts => SyncMode.FastReceipts,
+            HistoricalSync.AccessLists or HistoricalSync.AccessListActivationGap => SyncMode.FastBlockAccessLists,
+            _ => SyncMode.None
+        };
+        // The sync runners are not started here, so their mode has to be set.
+        selector.SetMode(SyncMode.FastBlocks, backfill);
         ulong retainedHead = history is HistoricalSync.BodyAboveHead or HistoricalSync.CompleteDeepRewind or HistoricalSync.AccessListActivation ? 1UL : 2;
         if (history != HistoricalSync.CompleteWithoutRewind)
         {
@@ -320,10 +320,10 @@ public class DebugBridgeTests
     [Test]
     public async Task Delete_slice_uses_the_validated_end_when_a_header_arrives()
     {
-        ISyncReport selector = Substitute.For<ISyncReport>();
+        ISyncModeSelector selector = Substitute.For<ISyncModeSelector>();
         await using IContainer container = new ContainerBuilder()
             .AddModule(new TestNethermindModule(new SyncConfig { FastSync = false }))
-            .AddSingleton<ISyncReport>(selector)
+            .AddSingleton<ISyncModeSelector>(selector)
             .Build();
         container.Resolve<IBlockProcessingPauseControl>().Pause();
         IBlockTree tree = container.Resolve<IBlockTree>();
@@ -334,12 +334,12 @@ public class DebugBridgeTests
         BlockHeader arriving = Build.A.BlockHeader.WithParent(pending.Header).TestObject;
         IDebugRpcModule debug = container.Resolve<IRpcModuleFactory<IDebugRpcModule>>().Create();
         int syncChecks = 0;
-        selector.SyncStatus.Returns(_ =>
+        selector.Current.Returns(_ =>
         {
             // The second read is in-lock revalidation, after its deletion end has been captured.
             if (++syncChecks == 2)
                 tree.Insert(arriving, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
-            return SyncStatus.Full;
+            return SyncMode.Full;
         });
 
         ResultWrapper<int> result = debug.debug_deleteChainSlice(1);
@@ -358,13 +358,13 @@ public class DebugBridgeTests
     }
 
     [Test]
-    public async Task Head_reset_refuses_active_initial_sync([Values] bool byHash, [Values(SyncStatus.StateNodes, SyncStatus.Full)] SyncStatus mode)
+    public async Task Head_reset_refuses_active_initial_sync([Values] bool byHash, [Values(SyncMode.StateNodes, SyncMode.Full)] SyncMode mode)
     {
-        ISyncReport selector = Substitute.For<ISyncReport>();
-        selector.SyncStatus.Returns(mode);
+        ISyncModeSelector selector = Substitute.For<ISyncModeSelector>();
+        selector.Current.Returns(mode);
         await using IContainer container = new ContainerBuilder()
             .AddModule(new TestNethermindModule())
-            .AddSingleton<ISyncReport>(selector)
+            .AddSingleton<ISyncModeSelector>(selector)
             .Build();
         container.Resolve<IBlockProcessingPauseControl>().Pause();
         IBlockTree tree = container.Resolve<IBlockTree>();
@@ -377,7 +377,7 @@ public class DebugBridgeTests
 
         using (Assert.EnterMultipleScope())
         {
-            bool accepted = mode == SyncStatus.Full;
+            bool accepted = mode == SyncMode.Full;
             Assert.That(result.Data, Is.EqualTo(accepted));
             Assert.That(tree.Head!.Hash, Is.EqualTo(accepted ? genesis.Hash : head.Hash));
             Assert.That(container.Resolve<IDbProvider>().BlockInfosDb.Get(Keccak.Zero.Bytes),
@@ -393,11 +393,11 @@ public class DebugBridgeTests
     {
         InterfaceLogger logger = Substitute.For<InterfaceLogger>();
         logger.IsWarn.Returns(true);
-        ISyncReport selector = Substitute.For<ISyncReport>();
-        selector.SyncStatus.Returns(SyncStatus.Full | SyncStatus.FastHeaders);
+        ISyncModeSelector selector = Substitute.For<ISyncModeSelector>();
+        selector.Current.Returns(SyncMode.Full | SyncMode.FastHeaders);
         await using IContainer container = new ContainerBuilder()
             .AddModule(new TestNethermindModule(new SyncConfig { FastSync = false }))
-            .AddSingleton<ISyncReport>(selector)
+            .AddSingleton<ISyncModeSelector>(selector)
             .AddSingleton<ILogManager>(new OneLoggerLogManager(new ILogger(logger)))
             .Build();
         container.Resolve<IBlockProcessingPauseControl>().Pause();
@@ -448,19 +448,19 @@ public class DebugBridgeTests
 
     private static IEnumerable<TestCaseData> InitialSyncCases()
     {
-        foreach (SyncStatus mode in new[] { SyncStatus.BeaconHeaders, SyncStatus.StateNodes, SyncStatus.Full | SyncStatus.StateNodes, SyncStatus.BeaconHeaders | SyncStatus.SnapRanges })
+        foreach (SyncMode mode in new[] { SyncMode.BeaconHeaders, SyncMode.StateNodes, SyncMode.Full | SyncMode.StateNodes, SyncMode.UpdatingPivot, SyncMode.DbLoad })
             yield return new TestCaseData(mode, 1L);
-        yield return new TestCaseData(SyncStatus.StateNodes, 2L);
+        yield return new TestCaseData(SyncMode.StateNodes, 2L);
     }
 
     [TestCaseSource(nameof(InitialSyncCases))]
-    public async Task Delete_slice_refuses_initial_sync_modes(SyncStatus mode, long start)
+    public async Task Delete_slice_refuses_initial_sync_modes(SyncMode mode, long start)
     {
-        ISyncReport selector = Substitute.For<ISyncReport>();
-        selector.SyncStatus.Returns(mode);
+        ISyncModeSelector selector = Substitute.For<ISyncModeSelector>();
+        selector.Current.Returns(mode);
         await using IContainer container = new ContainerBuilder()
             .AddModule(new TestNethermindModule(new SyncConfig { FastSync = false }))
-            .AddSingleton<ISyncReport>(selector)
+            .AddSingleton<ISyncModeSelector>(selector)
             .Build();
         container.Resolve<IBlockProcessingPauseControl>().Pause();
         IBlockTree tree = container.Resolve<IBlockTree>();
@@ -1241,7 +1241,7 @@ public class DebugBridgeTests
             Substitute.For<IReceiptsMigration>(),
             Substitute.For<ISpecProvider>(),
             ReceiptsRootCalculator.Instance,
-            Substitute.For<ISyncReport>(),
+            Substitute.For<ISyncModeSelector>(),
             Substitute.For<IBadBlockStore>(),
             worldStateManager,
             logManager, new BlockTreeMutationLock(), pauseControl, processingQueue, new BlockProcessingTracker(),
@@ -1316,7 +1316,7 @@ public class DebugBridgeTests
             Substitute.For<IReceiptsMigration>(),
             Substitute.For<ISpecProvider>(),
             calculator,
-            Substitute.For<ISyncReport>(),
+            Substitute.For<ISyncModeSelector>(),
             Substitute.For<IBadBlockStore>(),
             Substitute.For<IWorldStateManager>(),
             LimboLogs.Instance, new BlockTreeMutationLock(), Substitute.For<IBlockProcessingPauseControl>(),

@@ -10,7 +10,11 @@ namespace Nethermind.Synchronization.ParallelSync
     {
         public static StaticSelector Full { get; } = new(SyncMode.Full);
 
-        public static StaticSelector StateNodes { get; } = new(SyncMode.StateNodes);
+        public static StaticSelector FastBlocks { get; } = new(SyncMode.FastBlocks);
+
+        public static StaticSelector StateNodesWithFastBlocks { get; } = new(SyncMode.StateNodes | SyncMode.FastBlocks);
+
+        public static StaticSelector FullWithFastBlocks { get; } = new(SyncMode.Full | SyncMode.FastBlocks);
 
         public SyncMode Current { get; } = syncMode;
 
@@ -23,6 +27,7 @@ namespace Nethermind.Synchronization.ParallelSync
         public Task StopAsync() => Task.CompletedTask;
         public Task StartAsync() => Task.CompletedTask;
         public void Update() { }
+        public void SetMode(SyncMode mask, SyncMode value) { }
 
         public void Dispose() { }
     }

@@ -60,7 +60,6 @@ using Nethermind.Synchronization.ParallelSync;
 using Nethermind.TxPool;
 using NUnit.Framework;
 using NUnit.Framework.Internal;
-using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.Synchronization.Test;
 
@@ -807,7 +806,7 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge, bool bef
         using (Assert.EnterMultipleScope())
         {
             Assert.That(diagnostic, Does.Contain(serverSetup ? "Diagnostic server: starting block processing" : "starting client network"));
-            Assert.That(diagnostic, Does.Contain("Status "));
+            Assert.That(diagnostic, Does.Contain("Mode "));
             Assert.That(diagnostic, Does.Contain($"head {ChainLength}"));
             Assert.That(diagnostic, Does.Contain("pivot "));
             Assert.That(diagnostic, Does.Contain("lowest inserted header "));
@@ -1029,7 +1028,7 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge, bool bef
     {
         Task BuildBlockWithTxs(Transaction[] transactions, CancellationToken cancellation);
         Task SyncUntilFinished(IContainer server, CancellationToken cancellationToken, ulong finalizedDistanceFromHead);
-        Task WaitForSyncStatus(Func<SyncStatus, bool> statusCheck, CancellationToken cancellationToken);
+        Task WaitForSyncMode(Func<SyncMode, bool> modeCheck, CancellationToken cancellationToken);
     }
 
     private class PreMergeTestEnv(
@@ -1037,7 +1036,7 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge, bool bef
         ITxPool txPool,
         ManualTimestamper timestamper,
         IManualBlockProductionTrigger manualBlockProductionTrigger,
-        ISyncReport syncReport
+        ISyncModeSelector syncModeSelector
     ) : ITestEnv
     {
         public virtual async Task BuildBlockWithTxs(Transaction[] transactions, CancellationToken cancellation)
@@ -1083,11 +1082,11 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge, bool bef
             await WaitForSyncFinished(cancellationToken);
         }
 
-        public Task WaitForSyncStatus(Func<SyncStatus, bool> statusCheck, CancellationToken cancellationToken) =>
-            syncReport.WaitUntilSyncStatus(statusCheck, cancellationToken);
+        public Task WaitForSyncMode(Func<SyncMode, bool> modeCheck, CancellationToken cancellationToken) =>
+            syncModeSelector.WaitUntilMode(modeCheck, cancellationToken);
 
         private Task WaitForSyncFinished(CancellationToken cancellationToken) =>
-            WaitForSyncStatus(static status => status is SyncStatus.WaitingForBlock or SyncStatus.None or SyncStatus.Full, cancellationToken);
+            WaitForSyncMode(static mode => mode is SyncMode.WaitingForBlock or SyncMode.None or SyncMode.Full, cancellationToken);
     }
 
     private class PostMergeTestEnv(
@@ -1161,8 +1160,8 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge, bool bef
             await preMergeTestEnv.SyncUntilFinished(server, cancellationToken, finalizedDistanceFromHead);
         }
 
-        public Task WaitForSyncStatus(Func<SyncStatus, bool> statusCheck, CancellationToken cancellationToken) =>
-            preMergeTestEnv.WaitForSyncStatus(statusCheck, cancellationToken);
+        public Task WaitForSyncMode(Func<SyncMode, bool> modeCheck, CancellationToken cancellationToken) =>
+            preMergeTestEnv.WaitForSyncMode(modeCheck, cancellationToken);
     }
 
     private class SyncTestContext(
@@ -1175,7 +1174,7 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge, bool bef
         IBlockProcessingQueue blockProcessingQueue,
         ITestEnv testEnv,
         ISyncPointers syncPointers,
-        ISyncReport syncReport,
+        ISyncModeSelector syncModeSelector,
         IRlpxHost rlpxHost,
         IWorldStateManager worldStateManager,
         [KeyFilter(DbNames.Code)] IDb codeDb,
@@ -1530,7 +1529,7 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge, bool bef
 
         public OperationCanceledException ReportTimeout(string stage, OperationCanceledException exception, CancellationToken cancellationToken)
         {
-            string message = $"Test cancelled during {stage}. Status {syncReport.SyncStatus}, " +
+            string message = $"Test cancelled during {stage}. Mode {syncModeSelector.Current.ToFlagsString()}, " +
                 $"head {Describe(blockTree.Head?.Number)}, pivot {blockTree.SyncPivot.BlockNumber}, " +
                 $"lowest inserted header {Describe(blockTree.LowestInsertedHeader?.Number)}, " +
                 $"body {Describe(syncPointers.LowestInsertedBodyNumber)}, " +

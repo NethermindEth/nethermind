@@ -314,8 +314,8 @@ public partial class EngineModuleTests
     /// <summary>Following the head while history downloads, and beacon control nine blocks behind its target.</summary>
     private static IEnumerable<(SyncingResult Snapshot, bool Serves)> GetBlobsSyncStates()
     {
-        yield return (new SyncingResult { IsSyncing = true, CurrentBlock = 100, HighestBlock = 100, SyncStatus = SyncStatus.WaitingForBlock | SyncStatus.FastBodies | SyncStatus.FastReceipts }, true);
-        yield return (new SyncingResult { IsSyncing = true, CurrentBlock = 100, HighestBlock = 109, SyncStatus = SyncStatus.WaitingForBlock }, false);
+        yield return (new SyncingResult { IsSyncing = true, CurrentBlock = 100, HighestBlock = 100, SyncMode = SyncMode.WaitingForBlock | SyncMode.FastBodies | SyncMode.FastReceipts }, true);
+        yield return (new SyncingResult { IsSyncing = true, CurrentBlock = 100, HighestBlock = 109, SyncMode = SyncMode.WaitingForBlock }, false);
     }
 
     [Test]
@@ -324,7 +324,7 @@ public partial class EngineModuleTests
         [ValueSource(nameof(GetBlobsSyncStates))] (SyncingResult Snapshot, bool Serves) state)
     {
         IEthSyncingInfo syncingInfo = Substitute.For<IEthSyncingInfo>();
-        syncingInfo.SyncStatus.Returns(state.Snapshot.SyncStatus);
+        syncingInfo.SyncMode.Returns(state.Snapshot.SyncMode);
         syncingInfo.GetFullInfo().Returns(state.Snapshot);
         using MergeTestBlockchain chain = await CreateBlockchain(releaseSpec: Osaka.Instance, configurer: builder => builder.AddSingleton(syncingInfo));
         IEngineRpcModule rpcModule = chain.EngineRpcModule;

@@ -23,7 +23,6 @@ using Nethermind.Synchronization.ParallelSync;
 using Nethermind.TxPool;
 using NSubstitute;
 using NUnit.Framework;
-using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.Merge.Plugin.Test.Handlers;
 
@@ -58,7 +57,7 @@ public class GetBlobsHandlerV4Tests
     {
         // Behind the head: parameter validation still comes first.
         ITxPool txPool = Substitute.For<ITxPool>();
-        IEthSyncingInfo syncingInfo = CreateSyncingInfo(SyncStatus.WaitingForBlock, Syncing(100, 109, SyncStatus.WaitingForBlock));
+        IEthSyncingInfo syncingInfo = CreateSyncingInfo(SyncMode.WaitingForBlock, Syncing(100, 109, SyncMode.WaitingForBlock));
         GetBlobsHandlerV4 handler = new(txPool, syncingInfo);
         BlobCellMask requestedMask = BlobCellMask.FromIndices([0]);
         GetBlobsHandlerV4Request request = new([null!, [1]], ToBitArray(requestedMask));
@@ -88,7 +87,7 @@ public class GetBlobsHandlerV4Tests
         syncProgressResolver.IsFastBlocksBodiesFinished().Returns(true);
         syncProgressResolver.IsFastBlocksReceiptsFinished().Returns(true);
         EthSyncingInfo syncingInfo = new(blockTree, Substitute.For<ISyncPointers>(), new SyncConfig(),
-            new NullSyncReport { SyncStatus = SyncStatus.WaitingForBlock }, syncProgressResolver, beaconSyncStrategy, LimboLogs.Instance);
+            new StaticSelector(SyncMode.WaitingForBlock), syncProgressResolver, beaconSyncStrategy, LimboLogs.Instance);
 
         ITxPool txPool = Substitute.For<ITxPool>();
         BlobCellMask requestedMask = BlobCellMask.FromIndices([0]);
@@ -96,8 +95,8 @@ public class GetBlobsHandlerV4Tests
         GetBlobsHandlerV4 handler = new(txPool, syncingInfo);
 
         SyncingResult report = syncingInfo.GetFullInfo();
-        Assert.That((report.IsSyncing, report.CurrentBlock, report.HighestBlock, report.SyncStatus),
-            Is.EqualTo((true, 100UL, 109UL, SyncStatus.WaitingForBlock)), "only the beacon target is ahead of the execution head");
+        Assert.That((report.IsSyncing, report.CurrentBlock, report.HighestBlock, report.SyncMode),
+            Is.EqualTo((true, 100UL, 109UL, SyncMode.WaitingForBlock)), "only the beacon target is ahead of the execution head");
 
         using ResultWrapper<IReadOnlyList<BlobCellsAndProofs?>?> result = await handler.HandleAsync(new([new byte[Hash256.Size]], ToBitArray(requestedMask)));
 
@@ -112,36 +111,36 @@ public class GetBlobsHandlerV4Tests
 
     private static IEnumerable<TestCaseData> BehindHeadCases()
     {
-        const SyncStatus waiting = SyncStatus.WaitingForBlock;
+        const SyncMode waiting = SyncMode.WaitingForBlock;
         yield return Case(waiting, Syncing(100, 108, waiting), true, "waiting at +8");
         yield return Case(waiting, Syncing(100, 109, waiting), false, "waiting at +9");
-        yield return Case(waiting | SyncStatus.FastBodies, Syncing(100, 100, waiting | SyncStatus.FastBodies), true, "waiting with bodies at head");
-        yield return Case(waiting | SyncStatus.FastBodies, Syncing(100, 109, waiting | SyncStatus.FastBodies), false, "waiting with bodies at +9");
+        yield return Case(waiting | SyncMode.FastBodies, Syncing(100, 100, waiting | SyncMode.FastBodies), true, "waiting with bodies at head");
+        yield return Case(waiting | SyncMode.FastBodies, Syncing(100, 109, waiting | SyncMode.FastBodies), false, "waiting with bodies at +9");
         // The snapshot leaves its mode out: the waiting bit comes from the service property only.
-        yield return Case(waiting | SyncStatus.FastReceipts, Syncing(100, 100, SyncStatus.None), true, "waiting with receipts at head via the property only");
-        yield return Case(waiting | SyncStatus.FastReceipts, Syncing(100, 100, SyncStatus.FastReceipts), false, "snapshot receipts at head before live mode enters waiting");
-        yield return Case(waiting | SyncStatus.FastReceipts, Syncing(100, 108, waiting | SyncStatus.FastReceipts), true, "waiting with receipts at +8");
-        yield return Case(SyncStatus.StateNodes | SyncStatus.FastHeaders, Syncing(0, 20_000_000, SyncStatus.StateNodes | SyncStatus.FastHeaders), false, "state sync far behind");
-        yield return Case(SyncStatus.StateNodes, Syncing(0, 8, SyncStatus.StateNodes), false, "state sync on a short chain");
-        yield return Case(SyncStatus.Full, Syncing(100, 109, SyncStatus.Full), false, "full sync at +9");
-        yield return Case(SyncStatus.Full | SyncStatus.FastBodies, Syncing(100, 100, SyncStatus.Full | SyncStatus.FastBodies), false, "full sync with bodies at head");
-        yield return Case(SyncStatus.FastReceipts, Syncing(100, 100, SyncStatus.FastReceipts), false, "receipts without waiting at head");
-        yield return Case(SyncStatus.Disconnected, Syncing(100, 101, SyncStatus.Disconnected), false, "disconnected at +1");
-        yield return Case(SyncStatus.Disconnected, Syncing(100, 109, SyncStatus.Disconnected), false, "disconnected at +9");
-        yield return Case(SyncStatus.Disconnected, Syncing(0, 0, SyncStatus.Disconnected), false, "disconnected at genesis");
+        yield return Case(waiting | SyncMode.FastReceipts, Syncing(100, 100, SyncMode.None), true, "waiting with receipts at head via the property only");
+        yield return Case(waiting | SyncMode.FastReceipts, Syncing(100, 100, SyncMode.FastReceipts), false, "snapshot receipts at head before live mode enters waiting");
+        yield return Case(waiting | SyncMode.FastReceipts, Syncing(100, 108, waiting | SyncMode.FastReceipts), true, "waiting with receipts at +8");
+        yield return Case(SyncMode.StateNodes | SyncMode.FastHeaders, Syncing(0, 20_000_000, SyncMode.StateNodes | SyncMode.FastHeaders), false, "state sync far behind");
+        yield return Case(SyncMode.StateNodes, Syncing(0, 8, SyncMode.StateNodes), false, "state sync on a short chain");
+        yield return Case(SyncMode.Full, Syncing(100, 109, SyncMode.Full), false, "full sync at +9");
+        yield return Case(SyncMode.Full | SyncMode.FastBodies, Syncing(100, 100, SyncMode.Full | SyncMode.FastBodies), false, "full sync with bodies at head");
+        yield return Case(SyncMode.FastReceipts, Syncing(100, 100, SyncMode.FastReceipts), false, "receipts without waiting at head");
+        yield return Case(SyncMode.Disconnected, Syncing(100, 101, SyncMode.Disconnected), false, "disconnected at +1");
+        yield return Case(SyncMode.Disconnected, Syncing(100, 109, SyncMode.Disconnected), false, "disconnected at +9");
+        yield return Case(SyncMode.Disconnected, Syncing(0, 0, SyncMode.Disconnected), false, "disconnected at genesis");
         yield return Case(waiting, SyncingResult.NotSyncing, true, "waiting and not syncing");
-        yield return Case(SyncStatus.Disconnected, SyncingResult.NotSyncing, true, "disconnected and not syncing");
+        yield return Case(SyncMode.Disconnected, SyncingResult.NotSyncing, true, "disconnected and not syncing");
         // Synthetic reports a plugin could supply.
-        yield return Case(waiting | SyncStatus.StateNodes, Syncing(0, 8, waiting | SyncStatus.StateNodes), true, "waiting and state flags within tolerance");
-        yield return Case(waiting, new SyncingResult { CurrentBlock = 100, HighestBlock = 120, SyncStatus = waiting }, true, "inactive report retaining heights");
-        yield return Case(waiting | SyncStatus.FastBodies, Syncing(ulong.MaxValue, ulong.MaxValue - 1, waiting | SyncStatus.FastBodies), true, "reversed heights at the unsigned limit");
+        yield return Case(waiting | SyncMode.StateNodes, Syncing(0, 8, waiting | SyncMode.StateNodes), true, "waiting and state flags within tolerance");
+        yield return Case(waiting, new SyncingResult { CurrentBlock = 100, HighestBlock = 120, SyncMode = waiting }, true, "inactive report retaining heights");
+        yield return Case(waiting | SyncMode.FastBodies, Syncing(ulong.MaxValue, ulong.MaxValue - 1, waiting | SyncMode.FastBodies), true, "reversed heights at the unsigned limit");
 
-        static TestCaseData Case(SyncStatus liveMode, SyncingResult snapshot, bool serves, string name) =>
+        static TestCaseData Case(SyncMode liveMode, SyncingResult snapshot, bool serves, string name) =>
             new TestCaseData(liveMode, snapshot, serves).SetArgDisplayNames(name);
     }
 
     [TestCaseSource(nameof(BehindHeadCases))]
-    public async Task HandleAsync_should_return_null_only_while_behind_head(SyncStatus liveMode, SyncingResult snapshot, bool serves)
+    public async Task HandleAsync_should_return_null_only_while_behind_head(SyncMode liveMode, SyncingResult snapshot, bool serves)
     {
         ITxPool txPool = Substitute.For<ITxPool>();
         BlobCellMask requestedMask = BlobCellMask.FromIndices([3]);
@@ -200,7 +199,7 @@ public class GetBlobsHandlerV4Tests
         ITxPool txPool = Substitute.For<ITxPool>();
         BlobCellMask requestedMask = BlobCellMask.FromIndices([3]);
         ReturnFromPool(txPool, requestedMask, BlobCellMask.Empty, [], []);
-        GetBlobsHandlerV4 handler = new(txPool, CreateSyncingInfo(SyncStatus.None, SyncingResult.NotSyncing));
+        GetBlobsHandlerV4 handler = new(txPool, CreateSyncingInfo(SyncMode.None, SyncingResult.NotSyncing));
         GetBlobsHandlerV4Request request = new([new byte[Hash256.Size]], ToBitArray(requestedMask));
 
         ResultWrapper<IReadOnlyList<BlobCellsAndProofs?>?> result = await handler.HandleAsync(request);
@@ -233,17 +232,17 @@ public class GetBlobsHandlerV4Tests
         }
     }
 
-    /// <summary>A sync service whose <see cref="IEthSyncingInfo.SyncStatus"/> is <paramref name="liveMode"/> and whose report is <paramref name="snapshot"/>.</summary>
-    private static IEthSyncingInfo CreateSyncingInfo(SyncStatus liveMode, SyncingResult snapshot)
+    /// <summary>A sync service whose <see cref="IEthSyncingInfo.SyncMode"/> is <paramref name="liveMode"/> and whose report is <paramref name="snapshot"/>.</summary>
+    private static IEthSyncingInfo CreateSyncingInfo(SyncMode liveMode, SyncingResult snapshot)
     {
         IEthSyncingInfo syncingInfo = Substitute.For<IEthSyncingInfo>();
-        syncingInfo.SyncStatus.Returns(liveMode);
+        syncingInfo.SyncMode.Returns(liveMode);
         syncingInfo.GetFullInfo().Returns(snapshot);
         return syncingInfo;
     }
 
-    private static SyncingResult Syncing(ulong currentBlock, ulong highestBlock, SyncStatus syncStatus) =>
-        new() { IsSyncing = true, CurrentBlock = currentBlock, HighestBlock = highestBlock, SyncStatus = syncStatus };
+    private static SyncingResult Syncing(ulong currentBlock, ulong highestBlock, SyncMode syncMode) =>
+        new() { IsSyncing = true, CurrentBlock = currentBlock, HighestBlock = highestBlock, SyncMode = syncMode };
 
     private (int Total, int InPool, int Success, int Failure) CounterDeltas() =>
         (Metrics.GetBlobsRequestsTotal - _getBlobsRequestsTotal, Metrics.GetBlobsRequestsInBlobpoolTotal - _getBlobsRequestsInBlobpoolTotal,

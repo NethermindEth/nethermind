@@ -11,7 +11,6 @@ using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Synchronization.Blocks;
 using Nethermind.Synchronization.Peers;
-using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.Synchronization.ParallelSync
 {
@@ -39,7 +38,6 @@ namespace Nethermind.Synchronization.ParallelSync
         ISyncConfig syncConfig,
         IBeaconSyncStrategy beaconSyncStrategy,
         IBetterPeerStrategy betterPeerStrategy,
-        ISyncReport syncReport,
         ILogManager logManager) : ISyncModeSelector
     {
         private readonly ISyncProgressResolver _syncProgressResolver = syncProgressResolver;
@@ -163,11 +161,11 @@ namespace Nethermind.Synchronization.ParallelSync
                         CheckAddFlag(best.IsInStateSync, SyncMode.StateNodes, ref newModes);
                         CheckAddFlag(best.IsInDisconnected, SyncMode.Disconnected, ref newModes);
                         CheckAddFlag(best.IsInWaitingForBlock, SyncMode.WaitingForBlock, ref newModes);
-                        SyncMode current = Current;
+                        SyncMode current = Current & SyncMode.Selected;
                         if (IsTheModeSwitchWorthMentioning(current, newModes))
                         {
                             if (_logger.IsInfo)
-                                _logger.Info($"Changing sync {current} to {newModes} at {BuildStateString(best)}");
+                                _logger.Info($"Changing sync {current.ToFlagsString()} to {newModes.ToFlagsString()} at {BuildStateString(best)}");
                         }
                     }
 
@@ -194,22 +192,28 @@ namespace Nethermind.Synchronization.ParallelSync
         {
             if (_logger.IsTrace)
             {
-                _logger.Trace($"Changing state to {newModes} | {reason}");
+                _logger.Trace($"Changing state to {newModes.ToFlagsString()} | {reason}");
             }
 
-            SyncMode previous = Current;
+            SetMode(SyncMode.Selected, newModes);
+        }
 
-            SyncModeChangedEventArgs args = new(previous, newModes);
-
-            EventHandler<SyncModeChangedEventArgs>? changed;
+        public void SetMode(SyncMode mask, SyncMode value)
+        {
             lock (_modeLock)
             {
-                _current = newModes;
-                changed = _changed;
+                SyncMode previous = _current;
+                _current = (previous & ~mask) | value;
+                try
+                {
+                    _changed?.Invoke(this, new SyncModeChangedEventArgs(previous, _current));
+                }
+                catch (Exception e)
+                {
+                    // A failing subscriber must not stop the runner that sets its mode.
+                    if (_logger.IsError) _logger.Error("Sync mode subscriber failed", e);
+                }
             }
-
-            syncReport.SetSyncStatus(SyncStatus.Selected, (SyncStatus)newModes);
-            changed?.Invoke(this, args);
         }
 
         /// <summary>
