@@ -75,7 +75,7 @@ public class SnapshotDownloaderTests
     // this download has read the size to continue from. The server answers for that size: with nothing, or with the rest.
     [TestCase(100_000, TestName = "DownloadAsync_CompleteFileEmptiedWhileResuming_ThrowsIOException")]
     [TestCase(30_000, TestName = "DownloadAsync_PartialFileEmptiedWhileResuming_ThrowsIOException")]
-    public void DownloadAsync_FileEmptiedWhileResuming_ThrowsIOException(int downloaded)
+    public async Task DownloadAsync_FileEmptiedWhileResuming_ThrowsIOException(int downloaded)
     {
         byte[] content = BuildContent();
         _server.Content = content;
@@ -89,7 +89,7 @@ public class SnapshotDownloaderTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.ThrowsAsync<IOException>(() => downloader.DownloadAsync(_server.Url, _destinationPath, CancellationToken.None),
+            await Assert.ThrowsAsync<IOException>(() => downloader.DownloadAsync(_server.Url, _destinationPath, CancellationToken.None),
                 "an emptied file must be reported for a retry, not taken for complete");
             Assert.That(new FileInfo(_destinationPath).Length, Is.Zero, "the rest of the archive must not be written to the start of the file");
         }

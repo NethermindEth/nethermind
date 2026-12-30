@@ -330,7 +330,7 @@ public class InitDatabaseSnapshotTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.ThrowsAsync<IOException>(() => step.Execute(CancellationToken.None));
+            await Assert.ThrowsAsync<IOException>(() => step.Execute(CancellationToken.None));
             Assert.That(File.Exists(MarkerPath), Is.False, "nothing was extracted, so the database directory must not be claimed");
         }
 
