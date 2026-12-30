@@ -152,6 +152,9 @@ public sealed class BeaconSyncOrchestrator(
     // Gossip blocks the importer would refuse as TooEarly, until their slot's tick; the gossip router bounds them by their open verdicts. Touched by the worker only.
     private readonly List<GossipBlockItem> _earlyGossipBlocks = [];
 
+    // Publications of blocks this node imported before their slot, answered once the slot's tick has retried them. Touched by the worker only.
+    private readonly List<LocalBlockItem> _earlyLocalBlocks = [];
+
     /// <summary>1 while a <see cref="VoteWakeItem"/> may be queued in the work channel, so a vote flood adds at most one item there.</summary>
     private int _voteWakeQueued;
 
@@ -3012,12 +3015,14 @@ public sealed class BeaconSyncOrchestrator(
         _lastForkchoice is { Status.Status: PayloadStatus.Valid } last && head.HeadExecutionHash is { } headExec && last.Hashes.Head == SentHead(head.HeadRoot, headExec) ? last.Hashes : null;
 
     /// <summary>Builds the asked block on the head, after a head step when imports or a tick moved it, and answers the item with the block or the refusal.</summary>
-    /// <remarks>An item whose caller stopped waiting is already answered, and is skipped.</remarks>
+    /// <remarks>An item whose caller stopped waiting is already answered, and is skipped, as is one of a slot the clock has passed.</remarks>
     private async Task ProduceBlockAsync(ProduceBlockItem item, CancellationToken token)
     {
         if (item.Produced.Task.IsCompleted) return;
         try
         {
+            if (item.Slot < slotClock.CurrentSlot)
+                throw new BeaconNodeApiException(BeaconNodeApiError.InvalidRequest, $"Slot {item.Slot} is behind the current slot {slotClock.CurrentSlot}.");
             if (_importedSinceHeadStep || _importer!.IsHeadStale) await RunHeadStepAsync(token);
             if (_importer is not BlockImporter importer || _lastHead is not { } head)
                 throw new BeaconNodeApiException(BeaconNodeApiError.NotReady, "The node has no head to build a block on.");
@@ -3025,6 +3030,8 @@ public sealed class BeaconSyncOrchestrator(
                 throw new BeaconNodeApiException(BeaconNodeApiError.InvalidRequest, $"Slot {item.Slot} is not after the head at slot {head.HeadSlot}.");
             if (ValidForkchoice(head) is not { } sent)
                 throw new BeaconNodeApiException(BeaconNodeApiError.NotReady, $"The execution layer has not confirmed the head {head.HeadRoot} VALID.");
+            // The head step may have outlasted the caller's wait.
+            if (item.Produced.Task.IsCompleted) return;
             item.Produced.TrySetResult(await beaconBlockProducer.ProduceAsync(importer, head.HeadRoot, sent.Head, sent.Safe, sent.Finalized, item.Slot, item.RandaoReveal, item.Graffiti));
         }
         catch (Exception e)
@@ -3054,9 +3061,31 @@ public sealed class BeaconSyncOrchestrator(
             throw;
         }
 
-        bool integrated = result is BlockImportResult.Imported or BlockImportResult.FutureSlot;
+        // Before its slot the block waits for a retry, so the publication is answered after it.
+        if (result == BlockImportResult.FutureSlot)
+        {
+            _earlyLocalBlocks.Add(item);
+            return;
+        }
+
+        AnswerLocalBlock(item, result);
+    }
+
+    private void AnswerLocalBlock(LocalBlockItem item, BlockImportResult result)
+    {
+        bool integrated = result == BlockImportResult.Imported;
         item.Integrated.TrySetResult(integrated);
-        if (!integrated && _logger.IsWarn) _logger.Warn($"The block {item.Root} this node published for slot {slot} was not imported: {result}");
+        if (!integrated && _logger.IsWarn) _logger.Warn($"The block {item.Root} this node published for slot {item.Block.Message!.Slot} was not imported: {result}");
+    }
+
+    /// <summary>Answers the publications of the early local blocks due by <paramref name="slot"/>, whose retry has run.</summary>
+    private void AnswerEarlyLocalBlocks(ulong slot)
+    {
+        foreach (LocalBlockItem due in _earlyLocalBlocks.FindAll(early => early.Block.Message!.Slot <= slot))
+        {
+            _earlyLocalBlocks.Remove(due);
+            AnswerLocalBlock(due, _importer!.IsKnown(due.Root) ? BlockImportResult.Imported : BlockImportResult.FutureSlot);
+        }
     }
 
     private void TrackExecutionSyncTransition(PayloadStatusV1 status)
@@ -3135,6 +3164,7 @@ public sealed class BeaconSyncOrchestrator(
         }
 
         await DrainPendingRetriesAsync(token);
+        AnswerEarlyLocalBlocks(slot);
         RecoverGloasColumns(token);
         await DrainPendingEnvelopesAsync(token);
         ReleaseIdleColumnWatches();

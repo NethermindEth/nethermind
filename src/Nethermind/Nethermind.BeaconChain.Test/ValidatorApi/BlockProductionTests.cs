@@ -146,18 +146,41 @@ public class BlockProductionTests
     }
 
     [Test]
-    public async Task A_block_request_whose_caller_stopped_waiting_is_not_built()
+    public async Task A_block_published_inside_the_clock_allowance_before_its_slot_is_answered_once_its_slot_imports_it()
+    {
+        using ProposingNode node = new(blobCount: 0, genesisAnchor: false);
+        await node.Start(ProposalSlot - 1, millisecondsIntoSlot: (long)Spec.SecondsPerSlot * 1000 - 200);
+        await node.Api.PrepareBeaconProposers([new ProposerPreparation(Proposer, FeeRecipient)], CancellationToken.None);
+        ProducedBlock produced = await node.Produce(node.RandaoReveal(Proposer));
+
+        Task<bool> publication = node.Api.PublishBlock(new SignedBlockContents(node.Sign(produced.Block, Proposer), produced.Blobs, produced.KzgProofs), CancellationToken.None).AsTask();
+        await node.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
+        bool answeredBeforeItsSlot = publication.IsCompleted;
+        node.SetClock(ProposalSlot, 100);
+        await node.Orchestrator.ProcessSlotAsync(ProposalSlot, CancellationToken.None);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(answeredBeforeItsSlot, Is.False, "the importer holds a block before its slot for a retry");
+        Assert.That(await publication, Is.True);
+        Assert.That(node.Importer.IsKnown(SszRoots.HashTreeRoot(produced.Block)), Is.True);
+    }
+
+    [Test]
+    public async Task A_block_request_whose_caller_stopped_waiting_or_whose_slot_passed_is_not_built([Values] bool slotPassed)
     {
         using ProposingNode node = new(blobCount: 0, genesisAnchor: false);
         await node.Start(ProposalSlot, millisecondsIntoSlot: 100);
         await node.Api.PrepareBeaconProposers([new ProposerPreparation(Proposer, FeeRecipient)], CancellationToken.None);
         using CancellationTokenSource stopped = new();
-        Task<ProducedBlock> abandoned = node.Api.ProduceBlock(ProposalSlot, node.RandaoReveal(Proposer), Graffiti, stopped.Token).AsTask();
-        stopped.Cancel();
-        await Assert.CatchAsync<OperationCanceledException>(async () => await abandoned);
+        Task<ProducedBlock> request = node.Api.ProduceBlock(ProposalSlot, node.RandaoReveal(Proposer), Graffiti, stopped.Token).AsTask();
+        if (slotPassed) node.SetClock(ProposalSlot + 1, 100);
+        else stopped.Cancel();
 
         await node.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
+        Exception? refusal = await Assert.CatchAsync<Exception>(async () => await request);
 
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(refusal, slotPassed ? Is.TypeOf<BeaconNodeApiException>() : Is.InstanceOf<OperationCanceledException>());
         Assert.That(node.Builds, Is.Zero);
     }
 
