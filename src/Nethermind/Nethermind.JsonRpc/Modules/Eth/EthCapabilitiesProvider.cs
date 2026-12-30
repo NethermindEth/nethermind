@@ -3,9 +3,11 @@
 
 using System;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.History;
 using Nethermind.State;
 using Nethermind.Synchronization;
@@ -16,6 +18,7 @@ public sealed class EthCapabilitiesProvider(
     IReadOnlyBlockTree blockTree,
     IStateBoundary stateBoundary,
     ISyncConfig syncConfig,
+    IReceiptConfig receiptConfig,
     ISyncPointers syncPointers,
     IHistoryConfig historyConfig,
     IHistoryPruner historyPruner) : IEthCapabilitiesProvider
@@ -48,13 +51,39 @@ public sealed class EthCapabilitiesProvider(
         ulong lowestBlock = Math.Max(blockTree.LowestInsertedHeader?.Number ?? 0ul, lowestBody);
 
         ResourceAvailability state = BuildState(fastSyncing);
+        ResourceAvailability storedReceipts = BuildResource(receiptsDownloaded && receiptConfig.StoreReceipts, Math.Max(lowestReceipt, historyFloor), historyWindow);
 
         return new EthCapabilities(
             Head: new ChainHead(head.Number, head.Hash!),
             State: state,
-            Receipts: BuildResource(receiptsDownloaded, Math.Max(lowestReceipt, historyFloor), historyWindow),
+            Receipts: LimitToTxIndex(storedReceipts, head.Number),
             Blocks: BuildResource(blockTree.BestSuggestedHeader is not null && bodiesDownloaded, Math.Max(lowestBlock, historyFloor), historyWindow),
-            Stateproofs: state);
+            Stateproofs: state)
+        { Logs = storedReceipts };
+    }
+
+    /// <summary>Narrows stored receipts to the blocks whose transactions can still be found by hash.</summary>
+    /// <remarks>
+    /// A lookup by hash needs the receipt and the index entry, so the result starts at the higher of the two floors
+    /// and keeps the shorter of the two windows. The index range is computed from the configuration, not from the
+    /// index: entries removed under an earlier, lower <see cref="IReceiptConfig.TxLookupLimit"/> are not restored
+    /// when the limit is raised or set to 0, and the blocks they belonged to are still reported.
+    /// </remarks>
+    private ResourceAvailability LimitToTxIndex(ResourceAvailability storedReceipts, ulong headNumber)
+    {
+        ulong txLookupLimit = receiptConfig.TxLookupLimit ?? 0ul;
+        if (storedReceipts.Disabled || txLookupLimit == 0ul) return storedReceipts;
+        // The index is not written at all.
+        if (txLookupLimit == ulong.MaxValue) return Disabled;
+
+        // Blocks are indexed while within the limit of the best known block, which the head can trail during sync.
+        ulong newest = Math.Max(headNumber, blockTree.BestSuggestedHeader?.Number ?? 0ul);
+        ulong oldestIndexed = newest.SaturatingSub(txLookupLimit - 1);
+        if (oldestIndexed > headNumber) return Disabled;
+
+        // The window is reported even while the other floor is higher: entries start to leave once the head passes it.
+        ulong window = storedReceipts.DeleteStrategy is { } history ? Math.Min(history.RetentionBlocks, txLookupLimit) : txLookupLimit;
+        return new ResourceAvailability(Disabled: false, Math.Max(oldestIndexed, storedReceipts.OldestBlock ?? 0ul), BuildWindow(window));
     }
 
     private ResourceAvailability BuildState(bool fastSyncing)
