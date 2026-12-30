@@ -433,6 +433,109 @@ public partial class BlockDownloaderTests
     }
 
     [Test]
+    public async Task Drops_a_block_of_an_abandoned_branch_when_the_feed_wakes_up([Values] bool bodyArrivesAsleep)
+    {
+        await using IContainer container = CreateNodeWithStateAhead(out _, (ValidBlock, TestItem.KeccakA));
+        Context ctx = container.Resolve<Context>();
+        ISyncFeed<BlocksRequest> feed = ctx.ForwardSyncFeedComponent.Feed;
+        BlockDownloader downloader = ctx.ForwardSyncFeedComponent.BlockDownloader;
+        PeerInfo peer = CreateBlockAccessListsPeer(1);
+
+        feed.SyncModeSelectorOnChanged(SyncMode.Full);
+        if (bodyArrivesAsleep) feed.SyncModeSelectorOnChanged(SyncMode.None);
+        await ServeBodies(downloader, peer, ValidBlock);
+        if (!bodyArrivesAsleep)
+        {
+            (await AnswerAccessLists(downloader, peer, [null]))?.Dispose();
+            feed.SyncModeSelectorOnChanged(SyncMode.None);
+        }
+        Assert.That(downloader.DownloadRequestBufferSize, Is.EqualTo(1));
+
+        BlockHeader genesis = ctx.BlockTree.Genesis!;
+        BlockHeader otherBranch = Build.A.BlockHeader.WithParent(genesis).WithDifficulty(0).WithExtraData([1]).TestObject;
+        ReturnHeaders(container, genesis, otherBranch);
+        feed.SyncModeSelectorOnChanged(SyncMode.Full);
+        using BlocksRequest? request = await downloader.PrepareRequest(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(request!.BodiesRequests, Is.EqualTo(new[] { otherBranch }));
+            Assert.That(downloader.DownloadRequestBufferSize, Is.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public async Task Checks_a_block_above_the_first_header_window_after_wake_up_once_a_window_covers_it([Values] bool abandoned)
+    {
+        await using IContainer container = CreateNodeWithStateAhead(out Hash256[] hashes, (ValidBlock, TestItem.KeccakA), (InvalidBlock, TestItem.KeccakA));
+        Context ctx = container.Resolve<Context>();
+        ISyncFeed<BlocksRequest> feed = ctx.ForwardSyncFeedComponent.Feed;
+        BlockDownloader downloader = ctx.ForwardSyncFeedComponent.BlockDownloader;
+        PeerInfo peer = CreateBlockAccessListsPeer(2);
+        using IOwnedReadOnlyList<BlockHeader?> chain = (await container.Resolve<IForwardHeaderProvider>().GetBlockHeaders(0, 3, CancellationToken.None))!;
+        (BlockHeader genesis, BlockHeader first, BlockHeader second) = (chain[0]!, chain[1]!, chain[2]!);
+
+        feed.SyncModeSelectorOnChanged(SyncMode.Full);
+        await ServeBodies(downloader, peer, ValidBlock, InvalidBlock);
+        BlocksRequest accessLists = (await downloader.PrepareRequest(CancellationToken.None))!;
+        accessLists.BlockAccessLists = BuildBlockAccessLists(null, null);
+        downloader.HandleResponse(accessLists, peer);
+        feed.SyncModeSelectorOnChanged(SyncMode.None);
+
+        ReturnHeaders(container, genesis, first);
+        feed.SyncModeSelectorOnChanged(SyncMode.Full);
+        (await downloader.PrepareRequest(CancellationToken.None))?.Dispose();
+        Assert.That(downloader.DownloadRequestBufferSize, Is.EqualTo(2));
+
+        BlockHeader otherBranch = Build.A.BlockHeader.WithParent(first).WithDifficulty(0).WithExtraData([1]).TestObject;
+        ReturnHeaders(container, genesis, first, abandoned ? otherBranch : second);
+        using BlocksRequest? request = await downloader.PrepareRequest(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(container.Resolve<IInvalidChainTracker>().IsOnKnownInvalidChain(hashes[1], out _), Is.EqualTo(!abandoned));
+            Assert.That(request?.BodiesRequests ?? (IEnumerable<BlockHeader>)[], Is.EqualTo(abandoned ? [otherBranch] : Array.Empty<BlockHeader>()));
+            Assert.That(downloader.DownloadRequestBufferSize, Is.EqualTo(2));
+        }
+    }
+
+    [Test]
+    public async Task Drops_a_block_of_an_abandoned_branch_when_the_feed_wakes_up_during_a_header_lookup()
+    {
+        await using IContainer container = CreateNodeWithStateAhead(out _, (ValidBlock, TestItem.KeccakA));
+        Context ctx = container.Resolve<Context>();
+        ISyncFeed<BlocksRequest> feed = ctx.ForwardSyncFeedComponent.Feed;
+        BlockDownloader downloader = ctx.ForwardSyncFeedComponent.BlockDownloader;
+        IForwardHeaderProvider headerProvider = container.Resolve<IForwardHeaderProvider>();
+        IOwnedReadOnlyList<BlockHeader?> abandonedChain = (await headerProvider.GetBlockHeaders(0, 2, CancellationToken.None))!;
+        TaskCompletionSource<IOwnedReadOnlyList<BlockHeader?>?> lookup = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        headerProvider.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>()).Returns(_ => lookup.Task);
+
+        feed.SyncModeSelectorOnChanged(SyncMode.Full);
+        Task<BlocksRequest?> staleRequest = downloader.PrepareRequest(CancellationToken.None);
+        feed.SyncModeSelectorOnChanged(SyncMode.None);
+        BlockHeader genesis = ctx.BlockTree.Genesis!;
+        BlockHeader otherBranch = Build.A.BlockHeader.WithParent(genesis).WithDifficulty(0).WithExtraData([1]).TestObject;
+        ReturnHeaders(container, genesis, otherBranch);
+        feed.SyncModeSelectorOnChanged(SyncMode.Full);
+        lookup.SetResult(abandonedChain);
+        (await staleRequest)?.Dispose();
+        Assert.That(downloader.DownloadRequestBufferSize, Is.EqualTo(1));
+
+        using BlocksRequest? request = await downloader.PrepareRequest(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(request!.BodiesRequests, Is.EqualTo(new[] { otherBranch }));
+            Assert.That(downloader.DownloadRequestBufferSize, Is.EqualTo(1));
+        }
+    }
+
+    private static void ReturnHeaders(IContainer container, params BlockHeader?[] headers) =>
+        container.Resolve<IForwardHeaderProvider>().GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult<IOwnedReadOnlyList<BlockHeader?>?>(new ArrayPoolList<BlockHeader?>(headers.Length, headers)));
+
+    [Test]
     public async Task Marks_an_invalid_block_whose_receipts_are_not_served()
     {
         byte[] accessList = BlockAccessListEncodings.Canonical;

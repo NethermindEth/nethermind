@@ -99,7 +99,7 @@ Parse `$ARGUMENTS` for these flags:
 
 ## Analyze-only mode (`--analyze-run`)
 
-When `--analyze-run <RUN_ID>` is provided, skip Phases 0–3 entirely and jump to Phase 4 analysis. This is the primary mode for CI integration — a CI pipeline triggers the workflow itself and then invokes `/gas-benchmark --analyze-run <RUN_ID>` to get the analysis.
+When `--analyze-run <RUN_ID>` is provided, skip Phases 0–3 entirely and jump to Phase 4 analysis. Use it when the run already exists, for example from a CI pipeline that triggers the workflow itself and then invokes `/gas-benchmark --analyze-run <RUN_ID>` to get the analysis.
 
 1. Extract run ID from the value (strip URL prefix if given).
 2. Fetch run metadata: `gh run view <run-id> --repo NethermindEth/gas-benchmarks --json status,conclusion,jobs`
@@ -276,11 +276,11 @@ Report the run URL to the user immediately after triggering.
 
 ## Phase 4 — Analyze results
 
-**THIS PHASE IS MANDATORY. Always run it in full, even if the workflow reported success. Never skip or abbreviate it. A "success" workflow conclusion does NOT mean the blocks processed correctly — Nethermind exceptions can occur mid-run without failing the workflow.**
+Run this phase in full even when the workflow reported success: Nethermind exceptions can occur mid-run without failing the workflow, so a "success" conclusion does not mean the blocks processed correctly.
 
 Snippets in this phase never change the working directory (artifact paths are absolute `/tmp/...`; the one repo-relative path, `scripts/dottrace-report.cs`, keeps resolving because the cwd stays at the repo root). Keep them that way: the Bash tool's working directory persists across tool calls while variables do not — rely on neither.
 
-### 4a. Exception scan (NEVER SKIP)
+### 4a. Exception scan
 
 Fetch job logs: `gh run view --job=<job-id> --repo NethermindEth/gas-benchmarks --log`
 
@@ -496,7 +496,7 @@ If comparing against a baseline, include both timings and the delta/speedup perc
 
 ## CI integration
 
-`.github/workflows/gas-benchmark-analysis.yml` runs this skill in CI via Claude Code — triggered by `@claude-bench` PR comments (restricted to `NethermindEth/core` team members), manual dispatch, or repository dispatch from the gas-benchmarks repo. CI passes the skill flags through verbatim; results are posted as a PR comment when a PR number is available, otherwise to the workflow step summary. The primary CI mode is `--analyze-run <RUN_ID>` (see "Analyze-only mode"); trigger syntax details live in the workflow file.
+`.github/workflows/gas-benchmark-analysis.yml` runs this skill in CI via Claude Code — triggered by `@claude-bench` PR comments (restricted to `NethermindEth/core` team members), manual dispatch, or repository dispatch from the gas-benchmarks repo. CI passes the skill flags through verbatim; results are posted as a PR comment when a PR number is available, otherwise to the workflow step summary. CI runs the full pipeline unless a run ID is given, in which case it uses `--analyze-run <RUN_ID>` (see "Analyze-only mode"); trigger syntax details live in the workflow file.
 
 ## Filter reference
 

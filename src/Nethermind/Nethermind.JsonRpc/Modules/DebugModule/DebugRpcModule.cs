@@ -149,7 +149,10 @@ public class DebugRpcModule(
             return stateError;
         }
 
-        options = WithOpcodeStepLimit(options);
+        options = WithOpcodeStepLimit(options) ?? GethTraceOptions.Default;
+        // JavaScript tracers already own their deadline.
+        if (string.IsNullOrEmpty(options.Tracer) || GethLikeNativeTracerFactory.IsNativeTracer(options.Tracer))
+            options = options with { EnforceExecutionDeadline = true };
         if (CanStreamStructLogs(options))
         {
             return ResultWrapper<GethLikeTxTrace>.Success(BuildStreamingResult(
@@ -563,7 +566,7 @@ public class DebugRpcModule(
                 header.Number, missingBodyHash is not null && debugBridge.HaveNotSyncedHeadersYet());
         }
 
-        GethTraceOptions effective = ApplyTracerPolicy(options);
+        GethTraceOptions effective = ApplyTracerPolicy(options, enforceDeadline: true);
         if (validateStructLogTimeout && string.IsNullOrEmpty(effective.Tracer))
         {
             bool hasTransactionToTrace = effective.TxHash is { } txHash
@@ -576,7 +579,7 @@ public class DebugRpcModule(
         }
         BlockParameter blockParameter = new(header.Hash!);
         return ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>.Success(BuildStreamingBlockResult(
-            (writer, pipeWriter, token) => debugBridge.GetBlockTrace(blockParameter, token, effective, writer, pipeWriter)));
+            (writer, pipeWriter, token) => debugBridge.GetBlockTrace(blockParameter, token, effective, writer, pipeWriter), propagateExecutionTimeout: true));
     }
 
     private ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> MissingTraceBlock(string message, ulong? number, bool isTemporary = false) =>
@@ -585,12 +588,15 @@ public class DebugRpcModule(
             : ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>.Fail(message, ErrorCodes.ResourceNotFound, isTemporary);
 
     private GethLikeTxTraceStreamingBlockResult BuildStreamingBlockResult(
-        Action<Utf8JsonWriter, PipeWriter?, CancellationToken> runBlockTrace)
+        Action<Utf8JsonWriter, PipeWriter?, CancellationToken> runBlockTrace, bool propagateExecutionTimeout = false)
     {
         CancellationTokenSource timeoutCts = BuildTimeoutCancellationTokenSource();
         try
         {
-            return new GethLikeTxTraceStreamingBlockResult(runBlockTrace, timeoutCts, _logger);
+            return new GethLikeTxTraceStreamingBlockResult(runBlockTrace, timeoutCts, _logger)
+            {
+                PropagateExecutionTimeout = propagateExecutionTimeout
+            };
         }
         catch
         {

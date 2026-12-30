@@ -223,14 +223,14 @@ HandleTimeoutVote (own or received)
          └─ ProcessTimeoutCertificate → HighestTC, SetNewRound(round + 1)
 ```
 
-Timeouts referring to an epoch far from the head are discarded.
+Timeouts and timeout certificates referring to an epoch far from the head are discarded.
 
 ### SyncInfo
 
 [`SyncInfoManager`](SyncInfoManager.cs) exchanges `(HighestQC, HighestTC)` so a lagging node can jump to the
 current round without waiting for blocks. Incoming `SyncInfo` is rejected when both certificates are at or
 below what the node already knows, or when either certificate fails verification; otherwise the TC is processed
-and the QC committed.
+and the QC committed. A TC for a round below the current one is skipped, as it cannot advance the round.
 
 ### Fork choice
 
@@ -386,6 +386,8 @@ Votes and timeouts are signed over the Keccak hash of their RLP encoding, and al
 
 Votes and timeouts are ignored entirely while the node is syncing (unless it is bootstrapping from genesis), and
 re-broadcast is deduplicated so a message is forwarded to a peer at most once.
+[`RelayFilter`](RelayFilter.cs) also forwards only one vote per signer and round, and one timeout per signer, round
+and gap number, for rounds within 10 of the current one.
 
 [`XdcP2PCapabilityResolver`](XdcP2PCapabilityResolver.cs) replaces the default resolver so the node advertises
 exactly `eth/100`, `eth/164` and `eth/165` — one per registered handler. A peer that shares no capability at all

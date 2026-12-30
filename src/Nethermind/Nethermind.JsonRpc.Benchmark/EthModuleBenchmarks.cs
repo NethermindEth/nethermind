@@ -95,6 +95,7 @@ namespace Nethermind.JsonRpc.Benchmark
                     blockTree.AsReadOnly(),
                     _container.Resolve<IStateBoundary>(),
                     _container.Resolve<ISyncConfig>(),
+                    _container.Resolve<IReceiptConfig>(),
                     Substitute.For<ISyncPointers>(),
                     Substitute.For<IHistoryConfig>(),
                     Substitute.For<IHistoryPruner>()),
