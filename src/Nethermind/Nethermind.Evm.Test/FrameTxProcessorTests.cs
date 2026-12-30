@@ -33,6 +33,7 @@ using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.State;
+using Nethermind.Evm.Test.Tracing;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Facade.Proxy.Models.Simulate;
@@ -929,6 +930,69 @@ public partial class FrameTxProcessorTests
             Assert.That(_stateProvider.GetNonce(tcreated), Is.EqualTo(0UL), "EIP-8360 resets the nonce at the end of the frame tx");
             Assert.That(_stateProvider.IsContract(tcreated), Is.False, "EIP-8360 drops the code at the end of the frame tx");
         }
+    }
+
+    [Test]
+    public void Execute_TcreateTargetingSender_CollidesWhileAnotherAddressSucceeds()
+    {
+        Transaction tx = TcreateSenderTx(out Address other);
+        using GethLikeTxMemoryTracer tracer = new(tx, GethTraceOptions.Default);
+
+        Process(tx, tracer: tracer);
+
+        using GethLikeTxTrace trace = tracer.BuildResult();
+        int index = trace.Entries.FindLastIndex(entry => entry.Opcode == nameof(Instruction.TCREATE));
+        GethTxTraceEntry create = trace.Entries[index];
+        GethTxTraceEntry next = trace.Entries[index + 1];
+        GethTxTraceEntry stop = trace.Entries.Single(entry => entry.Opcode == nameof(Instruction.STOP));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(next.Depth, Is.EqualTo(create.Depth), "sender initcode must not run");
+            Assert.That(next.Gas, Is.EqualTo((create.Gas - create.GasCost - Eip8038Constants.WarmAccess) / 64), "only the EIP-150 reserve remains");
+            Assert.That(stop.GetStackWord(0), Is.EqualTo(AddressAsWord(other)), "other TCREATE result");
+            Assert.That(stop.GetStackWord(1), Is.EqualTo(UInt256.Zero), "sender TCREATE result");
+            Assert.That(stop.GetStackWord(2), Is.EqualTo((UInt256)ApproveCode(FrameFlags.ApproveExecution).Length), "other code size");
+            Assert.That(stop.GetStackWord(3), Is.EqualTo(UInt256.Zero), "sender code size before verification");
+        }
+    }
+
+    [Test]
+    public void Execute_TcreateTargetingSender_CannotApproveOrChargeThePayerOnReplay()
+    {
+        Transaction tx = TcreateSenderTx(out _);
+
+        TransactionResult first = Process(tx);
+        UInt256 afterFirst = _stateProvider.GetBalance(Recipient);
+        TransactionResult replay = Process(tx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first.TransactionExecuted, Is.False);
+            Assert.That(first.Error, Is.EqualTo(TransactionResult.ErrorType.MalformedTransaction));
+            Assert.That(afterFirst, Is.EqualTo(1.Ether), "payer after first attempt");
+            Assert.That(replay.TransactionExecuted, Is.False);
+            Assert.That(replay.Error, Is.EqualTo(TransactionResult.ErrorType.MalformedTransaction));
+            Assert.That(_stateProvider.GetBalance(Recipient), Is.EqualTo(afterFirst), "payer after replay");
+        }
+    }
+
+    private Transaction TcreateSenderTx(out Address other)
+    {
+        UseBogotaWithEip8360();
+        byte[] init = Prepare.EvmCode.ForInitOf(ApproveCode(FrameFlags.ApproveExecution)).Done;
+        byte[] salt = new byte[32];
+        byte[] otherSalt = UInt256.One.ToBigEndian();
+        Address sender = ContractAddress.FromTransientCreate(Observer, salt, init);
+        other = ContractAddress.FromTransientCreate(Observer, otherSalt, init);
+        DeployContract(Observer, Prepare.EvmCode
+            .TCreate(init, otherSalt, 0).TCreate(init, salt, 0)
+            .PushData(other).Op(Instruction.EXTCODESIZE)
+            .PushData(sender).Op(Instruction.EXTCODESIZE).Op(Instruction.STOP).Done);
+        DeployContract(Recipient, ApproveCode(FrameFlags.ApprovePayment), 1.Ether);
+        Transaction tx = FrameTx(0, Frame(FrameMode.Default, target: Observer),
+            Frame(FrameMode.Verify, FrameFlags.ApproveExecution), Frame(FrameMode.Verify, FrameFlags.ApprovePayment, Recipient));
+        tx.SenderAddress = sender;
+        return tx;
     }
 
     // EIP-7851: a later frame follows the delegation an earlier one set with SETSELFDELEGATE; a reverted frame

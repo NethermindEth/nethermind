@@ -467,21 +467,35 @@ public sealed class EraExporter(
     private async Task WriteManifests(string destinationPath, IReadOnlyCollection<ManifestEntry> entries, CancellationToken cancellation)
     {
         string accumulatorPath = Path.Combine(destinationPath, AccumulatorFileName);
-        fileSystem.File.Delete(accumulatorPath);
-        await WriteLines(accumulatorPath, entries, static e => $"{e.Accumulator.ToString(false)}  {e.FileName}", cancellation);
-
         string checksumSha256FilePath = Path.Combine(destinationPath, ChecksumsSHA256FileName);
-        fileSystem.File.Delete(checksumSha256FilePath);
-        await WriteLines(checksumSha256FilePath, entries, static e => $"{e.Checksum.ToString(false)}  {e.FileName}", cancellation);
-
         string checksumFilePath = Path.Combine(destinationPath, ChecksumsFileName);
-        fileSystem.File.Delete(checksumFilePath);
-        await WriteLines(checksumFilePath, entries, static e => $"0x{e.Checksum.ToString(false)}", cancellation);
+
+        // Finish all writes before replacing any manifest: a retry reads the earlier entries from them.
+        string suffix = $".{Guid.NewGuid():N}.tmp";
+        string pendingAccumulatorPath = accumulatorPath + suffix;
+        string pendingSha256Path = checksumSha256FilePath + suffix;
+        string pendingChecksumPath = checksumFilePath + suffix;
+        try
+        {
+            await WriteLines(pendingAccumulatorPath, entries, static e => $"{e.Accumulator.ToString(false)}  {e.FileName}", cancellation);
+            await WriteLines(pendingSha256Path, entries, static e => $"{e.Checksum.ToString(false)}  {e.FileName}", cancellation);
+            await WriteLines(pendingChecksumPath, entries, static e => $"0x{e.Checksum.ToString(false)}", cancellation);
+            fileSystem.File.Move(pendingAccumulatorPath, accumulatorPath, overwrite: true);
+            fileSystem.File.Move(pendingSha256Path, checksumSha256FilePath, overwrite: true);
+            fileSystem.File.Move(pendingChecksumPath, checksumFilePath, overwrite: true);
+        }
+        catch
+        {
+            fileSystem.File.Delete(pendingAccumulatorPath);
+            fileSystem.File.Delete(pendingSha256Path);
+            fileSystem.File.Delete(pendingChecksumPath);
+            throw;
+        }
     }
 
     private async Task WriteLines(string path, IEnumerable<ManifestEntry> entries, Func<ManifestEntry, string> format, CancellationToken cancellation)
     {
-        await using FileSystemStream stream = fileSystem.FileStream.New(path, FileMode.Create, FileAccess.Write, FileShare.None);
+        await using FileSystemStream stream = fileSystem.FileStream.New(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         await using StreamWriter writer = new(stream);
 
         foreach (ManifestEntry entry in entries)

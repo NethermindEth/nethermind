@@ -727,7 +727,12 @@ internal static class NodeRecordBulkSet
                 hashedCount++;
             }
 
-            if (hashedCount == 0) return;
+            // An all-inline level is already encoded. Otherwise wait until the batch has been written.
+            if (hashedCount == 0)
+            {
+                Metrics.AddTreeNodeRlpEncodings(level.Length);
+                return;
+            }
 
             using INodeRecordWriteBatch batch = _store.StartWriteBatch(totalLength);
             Span<byte> buffer = batch.Bytes;
@@ -739,8 +744,10 @@ internal static class NodeRecordBulkSet
                 messages[i] = (recordStarts[i] + rlpOffset, messages[i].Length);
             }
 
+            Metrics.AddTreeNodeRlpEncodings(level.Length);
             Span<ValueHash256> hashes = _workingState.Hashes[..hashedCount];
             KeccakBatch.Hash(buffer, messages[..hashedCount], hashes);
+            Metrics.AddTreeNodeHashCalculations(hashedCount);
             for (int i = 0; i < hashedCount; i++)
             {
                 hashes[i].Bytes.CopyTo(buffer[(recordStarts[i] + NodeRecordCodec.HashOffset)..]);

@@ -123,6 +123,11 @@ namespace Nethermind.Blockchain.Receipts
             return false;
         }
 
+        /// <summary>Whether no receipt is left to iterate, as for a block without receipts or one whose receipts are not stored.</summary>
+        public readonly bool IsEmpty => _receipts is null
+            ? _reader.BytesRead >= _length || _reader.IsNextItemEmptyList()
+            : _receiptIndex >= _length;
+
         /// <summary>Returns how many receipts are left to iterate, reading only their RLP length prefixes.</summary>
         public readonly int CountRemaining() =>
             _receipts is null ? CountItemsBeforeEnd() : _length - _receiptIndex;
