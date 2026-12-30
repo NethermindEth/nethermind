@@ -37,9 +37,6 @@ public sealed class ProposerApi(
     PubkeyCache pubkeys,
     ValidatorApiHead apiHead) : IProposerApi
 {
-    /// <summary>The longest a block is waited for: a third of a slot, past which attesters have voted without it.</summary>
-    private readonly TimeSpan _productionTimeout = TimeSpan.FromMilliseconds(spec.SecondsPerSlot * 1000 * GloasTiming.AttestationDueBps / Presets.BasisPoints);
-
     private static readonly ulong[] AllColumns = CreateAllColumns();
 
     /// <inheritdoc/>
@@ -97,9 +94,11 @@ public sealed class ProposerApi(
         TaskCompletionSource<ProducedBlock> produced = new(TaskCreationOptions.RunContinuationsAsynchronously);
         if (!orchestrator.TryQueueBlockProduction(slot, randaoReveal, graffiti, produced))
             throw ValidatorApiHead.NotReady("The import worker is too busy to build a block.");
+        // A third of a slot, past which attesters have voted without the block.
+        TimeSpan productionTimeout = TimeSpan.FromMilliseconds(spec.SecondsPerSlot * 1000 * GloasTiming.AttestationDueBps / Presets.BasisPoints);
         try
         {
-            return await produced.Task.WaitAsync(_productionTimeout, cancellationToken);
+            return await produced.Task.WaitAsync(productionTimeout, cancellationToken);
         }
         catch (TimeoutException)
         {

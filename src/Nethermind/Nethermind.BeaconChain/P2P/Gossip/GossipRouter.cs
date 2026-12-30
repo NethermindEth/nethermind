@@ -127,9 +127,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
     // What handles each topic to join on demand, by name; written under _subscriptionLock, read on the network thread.
     private readonly ConcurrentDictionary<string, TopicHandler> _topicHandlers = new();
 
-    // The seen messages of the topics joined on demand, by message type, so a flood of attestations cannot evict the sync committee messages.
-    private readonly Dictionary<Type, LruKeyCache<ValueHash256>> _seenJoinedMessages = [];
-
     private delegate MessageValidity TopicHandler(ReadOnlySpan<byte> message, GossipVerdict verdict, PeerId? source);
 
     private readonly ByteBudget _unseenBlockEnvelopes = new(UnseenBlockEnvelopeBytes, UnseenBlockEnvelopeCount);
@@ -204,12 +201,8 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
     {
         lock (_subscriptionLock)
         {
-            if (!_seenJoinedMessages.TryGetValue(typeof(T), out LruKeyCache<ValueHash256>? seenMessages))
-            {
-                seenMessages = new(SeenCacheSize, $"beacon gossip seen {typeof(T).Name} messages");
-                _seenJoinedMessages[typeof(T)] = seenMessages;
-            }
-
+            // Its own seen messages, so a flood on one topic cannot evict those of another.
+            LruKeyCache<ValueHash256> seenMessages = new(SeenCacheSize, $"beacon gossip seen {name} messages");
             // Before the topic is subscribed, so its first message finds the handler.
             _topicHandlers[name] = (message, verdict, source) => Handle(name, message, verdict, handler, source, seenMessages);
             foreach ((ForkDigest digest, Dictionary<string, ITopic> topics) in _joinedTopics)

@@ -488,7 +488,7 @@ public partial class GossipRouterTests
     }
 
     [Test]
-    public void Messages_of_one_type_do_not_evict_the_seen_messages_of_another_type()
+    public void Messages_of_one_topic_do_not_evict_the_seen_messages_of_another()
     {
         RecordingTopicHandler<string> quiet = new(static payload => $"message {payload[0]}");
         RecordingTopicHandler<byte[]> flooded = new(static payload => payload);

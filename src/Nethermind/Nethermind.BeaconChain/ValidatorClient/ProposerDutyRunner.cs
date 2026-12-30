@@ -50,12 +50,8 @@ public sealed class ProposerDutyRunner(
     ILogManager logManager) : IStoppableService, IDisposable
 {
     private readonly ILogger _logger = logManager.GetClassLogger<ProposerDutyRunner>();
-    private readonly ValidatorIndexLookup _validators = new(config, node, logManager.GetClassLogger<ProposerDutyRunner>());
     private readonly Address _feeRecipient = ParseFeeRecipient(config.FeeRecipient);
     private readonly CancellationTokenSource _stopping = new();
-    private readonly Dictionary<ulong, IReadOnlyList<ProposerDuty>> _dutiesByEpoch = [];
-    private readonly Dictionary<ulong, ulong> _lastSignedSlots = [];
-    private ulong? _preparedEpoch;
     private CancellationTokenRegistration _driverStopped;
     private Task _run = Task.CompletedTask;
 
@@ -89,14 +85,18 @@ public sealed class ProposerDutyRunner(
 
     private async Task RunAsync(CancellationToken cancellationToken)
     {
-        if (_logger.IsInfo) _logger.Info($"Performing block proposal duties for {_validators.KeyCount} validator keys, paying fees to {_feeRecipient}");
+        ValidatorIndexLookup validators = new(config, node, _logger);
+        Dictionary<ulong, IReadOnlyList<ProposerDuty>> dutiesByEpoch = [];
+        Dictionary<ulong, ulong> lastSignedSlots = [];
+        ulong? preparedEpoch = null;
+        if (_logger.IsInfo) _logger.Info($"Performing block proposal duties for {validators.KeyCount} validator keys, paying fees to {_feeRecipient}");
         try
         {
             for (ulong slot = slotClock.CurrentSlot; ; slot = Math.Max(slot + 1, slotClock.CurrentSlot))
             {
-                await PrepareAsync(slot, cancellationToken);
+                preparedEpoch = await PrepareAsync(slot, validators, dutiesByEpoch, preparedEpoch, cancellationToken);
                 await WaitUntil(slotClock.SlotStartMilliseconds(slot), cancellationToken);
-                if (DutyAt(slot) is { } duty) await ProposeAsync(slot, duty, cancellationToken);
+                if (DutyAt(slot, dutiesByEpoch) is { } duty) await ProposeAsync(slot, duty, lastSignedSlots, cancellationToken);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -113,17 +113,19 @@ public sealed class ProposerDutyRunner(
             await Delay(TimeSpan.FromMilliseconds(remaining), cancellationToken);
     }
 
-    private async Task PrepareAsync(ulong slot, CancellationToken cancellationToken)
+    /// <summary>Fetches the duties of the epoch of <paramref name="slot"/> and the next into <paramref name="dutiesByEpoch"/>, and prepares the fee recipient once per epoch.</summary>
+    /// <returns>The epoch the fee recipient is prepared for, which is <paramref name="preparedEpoch"/> unless this call prepared it.</returns>
+    private async Task<ulong?> PrepareAsync(ulong slot, ValidatorIndexLookup validators, Dictionary<ulong, IReadOnlyList<ProposerDuty>> dutiesByEpoch, ulong? preparedEpoch, CancellationToken cancellationToken)
     {
         ulong epoch = spec.GetEpoch(slot);
-        foreach (ulong knownEpoch in _dutiesByEpoch.Keys)
+        foreach (ulong knownEpoch in dutiesByEpoch.Keys)
         {
-            if (knownEpoch < epoch) _dutiesByEpoch.Remove(knownEpoch);
+            if (knownEpoch < epoch) dutiesByEpoch.Remove(knownEpoch);
         }
 
-        await _validators.Update(epoch, cancellationToken);
-        if (_validators.Indices.Length == 0) return;
-        HashSet<ulong> ours = [.. _validators.Indices];
+        await validators.Update(epoch, cancellationToken);
+        if (validators.Indices.Length == 0) return preparedEpoch;
+        HashSet<ulong> ours = [.. validators.Indices];
         // An epoch's first slot is prepared during the previous epoch, when the node still refuses the duties of the epoch after it.
         ulong lastDutyEpoch = Math.Min(epoch + 1, slotClock.CurrentEpoch + 1);
         for (ulong dutyEpoch = epoch; dutyEpoch <= lastDutyEpoch; dutyEpoch++)
@@ -138,7 +140,7 @@ public sealed class ProposerDutyRunner(
                     if (ours.Contains(duty.ValidatorIndex)) duties.Add(duty);
                 }
 
-                _dutiesByEpoch[dutyEpoch] = duties;
+                dutiesByEpoch[dutyEpoch] = duties;
             }
             catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
@@ -146,23 +148,24 @@ public sealed class ProposerDutyRunner(
             }
         }
 
-        if (_preparedEpoch == epoch) return;
-        using ArrayPoolList<ProposerPreparation> preparations = new(_validators.Indices.Length);
-        foreach (ulong validatorIndex in _validators.Indices) preparations.Add(new ProposerPreparation(validatorIndex, _feeRecipient));
+        if (preparedEpoch == epoch) return preparedEpoch;
+        using ArrayPoolList<ProposerPreparation> preparations = new(validators.Indices.Length);
+        foreach (ulong validatorIndex in validators.Indices) preparations.Add(new ProposerPreparation(validatorIndex, _feeRecipient));
         try
         {
             await proposerApi.PrepareBeaconProposers(preparations, cancellationToken);
-            _preparedEpoch = epoch;
+            return epoch;
         }
         catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             ValidatorDuty.LogFailure(_logger, "Preparing the fee recipient of the proposers", e);
+            return preparedEpoch;
         }
     }
 
-    private ProposerDuty? DutyAt(ulong slot)
+    private ProposerDuty? DutyAt(ulong slot, Dictionary<ulong, IReadOnlyList<ProposerDuty>> dutiesByEpoch)
     {
-        if (!_dutiesByEpoch.TryGetValue(spec.GetEpoch(slot), out IReadOnlyList<ProposerDuty>? duties)) return null;
+        if (!dutiesByEpoch.TryGetValue(spec.GetEpoch(slot), out IReadOnlyList<ProposerDuty>? duties)) return null;
         foreach (ProposerDuty duty in duties)
         {
             if (duty.Slot == slot) return duty;
@@ -172,7 +175,8 @@ public sealed class ProposerDutyRunner(
     }
 
     /// <summary>Has the proposer of <paramref name="slot"/> sign the node's block of it and publishes the block (phase0/validator.md "Block proposal").</summary>
-    private async Task ProposeAsync(ulong slot, ProposerDuty duty, CancellationToken cancellationToken)
+    /// <param name="lastSignedSlots">The last slot each validator was asked to sign a block for, which this call records before asking.</param>
+    private async Task ProposeAsync(ulong slot, ProposerDuty duty, Dictionary<ulong, ulong> lastSignedSlots, CancellationToken cancellationToken)
     {
         try
         {
@@ -182,7 +186,7 @@ public sealed class ProposerDutyRunner(
                 return;
             }
 
-            if (_lastSignedSlots.TryGetValue(duty.ValidatorIndex, out ulong signedSlot) && signedSlot >= slot)
+            if (lastSignedSlots.TryGetValue(duty.ValidatorIndex, out ulong signedSlot) && signedSlot >= slot)
             {
                 Skip("AlreadySigned", 1, $"validator {duty.ValidatorIndex} was already asked to sign a block for slot {signedSlot}");
                 return;
@@ -199,7 +203,7 @@ public sealed class ProposerDutyRunner(
             }
 
             // Recorded before asking: a request that fails in transit may still have been signed.
-            _lastSignedSlots[duty.ValidatorIndex] = slot;
+            lastSignedSlots[duty.ValidatorIndex] = slot;
             BeaconBlockHeader header = new() { Slot = block.Slot, ProposerIndex = block.ProposerIndex, ParentRoot = block.ParentRoot, StateRoot = block.StateRoot, BodyRoot = SszRoots.HashTreeRoot(block.Body) };
             if (await ValidatorDuty.SignAsync(() => signer.SignBlock(duty.PublicKey, header, cancellationToken), Skip, cancellationToken) is not { } signature) return;
 
