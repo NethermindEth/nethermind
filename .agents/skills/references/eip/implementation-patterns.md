@@ -140,7 +140,7 @@ Every consensus EIP that needs a feature flag requires changes in about **10 fil
 High blast radius — expect 20+ files. Key areas:
 
 1. `Nethermind.Core/GasCostOf.cs` — new gas constants
-2. `Nethermind.Evm/GasPolicy/IGasPolicy.cs` — interface changes (new methods like `ConsumeStateGas`)
+2. `Nethermind.Evm/GasPolicy/IGasPolicy.cs` — interface changes (new methods like `TryConsumeStateGas`)
 3. `Nethermind.Evm/GasPolicy/EthereumGasPolicy.cs` — implementation
 4. `Nethermind.Evm/TransactionProcessing/TransactionProcessor.cs` — validation, execution budget, `Refund()`
 5. `Nethermind.Evm/TransactionProcessing/GasConsumed.cs` — struct expansion
@@ -169,7 +169,7 @@ Adds an optional field to the block header RLP encoding. If the new field is int
 
 1. `Nethermind.Core/BlockHeader.cs` — add property
 2. `Nethermind.Core/Block.cs` — add read-only proxy
-3. `Nethermind.Serialization.Rlp/HeaderDecoder.cs` — add to encode/decode paths. Uses `requiredItems` bool array with back-propagation for field ordering
+3. `Nethermind.Serialization.Rlp/HeaderDecoder.cs` — add to encode/decode paths. Trailing optional fields are positional: extend `GetOptionalFieldCount` and the matching `optionalFields > N` checks in both encoding and content length
 4. `Nethermind.Consensus/Validators/HeaderValidator.cs` — validate presence (when enabled) and absence (when disabled)
 5. `Nethermind.Merge.Plugin/Data/ExecutionPayload*.cs` — add to Engine API payloads (may need a new `ExecutionPayloadVN.cs`)
 6. `Nethermind.Consensus/Producers/PayloadAttributes.cs` — add to payload attributes, include in payload ID hash

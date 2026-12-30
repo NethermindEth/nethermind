@@ -21,4 +21,7 @@ public interface IForwardSyncController
 
     public int DownloadRequestBufferSize { get; }
     public void PruneDownloadBuffer();
+
+    /// <summary>Makes the next requests drop the buffered blocks that are no longer on the branch being downloaded.</summary>
+    public void OnFeedWakeUp();
 }

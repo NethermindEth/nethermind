@@ -3254,25 +3254,51 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     public void Javascript_trace_timeout_interrupts_setup_or_result([Values] bool busyResult)
     {
         using Engine engine = new(Shanghai.Instance);
+        using ManualResetEventSlim entered = new();
+        using (ScriptObject installer = (ScriptObject)engine.CreateTracer("{install:function(enter){globalThis.enterForTest=enter;}}"))
+            installer.InvokeMethod("install", (Action)entered.Set);
+
+        // Signal once from the selected hook, then stay in JavaScript past the three-second assertion.
+        const string busy = "var end = Date.now() + 5000; for (var first = true; Date.now() < end; first = false) { if (first) enterForTest(); } throw new Error('escape');";
         string script = busyResult
-            ? "{fault: function() {}, result: function() { var end = Date.now() + 5000; while (Date.now() < end) {} throw new Error('escape'); }}"
-            : "{fault: function() {}, result: function() { return 7; }, setup: function() { var end = Date.now() + 750; while (Date.now() < end) {} }}";
-        GethTraceOptions options = GethTraceOptions.Default with { Tracer = script, Timeout = TimeSpan.FromMilliseconds(250) };
+            ? "{fault: function() {}, result: function() {" + busy + "}}"
+            : "{fault: function() {}, result: function() { return 7; }, setup: function() {" + busy + "}}";
+        TimeSpan timeout = TimeSpan.FromMilliseconds(250);
+        ManualTimeProvider clock = new();
+        GethTraceOptions options = GethTraceOptions.Default with { Tracer = script, Timeout = timeout, DeadlineClock = clock };
+        // Expiring the deadline before hook entry could satisfy the exception assertion without interrupting JS.
+        // Deliver it off the script thread without depending on a free thread-pool worker.
+        Thread deadline = new(() =>
+        {
+            if (entered.Wait(TimeSpan.FromSeconds(3))) clock.AdvanceAndFireDueTimers(timeout);
+        });
 
         Stopwatch elapsed = Stopwatch.StartNew();
-        if (busyResult)
+        deadline.Start();
+        try
         {
-            using GethLikeJavaScriptTxTracer tracer = new(engine, new Db(TestState), new Context(), options);
-            Assert.That(() => tracer.BuildResult(), Throws.TypeOf<GethTraceDeadlineException>().With.Message.EqualTo("execution timeout"));
-        }
-        else
-        {
-            Assert.That(() =>
+            if (busyResult)
             {
                 using GethLikeJavaScriptTxTracer tracer = new(engine, new Db(TestState), new Context(), options);
-            }, Throws.TypeOf<GethTraceDeadlineException>().With.Message.EqualTo("execution timeout"));
+                Assert.That(() => tracer.BuildResult(), Throws.TypeOf<GethTraceDeadlineException>().With.Message.EqualTo("execution timeout"));
+            }
+            else
+            {
+                Assert.That(() =>
+                {
+                    using GethLikeJavaScriptTxTracer tracer = new(engine, new Db(TestState), new Context(), options);
+                }, Throws.TypeOf<GethTraceDeadlineException>().With.Message.EqualTo("execution timeout"));
+            }
         }
-        Assert.That(elapsed.Elapsed, Is.LessThan(TimeSpan.FromSeconds(3)));
+        finally
+        {
+            deadline.Join();
+        }
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(entered.IsSet, Is.True, "the selected hook must have entered its loop");
+            Assert.That(elapsed.Elapsed, Is.LessThan(TimeSpan.FromSeconds(3)));
+        }
     }
 
     [TestCase(2, true)]

@@ -567,6 +567,52 @@ public class GethStyleTracerTests
     }
 
     [Test]
+    public void Execution_deadline_excludes_paused_time_without_resetting_remaining_budget([Values(1, 2)] int pauses)
+    {
+        DeadlineClock clock = new();
+        using GethTraceDeadline deadline = new(clock: clock);
+        deadline.Start(TimeSpan.FromSeconds(1));
+        for (int i = 0; i < pauses; i++)
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(200));
+            Assert.That(deadline.Expired, Is.False);
+            deadline.Pause();
+            clock.Advance(TimeSpan.FromSeconds(10));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(deadline.Expired, Is.False);
+                Assert.That(clock.Timers[0].Due, Is.EqualTo(Timeout.InfiniteTimeSpan));
+            }
+            deadline.Resume();
+        }
+        clock.Advance(TimeSpan.FromMilliseconds(1_000 - 200 * pauses - 1));
+        Assert.That(deadline.Expired, Is.False);
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        Assert.That(deadline.Expired, Is.True);
+        deadline.Dispose();
+        Assert.That(clock.Timers[0].DisposeCount, Is.EqualTo(1));
+    }
+
+    [Test]
+    public void Paused_deadline_keeps_external_cancellation_provenance()
+    {
+        DeadlineClock clock = new();
+        using CancellationTokenSource external = new();
+        using GethTraceDeadline deadline = new(external.Token, clock);
+        deadline.Start(TimeSpan.FromSeconds(1));
+        deadline.Pause();
+        external.Cancel();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(deadline.Token.IsCancellationRequested, Is.True);
+            Assert.That(deadline.Expired, Is.False);
+            Assert.That(clock.Timers[0].Due, Is.EqualTo(Timeout.InfiniteTimeSpan));
+        }
+        deadline.Resume();
+        Assert.That(deadline.Token.IsCancellationRequested, Is.True);
+    }
+
+    [Test]
     public void Execution_deadline_excludes_paused_time(
         [Values(1, 8_640_000)] int seconds, [Values(1, 2)] int repetitions)
     {
@@ -618,25 +664,22 @@ public class GethStyleTracerTests
     }
 
     [Test]
-    public void Execution_deadline_pause_requires_delivered_expiry([Values] bool deliver)
+    public void Execution_deadline_pause_does_not_hide_due_expiry([Values(0, 1)] int ticks, [Values] bool deliver)
     {
         DeadlineClock clock = new();
         using GethTraceDeadline deadline = new(clock: clock);
-        deadline.Start(TimeSpan.Zero);
-        if (deliver) clock.Advance(TimeSpan.Zero);
-        if (deliver) Assert.Throws<GethTraceDeadlineException>(deadline.Pause);
-        else
+        TimeSpan duration = TimeSpan.FromTicks(ticks);
+        deadline.Start(duration);
+        if (deliver) clock.Advance(duration);
+        else clock.Elapse(duration);
+
+        using (Assert.EnterMultipleScope())
         {
-            Assert.That(deadline.Pause, Throws.Nothing);
-            Assert.That(deadline.Expired, Is.False);
-            deadline.Resume();
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(deadline.Expired, Is.False);
-                Assert.That(clock.Timers[0].Due, Is.EqualTo(TimeSpan.Zero));
-            }
-            clock.Advance(TimeSpan.Zero);
+            Assert.That(deadline.Expired, Is.EqualTo(deliver));
+            Assert.Throws<GethTraceDeadlineException>(deadline.Pause);
         }
+        deadline.Resume();
+        clock.Advance(TimeSpan.Zero);
         Assert.That(deadline.Expired, Is.True);
     }
 
@@ -648,7 +691,11 @@ public class GethStyleTracerTests
         GethTraceDeadline deadline = new(clock: clock);
         deadline.Start(TimeSpan.FromSeconds(seconds));
         CancellationToken token = deadline.Token;
-        if (paused) deadline.Pause();
+        if (paused)
+        {
+            if (seconds > 0) deadline.Pause();
+            else Assert.Throws<GethTraceDeadlineException>(deadline.Pause);
+        }
         deadline.Dispose();
         deadline.Dispose();
         int changes = clock.Timers[0].ChangeCount;
@@ -678,7 +725,7 @@ public class GethStyleTracerTests
         {
             scope = effective.DeadlineScope;
             return inner;
-        }, options, external.Token, completeBeforeEmission: beforeEmission))
+        }, options, external.Token, enforceNativeExecutionDeadline: true, completeBeforeEmission: beforeEmission))
         {
             using ITxTracer transaction = tracer.StartNewTxTrace(Build.A.Transaction.TestObject);
             Assert.That(scope, Is.Not.Null);
@@ -712,9 +759,11 @@ public class GethStyleTracerTests
             Timers.Add(timer);
             return timer;
         }
+        internal void Elapse(TimeSpan elapsed) => _timestamp += elapsed.Ticks;
+
         internal void Advance(TimeSpan elapsed)
         {
-            _timestamp += elapsed.Ticks;
+            Elapse(elapsed);
             foreach (DeadlineTimer timer in Timers) timer.Fire();
         }
     }

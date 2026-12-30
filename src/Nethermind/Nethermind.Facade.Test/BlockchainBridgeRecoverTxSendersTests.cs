@@ -201,6 +201,7 @@ public class BlockchainBridgeRecoverTxSendersTests(bool compactReceipts)
         ISpecProvider specProvider = _container.Resolve<ISpecProvider>();
         return new PersistentReceiptStorage(
             _receiptsDb,
+            TestTieredBlockDataStore.DatabaseOnly(_receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)),
             specProvider,
             new ReceiptsRecovery(_ecdsa, specProvider),
             Substitute.For<IBlockTree>(),

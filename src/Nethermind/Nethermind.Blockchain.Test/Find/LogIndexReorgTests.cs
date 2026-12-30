@@ -270,7 +270,7 @@ public class LogIndexReorgTests
             WaitForIndexToCatchUp(builder, storage);
 
             MoveHead(tree, chainA, receipts);
-            Assert.That(() => stopping, Is.Not.Null.After(CatchUpTimeoutMs, 20));
+            Assert.That(() => stopping is not null, Is.True.After(CatchUpTimeoutMs, 20));
             await stopping!;
         }
         finally
@@ -418,5 +418,6 @@ public class LogIndexReorgTests
             inner.Insert(block, txReceipts, spec, ensureCanonical, writeFlags, lastBlockNumber);
         public bool HasBlock(ulong blockNumber, Hash256 hash) => inner.HasBlock(blockNumber, hash);
         public void RemoveReceipts(Block block) => inner.RemoveReceipts(block);
+        public void Flush() => inner.Flush();
     }
 }
