@@ -95,10 +95,11 @@ public sealed class ProposerApi(
         TaskCompletionSource<ProducedBlock> produced = new(TaskCreationOptions.RunContinuationsAsynchronously);
         if (!orchestrator.TryQueueBlockProduction(slot, randaoReveal, graffiti, produced))
             throw ValidatorApiHead.NotReady("The import worker is too busy to build a block.");
+        // Past the attestation deadline attesters have voted without the block.
+        TimeSpan productionTimeout = TimeSpan.FromMilliseconds(spec.GetSlotComponentMilliseconds(spec.GetFork(slot).AttestationDueBps));
         try
         {
-            // Past the attestation deadline attesters have voted without the block.
-            return await produced.Task.WaitAsync(TimeSpan.FromMilliseconds(spec.GetSlotComponentMilliseconds(spec.GetFork(slot).AttestationDueBps)), cancellationToken);
+            return await produced.Task.WaitAsync(productionTimeout, cancellationToken);
         }
         catch (TimeoutException)
         {

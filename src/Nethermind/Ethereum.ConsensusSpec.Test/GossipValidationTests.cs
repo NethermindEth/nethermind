@@ -249,7 +249,6 @@ public partial class GossipValidationTests
         return new GossipRouter(spec, LimboLogs.Instance, blocks, blocks, aggregates, aggregates, slashings, slashings,
             new ExecutionPayloadEnvelopeGossipHandler(spec, clock, LimboLogs.Instance, store, failedBlocks, seen, rules, lazyConsumer),
             new PayloadAttestationGossipHandler(spec, clock, seen, rules, lazyConsumer),
-            new AttestationGossipHandler(new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)), lazyConsumer),
             seen,
             new Lazy<IBeaconP2P>(static () => throw new InvalidOperationException("The vectors subscribe no topic.")));
     }
