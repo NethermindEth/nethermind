@@ -270,7 +270,7 @@ public class LogIndexReorgTests
             WaitForIndexToCatchUp(builder, storage);
 
             MoveHead(tree, chainA, receipts);
-            Assert.That(() => stopping, Is.Not.Null.After(CatchUpTimeoutMs, 20));
+            Assert.That(() => stopping is not null, Is.True.After(CatchUpTimeoutMs, 20));
             await stopping!;
         }
         finally
