@@ -20,6 +20,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
     internal static bool IsInvalidOpcode(OpcodeBody body) => ReferenceEquals(body, BodyDescriptions<InvalidOpcode>.Terminating);
 
+    internal static bool IsApproveOpcode(OpcodeBody body) =>
+        !body.HasCheckedBody && ReferenceEquals(body, BodyDescriptions<ApproveOpcode>.Terminating);
+
     private sealed partial class OpcodeTable
     {
         public bool HasHooks => opcodeHooks;

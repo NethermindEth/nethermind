@@ -146,7 +146,7 @@ internal class BasicBlockProgramTests
         {
             Assert.That(slots, Is.Unique);
             Assert.That(slots, Has.None.EqualTo((byte)0));
-            Assert.That(slots.Select(slot => (Instruction)slot).Intersect(Enum.GetValues<Instruction>()),
+            Assert.That(slots.Select(slot => (Instruction)slot).Intersect(Enum.GetValues<Instruction>()).Except([Instruction.APPROVE]),
                 Is.EquivalentTo(new[] { Instruction.CALLSUB, Instruction.CALLDEST, Instruction.RETURNSUB, Instruction.INVALID }));
             foreach (byte slot in slots)
                 Assert.That(program.Dispatch[slot], Is.EqualTo(BasicBlockProgram.Slot(Op.Decode)), $"0x{slot:x2}");
@@ -158,6 +158,21 @@ internal class BasicBlockProgramTests
             })
                 Assert.That(program.Dispatch[(byte)op], Is.EqualTo((byte)op));
             Assert.That(program.Dispatch.Take(raw.Length).Intersect(Fusions.Select(BasicBlockProgram.Slot)), Is.Empty);
+        }
+    }
+
+    [Test]
+    public void Approve_follows_all_undefined_dispatch_bytes()
+    {
+        Instruction[] instructions = Enum.GetValues<Instruction>();
+        byte[] slots = new byte[256];
+        int end = BasicBlockProgram.AssignSlots(instructions, slots);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(slots[1..end], Is.Unique);
+            Assert.That(slots[end - 1], Is.EqualTo((byte)Instruction.APPROVE));
+            Assert.That(slots[1..(end - 1)].Select(slot => (Instruction)slot),
+                Is.SupersetOf(Enumerable.Range(1, byte.MaxValue).Select(i => (Instruction)i).Except(instructions)));
         }
     }
 
@@ -190,18 +205,18 @@ internal class BasicBlockProgramTests
 
     [Test]
     public void A_reassigned_or_unrecorded_private_slot_disables_the_program(
-        [Values] bool unrecorded, [Values(null, Instruction.CALLSUB, Instruction.INVALID)] Instruction? opcode)
+        [Values(null, Instruction.STOP, Instruction.ADD)] Instruction? replacement)
     {
-        OpcodeBody[] entries = [.. _bodies.Bodies];
-        byte slot = opcode is { } assigned ? (byte)assigned : BasicBlockProgram.Slot(Op.DupAdd);
-        entries[slot] = unrecorded ? OpcodeBody.Unrecorded : _bodies[Instruction.STOP];
-        OpcodeBodySet bodies = new(entries, usesCallDestinations: false);
         CodeInfo code = new(new byte[3]);
-
-        using (Assert.EnterMultipleScope())
+        OpcodeBody body = replacement is { } opcode ? _bodies[opcode] : OpcodeBody.Unrecorded;
+        Assert.That(BasicBlockProgram.Build(code, _bodies, 0).Dispatch, Is.Not.Empty);
+        foreach (Op operation in Fusions.Prepend(Op.Decode))
         {
-            Assert.That(BasicBlockProgram.Build(code, _bodies, 0).Dispatch, Is.Not.Empty);
-            Assert.That(BasicBlockProgram.Build(code, bodies, 0).Dispatch, Is.Empty);
+            OpcodeBody[] entries = [.. _bodies.Bodies];
+            byte slot = BasicBlockProgram.Slot(operation);
+            entries[slot] = body;
+            OpcodeBodySet bodies = new(entries, usesCallDestinations: false);
+            Assert.That(BasicBlockProgram.Build(code, bodies, 0).Dispatch, Is.Empty, $"{operation} at 0x{slot:x2}");
         }
     }
 

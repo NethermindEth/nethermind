@@ -86,7 +86,8 @@ public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
     private Outcome Run(byte[] code, UntracedTracer tracer, ulong gas, byte[]? input, bool bare) =>
         Run(new CodeInfo(code), Spec, tracer, gas, input, bare);
 
-    private Outcome Run(CodeInfo code, IReleaseSpec spec, UntracedTracer tracer, ulong gas = 1_000_000, byte[]? input = null, bool bare = false)
+    private Outcome Run(CodeInfo code, IReleaseSpec spec, UntracedTracer tracer, ulong gas = 1_000_000, byte[]? input = null,
+        bool bare = false, FrameTxContext? frameContext = null)
     {
         EthereumVirtualMachine machine = bare ? _bare : Machine;
         if (!TestState.AccountExists(Recipient)) TestState.CreateAccount(Recipient, UInt256.Zero);
@@ -96,7 +97,7 @@ public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
         using VmState<EthereumGasPolicy> state = VmState<EthereumGasPolicy>.RentTopLevel(
             EthereumGasPolicy.FromULong(gas), ExecutionType.TRANSACTION, environment, in accessTracker, in snapshot);
         machine.SetBlockExecutionContext(new BlockExecutionContext(Build.A.BlockHeader.WithNumber(BlockNumber).WithTimestamp(Timestamp).TestObject, spec));
-        machine.SetTxExecutionContext(new TxExecutionContext(Sender, CodeInfoRepository, null, UInt256.Zero));
+        machine.SetTxExecutionContext(new TxExecutionContext(frameContext?.Sender ?? Sender, CodeInfoRepository, null, UInt256.Zero, frameContext));
         try
         {
             TransactionSubstate result = machine.ExecuteTransaction<OffFlag>(state, TestState, tracer);
@@ -456,6 +457,44 @@ public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
         {
             Assert.That(Run(code, new UntracedTracer(traceActions: traceActions), 9, null, bare: false), Is.EqualTo(interpreted));
             Assert.That(probe.Result, Is.EqualTo(traceActions ? FrameCodeRunner<EthereumGasPolicy>.Declined : EvmExceptionType.Stop));
+        }
+    }
+
+    [Test]
+    public void Basic_blocks_run_the_active_approve_handler(
+        [Values] bool cancelable, [Values(FrameFlags.None, FrameFlags.ApproveExecution)] FrameFlags flags)
+    {
+        // APPROVE returns 64 bytes after one store. The second word costs the final three gas.
+        CodeInfo code = new(Bytes.FromHexString("602a5f52600260405faafe"));
+        TxFrame frame = new(FrameMode.Verify, flags, Recipient, 1_000_000, UInt256.Zero, ReadOnlyMemory<byte>.Empty);
+        FrameTxContext Context() => new(Recipient, 0, [frame], new Transaction(), null, UInt256.Zero, UInt256.Zero, UInt256.Zero);
+        byte marker = BasicBlockProgram.IsPrivate((byte)Instruction.APPROVE)
+            ? BasicBlockProgram.Slot(Operation.Decode) : (byte)Instruction.APPROVE;
+        _runner.Inner = new BasicBlockRunner(0);
+
+        foreach (bool enabled in new[] { false, true, false })
+        {
+            Osaka spec = new() { IsEip8141Enabled = enabled };
+            OpcodeBodySet bodies = VirtualMachine<EthereumGasPolicy>.GetOpcodeBodySet(spec);
+            Assert.That(VirtualMachine<EthereumGasPolicy>.IsApproveOpcode(bodies[Instruction.APPROVE]), Is.EqualTo(enabled));
+            foreach (ulong gas in new[] { 21UL, 22UL })
+            {
+                FrameTxContext context = Context();
+                Outcome expected = Run(code, spec, new(cancelable), gas, bare: true, frameContext: Context());
+                Outcome actual = Run(code, spec, new(cancelable), gas, frameContext: context);
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(actual, Is.EqualTo(expected));
+                    Assert.That(context.SenderApproved, Is.EqualTo(enabled && gas == 22 && flags == FrameFlags.ApproveExecution));
+                    BasicBlockProgram program = PublishedProgram(code);
+                    Assert.That(program.BodySetId, Is.EqualTo(bodies.Id));
+                    Assert.That(program.Dispatch[9], Is.EqualTo(marker));
+                    if (!enabled || gas < 22)
+                        Assert.That(actual.Exception, Is.EqualTo(enabled ? EvmExceptionType.OutOfGas : EvmExceptionType.BadInstruction));
+                    else
+                        Assert.That(actual.Revert, Is.EqualTo(flags == FrameFlags.None));
+                }
+            }
         }
     }
 
