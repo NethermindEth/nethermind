@@ -4,6 +4,7 @@
 using System;
 using System.Runtime.CompilerServices;
 using System.Threading;
+using System.Threading.Tasks;
 using Nethermind.Core.Crypto;
 using Nethermind.Evm.CodeAnalysis;
 using NUnit.Framework;
@@ -76,6 +77,33 @@ public class BlockCodeCacheTests
 
             Assert.That(cache.Bytes, Is.EqualTo(10 * LargeCodeCharge));
         }
+    }
+
+    [Test]
+    public void Concurrent_loads_of_the_same_contracts_do_not_evict_code_that_fits()
+    {
+        const int Count = 16;
+        const long Limit = Count * LargeCodeCharge;
+        BlockCodeCache cache = new(NoopCodeCache.Instance, maxBytes: Limit);
+        CodeInfo[] codes = Load(cache, Count);
+        ValueHash256[] hashes = new ValueHash256[Count];
+        for (int i = 0; i < Count; i++) hashes[i] = Hash(i);
+
+        for (int block = 0; block < 512; block++)
+        {
+            cache.ClearBlock();
+            // Two transactions load each group of contracts.
+            Parallel.For(0, 8, worker =>
+            {
+                using BlockCodeCache.TransactionScope scope = cache.BeginTransaction();
+                for (int i = worker % 4; i < Count; i += 4)
+                    cache.Set(in hashes[i], codes[i]);
+            });
+            Assert.That(cache.Bytes, Is.EqualTo(Limit));
+        }
+
+        for (int i = 0; i < Count; i++)
+            Assert.That(cache.Get(in hashes[i]), Is.SameAs(codes[i]));
     }
 
     [Test]
