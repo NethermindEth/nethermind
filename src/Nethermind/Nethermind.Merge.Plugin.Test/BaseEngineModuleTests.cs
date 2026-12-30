@@ -309,7 +309,7 @@ public abstract partial class BaseEngineModuleTests
                 .AddSingleton(Substitute.For<ISyncPeerPool>())
                 .AddSingleton(Substitute.For<ISyncPointers>())
                 .AddSingleton(Substitute.For<ISyncProgressResolver>())
-                .AddSingleton<ISyncModeSelector>(new StaticSelector(SyncMode.All))
+                .AddSingleton<ISyncStatusTracker>(new StaticSyncStatusTracker(SyncStatus.All))
                 .AddSingleton(Substitute.For<IPeerRefresher>())
                 .WithGenesisPostProcessor((block, _) =>
                 {

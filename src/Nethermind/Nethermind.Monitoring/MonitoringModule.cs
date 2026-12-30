@@ -39,12 +39,10 @@ public class MonitoringModule : Module
             });
         })
 
-        // Attached via the sync-mode selector (not resolved during IMonitoringService
-        // construction) to avoid a container cycle: IMonitoringService -> tracker ->
-        // ISyncModeSelector -> ... -> IMonitoringService.
-        .Intercept<ISyncModeSelector>((syncModeSelector, ctx) =>
+        // Attached as soon as the sync status is created, as nothing else resolves the tracker.
+        .Intercept<ISyncStatusTracker>((syncStatusTracker, ctx) =>
         {
-            Synchronization.SyncTimeInModeTracker tracker = new(syncModeSelector);
+            Synchronization.SyncTimeInModeTracker tracker = new(syncStatusTracker);
             ctx.Resolve<IMonitoringService>().AddMetricsUpdateAction(tracker.UpdateMetrics);
         })
         ;

@@ -109,12 +109,7 @@ namespace Nethermind.Synchronization
         [GaugeMetric]
         [Description("Cumulative wall-clock seconds spent with each sync mode active. Modes can overlap, so the sum across modes may exceed the total sync time; retained after sync completes.")]
         [KeyIsLabel("sync_mode")]
-        public static ConcurrentDictionary<SyncMode, long> SyncTimeInModeSeconds { get; } = new();
-
-        [GaugeMetric]
-        [Description("Whether each download of the sync runners is running (1) or not (0). State sync is split by phase.")]
-        [KeyIsLabel("status")]
-        public static ConcurrentDictionary<SyncStatus, long> ActiveSyncStatus { get; } = new();
+        public static ConcurrentDictionary<SyncStatus, long> SyncTimeInModeSeconds { get; } = new();
 
         [DetailedMetric]
         [Description("Snap range result")]

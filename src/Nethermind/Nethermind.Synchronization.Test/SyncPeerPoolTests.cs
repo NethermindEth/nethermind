@@ -1934,7 +1934,7 @@ public class SyncPeerPoolTests
             .Returns(call => ordering.Compare(call.ArgAt<(UInt256?, ulong)>(0), call.ArgAt<(UInt256?, ulong)>(1)));
         strategy.IsLowerThanTerminalTotalDifficulty(Arg.Any<UInt256>()).Returns(guard != HeightFallbackGuard.TerminalDifficulty);
         using MultiSyncModeSelector selector = new(progress, pool, new TestSyncConfig { FastSync = false },
-            beacon, strategy, LimboLogs.Instance);
+            beacon, strategy, Substitute.For<ISyncStatusTracker>(), LimboLogs.Instance);
         await selector.StopAsync();
 
         selector.Update();

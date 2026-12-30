@@ -34,7 +34,6 @@ public class FullPrunerFactory(
     ITimerFactory timerFactory,
     CompositePruningTrigger compositePruningTrigger,
     ILogManager logManager,
-    Lazy<ISyncModeSelector> syncModeSelector,
     Lazy<ISyncStatusTracker> syncStatusTracker
 ) : IFullPrunerFactory
 {
@@ -73,7 +72,7 @@ public class FullPrunerFactory(
             drive,
             trieStore,
             logManager,
-            () => (syncModeSelector.Value.Current & SyncMode.StateNodes) == 0 && !syncStatusTracker.Value.Current.IsStateSyncing());
+            () => !syncStatusTracker.Value.Current.HaveNotSyncedStateYet());
     }
 
     private IPruningTrigger? CreateAutomaticTrigger(string dbPath, IChainEstimations chainEstimations)

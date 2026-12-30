@@ -36,10 +36,9 @@ public class OpcodeTracingModule(IOpcodeTracingConfig config) : Module
         {
             builder
                 .AddSingleton<IMainProcessingModule, OpcodeRealTimeModule>()
-                // Attached here rather than injected into the recorder, because with fast sync the selector depends on
-                // the main block processor, which depends on the recorder.
-                .Intercept<ISyncModeSelector>(static (syncModeSelector, ctx) =>
-                    ctx.Resolve<OpcodeTraceRecorder>().TrackSyncMode(syncModeSelector));
+                // Attached here rather than injected into the recorder, which retrospective tracing also uses.
+                .Intercept<ISyncStatusTracker>(static (syncStatusTracker, ctx) =>
+                    ctx.Resolve<OpcodeTraceRecorder>().TrackSyncStatus(syncStatusTracker));
         }
         else
         {

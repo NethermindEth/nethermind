@@ -10,64 +10,63 @@ using Nethermind.Synchronization.ParallelSync;
 namespace Nethermind.Synchronization;
 
 /// <summary>
-/// Attributes wall-clock time to each active <see cref="SyncMode"/> and publishes the running totals
+/// Attributes wall-clock time to each active <see cref="SyncStatus"/> and publishes the running totals
 /// into <see cref="Metrics.SyncTimeInModeSeconds"/> (Prometheus label <c>sync_mode</c>).
 /// </summary>
 /// <remarks>
-/// The elapsed interval is flushed both when <see cref="ISyncModeSelector.Changed"/> fires (precise
+/// The elapsed interval is flushed both when <see cref="ISyncStatusTracker.Changed"/> fires (precise
 /// attribution at transitions) and on every metrics-update tick via <see cref="UpdateMetrics"/> (so a
 /// long-running mode keeps updating between transitions rather than only when it ends). Because
-/// <see cref="SyncMode"/> is a flag set and several stages can run in parallel, an interval is added to
+/// <see cref="SyncStatus"/> is a flag set and several stages can run in parallel, an interval is added to
 /// every active reportable flag, so the per-mode totals can sum to more than the wall-clock sync time.
 /// </remarks>
 public sealed class SyncTimeInModeTracker : IDisposable
 {
-    // Leaf modes only: the composite SyncMode.FastBlocks bit is deliberately excluded because
-    // FastHeaders/FastBodies/FastReceipts/FastBlockAccessLists each already carry it, so including it
-    // would double-count. A hypothetical bare FastBlocks interval (no leaf flag set) is attributed to
-    // nothing rather than misattributed.
-    private static readonly SyncMode[] ReportableModes =
+    // SyncStatus.FastSync is left out, as it only spans the downloads reported here.
+    private static readonly SyncStatus[] ReportableModes =
     [
-        SyncMode.WaitingForBlock,
-        SyncMode.Disconnected,
-        SyncMode.FastHeaders,
-        SyncMode.FastBodies,
-        SyncMode.FastReceipts,
-        SyncMode.FastBlockAccessLists,
-        SyncMode.StateNodes,
-        SyncMode.Full,
-        SyncMode.DbLoad,
-        SyncMode.BeaconHeaders,
-        SyncMode.UpdatingPivot,
+        SyncStatus.WaitingForBlock,
+        SyncStatus.Disconnected,
+        SyncStatus.FastHeaders,
+        SyncStatus.FastBodies,
+        SyncStatus.FastReceipts,
+        SyncStatus.FastBlockAccessLists,
+        SyncStatus.StateNodes,
+        SyncStatus.Full,
+        SyncStatus.BeaconHeaders,
+        SyncStatus.StateWaiting,
+        SyncStatus.SnapRanges,
+        SyncStatus.StateHealing,
+        SyncStatus.StateVerifying,
     ];
 
-    private readonly ISyncModeSelector _syncModeSelector;
+    private readonly ISyncStatusTracker _syncStatusTracker;
     private readonly Func<long> _getTimestamp;
     private readonly Lock _lock = new();
-    private readonly Dictionary<SyncMode, double> _secondsByMode = [];
+    private readonly Dictionary<SyncStatus, double> _secondsByMode = [];
 
-    private SyncMode _currentMode;
+    private SyncStatus _currentMode;
     private long _lastTimestamp;
 
-    public SyncTimeInModeTracker(ISyncModeSelector syncModeSelector)
-        : this(syncModeSelector, Stopwatch.GetTimestamp)
+    public SyncTimeInModeTracker(ISyncStatusTracker syncStatusTracker)
+        : this(syncStatusTracker, Stopwatch.GetTimestamp)
     {
     }
 
-    internal SyncTimeInModeTracker(ISyncModeSelector syncModeSelector, Func<long> getTimestamp)
+    internal SyncTimeInModeTracker(ISyncStatusTracker syncStatusTracker, Func<long> getTimestamp)
     {
-        _syncModeSelector = syncModeSelector;
+        _syncStatusTracker = syncStatusTracker;
         _getTimestamp = getTimestamp;
-        _currentMode = syncModeSelector.Current;
+        _currentMode = syncStatusTracker.Current;
         _lastTimestamp = _getTimestamp();
 
-        foreach (SyncMode mode in ReportableModes)
+        foreach (SyncStatus mode in ReportableModes)
         {
             _secondsByMode[mode] = 0;
             Metrics.SyncTimeInModeSeconds.TryAdd(mode, 0);
         }
 
-        _syncModeSelector.Changed += OnSyncModeChanged;
+        _syncStatusTracker.Changed += OnSyncModeChanged;
     }
 
     /// <summary>
@@ -82,9 +81,9 @@ public sealed class SyncTimeInModeTracker : IDisposable
         }
     }
 
-    public void Dispose() => _syncModeSelector.Changed -= OnSyncModeChanged;
+    public void Dispose() => _syncStatusTracker.Changed -= OnSyncModeChanged;
 
-    private void OnSyncModeChanged(object? sender, SyncModeChangedEventArgs e)
+    private void OnSyncModeChanged(object? sender, SyncStatusChangedEventArgs e)
     {
         lock (_lock)
         {
@@ -101,7 +100,7 @@ public sealed class SyncTimeInModeTracker : IDisposable
 
         if (elapsedSeconds <= 0) return;
 
-        foreach (SyncMode mode in ReportableModes)
+        foreach (SyncStatus mode in ReportableModes)
         {
             if ((_currentMode & mode) == mode)
             {

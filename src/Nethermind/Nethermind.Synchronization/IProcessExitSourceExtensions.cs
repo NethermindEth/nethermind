@@ -12,7 +12,7 @@ public static class IProcessExitSourceExtensions
 {
     public static void WatchForExit(
         this IProcessExitSource exitSource,
-        ISyncModeSelector syncMode,
+        ISyncStatusTracker syncStatusTracker,
         ILogManager logManager,
         TimeSpan? exitConditionDuration = null)
     {
@@ -23,9 +23,9 @@ public static class IProcessExitSourceExtensions
         exitConditionDuration ??= TimeSpan.FromSeconds(5);
 
         DateTime lastExitConditionTime = DateTime.MaxValue;
-        syncMode.Changed += ((sender, args) =>
+        syncStatusTracker.Changed += ((sender, args) =>
         {
-            if (args.Current is SyncMode.WaitingForBlock or SyncMode.None)
+            if (args.Current is SyncStatus.WaitingForBlock or SyncStatus.None)
             {
                 if (lastExitConditionTime == DateTime.MaxValue)
                 {

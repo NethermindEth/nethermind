@@ -18,15 +18,15 @@ public class MallocTrimmer
     private readonly ILogger _logger;
 
     public MallocTrimmer(
-        ISyncModeSelector syncModeSelector,
+        ISyncStatusTracker syncStatusTracker,
         ISyncConfig syncConfig,
         ILogManager logManager
-    ) : this(syncModeSelector, TimeSpan.FromSeconds(syncConfig.MallocTrimIntervalSec), logManager)
+    ) : this(syncStatusTracker, TimeSpan.FromSeconds(syncConfig.MallocTrimIntervalSec), logManager)
     {
     }
 
     public MallocTrimmer(
-        ISyncModeSelector syncModeSelector,
+        ISyncStatusTracker syncStatusTracker,
         TimeSpan interval,
         ILogManager logManager,
         MallocHelper? mallocHelper = null
@@ -40,9 +40,9 @@ public class MallocTrimmer
         Timer timer = new(interval);
         timer.Elapsed += (sender, args) => Trim();
 
-        syncModeSelector.Changed += (_, args) =>
+        syncStatusTracker.Changed += (_, args) =>
         {
-            bool notSyncing = args.Current is SyncMode.None or SyncMode.WaitingForBlock;
+            bool notSyncing = args.Current is SyncStatus.None or SyncStatus.WaitingForBlock;
             timer.Enabled = !notSyncing;
         };
     }

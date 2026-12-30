@@ -877,10 +877,11 @@ namespace Nethermind.Synchronization.Test.ParallelSync
                         }
 
                         TotalDifficultyBetterPeerStrategy bestPeerStrategy = new(LimboLogs.Instance);
-                        MultiSyncModeSelector selector = new(SyncProgressResolver, SyncPeerPool, SyncConfig, BeaconSyncStrategy, bestPeerStrategy, LimboLogs.Instance);
+                        SyncStatusTracker syncStatusTracker = new(LimboLogs.Instance);
+                        MultiSyncModeSelector selector = new(SyncProgressResolver, SyncPeerPool, SyncConfig, BeaconSyncStrategy, bestPeerStrategy, syncStatusTracker, LimboLogs.Instance);
                         selector.StopAsync().Wait();
                         selector.Update();
-                        Assert.That(selector.Current, Is.EqualTo(syncMode));
+                        Assert.That((selector.Current, syncStatusTracker.Current), Is.EqualTo((syncMode, (SyncStatus)syncMode)), "the status mirrors the mode");
 
                         foreach ((ulong pivotNumber, SyncMode syncModeAfterMove) in _pivotMoves)
                         {

@@ -44,7 +44,7 @@ public sealed class OpcodeTraceRecorder(
     private Task? _tracingTask;
     private ulong _lastProcessedBlock;
     private bool _isComplete;
-    private ISyncModeSelector? _syncModeSelector;
+    private ISyncStatusTracker? _syncStatusTracker;
     private bool _syncModeWarningLogged;
     private bool _syncCompleteLogged;
     private bool _waitingForBlockLogged;
@@ -198,12 +198,12 @@ public sealed class OpcodeTraceRecorder(
     /// <summary>
     /// Logs the current sync state and its changes, because RealTime mode only captures blocks processed through the EVM.
     /// </summary>
-    /// <param name="syncModeSelector">The sync mode selector to follow.</param>
-    public void TrackSyncMode(ISyncModeSelector syncModeSelector)
+    /// <param name="syncStatusTracker">The sync status to follow.</param>
+    public void TrackSyncStatus(ISyncStatusTracker syncStatusTracker)
     {
-        _syncModeSelector = syncModeSelector;
-        LogSyncStateWarning(syncModeSelector.Current);
-        syncModeSelector.Changed += OnSyncModeChanged;
+        _syncStatusTracker = syncStatusTracker;
+        LogSyncStateWarning(syncStatusTracker.Current);
+        syncStatusTracker.Changed += OnSyncStatusChanged;
     }
 
     /// <summary>
@@ -211,19 +211,19 @@ public sealed class OpcodeTraceRecorder(
     /// RealTime mode only captures opcodes from blocks processed through the EVM,
     /// which doesn't happen during initial sync.
     /// </summary>
-    private void LogSyncStateWarning(SyncMode syncMode)
+    private void LogSyncStateWarning(SyncStatus syncStatus)
     {
         if (_syncModeWarningLogged)
         {
             return;
         }
 
-        bool isSyncing = !syncMode.NotSyncing();
+        bool isSyncing = !syncStatus.NotSyncing();
 
         if (isSyncing && _logger.IsWarn)
         {
             _logger.Warn(
-                $"RealTime opcode tracing is enabled, but the node is currently syncing (SyncMode={syncMode.ToFlagsString()}). " +
+                $"RealTime opcode tracing is enabled, but the node is currently syncing (SyncStatus={syncStatus}). " +
                 "RealTime mode only captures opcodes from NEW blocks processed at the chain tip AFTER sync completes. " +
                 "Blocks downloaded during sync do NOT execute the EVM and will NOT be traced. " +
                 "For tracing historical blocks during sync, use Retrospective mode instead: --OpcodeTracing.Mode Retrospective");
@@ -231,7 +231,7 @@ public sealed class OpcodeTraceRecorder(
         }
         else if (!isSyncing && !_syncCompleteLogged && _logger.IsInfo)
         {
-            _logger.Info($"Node sync complete (SyncMode={syncMode.ToFlagsString()}). RealTime opcode tracing is now active for new blocks.");
+            _logger.Info($"Node sync complete (SyncStatus={syncStatus}). RealTime opcode tracing is now active for new blocks.");
             _syncCompleteLogged = true;
         }
     }
@@ -239,27 +239,27 @@ public sealed class OpcodeTraceRecorder(
     /// <summary>
     /// Handles sync mode changes to log when RealTime tracing becomes active.
     /// </summary>
-    private void OnSyncModeChanged(object? sender, SyncModeChangedEventArgs args)
+    private void OnSyncStatusChanged(object? sender, SyncStatusChangedEventArgs args)
     {
         // Log transition to WaitingForBlock once - this is when RealTime tracing becomes effective
-        if ((args.Current & SyncMode.WaitingForBlock) != 0 && !_waitingForBlockLogged && _logger.IsInfo)
+        if ((args.Current & SyncStatus.WaitingForBlock) != 0 && !_waitingForBlockLogged && _logger.IsInfo)
         {
             // Use the actual range from the tracer (which may have been recalculated at attach time)
             BlockRange? range = _realTimeTracer?.Range;
             _logger.Info(
-                $"Sync state changed to {args.Current.ToFlagsString()}. " +
+                $"Sync state changed to {args.Current}. " +
                 $"RealTime opcode tracing is now waiting for new blocks in range {range?.StartBlock ?? _traceConfig?.EffectiveStartBlock}-{range?.EndBlock ?? _traceConfig?.EffectiveEndBlock}.");
             _waitingForBlockLogged = true;
         }
 
         if (args.Current.NotSyncing() && !_syncCompleteLogged && _logger.IsInfo)
         {
-            _logger.Info($"Node sync complete (SyncMode={args.Current.ToFlagsString()}). RealTime opcode tracing is now active for new blocks.");
+            _logger.Info($"Node sync complete (SyncStatus={args.Current}). RealTime opcode tracing is now active for new blocks.");
             _syncCompleteLogged = true;
         }
         else if (!args.Current.NotSyncing() && !_syncModeWarningLogged && _logger.IsWarn)
         {
-            _logger.Warn($"Node entered sync mode (SyncMode={args.Current.ToFlagsString()}). RealTime opcode tracing paused - only new blocks at chain tip are traced.");
+            _logger.Warn($"Node entered sync mode (SyncStatus={args.Current}). RealTime opcode tracing paused - only new blocks at chain tip are traced.");
             _syncModeWarningLogged = true;
         }
     }
@@ -449,10 +449,10 @@ public sealed class OpcodeTraceRecorder(
     public async ValueTask DisposeAsync()
     {
         // Unsubscribe from sync mode changes
-        if (_syncModeSelector is not null)
+        if (_syncStatusTracker is not null)
         {
-            _syncModeSelector.Changed -= OnSyncModeChanged;
-            _syncModeSelector = null;
+            _syncStatusTracker.Changed -= OnSyncStatusChanged;
+            _syncStatusTracker = null;
         }
 
         // Cancel any running tasks

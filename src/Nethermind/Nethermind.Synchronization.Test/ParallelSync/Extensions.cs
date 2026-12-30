@@ -9,16 +9,6 @@ namespace Nethermind.Synchronization.Test.ParallelSync
 {
     internal static class Extensions
     {
-        public static SyncMode GetSyncMode(this FastBlocksState state, bool isFullSync = false) =>
-            state switch
-            {
-                FastBlocksState.None => SyncMode.FastHeaders,
-                FastBlocksState.FinishedHeaders => isFullSync ? SyncMode.FastBodies | SyncMode.FastBlockAccessLists : SyncMode.None,
-                FastBlocksState.FinishedBodies => isFullSync ? SyncMode.FastReceipts | SyncMode.FastBlockAccessLists : SyncMode.None,
-                FastBlocksState.FinishedReceipts => isFullSync ? SyncMode.FastBlockAccessLists : SyncMode.None,
-                _ => SyncMode.None,
-            };
-
         public static FastBlocksFinishedState IsFastBlocksFinished(this ISyncProgressResolver syncProgressResolver) =>
             new(syncProgressResolver);
 

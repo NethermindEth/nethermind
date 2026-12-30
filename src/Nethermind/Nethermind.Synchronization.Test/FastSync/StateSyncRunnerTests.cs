@@ -916,7 +916,7 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
         peerPool.AllPeers.Returns(_ => [new PeerInfo(peer)]);
 
         MultiSyncModeSelector selector = new(progress, peerPool, container.Resolve<ISyncConfig>(), No.BeaconSync,
-            new TotalDifficultyBetterPeerStrategy(_logManager), _logManager);
+            new TotalDifficultyBetterPeerStrategy(_logManager), Substitute.For<ISyncStatusTracker>(), _logManager);
         await selector.StopAsync();
         selector.Update();
 

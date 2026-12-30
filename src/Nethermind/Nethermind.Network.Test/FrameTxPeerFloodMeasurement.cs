@@ -158,8 +158,8 @@ public class FrameTxPeerFloodMeasurement
         });
 
         // A synced node, so the node's own gossip policies decide to listen.
-        ISyncModeSelector syncMode = Substitute.For<ISyncModeSelector>();
-        syncMode.Current.Returns(SyncMode.WaitingForBlock);
+        ISyncStatusTracker syncStatus = Substitute.For<ISyncStatusTracker>();
+        syncStatus.Current.Returns(SyncStatus.WaitingForBlock);
 
         // The handler comes from the node's own module registrations and handler factory, so its configuration and
         // collaborators follow production. Only what the experiment controls is replaced: the pool's verdicts, the
@@ -170,7 +170,7 @@ public class FrameTxPeerFloodMeasurement
             .AddSingleton(txPool)
             .AddSingleton(syncServer)
             .AddSingleton<IBackgroundTaskScheduler>(RunImmediatelyScheduler.Instance)
-            .AddSingleton(syncMode)
+            .AddSingleton(syncStatus)
             .Build();
         using Eth68ProtocolHandler handler = CreateEth68(container, session);
         UseClock(handler, clock, seed);

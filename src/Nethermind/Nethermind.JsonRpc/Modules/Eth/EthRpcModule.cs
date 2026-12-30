@@ -201,7 +201,7 @@ public partial class EthRpcModule(
         SearchResult<BlockHeader> searchResult = _blockFinder.SearchForHeader(blockParameter);
         if (searchResult.IsError)
         {
-            return GetFailureResult<UInt256?, BlockHeader>(searchResult, _ethSyncingInfo.SyncMode.HaveNotSyncedHeadersYet());
+            return GetFailureResult<UInt256?, BlockHeader>(searchResult, _ethSyncingInfo.SyncStatus.HaveNotSyncedHeadersYet());
         }
 
         BlockHeader header = searchResult.Object!;
@@ -220,7 +220,7 @@ public partial class EthRpcModule(
         SearchResult<BlockHeader> searchResult = _blockFinder.SearchForHeader(blockParameter);
         if (searchResult.IsError)
         {
-            return GetFailureResult<byte[], BlockHeader>(searchResult, _ethSyncingInfo.SyncMode.HaveNotSyncedHeadersYet());
+            return GetFailureResult<byte[], BlockHeader>(searchResult, _ethSyncingInfo.SyncStatus.HaveNotSyncedHeadersYet());
         }
 
         BlockHeader? header = searchResult.Object;
@@ -253,7 +253,7 @@ public partial class EthRpcModule(
 
         SearchResult<BlockHeader> searchResult = _blockFinder.SearchForHeader(blockParameter);
         if (searchResult.IsError)
-            return GetFailureResult<StorageValuesResult, BlockHeader>(searchResult, _ethSyncingInfo.SyncMode.HaveNotSyncedHeadersYet());
+            return GetFailureResult<StorageValuesResult, BlockHeader>(searchResult, _ethSyncingInfo.SyncStatus.HaveNotSyncedHeadersYet());
 
         BlockHeader header = searchResult.Object!;
         if (!_blockchainBridge.HasStateForBlock(header))
@@ -297,7 +297,7 @@ public partial class EthRpcModule(
         SearchResult<BlockHeader> searchResult = _blockFinder.SearchForHeader(blockParameter);
         if (searchResult.IsError)
         {
-            return GetFailureResult<UInt256, BlockHeader>(searchResult, _ethSyncingInfo.SyncMode.HaveNotSyncedHeadersYet());
+            return GetFailureResult<UInt256, BlockHeader>(searchResult, _ethSyncingInfo.SyncStatus.HaveNotSyncedHeadersYet());
         }
 
         BlockHeader header = searchResult.Object!;
@@ -350,7 +350,7 @@ public partial class EthRpcModule(
         SearchResult<BlockHeader> searchResult = _blockFinder.SearchForHeader(blockParameter);
         if (searchResult.IsError)
         {
-            return GetFailureResult<byte[], BlockHeader>(searchResult, _ethSyncingInfo.SyncMode.HaveNotSyncedHeadersYet());
+            return GetFailureResult<byte[], BlockHeader>(searchResult, _ethSyncingInfo.SyncStatus.HaveNotSyncedHeadersYet());
         }
 
         BlockHeader header = searchResult.Object!;
@@ -1191,7 +1191,7 @@ public partial class EthRpcModule(
     private ResultWrapper<IEnumerable<FilterLog>> GetLogs(LogFilter logFilter, BlockParameter fromBlock, BlockParameter toBlock)
     {
         ResultWrapper<IEnumerable<FilterLog>> FailWithNoHeadersSyncedYet(SearchResult<BlockHeader> blockResult)
-            => GetFailureResult<IEnumerable<FilterLog>, BlockHeader>(blockResult, _ethSyncingInfo.SyncMode.HaveNotSyncedHeadersYet());
+            => GetFailureResult<IEnumerable<FilterLog>, BlockHeader>(blockResult, _ethSyncingInfo.SyncStatus.HaveNotSyncedHeadersYet());
 
         // because of lazy evaluation of enumerable, we need to do the validation here first
         CancellationTokenSource timeout = BuildTimeoutCancellationTokenSource();
@@ -1254,9 +1254,9 @@ public partial class EthRpcModule(
     }
 
     // While receipts sync, the processed head can trail the synced headers, so a missing block is reported as not synced yet.
-    private ResultWrapper<IEnumerable<FilterLog>> GetLogsFailure(ResourceNotFoundException e) => e is BlockNotProcessedException && !_ethSyncingInfo.SyncMode.HaveNotSyncedReceiptsYet()
+    private ResultWrapper<IEnumerable<FilterLog>> GetLogsFailure(ResourceNotFoundException e) => e is BlockNotProcessedException && !_ethSyncingInfo.SyncStatus.HaveNotSyncedReceiptsYet()
         ? ResultWrapper<IEnumerable<FilterLog>>.Fail(e.Message, ErrorCodes.ResourceNotFound)
-        : ResultWrapper<IEnumerable<FilterLog>>.Fail(ErrorMessages.PrunedHistoryUnavailable, ErrorCodes.PrunedHistoryUnavailable, _ethSyncingInfo.SyncMode.HaveNotSyncedReceiptsYet());
+        : ResultWrapper<IEnumerable<FilterLog>>.Fail(ErrorMessages.PrunedHistoryUnavailable, ErrorCodes.PrunedHistoryUnavailable, _ethSyncingInfo.SyncStatus.HaveNotSyncedReceiptsYet());
 
     // https://github.com/ethereum/EIPs/issues/1186
     public ResultWrapper<AccountProof> eth_getProof(Address accountAddress, StorageKeys storageKeys, BlockParameter? blockParameter, CancellationToken cancellationToken = default)
@@ -1271,14 +1271,14 @@ public partial class EthRpcModule(
         SearchResult<BlockHeader> searchResult = _blockFinder.SearchForHeader(blockParameter);
         if (searchResult.IsError)
         {
-            return GetFailureResult<AccountProof, BlockHeader>(searchResult, _ethSyncingInfo.SyncMode.HaveNotSyncedHeadersYet());
+            return GetFailureResult<AccountProof, BlockHeader>(searchResult, _ethSyncingInfo.SyncStatus.HaveNotSyncedHeadersYet());
         }
 
         BlockHeader header = searchResult.Object!;
 
         if (!_blockchainBridge.HasStateForBlock(header!))
         {
-            return _ethSyncingInfo.HaveNotSyncedStateYet() || !WasStatePruned(header)
+            return _ethSyncingInfo.SyncStatus.HaveNotSyncedStateYet() || !WasStatePruned(header)
                 ? GetStateFailureResult<AccountProof>(header)
                 : ResultWrapper<AccountProof>.Fail(ErrorMessages.PrunedHistoryUnavailable, ErrorCodes.PrunedHistoryUnavailable);
         }
@@ -1409,7 +1409,7 @@ public partial class EthRpcModule(
         SearchResult<BlockHeader> searchResult = _blockFinder.SearchForHeader(blockParameter);
         if (searchResult.IsError)
         {
-            return GetFailureResult<AccountForRpc?, BlockHeader>(searchResult, _ethSyncingInfo.SyncMode.HaveNotSyncedHeadersYet());
+            return GetFailureResult<AccountForRpc?, BlockHeader>(searchResult, _ethSyncingInfo.SyncStatus.HaveNotSyncedHeadersYet());
         }
 
         BlockHeader header = searchResult.Object!;
@@ -1426,7 +1426,7 @@ public partial class EthRpcModule(
         SearchResult<BlockHeader> searchResult = _blockFinder.SearchForHeader(blockParameter);
         if (searchResult.IsError)
         {
-            return GetFailureResult<AccountInfoForRpc?, BlockHeader>(searchResult, _ethSyncingInfo.SyncMode.HaveNotSyncedHeadersYet());
+            return GetFailureResult<AccountInfoForRpc?, BlockHeader>(searchResult, _ethSyncingInfo.SyncStatus.HaveNotSyncedHeadersYet());
         }
 
         BlockHeader header = searchResult.Object!;
@@ -1478,7 +1478,7 @@ public partial class EthRpcModule(
         _blockFinder.Head?.Number >= header.Number && _blockFinder.IsMainChain(header);
 
     private ResultWrapper<TResult> GetStateFailureResult<TResult>(BlockHeader header) =>
-        ResultWrapper<TResult>.Fail($"No state available for block {header.ToString(BlockHeader.Format.FullHashAndNumber)}", ErrorCodes.ResourceUnavailable, _ethSyncingInfo.HaveNotSyncedStateYet());
+        ResultWrapper<TResult>.Fail($"No state available for block {header.ToString(BlockHeader.Format.FullHashAndNumber)}", ErrorCodes.ResourceUnavailable, _ethSyncingInfo.SyncStatus.HaveNotSyncedStateYet());
 
     public virtual ResultWrapper<ReceiptForRpc?> eth_getTransactionReceipt(Hash256 txHash)
     {

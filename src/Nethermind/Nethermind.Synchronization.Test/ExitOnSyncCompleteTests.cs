@@ -17,15 +17,15 @@ public class ExitOnSyncCompleteTests
     [Test]
     public async Task TestWillExit()
     {
-        ISyncModeSelector syncMode = Substitute.For<ISyncModeSelector>();
+        ISyncStatusTracker syncStatus = Substitute.For<ISyncStatusTracker>();
         IProcessExitSource exitSource = Substitute.For<IProcessExitSource>();
         TimeSpan exitConditionDuration = TimeSpan.FromMilliseconds(10);
 
-        exitSource.WatchForExit(syncMode, LimboLogs.Instance, exitConditionDuration: exitConditionDuration);
+        exitSource.WatchForExit(syncStatus, LimboLogs.Instance, exitConditionDuration: exitConditionDuration);
 
-        syncMode.Changed += Raise.EventWith(this, new SyncModeChangedEventArgs(SyncMode.All, SyncMode.WaitingForBlock));
+        syncStatus.Changed += Raise.EventWith(this, new SyncStatusChangedEventArgs(SyncStatus.All, SyncStatus.WaitingForBlock));
         await Task.Delay(exitConditionDuration * 2);
-        syncMode.Changed += Raise.EventWith(this, new SyncModeChangedEventArgs(SyncMode.All, SyncMode.WaitingForBlock));
+        syncStatus.Changed += Raise.EventWith(this, new SyncStatusChangedEventArgs(SyncStatus.All, SyncStatus.WaitingForBlock));
 
         exitSource.Received().Exit(0);
     }
@@ -33,15 +33,15 @@ public class ExitOnSyncCompleteTests
     [Test]
     public async Task TestWillNotExitIfStillSyncing()
     {
-        ISyncModeSelector syncMode = Substitute.For<ISyncModeSelector>();
+        ISyncStatusTracker syncStatus = Substitute.For<ISyncStatusTracker>();
         IProcessExitSource exitSource = Substitute.For<IProcessExitSource>();
         TimeSpan exitConditionDuration = TimeSpan.FromMilliseconds(10);
 
-        exitSource.WatchForExit(syncMode, LimboLogs.Instance, exitConditionDuration: exitConditionDuration);
+        exitSource.WatchForExit(syncStatus, LimboLogs.Instance, exitConditionDuration: exitConditionDuration);
 
-        syncMode.Changed += Raise.EventWith(this, new SyncModeChangedEventArgs(SyncMode.All, SyncMode.WaitingForBlock));
+        syncStatus.Changed += Raise.EventWith(this, new SyncStatusChangedEventArgs(SyncStatus.All, SyncStatus.WaitingForBlock));
         await Task.Delay(exitConditionDuration);
-        syncMode.Changed += Raise.EventWith(this, new SyncModeChangedEventArgs(SyncMode.All, SyncMode.FastBlocks));
+        syncStatus.Changed += Raise.EventWith(this, new SyncStatusChangedEventArgs(SyncStatus.All, SyncStatus.FastBlocks));
 
         exitSource.DidNotReceive().Exit(0);
     }

@@ -437,17 +437,17 @@ public class ReceiptTxHashesMigrationTests
         public readonly Block[] Blocks;
         public readonly IBlockProcessingQueue ProcessingQueue = Substitute.For<IBlockProcessingQueue>();
         public readonly IHistoryPruner HistoryPruner = Substitute.For<IHistoryPruner>();
-        private readonly ISyncModeSelector _syncModeSelector = Substitute.For<ISyncModeSelector>();
+        private readonly ISyncStatusTracker _syncStatusTracker = Substitute.For<ISyncStatusTracker>();
         private readonly IContainer _container;
         private readonly IDb _receipts;
 
         public Chain(int length, IColumnsDb<ReceiptsColumns>? receiptsDb = null)
         {
-            _syncModeSelector.Current.Returns(SyncMode.WaitingForBlock);
+            _syncStatusTracker.Current.Returns(SyncStatus.WaitingForBlock);
             ProcessingQueue.IsEmpty.Returns(true);
             ContainerBuilder builder = new ContainerBuilder()
                 .AddModule(new TestNethermindModule(new ReceiptConfig()))
-                .AddSingleton(_syncModeSelector)
+                .AddSingleton(_syncStatusTracker)
                 .AddSingleton(ProcessingQueue)
                 .AddSingleton(HistoryPruner);
             if (receiptsDb is not null) builder.AddSingleton(receiptsDb);

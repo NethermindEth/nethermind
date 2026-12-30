@@ -231,7 +231,7 @@ public class BlockAccessListsSyncFeedTests
             syncPeerPool,
             syncConfig,
             No.BeaconSync,
-            new TotalDifficultyBetterPeerStrategy(LimboLogs.Instance),
+            new TotalDifficultyBetterPeerStrategy(LimboLogs.Instance), Substitute.For<ISyncStatusTracker>(),
             LimboLogs.Instance);
         await selector.StopAsync();
 
@@ -263,7 +263,7 @@ public class BlockAccessListsSyncFeedTests
 
         selector.Update();
 
-        Assert.That(selector.Current, Is.EqualTo(SyncMode.Full | SyncMode.FastBlockAccessLists));
+        Assert.That(selector.Current, Is.EqualTo(SyncMode.Full));
 
         using BlockAccessListsSyncBatch batch = (await _feed.PrepareRequest())!;
         Assert.That(batch, Is.Not.Null);

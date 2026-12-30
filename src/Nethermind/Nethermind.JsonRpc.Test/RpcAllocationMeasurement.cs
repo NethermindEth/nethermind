@@ -209,7 +209,7 @@ public class RpcAllocationMeasurement
         chain.RpcConfig, chain.Bridge, chain.Container.Resolve<FilterStore>(), chain.Container.Resolve<FilterManager>(), chain.BlockFinder, chain.ReceiptFinder, chain.StateReader, chain.TxPool, chain.TxSender, chain.TestWallet,
         NullLogManager.Instance, chain.SpecProvider, chain.GasPriceOracle,
         new EthSyncingInfo(chain.BlockTree, Substitute.For<ISyncPointers>(), chain.Container.Resolve<ISyncConfig>(),
-            new StaticSelector(SyncMode.All), Substitute.For<ISyncProgressResolver>(), Synchronization.No.BeaconSync, chain.LogManager),
+            new StaticSyncStatusTracker(SyncStatus.All), Substitute.For<ISyncProgressResolver>(), Synchronization.No.BeaconSync, chain.LogManager),
         chain.FeeHistoryOracle!, chain.ProtocolsManager, chain.ForkInfo, new BlocksConfig().SecondsPerSlot, chain.HeadBlockSignal,
         new EthCapabilitiesProvider(chain.BlockTree.AsReadOnly(), chain.Container.Resolve<IStateBoundary>(), chain.Container.Resolve<ISyncConfig>(),
             Substitute.For<ISyncPointers>(), Substitute.For<IHistoryConfig>(), Substitute.For<IHistoryPruner>()),

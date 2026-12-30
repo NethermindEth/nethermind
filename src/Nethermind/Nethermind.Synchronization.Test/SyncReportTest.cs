@@ -38,23 +38,24 @@ namespace Nethermind.Synchronization.Test
             ITimer timer = Substitute.For<ITimer>();
             timerFactory.CreateTimer(Arg.Any<TimeSpan>()).Returns(timer);
 
-            Queue<SyncMode> syncModes = new();
-            syncModes.Enqueue(SyncMode.WaitingForBlock);
-            syncModes.Enqueue(SyncMode.Full | SyncMode.StateNodes);
-            syncModes.Enqueue(SyncMode.Full);
-            syncModes.Enqueue(SyncMode.FastBlocks);
-            syncModes.Enqueue(SyncMode.StateNodes);
-            syncModes.Enqueue(SyncMode.Disconnected);
+            Queue<SyncStatus> syncStatuses = new();
+            syncStatuses.Enqueue(SyncStatus.WaitingForBlock);
+            syncStatuses.Enqueue(SyncStatus.Full | SyncStatus.StateNodes);
+            syncStatuses.Enqueue(SyncStatus.Full);
+            syncStatuses.Enqueue(SyncStatus.FastBlocks);
+            syncStatuses.Enqueue(SyncStatus.StateNodes);
+            syncStatuses.Enqueue(SyncStatus.Disconnected);
 
             SyncConfig syncConfig = new()
             {
                 FastSync = fastSync,
             };
 
-            SyncReport syncReport = new(pool, Substitute.For<INodeStatsManager>(), syncConfig, Substitute.For<IPivot>(), Substitute.For<IBlockFinder>(), Substitute.For<ITimestamper>(), new BlocksConfig(), new SyncStatusTracker(), LimboLogs.Instance, timerFactory);
+            SyncStatusTracker syncStatusTracker = new(LimboLogs.Instance);
+            SyncReport syncReport = new(pool, Substitute.For<INodeStatsManager>(), syncConfig, Substitute.For<IPivot>(), Substitute.For<IBlockFinder>(), Substitute.For<ITimestamper>(), new BlocksConfig(), syncStatusTracker, LimboLogs.Instance, timerFactory);
 
             void UpdateMode() =>
-                syncReport.SyncModeSelectorOnChanged(null, new SyncModeChangedEventArgs(SyncMode.None, syncModes.Count > 0 ? syncModes.Dequeue() : SyncMode.Full));
+                syncStatusTracker.SetSyncStatus(SyncStatus.All, syncStatuses.Count > 0 ? syncStatuses.Dequeue() : SyncStatus.Full);
 
             timer.Elapsed += Raise.Event();
             UpdateMode();
@@ -83,10 +84,10 @@ namespace Nethermind.Synchronization.Test
             logManager.GetClassLogger<SyncReport>().Returns(logger);
             logManager.GetClassLogger<ProgressLogger>().Returns(logger);
 
-            Queue<SyncMode> syncModes = new();
-            syncModes.Enqueue(SyncMode.FastHeaders);
-            syncModes.Enqueue(SyncMode.FastBodies);
-            syncModes.Enqueue(SyncMode.FastReceipts);
+            Queue<SyncStatus> syncStatuses = new();
+            syncStatuses.Enqueue(SyncStatus.FastHeaders);
+            syncStatuses.Enqueue(SyncStatus.FastBodies);
+            syncStatuses.Enqueue(SyncStatus.FastReceipts);
 
             SyncConfig syncConfig = new()
             {
@@ -94,14 +95,15 @@ namespace Nethermind.Synchronization.Test
                 PivotNumber = 100,
             };
 
-            SyncReport syncReport = new(pool, Substitute.For<INodeStatsManager>(), syncConfig, Substitute.For<IPivot>(), Substitute.For<IBlockFinder>(), Substitute.For<ITimestamper>(), new BlocksConfig(), new SyncStatusTracker(), logManager, timerFactory);
+            SyncStatusTracker syncStatusTracker = new(LimboLogs.Instance);
+            SyncReport syncReport = new(pool, Substitute.For<INodeStatsManager>(), syncConfig, Substitute.For<IPivot>(), Substitute.For<IBlockFinder>(), Substitute.For<ITimestamper>(), new BlocksConfig(), syncStatusTracker, logManager, timerFactory);
             syncReport.FastBlocksHeaders.Reset(0, 100);
             syncReport.FastBlocksHeaders.CurrentQueued = 0;
             syncReport.FastBlocksBodies.Reset(0, 70);
             syncReport.FastBlocksBodies.CurrentQueued = 0;
             syncReport.FastBlocksReceipts.Reset(0, 65);
             syncReport.FastBlocksReceipts.CurrentQueued = 0;
-            syncReport.SyncModeSelectorOnChanged(null, new SyncModeChangedEventArgs(SyncMode.None, SyncMode.FastHeaders | SyncMode.FastBodies | SyncMode.FastReceipts));
+            syncStatusTracker.SetSyncStatus(SyncStatus.All, SyncStatus.FastHeaders | SyncStatus.FastBodies | SyncStatus.FastReceipts);
             timer.Elapsed += Raise.Event();
 
             iLogger.Received(1).Info("Old Headers           0 /        100 (  0.00 %) [                                     ] queue        0 | current       0 Blk/s");
@@ -126,10 +128,10 @@ namespace Nethermind.Synchronization.Test
             logManager.GetClassLogger<SyncReport>().Returns(logger);
             logManager.GetClassLogger<ProgressLogger>().Returns(logger);
 
-            Queue<SyncMode> syncModes = new();
-            syncModes.Enqueue(SyncMode.FastHeaders);
-            syncModes.Enqueue(SyncMode.FastBodies);
-            syncModes.Enqueue(SyncMode.FastReceipts);
+            Queue<SyncStatus> syncStatuses = new();
+            syncStatuses.Enqueue(SyncStatus.FastHeaders);
+            syncStatuses.Enqueue(SyncStatus.FastBodies);
+            syncStatuses.Enqueue(SyncStatus.FastReceipts);
 
             SyncConfig syncConfig = new()
             {
@@ -142,8 +144,9 @@ namespace Nethermind.Synchronization.Test
                 syncConfig.AncientReceiptsBarrier = 35;
             }
 
-            SyncReport syncReport = new(pool, Substitute.For<INodeStatsManager>(), syncConfig, Substitute.For<IPivot>(), Substitute.For<IBlockFinder>(), Substitute.For<ITimestamper>(), new BlocksConfig(), new SyncStatusTracker(), logManager, timerFactory);
-            syncReport.SyncModeSelectorOnChanged(null, new SyncModeChangedEventArgs(SyncMode.None, SyncMode.FastHeaders | SyncMode.FastBodies | SyncMode.FastReceipts));
+            SyncStatusTracker syncStatusTracker = new(LimboLogs.Instance);
+            _ = new SyncReport(pool, Substitute.For<INodeStatsManager>(), syncConfig, Substitute.For<IPivot>(), Substitute.For<IBlockFinder>(), Substitute.For<ITimestamper>(), new BlocksConfig(), syncStatusTracker, logManager, timerFactory);
+            syncStatusTracker.SetSyncStatus(SyncStatus.All, SyncStatus.FastHeaders | SyncStatus.FastBodies | SyncStatus.FastReceipts);
             timer.Elapsed += Raise.Event();
 
             if (setBarriers)
@@ -172,23 +175,23 @@ namespace Nethermind.Synchronization.Test
 
         private static IEnumerable<TestCaseData> SyncBehindCases()
         {
-            yield return new TestCaseData(SyncBehindThreshold(DefaultSecondsPerSlot) + 1, SyncMode.Full, DefaultSecondsPerSlot) { ExpectedResult = true, TestName = "Just past the threshold in full sync" };
-            yield return new TestCaseData(10 * 60UL, SyncMode.Full, DefaultSecondsPerSlot) { ExpectedResult = true, TestName = "Behind in full sync" };
-            yield return new TestCaseData(10 * 60UL, SyncMode.Full | SyncMode.StateNodes, DefaultSecondsPerSlot) { ExpectedResult = true, TestName = "Behind in fast sync" };
+            yield return new TestCaseData(SyncBehindThreshold(DefaultSecondsPerSlot) + 1, SyncStatus.Full, DefaultSecondsPerSlot) { ExpectedResult = true, TestName = "Just past the threshold in full sync" };
+            yield return new TestCaseData(10 * 60UL, SyncStatus.Full, DefaultSecondsPerSlot) { ExpectedResult = true, TestName = "Behind in full sync" };
+            yield return new TestCaseData(10 * 60UL, SyncStatus.Full | SyncStatus.StateNodes, DefaultSecondsPerSlot) { ExpectedResult = true, TestName = "Behind in fast sync" };
             // Blackout recovery: the CL feeds missed blocks via engine_newPayload, which leaves the
             // node in beacon-controlled WaitingForBlock rather than Full.
-            yield return new TestCaseData(2 * 60 * 60UL, SyncMode.WaitingForBlock, DefaultSecondsPerSlot) { ExpectedResult = true, TestName = "Behind in waiting for block" };
-            yield return new TestCaseData(SyncBehindThreshold(DefaultSecondsPerSlot), SyncMode.Full, DefaultSecondsPerSlot) { ExpectedResult = false, TestName = "Exactly at the threshold" };
-            yield return new TestCaseData(2 * 60UL, SyncMode.Full, DefaultSecondsPerSlot) { ExpectedResult = false, TestName = "Within the threshold" };
-            yield return new TestCaseData(10 * 60UL, SyncMode.FastHeaders, DefaultSecondsPerSlot) { ExpectedResult = false, TestName = "Behind but not in a forward sync mode" };
-            yield return new TestCaseData(SyncBehindThreshold(2) + 1, SyncMode.Full, 2UL) { ExpectedResult = true, TestName = "Just past the threshold with short slots" };
-            yield return new TestCaseData(10 * 60UL, SyncMode.Full, 30UL) { ExpectedResult = false, TestName = "Within the threshold with long slots" };
+            yield return new TestCaseData(2 * 60 * 60UL, SyncStatus.WaitingForBlock, DefaultSecondsPerSlot) { ExpectedResult = true, TestName = "Behind in waiting for block" };
+            yield return new TestCaseData(SyncBehindThreshold(DefaultSecondsPerSlot), SyncStatus.Full, DefaultSecondsPerSlot) { ExpectedResult = false, TestName = "Exactly at the threshold" };
+            yield return new TestCaseData(2 * 60UL, SyncStatus.Full, DefaultSecondsPerSlot) { ExpectedResult = false, TestName = "Within the threshold" };
+            yield return new TestCaseData(10 * 60UL, SyncStatus.FastHeaders, DefaultSecondsPerSlot) { ExpectedResult = false, TestName = "Behind but not in a forward sync mode" };
+            yield return new TestCaseData(SyncBehindThreshold(2) + 1, SyncStatus.Full, 2UL) { ExpectedResult = true, TestName = "Just past the threshold with short slots" };
+            yield return new TestCaseData(10 * 60UL, SyncStatus.Full, 30UL) { ExpectedResult = false, TestName = "Within the threshold with long slots" };
         }
 
         [TestCaseSource(nameof(SyncBehindCases))]
-        public bool Sync_behind_is_reported_only_past_the_threshold_during_forward_sync(ulong secondsBehind, SyncMode syncMode, ulong secondsPerSlot)
+        public bool Sync_behind_is_reported_only_past_the_threshold_during_forward_sync(ulong secondsBehind, SyncStatus syncStatus, ulong secondsPerSlot)
         {
-            using SyncBehindHarness harness = new(syncMode, secondsPerSlot);
+            using SyncBehindHarness harness = new(syncStatus, secondsPerSlot);
             harness.SetHeadBehindBy(secondsBehind);
 
             harness.Tick();
@@ -196,15 +199,14 @@ namespace Nethermind.Synchronization.Test
             return harness.Reported(BehindMessage);
         }
 
-        [TestCase(SyncMode.StateNodes, SyncStatus.None, null)]
-        [TestCase(SyncMode.Full | SyncMode.StateNodes, SyncStatus.StateWaiting | SyncStatus.OldHeaders, "waiting for the headers")]
-        [TestCase(SyncMode.StateNodes, SyncStatus.SnapRanges | SyncStatus.OldHeaders, "downloading state ranges")]
-        [TestCase(SyncMode.BeaconHeaders, SyncStatus.StateHealing, "healing the state")]
-        [TestCase(SyncMode.StateNodes, SyncStatus.StateVerifying, "verifying the state")]
-        public void State_sync_report_names_the_running_phase(SyncMode syncMode, SyncStatus status, string? phase)
+        [TestCase(SyncStatus.StateNodes, null)]
+        [TestCase(SyncStatus.Full | SyncStatus.StateNodes | SyncStatus.StateWaiting | SyncStatus.FastHeaders, "waiting for the headers")]
+        [TestCase(SyncStatus.StateNodes | SyncStatus.SnapRanges | SyncStatus.FastHeaders, "downloading state ranges")]
+        [TestCase(SyncStatus.BeaconHeaders | SyncStatus.StateHealing, "healing the state")]
+        [TestCase(SyncStatus.StateNodes | SyncStatus.StateVerifying, "verifying the state")]
+        public void State_sync_report_names_the_running_phase(SyncStatus syncStatus, string? phase)
         {
-            using SyncBehindHarness harness = new(syncMode);
-            harness.SyncStatusTracker.SetSyncStatus(status, status);
+            using SyncBehindHarness harness = new(syncStatus);
 
             harness.Tick();
 
@@ -214,7 +216,7 @@ namespace Nethermind.Synchronization.Test
         [Test]
         public void Sync_behind_is_reported_once_per_interval_regardless_of_tick_length([Values] bool isDebug)
         {
-            using SyncBehindHarness harness = new(SyncMode.Full, isDebug: isDebug);
+            using SyncBehindHarness harness = new(SyncStatus.Full, isDebug: isDebug);
             harness.SetHeadBehindBy(10 * 60);
 
             harness.Tick();
@@ -239,7 +241,7 @@ namespace Nethermind.Synchronization.Test
         [TestCase(true, TestName = "Genesis head")]
         public void Sync_behind_is_not_reported_without_a_meaningful_head(bool hasGenesisHead)
         {
-            using SyncBehindHarness harness = new(SyncMode.Full);
+            using SyncBehindHarness harness = new(SyncStatus.Full);
             harness.BlockFinder.Head.Returns(hasGenesisHead ? Build.A.Block.Genesis.WithTimestamp(1).TestObject : null);
 
             harness.Tick();
@@ -250,7 +252,7 @@ namespace Nethermind.Synchronization.Test
         [Test]
         public void Sync_behind_escalates_to_warning_only_after_the_node_reached_the_tip()
         {
-            using SyncBehindHarness harness = new(SyncMode.Full);
+            using SyncBehindHarness harness = new(SyncStatus.Full);
             harness.SetHeadBehindBy(10 * 60);
 
             harness.Tick();
@@ -274,7 +276,7 @@ namespace Nethermind.Synchronization.Test
         [Test]
         public void Caught_up_is_reported_once_after_being_behind()
         {
-            using SyncBehindHarness harness = new(SyncMode.Full);
+            using SyncBehindHarness harness = new(SyncStatus.Full);
 
             // Starting at the tip leaves nothing to recover from.
             harness.SetHeadBehindBy(12);
@@ -302,16 +304,16 @@ namespace Nethermind.Synchronization.Test
             Assert.That(harness.Reported(CaughtUpMessage), Is.False);
         }
 
-        [TestCase(SyncMode.WaitingForBlock, 60UL, 6 * 60UL, EtaMessage + ": 3m 0s", TestName = "Head advancing faster than the clock")]
-        [TestCase(SyncMode.WaitingForBlock, 60UL, 60UL, NotClosingMessage, TestName = "Head advancing as fast as the clock")]
-        [TestCase(SyncMode.WaitingForBlock, 60UL, 30UL, NotClosingMessage, TestName = "Head advancing slower than the clock")]
-        [TestCase(SyncMode.WaitingForBlock, 3 * 60UL, 6 * 60UL, null, TestName = "Previous sample too old")]
-        [TestCase(SyncMode.Full | SyncMode.StateNodes, 60UL, 0UL, null, TestName = "Head held back by state sync")]
-        public void Sync_behind_reports_catch_up_eta_from_head_progress_since_the_previous_report(SyncMode syncMode, ulong secondsBetweenReports, ulong headAdvanceSeconds, string? expected)
+        [TestCase(SyncStatus.WaitingForBlock, 60UL, 6 * 60UL, EtaMessage + ": 3m 0s", TestName = "Head advancing faster than the clock")]
+        [TestCase(SyncStatus.WaitingForBlock, 60UL, 60UL, NotClosingMessage, TestName = "Head advancing as fast as the clock")]
+        [TestCase(SyncStatus.WaitingForBlock, 60UL, 30UL, NotClosingMessage, TestName = "Head advancing slower than the clock")]
+        [TestCase(SyncStatus.WaitingForBlock, 3 * 60UL, 6 * 60UL, null, TestName = "Previous sample too old")]
+        [TestCase(SyncStatus.Full | SyncStatus.StateNodes, 60UL, 0UL, null, TestName = "Head held back by state sync")]
+        public void Sync_behind_reports_catch_up_eta_from_head_progress_since_the_previous_report(SyncStatus syncStatus, ulong secondsBetweenReports, ulong headAdvanceSeconds, string? expected)
         {
             const ulong initialSecondsBehind = 20 * 60;
 
-            using SyncBehindHarness harness = new(syncMode);
+            using SyncBehindHarness harness = new(syncStatus);
             harness.SetHeadBehindBy(initialSecondsBehind);
 
             harness.Tick();
@@ -336,13 +338,12 @@ namespace Nethermind.Synchronization.Test
             private readonly ITimer _timer = Substitute.For<ITimer>();
 
             internal SyncReport SyncReport { get; }
-            internal ISyncStatusTracker SyncStatusTracker { get; }
             internal ManualTimestamper Clock { get; } = new(SyncBehindNow);
             internal TimeSpan TickInterval { get; private set; }
             internal InterfaceLogger Logger { get; } = Substitute.For<InterfaceLogger>();
             internal IBlockFinder BlockFinder { get; } = Substitute.For<IBlockFinder>();
 
-            internal SyncBehindHarness(SyncMode syncMode, ulong secondsPerSlot = DefaultSecondsPerSlot, bool isDebug = false)
+            internal SyncBehindHarness(SyncStatus syncStatus, ulong secondsPerSlot = DefaultSecondsPerSlot, bool isDebug = false)
             {
                 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 
@@ -373,9 +374,9 @@ namespace Nethermind.Synchronization.Test
                     .AddSingleton(Substitute.For<IWorldStateManager>())
                     .Build();
 
-                SyncStatusTracker = _container.Resolve<ISyncStatusTracker>();
+                ISyncStatusTracker syncStatusTracker = _container.Resolve<ISyncStatusTracker>();
                 SyncReport = (SyncReport)_container.Resolve<ISyncReport>();
-                SyncReport.SyncModeSelectorOnChanged(null, new SyncModeChangedEventArgs(SyncMode.None, syncMode));
+                syncStatusTracker.SetSyncStatus(SyncStatus.All, syncStatus);
             }
 
             /// <summary>Keeps the head <paramref name="secondsBehind"/> behind the clock, however far the clock is advanced.</summary>

@@ -41,7 +41,7 @@ public sealed class ReceiptTxHashesMigration(
     IBlockStore blockStore,
     IBlockTree blockTree,
     IChainLevelInfoRepository chainLevels,
-    ISyncModeSelector syncModeSelector,
+    ISyncStatusTracker syncStatusTracker,
     IBlockProcessingQueue blockProcessingQueue,
     IHistoryPruner historyPruner,
     ITimestamper timestamper,
@@ -91,7 +91,7 @@ public sealed class ReceiptTxHashesMigration(
     {
         try
         {
-            await syncModeSelector.WaitUntilMode(static mode => mode.NotSyncing(), cancellationToken);
+            await syncStatusTracker.WaitUntil(static status => status.NotSyncing(), cancellationToken);
             await Migrate(cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

@@ -21,20 +21,6 @@ namespace Nethermind.Facade.Eth
         /// </remarks>
         TimeSpan UpdateAndGetSyncTime();
 
-        SyncMode SyncMode { get; }
-
-        /// <summary>The downloads the sync runners are running now.</summary>
         SyncStatus SyncStatus { get; }
-    }
-
-    public static class EthSyncingInfoExtensions
-    {
-        /// <summary>Whether the state is still to be downloaded.</summary>
-        /// <remarks>
-        /// The mode leaves <see cref="SyncMode.StateNodes"/> while a beacon mode is active although state sync keeps
-        /// running, and the status is not set before state sync starts or after it fails, so both are checked.
-        /// </remarks>
-        public static bool HaveNotSyncedStateYet(this IEthSyncingInfo ethSyncingInfo) =>
-            ethSyncingInfo.SyncMode.HaveNotSyncedStateYet() || ethSyncingInfo.SyncStatus.IsStateSyncing();
     }
 }

@@ -18,9 +18,9 @@ namespace Nethermind.Synchronization.Test.ParallelSync
 
         protected readonly bool _needToWaitForHeaders = needToWaitForHeaders;
 
-        protected SyncMode GetExpectationsIfNeedToWaitForHeaders(SyncMode expectedSyncModes)
+        protected SyncMode GetExpectationsIfNeedToWaitForHeaders(SyncMode expectedSyncModes, FastBlocksState fastBlocksState)
         {
-            if (_needToWaitForHeaders && (expectedSyncModes & SyncMode.FastHeaders) == SyncMode.FastHeaders)
+            if (_needToWaitForHeaders && fastBlocksState == FastBlocksState.None)
             {
                 expectedSyncModes &= ~SyncMode.StateNodes;
                 expectedSyncModes &= ~SyncMode.Full;

@@ -54,7 +54,7 @@ public class CollectionsPerDecommitTests
             { "Merge.CollectionsPerUnconditionalDecommit", "-1" }
         }));
 
-        NoSyncGcRegionStrategy strategy = new(Substitute.For<ISyncModeSelector>(), configProvider.GetConfig<IMergeConfig>());
+        NoSyncGcRegionStrategy strategy = new(Substitute.For<ISyncStatusTracker>(), configProvider.GetConfig<IMergeConfig>());
 
         using (Assert.EnterMultipleScope())
         {

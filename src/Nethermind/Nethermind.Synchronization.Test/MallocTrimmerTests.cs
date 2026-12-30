@@ -13,26 +13,26 @@ namespace Nethermind.Synchronization.Test;
 
 public class MallocTrimmerTests
 {
-    [TestCase(SyncMode.None, false)]
-    [TestCase(SyncMode.WaitingForBlock, false)]
-    [TestCase(SyncMode.FastBlocks, true)]
-    public async Task TestTrim(SyncMode mode, bool doReceive)
+    [TestCase(SyncStatus.None, false)]
+    [TestCase(SyncStatus.WaitingForBlock, false)]
+    [TestCase(SyncStatus.FastBlocks, true)]
+    public async Task TestTrim(SyncStatus mode, bool doReceive)
     {
         MallocHelper helper = Substitute.For<MallocHelper>();
         TaskCompletionSource trimmed = new(TaskCreationOptions.RunContinuationsAsynchronously);
         helper.When(h => h.MallocTrim(Arg.Any<uint>())).Do(_ => trimmed.TrySetResult());
 
-        ISyncModeSelector syncModeSelector = Substitute.For<ISyncModeSelector>();
-        MallocTrimmer trimmer = new(syncModeSelector, TimeSpan.FromMilliseconds(1), NullLogManager.Instance, helper);
+        ISyncStatusTracker syncStatusTracker = Substitute.For<ISyncStatusTracker>();
+        MallocTrimmer trimmer = new(syncStatusTracker, TimeSpan.FromMilliseconds(1), NullLogManager.Instance, helper);
 
-        syncModeSelector.Changed += Raise.EventWith(null,
-            new SyncModeChangedEventArgs(SyncMode.Full, mode));
+        syncStatusTracker.Changed += Raise.EventWith(null,
+            new SyncStatusChangedEventArgs(SyncStatus.Full, mode));
 
         // The timer ticks on the thread pool and may be late on a loaded runner, so wait for the first trim.
         await Task.WhenAny(trimmed.Task, Task.Delay(TimeSpan.FromMilliseconds(doReceive ? 10_000 : 100)));
 
-        syncModeSelector.Changed += Raise.EventWith(null,
-            new SyncModeChangedEventArgs(SyncMode.None, SyncMode.None));
+        syncStatusTracker.Changed += Raise.EventWith(null,
+            new SyncStatusChangedEventArgs(SyncStatus.None, SyncStatus.None));
 
         if (doReceive)
         {

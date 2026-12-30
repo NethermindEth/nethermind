@@ -27,7 +27,7 @@ namespace Nethermind.Synchronization.ParallelSync
     ///     - Their are enabled based on <see cref="IBeaconSyncStrategy.ShouldBeInBeaconHeaders"/> and <see cref="IBeaconSyncStrategy.ShouldBeInBeaconModeControl"/>.
     /// * When <see cref="ISyncConfig.FastSync"/> is enabled:
     ///     - Beacon modes are exclusive with <see cref="SyncMode.Full"/> and <see cref="SyncMode.StateNodes"/>.
-    ///     - Beacon modes can run parallel with syncing old state (<see cref="SyncMode.FastHeaders"/>, <see cref="SyncMode.FastBlocks"/> (the default and always on) and <see cref="SyncMode.FastReceipts"/>).
+    ///     - Beacon modes can run parallel with the old block downloads of the fast sync runner, which are not selected here.
     /// * When <see cref="ISyncConfig.FastSync"/> is disabled:
     ///     - Beacon modes are allied directly.
     ///     - If no Beacon mode is applied and we have good peers on the network we apply <see cref="SyncMode.Full"/>,.
@@ -38,6 +38,7 @@ namespace Nethermind.Synchronization.ParallelSync
         ISyncConfig syncConfig,
         IBeaconSyncStrategy beaconSyncStrategy,
         IBetterPeerStrategy betterPeerStrategy,
+        ISyncStatusTracker syncStatusTracker,
         ILogManager logManager) : ISyncModeSelector
     {
         private readonly ISyncProgressResolver _syncProgressResolver = syncProgressResolver;
@@ -53,13 +54,7 @@ namespace Nethermind.Synchronization.ParallelSync
         private EventHandler<SyncModeChangedEventArgs>? _changed;
 
         private bool FastSyncEnabled => _syncConfig.FastSync;
-        private bool FastBodiesEnabled => FastSyncEnabled && _syncConfig.DownloadBodiesInFastSync;
-        private bool FastReceiptsEnabled => FastSyncEnabled && _syncConfig.DownloadReceiptsInFastSync;
-        private bool FastBlockAccessListsEnabled => FastSyncEnabled && _syncConfig.DownloadBlockAccessListsInFastSync;
         private bool FastBlocksHeadersFinished => !FastSyncEnabled || _syncProgressResolver.IsFastBlocksHeadersFinished();
-        private bool FastBlocksBodiesFinished => !FastBodiesEnabled || _syncProgressResolver.IsFastBlocksBodiesFinished();
-        private bool FastBlocksReceiptsFinished => !FastReceiptsEnabled || _syncProgressResolver.IsFastBlocksReceiptsFinished();
-        private bool FastBlockAccessListsFinished => !FastBlockAccessListsEnabled || _syncProgressResolver.IsFastBlockAccessListsFinished();
         private bool NotNeedToWaitForHeaders => !_needToWaitForHeaders || FastBlocksHeadersFinished;
         private ulong TotalSyncLag => _syncConfig.StateMinDistanceFromHead + _syncConfig.HeaderStateDistance;
 
@@ -156,11 +151,6 @@ namespace Nethermind.Synchronization.ParallelSync
                     else
                     {
                         best.IsInStateSync = ShouldBeInStateSyncMode(best);
-                        best.IsInFastHeaders = ShouldBeInFastHeadersMode(best);
-                        // Only reported: FastSyncRunner runs these downloads.
-                        best.IsInFastBodies = best.StateDownloaded && FastBlocksHeadersFinished && !FastBlocksBodiesFinished;
-                        best.IsInFastReceipts = best.StateDownloaded && FastBlocksBodiesFinished && !FastBlocksReceiptsFinished;
-                        best.IsInFastBlockAccessLists = best.StateDownloaded && FastBlocksHeadersFinished && !FastBlockAccessListsFinished;
                         best.IsInFullSync = ShouldBeInFullSyncMode(best);
                         best.IsInDisconnected = ShouldBeInDisconnectedMode(best);
                         best.IsInWaitingForBlock = ShouldBeInWaitingForBlockMode(best);
@@ -168,10 +158,6 @@ namespace Nethermind.Synchronization.ParallelSync
 
                         newModes = SyncMode.None;
                         CheckAddFlag(best.IsInBeaconHeaders, SyncMode.BeaconHeaders, ref newModes);
-                        CheckAddFlag(best.IsInFastHeaders, SyncMode.FastHeaders, ref newModes);
-                        CheckAddFlag(best.IsInFastBodies, SyncMode.FastBodies, ref newModes);
-                        CheckAddFlag(best.IsInFastReceipts, SyncMode.FastReceipts, ref newModes);
-                        CheckAddFlag(best.IsInFastBlockAccessLists, SyncMode.FastBlockAccessLists, ref newModes);
                         CheckAddFlag(best.IsInFullSync, SyncMode.Full, ref newModes);
                         CheckAddFlag(best.IsInStateSync, SyncMode.StateNodes, ref newModes);
                         CheckAddFlag(best.IsInDisconnected, SyncMode.Disconnected, ref newModes);
@@ -180,7 +166,7 @@ namespace Nethermind.Synchronization.ParallelSync
                         if (IsTheModeSwitchWorthMentioning(current, newModes))
                         {
                             if (_logger.IsInfo)
-                                _logger.Info($"Changing sync {current.ToFlagsString()} to {newModes.ToFlagsString()} at {BuildStateString(best)}");
+                                _logger.Info($"Changing sync {current} to {newModes} at {BuildStateString(best)}");
                         }
                     }
 
@@ -207,7 +193,7 @@ namespace Nethermind.Synchronization.ParallelSync
         {
             if (_logger.IsTrace)
             {
-                _logger.Trace($"Changing state to {newModes.ToFlagsString()} | {reason}");
+                _logger.Trace($"Changing state to {newModes} | {reason}");
             }
 
             SyncMode previous = Current;
@@ -221,6 +207,7 @@ namespace Nethermind.Synchronization.ParallelSync
                 changed = _changed;
             }
 
+            syncStatusTracker.SetSyncStatus(SyncStatus.Selected, (SyncStatus)newModes);
             changed?.Invoke(this, args);
         }
 
@@ -350,27 +337,7 @@ namespace Nethermind.Synchronization.ParallelSync
             return result;
         }
 
-        // ReSharper disable once UnusedParameter.Local
-        private bool ShouldBeInFastHeadersMode(Snapshot best)
-        {
-            bool fastBlocksHeadersNotFinished = !FastBlocksHeadersFinished;
-
-            if (_logger.IsTrace)
-            {
-                LogDetailedSyncModeChecks("HEADERS",
-                    (nameof(fastBlocksHeadersNotFinished), fastBlocksHeadersNotFinished));
-            }
-
-            // this is really the only condition - fast blocks headers can always run if there are peers until it is done
-            // also fast blocks headers can run in parallel with all other sync modes
-            return fastBlocksHeadersNotFinished;
-        }
-
         private static bool ShouldBeInDisconnectedMode(Snapshot best) =>
-                !best.IsInFastBodies &&
-                !best.IsInFastHeaders &&
-                !best.IsInFastReceipts &&
-                !best.IsInFastBlockAccessLists &&
                 !best.IsInFullSync &&
                 !best.IsInStateSync &&
                 // maybe some more sophisticated heuristic?
@@ -619,14 +586,9 @@ namespace Nethermind.Synchronization.ParallelSync
                 AvailablePeerHead = availablePeerHead;
                 HighestInitializedPeerHead = highestInitializedPeerHead;
 
-                IsInWaitingForBlock = IsInDisconnected = IsInFastReceipts = IsInFastBlockAccessLists = IsInFastBodies = IsInFastHeaders
-                    = IsInFullSync = IsInStateSync = IsInBeaconHeaders = false;
+                IsInWaitingForBlock = IsInDisconnected = IsInFullSync = IsInStateSync = IsInBeaconHeaders = false;
             }
 
-            public bool IsInFastHeaders { get; set; }
-            public bool IsInFastBodies { get; set; }
-            public bool IsInFastReceipts { get; set; }
-            public bool IsInFastBlockAccessLists { get; set; }
             public bool IsInStateSync { get; set; }
             public bool IsInFullSync { get; set; }
             public bool IsInDisconnected { get; set; }

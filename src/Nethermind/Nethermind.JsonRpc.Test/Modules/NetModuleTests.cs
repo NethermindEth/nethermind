@@ -64,7 +64,7 @@ namespace Nethermind.JsonRpc.Test.Modules
                 Substitute.For<IBlockValidator>(),
                 Substitute.For<ISealValidator>(),
                 Substitute.For<ISyncPeerPool>(),
-                Substitute.For<ISyncModeSelector>(),
+                Substitute.For<ISyncStatusTracker>(),
                 syncConfig,
                 Substitute.For<IGossipPolicy>(),
                 Substitute.For<IHistoryPruner>(),

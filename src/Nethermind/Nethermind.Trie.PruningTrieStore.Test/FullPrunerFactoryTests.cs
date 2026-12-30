@@ -83,8 +83,7 @@ public class FullPrunerFactoryTests
             timerFactory,
             new CompositePruningTrigger(),
             new OneLoggerLogManager(new(logger)),
-            new Lazy<ISyncModeSelector>(() => Substitute.For<ISyncModeSelector>()),
-            new Lazy<ISyncStatusTracker>(() => new SyncStatusTracker()));
+            new Lazy<ISyncStatusTracker>(() => new SyncStatusTracker(LimboLogs.Instance)));
 
         using FullPruner? pruner = factory.Create(Substitute.For<IWorldStateManager>(), Substitute.For<IPruningTrieStore>());
 

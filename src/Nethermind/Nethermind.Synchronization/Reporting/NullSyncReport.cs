@@ -3,7 +3,6 @@
 
 using Nethermind.Core;
 using Nethermind.Logging;
-using Nethermind.Synchronization.ParallelSync;
 
 namespace Nethermind.Synchronization.Reporting
 {
@@ -14,10 +13,6 @@ namespace Nethermind.Synchronization.Reporting
         }
 
         public static NullSyncReport Instance = new();
-
-        public void SyncModeSelectorOnChanged(object? sender, SyncModeChangedEventArgs e)
-        {
-        }
 
         public ProgressLogger FullSyncBlocksDownloaded { get; } = new("", LimboLogs.Instance);
         public long FullSyncBlocksKnown { get; set; }

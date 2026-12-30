@@ -1023,7 +1023,7 @@ public partial class EngineModuleTests
         [ValueSource(nameof(GetBlobsSyncStates))] (SyncingResult Snapshot, bool Serves) state)
     {
         IEthSyncingInfo syncingInfo = Substitute.For<IEthSyncingInfo>();
-        syncingInfo.SyncMode.Returns(state.Snapshot.SyncMode);
+        syncingInfo.SyncStatus.Returns(state.Snapshot.SyncStatus);
         syncingInfo.GetFullInfo().Returns(state.Snapshot);
         using MergeTestBlockchain chain = await CreateBlockchain(releaseSpec: Amsterdam.Instance, configurer: builder => builder.AddSingleton(syncingInfo));
         IEngineRpcModule rpcModule = chain.EngineRpcModule;

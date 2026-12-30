@@ -3,14 +3,11 @@
 
 using System;
 using Nethermind.Core;
-using Nethermind.Synchronization.ParallelSync;
 
 namespace Nethermind.Synchronization.Reporting
 {
     public interface ISyncReport : IDisposable
     {
-        void SyncModeSelectorOnChanged(object? sender, SyncModeChangedEventArgs e);
-
         ProgressLogger FullSyncBlocksDownloaded { get; }
 
         ProgressLogger FastBlocksHeaders { get; }

@@ -43,7 +43,8 @@ public class FastSyncRunnerTests
     [SetUp]
     public void Setup()
     {
-        _syncStatusTracker = new();
+        _syncStatusTracker = new(LimboLogs.Instance);
+        _syncStatusTracker.SetSyncStatus(SyncStatus.Selected, SyncStatus.None);
         _bodies = new();
         _receipts = new();
         _blockAccessLists = new();
@@ -64,7 +65,7 @@ public class FastSyncRunnerTests
     {
         Task run = CreateRunner().Run(token);
         await Task.WhenAll(_bodies.Started, _blockAccessLists.Started).WaitAsync(token);
-        Assert.That(_syncStatusTracker.Current, Is.EqualTo(SyncStatus.OldBodies | SyncStatus.OldBlockAccessLists));
+        Assert.That(_syncStatusTracker.Current, Is.EqualTo(SyncStatus.FastSync | SyncStatus.FastBodies | SyncStatus.FastBlockAccessLists));
         _blockAccessLists.Complete();
         Assert.That(_receipts.Started.IsCompleted, Is.False);
 
@@ -73,11 +74,12 @@ public class FastSyncRunnerTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(_bodies.IsFinished, Is.True);
-            Assert.That(_syncStatusTracker.Current & ~SyncStatus.OldBlockAccessLists, Is.EqualTo(SyncStatus.OldReceipts));
+            Assert.That(_syncStatusTracker.Current & ~SyncStatus.FastBlockAccessLists, Is.EqualTo(SyncStatus.FastSync | SyncStatus.FastReceipts));
         }
 
         _receipts.Complete();
         await run.WaitAsync(token);
+        Assert.That(_syncStatusTracker.Current, Is.EqualTo(SyncStatus.None));
         Received.InOrder(() =>
         {
             _blocksDb.Tune(ITunableDb.TuneType.AggressiveHeavyWrite);
@@ -183,10 +185,29 @@ public class FastSyncRunnerTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(_receipts.Started.IsCompleted, Is.False);
-            Assert.That(_syncStatusTracker.Current, Is.EqualTo(SyncStatus.None));
+            Assert.That(_syncStatusTracker.Current & ~SyncStatus.FastBlockAccessLists, Is.EqualTo(SyncStatus.FastSync | SyncStatus.FastBodies));
             // The databases may already be disposed on shutdown.
             _blocksDb.Received(cancelled ? 0 : 1).Tune(ITunableDb.TuneType.Default);
         }
+    }
+
+    [Test]
+    public async Task Does_not_report_syncing_while_block_access_lists_wait_for_the_pivot(CancellationToken token)
+    {
+        _progress.IsFastBlockAccessListsFinished().Returns(true);
+        _bodies.Complete();
+        _receipts.Complete();
+
+        Task run = CreateRunner().Run(token);
+        await _syncStatusTracker.WaitUntil(static status => status == SyncStatus.None, token);
+        Assert.That(run.IsCompleted, Is.False);
+
+        _progress.IsFastBlockAccessListsFinished().Returns(false);
+        await _syncStatusTracker.WaitUntil(static status => status == SyncStatus.FastBlockAccessLists, token);
+
+        _blockAccessLists.Complete();
+        await run.WaitAsync(token);
+        Assert.That(_syncStatusTracker.Current, Is.EqualTo(SyncStatus.None));
     }
 
     private void CompleteAll()

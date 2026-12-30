@@ -30,16 +30,11 @@ public class MultiSyncModeSelectorBeaconTests(bool needToWaitForHeaders, MultiSy
     private SyncMode GetBeaconSyncExpectations(SyncMode baseExpectations)
     {
         // when beacon control mode, Disconnected, Full, StateNodes are ignored, instead we are waiting from block from beacon node
-        baseExpectations = ChangeSyncMode(BeaconSync.ControlMode, baseExpectations, SyncMode.WaitingForBlock, true, SyncMode.Disconnected, SyncMode.Full, SyncMode.StateNodes);
-
-        // when beacon control mode, FastHeaders, FastBodies, FastReceipts, FastBlockAccessLists are run in parallel with waiting from block from beacon node
-        baseExpectations = ChangeSyncMode(BeaconSync.ControlMode, baseExpectations, SyncMode.WaitingForBlock, false, SyncMode.FastHeaders, SyncMode.FastBodies, SyncMode.FastReceipts, SyncMode.FastBlockAccessLists);
+        baseExpectations = ChangeSyncMode(BeaconSync.ControlMode, baseExpectations, SyncMode.WaitingForBlock, SyncMode.Disconnected, SyncMode.Full, SyncMode.StateNodes);
 
         // when beacon headers, WaitingForBlock, Full, StateNodes are ignored, instead we are syncing beacon headers
-        baseExpectations = ChangeSyncMode(BeaconSync.Headers, baseExpectations, SyncMode.BeaconHeaders, true, SyncMode.WaitingForBlock, SyncMode.Full, SyncMode.StateNodes);
+        baseExpectations = ChangeSyncMode(BeaconSync.Headers, baseExpectations, SyncMode.BeaconHeaders, SyncMode.WaitingForBlock, SyncMode.Full, SyncMode.StateNodes);
 
-        // when beacon headers, FastHeaders, FastBodies, FastReceipts, FastBlockAccessLists are run in parallel with beacon headers
-        baseExpectations = ChangeSyncMode(BeaconSync.Headers, baseExpectations, SyncMode.BeaconHeaders, false, SyncMode.FastHeaders, SyncMode.FastBodies, SyncMode.FastReceipts, SyncMode.FastBlockAccessLists);
         return baseExpectations;
     }
 
@@ -49,10 +44,9 @@ public class MultiSyncModeSelectorBeaconTests(bool needToWaitForHeaders, MultiSy
     /// <param name="onMode">Only change on this mode.</param>
     /// <param name="expectations">Expectations to change.</param>
     /// <param name="add">Mode to add.</param>
-    /// <param name="remove">Should remove <see cref="when"/> modes.</param>
-    /// <param name="when">When <see cref="add"/> mode should be added, can be removed based on <see cref="remove"/>.</param>
+    /// <param name="when">When <see cref="add"/> mode should be added. These modes are removed.</param>
     /// <returns>Changed expectations.</returns>
-    private SyncMode ChangeSyncMode(BeaconSync onMode, SyncMode expectations, SyncMode add, bool remove, params SyncMode[] when)
+    private SyncMode ChangeSyncMode(BeaconSync onMode, SyncMode expectations, SyncMode add, params SyncMode[] when)
     {
         if (_mode == onMode)
         {
@@ -66,11 +60,7 @@ public class MultiSyncModeSelectorBeaconTests(bool needToWaitForHeaders, MultiSy
                 {
                     if ((expectations & removeMode) != 0)
                     {
-                        if (remove)
-                        {
-                            expectations &= ~removeMode;
-                        }
-
+                        expectations &= ~removeMode;
                         expectations |= add;
                     }
                 }
@@ -139,7 +129,7 @@ public class MultiSyncModeSelectorBeaconTests(bool needToWaitForHeaders, MultiSy
             .IfThisNodeHasNeverSyncedBefore()
             .AndGoodPeersAreKnown()
             .When_FastSync_NoSnapSync_Configured()
-            .TheSyncModeShouldBe(GetBeaconSyncExpectations(SyncMode.FastHeaders));
+            .TheSyncModeShouldBe(GetBeaconSyncExpectations(SyncMode.None));
 
     [Test]
     public void In_the_middle_of_fast_sync_with_fast_blocks() => Scenario.GoesLikeThis(_needToWaitForHeaders)
@@ -147,7 +137,7 @@ public class MultiSyncModeSelectorBeaconTests(bool needToWaitForHeaders, MultiSy
             .IfThisNodeIsInTheMiddleOfFastSyncAndFastBlocks()
             .AndGoodPeersAreKnown()
             .When_FastSync_NoSnapSync_Configured()
-            .TheSyncModeShouldBe(GetExpectationsIfNeedToWaitForHeaders(GetBeaconSyncExpectations(SyncMode.FastHeaders | SyncMode.Full | SyncMode.StateNodes)));
+            .TheSyncModeShouldBe(GetExpectationsIfNeedToWaitForHeaders(GetBeaconSyncExpectations(SyncMode.Full | SyncMode.StateNodes), FastBlocksState.None));
 
     [Test]
     public void In_the_middle_of_fast_sync_with_fast_blocks_with_lesser_peers() => Scenario.GoesLikeThis(_needToWaitForHeaders)
@@ -155,7 +145,7 @@ public class MultiSyncModeSelectorBeaconTests(bool needToWaitForHeaders, MultiSy
             .IfThisNodeIsInTheMiddleOfFastSyncAndFastBlocks()
             .AndPeersAreOnlyUsefulForFastBlocks()
             .When_FastSync_NoSnapSync_Configured()
-            .TheSyncModeShouldBe(GetBeaconSyncExpectations(SyncMode.FastHeaders));
+            .TheSyncModeShouldBe(GetBeaconSyncExpectations(SyncMode.None));
 
     [Test]
     public void In_the_middle_of_fast_sync() => Scenario.GoesLikeThis(_needToWaitForHeaders)
@@ -188,7 +178,7 @@ public class MultiSyncModeSelectorBeaconTests(bool needToWaitForHeaders, MultiSy
             .IfThisNodeJustFinishedFastBlocksAndFastSync(fastBlocksState)
             .AndPeersAreOnlyUsefulForFastBlocks()
             .When_FastSync_NoSnapSync_Configured()
-            .TheSyncModeShouldBe(GetBeaconSyncExpectations(fastBlocksState.GetSyncMode()));
+            .TheSyncModeShouldBe(GetBeaconSyncExpectations(SyncMode.None));
 
     [Test]
     public void Finished_fast_sync_but_not_state_sync() => Scenario.GoesLikeThis(_needToWaitForHeaders)
@@ -204,7 +194,7 @@ public class MultiSyncModeSelectorBeaconTests(bool needToWaitForHeaders, MultiSy
             .ThisNodeFinishedFastSyncButNotFastBlocks()
             .AndGoodPeersAreKnown()
             .When_FastSync_NoSnapSync_Configured()
-            .TheSyncModeShouldBe(GetExpectationsIfNeedToWaitForHeaders(GetBeaconSyncExpectations(SyncMode.StateNodes | SyncMode.FastHeaders)));
+            .TheSyncModeShouldBe(GetExpectationsIfNeedToWaitForHeaders(GetBeaconSyncExpectations(SyncMode.StateNodes), FastBlocksState.None));
 
     [Test]
     public void Finished_state_node_but_not_fast_blocks() => Scenario.GoesLikeThis(_needToWaitForHeaders)
@@ -212,7 +202,7 @@ public class MultiSyncModeSelectorBeaconTests(bool needToWaitForHeaders, MultiSy
             .ThisNodeFinishedFastSyncButNotFastBlocks()
             .When_FastSync_NoSnapSync_Configured()
             .AndGoodPeersAreKnown()
-            .TheSyncModeShouldBe(GetExpectationsIfNeedToWaitForHeaders(GetBeaconSyncExpectations(SyncMode.StateNodes | SyncMode.FastHeaders)));
+            .TheSyncModeShouldBe(GetExpectationsIfNeedToWaitForHeaders(GetBeaconSyncExpectations(SyncMode.StateNodes), FastBlocksState.None));
 
     [TestCase(FastBlocksState.FinishedHeaders)]
     [TestCase(FastBlocksState.FinishedBodies)]
@@ -223,7 +213,7 @@ public class MultiSyncModeSelectorBeaconTests(bool needToWaitForHeaders, MultiSy
             .IfThisNodeJustFinishedStateSyncAndFastBlocks(fastBlocksState)
             .When_FastSync_NoSnapSync_Configured()
             .AndGoodPeersAreKnown()
-            .TheSyncModeShouldBe(GetBeaconSyncExpectations(SyncMode.Full | fastBlocksState.GetSyncMode(true)));
+            .TheSyncModeShouldBe(GetBeaconSyncExpectations(SyncMode.Full));
 
     [TestCase(FastBlocksState.None)]
     [TestCase(FastBlocksState.FinishedHeaders)]
@@ -234,7 +224,7 @@ public class MultiSyncModeSelectorBeaconTests(bool needToWaitForHeaders, MultiSy
             .IfThisNodeFinishedStateSyncButNotFastBlocks(fastBlocksState)
             .When_FastSync_NoSnapSync_Configured()
             .AndGoodPeersAreKnown()
-            .TheSyncModeShouldBe(GetExpectationsIfNeedToWaitForHeaders(GetBeaconSyncExpectations(SyncMode.Full | fastBlocksState.GetSyncMode(true))));
+            .TheSyncModeShouldBe(GetExpectationsIfNeedToWaitForHeaders(GetBeaconSyncExpectations(SyncMode.Full), fastBlocksState));
 
     [Test]
     public void When_finished_fast_sync_and_pre_pivot_block_appears() => Scenario.GoesLikeThis(_needToWaitForHeaders)
@@ -267,7 +257,7 @@ public class MultiSyncModeSelectorBeaconTests(bool needToWaitForHeaders, MultiSy
             .AndGoodPeersAreKnown()
             .WhenSnapSyncIsConfigured()
             .WhenStateAndBestHeaderCanBeBeDifferent(6) //allow best state to be max 6 block apart from best block header
-            .TheSyncModeShouldBe(SyncMode.Full | SyncMode.FastBodies | SyncMode.FastBlockAccessLists);
+            .TheSyncModeShouldBe(SyncMode.Full);
 
     [TestCase(FastBlocksState.None)]
     [TestCase(FastBlocksState.FinishedHeaders)]
@@ -279,7 +269,7 @@ public class MultiSyncModeSelectorBeaconTests(bool needToWaitForHeaders, MultiSy
             .IfThisNodeJustStartedFullSyncProcessing(fastBlocksState)
             .AndGoodPeersAreKnown()
             .When_FastSync_NoSnapSync_Configured()
-            .TheSyncModeShouldBe(GetExpectationsIfNeedToWaitForHeaders(GetBeaconSyncExpectations(SyncMode.Full | fastBlocksState.GetSyncMode(true))));
+            .TheSyncModeShouldBe(GetExpectationsIfNeedToWaitForHeaders(GetBeaconSyncExpectations(SyncMode.Full), fastBlocksState));
 
     [Test]
     public void When_just_started_full_sync_and_peers_moved_forward() => Scenario.GoesLikeThis(_needToWaitForHeaders)
@@ -369,7 +359,7 @@ public class MultiSyncModeSelectorBeaconTests(bool needToWaitForHeaders, MultiSy
             .IfThisNodeJustFinishedFastBlocksAndFastSync(FastBlocksState.FinishedHeaders)
             .When_FastSync_NoSnapSync_Configured()
             .AndPeersMovedSlightlyForward()
-            .TheSyncModeShouldBe(GetExpectationsIfNeedToWaitForHeaders(GetBeaconSyncExpectations(SyncMode.Full | SyncMode.StateNodes)));
+            .TheSyncModeShouldBe(GetBeaconSyncExpectations(SyncMode.Full | SyncMode.StateNodes));
 
     [TestCase(FastBlocksState.None)]
     [TestCase(FastBlocksState.FinishedHeaders)]
@@ -378,7 +368,7 @@ public class MultiSyncModeSelectorBeaconTests(bool needToWaitForHeaders, MultiSy
             .IfThisNodeJustFinishedFastBlocksAndFastSync(fastBlocksState)
             .AndPeersMovedSlightlyForward()
             .When_FastSync_NoSnapSync_Configured()
-            .TheSyncModeShouldBe(GetExpectationsIfNeedToWaitForHeaders(GetBeaconSyncExpectations(SyncMode.Full | SyncMode.StateNodes | fastBlocksState.GetSyncMode())));
+            .TheSyncModeShouldBe(GetExpectationsIfNeedToWaitForHeaders(GetBeaconSyncExpectations(SyncMode.Full | SyncMode.StateNodes), fastBlocksState));
 
     /// <summary>
     /// we DO NOT want the thing like below to happen (incorrectly go back to StateNodes from Full)
@@ -418,7 +408,7 @@ public class MultiSyncModeSelectorBeaconTests(bool needToWaitForHeaders, MultiSy
             .IfPeersMovedForwardBeforeThisNodeProcessedFirstFullBlock()
             .AndPeersMovedSlightlyForwardWithFastSyncLag()
             .When_FastSync_NoSnapSync_Configured()
-            .TheSyncModeShouldBe(GetExpectationsIfNeedToWaitForHeaders(GetBeaconSyncExpectations(SyncMode.Full | SyncMode.FastHeaders)));
+            .TheSyncModeShouldBe(GetExpectationsIfNeedToWaitForHeaders(GetBeaconSyncExpectations(SyncMode.Full), FastBlocksState.None));
 
     [Test]
     public void Simple_snap_sync() => Scenario.GoesLikeThis(_needToWaitForHeaders)
@@ -436,7 +426,7 @@ public class MultiSyncModeSelectorBeaconTests(bool needToWaitForHeaders, MultiSy
             .IfThisNodeHasNeverSyncedBefore()
             .AndGoodPeersAreKnown()
             .WhenSnapSyncIsConfigured()
-            .TheSyncModeShouldBe(GetBeaconSyncExpectations(SyncMode.FastHeaders));
+            .TheSyncModeShouldBe(GetBeaconSyncExpectations(SyncMode.None));
 
     [Test]
     public void Finished_fast_sync_but_not_snap_sync() => Scenario.GoesLikeThis(_needToWaitForHeaders)
@@ -452,7 +442,7 @@ public class MultiSyncModeSelectorBeaconTests(bool needToWaitForHeaders, MultiSy
             .ThisNodeFinishedFastSyncButNotFastBlocks()
             .AndGoodPeersAreKnown()
             .WhenSnapSyncIsConfigured()
-            .TheSyncModeShouldBe(GetExpectationsIfNeedToWaitForHeaders(GetBeaconSyncExpectations(SyncMode.StateNodes | SyncMode.FastHeaders)));
+            .TheSyncModeShouldBe(GetExpectationsIfNeedToWaitForHeaders(GetBeaconSyncExpectations(SyncMode.StateNodes), FastBlocksState.None));
 
     [Test]
     public void Finished_snap_node_but_not_fast_blocks() => Scenario.GoesLikeThis(_needToWaitForHeaders)
@@ -460,5 +450,5 @@ public class MultiSyncModeSelectorBeaconTests(bool needToWaitForHeaders, MultiSy
             .ThisNodeFinishedFastSyncButNotFastBlocks()
             .WhenSnapSyncIsConfigured()
             .AndGoodPeersAreKnown()
-            .TheSyncModeShouldBe(GetExpectationsIfNeedToWaitForHeaders(GetBeaconSyncExpectations(SyncMode.StateNodes | SyncMode.FastHeaders)));
+            .TheSyncModeShouldBe(GetExpectationsIfNeedToWaitForHeaders(GetBeaconSyncExpectations(SyncMode.StateNodes), FastBlocksState.None));
 }

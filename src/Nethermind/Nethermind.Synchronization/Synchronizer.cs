@@ -28,7 +28,6 @@ namespace Nethermind.Synchronization
 {
     public class Synchronizer(
         ISyncModeSelector syncModeSelector,
-        ISyncReport syncReport,
         ISyncConfig syncConfig,
         IBlockTree blockTree,
         ISyncPivotResolver syncPivotResolver,
@@ -82,8 +81,6 @@ namespace Nethermind.Synchronization
 
         private bool _disposed;
 
-        private bool _wasStateSyncing;
-
         /* sync events are used mainly for managing sync peers reputation */
         public event EventHandler<SyncEventArgs>? SyncEvent;
 
@@ -118,16 +115,14 @@ namespace Nethermind.Synchronization
 
             if (syncConfig.ExitOnSynced)
             {
-                exitSource.WatchForExit(SyncModeSelector, logManager, TimeSpan.FromSeconds(syncConfig.ExitOnSyncedWaitTimeSec));
+                exitSource.WatchForExit(syncStatusTracker, logManager, TimeSpan.FromSeconds(syncConfig.ExitOnSyncedWaitTimeSec));
             }
 
             WireMultiSyncModeSelector();
 
-            SyncModeSelector.Changed += syncReport.SyncModeSelectorOnChanged;
-
             if (syncConfig.GCOnFeedFinished)
             {
-                SyncModeSelector.Changed += GCOnFeedFinished;
+                syncStatusTracker.Changed += GCOnFeedFinished;
             }
 
             // Mode selection only begins once startup prerequisites are met: the DB block load has finished
@@ -156,30 +151,17 @@ namespace Nethermind.Synchronization
             }
         }
 
-        private void GCOnFeedFinished(object? sender, SyncModeChangedEventArgs e)
+        private void GCOnFeedFinished(object? sender, SyncStatusChangedEventArgs e)
         {
-            // The mode also leaves StateNodes for a beacon mode, during which state sync keeps running.
-            bool isStateSyncing = syncStatusTracker.Current.IsStateSyncing();
-            bool stateSyncFinished = _wasStateSyncing && !isStateSyncing;
-            _wasStateSyncing = isStateSyncing;
+            // The runners also clear their status when they are stopped by a shutdown.
+            if (_syncCancellation is not { IsCancellationRequested: false }) return;
 
-            if (stateSyncFinished || WasAnyModeFinished(e, SyncMode.FastReceipts, SyncMode.FastBlockAccessLists, SyncMode.FastBlocks))
+            bool stateSyncFinished = (e.Previous & SyncStatus.StateSync) != 0 && (e.Current & SyncStatus.StateSync) == 0;
+            bool oldBlocksFinished = (e.Previous & ~e.Current & SyncStatus.FastBlocks) != 0;
+            if (stateSyncFinished || oldBlocksFinished)
             {
                 GC.Collect(2, GCCollectionMode.Aggressive, true, true);
             }
-        }
-
-        private static bool WasAnyModeFinished(SyncModeChangedEventArgs e, params ReadOnlySpan<SyncMode> modes)
-        {
-            foreach (SyncMode mode in modes)
-            {
-                if (e.WasModeFinished(mode))
-                {
-                    return true;
-                }
-            }
-
-            return false;
         }
 
         private void StartForwardSyncComponents()

@@ -17,8 +17,7 @@ namespace Nethermind.Synchronization.ParallelSync
         ISyncConfig syncConfig,
         IBarrierSyncFeed<BodiesSyncBatch> bodiesSyncFeed,
         IBarrierSyncFeed<ReceiptsSyncBatch> receiptsSyncFeed,
-        IBarrierSyncFeed<BlockAccessListsSyncBatch> blockAccessListsSyncFeed,
-        ISyncStatusTracker syncStatusTracker)
+        IBarrierSyncFeed<BlockAccessListsSyncBatch> blockAccessListsSyncFeed)
         : ISyncProgressResolver
     {
         private readonly IBlockTree _blockTree = blockTree ?? throw new ArgumentNullException(nameof(blockTree));
@@ -51,7 +50,6 @@ namespace Nethermind.Synchronization.ParallelSync
         public bool IsFastBlockAccessListsFinished() => !IsFastBlocks() || !_syncConfig.DownloadBlockAccessListsInFastSync || blockAccessListsSyncFeed.IsFinished;
         public void RecalculateProgressPointers() => _blockTree.RecalculateTreeLevels();
         public (ulong BlockNumber, Hash256? BlockHash) SyncPivot => _blockTree.SyncPivot;
-        public SyncStatus SyncStatus => syncStatusTracker.Current;
         private bool IsFastBlocks() => _syncConfig.FastSync && _blockTree.SyncPivot.BlockNumber != 0UL; // if pivot number is 0 then it is equivalent to fast blocks disabled
     }
 }

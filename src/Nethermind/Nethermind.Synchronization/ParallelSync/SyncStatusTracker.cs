@@ -2,18 +2,20 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Numerics;
 using System.Threading;
+using System.Threading.Tasks;
+using Nethermind.Logging;
 
 namespace Nethermind.Synchronization.ParallelSync;
 
 /// <inheritdoc cref="ISyncStatusTracker"/>
-public sealed class SyncStatusTracker : ISyncStatusTracker
+public sealed class SyncStatusTracker(ILogManager logManager) : ISyncStatusTracker
 {
-    private static readonly SyncStatus[] SingleFlags = Array.FindAll(Enum.GetValues<SyncStatus>(), static status => BitOperations.IsPow2((int)status));
-
+    private readonly ILogger _logger = logManager.GetClassLogger<SyncStatusTracker>();
     private readonly Lock _lock = new();
-    private volatile SyncStatus _current;
+    private volatile SyncStatus _current = SyncStatus.Disconnected;
+
+    public event EventHandler<SyncStatusChangedEventArgs>? Changed;
 
     public SyncStatus Current => _current;
 
@@ -21,12 +23,37 @@ public sealed class SyncStatusTracker : ISyncStatusTracker
     {
         lock (_lock)
         {
-            SyncStatus updated = (_current & ~mask) | value;
-            _current = updated;
-            foreach (SyncStatus flag in SingleFlags)
+            SyncStatus previous = _current;
+            _current = (previous & ~mask) | value;
+            try
             {
-                Metrics.ActiveSyncStatus[flag] = (updated & flag) != 0 ? 1 : 0;
+                Changed?.Invoke(this, new SyncStatusChangedEventArgs(previous, _current));
             }
+            catch (Exception e)
+            {
+                // A failing subscriber must not stop the download that reports its status.
+                if (_logger.IsError) _logger.Error("Sync status subscriber failed", e);
+            }
+        }
+    }
+
+    public async Task WaitUntil(Func<SyncStatus, bool> predicate, CancellationToken cancellationToken)
+    {
+        TaskCompletionSource completionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnChanged(object? _, SyncStatusChangedEventArgs args)
+        {
+            if (predicate(args.Current)) completionSource.TrySetResult();
+        }
+
+        Changed += OnChanged;
+        try
+        {
+            if (predicate(Current)) return;
+            await completionSource.Task.WaitAsync(cancellationToken);
+        }
+        finally
+        {
+            Changed -= OnChanged;
         }
     }
 }

@@ -35,7 +35,7 @@ namespace Nethermind.Facade.Test.Eth
             blockTree.FindBestSuggestedHeader().Returns(Build.A.BlockHeader.WithNumber(6178001UL).TestObject);
             blockTree.Head.Returns(Build.A.Block.WithHeader(Build.A.BlockHeader.WithNumber(6178000UL).TestObject).TestObject);
             EthSyncingInfo ethSyncingInfo = new(blockTree, syncPointers, syncConfig,
-                new StaticSelector(SyncMode.All), syncProgressResolver, No.BeaconSync, LimboLogs.Instance);
+                new StaticSyncStatusTracker(SyncStatus.All), syncProgressResolver, No.BeaconSync, LimboLogs.Instance);
             SyncingResult syncingResult = ethSyncingInfo.GetFullInfo();
             using (Assert.EnterMultipleScope())
             {
@@ -43,7 +43,7 @@ namespace Nethermind.Facade.Test.Eth
                 Assert.That(syncingResult.CurrentBlock, Is.EqualTo(0UL));
                 Assert.That(syncingResult.HighestBlock, Is.EqualTo(0UL));
                 Assert.That(syncingResult.StartingBlock, Is.EqualTo(0UL));
-                Assert.That(syncingResult.SyncMode, Is.EqualTo(SyncMode.None));
+                Assert.That(syncingResult.SyncStatus, Is.EqualTo(SyncStatus.None));
             }
         }
 
@@ -59,7 +59,7 @@ namespace Nethermind.Facade.Test.Eth
             blockTree.FindBestSuggestedHeader().Returns(Build.A.BlockHeader.WithNumber(6178010UL).TestObject);
             blockTree.Head.Returns(Build.A.Block.WithHeader(Build.A.BlockHeader.WithNumber(6178000UL).TestObject).TestObject);
             EthSyncingInfo ethSyncingInfo = new(blockTree, syncPointers, syncConfig,
-                new StaticSelector(SyncMode.All), syncProgressResolver, No.BeaconSync, LimboLogs.Instance);
+                new StaticSyncStatusTracker(SyncStatus.All), syncProgressResolver, No.BeaconSync, LimboLogs.Instance);
             SyncingResult syncingResult = ethSyncingInfo.GetFullInfo();
             using (Assert.EnterMultipleScope())
             {
@@ -67,7 +67,7 @@ namespace Nethermind.Facade.Test.Eth
                 Assert.That(syncingResult.CurrentBlock, Is.EqualTo(6178000UL));
                 Assert.That(syncingResult.HighestBlock, Is.EqualTo(6178010UL));
                 Assert.That(syncingResult.StartingBlock, Is.EqualTo(6178000UL));
-                Assert.That(syncingResult.SyncMode, Is.EqualTo(SyncMode.All));
+                Assert.That(syncingResult.SyncStatus, Is.EqualTo(SyncStatus.All));
             }
         }
 
@@ -83,7 +83,7 @@ namespace Nethermind.Facade.Test.Eth
             blockTree.FindBestSuggestedHeader().Returns(Build.A.BlockHeader.WithNumber(bestHeader).TestObject);
             blockTree.Head.Returns(Build.A.Block.WithHeader(Build.A.BlockHeader.WithNumber(currentHead).TestObject).TestObject);
             EthSyncingInfo ethSyncingInfo = new(blockTree, syncPointers, new SyncConfig(),
-                new StaticSelector(SyncMode.All), syncProgressResolver, No.BeaconSync, LimboLogs.Instance);
+                new StaticSyncStatusTracker(SyncStatus.All), syncProgressResolver, No.BeaconSync, LimboLogs.Instance);
             SyncingResult syncingResult = ethSyncingInfo.GetFullInfo();
             Assert.That(syncingResult.IsSyncing, Is.EqualTo(expectedResult));
         }
@@ -98,7 +98,7 @@ namespace Nethermind.Facade.Test.Eth
             blockTree.FindBestSuggestedHeader().Returns(Build.A.BlockHeader.WithNumber(100UL).TestObject);
             blockTree.Head.Returns(Build.A.Block.WithHeader(Build.A.BlockHeader.WithNumber(80UL).TestObject).TestObject);
             EthSyncingInfo ethSyncingInfo = new(blockTree, syncPointers, syncConfig,
-                new StaticSelector(SyncMode.All), syncProgressResolver, No.BeaconSync, LimboLogs.Instance);
+                new StaticSyncStatusTracker(SyncStatus.All), syncProgressResolver, No.BeaconSync, LimboLogs.Instance);
 
             SyncingResult syncingResult = ethSyncingInfo.GetFullInfo();
 
@@ -130,7 +130,7 @@ namespace Nethermind.Facade.Test.Eth
             beaconSyncStrategy.GetTargetBlockHeight().Returns(beaconTarget);
 
             EthSyncingInfo ethSyncingInfo = new(blockTree, Substitute.For<ISyncPointers>(), new SyncConfig(),
-                new StaticSelector(SyncMode.WaitingForBlock), syncProgressResolver, beaconSyncStrategy, LimboLogs.Instance);
+                new StaticSyncStatusTracker(SyncStatus.WaitingForBlock), syncProgressResolver, beaconSyncStrategy, LimboLogs.Instance);
 
             SyncingResult syncingResult = ethSyncingInfo.GetFullInfo();
 
@@ -170,9 +170,9 @@ namespace Nethermind.Facade.Test.Eth
             blockTree.Head.Returns(Build.A.Block.WithHeader(Build.A.BlockHeader.WithNumber(6178000UL).TestObject).TestObject);
 
             EthSyncingInfo ethSyncingInfo = new(blockTree, syncPointers, syncConfig,
-                new StaticSelector(SyncMode.FastBlocks), syncProgressResolver, No.BeaconSync, LimboLogs.Instance);
+                new StaticSyncStatusTracker(SyncStatus.FastBlocks), syncProgressResolver, No.BeaconSync, LimboLogs.Instance);
             SyncingResult syncingResult = ethSyncingInfo.GetFullInfo();
-            Assert.That(syncingResult, Is.EqualTo(CreateSyncingResult(expectedResult, 6178000UL, 6178001UL, SyncMode.FastBlocks)));
+            Assert.That(syncingResult, Is.EqualTo(CreateSyncingResult(expectedResult, 6178000UL, 6178001UL, SyncStatus.FastBlocks)));
         }
 
         [Test]
@@ -190,7 +190,7 @@ namespace Nethermind.Facade.Test.Eth
                 .TestObject);
 
             EthSyncingInfo ethSyncingInfo = new(blockTree, syncPointers, syncConfig,
-                new StaticSelector(SyncMode.All), syncProgressResolver, No.BeaconSync, LimboLogs.Instance);
+                new StaticSyncStatusTracker(SyncStatus.All), syncProgressResolver, No.BeaconSync, LimboLogs.Instance);
 
             using (Assert.EnterMultipleScope())
             {
@@ -253,7 +253,7 @@ namespace Nethermind.Facade.Test.Eth
                 PivotNumber = 0, // Equivalent to not having a pivot
             };
             EthSyncingInfo ethSyncingInfo = new(blockTree, syncPointers, syncConfig,
-                new StaticSelector(SyncMode.All), syncProgressResolver, No.BeaconSync, LimboLogs.Instance);
+                new StaticSyncStatusTracker(SyncStatus.All), syncProgressResolver, No.BeaconSync, LimboLogs.Instance);
             SyncingResult syncingResult = ethSyncingInfo.GetFullInfo();
 
             Assert.That(syncingResult.IsSyncing, Is.False);
@@ -269,7 +269,7 @@ namespace Nethermind.Facade.Test.Eth
             syncProgressResolver.IsFastBlocksReceiptsFinished().Returns(true);
             blockTree.FindBestSuggestedHeader().Returns(Build.A.BlockHeader.WithNumber(100UL).TestObject);
             EthSyncingInfo ethSyncingInfo = new(blockTree, Substitute.For<ISyncPointers>(), new SyncConfig(),
-                new StaticSelector(SyncMode.Full), syncProgressResolver, beaconSyncStrategy, LimboLogs.Instance);
+                new StaticSyncStatusTracker(SyncStatus.Full), syncProgressResolver, beaconSyncStrategy, LimboLogs.Instance);
 
             SetHead(100UL);
             Assert.That(ethSyncingInfo.GetFullInfo().IsSyncing, Is.False);
@@ -291,22 +291,21 @@ namespace Nethermind.Facade.Test.Eth
                 blockTree.Head.Returns(Build.A.Block.WithHeader(Build.A.BlockHeader.WithNumber(number).TestObject).TestObject);
         }
 
-        [TestCase(true, SyncMode.StateNodes | SyncMode.FastBodies, SyncStatus.None, 3500L, 3500UL)]
-        [TestCase(true, SyncMode.StateNodes, SyncStatus.SnapRanges, 12000L, 10000UL)]
-        [TestCase(true, SyncMode.BeaconHeaders, SyncStatus.SnapRanges, 3500L, 3500UL)]
-        [TestCase(true, SyncMode.FastBodies, SyncStatus.OldBodies, 3500L, null)]
-        [TestCase(false, SyncMode.StateNodes, SyncStatus.SnapRanges, 3500L, null)]
+        [TestCase(true, SyncStatus.StateNodes | SyncStatus.FastBodies, 3500L, 3500UL)]
+        [TestCase(true, SyncStatus.StateNodes | SyncStatus.SnapRanges, 12000L, 10000UL)]
+        [TestCase(true, SyncStatus.BeaconHeaders | SyncStatus.SnapRanges, 3500L, 3500UL)]
+        [TestCase(true, SyncStatus.FastBodies, 3500L, null)]
+        [TestCase(false, SyncStatus.StateNodes | SyncStatus.SnapRanges, 3500L, null)]
         [NonParallelizable]
-        public void GetFullInfo_reports_snap_progress(bool snapSync, SyncMode syncMode, SyncStatus syncStatus, long rangesProgress, ulong? expectedProcessed)
+        public void GetFullInfo_reports_snap_progress(bool snapSync, SyncStatus syncStatus, long rangesProgress, ulong? expectedProcessed)
         {
             IBlockTree blockTree = Substitute.For<IBlockTree>();
             blockTree.Head.Returns(Build.A.Block.WithHeader(Build.A.BlockHeader.WithNumber(0UL).TestObject).TestObject);
             IBeaconSyncStrategy beaconSyncStrategy = Substitute.For<IBeaconSyncStrategy>();
             beaconSyncStrategy.GetTargetBlockHeight().Returns(20_000_000UL);
             ISyncProgressResolver syncProgressResolver = Substitute.For<ISyncProgressResolver>();
-            syncProgressResolver.SyncStatus.Returns(syncStatus);
             EthSyncingInfo ethSyncingInfo = new(blockTree, Substitute.For<ISyncPointers>(), new SyncConfig { SnapSync = snapSync },
-                new StaticSelector(syncMode), syncProgressResolver, beaconSyncStrategy, LimboLogs.Instance);
+                new StaticSyncStatusTracker(syncStatus), syncProgressResolver, beaconSyncStrategy, LimboLogs.Instance);
 
             SetSyncMetrics(rangesProgress, 1, 2, 3, 4, 5, 6);
             try
@@ -317,7 +316,7 @@ namespace Nethermind.Facade.Test.Eth
                 {
                     Assert.That((syncingResult.StartingBlock, syncingResult.CurrentBlock, syncingResult.HighestBlock), Is.EqualTo((0UL, 0UL, 20_000_000UL)));
                     Assert.That(syncingResult.WarpChunksProcessed, Is.EqualTo(expectedProcessed));
-                    Assert.That(ethSyncingInfo.HaveNotSyncedStateYet(), Is.EqualTo(syncMode != SyncMode.FastBodies));
+                    Assert.That(ethSyncingInfo.SyncStatus.HaveNotSyncedStateYet(), Is.EqualTo(syncStatus != SyncStatus.FastBodies));
                     if (expectedProcessed is null)
                     {
                         Assert.That(syncingResult.WarpChunksAmount, Is.Null);
@@ -342,7 +341,7 @@ namespace Nethermind.Facade.Test.Eth
         {
             yield return new TestCaseData(SyncingResult.NotSyncing, "false").SetName("NotSyncing");
             yield return new TestCaseData(
-                new SyncingResult { IsSyncing = true, StartingBlock = 100, CurrentBlock = 150, HighestBlock = 200, SyncMode = SyncMode.Full },
+                new SyncingResult { IsSyncing = true, StartingBlock = 100, CurrentBlock = 150, HighestBlock = 200, SyncStatus = SyncStatus.Full },
                 """{"startingBlock":"0x64","currentBlock":"0x96","highestBlock":"0xc8"}""")
                 .SetName("BlockSync");
             yield return new TestCaseData(
@@ -350,7 +349,7 @@ namespace Nethermind.Facade.Test.Eth
                 {
                     IsSyncing = true,
                     HighestBlock = 20_000_000,
-                    SyncMode = SyncMode.StateNodes,
+                    SyncStatus = SyncStatus.StateNodes,
                     SyncedAccounts = 1000,
                     SyncedStorage = 2000,
                     SyncedBytecodes = 30,
@@ -378,10 +377,10 @@ namespace Nethermind.Facade.Test.Eth
             SyncMetrics.SyncedStorageTrieNodes = storageNodes;
         }
 
-        private SyncingResult CreateSyncingResult(bool isSyncing, ulong currentBlock, ulong highestBlock, SyncMode syncMode)
+        private SyncingResult CreateSyncingResult(bool isSyncing, ulong currentBlock, ulong highestBlock, SyncStatus syncStatus)
         {
             if (!isSyncing) return SyncingResult.NotSyncing;
-            return new SyncingResult { CurrentBlock = currentBlock, HighestBlock = highestBlock, IsSyncing = true, StartingBlock = currentBlock, SyncMode = syncMode };
+            return new SyncingResult { CurrentBlock = currentBlock, HighestBlock = highestBlock, IsSyncing = true, StartingBlock = currentBlock, SyncStatus = syncStatus };
         }
     }
 }

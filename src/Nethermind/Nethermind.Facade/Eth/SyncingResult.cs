@@ -17,7 +17,7 @@ namespace Nethermind.Facade.Eth
         public ulong CurrentBlock { get; set; }
         public ulong HighestBlock { get; set; }
         public bool IsSyncing { get; set; }
-        public SyncMode SyncMode { get; set; }
+        public SyncStatus SyncStatus { get; set; }
         public ulong? WarpChunksAmount { get; set; }
         public ulong? WarpChunksProcessed { get; set; }
         public ulong? SyncedAccounts { get; set; }

@@ -51,7 +51,7 @@ namespace Nethermind.Synchronization
         private readonly IHeaderDecoder _headerDecoder;
         private readonly ILogger _logger;
         private readonly ISyncPeerPool _pool;
-        private readonly ISyncModeSelector _syncModeSelector;
+        private readonly ISyncStatusTracker _syncStatusTracker;
         private readonly IReceiptFinder _receiptFinder;
         private readonly IBlockAccessListStore _blockAccessListStore;
         private readonly IBlockValidator _blockValidator;
@@ -97,7 +97,7 @@ namespace Nethermind.Synchronization
             IBlockValidator blockValidator,
             ISealValidator sealValidator,
             ISyncPeerPool pool,
-            ISyncModeSelector syncModeSelector,
+            ISyncStatusTracker syncStatusTracker,
             ISyncConfig syncConfig,
             IGossipPolicy gossipPolicy,
             IHistoryPruner historyPruner,
@@ -115,7 +115,7 @@ namespace Nethermind.Synchronization
             _gossipPolicy = gossipPolicy ?? throw new ArgumentNullException(nameof(gossipPolicy));
             _specProvider = specProvider ?? throw new ArgumentNullException(nameof(specProvider));
             _pool = pool ?? throw new ArgumentNullException(nameof(pool));
-            _syncModeSelector = syncModeSelector ?? throw new ArgumentNullException(nameof(syncModeSelector));
+            _syncStatusTracker = syncStatusTracker ?? throw new ArgumentNullException(nameof(syncStatusTracker));
             _sealValidator = sealValidator ?? throw new ArgumentNullException(nameof(sealValidator));
             _stateDb = worldStateManager.HashServer;
             _codeDb = codeDb ?? throw new ArgumentNullException(nameof(codeDb));
@@ -283,9 +283,9 @@ namespace Nethermind.Synchronization
                     // The block tree calculates its own total difficulty; the announced one is broadcast as received.
                     BroadcastBlock(block, totalDifficulty, false, nodeWhoSentTheBlock);
 
-                    SyncMode syncMode = _syncModeSelector.Current;
-                    bool notInStateSync = (syncMode & SyncMode.StateNodes) == SyncMode.None;
-                    bool inWaitingForBlocks = (syncMode & SyncMode.WaitingForBlock) != SyncMode.None;
+                    SyncStatus syncStatus = _syncStatusTracker.Current;
+                    bool notInStateSync = (syncStatus & SyncStatus.StateNodes) == SyncStatus.None;
+                    bool inWaitingForBlocks = (syncStatus & SyncStatus.WaitingForBlock) != SyncStatus.None;
                     if (notInStateSync || inWaitingForBlocks)
                     {
                         LogBlockAuthorNicely(block, totalDifficulty, nodeWhoSentTheBlock);

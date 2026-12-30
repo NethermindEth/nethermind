@@ -190,7 +190,7 @@ internal sealed class McpNodeTools(
         McpDataAvailability availability = capabilities.GetAvailability();
         SyncingResult? syncing = TryValue<SyncingResult>(() => syncingInfo?.GetFullInfo());
         bool isSyncing = syncing?.IsSyncing ?? availability.IsSyncing;
-        string? modes = TryRead(() => syncingInfo?.SyncMode.ToFlagsString());
+        string? modes = TryRead(() => syncingInfo?.SyncStatus.ToString());
 
         ulong? headNumber = head?.Number;
         ulong? bestSuggested = TryValue<ulong>(() => blockTree.BestSuggestedHeader?.Number);

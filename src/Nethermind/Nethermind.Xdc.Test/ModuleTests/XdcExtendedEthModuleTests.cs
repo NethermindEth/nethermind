@@ -208,7 +208,7 @@ public class XdcExtendedEthModuleTests
             await CreateModule(
                 blockFinder: blockFinder,
                 stateReader: stateReader,
-                ethSyncingInfo: SyncingState(syncingState ? SyncMode.StateNodes : SyncMode.Full))
+                ethSyncingInfo: SyncingState(syncingState ? SyncStatus.StateNodes : SyncStatus.Full))
                 .eth_getAccountInfo(TestItem.AddressA, BlockParameter.Latest);
 
         using (Assert.EnterMultipleScope())
@@ -281,7 +281,7 @@ public class XdcExtendedEthModuleTests
         ResultWrapper<XdcAccountInfo> result =
             await CreateModule(
                 blockFinder: blockFinder,
-                ethSyncingInfo: SyncingState(syncingHeaders ? SyncMode.FastHeaders : SyncMode.Full))
+                ethSyncingInfo: SyncingState(syncingHeaders ? SyncStatus.FastHeaders : SyncStatus.Full))
                 .eth_getAccountInfo(TestItem.AddressA, BlockParameter.Latest);
 
         using (Assert.EnterMultipleScope())
@@ -305,7 +305,7 @@ public class XdcExtendedEthModuleTests
             await CreateModule(
                 blockFinder: blockFinder,
                 stateReader: stateReader,
-                ethSyncingInfo: SyncingState(syncingState ? SyncMode.StateNodes : SyncMode.Full))
+                ethSyncingInfo: SyncingState(syncingState ? SyncStatus.StateNodes : SyncStatus.Full))
                 .eth_getAccountInfo(TestItem.AddressA, BlockParameter.Latest);
 
         using (Assert.EnterMultipleScope())
@@ -316,10 +316,10 @@ public class XdcExtendedEthModuleTests
         }
     }
 
-    private static IEthSyncingInfo SyncingState(SyncMode syncMode)
+    private static IEthSyncingInfo SyncingState(SyncStatus syncStatus)
     {
         IEthSyncingInfo ethSyncingInfo = Substitute.For<IEthSyncingInfo>();
-        ethSyncingInfo.SyncMode.Returns(syncMode);
+        ethSyncingInfo.SyncStatus.Returns(syncStatus);
         return ethSyncingInfo;
     }
 

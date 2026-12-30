@@ -91,7 +91,7 @@ namespace Nethermind.JsonRpc.Test.Modules
             _syncConfig = new SyncConfig();
             _syncProgressResolver = Substitute.For<ISyncProgressResolver>();
             _ethSyncingInfo = new EthSyncingInfo(_blockTree, Substitute.For<ISyncPointers>(), _syncConfig,
-                new StaticSelector(SyncMode.All), _syncProgressResolver, Synchronization.No.BeaconSync, _logManager);
+                new StaticSyncStatusTracker(SyncStatus.All), _syncProgressResolver, Synchronization.No.BeaconSync, _logManager);
             _peerPool = Substitute.For<IPeerPool>();
             _rlpxPeer = Substitute.For<IRlpxHost>();
 
@@ -309,7 +309,7 @@ namespace Nethermind.JsonRpc.Test.Modules
             _blockTree.Head.Returns(block);
 
             EthSyncingInfo ethSyncingInfo = new(_blockTree, Substitute.For<ISyncPointers>(), _syncConfig,
-                new StaticSelector(SyncMode.All), _syncProgressResolver, Synchronization.No.BeaconSync, _logManager);
+                new StaticSyncStatusTracker(SyncStatus.All), _syncProgressResolver, Synchronization.No.BeaconSync, _logManager);
 
             SyncingSubscription syncingSubscription = new(_jsonRpcDuplexClient, _blockTree, ethSyncingInfo, _logManager);
 

@@ -18,10 +18,10 @@ namespace Nethermind.Taiko.Test;
 public class TaikoEthSyncingInfoTests
 {
     [TestCaseSource(nameof(GetFullInfoCases))]
-    public SyncingResult GetFullInfo_ReturnsExpected(ulong? suggested, ulong? beacon, ulong? head, SyncMode innerMode)
+    public SyncingResult GetFullInfo_ReturnsExpected(ulong? suggested, ulong? beacon, ulong? head, SyncStatus innerMode)
     {
         IEthSyncingInfo inner = Substitute.For<IEthSyncingInfo>();
-        inner.SyncMode.Returns(innerMode);
+        inner.SyncStatus.Returns(innerMode);
 
         return new TaikoEthSyncingInfo(BlockTreeWith(suggested, beacon, head), inner).GetFullInfo();
     }
@@ -60,9 +60,9 @@ public class TaikoEthSyncingInfoTests
     public void SyncMode_DelegatesToInner()
     {
         IEthSyncingInfo inner = Substitute.For<IEthSyncingInfo>();
-        inner.SyncMode.Returns(SyncMode.WaitingForBlock);
+        inner.SyncStatus.Returns(SyncStatus.WaitingForBlock);
 
-        Assert.That(new TaikoEthSyncingInfo(Substitute.For<IBlockTree>(), inner).SyncMode, Is.EqualTo(SyncMode.WaitingForBlock));
+        Assert.That(new TaikoEthSyncingInfo(Substitute.For<IBlockTree>(), inner).SyncStatus, Is.EqualTo(SyncStatus.WaitingForBlock));
     }
 
     private static IBlockTree BlockTreeWith(ulong? suggested, ulong? beacon, ulong? head)
@@ -79,21 +79,21 @@ public class TaikoEthSyncingInfoTests
         // Regression: BeaconSync inserts headers via BestSuggestedBeaconHeader only, so
         // FindBestSuggestedHeader can lag (or be null) even after Head reaches the pivot.
         // Before the fix, isSyncing stuck at true once Head caught up.
-        yield return new TestCaseData((ulong?)null, (ulong?)1000UL, (ulong?)1000UL, SyncMode.None)
+        yield return new TestCaseData((ulong?)null, (ulong?)1000UL, (ulong?)1000UL, SyncStatus.None)
             .Returns(SyncingResult.NotSyncing)
             .SetName("BeaconPivot_HeadCaughtUp_NotSyncing");
 
-        yield return new TestCaseData((ulong?)null, (ulong?)1000UL, (ulong?)500UL, SyncMode.Full | SyncMode.StateNodes)
-            .Returns(new SyncingResult { IsSyncing = true, CurrentBlock = 500UL, HighestBlock = 1000UL, SyncMode = SyncMode.Full | SyncMode.StateNodes })
+        yield return new TestCaseData((ulong?)null, (ulong?)1000UL, (ulong?)500UL, SyncStatus.Full | SyncStatus.StateNodes)
+            .Returns(new SyncingResult { IsSyncing = true, CurrentBlock = 500UL, HighestBlock = 1000UL, SyncStatus = SyncStatus.Full | SyncStatus.StateNodes })
             .SetName("BeaconPivot_HeadBehind_Syncing");
 
-        yield return new TestCaseData((ulong?)null, (ulong?)null, (ulong?)null, SyncMode.None)
-            .Returns(new SyncingResult { IsSyncing = true, CurrentBlock = 0UL, HighestBlock = 0UL, SyncMode = SyncMode.None })
+        yield return new TestCaseData((ulong?)null, (ulong?)null, (ulong?)null, SyncStatus.None)
+            .Returns(new SyncingResult { IsSyncing = true, CurrentBlock = 0UL, HighestBlock = 0UL, SyncStatus = SyncStatus.None })
             .SetName("Genesis_Syncing");
 
         // Both pointers populated — decorator must take max(suggested, beacon).
-        yield return new TestCaseData((ulong?)2000UL, (ulong?)1000UL, (ulong?)500UL, SyncMode.None)
-            .Returns(new SyncingResult { IsSyncing = true, CurrentBlock = 500UL, HighestBlock = 2000UL, SyncMode = SyncMode.None })
+        yield return new TestCaseData((ulong?)2000UL, (ulong?)1000UL, (ulong?)500UL, SyncStatus.None)
+            .Returns(new SyncingResult { IsSyncing = true, CurrentBlock = 500UL, HighestBlock = 2000UL, SyncStatus = SyncStatus.None })
             .SetName("TakesMaxOfBothPointers");
     }
 }

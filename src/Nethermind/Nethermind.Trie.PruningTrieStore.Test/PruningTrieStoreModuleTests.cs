@@ -168,10 +168,10 @@ public class PruningTrieStoreModuleTests
 
     [Test]
     public async Task Pruning_trigger_defers_during_state_sync_and_starts_after_completion(
-        [Values(SyncMode.StateNodes, SyncMode.StateNodes | SyncMode.FastHeaders)] SyncMode syncing)
+        [Values(SyncStatus.StateNodes, SyncStatus.StateNodes | SyncStatus.FastHeaders)] SyncStatus syncing)
     {
         using TempPath tempPath = TempPath.GetTempDirectory();
-        ISyncModeSelector selector = Substitute.For<ISyncModeSelector>();
+        ISyncStatusTracker selector = Substitute.For<ISyncStatusTracker>();
         selector.Current.Returns(syncing);
         InterfaceLogger logger = Substitute.For<InterfaceLogger>();
         logger.IsInfo.Returns(true);
@@ -204,7 +204,7 @@ public class PruningTrieStoreModuleTests
                 Assert.That(db.CanStartPruning, Is.True);
             }
             logger.Received(1).Info(refusal);
-            selector.Current.Returns(SyncMode.Full);
+            selector.Current.Returns(SyncStatus.Full);
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(admin.admin_prune().Data, Is.EqualTo(PruningStatus.Starting));
@@ -235,11 +235,11 @@ public class PruningTrieStoreModuleTests
             .Intercept<IPruningConfig>(config => config.Mode = PruningMode.Full)
             .Build();
         IWorldStateManager worldState = container.Resolve<IWorldStateManager>();
-        ISyncModeSelector selector = container.Resolve<ISyncModeSelector>();
+        ISyncStatusTracker selector = container.Resolve<ISyncStatusTracker>();
         using (Assert.EnterMultipleScope())
         {
             Assert.That(worldState, Is.SameAs(container.Resolve<IWorldStateManager>()));
-            Assert.That(selector, Is.SameAs(container.Resolve<ISyncModeSelector>()));
+            Assert.That(selector, Is.SameAs(container.Resolve<ISyncStatusTracker>()));
         }
     }
 

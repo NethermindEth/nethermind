@@ -256,7 +256,6 @@ public class SynchronizerModuleTests
     /// </summary>
     private static Synchronizer ResolveSynchronizer(IContainer container, int stateSyncTerminationTimeout) =>
         new(container.Resolve<ISyncModeSelector>(),
-            container.Resolve<ISyncReport>(),
             container.Resolve<ISyncConfig>(),
             container.Resolve<IBlockTree>(),
             container.Resolve<ISyncPivotResolver>(),
