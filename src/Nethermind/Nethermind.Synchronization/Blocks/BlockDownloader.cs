@@ -298,16 +298,17 @@ namespace Nethermind.Synchronization.Blocks
                     if (unservedEntry.HasInvalidBody) return null;
                 }
 
-                // Should only happen because of a lot of reorg
-                // or if the `HeaderLookupSize` become smaller significantly.
-                if (_downloadRequests.Count > headers.Count * 2)
-                {
-                    PruneRequestMap(headers!);
-                }
-                else if (_hasUncheckedEntries)
+                // Goes before the size limit, which would drop kept blocks above a first header window that is short.
+                if (_hasUncheckedEntries)
                 {
                     _hasUncheckedEntries = false;
                     PruneAbandonedEntries(headers!);
+                }
+                // Should only happen because of a lot of reorg
+                // or if the `HeaderLookupSize` become smaller significantly.
+                else if (_downloadRequests.Count > headers.Count * 2)
+                {
+                    PruneRequestMap(headers!);
                 }
 
                 if (blocksSynced > 0)
@@ -334,10 +335,23 @@ namespace Nethermind.Synchronization.Blocks
 
         public void PruneDownloadBuffer()
         {
-            foreach (KeyValuePair<Hash256, BlockEntry> kv in _downloadRequests)
+            KeyValuePair<Hash256, BlockEntry>[] entries = _downloadRequests.ToArray();
+            Array.Sort(entries, static (a, b) => a.Value.Header.Number.CompareTo(b.Value.Header.Number));
+
+            // Withholding required data drops the peer, which can put the feed to sleep before
+            // the block, or a block behind it, gets its verdict.
+            HashSet<Hash256> unserved = [];
+            foreach (KeyValuePair<Hash256, BlockEntry> kv in entries)
             {
-                // Withholding required data drops the peer, which can put the feed to sleep before the block gets its verdict.
-                if (kv.Value is not { IsRequiredDataUnserved: true, Block: not null }) _downloadRequests.TryRemove(kv);
+                BlockEntry entry = kv.Value;
+                if (entry.Block is not null && (entry.IsRequiredDataUnserved || unserved.Contains(entry.Header.ParentHash!)))
+                {
+                    unserved.Add(kv.Key);
+                }
+                else
+                {
+                    _downloadRequests.TryRemove(kv);
+                }
             }
         }
 
