@@ -836,6 +836,138 @@ public partial class EthRpcModuleTests
         }
     }
 
+    [Test]
+    public async Task Query_budget_expiry_during_availability_check_returns_limit_exceeded()
+    {
+        using TestRpcBlockchain chain = await QueryChain();
+        ulong tip = chain.BlockTree.Head!.Number;
+        IReceiptFinder innerReceipts = chain.Container.ResolveKeyed<IReceiptFinder>(IReceiptFinder.RegenerableKey);
+        IReceiptFinder slowReceipts = new DelayingReceiptFinder(innerReceipts, slowFromBlock: 1, delayMs: 250);
+        IQueryRpcModule module = CreateQueryModule(
+            chain,
+            receipts: slowReceipts,
+            rpcConfig: new JsonRpcConfig { Timeout = 80 },
+            caps: null);
+
+        using JsonDocument response = JsonDocument.Parse(await RpcTest.TestSerializedRequest(module, "eth_queryTransactions", new
+        {
+            fromBlock = "0x1",
+            toBlock = Hex(tip),
+            fields = new { transactions = new[] { "hash", "status" } },
+        }));
+
+        Assert.That(response.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.LimitExceeded), response.RootElement.ToString());
+    }
+
+    [Test]
+    public async Task Query_budget_expiry_during_transaction_join_returns_partial_page_or_limit_exceeded()
+    {
+        using TestRpcBlockchain chain = await QueryChain();
+        ulong tip = chain.BlockTree.Head!.Number;
+        JsonArray allLogs = Result(await chain.TestEthRpc("eth_getLogs", new { fromBlock = "0x1", toBlock = Hex(tip) })).AsArray();
+        List<ulong> logBlocks = [.. allLogs.Select(static l => Number(l!["blockNumber"]!)).Distinct().Order()];
+        Assert.That(logBlocks.Count, Is.GreaterThanOrEqualTo(2));
+        ulong firstBlock = logBlocks[0];
+        ulong secondBlock = logBlocks[1];
+
+        IReceiptFinder innerReceipts = chain.Container.ResolveKeyed<IReceiptFinder>(IReceiptFinder.RegenerableKey);
+        IReceiptFinder slowSecondJoinReceipts = new DelayingReceiptFinder(innerReceipts, slowFromBlock: secondBlock, delayMs: 300);
+        IEthCapabilitiesProvider caps = Substitute.For<IEthCapabilitiesProvider>();
+        caps.GetCapabilities().Returns(new EthCapabilities(new ChainHead(tip, chain.BlockTree.Head.Hash!),
+            new(true), new(false, 0), new(false, 0), new(true)));
+
+        // Fast LogFinder (real receipts) scans logs, while transaction join uses slowSecondJoinReceipts:
+        // block firstBlock completes with its joined transactions, then secondBlock's join hits the budget.
+        IQueryRpcModule module = CreateQueryModule(
+            chain,
+            receipts: slowSecondJoinReceipts,
+            logFinder: chain.Container.Resolve<ILogFinder>(),
+            rpcConfig: new JsonRpcConfig { Timeout = 160 },
+            caps: caps);
+
+        JsonNode partial = Result(await RpcTest.TestSerializedRequest(module, "eth_queryLogs", new
+        {
+            fromBlock = Hex(firstBlock),
+            toBlock = Hex(secondBlock),
+            fields = new
+            {
+                logs = new[] { "blockNumber", "transactionIndex", "logIndex" },
+                transactions = new[] { "blockNumber", "transactionIndex", "gasUsed" },
+            },
+        }));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Number(partial["cursorBlock"]!["number"]!), Is.LessThan(secondBlock));
+            Assert.That(Number(partial["cursorBlock"]!["number"]!), Is.GreaterThanOrEqualTo(firstBlock));
+            Assert.That(partial["data"]!["logs"]!.AsArray().Select(static l => Number(l!["blockNumber"]!)), Is.All.EqualTo(firstBlock));
+            Assert.That(partial["data"]!["transactions"]!.AsArray(), Is.Not.Empty);
+            Assert.That(partial["data"]!["transactions"]!.AsArray().Select(static t => Number(t!["blockNumber"]!)), Is.All.EqualTo(firstBlock));
+        }
+
+        // When fromBlock itself exceeds the budget during its transaction join, return -32005 (not -32016).
+        using JsonDocument firstBlockTimeout = JsonDocument.Parse(await RpcTest.TestSerializedRequest(module, "eth_queryLogs", new
+        {
+            fromBlock = Hex(secondBlock),
+            toBlock = Hex(secondBlock),
+            fields = new
+            {
+                logs = new[] { "blockNumber", "transactionIndex", "logIndex" },
+                transactions = new[] { "blockNumber", "transactionIndex", "gasUsed" },
+            },
+        }));
+
+        Assert.That(firstBlockTimeout.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.LimitExceeded), firstBlockTimeout.RootElement.ToString());
+    }
+
+    [Test]
+    public async Task Query_logs_ascending_with_log_index_and_empty_from_block_returns_cursor_on_budget_expiry([Values] bool filtered)
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .WithConfig(new JsonRpcConfig { Timeout = -1 })
+            .Build();
+        await chain.AddBlock();
+        await chain.AddBlock();
+        await chain.AddBlock();
+        ulong tip = chain.BlockTree.Head!.Number;
+        Assert.That(tip, Is.GreaterThanOrEqualTo(3UL));
+
+        ILogIndexStorage index = Substitute.For<ILogIndexStorage>();
+        index.MinBlockNumber.Returns(1);
+        index.MaxBlockNumber.Returns((int)tip);
+        IEthCapabilitiesProvider caps = Substitute.For<IEthCapabilitiesProvider>();
+        caps.GetCapabilities().Returns(new EthCapabilities(new ChainHead(tip, chain.BlockTree.Head.Hash!),
+            new(true), new(false, 0), new(false, 0), new(true)));
+
+        // Block 1 has no logs; block 2 stalls past the page budget. Even with LogIndex covering 1..tip,
+        // both unfiltered (linear fallback) and filtered ascending queries must report progress for block 1
+        // and return a zero-log page with cursorBlock = 1 instead of -32005.
+        ILogFinder finder = new SlowLogFinder(chain.Container.Resolve<ILogFinder>(), slow: 2);
+        IQueryRpcModule module = CreateQueryModule(
+            chain,
+            logFinder: finder,
+            logIndex: index,
+            rpcConfig: new JsonRpcConfig { Timeout = 160 },
+            caps: caps);
+
+        Dictionary<string, object?> req = new()
+        {
+            ["fromBlock"] = "0x1",
+            ["toBlock"] = Hex(tip),
+        };
+        if (filtered)
+        {
+            req["filter"] = new { address = TestItem.AddressF.ToString(true, false) };
+        }
+
+        JsonNode page = Result(await RpcTest.TestSerializedRequest(module, "eth_queryLogs", req));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(page["data"]!["logs"]!.AsArray(), Is.Empty);
+            Assert.That(Number(page["cursorBlock"]!["number"]!), Is.EqualTo(1UL));
+        }
+    }
+
     /// <summary>Reads logs like <paramref name="inner"/>, except that a range holding block <paramref name="slow"/> runs until the query is out of time.</summary>
     private sealed class SlowLogFinder(ILogFinder inner, ulong slow) : ILogFinder
     {

@@ -4,11 +4,9 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
-using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
-using System.Threading.Tasks;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
@@ -73,9 +71,8 @@ public sealed class QueryRpcModule(
         ["transfers"] = TraceFields,
     };
 
-    private static readonly int MaxRelationWorkers = Math.Max(1, Math.Min(4, Environment.ProcessorCount / 4));
-    // Match LogFinder's single-parallel-owner lock so concurrent MIP-16 queries do not oversubscribe the ThreadPool.
-    private static int _relationParallelLock;
+    private const ulong MaxLinearLogWindow = 4_096;
+    private const ulong MaxIndexedLogWindow = 65_536;
 
     private static readonly HashSet<string> ReceiptOnlyFields =
         JsonNames([typeof(ReceiptForRpc)], "logs", "frameReceipts", "transactionHash", "blockHash", "blockNumber", "transactionIndex", "from", "to", "type", "blockGasUsed", "executionGasUsed", "storageGasUsed");
@@ -110,7 +107,9 @@ public sealed class QueryRpcModule(
             return ResultWrapper<QueryResponse>.Fail($"{kind.Primary} are not stored by this node", ErrorCodes.MethodNotSupported);
 
         List<IDisposable> owned = [];
-        using CancellationTokenSource reqTimeout = rpcConfig.Timeout > 0 ? new(rpcConfig.Timeout) : new();
+        using CancellationTokenSource budget = rpcConfig.Timeout > 0
+            ? new(Math.Max(1, rpcConfig.Timeout / 2))
+            : new();
         try
         {
             QueryRequest r = QueryRequest.Parse(request, kind, SupportedFields);
@@ -169,22 +168,23 @@ public sealed class QueryRpcModule(
                     if (needsStatus && traceSource is not null && (eip658Floor is null || lo < eip658Floor.Value))
                     {
                         ulong preByzHi = eip658Floor is { } f ? Math.Min(checkHi, f - 1) : checkHi;
-                        traceSource.EnsureRangeAvailable(lo, preByzHi, reqTimeout.Token);
+                        traceSource.EnsureRangeAvailable(lo, preByzHi, budget.Token);
                     }
 
                     foreach (ulong number in Range(lo, checkHi))
                     {
-                        reqTimeout.Token.ThrowIfCancellationRequested();
+                        budget.Token.ThrowIfCancellationRequested();
                         Block block = FindBlock(number);
                         if (receipts && block.Transactions.Length != 0)
                         {
                             TxReceipt[] blockReceipts = GetReceiptsOrThrow(block);
+                            budget.Token.ThrowIfCancellationRequested();
                             if (needsStatus && HasMissingStatus(blockReceipts))
                             {
                                 if (traceSource is null)
                                     throw new ResourceNotFoundException($"transaction status of block {number} is not available");
                                 if (eip658Floor is { } f && number >= f)
-                                    traceSource.EnsureRangeAvailable(number, number, reqTimeout.Token);
+                                    traceSource.EnsureRangeAvailable(number, number, budget.Token);
                             }
                         }
                     }
@@ -200,35 +200,22 @@ public sealed class QueryRpcModule(
 
                 if (lo <= headerCheckHi)
                 {
-                    EnsureHeadersAvailable(lo, headerCheckHi, reqTimeout.Token);
+                    EnsureHeadersAvailable(lo, headerCheckHi, budget.Token);
                 }
             }
 
             List<Item> items = [];
-            ulong cursor = Page(r, from.Number, to.Number, scan, owned, items);
+            List<QueryValue>? joinedTransactions = kind.Primary != "transactions" && r.Fields.ContainsKey("transactions") ? [] : null;
+            List<QueryValue>? joinedBlocks = kind.Primary != "blocks" && r.Fields.ContainsKey("blocks") ? [] : null;
+            ulong cursor = Page(r, from.Number, to.Number, scan, owned, items, joinedTransactions, joinedBlocks, budget);
             HashSet<string>? names = r.Fields[kind.Primary];
             if (kind.Primary is "transactions" or "blocks") names ??= SupportedFields[kind.Primary];
             List<QueryValue> primary = [with(items.Count)];
             foreach (Item item in items) primary.Add(new QueryValue(item.Parts, names));
             Dictionary<string, List<QueryValue>> data = new() { [kind.Primary] = primary };
 
-            if (kind.Primary != "transactions" && r.Fields.TryGetValue("transactions", out HashSet<string>? transactionFields))
-            {
-                data["transactions"] = LoadTransactionsRelation(items, transactionFields, reqTimeout.Token);
-            }
-
-            if (kind.Primary != "blocks" && r.Fields.TryGetValue("blocks", out HashSet<string>? blockFields))
-            {
-                bool needSize = blockFields is null || blockFields.Contains("size");
-                List<QueryValue> blocks = [];
-                for (int i = 0; i < items.Count; i++)
-                {
-                    if (i > 0 && items[i - 1].Block == items[i].Block && items[i - 1].BlockHash == items[i].BlockHash) continue;
-                    blocks.Add(new QueryValue([BlockObject(HeaderAt(items[i].BlockHash, items[i].Block), needSize)], blockFields ?? SupportedFields["blocks"]));
-                }
-
-                data["blocks"] = blocks;
-            }
+            if (joinedTransactions is not null) data["transactions"] = joinedTransactions;
+            if (joinedBlocks is not null) data["blocks"] = joinedBlocks;
 
             BlockHeader last = cursor == from.Number ? from
                 : cursor == to.Number ? to
@@ -252,10 +239,10 @@ public sealed class QueryRpcModule(
             Release(owned);
             return ResultWrapper<QueryResponse>.Fail(e.Message, ErrorCodes.StandardResourceNotFound);
         }
-        catch (OperationCanceledException) when (reqTimeout.IsCancellationRequested)
+        catch (OperationCanceledException) when (budget.IsCancellationRequested)
         {
             Release(owned);
-            return ResultWrapper<QueryResponse>.Fail("query timed out", ErrorCodes.Timeout);
+            return ResultWrapper<QueryResponse>.Fail(LimitExceeded().Message, ErrorCodes.LimitExceeded);
         }
         catch
         {
@@ -269,9 +256,25 @@ public sealed class QueryRpcModule(
         foreach (IDisposable resource in owned) resource.Dispose();
     }
 
-    private ulong Page(QueryRequest r, ulong from, ulong to, Scan scan, List<IDisposable> owned, List<Item> items)
+    private ulong Page(
+        QueryRequest r,
+        ulong from,
+        ulong to,
+        Scan scan,
+        List<IDisposable> owned,
+        List<Item> items,
+        List<QueryValue>? joinedTransactions,
+        List<QueryValue>? joinedBlocks,
+        CancellationTokenSource budget)
     {
-        using CancellationTokenSource budget = rpcConfig.Timeout > 0 ? new(rpcConfig.Timeout / 2) : new();
+        HashSet<string>? transactionFields = joinedTransactions is not null ? r.Fields["transactions"] : null;
+        HashSet<string>? blockFields = joinedBlocks is not null ? r.Fields["blocks"] : null;
+        bool needTxReceipt = joinedTransactions is not null && NeedsReceipt(transactionFields);
+        bool needTxStatus = joinedTransactions is not null && NeedsStatus(transactionFields);
+        bool needBlockSize = joinedBlocks is not null && (blockFields is null || blockFields.Contains("size"));
+        HashSet<string>? txNames = joinedTransactions is not null ? transactionFields ?? SupportedFields["transactions"] : null;
+        HashSet<string>? blockNames = joinedBlocks is not null ? blockFields ?? SupportedFields["blocks"] : null;
+
         ulong? completed = null;
         try
         {
@@ -282,7 +285,16 @@ public sealed class QueryRpcModule(
                     return block == from ? throw LimitExceeded() : r.Descending ? block + 1 : block - 1;
                 }
 
+                List<QueryValue>? blockTxs = joinedTransactions is not null && found.Count > 0
+                    ? BuildBlockTransactionsRelation(found, txNames!, needTxReceipt, needTxStatus, budget.Token)
+                    : null;
+                List<QueryValue>? blockObjs = joinedBlocks is not null && found.Count > 0
+                    ? BuildBlockRelation(found, blockNames!, needBlockSize, budget.Token)
+                    : null;
+
                 items.AddRange(found);
+                if (blockTxs is not null) joinedTransactions!.AddRange(blockTxs);
+                if (blockObjs is not null) joinedBlocks!.AddRange(blockObjs);
                 completed = block;
                 if ((r.Target is { } target && (ulong)items.Count >= target) || budget.IsCancellationRequested)
                     return block;
@@ -367,15 +379,24 @@ public sealed class QueryRpcModule(
             r.Topics,
             setId: false);
         ulong cap = Math.Min(rpcConfig.MaxLogsPerResponse > 0 ? (ulong)rpcConfig.MaxLogsPerResponse : ulong.MaxValue, r.Target ?? ulong.MaxValue);
-        // the genesis block has no logs, so the index need not cover it
-        ulong indexed = !r.Descending && logIndexStorage.MinBlockNumber is { } indexFrom && logIndexStorage.MaxBlockNumber is { } indexTo
-            && (ulong)indexFrom <= Math.Max(from, 1) && (ulong)indexTo >= from ? Math.Min(to, (ulong)indexTo) - from + 1 : 0;
+        bool canUseLogIndex = !r.Descending && filter.UseIndex && !filter.AcceptsAnyBlock
+            && logIndexStorage.MinBlockNumber is not null && logIndexStorage.MaxBlockNumber is not null;
 
-        for (ulong size = Math.Max(indexed, 1), next = from; ;)
+        for (ulong size = 1, next = from; ;)
         {
-            ulong width = Math.Min(size - 1, r.Descending ? next - to : to - next);
+            ulong remaining = r.Descending ? next - to + 1 : to - next + 1;
+            ulong windowSize = size;
+            if (canUseLogIndex && next != from
+                && logIndexStorage.MinBlockNumber is { } indexFrom && logIndexStorage.MaxBlockNumber is { } indexTo
+                && next >= (ulong)indexFrom && next <= (ulong)indexTo)
+            {
+                windowSize = Math.Min((ulong)indexTo - next + 1, MaxIndexedLogWindow);
+            }
+
+            ulong width = Math.Min(windowSize, remaining) - 1;
             (ulong low, ulong high) = r.Descending ? (next - width, next) : (next, next + width);
             IEnumerable<FilterLog> logs = logFinder.FindLogs(filter, HeaderAt(low), HeaderAt(high), cancellationToken);
+            ulong lastYielded = ulong.MaxValue;
             if (r.Descending)
             {
                 List<Item> window = [];
@@ -404,27 +425,36 @@ public sealed class QueryRpcModule(
                 owned.AddRange(chunks);
                 window.Reverse();
                 foreach ((ulong, List<Item>) block in GroupByBlock(window))
+                {
                     yield return block;
+                    lastYielded = block.Item1;
+                }
             }
             else if (logs is FoundLogs)
             {
                 // Production LogFinder / IndexedLogFinder yields one complete block per SerializedLogs chunk.
                 // Emit each chunk immediately so Page can stop at target or budget without waiting for another block.
                 foreach ((ulong, List<Item>) block in SerializedLogBlocks(logs, owned))
+                {
                     yield return block;
+                    lastYielded = block.Item1;
+                }
             }
             else
             {
                 foreach ((ulong, List<Item>) block in GroupByBlock(SerializedLogItems(logs, owned)))
+                {
                     yield return block;
+                    lastYielded = block.Item1;
+                }
             }
 
             ulong end = r.Descending ? low : high;
-            yield return (end, []);
+            if (lastYielded != end) yield return (end, []);
             if (end == to) yield break;
 
             next = r.Descending ? low - 1 : high + 1;
-            size = Math.Min(size * 2, ulong.MaxValue / 2);
+            size = Math.Min(size * 2, MaxLinearLogWindow);
         }
     }
 
@@ -732,10 +762,13 @@ public sealed class QueryRpcModule(
         return statuses;
     }
 
-    private List<QueryValue> LoadTransactionsRelation(List<Item> items, HashSet<string>? transactionFields, CancellationToken cancellationToken)
+    private List<QueryValue> BuildBlockTransactionsRelation(
+        List<Item> items,
+        HashSet<string> names,
+        bool needReceipt,
+        bool needStatus,
+        CancellationToken cancellationToken)
     {
-        if (items.Count == 0) return [];
-        HashSet<string> names = transactionFields ?? SupportedFields["transactions"];
         List<(ulong Block, Hash256 BlockHash, int Start)> groups = [];
         List<int> indices = [];
         foreach (Item item in items)
@@ -746,49 +779,44 @@ public sealed class QueryRpcModule(
             indices.Add(index);
         }
 
-        bool needReceipt = NeedsReceipt(transactionFields);
-        bool needStatus = NeedsStatus(transactionFields);
-        // Freeze the list size before workers write their disjoint ranges in traversal order.
         List<QueryValue> values = [with(indices.Count)];
-        CollectionsMarshal.SetCount(values, indices.Count);
-
-        void BuildGroup(int g)
+        for (int g = 0; g < groups.Count; g++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             (ulong blockNum, Hash256 blockHash, int start) = groups[g];
             int end = g + 1 < groups.Count ? groups[g + 1].Start : indices.Count;
             Block block = FindBlock(blockHash, blockNum);
             TxReceipt[]? receipts = needReceipt ? GetReceiptsOrThrow(block) : null;
+            cancellationToken.ThrowIfCancellationRequested();
             IReleaseSpec spec = specProvider.GetSpec(block.Header);
             UInt256? blobFee = null;
             Dictionary<int, long>? preByzantiumStatuses = null;
-            Span<QueryValue> output = CollectionsMarshal.AsSpan(values);
             for (int k = start; k < end; k++)
-                output[k] = new QueryValue(BuildTransactionObject(block, receipts, spec, ref blobFee, indices[k], needStatus, ref preByzantiumStatuses, cancellationToken), names);
-        }
-
-        bool canParallel = groups.Count > 1 && MaxRelationWorkers > 1 && Interlocked.CompareExchange(ref _relationParallelLock, 1, 0) == 0;
-        if (!canParallel)
-        {
-            for (int g = 0; g < groups.Count; g++) BuildGroup(g);
-        }
-        else
-        {
-            try
             {
-                Parallel.For(0, groups.Count, new ParallelOptions { MaxDegreeOfParallelism = Math.Min(MaxRelationWorkers, groups.Count), CancellationToken = cancellationToken }, BuildGroup);
-            }
-            catch (AggregateException e) when (e.InnerExceptions.Count > 0)
-            {
-                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e.Flatten().InnerExceptions[0]).Throw();
-            }
-            finally
-            {
-                Volatile.Write(ref _relationParallelLock, 0);
+                cancellationToken.ThrowIfCancellationRequested();
+                values.Add(new QueryValue(BuildTransactionObject(block, receipts, spec, ref blobFee, indices[k], needStatus, ref preByzantiumStatuses, cancellationToken), names));
             }
         }
 
         return values;
+    }
+
+    private List<QueryValue> BuildBlockRelation(
+        List<Item> items,
+        HashSet<string> names,
+        bool needSize,
+        CancellationToken cancellationToken)
+    {
+        List<QueryValue> blocks = [];
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (i > 0 && items[i - 1].Block == items[i].Block && items[i - 1].BlockHash == items[i].BlockHash) continue;
+            cancellationToken.ThrowIfCancellationRequested();
+            blocks.Add(new QueryValue([BlockObject(HeaderAt(items[i].BlockHash, items[i].Block), needSize)], names));
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        return blocks;
     }
 
     private object[] BuildTransactionObject(Block block, TxReceipt[]? receipts, IReleaseSpec spec, ref UInt256? feePerBlobGas, int index,
