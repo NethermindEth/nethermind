@@ -60,9 +60,17 @@ jobs:
         working-directory: d
         env:
           TAG: ${{ github.event.release.tag_name }}
+          MAX_VERSIONS: 5
         run: |
           npm ci
           npm run docusaurus docs:version "$TAG"
+
+          # Docusaurus lists versions newest first
+          for version in $(jq -r '.[env.MAX_VERSIONS | tonumber:][]' versions.json); do
+            rm -r "versioned_docs/version-$version" "versioned_sidebars/version-$version-sidebars.json"
+          done
+          jq '.[:(env.MAX_VERSIONS | tonumber)]' versions.json > versions.tmp
+          mv versions.tmp versions.json
 
       - name: Create a pull request
         working-directory: d
