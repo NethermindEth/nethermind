@@ -1824,31 +1824,35 @@ public class DebugModuleTests
         SetUpTraceChain();
         IDisposable firstResource = Substitute.For<IDisposable>();
         IDisposable secondResource = Substitute.For<IDisposable>();
-        int replayed = 0;
         DebugRpcModule module = CreateTraceChainModule(manager, replay: (block, _, _, _) =>
-        {
-            IDisposable resource = Interlocked.Increment(ref replayed) == 1 ? firstResource : secondResource;
-            return [new TraceChainTransaction(block.Transactions[0].Hash!, new GethLikeTxTrace(resource), null)];
-        });
+            [new TraceChainTransaction(block.Transactions[0].Hash!, new GethLikeTxTrace(firstResource), null)]);
         using DisconnectMessageStream stream = new();
         using QueuedNotificationClient client = new(stream);
         JsonRpcContext context = new(RpcEndpoint.Ws, client);
         PendingTraceChainResponse Subscribe() => RpcTest.WithContext(context, () => (PendingTraceChainResponse)((IDebugSubscriptionRpcModule)module)
             .debug_subscribe("traceChain", new BlockParameter(0UL), new BlockParameter(1UL)));
         using PendingTraceChainResponse first = Subscribe();
-        using PendingTraceChainResponse second = Subscribe();
+        using TraceChainSubscription queued = new(client, manager, LimboLogs.Instance.GetClassLogger<DebugModuleTests>(),
+            static (_, _) => Task.CompletedTask);
         RpcTest.ConfigureTraceChainRental(first.Subscription, module);
-        RpcTest.ConfigureTraceChainRental(second.Subscription, module);
+        Task? queuedSend = null;
+
+        async Task SendQueued()
+        {
+            using GethLikeTxTrace result = new(secondResource);
+            await queued.SendAsync(new TraceChainBlock(1, TestItem.KeccakA,
+                [new TraceChainTransaction(TestItem.KeccakB, result, null)]), CancellationToken.None);
+        }
         try
         {
             first.TakeActivation().Activate();
             await stream.Writing.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            second.TakeActivation().Activate();
+            queuedSend = SendQueued();
             await client.SecondSendQueued.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
             client.Dispose();
 
-            await second.Subscription.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+            await Assert.CatchAsync<OperationCanceledException>(() => queuedSend.WaitAsync(TimeSpan.FromSeconds(5)));
             Assert.That(first.Subscription.Completion.IsCompleted, Is.False, "the active write is still gated");
             firstResource.DidNotReceive().Dispose();
             secondResource.Received(1).Dispose();
@@ -1860,8 +1864,9 @@ public class DebugModuleTests
         {
             stream.ReleaseWrite.TrySetResult();
             first.Subscription.Abort();
-            second.Subscription.Abort();
-            await Task.WhenAll(first.Subscription.Completion, second.Subscription.Completion).WaitAsync(TimeSpan.FromSeconds(5));
+            queued.Abort();
+            if (queuedSend is not null) await queuedSend.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            await first.Subscription.Completion.WaitAsync(TimeSpan.FromSeconds(5));
         }
     }
 
