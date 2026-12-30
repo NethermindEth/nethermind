@@ -325,7 +325,7 @@ jobs:
               mkdir -p "${TMPDIR}"
               storage_markers=('case=frame_reject' 'case=producer_attempt_summary' 'case=production_cost')
               IFS=', ' read -ra arms <<< "${FRAME_STORAGE_ARMS}"
-              for arm in "${arms[@]}"; do storage_markers+=("arm=${arm} "); done
+              for arm in "${arms[@]}"; do [[ -z "$arm" ]] || storage_markers+=("arm=${arm,,} "); done
               run_harness Nethermind.Blockchain.Test FrameTx-storage "FullyQualifiedName~FrameTxStorage" pin "${storage_markers[@]}" || status=1
               rm -rf "${TMPDIR}"
               ;;
