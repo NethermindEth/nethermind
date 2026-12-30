@@ -43,7 +43,7 @@ public class SingleAttestationValidatorTests
         int[] committee = CommitteeCache.Build(state, HeadEpoch).GetBeaconCommittee(HeadSlot, 0).ToArray();
         ulong subnet = HeadSlot % Presets.SlotsPerEpoch;
         // The slot's subnet, the next one, and the subnet of the slot after that, for the future-slot case.
-        for (ulong offset = 0; offset <= 2; offset++) node.Gossip.JoinTopic(GossipTopics.BeaconAttestationTopicNames[subnet + offset]);
+        for (ulong offset = 0; offset <= 2; offset++) node.Gossip.JoinTopic(GossipTopics.BeaconAttestationTopicNames[subnet + offset], node.AttestationHandler);
         node.GossipConsumer.Target = node.Orchestrator;
         node.GossipSeen.RequiresPtc = true;
         AttestationData data = await node.Attester.ProduceAttestationData(HeadSlot, 0, CancellationToken.None);

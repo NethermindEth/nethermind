@@ -434,10 +434,11 @@ public partial class GossipRouterTests
         bool fails = false;
         GossipRouter router = BeaconTestServices.CreateGossipRouter(spec, new SlotClock(spec, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot - 1))), getTopic: Create);
 
-        router.JoinTopic(names[0]);
+        RecordingTopicHandler<string> handler = new(static payload => $"message {payload[0]}");
+        router.JoinTopic(names[0], handler);
         router.SubscribeDigest(fuluDigests[0]);
-        router.JoinTopic(names[1]);
-        router.JoinTopic(names[1]);
+        router.JoinTopic(names[1], handler);
+        router.JoinTopic(names[1], handler);
         fails = true;
         Assert.That(() => router.SubscribeDigest(fuluDigests[1]), Throws.InvalidOperationException);
         fails = false;
@@ -472,7 +473,7 @@ public partial class GossipRouterTests
     public void Topic_handler_gets_the_messages_of_its_topic_while_it_is_joined_and_not_those_of_a_Gloas_digest([Values] bool gloasTopic)
     {
         const string name = "handled_topic";
-        RecordingTopicHandler handler = new();
+        RecordingTopicHandler<string> handler = new(static payload => $"message {payload[0]}");
         GossipRouter router = BeaconTestServices.CreateGossipRouter(BeaconChainSpec.Sepolia, new SlotClock(BeaconChainSpec.Sepolia, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot - 1))));
 
         router.Handle(name, gloasTopic, Snappy.CompressToArray([0]));
@@ -486,21 +487,40 @@ public partial class GossipRouterTests
         Assert.That(router.GetDropCount(GossipDropReason.UnjoinedSubnet), Is.EqualTo(gloasTopic ? 3 : 2));
     }
 
-    private sealed class RecordingTopicHandler : IGossipMessageHandler<string>
+    [Test]
+    public void Messages_of_one_type_do_not_evict_the_seen_messages_of_another_type()
     {
-        public List<string> Checked { get; } = [];
+        RecordingTopicHandler<string> quiet = new(static payload => $"message {payload[0]}");
+        RecordingTopicHandler<byte[]> flooded = new(static payload => payload);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(BeaconChainSpec.Sepolia, new SlotClock(BeaconChainSpec.Sepolia, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot - 1))));
+        router.JoinTopic("quiet_topic", quiet);
+        router.JoinTopic("flooded_topic", flooded);
 
-        public int MaxSize => 1;
+        router.Handle("quiet_topic", gloasTopic: false, Snappy.CompressToArray([1]));
+        for (int i = 0; i <= GossipRouter.SeenCacheSize; i++) router.Handle("flooded_topic", gloasTopic: false, Snappy.CompressToArray([(byte)i, (byte)(i >> 8)]));
+        router.Handle("quiet_topic", gloasTopic: false, Snappy.CompressToArray([1]));
 
-        public string Decode(ReadOnlySpan<byte> payload, string topic) => $"message {payload[0]}";
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(flooded.Checked.Count, Is.EqualTo(GossipRouter.SeenCacheSize + 1));
+        Assert.That(quiet.Checked, Is.EqualTo(new[] { "message 1" }));
+        Assert.That(router.GetDropCount(GossipDropReason.Duplicate), Is.EqualTo(1));
+    }
 
-        public GossipCheck? Check(string message, PeerId? source)
+    private sealed class RecordingTopicHandler<T>(Func<byte[], T> decode) : IGossipMessageHandler<T> where T : class
+    {
+        public List<T> Checked { get; } = [];
+
+        public int MaxSize => 2;
+
+        public T Decode(ReadOnlySpan<byte> payload, string topic) => decode(payload.ToArray());
+
+        public GossipCheck? Check(T message, PeerId? source)
         {
             Checked.Add(message);
             return GossipCheck.Settle(MessageValidity.Accepted);
         }
 
-        public bool Handle(string message, GossipVerdict verdict) => true;
+        public bool Handle(T message, GossipVerdict verdict) => true;
     }
 
     public enum EnvelopeCase
