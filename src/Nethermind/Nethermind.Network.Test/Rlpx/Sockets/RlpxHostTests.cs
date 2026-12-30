@@ -513,9 +513,7 @@ public class RlpxHostTests
         ScriptedListener listener = new();
         await using IContainer container = CreateScriptedContainer(listener);
         RlpxHost host = (RlpxHost)container.Resolve<IRlpxHost>();
-        IStreamSocket socket = Substitute.For<IStreamSocket>();
-        socket.RemoteEndpoint.Returns(new IPEndPoint(IPAddress.Parse("203.0.113.1"), 30303));
-        socket.ReceiveAsync(Arg.Any<Memory<byte>>(), Arg.Any<CancellationToken>()).Returns(static call => WaitForCancellation(call.Arg<CancellationToken>()));
+        IStreamSocket socket = CreateSilentSocket();
         socket.When(static s => s.Dispose()).Do(static _ => throw new IOException("dispose"));
         await host.Init();
         await listener.Accepting.Task.WaitAsync(Timeout);
@@ -530,6 +528,46 @@ public class RlpxHostTests
             Assert.That(host.ConnectionCount, Is.Zero);
             socket.Received(1).Dispose();
         }
+    }
+
+    [Test]
+    public async Task Keeps_accepting_after_the_endpoint_of_an_accepted_socket_fails([Values] bool disposeFails, [Values] bool peerLeft)
+    {
+        ScriptedListener listener = new();
+        await using IContainer container = CreateScriptedContainer(listener);
+        RlpxHost host = (RlpxHost)container.Resolve<IRlpxHost>();
+        IStreamSocket failing = Substitute.For<IStreamSocket>();
+        failing.RemoteEndpoint.Returns(_ => throw (peerLeft ? new SocketException((int)SocketError.NotConnected) : new IOException("endpoint")));
+        if (disposeFails) failing.When(static s => s.Dispose()).Do(static _ => throw new IOException("dispose"));
+        try
+        {
+            await host.Init();
+            await listener.Accepting.Task.WaitAsync(Timeout);
+
+            listener.Accept(failing);
+            Assert.That(() => listener.Accepts, Is.EqualTo(2).After(5000, 10), "the host waits for the next connection");
+            listener.Accept(CreateSilentSocket());
+
+            Assert.That(() => host.PendingInboundConnections, Is.EqualTo(1).After(5000, 10));
+            using (Assert.EnterMultipleScope())
+            {
+                failing.Received(1).Dispose();
+                Assert.That(listener.Disposals, Is.Zero);
+            }
+        }
+        finally
+        {
+            await host.Shutdown().WaitAsync(Timeout);
+        }
+    }
+
+    /// <summary>Creates the socket of a connected peer that never sends anything.</summary>
+    private static IStreamSocket CreateSilentSocket()
+    {
+        IStreamSocket socket = Substitute.For<IStreamSocket>();
+        socket.RemoteEndpoint.Returns(new IPEndPoint(IPAddress.Parse("203.0.113.1"), 30303));
+        socket.ReceiveAsync(Arg.Any<Memory<byte>>(), Arg.Any<CancellationToken>()).Returns(static call => WaitForCancellation(call.Arg<CancellationToken>()));
+        return socket;
 
         static async ValueTask<int> WaitForCancellation(CancellationToken cancellationToken)
         {
@@ -657,8 +695,12 @@ public class RlpxHostTests
     {
         private TaskCompletionSource<IStreamSocket> _accept = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _disposals;
+        private int _accepts;
 
         public int Disposals => Volatile.Read(ref _disposals);
+
+        /// <summary>Gets how many times the host has waited for a connection.</summary>
+        public int Accepts => Volatile.Read(ref _accepts);
 
         /// <summary>Completes once the host waits for a connection.</summary>
         public TaskCompletionSource Accepting { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -671,6 +713,7 @@ public class RlpxHostTests
         {
             cancellationToken.ThrowIfCancellationRequested();
             TaskCompletionSource<IStreamSocket> accept = _accept;
+            Interlocked.Increment(ref _accepts);
             // The shutdown cancels the accept after the host is marked as shutting down, so the connection arrives then.
             using CancellationTokenRegistration registration = cancellationToken.Register(() =>
             {

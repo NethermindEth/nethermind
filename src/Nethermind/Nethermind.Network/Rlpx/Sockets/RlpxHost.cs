@@ -323,21 +323,11 @@ public sealed class RlpxHost : IRlpxHost, IStoppableService
 
     private void Accept(IStreamSocket socket)
     {
-        IPEndPoint remote;
-        try
-        {
-            remote = socket.RemoteEndpoint!;
-        }
-        catch (Exception e) when (e is SocketException or ObjectDisposedException)
-        {
-            socket.Dispose();
-            return;
-        }
-
         SocketRlpxConnection? connection = null;
         PendingInboundAdmission? admission = null;
         try
         {
+            IPEndPoint remote = socket.RemoteEndpoint!;
             connection = CreateConnection(socket, HandshakeRole.Recipient);
             IPAddress remoteIp = remote.Address.NormalizeMappedIPv4();
             Session session = new(LocalPort, connection, _disconnectsAnalyzer, _logManager)
@@ -369,16 +359,30 @@ public sealed class RlpxHost : IRlpxHost, IStoppableService
         catch (Exception e)
         {
             // A failure closes only this connection, so the accept loop keeps running.
-            if (_logger.IsError) _logger.Error("Failed to set up an inbound RLPx connection", e);
+            // A peer that left before its endpoint was read is routine.
+            bool peerLeft = connection is null && e is (SocketException or ObjectDisposedException);
+            if (!peerLeft && _logger.IsError) _logger.Error("Failed to set up an inbound RLPx connection", e);
             if (connection is null)
             {
-                socket.Dispose();
+                DisposeUnusedSocket(socket);
                 return;
             }
 
             admission?.Release();
             Untrack(connection);
             _ = connection.DisconnectAsync();
+        }
+    }
+
+    private void DisposeUnusedSocket(IStreamSocket socket)
+    {
+        try
+        {
+            socket.Dispose();
+        }
+        catch (Exception e)
+        {
+            if (_logger.IsDebug) _logger.Debug($"Failed to dispose an RLPx socket: {e}");
         }
     }
 
