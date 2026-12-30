@@ -254,8 +254,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
     // Callers hold _subscriptionLock.
     private void JoinTopic(ForkDigest forkDigest, Dictionary<string, ITopic> topics, string name)
     {
-        // A topic with its own handler is not served on a Gloas digest yet.
-        if (topics.ContainsKey(name) || (_topicHandlers.ContainsKey(name) && DigestFork(forkDigest) == BeaconFork.Gloas)) return;
+        if (topics.ContainsKey(name)) return;
         ITopic topic = p2p.Value.GetTopic(GossipTopics.Topic(forkDigest, name));
         topic.Subscribe();
         topics[name] = topic;
@@ -284,7 +283,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
         GossipTopics.ExecutionPayload => Handle(name, message, verdict, envelopes, source),
         GossipTopics.PayloadAttestationMessage => HandlePayloadAttestationMessage(message, verdict, source),
         _ when GossipTopics.TryParseBeaconAttestationTopicName(name, out ulong subnet) && subnet < GossipTopics.AttestationSubnetCount => HandleAttestation(subnet, message, verdict),
-        _ when !gloasTopic && _topicHandlers.TryGetValue(name, out TopicHandler? handler) => handler(message, verdict, source),
+        _ when _topicHandlers.TryGetValue(name, out TopicHandler? handler) => handler(message, verdict, source),
         _ => Drop(name, GossipDropReason.UnjoinedSubnet, MessageValidity.Ignored),
     };
 

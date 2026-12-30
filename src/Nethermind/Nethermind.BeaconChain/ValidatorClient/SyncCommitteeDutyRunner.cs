@@ -24,12 +24,12 @@ namespace Nethermind.BeaconChain.ValidatorClient;
 /// </para>
 /// <para>
 /// A committee signs from the last slot before its period until the last slot but one of it (altair/validator.md "Sync Committee"), so the
-/// message of a slot is signed by the committee of the next slot's period. A third into each slot the validators on duty sign the head
+/// message of a slot is signed by the committee of the next slot's period. A third into each slot (a quarter from Gloas on) the validators on duty sign the head
 /// block root, and the messages are submitted in one call. Meanwhile each signs a selection proof for each subcommittee it is in, so that
-/// two thirds in only one signature is left: each one selected signs the node's contribution of its subcommittee for that root, and the
+/// two thirds in (half from Gloas on) only one signature is left: each one selected signs the node's contribution of its subcommittee for that root, and the
 /// contributions are submitted in one call.
 /// </para>
-/// <para>A duty that fails, for whatever reason, is skipped, logged and counted; the next slot runs regardless. Gloas slots are not performed.</para>
+/// <para>A duty that fails, for whatever reason, is skipped, logged and counted; the next slot runs regardless.</para>
 /// </remarks>
 public sealed class SyncCommitteeDutyRunner(
     IValidatorClientConfig config,
@@ -134,8 +134,6 @@ public sealed class SyncCommitteeDutyRunner(
         for (ulong dutyPeriod = period; dutyPeriod <= lastPeriod; dutyPeriod++)
         {
             ulong dutyEpoch = Math.Max(epoch, dutyPeriod * Presets.EpochsPerSyncCommitteePeriod);
-            // The node refuses Gloas duties; this client performs duties up to Fulu.
-            if (dutyEpoch >= spec.GloasForkEpoch) break;
             try
             {
                 DutiesResult<SyncDuty> duties = await syncCommitteeApi.GetSyncDuties(dutyEpoch, _validators.Indices, cancellationToken);
@@ -168,7 +166,7 @@ public sealed class SyncCommitteeDutyRunner(
 
     /// <summary>The duties of the validators that sign the message of <paramref name="slot"/>: those of the committee of the next slot's period.</summary>
     private IReadOnlyList<SyncDuty> DutiesAt(ulong slot) =>
-        spec.GetEpoch(slot) < spec.GloasForkEpoch && _dutiesByPeriod.TryGetValue(spec.GetEpoch(slot + 1) / Presets.EpochsPerSyncCommitteePeriod, out IReadOnlyList<SyncDuty>? duties)
+        _dutiesByPeriod.TryGetValue(spec.GetEpoch(slot + 1) / Presets.EpochsPerSyncCommitteePeriod, out IReadOnlyList<SyncDuty>? duties)
             ? duties
             : [];
 

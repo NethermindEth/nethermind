@@ -20,7 +20,7 @@ namespace Nethermind.BeaconChain.ValidatorApi;
 /// The worker captures head states only while <see cref="HeadSnapshotHolder.CaptureState"/> is set. The first call that needs
 /// one sets it, so a node without a validator client pays nothing, and that call is refused as not ready.
 /// </para>
-/// <para>Of the duties of a Gloas epoch only attesting and aggregating are served; the others are refused as not supported.</para>
+/// <para>The proposer duties of a Gloas epoch are refused as not supported.</para>
 /// </remarks>
 public sealed class ValidatorApiHead(BeaconChainSpec spec, SlotClock slotClock, HeadSnapshotHolder headSnapshots, IEngineDriver engine, IBeaconP2P p2p)
 {

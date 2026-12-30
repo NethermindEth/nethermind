@@ -424,21 +424,19 @@ public partial class GossipRouterTests
     }
 
     [Test]
-    public void A_topic_joined_by_name_follows_every_digest_until_it_is_left_and_one_with_a_handler_only_the_pre_Gloas_ones()
+    public void A_topic_joined_by_name_follows_every_digest_until_it_is_left()
     {
         BeaconChainSpec spec = DataColumnSidecarTestFixture.WithBlobEntry(Sepolia, new BlobScheduleEntry(Sepolia.GloasForkEpoch - 1, 21));
         ForkDigest[] fuluDigests = [ForkDigest.Compute(spec, spec.GloasForkEpoch - 2), ForkDigest.Compute(spec, spec.GloasForkEpoch - 1)];
         ForkDigest gloasDigest = ForkDigest.Compute(spec, spec.GloasForkEpoch);
-        const string handledName = "handled_topic";
         string[] names = [GossipTopics.BeaconAttestationTopicNames[3], GossipTopics.BeaconAttestationTopicNames[5]];
         Dictionary<string, FakeTopic> topics = [];
         bool fails = false;
         GossipRouter router = BeaconTestServices.CreateGossipRouter(spec, new SlotClock(spec, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot - 1))), getTopic: Create);
 
         router.JoinTopic(names[0]);
-        router.JoinTopic(handledName, new RecordingTopicHandler());
         router.SubscribeDigest(fuluDigests[0]);
-        router.JoinTopic(names[1]);
+        router.JoinTopic(names[1], new RecordingTopicHandler());
         router.JoinTopic(names[1]);
         fails = true;
         Assert.That(() => router.SubscribeDigest(fuluDigests[1]), Throws.InvalidOperationException);
@@ -456,7 +454,6 @@ public partial class GossipRouterTests
         Assert.That(topics.Values.Select(static topic => topic.Subscriptions), Is.All.EqualTo(1), "a repeated join subscribes no topic twice");
         Assert.That(afterLeaving, Is.EqualTo(new[] { false, true, false, true, false, true }));
         Assert.That(afterRotation, Is.EqualTo(new[] { false, false, false, true, false, true }));
-        Assert.That(topics.Keys.Where(static id => id.Contains(handledName)), Is.EquivalentTo(fuluDigests.Select(static digest => GossipTopics.Topic(digest, handledName))));
         Assert.That(names.Select(router.IsTopicJoined), Is.EqualTo(new[] { false, true }));
 
         FakeTopic Create(string id)
@@ -471,7 +468,7 @@ public partial class GossipRouterTests
     }
 
     [Test]
-    public void Topic_handler_gets_the_messages_of_its_topic_while_it_is_joined_and_not_those_of_a_Gloas_digest([Values] bool gloasTopic)
+    public void Topic_handler_gets_the_messages_of_its_topic_while_it_is_joined([Values] bool gloasTopic)
     {
         const string name = "handled_topic";
         RecordingTopicHandler handler = new();
@@ -484,8 +481,8 @@ public partial class GossipRouterTests
         router.Handle(name, gloasTopic, Snappy.CompressToArray([2]));
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(handler.Checked, Is.EqualTo(gloasTopic ? Array.Empty<string>() : ["message 1"]));
-        Assert.That(router.GetDropCount(GossipDropReason.UnjoinedSubnet), Is.EqualTo(gloasTopic ? 3 : 2));
+        Assert.That(handler.Checked, Is.EqualTo(new[] { "message 1" }));
+        Assert.That(router.GetDropCount(GossipDropReason.UnjoinedSubnet), Is.EqualTo(2));
     }
 
     private sealed class RecordingTopicHandler : IGossipMessageHandler<string>
