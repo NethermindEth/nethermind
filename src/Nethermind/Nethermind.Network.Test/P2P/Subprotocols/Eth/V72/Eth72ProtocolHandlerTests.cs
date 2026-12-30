@@ -670,9 +670,9 @@ public class Eth72ProtocolHandlerTests
             m.EthMessage.Hashes.Count == hashes.Length));
     }
 
-    // Delivery validates every transaction in the packet, so the same gate has to be resolved once there too.
+    // Delivery resolves the same gate once before decoding the packet and once when validating its transactions.
     [Test]
-    public void should_resolve_the_frame_tx_gate_once_per_delivered_packet()
+    public void should_resolve_the_frame_tx_gate_once_per_stage_of_a_delivered_packet()
     {
         IReleaseSpec spec = Substitute.For<IReleaseSpec>();
         spec.IsEip8141Enabled.Returns(true);
@@ -685,7 +685,7 @@ public class Eth72ProtocolHandlerTests
         _specProvider.ClearReceivedCalls();
         HandleZeroMessage(message, Eth62MessageCode.Transactions);
 
-        _specProvider.Received(1).GetCurrentHeadSpec();
+        _specProvider.Received(2).GetCurrentHeadSpec();
         _transactionPool.Received(transactions.Length).SubmitTx(Arg.Is<MempoolTransaction>(tx => tx.Transaction.Type == TxType.FrameTx), Arg.Any<TxHandlingOptions>());
     }
 

@@ -270,6 +270,76 @@ public class TransactionsMessageSerializerTests
         }
     }
 
+    [TestCaseSource(nameof(UndecodableFrameItemCases))]
+    public void Skips_an_unsupported_frame_item_instead_of_decoding_it(byte[] frameItem)
+    {
+        Transaction before = SimpleSignedTx();
+        Transaction after = SimpleSignedTx(1);
+        byte[] encoded = EncodeAsSequence(MempoolTxDecoder.Instance.Encode(before), frameItem, frameItem, MempoolTxDecoder.Instance.Encode(after));
+        TransactionsMessageSerializer serializer = new();
+        FrameGate unsupported = new(isSupported: false);
+        FrameGate supported = new(isSupported: true);
+
+        TransactionsMessage filtered;
+        using (TransactionsMessageSerializer.SkipUnsupportedFrameTransactions(unsupported))
+        {
+            filtered = serializer.Deserialize(encoded);
+        }
+
+        using (filtered)
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(filtered.Transactions.Select(static tx => tx.Hash), Is.EqualTo(new[] { before.Hash, after.Hash }));
+            Assert.That(filtered.SkippedCount, Is.EqualTo(0), "only oversized items are counted here");
+            Assert.That(unsupported.Reported, Is.EqualTo(2));
+            Assert.That(unsupported.Resolved, Is.EqualTo(1), "the gate is resolved once per message");
+            Assert.That(() => serializer.Deserialize(encoded).Dispose(), Throws.InstanceOf<RlpReaderException>(), "the gate applies only inside its scope");
+            Assert.That(() =>
+            {
+                using (TransactionsMessageSerializer.SkipUnsupportedFrameTransactions(supported))
+                {
+                    serializer.Deserialize(encoded).Dispose();
+                }
+            }, Throws.InstanceOf<RlpReaderException>(), "a supported frame item is decoded");
+        }
+    }
+
+    private static IEnumerable<TestCaseData> UndecodableFrameItemCases()
+    {
+        yield return new TestCaseData(new byte[] { (byte)TxType.FrameTx }).SetName("Skips_an_unsupported_frame_item_that_is_only_a_type_byte");
+        yield return new TestCaseData(new byte[] { 0x82, (byte)TxType.FrameTx, 0xff }).SetName("Skips_an_unsupported_short_frame_item");
+        yield return new TestCaseData(EncodeOversizedTypedItem(500, (byte)TxType.FrameTx)).SetName("Skips_an_unsupported_long_frame_item");
+    }
+
+    [TestCase(new byte[] { 0x80 }, TestName = "An empty item still fails as an RLP error behind the frame gate")]
+    [TestCase(new byte[] { 0xb7, (byte)TxType.FrameTx }, TestName = "A truncated frame item still fails as an RLP error behind the frame gate")]
+    [TestCase(new byte[] { 0xb9, 0xff }, TestName = "A truncated length still fails as an RLP error behind the frame gate")]
+    public void Frame_gate_does_not_change_how_a_malformed_item_fails(byte[] item)
+    {
+        FrameGate gate = new(isSupported: false);
+        byte[] encoded = EncodeAsSequence(item);
+
+        using (TransactionsMessageSerializer.SkipUnsupportedFrameTransactions(gate))
+        {
+            Assert.That(() => new TransactionsMessageSerializer().Deserialize(encoded).Dispose(), Throws.InstanceOf<RlpReaderException>());
+        }
+        Assert.That(gate.Reported, Is.EqualTo(0));
+    }
+
+    private sealed class FrameGate(bool isSupported) : IFrameTransactionGate
+    {
+        public int Resolved { get; private set; }
+        public int Reported { get; private set; }
+
+        public bool AreFrameTransactionsSupported()
+        {
+            Resolved++;
+            return isSupported;
+        }
+
+        public void ReportUnsupportedFrameTransaction() => Reported++;
+    }
+
     private sealed class RecordingKnownFilter(HashSet<ValueHash256> known) : IKnownTransactionFilter
     {
         public HashSet<ValueHash256> Known => known;

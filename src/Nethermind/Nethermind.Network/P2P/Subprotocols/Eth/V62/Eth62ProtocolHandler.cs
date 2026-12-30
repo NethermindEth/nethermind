@@ -32,7 +32,7 @@ using Nethermind.TxPool;
 
 namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
 {
-    public class Eth62ProtocolHandler : SyncPeerProtocolHandlerBase, IKnownTransactionFilter
+    public class Eth62ProtocolHandler : SyncPeerProtocolHandlerBase, IKnownTransactionFilter, IFrameTransactionGate
     {
         protected bool _statusReceived;
         private readonly TxFloodController _floodController;
@@ -310,7 +310,8 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
 
             try
             {
-                // Pooled responses keep every item: the flood controller and announcement checks judge the response as sent.
+                using (TransactionsMessageSerializer.SkipUnsupportedFrameTransactions(this))
+                // Pooled responses keep known items: the flood controller and announcement checks judge the response as sent.
                 using (TransactionsMessageSerializer.SkipKnown(typeof(T) == typeof(TransactionsMessage) ? this : null))
                 {
                     message = Deserialize<T>(packet);
@@ -342,6 +343,16 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             _floodController.Report(AcceptTxResult.AlreadyKnown);
             return true;
         }
+
+        bool IFrameTransactionGate.AreFrameTransactionsSupported() => FrameTxsEnabled();
+
+        void IFrameTransactionGate.ReportUnsupportedFrameTransaction()
+        {
+            TxPool.Metrics.PendingTransactionsNotSupportedTxType++;
+            _floodController.Report(AcceptTxResult.NotSupportedTxType);
+        }
+
+        private protected virtual bool FrameTxsEnabled() => true;
 
         /// <summary>Whether a broadcast transaction matches whatever this peer announced about its type and size.</summary>
         /// <remarks>

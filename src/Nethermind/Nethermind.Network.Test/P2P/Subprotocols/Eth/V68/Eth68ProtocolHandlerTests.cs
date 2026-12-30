@@ -891,6 +891,38 @@ public class Eth68ProtocolHandlerTests
         AssertFrameTxAnnouncementRequested(announcedSize: 100, expectedRequests: 1);
     }
 
+    [Test]
+    public void Frame_tx_delivery_follows_fork_activation([Values] bool frameTxsEnabled, [Values] bool pooled)
+    {
+        Transaction ordinary = Build.A.Transaction.SignedAndResolved().TestObject;
+        Transaction frame = Build.A.Transaction
+            .WithType(TxType.FrameTx)
+            .WithSenderAddress(TestItem.AddressA)
+            .SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        Transaction[] sent = [frame, ordinary];
+        _handler = BuildHandler(new TxPoolConfig { BlobsSupport = BlobsSupportMode.InMemory }, frameTxsEnabled);
+        HandleIncomingStatusMessage();
+
+        if (pooled)
+        {
+            foreach (Transaction tx in sent)
+            {
+                _handler.HandleMessage(PooledTransactionRequestMessage.New(FrameTxHash.GetFullHash(tx)));
+                using PooledTransactionsMessage response = new(LastPooledRequestId(), new(new ArrayPoolList<MempoolTransaction>(1) { tx }));
+                HandleZeroMessage(response, Eth66MessageCode.PooledTransactions);
+            }
+        }
+        else
+        {
+            using TransactionsMessage broadcast = new(new ArrayPoolList<MempoolTransaction>(2) { frame, ordinary });
+            HandleZeroMessage(broadcast, Eth62MessageCode.Transactions);
+        }
+
+        _transactionPool.Received(frameTxsEnabled ? 1 : 0).SubmitTx(Arg.Is<MempoolTransaction>(static tx => tx.Transaction.Type == TxType.FrameTx), Arg.Any<TxHandlingOptions>());
+        _transactionPool.Received(1).SubmitTx(Arg.Is<MempoolTransaction>(tx => tx.Hash == ordinary.Hash), Arg.Any<TxHandlingOptions>());
+        _session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
+    }
+
     /// <summary>Runs the status handshake, then announces exactly one frame transaction hash of the given size.</summary>
     private void AssertFrameTxAnnouncementRequested(int announcedSize, int expectedRequests)
     {

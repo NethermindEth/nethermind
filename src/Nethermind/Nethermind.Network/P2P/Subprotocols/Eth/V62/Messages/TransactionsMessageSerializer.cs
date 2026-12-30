@@ -33,6 +33,9 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages
         [ThreadStatic]
         private static IKnownTransactionFilter? t_knownTransactionFilter;
 
+        [ThreadStatic]
+        private static IFrameTransactionGate? t_frameTransactionGate;
+
         /// <summary>
         /// Lets <paramref name="filter"/> settle already-known transactions by hash, so they are skipped undecoded,
         /// for the <see cref="TransactionsMessage"/> deserialized on this thread until the scope is disposed.
@@ -52,6 +55,21 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages
         internal readonly ref struct KnownTransactionScope
         {
             public void Dispose() => t_knownTransactionFilter = null;
+        }
+
+        /// <summary>
+        /// Lets <paramref name="gate"/> refuse frame transactions by their type byte, so they are skipped undecoded and
+        /// unhashed, for any transaction list deserialized on this thread until the scope is disposed.
+        /// </summary>
+        internal static FrameTransactionGateScope SkipUnsupportedFrameTransactions(IFrameTransactionGate gate)
+        {
+            t_frameTransactionGate = gate;
+            return default;
+        }
+
+        internal readonly ref struct FrameTransactionGateScope
+        {
+            public void Dispose() => t_frameTransactionGate = null;
         }
 
         public int Serialize(Span<byte> destination, TransactionsMessage message)
@@ -110,6 +128,8 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages
             int length = ctx.CountItems(RlpLimit);
 
             bool isSizeGuarded = maxTxSize != long.MaxValue;
+            IFrameTransactionGate? frameGate = t_frameTransactionGate;
+            bool? areFramesSupported = null;
             int skipped = 0;
             ArrayPoolList<MempoolTransaction> result = [with(length)];
             try
@@ -121,6 +141,13 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages
                         ctx.SkipItem();
                         skipped++;
                         Interlocked.Increment(ref Metrics.OversizedTransactionsSkipped);
+                        continue;
+                    }
+
+                    if (frameGate is not null && IsFrameTransaction(ref ctx) && !(areFramesSupported ??= frameGate.AreFrameTransactionsSupported()))
+                    {
+                        ctx.SkipItem();
+                        frameGate.ReportUnsupportedFrameTransaction();
                         continue;
                     }
 
@@ -156,6 +183,14 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages
                 result.Dispose();
                 throw;
             }
+        }
+
+        private static bool IsFrameTransaction(ref RlpReader ctx)
+        {
+            if (ctx.IsNextSequence) return false;
+
+            RlpReader next = ctx;
+            return next.ReadBytes() is [(byte)TxType.FrameTx, ..];
         }
 
         /// <summary>Hashes the transaction at the reader's current position without decoding it, for the types whose hash is the Keccak of the wire item.</summary>
