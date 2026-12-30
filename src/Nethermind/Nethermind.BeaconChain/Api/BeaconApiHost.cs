@@ -20,6 +20,7 @@ using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
 using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
 using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
+using Nethermind.BeaconChain.ValidatorApi.PtcDuties;
 using Nethermind.BeaconChain.ValidatorApi.SyncCommitteeDuties;
 using Nethermind.Config;
 using Nethermind.Logging;
@@ -47,6 +48,7 @@ public sealed class BeaconApiHost(
     IAggregatorApi aggregatorApi,
     IProposerApi proposerApi,
     ISyncCommitteeApi syncCommitteeApi,
+    IPtcApi ptcApi,
     CommitteeCacheLru committees,
     BeaconP2P? p2p = null,
     BeaconPeerManager? peerManager = null,
@@ -75,7 +77,7 @@ public sealed class BeaconApiHost(
         builder.Logging.ClearProviders();
         builder.WebHost.UseKestrelCore().UseUrls($"http://{apiConfig.Host}:{apiConfig.Port}");
         builder.Services.AddRoutingCore();
-        BeaconApiEndpoints.AddServices(builder.Services, spec, configSpecOverrides, statusSource, slotClock, store, metadataSource, engine, logManager, attesterApi, aggregatorApi, proposerApi, syncCommitteeApi, committees, p2p, peerManager, discovery, forkChoiceSnapshots, headSnapshots, columnPool);
+        BeaconApiEndpoints.AddServices(builder.Services, spec, configSpecOverrides, statusSource, slotClock, store, metadataSource, engine, logManager, attesterApi, aggregatorApi, proposerApi, syncCommitteeApi, ptcApi, committees, p2p, peerManager, discovery, forkChoiceSnapshots, headSnapshots, columnPool);
 
         WebApplication app = builder.Build();
         if (IsLoopbackHost(apiConfig.Host))
@@ -112,6 +114,7 @@ public sealed class BeaconApiHost(
         app.MapService(typeof(ValidatorEndpoints));
         app.MapService(typeof(AttesterEndpoints));
         app.MapService(typeof(AggregatorEndpoints));
+        app.MapService(typeof(PtcEndpoints));
         app.MapService(typeof(EventsEndpoint));
 
         app.MapFallback(c => ApiErrors.Write(c, StatusCodes.Status404NotFound, "Unknown endpoint", c.RequestAborted));

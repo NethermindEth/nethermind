@@ -142,7 +142,8 @@ internal static class BeaconTestServices
         DataColumnSidecarPool? columnPool = null,
         ExecutionPayloadEnvelopePool? envelopePool = null,
         HeadSnapshotHolder? headSnapshots = null,
-        ColumnBackfill? columnBackfill = null)
+        ColumnBackfill? columnBackfill = null,
+        ExecutionPayloadArrivals? payloadArrivals = null)
     {
         discovery ??= new BeaconDiscovery(config, spec, store, new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), Timestamper.Default, logManager);
         columnPool ??= CreateDataColumnSidecarPool();
@@ -151,7 +152,7 @@ internal static class BeaconTestServices
         SyncCommitteePool syncCommittees = new(slotClock);
         ProposerPreparations preparations = new(slotClock);
         BlockAttestationPool blockAttestations = new(spec, slotClock, preparations);
-        return new(config, spec, store, importerFactory, engine, peerManager, rangeSync, slotClock, gossipRouter, gossipRouter.Seen(), statusHolder, logManager,
+        return new(config, spec, store, importerFactory, engine, peerManager, rangeSync, slotClock, gossipRouter, gossipRouter.Seen(), payloadArrivals ?? new ExecutionPayloadArrivals(slotClock), statusHolder, logManager,
             p2p ?? Substitute.For<IBeaconP2P>(),
             discovery,
             columnRouter ?? new ColumnGossipRouter(spec, slotClock, logManager),

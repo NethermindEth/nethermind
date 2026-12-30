@@ -98,6 +98,16 @@ public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainS
     }
 
     /// <inheritdoc/>
+    public ValueTask<BlsSignature> SignPayloadAttestation(BlsPublicKey publicKey, PayloadAttestationData data, CancellationToken cancellationToken)
+    {
+        ulong epoch = spec.GetEpoch(data.Slot);
+        PayloadAttestationMessageDto message = new(spec.ForkAtEpoch(epoch).Name.ToUpperInvariant(),
+            new PayloadAttestationDataDto(data.BeaconBlockRoot!.ToString(), data.Slot.ToString(), data.PayloadPresent, data.BlobDataAvailable));
+        SigningRequest request = Request("PAYLOAD_ATTESTATION_MESSAGE", DomainType.PtcAttester, epoch, SszRoots.HashTreeRoot(data)) with { PayloadAttestationMessage = message };
+        return Sign(publicKey, request, $"the payload attestation of {publicKey} for slot {data.Slot}", slotClock.SlotStartMilliseconds(data.Slot + 1), cancellationToken);
+    }
+
+    /// <inheritdoc/>
     public ValueTask<BlsSignature> SignRandaoReveal(BlsPublicKey publicKey, ulong epoch, CancellationToken cancellationToken)
     {
         Span<byte> epochRoot = stackalloc byte[Hash256.Size];
@@ -209,6 +219,9 @@ public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainS
         [JsonPropertyName("contribution_and_proof"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public ContributionAndProofDto? ContributionAndProof { get; init; }
 
+        [JsonPropertyName("payload_attestation_message"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public PayloadAttestationMessageDto? PayloadAttestationMessage { get; init; }
+
         [JsonPropertyName("randao_reveal"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public RandaoRevealDto? RandaoReveal { get; init; }
 
@@ -272,6 +285,16 @@ public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainS
         [property: JsonPropertyName("subcommittee_index")] string SubcommitteeIndex,
         [property: JsonPropertyName("aggregation_bits")] string AggregationBits,
         [property: JsonPropertyName("signature")] string Signature);
+
+    private sealed record PayloadAttestationMessageDto(
+        [property: JsonPropertyName("version")] string Version,
+        [property: JsonPropertyName("data")] PayloadAttestationDataDto Data);
+
+    private sealed record PayloadAttestationDataDto(
+        [property: JsonPropertyName("beacon_block_root")] string BeaconBlockRoot,
+        [property: JsonPropertyName("slot")] string Slot,
+        [property: JsonPropertyName("payload_present")] bool PayloadPresent,
+        [property: JsonPropertyName("blob_data_available")] bool BlobDataAvailable);
 
     private sealed record RandaoRevealDto([property: JsonPropertyName("epoch")] string Epoch);
 

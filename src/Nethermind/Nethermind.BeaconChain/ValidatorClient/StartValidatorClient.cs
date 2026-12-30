@@ -6,16 +6,16 @@ using Nethermind.Logging;
 
 namespace Nethermind.BeaconChain.ValidatorClient;
 
-/// <summary>Starts the attester, sync committee and block proposal duties when <see cref="IValidatorClientConfig.Enabled"/> is set, once the embedded driver runs.</summary>
+/// <summary>Starts the attester, sync committee, payload timeliness committee and block proposal duties when <see cref="IValidatorClientConfig.Enabled"/> is set, once the embedded driver runs.</summary>
 /// <remarks>
 /// The duties stop with the driver (<see cref="BeaconChainService.Stopping"/>), such as when an external consensus client takes
-/// over the engine API, and at shutdown through <see cref="AttesterDutyRunner.StopAsync"/>, <see cref="SyncCommitteeDutyRunner.StopAsync"/>
-/// and <see cref="ProposerDutyRunner.StopAsync"/>.
+/// over the engine API, and at shutdown through <see cref="AttesterDutyRunner.StopAsync"/>, <see cref="SyncCommitteeDutyRunner.StopAsync"/>,
+/// <see cref="PtcDutyRunner.StopAsync"/> and <see cref="ProposerDutyRunner.StopAsync"/>.
 /// Nothing is built while disabled, so a configuration error surfaces only when the duties are enabled.
 /// </remarks>
 [RunnerStepDependencies(typeof(StartBeaconChain))]
 public class StartValidatorClient(IValidatorClientConfig config, Lazy<AttesterDutyRunner> runner, Lazy<SyncCommitteeDutyRunner> syncCommitteeRunner,
-    Lazy<ProposerDutyRunner> proposerRunner, BeaconChainService driver, ILogManager logManager) : IStep
+    Lazy<PtcDutyRunner> ptcRunner, Lazy<ProposerDutyRunner> proposerRunner, BeaconChainService driver, ILogManager logManager) : IStep
 {
     public Task Execute(CancellationToken cancellationToken)
     {
@@ -25,6 +25,7 @@ public class StartValidatorClient(IValidatorClientConfig config, Lazy<AttesterDu
         ProposerDutyRunner proposer = proposerRunner.Value;
         _ = runner.Value.Start(driver.Stopping);
         _ = syncCommitteeRunner.Value.Start(driver.Stopping);
+        _ = ptcRunner.Value.Start(driver.Stopping);
         _ = proposer.Start(driver.Stopping);
         ILogger logger = logManager.GetClassLogger<StartValidatorClient>();
         if (logger.IsInfo) logger.Info("Embedded validator client has been enabled and started");

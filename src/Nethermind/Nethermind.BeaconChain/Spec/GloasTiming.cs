@@ -14,5 +14,6 @@ public static class GloasTiming
     public const ulong SyncMessageDueBps = 3_333;
     public const ulong ContributionDueBps = 6_667;
     public const ulong ContributionDueBpsGloas = 5_000;
+    public const ulong PayloadDueBps = 5_000;
     public const ulong PayloadAttestationDueBps = 7_500;
 }

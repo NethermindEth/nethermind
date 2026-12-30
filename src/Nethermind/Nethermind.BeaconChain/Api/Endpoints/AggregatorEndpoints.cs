@@ -97,7 +97,7 @@ internal sealed class AggregatorEndpoints(IAggregatorApi aggregatorApi, BeaconCh
         [property: JsonPropertyName("message")] AggregateAndProofDto Message,
         [property: JsonPropertyName("signature")] string Signature);
 
-    private sealed record VersionedDto<TData>(
+    internal sealed record VersionedDto<TData>(
         [property: JsonPropertyName("version")] string Version,
         [property: JsonPropertyName("data")] TData Data);
 }

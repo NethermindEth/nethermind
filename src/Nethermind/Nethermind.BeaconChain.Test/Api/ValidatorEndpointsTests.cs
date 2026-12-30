@@ -16,6 +16,7 @@ using Nethermind.BeaconChain.ValidatorApi;
 using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
 using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
 using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
+using Nethermind.BeaconChain.ValidatorApi.PtcDuties;
 using Nethermind.BeaconChain.ValidatorApi.SyncCommitteeDuties;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -74,6 +75,15 @@ public class ValidatorEndpointsTests : BeaconApiFixture
             (Action<IValidatorApis>)(api => api.ProduceSyncCommitteeContribution(7, 1, Root, Arg.Any<CancellationToken>()).Returns(new ValueTask<SyncCommitteeContribution>(Contribution()))),
             $$$$"""{"data":{"slot":"7","beacon_block_root":"{{{{Root}}}}","subcommittee_index":"1","aggregation_bits":"0x05000000000000000000000000000000","signature":"{{{{Signature}}}}"}}""")
             .SetName("Sync committee contribution");
+        yield return new TestCaseData(HttpMethod.Post, "/eth/v1/validator/duties/ptc/5", """["1","2"]""",
+            (Action<IValidatorApis>)(api => api.GetPtcDuties(5, Arg.Is<IReadOnlyList<ulong>>(indices => indices.SequenceEqual(new ulong[] { 1, 2 })), Arg.Any<CancellationToken>())
+                .Returns(new ValueTask<DutiesResult<PtcDuty>>(new DutiesResult<PtcDuty>(Root, false, [new PtcDuty(Key, 2, 160)])))),
+            $$"""{"dependent_root":"{{Root}}","execution_optimistic":false,"data":[{"pubkey":"{{Key}}","validator_index":"2","slot":"160"}]}""")
+            .SetName("PTC duties");
+        yield return new TestCaseData(HttpMethod.Get, "/eth/v1/validator/payload_attestation_data?slot=7", null,
+            (Action<IValidatorApis>)(api => api.ProducePayloadAttestationData(7, Arg.Any<CancellationToken>()).Returns(new ValueTask<PayloadAttestationData?>(PayloadVote()))),
+            $$$$"""{"version":"gloas","data":{"beacon_block_root":"{{{{Root}}}}","slot":"7","payload_present":true,"blob_data_available":false}}""")
+            .SetName("Payload attestation data");
     }
 
     [TestCaseSource(nameof(ServedRoutes))]
@@ -93,6 +103,16 @@ public class ValidatorEndpointsTests : BeaconApiFixture
         {
             foreach (bool ssz in new[] { false, true })
             {
+                yield return new TestCaseData("/eth/v1/beacon/pool/payload_attestations", $$"""{"validator_index":"9","data":{"beacon_block_root":"{{Root}}","slot":"7","payload_present":true,"blob_data_available":false},"signature":"{{Signature}}"}""",
+                    (Func<IValidatorApis, IReadOnlyList<SubmissionFailure>, Func<byte[][]>>)((api, failures) =>
+                    {
+                        byte[][] submitted = [];
+                        api.SubmitPayloadAttestations(Arg.Do<IReadOnlyList<PayloadAttestationMessage>>(votes => submitted = [.. votes.Select(PayloadAttestationMessage.Encode)]), Arg.Any<CancellationToken>())
+                            .Returns(new ValueTask<IReadOnlyList<SubmissionFailure>>(failures));
+                        return () => submitted;
+                    }),
+                    PayloadAttestationMessage.Encode(new PayloadAttestationMessage { ValidatorIndex = 9, Data = PayloadVote(), Signature = Signature }), "Some payload attestations were not published.", refused, ssz)
+                    .SetName($"Pool payload attestations as {(ssz ? "SSZ" : "JSON")}, {(refused ? "one refused" : "all published")}");
                 yield return new TestCaseData("/eth/v2/beacon/pool/attestations", $$"""{"committee_index":"3","attester_index":"9","data":{{data}},"signature":"{{Signature}}"}""",
                     (Func<IValidatorApis, IReadOnlyList<SubmissionFailure>, Func<byte[][]>>)((api, failures) =>
                     {
@@ -154,8 +174,8 @@ public class ValidatorEndpointsTests : BeaconApiFixture
         Func<byte[][]> submitted = arrange(_api, refused ? [new SubmissionFailure(1, "The signature is invalid.")] : []);
 
         using HttpResponseMessage response = ssz
-            ? await Send(HttpMethod.Post, path, BytesContent([.. expected, .. expected], ContentNegotiation.OctetStream), consensusVersion: "fulu")
-            : await Send(HttpMethod.Post, path, $"[{item},{item}]", consensusVersion: "fulu");
+            ? await Send(HttpMethod.Post, path, BytesContent([.. expected, .. expected], ContentNegotiation.OctetStream), consensusVersion: "gloas")
+            : await Send(HttpMethod.Post, path, $"[{item},{item}]", consensusVersion: "gloas");
 
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That((response.StatusCode, await response.Content.ReadAsStringAsync()), Is.EqualTo(refused
@@ -325,6 +345,10 @@ public class ValidatorEndpointsTests : BeaconApiFixture
             (Action<IValidatorApis>)(api => api.GetAggregateAttestation(GloasSlot, OtherRoot, 2, Arg.Any<CancellationToken>()).Returns(new ValueTask<Attestation>(Aggregate()))),
             AttestationGloas.Encode(AttestationGloas.From(Aggregate())), "gloas")
             .SetName("Gloas aggregate attestation as SSZ, in the Gloas container");
+        yield return new TestCaseData("/eth/v1/validator/payload_attestation_data?slot=7",
+            (Action<IValidatorApis>)(api => api.ProducePayloadAttestationData(7, Arg.Any<CancellationToken>()).Returns(new ValueTask<PayloadAttestationData?>(PayloadVote()))),
+            PayloadAttestationData.Encode(PayloadVote()), "gloas")
+            .SetName("Payload attestation data as SSZ");
     }
 
     [TestCaseSource(nameof(SszRoutes))]
@@ -341,6 +365,16 @@ public class ValidatorEndpointsTests : BeaconApiFixture
         Assert.That(response.Content.Headers.ContentType?.MediaType, Is.EqualTo(ContentNegotiation.OctetStream));
         Assert.That(await response.Content.ReadAsByteArrayAsync(), Is.EqualTo(expected));
         Assert.That(response.Headers.TryGetValues(ResponseEnvelope.ConsensusVersionHeader, out IEnumerable<string>? version) ? version.Single() : null, Is.EqualTo(consensusVersion));
+    }
+
+    [Test]
+    public async Task Payload_attestation_data_of_a_slot_without_a_block_is_answered_with_no_content()
+    {
+        _api.ProducePayloadAttestationData(7, Arg.Any<CancellationToken>()).Returns(new ValueTask<PayloadAttestationData?>((PayloadAttestationData?)null));
+
+        using HttpResponseMessage response = await _host.Client.GetAsync("/eth/v1/validator/payload_attestation_data?slot=7");
+
+        Assert.That((response.StatusCode, await response.Content.ReadAsStringAsync()), Is.EqualTo((HttpStatusCode.NoContent, "")));
     }
 
     [Test]
@@ -374,6 +408,10 @@ public class ValidatorEndpointsTests : BeaconApiFixture
     [TestCase("GET", "/eth/v1/validator/sync_committee_contribution?slot=1&subcommittee_index=0", null, null, TestName = "A sync committee contribution without a block root")]
     [TestCase("POST", "/eth/v1/validator/contribution_and_proofs", """[{"message":{"aggregator_index":"1","selection_proof":"0x00","contribution":{"slot":"1"}},"signature":"0x00"}]""", null, TestName = "A contribution missing its fields")]
     [TestCase("POST", "/eth/v1/validator/prepare_beacon_proposer", """[{"validator_index":"1","fee_recipient":"0x00fe"}]""", null, TestName = "A preparation with a short fee recipient")]
+    [TestCase("POST", "/eth/v1/validator/duties/ptc/5", "[]", null, TestName = "PTC duties without validator indices")]
+    [TestCase("GET", "/eth/v1/validator/payload_attestation_data", null, null, TestName = "Payload attestation data without a slot")]
+    [TestCase("POST", "/eth/v1/beacon/pool/payload_attestations", "[]", "fulu", TestName = "Payload attestations of a fork before Gloas")]
+    [TestCase("POST", "/eth/v1/beacon/pool/payload_attestations", """[{"validator_index":"9","data":{"beacon_block_root":"0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","slot":"7","payload_present":true},"signature":"0x00"}]""", "gloas", TestName = "A payload attestation missing blob_data_available")]
     [TestCase("GET", "/eth/v3/validator/blocks/1", null, null, TestName = "A block without a randao reveal")]
     [TestCase("GET", "/eth/v3/validator/blocks/x?randao_reveal=0x00", null, null, TestName = "A block of a slot that is not a uint64")]
     [TestCase("POST", "/eth/v2/beacon/blocks", "{}", null, TestName = "A published block without a consensus version")]
@@ -429,6 +467,8 @@ public class ValidatorEndpointsTests : BeaconApiFixture
     };
 
     /// <summary>A contribution of subcommittee 1, whose members 0 and 2 signed.</summary>
+    private static PayloadAttestationData PayloadVote() => new() { BeaconBlockRoot = Root, Slot = 7, PayloadPresent = true, BlobDataAvailable = false };
+
     private static SyncCommitteeContribution Contribution() => new()
     {
         Slot = 7,

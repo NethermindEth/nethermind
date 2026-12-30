@@ -45,6 +45,26 @@ public sealed class ValidatorApiHead(BeaconChainSpec spec, SlotClock slotClock, 
         return (head, state as ForkedBeaconState.OfFulu ?? throw NotSupported("The head is a Gloas block; this node serves this call up to Fulu."));
     }
 
+    /// <summary><see cref="RequireHeadState"/> for the duties of <paramref name="epoch"/>, which must be the previous, current or next epoch of the head.</summary>
+    public (HeadSnapshot Head, ForkedBeaconState State) RequireDutyHeadState(ulong epoch)
+    {
+        RequireDutyEpoch(epoch);
+        (HeadSnapshot head, ForkedBeaconState state) = RequireHeadState();
+        ulong headEpoch = state.GetCurrentEpoch();
+        // MIN_SEED_LOOKAHEAD: a state knows the committees of its previous, current and next epochs.
+        if (epoch > headEpoch + 1) throw NotReady($"The head at epoch {headEpoch} is too far behind to know the duties of epoch {epoch}.");
+        if (epoch + 1 < headEpoch) throw InvalidRequest($"Epoch {epoch} is before the previous epoch of the head at epoch {headEpoch}.");
+        return (head, state);
+    }
+
+    /// <summary><see cref="RequireDutyHeadState"/> for a duty that Gloas introduced, which only a Gloas head knows.</summary>
+    public (HeadSnapshot Head, ForkedBeaconState.OfGloas State) RequireGloasDutyHeadState(ulong epoch)
+    {
+        if (epoch < spec.GloasForkEpoch) throw InvalidRequest($"Epoch {epoch} is before the Gloas fork.");
+        (HeadSnapshot head, ForkedBeaconState state) = RequireDutyHeadState(epoch);
+        return (head, state as ForkedBeaconState.OfGloas ?? throw NotReady($"The head is a block before Gloas, which does not know the duties of epoch {epoch}."));
+    }
+
     internal void RequireDutyEpoch(ulong epoch)
     {
         if (epoch > slotClock.CurrentEpoch + 1) throw InvalidRequest($"Epoch {epoch} is more than one epoch after the current epoch {slotClock.CurrentEpoch}.");

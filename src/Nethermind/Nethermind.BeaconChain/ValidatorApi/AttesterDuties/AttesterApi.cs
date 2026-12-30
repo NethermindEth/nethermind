@@ -38,13 +38,7 @@ public sealed class AttesterApi(
     /// <inheritdoc/>
     public ValueTask<DutiesResult<AttesterDuty>> GetAttesterDuties(ulong epoch, IReadOnlyList<ulong> validatorIndices, CancellationToken cancellationToken)
     {
-        apiHead.RequireDutyEpoch(epoch);
-        (HeadSnapshot head, ForkedBeaconState state) = apiHead.RequireHeadState();
-        ulong headEpoch = state.GetCurrentEpoch();
-        // MIN_SEED_LOOKAHEAD: a state knows the shufflings of its previous, current and next epochs.
-        if (epoch > headEpoch + 1) throw ValidatorApiHead.NotReady($"The head at epoch {headEpoch} is too far behind to know the committees of epoch {epoch}.");
-        if (epoch + 1 < headEpoch) throw ValidatorApiHead.InvalidRequest($"Epoch {epoch} is before the previous epoch of the head at epoch {headEpoch}.");
-
+        (HeadSnapshot head, ForkedBeaconState state) = apiHead.RequireDutyHeadState(epoch);
         CommitteeCache committees = committeeCache.GetOrBuild(state, epoch);
         ReadOnlySpan<Validator> validators = state.ReadOnlyValidators;
         HashSet<ulong> wanted = [.. validatorIndices];

@@ -142,6 +142,16 @@ public class BeaconNodeValidatorApiTests
             node => node.Proposer.PublishBlock(new SignedBlockContents(new SignedBeaconBlock(), [], []), CancellationToken.None).AsTask(), BeaconNodeApiError.InvalidRequest);
         yield return Refused("Published block of a Gloas slot", HeadSlot + 1, AttestationTimeMs, HeadEpoch, HeadKind.Synced,
             node => node.Proposer.PublishBlock(new SignedBlockContents(TestChain.CreateBlock(HeadSlot + 1, HeadRoot), [], []), CancellationToken.None).AsTask(), BeaconNodeApiError.NotSupported);
+        yield return Refused("PTC duties of an epoch before Gloas", HeadSlot, AttestationTimeMs, HeadEpoch + 1, HeadKind.Synced,
+            node => node.Ptc.GetPtcDuties(HeadEpoch, [0], CancellationToken.None).AsTask(), BeaconNodeApiError.InvalidRequest);
+        yield return Refused("PTC duties of the fork epoch before its upgrade", HeadSlot, AttestationTimeMs, HeadEpoch + 1, HeadKind.Synced,
+            node => node.Ptc.GetPtcDuties(HeadEpoch + 1, [0], CancellationToken.None).AsTask(), BeaconNodeApiError.NotReady);
+        yield return Refused("Payload attestation data of a slot before Gloas", HeadSlot, AttestationTimeMs, HeadEpoch + 1, HeadKind.Synced,
+            node => node.Ptc.ProducePayloadAttestationData(HeadSlot, CancellationToken.None).AsTask(), BeaconNodeApiError.InvalidRequest);
+        yield return Refused("Payload attestation data for a slot other than the current one", HeadSlot, AttestationTimeMs, HeadEpoch, HeadKind.Synced,
+            node => node.Ptc.ProducePayloadAttestationData(HeadSlot - 1, CancellationToken.None).AsTask(), BeaconNodeApiError.InvalidRequest);
+        yield return Refused("Payload attestation data on an optimistic head", HeadSlot, AttestationTimeMs, HeadEpoch, HeadKind.Optimistic,
+            node => node.Ptc.ProducePayloadAttestationData(HeadSlot, CancellationToken.None).AsTask(), BeaconNodeApiError.NotReady);
 
         static TestCaseData Refused(string name, ulong wallSlot, long millisecondsIntoSlot, ulong gloasForkEpoch, HeadKind head, Func<ValidatorNode, Task> call, BeaconNodeApiError expected) =>
             new TestCaseData(wallSlot, millisecondsIntoSlot, gloasForkEpoch, head, call, expected).SetName(name);

@@ -49,6 +49,7 @@ public sealed class BeaconSyncOrchestrator(
     SlotClock slotClock,
     IGossipRouter gossipRouter,
     IGossipSeen gossipSeen,
+    ExecutionPayloadArrivals payloadArrivals,
     BeaconChainStatusHolder statusHolder,
     ILogManager logManager,
     IBeaconP2P p2p,
@@ -2014,6 +2015,7 @@ public sealed class BeaconSyncOrchestrator(
                 Hash256 blockRoot = message.BeaconBlockRoot!;
                 envelopePool.Add(blockRoot, envelope, persisted: true);
                 gossipSeen.MarkEnvelopeSeen(blockRoot, message.BuilderIndex);
+                payloadArrivals.RecordVerified(envelope);
                 await OnPayloadRecordedAsync(blockRoot, token);
                 break;
             case ExecutionPayloadEnvelopeImportResult.AlreadyKnown:
@@ -2070,13 +2072,32 @@ public sealed class BeaconSyncOrchestrator(
 
         foreach (ParkedEnvelope parked in held)
         {
-            if (IsPayloadRecorded(await ImportEnvelopeAsync(parked.Envelope, token, parked.Source)))
+            ExecutionPayloadEnvelopeImportResult? result = await ImportEnvelopeAsync(parked.Envelope, token, parked.Source);
+            if (IsPayloadRecorded(result))
             {
                 return true;
+            }
+
+            if (result is ExecutionPayloadEnvelopeImportResult.DataUnavailable or ExecutionPayloadEnvelopeImportResult.EngineUnavailable)
+            {
+                await RecordHeldArrivalAsync(parked.Envelope);
             }
         }
 
         return false;
+    }
+
+    /// <summary>Records the arrival of an envelope that came before its block and now waits for blob data or the engine, neither of which a payload attestation waits for.</summary>
+    private async Task RecordHeldArrivalAsync(SignedExecutionPayloadEnvelope envelope)
+    {
+        try
+        {
+            if (await _importThread.RunAsync(() => _importer!.VerifyGossipEnvelope(envelope)) == true) payloadArrivals.RecordVerified(envelope);
+        }
+        catch (Exception e)
+        {
+            if (_logger.IsError) _logger.Error($"Checking the held envelope for beacon block {envelope.Message?.BeaconBlockRoot} failed", e);
+        }
     }
 
     /// <summary>Recovers a held parent's payload needed by a parked child, checking held envelopes before ByRoot requests.</summary>
@@ -2205,6 +2226,8 @@ public sealed class BeaconSyncOrchestrator(
                 verdict?.Complete(MessageValidity.Ignored);
                 return null;
             }
+
+            if (signed == true) payloadArrivals.RecordVerified(item.Envelope);
 
             // [IGNORE] a later envelope for a (block root, builder index) that already has a valid one; claimed before any data or engine wait.
             ExecutionPayloadEnvelope message = item.Envelope.Message!;
@@ -3157,7 +3180,11 @@ public sealed class BeaconSyncOrchestrator(
     public bool TryQueueGloasAttesterSlashing(AttesterSlashingGloas slashing, GossipVerdict verdict) => QueueVote(new GossipGloasAttesterSlashingItem(slashing, verdict));
 
     /// <inheritdoc/>
-    public bool TryQueueExecutionPayloadEnvelope(SignedExecutionPayloadEnvelope envelope, GossipVerdict verdict) => _work.Writer.TryWrite(new GossipEnvelopeItem(envelope, verdict));
+    public bool TryQueueExecutionPayloadEnvelope(SignedExecutionPayloadEnvelope envelope, GossipVerdict verdict)
+    {
+        payloadArrivals.RecordReceived(envelope);
+        return _work.Writer.TryWrite(new GossipEnvelopeItem(envelope, verdict));
+    }
 
     /// <inheritdoc/>
     public bool TryQueuePayloadAttestationMessage(PayloadAttestationMessage vote, GossipVerdict verdict) => QueueVote(new GossipPayloadAttestationItem(vote, verdict));

@@ -16,6 +16,7 @@ using Nethermind.BeaconChain.ValidatorApi;
 using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
 using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
 using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
+using Nethermind.BeaconChain.ValidatorApi.PtcDuties;
 using Nethermind.BeaconChain.ValidatorApi.SyncCommitteeDuties;
 using Nethermind.BeaconChain.Test.P2P.Gossip;
 using Nethermind.Core;
@@ -52,6 +53,7 @@ public sealed class ValidatorNode : IDisposable, IBeaconP2P
     public IAggregatorApi Aggregator => _container.Resolve<IAggregatorApi>();
     public IProposerApi Proposer => _container.Resolve<IProposerApi>();
     public ISyncCommitteeApi SyncCommittee => _container.Resolve<ISyncCommitteeApi>();
+    public IPtcApi Ptc => _container.Resolve<IPtcApi>();
     public ManualTimestamper Clock { get; }
     public List<(string Topic, byte[] Message)> Published { get; } = [];
     /// <summary>Whether a publication fails as one with no peers on its topic does.</summary>
@@ -66,6 +68,7 @@ public sealed class ValidatorNode : IDisposable, IBeaconP2P
     public HeadSnapshotHolder Heads => _container.Resolve<HeadSnapshotHolder>();
     public BeaconSyncOrchestrator Orchestrator => _container.Resolve<BeaconSyncOrchestrator>();
     public GossipRouter Gossip => _container.Resolve<GossipRouter>();
+    public ExecutionPayloadArrivals PayloadArrivals => _container.Resolve<ExecutionPayloadArrivals>();
     public GossipSeen GossipSeen => _container.Resolve<GossipSeen>();
     /// <summary>Takes what <see cref="Gossip"/> passes; the orchestrator only once a test makes it the target.</summary>
     public GossipConsumerStub GossipConsumer { get; } = new();

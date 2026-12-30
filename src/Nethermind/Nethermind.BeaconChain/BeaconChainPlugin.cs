@@ -25,6 +25,7 @@ using Nethermind.BeaconChain.ValidatorApi;
 using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
 using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
 using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
+using Nethermind.BeaconChain.ValidatorApi.PtcDuties;
 using Nethermind.BeaconChain.ValidatorApi.SyncCommitteeDuties;
 using Nethermind.BeaconChain.ValidatorClient;
 using Nethermind.BeaconChain.ValidatorClient.AggregatorDuties;
@@ -106,6 +107,7 @@ public class BeaconChainModule : Module
             .AddSingleton<BeaconDiscovery>()
             .AddSingleton<GossipSeen>()
             .Bind<IGossipSeen, GossipSeen>()
+            .AddSingleton<ExecutionPayloadArrivals>()
             .AddSingleton<GossipRules>()
             .AddSingleton<BeaconBlockGossipHandler>()
             .Bind<IGossipMessageHandler<ForkedSignedBeaconBlock.OfFulu>, BeaconBlockGossipHandler>()
@@ -149,11 +151,14 @@ public class BeaconChainModule : Module
             .AddSingleton<IAggregatorApi, AggregatorApi>()
             .AddSingleton<IProposerApi, ProposerApi>()
             .AddSingleton<ISyncCommitteeApi, SyncCommitteeApi>()
+            .AddSingleton<GloasCustodySamplingAvailability>()
+            .AddSingleton<IPtcApi, PtcApi>()
             .AddSingleton<IValidatorSigner, Web3SignerClient>()
             .AddSingleton<Attester>()
             .AddSingleton<Aggregator>()
             .AddSingleton<AttesterDutyRunner>()
             .AddSingleton<SyncCommitteeDutyRunner>()
+            .AddSingleton<PtcDutyRunner>()
             .AddSingleton<ProposerDutyRunner>()
             .AddStep(typeof(StartValidatorClient))
             .AddSingleton<FailedBlockRoots>()
