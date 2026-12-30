@@ -54,15 +54,16 @@ public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainS
     }
 
     /// <inheritdoc/>
-    /// <remarks>Sent as <c>AGGREGATE_AND_PROOF_V2</c> with the Electra container, versioned by the fork of the aggregate's slot.</remarks>
+    /// <remarks>Sent as <c>AGGREGATE_AND_PROOF_V2</c>, versioned by the fork of the aggregate's slot, whose container the signing root is of.</remarks>
     public ValueTask<BlsSignature> SignAggregateAndProof(BlsPublicKey publicKey, AggregateAndProof aggregateAndProof, CancellationToken cancellationToken)
     {
         Attestation aggregate = aggregateAndProof.Aggregate!;
         ulong epoch = spec.GetEpoch(aggregate.Data!.Slot);
+        Hash256 root = spec.IsGloasSlot(aggregate.Data.Slot) ? SszRoots.HashTreeRoot(AggregateAndProofGloas.From(aggregateAndProof)) : SszRoots.HashTreeRoot(aggregateAndProof);
         AggregateAndProofDto data = new(aggregateAndProof.AggregatorIndex.ToString(),
             new AttestationDto(HexConvert.BitListToHex(aggregate.AggregationBits!), ToDto(aggregate.Data), aggregate.Signature.ToString(), HexConvert.BitVectorToHex(aggregate.CommitteeBits!)),
             aggregateAndProof.SelectionProof.ToString());
-        return Sign(publicKey, Request("AGGREGATE_AND_PROOF_V2", DomainType.AggregateAndProof, epoch, SszRoots.HashTreeRoot(aggregateAndProof))
+        return Sign(publicKey, Request("AGGREGATE_AND_PROOF_V2", DomainType.AggregateAndProof, epoch, root)
             with
         { AggregateAndProof = new VersionedDto(spec.ForkAtEpoch(epoch).Name.ToUpperInvariant(), data) },
             $"the aggregate of {publicKey} for slot {aggregate.Data.Slot}", slotClock.SlotStartMilliseconds(aggregate.Data.Slot + 1), cancellationToken);

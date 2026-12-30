@@ -81,7 +81,6 @@ public sealed class AttesterDutyRunner(
     private async Task RunAsync(CancellationToken cancellationToken)
     {
         if (_logger.IsInfo) _logger.Info($"Performing attester duties for {_unsettledKeys.Length} validator keys");
-        if (spec.GloasForkEpoch != Presets.FarFutureEpoch && _logger.IsWarn) _logger.Warn($"Attester duties stop at the Gloas fork epoch {spec.GloasForkEpoch}: Gloas duties are not supported yet");
         try
         {
             for (ulong slot = slotClock.CurrentSlot; ; slot = Math.Max(slot + 1, slotClock.CurrentSlot))
@@ -143,8 +142,6 @@ public sealed class AttesterDutyRunner(
         ulong lastDutyEpoch = Math.Min(epoch + 1, slotClock.CurrentEpoch + 1);
         for (ulong dutyEpoch = epoch; dutyEpoch <= lastDutyEpoch; dutyEpoch++)
         {
-            // The node refuses Gloas duties; this client performs duties up to Fulu.
-            if (dutyEpoch >= spec.GloasForkEpoch) break;
             try
             {
                 DutiesResult<AttesterDuty> epochDuties = await attesterApi.GetAttesterDuties(dutyEpoch, validatorIndices, cancellationToken);

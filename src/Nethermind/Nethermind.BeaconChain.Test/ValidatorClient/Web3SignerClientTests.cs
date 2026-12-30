@@ -162,6 +162,37 @@ public class Web3SignerClientTests
             : Throws.TypeOf<ValidatorSignerException>().With.Property(nameof(ValidatorSignerException.Refused)).EqualTo(refused));
     }
 
+    [Test]
+    public async Task Gloas_aggregate_is_signed_over_the_root_of_the_Gloas_container()
+    {
+        AggregateAndProof message = AggregateAndProof();
+        Attestation aggregate = message.Aggregate!;
+        AggregateAndProofGloas expected = new()
+        {
+            AggregatorIndex = message.AggregatorIndex,
+            Aggregate = new AttestationGloas { AggregationBits = aggregate.AggregationBits, Data = aggregate.Data, Signature = aggregate.Signature, CommitteeBits = aggregate.CommitteeBits },
+            SelectionProof = message.SelectionProof,
+        };
+        BeaconChainSpec spec = Spec with { GloasForkEpoch = 0 };
+        string? body = null;
+        using Web3SignerClient signer = new(new ValidatorClientConfig { RemoteSignerUrl = "http://signer.test:9000/" }, spec, new SlotClock(spec, new ManualTimestamper(DateTimeOffset.FromUnixTimeSeconds((long)spec.GenesisTime).UtcDateTime)))
+        {
+            Http = new HttpClient(new ScriptedHandler(async (request, cancellationToken) =>
+            {
+                body = await request.Content!.ReadAsStringAsync(cancellationToken);
+                return Respond(HttpStatusCode.OK, $$"""{"signature":"{{Signature}}"}""");
+            })),
+        };
+
+        await signer.SignAggregateAndProof(new BlsPublicKey(Bytes.FromHexString(PublicKey)), message, CancellationToken.None);
+
+        using JsonDocument request = JsonDocument.Parse(body!);
+        Hash256 domain = Domains.ComputeDomain(DomainType.AggregateAndProof, spec.VersionForEpoch(0), spec.GenesisValidatorsRoot);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(request.RootElement.GetProperty("aggregate_and_proof").GetProperty("version").GetString(), Is.EqualTo("GLOAS"));
+        Assert.That(request.RootElement.GetProperty("signingRoot").GetString(), Is.EqualTo(Domains.ComputeSigningRoot(SszRoots.HashTreeRoot(expected), domain).ToString()));
+    }
+
     /// <param name="attestation">Whether an attestation is signed, due midway between the attestation and aggregation deadlines, or a sync committee selection proof, due at the contribution deadline.</param>
     [TestCase(false, true, 5_000UL)]
     [TestCase(false, false, 6_667UL)]

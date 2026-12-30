@@ -17,6 +17,30 @@ public class SingleAttestationValidatorTests
 {
     public enum GossipFlaw { None, AlreadySeen, NonZeroIndex, UnknownBlock, FailedBlock, CommitteeIndex, WrongSubnet, FutureSlot, StaleEpoch, TargetEpoch, NotInCommittee, Signature, TargetNotAncestor, NotFinalizedDescendant, UnjoinedSubnet, OtherShuffling }
 
+    // gloas/p2p-interface.md verify_attestation_payload_status, for a vote one slot after its block unless the lag is 0.
+    [TestCase(1UL, 1UL, true, true, false, MessageValidity.Accepted, TestName = "Vote for a valid payload")]
+    [TestCase(2UL, 1UL, true, true, false, MessageValidity.Rejected, TestName = "Vote with an index that is no payload status")]
+    [TestCase(1UL, 0UL, true, true, false, MessageValidity.Rejected, TestName = "Vote for the payload of a block of its own slot")]
+    [TestCase(1UL, 1UL, false, false, true, MessageValidity.Rejected, TestName = "Vote for an invalid payload")]
+    [TestCase(1UL, 1UL, false, true, false, MessageValidity.Ignored, TestName = "Vote for a payload not seen")]
+    [TestCase(1UL, 1UL, true, false, false, MessageValidity.Ignored, TestName = "Vote for an optimistic payload")]
+    public async Task Gloas_gossip_attestation_gets_the_verdict_of_the_payload_it_votes_for(ulong index, ulong lag, bool held, bool valid, bool invalid, MessageValidity expected)
+    {
+        ulong slot = HeadSlot + lag;
+        using ValidatorNode node = new(HeadEpoch, slot, AttestationTimeMs);
+        BeaconStateFulu state = HeadState(HeadSlot);
+        node.Heads.Current = GloasHead(state, full: held, block => block with { PayloadHeld = held, PayloadValid = valid, PayloadInvalid = invalid });
+        int validator = CommitteeCache.Build(state, HeadEpoch).GetBeaconCommittee(slot, 0)[0];
+        ulong subnet = slot % Presets.SlotsPerEpoch;
+        node.Gossip.JoinTopic(GossipTopics.BeaconAttestationTopicNames[subnet]);
+        AttestationData data = await node.Attester.ProduceAttestationData(slot, 0, CancellationToken.None);
+        data.Index = index;
+
+        MessageValidity validity = await Deliver(node, subnet, new SingleAttestation { CommitteeIndex = 0, AttesterIndex = (ulong)validator, Data = data, Signature = Sign(node.Spec, validator, data) });
+
+        Assert.That(validity, Is.EqualTo(expected));
+    }
+
     // electra/p2p-interface.md beacon_attestation_{subnet_id}: each case breaks one rule, and gets that rule's verdict.
     [TestCase(GossipFlaw.None, MessageValidity.Accepted)]
     [TestCase(GossipFlaw.AlreadySeen, MessageValidity.Ignored)]

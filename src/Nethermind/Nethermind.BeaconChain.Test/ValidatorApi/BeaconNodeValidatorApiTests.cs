@@ -112,10 +112,10 @@ public class BeaconNodeValidatorApiTests
             node => node.SyncCommittee.GetSyncDuties((SyncPeriod + 2) * Presets.EpochsPerSyncCommitteePeriod, [0], CancellationToken.None).AsTask(), BeaconNodeApiError.InvalidRequest);
         yield return Refused("Sync duties of a past period", HeadSlot, AttestationTimeMs, Presets.FarFutureEpoch, HeadKind.Synced,
             node => node.SyncCommittee.GetSyncDuties((SyncPeriod - 1) * Presets.EpochsPerSyncCommitteePeriod, [0], CancellationToken.None).AsTask(), BeaconNodeApiError.InvalidRequest);
-        yield return Refused("Duties of a Gloas epoch", HeadSlot, AttestationTimeMs, HeadEpoch + 1, HeadKind.Synced,
-            node => node.Attester.GetAttesterDuties(HeadEpoch + 1, [0], CancellationToken.None).AsTask(), BeaconNodeApiError.NotSupported);
-        yield return Refused("Attestation data on a Gloas head", HeadSlot, AttestationTimeMs, Presets.FarFutureEpoch, HeadKind.Gloas,
-            node => node.Attester.ProduceAttestationData(HeadSlot, 0, CancellationToken.None).AsTask(), BeaconNodeApiError.NotSupported);
+        yield return Refused("Proposer duties of a Gloas epoch", HeadSlot, AttestationTimeMs, HeadEpoch + 1, HeadKind.Synced,
+            node => node.Proposer.GetProposerDuties(HeadEpoch + 1, CancellationToken.None).AsTask(), BeaconNodeApiError.NotSupported);
+        yield return Refused("Sync committee messages on a Gloas head", HeadSlot, AttestationTimeMs, Presets.FarFutureEpoch, HeadKind.Gloas,
+            node => node.SyncCommittee.SubmitSyncCommitteeMessages([new SyncCommitteeMessage { Slot = HeadSlot, BeaconBlockRoot = HeadRoot }], CancellationToken.None).AsTask(), BeaconNodeApiError.NotSupported);
         yield return Refused("Attestation data more than an epoch ahead of the head", nextEpochStart + Presets.SlotsPerEpoch, AttestationTimeMs, Presets.FarFutureEpoch, HeadKind.Synced,
             node => node.Attester.ProduceAttestationData(nextEpochStart + Presets.SlotsPerEpoch, 0, CancellationToken.None).AsTask(), BeaconNodeApiError.NotReady);
         yield return Refused("Attestation data on an optimistic head", HeadSlot, AttestationTimeMs, Presets.FarFutureEpoch, HeadKind.Optimistic,
@@ -124,8 +124,6 @@ public class BeaconNodeValidatorApiTests
             node => node.Attester.ProduceAttestationData(HeadSlot + 1, 0, CancellationToken.None).AsTask(), BeaconNodeApiError.InvalidRequest);
         yield return Refused("Attestation data for a slot before the head", HeadSlot, GossipRouter.MaximumGossipClockDisparityMs, Presets.FarFutureEpoch, HeadKind.Synced,
             node => node.Attester.ProduceAttestationData(HeadSlot - 1, 0, CancellationToken.None).AsTask(), BeaconNodeApiError.InvalidRequest);
-        yield return Refused("Attestation data in a Gloas epoch", HeadSlot, AttestationTimeMs, HeadEpoch, HeadKind.Synced,
-            node => node.Attester.ProduceAttestationData(HeadSlot, 0, CancellationToken.None).AsTask(), BeaconNodeApiError.NotSupported);
         yield return Refused("Sync committee messages of a Gloas slot", HeadSlot, AttestationTimeMs, HeadEpoch, HeadKind.Synced,
             node => node.SyncCommittee.SubmitSyncCommitteeMessages([new SyncCommitteeMessage { Slot = HeadSlot, BeaconBlockRoot = HeadRoot }], CancellationToken.None).AsTask(), BeaconNodeApiError.NotSupported);
         yield return Refused("Sync committee contribution of a Gloas slot", HeadSlot, AttestationTimeMs, HeadEpoch, HeadKind.Synced,

@@ -20,7 +20,7 @@ namespace Nethermind.BeaconChain.ValidatorApi;
 /// The worker captures head states only while <see cref="HeadSnapshotHolder.CaptureState"/> is set. The first call that needs
 /// one sets it, so a node without a validator client pays nothing, and that call is refused as not ready.
 /// </para>
-/// <para>A Gloas epoch is refused as not supported. On a Gloas head only the validator registry and the duties of earlier epochs are served.</para>
+/// <para>Of the duties of a Gloas epoch only attesting and aggregating are served; the others are refused as not supported.</para>
 /// </remarks>
 public sealed class ValidatorApiHead(BeaconChainSpec spec, SlotClock slotClock, HeadSnapshotHolder headSnapshots, IEngineDriver engine, IBeaconP2P p2p)
 {
@@ -48,12 +48,11 @@ public sealed class ValidatorApiHead(BeaconChainSpec spec, SlotClock slotClock, 
     internal void RequireDutyEpoch(ulong epoch)
     {
         if (epoch > slotClock.CurrentEpoch + 1) throw InvalidRequest($"Epoch {epoch} is more than one epoch after the current epoch {slotClock.CurrentEpoch}.");
-        RefuseGloas(epoch);
     }
 
     internal void RefuseGloas(ulong epoch)
     {
-        if (epoch >= spec.GloasForkEpoch) throw NotSupported($"Epoch {epoch} is a Gloas epoch; this node serves validator duties up to Fulu.");
+        if (epoch >= spec.GloasForkEpoch) throw NotSupported($"Epoch {epoch} is a Gloas epoch; this node serves this duty up to Fulu.");
     }
 
     /// <returns>Why the message was not published, or <c>null</c>.</returns>

@@ -20,7 +20,7 @@ namespace Nethermind.BeaconChain.Test.ValidatorApi.AttesterDuties;
 
 public class AttesterApiTests
 {
-    public enum Flaw { None, NonZeroIndex, FutureSlot, TargetEpoch, UnknownBlock, CommitteeIndex, NotInCommittee, Signature, TargetNotAncestor, NotFinalizedDescendant, InvalidExecutionBlock, GloasSlot }
+    public enum Flaw { None, NonZeroIndex, FutureSlot, TargetEpoch, UnknownBlock, CommitteeIndex, NotInCommittee, Signature, TargetNotAncestor, NotFinalizedDescendant, InvalidExecutionBlock }
 
     [Test]
     public async Task Attester_duties_place_each_requested_validator_in_its_committee([Values(0UL, 1UL)] ulong epochsAhead, [Values] bool gloasHead)
@@ -47,7 +47,7 @@ public class AttesterApiTests
     }
 
     [Test]
-    public async Task Attestation_data_votes_for_the_head_with_the_source_of_its_state_processed_to_the_slot([Values] bool crossesEpoch, [Values(1UL, 2UL)] ulong headLag)
+    public async Task Attestation_data_votes_for_the_head_with_the_source_of_its_state_processed_to_the_slot([Values] bool crossesEpoch, [Values(1UL, 2UL)] ulong headLag, [Values] bool gloasHead)
     {
         ulong headSlot = crossesEpoch ? EpochStart - 1 : HeadSlot;
         ulong slot = headSlot + headLag;
@@ -58,7 +58,7 @@ public class AttesterApiTests
         BeaconStateFulu processed = state.Clone();
         SlotProcessing.ProcessSlots(processed, slot, new EpochCache());
         using ValidatorNode node = new(Presets.FarFutureEpoch, slot, AttestationTimeMs);
-        node.Heads.Current = Head(state, headRoot, executionInSync: true);
+        node.Heads.Current = Head(state, headRoot, executionInSync: true, gloasHead);
 
         AttestationData data = await node.Attester.ProduceAttestationData(slot, committeeIndex: 5, CancellationToken.None);
 
@@ -68,6 +68,39 @@ public class AttesterApiTests
         Assert.That((data.Slot, data.Index, data.BeaconBlockRoot), Is.EqualTo((slot, 0UL, headRoot)));
         Assert.That(CheckpointRef.From(data.Source!), Is.EqualTo(source), "phase0/validator.md: the source of the head state processed to the slot");
         Assert.That(CheckpointRef.From(data.Target!), Is.EqualTo(new CheckpointRef(HeadEpoch, crossesEpoch ? ParentRoot : BoundaryRoot)));
+    }
+
+    /// <remarks>gloas/validator.md "Attestation": <c>index</c> is 0 for a block of the attestation's own slot, otherwise whether fork choice has the block's payload.</remarks>
+    /// <param name="gloasHead">Whether the head is a Gloas block, or still a Fulu one as in the first slots of the fork.</param>
+    [TestCase(true, 1UL, true, 1UL)]
+    [TestCase(true, 1UL, false, 0UL)]
+    [TestCase(true, 0UL, true, 0UL)]
+    [TestCase(false, 1UL, false, 0UL)]
+    public async Task Gloas_attestation_names_the_payload_status_of_the_head_and_is_published_and_aggregated(bool gloasHead, ulong headLag, bool full, ulong expectedIndex)
+    {
+        ulong slot = HeadSlot + headLag;
+        using ValidatorNode node = new(HeadEpoch, slot, AttestationTimeMs);
+        BeaconStateFulu state = HeadState(HeadSlot);
+        node.Heads.Current = gloasHead
+            ? GloasHead(state, full, block => block with { PayloadHeld = full, PayloadValid = full })
+            : Head(state, HeadRoot, executionInSync: true);
+        int[] committee = CommitteeCache.Build(state, HeadEpoch).GetBeaconCommittee(slot, 0).ToArray();
+
+        AttestationData data = await node.Attester.ProduceAttestationData(slot, 0, CancellationToken.None);
+        SingleAttestation attestation = new() { CommitteeIndex = 0, AttesterIndex = (ulong)committee[0], Data = data, Signature = Sign(node.Spec, committee[0], data) };
+        IReadOnlyList<SubmissionFailure> failures = await node.Attester.SubmitAttestations([attestation], CancellationToken.None);
+        Hash256 dataRoot = SszRoots.HashTreeRoot(data);
+        Attestation aggregate = await node.Aggregator.GetAggregateAttestation(slot, dataRoot, 0, CancellationToken.None);
+        node.Heads.Current = GloasHead(state, full: false, static block => block with { PayloadInvalid = true });
+        BeaconNodeApiError? onceInvalid = await Refusal(() => node.Aggregator.GetAggregateAttestation(slot, dataRoot, 0, CancellationToken.None).AsTask());
+
+        string topic = GossipTopics.Topic(ForkDigest.Compute(node.Spec, HeadEpoch), $"beacon_attestation_{slot % Presets.SlotsPerEpoch}");
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((data.Index, data.BeaconBlockRoot), Is.EqualTo((expectedIndex, HeadRoot)));
+        Assert.That(failures, Is.Empty);
+        Assert.That(node.Published, Is.EqualTo(new[] { (topic, Snappy.CompressToArray(SingleAttestation.Encode(attestation))) }));
+        Assert.That(aggregate.Data, Is.SameAs(data));
+        Assert.That(onceInvalid, Is.EqualTo(expectedIndex == 1 ? BeaconNodeApiError.NotFound : (BeaconNodeApiError?)null), "only a vote for the payload falls with it");
     }
 
     [Test]
@@ -98,7 +131,7 @@ public class AttesterApiTests
     }
 
     [TestCase(Flaw.None, null)]
-    [TestCase(Flaw.NonZeroIndex, "index is not zero")]
+    [TestCase(Flaw.NonZeroIndex, "data index 1 is above 0")]
     [TestCase(Flaw.FutureSlot, "is in the future")]
     [TestCase(Flaw.TargetEpoch, "is not the epoch")]
     [TestCase(Flaw.UnknownBlock, "is not known")]
@@ -108,10 +141,9 @@ public class AttesterApiTests
     [TestCase(Flaw.TargetNotAncestor, "is not the checkpoint block")]
     [TestCase(Flaw.NotFinalizedDescendant, "does not descend from the finalized checkpoint")]
     [TestCase(Flaw.InvalidExecutionBlock, "execution payload is invalid")]
-    [TestCase(Flaw.GloasSlot, "is a Gloas epoch")]
     public async Task Submitted_attestation_is_published_on_its_subnet_and_queued_for_fork_choice_unless_a_gossip_check_refuses_it(Flaw flaw, string? refusal)
     {
-        using ValidatorNode node = new(flaw == Flaw.GloasSlot ? HeadEpoch + 1 : Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
+        using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
         BeaconStateFulu state = HeadState(HeadSlot);
         node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
         int[] committee = CommitteeCache.Build(state, HeadEpoch).GetBeaconCommittee(HeadSlot, 0).ToArray();
@@ -128,7 +160,6 @@ public class AttesterApiTests
             case Flaw.NotInCommittee: submitted.AttesterIndex = (ulong)Enumerable.Range(0, ValidatorCount).First(index => !committee.Contains(index)); break;
             case Flaw.TargetNotAncestor: data.BeaconBlockRoot = SiblingRoot; break;
             case Flaw.NotFinalizedDescendant: data.BeaconBlockRoot = data.Target!.Root = OrphanRoot; break;
-            case Flaw.GloasSlot: data.Slot = BeaconStateAccessors.ComputeStartSlotAtEpoch(HeadEpoch + 1); break;
             case Flaw.InvalidExecutionBlock:
                 data.BeaconBlockRoot = data.Target!.Root = SiblingRoot;
                 node.Heads.Current = node.Heads.Current! with

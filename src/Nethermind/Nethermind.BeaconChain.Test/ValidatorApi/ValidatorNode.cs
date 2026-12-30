@@ -31,7 +31,13 @@ public sealed class ValidatorNode : IDisposable, IBeaconP2P
 
     public ValidatorNode(ulong gloasForkEpoch, ulong wallSlot, long millisecondsIntoSlot, ISignatureVerifier? signatureVerifier = null)
     {
-        BeaconChainSpec spec = BeaconChainSpec.Mainnet with { GloasForkEpoch = gloasForkEpoch, SignatureVerifier = signatureVerifier ?? BlsSignatureVerifier.Instance };
+        BeaconChainSpec mainnet = BeaconChainSpec.Mainnet;
+        BeaconChainSpec spec = mainnet with
+        {
+            GloasForkEpoch = gloasForkEpoch,
+            Forks = gloasForkEpoch == Presets.FarFutureEpoch ? mainnet.Forks : [.. mainnet.Forks, new ForkScheduleEntry(mainnet.GloasForkVersion, gloasForkEpoch)],
+            SignatureVerifier = signatureVerifier ?? BlsSignatureVerifier.Instance,
+        };
         Clock = new(DateTimeOffset.FromUnixTimeMilliseconds((long)(spec.GenesisTime + wallSlot * spec.SecondsPerSlot) * 1000 + millisecondsIntoSlot).UtcDateTime);
         _container = BeaconChainTestContainer.Builder()
             .AddSingleton(spec)

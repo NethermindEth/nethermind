@@ -43,6 +43,7 @@ public sealed class ProposerApi(
     public ValueTask<DutiesResult<ProposerDuty>> GetProposerDuties(ulong epoch, CancellationToken cancellationToken)
     {
         apiHead.RequireDutyEpoch(epoch);
+        apiHead.RefuseGloas(epoch);
         (HeadSnapshot head, ForkedBeaconState state) = apiHead.RequireHeadState();
         // EIP-7917: proposer_lookahead holds the proposers of the state's current and next epochs.
         ulong headEpoch = state.GetCurrentEpoch();

@@ -306,6 +306,15 @@ public partial class AttestationGloas
     [SszField(3)]
     [SszVector(Presets.MaxCommitteesPerSlot)]
     public BitArray? CommitteeBits { get; set; }
+
+    /// <summary>The Gloas container with the fields of <paramref name="attestation"/>, which only its encoding and root tell apart.</summary>
+    public static AttestationGloas From(Attestation attestation) => new()
+    {
+        AggregationBits = attestation.AggregationBits,
+        Data = attestation.Data,
+        Signature = attestation.Signature,
+        CommitteeBits = attestation.CommitteeBits,
+    };
 }
 
 /// <summary>Gloas <c>IndexedAttestation</c> (specs/gloas/beacon-chain.md, "Modified containers"; EIP-7688): <c>ProgressiveContainer</c>, width 3.</summary>
@@ -337,6 +346,14 @@ public partial class AggregateAndProofGloas
     public ulong AggregatorIndex { get; set; }
     public AttestationGloas? Aggregate { get; set; }
     public BlsSignature SelectionProof { get; set; }
+
+    /// <summary>The Gloas container with the fields of <paramref name="message"/>, whose aggregate must be set.</summary>
+    public static AggregateAndProofGloas From(AggregateAndProof message) => new()
+    {
+        AggregatorIndex = message.AggregatorIndex,
+        Aggregate = AttestationGloas.From(message.Aggregate!),
+        SelectionProof = message.SelectionProof,
+    };
 }
 
 /// <summary>Gloas <c>SignedAggregateAndProof</c>.</summary>
@@ -345,6 +362,13 @@ public partial class SignedAggregateAndProofGloas
 {
     public AggregateAndProofGloas? Message { get; set; }
     public BlsSignature Signature { get; set; }
+
+    /// <summary>The Gloas container with the fields of <paramref name="signed"/>, whose message and aggregate must be set.</summary>
+    public static SignedAggregateAndProofGloas From(SignedAggregateAndProof signed) => new()
+    {
+        Message = AggregateAndProofGloas.From(signed.Message!),
+        Signature = signed.Signature,
+    };
 }
 
 /// <summary>Gloas beacon block body (specs/gloas/beacon-chain.md, EIP-7732/EIP-7688).</summary>

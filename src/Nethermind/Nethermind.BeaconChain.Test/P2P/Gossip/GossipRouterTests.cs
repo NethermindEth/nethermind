@@ -424,17 +424,19 @@ public partial class GossipRouterTests
     }
 
     [Test]
-    public void A_topic_joined_by_name_follows_every_pre_Gloas_digest_until_it_is_left()
+    public void A_topic_joined_by_name_follows_every_digest_until_it_is_left_and_one_with_a_handler_only_the_pre_Gloas_ones()
     {
         BeaconChainSpec spec = DataColumnSidecarTestFixture.WithBlobEntry(Sepolia, new BlobScheduleEntry(Sepolia.GloasForkEpoch - 1, 21));
         ForkDigest[] fuluDigests = [ForkDigest.Compute(spec, spec.GloasForkEpoch - 2), ForkDigest.Compute(spec, spec.GloasForkEpoch - 1)];
         ForkDigest gloasDigest = ForkDigest.Compute(spec, spec.GloasForkEpoch);
+        const string handledName = "handled_topic";
         string[] names = [GossipTopics.BeaconAttestationTopicNames[3], GossipTopics.BeaconAttestationTopicNames[5]];
         Dictionary<string, FakeTopic> topics = [];
         bool fails = false;
         GossipRouter router = BeaconTestServices.CreateGossipRouter(spec, new SlotClock(spec, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot - 1))), getTopic: Create);
 
         router.JoinTopic(names[0]);
+        router.JoinTopic(handledName, new RecordingTopicHandler());
         router.SubscribeDigest(fuluDigests[0]);
         router.JoinTopic(names[1]);
         router.JoinTopic(names[1]);
@@ -450,11 +452,11 @@ public partial class GossipRouterTests
         bool[] afterRotation = Subscribed();
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(joined, Is.EqualTo(new[] { true, true, true, true }), "joined before the first digest, after it, and on a later digest whose first subscription threw");
+        Assert.That(joined, Is.EqualTo(new[] { true, true, true, true, true, true }), "joined before the first digest, after it, on a later digest whose first subscription threw, and on a Gloas digest");
         Assert.That(topics.Values.Select(static topic => topic.Subscriptions), Is.All.EqualTo(1), "a repeated join subscribes no topic twice");
-        Assert.That(afterLeaving, Is.EqualTo(new[] { false, true, false, true }));
-        Assert.That(afterRotation, Is.EqualTo(new[] { false, false, false, true }));
-        Assert.That(topics.Keys, Has.None.AnyOf(names.Select(name => GossipTopics.Topic(gloasDigest, name)).ToArray()), "not joined on a Gloas digest");
+        Assert.That(afterLeaving, Is.EqualTo(new[] { false, true, false, true, false, true }));
+        Assert.That(afterRotation, Is.EqualTo(new[] { false, false, false, true, false, true }));
+        Assert.That(topics.Keys.Where(static id => id.Contains(handledName)), Is.EquivalentTo(fuluDigests.Select(static digest => GossipTopics.Topic(digest, handledName))));
         Assert.That(names.Select(router.IsTopicJoined), Is.EqualTo(new[] { false, true }));
 
         FakeTopic Create(string id)
@@ -465,7 +467,7 @@ public partial class GossipRouterTests
             return topic;
         }
 
-        bool[] Subscribed() => [.. fuluDigests.SelectMany(digest => names.Select(name => topics.TryGetValue(GossipTopics.Topic(digest, name), out FakeTopic? topic) && topic.IsSubscribed))];
+        bool[] Subscribed() => [.. fuluDigests.Append(gloasDigest).SelectMany(digest => names.Select(name => topics.TryGetValue(GossipTopics.Topic(digest, name), out FakeTopic? topic) && topic.IsSubscribed))];
     }
 
     [Test]

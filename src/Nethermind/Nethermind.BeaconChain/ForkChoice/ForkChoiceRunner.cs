@@ -393,7 +393,11 @@ public sealed class ForkChoiceRunner
                 node.Weight,
                 node.ExecutionStatus,
                 node.ExecutionBlockHash,
-                node.IsGloas ? _validPayloadHashes.Contains(node.ExecutionBlockHash!) : node.ExecutionStatus == ExecutionStatus.Valid);
+                node.IsGloas ? _validPayloadHashes.Contains(node.ExecutionBlockHash!) : node.ExecutionStatus == ExecutionStatus.Valid)
+            {
+                PayloadHeld = _payloads.Contains(node.Root),
+                PayloadInvalid = _invalidPayloads.Contains(node.Root),
+            };
         }
 
         return new ForkChoiceSnapshot(_store.JustifiedCheckpoint, _store.FinalizedCheckpoint, _store.ProposerBoostRoot, copy)

@@ -41,7 +41,14 @@ public sealed record ForkChoiceSnapshotNode(
     ulong Weight,
     ExecutionStatus ExecutionStatus,
     Hash256? ExecutionBlockHash,
-    bool PayloadValid = false);
+    bool PayloadValid = false)
+{
+    /// <summary>gloas/fork-choice.md <c>is_payload_verified</c>: whether the envelope of this Gloas block was seen and verified. Always <c>false</c> for an earlier block.</summary>
+    public bool PayloadHeld { get; init; }
+
+    /// <summary>Whether the execution layer found the payload of this Gloas block's envelope INVALID.</summary>
+    public bool PayloadInvalid { get; init; }
+}
 
 /// <summary>
 /// Hands the importer's latest <see cref="ForkChoiceSnapshot"/> to readers on other threads (the

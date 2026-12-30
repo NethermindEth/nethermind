@@ -23,7 +23,7 @@ namespace Nethermind.BeaconChain.Attestations;
 /// the attestations added since are aggregated into it.
 /// </para>
 /// <para>
-/// Aggregates are due two thirds into their slot, so only the current and previous slot are held, and at most
+/// Aggregates are due two thirds into their slot (half from Gloas on), so only the current and previous slot are held, and at most
 /// <see cref="MaxAttestations"/> attestations in all; past it an attestation is not added.
 /// </para>
 /// <para>Thread safety: every member may be called from any thread and concurrently.</para>

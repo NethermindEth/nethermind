@@ -37,7 +37,7 @@ public class ValidatorEndpointsTests : BeaconApiFixture
     private readonly IValidatorApis _api = Substitute.For<IValidatorApis>();
 
     [OneTimeSetUp]
-    public async Task StartHost() => _host = await BeaconApiTestHost.StartAsync(BeaconChainSpec.Mainnet, validatorApis: _api);
+    public async Task StartHost() => _host = await BeaconApiTestHost.StartAsync(BeaconChainSpec.Mainnet with { GloasForkEpoch = BeaconChainSpec.Mainnet.GetEpoch(GloasSlot) }, validatorApis: _api);
 
     [SetUp]
     public void ResetApi() => _api.ClearSubstitute();
@@ -321,6 +321,10 @@ public class ValidatorEndpointsTests : BeaconApiFixture
             (Action<IValidatorApis>)(api => api.GetAggregateAttestation(FuluSlot, OtherRoot, 2, Arg.Any<CancellationToken>()).Returns(new ValueTask<Attestation>(Aggregate()))),
             Attestation.Encode(Aggregate()), "fulu")
             .SetName("Aggregate attestation as SSZ, versioned by the fork of its slot");
+        yield return new TestCaseData($"/eth/v2/validator/aggregate_attestation?attestation_data_root={OtherRoot}&slot={GloasSlot}&committee_index=2",
+            (Action<IValidatorApis>)(api => api.GetAggregateAttestation(GloasSlot, OtherRoot, 2, Arg.Any<CancellationToken>()).Returns(new ValueTask<Attestation>(Aggregate()))),
+            AttestationGloas.Encode(AttestationGloas.From(Aggregate())), "gloas")
+            .SetName("Gloas aggregate attestation as SSZ, in the Gloas container");
     }
 
     [TestCaseSource(nameof(SszRoutes))]
@@ -412,6 +416,7 @@ public class ValidatorEndpointsTests : BeaconApiFixture
     }
 
     private static readonly ulong FuluSlot = BeaconChainSpec.Mainnet.FuluForkEpoch * BeaconChainSpec.Mainnet.SlotsPerEpoch;
+    private static readonly ulong GloasSlot = FuluSlot + 10 * BeaconChainSpec.Mainnet.SlotsPerEpoch;
     private static readonly BlsSignature OtherSignature = FilledSignature(0xf0);
 
     /// <summary>An aggregate of committee 2, whose members 0 and 2 of 3 attested.</summary>

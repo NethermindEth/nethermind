@@ -17,7 +17,7 @@ namespace Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
 /// <remarks>
 /// A submitted attestation is checked as gossip against the head snapshot on the calling thread by <see cref="SingleAttestationValidator"/>,
 /// which also adds it to the <see cref="AttestationPool"/> aggregates are served from, admitted to the worker's bounded fork-choice queue,
-/// and then published. A submitted Gloas-slot attestation is refused as a submission failure.
+/// and then published.
 /// </remarks>
 public sealed class AttesterApi(
     BeaconChainSpec spec,
@@ -33,7 +33,7 @@ public sealed class AttesterApi(
     private readonly Lock _submissionLock = new();
     private readonly HashSet<(ulong Epoch, ulong Attester)> _acceptedAttestations = [];
     private ulong _acceptedEpoch;
-    private readonly ConditionalWeakTable<BeaconStateFulu, Lazy<Checkpoint>> _unrealizedJustification = [];
+    private readonly ConditionalWeakTable<ForkedBeaconState, Lazy<Checkpoint>> _unrealizedJustification = [];
 
     /// <inheritdoc/>
     public ValueTask<DutiesResult<AttesterDuty>> GetAttesterDuties(ulong epoch, IReadOnlyList<ulong> validatorIndices, CancellationToken cancellationToken)
@@ -73,37 +73,36 @@ public sealed class AttesterApi(
     /// phase0/validator.md "Attestation data" reads the head state advanced to <paramref name="slot"/>. Within the head's epoch
     /// advancing changes neither checkpoint; across one boundary, <c>process_justification_and_finalization</c> runs once on the
     /// head's participation, which is the source computed here. A head further behind is refused rather than advanced.
+    /// gloas/validator.md "Attestation": <c>index</c> is 1 when the head is an earlier slot's block whose payload fork choice has as present.
     /// </remarks>
     public ValueTask<AttestationData> ProduceAttestationData(ulong slot, ulong committeeIndex, CancellationToken cancellationToken)
     {
         ulong epoch = spec.GetEpoch(slot);
-        apiHead.RefuseGloas(epoch);
         (ulong earliestSlot, ulong latestSlot) = attestationValidator.CurrentSlots();
         if (slot < earliestSlot || slot > latestSlot) throw ValidatorApiHead.InvalidRequest($"Slot {slot} is not the current slot {slotClock.CurrentSlot}.");
-        (HeadSnapshot head, ForkedBeaconState.OfFulu headState) = apiHead.RequireFuluHeadState();
-        BeaconStateFulu state = headState.State;
+        (HeadSnapshot head, ForkedBeaconState state) = apiHead.RequireHeadState();
         SyncingStatus status = apiHead.Status(head);
         if (status.IsOptimistic) throw ValidatorApiHead.NotReady("The head's execution payload is not yet verified.");
         if (status.IsSyncing) throw ValidatorApiHead.NotReady("The consensus head is more than an epoch behind the current slot.");
         if (slot < status.HeadSlot) throw ValidatorApiHead.InvalidRequest($"Slot {slot} is before the head at slot {status.HeadSlot}.");
 
         ulong headEpoch = state.GetCurrentEpoch();
-        Checkpoint source = epoch == headEpoch ? state.CurrentJustifiedCheckpoint!
-            : epoch == headEpoch + 1 ? _unrealizedJustification.GetValue(state,
-                static snapshot => new(() => EpochProcessing.ComputeJustificationAndFinalization(snapshot, new EpochCache()).CurrentJustifiedCheckpoint)).Value
+        Checkpoint source = epoch == headEpoch ? state.CurrentJustifiedCheckpoint
+            : epoch == headEpoch + 1 ? _unrealizedJustification.GetValue(state, static snapshot => new(snapshot.ComputeUnrealizedJustifiedCheckpoint)).Value
             : throw ValidatorApiHead.NotReady($"The head state at epoch {headEpoch} is not advanced to epoch {epoch}.");
         return new(new AttestationData
         {
             Slot = slot,
+            Index = head.FullHeadRoot is not null && slot > status.HeadSlot ? 1UL : 0UL,
             BeaconBlockRoot = head.Status.HeadRoot,
             Source = new Checkpoint { Epoch = source.Epoch, Root = source.Root },
-            Target = new Checkpoint { Epoch = epoch, Root = ValidatorApiHead.BlockRootAtSlot(head, headState, BeaconStateAccessors.ComputeStartSlotAtEpoch(epoch)) },
+            Target = new Checkpoint { Epoch = epoch, Root = ValidatorApiHead.BlockRootAtSlot(head, state, BeaconStateAccessors.ComputeStartSlotAtEpoch(epoch)) },
         });
     }
 
     /// <inheritdoc/>
     /// <remarks>
-    /// Applies the electra/p2p-interface.md <c>beacon_attestation_{subnet_id}</c> checks against the head snapshot, including
+    /// Applies the p2p-interface.md <c>beacon_attestation_{subnet_id}</c> checks against the head snapshot, including
     /// suppression of accepted attester/epoch pairs. Fork choice checks the vote again on the worker against its target state,
     /// so a vote whose committee differs there is not counted.
     /// </remarks>
@@ -114,7 +113,7 @@ public sealed class AttesterApi(
         if (!_submissionLock.TryEnter()) throw ValidatorApiHead.NotReady("The node is already verifying an attestation submission. Retry later.");
         try
         {
-            HeadSnapshot head = apiHead.RequireFuluHeadState().Head;
+            HeadSnapshot head = apiHead.RequireHeadState().Head;
             if (head.ForkChoice is null) throw ValidatorApiHead.NotReady("The node has no fork-choice view yet.");
 
             ulong earliestEpoch = spec.GetEpoch(attestationValidator.CurrentSlots().Earliest);
@@ -129,12 +128,6 @@ public sealed class AttesterApi(
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 SingleAttestation attestation = attestations[i];
-                if (attestation.Data is { } data && spec.GetEpoch(data.Slot) is var epoch && epoch >= spec.GloasForkEpoch)
-                {
-                    failures.Add(new SubmissionFailure(i, $"Epoch {epoch} is a Gloas epoch; this node serves attestations up to Fulu."));
-                    continue;
-                }
-
                 bool accepted = attestation.Data?.Target is { } target && _acceptedAttestations.Contains((target.Epoch, attestation.AttesterIndex));
                 AttestationCheck check = attestationValidator.Check(attestation, subnet: null, verifySignature: !accepted);
                 if (accepted && check.Refusal is null) continue;
