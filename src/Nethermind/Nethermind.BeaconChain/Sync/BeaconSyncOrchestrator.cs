@@ -693,7 +693,10 @@ public sealed class BeaconSyncOrchestrator(
     }
 
     /// <summary>The single consumer of the work and vote channels; completes when the work channel is completed or the token fires.</summary>
-    /// <remarks>The work channel is completed once it stops, so a writer waiting for room in it fails instead of waiting for ever.</remarks>
+    /// <remarks>
+    /// The work channel is completed once it stops, so a writer waiting for room in it fails instead of waiting for ever, and the locally
+    /// published blocks it has not imported are refused.
+    /// </remarks>
     internal async Task RunWorkerAsync(CancellationToken token)
     {
         ChannelReader<WorkItem> reader = _work.Reader;
@@ -709,7 +712,18 @@ public sealed class BeaconSyncOrchestrator(
         {
             peerManager.PeerAdmitted -= OnPeerAdmitted;
             _work.Writer.TryComplete();
+            // No slot tick follows, so the blocks already admitted, queued or held for their slot, are never imported.
+            while (reader.TryRead(out WorkItem? item))
+            {
+                if (item is LocalBlockItem local) RefuseStopped(local);
+            }
+
+            foreach (LocalBlockItem early in _earlyLocalBlocks) RefuseStopped(early);
+            _earlyLocalBlocks.Clear();
         }
+
+        static void RefuseStopped(LocalBlockItem item) =>
+            item.Integrated.TrySetException(ValidatorApiHead.NotReady("The block was published, but the node stopped before importing it."));
     }
 
     /// <summary>Queues each admitted peer for the worker; an admission the full queue refuses is left to the slot tick.</summary>

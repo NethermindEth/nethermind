@@ -179,33 +179,45 @@ public class BlockProductionTests
         BeaconNodeApiException? partial = await Assert.ThrowsAsync<BeaconNodeApiException>(async () => await node.Publish(contents));
         int publishedFirst = node.Published.Count;
         node.UnpublishableTopic = null;
+        BeaconNodeApiException? mismatched = await Assert.ThrowsAsync<BeaconNodeApiException>(async () => await node.Publish(new SignedBlockContents(contents.SignedBlock, [], [])));
+        int publishedAfterMismatch = node.Published.Count;
         bool integrated = await node.Publish(contents);
 
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(partial!.Error, Is.EqualTo(BeaconNodeApiError.ColumnsUnpublished));
         Assert.That(publishedFirst, Is.EqualTo(1 + Eip7594DasConstants.NumberOfColumns - 1), "the block and every other column");
+        Assert.That((mismatched!.Error, publishedAfterMismatch), Is.EqualTo((BeaconNodeApiError.InvalidRequest, publishedFirst)), "a retry without the blobs publishes nothing");
         Assert.That(node.Published.Skip(publishedFirst).Select(static published => published.Topic), Is.EqualTo(new[] { columnTopic }), "the retry passes the already-seen check");
         Assert.That(integrated, Is.True);
         Assert.That(node.Importer.IsKnown(SszRoots.HashTreeRoot(produced.Block)), Is.True);
     }
 
+    public enum Admission { QueueFull, Queued, HeldForItsSlot }
+
     [Test]
-    public async Task A_publication_waiting_for_room_in_the_full_import_queue_is_refused_once_the_worker_stops()
+    public async Task A_published_block_the_worker_stops_before_importing_has_its_columns_published_and_is_refused([Values] Admission admission)
     {
-        using ProposingNode node = new(blobCount: 0, genesisAnchor: false);
-        await node.Start(ProposalSlot, millisecondsIntoSlot: 100);
+        using ProposingNode node = new(blobCount: 1, genesisAnchor: false);
+        if (admission == Admission.HeldForItsSlot) await node.Start(ProposalSlot - 1, millisecondsIntoSlot: (long)Spec.SecondsPerSlot * 1000 - 200);
+        else await node.Start(ProposalSlot, millisecondsIntoSlot: 100);
         await node.Api.PrepareBeaconProposers([new ProposerPreparation(Proposer, FeeRecipient)], CancellationToken.None);
         ProducedBlock produced = await node.Produce(node.RandaoReveal(Proposer));
-        while (node.Orchestrator.WorkWriter.TryWrite(new BeaconSyncOrchestrator.PrepareSlotItem(ProposalSlot))) { }
+        if (admission == Admission.QueueFull)
+        {
+            while (node.Orchestrator.WorkWriter.TryWrite(new BeaconSyncOrchestrator.PrepareSlotItem(ProposalSlot))) { }
+        }
 
         Task<bool> publication = node.Api.PublishBlock(new SignedBlockContents(node.Sign(produced.Block, Proposer), produced.Blobs, produced.KzgProofs), CancellationToken.None).AsTask();
-        bool waitingForRoom = !publication.IsCompleted;
+        if (admission == Admission.HeldForItsSlot) await node.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
+        bool waiting = !publication.IsCompleted;
+        int publishedBeforeStop = node.Published.Count;
         using CancellationTokenSource stopping = new();
         await stopping.CancelAsync();
         await Assert.CatchAsync<OperationCanceledException>(async () => await node.Orchestrator.RunWorkerAsync(stopping.Token));
 
         using IDisposable scope = Assert.EnterMultipleScope();
-        Assert.That(waitingForRoom, Is.True);
+        Assert.That(waiting, Is.True);
+        Assert.That(publishedBeforeStop, Is.EqualTo(1 + Eip7594DasConstants.NumberOfColumns), "the columns go out with the block, before the import is admitted");
         BeaconNodeApiException? refusal = await Assert.ThrowsAsync<BeaconNodeApiException>(async () => await publication.WaitAsync(TimeSpan.FromSeconds(10)));
         Assert.That(refusal!.Error, Is.EqualTo(BeaconNodeApiError.NotReady));
         Assert.That(refusal.Message, Does.Contain("stopped before importing"));
