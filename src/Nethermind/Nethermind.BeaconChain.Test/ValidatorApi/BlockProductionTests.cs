@@ -82,8 +82,7 @@ public class BlockProductionTests
 
         ProducedBlock produced = await node.Produce(node.RandaoReveal(Proposer));
         SignedBeaconBlock signed = node.Sign(produced.Block, Proposer);
-        await node.Api.PublishBlock(new SignedBlockContents(signed, produced.Blobs, produced.KzgProofs), CancellationToken.None);
-        await node.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
+        bool integrated = await node.Publish(new SignedBlockContents(signed, produced.Blobs, produced.KzgProofs));
 
         BeaconBlock block = produced.Block;
         BeaconBlockBody body = block.Body!;
@@ -108,7 +107,7 @@ public class BlockProductionTests
         Assert.That(node.Published[0].Message, Is.EqualTo(Snappy.CompressToArray(SignedBeaconBlock.Encode(signed))));
         Assert.That(node.Published.Skip(1).Select(static message => Decode(message.Message)).All(static column => DataColumnSidecarVerifier.VerifyInclusionProof(column) && DataColumnSidecarVerifier.VerifyKzgProofs(column)),
             Is.True, "every published column proves its commitments and cells");
-        Assert.That(node.Importer.IsKnown(root), Is.True, "the block passed the importer's state transition with every signature checked");
+        Assert.That((integrated, node.Importer.IsKnown(root)), Is.EqualTo((true, true)), "the block passed the importer's state transition with every signature checked");
         Assert.That(node.Heads.Current!.Status.HeadRoot, Is.EqualTo(root), "the node's head moved to its own block");
         Assert.That(node.NewPayloads, Is.EqualTo(new[] { (PayloadHash, blobCount, node.ExecutionRequests) }));
     }
@@ -122,12 +121,44 @@ public class BlockProductionTests
         node.PoolVoteSignedOutsideItsCommittee();
 
         ProducedBlock produced = await node.Produce(node.RandaoReveal(Proposer));
-        await node.Api.PublishBlock(new SignedBlockContents(node.Sign(produced.Block, Proposer), produced.Blobs, produced.KzgProofs), CancellationToken.None);
-        await node.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
+        await node.Publish(new SignedBlockContents(node.Sign(produced.Block, Proposer), produced.Blobs, produced.KzgProofs));
 
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(produced.Block.Body!.Attestations, Is.Empty, "the aggregate's signature does not match the proposal state's committee");
         Assert.That(node.Importer.IsKnown(SszRoots.HashTreeRoot(produced.Block)), Is.True, "the block passed the importer's state transition with every signature checked");
+    }
+
+    [Test]
+    public async Task A_published_block_that_fails_its_import_is_still_published_and_reported_as_not_integrated()
+    {
+        using ProposingNode node = new(blobCount: 0, genesisAnchor: false);
+        await node.Start(ProposalSlot, millisecondsIntoSlot: 100);
+        await node.Api.PrepareBeaconProposers([new ProposerPreparation(Proposer, FeeRecipient)], CancellationToken.None);
+        ProducedBlock produced = await node.Produce(node.RandaoReveal(Proposer));
+        produced.Block.StateRoot = Keccak.Compute("another post-state");
+
+        bool integrated = await node.Publish(new SignedBlockContents(node.Sign(produced.Block, Proposer), produced.Blobs, produced.KzgProofs));
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(integrated, Is.False);
+        Assert.That(node.Published, Has.Count.EqualTo(1), "the state root is not a gossip check, so the block was published");
+        Assert.That(node.Importer.IsKnown(SszRoots.HashTreeRoot(produced.Block)), Is.False);
+    }
+
+    [Test]
+    public async Task A_block_request_whose_caller_stopped_waiting_is_not_built()
+    {
+        using ProposingNode node = new(blobCount: 0, genesisAnchor: false);
+        await node.Start(ProposalSlot, millisecondsIntoSlot: 100);
+        await node.Api.PrepareBeaconProposers([new ProposerPreparation(Proposer, FeeRecipient)], CancellationToken.None);
+        using CancellationTokenSource stopped = new();
+        Task<ProducedBlock> abandoned = node.Api.ProduceBlock(ProposalSlot, node.RandaoReveal(Proposer), Graffiti, stopped.Token).AsTask();
+        stopped.Cancel();
+        await Assert.CatchAsync<OperationCanceledException>(async () => await abandoned);
+
+        await node.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
+
+        Assert.That(node.Builds, Is.Zero);
     }
 
     public enum ProductionFlaw { RandaoOfAnotherValidator, NoFeeRecipient, PayloadOffParent, NoPayload, SlotOfHead }
@@ -181,7 +212,7 @@ public class BlockProductionTests
             case PublicationFlaw.Proposer: signer = Proposer + 1; block.ProposerIndex = (ulong)signer; break;
             case PublicationFlaw.Blob: blobs[0] = DataColumnKzgFixture.MakeBlob(0x77); break;
             case PublicationFlaw.Proof: (proofs[0], proofs[1]) = (proofs[1], proofs[0]); break;
-            case PublicationFlaw.AlreadyPublished: await node.Api.PublishBlock(new SignedBlockContents(node.Sign(block, Proposer), blobs, proofs), CancellationToken.None); break;
+            case PublicationFlaw.AlreadyPublished: await node.Publish(new SignedBlockContents(node.Sign(block, Proposer), blobs, proofs)); break;
             case PublicationFlaw.BeforeGossip: node.Orchestrator.GossipStarted = false; break;
         }
 
@@ -189,7 +220,7 @@ public class BlockProductionTests
         BeaconNodeApiException? refusal = null;
         try
         {
-            await node.Api.PublishBlock(new SignedBlockContents(node.Sign(block, signer), blobs, proofs), CancellationToken.None);
+            await node.Publish(new SignedBlockContents(node.Sign(block, signer), blobs, proofs));
         }
         catch (BeaconNodeApiException e)
         {
@@ -200,7 +231,7 @@ public class BlockProductionTests
         Assert.That(refusal?.Error, Is.EqualTo(expected));
         if (reason is not null) Assert.That(refusal?.Message, Does.Contain(reason));
         Assert.That(node.Published.Count - publishedBefore, Is.EqualTo(expected is null ? 1 + Eip7594DasConstants.NumberOfColumns : 0));
-        Assert.That(node.Orchestrator.QueuedWorkCount, Is.EqualTo(expected is null || flaw == PublicationFlaw.AlreadyPublished ? 1 : 0), "only a published block is queued for import");
+        Assert.That(node.Importer.IsKnown(SszRoots.HashTreeRoot(block)), Is.EqualTo(expected is null || flaw == PublicationFlaw.AlreadyPublished), "only a published block is imported");
     }
 
     [Test]
@@ -372,6 +403,15 @@ public class BlockProductionTests
             Task<ProducedBlock> produced = Api.ProduceBlock(ProposalSlot, randaoReveal, Graffiti, CancellationToken.None).AsTask();
             await Orchestrator.ProcessQueuedAsync(CancellationToken.None);
             return await produced;
+        }
+
+        /// <summary>Publishes the block and runs the worker that imports it.</summary>
+        /// <returns>Whether the block was imported.</returns>
+        public async Task<bool> Publish(SignedBlockContents contents)
+        {
+            Task<bool> published = Api.PublishBlock(contents, CancellationToken.None).AsTask();
+            await Orchestrator.ProcessQueuedAsync(CancellationToken.None);
+            return await published;
         }
 
         /// <summary>

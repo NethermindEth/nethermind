@@ -164,7 +164,7 @@ public class ProposerDutyRunnerTests
             Node.PublishBlock(default!, default).ReturnsForAnyArgs(call =>
             {
                 Published.Add(call.ArgAt<SignedBlockContents>(0));
-                return ValueTask.CompletedTask;
+                return new ValueTask<bool>(true);
             });
             Signer.SignRandaoReveal(default, default, default).ReturnsForAnyArgs(call => new ValueTask<BlsSignature>(RandaoRevealOf(call.ArgAt<BlsPublicKey>(0).Bytes[0] - 0xa0UL, call.ArgAt<ulong>(1))));
             Signer.SignBlock(default, default!, default).ReturnsForAnyArgs(call =>

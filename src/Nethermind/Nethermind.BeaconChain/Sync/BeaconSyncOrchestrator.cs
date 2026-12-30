@@ -322,7 +322,7 @@ public sealed class BeaconSyncOrchestrator(
     private sealed record ProduceBlockItem(ulong Slot, BlsSignature RandaoReveal, Hash256 Graffiti, TaskCompletionSource<ProducedBlock> Produced) : WorkItem;
 
     /// <summary>A block this node published for a validator, with its data column sidecars: all of them in column order, or none for a block without blobs.</summary>
-    private sealed record LocalBlockItem(SignedBeaconBlock Block, Hash256 Root, DataColumnSidecar[] Columns) : WorkItem;
+    private sealed record LocalBlockItem(SignedBeaconBlock Block, Hash256 Root, DataColumnSidecar[] Columns, TaskCompletionSource<bool> Integrated) : WorkItem;
 
     /// <summary>The sidecar pool holds every sampled column awaited for <paramref name="BlockRoot"/>; queued at most once per watch.</summary>
     internal sealed record ColumnsHeldItem(Hash256 BlockRoot) : WorkItem;
@@ -3012,8 +3012,10 @@ public sealed class BeaconSyncOrchestrator(
         _lastForkchoice is { Status.Status: PayloadStatus.Valid } last && head.HeadExecutionHash is { } headExec && last.Hashes.Head == SentHead(head.HeadRoot, headExec) ? last.Hashes : null;
 
     /// <summary>Builds the asked block on the head, after a head step when imports or a tick moved it, and answers the item with the block or the refusal.</summary>
+    /// <remarks>An item whose caller stopped waiting is already answered, and is skipped.</remarks>
     private async Task ProduceBlockAsync(ProduceBlockItem item, CancellationToken token)
     {
+        if (item.Produced.Task.IsCompleted) return;
         try
         {
             if (_importedSinceHeadStep || _importer!.IsHeadStale) await RunHeadStepAsync(token);
@@ -3032,7 +3034,7 @@ public sealed class BeaconSyncOrchestrator(
         }
     }
 
-    /// <summary>Gives the pool the sampled columns of a block this node published and imports the block as one from gossip.</summary>
+    /// <summary>Gives the pool the sampled columns of a block this node published, imports the block as one from gossip and answers the item with whether it was integrated.</summary>
     private async Task ImportLocalBlockAsync(LocalBlockItem item, CancellationToken token)
     {
         ulong slot = item.Block.Message!.Slot;
@@ -3041,8 +3043,20 @@ public sealed class BeaconSyncOrchestrator(
             foreach (ulong column in custody.SampledColumns) columnPool.Add(item.Root, slot, item.Columns[column]);
         }
 
-        BlockImportResult result = await ImportBlockAsync(new ForkedSignedBeaconBlock.OfFulu(item.Block), token, knownRoot: item.Root);
-        if (result is not (BlockImportResult.Imported or BlockImportResult.FutureSlot) && _logger.IsWarn) _logger.Warn($"The block {item.Root} this node published for slot {slot} was not imported: {result}");
+        BlockImportResult result;
+        try
+        {
+            result = await ImportBlockAsync(new ForkedSignedBeaconBlock.OfFulu(item.Block), token, knownRoot: item.Root);
+        }
+        catch (Exception e)
+        {
+            item.Integrated.TrySetException(e);
+            throw;
+        }
+
+        bool integrated = result is BlockImportResult.Imported or BlockImportResult.FutureSlot;
+        item.Integrated.TrySetResult(integrated);
+        if (!integrated && _logger.IsWarn) _logger.Warn($"The block {item.Root} this node published for slot {slot} was not imported: {result}");
     }
 
     private void TrackExecutionSyncTransition(PayloadStatusV1 status)
@@ -3137,9 +3151,12 @@ public sealed class BeaconSyncOrchestrator(
     public bool TryQueueBlockProduction(ulong slot, BlsSignature randaoReveal, Hash256 graffiti, TaskCompletionSource<ProducedBlock> produced) =>
         _work.Writer.TryWrite(new ProduceBlockItem(slot, randaoReveal, graffiti, produced));
 
-    /// <summary>Queues the import of a block this node published, with its data column sidecars: all of them in column order, or none for a block without blobs.</summary>
-    public ValueTask QueueLocalBlockAsync(SignedBeaconBlock block, Hash256 root, DataColumnSidecar[] columns, CancellationToken token) =>
-        _work.Writer.WriteAsync(new LocalBlockItem(block, root, columns), token);
+    /// <summary>
+    /// Queues the import of a block this node published, with its data column sidecars: all of them in column order, or none for a block without
+    /// blobs. <paramref name="integrated"/> is answered with whether the block was imported.
+    /// </summary>
+    public ValueTask QueueLocalBlockAsync(SignedBeaconBlock block, Hash256 root, DataColumnSidecar[] columns, TaskCompletionSource<bool> integrated, CancellationToken token) =>
+        _work.Writer.WriteAsync(new LocalBlockItem(block, root, columns, integrated), token);
 
     /// <inheritdoc/>
     public bool TryQueueBeaconBlock(ForkedSignedBeaconBlock block, GossipVerdict verdict) => _work.Writer.TryWrite(new GossipBlockItem(block, verdict));

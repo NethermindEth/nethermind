@@ -104,7 +104,10 @@ internal sealed class ValidatorEndpoints(IProposerApi proposerApi, ISyncCommitte
     }
 
     /// <summary>beacon-APIs <c>publishBlockV2</c> of a Fulu <c>SignedBlockContents</c>, in JSON or SSZ, with <c>broadcast_validation</c> <c>gossip</c>, its default, only.</summary>
-    /// <remarks>The body is read here rather than bound, because the JSON body binding refuses the SSZ form.</remarks>
+    /// <remarks>
+    /// The body is read here rather than bound, because the JSON body binding refuses the SSZ form. A published block that fails its import is
+    /// answered with 202.
+    /// </remarks>
     [HttpPost("/eth/v2/beacon/blocks")]
     public async Task<IResult> PublishBlock(HttpContext c, [FromHeader(Name = ResponseEnvelope.ConsensusVersionHeader)] string? consensusVersion,
         [FromQuery(Name = "broadcast_validation")] string? broadcastValidation)
@@ -114,8 +117,7 @@ internal sealed class ValidatorEndpoints(IProposerApi proposerApi, ISyncCommitte
         if (broadcastValidation is not null && broadcastValidation != "gossip") return Invalid($"Broadcast validation '{broadcastValidation}' is not served; only gossip is.");
         (SignedBlockContents? contents, IResult? unreadable) = await ReadSignedBlockContents(c);
         if (unreadable is not null) return unreadable;
-        await proposerApi.PublishBlock(contents!, c.RequestAborted);
-        return Results.Ok();
+        return await proposerApi.PublishBlock(contents!, c.RequestAborted) ? Results.Ok() : Results.Accepted();
     }
 
     [HttpGet("/eth/v1/validator/{**path}")]
