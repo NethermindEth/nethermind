@@ -631,17 +631,20 @@ public class McpTxTokensTests
             .Override(nameof(IEthRpcModule.eth_call), eth);
         McpToolExecutor executor = node.Chain.Container.Resolve<McpToolExecutor>();
         McpPriceReader reader = node.Chain.Container.Resolve<McpPriceReader>();
+        // The budget runs from before the lookup's worker is scheduled, and a worker that starts with the budget spent
+        // returns without calling the feed. One second leaves the worker time to reach the stalled call first.
         Task<CallToolResult> call = executor.ExecuteLocalAsync("optional-price", async token =>
         {
             (McpPriceQuote? quote, string reason) = await reader.ReadOptionalAsync(executor, "native", BlockParameter.Latest,
-                TimeSpan.FromMilliseconds(50), token);
+                TimeSpan.FromSeconds(1), token);
             return executor.Success(new { price = quote?.PriceUsd, reason });
         }, CancellationToken.None);
         CallToolResult result;
         try
         {
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             result = await call.WaitAsync(TimeSpan.FromSeconds(5));
+            // Read, not awaited: a continuation of this signal would queue behind the feed call on the worker it holds.
+            Assert.That(entered.Task.IsCompleted, Is.True, "the lookup must reach the feed call, which is still held, within its budget");
         }
         finally
         {
