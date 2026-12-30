@@ -179,6 +179,9 @@ public partial class ParityLikeTxTracer : IFrameTxReceiptTracer
         public void ReportFramesRolledBack(int fromFrameIndex, int toFrameIndex)
         {
             if (fromFrameIndex > toFrameIndex) return;
+            // Only populate TraceStore/query metadata when Precompiles capture is enabled,
+            // keeping public trace_* / trace_simulateV1 JSON responses unchanged.
+            if (tracer._trace.Precompiles is null) return;
             List<int> rolledBack = tracer._trace.RolledBackFrames ??= [];
             rolledBack.Add(fromFrameIndex);
             rolledBack.Add(toFrameIndex);

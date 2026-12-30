@@ -66,7 +66,7 @@ public sealed class QueryRpcModule(
     {
         ["blocks"] = JsonNames([typeof(BlockForRpc)], "transactions", "uncles", "withdrawals"),
         ["logs"] = JsonNames([typeof(FilterLog)]),
-        ["transactions"] = JsonNames([typeof(ReceiptForRpc), .. Subtypes(typeof(TransactionForRpc))], "logs", "frameReceipts", "transactionHash", "blockGasUsed", "executionGasUsed", "storageGasUsed"),
+        ["transactions"] = JsonNames([typeof(ReceiptForRpc), .. Subtypes(typeof(TransactionForRpc))], "logs", "frameReceipts", "transactionHash", "blockGasUsed", "executionGasUsed", "storageGasUsed", "blobs", "commitments", "proofs"),
         ["traces"] = TraceFields,
         ["transfers"] = TraceFields,
     };

@@ -246,6 +246,10 @@ public partial class EthRpcModuleTests
     [TestCase("eth_queryTransactions", """{"fields":{"transactions":["logs"]}}""", ErrorCodes.InvalidParams)]
     [TestCase("eth_queryTransactions", """{"fields":{"transactions":["data"]}}""", ErrorCodes.InvalidParams)]
     [TestCase("eth_queryTransactions", """{"fields":{"transactions":["frameReceipts"]}}""", ErrorCodes.InvalidParams)]
+    [TestCase("eth_queryTransactions", """{"fields":{"transactions":["blobs"]}}""", ErrorCodes.InvalidParams)]
+    [TestCase("eth_queryTransactions", """{"fields":{"transactions":["commitments"]}}""", ErrorCodes.InvalidParams)]
+    [TestCase("eth_queryTransactions", """{"fields":{"transactions":["proofs"]}}""", ErrorCodes.InvalidParams)]
+    [TestCase("eth_queryLogs", """{"fields":{"logs":["logIndex"],"transactions":["blobs"]}}""", ErrorCodes.InvalidParams)]
     [TestCase("eth_queryTraces", """{}""", ErrorCodes.MethodNotSupported)]
     [TestCase("eth_queryTransfers", """{}""", ErrorCodes.MethodNotSupported)]
     public async Task Query_rejects_invalid_requests(string method, string request, int code)

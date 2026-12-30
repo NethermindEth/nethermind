@@ -1579,6 +1579,87 @@ public class OtsRpcModuleTests
             Throws.InstanceOf<ResourceNotFoundException>());
     }
 
+    [Test]
+    public void Parity_frame_tx_public_tracer_omits_rolled_back_frames_from_json()
+    {
+        Transaction frameTx = new()
+        {
+            Type = TxType.FrameTx,
+            SenderAddress = TestItem.AddressA,
+            GasLimit = 300_000,
+            Hash = TestItem.KeccakA,
+            Frames =
+            [
+                new TxFrame(FrameMode.Verify, FrameFlags.None, TestItem.AddressB, 50_000, 0, UInt256.Zero, ReadOnlyMemory<byte>.Empty),
+                new TxFrame(FrameMode.Sender, FrameFlags.None, TestItem.AddressC, 50_000, 0, UInt256.Zero, ReadOnlyMemory<byte>.Empty),
+                new TxFrame(FrameMode.Sender, FrameFlags.None, TestItem.AddressD, 50_000, 0, UInt256.Zero, ReadOnlyMemory<byte>.Empty),
+            ]
+        };
+        Block block = Build.A.Block.WithNumber(1).WithTransactions(frameTx).TestObject;
+
+        // Public tracer (e.g. trace_simulateV1, CapturePrecompiles=false) must not populate or serialize rolledBackFrames.
+        ParityLikeTxTracer publicTracer = new(block, frameTx, ParityTraceTypes.Trace);
+        ((IFrameTxReceiptTracer)publicTracer).ReportFramesRolledBack(1, 2);
+        ParityLikeTxTrace publicTrace = publicTracer.BuildResult();
+        EthereumJsonSerializer serializer = new();
+        string publicJson = serializer.Serialize(publicTrace);
+
+        // TraceStore/query tracer (CapturePrecompiles=true) must retain rolledBackFrames for internal persistence.
+        ParityLikeTxTracer storeTracer = new(block, frameTx, ParityTraceTypes.Trace) { CapturePrecompiles = true };
+        ((IFrameTxReceiptTracer)storeTracer).ReportFramesRolledBack(1, 2);
+        ParityLikeTxTrace storeTrace = storeTracer.BuildResult();
+        string storeJson = serializer.Serialize(storeTrace);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(publicTrace.RolledBackFrames, Is.Null);
+            Assert.That(publicJson, Does.Not.Contain("rolledBackFrames"));
+            Assert.That(storeTrace.RolledBackFrames, Is.EqualTo(new[] { 1, 2 }));
+            Assert.That(storeJson, Does.Contain("rolledBackFrames"));
+        }
+    }
+
+    [Test]
+    public void Stored_trace_source_coverage_cache_is_bounded_for_disjoint_ranges()
+    {
+        int totalBlocks = StoredTraceSource.MaxCertifiedRanges * 2 + 200;
+        BlockHeader[] headers = new BlockHeader[totalBlocks + 1];
+        for (int i = 0; i <= totalBlocks; i++)
+        {
+            headers[i] = Build.A.BlockHeader
+                .WithNumber((ulong)i)
+                .WithTransactionsRoot(Keccak.EmptyTreeHash)
+                .WithHash(new Hash256(Keccak.Compute(BitConverter.GetBytes(i)).Bytes))
+                .TestObject;
+        }
+
+        IBlockFinder finder = Substitute.For<IBlockFinder>();
+        finder.CanonicalChainVersion.Returns(1L);
+        finder.Head.Returns(new Block(headers[totalBlocks]));
+        finder.FindHeader(Arg.Any<ulong>())
+            .Returns(call => headers[call.ArgAt<ulong>(0)]);
+        finder.FindHeader(Arg.Any<ulong>(), Arg.Any<BlockTreeLookupOptions>())
+            .Returns(call => headers[call.ArgAt<ulong>(0)]);
+        finder.HasBlock(Arg.Any<ulong>(), Arg.Any<Hash256>()).Returns(true);
+
+        StoredTraceSource source = new(
+            new MemDb(),
+            finder,
+            Substitute.For<ITraceSerializer<ParityLikeTxTrace>>(),
+            MainnetSpecProvider.Instance,
+            traceStoreConfig: new TraceStoreConfig { Enabled = true, BlocksToKeep = 0 });
+
+        // Query more than MaxCertifiedRanges disjoint single-block ranges (even block numbers only).
+        int queried = StoredTraceSource.MaxCertifiedRanges + 64;
+        for (int i = 1; i <= queried; i++)
+        {
+            ulong bn = (ulong)(i * 2);
+            source.EnsureRangeAvailable(bn, bn, CancellationToken.None);
+        }
+
+        Assert.That(source.CertifiedRangeCount, Is.LessThanOrEqualTo(StoredTraceSource.MaxCertifiedRanges));
+    }
+
     private sealed class CountingSpanDb(IDb inner) : IDb
     {
         private int _spanReads;

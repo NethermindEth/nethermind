@@ -63,6 +63,7 @@ public sealed class StoredTraceSource(
     private const int CandidateBatch = 1024;
     private const int InitialParallelWindow = 4;
     private const int MaxParallelWindow = 32;
+    internal const int MaxCertifiedRanges = 4096;
     private static readonly int DefaultMaxWorkers = Math.Max(1, Math.Min(4, Environment.ProcessorCount / 4));
     // Match LogFinder's single-parallel-owner lock: one ReadFrames call may fan out on the ThreadPool
     // while concurrent requests stream sequentially without starving other RPCs or inflating memory.
@@ -967,10 +968,11 @@ public sealed class StoredTraceSource(
                     CertifyBlockAvailable(number, cancellationToken, out Hash256 blockHash, out bool requiresReplay);
                     if (canonicalVersion >= 0 && number >= retentionFloor)
                     {
-                        if (hasRun && runRequiresReplay == requiresReplay && runTo + 1 == number)
+                        if (hasRun && runTo + 1 == number && (runFrom > 0 || !requiresReplay))
                         {
                             runTo = number;
                             runToHash = blockHash;
+                            runRequiresReplay |= requiresReplay;
                         }
                         else
                         {
@@ -1023,10 +1025,10 @@ public sealed class StoredTraceSource(
                 return [(low, high)];
             }
 
-            for (int i = 0; i < _certifiedRanges.Count; i++)
+            int start = LowerBoundByTo(low);
+            for (int i = start; i < _certifiedRanges.Count; i++)
             {
                 CertifiedRange range = _certifiedRanges[i];
-                if (range.To < low) continue;
                 if (range.From > high) break;
                 if (range.To < retentionFloor) continue;
                 if (range.RequiresReplay && (!canTrustCachedReplay || range.From == 0 || stateFloor > range.From - 1)) continue;
@@ -1072,6 +1074,28 @@ public sealed class StoredTraceSource(
         return gaps;
     }
 
+    internal int CertifiedRangeCount
+    {
+        get
+        {
+            lock (_coverageLock) return _certifiedRanges.Count;
+        }
+    }
+
+    private int LowerBoundByTo(ulong target)
+    {
+        int lo = 0;
+        int hi = _certifiedRanges.Count;
+        while (lo < hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (_certifiedRanges[mid].To < target) lo = mid + 1;
+            else hi = mid;
+        }
+
+        return lo;
+    }
+
     private void RecordCertifiedRange(long canonicalVersion, CertifiedRange range)
     {
         if (canonicalVersion < 0 || blockFinder.CanonicalChainVersion != canonicalVersion) return;
@@ -1086,62 +1110,72 @@ public sealed class StoredTraceSource(
                 _cachedCanonicalVersion = canonicalVersion;
             }
 
-            // Insert sorted, replacing or splitting any overlapping entries and merging adjacent entries with the same RequiresReplay.
-            List<CertifiedRange> updated = [with(_certifiedRanges.Count + 1)];
-            bool inserted = false;
-            foreach (CertifiedRange existing in _certifiedRanges)
+            ulong searchFrom = range.From > 0 ? range.From - 1 : 0;
+            ulong searchTo = range.To < ulong.MaxValue ? range.To + 1 : ulong.MaxValue;
+            int first = LowerBoundByTo(searchFrom);
+            int end = first;
+            while (end < _certifiedRanges.Count && _certifiedRanges[end].From <= searchTo) end++;
+
+            // Keep an adjacent genesis-anchored non-replay interval separate from a replay-requiring range
+            // so From==0 does not prevent replay state-floor validation on [1..].
+            if (first < end)
             {
-                if (existing.To < range.From)
-                {
-                    updated.Add(existing);
-                }
-                else if (existing.From > range.To)
-                {
-                    if (!inserted)
-                    {
-                        updated.Add(range);
-                        inserted = true;
-                    }
-                    updated.Add(existing);
-                }
-                else
-                {
-                    if (existing.From < range.From)
-                    {
-                        ulong leftTo = range.From - 1;
-                        if (blockFinder.FindHeader(leftTo)?.Hash is { } leftToHash)
-                            updated.Add(existing with { To = leftTo, ToHash = leftToHash });
-                    }
-                    if (!inserted)
-                    {
-                        updated.Add(range);
-                        inserted = true;
-                    }
-                    if (existing.To > range.To)
-                    {
-                        ulong rightFrom = range.To + 1;
-                        if (blockFinder.FindHeader(rightFrom)?.Hash is { } rightFromHash)
-                            updated.Add(existing with { From = rightFrom, FromHash = rightFromHash });
-                    }
-                }
+                CertifiedRange left = _certifiedRanges[first];
+                if (left.To < range.From && left.From == 0 && !left.RequiresReplay && range.RequiresReplay)
+                    first++;
             }
 
-            if (!inserted) updated.Add(range);
-
-            _certifiedRanges.Clear();
-            foreach (CertifiedRange entry in updated)
+            if (first < end)
             {
-                if (_certifiedRanges.Count > 0)
+                CertifiedRange right = _certifiedRanges[end - 1];
+                if (right.From > range.To && range.From == 0 && !range.RequiresReplay && right.RequiresReplay)
+                    end--;
+            }
+
+            ulong mergedFrom = range.From;
+            Hash256 mergedFromHash = range.FromHash;
+            ulong mergedTo = range.To;
+            Hash256 mergedToHash = range.ToHash;
+            bool mergedRequiresReplay = range.RequiresReplay;
+
+            for (int i = first; i < end; i++)
+            {
+                CertifiedRange existing = _certifiedRanges[i];
+                if (existing.From < mergedFrom)
                 {
-                    CertifiedRange prev = _certifiedRanges[^1];
-                    if (prev.RequiresReplay == entry.RequiresReplay && prev.To + 1 == entry.From)
+                    mergedFrom = existing.From;
+                    mergedFromHash = existing.FromHash;
+                }
+                if (existing.To > mergedTo)
+                {
+                    mergedTo = existing.To;
+                    mergedToHash = existing.ToHash;
+                }
+                mergedRequiresReplay |= existing.RequiresReplay;
+            }
+
+            CertifiedRange merged = new(mergedFrom, mergedTo, mergedFromHash, mergedToHash, mergedRequiresReplay);
+            if (end > first)
+            {
+                _certifiedRanges[first] = merged;
+                if (end - first > 1) _certifiedRanges.RemoveRange(first + 1, end - first - 1);
+            }
+            else
+            {
+                if (_certifiedRanges.Count >= MaxCertifiedRanges)
+                {
+                    if (first > _certifiedRanges.Count / 2)
                     {
-                        _certifiedRanges[^1] = prev with { To = entry.To, ToHash = entry.ToHash };
-                        continue;
+                        _certifiedRanges.RemoveAt(0);
+                        first--;
+                    }
+                    else
+                    {
+                        _certifiedRanges.RemoveAt(_certifiedRanges.Count - 1);
                     }
                 }
 
-                _certifiedRanges.Add(entry);
+                _certifiedRanges.Insert(first, merged);
             }
         }
     }
@@ -1152,16 +1186,10 @@ public sealed class StoredTraceSource(
     {
         lock (_coverageLock)
         {
-            for (int i = _certifiedRanges.Count - 1; i >= 0; i--)
-            {
-                CertifiedRange r = _certifiedRanges[i];
-                if (r.To < from || r.From > to) continue;
-                _certifiedRanges.RemoveAt(i);
-                if (r.To > to && blockFinder.FindHeader(to + 1)?.Hash is { } rightHash)
-                    _certifiedRanges.Insert(i, r with { From = to + 1, FromHash = rightHash });
-                if (r.From < from && blockFinder.FindHeader(from - 1)?.Hash is { } leftHash)
-                    _certifiedRanges.Insert(i, r with { To = from - 1, ToHash = leftHash });
-            }
+            int start = LowerBoundByTo(from);
+            int end = start;
+            while (end < _certifiedRanges.Count && _certifiedRanges[end].From <= to) end++;
+            if (end > start) _certifiedRanges.RemoveRange(start, end - start);
         }
     }
 
