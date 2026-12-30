@@ -126,6 +126,8 @@ internal sealed class TraceChainSubscription : Subscription, IPostAcknowledgemen
                 if (!transferred) returnRental(rented);
                 else ReturnBlockLease();
             }
+            // Disposal may retain the rental until cancellation callbacks finish; don't wait on the socket in that case.
+            if (IsDisposed) return false;
             // A batch can hold the socket lock while renting a module for its next item.
             await SendAsync(result, token);
         }

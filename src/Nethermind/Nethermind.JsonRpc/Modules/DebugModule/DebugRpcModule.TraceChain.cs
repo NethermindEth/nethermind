@@ -81,18 +81,20 @@ public partial class DebugRpcModule
 
     private async Task TraceChainAsync(TraceChainSubscription sink, ulong first, ulong last, TraceChainOptions options, GethTraceOptions effective, CancellationToken token)
     {
-        for (ulong number = first + 1; ; number++)
+        ulong number = first + 1;
+        Func<Block> findBlock = FindBlock;
+        for (; ; number++)
         {
-            if (!await sink.ReplayBlockAsync(FindBlock, number == last, options, effective, token) || number == last) break;
+            if (!await sink.ReplayBlockAsync(findBlock, number == last, options, effective, token) || number == last) break;
+        }
 
-            Block FindBlock()
-            {
-                Block block = blockFinder.FindBlock(new BlockParameter(number))
-                    ?? throw new InvalidOperationException($"Cannot find block {number}");
-                using ResultWrapper<string>? stateError = CheckTraceBaseState<string>(block.Header);
-                if (stateError is not null) throw new InvalidOperationException(stateError.Result.Error);
-                return block;
-            }
+        Block FindBlock()
+        {
+            Block block = blockFinder.FindBlock(new BlockParameter(number))
+                ?? throw new InvalidOperationException($"Cannot find block {number}");
+            using ResultWrapper<string>? stateError = CheckTraceBaseState<string>(block.Header);
+            if (stateError is not null) throw new InvalidOperationException(stateError.Result.Error);
+            return block;
         }
     }
 
