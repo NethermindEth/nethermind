@@ -213,7 +213,7 @@ namespace Nethermind.Blockchain.Receipts
             if (_deferredWriter is null)
             {
                 // Asked for an empty block too, so that every path records a block left out of the index alike.
-                bool indexed = ShouldIndexTxs(block.Number, lastBlockNumber) && block.Transactions.Length > 0;
+                bool indexed = ShouldIndexTxsOrRecordFloor(block.Number, lastBlockNumber) && block.Transactions.Length > 0;
                 if (indexed) WriteForegroundCanonical(block, lastBlockNumber);
                 NewCanonicalReceipts?.Invoke(this, e);
 
@@ -223,7 +223,7 @@ namespace Nethermind.Blockchain.Receipts
             }
 
             // Capture the lookup-limit horizon now; at dequeue time queue lag would skip near-horizon indexes.
-            bool shouldIndex = ShouldIndexTxs(block.Number, lastBlockNumber);
+            bool shouldIndex = ShouldIndexTxsOrRecordFloor(block.Number, lastBlockNumber);
             if (shouldIndex)
             {
                 PendingTxIndexValue pending = _receiptConfig.CompactTxIndex
@@ -443,9 +443,16 @@ namespace Nethermind.Blockchain.Receipts
             }
         }
 
-        /// <summary>Mirrors the skip conditions of <see cref="EnsureCanonical(Block, ulong?)"/>.</summary>
-        /// <remarks>A refusal is recorded in <see cref="LowestIndexedTxBlockNumber"/>, as the index then starts above the block.</remarks>
-        private bool ShouldIndexTxs(ulong blockNumber, ulong lastBlockNumber)
+        /// <summary>
+        /// Tells whether a canonical block is indexed under the current <see cref="IReceiptConfig.TxLookupLimit"/>, and
+        /// records a refusal in <see cref="LowestIndexedTxBlockNumber"/>, as the index then starts above the block.
+        /// </summary>
+        /// <remarks>
+        /// Not a pure check: the record is persisted and never lowered. Call it only for a block that is being stored
+        /// as canonical, with the number of the best known block. <see cref="EnsureCanonical(Block, ulong?)"/> skips
+        /// on the same answer.
+        /// </remarks>
+        private bool ShouldIndexTxsOrRecordFloor(ulong blockNumber, ulong lastBlockNumber)
         {
             if (_receiptConfig.TxLookupLimit == ulong.MaxValue
                 || (_receiptConfig.TxLookupLimit is > 0ul and ulong txLookupLimit && lastBlockNumber >= txLookupLimit && blockNumber <= lastBlockNumber - txLookupLimit))
@@ -1492,7 +1499,7 @@ namespace Nethermind.Blockchain.Receipts
                 if (!_storage._storageDecoder.CanEncodeNetworkReceipts) return false;
 
                 Transaction[] transactions = block.Transactions;
-                bool indexTxs = transactions.Length > 0 && _storage.ShouldIndexTxs(block.Number, LastBlockNumber);
+                bool indexTxs = transactions.Length > 0 && _storage.ShouldIndexTxsOrRecordFloor(block.Number, LastBlockNumber);
                 bool needTxHashes = transactions.Length > 0 && (_storage._storageDecoder.StoresTxHashes || indexTxs);
 
                 using ArrayPoolSpan<ValueHash256> txHashes = needTxHashes ? GetOrComputeTransactionHashes(transactions) : default;
@@ -1643,7 +1650,7 @@ namespace Nethermind.Blockchain.Receipts
             ulong? lastBlockNumber = null;
             bool indexTxs = ensureCanonical
                 && transactions.Length > 0
-                && ShouldIndexTxs(block.Number, (lastBlockNumber = _blockTree.FindBestSuggestedHeader()?.Number ?? 0UL).Value);
+                && ShouldIndexTxsOrRecordFloor(block.Number, (lastBlockNumber = _blockTree.FindBestSuggestedHeader()?.Number ?? 0UL).Value);
             bool needTxHashes = transactions.Length > 0 && (_storageDecoder.StoresTxHashes || indexTxs);
 
             using ArrayPoolSpan<ValueHash256> txHashes = needTxHashes ? GetOrComputeTransactionHashes(transactions) : default;
@@ -2158,7 +2165,7 @@ namespace Nethermind.Blockchain.Receipts
         private bool TryGetCanonicalIndexValue(ulong blockNumber, Hash256 blockHash, ulong? lastBlockNumber, Span<byte> buffer, out ReadOnlySpan<byte> value)
         {
             ulong bestBlockNumber = lastBlockNumber ?? _blockTree.FindBestSuggestedHeader()?.Number ?? 0UL;
-            if (!ShouldIndexTxs(blockNumber, bestBlockNumber))
+            if (!ShouldIndexTxsOrRecordFloor(blockNumber, bestBlockNumber))
             {
                 value = default;
                 return false;
