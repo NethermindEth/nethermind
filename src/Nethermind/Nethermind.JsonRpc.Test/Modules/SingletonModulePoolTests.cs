@@ -75,6 +75,7 @@ namespace Nethermind.JsonRpc.Test.Modules
                     blockTree.AsReadOnly(),
                     Substitute.For<IStateBoundary>(),
                     new SyncConfig(),
+                    new ReceiptConfig(),
                     Substitute.For<ISyncPointers>(),
                     Substitute.For<IHistoryConfig>(),
                     Substitute.For<IHistoryPruner>()),
