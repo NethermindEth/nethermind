@@ -135,7 +135,7 @@ public class InitDatabaseSnapshot(
         {
             if (_logger.IsWarn)
                 _logger.Warn($"Deleting invalid snapshot file '{snapshotPath:hide}' and resetting checkpoint for re-download on next run.");
-            SnapshotDownloader.DeleteFile(snapshotPath);
+            SnapshotDownloader.DeleteFile(snapshotPath, _logger);
             checkpoint.Advance(SnapshotStage.Started);
             return;
         }
@@ -148,7 +148,7 @@ public class InitDatabaseSnapshot(
             _logger.Info($"Deleting snapshot file {snapshotPath:hide}.");
         }
 
-        SnapshotDownloader.DeleteFile(snapshotPath);
+        SnapshotDownloader.DeleteFile(snapshotPath, _logger);
         checkpoint.Advance(SnapshotStage.Completed);
     }
 

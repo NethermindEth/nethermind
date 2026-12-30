@@ -320,14 +320,17 @@ public class InitDatabaseSnapshotTests
         }
     }
 
-    [TestCase(false, TestName = "Execute_LinkedArchiveExtracted_RemovesTheArchiveAndKeepsTheLink")]
-    [TestCase(true, TestName = "Execute_LinkedArchiveFailsItsChecksum_RemovesTheArchiveAndKeepsTheLink")]
+    [TestCase(false, false, TestName = "Execute_LinkedArchiveExtracted_RemovesTheArchiveAndKeepsTheLink")]
+    [TestCase(true, false, TestName = "Execute_LinkedArchiveFailsItsChecksum_RemovesTheArchiveAndKeepsTheLink")]
+    [TestCase(false, true, TestName = "Execute_LinkedArchiveOpenElsewhere_KeepsItAndCompletes")]
     [Platform(Include = "Linux")] // creating links needs a privilege on Windows
-    public async Task Execute_LinkedArchive_RemovesTheArchiveAndKeepsTheLink(bool failsChecksum)
+    public async Task Execute_LinkedArchive_RemovesTheArchiveAndKeepsTheLink(bool failsChecksum, bool openElsewhere)
     {
         (string archive, string unrelated) = LinkArchive();
         string? linkTarget = new FileInfo(_snapshotPath).LinkTarget;
         File.WriteAllBytes(archive, TestArchive.BuildTar(SnapshotPayloadSize));
+        // As another node that extracts the same archive through a link of its own.
+        using FileStream? reader = openElsewhere ? File.OpenRead(archive) : null;
         AdvanceCheckpoint(SnapshotStage.Downloaded);
         if (failsChecksum)
             _snapshotConfig.Checksum = Convert.ToHexString(SHA256.HashData([9, 9, 9]));
@@ -338,7 +341,8 @@ public class InitDatabaseSnapshotTests
         {
             Assert.That(File.Exists(Path.Combine(_dbPath, "state.bin")), Is.EqualTo(!failsChecksum));
             Assert.That(ReadCheckpoint(), Is.EqualTo(failsChecksum ? SnapshotStage.Started : SnapshotStage.Completed));
-            Assert.That(SnapshotDownloader.GetFileSize(archive), Is.Zero, "the archive behind the link must not stay on disk");
+            Assert.That(SnapshotDownloader.GetFileSize(archive), openElsewhere ? Is.Positive : Is.Zero,
+                "the archive behind the link must not stay on disk, unless it is in use");
             Assert.That(new FileInfo(_snapshotPath).LinkTarget, Is.EqualTo(linkTarget),
                 "the link must stay: the next download goes through it again");
             Assert.That(File.ReadAllBytes(unrelated), Is.EqualTo((byte[])[1, 2, 3]), "a file that the link does not lead to must stay");

@@ -125,15 +125,28 @@ internal sealed class SnapshotDownloader(ILogManager logManager) : IDisposable
     /// A link is kept, as the place the operator chose for the archive, and the file behind it is emptied instead of
     /// deleted. Deleting it needs its path, which <see cref="FileSystemInfo.ResolveLinkTarget"/> gets wrong where the
     /// link is relative to a directory that is reached through another link, and that would delete another file.
-    /// Opening the link finds the same file the download was written to.
+    /// Opening the link finds the same file the download was written to. A file that cannot be emptied, such as a
+    /// read-only one, is kept with a warning, as the callers are done with it and have nothing to retry.
     /// </remarks>
-    /// <exception cref="FileNotFoundException">The path is a link that leads to no file.</exception>
-    internal static void DeleteFile(string path)
+    internal static void DeleteFile(string path, ILogger logger)
     {
         if (new FileInfo(path).LinkTarget is null)
+        {
             File.Delete(path);
-        else
-            File.OpenHandle(path, FileMode.Truncate, FileAccess.Write).Dispose();
+            return;
+        }
+
+        try
+        {
+            // Not shared: an archive that another node is reading through a link of its own must stay whole.
+            if (GetFileSize(path) > 0)
+                File.OpenHandle(path, FileMode.Truncate, FileAccess.Write, FileShare.None).Dispose();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            if (logger.IsWarn)
+                logger.Warn($"Could not empty the snapshot file behind the link {path:hide}, so it stays on disk. Error: {(SensitiveLogMasking.Enabled ? e.GetType().Name : e.Message)}");
+        }
     }
 
     private static (FileMode fileMode, long bytesToSkip, long? totalSize) ResolveCopyStrategy(
