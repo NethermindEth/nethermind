@@ -585,6 +585,24 @@ namespace Nethermind.Blockchain.Test
             }
         }
 
+        [Test]
+        public void Frame_transaction_payload_match_does_not_allocate()
+        {
+            Transaction tx = FrameTxTestFrames.FrameTx(
+                FrameTxTestFrames.Proof(TestItem.AddressB, [1], default, [1], 100_000),
+                FrameTxTestFrames.SelfVerify());
+            FrameTxHash.SetHashes(tx);
+            BlockBuildingSession session = new();
+            session.Add(tx, new([], []), null, 0, 0, new TxReceipt(), 0, 0, 0, 0);
+            BlockBuildingSession.Entry entry = session.Entries[0];
+            Assert.That(entry.MatchesPayload(tx), Is.True);
+
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 1_000; i++) entry.MatchesPayload(tx);
+
+            Assert.That(GC.GetAllocatedBytesForCurrentThread() - before, Is.Zero);
+        }
+
         /// <summary>Executes the transaction, then reports it as failed — a processor failure after its receipt.</summary>
         private sealed class LateFailureTxProcessorAdapter(ITransactionProcessorAdapter inner, Transaction failing) : ITransactionProcessorAdapter
         {

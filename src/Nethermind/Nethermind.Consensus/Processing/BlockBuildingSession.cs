@@ -46,7 +46,8 @@ internal sealed class BlockBuildingSession
         if (tx.Type != TxType.FrameTx) return tx.Hash!;
         Span<byte> root = stackalloc byte[FrameTxSsz.RootLength];
         if (!tx.TryGetFrameRoot(root)) FrameTxSsz.WriteTransactionRoot(tx, root);
-        return new Hash256(root[..Hash256.Size]);
+        ReadOnlySpan<byte> prefix = root[..Hash256.Size];
+        return tx.FullHash is { } hash && hash.Bytes.SequenceEqual(prefix) ? hash : new Hash256(prefix);
     }
 
     private readonly record struct ExecutionInputs(Hash256? Parent, ulong Number, ulong Timestamp, Address? Coinbase,
