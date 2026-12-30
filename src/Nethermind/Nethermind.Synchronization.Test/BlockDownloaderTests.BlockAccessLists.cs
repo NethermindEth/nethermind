@@ -531,6 +531,35 @@ public partial class BlockDownloaderTests
         }
     }
 
+    [Test]
+    public async Task Keeps_the_blocks_behind_a_withheld_one_when_the_first_header_window_after_wake_up_is_short()
+    {
+        byte[] accessList = BlockAccessListEncodings.Canonical;
+        Hash256 accessListHash = Keccak.Compute(accessList);
+        await using IContainer container = CreateNodeWithStateAhead(out Hash256[] hashes,
+            (ValidBlock, TestItem.KeccakA), (InvalidBlock, accessListHash), (ValidBlock, accessListHash), (ValidBlock, accessListHash), (ValidBlock, accessListHash));
+        Context ctx = container.Resolve<Context>();
+        ISyncFeed<BlocksRequest> feed = ctx.ForwardSyncFeedComponent.Feed;
+        BlockDownloader downloader = ctx.ForwardSyncFeedComponent.BlockDownloader;
+        PeerInfo peer = CreateBlockAccessListsPeer(5);
+        using IOwnedReadOnlyList<BlockHeader?> chain = (await container.Resolve<IForwardHeaderProvider>().GetBlockHeaders(0, 6, CancellationToken.None))!;
+
+        feed.SyncModeSelectorOnChanged(SyncMode.Full);
+        await ServeBodies(downloader, peer, ValidBlock, InvalidBlock, ValidBlock, ValidBlock, ValidBlock);
+        (await AnswerAccessLists(downloader, peer, null, accessList, accessList, accessList, accessList))?.Dispose();
+        feed.SyncModeSelectorOnChanged(SyncMode.None);
+        Assert.That(downloader.DownloadRequestBufferSize, Is.EqualTo(5));
+
+        ReturnHeaders(container, chain[0], chain[1]);
+        feed.SyncModeSelectorOnChanged(SyncMode.Full);
+        (await downloader.PrepareRequest(CancellationToken.None))?.Dispose();
+        Assert.That(downloader.DownloadRequestBufferSize, Is.EqualTo(5));
+
+        ReturnHeaders(container, [.. chain]);
+        (await downloader.PrepareRequest(CancellationToken.None))?.Dispose();
+        Assert.That(container.Resolve<IInvalidChainTracker>().IsOnKnownInvalidChain(hashes[1], out _), Is.True);
+    }
+
     private static void ReturnHeaders(IContainer container, params BlockHeader?[] headers) =>
         container.Resolve<IForwardHeaderProvider>().GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
             .Returns(_ => Task.FromResult<IOwnedReadOnlyList<BlockHeader?>?>(new ArrayPoolList<BlockHeader?>(headers.Length, headers)));

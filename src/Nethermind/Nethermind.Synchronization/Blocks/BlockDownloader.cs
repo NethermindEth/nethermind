@@ -276,16 +276,17 @@ namespace Nethermind.Synchronization.Blocks
                     if (unservedEntry.HasInvalidBody) return null;
                 }
 
-                // Should only happen because of a lot of reorg
-                // or if the `HeaderLookupSize` become smaller significantly.
-                if (_downloadRequests.Count > headers.Count * 2)
-                {
-                    PruneRequestMap(headers!);
-                }
-                else if (_hasUncheckedEntries)
+                // Goes before the size limit, which would drop kept blocks above a first header window that is short.
+                if (_hasUncheckedEntries)
                 {
                     _hasUncheckedEntries = false;
                     PruneAbandonedEntries(headers!);
+                }
+                // Should only happen because of a lot of reorg
+                // or if the `HeaderLookupSize` become smaller significantly.
+                else if (_downloadRequests.Count > headers.Count * 2)
+                {
+                    PruneRequestMap(headers!);
                 }
 
                 if (blocksSynced > 0)
@@ -321,7 +322,7 @@ namespace Nethermind.Synchronization.Blocks
             foreach (KeyValuePair<Hash256, BlockEntry> kv in entries)
             {
                 BlockEntry entry = kv.Value;
-                if (entry.Block is not null && (entry.IsRequiredDataUnserved || unserved.Contains(entry.Header.ParentHash!)))
+                if (entry.Block is not null && (entry.IsRequiredDataUnserved || unserved.Contains(entry.Header.ParentHash)))
                 {
                     unserved.Add(kv.Key);
                 }
