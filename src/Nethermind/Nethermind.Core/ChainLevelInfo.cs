@@ -130,6 +130,12 @@ namespace Nethermind.Core
             // prioritise new beacon info from beacon sync over old fcu
             else if (blockInfo.IsBeaconMainChain && TryFindBeaconMainChainIndex(out int beaconMainChainIndex))
             {
+                // A level has one beacon main chain block: a stale mark makes a later reorg skip the level.
+                foreach (BlockInfo existing in BlockInfos)
+                {
+                    if (existing.BlockHash != hash) existing.Metadata &= ~BlockMetadata.BeaconMainChain;
+                }
+
                 blockInfos[index] = blockInfos[beaconMainChainIndex];
                 blockInfos[beaconMainChainIndex] = blockInfo;
             }

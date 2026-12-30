@@ -391,7 +391,7 @@ public class ForkchoiceUpdatedHandler(
     private void StartNewBeaconHeaderSync(ForkchoiceStateV1 forkchoiceState, BlockHeader blockHeader, string requestStr)
     {
         mergeSyncController.InitBeaconHeaderSync(blockHeader);
-        beaconPivot.ProcessDestination = blockHeader;
+        beaconPivot.MoveProcessDestination(_blockTree, blockHeader);
         peerRefresher.RefreshPeers(blockHeader.Hash!, blockHeader.ParentHash!, forkchoiceState.FinalizedBlockHash);
         blockCacheService.FinalizedHash = forkchoiceState.FinalizedBlockHash;
         blockCacheService.HeadBlockHash = forkchoiceState.HeadBlockHash;

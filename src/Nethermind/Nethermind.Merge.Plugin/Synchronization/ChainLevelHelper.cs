@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core.Collections;
@@ -105,6 +106,15 @@ public class ChainLevelHelper(
 
             if (headers.Count > 0 && headers[^1].Hash != newHeader.ParentHash)
             {
+                if (TryRestoreBeaconMainChainBelow(newHeader, headers.AsSpan(), out int validHeaders, out BlockHeader? downloaded))
+                {
+                    headers.Truncate(validHeaders);
+                    if (downloaded is not null) headers.Add(downloaded);
+                    i = headers.Count;
+                    startingPoint = headers[^1].Number + 1;
+                    continue;
+                }
+
                 if (_logger.IsDebug) _logger.Debug($"ChainLevelHelper - header {startingPoint} is not canonical descendent of header before it. Hash: {newHeader.Hash}, Expected parent: {newHeader.ParentHash}, Actual parent: {headers[^1].Hash}. Could be a concurrent reorg.");
 
                 break;
@@ -132,6 +142,66 @@ public class ChainLevelHelper(
         }
 
         return headers.ToArray();
+    }
+
+    /// <summary>
+    /// Marks the ancestors of <paramref name="header"/> as the beacon main chain, down to the one in <paramref name="headers"/>
+    /// or to the last downloaded one.
+    /// </summary>
+    /// <param name="validHeaders">How many of the first <paramref name="headers"/> are on that chain.</param>
+    /// <param name="downloaded">The last downloaded ancestor, to continue from when none of <paramref name="headers"/> is on that chain.</param>
+    /// <remarks>
+    /// Headers of a branch that is no longer followed can still arrive and mark their levels after a reorg. No later forkchoice
+    /// update corrects them, as its head is already marked, so forward sync would stop at this header.
+    /// </remarks>
+    private bool TryRestoreBeaconMainChainBelow(BlockHeader header, ReadOnlySpan<BlockHeader> headers, out int validHeaders, out BlockHeader? downloaded)
+    {
+        validHeaders = 0;
+        downloaded = null;
+
+        // Only the chain up to the process destination is known to be the followed one.
+        if (header.Number > (_beaconPivot.ProcessDestination?.Number ?? 0)) return false;
+
+        List<BlockInfo> branch = [];
+        BlockHeader? current = header;
+        for (int parentIndex = headers.Length - 1; parentIndex >= 0; parentIndex--)
+        {
+            Hash256 parentHash = current.ParentHash!;
+            if (headers[parentIndex].Hash == parentHash)
+            {
+                validHeaders = parentIndex + 1;
+                RestoreBranch();
+                return true;
+            }
+
+            ulong parentNumber = current.Number - 1;
+            BlockInfo? parentInfo = _blockTree.GetInfo(parentNumber, parentHash).Info;
+            if (parentInfo is null) return false;
+            if (!parentInfo.IsBeaconInfo)
+            {
+                // A downloaded block is no longer a beacon block, and forward sync continues from it.
+                downloaded = _blockTree.FindHeader(parentHash, BlockTreeLookupOptions.None, parentNumber);
+                if (downloaded is null) return false;
+                RestoreBranch();
+                return true;
+            }
+
+            parentInfo.BlockNumber = parentNumber;
+            branch.Add(parentInfo);
+
+            current = _blockTree.FindHeader(parentHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing, parentNumber);
+            if (current is null) return false;
+        }
+
+        return false;
+
+        void RestoreBranch()
+        {
+            if (branch.Count == 0) return;
+            branch.Reverse();
+            _blockTree.UpdateBeaconMainChain(branch, branch[^1].BlockNumber);
+            if (_logger.IsDebug) _logger.Debug($"Restored {branch.Count} beacon main chain blocks below {header.ToString(BlockHeader.Format.FullHashAndNumber)}");
+        }
     }
 
     /// <summary>
