@@ -76,7 +76,8 @@ public class FrameTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction
             Gas = maxGas;
     }
 
-    /// <summary>Resolves an account nonce in the call's state, preserving keyed sequences and explicit fee budgets. Returns an error when the repriced budget no longer fits 2^128.</summary>
+    /// <summary>Resolves an account nonce in the call's state, preserving keyed sequences and explicit fee budgets.</summary>
+    /// <returns><see cref="FrameTxValidation.FeeTooHigh"/> when the repriced budget reaches 2^128; otherwise <c>null</c>.</returns>
     public static string? ResolveCallNonce(Transaction tx, IAccountStateProvider state, IReleaseSpec spec, FrameTransactionForRpc? request)
     {
         if (KeyedNonceManager.UsesKeyedNonce(tx)) return null;
