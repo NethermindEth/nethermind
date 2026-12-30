@@ -861,10 +861,10 @@ public sealed class ReceiptArrayStorageDecoder(bool compactEncoding = true, bool
         return true;
     }
 
-    public IReceiptRefDecoder GetRefDecoder(Span<byte> receiptsData) =>
-        IsCompactEncoding(receiptsData)
-            ? (IReceiptRefDecoder)GetCompactDecoder()
-            : Decoder;
+    public IReceiptRefDecoder GetRefDecoder(Span<byte> receiptsData) => GetRefDecoder(IsCompactEncoding(receiptsData));
+
+    internal static IReceiptRefDecoder GetRefDecoder(bool compact) =>
+        compact ? (IReceiptRefDecoder)GetCompactDecoder() : Decoder;
 
     /// <summary>Gets the decoder of compact stored receipts, which also implements <see cref="IReceiptRefDecoder"/>.</summary>
     /// <remarks>Resolved on each call, since plugins register their decoders after this type initializes.</remarks>

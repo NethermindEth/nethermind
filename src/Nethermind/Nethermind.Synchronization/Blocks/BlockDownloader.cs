@@ -85,6 +85,13 @@ namespace Nethermind.Synchronization.Blocks
         private int HeaderLookupSize => Math.Min(_maxTxInBuffer / (_estimateTxPerBlock + _estimateAccessListKbPerBlock), MaxHeaderLookup);
 
         private readonly ConcurrentDictionary<Hash256, BlockEntry> _downloadRequests = new();
+
+        // Entries kept or added while the feed sleeps can be on a branch that is abandoned by the time it wakes up.
+        private bool _hasUncheckedEntries;
+
+        // Separate from the flag above, so that a request whose headers predate the wake-up leaves the check to the next one.
+        private bool _wakeUpPending;
+
         public int DownloadRequestBufferSize => _downloadRequests.Count;
         private SemaphoreSlim _requestLock = new(1);
 
@@ -181,6 +188,7 @@ namespace Nethermind.Synchronization.Blocks
             {
                 if (IsProcessingQueueFull()) return null;
 
+                _hasUncheckedEntries |= Interlocked.Exchange(ref _wakeUpPending, false);
                 using IOwnedReadOnlyList<BlockHeader?>? headers = await _forwardHeaderProvider.GetBlockHeaders(headLag, (ulong)HeaderLookupSize + 1, cancellation);
                 if (cancellation.IsCancellationRequested) return null; // check before every heavy operation
                 {
@@ -222,7 +230,7 @@ namespace Nethermind.Synchronization.Blocks
                     previousStartingHeaderNumber = startingHeader.Number;
                 }
 
-                using ArrayPoolList<BlockEntry> satisfiedEntry = AssembleSatisfiedEntries(headers, lastInsertedBlock, out BlockEntry? invalidBodyEntry);
+                using ArrayPoolList<BlockEntry> satisfiedEntry = AssembleSatisfiedEntries(headers, lastInsertedBlock, out BlockEntry? invalidBodyEntry, out BlockEntry? unservedEntry);
 
                 if (satisfiedEntry.Count == 0)
                 {
@@ -246,6 +254,19 @@ namespace Nethermind.Synchronization.Blocks
 
                     if (!IsValidDownloadedBlock(currentBlock, entry.ParentHeader, out string? errorMessage))
                     {
+                        if (errorMessage == BlockErrorMessages.FutureSealParameters)
+                        {
+                            if (_logger.IsDebug) _logger.Debug($"Block {currentBlock.Header.ToString(BlockHeader.Format.Short)} is ahead of the local clock, retrying later");
+
+                            for (int i = blockIndex; i < satisfiedEntry.Count; i++)
+                            {
+                                _downloadRequests.TryAdd(satisfiedEntry[i].Header.Hash!, satisfiedEntry[i]);
+                            }
+
+                            _forwardHeaderProvider.OnBlockAheadOfClock();
+                            return null;
+                        }
+
                         PeerInfo? peer = entry.PeerInfo;
                         if (_logger.IsDebug) _logger.Debug($"Invalid downloaded block from {peer:hide}, {errorMessage:hide}");
 
@@ -270,11 +291,23 @@ namespace Nethermind.Synchronization.Blocks
 
                 if (invalidBodyEntry is not null && !cancellation.IsCancellationRequested) OnInvalidBlockBody(invalidBodyEntry.Header);
 
+                if (unservedEntry is not null && !cancellation.IsCancellationRequested)
+                {
+                    // Nobody serves the data of an invalid block, so waiting for it would leave the block without a verdict.
+                    JudgeBodyWithoutMissingData(unservedEntry);
+                    if (unservedEntry.HasInvalidBody) return null;
+                }
+
                 // Should only happen because of a lot of reorg
                 // or if the `HeaderLookupSize` become smaller significantly.
                 if (_downloadRequests.Count > headers.Count * 2)
                 {
                     PruneRequestMap(headers!);
+                }
+                else if (_hasUncheckedEntries)
+                {
+                    _hasUncheckedEntries = false;
+                    PruneAbandonedEntries(headers!);
                 }
 
                 if (blocksSynced > 0)
@@ -299,7 +332,16 @@ namespace Nethermind.Synchronization.Blocks
             return true;
         }
 
-        public void PruneDownloadBuffer() => _downloadRequests.Clear();
+        public void PruneDownloadBuffer()
+        {
+            foreach (KeyValuePair<Hash256, BlockEntry> kv in _downloadRequests)
+            {
+                // Withholding required data drops the peer, which can put the feed to sleep before the block gets its verdict.
+                if (kv.Value is not { IsRequiredDataUnserved: true, Block: not null }) _downloadRequests.TryRemove(kv);
+            }
+        }
+
+        public void OnFeedWakeUp() => Volatile.Write(ref _wakeUpPending, true);
 
         private bool IsValidDownloadedBlock(Block block, BlockHeader parent, out string? errorMessage)
         {
@@ -310,6 +352,35 @@ namespace Nethermind.Synchronization.Blocks
             }
 
             return _blockValidator.ValidateSuggestedBlock(block, parent, out errorMessage, validateHashes: false);
+        }
+
+        /// <summary>Validates a block that waits for data no peer serves, and records it when it is invalid.</summary>
+        /// <remarks>
+        /// The validator would record the parent as the last valid block, but the parent is often only inserted or still
+        /// waits itself, so the verdict goes through <see cref="OnInvalidBlockBody"/>, which checks that it is executed.
+        /// </remarks>
+        private void JudgeBodyWithoutMissingData(BlockEntry entry)
+        {
+            Block block = entry.Block!;
+            string? error;
+            using (UntrackedValidation.Begin())
+            {
+                entry.IsBodyValid = IsValidDownloadedBlock(block, entry.ParentHeader, out error);
+            }
+
+            if (entry.IsBodyValid) return;
+
+            if (_logger.IsDebug) _logger.Debug($"Invalid downloaded block whose access list or receipts are not served, {error:hide}");
+
+            // A failure of the local clock, or of a header or body that is not bound to the block hash, does not make the block invalid,
+            // so the block keeps waiting for its data without a verdict.
+            if (error != BlockErrorMessages.FutureSealParameters
+                && HeaderValidator.ValidateHash(entry.Header)
+                && _blockValidator.ValidateBodyAgainstHeader(entry.Header, block.Body, out _))
+            {
+                entry.RejectBody();
+                OnInvalidBlockBody(entry.Header);
+            }
         }
 
         /// <summary>
@@ -397,6 +468,26 @@ namespace Nethermind.Synchronization.Blocks
                 if (!currentHeaderHashes.Contains(kv.Key))
                 {
                     _downloadRequests.Remove(kv.Key, out _);
+                }
+            }
+        }
+
+        /// <summary>Drops the entries that are not on the branch of <paramref name="currentHeaders"/>.</summary>
+        /// <remarks>An entry above the last header can still be on the branch, so it stays until a later window covers it.</remarks>
+        private void PruneAbandonedEntries(IOwnedReadOnlyList<BlockHeader> currentHeaders)
+        {
+            ulong first = currentHeaders[0].Number;
+            ulong last = currentHeaders[^1].Number;
+            foreach (KeyValuePair<Hash256, BlockEntry> kv in _downloadRequests)
+            {
+                ulong number = kv.Value.Header.Number;
+                if (number > last)
+                {
+                    _hasUncheckedEntries = true;
+                }
+                else if (number < first || currentHeaders[(int)(number - first)].Hash != kv.Key)
+                {
+                    _downloadRequests.TryRemove(kv);
                 }
             }
         }
@@ -602,15 +693,20 @@ namespace Nethermind.Synchronization.Blocks
         }
 
         /// <param name="invalidBodyEntry">The entry after the satisfied ones when its body is rejected as invalid in its block.</param>
-        private ArrayPoolList<BlockEntry> AssembleSatisfiedEntries(IOwnedReadOnlyList<BlockHeader?> headers, ulong lastInsertedBlock, out BlockEntry? invalidBodyEntry)
+        /// <param name="unservedEntry">
+        /// The first entry with a body not validated yet, when a peer did not serve the required data of it or of an entry before it.
+        /// </param>
+        private ArrayPoolList<BlockEntry> AssembleSatisfiedEntries(IOwnedReadOnlyList<BlockHeader?> headers, ulong lastInsertedBlock, out BlockEntry? invalidBodyEntry, out BlockEntry? unservedEntry)
         {
             ArrayPoolList<BlockEntry>? satisfiedEntry = null;
             invalidBodyEntry = null;
+            unservedEntry = null;
             try
             {
                 satisfiedEntry = [with(headers.Count)];
                 ulong? blockAccessListsPeerHead = null;
                 bool blockAccessListsPeerHeadKnown = false;
+                bool behindUnserved = false;
                 ReadOnlySpan<BlockHeader?> headersSpan = headers.AsSpan();
                 for (int i = 1; i < headersSpan.Length; i++)
                 {
@@ -632,8 +728,21 @@ namespace Nethermind.Synchronization.Blocks
                     }
                     // A peer that answered without the list sleeps for lists, so the block need not wait for the next request.
                     UpdateNoAccessListPeer(blockEntry, ref blockAccessListsPeerHead, ref blockAccessListsPeerHeadKnown);
-                    if (ShouldDownloadAccessList(blockHeader, shouldProcess) && !blockEntry.HasAccessList) break;
-                    if (ShouldDownloadReceipts(blockHeader, shouldProcess) && !blockEntry.HasReceipt) break;
+                    if (behindUnserved
+                        || (ShouldDownloadAccessList(blockHeader, shouldProcess) && !blockEntry.HasAccessList)
+                        || (ShouldDownloadReceipts(blockHeader, shouldProcess) && !blockEntry.HasReceipt))
+                    {
+                        if (!RecordsInvalidBlockBodies || !(behindUnserved || blockEntry.IsRequiredDataUnserved)) break;
+
+                        // Proof-of-work checks, such as those of uncles, look ancestors up in the block tree, which lacks the ones that wait.
+                        if (behindUnserved && !blockHeader.Difficulty.IsZero) break;
+
+                        // A valid block still waits for its data, but an invalid block behind it must not wait with it.
+                        behindUnserved = true;
+                        if (blockEntry.IsBodyValid) continue;
+                        unservedEntry = blockEntry;
+                        break;
+                    }
 
                     if (_admissionDelay.ShouldDefer(blockEntry.Block.Header)) break;
 
@@ -1057,9 +1166,10 @@ namespace Nethermind.Synchronization.Blocks
 
             entry.ResetMissingAccessList();
             entry.EncodedAccessList = encodedAccessList;
-            if (entry.Block is not null)
+            // Read once: a concurrent PrepareRequest can reject the body and clear the property.
+            if (entry.Block is { } block)
             {
-                entry.Block.EncodedBlockAccessList = encodedAccessList;
+                block.EncodedBlockAccessList = encodedAccessList;
             }
 
             entry.PeerInfo = peer;
@@ -1228,12 +1338,13 @@ namespace Nethermind.Synchronization.Blocks
 
         /// <summary>
         /// Called for a requested block that is invalid because its body, bound to the header by its hash and every body
-        /// root, does not decode.
+        /// root, does not decode, or because it fails validation while a peer does not serve its access list or receipts.
         /// </summary>
         /// <remarks>
-        /// Called only when <see cref="RecordsInvalidBlockBodies"/> is set, once the ancestors of the block are suggested,
-        /// as for a block that fails validation when suggested. Called again on each later pass that reaches the block, so
-        /// that a record that is no longer kept is made again, and its last valid hash once its parent is executed.
+        /// Called only when <see cref="RecordsInvalidBlockBodies"/> is set, once every ancestor of the block is either
+        /// suggested, or found valid while it waits for data that no peer serves.
+        /// Called again on each later pass that reaches the block, which restores a record that is no longer kept and
+        /// adds the last valid hash once the parent is executed.
         /// </remarks>
         protected virtual void OnInvalidBlockBody(BlockHeader header) { }
 
@@ -1471,16 +1582,22 @@ namespace Nethermind.Synchronization.Blocks
             private int _missingReceipts;
             public void RecordMissingAccessList()
             {
-                if (CanExecuteMissingData && ++_missingAccessLists >= MissingDataRetries) SkipAccessListDownload = true;
+                if (!CanExecuteMissingData) IsRequiredDataUnserved = true;
+                else if (++_missingAccessLists >= MissingDataRetries) SkipAccessListDownload = true;
             }
             public void RecordMissingReceipt()
             {
-                if (CanExecuteMissingData && ++_missingReceipts >= MissingDataRetries) SkipReceiptDownload = true;
+                if (!CanExecuteMissingData) IsRequiredDataUnserved = true;
+                else if (++_missingReceipts >= MissingDataRetries) SkipReceiptDownload = true;
             }
             public void ResetMissingAccessList() { _missingAccessLists = 0; SkipAccessListDownload = false; }
             public void ResetMissingReceipt() { _missingReceipts = 0; SkipReceiptDownload = false; }
             public bool CanExecuteMissingData { get; set; }
             public bool SkipAccessListDownload { get; set; }
+            /// <summary>Whether a peer did not serve an access list or receipts that the block cannot go ahead without.</summary>
+            public bool IsRequiredDataUnserved { get; private set; }
+            /// <summary>Whether the body is found valid while the block waits for its data, so that it is not validated on each pass.</summary>
+            public bool IsBodyValid { get; set; }
             public bool NoAccessListPeer { get; set; }
             public bool AccessListStored { get; init; }
             public bool SkipReceiptDownload { get; set; }
@@ -1493,7 +1610,11 @@ namespace Nethermind.Synchronization.Blocks
 
             /// <summary>Whether the body is invalid in its block, so that it is not downloaded again.</summary>
             public bool HasInvalidBody { get; private set; }
-            public void RejectBody() => HasInvalidBody = true;
+            public void RejectBody()
+            {
+                HasInvalidBody = true;
+                Block = null;
+            }
 
             private DateTimeOffset _accessListRequestDeadline = DateTimeOffset.MinValue;
             public bool NeedAccessListDownload =>

@@ -13,7 +13,7 @@ namespace Nethermind.Synchronization.SnapSync;
 
 public class PatriciaSnapStateTree(StateTree tree, SnapUpperBoundAdapter adapter, INodeStorage nodeStorage) : ISnapTree<PathWithAccount>
 {
-    private List<(TrieNode, TreePath)>? _proofNodes;
+    private ArrayPoolList<(TrieNode, TreePath)>? _proofNodes;
 
     public Hash256 RootHash => tree.RootHash;
 
@@ -38,5 +38,5 @@ public class PatriciaSnapStateTree(StateTree tree, SnapUpperBoundAdapter adapter
         return _proofNodes is { Count: > 0 } ? _proofNodes[0].Item1.IsPersisted : lowerBound == ValueKeccak.Zero && upperBound == ValueKeccak.MaxValue;
     }
 
-    public void Dispose() { } // No-op - Patricia doesn't own resources
+    public void Dispose() => _proofNodes?.Dispose();
 }

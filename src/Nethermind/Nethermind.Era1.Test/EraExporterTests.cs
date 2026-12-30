@@ -301,6 +301,27 @@ public class EraExporterTests
     }
 
     [Test]
+    public async Task Export_WhenAManifestCannotBeWritten_KeepsTheEarlierManifests(
+        [Values(EraExporter.AccumulatorFileName, EraExporter.ChecksumsFileName)] string failedManifest)
+    {
+        bool fail = false;
+        await using IContainer container = EraTestModule.BuildContainerBuilderWithBlockTreeOfLength(32)
+            .AddSingleton(FailingToOpen(path => fail && Path.GetFileName(path).StartsWith(failedManifest, StringComparison.Ordinal))).Build();
+        string directory = container.ResolveTempDirPath();
+        IEraExporter sut = container.Resolve<IEraExporter>();
+        await sut.Export(directory, 0, 15);
+        Dictionary<string, byte[]> before = Directory.GetFiles(directory).ToDictionary(static f => f, File.ReadAllBytes);
+        fail = true;
+
+        Assert.That(() => sut.Export(directory, 16, 31), Throws.TypeOf<IOException>());
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(before.Keys.Where(File.Exists).ToDictionary(static f => f, File.ReadAllBytes), Is.EqualTo(before));
+            Assert.That(Directory.GetFiles(directory, "*.tmp"), Is.Empty);
+        }
+    }
+
+    [Test]
     public async Task Export_WhenEarlierExportStartedAtAnotherOffset_AdvisesTheSameOffset()
     {
         await using IContainer container = EraTestModule.BuildContainerBuilderWithBlockTreeOfLength(64).Build();
@@ -403,6 +424,22 @@ public class EraExporterTests
         fileSystem.File.Returns(real.File);
         fileSystem.Directory.Returns(listing);
         fileSystem.FileStream.Returns(real.FileStream);
+        return fileSystem;
+    }
+
+    /// <summary>The real file system, except that opening a file stream throws for the paths the predicate selects.</summary>
+    private static IFileSystem FailingToOpen(Func<string, bool> fail)
+    {
+        IFileSystem real = new RealFileSystem();
+        IFileStreamFactory streams = Substitute.For<IFileStreamFactory>();
+        streams.New(Arg.Any<string>(), Arg.Any<FileMode>(), Arg.Any<FileAccess>(), Arg.Any<FileShare>()).Returns(c =>
+            fail(c.ArgAt<string>(0))
+                ? throw new IOException("open failed")
+                : real.FileStream.New(c.ArgAt<string>(0), c.ArgAt<FileMode>(1), c.ArgAt<FileAccess>(2), c.ArgAt<FileShare>(3)));
+        IFileSystem fileSystem = Substitute.For<IFileSystem>();
+        fileSystem.File.Returns(real.File);
+        fileSystem.Directory.Returns(real.Directory);
+        fileSystem.FileStream.Returns(streams);
         return fileSystem;
     }
 

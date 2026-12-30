@@ -7,6 +7,7 @@ using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Types;
+using Nethermind.Core.Collections;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Serialization.Ssz.Merkleization;
@@ -323,7 +324,7 @@ public static class GloasForkTransition
         BinaryPrimitives.WriteUInt64LittleEndian(preimage[32..], slot);
         byte[] seed = ThreadSha256.HashData(preimage);
 
-        List<int> indices = [];
+        using ArrayPoolList<int> indices = new(0);
         for (int i = 0; i < committees.CommitteesPerSlot; i++)
             indices.AddRange(committees.GetBeaconCommittee(slot, i));
 

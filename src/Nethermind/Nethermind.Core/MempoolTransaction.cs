@@ -97,6 +97,11 @@ public sealed record MempoolTransaction(Transaction Transaction, ShardBlobNetwor
     public Address? PayerAddress { get; set; }
 
     /// <summary>
+    /// What the last accepted simulation of an EIP-8141 frame transaction relied on; <c>null</c> when it reported nothing.
+    /// </summary>
+    public FrameTxSimulationMetadata? SimulationMetadata { get; set; }
+
+    /// <summary>
     /// The maximum cost mempool admission priced this transaction at, released unchanged from
     /// <see cref="PayerAddress"/>'s exposure when the transaction leaves the pool. Recorded with no payer too,
     /// where it reserves nothing and only prices the sender's pending total.
@@ -106,4 +111,11 @@ public sealed record MempoolTransaction(Transaction Transaction, ShardBlobNetwor
     /// record with no frames, which cannot be priced, and the pricing spec moves with the head besides.
     /// </remarks>
     public UInt256? PayerExposure { get; set; }
+
+    /// <summary>The EIP-8141 <c>max_gas</c> mempool admission priced a blob-carrying frame transaction at; <c>null</c> for any other transaction.</summary>
+    /// <remarks>
+    /// Held for the same reason as <see cref="PayerExposure"/>: the pool ranks a blob-carrying frame transaction by
+    /// <c>max_fee / max_gas</c>, and its light record has no frames to derive <c>max_gas</c> from.
+    /// </remarks>
+    public ulong? FrameMaxGas { get; set; }
 }

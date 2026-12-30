@@ -21,6 +21,12 @@ public interface ISszEndpointHandler
     int? Version { get; }
 
     /// <summary>
+    /// Name the call is reported under in the JSON RPC report and per-method metrics: the Engine API method of the
+    /// requested version (e.g. <c>engine_newPayloadV5</c>), or the route for an endpoint with no JSON-RPC equivalent.
+    /// </summary>
+    string ReportName { get; }
+
+    /// <summary>
     /// Executes the endpoint logic. Called by <see cref="SszMiddleware"/> after auth
     /// has already been validated. <paramref name="body"/> views directly into the
     /// PipeReader's pooled segments — implementations must complete decoding before

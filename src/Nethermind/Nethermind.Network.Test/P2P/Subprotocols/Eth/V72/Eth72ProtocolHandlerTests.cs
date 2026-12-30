@@ -141,7 +141,10 @@ public class Eth72ProtocolHandlerTests
         _txGossipPolicy.ShouldGossipTransaction(Arg.Any<Transaction>()).Returns(true);
         _blobCustodyTracker = new BlobCustodyTracker();
         _blobCustodyTracker.Update(BlobCellMask.Full);
-        _sparseBlobPoolPeerRegistry = new SparseBlobPoolPeerRegistry(_transactionPool, _blobCustodyTracker, RunImmediatelyScheduler.Instance, LimboLogs.Instance);
+        // With the default timer, the one-second maintenance sweep can run in the middle of a slow test.
+        _sparseBlobPoolPeerRegistry = new SparseBlobPoolPeerRegistry(
+            _transactionPool, _blobCustodyTracker, RunImmediatelyScheduler.Instance, LimboLogs.Instance,
+            maxAdmissionDelay: TimeSpan.Zero, timerFactory: new ManualTimerFactory());
         // Sampling needs at least two peers; tests that need fewer remove this one.
         _idlePeer = new TestSparseBlobPeer(TestItem.PublicKeyF);
         _sparseBlobPoolPeerRegistry.AddPeer(_idlePeer);
@@ -4370,7 +4373,8 @@ public class Eth72ProtocolHandlerTests
             custodyTracker,
             scheduler,
             LimboLogs.Instance,
-            maxAdmissionDelay: TimeSpan.Zero);
+            maxAdmissionDelay: TimeSpan.Zero,
+            timerFactory: new ManualTimerFactory());
         TestSparseBlobPeer peer = new(TestItem.PublicKeyC);
         Hash256 hash = HashFromInt(1);
         BlobCellMask initialMask = BlobCellMask.FromIndices([4]);
@@ -7416,7 +7420,8 @@ public class Eth72ProtocolHandlerTests
             new BlobCustodyTracker(),
             RunImmediatelyScheduler.Instance,
             LimboLogs.Instance,
-            maxAdmissionDelay: TimeSpan.Zero);
+            maxAdmissionDelay: TimeSpan.Zero,
+            timerFactory: new ManualTimerFactory());
         TestSparseBlobPeer peer = new(TestItem.PublicKeyC);
         _transactionPool.ValidateTxForBlobSampling(tx).Returns(AcceptTxResult.Accepted);
         _transactionPool.SubmitTx(Arg.Any<MempoolTransaction>(), TxHandlingOptions.None).Returns(AcceptTxResult.Accepted);
@@ -7974,7 +7979,8 @@ public class Eth72ProtocolHandlerTests
             new BlobCustodyTracker(),
             RunImmediatelyScheduler.Instance,
             LimboLogs.Instance,
-            maxAdmissionDelay: TimeSpan.Zero);
+            maxAdmissionDelay: TimeSpan.Zero,
+            timerFactory: new ManualTimerFactory());
         TestSparseBlobPeer[] fillingPeers = FillTransactionBudget(registry);
         MempoolTransaction tx = BuildSparseBlobTransaction(out BlobCellMask sampledMask, out byte[][] sampledCells);
         TestSparseBlobPeer peer = new(TestItem.PublicKeys[FillingPeerCount]);
@@ -8709,7 +8715,7 @@ public class Eth72ProtocolHandlerTests
             RunImmediatelyScheduler.Instance,
             LimboLogs.Instance,
             maxAdmissionDelay: TimeSpan.Zero,
-            timerFactory: timerFactory,
+            timerFactory: timerFactory ?? new ManualTimerFactory(),
             timestamper: timestamper);
 
     private static void AddAnnouncingPeers(

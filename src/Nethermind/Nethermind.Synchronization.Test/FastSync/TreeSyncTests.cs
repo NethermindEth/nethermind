@@ -5,8 +5,12 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Blockchain;
+using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Test;
+using Nethermind.Core.Test.Builders;
 using Nethermind.Stats;
 using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.ParallelSync;
@@ -64,6 +68,21 @@ public class TreeSyncTests : StateSyncFeedTestsBase
         stats.Received(1).ReportTransferSpeedEvent(peer.SyncPeer.Node, TransferSpeedType.NodeData, retry.ValidatedBytes / Math.Max(1, retry.ResponseMilliseconds));
         Assert.That(ctx.TreeFeed.IsRootComplete, Is.True);
         container.Resolve<IStateSyncTestOperation>().CompareTrees(remote, _logger, "reset recovery");
+    }
+
+    [Test]
+    public void Code_is_durable_before_the_sync_is_finalized()
+    {
+        TestMemDb codeDb = new();
+        BlockHeader pivot = Build.A.BlockHeader.TestObject;
+        ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
+        int flushesBefore = 0;
+        store.When(s => s.FinalizeSync(pivot)).Do(_ => flushesBefore = codeDb.FlushCount);
+        TreeSync treeSync = new(codeDb, store, Substitute.For<IBlockTree>(), Substitute.For<IStateSyncPivot>(), new SyncConfig(), _logManager);
+
+        treeSync.FinalizeSync(pivot);
+
+        Assert.That(flushesBefore, Is.EqualTo(1));
     }
 
     [Test]

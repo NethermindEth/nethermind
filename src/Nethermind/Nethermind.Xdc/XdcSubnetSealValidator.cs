@@ -79,7 +79,7 @@ internal sealed class XdcSubnetSealValidator(
             error = "Invalid signer list on checkpoint block.";
             return false;
         }
-        if (!xdcHeader.ValidatorsAddress!.ListsAreEqual(masternodes))
+        if (!ValidatorsMatch(xdcHeader, masternodes))
         {
             error = "Validators does not match what's stored in snapshot minus its penalty.";
             return false;

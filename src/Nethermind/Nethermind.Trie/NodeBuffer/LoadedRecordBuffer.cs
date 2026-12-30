@@ -50,6 +50,7 @@ internal sealed class LoadedRecordBuffer : IDisposable
             return copied;
         }
 
+        Metrics.IncrementTreeNodeRlpDecodings();
         NodeRecordCodec.Decode(node, out NodeRecordKind kind, out ushort hashMask);
         int length = NodeRecordCodec.Length(BitOperations.PopCount(hashMask), node.Length);
         NodeRecordCodec.WriteFromRlp(node, kind, hashMask, hash, 0, Reserve(length, out NodeRecord record));

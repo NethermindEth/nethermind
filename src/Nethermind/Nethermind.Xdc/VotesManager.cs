@@ -6,6 +6,7 @@ using Nethermind.Blockchain;
 using Nethermind.Consensus;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Crypto;
@@ -24,6 +25,7 @@ using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Xdc.RLP;
 
@@ -44,6 +46,7 @@ internal class VotesManager : IVotesManager, IDisposable
     private readonly ILogger _logger;
 
     private readonly XdcPool<Vote> _votePool = new();
+    private readonly RelayFilter _relayFilter = new();
     private static readonly VoteDecoder _voteDecoder = new();
     private static readonly EthereumEcdsa _ethereumEcdsa = new(0);
     private readonly ConcurrentDictionary<ulong, byte> _qcBuildStartedByRound = new();
@@ -68,6 +71,7 @@ internal class VotesManager : IVotesManager, IDisposable
 
     // null means "never voted"; ulong.MaxValue is a valid round so null is the correct sentinel.
     private ulong? _highestVotedRound = null;
+    private readonly Lock _highestVotedRoundLock = new();
 
     private const string VotedRoundUnknownMessage =
         $"The highest voted round in the {XdcRocksDbConfigFactory.XdcVotesDbName} database cannot be read. The node keeps syncing but does not vote. " +
@@ -155,7 +159,11 @@ internal class VotesManager : IVotesManager, IDisposable
         // node gives up its vote in this round.
         try
         {
-            SaveHighestVotedRound(blockInfo.Round);
+            if (!TrySaveHighestVotedRound(blockInfo.Round))
+            {
+                if (_logger.IsDebug) _logger.Debug($"Not voting in round {blockInfo.Round}: already voted in this or a higher round.");
+                return Task.CompletedTask;
+            }
         }
         catch
         {
@@ -188,12 +196,24 @@ internal class VotesManager : IVotesManager, IDisposable
             : throw new InvalidDataException($"Expected {sizeof(ulong)} bytes, found {stored.Length}.");
     }
 
-    private void SaveHighestVotedRound(ulong round)
+    /// <remarks>
+    /// Votes for different rounds can be cast concurrently, so the check and the write are one step. Otherwise a
+    /// delayed lower round could overwrite a higher one.
+    /// </remarks>
+    /// <returns><c>false</c> if this or a higher round is already stored.</returns>
+    private bool TrySaveHighestVotedRound(ulong round)
     {
         Span<byte> value = stackalloc byte[sizeof(ulong)];
         BinaryPrimitives.WriteUInt64BigEndian(value, round);
-        _votesDb.PutSpan(HighestVotedRoundKey, value);
-        _highestVotedRound = round;
+        lock (_highestVotedRoundLock)
+        {
+            if (round <= _highestVotedRound)
+                return false;
+
+            _votesDb.PutSpan(HighestVotedRoundKey, value);
+            _highestVotedRound = round;
+            return true;
+        }
     }
 
     public Task HandleVote(Vote vote) => HandleVote(vote, relay: false);
@@ -202,14 +222,14 @@ internal class VotesManager : IVotesManager, IDisposable
     {
         if (vote.ProposedBlockInfo.Round < _ctx.CurrentRound)
         {
-            if (relay) BroadcastVote(vote);
+            if (relay) RelayVote(vote);
             if (_logger.IsDebug) _logger.Debug($"Discarded stale vote for round {vote.ProposedBlockInfo.Round}, current round is {_ctx.CurrentRound}.");
             return Task.CompletedTask;
         }
 
         // Collect votes
         if (!_votePool.TryAdd(vote)) return Task.CompletedTask;
-        if (relay) BroadcastVote(vote);
+        if (relay) RelayVote(vote);
         _ = _forensicsProcessor.ProcessVoteEquivocation(vote);
 
         if (_blockTree.FindHeader(vote.ProposedBlockInfo.Hash, vote.ProposedBlockInfo.BlockNumber) is not XdcBlockHeader proposedHeader)
@@ -233,7 +253,8 @@ internal class VotesManager : IVotesManager, IDisposable
             ulong round = header.ExtraConsensusData?.BlockRound ?? 0;
             if (round < _ctx.CurrentRound)
                 return;
-            foreach (IReadOnlyCollection<Vote> group in _votePool.GetGroupsByRound(round))
+            using ArrayPoolList<IReadOnlyCollection<Vote>> groups = _votePool.GetGroupsByRound(round);
+            foreach (IReadOnlyCollection<Vote> group in groups)
             {
                 if (group.First().ProposedBlockInfo.Hash == header.Hash)
                 {
@@ -304,10 +325,16 @@ internal class VotesManager : IVotesManager, IDisposable
 
     public bool VerifyVotingRules(Hash256 blockHash, ulong blockNumber, ulong roundNumber, QuorumCertificate qc, [NotNullWhen(false)] out string? error)
     {
-        // _highestVotedRound is null until a vote is cast; once set, any round <= it is rejected.
-        if (_highestVotedRound.HasValue && _ctx.CurrentRound <= _highestVotedRound.Value)
+        ulong? highestVotedRound;
+        lock (_highestVotedRoundLock)
         {
-            error = $"Already voted at round {_highestVotedRound.Value}, current round {_ctx.CurrentRound}";
+            highestVotedRound = _highestVotedRound;
+        }
+
+        // highestVotedRound is null until a vote is cast; once set, any round <= it is rejected.
+        if (highestVotedRound.HasValue && _ctx.CurrentRound <= highestVotedRound.Value)
+        {
+            error = $"Already voted at round {highestVotedRound.Value}, current round {_ctx.CurrentRound}";
             return false;
         }
 
@@ -355,7 +382,7 @@ internal class VotesManager : IVotesManager, IDisposable
             return Task.CompletedTask;
         }
 
-        if (!IsPlausibleGapNumber(vote.GapNumber, currentBlockNumber))
+        if (!ISnapshotManager.IsPlausibleGapNumber(vote.GapNumber, currentBlockNumber, _specProvider.GetXdcSpec(currentBlockNumber, _ctx.CurrentRound)))
         {
             if (_logger.IsDebug) _logger.Debug($"Discarded vote for round {vote.ProposedBlockInfo.Round}: gap number {vote.GapNumber} cannot back a vote near head #{currentBlockNumber}.");
             return Task.CompletedTask;
@@ -368,19 +395,6 @@ internal class VotesManager : IVotesManager, IDisposable
     }
 
     private static ulong Distance(ulong a, ulong b) => a > b ? a - b : b - a;
-
-    /// <remarks>
-    /// The gap number selects the snapshot a vote is verified against, before its signature is checked, so it is
-    /// bounded first. A vote for a block near the head is backed by a gap block at most two epochs and a gap below
-    /// it, which three epochs cover; 0 is the gap of an epoch that starts within the first gap of the chain.
-    /// Mirrors XinFinOrg/XDPoSChain#2921.
-    /// </remarks>
-    private bool IsPlausibleGapNumber(ulong gapNumber, ulong headNumber)
-    {
-        IXdcReleaseSpec spec = _specProvider.GetXdcSpec(headNumber, _ctx.CurrentRound);
-        return Distance(gapNumber, headNumber) <= 3 * spec.EpochLength
-            && (gapNumber == 0 || ISnapshotManager.IsTimeForSnapshot(gapNumber, spec));
-    }
 
     private bool IsVerified(Vote vote)
     {
@@ -428,6 +442,12 @@ internal class VotesManager : IVotesManager, IDisposable
         bool isKnownSigner = snapshot.NextEpochCandidates.Any(x => x == vote.Signer);
         if (!isKnownSigner && _logger.IsDebug) _logger.Debug($"Rejected vote for round {vote.ProposedBlockInfo.Round}: signer {vote.Signer} not in candidate set.");
         return isKnownSigner;
+    }
+
+    private void RelayVote(Vote vote)
+    {
+        if (vote.IsMyVote || _relayFilter.TryAdmit(_ctx.CurrentRound, vote.ProposedBlockInfo.Round, vote.Signer!, scope: 0, vote.Hash.ValueHash256))
+            BroadcastVote(vote);
     }
 
     private void BroadcastVote(Vote vote)
