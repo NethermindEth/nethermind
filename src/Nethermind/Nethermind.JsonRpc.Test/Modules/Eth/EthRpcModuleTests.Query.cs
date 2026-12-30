@@ -508,6 +508,41 @@ public partial class EthRpcModuleTests
             Assert.That(chain.BlockTree.TryUpdateMainChain(replacement.Header, true, forceUpdateHeadBlock: true, replacement), Is.True);
             Assert.That(chain.BlockTree.CanonicalChainVersion, Is.GreaterThan(beforeVersion));
         }
+
+        // An IBlockFinder that does not override CanonicalChainVersion defaults to -1 (unknown),
+        // so the reorg guard fails closed instead of trusting it.
+        IBlockFinder untrustedFinder = new DefaultVersionBlockFinder(chain.BlockTree);
+        Assert.That(untrustedFinder.CanonicalChainVersion, Is.EqualTo(-1L));
+        IQueryRpcModule untrustedModule = CreateQueryModule(chain, blockFinder: untrustedFinder);
+        using JsonDocument untrustedResp = JsonDocument.Parse(await RpcTest.TestSerializedRequest(untrustedModule, "eth_queryBlocks",
+            new { fromBlock = "0x1", toBlock = "0x1", fields = new { blocks = new[] { "number" } } }));
+        Assert.That(untrustedResp.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.StandardResourceNotFound));
+    }
+
+    private sealed class DefaultVersionBlockFinder(IBlockFinder inner) : IBlockFinder
+    {
+        public Hash256? HeadHash => inner.HeadHash;
+        public Hash256? GenesisHash => inner.GenesisHash;
+        public Hash256? PendingHash => inner.PendingHash;
+        public Hash256? FinalizedHash => inner.FinalizedHash;
+        public Hash256? SafeHash => inner.SafeHash;
+        public Block? Head => inner.Head;
+        public Block? FindBlock(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) => inner.FindBlock(blockHash, options, blockNumber);
+        public Block? FindBlock(ulong blockNumber, BlockTreeLookupOptions options) => inner.FindBlock(blockNumber, options);
+        public bool HasBlock(ulong blockNumber, Hash256 blockHash) => inner.HasBlock(blockNumber, blockHash);
+        public (BlockInfo? Info, ChainLevelInfo? Level) GetInfo(ulong number, Hash256 blockHash) => inner.GetInfo(number, blockHash);
+        public UInt256? GetTotalDifficulty(BlockHeader header) => inner.GetTotalDifficulty(header);
+        public BlockHeader? FindHeader(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) => inner.FindHeader(blockHash, options, blockNumber);
+        public BlockHeader? FindHeader(ulong blockNumber, BlockTreeLookupOptions options) => inner.FindHeader(blockNumber, options);
+        public void FindCanonicalHeadersIfBloomMatches(ulong firstBlockNumber, System.Func<System.ReadOnlySpan<byte>, bool> bloomMatches, System.Memory<BlockHeader?> headers, System.Memory<bool> found) =>
+            inner.FindCanonicalHeadersIfBloomMatches(firstBlockNumber, bloomMatches, headers, found);
+        public void FindCanonicalHeadersIfBloomMatches(System.ReadOnlyMemory<ulong> blockNumbers, System.Func<System.ReadOnlySpan<byte>, bool> bloomMatches, System.Memory<BlockHeader?> headers, System.Memory<bool> found) =>
+            inner.FindCanonicalHeadersIfBloomMatches(blockNumbers, bloomMatches, headers, found);
+        public Hash256? FindBlockHash(ulong blockNumber) => inner.FindBlockHash(blockNumber);
+        public bool IsMainChain(BlockHeader blockHeader) => inner.IsMainChain(blockHeader);
+        public bool IsMainChain(Hash256 blockHash, bool throwOnMissingHash = true) => inner.IsMainChain(blockHash, throwOnMissingHash);
+        public BlockHeader? FindBestSuggestedHeader() => inner.FindBestSuggestedHeader();
+        public ulong GetLowestBlock() => inner.GetLowestBlock();
     }
 
     private sealed class VersionChangingBlockFinder(IBlockFinder inner, System.Func<long> version) : IBlockFinder

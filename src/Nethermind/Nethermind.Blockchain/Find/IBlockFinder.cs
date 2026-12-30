@@ -140,9 +140,10 @@ namespace Nethermind.Blockchain.Find
 
         /// <summary>
         /// Monotonic version bumped around any committed replacement or removal of canonical chain levels, or <c>-1</c>
-        /// while such a mutation is in flight. Forward head extensions leave it unchanged.
+        /// while such a mutation is in flight or when the finder does not track canonical chain changes.
+        /// Forward head extensions leave it unchanged.
         /// </summary>
-        long CanonicalChainVersion => 0;
+        long CanonicalChainVersion => -1;
 
         public Block? FindBlock(Hash256 blockHash, ulong? blockNumber = null) => FindBlock(blockHash, BlockTreeLookupOptions.None, blockNumber);
 

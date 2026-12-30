@@ -46,6 +46,7 @@ public sealed class StoredTraceSource(
     IEthCapabilitiesProvider? capabilitiesProvider = null) : IStoredTraceSource
 {
     private readonly Lazy<ITraceRpcModule?> _replay = new(() => traceFactory?.Create());
+    private readonly SemaphoreSlim _replayLock = new(1, 1);
     private readonly Lock _coverageLock = new();
     private long _cachedCanonicalVersion = -1;
     private readonly List<CertifiedRange> _certifiedRanges = [];
@@ -125,11 +126,16 @@ public sealed class StoredTraceSource(
         return module as TraceRpcModule;
     }
 
-    private bool CanReplay(BlockHeader header)
+    private bool CanReplay(BlockHeader header, CancellationToken cancellationToken)
     {
-        lock (_replay)
+        _replayLock.Wait(cancellationToken);
+        try
         {
             return GetReplayModule() is { } rpc && rpc.CanReplayForQuery(header);
+        }
+        finally
+        {
+            _replayLock.Release();
         }
     }
 
@@ -140,12 +146,17 @@ public sealed class StoredTraceSource(
         {
             // Legacy traces cannot tell us whether any call was omitted. Replay the block
             // against its own parent, serializing access to the private execution environment.
-            lock (_replay)
+            _replayLock.Wait(token);
+            try
             {
                 token.ThrowIfCancellationRequested();
                 if (GetReplayModule() is not { } rpc || rpc.ReplayForQuery(block, token) is not { } replayed ||
                     OtsTraceReader.Validate(block, replayed, token) is not null) return null;
                 traces = replayed;
+            }
+            finally
+            {
+                _replayLock.Release();
             }
         }
 
@@ -1000,7 +1011,12 @@ public sealed class StoredTraceSource(
         List<CertifiedRange> candidates = [];
         lock (_coverageLock)
         {
-            if (canonicalVersion < 0 || canonicalVersion != _cachedCanonicalVersion)
+            if (canonicalVersion < 0 || _cachedCanonicalVersion > canonicalVersion)
+            {
+                return [(low, high)];
+            }
+
+            if (canonicalVersion != _cachedCanonicalVersion)
             {
                 _certifiedRanges.Clear();
                 _cachedCanonicalVersion = canonicalVersion;
@@ -1062,6 +1078,8 @@ public sealed class StoredTraceSource(
 
         lock (_coverageLock)
         {
+            if (_cachedCanonicalVersion > canonicalVersion) return;
+
             if (_cachedCanonicalVersion != canonicalVersion)
             {
                 _certifiedRanges.Clear();
@@ -1199,7 +1217,7 @@ public sealed class StoredTraceSource(
         if (!valid) throw new ResourceNotFoundException($"Incomplete traces for block {number}");
         if (isLegacy)
         {
-            if (!CanReplay(header)) throw new ResourceNotFoundException($"Incomplete traces for block {number}");
+            if (!CanReplay(header, cancellationToken)) throw new ResourceNotFoundException($"Incomplete traces for block {number}");
             requiresReplay = true;
         }
         else
