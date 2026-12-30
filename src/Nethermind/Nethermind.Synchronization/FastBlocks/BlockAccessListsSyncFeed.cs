@@ -69,6 +69,7 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
     private SyncStatusList _syncStatusList;
     private bool _feedInitialized;
     private bool _barrierFallbackLogged;
+    private bool _delayNextRequest;
     private ulong _unavailableCutoff;
 
     protected override bool ShouldFinish => !_syncConfig.DownloadBlockAccessListsInFastSync || !_blockAccessListsEverEnabled || AllDownloaded;
@@ -221,6 +222,8 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
         // There is nothing to download until the sync pivot passes the EIP-7928 activation, which can be long after state sync.
         while (PivotHasNoBlockAccessLists) await Task.Delay(_syncConfig.MultiSyncModeSelectorLoopTimerMs, token);
         if (!_feedInitialized) InitializeFeed();
+        // The peer is not put to sleep for a header missing locally, so the delay is what slows down the retries.
+        if (Interlocked.Exchange(ref _delayNextRequest, false)) await Task.Delay(_syncConfig.MultiSyncModeSelectorLoopTimerMs, token);
 
         BlockAccessListsSyncBatch? batch = null;
         int requestSize =
@@ -259,8 +262,12 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
                 return SyncResponseHandlingResult.InternalError;
             }
 
-            int added = InsertBlockAccessLists(batch);
-            return added == 0 ? SyncResponseHandlingResult.NoProgress : SyncResponseHandlingResult.OK;
+            int added = InsertBlockAccessLists(batch, out bool onlyHeadersMissing);
+            if (added != 0) return SyncResponseHandlingResult.OK;
+            if (!onlyHeadersMissing) return SyncResponseHandlingResult.NoProgress;
+
+            Volatile.Write(ref _delayNextRequest, true);
+            return SyncResponseHandlingResult.Emptish;
         }
         catch (Exception ex) when (batch is not null && ex is not OperationCanceledException)
         {
@@ -279,7 +286,7 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
         }
     }
 
-    private int InsertBlockAccessLists(BlockAccessListsSyncBatch batch)
+    private int InsertBlockAccessLists(BlockAccessListsSyncBatch batch, out bool onlyHeadersMissing)
     {
         bool hasBreachedProtocol = false;
         int validResponsesCount = 0;
@@ -386,6 +393,7 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
 
         UpdateSyncReport();
         LogPostProcessingBatchInfo(batch, validResponsesCount);
+        onlyHeadersMissing = missingHeaders > 0 && validResponsesCount == 0 && !hasBreachedProtocol;
         return validResponsesCount;
     }
 

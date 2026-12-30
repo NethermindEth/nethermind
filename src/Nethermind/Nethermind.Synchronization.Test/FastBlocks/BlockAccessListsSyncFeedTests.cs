@@ -62,14 +62,14 @@ public class BlockAccessListsSyncFeedTests
         _feed.InitializeFeed();
     }
 
-    private BlockAccessListsSyncFeed CreateFeed(ISpecProvider specProvider, ILogManager? logManager = null, ISyncReport? syncReport = null) =>
+    private BlockAccessListsSyncFeed CreateFeed(ISpecProvider specProvider, ILogManager? logManager = null, ISyncReport? syncReport = null, int loopTimerMs = 1) =>
         new(
             specProvider,
             _blockTree,
             _blockAccessListStore,
             _syncPointers,
             _syncPeerPool,
-            new TestSyncConfig { FastSync = true, PivotNumber = 1 },
+            new TestSyncConfig { FastSync = true, PivotNumber = 1, MultiSyncModeSelectorLoopTimerMs = loopTimerMs },
             syncReport ?? new NullSyncReport(),
             _historyPruner,
             new BlockAccessListServingWindow(_blockTree, _historyPruner, specProvider, new ManualTimestamper(), new BlocksConfig()),
@@ -157,7 +157,7 @@ public class BlockAccessListsSyncFeedTests
         using BlockAccessListsSyncBatch batch = (await _feed.PrepareRequest())!;
         BlockInfo[] requested = [.. batch.Infos.OfType<BlockInfo>()];
         BlockInfo missing = requested.Single(static info => info.BlockNumber == 2);
-        _blockTree.FindHeader(missing.BlockHash, blockNumber: missing.BlockNumber).Returns((BlockHeader?)null);
+        RemoveHeader(missing);
         batch.Response = BuildBlockAccessLists(requested.Select(static _ => EmptyBlockAccessList).ToArray());
         batch.ResponseSourcePeer = CreateSession(TestItem.PublicKeyA);
 
@@ -175,6 +175,47 @@ public class BlockAccessListsSyncFeedTests
         // Only the height without a header is pending again.
         using BlockAccessListsSyncBatch? retry = await _feed.PrepareRequest();
         Assert.That(retry?.Infos.OfType<BlockInfo>().Select(static info => info.BlockNumber), Is.EqualTo(new[] { missing.BlockNumber }));
+    }
+
+    [TestCase(true, ExpectedResult = SyncResponseHandlingResult.Emptish)]
+    [TestCase(false, ExpectedResult = SyncResponseHandlingResult.NoProgress)]
+    public async Task<SyncResponseHandlingResult> Response_without_stored_lists_is_neutral_only_when_no_list_is_invalid(bool allHeadersMissing)
+    {
+        byte[] wrongBal = [0xc1, 0x01];
+        SetUpThreeBlockFeed();
+        using BlockAccessListsSyncBatch batch = (await _feed.PrepareRequest())!;
+        BlockInfo[] requested = [.. batch.Infos.OfType<BlockInfo>()];
+        foreach (BlockInfo info in requested)
+        {
+            if (allHeadersMissing || info.BlockNumber == 2) RemoveHeader(info);
+        }
+        batch.Response = BuildBlockAccessLists(requested.Select(_ => wrongBal).ToArray());
+        batch.ResponseSourcePeer = CreateSession(TestItem.PublicKeyA);
+
+        SyncResponseHandlingResult result = _feed.HandleResponse(batch);
+
+        _syncPeerPool.Received(allHeadersMissing ? 0 : 1).ReportBreachOfProtocol(Arg.Any<PeerInfo>(), Arg.Any<DisconnectReason>(), Arg.Any<string>());
+        return result;
+    }
+
+    [Test]
+    public async Task Delays_the_next_request_once_when_only_headers_are_missing()
+    {
+        SetUpThreeBlockFeed(loopTimerMs: 60_000);
+        using BlockAccessListsSyncBatch batch = (await _feed.PrepareRequest())!;
+        BlockInfo[] requested = [.. batch.Infos.OfType<BlockInfo>()];
+        foreach (BlockInfo info in requested) RemoveHeader(info);
+        batch.Response = BuildBlockAccessLists(requested.Select(static _ => EmptyBlockAccessList).ToArray());
+
+        _feed.HandleResponse(batch);
+
+        using (CancellationTokenSource waiting = new(TimeSpan.FromMilliseconds(100)))
+        {
+            Assert.That(async () => await _feed.PrepareRequest(waiting.Token), Throws.InstanceOf<OperationCanceledException>());
+        }
+
+        using BlockAccessListsSyncBatch? retry = await _feed.PrepareRequest().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.That(retry?.Infos.OfType<BlockInfo>(), Is.EquivalentTo(requested));
     }
 
     [Test]
@@ -693,6 +734,9 @@ public class BlockAccessListsSyncFeedTests
         }
     }
 
+    private void RemoveHeader(BlockInfo info) =>
+        _blockTree.FindHeader(info.BlockHash, blockNumber: info.BlockNumber).Returns((BlockHeader?)null);
+
     private static PeerInfo CreateSession(PublicKey nodeId)
     {
         ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
@@ -728,13 +772,13 @@ public class BlockAccessListsSyncFeedTests
 
     private static readonly byte[] EmptyBlockAccessList = [0xc0];
 
-    private void SetUpThreeBlockFeed(byte[]? blockAccessList = null)
+    private void SetUpThreeBlockFeed(byte[]? blockAccessList = null, int loopTimerMs = 1)
     {
         ISpecProvider specProvider = SetUpChainWithActivation(pivot: 3, activation: 1, timestampActivation: false, headersAvailable: true, [], blockAccessList);
         _syncPeerPool
             .EstimateRequestLimit(Arg.Any<RequestType>(), Arg.Any<IPeerAllocationStrategy>(), Arg.Any<AllocationContexts>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<int?>(3));
-        _feed = CreateFeed(specProvider);
+        _feed = CreateFeed(specProvider, loopTimerMs: loopTimerMs);
         _feed.InitializeFeed();
     }
 
