@@ -401,6 +401,41 @@ public class FlatFileStoreTests
     }
 
     [Test]
+    public void Ignores_records_older_than_what_was_flushed([Values(1, 2, 3)] int recordsKept, [Values] bool replacedByFork)
+    {
+        FlatFileStore killed = CreateStore();
+        // Keeps the file from being deleted with its last block.
+        killed.TryWrite(4, TestItem.KeccakC, [0], WriteFlags.None);
+        killed.Flush();
+        killed.TryWrite(5, TestItem.KeccakA, [1], WriteFlags.None);
+        killed.Delete(5, TestItem.KeccakA);
+        killed.TryWrite(5, TestItem.KeccakA, [2], WriteFlags.None);
+        if (replacedByFork) killed.TryWrite(5, TestItem.KeccakB, [3], WriteFlags.None);
+        byte[] log = File.ReadAllBytes(SlotLogPath);
+        killed.Flush();
+        // A power loss undid the deletion of the log, of which only a part had reached the disk.
+        File.WriteAllBytes(SlotLogPath, log[..(recordsKept * 24)]);
+
+        using (FlatFileStore recovered = CreateStore())
+        {
+            AssertStored(recovered);
+            recovered.Flush();
+        }
+
+        using FlatFileStore reopened = CreateStore();
+        AssertStored(reopened);
+
+        void AssertStored(FlatFileStore store)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Read(store, 5, TestItem.KeccakA), Is.EqualTo(new byte[] { 2 }));
+                Assert.That(store.Contains(5, TestItem.KeccakB), Is.EqualTo(replacedByFork));
+            }
+        }
+    }
+
+    [Test]
     public void Reads_files_it_may_not_write_and_changes_nothing_with_read_access([Values] bool flushed)
     {
         FlatFileStore killed = CreateStore();
@@ -641,6 +676,12 @@ public class FlatFileStoreTests
             Assert.That(FlushFails(), Is.True, "not synced yet");
             reopened.Flush();
             Assert.That(reopened.Contains(5, TestItem.KeccakA), Is.True);
+            Assert.That(FlushFails(), Is.False, "synced");
+
+            reopened.TryWrite(6, TestItem.KeccakB, [2], WriteFlags.None);
+            Assert.That(FlushFails(), Is.True, "deleted the slot log");
+            Assert.That(FlushFails(), Is.True, "not synced yet");
+            reopened.Flush();
             Assert.That(FlushFails(), Is.False, "synced");
         }
 

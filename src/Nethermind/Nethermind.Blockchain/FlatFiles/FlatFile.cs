@@ -196,6 +196,9 @@ internal sealed class FlatFile(string path, ulong firstBlock, FileAccess access,
                 // Even a blob that is not used anymore stays, as its records are read again until the log is deleted.
                 _blobsEnd = long.Max(_blobsEnd, record.Offset + BlobHeaderLength + header.StoredLength);
                 _needsSync = true;
+                // The slots or the reorg log have a newer value, whose record a power loss can drop while it keeps this one.
+                if (TryFindOffset(handle, record.SlotIndex, blockHash, out long held) && held > record.Offset) continue;
+
                 if (record.IsDeletion)
                 {
                     // Emptied by the next flush too, as clearing the slot may not have been synced.
@@ -386,9 +389,6 @@ internal sealed class FlatFile(string path, ulong firstBlock, FileAccess access,
         {
             Release();
         }
-
-        // For the deletion of the log of the slots, which would bring the blocks back after a power loss.
-        DurableDirectory.Fsync(Path.GetDirectoryName(path)!);
     }
 
     private void ClearSlots(SafeFileHandle handle, int firstSlot, int endSlot)
@@ -469,8 +469,14 @@ internal sealed class FlatFile(string path, ulong firstBlock, FileAccess access,
         }
 
         reorgLog.DropRemoved(firstBlock, EndBlock);
-        if (_slotLogLength > 0) File.Delete(_slotLogPath);
-        _slotLogLength = 0;
+        if (_slotLogLength > 0)
+        {
+            File.Delete(_slotLogPath);
+            // It would bring back what changed since, such as deleted blocks, if a power loss undid its deletion.
+            DurableDirectory.Fsync(Path.GetDirectoryName(path)!);
+            _slotLogLength = 0;
+        }
+
         _needsSync = false;
     }
 
