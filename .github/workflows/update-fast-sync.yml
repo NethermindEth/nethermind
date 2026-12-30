@@ -39,8 +39,8 @@ jobs:
           GH_TOKEN: ${{ steps.gh-app.outputs.token }}
         run: |
           head_branch=chore/fast-sync-config-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT
-          git config user.name "$GITHUB_ACTOR"
-          git config user.email "$GITHUB_ACTOR@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b $head_branch
           git add -A
           git commit -am "Auto-update fast sync settings"

@@ -538,8 +538,9 @@ jobs:
           branch="rule-bot/$SLUG-$GITHUB_RUN_ID"
           title="chore(analyzers): enable ${IDS//,/, } for production code"
           [ "$ROUTE" = B ] && title="feat(analyzers): add analyzer $IDS"
+          app_user_id=$(gh api "/users/$APP_USER" --jq .id)
           git config user.name "$APP_USER"
-          git config user.email "$APP_USER@users.noreply.github.com"
+          git config user.email "$app_user_id+$APP_USER@users.noreply.github.com"
           git checkout -b "$branch"
           git add -A
           git -c core.hooksPath=/dev/null commit -m "$title"
