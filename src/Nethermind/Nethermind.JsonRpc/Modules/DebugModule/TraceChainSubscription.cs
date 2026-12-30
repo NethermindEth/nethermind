@@ -262,6 +262,9 @@ internal sealed class PendingTraceChainResponse(TraceChainSubscription subscript
     private bool _handedToSink;
     internal TraceChainSubscription Subscription { get; } = subscription;
 
+    void IPostAcknowledgementResponse.ConfigureRental(IExclusiveRpcModulePool pool, Action<IRpcModule> returnRental) =>
+        Subscription.ConfigureRental(pool, returnRental);
+
     IPostAcknowledgementActivation IPostAcknowledgementResponse.TakeActivation() => TakeActivation();
 
     internal TraceChainSubscription TakeActivation()

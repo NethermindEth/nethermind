@@ -20,6 +20,7 @@ using Nethermind.Consensus.Stateless;
 namespace Nethermind.JsonRpc.Modules.DebugModule;
 
 [RpcModule(ModuleType.Debug)]
+[ExclusiveRentalExtension(typeof(IDebugSubscriptionRpcModule))]
 public interface IDebugRpcModule : IRpcModule
 {
     private const string OpcodeStepLimitDescription = " For the opcode logger, `limit` is the max number of opcode steps (`0` for no limit), and a negative `limit` is rejected as invalid params. Named tracers ignore `limit`.";

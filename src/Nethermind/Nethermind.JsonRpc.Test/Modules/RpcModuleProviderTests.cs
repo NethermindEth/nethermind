@@ -74,7 +74,9 @@ public class RpcModuleProviderTests
             : debugEnabled ? ModuleResolution.Enabled : ModuleResolution.Disabled;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(provider.Check("debug_subscribe", context, out _, out _), Is.EqualTo(expected));
+            Assert.That(provider.Check("debug_subscribe", context, out _, out RpcModuleProvider.ResolvedMethodInfo? subscription), Is.EqualTo(expected));
+            Assert.That(subscription?.ExclusiveRentalExtension, Is.EqualTo(typeof(IDebugSubscriptionRpcModule)));
+            Assert.That(provider.Resolve("debug_traceTransaction")!.ExclusiveRentalExtension, Is.Null);
             Assert.That(provider.Check("debug_unsubscribe", context, out _, out _), Is.EqualTo(expected));
             Assert.That(provider.Check("debug_traceChain", context, out _, out _), Is.EqualTo(ModuleResolution.Unknown));
         }
