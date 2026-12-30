@@ -90,8 +90,11 @@ public class TraceChainSubscriptionBackpressureTests
             release.TrySetResult(1);
             await Task.WhenAll(firstReplay, secondReplay);
         }
-        Assert.That(loaded, Is.True);
-        Assert.That(pool.Entered.Task.IsCompleted, Is.False);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(loaded, Is.True);
+            Assert.That(pool.Entered.Task.IsCompleted, Is.False);
+        }
     }
 
     [Test]
