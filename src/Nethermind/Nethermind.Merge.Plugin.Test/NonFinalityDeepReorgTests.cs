@@ -20,7 +20,6 @@ using Nethermind.Merge.Plugin.Data;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.State;
-using Nethermind.Trie;
 using Nethermind.Trie.PruningTrieStore;
 using NUnit.Framework;
 
