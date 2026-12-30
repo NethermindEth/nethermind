@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
@@ -10,6 +11,7 @@ using Int256;
 
 public static partial class EvmInstructions
 {
+    [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static partial void AddMod256(in UInt256 a, in UInt256 b, in UInt256 m, out UInt256 result)
     {
@@ -19,9 +21,9 @@ public static partial class EvmInstructions
             return;
         }
 
-        // The lower limbs carry at most once. If ceil((a.u3 + b.u3) / 2) < m.u3, then a + b < 2m.
+        // Round the high-limb average up. On a tie, smaller second limbs still prove a + b < 2m.
         ulong upper = (a.u3 | b.u3) - ((a.u3 ^ b.u3) >> 1);
-        if (upper < m.u3)
+        if (upper < m.u3 || (upper == m.u3 && Math.Max(a.u2, b.u2) < m.u2))
         {
             bool carry = UInt256.AddOverflow(in a, in b, out UInt256 sum);
             if (carry || sum >= m)
@@ -31,7 +33,56 @@ public static partial class EvmInstructions
             return;
         }
 
-        UInt256.AddMod(in a, in b, in m, out result);
+        if (m.u3 < 1UL << 34)
+        {
+            UInt256.AddMod(in a, in b, in m, out result);
+            return;
+        }
+
+        ReduceWide(in a, in b, in m, upper, out result);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ReduceWide(in UInt256 a, in UInt256 b, in UInt256 m, ulong upper, out UInt256 result)
+    {
+        // With B = 2^193 and d = m.u3 >> 1, (upper - 1)B < a + b < (upper + 1)B and dB <= m < (d + 1)B.
+        // Write upper = q*d + r. Since 2 <= q < 2^31 < d, the difference D = a + b - q*m satisfies
+        // -m < -(q + 1)B < D < (r + 1)B <= m. A single addition corrects a negative difference.
+        long q = (long)(upper / (m.u3 >> 1));
+        unchecked
+        {
+            long carry = 0;
+            ulong u0 = Limb(a.u0, b.u0, m.u0, q, ref carry);
+            ulong u1 = Limb(a.u1, b.u1, m.u1, q, ref carry);
+            ulong u2 = Limb(a.u2, b.u2, m.u2, q, ref carry);
+            ulong top = a.u3 + b.u3 - m.u3 * (ulong)q + (ulong)carry;
+
+            // -2^224 < D < (a + b) / (q + 1) <= (a + b) / 3, so only negative D wraps into the top quarter.
+            if (top >> 62 == 3)
+            {
+                UInt128 t = (UInt128)u0 + m.u0;
+                u0 = (ulong)t;
+                t = (UInt128)u1 + m.u1 + (t >> 64);
+                u1 = (ulong)t;
+                t = (UInt128)u2 + m.u2 + (t >> 64);
+                u2 = (ulong)t;
+                top += m.u3 + (ulong)(t >> 64);
+            }
+            result = new UInt256(u0, u1, u2, top);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static ulong Limb(ulong a, ulong b, ulong m, long q, ref long carry)
+        {
+            unchecked
+            {
+                // The carry stays in [-q, 1], so each signed digit sum fits in [-q * 2^32, 2^33).
+                long low = (long)(uint)a + (uint)b - (uint)m * q + carry;
+                long high = (long)(a >> 32) + (long)(b >> 32) - (long)(m >> 32) * q + (low >> 32);
+                carry = high >> 32;
+                return (uint)low | (ulong)high << 32;
+            }
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
