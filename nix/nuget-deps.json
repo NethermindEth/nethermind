@@ -26,13 +26,13 @@
   },
   {
     "pname": "Autofac",
-    "version": "9.3.5",
-    "hash": "sha256-PeMiFidBvNr/sfxn9sTQeFJmd0XOeBCaosBxGUsw9UY="
+    "version": "10.1.0",
+    "hash": "sha256-z8Bwu9KFUsTVZqr4O7TEUjRw7un9sf4qwGUPc5TZ5bU="
   },
   {
     "pname": "Autofac.Extensions.DependencyInjection",
-    "version": "11.0.3",
-    "hash": "sha256-tHwYkBxE9RJ1QGJzR+7lWA9w0itS4tsGwYRv9HWv+Ls="
+    "version": "12.0.0",
+    "hash": "sha256-l92Ab/+0LCMDte/Gj+4Q42788YG+M+VzPUYvgXuMqmg="
   },
   {
     "pname": "BinaryEncoding",
@@ -111,8 +111,8 @@
   },
   {
     "pname": "Google.Protobuf",
-    "version": "3.37.0",
-    "hash": "sha256-PdmYiOu1MTX38ZfHbG2fpInXAE/vRQ9rSo1NNRhk08U="
+    "version": "3.37.1",
+    "hash": "sha256-ZxdlolHA/Vm+1wgVE6mLxuSR5/IZn6Egr/2HF0KGoV4="
   },
   {
     "pname": "Humanizer.Core",
@@ -301,8 +301,8 @@
   },
   {
     "pname": "Microsoft.Extensions.AI.Abstractions",
-    "version": "10.11.0",
-    "hash": "sha256-h+E2f4nYpJV/8oHfCXA8hgqTeGgwkw+yuh9dCvOtIkU="
+    "version": "11.1.0",
+    "hash": "sha256-P/I3eu5zU8UzHxsDJtP3rBmME50IvRxwIBVobAVixic="
   },
   {
     "pname": "Microsoft.Extensions.Caching.Memory",
@@ -401,23 +401,23 @@
   },
   {
     "pname": "Microsoft.IdentityModel.Abstractions",
-    "version": "8.25.0",
-    "hash": "sha256-N+0/hasUF6fGSfxsy4PsWSoU91RFBrON9CqMVwgiA64="
+    "version": "8.26.0",
+    "hash": "sha256-UVyPO6GJHxAeCwL6a6VpwySknn8Bijf0v7HH/pHyelU="
   },
   {
     "pname": "Microsoft.IdentityModel.JsonWebTokens",
-    "version": "8.25.0",
-    "hash": "sha256-MOj90SXhZEYOTAdPzySYr7rcamwe5pWH+1iXXXPQ/WA="
+    "version": "8.26.0",
+    "hash": "sha256-565pNDPrVw9HuRRlMbI6qijM9bVdhv+kNx56hImKcvY="
   },
   {
     "pname": "Microsoft.IdentityModel.Logging",
-    "version": "8.25.0",
-    "hash": "sha256-ZqX/gDP6Lk2ARDxV5LkgqGfQBXecQtqhod88bctTyc4="
+    "version": "8.26.0",
+    "hash": "sha256-aPBJIIsoIyc7GCB0nvvrGDm1m03wTjN0yPQ62AuLlaQ="
   },
   {
     "pname": "Microsoft.IdentityModel.Tokens",
-    "version": "8.25.0",
-    "hash": "sha256-PiyWX/ox4jpK/dx3rRJc0PQWn9g/53cMLQJQfGBesuI="
+    "version": "8.26.0",
+    "hash": "sha256-KHe9xotERjKPJ5Sl2hFxHnBsv045odHJZKkcbJBlhrI="
   },
   {
     "pname": "Microsoft.IO.RecyclableMemoryStream",
@@ -446,18 +446,18 @@
   },
   {
     "pname": "ModelContextProtocol",
-    "version": "2.4.1",
-    "hash": "sha256-/4ugye03122KsT9fHYI0lHZsjoE0FMYjgoKa+jpEJig="
+    "version": "2.5.0",
+    "hash": "sha256-OlL95LjF6kxLUtDQedS6EXGpS0/XwL463YjOpZQKLNQ="
   },
   {
     "pname": "ModelContextProtocol.AspNetCore",
-    "version": "2.4.1",
-    "hash": "sha256-P/MFIAM27UFgdNQXWGkDLpSQUkj1lRTkeOvkVDBY+HY="
+    "version": "2.5.0",
+    "hash": "sha256-BMjKDF50EjGduLYGwooxeQds7hFRHhNhobQ5HXu/2O8="
   },
   {
     "pname": "ModelContextProtocol.Core",
-    "version": "2.4.1",
-    "hash": "sha256-Xnf2WAmxVfWe24rTR7iIdi4t3mSD4x/qFSSSB2vjMBc="
+    "version": "2.5.0",
+    "hash": "sha256-8h9biD6tBAIAlE9dFLlAxtMTVo4hMRUpfZ7ElchzjAA="
   },
   {
     "pname": "Mono.TextTemplating",
