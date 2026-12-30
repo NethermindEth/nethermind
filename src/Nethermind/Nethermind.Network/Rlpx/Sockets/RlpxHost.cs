@@ -181,20 +181,21 @@ public sealed class RlpxHost : IRlpxHost, IStoppableService
             _processingThreads = processingThreads;
         }
 
-        IStreamListener listener;
+        IStreamListener? listener = null;
+        IPEndPoint? endpoint;
         try
         {
             listener = await RlpxListener.BindAsync(_listenerState, LocalPort, _logger, nameof(RlpxHost), Bind);
+            // Read before the listener is published, after which a shutdown may dispose it.
+            endpoint = listener.LocalEndpoint;
         }
         catch (Exception ex)
         {
             _logger.Error($"{nameof(Init)} failed.", ex);
+            if (listener is not null) DisposeUnused(listener);
             await processingThreads.StopAsync();
             throw;
         }
-
-        // Read before the listener is published, after which a shutdown may dispose it.
-        IPEndPoint? endpoint = listener.LocalEndpoint;
 
         // A shutdown that started meanwhile has already looked for the listener, so it is closed here instead.
         bool shuttingDown;
@@ -210,7 +211,7 @@ public sealed class RlpxHost : IRlpxHost, IStoppableService
 
         if (shuttingDown)
         {
-            listener.Dispose();
+            DisposeUnused(listener);
             await processingThreads.StopAsync();
             return;
         }
@@ -364,7 +365,7 @@ public sealed class RlpxHost : IRlpxHost, IStoppableService
             if (!peerLeft && _logger.IsError) _logger.Error("Failed to set up an inbound RLPx connection", e);
             if (connection is null)
             {
-                DisposeUnusedSocket(socket);
+                DisposeUnused(socket);
                 return;
             }
 
@@ -374,15 +375,16 @@ public sealed class RlpxHost : IRlpxHost, IStoppableService
         }
     }
 
-    private void DisposeUnusedSocket(IStreamSocket socket)
+    /// <summary>Disposes a listener or socket that was never put to use, without letting a disposal error escape.</summary>
+    private void DisposeUnused(IDisposable resource)
     {
         try
         {
-            socket.Dispose();
+            resource.Dispose();
         }
         catch (Exception e)
         {
-            if (_logger.IsDebug) _logger.Debug($"Failed to dispose an RLPx socket: {e}");
+            if (_logger.IsDebug) _logger.Debug($"Failed to dispose an unused RLPx listener or socket: {e}");
         }
     }
 

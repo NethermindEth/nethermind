@@ -344,13 +344,8 @@ public class RlpxHostIntegrationTests
         {
             await host.Init();
             Task<Socket> acceptTask = ipv6Listener.AcceptSocketAsync();
-            Assert.That(host.IsEndpointRejected(node), Is.False);
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(host.IsEndpointRejected(node), Is.False, "eligibility must not consume alternate contact pacing");
 
-                Assert.That(await host.ConnectAsync(node), Is.True);
-            }
+            Assert.That(await host.ConnectAsync(node), Is.True);
 
             using Socket accepted = await acceptTask.WaitAsync(TimeSpan.FromSeconds(5));
             ISession session = await sessionCreated.Task.WaitAsync(TimeSpan.FromSeconds(5));

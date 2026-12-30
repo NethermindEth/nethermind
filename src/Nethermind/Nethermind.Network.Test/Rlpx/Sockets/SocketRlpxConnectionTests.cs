@@ -621,18 +621,18 @@ public class SocketRlpxConnectionTests
     {
         ManualTimestamper clock = new();
         ZeroPacket? received = null;
-        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(onReceive: packet => received = packet);
+        TaskCompletionSource decoded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(
+            afterDecoding: () => decoded.TrySetResult(),
+            onReceive: packet => received = packet);
         PacketReceiptTracker receipts = test.Session.InboundReceipts;
         receipts.BindClock(clock);
         if (registered) receipts.Activate();
         byte[] frames = test.Peer.Encode(0x10, Content(chunked ? Frame.DefaultMaxFrameSize + 100 : 100, 1), EncodingMode.Framed);
         int firstLength = chunked ? Frame.HeaderSize + Frame.MacSize + Frame.DefaultMaxFrameSize + Frame.MacSize : 1;
 
-        long expectedReceived = test.Socket.Received + firstLength;
-
         await test.Peer.SendAsync(frames[..firstLength]);
-        Assert.That(() => test.Socket.ReceivedBeforeLastReceive, Is.EqualTo(expectedReceived).After(5000, 10));
-        await Task.Delay(100);
+        await decoded.Task.WaitAsync(Timeout);
         Assert.That(receipts.CaptureWatermark(), Is.Zero, "an incomplete packet has no receipt");
         clock.Add(TimeSpan.FromSeconds(11));
         await test.Peer.SendAsync(frames[firstLength..]);
@@ -739,10 +739,10 @@ public class SocketRlpxConnectionTests
             holding.TrySetResult();
             held.Task.Wait();
         });
-        await holder.Peer.SendAsync(holder.Peer.Encode(0x10, [0xc0], EncodingMode.Framed));
-        await holding.Task.WaitAsync(Timeout);
         try
         {
+            await holder.Peer.SendAsync(holder.Peer.Encode(0x10, [0xc0], EncodingMode.Framed));
+            await holding.Task.WaitAsync(Timeout);
             using DisconnectMessage message = new(EthDisconnectReason.TooManyPeers);
             await test.Peer.SendAsync(test.Peer.Encode((byte)message.PacketType, serializer.SerializeToArray(message), EncodingMode.Framed));
             Assert.That(() => test.Connection.QueuedReceiveBytes, Is.GreaterThan(0).After(5000, 10));

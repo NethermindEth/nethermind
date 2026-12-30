@@ -385,6 +385,20 @@ public class RlpxHostTests
     }
 
     [Test]
+    public async Task Releases_the_listener_when_its_endpoint_cannot_be_read()
+    {
+        IStreamListener listener = Substitute.For<IStreamListener>();
+        listener.LocalEndpoint.Returns(static _ => throw new IOException("endpoint"));
+        await using IContainer container = CreateScriptedContainer(listener);
+        IRlpxHost host = container.Resolve<IRlpxHost>();
+
+        Assert.That(host.Init, Throws.InstanceOf<IOException>());
+
+        listener.Received(1).Dispose();
+        await host.Shutdown();
+    }
+
+    [Test]
     public async Task Shutdown_waits_for_a_pending_dial_which_publishes_nothing()
     {
         await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false, externalIp: "127.0.0.1");

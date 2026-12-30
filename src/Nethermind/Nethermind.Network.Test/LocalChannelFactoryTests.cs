@@ -108,15 +108,16 @@ public class LocalChannelFactoryTests
     }
 
     [Test]
-    public async Task Fails_a_receive_when_closed_with_bytes_left_unread()
+    public async Task Fails_a_receive_when_closed_or_canceled_with_bytes_left_unread([Values] bool canceled)
     {
         await using Connection connection = await Connection.OpenAsync();
         await connection.Dialer.SendAsync(new byte[] { 1, 2 }, CancellationToken.None);
         Assert.That(await ReceiveAsync(connection.Accepted, 1), Is.EqualTo(new byte[] { 1 }));
 
-        connection.Accepted.Dispose();
+        if (!canceled) connection.Accepted.Dispose();
 
-        Assert.That(async () => await connection.Accepted.ReceiveAsync(new byte[4], CancellationToken.None), Throws.InstanceOf<ObjectDisposedException>());
+        Assert.That(async () => await connection.Accepted.ReceiveAsync(new byte[4], new CancellationToken(canceled)),
+            canceled ? Throws.InstanceOf<OperationCanceledException>() : Throws.InstanceOf<ObjectDisposedException>());
     }
 
     [Test]

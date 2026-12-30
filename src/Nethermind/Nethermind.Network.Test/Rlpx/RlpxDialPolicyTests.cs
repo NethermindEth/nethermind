@@ -106,6 +106,11 @@ public class RlpxDialPolicyTests
             30304,
             sequence: 0), verified: true);
         List<IPEndPoint> dialed = [];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(policy.IsEndpointRejected(node), Is.False);
+            Assert.That(policy.IsEndpointRejected(node), Is.False, "eligibility must not consume alternate contact pacing");
+        }
 
         bool connected = await policy.ConnectAsync(node, Dial(dialed, connects: true), CancellationToken.None);
 

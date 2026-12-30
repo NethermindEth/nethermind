@@ -29,16 +29,19 @@ public class RlpxSessionTrackerTests
 
         tracker.Track(receivedSession);
         receivedSession.ReceiveMessage(new Packet("p2p", P2PMessageCode.Ping, []));
+        // An open session is filtered even without traffic.
+        receivedSession.MarkDisconnected(DisconnectReason.ConnectionClosed, DisconnectType.Remote, "remote closed");
 
-        Assert.That(dialPolicy.ShouldContact(receivedIp, exactOnly: false, tracker), Is.False, "received traffic should keep the active session filtered");
+        Assert.That(dialPolicy.ShouldContact(receivedIp, exactOnly: false, tracker), Is.False, "received traffic should refresh the filter");
 
         IPAddress deliveredIp = IPAddress.Parse("198.51.100.1");
         Session deliveredSession = CreateInitializedSession(deliveredIp);
 
         tracker.Track(deliveredSession);
         deliveredSession.DeliverMessage(PingMessage.Instance);
+        deliveredSession.MarkDisconnected(DisconnectReason.ConnectionClosed, DisconnectType.Remote, "remote closed");
 
-        Assert.That(dialPolicy.ShouldContact(deliveredIp, exactOnly: false, tracker), Is.False, "sent traffic should keep the active session filtered");
+        Assert.That(dialPolicy.ShouldContact(deliveredIp, exactOnly: false, tracker), Is.False, "sent traffic should refresh the filter");
     }
 
     [Test]

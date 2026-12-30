@@ -27,7 +27,9 @@ public class FrameDecoderTests
             ? (BigNewBlockSingleFrame, BigNewBlockSingleFrameDecrypted)
             : (ShortNewBlockSingleFrame, ShortNewBlockSingleFrameDecrypted);
 
-        Assert.That(Decrypt(CreateDecoder(), Bytes.FromHexString(frame), delivery).ToHexString(), Is.EqualTo(expected));
+        using FrameMacProcessor mac = CreateMac();
+
+        Assert.That(Decrypt(CreateDecoder(mac), Bytes.FromHexString(frame), delivery).ToHexString(), Is.EqualTo(expected));
     }
 
     [Test]
@@ -42,8 +44,9 @@ public class FrameDecoderTests
             _ => wire.Length - 1
         }] ^= 0xff;
         byte[] received = (byte[])wire.Clone();
+        using FrameMacProcessor mac = CreateMac();
 
-        Assert.That(() => Decrypt(CreateDecoder(), wire, Delivery.InPlace), Throws.InstanceOf<InvalidFrameException>());
+        Assert.That(() => Decrypt(CreateDecoder(mac), wire, Delivery.InPlace), Throws.InstanceOf<InvalidFrameException>());
         Assert.That(wire, Is.EqualTo(received), "a payload that fails authentication is not decrypted in place");
     }
 
@@ -51,7 +54,8 @@ public class FrameDecoderTests
     public void Rejects_frame_exceeding_configured_limit()
     {
         byte[] wire = Bytes.FromHexString(BigNewBlockSingleFrame);
-        FrameDecoder decoder = CreateDecoder(Frame.DefaultMaxFrameSize);
+        using FrameMacProcessor mac = CreateMac();
+        FrameDecoder decoder = CreateDecoder(mac, Frame.DefaultMaxFrameSize);
 
         Assert.That(() => ReadHeader(decoder, wire), Throws.InstanceOf<InvalidFrameException>());
     }
@@ -60,7 +64,9 @@ public class FrameDecoderTests
     public void Authenticated_header_enforces_default_frame_limit([Range(-1, 1)] int delta)
     {
         int size = Frame.DefaultMaxInboundFrameSize + delta;
-        (FrameDecoder decoder, byte[] header) = EncryptHeader(size, Frame.DefaultMaxInboundFrameSize);
+        byte[] header = EncryptHeader(size);
+        using FrameMacProcessor mac = CreateMac();
+        FrameDecoder decoder = CreateDecoder(mac, Frame.DefaultMaxInboundFrameSize);
 
         if (delta > 0)
             Assert.That(() => ReadHeader(decoder, header), Throws.InstanceOf<InvalidFrameException>());
@@ -71,19 +77,23 @@ public class FrameDecoderTests
     [Test]
     public void Rejects_zero_size_frame()
     {
-        (FrameDecoder decoder, byte[] header) = EncryptHeader(0, Frame.DefaultMaxInboundFrameSize);
+        byte[] header = EncryptHeader(0);
+        using FrameMacProcessor mac = CreateMac();
+        FrameDecoder decoder = CreateDecoder(mac, Frame.DefaultMaxInboundFrameSize);
 
         Assert.That(() => ReadHeader(decoder, header), Throws.InstanceOf<InvalidFrameException>());
     }
 
-    private static FrameDecoder CreateDecoder(int maxFrameSize = int.MaxValue)
+    private static FrameMacProcessor CreateMac() => new(NetTestVectors.GetSecretsPair().B);
+
+    private static FrameDecoder CreateDecoder(FrameMacProcessor mac, int maxFrameSize = int.MaxValue)
     {
         (_, EncryptionSecrets b) = NetTestVectors.GetSecretsPair();
-        return new FrameDecoder(new FrameCipher(b.AesSecret), new FrameMacProcessor(b), maxFrameSize);
+        return new FrameDecoder(new FrameCipher(b.AesSecret), mac, maxFrameSize);
     }
 
-    /// <summary>Encrypts and authenticates a frame header that declares <paramref name="size"/>, for a decoder that takes up to <paramref name="maxFrameSize"/>.</summary>
-    private static (FrameDecoder Decoder, byte[] Header) EncryptHeader(int size, int maxFrameSize)
+    /// <summary>Encrypts and authenticates a frame header that declares <paramref name="size"/>.</summary>
+    private static byte[] EncryptHeader(int size)
     {
         (EncryptionSecrets a, _) = NetTestVectors.GetSecretsPair();
         byte[] header = new byte[Frame.HeaderSize + Frame.MacSize];
@@ -94,8 +104,9 @@ public class FrameDecoderTests
         header[4] = header[5] = 0x80;
         Span<byte> encrypted = header.AsSpan(0, Frame.HeaderSize);
         new FrameCipher(a.AesSecret).Encrypt(encrypted, encrypted);
-        new FrameMacProcessor(a).AddMac(encrypted, header.AsSpan(Frame.HeaderSize, Frame.MacSize), true);
-        return (CreateDecoder(maxFrameSize), header);
+        using FrameMacProcessor mac = new(a);
+        mac.AddMac(encrypted, header.AsSpan(Frame.HeaderSize, Frame.MacSize), true);
+        return header;
     }
 
     private static int ReadHeader(FrameDecoder decoder, byte[] wire) =>

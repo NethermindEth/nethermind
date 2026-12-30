@@ -126,6 +126,7 @@ public class LocalChannelFactory(string networkGroup, INetworkConfig networkConf
 
         public async ValueTask<int> ReceiveAsync(Memory<byte> buffer, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
             while (_received.IsEmpty)
             {
