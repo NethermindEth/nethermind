@@ -15,6 +15,8 @@ using Nethermind.Core.Specs;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
+using Nethermind.Evm.TransactionProcessing;
+
 using Nethermind.Int256;
 
 namespace Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Call;
@@ -95,6 +97,8 @@ internal sealed class NativeErc7562Tracer : GethLikeNativeTxTracer
     }
 
     public override void ReportActionErrorDetails(string error) => _inner.ReportActionErrorDetails(error);
+    public override void ReportCodeDepositError(string error) => _inner.ReportCodeDepositError(error);
+
     public override void ReportLog(LogEntry log) => _inner.ReportLog(log);
     public override void MarkAsSuccess(Address recipient, in GasConsumed gasSpent, byte[] output, LogEntry[] logs, Hash256? stateRoot = null) => _inner.MarkAsSuccess(recipient, gasSpent, output, logs, stateRoot);
     public override void MarkAsFailed(Address recipient, in GasConsumed gasSpent, byte[] output, string? error, Hash256? stateRoot = null)
@@ -302,7 +306,7 @@ internal sealed class NativeErc7562Tracer : GethLikeNativeTxTracer
         private Address _account = null!;
         private TraceMemory _memory;
         internal Frame? Root { get; private set; }
-        internal SortedSet<string> Preimages { get; } = new(StringComparer.Ordinal);
+        internal SortedSet<string> Preimages { get; } = [with(StringComparer.Ordinal)];
 
         internal Collector(IWorldState worldState, bool[] ignored, bool failOnCodeDepositOutOfGas, TraceDataBudget? budget)
         {

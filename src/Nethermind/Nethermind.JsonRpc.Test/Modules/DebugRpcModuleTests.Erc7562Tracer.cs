@@ -219,9 +219,12 @@ public partial class DebugRpcModuleTests
                 stateOverrides = ErcOverrides("00")
             });
         JToken envelope = JToken.Parse(response);
-        Assert.That(envelope["error"], Is.Null, response);
-        Assert.That(envelope["result"]!["error"]?.Value<string>(),
-            Is.Not.Null.And.Not.EqualTo("contract creation code storage out of gas"));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(envelope["error"], Is.Null, response);
+            Assert.That(envelope["result"]?["error"]?.Value<string>(),
+                Is.Not.Null.And.Not.EqualTo("contract creation code storage out of gas"));
+        }
     }
 
     [TestCase("{\"withLog\":1}", "json: cannot unmarshal number into Go struct field erc7562TracerConfig.withLog of type bool")]
