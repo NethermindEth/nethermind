@@ -528,6 +528,14 @@ public class BlockchainProcessorTests
             return this;
         }
 
+        public DateTime? FirstFailureSinceLastProcessedBlock => _processor.FirstFailureSinceLastProcessedBlock;
+
+        public ProcessingTestContext HasFailedSinceLastProcessedBlock(bool expected)
+        {
+            Assert.That(() => _processor.FirstFailureSinceLastProcessedBlock.HasValue, Is.EqualTo(expected).After(ProcessingWait, 10));
+            return this;
+        }
+
         public ProcessingTestContext Paused()
         {
             _processor.Pause();
@@ -1385,10 +1393,13 @@ public class BlockchainProcessorTests
             Assert.That(failedVerdict.Removed.IsCompleted, Is.True);
         }
 
+        context.HasFailedSinceLastProcessedBlock(true);
+
         // The loop survived the failure: the block queued behind it is recovered and processed into the head.
         context.Processed(_block1D2).BecomesNewHead()
             .Processed(_blockC2D100).BecomesNewHead()
-            .IsProcessingBlocks(true, 60);
+            .IsProcessingBlocks(true, 60)
+            .HasFailedSinceLastProcessedBlock(false);
     }
 
     // Same hash, but a header of its own without the author recovery sets, so the recovery step sees it afresh.
@@ -2046,13 +2057,13 @@ public class BlockchainProcessorTests
         Task removed = context.WaitUntilRemoved(block2);
         context.Processed(block1);
         await removed.WaitAsync(TimeSpan.FromSeconds(10));
-        context.Sleep(2000).IsProcessingBlocks(false, 1);
+        context.Sleep(2000).IsProcessingBlocks(false, 1).HasFailedSinceLastProcessedBlock(true);
 
         Task retry = Task.Run(() => context.EnqueuedAgain(block2));
         Assert.That(ranAgain.Wait(10_000), Is.True, "the retry should run the first block of the branch again");
         context.IsProcessingBlocks(false, 1);
 
-        context.Processed(block2).BecomesNewHead().IsProcessingBlocks(true, 1);
+        context.Processed(block2).BecomesNewHead().IsProcessingBlocks(true, 1).HasFailedSinceLastProcessedBlock(false);
         await retry;
     }
 
@@ -2096,6 +2107,39 @@ public class BlockchainProcessorTests
             .IsProcessingBlocks(true, 1)
             .Recovered(_block2D4)
             .Processed(_block2D4).BecomesNewHead();
+
+    /// <summary>
+    /// What the health check reads to tell a syncing node that fails every block from one that waits for blocks: the
+    /// first failed block sets the time, a skipped block and a further failure leave it where it is, and only a
+    /// processed block clears it.
+    /// </summary>
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public async Task First_failure_since_last_processed_block_is_kept_until_a_block_is_processed()
+    {
+        DateTime start = DateTime.UtcNow;
+        await using ProcessingTestContext context = When.ProcessingBlocks
+            .FullyProcessed(_block0).BecomesGenesis()
+            .FullyProcessed(_block1D2).BecomesNewHead()
+            .HasFailedSinceLastProcessedBlock(false)
+            .FullyProcessedFail(_block2D4).IsDeletedAsInvalid()
+            .HasFailedSinceLastProcessedBlock(true);
+        DateTime? firstFailure = context.FirstFailureSinceLastProcessedBlock;
+        Assert.That(firstFailure, Is.InRange(start, DateTime.UtcNow));
+
+        BlockVerdict skipped = await context.EnqueueForVerdict(_block1D2).WaitAsync(TimeSpan.FromSeconds(10));
+        await skipped.Removed.WaitAsync(TimeSpan.FromSeconds(10));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(skipped.Result, Is.EqualTo(ProcessingResult.ProcessingError), "skipped as no better than the head");
+            Assert.That(context.FirstFailureSinceLastProcessedBlock, Is.EqualTo(firstFailure), "a skipped block does not move it");
+        }
+
+        context.FullyProcessedFail(_blockC2D100).IsDeletedAsInvalid();
+        Assert.That(context.FirstFailureSinceLastProcessedBlock, Is.EqualTo(firstFailure), "a further failure does not move it");
+
+        context.FullyProcessed(_blockB2D4).BecomesNewHead()
+            .HasFailedSinceLastProcessedBlock(false);
+    }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
     public void ProcessorIsNotStarted_returns_false() => When.ProcessorIsNotStarted

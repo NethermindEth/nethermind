@@ -28,6 +28,14 @@ namespace Nethermind.Consensus.Processing
         bool IsProcessingBlocks(ulong? maxProcessingInterval);
 
         /// <summary>
+        /// When the first block failed - turned out invalid, ran out of time or threw - with none processed since, in
+        /// UTC; null while none has. Later failures do not move it, and a skipped block, such as one that is not
+        /// better than the head, changes nothing.
+        /// </summary>
+        /// <remarks>Defaulted to "none" so an implementation outside this repository keeps compiling.</remarks>
+        DateTime? FirstFailureSinceLastProcessedBlock => null;
+
+        /// <summary>
         /// Puts the block directly in the processing queue
         /// (external plugins should rather use <see cref="BlockTree.SuggestBlock"/>)
         /// </summary>
