@@ -211,8 +211,8 @@ internal sealed class FlatFile(string path, ulong firstBlock, FileAccess access,
                 Slot current = GetSlot(handle, record.SlotIndex);
                 // A flush that did not finish may have written it already. As its sync may have failed, the next one writes it again.
                 if (current == logged) _unflushedSlots[record.SlotIndex] = logged;
-                // That flush may also have logged it as replaced, which it stays.
-                else if (!reorgLog.TryGet(firstBlock + (ulong)record.SlotIndex, blockHash, out long offset) || offset != record.Offset) SetUnflushedSlot(record.SlotIndex, current, logged);
+                // That flush may also have logged it as replaced, which it stays unless the slot still has an older value of it.
+                else if (current.BlockHash == blockHash || !reorgLog.TryGet(firstBlock + (ulong)record.SlotIndex, blockHash, out long offset) || offset != record.Offset) SetUnflushedSlot(record.SlotIndex, current, logged);
             }
         }
         finally

@@ -436,6 +436,55 @@ public class FlatFileStoreTests
     }
 
     [Test]
+    public void Keeps_the_newer_value_of_a_replaced_block_when_a_flush_stopped_before_it_wrote_the_slot([Values] bool forkLogged)
+    {
+        string path = Path.Combine(_directory.Path, "000000.flat");
+        FlatFileStore killed = CreateStore();
+        killed.TryWrite(5, TestItem.KeccakA, [1], WriteFlags.None);
+        killed.Flush();
+        killed.TryWrite(5, TestItem.KeccakA, [2], WriteFlags.None);
+        killed.TryWrite(5, TestItem.KeccakB, [3], WriteFlags.None);
+        byte[] log = File.ReadAllBytes(SlotLogPath);
+        byte[] slotBefore = ReadSlotBytes();
+        killed.Flush();
+        // As the flush left it once it had written the reorg log.
+        using (FileStream file = new(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+        {
+            file.Position = 64 + 5 * 64;
+            file.Write(slotBefore);
+        }
+
+        File.WriteAllBytes(SlotLogPath, forkLogged ? log : log[..24]);
+
+        using (FlatFileStore recovered = CreateStore())
+        {
+            AssertStored(recovered);
+            recovered.Flush();
+        }
+
+        using FlatFileStore reopened = CreateStore();
+        AssertStored(reopened);
+
+        byte[] ReadSlotBytes()
+        {
+            using FileStream file = new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            file.Position = 64 + 5 * 64;
+            byte[] slot = new byte[64];
+            file.ReadExactly(slot);
+            return slot;
+        }
+
+        void AssertStored(FlatFileStore store)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Read(store, 5, TestItem.KeccakA), Is.EqualTo(new byte[] { 2 }));
+                Assert.That(store.Contains(5, TestItem.KeccakB), Is.EqualTo(forkLogged));
+            }
+        }
+    }
+
+    [Test]
     public void Reads_files_it_may_not_write_and_changes_nothing_with_read_access([Values] bool flushed)
     {
         FlatFileStore killed = CreateStore();
