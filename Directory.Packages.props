@@ -119,7 +119,7 @@
     <PackageVersion Include="Testably.Abstractions.Testing" Version="8.1.2" />
     <PackageVersion Include="Testcontainers" Version="4.17.0" />
     <PackageVersion Include="Websocket.Client" Version="5.5.1" />
-    <PackageVersion Include="YamlDotNet" Version="18.1.1" />
+    <PackageVersion Include="YamlDotNet" Version="18.1.2" />
     <PackageVersion Include="ZstdSharp.Port" Version="0.9.1" />
   </ItemGroup>
 </Project>
