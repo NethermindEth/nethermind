@@ -170,18 +170,23 @@ public class ChainLevelHelper(
     /// <remarks>
     /// Headers of a branch that is no longer followed can still arrive and mark their levels after a reorg. No later forkchoice
     /// update corrects them, as its head is already marked, so forward sync would stop at this header.
+    /// The highest marked level wins, so marks that race with a forkchoice update are corrected from its head on a later call.
     /// </remarks>
     private bool TryRestoreBeaconMainChainBelow(BlockHeader header, List<BlockHeader> headers)
     {
         // Only the chain up to the process destination is known to be the followed one.
-        if (header.Number > (_beaconPivot.ProcessDestination?.Number ?? 0)) return false;
+        BlockHeader? destination = _beaconPivot.ProcessDestination;
+        if (destination is null || header.Number > destination.Number) return false;
+        if (header.Number == destination.Number && header.Hash != destination.Hash) return false;
 
         List<BlockInfo> branch = [];
         BlockHeader? current = header;
-        for (int parentIndex = headers.Count - 1; parentIndex >= 0; parentIndex--)
+        int parentIndex = headers.Count;
+        while (current is not null)
         {
+            parentIndex--;
             Hash256 parentHash = current.ParentHash!;
-            if (headers[parentIndex].Hash == parentHash)
+            if (parentIndex >= 0 && headers[parentIndex].Hash == parentHash)
             {
                 CollectionsMarshal.SetCount(headers, parentIndex + 1);
                 RestoreBranch();
@@ -201,11 +206,14 @@ public class ChainLevelHelper(
                 return true;
             }
 
+            // The split can be below the first of the headers when a block of the other branch is downloaded, so the walk goes on
+            // as far as the one in GetStartingPoint.
+            if (_syncConfig.FastSync && parentNumber < _beaconPivot.PivotDestinationNumber) return false;
+
             parentInfo.BlockNumber = parentNumber;
             branch.Add(parentInfo);
 
             current = _blockTree.FindHeader(parentHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing, parentNumber);
-            if (current is null) return false;
         }
 
         return false;
