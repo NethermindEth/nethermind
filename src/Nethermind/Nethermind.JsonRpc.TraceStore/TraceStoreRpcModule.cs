@@ -871,49 +871,22 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
     /// can be traced again.
     /// </summary>
     /// <remarks>
-    /// Such traces count state gas in <c>gasUsed</c>. Once the state or body of the block is pruned they are all there is,
-    /// so they are served as stored; the state gas fields they lack tell them apart. They hold no state-gas reservoir, but
-    /// neither does an EIP-8141 frame transaction, whose root calls the entry point. A block of such transactions alone
-    /// and a store without call traces have nothing to tell them by.
+    /// Such traces count state gas in the execution gas and have no <see cref="ParityLikeTxTrace.StoreVersion"/>. Once the
+    /// state or body of the block is pruned they are all there is, so they are served as stored.
     /// </remarks>
     /// <param name="header">The header of the block, or <c>null</c> to look it up only if its traces may be outdated.</param>
     /// <param name="block">The block, or <c>null</c> to look it up only if needed.</param>
     private bool ShouldTraceAgain(Hash256 blockHash, BlockHeader? header, Block? block, ParityTraceTypes traceTypes, List<ParityLikeTxTrace> traces)
     {
         if ((traceTypes & (ParityTraceTypes.Trace | ParityTraceTypes.VmTrace)) == ParityTraceTypes.None
-            || header is not null && !specProvider.GetSpec(header).IsEip8037Enabled)
+            || traces is not [{ StoreVersion: 0 }, ..])
         {
             return false;
         }
 
-        bool lacksReservoir = false;
-        bool callsOnlyEntryPoint = true;
-        foreach (ParityLikeTxTrace trace in traces)
-        {
-            if (trace.Action is not { Type: "call" or "create" } root) continue;
-            if (root.StateGasReservoir is not null) return false;
-            lacksReservoir = true;
-            callsOnlyEntryPoint &= root.To == Eip8141Constants.EntryPointAddress;
-        }
-
-        if (!lacksReservoir) return false;
-
-        if (header is null)
-        {
-            header = _blockFinder.FindHeader(blockHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
-            if (header is null || !specProvider.GetSpec(header).IsEip8037Enabled) return false;
-        }
-
-        if (callsOnlyEntryPoint)
-        {
-            // An ordinary transaction can call the entry point too, which only the block's transactions tell.
-            block ??= _blockFinder.FindBlock(blockHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded, header.Number);
-            if (block is null || block.Transactions.All(static tx => tx.Type == TxType.FrameTx)) return false;
-        }
-        else if (block is null && !_blockFinder.HasBlock(header.Number, blockHash))
-        {
-            return false;
-        }
+        header ??= _blockFinder.FindHeader(blockHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
+        if (header is null || !specProvider.GetSpec(header).IsEip8037Enabled) return false;
+        if (block is null && !_blockFinder.HasBlock(header.Number, blockHash)) return false;
 
         BlockHeader? previousStateChecked = null;
         return _stateReader is null || GetLiveTraceStateFailure(header, ref previousStateChecked, CancellationToken.None) is null;

@@ -69,6 +69,7 @@ public class DbPersistingBlockTracerTests
         [
             new()
             {
+                StoreVersion = ParityLikeTraceSerializer.CurrentVersion,
                 BlockHash = hash,
                 TransactionPosition = 0,
                 Action = new ParityTraceAction
