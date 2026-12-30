@@ -167,6 +167,9 @@ public class Metrics
     [CounterMetric]
     [Description("Blocks of the configured validators that the node accepted and published.")]
     public static ulong BeaconChainValidatorBlocksProposed { get; set; }
+    [CounterMetric]
+    [Description("Blocks of the configured validators that the node published but failed to import.")]
+    public static ulong BeaconChainValidatorBlocksNotImported { get; set; }
     [KeyIsLabel("reason")]
     [Description("Block proposal duties of the configured validators that published no block, by closed-cardinality reason.")]
     public static ConcurrentDictionary<StringLabel, long> BeaconChainValidatorProposalsSkipped { get; } = new();
