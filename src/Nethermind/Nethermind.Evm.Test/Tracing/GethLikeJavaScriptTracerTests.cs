@@ -357,6 +357,23 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     public void Javascript_address_inputs_preserve_nethermind_extended_input_kinds(string expression, string inputHex, string addressHex) =>
         AssertAddressInputNormalization(expression, inputHex, addressHex);
 
+    [TestCase("[]", "", 1)]
+    [TestCase("'0x'", "", 1)]
+    [TestCase("[1]", "01", 1)]
+    [TestCase("Array(32).fill(1)", "01", 32)]
+    [TestCase("[238].concat(Array(32).fill(1))", "01", 32)]
+    [TestCase("new Uint8Array([238].concat(Array(32).fill(1), [255])).subarray(0, 33)", "01", 32)]
+    [TestCase("'0xee' + '01'.repeat(32)", "01", 32)]
+    public void Javascript_toWord_keeps_low_bytes_and_pads_to_word_width(string expression, string byteHex, int count)
+    {
+        using Engine engine = new(Shanghai.Instance);
+        using ScriptObject tracer = (ScriptObject)engine.CreateTracer($$"""
+            { result: function() { return toHex(toWord({{expression}})); } }
+            """);
+        string expected = "0x" + string.Concat(Enumerable.Repeat(byteHex, count)).PadLeft(64, '0');
+        Assert.That(tracer.InvokeMethod("result"), Is.EqualTo(expected));
+    }
+
     private void AssertAddressInputNormalization(string expression, string inputHex, string addressHex)
     {
         Address address = new(addressHex);
