@@ -49,6 +49,7 @@ public sealed class FlatFileStore : IFlatFileStore, IDisposable
 
         _reorgLog.Load((blockNumber, blockHash, offset) =>
             _files.TryGetValue(blockNumber / FlatFile.SlotCount, out FlatFile? file) && file.IsBlobAt(offset, blockHash));
+        foreach (KeyValuePair<ulong, FlatFile> entry in _files) entry.Value.LoadUnflushed();
     }
 
     public bool TakesWrites => true;

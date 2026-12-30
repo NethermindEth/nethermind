@@ -135,13 +135,13 @@ public class FlatFileStoreTests
     }
 
     [Test]
-    public void Has_every_flushed_block_of_a_reorg_after_a_crash()
+    public void Has_every_block_of_a_reorg_after_a_crash()
     {
         using FlatFileStore store = CreateStore();
         store.TryWrite(5, TestItem.KeccakA, [1], WriteFlags.None);
         store.Flush();
         store.TryWrite(5, TestItem.KeccakB, [2], WriteFlags.None);
-        AssertAfterCrash("replaced but not flushed", [1], null);
+        AssertAfterCrash("replaced but not flushed", [1], [2]);
 
         store.Delete(5, TestItem.KeccakB);
         AssertAfterCrash("the replacement deleted before a flush", [1], null);
@@ -179,6 +179,75 @@ public class FlatFileStoreTests
                 Assert.That(Read(recovered, 5, TestItem.KeccakA), Is.EqualTo(first), when);
                 Assert.That(Read(recovered, 5, TestItem.KeccakB), Is.EqualTo(second), when);
             }
+        }
+    }
+
+    [Test]
+    public void Has_the_blocks_that_were_not_flushed_when_the_process_was_killed([Values] FlatFileCodec codec)
+    {
+        FlatFileStore killed = CreateStore(codec);
+        Write(killed, 4, HashOf(4), PayloadOf(4));
+        killed.Flush();
+        Assert.That(File.Exists(SlotLogPath), Is.False, "flushed");
+        Write(killed, 5, TestItem.KeccakA, PayloadOf(5));
+        Write(killed, 5, TestItem.KeccakB, PayloadOf(6));
+        Write(killed, 7, HashOf(7), PayloadOf(7));
+        byte[] log = File.ReadAllBytes(SlotLogPath);
+
+        // The killed store is left as it is, and its files are taken over.
+        FlatFileStore recovered = CreateStore(codec);
+        AssertStored("killed");
+        Write(recovered, 8, HashOf(8), PayloadOf(8));
+        recovered = CreateStore(codec);
+        AssertStored("killed again", 8);
+
+        recovered.Flush();
+        Assert.That(File.Exists(SlotLogPath), Is.False);
+        File.WriteAllBytes(SlotLogPath, [.. log, .. new byte[30]]);
+        recovered = CreateStore(codec);
+        AssertStored("killed before the log was deleted", 8);
+
+        recovered.DropForks(5, static _ => TestItem.KeccakB);
+        recovered.Delete(7, HashOf(7));
+        recovered = CreateStore(codec);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(recovered.Contains(5, TestItem.KeccakA), Is.False, "not final");
+            Assert.That(Read(recovered, 5, TestItem.KeccakB), Is.EqualTo(PayloadOf(6)));
+            Assert.That(recovered.Contains(7, HashOf(7)), Is.False, "deleted");
+        }
+
+        recovered.DeleteRange(0, BlocksPerFile);
+        Assert.That(Directory.GetFiles(_directory.Path), Is.Empty);
+
+        void AssertStored(string when, params ulong[] more)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Read(recovered, 5, TestItem.KeccakA), Is.EqualTo(PayloadOf(5)), when);
+                Assert.That(Read(recovered, 5, TestItem.KeccakB), Is.EqualTo(PayloadOf(6)), when);
+                foreach (ulong blockNumber in (ulong[])[4, 7, .. more]) Assert.That(Read(recovered, blockNumber, HashOf(blockNumber)), Is.EqualTo(PayloadOf(blockNumber)), $"{when}, {blockNumber}");
+            }
+        }
+    }
+
+    [Test]
+    public void Skips_a_logged_block_whose_blob_is_torn()
+    {
+        using FlatFileStore killed = CreateStore();
+        Write(killed, 5, HashOf(5), PayloadOf(5));
+        Write(killed, 6, HashOf(6), PayloadOf(6));
+        using (FileStream file = new(Path.Combine(_directory.Path, "000000.flat"), FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+        {
+            file.Position = file.Length - 1;
+            file.WriteByte((byte)~PayloadOf(6)[^1]);
+        }
+
+        using FlatFileStore recovered = CreateStore();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Read(recovered, 5, HashOf(5)), Is.EqualTo(PayloadOf(5)));
+            Assert.That(recovered.Contains(6, HashOf(6)), Is.False);
         }
     }
 
@@ -643,9 +712,11 @@ public class FlatFileStoreTests
         return payload?.Memory.ToArray();
     }
 
+    private string SlotLogPath => Path.Combine(_directory.Path, "000000.flat.log");
+
     private static string ReorgLogPath(string directory) => Path.Combine(directory, "reorg.log");
 
-    private string[] StoredFiles() => Directory.GetFiles(_directory.Path).Select(Path.GetFileName).Order().ToArray()!;
+    private string[] StoredFiles() => Directory.GetFiles(_directory.Path, "*" + FlatFileStore.FileExtension).Select(Path.GetFileName).Order().ToArray()!;
 
     private long FileLength(int fileNumber) => new FileInfo(Path.Combine(_directory.Path, $"{fileNumber:D6}.flat")).Length;
 
