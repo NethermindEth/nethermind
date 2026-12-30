@@ -727,6 +727,8 @@ internal static class NodeRecordBulkSet
                 hashedCount++;
             }
 
+            // Once per level, not per node: this is the commit hot path, and parallel workers run it.
+            Metrics.AddTreeNodeRlpEncodings(level.Length);
             if (hashedCount == 0) return;
 
             using INodeRecordWriteBatch batch = _store.StartWriteBatch(totalLength);
@@ -741,6 +743,7 @@ internal static class NodeRecordBulkSet
 
             Span<ValueHash256> hashes = _workingState.Hashes[..hashedCount];
             KeccakBatch.Hash(buffer, messages[..hashedCount], hashes);
+            Metrics.AddTreeNodeHashCalculations(hashedCount);
             for (int i = 0; i < hashedCount; i++)
             {
                 hashes[i].Bytes.CopyTo(buffer[(recordStarts[i] + NodeRecordCodec.HashOffset)..]);

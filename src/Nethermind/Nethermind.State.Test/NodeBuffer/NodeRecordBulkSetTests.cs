@@ -355,6 +355,33 @@ internal class NodeRecordBulkSetTests
         }
     }
 
+    // The counters are process-wide, so other tests may add to them: only lower bounds hold.
+    [Test]
+    public void Trie_node_counters_count_encoded_hashed_and_decoded_nodes([Values] bool warmUp)
+    {
+        List<(Hash256 key, byte[]? value)> items = PatriciaTreeBulkSetterTests.GenRandomOfLength(100, seed: 6);
+        long encodings = Trie.Metrics.TreeNodeRlpEncodings;
+        long hashes = Trie.Metrics.TreeNodeHashCalculations;
+        (DictionaryNodeSource source, _, Dictionary<TreePath, byte[]> persisted, (ValueHash256 Hash, ulong Pointer) root) = PersistedTrie(items);
+        encodings = Trie.Metrics.TreeNodeRlpEncodings - encodings;
+        hashes = Trie.Metrics.TreeNodeHashCalculations - hashes;
+
+        long decodings = Trie.Metrics.TreeNodeRlpDecodings;
+        using NodeRecordBuffer buffer = new(0, SmallGenerationBytes);
+        using NodeRecordBufferPin retain = buffer.PinHead();
+        if (warmUp) source.WarmUp(buffer, root, items[0].key.ValueHash256, forDelete: false);
+        BulkSet(buffer, source, null, root, [(items[0].key, NewValue)], canParallelize: false);
+        decodings = Trie.Metrics.TreeNodeRlpDecodings - decodings;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(encodings, Is.GreaterThanOrEqualTo(persisted.Count), "encodings of the nodes a bulk set wrote");
+            Assert.That(hashes, Is.GreaterThanOrEqualTo(persisted.Count), "hashes of the nodes a bulk set wrote");
+            Assert.That(source.FetchCount, Is.Positive, "nodes read from the source");
+            Assert.That(decodings, Is.GreaterThanOrEqualTo(source.FetchCount), "decodings of the nodes read from the source");
+        }
+    }
+
     [Test]
     public void Warm_up_publishes_a_linked_prefix_only_after_descent([Values] bool missingLeaf)
     {
