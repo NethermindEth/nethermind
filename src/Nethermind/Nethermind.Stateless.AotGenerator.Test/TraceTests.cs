@@ -57,6 +57,24 @@ public class TraceTests
         Assert.That(trace.Undispatched(map).Distinct().Order(), Is.EqualTo(pcs));
     }
 
+    // PUSH1 3, JUMP, JUMPDEST, STOP
+    [TestCase(new byte[] { 0x60, 0x03, 0x56, 0x5b, 0x00 }, 2, true, new[] { 2 }, Description = "After a jump")]
+    // CALLDATASIZE, PUSH1 5, JUMPI, STOP, JUMPDEST, STOP
+    [TestCase(new byte[] { 0x36, 0x60, 0x05, 0x57, 0x00, 0x5b, 0x00 }, 3, true, new[] { 1, 3 }, Description = "After a conditional jump it follows")]
+    // CALLDATASIZE, PUSH1 6, JUMPI, JUMPDEST, STOP, JUMPDEST, STOP
+    [TestCase(new byte[] { 0x36, 0x60, 0x06, 0x57, 0x5b, 0x00, 0x5b, 0x00 }, 3, false, new[] { 1, 3, 4 }, Description = "After one it falls through")]
+    public void A_path_cut_off_after_a_jump_saves_no_JUMPDEST_the_interpreter_lands_past(byte[] code, int maxOps, bool taken, int[] pcs)
+    {
+        CodeMap map = new(code);
+        Segment trace = Segments.Trace(map, 0, maxOps, _ => taken);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(trace.End, Is.EqualTo(SegmentEnd.Fall));
+            Assert.That(trace.Undispatched(map).Order(), Is.EqualTo(pcs));
+        }
+    }
+
     [Test]
     public void Trace_follows_the_return_from_an_internal_function_to_the_address_it_pushed()
     {

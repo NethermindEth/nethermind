@@ -55,7 +55,9 @@ internal sealed record Segment(int Start, Op[] Ops, int Next, SegmentEnd End, bo
             if (op.Opcode == Opcodes.JumpI && Follow[i] && i < Ops.Length - 1 && map.LandsPast(op.Pc + 1)) yield return op.Pc + 1;
         }
 
-        if (End == SegmentEnd.Fall && map.LandsPast(Next)) yield return Next;
+        // A path cut off right after a jump it followed goes on where the interpreter's own jump lands.
+        bool jumped = Ops.Length > 0 && (Ops[^1].Opcode == Opcodes.Jump || Follow[^1]);
+        if (End == SegmentEnd.Fall && !jumped && map.LandsPast(Next)) yield return Next;
     }
 }
 
