@@ -275,7 +275,7 @@ namespace Nethermind.TxPool
             _frameEvictionRetryBudget = txPoolConfig.FrameTxEvictionRetryBudget;
             _frameRevalidationDeferralBudget = txPoolConfig.FrameTxRevalidationDeferralBudget;
             _frameTxPrefixSimulator = frameTxPrefixSimulator;
-            _accounts = _accountCache = new AccountCache(_headInfo.ReadOnlyStateProvider);
+            _accounts = _accountCache = new AccountCache(_headInfo.ReadOnlyStateProvider, AccountCacheCapacity(txPoolConfig));
             _specProvider = _headInfo.SpecProvider;
             _pendingDelegations = new DelegationCache(_specProvider.ChainId);
             ObserveHeadSpec(_specProvider.GetCurrentHeadSpec());
@@ -674,6 +674,18 @@ namespace Nethermind.TxPool
 
         // only for testing reasons
         internal MempoolTransaction[] GetOwnPendingTransactions() => _broadcaster.GetSnapshot();
+
+        /// <summary>Every sender both pools can hold, on top of the smallest cache.</summary>
+        /// <remarks>Every head update reads each pooled sender's account under the head write lock, so a cache
+        /// holding fewer of them reads the rest from the state on every head. The smallest cache is kept on top for
+        /// the senders of transactions that never enter a pool, whose admission fills the cache too.</remarks>
+        private static int AccountCacheCapacity(ITxPoolConfig config)
+        {
+            long blobPoolSize = config.BlobsSupport.IsPersistentStorage() ? config.PersistentBlobStorageSize
+                : config.BlobsSupport == BlobsSupportMode.InMemory ? config.InMemoryBlobPoolSize
+                : 0;
+            return (int)Math.Min((long)AccountCache.MinCapacity + config.Size + blobPoolSize, AccountCache.MaxCapacity);
+        }
 
         private void OnInsertedTx(object? sender, SortedPool<ValueHash256, MempoolTransaction, AddressAsKey>.SortedPoolEventArgs args)
         {
@@ -3691,6 +3703,11 @@ namespace Nethermind.TxPool
 
         internal sealed class AccountCache : IAccountStateProvider
         {
+            private const int Shards = 16;
+            internal const int MinCapacity = Shards * 1_024;
+            // Bounds what a misconfigured pool size can make the cache allocate.
+            internal const int MaxCapacity = 1 << 23;
+
             private readonly IAccountStateProvider _provider;
             private readonly ClockCache<AddressAsKey, AccountStruct>[] _caches;
             // Per shard, fills publish under the same gate as explicit invalidations; each targeted removal or clear
@@ -3704,16 +3721,18 @@ namespace Nethermind.TxPool
             internal bool TryGetCached(Address address, out AccountStruct account) =>
                 _caches[GetCacheIndex(address)].TryGet(address, out account);
 
-            public AccountCache(IAccountStateProvider provider)
+            /// <param name="capacity">Accounts to hold over all shards, kept within <see cref="MinCapacity"/> and <see cref="MaxCapacity"/>.</param>
+            public AccountCache(IAccountStateProvider provider, int capacity = MinCapacity)
             {
                 _provider = provider;
-                _caches = new ClockCache<AddressAsKey, AccountStruct>[16];
+                int shardCapacity = (Math.Clamp(capacity, MinCapacity, MaxCapacity) + Shards - 1) / Shards;
+                _caches = new ClockCache<AddressAsKey, AccountStruct>[Shards];
                 _fillGates = new Lock[_caches.Length];
                 _evictions = new long[_caches.Length];
                 for (int i = 0; i < _caches.Length; i++)
                 {
                     // Cache per nibble to reduce contention as TxPool is very parallel
-                    _caches[i] = new ClockCache<AddressAsKey, AccountStruct>(1_024);
+                    _caches[i] = new ClockCache<AddressAsKey, AccountStruct>(shardCapacity);
                     _fillGates[i] = new Lock();
                 }
             }
