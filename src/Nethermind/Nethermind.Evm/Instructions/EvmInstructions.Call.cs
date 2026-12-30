@@ -440,9 +440,7 @@ public static partial class EvmInstructions
         state.AddAccountRead(target);
         bool chargesNewAccount = ChargesNewAccount<TSpec>(state, target, hasValueTransfer);
         if (chargesNewAccount && !TGasPolicy.TryConsumeNewAccountCreation<TEip8037>(ref gas)) goto OutOfGas;
-        // A later halt drops the step's state gas cost, and a refill on low balance does not lower it, as for CALL.
         long traceStateGasCost = TTracingInst.IsActive && TEip8037.IsActive && chargesNewAccount ? TGasPolicy.GetNewAccountStateCost() : 0;
-        if (traceStateGasCost != 0) vm.TraceOperationStateGasCost(traceStateGasCost);
 
         // EIP-8279: both post balances, as for a value CALL.
         Address executingAccount = vmState.Env.ExecutingAccount;
@@ -451,6 +449,8 @@ public static partial class EvmInstructions
             goto OutOfGas;
         if (hasValueTransfer && state.GetBalance(executingAccount) < value)
         {
+            // The refill below does not lower the step's state gas cost, as for CALL.
+            if (traceStateGasCost != 0) vm.TraceOperationStateGasCost(traceStateGasCost);
             if (vm.IsTracingActions)
             {
                 vm.TraceActionStateGasReservoir(in gas);
@@ -488,14 +488,13 @@ public static partial class EvmInstructions
                     traceStateGasCost += TransientCreateBalanceStateCost<TGasPolicy>(in original, in targetBalance, targetBalance + value);
                 }
             }
-
-            if (TTracingInst.IsActive && TEip8037.IsActive) vm.TraceOperationStateGasCost(traceStateGasCost);
         }
 
         // EIP-8037: as for CALL, the step's cost is its execution charge alone. No charge can fail past this point, so a
         // halting step reports none.
         if (TTracingInst.IsActive && TEip8037.IsActive)
         {
+            if (traceStateGasCost != 0) vm.TraceOperationStateGasCost(traceStateGasCost);
             vm.TraceOperationGasCost(traceGasCost);
             vm.TraceOperationReady(traceGasCost);
         }

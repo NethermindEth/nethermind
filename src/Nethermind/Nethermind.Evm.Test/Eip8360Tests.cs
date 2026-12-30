@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Blockchain.Tracing.GethStyle;
@@ -24,6 +26,7 @@ using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
+using Nethermind.JsonRpc.Modules.Trace;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 using Nethermind.Specs;
@@ -569,6 +572,55 @@ public class Eip8360Tests : VirtualMachineTestsBase
                 ? Eip8038Constants.AccountWrite + Eip8038Constants.ColdAccountAccess
                 : 2 * Eip8038Constants.AccountWrite + Eip8038Constants.WarmAccess));
         }
+    }
+
+    /// <remarks>
+    /// PAY pays the NEW_ACCOUNT of its target, then runs out of gas on the ACCOUNT_WRITE of the TCREATE account's changed
+    /// balance. The halt undoes the state charge, so the step costs all the gas it had, which bounds where it halted.
+    /// </remarks>
+    [Test]
+    public void Parity_vm_trace_of_pay_halting_on_a_tcreate_balance_write_reports_no_state_gas([Values] bool streamed)
+    {
+        const ulong chargedBeforeWrite = Eip8038Constants.AccountWrite + Eip8038Constants.ColdAccountAccess + (ulong)GasCostOf.NewAccountState;
+        byte[] init = Eip5920Tests.Pay(Prepare.EvmCode, TestItem.AddressF, 1).STOP().Done;
+        // Funded before the transaction, so it pays without an endowment.
+        TestState.CreateAccount(TCreateAddress(Factory, init), 1);
+        TestState.Commit(PaySpec);
+        InstallCode(Factory, Prepare.EvmCode.TCreate(init, Salt, 0).Op(Instruction.POP).STOP().Done);
+        (Block block, Transaction tx) = BuildFactoryCall();
+        tx.GasLimit = 226_000;
+
+        using JsonDocument trace = JsonDocument.Parse(TraceVm(block, tx, streamed));
+        JsonElement step = trace.RootElement[0].GetProperty("vmTrace").GetProperty("ops").EnumerateArray()
+            .Single(static op => op.GetProperty("sub").ValueKind != JsonValueKind.Null).GetProperty("sub").GetProperty("ops").EnumerateArray()
+            .Single(static op => op.GetProperty("op").GetString() == nameof(Instruction.PAY));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(step.GetProperty("ex").ValueKind, Is.EqualTo(JsonValueKind.Null));
+            Assert.That(step.TryGetProperty("stateGasCost", out _), Is.False);
+            Assert.That(step.GetProperty("cost").GetUInt64(), Is.InRange(chargedBeforeWrite, chargedBeforeWrite + Eip8038Constants.AccountWrite - 1));
+        }
+    }
+
+    private byte[] TraceVm(Block block, Transaction tx, bool streamed)
+    {
+        ArrayBufferWriter<byte> sink = new();
+        using Utf8JsonWriter writer = new(sink);
+        TestSpecProvider specProvider = new(PaySpec);
+        writer.WriteStartArray();
+        using StreamingParityLikeBlockTracer? streaming = streamed
+            ? new(ParityTraceTypes.VmTrace, ParityTraceStreamMode.Replay, includeTxHash: false, writer, pipeWriter: null, CancellationToken.None, specProvider: specProvider)
+            : null;
+        ParityLikeBlockTracer tracer = streaming ?? new ParityLikeBlockTracer(ParityTraceTypes.VmTrace, specProvider);
+        tracer.StartNewBlockTrace(block);
+        ExecuteFactoryCall(block, tx, ((IBlockTracer)tracer).StartNewTxTrace(tx), PaySpec);
+        tracer.EndTxTrace();
+        tracer.EndBlockTrace();
+        if (!streamed) JsonSerializer.Serialize(writer, new ParityTxTraceFromReplay(tracer.BuildResult()), EthereumJsonSerializer.JsonOptions);
+        writer.WriteEndArray();
+        writer.Flush();
+        return sink.WrittenSpan.ToArray();
     }
 
     [Test]
