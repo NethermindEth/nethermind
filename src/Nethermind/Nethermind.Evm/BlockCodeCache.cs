@@ -92,7 +92,9 @@ public sealed partial class BlockCodeCache : ICodeCache
     {
         _inner.Set(in codeHash, codeInfo);
 
-        // Another transaction missing on the same code may have loaded it first.
+        // Read the budget before looking up the key. A concurrent load could otherwise fill
+        // the cache with this entry between the miss and the budget check, causing a needless eviction.
+        long retainedBytes = Volatile.Read(ref _retained.Bytes);
         if (_retained.Code.TryGetValue(codeHash, out Entry? loaded))
         {
             Record(loaded);
@@ -103,7 +105,7 @@ public sealed partial class BlockCodeCache : ICodeCache
         long charge = codeInfo.CodeLength + (codeInfo.CodeLength >> 3) + EntryOverheadBytes;
         AddDispatchMapCharge(codeInfo.CodeLength, ref charge);
         long transaction = _currentTransaction;
-        if (Volatile.Read(ref _retained.Bytes) + charge > _maxBytes && (transaction == 0 || !_retained.TryMakeRoom(charge, _maxBytes)))
+        if (retainedBytes + charge > _maxBytes && (transaction == 0 || !_retained.TryMakeRoom(charge, _maxBytes)))
         {
             return;
         }
