@@ -323,6 +323,106 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 ? EvmInstructions.InstructionPush2Core<TGasPolicy, OffFlag, OffFlag, OnFlag, TCarriedGas>(ref stack, ref gas, ref state.Vm, ref pc, ref opCodeCount, out tookJump)
                 : EvmInstructions.InstructionPush2Core<TGasPolicy, OffFlag, OffFlag, OffFlag, TCarriedGas>(ref stack, ref gas, ref Unsafe.NullRef<VirtualMachine<TGasPolicy>>(), ref pc, ref opCodeCount, out tookJump);
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryGetDupZeroBranch<TOpCount>(
+            ref EvmStack stack,
+            ulong gas,
+            nint pc,
+            out bool tookJump,
+            out nint destination,
+            out ulong gasCost)
+            where TOpCount : struct, EvmInstructions.IOpCount
+        {
+            tookJump = false;
+            destination = 0;
+            gasCost = 3 * GasPolicy.VeryLowGasCost.GasCost + GasPolicy.JumpIGasCost.GasCost;
+
+            if (stack.CodeLength < 6 || pc < 0 || pc > stack.CodeLength - 6)
+                return false;
+
+            ref byte code = ref stack.Code;
+            if (Unsafe.Add(ref code, pc + 1) != (byte)Instruction.ISZERO
+                || Unsafe.Add(ref code, pc + 2) != (byte)Instruction.PUSH2
+                || Unsafe.Add(ref code, pc + 5) != (byte)Instruction.JUMPI)
+                return false;
+
+            int depth = TOpCount.Count;
+            if (stack.Head < depth || stack.Head >= EvmStack.MaxStackSize - 2)
+                return false;
+
+            ref byte top = ref stack.PeekBytesByRefUnchecked();
+            ref byte source = ref Unsafe.Subtract(ref top, (depth - 1) * EvmStack.WordSize);
+            tookJump = EvmStack.IsSlotZero(ref source);
+            if (tookJump)
+            {
+                destination = (nint)((Unsafe.Add(ref code, pc + 3) << 8) | Unsafe.Add(ref code, pc + 4));
+                if (!stack.IsKnownJumpDestination((int)destination))
+                    return false;
+
+                gasCost += GasPolicy.JumpDestGasCost.GasCost;
+            }
+
+            return gas >= gasCost;
+        }
+
+        /// <summary>Executes a DUP1/2/3 followed by ISZERO, PUSH2 and JUMPI without materializing the transient stack words.</summary>
+        /// <remarks>
+        /// The handler is installed only in untraced host tables carrying Ethereum execution gas. It falls through to the
+        /// ordinary DUP handler before changing any state whenever the complete sequence cannot be proven safe.
+        /// </remarks>
+        [SkipLocalsInit]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType ExecuteDupZeroBranchOpcode<TOpCount, TCancelable>(
+            ref EvmStack stack,
+            ulong gas,
+            ref DispatchState state,
+            nint pc,
+            nint opCodeCount)
+            where TOpCount : struct, EvmInstructions.IOpCount
+            where TCancelable : struct, IFlag
+        {
+            delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType> fallback =
+                &ExecuteOpcode<DupOpcode<TOpCount, OffFlag>, OffFlag, TCancelable, OnFlag>;
+
+            bool fused = TryGetDupZeroBranch<TOpCount>(ref stack, gas, pc, out bool tookJump, out nint destination, out ulong gasCost);
+            nint next;
+            if (fused)
+            {
+                gas -= gasCost;
+                pc = tookJump ? destination + 1 : pc + 6;
+                opCodeCount += tookJump ? 5 : 4;
+
+                if (tookJump && TCancelable.IsActive && opCodeCount >= state.CancellationPollAt)
+                    return ExitOpcode(ref state, carriesExecutionGas: true, gas, pc, opCodeCount, EvmExceptionType.None);
+
+                next = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)];
+            }
+            else
+            {
+                next = (nint)fallback;
+            }
+
+            IL.EnsureLocal(in next);
+
+            IL.Emit.Ldarg(nameof(stack));
+            IL.Emit.Ldarg(nameof(gas));
+            IL.Emit.Ldarg(nameof(state));
+            IL.Emit.Ldarg(nameof(pc));
+            IL.Emit.Ldarg(nameof(opCodeCount));
+            IL.Push(next);
+            IL.Emit.Tail();
+            IL.Emit.Calli(new StandAloneMethodSig(
+                CallingConventions.Standard,
+                TypeRef.Type<EvmExceptionType>(),
+                TypeRef.Type<EvmStack>().MakeByRefType(),
+                TypeRef.Type<ulong>(),
+                TypeRef.Type<DispatchState>().MakeByRefType(),
+                TypeRef.Type<nint>(),
+                TypeRef.Type<nint>()));
+            IL.Emit.Ret();
+            throw IL.Unreachable();
+        }
+
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static EvmExceptionType ExecuteOpcode<TOpcode, TTracingInst, TCancelable, TContinuable>(
