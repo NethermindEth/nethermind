@@ -43,6 +43,10 @@ namespace Nethermind.Blockchain.Receipts
 
         public bool HasBlock(ulong blockNumber, Hash256 hash) => false;
 
+        public void Flush()
+        {
+        }
+
         public void EnsureCanonical(Block block)
         {
         }

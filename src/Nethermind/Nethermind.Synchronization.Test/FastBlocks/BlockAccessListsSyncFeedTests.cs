@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -115,6 +116,44 @@ public class BlockAccessListsSyncFeedTests
             peerInfo,
             DisconnectReason.InvalidTxOrUncle,
             Arg.Is<string>(static message => message.Contains("invalid block access list")));
+    }
+
+    [Test]
+    public async Task Keeps_block_access_lists_progress_when_flushing_them_fails()
+    {
+        SetUpThreeBlockFeed(BlockAccessListEncodings.Canonical);
+        using BlockAccessListsSyncBatch batch = (await _feed.PrepareRequest())!;
+        batch.Response = BuildBlockAccessLists(batch.Infos.OfType<BlockInfo>().Select(static _ => BlockAccessListEncodings.Canonical).ToArray());
+        batch.ResponseSourcePeer = CreateSession(TestItem.PublicKeyA);
+        ulong? pointerBefore = _syncPointers.LowestInsertedBlockAccessListBlockNumber;
+        _feed.HandleResponse(batch);
+        _blockAccessListStore.When(static store => store.Flush()).Throw(new IOException("Flush failed"));
+
+        Assert.That(() => _feed.PrepareRequest(), Throws.InstanceOf<IOException>());
+        Assert.That(_syncPointers.LowestInsertedBlockAccessListBlockNumber, Is.EqualTo(pointerBefore));
+    }
+
+    [Test]
+    public async Task Flushes_once_when_every_remaining_height_was_pruned_meanwhile()
+    {
+        SetUpThreeBlockFeed();
+        // More than one call to the status list goes over.
+        const ulong pivot = 20_000;
+        _blockTree.SyncPivot.Returns((pivot, TestItem.KeccakA));
+        _syncPointers.LowestInsertedBlockAccessListBlockNumber = pivot - 1;
+        _blockTree.FindCanonicalBlockInfo(Arg.Any<ulong>()).Returns(static call => new BlockInfo(TestItem.KeccakA, 0) { BlockNumber = call.Arg<ulong>() });
+        _blockTree.FindHeader(TestItem.KeccakA, blockNumber: Arg.Any<ulong?>()).Returns(static call =>
+            Build.A.BlockHeader.WithNumber(call.Arg<ulong?>()!.Value).WithBlockAccessListHash(TestItem.KeccakB).TestObject);
+        _feed.InitializeFeed();
+        _historyPruner.BalCutoffBlockNumber.Returns(pivot);
+
+        BlockAccessListsSyncBatch? batch = await _feed.PrepareRequest();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(batch, Is.Null);
+            _blockAccessListStore.Received(1).Flush();
+        }
     }
 
     [Test]

@@ -3,9 +3,9 @@
 
 using System;
 using System.Diagnostics;
+using Nethermind.Blockchain.FlatFiles;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Db;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 #pragma warning disable 618
@@ -14,38 +14,11 @@ namespace Nethermind.Blockchain.Receipts
 {
     public ref struct ReceiptsIterator
     {
-        // A native slice is owned by its handle, even for an empty value. A zero handle
-        // needs no release. Only a span obtained through GetSpan goes back by address.
-        internal readonly ref struct ReceiptData
-        {
-            private readonly IDb? _db;
-            private readonly nint _handle;
-            public ReadOnlySpan<byte> Bytes { get; }
-
-            public ReceiptData(Span<byte> bytes, IDb db)
-            {
-                Bytes = bytes;
-                _db = db;
-            }
-
-            public ReceiptData(ReadOnlySpan<byte> bytes, IDb db, nint handle)
-            {
-                Bytes = bytes;
-                _db = handle == 0 ? null : db;
-                _handle = handle;
-            }
-
-            public void Dispose()
-            {
-                if (_handle != 0) ((IReadOnlyNativeKeyValueStore)_db!).DangerousReleaseHandle(_handle);
-                else if (!Bytes.IsEmpty) _db?.DangerousReleaseMemory(Bytes);
-            }
-        }
-
+        private readonly IPinnedValueOwner? _owner;
+        private readonly nint _handle;
         private readonly int _length;
         private RlpReader _reader;
         private readonly RlpReader _start;
-        private readonly ReceiptData _data;
 
         private readonly TxReceipt[]? _receipts;
         private int _receiptIndex;
@@ -65,19 +38,14 @@ namespace Nethermind.Blockchain.Receipts
         private readonly Hash256? _blockHash;
         private readonly ulong _blockNumber;
 
-        public ReceiptsIterator(scoped in Span<byte> receiptsData, IDb blocksDb, Func<IReceiptsRecovery.IRecoveryContext?>? recoveryContextFactory, IReceiptRefDecoder receiptRefDecoder,
+        public ReceiptsIterator(scoped in ReadOnlySpan<byte> receiptsData, IPinnedValueOwner? owner, nint handle, Func<IReceiptsRecovery.IRecoveryContext?>? recoveryContextFactory, IReceiptRefDecoder receiptRefDecoder,
             Func<IReceiptsRecovery.IRecoveryContext?>? logRecoveryContextFactory = null)
-            : this(new ReceiptData(receiptsData, blocksDb), recoveryContextFactory, receiptRefDecoder, logRecoveryContextFactory)
         {
-        }
-
-        internal ReceiptsIterator(ReceiptData data, Func<IReceiptsRecovery.IRecoveryContext?>? recoveryContextFactory,
-            IReceiptRefDecoder receiptRefDecoder, Func<IReceiptsRecovery.IRecoveryContext?>? logRecoveryContextFactory = null)
-        {
-            RlpReader reader = new(data.Bytes);
+            RlpReader reader = new(receiptsData);
             ReceiptArrayStorageDecoder.TrySkipCompactPrefix(ref reader, out ReadOnlySpan<byte> txHashes);
-            _data = data;
             _txHashes = txHashes;
+            _owner = owner;
+            _handle = handle;
             _receipts = null;
             _receiptIndex = 0;
             _recoveryContextFactory = recoveryContextFactory;
@@ -87,7 +55,7 @@ namespace Nethermind.Blockchain.Receipts
             _receiptRefDecoder = receiptRefDecoder;
             _receiptRefTopicDecoder = receiptRefDecoder as IReceiptRefTopicDecoder;
 
-            if (!data.Bytes.IsEmpty)
+            if (receiptsData.Length != 0)
             {
                 // The compact list declares one byte less than its receipts take, so a receipt counts while it
                 // starts before the declared end, as the receipts of the list do.
@@ -98,9 +66,9 @@ namespace Nethermind.Blockchain.Receipts
             _start = _reader;
         }
 
-        internal ReceiptsIterator(ReceiptData data, IReceiptRefDecoder receiptRefDecoder,
+        internal ReceiptsIterator(scoped in ReadOnlySpan<byte> receiptsData, IPinnedValueOwner? owner, nint handle, IReceiptRefDecoder receiptRefDecoder,
             IReceiptsRecovery.IDeferredLogRecoveryContext recoveryContext, Hash256? blockHash = null, ulong blockNumber = 0)
-            : this(data, null, receiptRefDecoder)
+            : this(receiptsData, owner, handle, null, receiptRefDecoder)
         {
             _deferredRecoveryContext = recoveryContext;
             _selectiveLogRecoveryContext = recoveryContext;
@@ -116,6 +84,7 @@ namespace Nethermind.Blockchain.Receipts
         {
             _reader = new RlpReader();
             _length = receipts.Length;
+            _owner = null;
             _receipts = receipts;
             _receiptIndex = 0;
             _recoveryContextConfigured = true;
@@ -285,7 +254,7 @@ namespace Nethermind.Blockchain.Receipts
 
         public readonly void Dispose()
         {
-            _data.Dispose();
+            _owner?.ReleasePinned(_handle);
             _recoveryContext?.Dispose();
             _selectiveLogRecoveryContext?.Dispose();
         }
