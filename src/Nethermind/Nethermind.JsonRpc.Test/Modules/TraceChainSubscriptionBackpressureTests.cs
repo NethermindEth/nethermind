@@ -58,6 +58,43 @@ public class TraceChainSubscriptionBackpressureTests
     }
 
     [Test]
+    public async Task Waiting_replay_does_not_load_block_body_until_the_previous_notification_finishes()
+    {
+        IJsonRpcDuplexClient client = Substitute.For<IJsonRpcDuplexClient>();
+        TaskCompletionSource writing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<int> release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.SendJsonRpcResult(Arg.Any<JsonRpcResult>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            writing.TrySetResult();
+            return release.Task.WaitAsync(call.ArgAt<CancellationToken>(1));
+        });
+        BlockingRentalPool pool = new();
+        using TraceChainSubscription first = CreateSubscription(client, pool);
+        using TraceChainSubscription second = CreateSubscription(client, pool);
+        using CancellationTokenSource cancellation = new(TimeSpan.FromSeconds(5));
+        GethTraceOptions options = new();
+        Task<bool> firstReplay = first.ReplayBlockAsync(static () => Build.A.Block.TestObject, true, new(), options, cancellation.Token);
+        await writing.Task.WaitAsync(cancellation.Token);
+        bool loaded = false;
+        Task<bool> secondReplay = second.ReplayBlockAsync(() =>
+        {
+            loaded = true;
+            return Build.A.Block.TestObject;
+        }, false, new(), options, cancellation.Token);
+        try
+        {
+            Assert.That(loaded, Is.False);
+        }
+        finally
+        {
+            release.TrySetResult(1);
+            await Task.WhenAll(firstReplay, secondReplay);
+        }
+        Assert.That(loaded, Is.True);
+        Assert.That(pool.Entered.Task.IsCompleted, Is.False);
+    }
+
+    [Test]
     public async Task Cancelled_waiter_does_not_release_the_active_blocks_permit()
     {
         IJsonRpcDuplexClient client = Substitute.For<IJsonRpcDuplexClient>();
@@ -140,7 +177,7 @@ public class TraceChainSubscriptionBackpressureTests
     }
 
     private static Task<bool> Replay(TraceChainSubscription subscription, CancellationToken token) =>
-        subscription.ReplayBlockAsync(Build.A.Block.TestObject, new TraceChainOptions(), new GethTraceOptions(), token);
+        subscription.ReplayBlockAsync(static () => Build.A.Block.WithTransactions(Build.A.Transaction.TestObject).TestObject, false, new TraceChainOptions(), new GethTraceOptions(), token);
 
     private static async Task ObserveReplay(Task<bool> replay)
     {

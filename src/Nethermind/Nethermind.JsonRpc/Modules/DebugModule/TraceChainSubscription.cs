@@ -93,13 +93,20 @@ internal sealed class TraceChainSubscription : Subscription, IPostAcknowledgemen
         }
     }
 
-    internal async Task<bool> ReplayBlockAsync(Block block, TraceChainOptions options, GethTraceOptions effective, CancellationToken token)
+    internal async Task<bool> ReplayBlockAsync(Func<Block> findBlock, bool sendEmpty, TraceChainOptions options, GethTraceOptions effective, CancellationToken token)
     {
         await _inFlightBlock.WaitAsync(token);
         TraceChainBlock? result = null;
         try
         {
             token.ThrowIfCancellationRequested();
+            Block block = findBlock();
+            if (block.Transactions.Length == 0)
+            {
+                if (sendEmpty) await SendAsync(new TraceChainBlock(block.Number, block.Hash!, []), token);
+                return !IsDisposed;
+            }
+
             Action<IRpcModule> returnRental = _returnRental!;
             IRpcModule rented = await _rentalPool!.RentExclusive(token);
             bool transferred = false;

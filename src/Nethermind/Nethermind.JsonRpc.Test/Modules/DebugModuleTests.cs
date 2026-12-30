@@ -1833,26 +1833,23 @@ public class DebugModuleTests
             .debug_subscribe("traceChain", new BlockParameter(0UL), new BlockParameter(1UL)));
         using PendingTraceChainResponse first = Subscribe();
         using TraceChainSubscription queued = new(client, manager, LimboLogs.Instance.GetClassLogger<DebugModuleTests>(),
-            static (_, _) => Task.CompletedTask);
+            async (subscription, token) =>
+            {
+                using GethLikeTxTrace result = new(secondResource);
+                await subscription.SendAsync(new TraceChainBlock(1, TestItem.KeccakA,
+                    [new TraceChainTransaction(TestItem.KeccakB, result, null)]), token);
+            });
         RpcTest.ConfigureTraceChainRental(first.Subscription, module);
-        Task? queuedSend = null;
-
-        async Task SendQueued()
-        {
-            using GethLikeTxTrace result = new(secondResource);
-            await queued.SendAsync(new TraceChainBlock(1, TestItem.KeccakA,
-                [new TraceChainTransaction(TestItem.KeccakB, result, null)]), CancellationToken.None);
-        }
         try
         {
             first.TakeActivation().Activate();
             await stream.Writing.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            queuedSend = SendQueued();
+            queued.Activate();
             await client.SecondSendQueued.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
             client.Dispose();
 
-            await Assert.CatchAsync<OperationCanceledException>(() => queuedSend.WaitAsync(TimeSpan.FromSeconds(5)));
+            await queued.Completion.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.That(first.Subscription.Completion.IsCompleted, Is.False, "the active write is still gated");
             firstResource.DidNotReceive().Dispose();
             secondResource.Received(1).Dispose();
@@ -1865,7 +1862,7 @@ public class DebugModuleTests
             stream.ReleaseWrite.TrySetResult();
             first.Subscription.Abort();
             queued.Abort();
-            if (queuedSend is not null) await queuedSend.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            await queued.Completion.WaitAsync(TimeSpan.FromSeconds(5));
             await first.Subscription.Completion.WaitAsync(TimeSpan.FromSeconds(5));
         }
     }

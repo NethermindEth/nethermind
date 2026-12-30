@@ -83,22 +83,16 @@ public partial class DebugRpcModule
     {
         for (ulong number = first + 1; ; number++)
         {
-            token.ThrowIfCancellationRequested();
-            // Look up each block when replay reaches it, not when the range is registered.
-            Block block = blockFinder.FindBlock(new BlockParameter(number))
-                ?? throw new InvalidOperationException($"Cannot find block {number}");
-            using (ResultWrapper<string>? stateError = CheckTraceBaseState<string>(block.Header))
-                if (stateError is not null) throw new InvalidOperationException(stateError.Result.Error);
+            if (!await sink.ReplayBlockAsync(FindBlock, number == last, options, effective, token) || number == last) break;
 
-            if (block.Transactions.Length != 0)
+            Block FindBlock()
             {
-                if (!await sink.ReplayBlockAsync(block, options, effective, token)) break;
+                Block block = blockFinder.FindBlock(new BlockParameter(number))
+                    ?? throw new InvalidOperationException($"Cannot find block {number}");
+                using ResultWrapper<string>? stateError = CheckTraceBaseState<string>(block.Header);
+                if (stateError is not null) throw new InvalidOperationException(stateError.Result.Error);
+                return block;
             }
-            else if (number == last)
-            {
-                await sink.SendAsync(new TraceChainBlock(number, block.Hash!, []), token);
-            }
-            if (number == last) break;
         }
     }
 
