@@ -79,6 +79,24 @@ public class BlockCodeCacheTests
     }
 
     [Test]
+    public void A_transaction_cannot_evict_warmed_code_for_an_entry_larger_than_the_cap()
+    {
+        BlockCodeCache cache = new(NoopCodeCache.Instance, maxBytes: LargeCodeCharge);
+        CodeInfo warmed = Load(cache, count: 1)[0];
+        ValueHash256 resident = Hash(0);
+        ValueHash256 oversized = Hash(1);
+
+        using (cache.BeginTransaction()) cache.Set(in oversized, new CodeInfo(new byte[LargeCodeLength + 1]));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(cache.Get(in resident), Is.SameAs(warmed));
+            Assert.That(cache.Get(in oversized), Is.Null);
+            Assert.That(cache.Bytes, Is.EqualTo(LargeCodeCharge));
+        }
+    }
+
+    [Test]
     public void Past_the_cap_code_of_warming_and_finished_transactions_gives_way_to_a_running_transaction()
     {
         BlockCodeCache cache = new(NoopCodeCache.Instance, maxBytes: 10 * LargeCodeCharge);

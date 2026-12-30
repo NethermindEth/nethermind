@@ -273,7 +273,7 @@ public sealed partial class BlockCodeCache : ICodeCache
         /// <returns>Whether <paramref name="charge"/> now fits under <paramref name="maxBytes"/>.</returns>
         public bool TryMakeRoom(long charge, long maxBytes)
         {
-            if (!_sweepLock.TryEnter()) return false;
+            if (charge > maxBytes || !_sweepLock.TryEnter()) return false;
             try
             {
                 // A hit can still stamp an entry after the loop reads it; that entry is evicted and its transaction reloads it once.
