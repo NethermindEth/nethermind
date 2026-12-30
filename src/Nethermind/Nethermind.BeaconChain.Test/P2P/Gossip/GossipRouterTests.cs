@@ -488,7 +488,7 @@ public partial class GossipRouterTests
     }
 
     [Test]
-    public void Messages_of_one_topic_do_not_evict_the_seen_messages_of_another()
+    public void Messages_of_one_topic_do_not_evict_the_seen_messages_of_another_and_a_repeated_join_keeps_them()
     {
         RecordingTopicHandler<string> quiet = new(static payload => $"message {payload[0]}");
         RecordingTopicHandler<byte[]> flooded = new(static payload => payload);
@@ -498,6 +498,7 @@ public partial class GossipRouterTests
 
         router.Handle("quiet_topic", gloasTopic: false, Snappy.CompressToArray([1]));
         for (int i = 0; i <= GossipRouter.SeenCacheSize; i++) router.Handle("flooded_topic", gloasTopic: false, Snappy.CompressToArray([(byte)i, (byte)(i >> 8)]));
+        router.JoinTopic("quiet_topic", quiet);
         router.Handle("quiet_topic", gloasTopic: false, Snappy.CompressToArray([1]));
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
