@@ -1030,7 +1030,8 @@ public partial class DebugRpcModuleTests
     }
 
     [Test]
-    public async Task Debug_traceTransaction_callTracer_log_index_continues_from_preceding_transactions()
+    public async Task Debug_traceTransaction_callTracer_log_index_continues_from_preceding_transactions(
+        [Values("callTracer", "erc7562Tracer")] string tracer)
     {
         using Context context = await Context.Create();
 
@@ -1051,7 +1052,7 @@ public partial class DebugRpcModuleTests
 
         GethTraceOptions options = new()
         {
-            Tracer = NativeCallTracer.CallTracer,
+            Tracer = tracer,
             TracerConfig = JsonSerializer.Deserialize<JsonElement>("""{"withLog":true}""")
         };
         string trace = await RpcTest.TestSerializedRequest(context.DebugRpcModule, "debug_traceTransaction", second.Hash, options);

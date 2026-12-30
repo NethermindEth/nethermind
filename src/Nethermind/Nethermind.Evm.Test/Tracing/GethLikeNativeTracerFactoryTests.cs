@@ -230,6 +230,8 @@ public class GethLikeNativeTracerFactoryTests
     [TestCase("callTracer", """{"withLog":1}""", "json: cannot unmarshal number into Go struct field callTracerConfig.withLog of type bool")]
     [TestCase("prestateTracer", """{"diffMode":{}}""", "json: cannot unmarshal object into Go struct field PrestateTracerConfig.diffMode of type bool")]
     [TestCase("prestateTracer", """{"disableStorage":[]}""", "json: cannot unmarshal array into Go struct field PrestateTracerConfig.disableStorage of type bool")]
+    [TestCase("erc7562Tracer", "[]", "json: cannot unmarshal array into Go value of type native.erc7562TracerConfig")]
+    [TestCase("erc7562Tracer", "{\"withLog\":1}", "json: cannot unmarshal number into Go struct field erc7562TracerConfig.withLog of type bool")]
     [TestCase("callTracer", "\"x\"", "json: cannot unmarshal string into Go value of type native.callTracerConfig")]
     [TestCase("prestateTracer", "[]", "json: cannot unmarshal array into Go value of type native.PrestateTracerConfig")]
     [TestCase("prestateTracer", "1", "json: cannot unmarshal number into Go value of type native.PrestateTracerConfig")]
@@ -382,6 +384,78 @@ public class GethLikeNativeTracerFactoryTests
         public override void Dispose() => DisposeCalls++;
     }
 
+    [Test]
+    public void Erc7562Tracer_rejects_frame_transactions_before_allocating_call_frames([Values(0, 1, 2)] int frameCount)
+    {
+        Transaction tx = Build.A.Transaction.WithType(TxType.FrameTx).TestObject;
+        tx.Frames = new TxFrame[frameCount];
+        for (int i = 0; i < frameCount; i++)
+            tx.Frames[i] = new TxFrame(FrameMode.Sender, FrameFlags.None, TestItem.AddressB, 100, 0, ReadOnlyMemory<byte>.Empty);
+        TraceDataBudget budget = new(4096);
+        Assert.That(() => GethLikeNativeTracerFactory.CreateTracer(
+                new() { Tracer = "erc7562Tracer", NativeTraceDataBudget = budget }, _block, tx, null!, Cancun.Instance),
+            Throws.TypeOf<GethTraceException>().With.Message.EqualTo("erc7562Tracer does not support EIP-8141 frame transactions"));
+        Assert.That(budget.Used, Is.Zero);
+    }
+
+    [Test]
+    public void Erc7562Tracer_materialization_observes_cancellation([Values] bool useDeadline)
+    {
+        using CancellationTokenSource cancellation = new();
+        using GethTraceDeadline deadline = new(useDeadline ? cancellation.Token : default);
+        using GethLikeNativeTxTracer tracer = GethLikeNativeTracerFactory.CreateTracer(new()
+        {
+            Tracer = "erc7562Tracer",
+            ExecutionCancellationToken = useDeadline ? default : cancellation.Token,
+            DeadlineScope = new() { Current = deadline }
+        }, _block, _tx, null!, Cancun.Instance);
+        tracer.ReportAction(100, 0, TestItem.AddressA, TestItem.AddressB, default, ExecutionType.CALL);
+        tracer.ReportActionEnd(50, ReadOnlyMemory<byte>.Empty);
+        cancellation.Cancel();
+        OperationCanceledException exception = Assert.Throws<OperationCanceledException>(() => tracer.BuildResult())!;
+        Assert.That(exception.CancellationToken, Is.EqualTo(useDeadline ? deadline.Token : cancellation.Token));
+    }
+
+    [Test]
+    public void Erc7562Tracer_selfdestruct_metadata_follows_action_outcome([Values] bool fails)
+    {
+        using GethLikeNativeTxTracer tracer = GethLikeNativeTracerFactory.CreateTracer(
+            new() { Tracer = "erc7562Tracer" }, _block, _tx, null!, Cancun.Instance);
+        tracer.ReportAction(100, 0, TestItem.AddressA, TestItem.AddressB, default, ExecutionType.CALL);
+        tracer.ReportSelfDestruct(TestItem.AddressB, 0, TestItem.AddressC);
+        if (fails) tracer.ReportActionError(EvmExceptionType.OutOfGas);
+        else tracer.ReportActionEnd(50, ReadOnlyMemory<byte>.Empty);
+        using GethLikeTxTrace result = tracer.BuildResult();
+        JsonElement root = (JsonElement)result.CustomTracerResult!.Value;
+        Assert.That(root.TryGetProperty("calls", out JsonElement calls), Is.EqualTo(!fails));
+        if (!fails) Assert.That(calls[0].GetProperty("type").GetString(), Is.EqualTo("SELFDESTRUCT"));
+    }
+
+    [Test]
+    public void Erc7562Tracer_detaches_native_payloads_and_releases_retained_budget()
+    {
+        TraceDataBudget budget = new(32768);
+        using GethLikeNativeTxTracer tracer = GethLikeNativeTracerFactory.CreateTracer(
+            new() { Tracer = "erc7562Tracer", NativeTraceDataBudget = budget }, _block, _tx, null!, Cancun.Instance);
+        tracer.ReportAction(100, 0, TestItem.AddressA, TestItem.AddressB, default, ExecutionType.CALL);
+        tracer.ReportAction(50, 0, TestItem.AddressB, TestItem.AddressC, new byte[] { 0x12 }, ExecutionType.CALL);
+        tracer.ReportActionEnd(25, new byte[] { 0x34 });
+        tracer.ReportActionEnd(20, ReadOnlyMemory<byte>.Empty);
+        using GethLikeTxTrace result = tracer.BuildResult();
+        tracer.Dispose();
+        JsonElement root = (JsonElement)result.CustomTracerResult!.Value;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.BuildResult(), Is.SameAs(result));
+            Assert.That(root.GetProperty("calls")[0].GetProperty("input").GetString(), Is.EqualTo("0x12"));
+            Assert.That(root.GetProperty("calls")[0].GetProperty("output").GetString(), Is.EqualTo("0x34"));
+            Assert.That(budget.Used, Is.GreaterThan(0));
+        }
+        result.ReleaseRetainedData();
+        Assert.That(budget.Used, Is.Zero);
+    }
+
+    [TestCase("erc7562Tracer", typeof(NativeErc7562Tracer))]
     [TestCase("flatCallTracer", typeof(NativeFlatCallTracer))]
     [TestCase(Native4ByteTracer.FourByteTracer, typeof(Native4ByteTracer))]
     [TestCase(NativeNoopTracer.NoopTracer, typeof(NativeNoopTracer))]

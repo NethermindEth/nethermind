@@ -747,8 +747,10 @@ public partial class GethStyleTracer(
             return false;
         }
 
-        return options.Tracer == NativeCallTracer.CallTracer
-            && NativeCallTracerConfig.FromJson(options.TracerConfig, EthereumJsonSerializer.JsonOptions).WithLog;
+        return options.Tracer == NativeErc7562Tracer.TracerName
+            ? NativeErc7562Tracer.ParseConfig(options.TracerConfig).WithLog
+            : options.Tracer == NativeCallTracer.CallTracer
+                && NativeCallTracerConfig.FromJson(options.TracerConfig, EthereumJsonSerializer.JsonOptions).WithLog;
     }
 
     private static void DisposeCompletedTraces(IBlockTracer<GethLikeTxTrace> tracer, Exception failure)
