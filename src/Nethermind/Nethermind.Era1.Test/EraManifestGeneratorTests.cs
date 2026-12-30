@@ -11,6 +11,7 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.IO;
 using Nethermind.Era1.Exceptions;
+using NSubstitute;
 using Testably.Abstractions;
 
 namespace Nethermind.Era1.Test;
@@ -122,6 +123,46 @@ public class EraManifestGeneratorTests
             Assert.That(await File.ReadAllBytesAsync(checksumsPath), Is.EqualTo(exportedChecksums));
             Assert.That(await EraManifestGenerator.VerifyAsync(directory, EraTestModule.TestNetwork, FileSystem), Is.Empty);
         }
+    }
+
+    [Test]
+    public async Task GenerateAsync_WhenAManifestCannotBeWritten_KeepsTheExistingManifests(
+        [Values(EraExporter.AccumulatorFileName, EraExporter.ChecksumsFileName)] string failedManifest)
+    {
+        await using IContainer container = await EraTestModule.CreateExportedEraEnv(32);
+        string directory = container.ResolveTempDirPath();
+        // Manifests of another file set, so that generating them again changes both.
+        foreach (string manifest in new[] { EraExporter.AccumulatorFileName, EraExporter.ChecksumsFileName })
+            await File.WriteAllTextAsync(Path.Combine(directory, manifest), "stale");
+        Dictionary<string, byte[]> before = Directory.GetFiles(directory).ToDictionary(static f => f, File.ReadAllBytes);
+        IFileSystem fileSystem = FailingToWrite(path => Path.GetFileName(path).StartsWith(failedManifest, StringComparison.Ordinal));
+
+        Assert.That(() => EraManifestGenerator.GenerateAsync(directory, EraTestModule.TestNetwork, directory, fileSystem), Throws.TypeOf<IOException>());
+        Assert.That(Directory.GetFiles(directory).ToDictionary(static f => f, File.ReadAllBytes), Is.EqualTo(before));
+    }
+
+    /// <summary>The real file system, except that writing the lines of a file the predicate selects fails once the file is open and empty, as on a full disk.</summary>
+    private static IFileSystem FailingToWrite(Func<string, bool> fail)
+    {
+        IFileSystem real = new RealFileSystem();
+        IFile file = Substitute.For<IFile>();
+        file.Exists(Arg.Any<string>()).Returns(static c => File.Exists(c.Arg<string>()));
+        file.WriteAllLinesAsync(Arg.Any<string>(), Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>()).Returns(c =>
+        {
+            string path = c.ArgAt<string>(0);
+            if (!fail(path))
+                return File.WriteAllLinesAsync(path, c.ArgAt<IEnumerable<string>>(1), c.ArgAt<CancellationToken>(2));
+
+            File.Create(path).Dispose();
+            return Task.FromException(new IOException("disk full"));
+        });
+        file.When(static f => f.Delete(Arg.Any<string>())).Do(static c => File.Delete(c.Arg<string>()));
+        file.When(static f => f.Move(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<bool>()))
+            .Do(static c => File.Move(c.ArgAt<string>(0), c.ArgAt<string>(1), c.ArgAt<bool>(2)));
+        IFileSystem fileSystem = Substitute.For<IFileSystem>();
+        fileSystem.File.Returns(file);
+        fileSystem.Directory.Returns(real.Directory);
+        return fileSystem;
     }
 
     public enum BlockRangeDefect

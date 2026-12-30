@@ -431,6 +431,51 @@ public class EraExporterTests
     }
 
     [Test]
+    public async Task Export_WhenAccumulatorManifestLacksEarlierEpochs_WritesTheRootsStoredInTheirFiles([Values] bool postMerge, [Values] bool reuse)
+    {
+        // The genesis of the post-merge fixture is pre-merge, so its export starts at 1.
+        ulong first = postMerge ? 1UL : 0UL;
+        await using IContainer container = (postMerge
+            ? EraETestModule.BuildContainerBuilderWithPostMergeBlockTreeOfLength(48)
+            : EraETestModule.BuildContainerBuilderWithBlockTreeOfLength(48)).Build();
+        string directory = container.ResolveTempDirPath();
+        IEraExporter sut = container.Resolve<IEraExporter>();
+        using TempPath reference = TempPath.GetTempDirectory();
+        await sut.Export(reference.Path, first, 47);
+        await sut.Export(directory, first, 31);
+        File.Delete(Path.Combine(directory, EraExporter.AccumulatorFileName));
+
+        // Epochs 0 and 1 are reused when the range holds them, and carried over from the checksum manifest when it does not.
+        await sut.Export(directory, reuse ? first : 32UL, 47);
+
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (string manifest in new[] { EraExporter.AccumulatorFileName, EraExporter.ChecksumsSHA256FileName, EraExporter.ChecksumsFileName })
+            {
+                Assert.That(File.ReadAllLines(Path.Combine(directory, manifest)),
+                    Is.EqualTo(File.ReadAllLines(Path.Combine(reference.Path, manifest))), manifest);
+            }
+        }
+    }
+
+    [Test]
+    public async Task Export_WhenAFileTheAccumulatorManifestLacksIsUnreadable_ThrowsAndChangesNothing()
+    {
+        await using IContainer container = EraETestModule.BuildContainerBuilderWithBlockTreeOfLength(48).Build();
+        string directory = container.ResolveTempDirPath();
+        IEraExporter sut = container.Resolve<IEraExporter>();
+        await sut.Export(directory, 0, 15);
+        string epoch0 = Directory.GetFiles(directory).Single(EraPathUtils.IsEraFile);
+        File.Delete(Path.Combine(directory, EraExporter.AccumulatorFileName));
+        await File.WriteAllTextAsync(epoch0, "not an era file");
+        Dictionary<string, byte[]> before = Directory.GetFiles(directory).ToDictionary(static f => f, File.ReadAllBytes);
+
+        // The checksum manifest still lists epoch 0, so the export of epoch 1 carries it over.
+        Assert.That(() => sut.Export(directory, 16, 31), Throws.TypeOf<EraException>().With.Message.Contains(Path.GetFileName(epoch0)));
+        Assert.That(Directory.GetFiles(directory).ToDictionary(static f => f, File.ReadAllBytes), Is.EqualTo(before));
+    }
+
+    [Test]
     public async Task Export_WhenFailingAfterReplacingAFileUnderItsOwnName_DropsItsEntriesUntilARetry([Values] bool postMerge, [Values] bool failManifest)
     {
         // The genesis of the post-merge fixture is pre-merge, so its wider export starts at 1.

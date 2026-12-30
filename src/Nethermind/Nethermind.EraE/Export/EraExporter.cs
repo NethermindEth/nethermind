@@ -122,10 +122,12 @@ public sealed class EraExporter(
             invalidated |= cachedChecksums.Remove(finalName) | cachedAccumulators.Remove(finalName);
         }
 
+        // Collected before any epoch is written, as it fails on an earlier file whose accumulator root cannot be read.
+        SortedDictionary<long, ManifestEntry> manifest = CollectEarlierEntries(destinationPath, cachedChecksums, cachedAccumulators);
         if (invalidated)
         {
             cancellation.ThrowIfCancellationRequested();
-            await WriteManifests(destinationPath, CollectEarlierEntries(destinationPath, cachedChecksums, cachedAccumulators).Values, cancellation);
+            await WriteManifests(destinationPath, manifest.Values, cancellation);
         }
 
         await Parallel.ForEachAsync(epochIdxs, new ParallelOptions
@@ -136,7 +138,6 @@ public sealed class EraExporter(
         (epochIdx, cancel) => new ValueTask(WriteEpoch(epochIdx, cancel)));
 
         // The epochs of this export replace the entries of an earlier one.
-        SortedDictionary<long, ManifestEntry> manifest = CollectEarlierEntries(destinationPath, cachedChecksums, cachedAccumulators);
         for (int i = 0; i < fileNames.Count; i++)
             manifest[(long)startEpoch + i] = new ManifestEntry(fileNames[i], checksums[i], accumulators[i]);
 
@@ -284,22 +285,15 @@ public sealed class EraExporter(
 
         if (cachedChecksums.TryGetValue(fileName, out ValueHash256 cachedChecksum))
         {
-            // Fast path: both values available from the manifest files — no need to hash the era file.
+            // Fast path: the checksum comes from the manifest — no need to hash the era file.
             checksums[idx] = cachedChecksum;
-            accumulators[idx] = cachedAccumulators.GetValueOrDefault(fileName);
+            accumulators[idx] = GetAccumulatorRoot(cachedAccumulators, existingFile);
         }
         else
         {
             // Slow path: manifest missing or stale — read the era file directly.
             using EraReader reader = new(existingFile);
-            try
-            {
-                accumulators[idx] = reader.ReadAccumulatorRoot();
-            }
-            catch (EraException)
-            {
-                accumulators[idx] = default;
-            }
+            accumulators[idx] = ReadAccumulatorRoot(reader);
             checksums[idx] = reader.CalculateChecksum();
         }
 
@@ -457,12 +451,40 @@ public sealed class EraExporter(
         SortedDictionary<long, ManifestEntry> manifest = [];
         foreach ((string fileName, ValueHash256 checksum) in cachedChecksums)
         {
-            if (EraPathUtils.TryGetEpoch(fileName, out long epoch) && fileSystem.File.Exists(Path.Combine(destinationPath, fileName)))
-                manifest[epoch] = new ManifestEntry(fileName, checksum, cachedAccumulators.GetValueOrDefault(fileName));
+            string path = Path.Combine(destinationPath, fileName);
+            if (EraPathUtils.TryGetEpoch(fileName, out long epoch) && fileSystem.File.Exists(path))
+                manifest[epoch] = new ManifestEntry(fileName, checksum, GetAccumulatorRoot(cachedAccumulators, path));
         }
 
         return manifest;
     }
+
+    /// <summary>
+    /// The accumulator root the manifest lists for an era file, or the one stored in the file when the manifest has no
+    /// entry for it. A missing entry is not a zero root: that is how the manifest records a post-merge epoch.
+    /// </summary>
+    private static ValueHash256 GetAccumulatorRoot(Dictionary<string, ValueHash256> cachedAccumulators, string eraFile)
+    {
+        string fileName = Path.GetFileName(eraFile);
+        if (cachedAccumulators.TryGetValue(fileName, out ValueHash256 cached))
+            return cached;
+
+        try
+        {
+            using EraReader reader = new(eraFile);
+            return ReadAccumulatorRoot(reader);
+        }
+        catch (Exception e) when (e is EraException or ArgumentException)
+        {
+            throw new EraException($"Cannot read the accumulator root of {fileName}, which {AccumulatorFileName} does not list: {e.Message} Remove or repair the file before exporting.", e);
+        }
+    }
+
+    /// <summary>
+    /// The accumulator root an era file stores, or zero when it stores none, as in a post-merge epoch.
+    /// </summary>
+    private static ValueHash256 ReadAccumulatorRoot(EraReader reader) =>
+        reader.HasAccumulatorRoot ? reader.ReadAccumulatorRoot() : default;
 
     private async Task WriteManifests(string destinationPath, IReadOnlyCollection<ManifestEntry> entries, CancellationToken cancellation)
     {
