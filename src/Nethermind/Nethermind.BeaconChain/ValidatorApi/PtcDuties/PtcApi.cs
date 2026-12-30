@@ -112,7 +112,7 @@ public sealed class PtcApi(
     public async ValueTask<IReadOnlyList<SubmissionFailure>> SubmitPayloadAttestations(IReadOnlyList<PayloadAttestationMessage> votes, CancellationToken cancellationToken)
     {
         if (!orchestrator.GossipStarted) throw ValidatorApiHead.NotReady("Gossip has not started yet; the node is still catching up.");
-        foreach ((ulong Slot, ulong ValidatorIndex) held in _unpublished.Keys)
+        foreach (((ulong Slot, ulong ValidatorIndex) held, _) in _unpublished)
         {
             if (held.Slot + 1 < slotClock.CurrentSlot) _unpublished.TryRemove(held, out _);
         }
