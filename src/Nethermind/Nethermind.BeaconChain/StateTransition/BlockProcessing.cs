@@ -342,7 +342,7 @@ public static partial class BlockProcessing
     /// returned as a bitmask over the participation flag indices.
     /// </summary>
     /// <exception cref="BeaconStateException">The attestation source does not match the justified checkpoint.</exception>
-    private static partial byte GetAttestationParticipationFlagIndices(BeaconStateFulu state, AttestationData data, ulong inclusionDelay);
+    public static partial byte GetAttestationParticipationFlagIndices(BeaconStateFulu state, AttestationData data, ulong inclusionDelay);
 
     /// <summary>Spec <c>process_deposit</c>: verifies the Eth1 deposit tree Merkle branch, then applies the deposit.</summary>
     public static void ProcessDeposit(BeaconStateFulu state, Deposit deposit, BeaconChainSpec? spec = null, EpochCache? cache = null)

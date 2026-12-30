@@ -149,7 +149,8 @@ public sealed class ProposerApi(
         }
 
         TaskCompletionSource<bool> integrated = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        await orchestrator.QueueLocalBlockAsync(signed, SszRoots.HashTreeRoot(block), columns, integrated, cancellationToken);
+        // The block is on the network and marked seen, so its import must not depend on the caller.
+        await orchestrator.QueueLocalBlockAsync(signed, SszRoots.HashTreeRoot(block), columns, integrated, CancellationToken.None);
         if (failure is not null) throw ValidatorApiHead.NotReady($"The block was published, but not all of its data column sidecars: {failure}");
         return await integrated.Task.WaitAsync(cancellationToken);
     }

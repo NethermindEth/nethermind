@@ -107,7 +107,7 @@ public sealed class BlockAttestationPool(BeaconChainSpec spec, SlotClock slotClo
         return candidates;
     }
 
-    public static int Count(BitArray bits)
+    private static int Count(BitArray bits)
     {
         int count = 0;
         for (int i = 0; i < bits.Length; i++)

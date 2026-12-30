@@ -270,6 +270,8 @@ public sealed class BeaconSyncOrchestrator(
     private ulong _anchorSlot;
     private ulong _anchorCheckpointEpoch;
     private HeadView? _lastHead;
+    // The slot whose payload the worker last prepared, two thirds into the slot before.
+    private ulong _preparedSlot;
     private bool _elInSync;
 
     private (Hash256 Root, Hash256 ExecutionHash, bool Full)? _appliedValidHead;
@@ -947,8 +949,8 @@ public sealed class BeaconSyncOrchestrator(
                 if (_importer is BlockImporter importer && _lastHead is { } currentHead)
                 {
                     importer.PrepareNextSlot(currentHead.HeadRoot, prepare.Slot);
-                    if (ValidForkchoice(currentHead) is { } sent)
-                        await beaconBlockProducer.PreparePayloadAsync(importer, currentHead.HeadRoot, sent.Head, sent.Safe, sent.Finalized, prepare.Slot);
+                    _preparedSlot = prepare.Slot;
+                    await PreparePayloadAsync(importer, currentHead, prepare.Slot);
                 }
                 break;
             case ProduceBlockItem produce:
@@ -2881,6 +2883,7 @@ public sealed class BeaconSyncOrchestrator(
             _logger.Info(GloasForkBanner.Render(head.HeadSlot, spec.GetEpoch(head.HeadSlot)));
         }
 
+        Hash256? previousHeadRoot = _lastHead?.HeadRoot;
         _lastHead = head;
         Metrics.BeaconChainHeadSlot = head.HeadSlot;
         Volatile.Write(ref _publishedHeadSlot, head.HeadSlot);
@@ -2903,6 +2906,22 @@ public sealed class BeaconSyncOrchestrator(
         {
             StartGossip();
         }
+
+        // A head that moves after the next slot's payload was prepared leaves that build on the old head, which the proposal discards.
+        if (head.HeadRoot != previousHeadRoot && _preparedSlot == slotClock.CurrentSlot + 1 && importer is BlockImporter blockImporter)
+            await PreparePayloadAsync(blockImporter, head, _preparedSlot);
+    }
+
+    /// <summary>Has the execution layer start building the payload of <paramref name="slot"/> on <paramref name="head"/>, unless the node is syncing.</summary>
+    /// <remarks>
+    /// While the node catches up, an execution layer ahead of it keeps its own head, and a build on the older head last sent would move it
+    /// back; <see cref="IProposerApi.ProduceBlock"/> refuses then anyway.
+    /// </remarks>
+    private async Task PreparePayloadAsync(BlockImporter importer, HeadView head, ulong slot)
+    {
+        if (slotClock.IsSyncing(slotClock.SyncDistance(head.HeadSlot))) return;
+        if (ValidForkchoice(head) is { } sent)
+            await beaconBlockProducer.PreparePayloadAsync(importer, head.HeadRoot, sent.Head, sent.Safe, sent.Finalized, slot);
     }
 
     private void PublishHead(IBlockImporter importer, HeadView head, ulong finalizedEpoch, bool executionInSync)

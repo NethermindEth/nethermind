@@ -34,9 +34,10 @@ namespace Nethermind.BeaconChain.ValidatorApi;
 /// validator proposes the next slot; otherwise it starts when the block is asked for and the execution layer has no time to fill it.
 /// </para>
 /// <para>
-/// Attestations are packed greedily, most attesters first, from the on-chain aggregates of the <see cref="BlockAttestationPool"/>: each is run
-/// through <c>process_attestation</c> on a copy of the block's state, and one is kept only when it passes and sets a participation flag the
-/// state does not have yet, up to <c>MAX_ATTESTATIONS_ELECTRA</c>. The sync aggregate combines the best contribution held of each
+/// Attestations are packed greedily from the on-chain aggregates of the <see cref="BlockAttestationPool"/>, the one whose new participation
+/// flags reward the proposer most first, ranked again against the flags of those packed before it: each is run through
+/// <c>process_attestation</c> on a copy of the block's state, and one is kept only when it passes and sets a participation flag the state
+/// does not have yet, up to <c>MAX_ATTESTATIONS_ELECTRA</c>. The sync aggregate combines the best contribution held of each
 /// subcommittee for the previous slot and the parent root, and is kept only when <c>process_sync_aggregate</c> accepts it with its
 /// signature. Slashings, voluntary exits and BLS-to-execution changes are left empty: the node pools none.
 /// </para>
@@ -57,6 +58,7 @@ public sealed class BeaconBlockProducer(
     ILogManager logManager)
 {
     private static readonly UInt256 WeiPerGwei = 1_000_000_000;
+    private static readonly Comparer<ulong> MostFirst = Comparer<ulong>.Create(static (first, second) => second.CompareTo(first));
 
     private readonly ILogger _logger = logManager.GetClassLogger<BeaconBlockProducer>();
     private PreparedPayload? _prepared;
@@ -94,8 +96,6 @@ public sealed class BeaconBlockProducer(
     public async Task<ProducedBlock> ProduceAsync(BlockImporter importer, Hash256 headRoot, Hash256 headExecHash, Hash256 safeExecHash, Hash256 finalizedExecHash,
         ulong slot, BlsSignature randaoReveal, Hash256 graffiti)
     {
-        PreparedPayload? prepared = _prepared;
-        _prepared = null;
         if (importer.AdvanceForProposal(headRoot, slot) is not ({ } preState, { } cache))
             throw new BeaconNodeApiException(BeaconNodeApiError.NotReady, $"The post-state of the head {headRoot} is not held.");
 
@@ -108,6 +108,9 @@ public sealed class BeaconBlockProducer(
         if (preState.LatestExecutionPayloadHeader!.BlockHash != headExecHash)
             throw new BeaconNodeApiException(BeaconNodeApiError.NotReady, $"The execution layer's head {headExecHash} is not the payload of the head {headRoot}.");
 
+        // Taken only now, so a refused request leaves the early build to the next one.
+        PreparedPayload? prepared = _prepared;
+        _prepared = null;
         byte[] payloadId = prepared is not null && prepared.ParentRoot == headRoot && prepared.Slot == slot && prepared.FeeRecipient == feeRecipient
             ? prepared.PayloadId
             : await StartBuild(headExecHash, safeExecHash, finalizedExecHash, Attributes(preState, feeRecipient));
@@ -199,40 +202,55 @@ public sealed class BeaconBlockProducer(
 
     /// <summary>The attestations the block includes, the state after running them in order on <paramref name="preState"/>, and the proposer's reward for them in Gwei.</summary>
     /// <remarks>
-    /// The greedy pass skips signatures, so only the packed attestations are verified, on <paramref name="preState"/>: the pool verified
-    /// them on the head's shuffling, which a reorg may have changed. The pass reruns on a fresh state without any that fail.
+    /// The rank of a candidate only falls as others set its flags, so one is ranked again when it leaves the queue and packed only while it
+    /// still leads. The greedy pass skips signatures, so only the packed attestations are verified, on <paramref name="preState"/>: the pool
+    /// verified them on the head's shuffling, which a reorg may have changed. The pass reruns on a fresh state without any that fail.
     /// </remarks>
     private (BeaconStateFulu Working, Attestation[] Packed, ulong Rewards) PackAttestations(BeaconStateFulu preState, EpochCache cache, ulong slot, int proposerIndex)
     {
-        List<(Attestation Attestation, BlsSignature[] Signatures)> candidates = attestations.GetOnChainCandidates(slot);
-        candidates.Sort(static (first, second) => BlockAttestationPool.Count(second.Attestation.AggregationBits!).CompareTo(BlockAttestationPool.Count(first.Attestation.AggregationBits!)));
+        List<Candidate> candidates = [];
+        foreach ((Attestation attestation, BlsSignature[] signatures) in attestations.GetOnChainCandidates(slot))
+        {
+            if (ToCandidate(preState, cache, attestation, signatures) is { } candidate) candidates.Add(candidate);
+        }
+
         HashSet<Attestation> refused = [];
         while (true)
         {
             BeaconStateFulu working = preState.Clone();
+            PriorityQueue<Candidate, ulong> byWeight = new(MostFirst);
+            foreach (Candidate candidate in candidates)
+            {
+                if (!refused.Contains(candidate.Attestation)) byWeight.Enqueue(candidate, NewFlagWeight(working, candidate));
+            }
+
             using ArrayPoolList<Attestation> packed = new(Presets.MaxAttestationsElectra);
             ulong rewards = 0;
-            foreach ((Attestation attestation, BlsSignature[] signatures) in candidates)
+            while (packed.Count < Presets.MaxAttestationsElectra && byWeight.TryDequeue(out Candidate? best, out _))
             {
-                if (packed.Count == Presets.MaxAttestationsElectra) break;
-                if (refused.Contains(attestation)) continue;
+                // The proposer is rewarded for each participation flag the attestation sets, so no new flag means it adds nothing.
+                ulong weight = NewFlagWeight(working, best);
+                if (weight == 0) continue;
+                if (byWeight.TryPeek(out _, out ulong next) && weight < next)
+                {
+                    byWeight.Enqueue(best, weight);
+                    continue;
+                }
+
                 ulong balanceBefore = working.Balances![proposerIndex];
                 try
                 {
                     // Its checks all come before its writes, so a refused attestation leaves the state as it was.
-                    BlockProcessing.ProcessAttestation(working, attestation, cache, pubkeys, verifySignature: false);
+                    BlockProcessing.ProcessAttestation(working, best.Attestation, cache, pubkeys, verifySignature: false);
                 }
                 catch (BeaconStateException)
                 {
                     continue;
                 }
 
-                // The proposer is rewarded for each participation flag the attestation sets, so no reward means it adds nothing.
-                ulong reward = working.Balances[proposerIndex] - balanceBefore;
-                if (reward == 0) continue;
-                attestation.Signature = BlsSignature.Aggregate(signatures);
-                packed.Add(attestation);
-                rewards += reward;
+                best.Attestation.Signature = BlsSignature.Aggregate(best.Signatures);
+                packed.Add(best.Attestation);
+                rewards += working.Balances[proposerIndex] - balanceBefore;
             }
 
             int refusedBefore = refused.Count;
@@ -243,6 +261,44 @@ public sealed class BeaconBlockProducer(
 
             if (refused.Count == refusedBefore) return (working, packed.AsSpan().ToArray(), rewards);
         }
+    }
+
+    /// <returns>The candidate with its attesters and the participation flags it earns on <paramref name="state"/>, or <c>null</c> when <c>process_attestation</c> would refuse it for its committee or source.</returns>
+    private static Candidate? ToCandidate(BeaconStateFulu state, EpochCache cache, Attestation attestation, BlsSignature[] signatures)
+    {
+        AttestationData data = attestation.Data!;
+        try
+        {
+            CommitteeCache committees = cache.GetCommitteeCache(state, data.Target!.Epoch);
+            return new Candidate(attestation, signatures, state.GetAttestingIndices(attestation, committees),
+                BlockProcessing.GetAttestationParticipationFlagIndices(state, data, state.Slot - data.Slot));
+        }
+        catch (BeaconStateException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The participation flags <paramref name="candidate"/> sets that <paramref name="state"/> does not have yet, each weighed by its flag weight
+    /// and its attester's effective balance increments, to which <c>process_attestation</c> makes the proposer's reward proportional.
+    /// </summary>
+    private static ulong NewFlagWeight(BeaconStateFulu state, Candidate candidate)
+    {
+        byte[] participation = candidate.Attestation.Data!.Target!.Epoch == state.GetCurrentEpoch() ? state.CurrentEpochParticipation! : state.PreviousEpochParticipation!;
+        ulong weight = 0;
+        foreach (ulong index in candidate.AttestingIndices)
+        {
+            int newFlags = candidate.Flags & ~participation[index];
+            if (newFlags == 0) continue;
+            ulong increments = state.ReadOnlyValidators[(int)index].EffectiveBalance / Presets.EffectiveBalanceIncrement;
+            for (int flagIndex = 0; flagIndex < Presets.ParticipationFlagWeights.Length; flagIndex++)
+            {
+                if ((newFlags & (1 << flagIndex)) != 0) weight += increments * Presets.ParticipationFlagWeights[flagIndex];
+            }
+        }
+
+        return weight;
     }
 
     private bool HasValidSignature(BeaconStateFulu state, Attestation attestation, EpochCache cache)
@@ -329,6 +385,9 @@ public sealed class BeaconBlockProducer(
         new() { SyncCommitteeBits = new BitArray(Presets.SyncCommitteeSize), SyncCommitteeSignature = new BlsSignature(SignatureSets.G2PointAtInfinity) };
 
     private sealed record PreparedPayload(Hash256 ParentRoot, ulong Slot, Address FeeRecipient, byte[] PayloadId);
+
+    /// <param name="Flags">The participation flags the attestation earns, as <c>get_attestation_participation_flag_indices</c> gives them.</param>
+    private sealed record Candidate(Attestation Attestation, BlsSignature[] Signatures, ulong[] AttestingIndices, byte Flags);
 
     /// <summary>The execution verdict on a payload the execution layer built itself: valid, without asking it again.</summary>
     private sealed class BuiltPayload : INewPayloadNotifier

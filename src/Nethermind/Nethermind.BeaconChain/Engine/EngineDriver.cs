@@ -227,19 +227,20 @@ public sealed class EngineDriver(ExternalClDetector detector, ILogManager logMan
     public async Task<byte[]?> StartPayloadBuild(Hash256 headExecHash, Hash256 safeExecHash, Hash256 finalizedExecHash, PayloadAttributes attributes)
     {
         ForkchoiceStateV1 state = new(headExecHash, finalizedExecHash, safeExecHash);
-        ForkchoiceUpdatedV1Result result = await CallBuildAsync("forkchoiceUpdatedV3", ForkchoiceTimeout, () => detector.InnerEngine.engine_forkchoiceUpdatedV3(state, attributes));
+        ForkchoiceUpdatedV1Result result = await CallBuildAsync("forkchoiceUpdatedV3", ForkchoiceTimeout, () => detector.InnerEngine.engine_forkchoiceUpdatedV3(state, attributes), updatesForkchoice: true);
         return result.PayloadStatus.Status == PayloadStatus.Valid && result.PayloadId is { } payloadId ? Bytes.FromHexString(payloadId) : null;
     }
 
     /// <summary>The payload the execution layer built for <paramref name="payloadId"/>, with its blobs bundle and execution requests: <c>engine_getPayloadV5</c>.</summary>
     /// <exception cref="EngineUnavailableException">The call produced no payload, such as for an unknown payload id.</exception>
     public async Task<GetPayloadV5Result> GetPayload(byte[] payloadId) =>
-        (await CallBuildAsync("getPayloadV5", GetPayloadTimeout, () => detector.InnerEngine.engine_getPayloadV5(payloadId)))!;
+        (await CallBuildAsync("getPayloadV5", GetPayloadTimeout, () => detector.InnerEngine.engine_getPayloadV5(payloadId), updatesForkchoice: false))!;
 
     /// <summary>Runs one block-production engine call within <paramref name="timeout"/> and records whether it answered.</summary>
+    /// <param name="updatesForkchoice">Whether the call is a forkchoice update, which no other one may overtake while it runs past its timeout.</param>
     /// <exception cref="EngineUnavailableException">The call failed, timed out, answered no result, or a timed-out forkchoice update is still running.</exception>
     /// <exception cref="OperationCanceledException">An external consensus client took over the engine API.</exception>
-    private async Task<T> CallBuildAsync<T>(string method, TimeSpan timeout, Func<Task<ResultWrapper<T>>> call)
+    private async Task<T> CallBuildAsync<T>(string method, TimeSpan timeout, Func<Task<ResultWrapper<T>>> call, bool updatesForkchoice)
     {
         try
         {
@@ -252,6 +253,7 @@ public sealed class EngineDriver(ExternalClDetector detector, ILogManager logMan
                 using (embedded)
                     return await call();
             });
+            if (updatesForkchoice) _pendingForkchoice = pending;
             _ = pending.ContinueWith(static task => _ = task.Exception, CancellationToken.None,
                 TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             ResultWrapper<T> result = await pending.WaitAsync(timeout);

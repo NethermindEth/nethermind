@@ -9,6 +9,7 @@ using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Types;
+using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -712,7 +713,7 @@ public class EngineTests
     }
 
     [Test]
-    public async Task Forkchoice_deadline_releases_the_caller_without_overlapping_calls([Values] bool synchronous)
+    public async Task Forkchoice_deadline_releases_the_caller_without_overlapping_calls([Values] bool synchronous, [Values] bool payloadBuild)
     {
         IEngineRpcModule engine = Substitute.For<IEngineRpcModule>();
         TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -728,7 +729,9 @@ public class EngineTests
         });
         ExternalClDetector detector = CreateDetector(engine, out _);
         EngineDriver driver = TestEngineDriver.Create(detector, forkchoiceTimeout: TimeSpan.FromMilliseconds(50));
-        Task<PayloadStatusV1> call = driver.ForkchoiceUpdated(TestHash, TestHash, TestHash);
+        Task call = payloadBuild
+            ? driver.StartPayloadBuild(TestHash, TestHash, TestHash, new PayloadAttributes { Timestamp = 1, PrevRandao = TestHash, SuggestedFeeRecipient = Address.Zero, Withdrawals = [], ParentBeaconBlockRoot = TestHash })
+            : driver.ForkchoiceUpdated(TestHash, TestHash, TestHash);
         try
         {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
