@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Net;
 using System.Net.Http;
@@ -105,6 +106,23 @@ public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainS
             new PayloadAttestationDataDto(data.BeaconBlockRoot!.ToString(), data.Slot.ToString(), data.PayloadPresent, data.BlobDataAvailable));
         SigningRequest request = Request("PAYLOAD_ATTESTATION_MESSAGE", DomainType.PtcAttester, epoch, SszRoots.HashTreeRoot(data)) with { PayloadAttestationMessage = message };
         return Sign(publicKey, request, $"the payload attestation of {publicKey} for slot {data.Slot}", slotClock.SlotStartMilliseconds(data.Slot + 1), cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Web3Signer computes the signing root itself, and its Gloas <c>execution_requests</c> still has the Electra fields only, so it refuses or
+    /// signs wrongly an envelope with builder deposits or exits; the node then refuses the signature.
+    /// </remarks>
+    public ValueTask<BlsSignature> SignExecutionPayloadEnvelope(BlsPublicKey publicKey, ExecutionPayloadEnvelope envelope, CancellationToken cancellationToken)
+    {
+        ulong slot = envelope.Payload!.SlotNumber;
+        ulong epoch = spec.GetEpoch(slot);
+        ArrayBufferWriter<byte> json = new();
+        using (Utf8JsonWriter writer = new(json)) BeaconJsonWriter.WriteExecutionPayloadEnvelope(writer, envelope);
+        SigningRequest request = Request("EXECUTION_PAYLOAD_ENVELOPE", DomainType.BeaconBuilder, epoch, SszRoots.HashTreeRoot(envelope))
+            with
+        { ExecutionPayloadEnvelope = new ExecutionPayloadEnvelopeDto(spec.ForkAtEpoch(epoch).Name.ToUpperInvariant(), JsonElement.Parse(json.WrittenSpan)) };
+        return Sign(publicKey, request, $"the execution payload envelope of {publicKey} for slot {slot}", slotClock.DeadlineMilliseconds(slot, GloasTiming.PayloadDueBps), cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -222,6 +240,9 @@ public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainS
         [JsonPropertyName("payload_attestation_message"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public PayloadAttestationMessageDto? PayloadAttestationMessage { get; init; }
 
+        [JsonPropertyName("execution_payload_envelope"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public ExecutionPayloadEnvelopeDto? ExecutionPayloadEnvelope { get; init; }
+
         [JsonPropertyName("randao_reveal"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public RandaoRevealDto? RandaoReveal { get; init; }
 
@@ -295,6 +316,10 @@ public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainS
         [property: JsonPropertyName("slot")] string Slot,
         [property: JsonPropertyName("payload_present")] bool PayloadPresent,
         [property: JsonPropertyName("blob_data_available")] bool BlobDataAvailable);
+
+    private sealed record ExecutionPayloadEnvelopeDto(
+        [property: JsonPropertyName("version")] string Version,
+        [property: JsonPropertyName("data")] JsonElement Data);
 
     private sealed record RandaoRevealDto([property: JsonPropertyName("epoch")] string Epoch);
 

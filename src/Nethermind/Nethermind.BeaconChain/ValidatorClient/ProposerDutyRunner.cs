@@ -18,7 +18,7 @@ using Nethermind.Logging;
 
 namespace Nethermind.BeaconChain.ValidatorClient;
 
-/// <summary>Performs the block proposals of the configured validators, talking to the node only through <see cref="IBeaconNodeValidatorApi"/> and <see cref="IProposerApi"/>.</summary>
+/// <summary>Performs the block proposals of the configured validators, talking to the node only through <see cref="IBeaconNodeValidatorApi"/>, <see cref="IProposerApi"/> and <see cref="IGloasProposerApi"/>.</summary>
 /// <remarks>
 /// <para>
 /// A sibling of <see cref="AttesterDutyRunner"/> with its own loop, so a slow block never delays an attestation. Before each slot it looks up
@@ -29,7 +29,8 @@ namespace Nethermind.BeaconChain.ValidatorClient;
 /// <para>
 /// At the start of a slot one of its validators proposes, it checks the node is synced, has the validator sign the randao reveal, asks the node
 /// for the block and checks it is that validator's block of the slot paying the configured fee recipient, has the validator sign the block's
-/// header, and publishes the block.
+/// header, and publishes the block. From Gloas on it then has the validator sign the envelope of the block's payload and publishes that with
+/// the payload's blobs; a failure in between leaves a published block without its payload.
 /// </para>
 /// <para>
 /// A validator is never asked to sign a block for a slot at or before one it was already asked to sign a block for. That guard lives in memory
@@ -37,13 +38,14 @@ namespace Nethermind.BeaconChain.ValidatorClient;
 /// </para>
 /// <para>
 /// Constructing one throws <see cref="InvalidConfigurationException"/> when <see cref="IValidatorClientConfig.FeeRecipient"/> is not set to an
-/// address. A proposal that fails, for whatever reason, is skipped, logged and counted; the next slot runs regardless. Gloas slots are not proposed.
+/// address. A proposal that fails, for whatever reason, is skipped, logged and counted; the next slot runs regardless.
 /// </para>
 /// </remarks>
 public sealed class ProposerDutyRunner(
     IValidatorClientConfig config,
     IBeaconNodeValidatorApi node,
     IProposerApi proposerApi,
+    IGloasProposerApi gloasProposerApi,
     IValidatorSigner signer,
     BeaconChainSpec spec,
     SlotClock slotClock,
@@ -95,8 +97,6 @@ public sealed class ProposerDutyRunner(
         ulong lastDutyEpoch = Math.Min(epoch + 1, slotClock.CurrentEpoch + 1);
         for (ulong dutyEpoch = epoch; dutyEpoch <= lastDutyEpoch; dutyEpoch++)
         {
-            // The node refuses Gloas duties; this client performs duties up to Fulu.
-            if (dutyEpoch >= spec.GloasForkEpoch) break;
             try
             {
                 List<ProposerDuty> duties = [];
@@ -159,18 +159,17 @@ public sealed class ProposerDutyRunner(
 
             ulong epoch = spec.GetEpoch(slot);
             if (await ValidatorDuty.SignAsync(() => signer.SignRandaoReveal(duty.PublicKey, epoch, cancellationToken), Skip, cancellationToken) is not { } randaoReveal) return;
-            ProducedBlock produced = await proposerApi.ProduceBlock(slot, randaoReveal, Hash256.Zero, cancellationToken);
-            BeaconBlock block = produced.Block;
-            if (block.Slot != slot || block.ProposerIndex != duty.ValidatorIndex || block.Body?.ExecutionPayload?.FeeRecipient != _feeRecipient)
+            if (spec.IsGloasSlot(slot))
             {
-                Skip("UnexpectedBlock", 1, $"the node's block for slot {slot} is of slot {block.Slot} and proposer {block.ProposerIndex}, paying {block.Body?.ExecutionPayload?.FeeRecipient}");
+                await ProposeGloasAsync(slot, duty, randaoReveal, lastSignedSlots, cancellationToken);
                 return;
             }
 
-            // Recorded before asking: a request that fails in transit may still have been signed.
-            lastSignedSlots[duty.ValidatorIndex] = slot;
+            ProducedBlock produced = await proposerApi.ProduceBlock(slot, randaoReveal, Hash256.Zero, cancellationToken);
+            BeaconBlock block = produced.Block;
+            if (block.Body?.ExecutionPayload is not { } payload || !IsExpected(slot, duty, block.Slot, block.ProposerIndex, payload.FeeRecipient)) return;
             BeaconBlockHeader header = new() { Slot = block.Slot, ProposerIndex = block.ProposerIndex, ParentRoot = block.ParentRoot, StateRoot = block.StateRoot, BodyRoot = SszRoots.HashTreeRoot(block.Body) };
-            if (await ValidatorDuty.SignAsync(() => signer.SignBlock(duty.PublicKey, header, cancellationToken), Skip, cancellationToken) is not { } signature) return;
+            if (await SignBlockAsync(duty, header, lastSignedSlots, cancellationToken) is not { } signature) return;
 
             await proposerApi.PublishBlock(new SignedBlockContents(new SignedBeaconBlock { Message = block, Signature = signature }, produced.Blobs, produced.KzgProofs), cancellationToken);
             Metrics.BeaconChainValidatorBlocksProposed++;
@@ -181,6 +180,37 @@ public sealed class ProposerDutyRunner(
             Skip(e is BeaconNodeApiException nodeRefusal ? nodeRefusal.Error.ToString() : "Failed", 1, e.Message);
             if (e is not BeaconNodeApiException && _logger.IsError) _logger.Error($"Block proposal of slot {slot} failed unexpectedly.", e);
         }
+    }
+
+    /// <summary>The Gloas part of <see cref="ProposeAsync"/>: publishes the signed block, then the signed envelope of its payload (gloas/validator.md "Block proposal").</summary>
+    private async Task ProposeGloasAsync(ulong slot, ProposerDuty duty, BlsSignature randaoReveal, Dictionary<ulong, ulong> lastSignedSlots, CancellationToken cancellationToken)
+    {
+        ProducedGloasBlock produced = await gloasProposerApi.ProduceGloasBlock(slot, randaoReveal, Hash256.Zero, cancellationToken);
+        BeaconBlockGloas block = produced.Block;
+        if (block.Body?.SignedExecutionPayloadBid?.Message is not { } bid || !IsExpected(slot, duty, block.Slot, block.ProposerIndex, bid.FeeRecipient)) return;
+        BeaconBlockHeader header = new() { Slot = block.Slot, ProposerIndex = block.ProposerIndex, ParentRoot = block.ParentRoot, StateRoot = block.StateRoot, BodyRoot = SszRoots.HashTreeRoot(block.Body) };
+        if (await SignBlockAsync(duty, header, lastSignedSlots, cancellationToken) is not { } signature) return;
+
+        await gloasProposerApi.PublishGloasBlock(new SignedBeaconBlockGloas { Message = block, Signature = signature }, cancellationToken);
+        Metrics.BeaconChainValidatorBlocksProposed++;
+        if (await ValidatorDuty.SignAsync(() => signer.SignExecutionPayloadEnvelope(duty.PublicKey, produced.Envelope, cancellationToken), Skip, cancellationToken) is not { } envelopeSignature) return;
+        await gloasProposerApi.PublishExecutionPayloadEnvelope(new SignedExecutionPayloadEnvelope { Message = produced.Envelope, Signature = envelopeSignature }, produced.Blobs, produced.KzgProofs, cancellationToken);
+        if (_logger.IsInfo) _logger.Info($"Proposed block {produced.Envelope.BeaconBlockRoot} of slot {slot} for validator {duty.ValidatorIndex} and its payload with {produced.Blobs.Count} blobs");
+    }
+
+    /// <summary>Whether the node's block is the one the validator is to sign; one that is not is counted as skipped.</summary>
+    private bool IsExpected(ulong slot, ProposerDuty duty, ulong blockSlot, ulong proposerIndex, Address? feeRecipient)
+    {
+        if (blockSlot == slot && proposerIndex == duty.ValidatorIndex && feeRecipient == _feeRecipient) return true;
+        Skip("UnexpectedBlock", 1, $"the node's block for slot {slot} is of slot {blockSlot} and proposer {proposerIndex}, paying {feeRecipient}");
+        return false;
+    }
+
+    private Task<BlsSignature?> SignBlockAsync(ProposerDuty duty, BeaconBlockHeader header, Dictionary<ulong, ulong> lastSignedSlots, CancellationToken cancellationToken)
+    {
+        // Recorded before asking: a request that fails in transit may still have been signed.
+        lastSignedSlots[duty.ValidatorIndex] = header.Slot;
+        return ValidatorDuty.SignAsync(() => signer.SignBlock(duty.PublicKey, header, cancellationToken), Skip, cancellationToken);
     }
 
     private void Skip(string reason, int dutyCount, string detail)

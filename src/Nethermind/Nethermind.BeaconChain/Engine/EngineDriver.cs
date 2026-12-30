@@ -236,6 +236,25 @@ public sealed class EngineDriver(ExternalClDetector detector, ILogManager logMan
     public async Task<GetPayloadV5Result> GetPayload(byte[] payloadId) =>
         (await CallBuildAsync("getPayloadV5", GetPayloadTimeout, () => detector.InnerEngine.engine_getPayloadV5(payloadId)))!;
 
+    /// <summary><see cref="StartPayloadBuild"/> for a Gloas slot: <c>engine_forkchoiceUpdatedV4</c> with <paramref name="attributes"/> (gloas/validator.md <c>prepare_execution_payload</c>).</summary>
+    /// <remarks>
+    /// <paramref name="headExecHash"/> moves the execution head back when the block is built on the EMPTY node of a head whose payload is
+    /// known. <c>custody_columns</c> is left out, which keeps the set the last update without attributes sent.
+    /// </remarks>
+    /// <returns>The payload id, or <c>null</c> when the execution layer did not answer VALID with one, such as while it is syncing.</returns>
+    /// <exception cref="EngineUnavailableException">The call produced no result.</exception>
+    public async Task<byte[]?> StartGloasPayloadBuild(Hash256 headExecHash, Hash256 safeExecHash, Hash256 finalizedExecHash, PayloadAttributes attributes)
+    {
+        ForkchoiceStateV1 state = new(headExecHash, finalizedExecHash, safeExecHash);
+        ForkchoiceUpdatedV1Result result = await CallBuildAsync("forkchoiceUpdatedV4", ForkchoiceTimeout, () => detector.InnerEngine.engine_forkchoiceUpdatedV4(state, attributes, null));
+        return result.PayloadStatus.Status == PayloadStatus.Valid && result.PayloadId is { } payloadId ? Bytes.FromHexString(payloadId) : null;
+    }
+
+    /// <summary><see cref="GetPayload"/> for a Gloas slot: <c>engine_getPayloadV6</c>.</summary>
+    /// <exception cref="EngineUnavailableException">The call produced no payload, such as for an unknown payload id.</exception>
+    public async Task<GetPayloadV6Result> GetGloasPayload(byte[] payloadId) =>
+        (await CallBuildAsync("getPayloadV6", GetPayloadTimeout, () => detector.InnerEngine.engine_getPayloadV6(payloadId)))!;
+
     /// <summary>Runs one block-production engine call within <paramref name="timeout"/> and records whether it answered.</summary>
     /// <exception cref="EngineUnavailableException">The call failed, timed out, answered no result, or a timed-out forkchoice update is still running.</exception>
     /// <exception cref="OperationCanceledException">An external consensus client took over the engine API.</exception>

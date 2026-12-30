@@ -11,6 +11,6 @@ using Nethermind.BeaconChain.ValidatorApi.SyncCommitteeDuties;
 namespace Nethermind.BeaconChain.Test.ValidatorApi;
 
 /// <summary>Every validator API as one type, so one substitute can stand in for all of them.</summary>
-public interface IValidatorApis : IBeaconNodeValidatorApi, IAttesterApi, IAggregatorApi, IProposerApi, ISyncCommitteeApi, IPtcApi
+public interface IValidatorApis : IBeaconNodeValidatorApi, IAttesterApi, IAggregatorApi, IProposerApi, IGloasProposerApi, ISyncCommitteeApi, IPtcApi
 {
 }

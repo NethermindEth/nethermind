@@ -21,6 +21,7 @@ using Nethermind.BeaconChain.Test.P2P;
 using Nethermind.BeaconChain.Test.P2P.Gossip;
 using Nethermind.BeaconChain.Test.Types;
 using Nethermind.BeaconChain.ValidatorApi;
+using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Db;
@@ -151,7 +152,9 @@ internal static class BeaconTestServices
         SyncCommitteePool syncCommittees = new(slotClock);
         ProposerPreparations preparations = new(slotClock);
         BlockAttestationPool blockAttestations = new(spec, slotClock, preparations);
+        PayloadAttestationPool payloadAttestations = new(slotClock, preparations);
         CommitteeCacheLru committees = new();
+        EngineDriver engineDriver = TestEngineDriver.Create(new ExternalClDetector(config, new Lazy<IEngineRpcModule>(Substitute.For<IEngineRpcModule>()), logManager));
         SingleAttestationValidator attestations = new(spec, slotClock, headSnapshots, new PubkeyCache(), committees, new FailedBlockRoots(), new AttestationPool(slotClock));
         return new(config, spec, store, importerFactory, engine, peerManager, rangeSync, slotClock, gossipRouter, gossipRouter.Seen(), payloadArrivals ?? new ExecutionPayloadArrivals(slotClock), statusHolder, logManager,
             p2p ?? Substitute.For<IBeaconP2P>(),
@@ -164,8 +167,10 @@ internal static class BeaconTestServices
             new ForkChoiceSnapshotHolder(),
             new AttestationSubnets(spec, gossipRouter, new AttestationGossipHandler(attestations, new Lazy<IGossipConsumer>(gossipRouter.Consumer())), metadata, discovery, headSnapshots, committees, logManager),
             new SyncCommitteeSubnets(gossipRouter, new SyncCommitteeValidator(spec, slotClock, headSnapshots, syncCommittees), metadata, discovery, preparations, logManager),
-            new BeaconBlockProducer(spec, TestEngineDriver.Create(new ExternalClDetector(config, new Lazy<IEngineRpcModule>(Substitute.For<IEngineRpcModule>()), logManager)), new PubkeyCache(), preparations, new ProposerLookaheadHolder(), blockAttestations, syncCommittees, logManager),
-            blockAttestations);
+            new BeaconBlockProducer(spec, engineDriver, new PubkeyCache(), preparations, new ProposerLookaheadHolder(), blockAttestations, syncCommittees, logManager),
+            blockAttestations,
+            new GloasBlockProducer(spec, engineDriver, new PubkeyCache(), preparations, new ProposerLookaheadHolder(), blockAttestations, payloadAttestations, syncCommittees, store, new BlocksConfig(), logManager),
+            payloadAttestations);
     }
 }
 

@@ -39,7 +39,7 @@ internal static class BeaconApiEndpoints
     public static void AddServices(IServiceCollection services,
         BeaconChainSpec spec, ConfigSpecOverrides configSpecOverrides, IBeaconChainStatusSource statusSource, SlotClock slotClock,
         BeaconChainStore store, LocalMetadataSource metadataSource, IEngineDriver engine,
-        ILogManager logManager, IAttesterApi attesterApi, IAggregatorApi aggregatorApi, IProposerApi proposerApi, ISyncCommitteeApi syncCommitteeApi, IPtcApi ptcApi, CommitteeCacheLru committees, BeaconP2P? p2p = null, BeaconPeerManager? peerManager = null,
+        ILogManager logManager, IAttesterApi attesterApi, IAggregatorApi aggregatorApi, IProposerApi proposerApi, IGloasProposerApi gloasProposerApi, ISyncCommitteeApi syncCommitteeApi, IPtcApi ptcApi, CommitteeCacheLru committees, BeaconP2P? p2p = null, BeaconPeerManager? peerManager = null,
         BeaconDiscovery? discovery = null, ForkChoiceSnapshotHolder? forkChoiceSnapshots = null,
         HeadSnapshotHolder? headSnapshots = null, DataColumnSidecarPool? columnPool = null)
     {
@@ -55,6 +55,7 @@ internal static class BeaconApiEndpoints
         services.AddSingleton(attesterApi);
         services.AddSingleton(aggregatorApi);
         services.AddSingleton(proposerApi);
+        services.AddSingleton(gloasProposerApi);
         services.AddSingleton(syncCommitteeApi);
         services.AddSingleton(ptcApi);
         if (p2p is not null) services.AddSingleton(p2p);

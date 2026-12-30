@@ -1535,6 +1535,24 @@ public sealed class ForkChoiceRunner
         return _protoArray.GetParentRoot(boostRoot) != root || boost.ParentPayloadStatus == ForkChoicePayloadStatus.Full;
     }
 
+    /// <summary>The spec's <c>should_build_on_full</c>: whether a block proposed at <paramref name="slot"/> on <paramref name="head"/> builds on the head's own payload or on the one before it.</summary>
+    /// <remarks>A pre-Gloas head carries its payload, which <c>upgrade_to_gloas</c> seeds <c>latest_block_hash</c> from, so the first Gloas block builds on it although its node is EMPTY.</remarks>
+    /// <param name="head">The head <see cref="GetHeadNode"/> returned.</param>
+    public bool ShouldBuildOnFull(ForkChoiceNode head, ulong slot)
+    {
+        ulong headSlot = _protoArray.GetBlockSlot(head.Root) ?? throw new ForkChoiceException($"Head {head.Root} is unknown to fork choice");
+        if (!_spec.IsGloasSlot(headSlot))
+            return true;
+        if (head.PayloadStatus != ForkChoicePayloadStatus.Full)
+            return false;
+        if (headSlot + 1 != slot)
+            return true;
+
+        // The PTC only voted on a head of the previous slot.
+        PtcVotes votes = _ptcVotes[head.Root];
+        return !PtcVotes.HasQuorum(votes.Timeliness, false) && !PtcVotes.HasQuorum(votes.DataAvailability, false);
+    }
+
     /// <summary>
     /// The spec's <c>should_apply_proposer_boost</c>: the boost counts unless the boosted block's parent is from the previous slot, is
     /// weak, and its proposer had another block in that slot that arrived before the PTC deadline.

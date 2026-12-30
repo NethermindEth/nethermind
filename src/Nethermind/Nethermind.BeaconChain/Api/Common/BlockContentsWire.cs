@@ -31,3 +31,26 @@ public partial class SignedBlockContentsWire
     [SszList(Eip7594DasConstants.MaxBlobCommitmentsPerBlock)]
     public SszBlob[]? Blobs { get; set; }
 }
+
+/// <summary>Beacon API Gloas <c>BlockContents</c>: the SSZ body of <c>produceBlockV4</c> with <c>include_payload</c>.</summary>
+[SszContainer]
+public partial class GloasBlockContentsWire
+{
+    public BeaconBlockGloas? Block { get; set; }
+    public ExecutionPayloadEnvelope? ExecutionPayloadEnvelope { get; set; }
+    [SszList(BlockContentsWire.MaxKzgProofs)]
+    public SszKzgCommitment[]? KzgProofs { get; set; }
+    [SszList(Eip7594DasConstants.MaxBlobCommitmentsPerBlock)]
+    public SszBlob[]? Blobs { get; set; }
+}
+
+/// <summary>Beacon API <c>SignedExecutionPayloadEnvelopeContents</c>: the SSZ body of <c>publishExecutionPayloadEnvelope</c> with blob data.</summary>
+[SszContainer]
+public partial class SignedExecutionPayloadEnvelopeContentsWire
+{
+    public SignedExecutionPayloadEnvelope? SignedExecutionPayloadEnvelope { get; set; }
+    [SszList(BlockContentsWire.MaxKzgProofs)]
+    public SszKzgCommitment[]? KzgProofs { get; set; }
+    [SszList(Eip7594DasConstants.MaxBlobCommitmentsPerBlock)]
+    public SszBlob[]? Blobs { get; set; }
+}

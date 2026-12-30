@@ -52,6 +52,7 @@ public sealed class ValidatorNode : IDisposable, IBeaconP2P
     public IAttesterApi Attester => _container.Resolve<IAttesterApi>();
     public IAggregatorApi Aggregator => _container.Resolve<IAggregatorApi>();
     public IProposerApi Proposer => _container.Resolve<IProposerApi>();
+    public IGloasProposerApi GloasProposer => _container.Resolve<IGloasProposerApi>();
     public ISyncCommitteeApi SyncCommittee => _container.Resolve<ISyncCommitteeApi>();
     public IPtcApi Ptc => _container.Resolve<IPtcApi>();
     public ManualTimestamper Clock { get; }

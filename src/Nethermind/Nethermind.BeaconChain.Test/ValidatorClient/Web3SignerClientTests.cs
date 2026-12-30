@@ -8,6 +8,7 @@ using System.Text;
 using System.Text.Json;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Sync;
+using Nethermind.BeaconChain.Test.Api;
 using Nethermind.BeaconChain.Types;
 using Nethermind.BeaconChain.ValidatorClient;
 using Nethermind.Core;
@@ -179,14 +180,7 @@ public class Web3SignerClientTests
         };
         BeaconChainSpec spec = Spec with { GloasForkEpoch = 0 };
         string? body = null;
-        using Web3SignerClient signer = new(new ValidatorClientConfig { RemoteSignerUrl = "http://signer.test:9000/" }, spec, new SlotClock(spec, new ManualTimestamper(DateTimeOffset.FromUnixTimeSeconds((long)spec.GenesisTime).UtcDateTime)))
-        {
-            Http = new HttpClient(new ScriptedHandler(async (request, cancellationToken) =>
-            {
-                body = await request.Content!.ReadAsStringAsync(cancellationToken);
-                return Respond(HttpStatusCode.OK, $$"""{"signature":"{{Signature}}"}""");
-            })),
-        };
+        using Web3SignerClient signer = GloasSigner(spec, request => body = request);
 
         await signer.SignAggregateAndProof(new BlsPublicKey(Bytes.FromHexString(PublicKey)), message, CancellationToken.None);
 
@@ -196,6 +190,38 @@ public class Web3SignerClientTests
         Assert.That(request.RootElement.GetProperty("aggregate_and_proof").GetProperty("version").GetString(), Is.EqualTo("GLOAS"));
         Assert.That(request.RootElement.GetProperty("signingRoot").GetString(), Is.EqualTo(Domains.ComputeSigningRoot(SszRoots.HashTreeRoot(expected), domain).ToString()));
     }
+
+    [Test]
+    public async Task An_execution_payload_envelope_is_signed_in_the_builder_domain_and_sent_as_beacon_api_json()
+    {
+        BeaconChainSpec spec = Spec with { GloasForkEpoch = 0 };
+        ExecutionPayloadEnvelope envelope = BeaconApiGloasBlockTests.RichEnvelope(BlockRoot, SyncBlockRoot, slot: 1).Message!;
+        string? body = null;
+        using Web3SignerClient signer = GloasSigner(spec, request => body = request);
+
+        await signer.SignExecutionPayloadEnvelope(new BlsPublicKey(Bytes.FromHexString(PublicKey)), envelope, CancellationToken.None);
+
+        using JsonDocument request = JsonDocument.Parse(body!);
+        JsonElement sent = request.RootElement.GetProperty("execution_payload_envelope");
+        Hash256 domain = Domains.ComputeDomain(DomainType.BeaconBuilder, spec.VersionForEpoch(0), spec.GenesisValidatorsRoot);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((request.RootElement.GetProperty("type").GetString(), sent.GetProperty("version").GetString()), Is.EqualTo(("EXECUTION_PAYLOAD_ENVELOPE", "GLOAS")));
+        Assert.That(sent.GetProperty("data").EnumerateObject().Select(static field => field.Name),
+            Is.EqualTo(new[] { "payload", "execution_requests", "builder_index", "beacon_block_root", "parent_beacon_block_root" }));
+        Assert.That(sent.GetProperty("data").GetProperty("beacon_block_root").GetString(), Is.EqualTo(BlockRoot.ToString()));
+        Assert.That(request.RootElement.GetProperty("signingRoot").GetString(), Is.EqualTo(Domains.ComputeSigningRoot(SszRoots.HashTreeRoot(envelope), domain).ToString()));
+    }
+
+    /// <summary>A signer on <paramref name="spec"/> whose remote signs everything, after giving <paramref name="onRequest"/> the body asked with.</summary>
+    private static Web3SignerClient GloasSigner(BeaconChainSpec spec, Action<string> onRequest) =>
+        new(new ValidatorClientConfig { RemoteSignerUrl = "http://signer.test:9000/" }, spec, new SlotClock(spec, new ManualTimestamper(DateTimeOffset.FromUnixTimeSeconds((long)spec.GenesisTime).UtcDateTime)))
+        {
+            Http = new HttpClient(new ScriptedHandler(async (request, cancellationToken) =>
+            {
+                onRequest(await request.Content!.ReadAsStringAsync(cancellationToken));
+                return Respond(HttpStatusCode.OK, $$"""{"signature":"{{Signature}}"}""");
+            })),
+        };
 
     /// <param name="attestation">Whether an attestation is signed, due midway between the attestation and aggregation deadlines, or a sync committee selection proof, due at the contribution deadline.</param>
     [TestCase(false, true, 5_000UL)]

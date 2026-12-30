@@ -7,6 +7,7 @@ using Autofac.Core.Resolving.Pipeline;
 using Nethermind.Core;
 using Nethermind.BeaconChain.Api;
 using Nethermind.BeaconChain.Test.Spec;
+using Nethermind.Config;
 using Nethermind.Core.Specs;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.Db;
@@ -66,6 +67,7 @@ internal static class BeaconChainTestContainer
             .AddSingleton(logManager ?? LimboLogs.Instance)
             .AddSingleton(engine ?? Substitute.For<IEngineRpcModule>()) // registered by MergePlugin in production
             .AddSingleton<ITimestamper>(Timestamper.Default) // registered by NethermindModule in production
+            .AddSingleton<IBlocksConfig>(new BlocksConfig()) // registered by NethermindModule in production
             .AddSingleton(ipResolver)
             .AddSingleton(specProvider)
             .AddSingleton(chainSpec ?? new ChainSpec())

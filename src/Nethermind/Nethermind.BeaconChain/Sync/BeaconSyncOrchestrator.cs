@@ -63,7 +63,9 @@ public sealed class BeaconSyncOrchestrator(
     AttestationSubnets attestationSubnets,
     SyncCommitteeSubnets syncCommitteeSubnets,
     BeaconBlockProducer beaconBlockProducer,
-    BlockAttestationPool blockAttestations) : IGossipConsumer
+    BlockAttestationPool blockAttestations,
+    GloasBlockProducer gloasBlockProducer,
+    PayloadAttestationPool payloadAttestations) : IGossipConsumer
 {
     private const int MaxBackfillDepth = 32;
 
@@ -321,6 +323,9 @@ public sealed class BeaconSyncOrchestrator(
 
     /// <summary>Asks for the unsigned block of <paramref name="Slot"/> on the head (<see cref="BeaconBlockProducer"/>), answered through <paramref name="Produced"/>.</summary>
     private sealed record ProduceBlockItem(ulong Slot, BlsSignature RandaoReveal, Hash256 Graffiti, TaskCompletionSource<ProducedBlock> Produced) : WorkItem;
+
+    /// <summary><see cref="ProduceBlockItem"/> for a Gloas slot (<see cref="GloasBlockProducer"/>).</summary>
+    private sealed record ProduceGloasBlockItem(ulong Slot, BlsSignature RandaoReveal, Hash256 Graffiti, TaskCompletionSource<ProducedGloasBlock> Produced) : WorkItem;
 
     /// <summary>A block this node published for a validator, with its data column sidecars: all of them in column order, or none for a block without blobs.</summary>
     private sealed record LocalBlockItem(SignedBeaconBlock Block, Hash256 Root, DataColumnSidecar[] Columns) : WorkItem;
@@ -921,6 +926,7 @@ public sealed class BeaconSyncOrchestrator(
                 if (voteAccepted == true)
                 {
                     gossipSeen.MarkPayloadAttestationVerified(payloadAttestation.Message);
+                    payloadAttestations.Add(payloadAttestation.Message);
                 }
                 else if (voteAccepted == false)
                 {
@@ -946,11 +952,23 @@ public sealed class BeaconSyncOrchestrator(
                 {
                     importer.PrepareNextSlot(currentHead.HeadRoot, prepare.Slot);
                     if (ValidForkchoice(currentHead) is { } sent)
-                        await beaconBlockProducer.PreparePayloadAsync(importer, currentHead.HeadRoot, sent.Head, sent.Safe, sent.Finalized, prepare.Slot);
+                    {
+                        if (spec.IsGloasSlot(prepare.Slot)) await gloasBlockProducer.PreparePayloadAsync(importer, currentHead, sent.Head, sent.Safe, sent.Finalized, prepare.Slot);
+                        else await beaconBlockProducer.PreparePayloadAsync(importer, currentHead.HeadRoot, sent.Head, sent.Safe, sent.Finalized, prepare.Slot);
+                    }
                 }
                 break;
             case ProduceBlockItem produce:
-                await ProduceBlockAsync(produce, token);
+                await ProduceBlockAsync(produce.Slot, produce.Produced, (importer, head, sent) =>
+                    beaconBlockProducer.ProduceAsync(importer, head.HeadRoot, sent.Head, sent.Safe, sent.Finalized, produce.Slot, produce.RandaoReveal, produce.Graffiti), token);
+                break;
+            case ProduceGloasBlockItem produce:
+                await ProduceBlockAsync(produce.Slot, produce.Produced, (importer, head, sent) =>
+                {
+                    // The build may move the execution head back to the payload before the head's, so the next head step must send the head again.
+                    _lastForkchoice = null;
+                    return gloasBlockProducer.ProduceAsync(importer, head, sent.Head, sent.Safe, sent.Finalized, produce.Slot, produce.RandaoReveal, produce.Graffiti);
+                }, token);
                 break;
             case LocalBlockItem local:
                 await ImportLocalBlockAsync(local, token);
@@ -3034,23 +3052,23 @@ public sealed class BeaconSyncOrchestrator(
     private ForkchoiceHashes? ValidForkchoice(HeadView head) =>
         _lastForkchoice is { Status.Status: PayloadStatus.Valid } last && head.HeadExecutionHash is { } headExec && last.Hashes.Head == SentHead(head.HeadRoot, headExec) ? last.Hashes : null;
 
-    /// <summary>Builds the asked block on the head, after a head step when imports or a tick moved it, and answers the item with the block or the refusal.</summary>
-    private async Task ProduceBlockAsync(ProduceBlockItem item, CancellationToken token)
+    /// <summary>Builds the asked block on the head, after a head step when imports or a tick moved it, and answers <paramref name="produced"/> with the block or the refusal.</summary>
+    private async Task ProduceBlockAsync<TBlock>(ulong slot, TaskCompletionSource<TBlock> produced, Func<BlockImporter, HeadView, ForkchoiceHashes, Task<TBlock>> produce, CancellationToken token)
     {
         try
         {
-            if (_importedSinceHeadStep || _importer!.IsHeadStale) await RunHeadStepAsync(token);
+            if (_lastForkchoice is null || _importedSinceHeadStep || _importer!.IsHeadStale) await RunHeadStepAsync(token);
             if (_importer is not BlockImporter importer || _lastHead is not { } head)
                 throw new BeaconNodeApiException(BeaconNodeApiError.NotReady, "The node has no head to build a block on.");
-            if (head.HeadSlot >= item.Slot)
-                throw new BeaconNodeApiException(BeaconNodeApiError.InvalidRequest, $"Slot {item.Slot} is not after the head at slot {head.HeadSlot}.");
+            if (head.HeadSlot >= slot)
+                throw new BeaconNodeApiException(BeaconNodeApiError.InvalidRequest, $"Slot {slot} is not after the head at slot {head.HeadSlot}.");
             if (ValidForkchoice(head) is not { } sent)
                 throw new BeaconNodeApiException(BeaconNodeApiError.NotReady, $"The execution layer has not confirmed the head {head.HeadRoot} VALID.");
-            item.Produced.TrySetResult(await beaconBlockProducer.ProduceAsync(importer, head.HeadRoot, sent.Head, sent.Safe, sent.Finalized, item.Slot, item.RandaoReveal, item.Graffiti));
+            produced.TrySetResult(await produce(importer, head, sent));
         }
         catch (Exception e)
         {
-            item.Produced.TrySetException(e);
+            produced.TrySetException(e);
             if (e is OperationCanceledException && token.IsCancellationRequested) throw;
         }
     }
@@ -3159,6 +3177,10 @@ public sealed class BeaconSyncOrchestrator(
     /// <returns><see langword="false"/> when the import worker's queue is full.</returns>
     public bool TryQueueBlockProduction(ulong slot, BlsSignature randaoReveal, Hash256 graffiti, TaskCompletionSource<ProducedBlock> produced) =>
         _work.Writer.TryWrite(new ProduceBlockItem(slot, randaoReveal, graffiti, produced));
+
+    /// <summary><see cref="TryQueueBlockProduction"/> for a Gloas slot.</summary>
+    public bool TryQueueGloasBlockProduction(ulong slot, BlsSignature randaoReveal, Hash256 graffiti, TaskCompletionSource<ProducedGloasBlock> produced) =>
+        _work.Writer.TryWrite(new ProduceGloasBlockItem(slot, randaoReveal, graffiti, produced));
 
     /// <summary>Queues the import of a block this node published, with its data column sidecars: all of them in column order, or none for a block without blobs.</summary>
     public ValueTask QueueLocalBlockAsync(SignedBeaconBlock block, Hash256 root, DataColumnSidecar[] columns, CancellationToken token) =>

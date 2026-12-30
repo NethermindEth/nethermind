@@ -102,6 +102,26 @@ public sealed class BlockImporter : IBlockImporter
         return (copy, cache);
     }
 
+    /// <summary><see cref="AdvanceForProposal"/> for a Gloas slot, upgrading a pre-Gloas head at the fork.</summary>
+    /// <returns><c>null</c> when the post-state of <paramref name="headRoot"/> is not held.</returns>
+    public (BeaconStateGloas State, EpochCache Cache)? AdvanceForGloasProposal(Hash256 headRoot, ulong slot)
+    {
+        ForkedBeaconState parent;
+        if (_states.GetGloasBlockState(headRoot) is { } gloas) parent = new ForkedBeaconState.OfGloas(gloas.Clone());
+        else if (_states.GetHeldBlockState(headRoot) is { } fulu) parent = new ForkedBeaconState.OfFulu(fulu.Clone());
+        else return null;
+
+        EpochCache cache = new(_committees) { Hasher = _gloasLineageCache.Hasher, SigningSpec = _spec };
+        BeaconStateGloas state = ((ForkedBeaconState.OfGloas)ForkedStateTransition.CrossBoundaryIfNeeded(parent, BeaconFork.Gloas, _spec, cache)).State;
+        // The upgrade already leaves the state at the fork's first slot.
+        if (state.Slot < slot) GloasSlotProcessing.ProcessSlots(state, slot, cache);
+        return (state, cache);
+    }
+
+    /// <summary>Whether a block of <paramref name="slot"/> on <paramref name="head"/> builds on the head's own payload (<see cref="ForkChoiceRunner.ShouldBuildOnFull"/>).</summary>
+    public bool ShouldBuildOnFull(HeadView head, ulong slot) =>
+        _runner.ShouldBuildOnFull(new ForkChoiceNode(head.HeadRoot, head.HeadPayloadFull ? ForkChoicePayloadStatus.Full : ForkChoicePayloadStatus.Empty), slot);
+
     private PreparedSlot? TakePreparedSlot(Hash256 parentRoot, ulong slot, BeaconStateFulu original)
     {
         PreparedSlot? prepared = _preparedSlot;

@@ -267,7 +267,7 @@ public class BeaconApiGloasBlockTests : BeaconApiFixture
         await BeaconApiTestHost.AssertErrorAsync(response, expected);
     }
 
-    private static SignedExecutionPayloadEnvelope RichEnvelope(Hash256 blockRoot, Hash256 parent, ulong slot) => new()
+    public static SignedExecutionPayloadEnvelope RichEnvelope(Hash256 blockRoot, Hash256 parent, ulong slot) => new()
     {
         Message = new ExecutionPayloadEnvelope
         {
@@ -308,7 +308,7 @@ public class BeaconApiGloasBlockTests : BeaconApiFixture
         Signature = FilledSignature(0xbb),
     };
 
-    private static SignedBeaconBlockGloas RichGloasBlock(ulong slot, Hash256 parent)
+    public static SignedBeaconBlockGloas RichGloasBlock(ulong slot, Hash256 parent)
     {
         BeaconBlockBody fulu = RichBlock(slot, parent).Message!.Body!;
         Attestation fuluAttestation = fulu.Attestations![0];

@@ -50,7 +50,7 @@ public class BeaconApiErrorMappingTests
         IBeaconChainStatusSource failingStatus = Substitute.For<IBeaconChainStatusSource>();
         failingStatus.CurrentHead.Throws(new InvalidOperationException(UnrelatedInternalDetail));
         BeaconApiEndpoints.AddServices(builder.Services, Spec, ConfigSpecOverrides.ForBuiltIn(Spec), failingStatus, _host.Clock, _host.Store,
-            new LocalMetadataSource(), new NoOpEngineDriver(), LimboLogs.Instance, Substitute.For<IAttesterApi>(), Substitute.For<IAggregatorApi>(), Substitute.For<IProposerApi>(), Substitute.For<ISyncCommitteeApi>(), Substitute.For<IPtcApi>(), new());
+            new LocalMetadataSource(), new NoOpEngineDriver(), LimboLogs.Instance, Substitute.For<IAttesterApi>(), Substitute.For<IAggregatorApi>(), Substitute.For<IProposerApi>(), Substitute.For<IGloasProposerApi>(), Substitute.For<ISyncCommitteeApi>(), Substitute.For<IPtcApi>(), new());
         _pipeline = builder.Build();
         BeaconApiEndpoints.UseMiddleware(_pipeline, LimboLogs.Instance);
         BeaconApiHost.MapRoutes(_pipeline);

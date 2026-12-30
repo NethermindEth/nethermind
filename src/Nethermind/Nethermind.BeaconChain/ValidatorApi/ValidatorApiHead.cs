@@ -20,7 +20,6 @@ namespace Nethermind.BeaconChain.ValidatorApi;
 /// The worker captures head states only while <see cref="HeadSnapshotHolder.CaptureState"/> is set. The first call that needs
 /// one sets it, so a node without a validator client pays nothing, and that call is refused as not ready.
 /// </para>
-/// <para>The proposer duties of a Gloas epoch are refused as not supported.</para>
 /// </remarks>
 public sealed class ValidatorApiHead(BeaconChainSpec spec, SlotClock slotClock, HeadSnapshotHolder headSnapshots, IEngineDriver engine, IBeaconP2P p2p)
 {
@@ -63,6 +62,14 @@ public sealed class ValidatorApiHead(BeaconChainSpec spec, SlotClock slotClock, 
         if (epoch < spec.GloasForkEpoch) throw InvalidRequest($"Epoch {epoch} is before the Gloas fork.");
         (HeadSnapshot head, ForkedBeaconState state) = RequireDutyHeadState(epoch);
         return (head, state as ForkedBeaconState.OfGloas ?? throw NotReady($"The head is a block before Gloas, which does not know the duties of epoch {epoch}."));
+    }
+
+    /// <summary>Checks that a block of <paramref name="slot"/> can be built on the published head: synced, verified and before the slot.</summary>
+    public void RequireHeadToBuildOn(ulong slot)
+    {
+        SyncingStatus status = Status(RequireHeadState().Head);
+        if (status.IsSyncing || status.IsOptimistic) throw NotReady(status.IsSyncing ? $"The node is syncing: its head is {status.SyncDistance} slots behind." : "The head's execution payload is not yet verified.");
+        if (slot <= status.HeadSlot) throw InvalidRequest($"Slot {slot} is not after the head at slot {status.HeadSlot}.");
     }
 
     internal void RequireDutyEpoch(ulong epoch)

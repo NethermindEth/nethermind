@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using CkzgLib;
 using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.DataAvailability;
@@ -12,9 +11,7 @@ using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
-using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
-using Nethermind.Merge.Plugin.Data;
 using Snappier;
 
 namespace Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
@@ -37,13 +34,10 @@ public sealed class ProposerApi(
     PubkeyCache pubkeys,
     ValidatorApiHead apiHead) : IProposerApi
 {
-    private static readonly ulong[] AllColumns = CreateAllColumns();
-
     /// <inheritdoc/>
     public ValueTask<DutiesResult<ProposerDuty>> GetProposerDuties(ulong epoch, CancellationToken cancellationToken)
     {
         apiHead.RequireDutyEpoch(epoch);
-        apiHead.RefuseGloas(epoch);
         (HeadSnapshot head, ForkedBeaconState state) = apiHead.RequireHeadState();
         // EIP-7917: proposer_lookahead holds the proposers of the state's current and next epochs.
         ulong headEpoch = state.GetCurrentEpoch();
@@ -86,10 +80,7 @@ public sealed class ProposerApi(
         apiHead.RefuseGloas(spec.GetEpoch(slot));
         (_, ulong latestSlot) = attestationValidator.CurrentSlots();
         if (slot < slotClock.CurrentSlot || slot > latestSlot) throw ValidatorApiHead.InvalidRequest($"Slot {slot} is not the current slot {slotClock.CurrentSlot}.");
-        HeadSnapshot head = apiHead.RequireFuluHeadState().Head;
-        SyncingStatus status = apiHead.Status(head);
-        if (status.IsSyncing || status.IsOptimistic) throw ValidatorApiHead.NotReady(status.IsSyncing ? $"The node is syncing: its head is {status.SyncDistance} slots behind." : "The head's execution payload is not yet verified.");
-        if (slot <= status.HeadSlot) throw ValidatorApiHead.InvalidRequest($"Slot {slot} is not after the head at slot {status.HeadSlot}.");
+        apiHead.RequireHeadToBuildOn(slot);
 
         foreach (Attestation aggregate in attestationPool.GetAggregates()) blockAttestationPool.Add(aggregate);
         TaskCompletionSource<ProducedBlock> produced = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -199,25 +190,10 @@ public sealed class ProposerApi(
     private static DataColumnSidecar[]? DataColumns(SignedBeaconBlock signed, SignedBlockContents contents)
     {
         int blobCount = signed.Message!.Body!.BlobKzgCommitments?.Length ?? 0;
-        if (contents.Blobs.Count != blobCount || contents.KzgProofs.Count != blobCount * Ckzg.CellsPerExtBlob) return null;
+        if (contents.Blobs.Count != blobCount || LocalBlobColumns.PairWithProofs(contents.Blobs, contents.KzgProofs) is not { } blobs) return null;
         if (blobCount == 0) return [];
 
-        using ArrayPoolList<BlobAndProofV2?> blobs = new(blobCount);
-        for (int i = 0; i < blobCount; i++)
-        {
-            byte[][] proofs = new byte[Ckzg.CellsPerExtBlob][];
-            for (int cell = 0; cell < proofs.Length; cell++) proofs[cell] = contents.KzgProofs[i * Ckzg.CellsPerExtBlob + cell];
-            blobs.Add(new BlobAndProofV2(contents.Blobs[i], proofs));
-        }
-
-        DataColumnSidecar[] columns = LocalBlobColumns.Create(signed, blobs, AllColumns);
-        return columns.Length == AllColumns.Length ? columns : null;
-    }
-
-    private static ulong[] CreateAllColumns()
-    {
-        ulong[] columns = new ulong[Eip7594DasConstants.NumberOfColumns];
-        for (int column = 0; column < columns.Length; column++) columns[column] = (ulong)column;
-        return columns;
+        DataColumnSidecar[] columns = LocalBlobColumns.Create(signed, blobs, LocalBlobColumns.AllColumns);
+        return columns.Length > 0 ? columns : null;
     }
 }

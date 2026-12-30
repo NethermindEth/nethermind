@@ -61,6 +61,8 @@ internal static partial class BeaconJsonWriter
     /// <summary>Writes a Gloas signed block: the bid replaces the payload, and the parent's execution requests ride in the body (specs/gloas/beacon-chain.md <c>BeaconBlockBody</c>).</summary>
     public static partial void WriteSignedBeaconBlock(Utf8JsonWriter w, SignedBeaconBlockGloas block);
 
+    public static partial void WriteBeaconBlock(Utf8JsonWriter w, BeaconBlockGloas block);
+
     private static partial void WriteBeaconBlockBody(Utf8JsonWriter w, BeaconBlockBodyGloas body);
 
     private static partial void WriteSignedExecutionPayloadBid(Utf8JsonWriter w, SignedExecutionPayloadBid signed);
@@ -88,6 +90,8 @@ internal static partial class BeaconJsonWriter
     /// <summary>Writes a Gloas signed execution payload envelope (consensus-specs v1.7.0-beta.2 gloas/beacon-chain.md <c>SignedExecutionPayloadEnvelope</c>).</summary>
     /// <remarks>execution_requests carries the Gloas builder_deposits and builder_exits, which the Electra schema the published operation references lacks.</remarks>
     public static partial void WriteSignedExecutionPayloadEnvelope(Utf8JsonWriter w, SignedExecutionPayloadEnvelope signed);
+
+    public static partial void WriteExecutionPayloadEnvelope(Utf8JsonWriter w, ExecutionPayloadEnvelope envelope);
 
     /// <summary>The Deneb payload fields plus Gloas <c>block_access_list</c> (EIP-7928) and <c>slot_number</c> (EIP-7843).</summary>
     private static partial void WriteExecutionPayload(Utf8JsonWriter w, ExecutionPayloadGloas payload);

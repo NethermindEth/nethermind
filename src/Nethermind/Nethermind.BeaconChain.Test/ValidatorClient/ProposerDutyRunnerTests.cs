@@ -16,6 +16,7 @@ using Nethermind.Logging;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
 using NSubstitute.Extensions;
+using static Nethermind.BeaconChain.Test.Api.BeaconApiGloasBlockTests;
 using static Nethermind.BeaconChain.Test.Api.BeaconApiTestHost;
 
 namespace Nethermind.BeaconChain.Test.ValidatorClient;
@@ -96,6 +97,33 @@ public class ProposerDutyRunnerTests
         Assert.That(Metrics.BeaconChainValidatorBlocksProposed - proposedBefore, Is.EqualTo(1UL));
     }
 
+    /// <param name="envelopeRefused">Whether the signer declines the envelope of the block already published.</param>
+    [Test]
+    public async Task On_Gloas_the_signed_block_is_published_and_then_the_signed_envelope_of_its_payload([Values] bool envelopeRefused)
+    {
+        Harness harness = new(Spec with { GloasForkEpoch = Epoch }, new() { [ProposalSlot] = 1 });
+        if (envelopeRefused) harness.Signer.Configure().SignExecutionPayloadEnvelope(default, default!, default).ThrowsForAnyArgs(new ValidatorSignerException("unknown type", refused: true, innerException: null));
+        (long skippedBefore, ulong proposedBefore) = (Skipped("SignerRefused"), Metrics.BeaconChainValidatorBlocksProposed);
+
+        await harness.RunFrom(ProposalSlot, until: ProposalSlot + 1);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(harness.PublishedGloas.Select(static published => published.GetType()),
+            Is.EqualTo(envelopeRefused ? new[] { typeof(SignedBeaconBlockGloas) } : [typeof(SignedBeaconBlockGloas), typeof(SignedExecutionPayloadEnvelope)]));
+        SignedBeaconBlockGloas block = (SignedBeaconBlockGloas)harness.PublishedGloas[0];
+        Assert.That((block.Message!.Slot, block.Message.Body!.RandaoReveal, block.Signature), Is.EqualTo((ProposalSlot, RandaoRevealOf(1, Epoch), BlockSignatureOf(1))));
+        Assert.That(SszRoots.HashTreeRoot(harness.SignedHeaders.Single()), Is.EqualTo(SszRoots.HashTreeRoot(block.Message)));
+        if (!envelopeRefused)
+        {
+            SignedExecutionPayloadEnvelope envelope = (SignedExecutionPayloadEnvelope)harness.PublishedGloas[1];
+            Assert.That((envelope.Message!.BeaconBlockRoot, envelope.Signature), Is.EqualTo((SszRoots.HashTreeRoot(block.Message), EnvelopeSignature)));
+        }
+
+        Assert.That(harness.Published, Is.Empty);
+        Assert.That(Metrics.BeaconChainValidatorBlocksProposed - proposedBefore, Is.EqualTo(1UL));
+        Assert.That(Skipped("SignerRefused") - skippedBefore, Is.EqualTo(envelopeRefused ? 1 : 0));
+    }
+
     [Test]
     public async Task Stops_promptly_when_the_driver_stands_down_or_the_node_shuts_down([Values] bool driverStandsDown)
     {
@@ -120,6 +148,8 @@ public class ProposerDutyRunnerTests
     private static BlsSignature RandaoRevealOf(ulong index, ulong epoch) => FilledSignature((byte)(0x40 + index * 4 + epoch % 4));
 
     private static BlsSignature BlockSignatureOf(ulong index) => FilledSignature((byte)(0xb0 + index));
+
+    private static readonly BlsSignature EnvelopeSignature = FilledSignature(0xc0);
 
     private static long Skipped(string reason) => Metrics.BeaconChainValidatorProposalsSkipped.GetValueOrDefault(new StringLabel(reason));
 
@@ -166,6 +196,26 @@ public class ProposerDutyRunnerTests
                 Published.Add(call.ArgAt<SignedBlockContents>(0));
                 return ValueTask.CompletedTask;
             });
+            Node.ProduceGloasBlock(default, default, default!, default).ReturnsForAnyArgs(call =>
+            {
+                ulong slot = call.ArgAt<ulong>(0);
+                BeaconBlockGloas block = RichGloasBlock(slot, Hash256.Zero).Message!;
+                block.ProposerIndex = proposers[slot];
+                block.Body!.RandaoReveal = call.ArgAt<BlsSignature>(1);
+                block.Body.SignedExecutionPayloadBid!.Message!.FeeRecipient = FeeRecipient;
+                return new ValueTask<ProducedGloasBlock>(new ProducedGloasBlock(block, RichEnvelope(SszRoots.HashTreeRoot(block), Hash256.Zero, slot).Message!, Blobs, Proofs, 0, 0));
+            });
+            Node.PublishGloasBlock(default!, default).ReturnsForAnyArgs(call =>
+            {
+                PublishedGloas.Add(call.ArgAt<SignedBeaconBlockGloas>(0));
+                return ValueTask.CompletedTask;
+            });
+            Node.PublishExecutionPayloadEnvelope(default!, default!, default!, default).ReturnsForAnyArgs(call =>
+            {
+                PublishedGloas.Add(call.ArgAt<SignedExecutionPayloadEnvelope>(0));
+                return ValueTask.CompletedTask;
+            });
+            Signer.SignExecutionPayloadEnvelope(default, default!, default).ReturnsForAnyArgs(new ValueTask<BlsSignature>(EnvelopeSignature));
             Signer.SignRandaoReveal(default, default, default).ReturnsForAnyArgs(call => new ValueTask<BlsSignature>(RandaoRevealOf(call.ArgAt<BlsPublicKey>(0).Bytes[0] - 0xa0UL, call.ArgAt<ulong>(1))));
             Signer.SignBlock(default, default!, default).ReturnsForAnyArgs(call =>
             {
@@ -182,12 +232,14 @@ public class ProposerDutyRunnerTests
         public List<(ulong Slot, BlsSignature RandaoReveal, Hash256 Graffiti, long AtMs)> Produced { get; } = [];
         public List<BeaconBlockHeader> SignedHeaders { get; } = [];
         public List<SignedBlockContents> Published { get; } = [];
+        /// <summary>The signed Gloas blocks and envelopes published, in order.</summary>
+        public List<object> PublishedGloas { get; } = [];
 
         /// <summary>The slot whose block pays another fee recipient than the configured one.</summary>
         public ulong? OtherFeeRecipientAt { get; set; }
 
         public ProposerDutyRunner Runner(Func<TimeSpan, CancellationToken, Task> delay) =>
-            new(new ValidatorClientConfig { Enabled = true, PublicKeys = [Key(1).ToString(), Key(2).ToString()], FeeRecipient = FeeRecipient.ToString() }, Node, Node, Signer, _spec, Clock, new ManualSlotTimer(Clock, delay), LimboLogs.Instance);
+            new(new ValidatorClientConfig { Enabled = true, PublicKeys = [Key(1).ToString(), Key(2).ToString()], FeeRecipient = FeeRecipient.ToString() }, Node, Node, Node, Signer, _spec, Clock, new ManualSlotTimer(Clock, delay), LimboLogs.Instance);
 
         /// <summary>Runs from the start of <paramref name="from"/> until the clock reaches the start of <paramref name="until"/>.</summary>
         public async Task RunFrom(ulong from, ulong until)

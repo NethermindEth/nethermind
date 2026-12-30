@@ -76,6 +76,7 @@ public class BeaconApiHostTests : BeaconApiFixture
         "GET /eth/v1/node/syncing json",
         "GET /eth/v1/node/version json",
         "GET /eth/v1/validator/attestation_data ssz+json",
+        "GET /eth/v1/validator/execution_payload_envelopes/{slot}/{beacon_block_root} ssz+json",
         "GET /eth/v1/validator/payload_attestation_data ssz+json",
         "GET /eth/v1/validator/sync_committee_contribution json",
         "GET /eth/v1/validator/{**path} none",
@@ -85,6 +86,7 @@ public class BeaconApiHostTests : BeaconApiFixture
         "GET /eth/v2/validator/aggregate_attestation ssz+json",
         "GET /eth/v2/validator/duties/proposer/{epoch} json",
         "GET /eth/v3/validator/blocks/{slot} ssz+json",
+        "POST /eth/v1/beacon/execution_payload_envelopes none",
         "POST /eth/v1/beacon/pool/payload_attestations json body:*/* ssz-body",
         "POST /eth/v1/beacon/pool/sync_committees json body:*/*",
         "POST /eth/v1/beacon/states/{stateId}/validator_balances json body:*/*",
@@ -101,6 +103,7 @@ public class BeaconApiHostTests : BeaconApiFixture
         "POST /eth/v2/beacon/blocks none",
         "POST /eth/v2/beacon/pool/attestations json body:*/* ssz-body",
         "POST /eth/v2/validator/aggregate_and_proofs json body:*/*",
+        "POST /eth/v4/validator/blocks/{slot} none",
     ];
 
     /// <summary>A handler that is not public, lacks its attribute or whose service is not mapped is otherwise only a 404.</summary>
@@ -533,7 +536,7 @@ public class BeaconApiHostTests : BeaconApiFixture
     {
         BeaconApiConfig apiConfig = new() { Enabled = true, Host = "127.0.0.1", Port = 0 };
         BeaconApiHost host = new(apiConfig, Spec, ConfigSpecOverrides.ForBuiltIn(Spec), _host.StatusHolder, _host.Clock, _host.Store,
-            new LocalMetadataSource(), _engine, exitSource, LimboLogs.Instance, Substitute.For<IAttesterApi>(), Substitute.For<IAggregatorApi>(), Substitute.For<IProposerApi>(), Substitute.For<ISyncCommitteeApi>(), Substitute.For<IPtcApi>(), new());
+            new LocalMetadataSource(), _engine, exitSource, LimboLogs.Instance, Substitute.For<IAttesterApi>(), Substitute.For<IAggregatorApi>(), Substitute.For<IProposerApi>(), Substitute.For<IGloasProposerApi>(), Substitute.For<ISyncCommitteeApi>(), Substitute.For<IPtcApi>(), new());
 
         await host.StartAsync(CancellationToken.None);
         await host.DisposeAsync();

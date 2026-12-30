@@ -1,9 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Collections;
 using System.IO;
-using CkzgLib;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;
@@ -11,7 +9,6 @@ using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.SyncCommittee;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
-using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
 using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
@@ -113,8 +110,19 @@ public sealed class BeaconBlockProducer(
             : await StartBuild(headExecHash, safeExecHash, finalizedExecHash, Attributes(preState, feeRecipient));
         (ExecutionPayload payload, ExecutionRequests requests, SszKzgCommitment[] commitments, BlobsBundleV2 bundle, UInt256 payloadValue) = await GetPayload(payloadId);
 
-        (BeaconStateFulu working, Attestation[] packed, ulong attestationRewards) = PackAttestations(preState, cache, slot, proposerIndex);
-        (SyncAggregate syncAggregate, ulong syncRewards) = PackSyncAggregate(working, cache, slot - 1, headRoot, proposerIndex);
+        (BeaconStateFulu working, Attestation[] packed, ulong attestationRewards) = BlockOperationPacker.PackAttestations(preState, cache, pubkeys, attestations.GetOnChainCandidates(slot), proposerIndex);
+        SyncAggregate syncAggregate = syncCommittees.GetSyncAggregate(slot - 1, headRoot);
+        ulong syncRewards = 0;
+        try
+        {
+            syncRewards = BlockOperationPacker.ProcessSyncAggregate(working, syncAggregate, cache, pubkeys, proposerIndex);
+        }
+        catch (BeaconStateException e)
+        {
+            if (_logger.IsWarn) _logger.Warn($"The sync aggregate of slot {slot} is refused; the block carries an empty one: {e.Message}");
+            syncAggregate = SyncCommitteePool.EmptySyncAggregate();
+        }
+
         BeaconBlock block = new()
         {
             Slot = slot,
@@ -146,7 +154,7 @@ public sealed class BeaconBlockProducer(
         {
             if (_logger.IsWarn) _logger.Warn($"The block of slot {slot} with {packed.Length} attestations fails its state transition; building it without attestations and sync aggregate: {failure}");
             block.Body.Attestations = [];
-            block.Body.SyncAggregate = EmptySyncAggregate();
+            block.Body.SyncAggregate = SyncCommitteePool.EmptySyncAggregate();
             consensusValue = 0;
             stateRoot = ComputeStateRoot(preState, block, cache, out failure);
         }
@@ -177,113 +185,12 @@ public sealed class BeaconBlockProducer(
             GetPayloadV5Result built = await engine.GetPayload(payloadId);
             ExecutionPayloadV3 payload = built.ExecutionPayload;
             BlobsBundleV2 bundle = built.BlobsBundle;
-            if (bundle.Blobs.Length != bundle.Commitments.Length || bundle.Proofs.Length != bundle.Blobs.Length * Ckzg.CellsPerExtBlob)
-                throw new InvalidDataException($"The blobs bundle has {bundle.Blobs.Length} blobs, {bundle.Commitments.Length} commitments and {bundle.Proofs.Length} cell proofs.");
-            foreach (byte[] blob in bundle.Blobs)
-            {
-                if (blob.Length != Ckzg.BytesPerBlob) throw new InvalidDataException($"A blob is {blob.Length} bytes long.");
-            }
-
-            foreach (byte[] proof in bundle.Proofs)
-            {
-                if (proof.Length != Ckzg.BytesPerProof) throw new InvalidDataException($"A cell proof is {proof.Length} bytes long.");
-            }
-
-            return (PayloadConverter.ToExecutionPayload(payload), PayloadConverter.ToExecutionRequests(built.ExecutionRequests ?? []), ToCommitments(bundle.Commitments), bundle, built.BlockValue);
+            return (PayloadConverter.ToExecutionPayload(payload), PayloadConverter.ToExecutionRequests(built.ExecutionRequests ?? []), PayloadConverter.ToCommitments(bundle), bundle, built.BlockValue);
         }
         catch (Exception e) when (e is EngineUnavailableException or InvalidDataException)
         {
             throw new BeaconNodeApiException(BeaconNodeApiError.NotReady, $"The execution layer built no usable payload: {e.Message}");
         }
-    }
-
-    /// <summary>The attestations the block includes, the state after running them in order on <paramref name="preState"/>, and the proposer's reward for them in Gwei.</summary>
-    /// <remarks>
-    /// The greedy pass skips signatures, so only the packed attestations are verified, on <paramref name="preState"/>: the pool verified
-    /// them on the head's shuffling, which a reorg may have changed. The pass reruns on a fresh state without any that fail.
-    /// </remarks>
-    private (BeaconStateFulu Working, Attestation[] Packed, ulong Rewards) PackAttestations(BeaconStateFulu preState, EpochCache cache, ulong slot, int proposerIndex)
-    {
-        List<(Attestation Attestation, BlsSignature[] Signatures)> candidates = attestations.GetOnChainCandidates(slot);
-        candidates.Sort(static (first, second) => BlockAttestationPool.Count(second.Attestation.AggregationBits!).CompareTo(BlockAttestationPool.Count(first.Attestation.AggregationBits!)));
-        HashSet<Attestation> refused = [];
-        while (true)
-        {
-            BeaconStateFulu working = preState.Clone();
-            using ArrayPoolList<Attestation> packed = new(Presets.MaxAttestationsElectra);
-            ulong rewards = 0;
-            foreach ((Attestation attestation, BlsSignature[] signatures) in candidates)
-            {
-                if (packed.Count == Presets.MaxAttestationsElectra) break;
-                if (refused.Contains(attestation)) continue;
-                ulong balanceBefore = working.Balances![proposerIndex];
-                try
-                {
-                    // Its checks all come before its writes, so a refused attestation leaves the state as it was.
-                    BlockProcessing.ProcessAttestation(working, attestation, cache, pubkeys, verifySignature: false);
-                }
-                catch (BeaconStateException)
-                {
-                    continue;
-                }
-
-                // The proposer is rewarded for each participation flag the attestation sets, so no reward means it adds nothing.
-                ulong reward = working.Balances[proposerIndex] - balanceBefore;
-                if (reward == 0) continue;
-                attestation.Signature = BlsSignature.Aggregate(signatures);
-                packed.Add(attestation);
-                rewards += reward;
-            }
-
-            int refusedBefore = refused.Count;
-            foreach (Attestation attestation in packed)
-            {
-                if (!HasValidSignature(preState, attestation, cache)) refused.Add(attestation);
-            }
-
-            if (refused.Count == refusedBefore) return (working, packed.AsSpan().ToArray(), rewards);
-        }
-    }
-
-    private bool HasValidSignature(BeaconStateFulu state, Attestation attestation, EpochCache cache)
-    {
-        CommitteeCache committees = cache.GetCommitteeCache(state, attestation.Data!.Target!.Epoch);
-        IndexedAttestation indexed = new() { AttestingIndices = state.GetAttestingIndices(attestation, committees), Data = attestation.Data, Signature = attestation.Signature };
-        return BlockProcessing.IsValidIndexedAttestation(state, indexed, pubkeys, verifySignature: true);
-    }
-
-    /// <summary>The sync aggregate the block includes, and the proposer's balance gain from it in Gwei, which counts its own participation when it is a member.</summary>
-    private (SyncAggregate Aggregate, ulong Rewards) PackSyncAggregate(BeaconStateFulu working, EpochCache cache, ulong previousSlot, Hash256 parentRoot, int proposerIndex)
-    {
-        BitArray bits = new(Presets.SyncCommitteeSize);
-        using ArrayPoolList<BlsSignature> signatures = new(SyncCommitteeContribution.SubnetCount);
-        for (ulong subcommitteeIndex = 0; subcommitteeIndex < SyncCommitteeContribution.SubnetCount; subcommitteeIndex++)
-        {
-            if (syncCommittees.GetBestContribution(previousSlot, parentRoot, subcommitteeIndex) is not { AggregationBits: { } contributed } contribution) continue;
-            int firstPosition = (int)subcommitteeIndex * SyncCommitteeContribution.SubcommitteeSize;
-            for (int position = 0; position < contributed.Length; position++)
-            {
-                if (contributed[position]) bits[firstPosition + position] = true;
-            }
-
-            signatures.Add(contribution.Signature);
-        }
-
-        if (signatures.Count == 0) return (EmptySyncAggregate(), 0);
-        SyncAggregate aggregate = new() { SyncCommitteeBits = bits, SyncCommitteeSignature = BlsSignature.Aggregate(signatures.AsSpan()) };
-        ulong balanceBefore = working.Balances![proposerIndex];
-        try
-        {
-            BlockProcessing.ProcessSyncAggregate(working, aggregate, cache, pubkeys, verifySignature: true);
-        }
-        catch (BeaconStateException e)
-        {
-            if (_logger.IsWarn) _logger.Warn($"The sync aggregate of slot {previousSlot + 1} is refused; the block carries an empty one: {e.Message}");
-            return (EmptySyncAggregate(), 0);
-        }
-
-        ulong balanceAfter = working.Balances[proposerIndex];
-        return (aggregate, balanceAfter > balanceBefore ? balanceAfter - balanceBefore : 0);
     }
 
     /// <returns>The block's post-state root, or <c>null</c> with the reason when the block fails its state transition.</returns>
@@ -317,16 +224,6 @@ public sealed class BeaconBlockProducer(
             ParentBeaconBlockRoot = SszRoots.HashTreeRoot(state.LatestBlockHeader!),
         };
     }
-
-    private static SszKzgCommitment[] ToCommitments(ReadOnlySpan<byte[]> commitments)
-    {
-        SszKzgCommitment[] converted = new SszKzgCommitment[commitments.Length];
-        for (int i = 0; i < converted.Length; i++) converted[i] = SszKzgCommitment.FromSpan(commitments[i]);
-        return converted;
-    }
-
-    private static SyncAggregate EmptySyncAggregate() =>
-        new() { SyncCommitteeBits = new BitArray(Presets.SyncCommitteeSize), SyncCommitteeSignature = new BlsSignature(SignatureSets.G2PointAtInfinity) };
 
     private sealed record PreparedPayload(Hash256 ParentRoot, ulong Slot, Address FeeRecipient, byte[] PayloadId);
 

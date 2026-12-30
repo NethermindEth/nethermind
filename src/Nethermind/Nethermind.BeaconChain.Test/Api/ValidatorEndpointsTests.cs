@@ -281,6 +281,97 @@ public class ValidatorEndpointsTests : BeaconApiFixture
         }
     }
 
+    /// <remarks>As for the Fulu block above; with the payload left out, its envelope is fetched on its own and published without its blobs.</remarks>
+    [Test]
+    public async Task A_produced_gloas_block_and_envelope_round_trip_through_publication_in_either_encoding([Values] bool ssz, [Values] bool payloadIncluded)
+    {
+        BeaconBlockGloas block = BeaconApiGloasBlockTests.RichGloasBlock(GloasSlot, Root).Message!;
+        Hash256 blockRoot = SszRoots.HashTreeRoot(block);
+        ExecutionPayloadEnvelope envelope = BeaconApiGloasBlockTests.RichEnvelope(blockRoot, Root, GloasSlot).Message!;
+        byte[][] blobs = [Enumerable.Repeat((byte)0x0b, Ckzg.BytesPerBlob).ToArray()];
+        byte[][] proofs = [.. Enumerable.Range(0, Ckzg.CellsPerExtBlob).Select(static cell => Enumerable.Repeat((byte)cell, Ckzg.BytesPerProof).ToArray())];
+        ProducedGloasBlock produced = new(block, envelope, blobs, proofs, 7, 8);
+        _api.ProduceGloasBlock(GloasSlot, Signature, OtherRoot, Arg.Any<CancellationToken>()).Returns(new ValueTask<ProducedGloasBlock>(produced));
+        _api.GetProducedBlock(blockRoot).Returns(produced);
+        SignedBeaconBlockGloas? publishedBlock = null;
+        SignedExecutionPayloadEnvelope? publishedEnvelope = null;
+        IReadOnlyList<byte[]>? publishedBlobs = null, publishedProofs = null;
+        _api.PublishGloasBlock(Arg.Do<SignedBeaconBlockGloas>(signed => publishedBlock = signed), Arg.Any<CancellationToken>()).Returns(ValueTask.CompletedTask);
+        _api.PublishExecutionPayloadEnvelope(Arg.Do<SignedExecutionPayloadEnvelope>(signed => publishedEnvelope = signed), Arg.Do<IReadOnlyList<byte[]>>(sent => publishedBlobs = sent),
+            Arg.Do<IReadOnlyList<byte[]>>(sent => publishedProofs = sent), Arg.Any<CancellationToken>()).Returns(ValueTask.CompletedTask);
+
+        HttpContent builderConfig = ssz ? BytesContent([.. new byte[16], 20, 0, 0, 0], ContentNegotiation.OctetStream) : Json(BuilderConfig);
+        using HttpResponseMessage production = await SendGloas(HttpMethod.Post, $"/eth/v4/validator/blocks/{GloasSlot}?randao_reveal={Signature}&graffiti={OtherRoot}&include_payload={(payloadIncluded ? "true" : "false")}", builderConfig);
+        byte[] body = await production.Content.ReadAsByteArrayAsync();
+        using HttpResponseMessage envelopeResponse = await SendGloas(HttpMethod.Get, $"/eth/v1/validator/execution_payload_envelopes/{GloasSlot}/{blockRoot}", null);
+        byte[] envelopeBody = await envelopeResponse.Content.ReadAsByteArrayAsync();
+        (HttpContent signedBlock, HttpContent signedEnvelope) = ssz ? SignSsz() : SignJson();
+        using HttpResponseMessage blockPublication = await SendGloas(HttpMethod.Post, "/eth/v2/beacon/blocks", signedBlock);
+        using HttpResponseMessage envelopePublication = await SendGloas(HttpMethod.Post, "/eth/v1/beacon/execution_payload_envelopes", signedEnvelope);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(new[] { production, envelopeResponse, blockPublication, envelopePublication }.Select(static response => response.StatusCode), Is.All.EqualTo(HttpStatusCode.OK));
+        Assert.That(new[] { "Eth-Consensus-Version", "Eth-Execution-Payload-Included", "Eth-Execution-Payload-Value", "Eth-Consensus-Block-Value" }.Select(name => production.Headers.GetValues(name).Single()),
+            Is.EqualTo(new[] { "gloas", payloadIncluded ? "true" : "false", "7", "8" }));
+        Assert.That(SignedBeaconBlockGloas.Encode(publishedBlock!), Is.EqualTo(SignedBeaconBlockGloas.Encode(new SignedBeaconBlockGloas { Message = block, Signature = OtherSignature })));
+        Assert.That(SignedExecutionPayloadEnvelope.Encode(publishedEnvelope!), Is.EqualTo(SignedExecutionPayloadEnvelope.Encode(new SignedExecutionPayloadEnvelope { Message = envelope, Signature = OtherSignature })));
+        Assert.That((publishedBlobs, publishedProofs), Is.EqualTo((blobs, proofs)));
+
+        async Task<HttpResponseMessage> SendGloas(HttpMethod method, string path, HttpContent? content)
+        {
+            using HttpRequestMessage request = new(method, path) { Content = content };
+            request.Headers.Accept.ParseAdd(ssz ? "application/octet-stream" : "application/json");
+            request.Headers.Add("Eth-Consensus-Version", "gloas");
+            request.Headers.Add("Eth-Blob-Data-Included", payloadIncluded ? "true" : "false");
+            return await _host.Client.SendAsync(request);
+        }
+
+        (HttpContent Block, HttpContent Envelope) SignJson()
+        {
+            using JsonDocument document = JsonDocument.Parse(body);
+            JsonElement data = document.RootElement.GetProperty("data");
+            using JsonDocument envelopeDocument = JsonDocument.Parse(envelopeBody);
+            string envelopeAlone = $$"""{"message":{{envelopeDocument.RootElement.GetProperty("data").GetRawText()}},"signature":"{{OtherSignature}}"}""";
+            if (!payloadIncluded) return (Json($$"""{"message":{{data.GetRawText()}},"signature":"{{OtherSignature}}"}"""), Json(envelopeAlone));
+            return (Json($$"""{"message":{{data.GetProperty("block").GetRawText()}},"signature":"{{OtherSignature}}"}"""),
+                Json($$"""{"signed_execution_payload_envelope":{"message":{{data.GetProperty("execution_payload_envelope").GetRawText()}},"signature":"{{OtherSignature}}"},"kzg_proofs":{{data.GetProperty("kzg_proofs").GetRawText()}},"blobs":{{data.GetProperty("blobs").GetRawText()}}}"""));
+        }
+
+        (HttpContent Block, HttpContent Envelope) SignSsz()
+        {
+            if (!payloadIncluded)
+            {
+                BeaconBlockGloas.Decode(body, out BeaconBlockGloas blockAlone);
+                ExecutionPayloadEnvelope.Decode(envelopeBody, out ExecutionPayloadEnvelope envelopeAlone);
+                return (SignedBlock(blockAlone), BytesContent(SignedExecutionPayloadEnvelope.Encode(Signed(envelopeAlone)), ContentNegotiation.OctetStream));
+            }
+
+            GloasBlockContentsWire.Decode(body, out GloasBlockContentsWire contents);
+            return (SignedBlock(contents.Block!), BytesContent(SignedExecutionPayloadEnvelopeContentsWire.Encode(new SignedExecutionPayloadEnvelopeContentsWire
+            {
+                SignedExecutionPayloadEnvelope = Signed(contents.ExecutionPayloadEnvelope!),
+                KzgProofs = contents.KzgProofs,
+                Blobs = contents.Blobs,
+            }), ContentNegotiation.OctetStream));
+        }
+
+        static HttpContent Json(string json) => new StringContent(json, Encoding.UTF8, "application/json");
+        static HttpContent SignedBlock(BeaconBlockGloas message) => BytesContent(SignedBeaconBlockGloas.Encode(new SignedBeaconBlockGloas { Message = message, Signature = OtherSignature }), ContentNegotiation.OctetStream);
+        static SignedExecutionPayloadEnvelope Signed(ExecutionPayloadEnvelope message) => new() { Message = message, Signature = OtherSignature };
+    }
+
+    [Test]
+    public async Task An_envelope_the_node_did_not_build_is_not_found()
+    {
+        using HttpResponseMessage response = await _host.Client.GetAsync($"/eth/v1/validator/execution_payload_envelopes/{GloasSlot}/{Root}");
+
+        await AssertErrorAsync(response, HttpStatusCode.NotFound);
+    }
+
+    private const string BuilderConfig = """{"min_bid":"0","builder_boost_factor":"0","builders":[]}""";
+    private const string ProduceGloasPath = "/eth/v4/validator/blocks/1?randao_reveal=0x" + SignatureDigits + "&include_payload=true";
+    private const string SignatureDigits = "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0";
+
     [Test]
     public async Task Pool_attestations_submit_valid_items_and_report_original_failure_indices([Values] bool refused)
     {
@@ -419,6 +510,13 @@ public class ValidatorEndpointsTests : BeaconApiFixture
     [TestCase("POST", "/eth/v2/beacon/blocks", "{}", "electra", TestName = "A published block of a fork before Fulu")]
     [TestCase("POST", "/eth/v2/beacon/blocks?broadcast_validation=consensus", "{}", "fulu", TestName = "A published block asking for consensus broadcast validation")]
     [TestCase("POST", "/eth/v2/beacon/blocks", """{"signed_block":{"message":{"slot":"1"}},"kzg_proofs":[],"blobs":[]}""", "fulu", TestName = "A published block missing its fields")]
+    [TestCase("POST", "/eth/v2/beacon/blocks", """{"message":{"slot":"1"},"signature":"0x00"}""", "gloas", TestName = "A published Gloas block missing its fields")]
+    [TestCase("POST", ProduceGloasPath, BuilderConfig, "fulu", TestName = "A v4 block of a fork before Gloas")]
+    [TestCase("POST", ProduceGloasPath, "{}", "gloas", TestName = "A v4 block with a builder config missing its fields")]
+    [TestCase("POST", "/eth/v4/validator/blocks/1?include_payload=true", BuilderConfig, "gloas", TestName = "A v4 block without a randao reveal")]
+    [TestCase("POST", "/eth/v4/validator/blocks/1?randao_reveal=0x" + SignatureDigits, BuilderConfig, "gloas", TestName = "A v4 block without include_payload")]
+    [TestCase("GET", "/eth/v1/validator/execution_payload_envelopes/1/0xcd", null, null, TestName = "An envelope of a short block root")]
+    [TestCase("POST", "/eth/v1/beacon/execution_payload_envelopes", "{}", "gloas", TestName = "A published envelope not saying whether it has its blobs")]
     public async Task Malformed_requests_are_refused_before_the_api_is_called(string method, string path, string? body, string? consensusVersion)
     {
         using HttpResponseMessage response = await Send(new HttpMethod(method), path, body, consensusVersion);

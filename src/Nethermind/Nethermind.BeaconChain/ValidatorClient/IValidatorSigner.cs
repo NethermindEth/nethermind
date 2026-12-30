@@ -48,6 +48,10 @@ public interface IValidatorSigner
     /// <exception cref="ValidatorSignerException">The signer refused, such as for an unknown key, or could not be reached.</exception>
     ValueTask<BlsSignature> SignPayloadAttestation(BlsPublicKey publicKey, PayloadAttestationData data, CancellationToken cancellationToken);
 
+    /// <summary>Signs the envelope of a self-built payload under <c>DOMAIN_BEACON_BUILDER</c> of its slot's epoch, as the proposer of its block (gloas/validator.md "Constructing the ExecutionPayloadEnvelope").</summary>
+    /// <exception cref="ValidatorSignerException">The signer refused, such as for an unknown key, or could not be reached.</exception>
+    ValueTask<BlsSignature> SignExecutionPayloadEnvelope(BlsPublicKey publicKey, ExecutionPayloadEnvelope envelope, CancellationToken cancellationToken);
+
     /// <summary>Signs <paramref name="epoch"/> under <c>DOMAIN_RANDAO</c> of that epoch: the randao reveal of a block proposed in it (phase0/validator.md "Randao reveal").</summary>
     /// <exception cref="ValidatorSignerException">The signer refused, such as for an unknown key, or could not be reached.</exception>
     ValueTask<BlsSignature> SignRandaoReveal(BlsPublicKey publicKey, ulong epoch, CancellationToken cancellationToken);
