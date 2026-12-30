@@ -768,7 +768,7 @@ public class FrameTxValidationTests
         IReleaseSpec spec = ReleaseSpecSubstitute.Create();
         spec.IsEip8250Enabled.Returns(true);
         Transaction absent = FrameTxDecoderTests.EncodeDecode(CreateValidFrameTx(static _ => { }));
-        Transaction empty = CreateValidFrameTx(static t => { t.NonceKeys = []; t.FrameCalldataStats = (ZeroBytes: 8, NonZeroBytes: 0); });
+        Transaction empty = CreateValidFrameTx(static t => { t.NonceKeys = []; t.FrameCalldataStats = (ZeroBytes: 0, NonZeroBytes: 2); });
         Transaction unmeasured = CreateValidFrameTx(static _ => { });
         using (Assert.EnterMultipleScope())
         {

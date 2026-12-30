@@ -20,8 +20,10 @@ namespace Nethermind.TxPool.Test;
 /// The filter rejects nothing, so every case is about what it measured.</summary>
 internal class FrameTxCalldataStatsFilterTests
 {
-    [TestCase(1ul, 39, 1, TestName = "Accept_MeasuresASingleByteNonceKey")]
-    [TestCase(0x010001ul, 38, 2, TestName = "Accept_CountsTheZeroByteBetweenNonZeroKeyBytes")]
+    // The expected counts are the bytes the fields encode to, spelled out rather than taken from the
+    // measurement under test: nonce_keys as a list, then the sequence number.
+    [TestCase(1ul, 0, 3, TestName = "Accept_MeasuresASingleByteNonceKey")]
+    [TestCase(0x0100ul, 1, 4, TestName = "Accept_CountsTheZeroByteOfATwoByteNonceKey")]
     public void Accept_MeasuresTheNonceKeyCalldataOfALocallyBuiltTransaction(ulong nonceKey, int zeroBytes, int nonZeroBytes)
     {
         Transaction tx = FrameTx(TestItem.AddressA, SelfVerify(PrefixFrameGas));
@@ -36,8 +38,10 @@ internal class FrameTxCalldataStatsFilterTests
         }
     }
 
+    // The decoder measures off the wire. A transaction built field by field must reach the same reading,
+    // or the pool and the processor price the same transaction differently.
     [Test]
-    public void Accept_PricesNonceCalldataLikeTheDecoder()
+    public void Accept_ReachesTheReadingTheDecoderTakesOffTheWire()
     {
         Transaction built = FrameTx(TestItem.AddressA, SelfVerify(PrefixFrameGas));
         built.ChainId = TestBlockchainIds.ChainId;
@@ -56,12 +60,13 @@ internal class FrameTxCalldataStatsFilterTests
     [Test]
     public void Accept_MeasuresTheNonceCalldataOfATransactionWithoutKeys()
     {
+        // The reserved empty key set is still encoded (0xc0), and EIP-8250 prices it with the nonce (0x80).
         Transaction tx = FrameTx(TestItem.AddressA, SelfVerify(PrefixFrameGas));
 
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
         Assert.That(Accept(tx), Is.EqualTo(AcceptTxResult.Accepted));
 #pragma warning restore NUnit2045
-        Assert.That(tx.FrameCalldataStats, Is.EqualTo((ZeroBytes: 8, NonZeroBytes: 0)));
+        Assert.That(tx.FrameCalldataStats, Is.EqualTo((ZeroBytes: 0, NonZeroBytes: 2)));
     }
 
     [Test]

@@ -71,7 +71,7 @@ public partial class FrameTxProcessorTests
     private static readonly Address Beneficiary = TestItem.AddressE;
 
     // The gas leg of max_cost for a SelfVerify + one DEFAULT frame at a tip of 1 per gas, blob-free, including the
-    // eight zero bytes of EIP-8250 nonce calldata.
+    // EIP-8250 nonce calldata (0xc0 0x80) the fixture prices.
     private const ulong DefaultFrameStateGasLimit = 200_000;
     private const ulong BlobFreeMaxCost = 609_982;
 
@@ -2715,10 +2715,10 @@ public partial class FrameTxProcessorTests
         }
     }
 
-    /// <remarks>Both transactions pay the calldata floor, including eight bytes for the nonce sequence.
-    /// EIP-8250 charges 32 more bytes and one slot access per key, independent of the key's RLP length.</remarks>
+    /// <remarks>Both transactions pay the EIP-8141 calldata floor. EIP-8250 adds the RLP-encoded nonce
+    /// calldata and one slot access per key.</remarks>
     [TestCaseSource(nameof(NonceCalldataCases))]
-    public void Execute_KeyedNoncePayload_ChargesItsCalldataCost(UInt256[] nonceKeys)
+    public void Execute_KeyedNoncePayload_ChargesItsCalldataCost(UInt256[] nonceKeys, int nonceCalldataBytes)
     {
         IReleaseSpec spec = new WithKeyedNonces(Eip8141Prototype.Instance);
         ((TestSpecProvider)_specProvider).GenesisSpec = spec;
@@ -2735,8 +2735,10 @@ public partial class FrameTxProcessorTests
         CallOutputTracer keyedTracer = new();
         Assert.That(Process(keyed, tracer: keyedTracer).TransactionExecuted, Is.True);
 
-        const ulong costPerKey = 32 * Eip8141Constants.FloorGasPerByte + Eip8250Constants.KeyedNonceAccessCost;
-        Assert.That(keyedTracer.GasSpent - plain.GasSpent, Is.EqualTo((ulong)nonceKeys.Length * costPerKey));
+        // The plain transaction pays for its own nonce calldata too: the empty key set (0xc0) and nonce 0 (0x80).
+        const int plainNonceCalldataBytes = 2;
+        ulong extraCalldataGas = (ulong)(nonceCalldataBytes - plainNonceCalldataBytes) * Eip8141Constants.FloorGasPerByte;
+        Assert.That(keyedTracer.GasSpent - plain.GasSpent, Is.EqualTo(extraCalldataGas + (ulong)nonceKeys.Length * Eip8250Constants.KeyedNonceAccessCost));
     }
 
     /// <remarks>The transitions are independent, so an 8141-on / 8250-off window is representable; a key set
@@ -2754,13 +2756,13 @@ public partial class FrameTxProcessorTests
 
     private static IEnumerable<TestCaseData> NonceCalldataCases()
     {
-        yield return new TestCaseData(new UInt256[] { 7 })
+        yield return new TestCaseData(new UInt256[] { 7 }, 3)
             .SetName("Execute_KeyedNoncePayload_ChargesASingleByteKey");
-        yield return new TestCaseData(new UInt256[] { 0x0100 })
+        yield return new TestCaseData(new UInt256[] { 0x0100 }, 4 + 1)
             .SetName("Execute_KeyedNoncePayload_ChargesAKeyCarryingAZeroByte");
-        yield return new TestCaseData(FullWidthKeys(2))
-            .SetName("Execute_KeyedNoncePayload_ChargesTwoFullWidthKeys");
-        yield return new TestCaseData(FullWidthKeys(Eip8250Constants.MaxNonceKeys))
+        yield return new TestCaseData(FullWidthKeys(2), 2 + 2 * 33 + 1)
+            .SetName("Execute_KeyedNoncePayload_ChargesALongFormSequenceHeader");
+        yield return new TestCaseData(FullWidthKeys(Eip8250Constants.MaxNonceKeys), 3 + Eip8250Constants.MaxNonceKeys * 33 + 1)
             .SetName("Execute_KeyedNoncePayload_ChargesTheLargestAdmissibleSet");
     }
 

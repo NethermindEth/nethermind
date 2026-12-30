@@ -573,6 +573,8 @@ public class FrameTxDecoderTests
         }
     }
 
+    // Public, and reachable with an unbounded key set from a transaction built field by field over RPC: a
+    // dynamic stackalloc past the bound would be an uncatchable stack overflow rather than a rejection.
     [Test]
     public void MeasureNonceCalldata_PastTheCalldataBound_Throws()
     {
@@ -588,17 +590,16 @@ public class FrameTxDecoderTests
         Assert.That(() => FrameTxNonceCalldata.Measure(keyed), Throws.InstanceOf<ArgumentOutOfRangeException>());
     }
 
-    [TestCase(true, 1UL, 38, 2, TestName = "MeasureNonceCalldata_SequentialKeyedNonce_PricesTheSequence")]
-    [TestCase(true, Eip8250Constants.MaxNonceSeq, 31, 1, TestName = "MeasureNonceCalldata_SingleUseKeyedNonce_ExemptsTheSequence")]
-    [TestCase(false, Eip8250Constants.MaxNonceSeq, 0, 8, TestName = "MeasureNonceCalldata_PlainNonceAtMax_PricesTheSequence")]
-    [TestCase(false, 0UL, 8, 0, TestName = "MeasureNonceCalldata_PlainNonceZero_PricesEightZeros")]
-    public void MeasureNonceCalldata_PricesTheSequenceUnlessSingleUse(bool keyed, ulong nonceSeq, int zeroBytes, int nonZeroBytes)
+    [TestCase(true, 1UL, 3, TestName = "MeasureNonceCalldata_SequentialKeyedNonce_PricesTheSequence")]
+    [TestCase(true, Eip8250Constants.MaxNonceSeq, 2, TestName = "MeasureNonceCalldata_SingleUseKeyedNonce_ExemptsTheSequence")]
+    [TestCase(false, Eip8250Constants.MaxNonceSeq, 10, TestName = "MeasureNonceCalldata_PlainNonceAtMax_PricesTheSequence")]
+    public void MeasureNonceCalldata_PricesTheSequenceUnlessSingleUse(bool keyed, ulong nonceSeq, int nonZeroBytes)
     {
         Transaction tx = CreateFrameTx();
         tx.Nonce = nonceSeq;
         tx.NonceKeys = keyed ? [(UInt256)7] : null;
 
-        Assert.That(FrameTxNonceCalldata.Measure(tx), Is.EqualTo((zeroBytes, nonZeroBytes)));
+        Assert.That(FrameTxNonceCalldata.Measure(tx), Is.EqualTo((0, nonZeroBytes)));
     }
 
     [TestCase(Eip8141Constants.MaxFrames, false)]

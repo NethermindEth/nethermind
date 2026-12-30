@@ -5,7 +5,6 @@ using System;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Int256;
@@ -190,8 +189,11 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
 }
 
 /// <summary>
-/// Encodes EIP-8250 nonce fields on the wire and measures the fixed-width <c>nonce_calldata</c> used for gas pricing.
+/// <see href="https://eips.ethereum.org/EIPS/eip-8250">EIP-8250</see>'s <c>nonce_calldata</c> —
+/// <c>rlp(nonce_keys) || rlp(nonce_seq)</c>, the key sequence being empty on a plain-nonce transaction.
 /// </summary>
+/// <remarks>Shared by the payload encoder and the intrinsic-gas path, so the charge is priced off exactly the bytes
+/// the wire form carries.</remarks>
 public static class FrameTxNonceCalldata
 {
     private static readonly RlpLimit KeysCountLimit = RlpLimit.For<Transaction>(Eip8250Constants.MaxNonceKeys, nameof(Transaction.NonceKeys));
@@ -263,21 +265,34 @@ public static class FrameTxNonceCalldata
         return contentLength;
     }
 
-    /// <summary>Counts zero and non-zero bytes in each 32-byte key and the 8-byte sequence, except for a single-use sequence.</summary>
+    /// <summary>Zero and non-zero byte counts of the priced part of what <see cref="Encode"/> writes,
+    /// measured off the encoded bytes so the EIP-8141 calldata charge cannot drift from the wire form.</summary>
+    /// <remarks>A non-empty key set with <see cref="Eip8250Constants.MaxNonceSeq"/> prices only the keys: the
+    /// single-use sequence is encoded and signed but exempt from data pricing.</remarks>
     public static (int ZeroBytes, int NonZeroBytes) Measure(Transaction transaction)
     {
-        ReadOnlySpan<UInt256> keys = transaction.NonceKeys;
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(keys.Length, Eip8250Constants.MaxNonceKeys);
-        ReadOnlySpan<byte> keyBytes = MemoryMarshal.AsBytes(keys);
-        int length = keyBytes.Length;
-        int zeros = keyBytes.CountZeros();
-        ulong nonce = transaction.Nonce;
-        if (keys.IsEmpty || nonce != Eip8250Constants.MaxNonceSeq)
+        bool isSequencePriced = transaction.NonceKeys is not { Length: > 0 } || transaction.Nonce != Eip8250Constants.MaxNonceSeq;
+        int length = isSequencePriced ? Length(transaction) : KeysLength(transaction.NonceKeys!);
+        // A dynamic stackalloc turns an out-of-range length into an uncatchable stack overflow, and this is
+        // public: the keys can reach it from an RPC-built transaction the decoder never bounded.
+        ArgumentOutOfRangeException.ThrowIfNegative(length);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(length, MaxCalldataLength);
+        Span<byte> calldata = stackalloc byte[length];
+        RlpWriter writer = RlpWriter.ContentWriter(calldata);
+        if (isSequencePriced)
         {
-            length += sizeof(ulong);
-            zeros += MemoryMarshal.AsBytes(new ReadOnlySpan<ulong>(in nonce)).CountZeros();
+            Encode(transaction, ref writer);
+        }
+        else
+        {
+            EncodeKeys(transaction.NonceKeys!, ref writer);
         }
 
+        int zeros = calldata.CountZeros();
         return (zeros, length - zeros);
     }
+
+    /// <summary>Upper bound on <c>nonce_calldata</c>: a full set of 32-byte keys (33 bytes each) behind a three-byte
+    /// long-form sequence header, plus a nine-byte sequence number.</summary>
+    private const int MaxCalldataLength = 3 + Eip8250Constants.MaxNonceKeys * 33 + 9;
 }

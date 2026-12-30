@@ -329,7 +329,8 @@ public class FrameTransactionForRpcTests
 
         Transaction tx = rpc.ToTransaction(spec: Eip8250Prototype.Instance).Data ?? throw new AssertionException("Conversion failed");
 
-        Assert.That(tx.FrameCalldataStats, Is.EqualTo((7, 1)));
+        // Empty key list followed by the RLP-encoded nonce (c0 81 80).
+        Assert.That(tx.FrameCalldataStats, Is.EqualTo((0, 3)));
     }
 
     [Test]
