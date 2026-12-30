@@ -987,69 +987,82 @@ namespace Nethermind.Blockchain
             ulong highestRemainingLevel = currentNumber.SaturatingSub(1ul);
             ChainLevelInfo? nextLevel = null;
 
-            using BatchWrite batch = _chainLevelInfoRepository.StartBatch();
-            (ulong observedHighWater, long observedGeneration) = SnapshotHighestCanonicalLevel();
-            while (true)
+            bool mutatedCanonical = false;
+            try
             {
-                ChainLevelInfo? currentLevel = nextLevel ?? LoadLevel(currentNumber);
-                nextLevel = LoadLevel(currentNumber + 1);
-
-                bool shouldRemoveLevel = false;
-                if (currentLevel is not null) // preparing update of the level (removal of the invalid branch block)
+                using BatchWrite batch = _chainLevelInfoRepository.StartBatch();
+                (ulong observedHighWater, long observedGeneration) = SnapshotHighestCanonicalLevel();
+                while (true)
                 {
-                    BlockInfo[] remainingBlockInfos = currentLevel.BlockInfos.Where(bi => !currentHashes.Contains(bi.BlockHash)).ToArray();
-                    if (remainingBlockInfos.Length == 0)
+                    ChainLevelInfo? currentLevel = nextLevel ?? LoadLevel(currentNumber);
+                    nextLevel = LoadLevel(currentNumber + 1);
+
+                    bool shouldRemoveLevel = false;
+                    if (currentLevel is not null) // preparing update of the level (removal of the invalid branch block)
                     {
-                        shouldRemoveLevel = true;
+                        if (currentLevel.MainChainBlock is { } mainBlock && currentHashes.Contains(mainBlock.BlockHash))
+                        {
+                            BeginCanonicalMutation(ref mutatedCanonical);
+                        }
+
+                        BlockInfo[] remainingBlockInfos = currentLevel.BlockInfos.Where(bi => !currentHashes.Contains(bi.BlockHash)).ToArray();
+                        if (remainingBlockInfos.Length == 0)
+                        {
+                            shouldRemoveLevel = true;
+                        }
+                        else
+                        {
+                            currentLevel.BlockInfos = remainingBlockInfos;
+                            highestRemainingLevel = currentNumber;
+                        }
                     }
-                    else
+
+                    // just finding what the next descendants will be
+                    ArrayPoolList<Hash256> nextHashes = nextLevel is null ? ArrayPoolList<Hash256>.Empty() : FindChildren(nextLevel, currentHashes);
+
+                    UpdateDeletePointer(nextHashes.Count == 0 ? null : nextHashes[0]);
+
+                    if (shouldRemoveLevel)
                     {
-                        currentLevel.BlockInfos = remainingBlockInfos;
-                        highestRemainingLevel = currentNumber;
+                        _chainLevelInfoRepository.Delete(currentNumber, batch);
                     }
+                    else if (currentLevel is not null)
+                    {
+                        _chainLevelInfoRepository.PersistLevel(currentNumber, currentLevel, batch);
+                    }
+
+                    foreach (Hash256 currentHash in currentHashes)
+                    {
+                        if (Logger.IsInfo) Logger.Info($"Deleting invalid block {currentHash} at level {currentNumber}");
+                        _blockStore.Delete(currentNumber, currentHash);
+                        _headerStore.Delete(currentHash);
+                        _balStore.Delete(currentNumber, currentHash);
+                    }
+
+                    currentHashes.Dispose();
+                    if (nextHashes.Count == 0)
+                    {
+                        nextHashes.Dispose();
+                        break;
+                    }
+
+                    currentNumber++;
+                    currentHashes = nextHashes;
                 }
 
-                // just finding what the next descendants will be
-                ArrayPoolList<Hash256> nextHashes = nextLevel is null ? ArrayPoolList<Hash256>.Empty() : FindChildren(nextLevel, currentHashes);
-
-                UpdateDeletePointer(nextHashes.Count == 0 ? null : nextHashes[0]);
-
-                if (shouldRemoveLevel)
+                if (BestKnownNumber <= currentNumber)
                 {
-                    _chainLevelInfoRepository.Delete(currentNumber, batch);
-                }
-                else if (currentLevel is not null)
-                {
-                    _chainLevelInfoRepository.PersistLevel(currentNumber, currentLevel, batch);
+                    BestKnownNumber = Math.Min(BestKnownNumber, highestRemainingLevel);
                 }
 
-                foreach (Hash256 currentHash in currentHashes)
+                if (observedHighWater <= currentNumber)
                 {
-                    if (Logger.IsInfo) Logger.Info($"Deleting invalid block {currentHash} at level {currentNumber}");
-                    _blockStore.Delete(currentNumber, currentHash);
-                    _headerStore.Delete(currentHash);
-                    _balStore.Delete(currentNumber, currentHash);
+                    ClampHighestCanonicalLevel(highestRemainingLevel, observedGeneration);
                 }
-
-                currentHashes.Dispose();
-                if (nextHashes.Count == 0)
-                {
-                    nextHashes.Dispose();
-                    break;
-                }
-
-                currentNumber++;
-                currentHashes = nextHashes;
             }
-
-            if (BestKnownNumber <= currentNumber)
+            finally
             {
-                BestKnownNumber = Math.Min(BestKnownNumber, highestRemainingLevel);
-            }
-
-            if (observedHighWater <= currentNumber)
-            {
-                ClampHighestCanonicalLevel(highestRemainingLevel, observedGeneration);
+                if (mutatedCanonical) EndCanonicalMutation();
             }
         }
 
@@ -1077,6 +1090,35 @@ namespace Nethermind.Blockchain
 
         public bool IsMainChain(BlockHeader blockHeader) =>
             LoadLevel(blockHeader.Number)?.MainChainBlock?.BlockHash.Equals(blockHeader.Hash) == true;
+
+        private long _canonicalChanges;
+        private int _activeCanonicalMutations;
+
+        /// <inheritdoc/>
+        public long CanonicalChainVersion
+        {
+            get
+            {
+                long v1 = Volatile.Read(ref _canonicalChanges);
+                int active = Volatile.Read(ref _activeCanonicalMutations);
+                long v2 = Volatile.Read(ref _canonicalChanges);
+                return active != 0 || v1 != v2 ? -1 : v1;
+            }
+        }
+
+        private void BeginCanonicalMutation(ref bool mutated)
+        {
+            if (mutated) return;
+            mutated = true;
+            Interlocked.Increment(ref _activeCanonicalMutations);
+            Interlocked.Increment(ref _canonicalChanges);
+        }
+
+        private void EndCanonicalMutation()
+        {
+            Interlocked.Increment(ref _canonicalChanges);
+            Interlocked.Decrement(ref _activeCanonicalMutations);
+        }
 
         public bool IsMainChain(Hash256 blockHash, bool throwOnMissingHash = true)
         {
@@ -1237,8 +1279,10 @@ namespace Nethermind.Blockchain
             using ArrayPoolListRef<(ulong Number, Hash256 Hash)> removedFromMain = new(0);
             Block? headBlock = null;
 
-            using (BatchWrite batch = _chainLevelInfoRepository.StartBatch())
+            bool mutatedCanonical = false;
+            try
             {
+                using BatchWrite batch = _chainLevelInfoRepository.StartBatch();
                 (ulong observedHighWater, long observedGeneration) = SnapshotHighestCanonicalLevel();
 
                 for (ulong levelNumber = previousHeadNumber; levelNumber > lastNumber;)
@@ -1254,7 +1298,11 @@ namespace Nethermind.Blockchain
                                 removedFromMain.Add((levelNumber, removedHash));
                             }
 
-                            if (levelNumber == previousHeadNumber && level.HasBlockOnMainChain) previousHeadRemovedFromMain = true;
+                            if (level.HasBlockOnMainChain)
+                            {
+                                BeginCanonicalMutation(ref mutatedCanonical);
+                                if (levelNumber == previousHeadNumber) previousHeadRemovedFromMain = true;
+                            }
                             level.HasBlockOnMainChain = false;
                             _chainLevelInfoRepository.PersistLevel(levelNumber, level, batch);
                         }
@@ -1272,7 +1320,8 @@ namespace Nethermind.Blockchain
                         batch,
                         out _,
                         clampTo: lastNumber,
-                        snapshot: (observedHighWater, observedGeneration));
+                        snapshot: (observedHighWater, observedGeneration),
+                        onCanonicalMutated: () => BeginCanonicalMutation(ref mutatedCanonical));
                 }
                 else if (previousHeadNumber > lastNumber && observedHighWater <= previousHeadNumber)
                 {
@@ -1287,7 +1336,7 @@ namespace Nethermind.Blockchain
                     // sync requests can be served without touching the DB - matching the pre-refactor behavior.
                     if (ShouldCache(header.Number)) _headerStore.Cache(header);
 
-                    Hash256? previousMainHash = MoveHeaderToMain(header, batch, wereProcessed);
+                    Hash256? previousMainHash = MoveHeaderToMain(header, batch, wereProcessed, ref mutatedCanonical);
                     if (header.Number == previousHeadNumber && previousHeadHash is not null && previousMainHash == previousHeadHash && header.Hash != previousHeadHash)
                         previousHeadRemovedFromMain = true;
 
@@ -1305,6 +1354,10 @@ namespace Nethermind.Blockchain
 
                     pending.Add(new DeferredHeaderEvent(header, previousMainHash, isNewHead));
                 }
+            }
+            finally
+            {
+                if (mutatedCanonical) EndCanonicalMutation();
             }
 
             if (previousHeadRemovedFromMain && Head?.Hash != previousHeadHash) Metrics.Reorganizations++;
@@ -1632,7 +1685,7 @@ namespace Nethermind.Blockchain
         /// </remarks>
         /// <returns>The hash of the block that was on main at this level before the move, or null if none.</returns>
         /// <exception cref="InvalidOperationException">Invalid block</exception>
-        private Hash256? MoveHeaderToMain(BlockHeader header, BatchWrite batch, bool wasProcessed)
+        private Hash256? MoveHeaderToMain(BlockHeader header, BatchWrite batch, bool wasProcessed, ref bool mutatedCanonical)
         {
             if (Logger.IsTrace) Logger.Trace($"Moving {header.ToString(BlockHeader.Format.Short)} to main");
             if (header.Hash is null)
@@ -1648,6 +1701,10 @@ namespace Nethermind.Blockchain
             ChainLevelInfo? level = LoadLevel(header.Number);
             int? index = (level?.FindIndex(header.Hash)) ?? throw new InvalidOperationException($"Cannot move unknown block {header.ToString(BlockHeader.Format.FullHashAndNumber)} to main");
             Hash256? hashOfThePreviousMainBlock = level.MainChainBlock?.BlockHash;
+            if (hashOfThePreviousMainBlock is not null && hashOfThePreviousMainBlock != header.Hash)
+            {
+                BeginCanonicalMutation(ref mutatedCanonical);
+            }
 
             BlockInfo info = level.BlockInfos[index.Value];
             info.WasProcessed = wasProcessed;
@@ -1802,8 +1859,16 @@ namespace Nethermind.Blockchain
             {
                 if (isCurrentHead)
                 {
-                    using BatchWrite batch = _chainLevelInfoRepository.StartBatch();
-                    ClearStaleMarkersAbove(block.Number, batch, out _);
+                    bool mutatedCanonical = false;
+                    try
+                    {
+                        using BatchWrite batch = _chainLevelInfoRepository.StartBatch();
+                        ClearStaleMarkersAbove(block.Number, batch, out _, onCanonicalMutated: () => BeginCanonicalMutation(ref mutatedCanonical));
+                    }
+                    finally
+                    {
+                        if (mutatedCanonical) EndCanonicalMutation();
+                    }
                 }
                 // Updating an existing canonical block clears the canonical markers above it.
                 else if (!TryUpdateMainChain(block.Header, wereProcessed: true, forceUpdateHeadBlock: true, block))
@@ -1852,54 +1917,82 @@ namespace Nethermind.Blockchain
 
         private ChainLevelInfo UpdateOrCreateLevel(ulong number, BlockInfo blockInfo, bool setAsMain = false, bool keepExistingMetadata = false)
         {
-            using BatchWrite? batch = _chainLevelInfoRepository.StartBatch();
-
-            if (!blockInfo.IsBeaconInfo && number > BestKnownNumber)
+            bool mutatedCanonical = false;
+            try
             {
-                BestKnownNumber = number;
-            }
-
-            ChainLevelInfo level = StoreInLevel(number, LoadLevel(number, false), blockInfo, setAsMain, keepExistingMetadata, batch);
-
-            if (setAsMain)
-            {
-                RaiseHighestCanonicalLevel(number);
-            }
-
-            return level;
-        }
-
-        private void UpdateOrCreateLevel(in ArrayPoolListRef<(ulong number, BlockInfo blockInfo)> blockInfos, bool setAsMain = false)
-        {
-            using BatchWrite? batch = _chainLevelInfoRepository.StartBatch();
-
-            using ArrayPoolListRef<ulong> blockNumbers = blockInfos.Select(b => b.number);
-
-            // Yes, this is measurably faster
-            using IOwnedReadOnlyList<ChainLevelInfo?> levels = _chainLevelInfoRepository.MultiLoadLevel(blockNumbers);
-            ReadOnlySpan<ChainLevelInfo?> levelsSpan = levels.AsSpan();
-
-            ulong highestCanonical = 0;
-            for (int i = 0; i < blockInfos.Count; i++)
-            {
-                (ulong number, BlockInfo blockInfo) = blockInfos[i];
+                using BatchWrite? batch = _chainLevelInfoRepository.StartBatch();
 
                 if (!blockInfo.IsBeaconInfo && number > BestKnownNumber)
                 {
                     BestKnownNumber = number;
                 }
 
-                StoreInLevel(number, levelsSpan[i], blockInfo, setAsMain, keepExistingMetadata: false, batch);
-
-                if (setAsMain && number > highestCanonical)
+                ChainLevelInfo? existing = LoadLevel(number, false);
+                if (setAsMain && existing?.MainChainBlock is { } prev && prev.BlockHash != blockInfo.BlockHash)
                 {
-                    highestCanonical = number;
+                    BeginCanonicalMutation(ref mutatedCanonical);
+                }
+
+                ChainLevelInfo level = StoreInLevel(number, existing, blockInfo, setAsMain, keepExistingMetadata, batch);
+
+                if (setAsMain)
+                {
+                    RaiseHighestCanonicalLevel(number);
+                }
+
+                return level;
+            }
+            finally
+            {
+                if (mutatedCanonical) EndCanonicalMutation();
+            }
+        }
+
+        private void UpdateOrCreateLevel(in ArrayPoolListRef<(ulong number, BlockInfo blockInfo)> blockInfos, bool setAsMain = false)
+        {
+            bool mutatedCanonical = false;
+            try
+            {
+                using BatchWrite? batch = _chainLevelInfoRepository.StartBatch();
+
+                using ArrayPoolListRef<ulong> blockNumbers = blockInfos.Select(b => b.number);
+
+                // Yes, this is measurably faster
+                using IOwnedReadOnlyList<ChainLevelInfo?> levels = _chainLevelInfoRepository.MultiLoadLevel(blockNumbers);
+                ReadOnlySpan<ChainLevelInfo?> levelsSpan = levels.AsSpan();
+
+                ulong highestCanonical = 0;
+                for (int i = 0; i < blockInfos.Count; i++)
+                {
+                    (ulong number, BlockInfo blockInfo) = blockInfos[i];
+
+                    if (!blockInfo.IsBeaconInfo && number > BestKnownNumber)
+                    {
+                        BestKnownNumber = number;
+                    }
+
+                    ChainLevelInfo? existing = levelsSpan[i];
+                    if (setAsMain && existing?.MainChainBlock is { } prev && prev.BlockHash != blockInfo.BlockHash)
+                    {
+                        BeginCanonicalMutation(ref mutatedCanonical);
+                    }
+
+                    StoreInLevel(number, existing, blockInfo, setAsMain, keepExistingMetadata: false, batch);
+
+                    if (setAsMain && number > highestCanonical)
+                    {
+                        highestCanonical = number;
+                    }
+                }
+
+                if (setAsMain && blockInfos.Count > 0)
+                {
+                    RaiseHighestCanonicalLevel(highestCanonical);
                 }
             }
-
-            if (setAsMain && blockInfos.Count > 0)
+            finally
             {
-                RaiseHighestCanonicalLevel(highestCanonical);
+                if (mutatedCanonical) EndCanonicalMutation();
             }
         }
 
@@ -2198,8 +2291,10 @@ namespace Nethermind.Blockchain
                     ?? throw new InvalidOperationException("The replacement head block is unavailable.");
             }
 
-            using (BatchWrite batch = _chainLevelInfoRepository.StartBatch())
+            bool mutatedCanonical = false;
+            try
             {
+                using BatchWrite batch = _chainLevelInfoRepository.StartBatch();
                 (ulong observedHighWater, long observedGeneration) = SnapshotHighestCanonicalLevel();
                 bool sweptAboveNewHead = false;
                 if (newHeadBlock is not null)
@@ -2211,7 +2306,8 @@ namespace Nethermind.Blockchain
                         (startNumber, endNumber.Value),
                         scanThrough: Head!.Number,
                         bypassHighWaterMark: true,
-                        snapshot: (observedHighWater, observedGeneration));
+                        snapshot: (observedHighWater, observedGeneration),
+                        onCanonicalMutated: () => BeginCanonicalMutation(ref mutatedCanonical));
                 }
 
                 for (ulong i = endNumber.Value; i >= startNumber;)
@@ -2223,6 +2319,11 @@ namespace Nethermind.Blockchain
                         if (chainLevelInfo is null)
                         {
                             continue;
+                        }
+
+                        if (chainLevelInfo.HasBlockOnMainChain)
+                        {
+                            BeginCanonicalMutation(ref mutatedCanonical);
                         }
 
                         _chainLevelInfoRepository.Delete(i, batch);
@@ -2247,6 +2348,10 @@ namespace Nethermind.Blockchain
                 {
                     ClampHighestCanonicalLevel(startNumber - 1, observedGeneration);
                 }
+            }
+            finally
+            {
+                if (mutatedCanonical) EndCanonicalMutation();
             }
 
             if (BestKnownNumber <= endNumber)

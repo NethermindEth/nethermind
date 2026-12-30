@@ -24,6 +24,11 @@ public class ParityLikeTxTrace
 
     public ParityVmTrace? VmTrace { get; set; }
 
+    // Inclusive [from0, to0, ...] frame index ranges rolled back by an EIP-8141 atomic batch unroll or failed ASSERT.
+    // Declared before Action so streaming JSON readers see it before scanning the action tree.
+    [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal List<int>? RolledBackFrames { get; set; }
+
     public ParityTraceAction? Action { get; set; }
 
     // Null on legacy records. TraceStore keeps calls omitted by Parity outside its public tree.

@@ -974,6 +974,11 @@ namespace Nethermind.JsonRpc.Modules.Trace
                 : ExecuteBlock(parent, block, new ParityLikeBlockTracer(types, specProvider) { DataBudget = budget }, cancellationToken: token);
         }
 
+        internal bool CanReplayForQuery(BlockHeader header) =>
+            header.ParentHash is { } parentHash
+            && blockFinder.FindHeader(parentHash) is { } parent
+            && blockchainBridge.HasStateForBlock(parent);
+
         internal List<ParityLikeTxTrace>? ReplayForQuery(Block block, CancellationToken token)
         {
             BlockHeader? parent = blockFinder.FindHeader(block.Header.ParentHash!);

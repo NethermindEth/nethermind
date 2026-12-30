@@ -13,18 +13,18 @@ namespace Nethermind.JsonRpc.Modules.Eth.Query;
 [RpcModule(ModuleType.Eth)]
 public interface IQueryRpcModule : IRpcModule
 {
-    [JsonRpcMethod(Description = "Returns the block headers of a block range, one block-aligned page at a time.", IsImplemented = true, IsSharable = true)]
+    [JsonRpcMethod(Description = "Returns the block headers of a block range, one block-aligned page at a time.", IsImplemented = true, IsSharable = false)]
     ResultWrapper<QueryResponse> eth_queryBlocks(JsonElement request);
 
-    [JsonRpcMethod(Description = "Returns the transactions of a block range merged with their receipts, one block-aligned page at a time.", IsImplemented = true, IsSharable = true)]
+    [JsonRpcMethod(Description = "Returns the transactions of a block range merged with their receipts, one block-aligned page at a time.", IsImplemented = true, IsSharable = false)]
     ResultWrapper<QueryResponse> eth_queryTransactions(JsonElement request);
 
-    [JsonRpcMethod(Description = "Returns the logs of a block range matching an eth_getLogs filter, one block-aligned page at a time.", IsImplemented = true, IsSharable = true)]
+    [JsonRpcMethod(Description = "Returns the logs of a block range matching an eth_getLogs filter, one block-aligned page at a time.", IsImplemented = true, IsSharable = false)]
     ResultWrapper<QueryResponse> eth_queryLogs(JsonElement request);
 
-    [JsonRpcMethod(Description = "Returns the stored call frames of a block range, one block-aligned page at a time.", IsImplemented = true, IsSharable = true)]
+    [JsonRpcMethod(Description = "Returns the stored call frames of a block range, one block-aligned page at a time.", IsImplemented = true, IsSharable = false)]
     ResultWrapper<QueryResponse> eth_queryTraces(JsonElement request);
 
-    [JsonRpcMethod(Description = "Returns the stored call frames that move native value, one block-aligned page at a time.", IsImplemented = true, IsSharable = true)]
+    [JsonRpcMethod(Description = "Returns the stored call frames that move native value, one block-aligned page at a time.", IsImplemented = true, IsSharable = false)]
     ResultWrapper<QueryResponse> eth_queryTransfers(JsonElement request);
 }

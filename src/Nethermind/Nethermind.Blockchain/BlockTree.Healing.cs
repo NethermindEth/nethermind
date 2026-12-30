@@ -46,10 +46,19 @@ namespace Nethermind.Blockchain
             BlockHeader? start = FindHeader(startHash, BlockTreeLookupOptions.None);
             if (start is null) return;
 
-            using BatchWrite batch = _chainLevelInfoRepository.StartBatch();
+            bool mutatedCanonical = false;
+            long repairedAbove, repairedBelow;
+            try
+            {
+                using BatchWrite batch = _chainLevelInfoRepository.StartBatch();
 
-            long repairedAbove = ClearStaleMarkersAbove(start.Number, batch, out _, bypassHighWaterMark: true);
-            long repairedBelow = RepairMarkersBelow(start, maxBlockDepth, batch);
+                repairedAbove = ClearStaleMarkersAbove(start.Number, batch, out _, bypassHighWaterMark: true, onCanonicalMutated: () => BeginCanonicalMutation(ref mutatedCanonical));
+                repairedBelow = RepairMarkersBelow(start, maxBlockDepth, batch, ref mutatedCanonical);
+            }
+            finally
+            {
+                if (mutatedCanonical) EndCanonicalMutation();
+            }
 
             if (Logger.IsInfo) Logger.Info($"Canonical chain heal complete: {repairedAbove + repairedBelow} level(s) repaired ({repairedAbove} stale above head cleared, {repairedBelow} incorrect markers fixed).");
         }
@@ -93,7 +102,8 @@ namespace Nethermind.Blockchain
             ulong? scanThrough = null,
             ulong? clampTo = null,
             bool bypassHighWaterMark = false,
-            (ulong Level, long Generation)? snapshot = null)
+            (ulong Level, long Generation)? snapshot = null,
+            Action? onCanonicalMutated = null)
         {
             // Cap at the highest level we could have written — a corrupted DB must not drive an unbounded scan.
             ulong bestKnown = Math.Max(BestKnownNumber, BestKnownBeaconNumber);
@@ -161,6 +171,7 @@ namespace Nethermind.Blockchain
 
                         if (level.HasBlockOnMainChain)
                         {
+                            onCanonicalMutated?.Invoke();
                             level.HasBlockOnMainChain = false;
                             _chainLevelInfoRepository.PersistLevel(currentNumber, level, batch);
                             cleared++;
@@ -195,7 +206,7 @@ namespace Nethermind.Blockchain
             return cleared;
         }
 
-        private long RepairMarkersBelow(BlockHeader start, long maxBlockDepth, BatchWrite batch)
+        private long RepairMarkersBelow(BlockHeader start, long maxBlockDepth, BatchWrite batch, ref bool mutatedCanonical)
         {
             long repairedCount = 0L;
             long blocksWalked = 0L;
@@ -215,6 +226,11 @@ namespace Nethermind.Blockchain
                     }
 
                     bool needsRepair = index.Value != 0 || !level.HasBlockOnMainChain;
+
+                    if (index.Value != 0 && level.HasBlockOnMainChain)
+                    {
+                        BeginCanonicalMutation(ref mutatedCanonical);
+                    }
 
                     if (index.Value != 0)
                         level.SwapToMain(index.Value);

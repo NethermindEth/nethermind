@@ -32,6 +32,13 @@ public partial class ParityLikeTxTracer : IFrameTxReceiptTracer
     void IFrameTxReceiptTracer.ReportFrameTxReceipt(Address payer, TxFrameReceipt[] frameReceipts) =>
         _frameTx?.ReportFrameTxReceipt(frameReceipts);
 
+    /// <inheritdoc/>
+    void IFrameTxReceiptTracer.ReportFramesRolledBack(int fromFrameIndex, int toFrameIndex) =>
+        _frameTx?.ReportFramesRolledBack(fromFrameIndex, toFrameIndex);
+
+    /// <summary>The synthetic transaction root's error when a frame failed, which is an aggregate status rather than a rollback of every sibling frame.</summary>
+    internal const string FrameTxFailedError = "frame failed";
+
     /// <summary>Roots an EIP-8141 frame transaction's trace in one synthetic transaction call whose children are its frames.</summary>
     /// <remarks>
     /// A frame transaction has no single top-level call: each frame is its own top-level invocation. Frame <c>i</c> sits
@@ -46,7 +53,7 @@ public partial class ParityLikeTxTracer : IFrameTxReceiptTracer
         private const string SkippedFrameError = "frame skipped";
 
         /// <summary>The root's error when a frame failed, which the receipt reports as a failed transaction.</summary>
-        private const string FrameFailedError = "frame failed";
+        private const string FrameFailedError = FrameTxFailedError;
 
         private readonly TxFrame[] _frames = tx.Frames ?? [];
         private ParityTraceAction? _root;
@@ -169,6 +176,14 @@ public partial class ParityLikeTxTracer : IFrameTxReceiptTracer
             }
         }
 
+        public void ReportFramesRolledBack(int fromFrameIndex, int toFrameIndex)
+        {
+            if (fromFrameIndex > toFrameIndex) return;
+            List<int> rolledBack = tracer._trace.RolledBackFrames ??= [];
+            rolledBack.Add(fromFrameIndex);
+            rolledBack.Add(toFrameIndex);
+        }
+
         public void ReportFrameTxReceipt(TxFrameReceipt[] frameReceipts)
         {
             // The validation-prefix simulation reports no receipts, which pin no frame's outcome.
@@ -178,6 +193,14 @@ public partial class ParityLikeTxTracer : IFrameTxReceiptTracer
 
             EnsureRoot();
             int frameCount = Math.Min(frameReceipts.Length, _frames.Length);
+            int dispatchedCount = _root!.Subtraces.Count;
+            int[]? precompileFrameMap = null;
+            if (tracer._trace.Precompiles is { Count: > 0 } && dispatchedCount > 0)
+            {
+                precompileFrameMap = new int[dispatchedCount];
+                for (int k = 0; k < dispatchedCount; k++) precompileFrameMap[k] = k;
+            }
+
             // The processor reports every frame's end before the receipts, so each dispatched frame is claimed here.
             List<ParityTraceAction> ordered = [with(frameCount)];
             for (int i = 0; i < frameCount; i++)
@@ -188,6 +211,14 @@ public partial class ParityLikeTxTracer : IFrameTxReceiptTracer
                     action = BuildUndispatchedFrameAction(_frames[i], frameReceipts[i], _frameErrors?[i]);
                     _root!.Subtraces.Add(action);
                 }
+                else if (precompileFrameMap is not null)
+                {
+                    int oldPos = action.TraceAddress.AsSpan()[0];
+                    if ((uint)oldPos < (uint)precompileFrameMap.Length)
+                    {
+                        precompileFrameMap[oldPos] = i;
+                    }
+                }
                 action.Gas = _frames[i].ExecutionGasLimit;
                 action.Result?.GasUsed = frameReceipts[i].ExecutionGasUsed;
                 if (_frameOperations?[i] is { } operation)
@@ -197,6 +228,18 @@ public partial class ParityLikeTxTracer : IFrameTxReceiptTracer
 
                 MoveToFramePosition(action, i);
                 ordered.Add(action);
+            }
+
+            if (precompileFrameMap is not null && tracer._trace.Precompiles is { Count: > 0 } precompiles)
+            {
+                foreach (ParityTraceAction precompile in precompiles)
+                {
+                    Span<int> path = precompile.TraceAddress.AsSpan();
+                    if (!path.IsEmpty && (uint)path[0] < (uint)precompileFrameMap.Length)
+                    {
+                        path[0] = precompileFrameMap[path[0]];
+                    }
+                }
             }
 
             _root!.Subtraces = ordered;

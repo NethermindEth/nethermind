@@ -308,6 +308,7 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
         _trace.TransactionPosition = tx is null ? null : Array.IndexOf(block.Transactions!, tx);
         _trace.BlockNumber = block.Number;
         _trace.BlockHash = block.Hash!;
+        _trace.RolledBackFrames = null;
         _treatGasParityStyle = false;
         _gasAlreadySetForCurrentOp = false;
         _frameTx = CreateFrameTxTraceBuilder(tx);
@@ -319,6 +320,7 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
         _frameTx = null;
         _trace.Output = null;
         _trace.Action = null;
+        _trace.RolledBackFrames = null;
         _trace.Precompiles?.Clear();
         _trace.VmTrace = null;
         _trace.StateChanges?.Clear();

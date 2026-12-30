@@ -138,6 +138,12 @@ namespace Nethermind.Blockchain.Find
         /// <returns><value>True</value> if part of the canonical chain, otherwise <value>False</value></returns>
         bool IsMainChain(Hash256 blockHash, bool throwOnMissingHash = true);
 
+        /// <summary>
+        /// Monotonic version bumped around any committed replacement or removal of canonical chain levels, or <c>-1</c>
+        /// while such a mutation is in flight. Forward head extensions leave it unchanged.
+        /// </summary>
+        long CanonicalChainVersion => 0;
+
         public Block? FindBlock(Hash256 blockHash, ulong? blockNumber = null) => FindBlock(blockHash, BlockTreeLookupOptions.None, blockNumber);
 
         public Block? FindBlock(ulong blockNumber) => FindBlock(blockNumber, BlockTreeLookupOptions.RequireCanonical);

@@ -1,12 +1,20 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Core;
 
 namespace Nethermind.JsonRpc.Modules.Eth.Query;
+
+/// <summary>Thrown when reading or replaying a block exceeds a server-imposed trace data budget.</summary>
+public sealed class QueryBudgetExceededException(ulong blockNumber, string message, Exception? innerException = null)
+    : Exception(message, innerException)
+{
+    public ulong BlockNumber { get; } = blockNumber;
+}
 
 /// <summary>Frame filter and field selection forwarded to <see cref="IStoredTraceSource.ReadFrames"/>.</summary>
 public sealed record QueryTraceFilter(

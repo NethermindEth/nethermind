@@ -12,6 +12,7 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Facade.Filters;
+using Nethermind.Serialization.Json;
 
 namespace Nethermind.JsonRpc.Modules.Eth.Query;
 
@@ -41,7 +42,7 @@ public sealed record QueryResponse(Dictionary<string, List<QueryValue>> Data, Qu
 public sealed record QueryValue(object[] Parts, HashSet<string>? Names);
 
 /// <summary>A log that the log finder already serialized, written as is.</summary>
-public sealed record SerializedLog(SerializedLogs Logs, int Index)
+public sealed record SerializedLog(SerializedLogs Logs, int Index, ulong? LogIndexOverride = null)
 {
     public ReadOnlySpan<byte> Json => Logs[Index];
 }
@@ -132,7 +133,7 @@ public sealed class QueryFrame
         foreach (ParityLikeTxTrace trace in traces)
         {
             if (trace.TransactionPosition is { } index && trace.Action is { } root)
-                AddFrames(blockHash, blockNumber, trace, index, root, false, filter, found);
+                AddFrames(blockHash, blockNumber, trace, index, root, isRoot: true, trace.RolledBackFrames, parentReverted: false, filter, found);
         }
 
         if (descending) found.Reverse();
@@ -142,18 +143,31 @@ public sealed class QueryFrame
     public static bool ConsumesAllGas(string? error) => error is not
         (null or "Reverted" or "Insufficient balance for transfer" or "Max call depth exceeded");
 
+    internal static bool IsFrameRolledBack(List<int>? rolledBackFrames, int frameIndex)
+    {
+        if (rolledBackFrames is null) return false;
+        for (int i = 0; i + 1 < rolledBackFrames.Count; i += 2)
+        {
+            if (frameIndex >= rolledBackFrames[i] && frameIndex <= rolledBackFrames[i + 1]) return true;
+        }
+        return false;
+    }
+
     private static void AddFrames(string blockHash, string blockNumber, ParityLikeTxTrace trace, int index, ParityTraceAction action,
-        bool parentReverted, QueryTraceFilter filter, List<QueryFrame> found)
+        bool isRoot, List<int>? rolledBackFrames, bool parentReverted, QueryTraceFilter filter, List<QueryFrame> found)
     {
         bool reverted = parentReverted || action.Error is not null;
+        bool isCreate = action.Type == "create" || (action.Type is null && action.CallType == "init");
         string? type = action.Type switch
         {
             "call" => action.CallType?.ToUpperInvariant(),
             "create" => (action.CreationMethod ?? "create").ToUpperInvariant(),
             "suicide" => "SELFDESTRUCT",
+            null when action.CallType == "init" => "CREATE",
+            null when action.CallType == "call" => "CALL",
             _ => null
         };
-        Address? to = action.Type == "create" ? action.Result?.Address : action.To;
+        Address? to = isCreate ? action.Result?.Address : action.To;
 
         if (type is not null && action.IncludeInTrace && (filter.IncludeReverted || !reverted)
             && (!filter.TransfersOnly || (!action.Value.IsZero && type is not ("DELEGATECALL" or "CALLCODE")))
@@ -184,8 +198,16 @@ public sealed class QueryFrame
             });
         }
 
-        foreach (ParityTraceAction subtrace in action.Subtraces)
-            AddFrames(blockHash, blockNumber, trace, index, subtrace, reverted, filter, found);
+        // An EIP-8141 synthetic root carries the aggregate "frame failed" status without rolling back independent sibling frames;
+        // rolled-back frame ranges come from ReportFramesRolledBack instead.
+        bool propagateRevert = reverted && !(isRoot && action.Error == ParityLikeTxTracer.FrameTxFailedError);
+        for (int i = 0; i < action.Subtraces.Count; i++)
+        {
+            ParityTraceAction subtrace = action.Subtraces[i];
+            int frameIndex = subtrace.TraceAddress.Length > 0 ? subtrace.TraceAddress[0] : i;
+            bool childParentReverted = propagateRevert || (isRoot && IsFrameRolledBack(rolledBackFrames, frameIndex));
+            AddFrames(blockHash, blockNumber, trace, index, subtrace, isRoot: false, rolledBackFrames: null, childParentReverted, filter, found);
+        }
     }
 
     private static bool MatchesSelector(ReadOnlySpan<byte> input, byte[][]? selectors)
@@ -218,18 +240,18 @@ internal sealed class QueryValueConverter : JsonConverter<QueryValue>
                 return;
             }
 
-            if (value.Names is null)
+            if (single is SerializedLog serializedLog)
             {
-                if (single is SerializedLog whole)
-                    writer.WriteRawValue(whole.Json, skipInputValidation: true);
+                if (value.Names is null && serializedLog.LogIndexOverride is null)
+                    writer.WriteRawValue(serializedLog.Json, skipInputValidation: true);
                 else
-                    JsonSerializer.Serialize(writer, single, single.GetType(), options);
+                    WriteSelectedLog(writer, serializedLog.Json, value.Names, serializedLog.LogIndexOverride);
                 return;
             }
 
-            if (single is SerializedLog partialLog)
+            if (value.Names is null)
             {
-                WriteSelectedLog(writer, partialLog.Json, value.Names);
+                JsonSerializer.Serialize(writer, single, single.GetType(), options);
                 return;
             }
         }
@@ -266,7 +288,7 @@ internal sealed class QueryValueConverter : JsonConverter<QueryValue>
         writer.WriteEndObject();
     }
 
-    private static void WriteSelectedLog(Utf8JsonWriter writer, ReadOnlySpan<byte> json, HashSet<string> names)
+    private static void WriteSelectedLog(Utf8JsonWriter writer, ReadOnlySpan<byte> json, HashSet<string>? names, ulong? logIndexOverride)
     {
         writer.WriteStartObject();
         Utf8JsonReader reader = new(json);
@@ -274,14 +296,17 @@ internal sealed class QueryValueConverter : JsonConverter<QueryValue>
         while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
         {
             ReadOnlySpan<byte> prop = reader.ValueSpan;
-            bool selected = IsSelectedLogField(prop, names);
+            bool selected = names is null || IsSelectedLogField(prop, names);
             reader.Read();
             int start = (int)reader.TokenStartIndex;
             reader.Skip();
             if (selected)
             {
                 writer.WritePropertyName(prop);
-                writer.WriteRawValue(json[start..(int)reader.BytesConsumed], skipInputValidation: true);
+                if (logIndexOverride is { } idx && prop.SequenceEqual("logIndex"u8))
+                    NumericConverterHelper.Write(writer, idx);
+                else
+                    writer.WriteRawValue(json[start..(int)reader.BytesConsumed], skipInputValidation: true);
             }
         }
 
