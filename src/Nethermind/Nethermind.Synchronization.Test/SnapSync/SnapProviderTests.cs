@@ -54,6 +54,7 @@ using AccountRange = Nethermind.State.Snap.AccountRange;
 using Nethermind.Stats.Model;
 
 using Nethermind.Stats;
+using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.Synchronization.Test.SnapSync;
 
@@ -2564,7 +2565,7 @@ public partial class SnapProviderTests
             syncPeerPool.InitializedPeers.Returns([]);
             return new StateSyncRunner(snapSyncRunner, factory, healing, new StateHealingStrategy(syncConfig, new Lazy<IBalHealing>(healing), LimboLogs.Instance),
                 new BalFetcher(syncPeerPool, blockTree, observedBals, syncConfig, LimboLogs.Instance), pivot, blockTree, null!, null!, syncConfig, syncModeSelector,
-                Substitute.For<ISyncProgressResolver>(), Substitute.For<IFullStateFinder>(), Substitute.For<IBeaconSyncStrategy>(), syncPeerPool, timestamper, null, null, new SyncStatusTracker(LimboLogs.Instance), LimboLogs.Instance);
+                Substitute.For<ISyncProgressResolver>(), Substitute.For<IFullStateFinder>(), Substitute.For<IBeaconSyncStrategy>(), syncPeerPool, timestamper, null, null, new NullSyncReport(), LimboLogs.Instance);
 
             void StopIf(HealingStop at)
             {

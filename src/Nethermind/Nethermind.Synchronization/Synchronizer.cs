@@ -28,6 +28,7 @@ namespace Nethermind.Synchronization
 {
     public class Synchronizer(
         ISyncModeSelector syncModeSelector,
+        ISyncReport syncReport,
         ISyncConfig syncConfig,
         IBlockTree blockTree,
         ISyncPivotResolver syncPivotResolver,
@@ -35,7 +36,6 @@ namespace Nethermind.Synchronization
         INodeStatsManager nodeStatsManager,
         SyncFeedComponent<BlocksRequest> forwardSyncComponent,
         IFastSyncRunner fastSyncRunner,
-        ISyncStatusTracker syncStatusTracker,
 #pragma warning disable CS9113 // Parameter is unread. But it need to be instantiated to function
         MallocTrimmer mallocTrimmer,
 #pragma warning restore CS9113 // Parameter is unread.
@@ -115,14 +115,14 @@ namespace Nethermind.Synchronization
 
             if (syncConfig.ExitOnSynced)
             {
-                exitSource.WatchForExit(syncStatusTracker, logManager, TimeSpan.FromSeconds(syncConfig.ExitOnSyncedWaitTimeSec));
+                exitSource.WatchForExit(syncReport, logManager, TimeSpan.FromSeconds(syncConfig.ExitOnSyncedWaitTimeSec));
             }
 
             WireMultiSyncModeSelector();
 
             if (syncConfig.GCOnFeedFinished)
             {
-                syncStatusTracker.Changed += GCOnFeedFinished;
+                syncReport.SyncStatusChanged += GCOnFeedFinished;
             }
 
             // Mode selection only begins once startup prerequisites are met: the DB block load has finished
@@ -279,7 +279,6 @@ public class SynchronizerModule(ISyncConfig syncConfig) : Module
 
             .AddSingleton<ISyncModeSelector, MultiSyncModeSelector>()
             .AddSingleton<ISyncProgressResolver, SyncProgressResolver>()
-            .AddSingleton<ISyncStatusTracker, SyncStatusTracker>()
             .AddSingleton<ISyncReport, SyncReport>()
             .AddSingleton<MallocTrimmer>()
             .AddSingleton<ISyncPointers, SyncPointers>()

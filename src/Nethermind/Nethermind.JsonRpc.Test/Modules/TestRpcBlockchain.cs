@@ -46,6 +46,7 @@ using Nethermind.Stats;
 using Nethermind.History;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
+using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.JsonRpc.Test.Modules
 {
@@ -211,7 +212,7 @@ namespace Nethermind.JsonRpc.Test.Modules
             @this.SpecProvider,
             @this.GasPriceOracle,
             new EthSyncingInfo(@this.BlockTree, Substitute.For<ISyncPointers>(), @this.Container.Resolve<ISyncConfig>(),
-            new StaticSyncStatusTracker(@this.SyncStatus), Substitute.For<ISyncProgressResolver>(), Synchronization.No.BeaconSync, @this.LogManager),
+            new NullSyncReport { SyncStatus = @this.SyncStatus }, Substitute.For<ISyncProgressResolver>(), Synchronization.No.BeaconSync, @this.LogManager),
             @this.FeeHistoryOracle ??
             new FeeHistoryOracle(@this.BlockTree, @this.ReceiptStorage, @this.SpecProvider, @this.RpcConfig),
             @this.ProtocolsManager,

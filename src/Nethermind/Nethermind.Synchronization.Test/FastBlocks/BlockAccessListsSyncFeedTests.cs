@@ -231,7 +231,7 @@ public class BlockAccessListsSyncFeedTests
             syncPeerPool,
             syncConfig,
             No.BeaconSync,
-            new TotalDifficultyBetterPeerStrategy(LimboLogs.Instance), Substitute.For<ISyncStatusTracker>(),
+            new TotalDifficultyBetterPeerStrategy(LimboLogs.Instance), Substitute.For<ISyncReport>(),
             LimboLogs.Instance);
         await selector.StopAsync();
 

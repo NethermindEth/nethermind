@@ -358,19 +358,19 @@ public class SyncServerTests
         }
     }
 
-    [TestCase(SyncStatus.StateNodes, false)]
-    [TestCase(SyncStatus.Full, true)]
-    public void Should_accept_or_not_blocks_depends_on_sync_mode(SyncStatus syncStatus, bool expectBlockAccepted)
+    [TestCase(SyncMode.StateNodes, false)]
+    [TestCase(SyncMode.Full, true)]
+    public void Should_accept_or_not_blocks_depends_on_sync_mode(SyncMode syncMode, bool expectBlockAccepted)
     {
         Context ctx = new();
         BlockTree remoteBlockTree = Build.A.BlockTree().OfChainLength(10).TestObject;
         BlockTree localBlockTree = Build.A.BlockTree().OfChainLength(9).TestObject;
-        StaticSyncStatusTracker staticStatus = syncStatus switch
+        StaticSelector staticSelector = syncMode switch
         {
-            SyncStatus.StateNodes => StaticSyncStatusTracker.StateNodesWithFastBlocks,
-            _ => StaticSyncStatusTracker.Full,
+            SyncMode.StateNodes => StaticSelector.StateNodes,
+            _ => StaticSelector.Full,
         };
-        ctx.SyncServer = ctx.CreateSyncServer(localBlockTree, syncStatusTracker: staticStatus);
+        ctx.SyncServer = ctx.CreateSyncServer(localBlockTree, syncModeSelector: staticSelector);
 
         Block block = remoteBlockTree.FindBlock(9, BlockTreeLookupOptions.None)!;
 
@@ -438,7 +438,7 @@ public class SyncServerTests
             blockValidator,
             Always.Valid,
             ctx.PeerPool,
-            StaticSyncStatusTracker.Full,
+            StaticSelector.Full,
             new TestSyncConfig(),
             Policy.FullGossip,
             ctx.HistoryPruner,
@@ -654,7 +654,7 @@ public class SyncServerTests
             blockValidator,
             sealEngine,
             ctx.PeerPool,
-            StaticSyncStatusTracker.Full,
+            StaticSelector.Full,
             new TestSyncConfig(),
             Policy.FullGossip,
             ctx.HistoryPruner,
@@ -1000,7 +1000,7 @@ public class SyncServerTests
             Always.Valid,
             Always.Valid,
             Substitute.For<ISyncPeerPool>(),
-            StaticSyncStatusTracker.Full,
+            StaticSelector.Full,
             new TestSyncConfig { FastSync = fastSync, PivotNumber = configPivot },
             Policy.FullGossip,
             Substitute.For<IHistoryPruner>(),
@@ -1142,7 +1142,7 @@ public class SyncServerTests
             Always.Valid,
             Always.Valid,
             ctx.PeerPool,
-            StaticSyncStatusTracker.Full,
+            StaticSelector.Full,
             new TestSyncConfig(),
             Policy.FullGossip,
             ctx.HistoryPruner,
@@ -1290,7 +1290,7 @@ public class SyncServerTests
             Always.Valid,
             Always.Valid,
             peerPool,
-            StaticSyncStatusTracker.Full,
+            StaticSelector.Full,
             new TestSyncConfig(),
             Policy.FullGossip,
             historyPruner,
@@ -1639,7 +1639,7 @@ public class SyncServerTests
             HistoryPruner = Substitute.For<IHistoryPruner>();
             SyncPointers = Substitute.For<ISyncPointers>();
 
-            StaticSyncStatusTracker selector = StaticSyncStatusTracker.Full;
+            StaticSelector selector = StaticSelector.Full;
             SyncServer = new SyncServer(
                 WorldStateManager,
                 new MemDb(),
@@ -1681,7 +1681,7 @@ public class SyncServerTests
             IBlockTree localBlockTree,
             IBlockValidator? blockValidator = null,
             ISealValidator? sealValidator = null,
-            ISyncStatusTracker? syncStatusTracker = null,
+            ISyncModeSelector? syncModeSelector = null,
             ISpecProvider? specProvider = null,
             ILogManager? logManager = null,
             IReceiptFinder? receiptFinder = null,
@@ -1702,7 +1702,7 @@ public class SyncServerTests
                 blockValidator ?? Always.Valid,
                 sealValidator ?? Always.Valid,
                 PeerPool,
-                syncStatusTracker ?? StaticSyncStatusTracker.Full,
+                syncModeSelector ?? StaticSelector.Full,
                 new TestSyncConfig(),
                 Policy.FullGossip,
                 HistoryPruner,
@@ -1724,7 +1724,7 @@ public class SyncServerTests
                 Always.Valid,
                 Always.Valid,
                 PeerPool,
-                StaticSyncStatusTracker.Full,
+                StaticSelector.Full,
                 new TestSyncConfig(),
                 Policy.FullGossip,
                 HistoryPruner,

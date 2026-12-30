@@ -27,6 +27,7 @@ using NSubstitute;
 using NUnit.Framework;
 
 using Nethermind.Core.Test.Threading;
+using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.Synchronization.Test.FastSync;
 
@@ -531,7 +532,7 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
     public async Task Reports_each_phase_and_clears_it_at_the_end([Values] bool verified)
     {
         List<SyncStatus> phases = [];
-        ISyncStatusTracker tracker = Substitute.For<ISyncStatusTracker>();
+        ISyncReport tracker = Substitute.For<ISyncReport>();
         tracker.When(static t => t.SetSyncStatus(SyncStatus.StateSync, Arg.Any<SyncStatus>())).Do(call =>
         {
             SyncStatus phase = call.ArgAt<SyncStatus>(1);
@@ -916,7 +917,7 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
         peerPool.AllPeers.Returns(_ => [new PeerInfo(peer)]);
 
         MultiSyncModeSelector selector = new(progress, peerPool, container.Resolve<ISyncConfig>(), No.BeaconSync,
-            new TotalDifficultyBetterPeerStrategy(_logManager), Substitute.For<ISyncStatusTracker>(), _logManager);
+            new TotalDifficultyBetterPeerStrategy(_logManager), Substitute.For<ISyncReport>(), _logManager);
         await selector.StopAsync();
         selector.Update();
 

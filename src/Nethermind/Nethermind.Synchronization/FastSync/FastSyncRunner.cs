@@ -12,6 +12,7 @@ using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Synchronization.FastBlocks;
 using Nethermind.Synchronization.ParallelSync;
+using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.Synchronization.FastSync;
 
@@ -33,7 +34,7 @@ public class FastSyncRunner(
     ISyncConfig syncConfig,
     [KeyFilter(DbNames.Blocks)] ITunableDb blocksDb,
     [KeyFilter(DbNames.Receipts)] ITunableDb receiptsDb,
-    ISyncStatusTracker syncStatusTracker,
+    ISyncReport syncReport,
     ILogManager logManager) : IFastSyncRunner
 {
     private readonly ILogger _logger = logManager.GetClassLogger<FastSyncRunner>();
@@ -47,7 +48,7 @@ public class FastSyncRunner(
             await Task.Delay(_pollInterval, token);
         }
 
-        syncStatusTracker.SetSyncStatus(SyncStatus.FastSync, SyncStatus.FastSync);
+        syncReport.SetSyncStatus(SyncStatus.FastSync, SyncStatus.FastSync);
         bool[] succeeded = await Task.WhenAll(
             RunAndLog("State", stateSyncRunner.Run, token),
             RunAndLog("Old headers", RunHeaders, token));
@@ -95,7 +96,7 @@ public class FastSyncRunner(
         if (!syncProgressResolver.IsFastBlocksReceiptsFinished())
             await RunWithStatus(SyncStatus.FastReceipts, RunTuned(receiptsFeed, receiptsDispatcher, receiptsDb, syncConfig.TuneDbMode, token));
 
-        syncStatusTracker.SetSyncStatus(SyncStatus.FastSync, SyncStatus.None);
+        syncReport.SetSyncStatus(SyncStatus.FastSync, SyncStatus.None);
     }
 
     private async Task RunBlockAccessLists(CancellationToken token)
@@ -123,8 +124,8 @@ public class FastSyncRunner(
 
     private void SetStatus(SyncStatus status, bool isSet)
     {
-        if (isSet) syncStatusTracker.SetSyncStatus(status, status);
-        else syncStatusTracker.SetSyncStatus(status, SyncStatus.None);
+        if (isSet) syncReport.SetSyncStatus(status, status);
+        else syncReport.SetSyncStatus(status, SyncStatus.None);
     }
 
     private static async Task RunTuned<T>(

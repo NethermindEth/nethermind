@@ -256,6 +256,7 @@ public class SynchronizerModuleTests
     /// </summary>
     private static Synchronizer ResolveSynchronizer(IContainer container, int stateSyncTerminationTimeout) =>
         new(container.Resolve<ISyncModeSelector>(),
+            container.Resolve<ISyncReport>(),
             container.Resolve<ISyncConfig>(),
             container.Resolve<IBlockTree>(),
             container.Resolve<ISyncPivotResolver>(),
@@ -263,7 +264,6 @@ public class SynchronizerModuleTests
             container.Resolve<INodeStatsManager>(),
             container.Resolve<SyncFeedComponent<BlocksRequest>>(),
             container.Resolve<IFastSyncRunner>(),
-            container.Resolve<ISyncStatusTracker>(),
             container.Resolve<MallocTrimmer>(),
             container.Resolve<IProcessExitSource>())
         {

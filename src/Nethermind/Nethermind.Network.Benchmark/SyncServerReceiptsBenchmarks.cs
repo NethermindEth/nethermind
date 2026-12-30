@@ -170,7 +170,7 @@ public class SyncServerReceiptsBenchmarks
             Always.Valid,
             Always.Valid,
             Substitute.For<ISyncPeerPool>(),
-            StaticSyncStatusTracker.Full,
+            StaticSelector.Full,
             new TestSyncConfig(),
             Policy.FullGossip,
             Substitute.For<IHistoryPruner>(),

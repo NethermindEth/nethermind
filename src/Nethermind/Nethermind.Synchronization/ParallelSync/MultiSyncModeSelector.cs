@@ -11,6 +11,7 @@ using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Synchronization.Blocks;
 using Nethermind.Synchronization.Peers;
+using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.Synchronization.ParallelSync
 {
@@ -38,7 +39,7 @@ namespace Nethermind.Synchronization.ParallelSync
         ISyncConfig syncConfig,
         IBeaconSyncStrategy beaconSyncStrategy,
         IBetterPeerStrategy betterPeerStrategy,
-        ISyncStatusTracker syncStatusTracker,
+        ISyncReport syncReport,
         ILogManager logManager) : ISyncModeSelector
     {
         private readonly ISyncProgressResolver _syncProgressResolver = syncProgressResolver;
@@ -207,7 +208,7 @@ namespace Nethermind.Synchronization.ParallelSync
                 changed = _changed;
             }
 
-            syncStatusTracker.SetSyncStatus(SyncStatus.Selected, (SyncStatus)newModes);
+            syncReport.SetSyncStatus(SyncStatus.Selected, (SyncStatus)newModes);
             changed?.Invoke(this, args);
         }
 

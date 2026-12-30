@@ -23,6 +23,7 @@ using Nethermind.Synchronization.ParallelSync;
 using Nethermind.TxPool;
 using NSubstitute;
 using NUnit.Framework;
+using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.Merge.Plugin.Test.Handlers;
 
@@ -87,7 +88,7 @@ public class GetBlobsHandlerV4Tests
         syncProgressResolver.IsFastBlocksBodiesFinished().Returns(true);
         syncProgressResolver.IsFastBlocksReceiptsFinished().Returns(true);
         EthSyncingInfo syncingInfo = new(blockTree, Substitute.For<ISyncPointers>(), new SyncConfig(),
-            new StaticSyncStatusTracker(SyncStatus.WaitingForBlock), syncProgressResolver, beaconSyncStrategy, LimboLogs.Instance);
+            new NullSyncReport { SyncStatus = SyncStatus.WaitingForBlock }, syncProgressResolver, beaconSyncStrategy, LimboLogs.Instance);
 
         ITxPool txPool = Substitute.For<ITxPool>();
         BlobCellMask requestedMask = BlobCellMask.FromIndices([0]);

@@ -22,6 +22,7 @@ using NSubstitute;
 using NUnit.Framework;
 using Nethermind.Core.Extensions;
 using Nethermind.Synchronization.ParallelSync;
+using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.HealthChecks.Test;
 
@@ -60,7 +61,7 @@ public class NodeHealthServiceTests
             blockFinder.FindBestSuggestedHeader().Returns(GetBlockHeader(2).TestObject);
         }
 
-        IEthSyncingInfo ethSyncingInfo = new EthSyncingInfo(blockFinder, Substitute.For<ISyncPointers>(), syncConfig, Substitute.For<ISyncStatusTracker>(), Substitute.For<ISyncProgressResolver>(), Synchronization.No.BeaconSync, LimboLogs.Instance);
+        IEthSyncingInfo ethSyncingInfo = new EthSyncingInfo(blockFinder, Substitute.For<ISyncPointers>(), syncConfig, Substitute.For<ISyncReport>(), Substitute.For<ISyncProgressResolver>(), Synchronization.No.BeaconSync, LimboLogs.Instance);
         IClHealthTracker tracker = Substitute.For<IClHealthTracker>();
         NodeHealthService nodeHealthService =
             new(syncServer, blockProcessingQueue, blockProducerRunner, new HealthChecksConfig(),
@@ -84,7 +85,7 @@ public class NodeHealthServiceTests
             .Returns(call => !test.ProcessorStopped && (call.Arg<ulong?>() is not { } limit || test.SecondsSinceProcessedBlock < limit));
         blockProcessingQueue.Count.Returns(test.QueuedBlocks);
         blockProcessingQueue.IsEmpty.Returns(test.QueuedBlocks == 0);
-        ISyncStatusTracker syncStatusTracker = new StaticSyncStatusTracker(test.SyncStatus);
+        ISyncReport syncReport = new NullSyncReport { SyncStatus = test.SyncStatus };
         syncServer.GetPeerCount().Returns(test.PeerCount);
         IDriveInfo drive = Substitute.For<IDriveInfo>();
         drive.AvailableFreeSpace.Returns(_freeSpaceBytes);
@@ -104,7 +105,7 @@ public class NodeHealthServiceTests
         }
 
         IEthSyncingInfo ethSyncingInfo = new EthSyncingInfo(blockFinder, Substitute.For<ISyncPointers>(),
-            new SyncConfig(), syncStatusTracker, Substitute.For<ISyncProgressResolver>(), Synchronization.No.BeaconSync, new TestLogManager());
+            new SyncConfig(), syncReport, Substitute.For<ISyncProgressResolver>(), Synchronization.No.BeaconSync, new TestLogManager());
         IClHealthTracker tracker = Substitute.For<IClHealthTracker>();
         tracker.CheckClAlive().Returns(test.ClAlive);
         NodeHealthService nodeHealthService =

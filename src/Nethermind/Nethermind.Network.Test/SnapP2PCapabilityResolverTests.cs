@@ -35,12 +35,12 @@ public class SnapP2PCapabilityResolverTests
     private static readonly Capability Snap2 = new(Protocol.Snap, SnapVersions.Snap2);
 
     private static SnapP2PCapabilityResolver CreateResolver(
-        out ISyncStatusTracker syncStatusTracker,
+        out ISyncModeSelector syncModeSelector,
         bool snapServing = false, bool snapSync = false, bool balEnabled = true,
         bool balHealing = true, bool balPivot = true, bool healDecided = true, params ulong[] bestFullStates)
     {
         ISyncConfig syncConfig = new SyncConfig { SnapServingEnabled = snapServing, SnapSync = snapSync, BalHealing = balHealing };
-        syncStatusTracker = Substitute.For<ISyncStatusTracker>();
+        syncModeSelector = Substitute.For<ISyncModeSelector>();
         ISyncProgressResolver progressResolver = Substitute.For<ISyncProgressResolver>();
         progressResolver.SyncPivot.Returns((Pivot, Keccak.Zero));
         if (bestFullStates.Length > 0)
@@ -58,11 +58,11 @@ public class SnapP2PCapabilityResolverTests
         }
 
         return new SnapP2PCapabilityResolver(
-            syncConfig, syncStatusTracker, progressResolver, specProvider, healingStrategy, LimboLogs.Instance);
+            syncConfig, syncModeSelector, progressResolver, specProvider, healingStrategy, LimboLogs.Instance);
     }
 
-    private static void PublishSyncProgress(ISyncStatusTracker syncStatusTracker) =>
-        syncStatusTracker.Changed += Raise.EventWith(new SyncStatusChangedEventArgs(SyncStatus.None, SyncStatus.None));
+    private static void PublishSyncProgress(ISyncModeSelector syncModeSelector) =>
+        syncModeSelector.Changed += Raise.EventWith(new SyncModeChangedEventArgs(SyncMode.None, SyncMode.None));
 
     private static HashSet<Capability> Resolve(SnapP2PCapabilityResolver resolver)
     {
@@ -76,8 +76,8 @@ public class SnapP2PCapabilityResolverTests
     [TestCase(false, false, false, TestName = "Neither serving nor snap-syncing")]
     public void Resolve_advertises_snap1(bool snapServing, bool snapSync, bool expected)
     {
-        using SnapP2PCapabilityResolver resolver = CreateResolver(out ISyncStatusTracker syncStatusTracker, snapServing, snapSync);
-        PublishSyncProgress(syncStatusTracker);
+        using SnapP2PCapabilityResolver resolver = CreateResolver(out ISyncModeSelector syncModeSelector, snapServing, snapSync);
+        PublishSyncProgress(syncModeSelector);
 
         Assert.That(Resolve(resolver).Contains(Snap1), Is.EqualTo(expected));
     }
@@ -88,8 +88,8 @@ public class SnapP2PCapabilityResolverTests
     public void Resolve_serving_advertises_snap2_only_once_it_no_longer_needs_trie_nodes(ulong bestFullState, bool balEnabled, bool expected)
     {
         using SnapP2PCapabilityResolver resolver = CreateResolver(
-            out ISyncStatusTracker syncStatusTracker, snapServing: true, balEnabled: balEnabled, bestFullStates: bestFullState);
-        PublishSyncProgress(syncStatusTracker);
+            out ISyncModeSelector syncModeSelector, snapServing: true, balEnabled: balEnabled, bestFullStates: bestFullState);
+        PublishSyncProgress(syncModeSelector);
 
         Assert.That(Resolve(resolver).Contains(Snap2), Is.EqualTo(expected));
     }
@@ -100,8 +100,8 @@ public class SnapP2PCapabilityResolverTests
     public void Resolve_syncing_advertises_snap2_only_with_a_bal_heal_substitute(bool balPivot, bool balHealing, bool expected)
     {
         using SnapP2PCapabilityResolver resolver = CreateResolver(
-            out ISyncStatusTracker syncStatusTracker, snapSync: true, balPivot: balPivot, balHealing: balHealing);
-        PublishSyncProgress(syncStatusTracker);
+            out ISyncModeSelector syncModeSelector, snapSync: true, balPivot: balPivot, balHealing: balHealing);
+        PublishSyncProgress(syncModeSelector);
 
         Assert.That(Resolve(resolver).Contains(Snap2), Is.EqualTo(expected));
     }
@@ -110,8 +110,8 @@ public class SnapP2PCapabilityResolverTests
     public void Resolve_syncing_still_advertises_snap1_when_bal_healing_is_unavailable()
     {
         using SnapP2PCapabilityResolver resolver = CreateResolver(
-            out ISyncStatusTracker syncStatusTracker, snapSync: true, balHealing: false);
-        PublishSyncProgress(syncStatusTracker);
+            out ISyncModeSelector syncModeSelector, snapSync: true, balHealing: false);
+        PublishSyncProgress(syncModeSelector);
 
         HashSet<Capability> capabilities = Resolve(resolver);
         using (Assert.EnterMultipleScope())
@@ -125,8 +125,8 @@ public class SnapP2PCapabilityResolverTests
     public void Resolve_syncing_withholds_snap2_until_the_heal_path_is_decided()
     {
         using SnapP2PCapabilityResolver resolver = CreateResolver(
-            out ISyncStatusTracker syncStatusTracker, snapSync: true, healDecided: false);
-        PublishSyncProgress(syncStatusTracker);
+            out ISyncModeSelector syncModeSelector, snapSync: true, healDecided: false);
+        PublishSyncProgress(syncModeSelector);
 
         Assert.That(Resolve(resolver).Contains(Snap2), Is.False);
     }
@@ -140,7 +140,7 @@ public class SnapP2PCapabilityResolverTests
         ISyncProgressResolver progressResolver = Substitute.For<ISyncProgressResolver>();
         progressResolver.SyncPivot.Returns((Pivot, Keccak.Zero));
 
-        using SnapP2PCapabilityResolver resolver = new(syncConfig, Substitute.For<ISyncStatusTracker>(),
+        using SnapP2PCapabilityResolver resolver = new(syncConfig, Substitute.For<ISyncModeSelector>(),
             progressResolver, new TestSpecProvider(new ReleaseSpec()), healingStrategy, LimboLogs.Instance);
 
         int fired = 0;
@@ -161,20 +161,20 @@ public class SnapP2PCapabilityResolverTests
     public void Advertises_snap2_and_raises_Changed_once_state_download_completes()
     {
         using SnapP2PCapabilityResolver resolver = CreateResolver(
-            out ISyncStatusTracker syncStatusTracker, snapServing: true, bestFullStates: [Pivot - 1, Pivot, Pivot]);
+            out ISyncModeSelector syncModeSelector, snapServing: true, bestFullStates: [Pivot - 1, Pivot, Pivot]);
 
         int fired = 0;
         resolver.Changed += () => fired++;
 
-        PublishSyncProgress(syncStatusTracker);
+        PublishSyncProgress(syncModeSelector);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(fired, Is.Zero);
             Assert.That(Resolve(resolver).Contains(Snap2), Is.False);
         }
 
-        PublishSyncProgress(syncStatusTracker);
-        PublishSyncProgress(syncStatusTracker);
+        PublishSyncProgress(syncModeSelector);
+        PublishSyncProgress(syncModeSelector);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(fired, Is.EqualTo(1));

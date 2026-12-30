@@ -8,6 +8,7 @@ using Nethermind.Blockchain.Synchronization;
 using Nethermind.Logging;
 using Nethermind.Synchronization;
 using Nethermind.Synchronization.ParallelSync;
+using Nethermind.Synchronization.Reporting;
 using Nethermind.Synchronization.SnapSync;
 using SyncMetrics = Nethermind.Synchronization.Metrics;
 
@@ -17,7 +18,7 @@ namespace Nethermind.Facade.Eth
         IBlockTree blockTree,
         ISyncPointers syncPointers,
         ISyncConfig syncConfig,
-        ISyncStatusTracker syncStatusTracker,
+        ISyncReport syncReport,
         ISyncProgressResolver syncProgressResolver,
         IBeaconSyncStrategy beaconSyncStrategy,
         ILogManager logManager) : IEthSyncingInfo
@@ -29,7 +30,7 @@ namespace Nethermind.Facade.Eth
         private readonly ISyncConfig _syncConfig = syncConfig;
         private readonly ILogger _logger = logManager.GetClassLogger<EthSyncingInfo>();
         private readonly ISyncPointers _syncPointers = syncPointers;
-        private readonly ISyncStatusTracker _syncStatusTracker = syncStatusTracker;
+        private readonly ISyncReport _syncReport = syncReport;
         private readonly ISyncProgressResolver _syncProgressResolver = syncProgressResolver;
         private readonly IBeaconSyncStrategy _beaconSyncStrategy = beaconSyncStrategy;
         private ulong _startingBlock = blockTree.Head?.Number ?? 0;
@@ -48,7 +49,7 @@ namespace Nethermind.Facade.Eth
                 bestSuggestedNumber = beaconSyncTarget;
                 isSyncing |= bestSuggestedNumber > headNumberOrZero + (ulong)MaxDistanceForSynced;
             }
-            SyncStatus syncStatus = _syncStatusTracker.Current;
+            SyncStatus syncStatus = _syncReport.SyncStatus;
 
             if (_logger.IsTrace) _logger.Trace($"Start - EthSyncingInfo - BestSuggestedNumber: {bestSuggestedNumber}, HeadNumberOrZero: {headNumberOrZero}, IsSyncing: {isSyncing} {_syncConfig}. LowestInsertedBodyNumber: {_syncPointers.LowestInsertedBodyNumber} LowestInsertedReceiptBlockNumber: {_syncPointers.LowestInsertedReceiptBlockNumber}");
             if (isSyncing)
@@ -112,7 +113,7 @@ namespace Nethermind.Facade.Eth
 
         public TimeSpan UpdateAndGetSyncTime() => _syncStopwatch.UpdateAndGet(IsSyncing());
 
-        public SyncStatus SyncStatus => _syncStatusTracker.Current;
+        public SyncStatus SyncStatus => _syncReport.SyncStatus;
 
         public bool IsSyncing() => GetFullInfo().IsSyncing;
     }

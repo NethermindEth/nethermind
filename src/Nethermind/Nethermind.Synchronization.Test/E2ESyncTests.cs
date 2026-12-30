@@ -60,6 +60,7 @@ using Nethermind.Synchronization.ParallelSync;
 using Nethermind.TxPool;
 using NUnit.Framework;
 using NUnit.Framework.Internal;
+using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.Synchronization.Test;
 
@@ -1036,7 +1037,7 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge, bool bef
         ITxPool txPool,
         ManualTimestamper timestamper,
         IManualBlockProductionTrigger manualBlockProductionTrigger,
-        ISyncStatusTracker syncStatusTracker
+        ISyncReport syncReport
     ) : ITestEnv
     {
         public virtual async Task BuildBlockWithTxs(Transaction[] transactions, CancellationToken cancellation)
@@ -1083,7 +1084,7 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge, bool bef
         }
 
         public Task WaitForSyncStatus(Func<SyncStatus, bool> statusCheck, CancellationToken cancellationToken) =>
-            syncStatusTracker.WaitUntil(statusCheck, cancellationToken);
+            syncReport.WaitUntilSyncStatus(statusCheck, cancellationToken);
 
         private Task WaitForSyncFinished(CancellationToken cancellationToken) =>
             WaitForSyncStatus(static status => status is SyncStatus.WaitingForBlock or SyncStatus.None or SyncStatus.Full, cancellationToken);
@@ -1174,7 +1175,7 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge, bool bef
         IBlockProcessingQueue blockProcessingQueue,
         ITestEnv testEnv,
         ISyncPointers syncPointers,
-        ISyncStatusTracker syncStatusTracker,
+        ISyncReport syncReport,
         IRlpxHost rlpxHost,
         IWorldStateManager worldStateManager,
         [KeyFilter(DbNames.Code)] IDb codeDb,
@@ -1529,7 +1530,7 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge, bool bef
 
         public OperationCanceledException ReportTimeout(string stage, OperationCanceledException exception, CancellationToken cancellationToken)
         {
-            string message = $"Test cancelled during {stage}. Status {syncStatusTracker.Current}, " +
+            string message = $"Test cancelled during {stage}. Status {syncReport.SyncStatus}, " +
                 $"head {Describe(blockTree.Head?.Number)}, pivot {blockTree.SyncPivot.BlockNumber}, " +
                 $"lowest inserted header {Describe(blockTree.LowestInsertedHeader?.Number)}, " +
                 $"body {Describe(syncPointers.LowestInsertedBodyNumber)}, " +

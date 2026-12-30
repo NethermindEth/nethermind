@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using Nethermind.Synchronization.ParallelSync;
+using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.Synchronization;
 
@@ -14,7 +15,7 @@ namespace Nethermind.Synchronization;
 /// into <see cref="Metrics.SyncTimeInModeSeconds"/> (Prometheus label <c>sync_mode</c>).
 /// </summary>
 /// <remarks>
-/// The elapsed interval is flushed both when <see cref="ISyncStatusTracker.Changed"/> fires (precise
+/// The elapsed interval is flushed both when <see cref="ISyncReport.SyncStatusChanged"/> fires (precise
 /// attribution at transitions) and on every metrics-update tick via <see cref="UpdateMetrics"/> (so a
 /// long-running mode keeps updating between transitions rather than only when it ends). Because
 /// <see cref="SyncStatus"/> is a flag set and several stages can run in parallel, an interval is added to
@@ -40,7 +41,7 @@ public sealed class SyncTimeInModeTracker : IDisposable
         SyncStatus.StateVerifying,
     ];
 
-    private readonly ISyncStatusTracker _syncStatusTracker;
+    private readonly ISyncReport _syncReport;
     private readonly Func<long> _getTimestamp;
     private readonly Lock _lock = new();
     private readonly Dictionary<SyncStatus, double> _secondsByMode = [];
@@ -48,16 +49,16 @@ public sealed class SyncTimeInModeTracker : IDisposable
     private SyncStatus _currentMode;
     private long _lastTimestamp;
 
-    public SyncTimeInModeTracker(ISyncStatusTracker syncStatusTracker)
-        : this(syncStatusTracker, Stopwatch.GetTimestamp)
+    public SyncTimeInModeTracker(ISyncReport syncReport)
+        : this(syncReport, Stopwatch.GetTimestamp)
     {
     }
 
-    internal SyncTimeInModeTracker(ISyncStatusTracker syncStatusTracker, Func<long> getTimestamp)
+    internal SyncTimeInModeTracker(ISyncReport syncReport, Func<long> getTimestamp)
     {
-        _syncStatusTracker = syncStatusTracker;
+        _syncReport = syncReport;
         _getTimestamp = getTimestamp;
-        _currentMode = syncStatusTracker.Current;
+        _currentMode = syncReport.SyncStatus;
         _lastTimestamp = _getTimestamp();
 
         foreach (SyncStatus mode in ReportableModes)
@@ -66,7 +67,7 @@ public sealed class SyncTimeInModeTracker : IDisposable
             Metrics.SyncTimeInModeSeconds.TryAdd(mode, 0);
         }
 
-        _syncStatusTracker.Changed += OnSyncModeChanged;
+        _syncReport.SyncStatusChanged += OnSyncModeChanged;
     }
 
     /// <summary>
@@ -81,7 +82,7 @@ public sealed class SyncTimeInModeTracker : IDisposable
         }
     }
 
-    public void Dispose() => _syncStatusTracker.Changed -= OnSyncModeChanged;
+    public void Dispose() => _syncReport.SyncStatusChanged -= OnSyncModeChanged;
 
     private void OnSyncModeChanged(object? sender, SyncStatusChangedEventArgs e)
     {

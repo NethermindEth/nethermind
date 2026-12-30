@@ -33,6 +33,7 @@ using Nethermind.Synchronization.SnapSync;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
 using NSubstitute;
 using NUnit.Framework;
+using Nethermind.Synchronization.Reporting;
 using Nethermind.Trie.PruningTrieStore.Modules;
 
 namespace Nethermind.Trie.PruningTrieStore.Test;
@@ -171,8 +172,8 @@ public class PruningTrieStoreModuleTests
         [Values(SyncStatus.StateNodes, SyncStatus.StateNodes | SyncStatus.FastHeaders)] SyncStatus syncing)
     {
         using TempPath tempPath = TempPath.GetTempDirectory();
-        ISyncStatusTracker selector = Substitute.For<ISyncStatusTracker>();
-        selector.Current.Returns(syncing);
+        ISyncReport selector = Substitute.For<ISyncReport>();
+        selector.SyncStatus.Returns(syncing);
         InterfaceLogger logger = Substitute.For<InterfaceLogger>();
         logger.IsInfo.Returns(true);
         ILogManager logs = new OneLoggerLogManager(new ILogger(logger));
@@ -204,7 +205,7 @@ public class PruningTrieStoreModuleTests
                 Assert.That(db.CanStartPruning, Is.True);
             }
             logger.Received(1).Info(refusal);
-            selector.Current.Returns(SyncStatus.Full);
+            selector.SyncStatus.Returns(SyncStatus.Full);
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(admin.admin_prune().Data, Is.EqualTo(PruningStatus.Starting));
@@ -235,11 +236,11 @@ public class PruningTrieStoreModuleTests
             .Intercept<IPruningConfig>(config => config.Mode = PruningMode.Full)
             .Build();
         IWorldStateManager worldState = container.Resolve<IWorldStateManager>();
-        ISyncStatusTracker selector = container.Resolve<ISyncStatusTracker>();
+        ISyncReport selector = container.Resolve<ISyncReport>();
         using (Assert.EnterMultipleScope())
         {
             Assert.That(worldState, Is.SameAs(container.Resolve<IWorldStateManager>()));
-            Assert.That(selector, Is.SameAs(container.Resolve<ISyncStatusTracker>()));
+            Assert.That(selector, Is.SameAs(container.Resolve<ISyncReport>()));
         }
     }
 

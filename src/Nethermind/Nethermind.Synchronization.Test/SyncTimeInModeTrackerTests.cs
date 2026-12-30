@@ -5,6 +5,7 @@ using System.Diagnostics;
 using Nethermind.Synchronization.ParallelSync;
 using NSubstitute;
 using NUnit.Framework;
+using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.Synchronization.Test;
 
@@ -19,11 +20,11 @@ public class SyncTimeInModeTrackerTests
     [SetUp]
     public void SetUp() => Metrics.SyncTimeInModeSeconds.Clear();
 
-    private (SyncTimeInModeTracker Tracker, ISyncStatusTracker Selector) CreateTracker(SyncStatus initialMode = SyncStatus.None)
+    private (SyncTimeInModeTracker Tracker, ISyncReport Selector) CreateTracker(SyncStatus initialMode = SyncStatus.None)
     {
         _now = 0;
-        ISyncStatusTracker selector = Substitute.For<ISyncStatusTracker>();
-        selector.Current.Returns(initialMode);
+        ISyncReport selector = Substitute.For<ISyncReport>();
+        selector.SyncStatus.Returns(initialMode);
         SyncTimeInModeTracker tracker = new(selector, () => _now);
         return (tracker, selector);
     }
@@ -33,9 +34,9 @@ public class SyncTimeInModeTrackerTests
     [Test]
     public void Accumulates_wall_clock_for_the_active_mode()
     {
-        (SyncTimeInModeTracker tracker, ISyncStatusTracker selector) = CreateTracker();
+        (SyncTimeInModeTracker tracker, ISyncReport selector) = CreateTracker();
 
-        selector.Changed += Raise.EventWith(new SyncStatusChangedEventArgs(SyncStatus.None, SyncStatus.FastHeaders));
+        selector.SyncStatusChanged += Raise.EventWith(new SyncStatusChangedEventArgs(SyncStatus.None, SyncStatus.FastHeaders));
         Advance(5);
         tracker.UpdateMetrics();
 
@@ -45,9 +46,9 @@ public class SyncTimeInModeTrackerTests
     [Test]
     public void Attributes_time_to_every_overlapping_mode()
     {
-        (SyncTimeInModeTracker tracker, ISyncStatusTracker selector) = CreateTracker();
+        (SyncTimeInModeTracker tracker, ISyncReport selector) = CreateTracker();
 
-        selector.Changed += Raise.EventWith(new SyncStatusChangedEventArgs(SyncStatus.None, SyncStatus.FastBodies | SyncStatus.FastReceipts));
+        selector.SyncStatusChanged += Raise.EventWith(new SyncStatusChangedEventArgs(SyncStatus.None, SyncStatus.FastBodies | SyncStatus.FastReceipts));
         Advance(3);
         tracker.UpdateMetrics();
 
@@ -63,11 +64,11 @@ public class SyncTimeInModeTrackerTests
     [Test]
     public void Tracks_not_syncing_modes_separately_from_syncing_modes()
     {
-        (SyncTimeInModeTracker tracker, ISyncStatusTracker selector) = CreateTracker();
+        (SyncTimeInModeTracker tracker, ISyncReport selector) = CreateTracker();
 
-        selector.Changed += Raise.EventWith(new SyncStatusChangedEventArgs(SyncStatus.None, SyncStatus.WaitingForBlock));
+        selector.SyncStatusChanged += Raise.EventWith(new SyncStatusChangedEventArgs(SyncStatus.None, SyncStatus.WaitingForBlock));
         Advance(2);
-        selector.Changed += Raise.EventWith(new SyncStatusChangedEventArgs(SyncStatus.WaitingForBlock, SyncStatus.Full));
+        selector.SyncStatusChanged += Raise.EventWith(new SyncStatusChangedEventArgs(SyncStatus.WaitingForBlock, SyncStatus.Full));
         Advance(7);
         tracker.UpdateMetrics();
 
@@ -81,9 +82,9 @@ public class SyncTimeInModeTrackerTests
     [Test]
     public void Keeps_accumulating_across_ticks_within_the_same_mode()
     {
-        (SyncTimeInModeTracker tracker, ISyncStatusTracker selector) = CreateTracker();
+        (SyncTimeInModeTracker tracker, ISyncReport selector) = CreateTracker();
 
-        selector.Changed += Raise.EventWith(new SyncStatusChangedEventArgs(SyncStatus.None, SyncStatus.StateNodes));
+        selector.SyncStatusChanged += Raise.EventWith(new SyncStatusChangedEventArgs(SyncStatus.None, SyncStatus.StateNodes));
         Advance(4);
         tracker.UpdateMetrics();
         Advance(6);

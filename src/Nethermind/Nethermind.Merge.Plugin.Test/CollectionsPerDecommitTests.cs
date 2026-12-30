@@ -9,6 +9,7 @@ using Nethermind.Merge.Plugin.GC;
 using Nethermind.Synchronization.ParallelSync;
 using NSubstitute;
 using NUnit.Framework;
+using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.Merge.Plugin.Test;
 
@@ -54,7 +55,7 @@ public class CollectionsPerDecommitTests
             { "Merge.CollectionsPerUnconditionalDecommit", "-1" }
         }));
 
-        NoSyncGcRegionStrategy strategy = new(Substitute.For<ISyncStatusTracker>(), configProvider.GetConfig<IMergeConfig>());
+        NoSyncGcRegionStrategy strategy = new(Substitute.For<ISyncReport>(), configProvider.GetConfig<IMergeConfig>());
 
         using (Assert.EnterMultipleScope())
         {

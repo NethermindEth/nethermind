@@ -8,29 +8,29 @@ namespace Nethermind.Synchronization.ParallelSync;
 
 public class SyncedTxGossipPolicy : ITxGossipPolicy, IDisposable
 {
-    private readonly ISyncStatusTracker _syncStatusTracker;
+    private readonly ISyncModeSelector _syncModeSelector;
     private readonly bool _acceptTxWhenNotSynced;
     private volatile bool _shouldListen;
 
-    public SyncedTxGossipPolicy(ISyncStatusTracker syncStatusTracker)
-        : this(syncStatusTracker, new TxPoolConfig())
+    public SyncedTxGossipPolicy(ISyncModeSelector syncModeSelector)
+        : this(syncModeSelector, new TxPoolConfig())
     {
     }
 
-    public SyncedTxGossipPolicy(ISyncStatusTracker syncStatusTracker, ITxPoolConfig txPoolConfig)
+    public SyncedTxGossipPolicy(ISyncModeSelector syncModeSelector, ITxPoolConfig txPoolConfig)
     {
-        _syncStatusTracker = syncStatusTracker;
+        _syncModeSelector = syncModeSelector;
         _acceptTxWhenNotSynced = txPoolConfig.AcceptTxWhenNotSynced;
-        _shouldListen = ShouldListen(syncStatusTracker.Current);
-        syncStatusTracker.Changed += OnSyncStatusChanged;
+        _shouldListen = ShouldListen(syncModeSelector.Current);
+        syncModeSelector.Changed += OnSyncModeChanged;
     }
 
     public bool ShouldListenToGossipedTransactions => _shouldListen;
 
-    public void Dispose() => _syncStatusTracker.Changed -= OnSyncStatusChanged;
+    public void Dispose() => _syncModeSelector.Changed -= OnSyncModeChanged;
 
-    private void OnSyncStatusChanged(object? sender, SyncStatusChangedEventArgs e) => _shouldListen = ShouldListen(e.Current);
+    private void OnSyncModeChanged(object? sender, SyncModeChangedEventArgs e) => _shouldListen = ShouldListen(e.Current);
 
-    private bool ShouldListen(SyncStatus syncStatus) =>
-        _acceptTxWhenNotSynced || (syncStatus & SyncStatus.WaitingForBlock) != 0;
+    private bool ShouldListen(SyncMode syncMode) =>
+        _acceptTxWhenNotSynced || (syncMode & SyncMode.WaitingForBlock) != 0;
 }

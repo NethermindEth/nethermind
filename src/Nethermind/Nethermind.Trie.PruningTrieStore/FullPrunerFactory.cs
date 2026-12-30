@@ -16,6 +16,7 @@ using Nethermind.Logging;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.State;
 using Nethermind.Synchronization.ParallelSync;
+using Nethermind.Synchronization.Reporting;
 using Nethermind.Trie.Pruning;
 
 namespace Nethermind.Trie.PruningTrieStore;
@@ -34,7 +35,7 @@ public class FullPrunerFactory(
     ITimerFactory timerFactory,
     CompositePruningTrigger compositePruningTrigger,
     ILogManager logManager,
-    Lazy<ISyncStatusTracker> syncStatusTracker
+    Lazy<ISyncReport> syncReport
 ) : IFullPrunerFactory
 {
     private readonly ILogger _logger = logManager.GetClassLogger<FullPrunerFactory>();
@@ -72,7 +73,7 @@ public class FullPrunerFactory(
             drive,
             trieStore,
             logManager,
-            () => !syncStatusTracker.Value.Current.HaveNotSyncedStateYet());
+            () => !syncReport.Value.SyncStatus.HaveNotSyncedStateYet());
     }
 
     private IPruningTrigger? CreateAutomaticTrigger(string dbPath, IChainEstimations chainEstimations)

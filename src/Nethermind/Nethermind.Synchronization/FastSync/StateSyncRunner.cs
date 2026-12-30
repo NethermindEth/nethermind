@@ -16,6 +16,7 @@ using Nethermind.Logging;
 using Nethermind.State;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
+using Nethermind.Synchronization.Reporting;
 using Nethermind.Synchronization.SnapSync;
 
 namespace Nethermind.Synchronization.FastSync;
@@ -39,7 +40,7 @@ public class StateSyncRunner(
     ITimestamper timestamper,
     [KeyFilter(DbNames.State)] ITunableDb? stateDb,
     [KeyFilter(DbNames.Code)] ITunableDb? codeDb,
-    ISyncStatusTracker syncStatusTracker,
+    ISyncReport syncReport,
     ILogManager logManager) : IStateSyncRunner
 {
     public StateSyncRunner(
@@ -61,7 +62,7 @@ public class StateSyncRunner(
         ITimestamper timestamper,
         [KeyFilter(DbNames.State)] ITunableDb? stateDb,
         [KeyFilter(DbNames.Code)] ITunableDb? codeDb,
-        ISyncStatusTracker syncStatusTracker,
+        ISyncReport syncReport,
         ILogManager logManager,
         IVerifyTrieStarter? verifyTrieStarter = null)
         : this(
@@ -83,7 +84,7 @@ public class StateSyncRunner(
             timestamper,
             stateDb,
             codeDb,
-            syncStatusTracker,
+            syncReport,
             logManager) => _ = verifyTrieStarter;
 
     /// <summary>The oldest checkpoint anchor a snap sync resumes from; an older checkpoint is discarded and the sync starts over.</summary>
@@ -153,7 +154,7 @@ public class StateSyncRunner(
         }
     }
 
-    private void SetPhase(SyncStatus phase) => syncStatusTracker.SetSyncStatus(SyncStatus.StateSync, phase);
+    private void SetPhase(SyncStatus phase) => syncReport.SetSyncStatus(SyncStatus.StateSync, phase);
 
     private async Task<BlockHeader> WaitForStateSyncPivot(CancellationToken token)
     {

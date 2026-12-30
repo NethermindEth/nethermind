@@ -19,6 +19,7 @@ using Nethermind.Trie.Pruning;
 using NSubstitute;
 using NUnit.Framework;
 using Nethermind.State;
+using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.Trie.PruningTrieStore.Test;
 
@@ -83,7 +84,7 @@ public class FullPrunerFactoryTests
             timerFactory,
             new CompositePruningTrigger(),
             new OneLoggerLogManager(new(logger)),
-            new Lazy<ISyncStatusTracker>(() => new SyncStatusTracker(LimboLogs.Instance)));
+            new Lazy<ISyncReport>(() => new NullSyncReport()));
 
         using FullPruner? pruner = factory.Create(Substitute.For<IWorldStateManager>(), Substitute.For<IPruningTrieStore>());
 

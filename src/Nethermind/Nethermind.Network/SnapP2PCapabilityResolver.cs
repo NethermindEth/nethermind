@@ -28,7 +28,7 @@ public class SnapP2PCapabilityResolver : IP2PCapabilityResolver, IDisposable
     private static readonly Capability Snap2Capability = new(Protocol.Snap, SnapVersions.Snap2);
 
     private readonly ISyncConfig _syncConfig;
-    private readonly ISyncStatusTracker _syncStatusTracker;
+    private readonly ISyncModeSelector _syncModeSelector;
     private readonly ISyncProgressResolver _syncProgressResolver;
     private readonly ISpecProvider _specProvider;
     private readonly StateHealingStrategy _healingStrategy;
@@ -40,19 +40,19 @@ public class SnapP2PCapabilityResolver : IP2PCapabilityResolver, IDisposable
 
     public SnapP2PCapabilityResolver(
         ISyncConfig syncConfig,
-        ISyncStatusTracker syncStatusTracker,
+        ISyncModeSelector syncModeSelector,
         ISyncProgressResolver syncProgressResolver,
         ISpecProvider specProvider,
         StateHealingStrategy healingStrategy,
         ILogManager logManager)
     {
         _syncConfig = syncConfig;
-        _syncStatusTracker = syncStatusTracker;
+        _syncModeSelector = syncModeSelector;
         _syncProgressResolver = syncProgressResolver;
         _specProvider = specProvider;
         _healingStrategy = healingStrategy;
         _logger = logManager.GetClassLogger<SnapP2PCapabilityResolver>();
-        _syncStatusTracker.Changed += OnSyncStatusChanged;
+        _syncModeSelector.Changed += OnSyncModeChanged;
         _healingStrategy.Changed += OnHealingStrategyChanged;
     }
 
@@ -80,7 +80,7 @@ public class SnapP2PCapabilityResolver : IP2PCapabilityResolver, IDisposable
 
     private bool StateDownloaded() => _syncProgressResolver.FindBestFullState() >= _syncProgressResolver.SyncPivot.BlockNumber;
 
-    private void OnSyncStatusChanged(object? sender, SyncStatusChangedEventArgs e)
+    private void OnSyncModeChanged(object? sender, SyncModeChangedEventArgs e)
     {
         bool stateWasDownloaded = _stateDownloaded;
         _stateDownloaded = StateDownloaded();
@@ -95,7 +95,7 @@ public class SnapP2PCapabilityResolver : IP2PCapabilityResolver, IDisposable
 
     public void Dispose()
     {
-        _syncStatusTracker.Changed -= OnSyncStatusChanged;
+        _syncModeSelector.Changed -= OnSyncModeChanged;
         _healingStrategy.Changed -= OnHealingStrategyChanged;
     }
 }

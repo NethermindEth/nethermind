@@ -13,6 +13,7 @@ using Nethermind.Logging;
 using Nethermind.OpcodeTracing.Plugin.Output;
 using Nethermind.OpcodeTracing.Plugin.Utilities;
 using Nethermind.Synchronization.ParallelSync;
+using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.OpcodeTracing.Plugin.Tracing;
 
@@ -44,7 +45,7 @@ public sealed class OpcodeTraceRecorder(
     private Task? _tracingTask;
     private ulong _lastProcessedBlock;
     private bool _isComplete;
-    private ISyncStatusTracker? _syncStatusTracker;
+    private ISyncReport? _syncReport;
     private bool _syncModeWarningLogged;
     private bool _syncCompleteLogged;
     private bool _waitingForBlockLogged;
@@ -198,12 +199,12 @@ public sealed class OpcodeTraceRecorder(
     /// <summary>
     /// Logs the current sync state and its changes, because RealTime mode only captures blocks processed through the EVM.
     /// </summary>
-    /// <param name="syncStatusTracker">The sync status to follow.</param>
-    public void TrackSyncStatus(ISyncStatusTracker syncStatusTracker)
+    /// <param name="syncReport">The sync status to follow.</param>
+    public void TrackSyncStatus(ISyncReport syncReport)
     {
-        _syncStatusTracker = syncStatusTracker;
-        LogSyncStateWarning(syncStatusTracker.Current);
-        syncStatusTracker.Changed += OnSyncStatusChanged;
+        _syncReport = syncReport;
+        LogSyncStateWarning(syncReport.SyncStatus);
+        syncReport.SyncStatusChanged += OnSyncStatusChanged;
     }
 
     /// <summary>
@@ -449,10 +450,10 @@ public sealed class OpcodeTraceRecorder(
     public async ValueTask DisposeAsync()
     {
         // Unsubscribe from sync mode changes
-        if (_syncStatusTracker is not null)
+        if (_syncReport is not null)
         {
-            _syncStatusTracker.Changed -= OnSyncStatusChanged;
-            _syncStatusTracker = null;
+            _syncReport.SyncStatusChanged -= OnSyncStatusChanged;
+            _syncReport = null;
         }
 
         // Cancel any running tasks

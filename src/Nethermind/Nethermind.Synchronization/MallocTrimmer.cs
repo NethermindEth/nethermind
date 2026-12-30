@@ -8,6 +8,7 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Memory;
 using Nethermind.Logging;
 using Nethermind.Synchronization.ParallelSync;
+using Nethermind.Synchronization.Reporting;
 using Timer = System.Timers.Timer;
 
 namespace Nethermind.Synchronization;
@@ -18,15 +19,15 @@ public class MallocTrimmer
     private readonly ILogger _logger;
 
     public MallocTrimmer(
-        ISyncStatusTracker syncStatusTracker,
+        ISyncReport syncReport,
         ISyncConfig syncConfig,
         ILogManager logManager
-    ) : this(syncStatusTracker, TimeSpan.FromSeconds(syncConfig.MallocTrimIntervalSec), logManager)
+    ) : this(syncReport, TimeSpan.FromSeconds(syncConfig.MallocTrimIntervalSec), logManager)
     {
     }
 
     public MallocTrimmer(
-        ISyncStatusTracker syncStatusTracker,
+        ISyncReport syncReport,
         TimeSpan interval,
         ILogManager logManager,
         MallocHelper? mallocHelper = null
@@ -40,7 +41,7 @@ public class MallocTrimmer
         Timer timer = new(interval);
         timer.Elapsed += (sender, args) => Trim();
 
-        syncStatusTracker.Changed += (_, args) =>
+        syncReport.SyncStatusChanged += (_, args) =>
         {
             bool notSyncing = args.Current is SyncStatus.None or SyncStatus.WaitingForBlock;
             timer.Enabled = !notSyncing;

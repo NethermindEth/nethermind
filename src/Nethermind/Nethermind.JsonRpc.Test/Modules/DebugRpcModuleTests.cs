@@ -51,6 +51,7 @@ using Nethermind.State;
 using Newtonsoft.Json.Linq;
 using NSubstitute;
 using NUnit.Framework;
+using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.JsonRpc.Test.Modules;
 
@@ -671,16 +672,16 @@ public partial class DebugRpcModuleTests
         [Values("number", "hash", "canonical-hash", "safe", "finalized")] string selectorKind,
         [Values] bool streaming, [Values(null, "0x0")] string? txIndex, [Values] bool temporary)
     {
-        ISyncStatusTracker syncStatusTracker = Substitute.For<ISyncStatusTracker>();
+        ISyncReport syncReport = Substitute.For<ISyncReport>();
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
             .WithConfig(new JsonRpcConfig { EnableTracingStreamMode = streaming })
-            .Build(builder => builder.AddSingleton<ISyncStatusTracker>(syncStatusTracker));
+            .Build(builder => builder.AddSingleton<ISyncReport>(syncReport));
         Block block = await AddTraceCallPrefixTransfers(chain, 2);
         await chain.AddBlock();
         if (selectorKind is "safe" or "finalized")
             chain.BlockTree.ForkChoiceUpdated(block.Hash!, block.Hash!);
         chain.BlockTree.DeleteOldBlock(block.Number, block.Hash!);
-        syncStatusTracker.Current.Returns(temporary ? SyncStatus.FastHeaders : SyncStatus.None);
+        syncReport.SyncStatus.Returns(temporary ? SyncStatus.FastHeaders : SyncStatus.None);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(chain.BlockTree.FindHeader(block.Hash!), Is.Not.Null);
@@ -732,10 +733,10 @@ public partial class DebugRpcModuleTests
     public async Task Debug_traceCall_missing_block_preserves_temporary_status(
         [Values("number", "hash", "safe", "finalized")] string selectorKind, [Values] bool indexed, [Values] bool temporary)
     {
-        ISyncStatusTracker syncStatusTracker = Substitute.For<ISyncStatusTracker>();
+        ISyncReport syncReport = Substitute.For<ISyncReport>();
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
-            .Build(builder => builder.AddSingleton<ISyncStatusTracker>(syncStatusTracker));
-        syncStatusTracker.Current.Returns(temporary ? SyncStatus.FastHeaders : SyncStatus.None);
+            .Build(builder => builder.AddSingleton<ISyncReport>(syncReport));
+        syncReport.SyncStatus.Returns(temporary ? SyncStatus.FastHeaders : SyncStatus.None);
         BlockParameter selector = selectorKind switch
         {
             "hash" => new(TestItem.KeccakA),

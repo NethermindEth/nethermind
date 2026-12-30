@@ -4,7 +4,6 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Nethermind.Logging;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.TxPool;
 using NUnit.Framework;
@@ -13,19 +12,14 @@ namespace Nethermind.Synchronization.Test.ParallelSync;
 
 public class SyncedTxGossipPolicyTests
 {
-    [TestCase(SyncStatus.StateNodes, ExpectedResult = false)]
-    [TestCase(SyncStatus.Full | SyncStatus.StateNodes, ExpectedResult = false)]
-    [TestCase(SyncStatus.FastHeaders, ExpectedResult = false)]
-    [TestCase(SyncStatus.BeaconHeaders, ExpectedResult = false)]
-    [TestCase(SyncStatus.FastHeaders | SyncStatus.BeaconHeaders | SyncStatus.StateNodes, ExpectedResult = false)]
-    [TestCase(SyncStatus.WaitingForBlock, ExpectedResult = true)]
-    [TestCase(SyncStatus.FastBodies | SyncStatus.WaitingForBlock, ExpectedResult = true)]
-    [TestCase(SyncStatus.FastReceipts | SyncStatus.WaitingForBlock, ExpectedResult = true)]
-    [TestCase(SyncStatus.FastBodies | SyncStatus.Full, ExpectedResult = false)]
-    [TestCase(SyncStatus.Full, ExpectedResult = false)]
-    [TestCase(SyncStatus.Disconnected, ExpectedResult = false)]
-    public bool can_gossip(SyncStatus mode) =>
-        ((ITxGossipPolicy)new SyncedTxGossipPolicy(new StaticSyncStatusTracker(mode))).ShouldListenToGossipedTransactions;
+    [TestCase(SyncMode.StateNodes, ExpectedResult = false)]
+    [TestCase(SyncMode.Full | SyncMode.StateNodes, ExpectedResult = false)]
+    [TestCase(SyncMode.BeaconHeaders, ExpectedResult = false)]
+    [TestCase(SyncMode.WaitingForBlock, ExpectedResult = true)]
+    [TestCase(SyncMode.Full, ExpectedResult = false)]
+    [TestCase(SyncMode.Disconnected, ExpectedResult = false)]
+    public bool can_gossip(SyncMode mode) =>
+        ((ITxGossipPolicy)new SyncedTxGossipPolicy(new StaticSelector(mode))).ShouldListenToGossipedTransactions;
 
     [TestCase(SyncStatus.FastHeaders, ExpectedResult = true)]
     [TestCase(SyncStatus.FastBodies, ExpectedResult = true)]
@@ -37,9 +31,8 @@ public class SyncedTxGossipPolicyTests
     [Test]
     public void Composite_reflects_sync_mode_transitions()
     {
-        SyncStatusTracker syncStatusTracker = new(LimboLogs.Instance);
-        syncStatusTracker.SetSyncStatus(SyncStatus.Selected, SyncStatus.StateNodes);
-        SyncedTxGossipPolicy syncPolicy = new(syncStatusTracker);
+        MutableSelector selector = new(SyncMode.StateNodes);
+        SyncedTxGossipPolicy syncPolicy = new(selector);
         CompositeTxGossipPolicy composite = new(new FixedTxGossipPolicySource([syncPolicy]));
 
         // During sync: gossip disabled
@@ -50,11 +43,11 @@ public class SyncedTxGossipPolicyTests
         }
 
         // Transition to synced: gossip must become enabled
-        syncStatusTracker.SetSyncStatus(SyncStatus.Selected, SyncStatus.WaitingForBlock);
+        selector.Current = SyncMode.WaitingForBlock;
         Assert.That(composite.ShouldListenToGossipedTransactions, Is.True);
 
         // Transition back to sync: gossip must become disabled again
-        syncStatusTracker.SetSyncStatus(SyncStatus.Selected, SyncStatus.StateNodes);
+        selector.Current = SyncMode.StateNodes;
         Assert.That(composite.ShouldListenToGossipedTransactions, Is.False);
     }
 
@@ -62,14 +55,13 @@ public class SyncedTxGossipPolicyTests
     public void Accept_tx_when_not_synced_allows_gossip_listening()
     {
         TxPoolConfig txPoolConfig = new() { AcceptTxWhenNotSynced = true };
-        SyncStatusTracker syncStatusTracker = new(LimboLogs.Instance);
-        syncStatusTracker.SetSyncStatus(SyncStatus.Selected, SyncStatus.Disconnected);
-        SyncedTxGossipPolicy syncPolicy = new(syncStatusTracker, txPoolConfig);
+        MutableSelector selector = new(SyncMode.Disconnected);
+        SyncedTxGossipPolicy syncPolicy = new(selector, txPoolConfig);
         CompositeTxGossipPolicy composite = new(new FixedTxGossipPolicySource([syncPolicy]));
 
         Assert.That(composite.ShouldListenToGossipedTransactions, Is.True);
 
-        syncStatusTracker.SetSyncStatus(SyncStatus.Selected, SyncStatus.StateNodes);
+        selector.Current = SyncMode.StateNodes;
         Assert.That(composite.ShouldListenToGossipedTransactions, Is.True);
     }
 

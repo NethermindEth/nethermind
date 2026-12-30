@@ -5,6 +5,8 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Synchronization;
@@ -21,6 +23,7 @@ using Nethermind.Synchronization.Peers;
 using Nethermind.Synchronization.Reporting;
 using NSubstitute;
 using NUnit.Framework;
+using ITimer = Nethermind.Core.Timers.ITimer;
 
 namespace Nethermind.Synchronization.Test
 {
@@ -51,11 +54,10 @@ namespace Nethermind.Synchronization.Test
                 FastSync = fastSync,
             };
 
-            SyncStatusTracker syncStatusTracker = new(LimboLogs.Instance);
-            SyncReport syncReport = new(pool, Substitute.For<INodeStatsManager>(), syncConfig, Substitute.For<IPivot>(), Substitute.For<IBlockFinder>(), Substitute.For<ITimestamper>(), new BlocksConfig(), syncStatusTracker, LimboLogs.Instance, timerFactory);
+            SyncReport syncReport = new(pool, Substitute.For<INodeStatsManager>(), syncConfig, Substitute.For<IPivot>(), Substitute.For<IBlockFinder>(), Substitute.For<ITimestamper>(), new BlocksConfig(), LimboLogs.Instance, timerFactory);
 
             void UpdateMode() =>
-                syncStatusTracker.SetSyncStatus(SyncStatus.All, syncStatuses.Count > 0 ? syncStatuses.Dequeue() : SyncStatus.Full);
+                syncReport.SetSyncStatus(SyncStatus.All, syncStatuses.Count > 0 ? syncStatuses.Dequeue() : SyncStatus.Full);
 
             timer.Elapsed += Raise.Event();
             UpdateMode();
@@ -95,15 +97,14 @@ namespace Nethermind.Synchronization.Test
                 PivotNumber = 100,
             };
 
-            SyncStatusTracker syncStatusTracker = new(LimboLogs.Instance);
-            SyncReport syncReport = new(pool, Substitute.For<INodeStatsManager>(), syncConfig, Substitute.For<IPivot>(), Substitute.For<IBlockFinder>(), Substitute.For<ITimestamper>(), new BlocksConfig(), syncStatusTracker, logManager, timerFactory);
+            SyncReport syncReport = new(pool, Substitute.For<INodeStatsManager>(), syncConfig, Substitute.For<IPivot>(), Substitute.For<IBlockFinder>(), Substitute.For<ITimestamper>(), new BlocksConfig(), logManager, timerFactory);
             syncReport.FastBlocksHeaders.Reset(0, 100);
             syncReport.FastBlocksHeaders.CurrentQueued = 0;
             syncReport.FastBlocksBodies.Reset(0, 70);
             syncReport.FastBlocksBodies.CurrentQueued = 0;
             syncReport.FastBlocksReceipts.Reset(0, 65);
             syncReport.FastBlocksReceipts.CurrentQueued = 0;
-            syncStatusTracker.SetSyncStatus(SyncStatus.All, SyncStatus.FastHeaders | SyncStatus.FastBodies | SyncStatus.FastReceipts);
+            syncReport.SetSyncStatus(SyncStatus.All, SyncStatus.FastHeaders | SyncStatus.FastBodies | SyncStatus.FastReceipts);
             timer.Elapsed += Raise.Event();
 
             iLogger.Received(1).Info("Old Headers           0 /        100 (  0.00 %) [                                     ] queue        0 | current       0 Blk/s");
@@ -144,9 +145,8 @@ namespace Nethermind.Synchronization.Test
                 syncConfig.AncientReceiptsBarrier = 35;
             }
 
-            SyncStatusTracker syncStatusTracker = new(LimboLogs.Instance);
-            _ = new SyncReport(pool, Substitute.For<INodeStatsManager>(), syncConfig, Substitute.For<IPivot>(), Substitute.For<IBlockFinder>(), Substitute.For<ITimestamper>(), new BlocksConfig(), syncStatusTracker, logManager, timerFactory);
-            syncStatusTracker.SetSyncStatus(SyncStatus.All, SyncStatus.FastHeaders | SyncStatus.FastBodies | SyncStatus.FastReceipts);
+            SyncReport syncReport = new(pool, Substitute.For<INodeStatsManager>(), syncConfig, Substitute.For<IPivot>(), Substitute.For<IBlockFinder>(), Substitute.For<ITimestamper>(), new BlocksConfig(), logManager, timerFactory);
+            syncReport.SetSyncStatus(SyncStatus.All, SyncStatus.FastHeaders | SyncStatus.FastBodies | SyncStatus.FastReceipts);
             timer.Elapsed += Raise.Event();
 
             if (setBarriers)
@@ -186,6 +186,40 @@ namespace Nethermind.Synchronization.Test
             yield return new TestCaseData(10 * 60UL, SyncStatus.FastHeaders, DefaultSecondsPerSlot) { ExpectedResult = false, TestName = "Behind but not in a forward sync mode" };
             yield return new TestCaseData(SyncBehindThreshold(2) + 1, SyncStatus.Full, 2UL) { ExpectedResult = true, TestName = "Just past the threshold with short slots" };
             yield return new TestCaseData(10 * 60UL, SyncStatus.Full, 30UL) { ExpectedResult = false, TestName = "Within the threshold with long slots" };
+        }
+
+        [Test]
+        public void Set_sync_status_replaces_only_the_masked_flags_and_always_raises_the_change()
+        {
+            using SyncBehindHarness harness = new(SyncStatus.Disconnected);
+            List<(SyncStatus Previous, SyncStatus Current)> changes = [];
+            harness.SyncReport.SyncStatusChanged += (_, args) => changes.Add((args.Previous, args.Current));
+            harness.SyncReport.SyncStatusChanged += static (_, _) => throw new InvalidOperationException("subscriber failed");
+
+            harness.SyncReport.SetSyncStatus(SyncStatus.FastBodies, SyncStatus.FastBodies);
+            harness.SyncReport.SetSyncStatus(SyncStatus.Selected, SyncStatus.Full);
+            harness.SyncReport.SetSyncStatus(SyncStatus.Selected, SyncStatus.Full);
+
+            const SyncStatus fullWithBodies = SyncStatus.Full | SyncStatus.FastBodies;
+            Assert.That(changes, Is.EqualTo(new[]
+            {
+                (SyncStatus.Disconnected, SyncStatus.Disconnected | SyncStatus.FastBodies),
+                (SyncStatus.Disconnected | SyncStatus.FastBodies, fullWithBodies),
+                (fullWithBodies, fullWithBodies)
+            }));
+        }
+
+        [Test, CancelAfter(10_000)]
+        public async Task Waits_until_the_sync_status_matches(CancellationToken token)
+        {
+            using SyncBehindHarness harness = new(SyncStatus.WaitingForBlock | SyncStatus.FastReceipts);
+            Task wait = harness.SyncReport.WaitUntilSyncStatus(static status => status.NotSyncing(), token);
+            Assert.That(wait.IsCompleted, Is.False);
+
+            harness.SyncReport.SetSyncStatus(SyncStatus.FastReceipts, SyncStatus.None);
+            await wait.WaitAsync(token);
+            Assert.That(harness.SyncReport.WaitUntilSyncStatus(static status => status.NotSyncing(), token).IsCompleted, Is.True);
+            Assert.That(async () => await harness.SyncReport.WaitUntilSyncStatus(static _ => false, new CancellationToken(true)), Throws.InstanceOf<OperationCanceledException>());
         }
 
         [TestCaseSource(nameof(SyncBehindCases))]
@@ -374,9 +408,8 @@ namespace Nethermind.Synchronization.Test
                     .AddSingleton(Substitute.For<IWorldStateManager>())
                     .Build();
 
-                ISyncStatusTracker syncStatusTracker = _container.Resolve<ISyncStatusTracker>();
                 SyncReport = (SyncReport)_container.Resolve<ISyncReport>();
-                syncStatusTracker.SetSyncStatus(SyncStatus.All, syncStatus);
+                SyncReport.SetSyncStatus(SyncStatus.All, syncStatus);
             }
 
             /// <summary>Keeps the head <paramref name="secondsBehind"/> behind the clock, however far the clock is advanced.</summary>

@@ -28,6 +28,7 @@ using Nethermind.Serialization.Rlp;
 using Nethermind.Synchronization.ParallelSync;
 using NSubstitute;
 using NUnit.Framework;
+using Nethermind.Synchronization.Reporting;
 using Testably.Abstractions;
 
 namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations;
@@ -437,17 +438,17 @@ public class ReceiptTxHashesMigrationTests
         public readonly Block[] Blocks;
         public readonly IBlockProcessingQueue ProcessingQueue = Substitute.For<IBlockProcessingQueue>();
         public readonly IHistoryPruner HistoryPruner = Substitute.For<IHistoryPruner>();
-        private readonly ISyncStatusTracker _syncStatusTracker = Substitute.For<ISyncStatusTracker>();
+        private readonly ISyncReport _syncReport = Substitute.For<ISyncReport>();
         private readonly IContainer _container;
         private readonly IDb _receipts;
 
         public Chain(int length, IColumnsDb<ReceiptsColumns>? receiptsDb = null)
         {
-            _syncStatusTracker.Current.Returns(SyncStatus.WaitingForBlock);
+            _syncReport.SyncStatus.Returns(SyncStatus.WaitingForBlock);
             ProcessingQueue.IsEmpty.Returns(true);
             ContainerBuilder builder = new ContainerBuilder()
                 .AddModule(new TestNethermindModule(new ReceiptConfig()))
-                .AddSingleton(_syncStatusTracker)
+                .AddSingleton(_syncReport)
                 .AddSingleton(ProcessingQueue)
                 .AddSingleton(HistoryPruner);
             if (receiptsDb is not null) builder.AddSingleton(receiptsDb);

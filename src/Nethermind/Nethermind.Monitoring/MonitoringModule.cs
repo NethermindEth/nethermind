@@ -18,6 +18,7 @@ using Nethermind.Logging;
 using Nethermind.Monitoring.Metrics;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Synchronization.ParallelSync;
+using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.Monitoring;
 
@@ -40,9 +41,9 @@ public class MonitoringModule : Module
         })
 
         // Attached as soon as the sync status is created, as nothing else resolves the tracker.
-        .Intercept<ISyncStatusTracker>((syncStatusTracker, ctx) =>
+        .Intercept<ISyncReport>((syncReport, ctx) =>
         {
-            Synchronization.SyncTimeInModeTracker tracker = new(syncStatusTracker);
+            Synchronization.SyncTimeInModeTracker tracker = new(syncReport);
             ctx.Resolve<IMonitoringService>().AddMetricsUpdateAction(tracker.UpdateMetrics);
         })
         ;

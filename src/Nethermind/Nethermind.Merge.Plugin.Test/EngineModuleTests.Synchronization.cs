@@ -29,6 +29,7 @@ using Nethermind.Synchronization.Peers;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
 using NUnit.Framework;
+using Nethermind.Synchronization.Reporting;
 using No = Nethermind.Synchronization.No;
 
 namespace Nethermind.Merge.Plugin.Test;
@@ -396,7 +397,7 @@ public partial class EngineModuleTests
         using MergeTestBlockchain chain = await CreateBlockchain();
         IEngineRpcModule rpc = chain.EngineRpcModule;
         EthSyncingInfo ethSyncingInfo = new(chain.BlockTree, Substitute.For<ISyncPointers>(), new SyncConfig(),
-            new StaticSyncStatusTracker(SyncStatus.All), Substitute.For<ISyncProgressResolver>(), chain.BeaconSync!, LimboLogs.Instance);
+            new NullSyncReport { SyncStatus = SyncStatus.All }, Substitute.For<ISyncProgressResolver>(), chain.BeaconSync!, LimboLogs.Instance);
         // Leave genesis, which reports syncing on its own
         IReadOnlyList<ExecutionPayload> branch = await ProduceBranchV1(rpc, chain, 1, CreateParentBlockRequestOnHead(chain.BlockTree), true);
         Hash256 startingHead = chain.BlockTree.HeadHash!;
@@ -1250,7 +1251,7 @@ public partial class EngineModuleTests
 
         MultiSyncModeSelector multiSyncModeSelector = new(syncProgressResolver,
             syncPeerPool, new SyncConfig(), No.BeaconSync,
-            new TotalDifficultyBetterPeerStrategy(LimboLogs.Instance), Substitute.For<ISyncStatusTracker>(), LimboLogs.Instance);
+            new TotalDifficultyBetterPeerStrategy(LimboLogs.Instance), Substitute.For<ISyncReport>(), LimboLogs.Instance);
         multiSyncModeSelector.Update();
         return multiSyncModeSelector;
     }

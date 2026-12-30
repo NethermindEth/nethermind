@@ -3,6 +3,8 @@
 
 using System;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
@@ -13,6 +15,7 @@ using Nethermind.Logging;
 using Nethermind.Stats;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
+using ITimer = Nethermind.Core.Timers.ITimer;
 
 namespace Nethermind.Synchronization.Reporting
 {
@@ -20,7 +23,6 @@ namespace Nethermind.Synchronization.Reporting
     {
         private readonly ISyncPeerPool _syncPeerPool;
         private readonly ISyncConfig _syncConfig;
-        private readonly ISyncStatusTracker _syncStatusTracker;
         private readonly IPivot _pivot;
         private readonly IBlockFinder _blockFinder;
         private readonly ITimestamper _timestamper;
@@ -45,12 +47,11 @@ namespace Nethermind.Synchronization.Reporting
         private (DateTime Time, ulong HeadTimestamp)? _lastCatchUpSample;
         private readonly TimeSpan _defaultReportingIntervals;
 
-        public SyncReport(ISyncPeerPool syncPeerPool, INodeStatsManager nodeStatsManager, ISyncConfig syncConfig, IPivot pivot, IBlockFinder blockFinder, ITimestamper timestamper, IBlocksConfig blocksConfig, ISyncStatusTracker syncStatusTracker, ILogManager logManager, ITimerFactory? timerFactory = null)
+        public SyncReport(ISyncPeerPool syncPeerPool, INodeStatsManager nodeStatsManager, ISyncConfig syncConfig, IPivot pivot, IBlockFinder blockFinder, ITimestamper timestamper, IBlocksConfig blocksConfig, ILogManager logManager, ITimerFactory? timerFactory = null)
         {
             _logger = logManager?.GetClassLogger<SyncReport>() ?? throw new ArgumentNullException(nameof(logManager));
             _syncPeerPool = syncPeerPool ?? throw new ArgumentNullException(nameof(syncPeerPool));
             _syncConfig = syncConfig ?? throw new ArgumentNullException(nameof(syncConfig));
-            _syncStatusTracker = syncStatusTracker;
             _pivot = pivot ?? throw new ArgumentNullException(nameof(pivot));
             _blockFinder = blockFinder ?? throw new ArgumentNullException(nameof(blockFinder));
             _timestamper = timestamper ?? throw new ArgumentNullException(nameof(timestamper));
@@ -137,6 +138,51 @@ namespace Nethermind.Synchronization.Reporting
 
         public ProgressLogger BeaconHeaders { get; init; }
 
+        private readonly Lock _syncStatusLock = new();
+        private volatile SyncStatus _syncStatus = SyncStatus.Disconnected;
+
+        public SyncStatus SyncStatus => _syncStatus;
+
+        public event EventHandler<SyncStatusChangedEventArgs>? SyncStatusChanged;
+
+        public void SetSyncStatus(SyncStatus mask, SyncStatus value)
+        {
+            lock (_syncStatusLock)
+            {
+                SyncStatus previous = _syncStatus;
+                _syncStatus = (previous & ~mask) | value;
+                try
+                {
+                    SyncStatusChanged?.Invoke(this, new SyncStatusChangedEventArgs(previous, _syncStatus));
+                }
+                catch (Exception e)
+                {
+                    // A failing subscriber must not stop the download that reports its status.
+                    if (_logger.IsError) _logger.Error("Sync status subscriber failed", e);
+                }
+            }
+        }
+
+        public async Task WaitUntilSyncStatus(Func<SyncStatus, bool> predicate, CancellationToken cancellationToken)
+        {
+            TaskCompletionSource completionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnChanged(object? _, SyncStatusChangedEventArgs args)
+            {
+                if (predicate(args.Current)) completionSource.TrySetResult();
+            }
+
+            SyncStatusChanged += OnChanged;
+            try
+            {
+                if (predicate(SyncStatus)) return;
+                await completionSource.Task.WaitAsync(cancellationToken);
+            }
+            finally
+            {
+                SyncStatusChanged -= OnChanged;
+            }
+        }
+
         private bool _reportedFastBlocksSummary;
         private uint _nodeInfoType;
 
@@ -149,7 +195,7 @@ namespace Nethermind.Synchronization.Reporting
                 return;
             }
 
-            SyncStatus syncStatus = _syncStatusTracker.Current;
+            SyncStatus syncStatus = SyncStatus;
             if (_logger.IsDebug) WriteSyncConfigReport();
 
             if (!_reportedFastBlocksSummary && HasAllEnded(FastBlocksHeaders, FastBlocksBodies, FastBlocksReceipts, FastBlockAccessLists))
@@ -282,7 +328,7 @@ namespace Nethermind.Synchronization.Reporting
 
         private void WriteSyncBehindReport(DateTime now)
         {
-            SyncStatus syncStatus = _syncStatusTracker.Current;
+            SyncStatus syncStatus = SyncStatus;
             if ((syncStatus & (SyncStatus.Full | SyncStatus.WaitingForBlock)) == 0) return;
 
             // Head stays at genesis during fast sync, so its age says nothing about sync progress.

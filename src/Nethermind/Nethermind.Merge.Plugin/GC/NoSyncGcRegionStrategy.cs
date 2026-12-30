@@ -4,18 +4,19 @@
 using System;
 using Nethermind.Core.Memory;
 using Nethermind.Synchronization.ParallelSync;
+using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.Merge.Plugin.GC;
 
 public class NoSyncGcRegionStrategy : IGCStrategy
 {
-    private readonly ISyncStatusTracker _syncStatusTracker;
+    private readonly ISyncReport _syncReport;
     private readonly bool _canStartNoGCRegion;
     private readonly (GcLevel GCGenerationToCollect, GcCompaction AggressivelyCompactMemory) _gcParams;
 
-    public NoSyncGcRegionStrategy(ISyncStatusTracker syncStatusTracker, IMergeConfig mergeConfig)
+    public NoSyncGcRegionStrategy(ISyncReport syncReport, IMergeConfig mergeConfig)
     {
-        _syncStatusTracker = syncStatusTracker;
+        _syncReport = syncReport;
         _canStartNoGCRegion = mergeConfig.PrioritizeBlockLatency;
         CollectionsPerDecommit = mergeConfig.CollectionsPerDecommit;
         DecommitMemoryLoadPercent = mergeConfig.DecommitMemoryLoadPercent;
@@ -31,6 +32,6 @@ public class NoSyncGcRegionStrategy : IGCStrategy
     public int CollectionsPerUnconditionalDecommit { get; }
     public int PostBlockDelayMs { get; }
 
-    public bool CanStartNoGCRegion() => _canStartNoGCRegion && _syncStatusTracker.Current == SyncStatus.WaitingForBlock;
+    public bool CanStartNoGCRegion() => _canStartNoGCRegion && _syncReport.SyncStatus == SyncStatus.WaitingForBlock;
     public (GcLevel, GcCompaction) GetForcedGCParams() => _gcParams;
 }

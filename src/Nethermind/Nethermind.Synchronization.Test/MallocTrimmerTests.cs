@@ -8,6 +8,7 @@ using Nethermind.Logging;
 using Nethermind.Synchronization.ParallelSync;
 using NSubstitute;
 using NUnit.Framework;
+using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.Synchronization.Test;
 
@@ -22,16 +23,16 @@ public class MallocTrimmerTests
         TaskCompletionSource trimmed = new(TaskCreationOptions.RunContinuationsAsynchronously);
         helper.When(h => h.MallocTrim(Arg.Any<uint>())).Do(_ => trimmed.TrySetResult());
 
-        ISyncStatusTracker syncStatusTracker = Substitute.For<ISyncStatusTracker>();
-        MallocTrimmer trimmer = new(syncStatusTracker, TimeSpan.FromMilliseconds(1), NullLogManager.Instance, helper);
+        ISyncReport syncReport = Substitute.For<ISyncReport>();
+        MallocTrimmer trimmer = new(syncReport, TimeSpan.FromMilliseconds(1), NullLogManager.Instance, helper);
 
-        syncStatusTracker.Changed += Raise.EventWith(null,
+        syncReport.SyncStatusChanged += Raise.EventWith(null,
             new SyncStatusChangedEventArgs(SyncStatus.Full, mode));
 
         // The timer ticks on the thread pool and may be late on a loaded runner, so wait for the first trim.
         await Task.WhenAny(trimmed.Task, Task.Delay(TimeSpan.FromMilliseconds(doReceive ? 10_000 : 100)));
 
-        syncStatusTracker.Changed += Raise.EventWith(null,
+        syncReport.SyncStatusChanged += Raise.EventWith(null,
             new SyncStatusChangedEventArgs(SyncStatus.None, SyncStatus.None));
 
         if (doReceive)

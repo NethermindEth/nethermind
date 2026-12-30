@@ -47,7 +47,7 @@ public class DebugBridge : IDebugBridge
     private readonly IReceiptsMigration _receiptsMigration;
     private readonly ISpecProvider _specProvider;
     private readonly IReceiptsRootCalculator _receiptsRootCalculator;
-    private readonly ISyncStatusTracker _syncStatusTracker;
+    private readonly ISyncReport _syncReport;
     private readonly ISyncProgressResolver _syncProgressResolver;
     private readonly ISyncPointers _syncPointers;
     private readonly IBadBlockStore _badBlockStore;
@@ -65,7 +65,7 @@ public class DebugBridge : IDebugBridge
         IReceiptsMigration receiptsMigration,
         ISpecProvider specProvider,
         IReceiptsRootCalculator receiptsRootCalculator,
-        ISyncStatusTracker syncStatusTracker,
+        ISyncReport syncReport,
         IBadBlockStore badBlockStore,
         IWorldStateManager worldStateManager,
         ILogManager logManager,
@@ -93,7 +93,7 @@ public class DebugBridge : IDebugBridge
         _receiptsMigration = receiptsMigration ?? throw new ArgumentNullException(nameof(receiptsMigration));
         _specProvider = specProvider ?? throw new ArgumentNullException(nameof(specProvider));
         _receiptsRootCalculator = receiptsRootCalculator;
-        _syncStatusTracker = syncStatusTracker ?? throw new ArgumentNullException(nameof(syncStatusTracker));
+        _syncReport = syncReport ?? throw new ArgumentNullException(nameof(syncReport));
         _badBlockStore = badBlockStore;
         _worldStateManager = worldStateManager ?? throw new ArgumentNullException(nameof(worldStateManager));
         dbProvider = dbProvider ?? throw new ArgumentNullException(nameof(dbProvider));
@@ -181,7 +181,7 @@ public class DebugBridge : IDebugBridge
         if (endNumber - startNumber > IBlockTree.MaxDeletionSpan)
             return ResultWrapper<int>.Fail($"The deletion range cannot span more than {IBlockTree.MaxDeletionSpan + 1} chain levels.", ErrorCodes.InvalidParams);
 
-        SyncStatus syncStatus = _syncStatusTracker.Current;
+        SyncStatus syncStatus = _syncReport.SyncStatus;
         if (IsInitialSyncActive(syncStatus))
             return ResultWrapper<int>.Fail("Initial synchronization is active; wait for it to complete before deleting chain levels.", ErrorCodes.ResourceUnavailable);
         if (startNumber <= _blockTree.SyncPivot.BlockNumber)
@@ -231,7 +231,7 @@ public class DebugBridge : IDebugBridge
         }
 
         bool rewindPivot = header.Number < _blockTree.SyncPivot.BlockNumber;
-        if (rewindPivot && ((_syncStatusTracker.Current & SyncStatus.FastBlocks) != 0 ||
+        if (rewindPivot && ((_syncReport.SyncStatus & SyncStatus.FastBlocks) != 0 ||
                             !IsHistoricalSyncFinished() || HasHistoricalProgressAbove(header.Number)))
         {
             if (_logger.IsWarn) _logger.Warn($"Cannot rewind the head to {blockParameter}: the sync pivot cannot follow it; rewind less deeply.");
@@ -290,7 +290,7 @@ public class DebugBridge : IDebugBridge
     private bool CanRewindChain()
     {
         if (!CanMutateChain()) return false;
-        if (!IsInitialSyncActive(_syncStatusTracker.Current)) return true;
+        if (!IsInitialSyncActive(_syncReport.SyncStatus)) return true;
         if (_logger.IsWarn) _logger.Warn("Cannot rewind the head while initial synchronization is active; wait for synchronization to complete.");
         return false;
     }
@@ -390,10 +390,10 @@ public class DebugBridge : IDebugBridge
 
     public SyncReportSummary GetCurrentSyncStage() => new()
     {
-        CurrentStage = _syncStatusTracker.Current.ToString()
+        CurrentStage = _syncReport.SyncStatus.ToString()
     };
 
-    public bool HaveNotSyncedHeadersYet() => _syncStatusTracker.Current.HaveNotSyncedHeadersYet();
+    public bool HaveNotSyncedHeadersYet() => _syncReport.SyncStatus.HaveNotSyncedHeadersYet();
 
     public IEnumerable<string> TraceBlockToFile(
         Hash256 blockHash,

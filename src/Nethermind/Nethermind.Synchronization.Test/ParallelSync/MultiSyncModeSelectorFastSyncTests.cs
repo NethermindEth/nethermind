@@ -13,6 +13,7 @@ using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
 using NSubstitute;
 using NUnit.Framework;
+using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.Synchronization.Test.ParallelSync
 {
@@ -42,7 +43,7 @@ namespace Nethermind.Synchronization.Test.ParallelSync
             ISyncPeerPool pool = Substitute.For<ISyncPeerPool>();
             pool.InitializedPeers.Returns([new PeerInfo(shorter), new PeerInfo(forward, null, TimeProvider.System, blockTree)]);
             using MultiSyncModeSelector selector = new(progress, pool, new TestSyncConfig { FastSync = true, StateMinDistanceFromHead = 32 },
-                No.BeaconSync, new TotalDifficultyBetterPeerStrategy(LimboLogs.Instance), Substitute.For<ISyncStatusTracker>(), LimboLogs.Instance);
+                No.BeaconSync, new TotalDifficultyBetterPeerStrategy(LimboLogs.Instance), Substitute.For<ISyncReport>(), LimboLogs.Instance);
             await selector.StopAsync();
 
             selector.Update();
@@ -65,7 +66,7 @@ namespace Nethermind.Synchronization.Test.ParallelSync
             ISyncPeerPool pool = Substitute.For<ISyncPeerPool>();
             pool.InitializedPeers.Returns([new PeerInfo(atPivot)]);
             using MultiSyncModeSelector selector = new(progress, pool, new TestSyncConfig { FastSync = true, StaticSnapPivot = true },
-                No.BeaconSync, new TotalDifficultyBetterPeerStrategy(LimboLogs.Instance), Substitute.For<ISyncStatusTracker>(), LimboLogs.Instance);
+                No.BeaconSync, new TotalDifficultyBetterPeerStrategy(LimboLogs.Instance), Substitute.For<ISyncReport>(), LimboLogs.Instance);
             await selector.StopAsync();
 
             selector.Update();
@@ -91,7 +92,7 @@ namespace Nethermind.Synchronization.Test.ParallelSync
             ISyncPeerPool pool = Substitute.For<ISyncPeerPool>();
             pool.InitializedPeers.Returns(peers);
             using MultiSyncModeSelector selector = new(progress, pool, new TestSyncConfig { FastSync = false },
-                No.BeaconSync, new TotalDifficultyBetterPeerStrategy(LimboLogs.Instance), Substitute.For<ISyncStatusTracker>(), LimboLogs.Instance);
+                No.BeaconSync, new TotalDifficultyBetterPeerStrategy(LimboLogs.Instance), Substitute.For<ISyncReport>(), LimboLogs.Instance);
             await selector.StopAsync();
 
             selector.Update();
@@ -111,7 +112,7 @@ namespace Nethermind.Synchronization.Test.ParallelSync
             ISyncPeerPool pool = Substitute.For<ISyncPeerPool>();
             pool.InitializedPeers.Returns([new PeerInfo(genesis), new PeerInfo(forward)]);
             using MultiSyncModeSelector selector = new(progress, pool, new TestSyncConfig { FastSync = false },
-                No.BeaconSync, new TotalDifficultyBetterPeerStrategy(LimboLogs.Instance), Substitute.For<ISyncStatusTracker>(), LimboLogs.Instance);
+                No.BeaconSync, new TotalDifficultyBetterPeerStrategy(LimboLogs.Instance), Substitute.For<ISyncReport>(), LimboLogs.Instance);
             await selector.StopAsync();
 
             selector.Update();
@@ -141,7 +142,7 @@ namespace Nethermind.Synchronization.Test.ParallelSync
             ISyncPeerPool pool = Substitute.For<ISyncPeerPool>();
             pool.InitializedPeers.Returns([honestInfo, liarInfo]);
             using MultiSyncModeSelector selector = new(progress, pool, new TestSyncConfig { FastSync = false },
-                No.BeaconSync, new TotalDifficultyBetterPeerStrategy(LimboLogs.Instance), Substitute.For<ISyncStatusTracker>(), LimboLogs.Instance);
+                No.BeaconSync, new TotalDifficultyBetterPeerStrategy(LimboLogs.Instance), Substitute.For<ISyncReport>(), LimboLogs.Instance);
             await selector.StopAsync();
 
             selector.Update();
@@ -624,7 +625,7 @@ namespace Nethermind.Synchronization.Test.ParallelSync
             ISyncPeerPool pool = Substitute.For<ISyncPeerPool>();
             pool.InitializedPeers.Returns([new PeerInfo(peer)]);
             TestSyncConfig config = new() { FastSync = fastSync, NeedToWaitForHeader = _needToWaitForHeaders };
-            MultiSyncModeSelector selector = new(resolver, pool, config, No.BeaconSync, new TotalDifficultyBetterPeerStrategy(LimboLogs.Instance), Substitute.For<ISyncStatusTracker>(), LimboLogs.Instance);
+            MultiSyncModeSelector selector = new(resolver, pool, config, No.BeaconSync, new TotalDifficultyBetterPeerStrategy(LimboLogs.Instance), Substitute.For<ISyncReport>(), LimboLogs.Instance);
             selector.Update();
             SyncMode before = selector.Current;
             int changed = 0;
@@ -647,7 +648,7 @@ namespace Nethermind.Synchronization.Test.ParallelSync
         public async Task Update_rechecks_mode_waiters_when_the_mode_stays_the_same()
         {
             MultiSyncModeSelector selector = new(Substitute.For<ISyncProgressResolver>(), Substitute.For<ISyncPeerPool>(), new TestSyncConfig { SynchronizationEnabled = false },
-                No.BeaconSync, new TotalDifficultyBetterPeerStrategy(LimboLogs.Instance), Substitute.For<ISyncStatusTracker>(), LimboLogs.Instance);
+                No.BeaconSync, new TotalDifficultyBetterPeerStrategy(LimboLogs.Instance), Substitute.For<ISyncReport>(), LimboLogs.Instance);
             selector.Update();
             SyncMode before = selector.Current;
             bool conditionMet = false;
