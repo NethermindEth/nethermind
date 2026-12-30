@@ -151,6 +151,18 @@ public class FlatFileRoutingTests
     }
 
     [Test]
+    public async Task Database_without_flat_files_is_flushed_with_state_only_when_its_writes_are_deferred(
+        [Values(StoreKind.Receipts, StoreKind.BlockAccessLists)] StoreKind kind, [Values] bool deferred)
+    {
+        IStatePersistenceBarrier barrier = Substitute.For<IStatePersistenceBarrier>();
+        await using DeferredBlockDataWriter writer = deferred ? DeferredWriteTestHelpers.ManualWriter() : DeferredWriteTestHelpers.DisabledWriter();
+
+        CreateStore(kind, NullFlatFileStore.Instance, writer, barrier);
+
+        barrier.Received(deferred ? 1 : 0).RegisterFlush(Arg.Any<Action>());
+    }
+
+    [Test]
     public void Stores_the_same_bytes_from_an_encoded_body_as_the_database([Values(0, 3)] int transactionCount)
     {
         Block block = Build.A.Block.WithNumber(3).WithTransactions(transactionCount, MainnetSpecProvider.Instance).TestObject;

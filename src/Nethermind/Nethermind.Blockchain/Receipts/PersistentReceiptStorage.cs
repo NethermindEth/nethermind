@@ -191,7 +191,7 @@ namespace Nethermind.Blockchain.Receipts
             }
 
             // Fsync the whole receipts DB WAL (receipts + transaction columns), then the flat files, after the barrier drains the writer.
-            (persistenceBarrier ?? NullStatePersistenceBarrier.Instance).RegisterFlush(_receipts.FlushWal);
+            if (_deferredWriter is not null || _receipts.StoresInFlatFiles) (persistenceBarrier ?? NullStatePersistenceBarrier.Instance).RegisterFlush(_receipts.FlushWal);
 
             if (historyCaptureStatus is not null && receiptConfig.DeriveFromState)
             {

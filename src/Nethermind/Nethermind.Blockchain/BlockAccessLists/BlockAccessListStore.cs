@@ -42,7 +42,7 @@ public class BlockAccessListStore : IBlockAccessListStore
             _pending = new DeferredWriteOverlay<byte[]>(deferredWriter, (number, hash, rlp) => Insert(number, hash, rlp));
         }
 
-        (persistenceBarrier ?? NullStatePersistenceBarrier.Instance).RegisterFlush(_bals.FlushWal);
+        if (_pending is not null || _bals.StoresInFlatFiles) (persistenceBarrier ?? NullStatePersistenceBarrier.Instance).RegisterFlush(_bals.FlushWal);
     }
 
     public void Insert(ulong blockNumber, Hash256 blockHash, ReadOnlyBlockAccessList bal)
