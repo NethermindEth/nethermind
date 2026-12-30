@@ -67,6 +67,29 @@ public class StreamingSnapshotInitializerTests
         }
     }
 
+    [TestCase(true, TestName = "InitializeAsync_StaleArchiveBehindALink_RemovesTheArchiveAndKeepsTheLink")]
+    [TestCase(false, TestName = "InitializeAsync_LinkToAMissingArchive_KeepsTheLink")]
+    [Platform(Include = "Linux")] // creating links needs a privilege on Windows
+    public async Task InitializeAsync_ArchivePathIsALink_KeepsTheLink(bool stale)
+    {
+        byte[] archive = TestArchive.BuildTarZst(TestArchive.BuildFiles());
+        _server.Content = archive;
+        _config.Checksum = Convert.ToHexString(SHA256.HashData(archive));
+        string link = Path.Combine(_config.SnapshotDirectory, _config.SnapshotFileName);
+        string target = Path.Combine(_tempDir.Path, "elsewhere.tar.zst");
+        File.CreateSymbolicLink(link, target);
+        if (stale)
+            File.WriteAllBytes(target, [1, 2, 3]);
+
+        await CreateInitializer().InitializeAsync(CreateCheckpoint(), CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(SnapshotDownloader.GetFileSize(target), Is.Zero, "a stale archive behind the link must not stay on disk");
+            Assert.That(new FileInfo(link).LinkTarget, Is.EqualTo(target), "the link must stay: only the archive is the step's to remove");
+        }
+    }
+
     [Test]
     public async Task InitializeAsync_EveryRangeDroppedOnFirstAttempt_ExtractsDatabase()
     {

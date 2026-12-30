@@ -110,6 +110,32 @@ internal sealed class SnapshotDownloader(ILogManager logManager) : IDisposable
         }
     }
 
+    /// <summary>Whether there is an archive at <paramref name="path"/>.</summary>
+    /// <remarks>
+    /// <see cref="File.Exists"/> is also true for a link that leads to no file, so a link counts only when the file
+    /// behind it holds data. An empty one is what <see cref="DeleteFile"/> leaves.
+    /// </remarks>
+    /// <exception cref="IOException">The file behind a link is locked by another process, or the link leads back to itself.</exception>
+    /// <exception cref="UnauthorizedAccessException">The file behind a link cannot be read, or is a directory.</exception>
+    internal static bool FileExists(string path) =>
+        new FileInfo(path).LinkTarget is null ? File.Exists(path) : GetFileSize(path) > 0;
+
+    /// <summary>Removes the archive at <paramref name="path"/>.</summary>
+    /// <remarks>
+    /// A link is kept, as the place the operator chose for the archive, and the file behind it is emptied instead of
+    /// deleted. Deleting it needs its path, which <see cref="FileSystemInfo.ResolveLinkTarget"/> gets wrong where the
+    /// link is relative to a directory that is reached through another link, and that would delete another file.
+    /// Opening the link finds the same file the download was written to.
+    /// </remarks>
+    /// <exception cref="FileNotFoundException">The path is a link that leads to no file.</exception>
+    internal static void DeleteFile(string path)
+    {
+        if (new FileInfo(path).LinkTarget is null)
+            File.Delete(path);
+        else
+            File.OpenHandle(path, FileMode.Truncate, FileAccess.Write).Dispose();
+    }
+
     private static (FileMode fileMode, long bytesToSkip, long? totalSize) ResolveCopyStrategy(
         HttpStatusCode statusCode, long existingSize, long? contentLength) =>
         statusCode switch

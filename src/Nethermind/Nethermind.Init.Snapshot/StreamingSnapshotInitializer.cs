@@ -137,12 +137,12 @@ internal sealed class StreamingSnapshotInitializer(
     private void DeleteStaleArchive()
     {
         string archivePath = Path.Combine(config.SnapshotDirectory, config.SnapshotFileName);
-        if (!File.Exists(archivePath))
+        if (!SnapshotDownloader.FileExists(archivePath))
             return;
 
         if (_logger.IsWarn)
             _logger.Warn($"Deleting snapshot file {archivePath:hide}; the streaming download does not use it.");
-        File.Delete(archivePath);
+        SnapshotDownloader.DeleteFile(archivePath);
     }
 
     private void LogMode(SnapshotRemoteInfo remoteInfo)

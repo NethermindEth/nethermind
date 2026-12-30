@@ -102,10 +102,10 @@ public class InitDatabaseSnapshot(
         {
             if (_logger.IsWarn)
                 _logger.Warn($"The snapshot checkpoint indicates a completed extraction, but the database at {dbPath:hide} is missing or empty. Reinitializing from the snapshot.");
-            checkpoint.Advance(File.Exists(snapshotPath) ? SnapshotStage.Downloaded : SnapshotStage.Started);
+            checkpoint.Advance(SnapshotDownloader.FileExists(snapshotPath) ? SnapshotStage.Downloaded : SnapshotStage.Started);
         }
 
-        if (checkpoint.Read() >= SnapshotStage.Downloaded && !File.Exists(snapshotPath))
+        if (checkpoint.Read() >= SnapshotStage.Downloaded && !SnapshotDownloader.FileExists(snapshotPath))
         {
             if (_logger.IsWarn)
                 _logger.Warn($"The snapshot checkpoint indicates a completed download, but no archive exists at {snapshotPath:hide}. Restarting the download.");
@@ -135,7 +135,7 @@ public class InitDatabaseSnapshot(
         {
             if (_logger.IsWarn)
                 _logger.Warn($"Deleting invalid snapshot file '{snapshotPath:hide}' and resetting checkpoint for re-download on next run.");
-            File.Delete(snapshotPath);
+            SnapshotDownloader.DeleteFile(snapshotPath);
             checkpoint.Advance(SnapshotStage.Started);
             return;
         }
@@ -148,7 +148,7 @@ public class InitDatabaseSnapshot(
             _logger.Info($"Deleting snapshot file {snapshotPath:hide}.");
         }
 
-        File.Delete(snapshotPath);
+        SnapshotDownloader.DeleteFile(snapshotPath);
         checkpoint.Advance(SnapshotStage.Completed);
     }
 
