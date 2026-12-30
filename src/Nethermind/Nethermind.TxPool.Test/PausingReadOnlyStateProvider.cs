@@ -25,7 +25,7 @@ internal sealed class PausingReadOnlyStateProvider(IReadOnlyStateProvider inner)
     private Address? _armed;
     private Task? _reader;
 
-    /// <summary>Runs <paramref name="read"/> on the thread pool and waits for one account read of
+    /// <summary>Runs <paramref name="read"/> on a dedicated thread and waits for one account read of
     /// <paramref name="address"/> to copy its result and pause. The test must ensure that the intended reader is the
     /// first matching caller.</summary>
     public Task<T> StartPausedRead<T>(Address address, Func<T> read)
@@ -33,9 +33,10 @@ internal sealed class PausingReadOnlyStateProvider(IReadOnlyStateProvider inner)
         if (_reader is not null) throw new InvalidOperationException("Only one read can be paused.");
 
         Volatile.Write(ref _armed, address);
-        Task<T> reader = Task.Run(read);
+        // Neither starting the read nor waiting for it may need a thread-pool thread, which other tests can hold.
+        Task<T> reader = Task.Factory.StartNew(read, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         _reader = reader;
-        if (!Task.WhenAny(_paused.Task, reader).Wait(Timeout))
+        if (Task.WaitAny([_paused.Task, reader], Timeout) < 0)
         {
             throw new TimeoutException($"The read of {address} did not pause within {Timeout}.");
         }
