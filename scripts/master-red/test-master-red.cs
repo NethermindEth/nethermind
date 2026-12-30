@@ -253,10 +253,11 @@ try
     var fakeDate = limitDir.FullName + "/date";
     File.WriteAllText(fakeDate, "#!/bin/bash\necho 2026-12-29\n");
     ScriptProcess.Run("chmod", ["+x", fakeGh, fakeDate], default).GetAwaiter().GetResult();
-    File.WriteAllText(limitDir.FullName + "/attempts.json", "{\"artifacts\":[]}");
+    var attemptRuns = new List<int>();
     object Marker(int id, int run, string created) => new { id, expired = false, created_at = created, workflow_run = new { id = run } };
     bool Allowed(params object[] markers)
     {
+        File.WriteAllText(limitDir.FullName + "/attempts.json", JsonSerializer.Serialize(new { artifacts = attemptRuns.Select(r => new { workflow_run = new { id = r } }) }));
         File.WriteAllText(limitDir.FullName + "/markers.json", JsonSerializer.Serialize(new { artifacts = markers }));
         File.WriteAllText(limitDir.FullName + "/output", "");
         var result = ScriptProcess.Run("env", ["PATH=" + limitDir.FullName + ":" + Environment.GetEnvironmentVariable("PATH"), "MARKERS=" + limitDir.FullName + "/markers.json",
@@ -267,7 +268,11 @@ try
     }
     var yesterday = Marker(100, 90, "2026-12-28T23:50:00Z");
     Test("yesterdays_marker_does_not_block_today", Allowed(yesterday));
-    Test("todays_lower_marker_blocks", !Allowed(yesterday, Marker(200, 395, "2026-12-29T09:00:00Z"), Marker(400, 300, "2026-12-29T09:05:00Z")));
+    var completedToday = Marker(200, 395, "2026-12-29T09:00:00Z");
+    Test("completed_run_without_attempt_does_not_block", Allowed(yesterday, completedToday, Marker(400, 300, "2026-12-29T09:05:00Z")));
+    attemptRuns.Add(395);
+    Test("todays_lower_marker_blocks", !Allowed(yesterday, completedToday, Marker(400, 300, "2026-12-29T09:05:00Z")));
+    attemptRuns.Clear();
     File.WriteAllText(limitDir.FullName + "/90", "in_progress");
     Test("unfinished_run_from_before_midnight_blocks", !Allowed(yesterday));
     File.Delete(limitDir.FullName + "/90");

@@ -96,10 +96,13 @@ jobs:
           SIGNATURE: ${{ needs.classify.outputs.signature }}
         run: |
           today=$(date -u +%F)
+          attempted=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=master-red-attempt&per_page=100" \
+            --jq '.artifacts[].workflow_run.id')
           first=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=master-red-$SIGNATURE&per_page=100" \
             --jq '.artifacts[] | select(.expired == false) | "\(.id) \(.workflow_run.id) \(.created_at)"' |
             while read -r id run created; do
-              if [[ "$created" == "$today"* ]] || [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .status)" != completed ]; then
+              if [ "$run" = "$GITHUB_RUN_ID" ] || [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .status)" != completed ] ||
+                 { [[ "$created" == "$today"* ]] && grep -qx "$run" <<< "$attempted"; }; then
                 echo "$id $run"
               fi
             done | sort -n | awk 'NR == 1 { print $2 }')
