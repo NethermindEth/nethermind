@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Buffers.Binary;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Nethermind.PQ.Lms;
 using NUnit.Framework;
@@ -133,8 +134,8 @@ public class LmsTests
         // The state of the key when the vector was made: leaf 3 of the top tree signed the second tree, whose leaf q signed the message.
         int bottomOffset = 4 + levels[0].SignatureLength + levels[1].Lms.PublicKeyLength;
         uint bottomQ = BinaryPrimitives.ReadUInt32BigEndian(expectedSignature.AsSpan(bottomOffset));
-        byte[] state = new byte[2 + 8 * 2 + 4 * 2 + 16 + 32];
-        state[0] = 1; state[1] = 2;
+        byte[] state = new byte[2 + 8 * 2 + 4 * 2 + 16 + 32 + LmsState.DigestLength];
+        state[0] = LmsState.Version; state[1] = 2;
         BinaryPrimitives.WriteUInt32BigEndian(state.AsSpan(2), levels[0].Lms.TypeCode);
         BinaryPrimitives.WriteUInt32BigEndian(state.AsSpan(6), levels[0].Ots.TypeCode);
         BinaryPrimitives.WriteUInt32BigEndian(state.AsSpan(10), levels[1].Lms.TypeCode);
@@ -143,6 +144,7 @@ public class LmsTests
         BinaryPrimitives.WriteUInt32BigEndian(state.AsSpan(22), bottomQ);
         identifier.CopyTo(state.AsSpan(26));
         seed.CopyTo(state.AsSpan(42));
+        LmsState.Seal(state, state.Length - LmsState.DigestLength);
         using HssPrivateKey hss = HssPrivateKey.ImportState(state);
         Assert.That(hss.PublicKey.ToArray(), Is.EqualTo(TestData.FromHex(LmsRfcVectors.Case2PublicKey)), "public key of RFC test case 2 from its seed");
         byte[] signature = new byte[hss.SignatureLength];
@@ -152,7 +154,7 @@ public class LmsTests
     }
 
     private static LmsPrivateKey Key(LmsParameters lms, LmotsParameters ots, string label, int dop = 1) =>
-        LmsPrivateKey.FromSeed(lms, ots, TestData.Bytes("seed " + label, ots.N), TestData.Bytes("identifier " + label, 16), dop);
+        LmsPrivateKey.FromSeedAndIndex(lms, ots, TestData.Bytes("seed " + label, ots.N), TestData.Bytes("identifier " + label, 16), 0, dop);
 
     /// <summary>A changed message, signature, public key or length is rejected; malformed input never throws.</summary>
     [Test]
@@ -280,10 +282,10 @@ public class LmsTests
             Assert.That(() => LmsPrivateKey.FromSeed(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W4, new byte[32], new byte[15]), Throws.InstanceOf<ArgumentException>(), "short identifier");
         }
         // Zero or fewer threads mean all processors, and give the same key.
-        using (LmsPrivateKey oneThread = LmsPrivateKey.FromSeed(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W4, new byte[32], new byte[16], 1))
+        using (LmsPrivateKey oneThread = LmsPrivateKey.FromSeed(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W4, new byte[32], new byte[16]))
             foreach (int threads in new[] { 0, -1, -7 })
             {
-                using LmsPrivateKey all = LmsPrivateKey.FromSeed(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W4, new byte[32], new byte[16], threads);
+                using LmsPrivateKey all = LmsPrivateKey.FromSeedAndIndex(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W4, new byte[32], new byte[16], 0, threads);
                 Assert.That(all.PublicKey.ToArray(), Is.EqualTo(oneThread.PublicKey.ToArray()), $"{threads} threads");
             }
         Assert.That(() => plain.Sign(message, new byte[plain.SignatureLength - 1]), Throws.InstanceOf<ArgumentException>(), "short signature buffer");
@@ -296,6 +298,18 @@ public class LmsTests
             Assert.That(() => HssPrivateKey.FromSeed([wide, narrow], new byte[32], new byte[16]), Throws.InstanceOf<ArgumentException>(), "a shorter hash below the top tree");
             Assert.That(() => HssPrivateKey.FromSeed([narrow, wide], new byte[24], new byte[16]), Throws.InstanceOf<ArgumentException>(), "a longer hash below the top tree");
             Assert.That(() => HssPrivateKey.Generate([narrow, narrow, wide]), Throws.InstanceOf<ArgumentException>(), "a generated key with two hash sizes");
+        }
+        // The verifier still reads a signature with two hash sizes: here a tree signs the public key of a tree with
+        // the shorter hash, which signs the message.
+        using LmsPrivateKey top = Key(wide.Lms, wide.Ots, "two sizes, top"), bottom = Key(narrow.Lms, narrow.Ots, "two sizes, bottom");
+        byte[] forBottom = new byte[top.SignatureLength], forMessage = new byte[bottom.SignatureLength];
+        top.Sign(bottom.PublicKey, forBottom);
+        bottom.Sign(message, forMessage);
+        byte[] twoSizesKey = [0, 0, 0, 2, .. top.PublicKey], twoSizes = [0, 0, 0, 1, .. forBottom, .. bottom.PublicKey, .. forMessage];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(HssVerifier.Verify(twoSizesKey, message, twoSizes), Is.True, "a signature with two hash sizes");
+            Assert.That(HssVerifier.Verify(twoSizesKey, [.. message, 0], twoSizes), Is.False, "a signature with two hash sizes, another message");
         }
         Assert.That(() => hss.Sign(message, new byte[hss.SignatureLength - 1]), Throws.InstanceOf<ArgumentException>(), "HSS: short signature buffer");
         LmsPrivateKey disposed = Key(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W1, "disposed");
@@ -391,6 +405,8 @@ public class LmsTests
     public void State()
     {
         byte[] message = TestData.Bytes("state", 10);
+        using (LmsPrivateKey generated = LmsPrivateKey.Generate(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W8))
+            Assert.That(generated.NextIndex, Is.Zero, "a generated key starts at the first index");
         using (LmsPrivateKey key = Key(LmsParameters.Sha256M24H10, LmotsParameters.Sha256N24W4, "state"))
         {
             byte[] signature = new byte[key.SignatureLength];
@@ -429,7 +445,7 @@ public class LmsTests
                 Assert.That(() => LmsPrivateKey.ImportState(bad), Throws.InstanceOf<ArgumentException>(), "unknown version");
                 bad = (byte[])state.Clone();
                 BinaryPrimitives.WriteUInt32BigEndian(bad.AsSpan(10), (1u << 10) + 1);
-                LmsState.Seal(bad);
+                LmsState.Seal(bad, withTree ? LmsFields + 24 + LmsState.DigestLength : bad.Length - LmsState.DigestLength);
                 Assert.That(() => LmsPrivateKey.ImportState(bad), Throws.InstanceOf<ArgumentException>(), "index beyond the tree");
             }
             byte[] next = new byte[key.SignatureLength];
@@ -480,29 +496,39 @@ public class LmsTests
         }
         Assert.That(() => HssPrivateKey.ImportState(hss.ExportState().AsSpan(0, hss.StateLength - 1)), Throws.InstanceOf<ArgumentException>(), "HSS: short state");
 
-        // A key with two hash sizes cannot be made any more, but the state of one is still read. Here the state of
-        // a key gets the shorter hash for its lower level: the parameter sets of level 1 are the bytes 10 to 17.
-        LmsLevel wide = new(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W8);
-        using HssPrivateKey uniform = HssPrivateKey.FromSeed([wide, wide], TestData.Bytes("mixed seed", 32), TestData.Bytes("mixed id", 16));
-        byte[] mixedState = uniform.ExportState();
-        BinaryPrimitives.WriteUInt32BigEndian(mixedState.AsSpan(10), LmsParameters.Sha256M24H5.TypeCode);
-        BinaryPrimitives.WriteUInt32BigEndian(mixedState.AsSpan(14), LmotsParameters.Sha256N24W8.TypeCode);
-        LmsState.Seal(mixedState);
-        using HssPrivateKey mixed = HssPrivateKey.ImportState(mixedState);
-        byte[] mixedSignature = new byte[mixed.SignatureLength];
-        mixed.Sign(message, mixedSignature);
-        using (Assert.EnterMultipleScope())
+        // A state has one hash size on all levels, as a new key has. Here the state of a key gets the parameter sets
+        // with the other hash size for its lower level (bytes 10 to 17) and the checksum of that.
+        LmsLevel wide = new(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W8), narrow = new(LmsParameters.Sha256M24H5, LmotsParameters.Sha256N24W8);
+        foreach ((LmsLevel top, LmsLevel below) in new[] { (wide, narrow), (narrow, wide) })
         {
-            Assert.That(mixedSignature.Length, Is.Not.EqualTo(uniform.SignatureLength), "the lower level has the shorter hash");
-            Assert.That(HssVerifier.Verify(mixed.PublicKey, message, mixedSignature), Is.True, "a stored key with two hash sizes still signs");
+            using HssPrivateKey uniform = HssPrivateKey.FromSeed([top, top], TestData.Bytes("two sizes seed", top.Ots.N), TestData.Bytes("two sizes id", 16));
+            byte[] twoSizes = uniform.ExportState();
+            BinaryPrimitives.WriteUInt32BigEndian(twoSizes.AsSpan(10), below.Lms.TypeCode);
+            BinaryPrimitives.WriteUInt32BigEndian(twoSizes.AsSpan(14), below.Ots.TypeCode);
+            LmsState.Seal(twoSizes, twoSizes.Length - LmsState.DigestLength);
+            Assert.That(() => HssPrivateKey.ImportState(twoSizes), Throws.TypeOf<ArgumentException>().With.Message.Contains("hash size"), $"a state with {below.Lms.M} bytes of hash below {top.Lms.M}");
+        }
+
+        // The next index of each level (bytes 18 to 25 for two levels): a tree above the last has signed the tree
+        // below it, and no index is beyond its tree of 32 leaves.
+        using HssPrivateKey twoLevels = HssPrivateKey.FromSeed([wide, wide], TestData.Bytes("index seed", 32), TestData.Bytes("index id", 16));
+        foreach ((int offset, uint index) in new[] { (18, 0u), (18, 33u), (18, uint.MaxValue), (22, 33u) })
+        {
+            byte[] badIndex = twoLevels.ExportState();
+            BinaryPrimitives.WriteUInt32BigEndian(badIndex.AsSpan(offset), index);
+            LmsState.Seal(badIndex, badIndex.Length - LmsState.DigestLength);
+            Assert.That(() => HssPrivateKey.ImportState(badIndex), Throws.TypeOf<ArgumentException>(), $"a state with index {index} at byte {offset}");
         }
     }
+
+    /// <summary>The length of an LMS state before the seed: version, tree flag, the two parameter sets, the next index and the identifier.</summary>
+    private const int LmsFields = 2 + 12 + 16;
 
     /// <summary>
     /// A state with one changed bit is refused, wherever the bit is: in the seed or the tree it would give a key
     /// whose signatures do not verify, in the index one that signs with a used one-time key. So is a state of a
-    /// wrong length, with a good checksum or in the format before the checksum; a whole state of that format is
-    /// still read.
+    /// wrong length with a good checksum, and a state in the format before the checksum. The checksum covers a tree
+    /// through the digest that stands before it, which a key keeps from its import to its next export.
     /// </summary>
     [Test]
     public void StateChecksum()
@@ -533,16 +559,38 @@ public class LmsTests
             return (key.PublicKey.ToArray(), key.RemainingSignatures, next);
         }
 
-        (string Name, Func<byte[], int> Export, Func<byte[], (byte[] PublicKey, ulong Remaining, byte[] Signature)> Use)[] cases =
-            [("LMS", buffer => lms.ExportState(buffer), Lms), ("LMS with the tree", buffer => lms.ExportState(buffer, true), Lms), ("HSS", buffer => hss.ExportState(buffer), Hss)];
-        foreach ((string name, Func<byte[], int> export, Func<byte[], (byte[] PublicKey, ulong Remaining, byte[] Signature)> use) in cases)
+        byte[] LmsAgain(byte[] state, bool withTree)
+        {
+            using LmsPrivateKey key = LmsPrivateKey.ImportState(state);
+            return key.ExportState(withTree);
+        }
+        byte[] HssAgain(byte[] state)
+        {
+            using HssPrivateKey key = HssPrivateKey.ImportState(state);
+            return key.ExportState();
+        }
+
+        // Covered: the number of bytes that the checksum is the SHA-256 of. With a tree they end with its digest.
+        int beforeTree = LmsFields + 32 + LmsState.DigestLength;
+        (string Name, Func<byte[], int> Export, Func<byte[], (byte[] PublicKey, ulong Remaining, byte[] Signature)> Use, Func<byte[], byte[]> Again, Func<byte[], int> Covered)[] cases =
+        [
+            ("LMS", buffer => lms.ExportState(buffer), Lms, state => LmsAgain(state, false), state => state.Length - LmsState.DigestLength),
+            ("LMS with the tree", buffer => lms.ExportState(buffer, true), Lms, state => LmsAgain(state, true), _ => beforeTree),
+            ("HSS", buffer => hss.ExportState(buffer), Hss, HssAgain, state => state.Length - LmsState.DigestLength),
+        ];
+        foreach ((string name, Func<byte[], int> export, Func<byte[], (byte[] PublicKey, ulong Remaining, byte[] Signature)> use, Func<byte[], byte[]> again, Func<byte[], int> covered) in cases)
         {
             // The state is the start of a longer buffer; the rest stays as it was.
             byte[] wide = new byte[4096];
             wide.AsSpan().Fill(0xA5);
             byte[] state = wide[..export(wide)];
-            Assert.That(wide.AsSpan(state.Length).ToArray(), Is.All.EqualTo(0xA5), $"{name}: the buffer after the state");
-            (byte[] publicKey, ulong remaining, byte[] next) = use(state);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(wide.AsSpan(state.Length).ToArray(), Is.All.EqualTo(0xA5), $"{name}: the buffer after the state");
+                Assert.That(state[^LmsState.DigestLength..], Is.EqualTo(SHA256.HashData(state.AsSpan(0, covered(state)))), $"{name}: the checksum");
+                Assert.That(again(state), Is.EqualTo(state), $"{name}: the state of the imported key");
+            }
+            use(state);
 
             // Not InstanceOf: a damaged state that got past the checks would end in an ArgumentOutOfRangeException.
             for (int bit = 0; bit < 8 * state.Length; bit++)
@@ -552,31 +600,32 @@ public class LmsTests
                 state[bit >> 3] ^= (byte)(1 << (bit & 7));
             }
 
-            byte[] body = state[..^32];
+            byte[] body = state[..^LmsState.DigestLength];
             foreach (byte[] wrongLength in new byte[][] { body[..^1], [.. body, 0] })
             {
-                byte[] resealed = [.. wrongLength, .. new byte[32]];
-                LmsState.Seal(resealed);
-                wrongLength[0] = 1;
-                using (Assert.EnterMultipleScope())
-                {
-                    Assert.That(() => use(resealed), Throws.TypeOf<ArgumentException>(), $"{name}: {wrongLength.Length} bytes and their checksum");
-                    Assert.That(() => use(wrongLength), Throws.TypeOf<ArgumentException>(), $"{name}: {wrongLength.Length} bytes without checksum");
-                }
+                byte[] resealed = [.. wrongLength, .. new byte[LmsState.DigestLength]];
+                LmsState.Seal(resealed, covered(resealed));
+                Assert.That(() => use(resealed), Throws.TypeOf<ArgumentException>(), $"{name}: {wrongLength.Length} bytes and their checksum");
             }
-            foreach (byte[] start in new byte[][] { [1], [1, 1], [1, 1, 0, 0, 0], [2], [2, 1, 0], state[..31] })
+            foreach (byte[] start in new byte[][] { [1], [2], [2, 1, 0], state[..31], state[..32], state[..33] })
                 Assert.That(() => use(start), Throws.TypeOf<ArgumentException>(), $"{name}: only the first {start.Length} bytes, format {start[0]}");
-
-            byte[] legacy = body;
-            legacy[0] = 1;
-            (byte[] legacyPublicKey, ulong legacyRemaining, byte[] legacyNext) = use(legacy);
-            using (Assert.EnterMultipleScope())
+            foreach (int kept in new[] { 2, 14, 25 })
             {
-                Assert.That(legacyPublicKey, Is.EqualTo(publicKey), $"{name}: the key of a state without checksum");
-                Assert.That(legacyRemaining, Is.EqualTo(remaining), $"{name}: the index of a state without checksum");
-                Assert.That(legacyNext, Is.EqualTo(next), $"{name}: the signature of a state without checksum");
+                byte[] cut = [.. state[..kept], .. new byte[LmsState.DigestLength]];
+                LmsState.Seal(cut, kept);
+                Assert.That(() => use(cut), Throws.TypeOf<ArgumentException>(), $"{name}: the first {kept} bytes and their checksum");
             }
+
+            body[0] = 1;
+            Assert.That(() => use(body), Throws.TypeOf<ArgumentException>(), $"{name}: the format before the checksum");
+            byte[] otherVersion = (byte[])state.Clone();
+            otherVersion[0] = 3;
+            LmsState.Seal(otherVersion, covered(otherVersion));
+            Assert.That(() => use(otherVersion), Throws.TypeOf<ArgumentException>(), $"{name}: another version with its checksum");
         }
+
+        byte[] withTree = lms.ExportState(true);
+        Assert.That(withTree[(beforeTree - LmsState.DigestLength)..beforeTree], Is.EqualTo(SHA256.HashData(withTree.AsSpan(beforeTree..^LmsState.DigestLength))), "the digest of the tree stands before the tree");
     }
 
     /// <summary>The number of threads changes nothing; the partly stored tree of height 25 gives the same paths.</summary>

@@ -58,7 +58,7 @@ public sealed class XmssPrivateKey : IDisposable
     public static XmssPrivateKey Generate(XmssParameters parameters, int maxDegreeOfParallelism = 1)
     {
         byte[] seeds = RandomNumberGenerator.GetBytes(3 * XmssLayout.N);
-        try { return FromSeed(parameters, seeds.AsSpan(0, 32), seeds.AsSpan(32, 32), seeds.AsSpan(64, 32), maxDegreeOfParallelism); }
+        try { return FromSeedAndIndex(parameters, seeds.AsSpan(0, 32), seeds.AsSpan(32, 32), seeds.AsSpan(64, 32), 0, maxDegreeOfParallelism); }
         finally { CryptographicOperations.ZeroMemory(seeds); }
     }
 
@@ -67,10 +67,11 @@ public sealed class XmssPrivateKey : IDisposable
     /// The WOTS+ secrets depend on the seeds and the address of the one-time key, not on the parameter set. Seeds that
     /// already made a key must not be used with another parameter set: the two keys would sign with the same one-time
     /// keys.
+    /// The method takes no number, so that an index passed to it does not compile; <see cref="FromSeedAndIndex"/>
+    /// with index 0 builds the tree on several threads.
     /// </remarks>
-    /// <param name="maxDegreeOfParallelism">The number of threads to use; zero or less means all processors.</param>
-    public static XmssPrivateKey FromSeed(XmssParameters parameters, ReadOnlySpan<byte> skSeed, ReadOnlySpan<byte> skPrf, ReadOnlySpan<byte> publicSeed, int maxDegreeOfParallelism = 1) =>
-        FromSeedAndIndex(parameters, skSeed, skPrf, publicSeed, 0, maxDegreeOfParallelism);
+    public static XmssPrivateKey FromSeed(XmssParameters parameters, ReadOnlySpan<byte> skSeed, ReadOnlySpan<byte> skPrf, ReadOnlySpan<byte> publicSeed) =>
+        FromSeedAndIndex(parameters, skSeed, skPrf, publicSeed, 0);
 
     /// <summary>
     /// Builds the key of three 32-byte seeds whose next signature uses index <paramref name="nextIndex"/>, for a caller
@@ -176,7 +177,7 @@ public sealed class XmssMtPrivateKey : IDisposable
     public static XmssMtPrivateKey Generate(XmssMtParameters parameters, int maxDegreeOfParallelism = 1)
     {
         byte[] seeds = RandomNumberGenerator.GetBytes(3 * XmssLayout.N);
-        try { return FromSeed(parameters, seeds.AsSpan(0, 32), seeds.AsSpan(32, 32), seeds.AsSpan(64, 32), maxDegreeOfParallelism); }
+        try { return FromSeedAndIndex(parameters, seeds.AsSpan(0, 32), seeds.AsSpan(32, 32), seeds.AsSpan(64, 32), 0, maxDegreeOfParallelism); }
         finally { CryptographicOperations.ZeroMemory(seeds); }
     }
 
@@ -185,10 +186,11 @@ public sealed class XmssMtPrivateKey : IDisposable
     /// The WOTS+ secrets depend on the seeds and the address of the one-time key, not on the parameter set. Seeds that
     /// already made a key must not be used with another parameter set: the two keys would sign with the same one-time
     /// keys.
+    /// The method takes no number, so that an index passed to it does not compile; <see cref="FromSeedAndIndex"/>
+    /// with index 0 builds the trees on several threads.
     /// </remarks>
-    /// <param name="maxDegreeOfParallelism">The number of threads to use; zero or less means all processors.</param>
-    public static XmssMtPrivateKey FromSeed(XmssMtParameters parameters, ReadOnlySpan<byte> skSeed, ReadOnlySpan<byte> skPrf, ReadOnlySpan<byte> publicSeed, int maxDegreeOfParallelism = 1) =>
-        FromSeedAndIndex(parameters, skSeed, skPrf, publicSeed, 0, maxDegreeOfParallelism);
+    public static XmssMtPrivateKey FromSeed(XmssMtParameters parameters, ReadOnlySpan<byte> skSeed, ReadOnlySpan<byte> skPrf, ReadOnlySpan<byte> publicSeed) =>
+        FromSeedAndIndex(parameters, skSeed, skPrf, publicSeed, 0);
 
     /// <summary>
     /// Builds the key of three 32-byte seeds whose next signature uses index <paramref name="nextIndex"/>, for a caller

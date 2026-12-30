@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Buffers;
+using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using Nethermind.PQ.Hashing;
 
 namespace Nethermind.PQ.Primitives;
@@ -252,50 +253,78 @@ internal static class PrimitivesHash
     /// The digests of one message under eight randomizers (16 bytes each, one after another in <paramref name="randomizers"/>);
     /// digest k of <paramref name="digestLength"/> bytes goes to <c>digests[k * digestLength]</c>.
     /// </summary>
+    /// <remarks>
+    /// The eight inputs differ in the randomizer only, and what stands before the message is whole lanes. So a lane of
+    /// the message has the same place in all eight states and is read once for them: the message is not copied, and
+    /// its length has no limit.
+    /// </remarks>
+    /// <param name="randomizerLength">The length of one randomizer, a multiple of 8, so that the message starts at a lane.</param>
+    [SkipLocalsInit]
     internal static void MessageDigestX8(PrimitivesContext context, KeyAddress address, ReadOnlySpan<byte> randomizers, int randomizerLength,
         ReadOnlySpan<byte> message, int digestLength, Span<byte> digests)
     {
-        ReadOnlySpan<byte> parameter = context.PublicParameter;
-        // Eight copies of a message this long do not fit in one array.
-        if (8L * (parameter.Length + 16 + randomizerLength + (long)message.Length) > Array.MaxLength)
+        Span<ulong> state = stackalloc ulong[8 * KeccakF1600.Lanes];
+        Span<byte> block = stackalloc byte[32];
+        ref ulong s = ref MemoryMarshal.GetReference(state);
+        ulong t0 = Tweak.T0(Tweak.Message, 0, 0, address.Tree);
+        for (int b = 0, offset = 0; offset < digestLength; b++, offset += 32)
         {
-            MessageDigestEach(context, address, randomizers, randomizerLength, message, digestLength, digests);
-            return;
-        }
-        int length = parameter.Length + 16 + randomizerLength + message.Length;
-        byte[]? rented = null;
-        Span<byte> inputs = 8 * length <= 1024 ? stackalloc byte[8 * length] : (rented = ArrayPool<byte>.Shared.Rent(8 * length)).AsSpan(0, 8 * length);
-        Span<byte> blocks = stackalloc byte[8 * 32];
-        try
-        {
+            state.Clear();
+            int pos = 0;
+            foreach (ulong lane in context.Prefix) AbsorbLaneX8(ref s, ref pos, lane);
+            AbsorbLaneX8(ref s, ref pos, t0);
+            AbsorbLaneX8(ref s, ref pos, Tweak.T1(address.Index, (uint)b));
+            for (int i = 0; i < randomizerLength; i += 8)
+            {
+                for (int k = 0; k < 8; k++) Unsafe.Add(ref s, 8 * pos + k) ^= BinaryPrimitives.ReadUInt64LittleEndian(randomizers[(k * randomizerLength + i)..]);
+                NextLaneX8(ref s, ref pos);
+            }
+            ReadOnlySpan<byte> rest = message;
+            for (; rest.Length >= 8; rest = rest[8..]) AbsorbLaneX8(ref s, ref pos, BinaryPrimitives.ReadUInt64LittleEndian(rest));
+            // Padding: the suffix byte follows the last bytes of the message in their lane, the closing bit is in the last lane of the rate.
+            ulong last = Keccak.KeccakSuffix;
+            for (int j = rest.Length - 1; j >= 0; j--) last = last << 8 | rest[j];
+            XorLaneX8(ref Unsafe.Add(ref s, 8 * pos), last);
+            XorLaneX8(ref Unsafe.Add(ref s, 8 * (RateLanes - 1)), 1UL << 63);
+            KeccakF1600.PermuteX8First4(ref s);
+            int take = Math.Min(32, digestLength - offset);
             for (int k = 0; k < 8; k++)
             {
-                Span<byte> input = inputs.Slice(k * length, length);
-                parameter.CopyTo(input);
-                randomizers.Slice(k * randomizerLength, randomizerLength).CopyTo(input[(parameter.Length + 16)..]);
-                message.CopyTo(input[(parameter.Length + 16 + randomizerLength)..]);
+                for (int j = 0; j < 4; j++) BinaryPrimitives.WriteUInt64LittleEndian(block[(8 * j)..], Unsafe.Add(ref s, 8 * j + k));
+                block[..take].CopyTo(digests.Slice(k * digestLength + offset, take));
             }
-            for (int b = 0, offset = 0; offset < digestLength; b++, offset += 32)
-            {
-                for (int k = 0; k < 8; k++)
-                    Tweak.Write(inputs.Slice(k * length + parameter.Length, 16), Tweak.Message, 0, 0, address.Tree, address.Index, (uint)b);
-                Keccak.Keccak256X8(inputs, length, blocks);
-                int take = Math.Min(32, digestLength - offset);
-                for (int k = 0; k < 8; k++) blocks.Slice(k * 32, take).CopyTo(digests.Slice(k * digestLength + offset, take));
-            }
-        }
-        finally
-        {
-            if (rented is not null) ArrayPool<byte>.Shared.Return(rented);
         }
     }
 
-    /// <summary>What <see cref="MessageDigestX8"/> computes, one randomizer after another and without a copy of the message.</summary>
-    internal static void MessageDigestEach(PrimitivesContext context, KeyAddress address, ReadOnlySpan<byte> randomizers, int randomizerLength,
-        ReadOnlySpan<byte> message, int digestLength, Span<byte> digests)
+    /// <summary>Adds one lane to all eight states at lane <paramref name="pos"/>.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AbsorbLaneX8(ref ulong s, ref int pos, ulong lane)
     {
-        for (int k = 0; k < 8; k++)
-            MessageDigest(context, address, randomizers.Slice(k * randomizerLength, randomizerLength), message, digests.Slice(k * digestLength, digestLength));
+        XorLaneX8(ref Unsafe.Add(ref s, 8 * pos), lane);
+        NextLaneX8(ref s, ref pos);
+    }
+
+    /// <summary>Adds one lane to a lane of all eight states; <paramref name="target"/> is that lane of the first state.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void XorLaneX8(ref ulong target, ulong lane)
+    {
+        if (Vector512.IsHardwareAccelerated) (Vector512.LoadUnsafe(ref target) ^ Vector512.Create(lane)).StoreUnsafe(ref target);
+        else if (Vector256.IsHardwareAccelerated)
+        {
+            Vector256<ulong> v = Vector256.Create(lane);
+            (Vector256.LoadUnsafe(ref target) ^ v).StoreUnsafe(ref target);
+            (Vector256.LoadUnsafe(ref target, 4) ^ v).StoreUnsafe(ref target, 4);
+        }
+        else for (int k = 0; k < 8; k++) Unsafe.Add(ref target, k) ^= lane;
+    }
+
+    /// <summary>Moves to the next lane of the eight states, after a permutation when the rate is full.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void NextLaneX8(ref ulong s, ref int pos)
+    {
+        if (++pos < RateLanes) return;
+        KeccakF1600.PermuteX8(ref s);
+        pos = 0;
     }
 
     /// <summary>Reads <paramref name="width"/> bits (at most 24) starting at bit <paramref name="bit"/> of the bytes, most significant bit first.</summary>

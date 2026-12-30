@@ -75,7 +75,7 @@ public class XmssTests
     [TestCaseSource(nameof(Vectors), new object[] { "keyGen" })]
     public void KeyGeneration(JsonElement group, JsonElement test)
     {
-        using XmssPrivateKey key = XmssPrivateKey.FromSeed(ByOid(group), Hex(test, "skSeed"), Hex(test, "skPrf"), Hex(test, "publicSeed"), -1);
+        using XmssPrivateKey key = XmssPrivateKey.FromSeedAndIndex(ByOid(group), Hex(test, "skSeed"), Hex(test, "skPrf"), Hex(test, "publicSeed"), 0, -1);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(key.PublicKey.ToArray(), Is.EqualTo(Hex(test, "publicKey")), "public key");
@@ -214,10 +214,10 @@ public class XmssTests
         Assert.That(() => XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, new byte[32], new byte[32], []), Throws.InstanceOf<ArgumentException>(), "no PUB_SEED");
         Assert.That(() => XmssPrivateKey.FromSeedAndIndex(XmssParameters.Sha2_10_256, new byte[32], new byte[32], new byte[32], 1025), Throws.InstanceOf<ArgumentOutOfRangeException>(), "index beyond the tree");
         // Zero or fewer threads mean all processors, and give the same key.
-        using (XmssPrivateKey oneThread = XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, new byte[32], new byte[32], new byte[32], 1))
+        using (XmssPrivateKey oneThread = XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, new byte[32], new byte[32], new byte[32]))
             foreach (int threads in new[] { 0, -1, -7 })
             {
-                using XmssPrivateKey all = XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, new byte[32], new byte[32], new byte[32], threads);
+                using XmssPrivateKey all = XmssPrivateKey.FromSeedAndIndex(XmssParameters.Sha2_10_256, new byte[32], new byte[32], new byte[32], 0, threads);
                 Assert.That(all.PublicKey.ToArray(), Is.EqualTo(oneThread.PublicKey.ToArray()), $"{threads} threads");
             }
         Assert.That(() => key.Sign(message, new byte[signature.Length - 1]), Throws.InstanceOf<ArgumentException>(), "short signature buffer");
@@ -396,6 +396,13 @@ public class XmssTests
     public void State()
     {
         byte[] message = TestData.Bytes("xmss state", 33);
+        using (XmssPrivateKey generated = XmssPrivateKey.Generate(XmssParameters.Sha2_10_256, maxDegreeOfParallelism: 0))
+        using (XmssMtPrivateKey generatedMt = XmssMtPrivateKey.Generate(XmssMtParameters.Sha2_20_4_256))
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(generated.NextIndex, Is.Zero, "a generated XMSS key starts at the first index");
+            Assert.That(generatedMt.NextIndex, Is.Zero, "a generated XMSS^MT key starts at the first index");
+        }
         using (XmssPrivateKey key = XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, Seed("t1"), Seed("t2"), Seed("t3")))
         {
             byte[] signature = new byte[key.SignatureLength];
@@ -436,6 +443,7 @@ public class XmssTests
 
         using (XmssMtPrivateKey key = XmssMtPrivateKey.FromSeed(XmssMtParameters.Sha2_20_4_256, Seed("u1"), Seed("u2"), Seed("u3")))
         {
+            Assert.That(key.NextIndex, Is.Zero, "a key from its seeds starts at the first index");
             byte[] signature = new byte[key.SignatureLength];
             foreach (int count in new[] { 1, 30, 1, 1, 40 })
             {
@@ -494,8 +502,8 @@ public class XmssTests
             many.Sign(message, signature);
             Assert.That(signature, Is.EqualTo(expected), $"{threads} threads: signature");
         }
-        using XmssMtPrivateKey mt1 = XmssMtPrivateKey.FromSeed(XmssMtParameters.Sha2_20_2_256, Seed("q1"), Seed("q2"), Seed("q3"), 1);
-        using XmssMtPrivateKey mt4 = XmssMtPrivateKey.FromSeed(XmssMtParameters.Sha2_20_2_256, Seed("q1"), Seed("q2"), Seed("q3"), 4);
+        using XmssMtPrivateKey mt1 = XmssMtPrivateKey.FromSeed(XmssMtParameters.Sha2_20_2_256, Seed("q1"), Seed("q2"), Seed("q3"));
+        using XmssMtPrivateKey mt4 = XmssMtPrivateKey.FromSeedAndIndex(XmssMtParameters.Sha2_20_2_256, Seed("q1"), Seed("q2"), Seed("q3"), 0, 4);
         Assert.That(mt4.PublicKey.ToArray(), Is.EqualTo(mt1.PublicKey.ToArray()));
     }
 }

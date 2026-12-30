@@ -214,7 +214,7 @@ public sealed class HssPrivateKey : IDisposable
     }
 
     /// <summary>The length of <see cref="ExportState"/> output.</summary>
-    public int StateLength => 2 + 8 * _levels.Length + 4 * _levels.Length + LmsLayout.IdentifierLength + _levels[0].Ots.N + LmsState.ChecksumLength;
+    public int StateLength => 2 + 8 * _levels.Length + 4 * _levels.Length + LmsLayout.IdentifierLength + _levels[0].Ots.N + LmsState.DigestLength;
 
     /// <summary>
     /// Writes the state: the parameters, the next leaf of every tree, the root identifier, the root seed (secret!) and
@@ -244,7 +244,7 @@ public sealed class HssPrivateKey : IDisposable
             _rootIdentifier.CopyTo(state[offset..]);
             _rootSeed.CopyTo(state[(offset + LmsLayout.IdentifierLength)..]);
         }
-        LmsState.Seal(state[..length]);
+        LmsState.Seal(state[..length], length - LmsState.DigestLength);
         return length;
     }
 
@@ -257,18 +257,14 @@ public sealed class HssPrivateKey : IDisposable
     }
 
     /// <summary>Restores a key from <see cref="ExportState(Span{byte})"/> output; every tree below the top is built again.</summary>
-    /// <remarks>
-    /// A state of the earlier format has no checksum and is still read: nothing detects damage to it. Export such a
-    /// key again. The state of a key whose levels have different hash sizes is read too: such keys could be made
-    /// before, and refusing the state would lose the key.
-    /// </remarks>
     /// <param name="maxDegreeOfParallelism">The number of threads to use; zero or less means all processors.</param>
-    /// <exception cref="ArgumentException">The format or a parameter set is unknown, or the state is damaged.</exception>
+    /// <exception cref="ArgumentException">The format or a parameter set is unknown, the levels differ in hash size, or the state is damaged.</exception>
     public static HssPrivateKey ImportState(ReadOnlySpan<byte> state, int maxDegreeOfParallelism = 1)
     {
-        state = LmsState.Open(state, nameof(state));
-        if (state.Length < 2 || state[1] < 1 || state[1] > MaxLevels) throw new ArgumentException("Unknown state format.", nameof(state));
+        if (state.Length < 2 || state[0] != LmsState.Version || state[1] < 1 || state[1] > MaxLevels) throw new ArgumentException("Unknown state format.", nameof(state));
         int count = state[1];
+        if (state.Length < LmsState.DigestLength || !LmsState.IsSealed(state, state.Length - LmsState.DigestLength)) throw new ArgumentException("The state is damaged.", nameof(state));
+        state = state[..^LmsState.DigestLength];
         if (state.Length < 2 + 12 * count) throw new ArgumentException("The state is damaged.", nameof(state));
         LmsLevel[] levels = new LmsLevel[count];
         int offset = 2;
@@ -277,6 +273,7 @@ public sealed class HssPrivateKey : IDisposable
             if (!LmsParameters.TryGet(BinaryPrimitives.ReadUInt32BigEndian(state[offset..]), out LmsParameters? lms) ||
                 !LmotsParameters.TryGet(BinaryPrimitives.ReadUInt32BigEndian(state[(offset + 4)..]), out LmotsParameters? ots) || lms.M != ots.N)
                 throw new ArgumentException("Unknown parameter set in the state.", nameof(state));
+            if (l > 0 && lms.M != levels[0].Lms.M) throw new ArgumentException("The levels in the state differ in hash size.", nameof(state));
             levels[l] = new LmsLevel(lms, ots);
         }
         uint[] next = new uint[count];

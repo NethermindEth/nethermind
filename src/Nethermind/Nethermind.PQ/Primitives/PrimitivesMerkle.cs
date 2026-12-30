@@ -81,7 +81,7 @@ public static class MerkleSignature
 /// <remarks>
 /// Leaf i is the public key of the one-time key at address (tree, i) derived from the seed; the node at level l (1 to h) and position j is
 /// <c>Th(P, T(MerkleNode, height l, position j, tree), left || right)</c>; the public key is the root. The tree takes (2^(h+1) - 1) n bytes. To keep
-/// the state after a restart, store <see cref="NextIndex"/> together with the seed and pass it to <see cref="Create"/>; losing it and reusing
+/// the state after a restart, store <see cref="NextIndex"/> together with the seed and pass it to <see cref="CreateAtIndex"/>; losing it and reusing
 /// an index breaks the scheme. The object is for use by one signer; <see cref="Sign"/> is locked.
 /// </remarks>
 public sealed class MerkleSignatureKey : IDisposable
@@ -137,15 +137,24 @@ public sealed class MerkleSignatureKey : IDisposable
         }
     }
 
+    /// <summary>Builds the tree of a new key from the seed; its first signature uses the one-time key 0.</summary>
+    /// <remarks>
+    /// The method takes no index: a key that has signed is built again by <see cref="CreateAtIndex"/>, which also
+    /// takes the number of threads.
+    /// </remarks>
+    public static MerkleSignatureKey Create(PrimitivesContext context, OneTimeScheme scheme, int height, ReadOnlySpan<byte> seed, uint tree = 0) =>
+        CreateAtIndex(context, scheme, height, seed, tree, 0);
+
     /// <summary>
-    /// Builds the tree from the seed. <paramref name="maxDegreeOfParallelism"/> is the number of threads for the leaves; zero or less
-    /// means all processors. The result does not depend on it.
+    /// Builds the tree from the seed for a key whose next signature uses the one-time key <paramref name="nextIndex"/>,
+    /// for a caller that stores the seed and the index.
     /// </summary>
-    /// <param name="nextIndex">
-    /// The index of the first one-time key that no released signature has used: zero for a new key. A caller that builds
-    /// a key again from its seed has to pass the index it stored, or the key signs with one-time keys a second time.
+    /// <param name="tree">The tree number in the addresses of the key: with one seed, each number is a key of its own.</param>
+    /// <param name="nextIndex">The index of the first one-time key that no released signature has used.</param>
+    /// <param name="maxDegreeOfParallelism">
+    /// The number of threads for the leaves; zero or less means all processors. The result does not depend on it.
     /// </param>
-    public static MerkleSignatureKey Create(PrimitivesContext context, OneTimeScheme scheme, int height, ReadOnlySpan<byte> seed, uint tree = 0, long nextIndex = 0, int maxDegreeOfParallelism = 1)
+    public static MerkleSignatureKey CreateAtIndex(PrimitivesContext context, OneTimeScheme scheme, int height, ReadOnlySpan<byte> seed, uint tree, long nextIndex, int maxDegreeOfParallelism = 1)
     {
         if (height is < 1 or > MaximumHeight) throw new ArgumentOutOfRangeException(nameof(height));
         if (nextIndex < 0 || nextIndex > 1L << height) throw new ArgumentOutOfRangeException(nameof(nextIndex));

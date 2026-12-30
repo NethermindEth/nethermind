@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Buffers;
+using System.Security.Cryptography;
 
 namespace Nethermind.PQ.Lms;
 
@@ -14,14 +15,18 @@ internal sealed class LmsTree
 {
     private readonly byte[][] _levels;
 
-    private LmsTree(int n, int height, int cacheHeight, byte[][] levels)
+    private LmsTree(int n, int height, int cacheHeight, byte[][] levels, byte[] digest)
     {
-        N = n; Height = height; CacheHeight = cacheHeight; _levels = levels;
+        N = n; Height = height; CacheHeight = cacheHeight; _levels = levels; Digest = digest;
     }
 
     internal int N { get; }
     internal int Height { get; }
     internal int CacheHeight { get; }
+
+    /// <summary>The SHA-256 of what <see cref="Export"/> writes.</summary>
+    /// <remarks>Computed once: the checksum of an exported state covers the tree through it, so an export does not hash the tree.</remarks>
+    internal byte[] Digest { get; }
 
     /// <summary>The lowest level that is stored: the whole tree up to height 20.</summary>
     internal static int DefaultCacheHeight(int height) => Math.Max(0, height - 20);
@@ -90,7 +95,9 @@ internal sealed class LmsTree
             int count = 1 << (h - level - 1);
             LmsEngine.ComputeParents(key.Identifier, n, 1u << (h - level - 1), count, levels[level - c], levels[level + 1 - c]);
         }
-        return new LmsTree(n, h, c, levels);
+        using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (byte[] level in levels) hash.AppendData(level);
+        return new LmsTree(n, h, c, levels, hash.GetHashAndReset());
     }
 
     /// <summary>Writes the Merkle path of leaf q: the sibling of each node on the way to the root, h nodes of n bytes.</summary>
@@ -128,14 +135,14 @@ internal sealed class LmsTree
         foreach (byte[] level in _levels) { level.CopyTo(output[offset..]); offset += level.Length; }
     }
 
-    /// <summary>Reads levels written by <see cref="Export"/>.</summary>
-    internal static LmsTree Import(int n, int height, ReadOnlySpan<byte> data)
+    /// <summary>Reads levels written by <see cref="Export"/>; <paramref name="digest"/> is their SHA-256.</summary>
+    internal static LmsTree Import(int n, int height, ReadOnlySpan<byte> data, byte[] digest)
     {
         int c = DefaultCacheHeight(height);
         byte[][] levels = Allocate(n, height, c);
         int offset = 0;
         foreach (byte[] level in levels) { data.Slice(offset, level.Length).CopyTo(level); offset += level.Length; }
-        return new LmsTree(n, height, c, levels);
+        return new LmsTree(n, height, c, levels, digest);
     }
 
     internal static int ExportedBytes(int n, int height)
