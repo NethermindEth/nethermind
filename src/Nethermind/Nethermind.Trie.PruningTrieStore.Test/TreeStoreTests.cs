@@ -1194,6 +1194,46 @@ namespace Nethermind.Trie.PruningTrieStore.Test
         }
 
         [Test]
+        public void Evicts_persisted_nodes_while_a_deep_fork_commit_set_is_queued()
+        {
+            const ulong pruningBoundary = 8;
+            const ulong canonicalTip = 100;
+            const ulong forkPoint = 20;
+            TestFinalizedStateProvider finalizedStateProvider = new(pruningBoundary);
+            TestPruningStrategy pruningStrategy = new(shouldPrune: false);
+            using TrieStore trieStore = CreateTrieStore(
+                pruningStrategy: pruningStrategy,
+                pruningConfig: new PruningConfig { PruningBoundary = pruningBoundary, PruneDelayMilliseconds = 0 },
+                finalizedStateProvider: finalizedStateProvider);
+            BlockHeader genesis = Build.A.BlockHeader.WithNumber(0).WithStateRoot(Keccak.EmptyTreeHash).TestObject;
+            // No finality: the finalized block stays at genesis.
+            finalizedStateProvider.SetFinalizedPoint(genesis);
+            PatriciaTree tree = new(trieStore.GetTrieStore(null), LimboLogs.Instance);
+
+            BlockHeader head = genesis;
+            BlockHeader forkHeader = genesis;
+            for (ulong number = 1; number <= canonicalTip; number++)
+            {
+                head = CommitRandomBlock(trieStore, tree, head, (int)number);
+                if (number == forkPoint) forkHeader = head;
+            }
+
+            // Persist up to the boundary; the persisted nodes stay cached.
+            trieStore.PersistAndPruneDirtyCache();
+            Assert.That(trieStore.LastPersistedBlockNumber, Is.EqualTo(canonicalTip - pruningBoundary));
+
+            // One branch block queues a commit set far below the last persisted block.
+            CommitRandomBlock(trieStore, tree, forkHeader, 1_000_000);
+            long persistedMemoryBefore = trieStore.PersistedMemoryUsedByDirtyCache;
+
+            pruningStrategy.ShouldPrunePersistedEnabled = true;
+            trieStore.SyncPruneQueue();
+
+            // Persisted nodes can be read back from the database, so the queued set must not keep them cached.
+            Assert.That(trieStore.PersistedMemoryUsedByDirtyCache, Is.LessThan(persistedMemoryBefore / 2));
+        }
+
+        [Test]
         public void HasRoot_rejects_states_older_than_a_snapshot_that_deleted_nodes_after_a_restart()
         {
             if (scheme == INodeStorage.KeyScheme.Hash) Assert.Ignore("Past keys are tracked by path only");

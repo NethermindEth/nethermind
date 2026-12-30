@@ -1279,20 +1279,19 @@ public sealed class TrieStore : ITrieStore, IPruningTrieStore
         _lowestQueuedCommitBlockNumber = _commitSetQueue.TryGetBounds(out ulong lowest, out _) ? lowest : ulong.MaxValue;
 
     // ulong.MaxValue is the "no block number assigned yet" sentinel from TrieStoreDirtyNodesCache.NoCommitSentinel.
-    public bool IsNoLongerNeeded(ulong lastCommit)
-    {
-        if (lastCommit == ulong.MaxValue)
-        {
-            return LatestCommittedBlockNumber >= _maxDepth;
-        }
+    // A persisted node can be read back from the database, so the block-number rule alone decides its eviction.
+    internal bool CanEvictPersisted(ulong lastCommit) =>
+        lastCommit == ulong.MaxValue
+            ? LatestCommittedBlockNumber >= _maxDepth
+            : lastCommit < LastPersistedBlockNumber &&
+              LatestCommittedBlockNumber >= _maxDepth &&
+              lastCommit < LatestCommittedBlockNumber - _maxDepth;
 
-        // A commit set still queued is not persisted yet: a reorg below the last persisted block queues one,
-        // and its nodes are needed until it is persisted.
-        return lastCommit < LastPersistedBlockNumber &&
-               lastCommit < _lowestQueuedCommitBlockNumber &&
-               LatestCommittedBlockNumber >= _maxDepth &&
-               lastCommit < LatestCommittedBlockNumber - _maxDepth;
-    }
+    // A commit set still queued is not persisted yet: a reorg below the last persisted block queues one,
+    // and its nodes are needed until it is persisted.
+    public bool IsNoLongerNeeded(ulong lastCommit) =>
+        CanEvictPersisted(lastCommit) &&
+        (lastCommit == ulong.MaxValue || lastCommit < _lowestQueuedCommitBlockNumber);
 
     private void AnnounceReorgBoundaries()
     {
