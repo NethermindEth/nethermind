@@ -265,10 +265,18 @@ public static class FrameTxValidation
     }
 
     /// <summary>Returns the first error that prevents hashing <paramref name="transaction"/>.</summary>
-    public static string? HashingError(Transaction transaction) =>
-        transaction.SenderAddress is null ? MissingSender
-        : !AreFeesBelow2To128(transaction) ? FeeTooHigh
-        : ProofClaimError(transaction.Frames);
+    public static string? HashingError(Transaction transaction)
+    {
+        if (transaction.SenderAddress is null) return MissingSender;
+        if (!AreFeesBelow2To128(transaction)) return FeeTooHigh;
+        foreach (byte[]? hash in transaction.BlobVersionedHashes ?? [])
+        {
+            if (hash is null) return Messages.TxErrorMessages.MissingBlobVersionedHash;
+            if (hash.Length != Eip4844Constants.BytesPerBlobVersionedHash) return Messages.TxErrorMessages.InvalidBlobVersionedHashSize;
+        }
+
+        return ProofClaimError(transaction.Frames);
+    }
 
     /// <summary>The number of leading proof frames of <paramref name="frames"/>.</summary>
     public static int ProofFrameCount(TxFrame[] frames)

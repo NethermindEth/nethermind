@@ -5240,6 +5240,16 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
+        public void SubmitTx_rejects_a_malformed_blob_versioned_hash_before_hashing([Values] bool missing)
+        {
+            _txPool = CreatePool(new TxPoolConfig(), new TestSpecProvider(Eip8141Prototype.Instance));
+            Transaction tx = SelfVerifyFrameTx();
+            tx.BlobVersionedHashes = [missing ? null : new byte[41]];
+
+            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Invalid));
+        }
+
+        [Test]
         public void SubmitTx_rejects_a_missing_sender_before_hashing()
         {
             _txPool = CreatePool(new TxPoolConfig(), new TestSpecProvider(Eip8141Prototype.Instance));
