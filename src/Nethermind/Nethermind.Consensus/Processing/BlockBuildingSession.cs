@@ -38,7 +38,15 @@ internal sealed class BlockBuildingSession
         internal byte[]? Encoded { get; set; }
 
         // EIP-8141 proof variants can share a transaction hash but require separate validation and encodings.
-        internal bool MatchesPayload(Transaction tx) => FullHash == FrameTxHash.GetFullHash(tx);
+        internal bool MatchesPayload(Transaction tx) => FullHash == PayloadHash(tx);
+    }
+
+    private static Hash256 PayloadHash(Transaction tx)
+    {
+        if (tx.Type != TxType.FrameTx) return tx.Hash!;
+        Span<byte> root = stackalloc byte[FrameTxSsz.RootLength];
+        if (!tx.TryGetFrameRoot(root)) FrameTxSsz.WriteTransactionRoot(tx, root);
+        return new Hash256(root[..Hash256.Size]);
     }
 
     private readonly record struct ExecutionInputs(Hash256? Parent, ulong Number, ulong Timestamp, Address? Coinbase,
@@ -79,7 +87,7 @@ internal sealed class BlockBuildingSession
         int balItems, int retainedItems, TxReceipt receipt, ulong executionGas, ulong stateGas, UInt256 fees, UInt256 burntFees)
     {
         int previousChanges = _entries.Count == 0 ? 0 : _entries[^1].TotalChanges;
-        _entries.Add(new(FrameTxHash.GetFullHash(tx), tx.SenderAddress!, tx.IsServiceTransaction, changes, bal, balItems, receipt, executionGas, stateGas,
+        _entries.Add(new(PayloadHash(tx), tx.SenderAddress!, tx.IsServiceTransaction, changes, bal, balItems, receipt, executionGas, stateGas,
             fees, burntFees, previousChanges + changes.Accounts.Length + changes.Slots.Length + retainedItems));
     }
 }

@@ -19,6 +19,7 @@ using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.Evm.State;
@@ -555,6 +556,32 @@ namespace Nethermind.Blockchain.Test
                     FrameTxTestFrames.SelfVerify());
                 tx.Hash = tx.CalculateHash();
                 return tx;
+            }
+        }
+
+        [Test]
+        public void Frame_transaction_copied_hash_with_replaced_proof_is_not_reused([Values] bool recordReplacement)
+        {
+            Transaction original = FrameTxTestFrames.FrameTx(
+                FrameTxTestFrames.Proof(TestItem.AddressB, [1], default, [1], 100_000),
+                FrameTxTestFrames.SelfVerify());
+            FrameTxHash.SetHashes(original);
+            Transaction replacement = new();
+            original.CopyTo(replacement, copyHash: true);
+            replacement.Frames = FrameTxTestFrames.FrameTx(
+                FrameTxTestFrames.Proof(TestItem.AddressB, [1], default, [2], 100_000),
+                FrameTxTestFrames.SelfVerify()).Frames;
+            Hash256 fresh = FrameTxHash.ComputeFullHash(replacement);
+            BlockBuildingSession session = new();
+            session.Add(recordReplacement ? replacement : original, new([], []), null, 0, 0, new TxReceipt(), 0, 0, 0, 0);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(FrameTxHash.ComputeFullHash(original), Is.Not.EqualTo(fresh));
+                Assert.That(session.Entries[0].FullHash, recordReplacement ? Is.EqualTo(fresh) : Is.Not.EqualTo(fresh));
+                Assert.That(session.Entries[0].MatchesPayload(replacement), Is.EqualTo(recordReplacement));
+                Assert.That(new PayloadTransactions([replacement], session.Entries).Root,
+                    Is.EqualTo(new PayloadTransactions([replacement]).Root));
             }
         }
 
