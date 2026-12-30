@@ -72,31 +72,6 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
-    public void Execute_PrefixTcreatedSenderSelfDestructs_KeepsOnlyItsBalance()
-    {
-        UseBogotaWithEip8360();
-        (Transaction tx, Address sender, _) = SelfDestructingSenderTx(transient: true);
-        UInt256 swept = 1.Ether - MaxGas(tx);
-        (EthereumTransactionProcessor processor, TracedAccessWorldState state) = TracedProcessor();
-
-        TransactionResult result = Process(processor, tx);
-
-        Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-        AccountChangesAtIndex? changes = state.GetGeneratingBlockAccessList()?.GetAccountChanges(sender);
-        Assert.That(changes, Is.Not.Null);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(_stateProvider.GetBalance(Recipient), Is.EqualTo(swept));
-            Assert.That(_stateProvider.GetNonce(sender), Is.Zero);
-            Assert.That(_stateProvider.IsContract(sender), Is.False);
-            Assert.That(_stateProvider.GetBalance(sender), Is.EqualTo(1.Ether - swept - tx.SpentGas));
-            Assert.That(changes.NonceChange, Is.Null);
-            Assert.That(changes.CodeChange, Is.Null);
-            Assert.That(_stateProvider.GetCode(sender).IsEmpty, Is.True);
-        }
-    }
-
-    [Test]
     public void Execute_CreatedSenderAndChildSelfDestruct_DeletesOnlyChild()
     {
         UseBogotaWithFrames();
@@ -166,7 +141,7 @@ public partial class FrameTxProcessorTests
 
     private (Transaction Tx, Address Sender, byte[] Code) SelfDestructingSenderTx(
         FrameMode mode = FrameMode.Sender, Address? sponsor = null, bool toSelf = false, Address? wallet = null,
-        bool transient = false, params TxFrame[] additionalFrames)
+        params TxFrame[] additionalFrames)
     {
         FrameFlags approval = sponsor is null ? FrameFlags.ApproveExecutionAndPayment : FrameFlags.ApproveExecution;
         Prepare beneficiary = toSelf ? Prepare.EvmCode.Op(Instruction.ADDRESS) : Prepare.EvmCode.PushData(Recipient);
@@ -176,8 +151,7 @@ public partial class FrameTxProcessorTests
         byte[] init;
         if (wallet is null)
         {
-            Prepare setup = transient ? Prepare.EvmCode : Prepare.EvmCode.PushData(42).PushData(0).Op(Instruction.SSTORE);
-            init = setup.ForInitOf(runtime).Done;
+            init = Prepare.EvmCode.PushData(42).PushData(0).Op(Instruction.SSTORE).ForInitOf(runtime).Done;
         }
         else
         {
@@ -188,9 +162,8 @@ public partial class FrameTxProcessorTests
 
         Address factory = TestItem.AddressF;
         byte[] salt = new byte[32];
-        Address sender = transient ? ContractAddress.FromTransientCreate(factory, salt, init) : ContractAddress.From(factory, salt, init);
-        Prepare create = transient ? Prepare.EvmCode.TCreate(init, salt, UInt256.Zero) : Prepare.EvmCode.Create2(init, salt, UInt256.Zero);
-        DeployContract(factory, create.POP().STOP().Done);
+        Address sender = ContractAddress.From(factory, salt, init);
+        DeployContract(factory, Prepare.EvmCode.Create2(init, salt, UInt256.Zero).POP().STOP().Done);
         if (sponsor is not null) DeployContract(sponsor, ApproveCode(FrameFlags.ApprovePayment), 1.Ether);
         _stateProvider.CreateAccount(sender, 1.Ether);
         _stateProvider.Commit(Spec);

@@ -601,8 +601,8 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
                 "frame-tx self-destruct finalization assumes EIP-8246 (balance kept, no burn log) and a zero post-EIP-3529 destroy refund, so it emits no burn log, adds no refund and needs no canonical ordering");
             foreach (Address toBeDestroyed in accessTracker.DestroyList)
             {
-                // EIP-8141: SELFDESTRUCT preserves the sender even if this transaction created it, unless it is an EIP-8360 TCREATE account.
-                if (toBeDestroyed == frameContext.Sender && !accessTracker.IsTransientCreate(WorldState, toBeDestroyed, out _))
+                // EIP-8141: SELFDESTRUCT preserves the sender even if this transaction created it.
+                if (toBeDestroyed == frameContext.Sender)
                 {
                     continue;
                 }
