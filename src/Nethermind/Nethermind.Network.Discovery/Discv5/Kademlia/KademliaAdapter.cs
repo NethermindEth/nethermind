@@ -1237,10 +1237,13 @@ public sealed class KademliaAdapter(
     private bool TryAcceptHandshake(IPEndPoint endpoint)
     {
         bool sourceAccepted = (HandshakeSourceLimiter ?? _handshakeRateLimiter).TryAccept(endpoint.Address);
-        bool isIpv6 = endpoint.AddressFamily == AddressFamily.InterNetworkV6 && !endpoint.Address.IsIPv4MappedToIPv6;
-        bool prefixAccepted = !isIpv6 || (HandshakePrefixLimiter ?? _handshakePrefixRateLimiter).TryAccept(endpoint.Address);
+        bool prefixAccepted = !UsesHandshakePrefixLimit(endpoint.Address) || (HandshakePrefixLimiter ?? _handshakePrefixRateLimiter).TryAccept(endpoint.Address);
         return sourceAccepted && prefixAccepted;
     }
+
+    // Like the routing table, group only public IPv6 sources by prefix: local sites share one prefix.
+    internal static bool UsesHandshakePrefixLimit(IPAddress address)
+        => address.AddressFamily == AddressFamily.InterNetworkV6 && !address.IsIPv4MappedToIPv6 && !address.IsLoopbackOrPrivateOrLinkLocal;
 
     private void StartEndpointCheck(Node remoteNode, CancellationToken token)
     {

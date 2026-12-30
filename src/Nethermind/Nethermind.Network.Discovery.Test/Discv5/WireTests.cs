@@ -266,6 +266,15 @@ public class WireTests
         }
     }
 
+    [TestCase("2001:4860:1:2::1", true)]
+    [TestCase("::1", false)]
+    [TestCase("fe80::1", false)]
+    [TestCase("fd00:1:2::1", false)]
+    [TestCase("::ffff:8.8.8.8", false)]
+    [TestCase("8.8.8.8", false)]
+    public void HandshakePrefixLimit_ShouldApplyOnlyToPublicIpv6Sources(string address, bool expected)
+        => Assert.That(KademliaAdapter.UsesHandshakePrefixLimit(IPAddress.Parse(address)), Is.EqualTo(expected));
+
     [Test]
     public async Task InvalidHandshakes_ShouldNotExhaustHandshakeBudget()
     {
