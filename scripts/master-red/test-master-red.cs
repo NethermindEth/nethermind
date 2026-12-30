@@ -189,6 +189,7 @@ foreach (var rid in new[] { "linux-arm64", "osx-x64", "win-x64" })
     Test("rid_suffix_skips " + rid, Inspect(failed: [Job($"build / Build release ({rid})")], dry: true).Decision.Contains("recheck"));
 
 Test("flaky_classifier_skips", Inspect(Parses, flaky: true).Decision.Contains("flaky"));
+Test("human_rerun_waits_for_flaky_bot", Inspect(Parses, existing: true, runs: [rerun, rerun], bots: [queued], polls: [busy, done]) is { Decision: "proceed", Sleeps: 2, Reruns: 0 });
 Test("rerun_waits_for_flaky_bot", Inspect(Parses, runs: [red, red, rerun], bots: [queued], polls: [busy, done]) is { Decision: "proceed", Sleeps: 3, Reruns: 1 });
 Test("publication_after_flaky_bot_finishes", Inspect(recheck: true, runs: [rerun, rerun], bots: [busy], polls: [done]) is { Decision: "proceed", Sleeps: 1, Reruns: 0 });
 var afterWait = Inspect(Parses, runs: [red, red], greens: [green, newer], bots: [busy], polls: [done]);
@@ -253,26 +254,29 @@ try
     var fakeDate = limitDir.FullName + "/date";
     File.WriteAllText(fakeDate, "#!/bin/bash\necho 2026-12-29\n");
     ScriptProcess.Run("chmod", ["+x", fakeGh, fakeDate], default).GetAwaiter().GetResult();
-    var attemptRuns = new List<int>();
+    var attemptRuns = new List<object>();
+    object Attempt(int run, string created) => new { created_at = created, workflow_run = new { id = run } };
     object Marker(int id, int run, string created) => new { id, expired = false, created_at = created, workflow_run = new { id = run } };
     bool Allowed(params object[] markers)
     {
-        File.WriteAllText(limitDir.FullName + "/attempts.json", JsonSerializer.Serialize(new { artifacts = attemptRuns.Select(r => new { workflow_run = new { id = r } }) }));
+        File.WriteAllText(limitDir.FullName + "/attempts.json", JsonSerializer.Serialize(new { artifacts = attemptRuns }));
         File.WriteAllText(limitDir.FullName + "/markers.json", JsonSerializer.Serialize(new { artifacts = markers }));
         File.WriteAllText(limitDir.FullName + "/output", "");
         var result = ScriptProcess.Run("env", ["PATH=" + limitDir.FullName + ":" + Environment.GetEnvironmentVariable("PATH"), "MARKERS=" + limitDir.FullName + "/markers.json",
             "ATTEMPTS=" + limitDir.FullName + "/attempts.json", "RUNS=" + limitDir.FullName, "GITHUB_OUTPUT=" + limitDir.FullName + "/output", "GITHUB_REPOSITORY=repo", "GITHUB_RUN_ID=300",
-            "GITHUB_EVENT_NAME=schedule", "SIGNATURE=sig", "bash", step], default).GetAwaiter().GetResult();
+            "GITHUB_EVENT_NAME=schedule", "SIGNATURE=sig", "bash", "-eo", "pipefail", step], default).GetAwaiter().GetResult();
         if (result.Code != 0) throw new InvalidOperationException(result.Error);
         return File.ReadAllText(limitDir.FullName + "/output").Contains("ok=true");
     }
     var yesterday = Marker(100, 90, "2026-12-28T23:50:00Z");
+    attemptRuns.Add(Attempt(90, "2026-12-28T23:50:00Z"));
     Test("yesterdays_marker_does_not_block_today", Allowed(yesterday));
     var completedToday = Marker(200, 395, "2026-12-29T09:00:00Z");
     Test("completed_run_without_attempt_does_not_block", Allowed(yesterday, completedToday, Marker(400, 300, "2026-12-29T09:05:00Z")));
-    attemptRuns.Add(395);
+    attemptRuns.Add(Attempt(395, "2026-12-29T09:00:00Z"));
     Test("todays_lower_marker_blocks", !Allowed(yesterday, completedToday, Marker(400, 300, "2026-12-29T09:05:00Z")));
     attemptRuns.Clear();
+    attemptRuns.Add(Attempt(90, "2026-12-28T23:50:00Z"));
     File.WriteAllText(limitDir.FullName + "/90", "in_progress");
     Test("unfinished_run_from_before_midnight_blocks", !Allowed(yesterday));
     File.Delete(limitDir.FullName + "/90");

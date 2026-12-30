@@ -324,6 +324,7 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
             return Review(proof.GetProperty("failures").Deserialize<Failures>() ?? throw new JsonException(), null, true);
         }
         Failures? previous = null;
+        var waitForFlakyBot = !dry && attempt > 1;
         if (!dryFirst && attempt == 1)
         {
             previous = FailedJobs(id, 1);
@@ -345,7 +346,7 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
         }
         else if (!dryFirst) previous = FailedJobs(id, attempt - 1);
         var failures = FailedJobs(id, attempt);
-        var decision = Review(failures, previous, false);
+        var decision = Review(failures, previous, waitForFlakyBot);
         if (decision != "proceed") return decision;
         var green = Api(workflow + Green + "&created=%3C" + run.Text("created_at")).Rows("workflow_runs").FirstOrDefault();
         if (green.ValueKind == JsonValueKind.Undefined) return "no last green master run found before the failure";
