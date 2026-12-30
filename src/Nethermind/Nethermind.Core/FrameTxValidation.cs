@@ -21,6 +21,11 @@ public static class FrameTxValidation
     public const string FeeTooHigh = "frame transaction max_fee and max_priority_fee_per_gas must be less than 2^128";
     /// <summary>The largest <c>max_fee</c> and <c>max_priority_fee_per_gas</c> a frame transaction may name.</summary>
     public static readonly UInt256 MaxAllowedFee = new(ulong.MaxValue, ulong.MaxValue);
+
+    /// <summary>Whether <c>max_fee</c> and <c>max_priority_fee_per_gas</c> of <paramref name="transaction"/> both fit in 128 bits.</summary>
+    public static bool AreFeesBelow2To128(Transaction transaction) =>
+        transaction.MaxFee <= MaxAllowedFee && transaction.MaxPriorityFeePerGas <= MaxAllowedFee;
+
     public const string InvalidMode = "frame mode must be DEFAULT, VERIFY, SENDER, ASSERT, or PROOF";
     public const string AssertFrameNotTrailing = "ASSERT frames must form a trailing suffix of the frame list";
     public const string AssertFrameNotEnabled = "ASSERT frames are not enabled";
@@ -92,7 +97,7 @@ public static class FrameTxValidation
             return false;
         }
 
-        if (!IsBelow2To128(transaction.MaxFee) || !IsBelow2To128(transaction.MaxPriorityFeePerGas))
+        if (!AreFeesBelow2To128(transaction))
         {
             error = FeeTooHigh;
             return false;
@@ -228,8 +233,6 @@ public static class FrameTxValidation
         // The EIP-7594 blob-count limit and versioned-hash version byte need the release spec, so they
         // are enforced by FrameTxFieldsTxValidator rather than in this stateless check.
         return true;
-
-        static bool IsBelow2To128(in UInt256 value) => value <= MaxAllowedFee;
 
         static bool BelongsToAtomicBatch(TxFrame[] frames, int i) =>
             (frames[i].Flags & FrameFlags.AtomicBatch) != 0

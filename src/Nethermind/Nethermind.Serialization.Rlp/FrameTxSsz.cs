@@ -71,6 +71,7 @@ public static class FrameTxSsz
     private static Chunk PayloadRoot(Transaction tx)
     {
         Address sender = tx.SenderAddress ?? throw new RlpReaderException("A frame transaction requires a sender.");
+        if (!FrameTxValidation.AreFeesBelow2To128(tx)) throw new RlpReaderException(FrameTxValidation.FeeTooHigh);
         TxFrame[] frames = tx.Frames ?? [];
         UInt256[] keys = tx.NonceKeys ?? [];
         byte[]?[] blobs = tx.BlobVersionedHashes ?? [];

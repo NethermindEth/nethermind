@@ -438,7 +438,45 @@ public class FrameTxDecoderTests
         blobCarrying.BlobVersionedHashes = [FilledBytes(32, 0x01), FilledBytes(32, 0x02)];
         yield return new TestCaseData(blobCarrying).SetName("Roundtrip_WithBlobFields");
 
-        yield return new TestCaseData(WithMaxFee(CreateFrameTx(), UInt256.MaxValue)).SetName("Roundtrip_MaxFeeAtTheUInt256Maximum");
+        yield return new TestCaseData(WithMaxFee(CreateFrameTx(), FrameTxValidation.MaxAllowedFee)).SetName("Roundtrip_MaxFeeAtTheUInt128Maximum");
+    }
+
+    [Test]
+    public void Roundtrip_MaxFeeAtTheUInt256Maximum()
+    {
+        Transaction tx = WithMaxFee(CreateFrameTx(), UInt256.MaxValue);
+        RlpReader reader = new(EncodeConsensusPayload(tx));
+
+        Transaction decoded = _txDecoder.DecodeGuardNotNull(ref reader, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.ExcludeHashes);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(decoded.MaxFee, Is.EqualTo(UInt256.MaxValue));
+            Assert.That(decoded.DecodedMaxFeePerGas, Is.EqualTo(tx.DecodedMaxFeePerGas));
+        }
+    }
+
+    [TestCase(true, TestName = "Hash_MaxFeeAtTwoToThe128_Throws")]
+    [TestCase(false, TestName = "Hash_PriorityFeeAtTwoToThe128_Throws")]
+    public void Hash_FeeAtTwoToThe128_ThrowsAndDecodeWithHashesFails(bool maxFee)
+    {
+        Transaction tx = CreateFrameTx();
+        if (maxFee) tx.MaxFee = UInt256.One << 128;
+        else tx.GasPrice = UInt256.One << 128;
+        byte[] payload = EncodeConsensusPayload(tx);
+
+        void Decode()
+        {
+            RlpReader reader = new(payload);
+            _txDecoder.DecodeGuardNotNull(ref reader, RlpBehaviors.SkipTypedWrapping);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(() => FrameTxHash.ComputeFullHash(tx), Throws.InstanceOf<RlpReaderException>().With.Message.EqualTo(FrameTxValidation.FeeTooHigh));
+            Assert.That(() => FrameTxHash.Compute(tx), Throws.InstanceOf<RlpReaderException>().With.Message.EqualTo(FrameTxValidation.FeeTooHigh));
+            Assert.That(Decode, Throws.InstanceOf<RlpReaderException>().With.Message.EqualTo(FrameTxValidation.FeeTooHigh));
+        }
     }
 
     private static Transaction WithMaxFee(Transaction tx, UInt256 maxFee)
