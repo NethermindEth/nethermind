@@ -309,6 +309,25 @@ public partial class FrameTxProcessorTests
         Assert.That(json, Does.Contain("gasUsed").And.Not.Contain("stateGas").And.Not.Contain("stateUsed"));
     }
 
+    [Test]
+    public void ParityTrace_FrameTx_NestedCallCostsItsExecutionGas([Values] bool streamed)
+    {
+        const ulong slotCost = Eip8038Constants.ColdStorageAccess + Eip8038Constants.StorageWrite;
+        const ParityTraceStreamMode mode = ParityTraceStreamMode.Replay;
+        Transaction tx = ParityScenarioTx("stateGasInNestedCall");
+        JsonNode trace = JsonNode.Parse(streamed ? StreamedParityJson(mode, tx) : BufferedParityJson(mode, tx))![0]!;
+
+        JsonNode nestedCall = trace["trace"]!.AsArray().Single(static action => action!["traceAddress"]!.AsArray().Count == 2)!;
+        JsonNode frameCode = trace["vmTrace"]!["ops"]![1]!["sub"]!;
+        JsonNode nestedCode = frameCode["ops"]!.AsArray().Single(static op => op!["sub"] is not null)!["sub"]!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(nestedCode["ops"]!.AsArray().Select(static op => op!["cost"]!.GetValue<ulong>()),
+                Is.EqualTo(new[] { GasCostOf.VeryLow, GasCostOf.VeryLow, slotCost, 0UL }));
+            Assert.That(nestedCall["result"]!["gasUsed"]!.GetValue<string>(), Is.EqualTo($"0x{2 * GasCostOf.VeryLow + slotCost:x}"));
+        }
+    }
+
     /// <summary>A frame ending on its nested call's return, driven without the resume gas update that normally
     /// clears the call's gas carry-over, must not pass it to the next frame's first operation.</summary>
     [Test]

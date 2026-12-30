@@ -11,7 +11,7 @@ namespace Nethermind.Blockchain.Tracing.ParityStyle;
 /// the signed net state gas it used, zero when it reverted. Its <c>gasUsed</c> is execution gas alone, so state gas
 /// that spilled into the execution budget is taken out of it, as it is out of an operation's <c>cost</c>. A
 /// <c>vmTrace</c> operation reports the state gas it charged and the reservoir it left. An EIP-8141 frame transaction
-/// reports none of these, only the execution gas.
+/// reports none of these, only the execution gas, which its state gas never spills into.
 /// </remarks>
 public partial class ParityLikeTxTracer : ITraceActionStateGas, ITraceOperationStateGas, ITraceOperationRemainingStateGas
 {
@@ -20,7 +20,10 @@ public partial class ParityLikeTxTracer : ITraceActionStateGas, ITraceOperationS
     private ulong _operationStateGasReservoir;
     private (long Used, ulong Reservoir)? _endingActionStateGas;
 
-    void ITraceActionStateGas.ReportActionStateGasReservoir(ulong reservoir) => _nextActionStateGasReservoir = reservoir;
+    void ITraceActionStateGas.ReportActionStateGasReservoir(ulong reservoir)
+    {
+        if (_frameTx is null) _nextActionStateGasReservoir = reservoir;
+    }
 
     void ITraceActionStateGas.ReportCollidedCreationGas(ulong gas) => _collidedCreationGas = gas;
 
@@ -29,9 +32,15 @@ public partial class ParityLikeTxTracer : ITraceActionStateGas, ITraceOperationS
 
     void ITraceOperationStateGas.ReportOperationStateGasReservoir(ulong reservoir) => _operationStateGasReservoir = reservoir;
 
-    void ITraceOperationStateGas.ReportOperationStateGasCost(long stateGasCost) => SetOperationStateGasCost(stateGasCost);
+    void ITraceOperationStateGas.ReportOperationStateGasCost(long stateGasCost)
+    {
+        if (_frameTx is null) SetOperationStateGasCost(stateGasCost);
+    }
 
-    void ITraceOperationRemainingStateGas.ReportOperationRemainingStateGas(ulong reservoir) => SetOperationRemainingStateGas(reservoir);
+    void ITraceOperationRemainingStateGas.ReportOperationRemainingStateGas(ulong reservoir)
+    {
+        if (_frameTx is null) SetOperationRemainingStateGas(reservoir);
+    }
 
     protected virtual void SetOperationStateGasCost(long stateGasCost)
     {

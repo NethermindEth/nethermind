@@ -75,35 +75,6 @@ public partial class ParityLikeTxTracer : IFrameTxReceiptTracer
             }
         }
 
-        /// <summary>Clears the state gas of the finished trace, which its execution gas was computed with.</summary>
-        public void RemoveStateGas()
-        {
-            if (tracer._spec?.IsEip8037Enabled == false) return;
-            if (_root is not null) RemoveStateGas(_root);
-            if (tracer._trace.VmTrace is { } vmTrace) RemoveStateGas(vmTrace);
-        }
-
-        private static void RemoveStateGas(ParityTraceAction action)
-        {
-            action.StateGasReservoir = null;
-            action.Result?.StateGasUsed = null;
-            foreach (ParityTraceAction subtrace in action.Subtraces)
-            {
-                RemoveStateGas(subtrace);
-            }
-        }
-
-        private static void RemoveStateGas(ParityVmTrace vmTrace)
-        {
-            foreach (ParityVmOperationTrace? operation in vmTrace.Operations ?? [])
-            {
-                if (operation is null) continue;
-                operation.StateGasCost = 0;
-                operation.StateUsed = 0;
-                if (operation.Sub is { } sub) RemoveStateGas(sub);
-            }
-        }
-
         public void MarkSucceeded(in GasConsumed gasSpent)
         {
             EnsureRoot();
