@@ -75,6 +75,18 @@ foreach (var (client, contents, expected) in new[] { ("nethermind", "Nethermind 
         var log = tests.Write("private.log", contents);
         RpcScriptTests.Assert(SweepRunner.ScanNodeLog(log, client, "arm", true) == expected && !File.Exists(log), "health gate or private cleanup changed");
     });
+tests.Case("private node log severe categories are aggregate-only", () =>
+{
+    const string secret = "sensitive dummy payload";
+    var log = tests.Write("private-diagnostics.log", $"E20261230 11:15:38.493403 127449773897408 IoUringBackend.cpp:545] io_uring_queue_init_params(512,512) failed ret = -1:\"Unknown error -1\" 0x73ebf9a1b000. {secret}\nFatal {secret}\nUnhandled {secret}\nERROR io_uring_queue_init_params failed Unknown error -10 {secret}\nERROR other {secret}\nNethermind is shut down\n");
+    using var output = new StringWriter();
+    var original = Console.Out;
+    try { Console.SetOut(output); RpcScriptTests.Assert(!SweepRunner.ScanNodeLog(log, "geth", "arm", true), "warning-only log became unhealthy"); }
+    finally { Console.SetOut(original); }
+    var warning = output.ToString();
+    RpcScriptTests.Assert(warning.Contains("5 severe log line(s) io_uring_startup_fallback=1 fatal_or_unhandled=2 other_severe=2 shutdown_marker_present=True", StringComparison.Ordinal), "severe category summary missing");
+    RpcScriptTests.Assert(!warning.Contains(secret, StringComparison.Ordinal) && !File.Exists(log), "private log content leaked or cleanup changed");
+});
 if (!OperatingSystem.IsLinux()) { Console.WriteLine("SKIP Linux sweep process harness"); tests.Complete(); return; }
 
 var scriptRoot = Path.Combine(tests.DirectoryPath, "scripts"); Directory.CreateDirectory(scriptRoot);

@@ -460,7 +460,8 @@ internal sealed partial class SweepRunner(SweepConfiguration configuration)
     internal static bool ScanNodeLog(string path, string client, string label, bool privateCorpus)
     {
         if (!File.Exists(path)) return false;
-        var exceptions = 0; var invalid = false; var shutdown = false; var severe = 0;
+        var exceptions = 0; var invalid = false; var shutdown = false;
+        var ioUringStartupFallback = 0; var fatalOrUnhandled = 0; var otherSevere = 0;
         foreach (var raw in File.ReadLines(path))
         {
             var line = AnsiRegex().Replace(raw, "");
@@ -468,10 +469,16 @@ internal sealed partial class SweepRunner(SweepConfiguration configuration)
             { exceptions++; if (!privateCorpus && exceptions <= 20) Console.WriteLine(line); }
             invalid |= InvalidBlockRegex().IsMatch(line);
             shutdown |= line.Contains("Nethermind is shut down", StringComparison.Ordinal);
-            if (SevereRegex().IsMatch(line)) severe++;
+            if (SevereRegex().IsMatch(line))
+            {
+                if (line.Contains("Fatal", StringComparison.OrdinalIgnoreCase) || line.Contains("Unhandled", StringComparison.OrdinalIgnoreCase)) fatalOrUnhandled++;
+                else if (IoUringStartupFallbackRegex().IsMatch(line)) ioUringStartupFallback++;
+                else otherSevere++;
+            }
         }
         if (exceptions > 0) Console.WriteLine($"::warning::{label}: {exceptions} Exception line(s) in node log");
-        if (severe > 0) Console.WriteLine($"::warning::{label}: {severe} severe log line(s)");
+        var severe = ioUringStartupFallback + fatalOrUnhandled + otherSevere;
+        if (severe > 0) Console.WriteLine($"::warning::{label}: {severe} severe log line(s) io_uring_startup_fallback={ioUringStartupFallback} fatal_or_unhandled={fatalOrUnhandled} other_severe={otherSevere} shutdown_marker_present={shutdown}");
         if (privateCorpus) File.Delete(path);
         return client == "nethermind" && (exceptions > 0 || invalid || !shutdown);
     }
@@ -563,6 +570,8 @@ internal sealed partial class SweepRunner(SweepConfiguration configuration)
     private static partial Regex AnsiRegex();
     [GeneratedRegex(@"invalid[\s_-]*block", RegexOptions.IgnoreCase)]
     private static partial Regex InvalidBlockRegex();
+    [GeneratedRegex(@"IoUringBackend\.cpp:\d+\]\s+io_uring_queue_init_params\(\d+,\d+\)\s+failed\s+ret\s*=\s*-1:\s*""Unknown error -1""", RegexOptions.IgnoreCase)]
+    private static partial Regex IoUringStartupFallbackRegex();
     [GeneratedRegex("Unhandled|Fatal|ERROR", RegexOptions.IgnoreCase)]
     private static partial Regex SevereRegex();
 }
