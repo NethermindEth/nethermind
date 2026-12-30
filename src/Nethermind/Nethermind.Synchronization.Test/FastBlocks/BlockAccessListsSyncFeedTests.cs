@@ -151,6 +151,33 @@ public class BlockAccessListsSyncFeedTests
     }
 
     [Test]
+    public async Task Stores_the_rest_of_the_batch_without_penalizing_the_peer_when_a_header_is_missing_locally()
+    {
+        SetUpThreeBlockFeed();
+        using BlockAccessListsSyncBatch batch = (await _feed.PrepareRequest())!;
+        BlockInfo[] requested = [.. batch.Infos.OfType<BlockInfo>()];
+        BlockInfo missing = requested.Single(static info => info.BlockNumber == 2);
+        _blockTree.FindHeader(missing.BlockHash, blockNumber: missing.BlockNumber).Returns((BlockHeader?)null);
+        batch.Response = BuildBlockAccessLists(requested.Select(static _ => EmptyBlockAccessList).ToArray());
+        batch.ResponseSourcePeer = CreateSession(TestItem.PublicKeyA);
+
+        SyncResponseHandlingResult result = _feed.HandleResponse(batch);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(requested, Has.Length.EqualTo(3));
+            Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.OK));
+            _syncPeerPool.DidNotReceive().ReportBreachOfProtocol(Arg.Any<PeerInfo>(), Arg.Any<DisconnectReason>(), Arg.Any<string>());
+            _blockAccessListStore.Received(2).Insert(Arg.Any<ulong>(), Arg.Any<Hash256>(), Arg.Any<byte[]>());
+            _blockAccessListStore.DidNotReceive().Insert(missing.BlockNumber, Arg.Any<Hash256>(), Arg.Any<byte[]>());
+        }
+
+        // Only the height without a header is pending again.
+        using BlockAccessListsSyncBatch? retry = await _feed.PrepareRequest();
+        Assert.That(retry?.Infos.OfType<BlockInfo>().Select(static info => info.BlockNumber), Is.EqualTo(new[] { missing.BlockNumber }));
+    }
+
+    [Test]
     public void Treats_pivot_without_block_access_list_hash_as_temporarily_finished()
     {
         const ulong previousBarrier = 123;

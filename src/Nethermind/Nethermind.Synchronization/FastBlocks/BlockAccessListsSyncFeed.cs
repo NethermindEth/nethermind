@@ -279,23 +279,6 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
         }
     }
 
-    private bool IsValidAccessList(BlockInfo blockInfo, ReadOnlySpan<byte> accessListRlp, out string? errorMessage)
-    {
-        BlockHeader? header = _blockTree.FindHeader(blockInfo.BlockHash, blockNumber: blockInfo.BlockNumber);
-        bool isValid;
-        if (header is null)
-        {
-            errorMessage = "missing header";
-            isValid = false;
-        }
-        else
-        {
-            isValid = BlockAccessListHashValidator.Validate(header, accessListRlp, out errorMessage);
-        }
-
-        return isValid;
-    }
-
     private int InsertBlockAccessLists(BlockAccessListsSyncBatch batch)
     {
         bool hasBreachedProtocol = false;
@@ -303,6 +286,9 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
         int gaps = 0;
         ulong lowestGap = ulong.MaxValue;
         ulong highestGap = 0;
+        int missingHeaders = 0;
+        ulong lowestMissingHeader = ulong.MaxValue;
+        ulong highestMissingHeader = 0;
         RemoveSkippedUnavailable();
 
         BlockInfo?[] blockInfos = batch.Infos;
@@ -328,8 +314,19 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
                     break;
                 }
 
+                BlockHeader? header = _blockTree.FindHeader(blockInfo.BlockHash, blockNumber: blockInfo.BlockNumber);
+                if (header is null)
+                {
+                    // The list cannot be checked without the header, which is a local gap and not the peer's fault.
+                    missingHeaders++;
+                    lowestMissingHeader = ulong.Min(lowestMissingHeader, blockInfo.BlockNumber);
+                    highestMissingHeader = ulong.Max(highestMissingHeader, blockInfo.BlockNumber);
+                    _syncStatusList.MarkPending(blockInfo);
+                    continue;
+                }
+
                 string? errorMessage = null;
-                bool isValid = !hasBreachedProtocol && IsValidAccessList(blockInfo, accessListRlp, out errorMessage);
+                bool isValid = !hasBreachedProtocol && BlockAccessListHashValidator.Validate(header, accessListRlp, out errorMessage);
                 if (isValid)
                 {
                     // Share the store's range-deletion lock so deletion cannot pass between the cutoff check and write.
@@ -383,6 +380,9 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
 
         if (gaps > 0 && _logger.IsWarn)
             _logger.Warn($"Leaving out {gaps} block access lists between {lowestGap} and {highestGap}: unavailable from {MaxUnavailableResponses} peers.");
+
+        if (missingHeaders > 0 && _logger.IsWarn)
+            _logger.Warn($"Could not find headers of {missingHeaders} blocks between {lowestMissingHeader} and {highestMissingHeader} to check their block access lists.");
 
         UpdateSyncReport();
         LogPostProcessingBatchInfo(batch, validResponsesCount);
