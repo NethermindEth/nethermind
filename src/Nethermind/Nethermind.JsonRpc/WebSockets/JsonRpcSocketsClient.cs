@@ -159,7 +159,7 @@ public class JsonRpcSocketsClient<TStream> : SocketClient<TStream>, IJsonRpcDupl
         {
             // Surface the failed send itself: the cancellation it caused, or a later sender's rejection wrapping it,
             // would hide a client reset from disconnect filters.
-            ExceptionDispatchInfo.Throw(failure);
+            if (!IsClosed || failure is not OperationCanceledException) ExceptionDispatchInfo.Throw(failure);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && IsClosed && _sendLock.Failure is null)
         {
@@ -174,7 +174,7 @@ public class JsonRpcSocketsClient<TStream> : SocketClient<TStream>, IJsonRpcDupl
         // The failed send's cancellation can close the transport before a worker observes it, ending every task cleanly.
         if (sendFailedBeforeClose && !cancellationToken.IsCancellationRequested && _sendLock.Failure is { } sendFailure)
         {
-            ExceptionDispatchInfo.Throw(sendFailure);
+            if (!IsClosed || sendFailure is not OperationCanceledException) ExceptionDispatchInfo.Throw(sendFailure);
         }
     }
 
@@ -234,6 +234,7 @@ public class JsonRpcSocketsClient<TStream> : SocketClient<TStream>, IJsonRpcDupl
             // Subscription cancellation may stop a queued message, but must not truncate one already started.
             cancellationToken.ThrowIfCancellationRequested();
             long responseSize = await SocketJsonRpcResponseWriter.WriteMessageAsync(_stream, _sendLock, response, connectionToken);
+            IncrementBytesSentMetric(responseSize);
             return (int)responseSize;
         }
         catch
