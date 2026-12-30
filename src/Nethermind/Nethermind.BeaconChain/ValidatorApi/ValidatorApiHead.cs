@@ -32,7 +32,7 @@ public sealed class ValidatorApiHead(BeaconChainSpec spec, SlotClock slotClock, 
     }
 
     /// <summary>The published head and its post-state, frozen for one call.</summary>
-    internal (HeadSnapshot Head, ForkedBeaconState State) RequireHeadState()
+    public (HeadSnapshot Head, ForkedBeaconState State) RequireHeadState()
     {
         HeadSnapshot head = headSnapshots.Current ?? throw NotReady("The node has no head yet.");
         return (head, head.State ?? throw StartCapturingHeadState());
@@ -96,11 +96,11 @@ public sealed class ValidatorApiHead(BeaconChainSpec spec, SlotClock slotClock, 
     }
 
     /// <summary><c>get_block_root_at_slot(state, compute_start_slot_at_epoch(epoch - 1) - 1)</c> on the head's chain, or the genesis block root when that underflows.</summary>
-    internal static Hash256 DependentRoot(HeadSnapshot head, ForkedBeaconState state, ulong epoch) =>
+    public static Hash256 DependentRoot(HeadSnapshot head, ForkedBeaconState state, ulong epoch) =>
         BlockRootAtSlot(head, state, epoch > 1 ? BeaconStateAccessors.ComputeStartSlotAtEpoch(epoch - 1) - 1 : 0);
 
     /// <summary>The latest block at or before <paramref name="slot"/> on the head's chain, as the head state advanced to that slot names it.</summary>
-    internal static Hash256 BlockRootAtSlot(HeadSnapshot head, ForkedBeaconState state, ulong slot) =>
+    public static Hash256 BlockRootAtSlot(HeadSnapshot head, ForkedBeaconState state, ulong slot) =>
         slot >= state.Slot ? head.Status.HeadRoot! : state.GetBlockRootAtSlot(slot);
 
     internal static BeaconNodeApiException NotServed(string route) => NotSupported($"{route} is not served by this node yet.");

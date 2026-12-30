@@ -112,7 +112,7 @@ public sealed class PtcDutyRunner(
             foreach (SubmissionFailure failure in failures)
                 Skip("RefusedOnSubmit", 1, $"the node refused the payload attestation of validator {votes[failure.Index].ValidatorIndex}: {failure.Message}");
 
-            Interlocked.Add(ref Metrics.ValidatorPayloadAttestationsSubmittedCount, (ulong)(votes.Count - failures.Count));
+            Metrics.BeaconChainValidatorPayloadAttestationsSubmitted += (ulong)(votes.Count - failures.Count);
             if (_logger.IsInfo) _logger.Info($"Submitted {votes.Count - failures.Count} payload attestations for slot {slot}");
         }
         catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)

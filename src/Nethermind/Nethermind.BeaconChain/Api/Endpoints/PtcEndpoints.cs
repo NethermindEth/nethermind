@@ -14,7 +14,7 @@ using Nethermind.Core.Crypto;
 namespace Nethermind.BeaconChain.Api.Endpoints;
 
 /// <summary>The payload timeliness committee routes, each a thin handler over <see cref="IPtcApi"/> as <see cref="ValidatorEndpoints"/> describes.</summary>
-internal sealed class PtcEndpoints(IPtcApi ptcApi)
+public sealed class PtcEndpoints(IPtcApi ptcApi)
 {
     private static readonly int MaxVotesSszLength = PayloadAttestationMessage.GetLength(new PayloadAttestationMessage[Presets.PtcSize]);
 
@@ -35,7 +35,7 @@ internal sealed class PtcEndpoints(IPtcApi ptcApi)
         if (await ptcApi.ProducePayloadAttestationData(parsedSlot, cancellationToken) is not { } data) return Results.NoContent();
         return ApiResults.SszOrJson(
             ssz: () => ApiResults.Ssz(Types.PayloadAttestationData.Encode(data)),
-            json: () => ApiResults.Json(new AggregatorEndpoints.VersionedDto<PayloadAttestationDataDto>(BeaconFork.Gloas.Name,
+            json: () => ApiResults.Json(new VersionedDto<PayloadAttestationDataDto>(BeaconFork.Gloas.Name,
                 new PayloadAttestationDataDto(data.BeaconBlockRoot!.ToString(), data.Slot.ToString(), data.PayloadPresent, data.BlobDataAvailable)))).WithConsensusVersion(BeaconFork.Gloas);
     }
 
@@ -70,18 +70,22 @@ internal sealed class PtcEndpoints(IPtcApi ptcApi)
             }
             : null;
 
+    private sealed record VersionedDto<TData>(
+        [property: JsonPropertyName("version")] string Version,
+        [property: JsonPropertyName("data")] TData Data);
+
     private sealed record PtcDutyDto(
         [property: JsonPropertyName("pubkey")] string PublicKey,
         [property: JsonPropertyName("validator_index")] string ValidatorIndex,
         [property: JsonPropertyName("slot")] string Slot);
 
-    internal sealed record PayloadAttestationDataDto(
+    public sealed record PayloadAttestationDataDto(
         [property: JsonPropertyName("beacon_block_root")] string BeaconBlockRoot,
         [property: JsonPropertyName("slot")] string Slot,
         [property: JsonPropertyName("payload_present"), JsonRequired] bool PayloadPresent,
         [property: JsonPropertyName("blob_data_available"), JsonRequired] bool BlobDataAvailable);
 
-    internal sealed record PayloadAttestationMessageDto(
+    public sealed record PayloadAttestationMessageDto(
         [property: JsonPropertyName("validator_index")] string ValidatorIndex,
         [property: JsonPropertyName("data")] PayloadAttestationDataDto Data,
         [property: JsonPropertyName("signature")] string Signature);
