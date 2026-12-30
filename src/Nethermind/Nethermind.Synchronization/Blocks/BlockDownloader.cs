@@ -312,11 +312,23 @@ namespace Nethermind.Synchronization.Blocks
 
         public void PruneDownloadBuffer()
         {
-            foreach (KeyValuePair<Hash256, BlockEntry> kv in _downloadRequests)
+            KeyValuePair<Hash256, BlockEntry>[] entries = _downloadRequests.ToArray();
+            Array.Sort(entries, static (a, b) => a.Value.Header.Number.CompareTo(b.Value.Header.Number));
+
+            // Withholding required data or serving an invalid body drops the peer, which can put the feed to sleep before
+            // the block, or a block behind it, gets its verdict.
+            HashSet<Hash256> unserved = [];
+            foreach (KeyValuePair<Hash256, BlockEntry> kv in entries)
             {
-                // Withholding required data or serving an invalid body drops the peer, which can put the feed to sleep before
-                // the block gets its verdict.
-                if (kv.Value is not ({ HasInvalidBody: true } or { IsRequiredDataUnserved: true, Block: not null })) _downloadRequests.TryRemove(kv);
+                BlockEntry entry = kv.Value;
+                if (entry.Block is not null && (entry.IsRequiredDataUnserved || unserved.Contains(entry.Header.ParentHash!)))
+                {
+                    unserved.Add(kv.Key);
+                }
+                else if (!entry.HasInvalidBody)
+                {
+                    _downloadRequests.TryRemove(kv);
+                }
             }
         }
 

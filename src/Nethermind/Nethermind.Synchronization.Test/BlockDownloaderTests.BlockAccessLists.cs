@@ -614,7 +614,7 @@ public partial class BlockDownloaderTests
     }
 
     [Test]
-    public async Task Marks_an_invalid_block_behind_a_valid_one_whose_access_list_is_withheld([Values] bool invalidBlockListServed)
+    public async Task Marks_an_invalid_block_behind_a_valid_one_whose_access_list_is_withheld([Values] bool invalidBlockListServed, [Values] bool fallsAsleep)
     {
         byte[] accessList = BlockAccessListEncodings.Canonical;
         await using IContainer container = CreateNodeWithStateAhead(out Hash256[] hashes, (ValidBlock, TestItem.KeccakA), (InvalidBlock, Keccak.Compute(accessList)));
@@ -623,6 +623,7 @@ public partial class BlockDownloaderTests
 
         await ServeBodies(downloader, peer, ValidBlock, InvalidBlock);
         (await AnswerAccessLists(downloader, peer, null, invalidBlockListServed ? accessList : null))?.Dispose();
+        if (fallsAsleep) downloader.PruneDownloadBuffer();
         (await downloader.PrepareRequest(CancellationToken.None))?.Dispose();
 
         IInvalidChainTracker tracker = container.Resolve<IInvalidChainTracker>();
