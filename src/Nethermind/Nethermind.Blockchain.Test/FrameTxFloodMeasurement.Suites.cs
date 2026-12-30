@@ -559,6 +559,7 @@ public partial class FrameTxFloodMeasurement
         using FloodGenerator spamGenerator = new(tx => outcome.RecordSpam(_chain.TxPool.SubmitTx(tx, TxHandlingOptions.None)), spam, spamRate);
         start = Stopwatch.GetTimestamp();
         honestGenerator.Run(() => spamGenerator.Run(() => { Slots(); return 0; }));
+        Assert.That(spamGenerator.Stop(), Is.True, "the spam generator is still submitting, so the next flood could reuse its signers");
         _saltCursor += spamGenerator.Submitted;
         outcome.Finish(Stopwatch.GetElapsedTime(start), honestGenerator.MaxLagUs, spamGenerator.MaxLagUs);
         return outcome;
