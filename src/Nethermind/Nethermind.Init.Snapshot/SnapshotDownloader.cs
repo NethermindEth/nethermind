@@ -145,7 +145,7 @@ internal sealed class SnapshotDownloader(ILogManager logManager) : IDisposable
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             if (logger.IsWarn)
-                logger.Warn($"Could not empty the snapshot file behind the link {path:hide}, so it stays on disk. Error: {(SensitiveLogMasking.Enabled ? e.GetType().Name : e.Message)}");
+                logger.Warn($"Could not empty the snapshot file behind the link {path:hide}, so it stays on disk and the next snapshot download finds it there. Remove the file or the link by hand. Error: {(SensitiveLogMasking.Enabled ? e.GetType().Name : e.Message)}");
         }
     }
 
