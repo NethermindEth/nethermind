@@ -23,6 +23,7 @@ internal static class BufferWarmUp
 
     private static readonly ReadOnlySpanAction<byte, LoadTarget> Decode = static (rlp, target) =>
     {
+        Nethermind.Trie.Metrics.IncrementTreeNodeRlpDecodings();
         NodeRecordCodec.Decode(rlp, out NodeRecordKind kind, out ushort hashMask);
         int length = NodeRecordCodec.AlignedLength(NodeRecordCodec.Length(BitOperations.PopCount(hashMask), rlp.Length));
         if (length > RecordsLength - target.RecordsLength) return;

@@ -27,6 +27,12 @@ namespace Nethermind.Trie
             if (IsBlockProcessingThread) Interlocked.Increment(ref _mainTreeNodeHashCalculations.Value);
             else _otherTreeNodeHashCalculations.Increment();
         }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static void AddTreeNodeHashCalculations(long count)
+        {
+            if (IsBlockProcessingThread) Interlocked.Add(ref _mainTreeNodeHashCalculations.Value, count);
+            else _otherTreeNodeHashCalculations.Add(count);
+        }
 
         [CounterMetric]
         [Description("Number of trie node RLP encodings.")]
@@ -38,6 +44,12 @@ namespace Nethermind.Trie
         {
             if (IsBlockProcessingThread) Interlocked.Increment(ref _mainTreeNodeRlpEncodings.Value);
             else _otherTreeNodeRlpEncodings.Increment();
+        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static void AddTreeNodeRlpEncodings(long count)
+        {
+            if (IsBlockProcessingThread) Interlocked.Add(ref _mainTreeNodeRlpEncodings.Value, count);
+            else _otherTreeNodeRlpEncodings.Add(count);
         }
 
         [CounterMetric]
