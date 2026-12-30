@@ -635,7 +635,7 @@ public class GethGenesisLoaderTests
     [TestCase("eip8141PrototypeTime", false, true)]
     public void Genesis_fork_label_picks_one_of_the_two_amsterdam_successors(string label, bool eip7805, bool eip8141)
     {
-        string amsterdam = eip7805 || eip8141 ? ", \"amsterdamTime\": 15" : string.Empty;
+        string amsterdam = eip7805 || eip8141 ? ", \"cancunTime\": 15, \"amsterdamTime\": 15" : string.Empty;
         ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}{amsterdam}, \"{label}\": 15");
 
         using (Assert.EnterMultipleScope())
@@ -668,6 +668,15 @@ public class GethGenesisLoaderTests
             Assert.That(chainSpec.Parameters.Eip4758TransitionTimestamp, Is.EqualTo(eip4758Time));
             Assert.That(() => new ChainSpecBasedSpecProvider(chainSpec), eip4758Time == 15 ? Throws.Nothing : Throws.InvalidOperationException);
         }
+    }
+
+    [Test]
+    public void Eip8141PrototypeTime_with_amsterdam_and_without_eip4758_requires_cancun([Values] bool cancun)
+    {
+        string cancunTime = cancun ? ", \"cancunTime\": 15" : string.Empty;
+        ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}{cancunTime}, \"amsterdamTime\": 15, \"eip8141PrototypeTime\": 15");
+
+        Assert.That(() => new ChainSpecBasedSpecProvider(chainSpec), cancun ? Throws.Nothing : Throws.InvalidOperationException);
     }
 
     [TestCase("eip8250PrototypeTime", true, false, false)]
@@ -706,6 +715,7 @@ public class GethGenesisLoaderTests
     {
         ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $$"""
             {{ForksThroughShanghaiAtGenesis}},
+            "cancunTime": 0,
             "amsterdamTime": 0,
             "eip8141PrototypeTime": 15,
             "eip8250PrototypeTime": 15,
