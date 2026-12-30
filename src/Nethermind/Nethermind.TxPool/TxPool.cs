@@ -2037,7 +2037,7 @@ namespace Nethermind.TxPool
                     wrapper?.ReturnPooledBuffers();
                     return AcceptTxResult.Syncing.WithMessage("Transaction pool is disposed.");
                 }
-                if (tx.Type == TxType.FrameTx && FrameTxValidation.ProofClaimError(tx.Frames) is { } claimError)
+                if (tx.Type == TxType.FrameTx && FrameTxValidation.HashingError(tx) is { } claimError)
                 {
                     Metrics.PendingTransactionsMalformed++;
                     Metrics.PendingTransactionsDiscarded++;

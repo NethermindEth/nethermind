@@ -24,7 +24,7 @@ namespace Nethermind.TxPool
 
             if (tx.Type == TxType.FrameTx)
             {
-                if (FrameTxValidation.ProofClaimError(tx.Frames) is not null) return false;
+                if (FrameTxValidation.HashingError(tx) is not null) return false;
                 FrameTxHash.SetHashes(tx);
             }
             else tx.Hash = tx.CalculateHash();

@@ -32,6 +32,18 @@ public class TxPoolSenderTests
     }
 
     [Test]
+    public async Task SendTransaction_rejects_fees_of_2_to_the_128()
+    {
+        TxPoolSender sender = BuildSender(out _);
+        Transaction tx = FrameTx(nonce: 0);
+        tx.MaxFee = UInt256.One << 128;
+
+        (_, AcceptTxResult? result) = await sender.SendTransaction(tx, TxHandlingOptions.None);
+
+        Assert.That(result?.ToString(), Does.Contain(FrameTxValidation.FeeTooHigh));
+    }
+
+    [Test]
     public void SendTransaction_FrameTransaction_NotRejectedAsSignFailed()
     {
         TxPoolSender sender = BuildSender(out INonceManager _);

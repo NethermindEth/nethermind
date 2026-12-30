@@ -32,7 +32,7 @@ public sealed class SendPolicyTxSender(
     public async ValueTask<(Hash256 Hash, AcceptTxResult? AddTxResult)> SendTransaction(MempoolTransaction mempoolTx, TxHandlingOptions txHandlingOptions)
     {
         Transaction tx = mempoolTx.Transaction;
-        if (tx.Type == TxType.FrameTx && FrameTxValidation.ProofClaimError(tx.Frames) is { } claimError)
+        if (tx.Type == TxType.FrameTx && FrameTxValidation.HashingError(tx) is { } claimError)
             return (tx.Hash ?? Hash256.Zero, Refused.WithMessage(claimError));
 
         // Where the spec does not validate chain ids, the pool accepts a legacy signature for another chain, and block

@@ -264,6 +264,10 @@ public static class FrameTxValidation
         return null;
     }
 
+    /// <summary>Returns the first error that prevents hashing <paramref name="transaction"/>.</summary>
+    public static string? HashingError(Transaction transaction) =>
+        !AreFeesBelow2To128(transaction) ? FeeTooHigh : ProofClaimError(transaction.Frames);
+
     /// <summary>The number of leading proof frames of <paramref name="frames"/>.</summary>
     public static int ProofFrameCount(TxFrame[] frames)
     {
