@@ -47,20 +47,16 @@ public sealed class ProposerDutyRunner(
     IValidatorSigner signer,
     BeaconChainSpec spec,
     SlotClock slotClock,
+    ISlotTimer slotTimer,
     ILogManager logManager) : IStoppableService, IDisposable
 {
     private readonly ILogger _logger = logManager.GetClassLogger<ProposerDutyRunner>();
     private readonly ValidatorIndexLookup _validators = new(config, node, logManager.GetClassLogger<ProposerDutyRunner>());
     private readonly Address _feeRecipient = ParseFeeRecipient(config.FeeRecipient);
-    private readonly CancellationTokenSource _stopping = new();
+    private readonly SlotDutyLoop _loop = new("Block proposal duties", slotClock, logManager.GetClassLogger<ProposerDutyRunner>());
     private readonly Dictionary<ulong, IReadOnlyList<ProposerDuty>> _dutiesByEpoch = [];
     private readonly Dictionary<ulong, ulong> _lastSignedSlots = [];
     private ulong? _preparedEpoch;
-    private CancellationTokenRegistration _driverStopped;
-    private Task _run = Task.CompletedTask;
-
-    /// <summary>Waits out a delay; tests replace it to advance a manual clock instead of sleeping.</summary>
-    public Func<TimeSpan, CancellationToken, Task> Delay { get; init; } = static (delay, cancellationToken) => Task.Delay(delay, cancellationToken);
 
     string IStoppableService.Description => "block proposal duties";
 
@@ -68,49 +64,20 @@ public sealed class ProposerDutyRunner(
     /// <returns>The background run, which ends without faulting once stopped.</returns>
     public Task Start(CancellationToken driverStopping)
     {
-        CancellationToken cancellationToken = _stopping.Token;
-        _driverStopped = driverStopping.Register(static state => _ = ((CancellationTokenSource)state!).CancelAsync(), _stopping);
-        return _run = Task.Run(() => RunAsync(cancellationToken), CancellationToken.None);
+        if (_logger.IsInfo) _logger.Info($"Performing block proposal duties for {_validators.KeyCount} validator keys, paying fees to {_feeRecipient}");
+        return _loop.Start(PerformSlotAsync, driverStopping);
     }
 
     /// <summary>Stops the duties and waits until no call to the node or the signer is in flight.</summary>
-    public async Task StopAsync()
-    {
-        await _stopping.CancelAsync();
-        await _run;
-    }
+    public Task StopAsync() => _loop.StopAsync();
 
-    public void Dispose()
-    {
-        _driverStopped.Dispose();
-        _stopping.Cancel();
-        _stopping.Dispose();
-    }
+    public void Dispose() => _loop.Dispose();
 
-    private async Task RunAsync(CancellationToken cancellationToken)
+    private async Task PerformSlotAsync(ulong slot, CancellationToken cancellationToken)
     {
-        if (_logger.IsInfo) _logger.Info($"Performing block proposal duties for {_validators.KeyCount} validator keys, paying fees to {_feeRecipient}");
-        try
-        {
-            for (ulong slot = slotClock.CurrentSlot; ; slot = Math.Max(slot + 1, slotClock.CurrentSlot))
-            {
-                await PrepareAsync(slot, cancellationToken);
-                await WaitUntil(slotClock.SlotStartMilliseconds(slot), cancellationToken);
-                if (DutyAt(slot) is { } duty) await ProposeAsync(slot, duty, cancellationToken);
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-        }
-
-        if (_logger.IsInfo) _logger.Info("Block proposal duties stopped");
-    }
-
-    private async Task WaitUntil(long unixMilliseconds, CancellationToken cancellationToken)
-    {
-        // Timers can fire marginally early, and a duty must not be performed before its slot.
-        for (long remaining = unixMilliseconds - slotClock.UnixMilliseconds; remaining > 0; remaining = unixMilliseconds - slotClock.UnixMilliseconds)
-            await Delay(TimeSpan.FromMilliseconds(remaining), cancellationToken);
+        await PrepareAsync(slot, cancellationToken);
+        await slotTimer.WaitUntil(slotClock.SlotStartMilliseconds(slot), cancellationToken);
+        if (DutyAt(slot) is { } duty) await ProposeAsync(slot, duty, cancellationToken);
     }
 
     private async Task PrepareAsync(ulong slot, CancellationToken cancellationToken)

@@ -38,20 +38,16 @@ public sealed class AttesterDutyRunner(
     Aggregator aggregator,
     BeaconChainSpec spec,
     SlotClock slotClock,
+    ISlotTimer slotTimer,
     ILogManager logManager) : IStoppableService, IDisposable
 {
     private readonly ILogger _logger = logManager.GetClassLogger<AttesterDutyRunner>();
-    private readonly CancellationTokenSource _stopping = new();
+    private readonly SlotDutyLoop _loop = new("Attester duties", slotClock, logManager.GetClassLogger<AttesterDutyRunner>());
     private readonly Dictionary<ulong, DutiesResult<AttesterDuty>> _dutiesByEpoch = [];
     private readonly Dictionary<ulong, BlsPublicKey> _keysByIndex = [];
     private BlsPublicKey[] _unsettledKeys = ParsePublicKeys(config.PublicKeys);
     private ulong[] _validatorIndices = [];
     private ulong? _keysLookedUpInEpoch;
-    private CancellationTokenRegistration _driverStopped;
-    private Task _run = Task.CompletedTask;
-
-    /// <summary>Waits out a delay; tests replace it to advance a manual clock instead of sleeping.</summary>
-    internal Func<TimeSpan, CancellationToken, Task> Delay { get; init; } = static (delay, cancellationToken) => Task.Delay(delay, cancellationToken);
 
     string IStoppableService.Description => "attester and aggregation duties";
 
@@ -59,56 +55,27 @@ public sealed class AttesterDutyRunner(
     /// <returns>The background run, which ends without faulting once stopped.</returns>
     public Task Start(CancellationToken driverStopping)
     {
-        CancellationToken cancellationToken = _stopping.Token;
-        _driverStopped = driverStopping.Register(static state => _ = ((CancellationTokenSource)state!).CancelAsync(), _stopping);
-        return _run = Task.Run(() => RunAsync(cancellationToken), CancellationToken.None);
+        if (_logger.IsInfo) _logger.Info($"Performing attester duties for {_unsettledKeys.Length} validator keys");
+        return _loop.Start(PerformSlotAsync, driverStopping);
     }
 
     /// <summary>Stops the duties and waits until no call to the node or the signer is in flight.</summary>
-    public async Task StopAsync()
+    public Task StopAsync() => _loop.StopAsync();
+
+    public void Dispose() => _loop.Dispose();
+
+    private async Task PerformSlotAsync(ulong slot, CancellationToken cancellationToken)
     {
-        await _stopping.CancelAsync();
-        await _run;
-    }
+        ulong[] validatorIndices = await GetValidatorIndicesAsync(spec.GetEpoch(slot), cancellationToken);
+        await slotTimer.WaitUntil(slotClock.DeadlineMilliseconds(slot, spec.GetFork(slot).AttestationDueBps), cancellationToken);
+        using ArrayPoolList<AttesterDuty> duties = await PrepareAsync(slot, validatorIndices, cancellationToken);
+        AttestationData? data = await attester.AttestAsync(slot, duties, cancellationToken);
+        await aggregator.SubscribeAsync(slot, _dutiesByEpoch.Values, cancellationToken);
 
-    public void Dispose()
-    {
-        _driverStopped.Dispose();
-        _stopping.Cancel();
-        _stopping.Dispose();
-    }
-
-    private async Task RunAsync(CancellationToken cancellationToken)
-    {
-        if (_logger.IsInfo) _logger.Info($"Performing attester duties for {_unsettledKeys.Length} validator keys");
-        try
-        {
-            for (ulong slot = slotClock.CurrentSlot; ; slot = Math.Max(slot + 1, slotClock.CurrentSlot))
-            {
-                ulong[] validatorIndices = await GetValidatorIndicesAsync(spec.GetEpoch(slot), cancellationToken);
-                await WaitUntil(slotClock.DeadlineMilliseconds(slot, spec.GetFork(slot).AttestationDueBps), cancellationToken);
-                using ArrayPoolList<AttesterDuty> duties = await PrepareAsync(slot, validatorIndices, cancellationToken);
-                AttestationData? data = await attester.AttestAsync(slot, duties, cancellationToken);
-                await aggregator.SubscribeAsync(slot, _dutiesByEpoch.Values, cancellationToken);
-
-                List<(AttesterDuty Duty, BlsSignature SelectionProof)> aggregations = aggregator.AggregationsOf(duties);
-                if (aggregations.Count == 0) continue;
-                await WaitUntil(slotClock.DeadlineMilliseconds(slot, spec.GetFork(slot).AggregateDueBps), cancellationToken);
-                await aggregator.AggregateAsync(slot, data, aggregations, cancellationToken);
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-        }
-
-        if (_logger.IsInfo) _logger.Info("Attester duties stopped");
-    }
-
-    private async Task WaitUntil(long unixMilliseconds, CancellationToken cancellationToken)
-    {
-        // Timers can fire marginally early, and a duty must not be performed before its deadline.
-        for (long remaining = unixMilliseconds - slotClock.UnixMilliseconds; remaining > 0; remaining = unixMilliseconds - slotClock.UnixMilliseconds)
-            await Delay(TimeSpan.FromMilliseconds(remaining), cancellationToken);
+        List<(AttesterDuty Duty, BlsSignature SelectionProof)> aggregations = aggregator.AggregationsOf(duties);
+        if (aggregations.Count == 0) return;
+        await slotTimer.WaitUntil(slotClock.DeadlineMilliseconds(slot, spec.GetFork(slot).AggregateDueBps), cancellationToken);
+        await aggregator.AggregateAsync(slot, data, aggregations, cancellationToken);
     }
 
     private async Task<ulong[]> GetValidatorIndicesAsync(ulong epoch, CancellationToken cancellationToken)

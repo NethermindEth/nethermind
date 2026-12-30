@@ -38,6 +38,7 @@ public sealed class SyncCommitteeDutyRunner(
     IValidatorSigner signer,
     BeaconChainSpec spec,
     SlotClock slotClock,
+    ISlotTimer slotTimer,
     ILogManager logManager) : IStoppableService, IDisposable
 {
     /// <summary>
@@ -48,14 +49,9 @@ public sealed class SyncCommitteeDutyRunner(
 
     private readonly ILogger _logger = logManager.GetClassLogger<SyncCommitteeDutyRunner>();
     private readonly ValidatorIndexLookup _validators = new(config, node, logManager.GetClassLogger<SyncCommitteeDutyRunner>());
-    private readonly CancellationTokenSource _stopping = new();
+    private readonly SlotDutyLoop _loop = new("Sync committee duties", slotClock, logManager.GetClassLogger<SyncCommitteeDutyRunner>());
     private readonly Dictionary<ulong, IReadOnlyList<SyncDuty>> _dutiesByPeriod = [];
     private ulong? _preparedEpoch;
-    private CancellationTokenRegistration _driverStopped;
-    private Task _run = Task.CompletedTask;
-
-    /// <summary>Waits out a delay; tests replace it to advance a manual clock instead of sleeping.</summary>
-    internal Func<TimeSpan, CancellationToken, Task> Delay { get; init; } = static (delay, cancellationToken) => Task.Delay(delay, cancellationToken);
 
     string IStoppableService.Description => "sync committee duties";
 
@@ -63,57 +59,28 @@ public sealed class SyncCommitteeDutyRunner(
     /// <returns>The background run, which ends without faulting once stopped.</returns>
     public Task Start(CancellationToken driverStopping)
     {
-        CancellationToken cancellationToken = _stopping.Token;
-        _driverStopped = driverStopping.Register(static state => _ = ((CancellationTokenSource)state!).CancelAsync(), _stopping);
-        return _run = Task.Run(() => RunAsync(cancellationToken), CancellationToken.None);
+        if (_logger.IsInfo) _logger.Info($"Performing sync committee duties for {_validators.KeyCount} validator keys");
+        return _loop.Start(PerformSlotAsync, driverStopping);
     }
 
     /// <summary>Stops the duties and waits until no call to the node or the signer is in flight.</summary>
-    public async Task StopAsync()
+    public Task StopAsync() => _loop.StopAsync();
+
+    public void Dispose() => _loop.Dispose();
+
+    private async Task PerformSlotAsync(ulong slot, CancellationToken cancellationToken)
     {
-        await _stopping.CancelAsync();
-        await _run;
-    }
+        await PrepareAsync(slot, cancellationToken);
+        await slotTimer.WaitUntil(slotClock.DeadlineMilliseconds(slot, spec.GetFork(slot).SyncMessageDueBps), cancellationToken);
+        IReadOnlyList<SyncDuty> duties = DutiesAt(slot);
+        if (duties.Count == 0) return;
 
-    public void Dispose()
-    {
-        _driverStopped.Dispose();
-        _stopping.Cancel();
-        _stopping.Dispose();
-    }
-
-    private async Task RunAsync(CancellationToken cancellationToken)
-    {
-        if (_logger.IsInfo) _logger.Info($"Performing sync committee duties for {_validators.KeyCount} validator keys");
-        try
-        {
-            for (ulong slot = slotClock.CurrentSlot; ; slot = Math.Max(slot + 1, slotClock.CurrentSlot))
-            {
-                await PrepareAsync(slot, cancellationToken);
-                await WaitUntil(slotClock.DeadlineMilliseconds(slot, spec.GetFork(slot).SyncMessageDueBps), cancellationToken);
-                IReadOnlyList<SyncDuty> duties = DutiesAt(slot);
-                if (duties.Count == 0) continue;
-
-                if (await HeadRootToSignAsync(slot, duties.Count, cancellationToken) is not { } headRoot) continue;
-                Task signingMessages = SignMessagesAsync(slot, headRoot, duties, cancellationToken);
-                Task<List<(SyncDuty Duty, ulong SubcommitteeIndex, BlsSignature SelectionProof)>> selecting = SelectAggregationsAsync(slot, duties, cancellationToken);
-                await Task.WhenAll(signingMessages, selecting);
-                await WaitUntil(slotClock.DeadlineMilliseconds(slot, spec.GetFork(slot).ContributionDueBps), cancellationToken);
-                await ContributeAsync(slot, headRoot, await selecting, cancellationToken);
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-        }
-
-        if (_logger.IsInfo) _logger.Info("Sync committee duties stopped");
-    }
-
-    private async Task WaitUntil(long unixMilliseconds, CancellationToken cancellationToken)
-    {
-        // Timers can fire marginally early, and a duty must not be performed before its deadline.
-        for (long remaining = unixMilliseconds - slotClock.UnixMilliseconds; remaining > 0; remaining = unixMilliseconds - slotClock.UnixMilliseconds)
-            await Delay(TimeSpan.FromMilliseconds(remaining), cancellationToken);
+        if (await HeadRootToSignAsync(slot, duties.Count, cancellationToken) is not { } headRoot) return;
+        Task signingMessages = SignMessagesAsync(slot, headRoot, duties, cancellationToken);
+        Task<List<(SyncDuty Duty, ulong SubcommitteeIndex, BlsSignature SelectionProof)>> selecting = SelectAggregationsAsync(slot, duties, cancellationToken);
+        await Task.WhenAll(signingMessages, selecting);
+        await slotTimer.WaitUntil(slotClock.DeadlineMilliseconds(slot, spec.GetFork(slot).ContributionDueBps), cancellationToken);
+        await ContributeAsync(slot, headRoot, await selecting, cancellationToken);
     }
 
     private async Task PrepareAsync(ulong slot, CancellationToken cancellationToken)

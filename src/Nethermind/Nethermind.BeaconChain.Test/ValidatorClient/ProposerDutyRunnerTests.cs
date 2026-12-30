@@ -187,10 +187,7 @@ public class ProposerDutyRunnerTests
         public ulong? OtherFeeRecipientAt { get; set; }
 
         public ProposerDutyRunner Runner(Func<TimeSpan, CancellationToken, Task> delay) =>
-            new(new ValidatorClientConfig { Enabled = true, PublicKeys = [Key(1).ToString(), Key(2).ToString()], FeeRecipient = FeeRecipient.ToString() }, Node, Node, Signer, _spec, Clock, LimboLogs.Instance)
-            {
-                Delay = delay,
-            };
+            new(new ValidatorClientConfig { Enabled = true, PublicKeys = [Key(1).ToString(), Key(2).ToString()], FeeRecipient = FeeRecipient.ToString() }, Node, Node, Signer, _spec, Clock, new ManualSlotTimer(Clock, delay), LimboLogs.Instance);
 
         /// <summary>Runs from the start of <paramref name="from"/> until the clock reaches the start of <paramref name="until"/>.</summary>
         public async Task RunFrom(ulong from, ulong until)

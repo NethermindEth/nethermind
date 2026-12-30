@@ -28,16 +28,12 @@ public sealed class PtcDutyRunner(
     IValidatorSigner signer,
     BeaconChainSpec spec,
     SlotClock slotClock,
+    ISlotTimer slotTimer,
     ILogManager logManager) : IStoppableService, IDisposable
 {
     private readonly ILogger _logger = logManager.GetClassLogger<PtcDutyRunner>();
     private readonly ValidatorIndexLookup _validators = new(config, node, logManager.GetClassLogger<PtcDutyRunner>());
-    private readonly CancellationTokenSource _stopping = new();
-    private CancellationTokenRegistration _driverStopped;
-    private Task _run = Task.CompletedTask;
-
-    /// <summary>Waits out a delay; tests replace it to advance a manual clock instead of sleeping.</summary>
-    internal Func<TimeSpan, CancellationToken, Task> Delay { get; init; } = static (delay, cancellationToken) => Task.Delay(delay, cancellationToken);
+    private readonly SlotDutyLoop _loop = new("Payload timeliness committee duties", slotClock, logManager.GetClassLogger<PtcDutyRunner>());
 
     string IStoppableService.Description => "payload timeliness committee duties";
 
@@ -45,49 +41,20 @@ public sealed class PtcDutyRunner(
     /// <returns>The background run, which ends without faulting once stopped.</returns>
     public Task Start(CancellationToken driverStopping)
     {
-        CancellationToken cancellationToken = _stopping.Token;
-        _driverStopped = driverStopping.Register(static state => _ = ((CancellationTokenSource)state!).CancelAsync(), _stopping);
-        return _run = Task.Run(() => RunAsync(cancellationToken), CancellationToken.None);
+        if (_logger.IsInfo) _logger.Info($"Performing payload timeliness committee duties for {_validators.KeyCount} validator keys");
+        return _loop.Start(PerformSlotAsync, driverStopping);
     }
 
     /// <summary>Stops the duties and waits until no call to the node or the signer is in flight.</summary>
-    public async Task StopAsync()
-    {
-        await _stopping.CancelAsync();
-        await _run;
-    }
+    public Task StopAsync() => _loop.StopAsync();
 
-    public void Dispose()
-    {
-        _driverStopped.Dispose();
-        _stopping.Cancel();
-        _stopping.Dispose();
-    }
+    public void Dispose() => _loop.Dispose();
 
-    private async Task RunAsync(CancellationToken cancellationToken)
+    private async Task PerformSlotAsync(ulong slot, CancellationToken cancellationToken)
     {
-        if (_logger.IsInfo) _logger.Info($"Performing payload timeliness committee duties for {_validators.KeyCount} validator keys");
-        try
-        {
-            for (ulong slot = slotClock.CurrentSlot; ; slot = Math.Max(slot + 1, slotClock.CurrentSlot))
-            {
-                if (spec.IsGloasSlot(slot)) await _validators.Update(spec.GetEpoch(slot), cancellationToken);
-                await WaitUntil(slotClock.DeadlineMilliseconds(slot, GloasTiming.PayloadAttestationDueBps), cancellationToken);
-                if (_validators.Indices.Length > 0) await VoteAsync(slot, await GetDutiesAsync(slot, cancellationToken), cancellationToken);
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-        }
-
-        if (_logger.IsInfo) _logger.Info("Payload timeliness committee duties stopped");
-    }
-
-    private async Task WaitUntil(long unixMilliseconds, CancellationToken cancellationToken)
-    {
-        // Timers can fire marginally early, and a duty must not be performed before its deadline.
-        for (long remaining = unixMilliseconds - slotClock.UnixMilliseconds; remaining > 0; remaining = unixMilliseconds - slotClock.UnixMilliseconds)
-            await Delay(TimeSpan.FromMilliseconds(remaining), cancellationToken);
+        if (spec.IsGloasSlot(slot)) await _validators.Update(spec.GetEpoch(slot), cancellationToken);
+        await slotTimer.WaitUntil(slotClock.DeadlineMilliseconds(slot, GloasTiming.PayloadAttestationDueBps), cancellationToken);
+        if (_validators.Indices.Length > 0) await VoteAsync(slot, await GetDutiesAsync(slot, cancellationToken), cancellationToken);
     }
 
     private async Task<List<PtcDuty>> GetDutiesAsync(ulong slot, CancellationToken cancellationToken)

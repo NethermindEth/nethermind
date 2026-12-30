@@ -459,10 +459,7 @@ public class AttesterDutyRunnerTests
         public AttesterDutyRunner Runner(Func<TimeSpan, CancellationToken, Task> delay) =>
             new(new ValidatorClientConfig { Enabled = true, PublicKeys = [Key(1).ToString(), Key(2).ToString(), Key(3).ToString()] }, Node, Node,
                 new Attester(Node, Node, Signer, _spec, Clock, LimboLogs.Instance) { Delay = delay, MaxAttestationsPerSubmission = MaxAttestationsPerSubmission },
-                new Aggregator(Node, Node, Signer, Clock, LimboLogs.Instance), _spec, Clock, LimboLogs.Instance)
-            {
-                Delay = delay,
-            };
+                new Aggregator(Node, Node, Signer, Clock, LimboLogs.Instance), _spec, Clock, new ManualSlotTimer(Clock, delay), LimboLogs.Instance);
 
         /// <summary>Runs from the start of <paramref name="from"/> until the clock reaches the start of <paramref name="until"/>.</summary>
         public async Task RunFrom(ulong from, ulong until)

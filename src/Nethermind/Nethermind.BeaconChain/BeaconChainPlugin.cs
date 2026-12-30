@@ -154,6 +154,7 @@ public class BeaconChainModule : Module
             .AddSingleton<GloasCustodySamplingAvailability>()
             .AddSingleton<IPtcApi, PtcApi>()
             .AddSingleton<IValidatorSigner, Web3SignerClient>()
+            .AddSingleton<ISlotTimer, SlotTimer>()
             .AddSingleton<Attester>()
             .AddSingleton<Aggregator>()
             .AddSingleton<AttesterDutyRunner>()
