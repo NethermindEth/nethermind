@@ -15,7 +15,7 @@ namespace Nethermind.JsonRpc.Modules.DebugModule;
 internal sealed class TraceChainSubscription : Subscription, IPostAcknowledgementActivation
 {
     // Bound detached block results as well as replay work without holding a module during socket writes.
-    private static readonly ConditionalWeakTable<IJsonRpcDuplexClient, SemaphoreSlim> InFlightBlocks = new();
+    private static readonly ConditionalWeakTable<IJsonRpcDuplexClient, SemaphoreSlim> InFlightBlocks = [];
     private readonly SemaphoreSlim _inFlightBlock;
     private readonly object _gate = new();
     private readonly CancellationTokenSource _cancellation = new();

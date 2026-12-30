@@ -5,7 +5,6 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain.Tracing.GethStyle;
-using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.JsonRpc.Modules.DebugModule;
@@ -134,7 +133,7 @@ public class TraceChainSubscriptionBackpressureTests
 
     private static TraceChainSubscription CreateSubscription(IJsonRpcDuplexClient client, BlockingRentalPool pool)
     {
-        TraceChainSubscription subscription = new(client, Substitute.For<ISubscriptionRegistration>(), LimboLogs.Instance,
+        TraceChainSubscription subscription = new(client, Substitute.For<ISubscriptionRegistration>(), LimboTraceLogger.Instance,
             static (_, _) => Task.CompletedTask);
         subscription.ConfigureRental(pool, static _ => throw new AssertionException("No rental should succeed."));
         return subscription;
