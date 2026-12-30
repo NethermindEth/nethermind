@@ -3,7 +3,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.IO.Abstractions;
 using System.Linq;
@@ -131,33 +130,31 @@ public class FullPruningDiskTest
             : FullPruner(pruningDb, nodeStorageFactory, mainNodeStorage, pruningTrigger, pruningConfig, blockTree,
                 stateBoundary, stateBoundaryReader, stateReader, processExitSource, chainEstimations, driveInfo, trieStore, logManager, () => true)
         {
-            public EventWaitHandle WaitHandle { get; } = new ManualResetEvent(false);
+            /// <summary>The latest pruning run, assigned while <see cref="IPruningTrigger.Prune"/> is being raised.</summary>
+            public Task LastRun { get; private set; } = Task.CompletedTask;
 
-            protected override async Task RunFullPruning(CancellationToken cancellationToken)
-            {
-                await base.RunFullPruning(cancellationToken);
-                WaitHandle.Set();
-            }
+            protected override Task RunFullPruning(CancellationToken cancellationToken) =>
+                LastRun = base.RunFullPruning(cancellationToken);
         }
     }
 
-    [Test, MaxTime(Timeout.LongTestTime)]
-    public async Task prune_on_disk_multiple_times()
+    [Test, MaxTime(Timeout.LongTestTime), CancelAfter(Timeout.LongTestTime)]
+    public async Task prune_on_disk_multiple_times(CancellationToken cancellationToken)
     {
         using PruningTestBlockchain chain = await PruningTestBlockchain.Create(new PruningConfig { FullPruningMinimumDelayHours = 0 }, testTimeoutMs: Timeout.LongTestTime);
         for (int i = 0; i < 3; i++)
         {
-            await RunPruning(chain, i, false);
+            await RunPruning(chain, i, false, cancellationToken);
         }
     }
 
-    [Test, MaxTime(Timeout.LongTestTime)]
-    public async Task prune_on_disk_only_once()
+    [Test, MaxTime(Timeout.LongTestTime), CancelAfter(Timeout.LongTestTime)]
+    public async Task prune_on_disk_only_once(CancellationToken cancellationToken)
     {
         using PruningTestBlockchain chain = await PruningTestBlockchain.Create(new PruningConfig { FullPruningMinimumDelayHours = 10 });
         for (int i = 0; i < 3; i++)
         {
-            await RunPruning(chain, i, true);
+            await RunPruning(chain, i, true, cancellationToken);
         }
     }
 
@@ -175,32 +172,31 @@ public class FullPruningDiskTest
         Assert.That(args.Status, Is.EqualTo(isEnoughSpace ? PruningStatus.Starting : PruningStatus.NotEnoughDiskSpace));
     }
 
-    private static readonly TimeSpan PruningWaitBudget = TimeSpan.FromMilliseconds(Timeout.LongTestTime / 4);
-
-    private static async Task RunPruning(PruningTestBlockchain chain, int time, bool onlyFirstRuns)
+    private static async Task RunPruning(PruningTestBlockchain chain, int time, bool onlyFirstRuns, CancellationToken cancellationToken)
     {
-        chain.FullPruner.WaitHandle.Reset();
         PruningTriggerEventArgs args = new();
         chain.PruningTrigger.Prune += Raise.Event<EventHandler<PruningTriggerEventArgs>>(args);
         if (args.Status != PruningStatus.Starting) return;
+        Task pruning = chain.FullPruner.LastRun;
         for (ulong i = 0ul; i < Reorganization.MaxDepth + 2ul; i++)
         {
             await chain.AddBlock();
         }
 
         HashSet<byte[]> allItems = chain.DbProvider.StateDb.GetAllValues().ToHashSet(Bytes.EqualityComparer);
-        bool pruningFinished = false;
-        long waitStart = Stopwatch.GetTimestamp();
-        while (!pruningFinished && Stopwatch.GetElapsedTime(waitStart) < PruningWaitBudget)
+        // Pruning advances on processed head blocks and on the state they let the trie store persist, not on time.
+        // Every block is awaited as head, so the next one extends it, and no thread-pool thread is held while waiting.
+        // The test's own deadline bounds the wait, as the copy holds the state locks and can stall a block.
+        TestBlockchainUtil blocks = chain.Container.Resolve<TestBlockchainUtil>();
+        while (!pruning.IsCompleted)
         {
-            pruningFinished = chain.FullPruner.WaitHandle.WaitOne(TimeSpan.FromMilliseconds(100));
-            await chain.AddBlockDoNotWaitForHead();
+            await blocks.AddBlockAndWaitForHead(false, cancellationToken);
         }
+
+        await pruning;
 
         if (!onlyFirstRuns || time == 0)
         {
-            Assert.That(pruningFinished, Is.True);
-
             await WriteFileStructure(chain);
 
             Assert.That(
