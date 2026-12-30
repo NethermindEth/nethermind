@@ -13,7 +13,7 @@ using NUnit.Framework;
 
 namespace Nethermind.Core.Test.Encoding;
 
-/// <summary>EIPs#12845 at 751a03daa0, assets/eip-8141/transaction-hash-vectors.json and assets/eip-8141/receipt-vectors.json.</summary>
+/// <summary>EIPs#12845 at 751a03daa0, assets/eip-8141/transaction-hash-vectors.json and assets/eip-8141/receipt-vectors.json, plus a keyed-nonce vector generated locally with assets/eip-8141/frame_tx_hashes.py.</summary>
 [TestFixture]
 public class FrameTxSszTests
 {
