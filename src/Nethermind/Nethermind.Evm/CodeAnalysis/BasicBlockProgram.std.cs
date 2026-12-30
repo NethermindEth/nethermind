@@ -45,7 +45,7 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
         SwapSwap, SwapSwapPop, SwapSwapPop2, SwapSwapPop3, SwapSwapPop4,
         PushShl, PushShr,
         Push2Jump, Push2JumpIf, Push2, CheckedMultiply, CheckedArrayLoad,
-        CopyLoop, ReplaceSum,
+        CopyLoop, ReplaceSum, DupMStore,
         Count
     }
 
@@ -245,6 +245,7 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
             >= DUP1 and <= DUP16 when code is [_, >= DUP2 and <= DUP16, DUP2, MLOAD, DUP2, LT, PUSH2, _, _, JUMPI, ..]
                 && IsArrayTarget(instructions, code[7..], destinations) => Operation.CheckedArrayLoad,
             DUP4 when IsCopyLoop(code, pc, destinations) => Operation.CopyLoop,
+            >= DUP1 and <= DUP16 when code[1] == MSTORE => Operation.DupMStore,
             >= DUP1 and <= DUP16 => Duplicate(code, destinations),
             POP or >= SWAP1 and <= SWAP16 => Shuffle(code),
             PUSH0 when bodies[PUSH0].IsDefined => PushConstant(code, bodies, destinations),

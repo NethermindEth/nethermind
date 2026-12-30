@@ -296,6 +296,25 @@ public partial class FrameCodeRunnerTests
     }
 
     [Test]
+    public void Basic_blocks_store_the_top_word_at_a_duplicated_offset(
+        [Values(1, 2, 16)] int depth, [Values] bool active)
+    {
+        string activate = active ? "5f604052" : "";
+        string operands = depth == 1 ? "" : string.Concat(Enumerable.Repeat("5f", depth - 2)) + "5f35";
+        string prefix = $"{activate}6011{operands}5b";
+        string spill = depth == 1 ? "" : string.Concat(Enumerable.Repeat("50", depth - 2)) + "604052";
+        CodeInfo code = new(Bytes.FromHexString($"{prefix}{(int)Instruction.DUP1 + depth - 1:x2}52{spill}60605ff3"));
+        byte[] input = Enumerable.Range(1, 32).Select(i => (byte)i).ToArray();
+        _runner.Inner = new BasicBlockRunner(0);
+        Outcome result = AssertSameFrame(code, Spec, input: input);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Exception, Is.EqualTo(EvmExceptionType.None));
+            Assert.That(PublishedProgram(code).Dispatch[prefix.Length / 2], Is.EqualTo(BasicBlockProgram.Slot(BasicBlockProgram.Operation.DupMStore)));
+        }
+    }
+
+    [Test]
     public void Basic_blocks_preserve_immediate_memory_offsets([Values("5f", "6001", "6040", "610140", "6103ff", "61ffff")] string offset)
     {
         // The first read activates the word, so the subsequent store and load can both run in place.
@@ -361,6 +380,7 @@ public partial class FrameCodeRunnerTests
 
     [TestCase("5f51", 1023)]
     [TestCase("600052", 1023)]
+    [TestCase("8152", 1023)]
     [TestCase("60801b", 1023)]
     [TestCase("600101", 1023)] // The result replaces the old top word.
     [TestCase("605b60ff", 1022)]
