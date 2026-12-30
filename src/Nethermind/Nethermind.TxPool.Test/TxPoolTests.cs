@@ -5239,6 +5239,16 @@ namespace Nethermind.TxPool.Test
             Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Invalid));
         }
 
+        [Test]
+        public void SubmitTx_rejects_a_missing_sender_before_hashing()
+        {
+            _txPool = CreatePool(new TxPoolConfig(), new TestSpecProvider(Eip8141Prototype.Instance));
+            Transaction tx = SelfVerifyFrameTx();
+            tx.SenderAddress = null;
+
+            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Invalid));
+        }
+
         // A claim a protocol verifier refutes is invalid for every future chain state, so pooling one and
         // gossiping it costs peers work they must repeat and can only end in a peer-side rejection.
         [TestCase(FrameSignatureDefect.None, true)]
