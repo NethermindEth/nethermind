@@ -123,7 +123,7 @@ public sealed class EraExporter(
         }
 
         // Collected before any epoch is written, as it fails on an earlier file whose accumulator root cannot be read.
-        SortedDictionary<long, ManifestEntry> manifest = CollectEarlierEntries(destinationPath, cachedChecksums, cachedAccumulators);
+        SortedDictionary<long, ManifestEntry> manifest = CollectEarlierEntries(destinationPath, cachedChecksums, cachedAccumulators, cancellation);
         if (invalidated)
         {
             cancellation.ThrowIfCancellationRequested();
@@ -446,11 +446,13 @@ public sealed class EraExporter(
     private SortedDictionary<long, ManifestEntry> CollectEarlierEntries(
         string destinationPath,
         Dictionary<string, ValueHash256> cachedChecksums,
-        Dictionary<string, ValueHash256> cachedAccumulators)
+        Dictionary<string, ValueHash256> cachedAccumulators,
+        CancellationToken cancellation)
     {
         SortedDictionary<long, ManifestEntry> manifest = [];
         foreach ((string fileName, ValueHash256 checksum) in cachedChecksums)
         {
+            cancellation.ThrowIfCancellationRequested();
             string path = Path.Combine(destinationPath, fileName);
             if (EraPathUtils.TryGetEpoch(fileName, out long epoch) && fileSystem.File.Exists(path))
                 manifest[epoch] = new ManifestEntry(fileName, checksum, GetAccumulatorRoot(cachedAccumulators, path));

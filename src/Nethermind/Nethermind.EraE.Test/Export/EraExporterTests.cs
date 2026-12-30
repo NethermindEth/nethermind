@@ -459,7 +459,7 @@ public class EraExporterTests
     }
 
     [Test]
-    public async Task Export_WhenAFileTheAccumulatorManifestLacksIsUnreadable_ThrowsAndChangesNothing()
+    public async Task Export_WhenAFileTheAccumulatorManifestLacksIsUnreadable_ThrowsAndChangesNothing([Values] bool cancelled)
     {
         await using IContainer container = EraETestModule.BuildContainerBuilderWithBlockTreeOfLength(48).Build();
         string directory = container.ResolveTempDirPath();
@@ -470,8 +470,10 @@ public class EraExporterTests
         await File.WriteAllTextAsync(epoch0, "not an era file");
         Dictionary<string, byte[]> before = Directory.GetFiles(directory).ToDictionary(static f => f, File.ReadAllBytes);
 
-        // The checksum manifest still lists epoch 0, so the export of epoch 1 carries it over.
-        Assert.That(() => sut.Export(directory, 16, 31), Throws.TypeOf<EraException>().With.Message.Contains(Path.GetFileName(epoch0)));
+        // The checksum manifest still lists epoch 0, so the export of epoch 1 carries it over, unless it is cancelled first.
+        Assert.That(() => sut.Export(directory, 16, 31, new CancellationToken(cancelled)), cancelled
+            ? Throws.InstanceOf<OperationCanceledException>()
+            : Throws.TypeOf<EraException>().With.Message.Contains(Path.GetFileName(epoch0)));
         Assert.That(Directory.GetFiles(directory).ToDictionary(static f => f, File.ReadAllBytes), Is.EqualTo(before));
     }
 
