@@ -39,7 +39,7 @@ public class PausingReadOnlyStateProviderTests
         finally
         {
             release.Set();
-            finished.Wait(TimeSpan.FromMinutes(1));
+            Assert.That(finished.Wait(TimeSpan.FromMinutes(1)), Is.True, "Queued blockers did not drain.");
         }
     }
 }
