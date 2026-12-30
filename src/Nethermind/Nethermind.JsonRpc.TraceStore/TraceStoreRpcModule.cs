@@ -879,7 +879,7 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
     private bool ShouldTraceAgain(Hash256 blockHash, BlockHeader? header, Block? block, ParityTraceTypes traceTypes, List<ParityLikeTxTrace> traces)
     {
         if ((traceTypes & (ParityTraceTypes.Trace | ParityTraceTypes.VmTrace)) == ParityTraceTypes.None
-            || traces is not [{ StoreVersion: 0 }, ..])
+            || traces is not [{ StoreVersion: < ParityLikeTraceSerializer.CurrentVersion }, ..])
         {
             return false;
         }
