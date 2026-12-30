@@ -64,6 +64,51 @@ public class GethLikeBlockMuxTracerTests
     }
 
     [Test]
+    public void Mux_reads_nested_configs_without_copying_them([Values(1, 31)] int nestedMuxes)
+    {
+        const int leafBytes = 1_000_000;
+        StringBuilder json = new();
+        for (int i = 0; i < nestedMuxes; i++) json.Append("{\"muxTracer\":");
+        json.Append("{\"noopTracer\":\"").Append('x', leafBytes).Append("\"}").Append('}', nestedMuxes);
+        GethTraceOptions options = GethTraceOptions.Default with { TracerConfig = JsonSerializer.Deserialize<JsonElement>(json.ToString()) };
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        GethStyleTracer.ThrowIfJavaScriptChildrenExceed(options.TracerConfig, maxJavaScriptChildren: 4);
+        using GethLikeBlockMuxTracer mux = CreateNested(options);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.That(allocated, Is.LessThan(leafBytes));
+
+        static GethLikeBlockMuxTracer CreateNested(GethTraceOptions muxOptions) => new(muxOptions, child =>
+            child.Tracer == GethLikeBlockMuxTracer.TracerName ? CreateNested(child) : new Child(0, new CountingResource()));
+    }
+
+    [Test]
+    public void Mux_uses_the_last_config_of_a_repeated_child()
+    {
+        GethTraceOptions options = GethTraceOptions.Default with
+        {
+            TracerConfig = JsonSerializer.Deserialize<JsonElement>("""{"a":{"v":1},"b":{"v":2},"a":{"v":3}}""")
+        };
+        List<string> children = [];
+        using GethLikeBlockMuxTracer mux = new(options, child =>
+        {
+            children.Add($"{child.Tracer}:{child.TracerConfig}");
+            return new Child(0, new CountingResource());
+        });
+
+        Assert.That(children, Is.EqualTo(new[] { """a:{"v":3}""", """b:{"v":2}""" }));
+    }
+
+    [Test]
+    public void Mux_rejects_a_child_name_with_an_unpaired_surrogate()
+    {
+        JsonElement config = JsonSerializer.Deserialize<JsonElement>("""{"\ud800":{}}""");
+
+        Assert.That(() => GethStyleTracer.ThrowIfJavaScriptChildrenExceed(config, maxJavaScriptChildren: 4), Throws.TypeOf<JsonException>());
+    }
+
+    [Test]
     public void Mux_counts_nested_scripts_before_creating_children()
     {
         GethTraceOptions options = GethTraceOptions.Default with
