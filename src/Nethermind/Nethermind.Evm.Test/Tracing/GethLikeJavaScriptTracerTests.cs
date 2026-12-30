@@ -3192,21 +3192,23 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     public void Javascript_trace_timeout_interrupts_setup_or_result([Values] bool busyResult)
     {
         using Engine engine = new(Shanghai.Instance);
-        // Both loops outlast the limit asserted at the end, so only the interrupt can end the trace in time.
+        using ManualResetEventSlim entered = new();
+        using (ScriptObject installer = (ScriptObject)engine.CreateTracer("{install:function(enter){globalThis.enterForTest=enter;}}"))
+            installer.InvokeMethod("install", (Action)entered.Set);
+
+        // Signal once from the selected hook, then stay in JavaScript past the three-second assertion.
+        const string busy = "var end = Date.now() + 5000; for (var first = true; Date.now() < end; first = false) { if (first) enterForTest(); } throw new Error('escape');";
         string script = busyResult
-            ? "{fault: function() {}, result: function() { var end = Date.now() + 5000; while (Date.now() < end) {} throw new Error('escape'); }}"
-            : "{fault: function() {}, result: function() { return 7; }, setup: function() { var end = Date.now() + 5000; while (Date.now() < end) {} }}";
+            ? "{fault: function() {}, result: function() {" + busy + "}}"
+            : "{fault: function() {}, result: function() { return 7; }, setup: function() {" + busy + "}}";
         TimeSpan timeout = TimeSpan.FromMilliseconds(250);
         ManualTimeProvider clock = new();
         GethTraceOptions options = GethTraceOptions.Default with { Tracer = script, Timeout = timeout, DeadlineClock = clock };
-        // The system clock hands an expired deadline to the thread pool, which may run it late: with one processor the
-        // pool starts with one worker and adds another only after about half a second without progress. This thread
-        // delivers the deadline itself, once the tracer has armed it and the script has had the timeout to start.
+        // Expiring the deadline before hook entry could satisfy the exception assertion without interrupting JS.
+        // Deliver it off the script thread without depending on a free thread-pool worker.
         Thread deadline = new(() =>
         {
-            if (!SpinWait.SpinUntil(() => clock.TimerCreated.IsCompleted, TimeSpan.FromSeconds(5))) return;
-            Thread.Sleep(timeout);
-            clock.AdvanceAndFireTimer(timeout);
+            if (entered.Wait(TimeSpan.FromSeconds(3))) clock.AdvanceAndFireDueTimers(timeout);
         });
 
         Stopwatch elapsed = Stopwatch.StartNew();
@@ -3230,7 +3232,11 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
         {
             deadline.Join();
         }
-        Assert.That(elapsed.Elapsed, Is.LessThan(TimeSpan.FromSeconds(3)));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(entered.IsSet, Is.True, "the selected hook must have entered its loop");
+            Assert.That(elapsed.Elapsed, Is.LessThan(TimeSpan.FromSeconds(3)));
+        }
     }
 
     [TestCase(2, true)]
