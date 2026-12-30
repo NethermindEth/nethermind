@@ -16,7 +16,7 @@ public sealed class BeaconNodeValidatorApi(HeadSnapshotHolder headSnapshots, Val
     /// <inheritdoc/>
     public ValueTask<IReadOnlyList<ValidatorSummary>> GetValidators(IReadOnlyList<BlsPublicKey> publicKeys, CancellationToken cancellationToken)
     {
-        ReadOnlySpan<Validator> validators = apiHead.RequireHeadState().State.Validators;
+        ReadOnlySpan<Validator> validators = apiHead.RequireHeadState().State.ReadOnlyValidators;
         HashSet<BlsPublicKey> wanted = [.. publicKeys];
         List<ValidatorSummary> found = [];
         for (int index = 0; index < validators.Length && found.Count < wanted.Count; index++)

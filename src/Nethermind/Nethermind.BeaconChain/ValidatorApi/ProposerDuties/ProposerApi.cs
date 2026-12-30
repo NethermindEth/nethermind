@@ -45,11 +45,11 @@ public sealed class ProposerApi(
         apiHead.RequireDutyEpoch(epoch);
         (HeadSnapshot head, ForkedBeaconState state) = apiHead.RequireHeadState();
         // EIP-7917: proposer_lookahead holds the proposers of the state's current and next epochs.
-        ulong headEpoch = BeaconStateAccessors.ComputeEpochAtSlot(state.Slot);
+        ulong headEpoch = state.GetCurrentEpoch();
         if (epoch > headEpoch + 1) throw ValidatorApiHead.NotReady($"The head at epoch {headEpoch} is too far behind to know the proposers of epoch {epoch}.");
         if (epoch < headEpoch) throw ValidatorApiHead.InvalidRequest($"The proposer lookahead of the head at epoch {headEpoch} no longer holds epoch {epoch}.");
 
-        ReadOnlySpan<Validator> validators = state.Validators;
+        ReadOnlySpan<Validator> validators = state.ReadOnlyValidators;
         ReadOnlySpan<ulong> proposers = state.ProposerLookahead.Slice((int)((epoch - headEpoch) * Presets.SlotsPerEpoch), (int)Presets.SlotsPerEpoch);
         ulong startSlot = BeaconStateAccessors.ComputeStartSlotAtEpoch(epoch);
         ProposerDuty[] duties = new ProposerDuty[proposers.Length];

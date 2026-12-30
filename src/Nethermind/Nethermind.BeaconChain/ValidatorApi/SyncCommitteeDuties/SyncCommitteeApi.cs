@@ -42,14 +42,14 @@ public sealed class SyncCommitteeApi(
         if (period > currentPeriod + 1) throw ValidatorApiHead.InvalidRequest($"Epoch {epoch} is in sync-committee period {period}, after the next period {currentPeriod + 1}.");
         apiHead.RefuseGloas(epoch);
         (HeadSnapshot head, ForkedBeaconState state) = apiHead.RequireHeadState();
-        ulong headPeriod = BeaconStateAccessors.ComputeEpochAtSlot(state.Slot) / Presets.EpochsPerSyncCommitteePeriod;
+        ulong headPeriod = state.GetCurrentEpoch() / Presets.EpochsPerSyncCommitteePeriod;
         SyncCommittee committee = period == headPeriod ? state.CurrentSyncCommittee
             : period == headPeriod + 1 ? state.NextSyncCommittee
             : period > headPeriod ? throw ValidatorApiHead.NotReady($"The head in sync-committee period {headPeriod} is too far behind to know period {period}.")
             : throw ValidatorApiHead.InvalidRequest($"Sync-committee period {period} is before the period {headPeriod} of the head.");
 
         BlsPublicKey[] members = committee.Pubkeys!;
-        ReadOnlySpan<Validator> validators = state.Validators;
+        ReadOnlySpan<Validator> validators = state.ReadOnlyValidators;
         Dictionary<BlsPublicKey, List<ulong>?> positions = [with(Math.Min(validatorIndices.Count, members.Length))];
         foreach (ulong validatorIndex in validatorIndices)
         {
