@@ -202,7 +202,7 @@ public class ReceiptsIteratorTests
         IReceiptsRecovery recovery = container.Resolve<IReceiptsRecovery>();
         using TestMemDb receiptDb = new();
         ReceiptsIterator iterator = recoveryMode == RecoveryMode.DeferredLog
-            ? new(span, receiptDb, _decoder.GetRefDecoder(span),
+            ? new(new ReceiptsIterator.ReceiptData(span, receiptDb), _decoder.GetRefDecoder(span),
                 ((ReceiptsRecovery)recovery).CreateDeferredLogRecoveryContext(new TestBlockSource(GetRecoveryBlock)))
             : new(span, receiptDb, static () => null, _decoder.GetRefDecoder(span), CreateLogRecoveryContext);
 
@@ -314,7 +314,7 @@ public class ReceiptsIteratorTests
         using IContainer container = CreateRecoveryContainer();
         ReceiptsRecovery recovery = (ReceiptsRecovery)container.Resolve<IReceiptsRecovery>();
         using TestMemDb receiptDb = new();
-        ReceiptsIterator iterator = new(span, receiptDb, _decoder.GetRefDecoder(span),
+        ReceiptsIterator iterator = new(new ReceiptsIterator.ReceiptData(span, receiptDb), _decoder.GetRefDecoder(span),
             recovery.CreateDeferredLogRecoveryContext(new TestBlockSource(source.GetBlock)));
 
         try
