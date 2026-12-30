@@ -1400,7 +1400,10 @@ public sealed class TrieStore : ITrieStore, IPruningTrieStore
 
         ClearCommitSetQueue();
         // Persisting every commit set is what a shutdown does, so keep the same retention window as after a restart.
-        _retentionBaseBlockNumber = LastPersistedBlockNumber;
+        if (commitSetCount > 0)
+        {
+            _retentionBaseBlockNumber = LastPersistedBlockNumber;
+        }
         if (_logger.IsInfo) _logger.Info($"Saving all commit set took {Stopwatch.GetElapsedTime(start)} for {commitSetCount} commit sets.");
 
         start = Stopwatch.GetTimestamp();
