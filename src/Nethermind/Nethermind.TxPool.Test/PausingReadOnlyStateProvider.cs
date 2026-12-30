@@ -20,8 +20,7 @@ internal sealed class PausingReadOnlyStateProvider(IReadOnlyStateProvider inner)
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
 
-    // An event, not a task: the reading thread sets it and parks right after, and a task continuation queued to the
-    // thread pool at that point would sit in that thread's own queue until another worker steals it.
+    // The reader signals the event before parking, so the waiting test can see the pause without a free pool worker.
     private readonly ManualResetEventSlim _paused = new();
     private readonly ManualResetEventSlim _resume = new();
     private Address? _armed;
