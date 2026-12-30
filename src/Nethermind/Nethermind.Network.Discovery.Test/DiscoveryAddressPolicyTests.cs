@@ -19,7 +19,7 @@ using Nethermind.Network.Discovery.Discv5.Kademlia;
 using Nethermind.Network.Discovery.Test.Discv5;
 using Nethermind.Network.Discovery.Kademlia;
 using Nethermind.Network.Enr;
-using Nethermind.Network.Rlpx;
+using Nethermind.Network.Rlpx.Sockets;
 using Nethermind.Network.Test;
 using Nethermind.Stats.Model;
 using NSubstitute;

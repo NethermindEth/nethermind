@@ -631,9 +631,7 @@ public class XdcProtocolHandlerTests
             }
         }
 
-        void Receive<T>(T message) where T : P2PMessage
-        {
+        void Receive<T>(T message) where T : P2PMessage =>
             handler.HandleMessage(serializer.ToPacket(message, message.PacketType));
-        }
     }
 }
