@@ -155,6 +155,9 @@ public sealed class BeaconSyncOrchestrator(
     // Gossip blocks the importer would refuse as TooEarly, until their slot's tick; the gossip router bounds them by their open verdicts. Touched by the worker only.
     private readonly List<GossipBlockItem> _earlyGossipBlocks = [];
 
+    // Publications of blocks this node imported before their slot, answered once the slot's tick has retried them. Touched by the worker only.
+    private readonly List<LocalBlockItem> _earlyLocalBlocks = [];
+
     /// <summary>1 while a <see cref="VoteWakeItem"/> may be queued in the work channel, so a vote flood adds at most one item there.</summary>
     private int _voteWakeQueued;
 
@@ -328,7 +331,7 @@ public sealed class BeaconSyncOrchestrator(
     private sealed record ProduceGloasBlockItem(ulong Slot, BlsSignature RandaoReveal, Hash256 Graffiti, TaskCompletionSource<ProducedGloasBlock> Produced) : WorkItem;
 
     /// <summary>A block this node published for a validator, with its data column sidecars: all of them in column order, or none for a block without blobs.</summary>
-    private sealed record LocalBlockItem(SignedBeaconBlock Block, Hash256 Root, DataColumnSidecar[] Columns) : WorkItem;
+    private sealed record LocalBlockItem(SignedBeaconBlock Block, Hash256 Root, DataColumnSidecar[] Columns, TaskCompletionSource<bool> Integrated) : WorkItem;
 
     /// <summary>The sidecar pool holds every sampled column awaited for <paramref name="BlockRoot"/>; queued at most once per watch.</summary>
     internal sealed record ColumnsHeldItem(Hash256 BlockRoot) : WorkItem;
@@ -3053,8 +3056,10 @@ public sealed class BeaconSyncOrchestrator(
         _lastForkchoice is { Status.Status: PayloadStatus.Valid } last && head.HeadExecutionHash is { } headExec && last.Hashes.Head == SentHead(head.HeadRoot, headExec) ? last.Hashes : null;
 
     /// <summary>Builds the asked block on the head, after a head step when imports or a tick moved it, and answers <paramref name="produced"/> with the block or the refusal.</summary>
+    /// <remarks>A request whose caller stopped waiting is already answered, and is skipped; one of a slot the clock has passed is refused.</remarks>
     private async Task ProduceBlockAsync<TBlock>(ulong slot, TaskCompletionSource<TBlock> produced, Func<BlockImporter, HeadView, ForkchoiceHashes, Task<TBlock>> produce, CancellationToken token)
     {
+        if (produced.Task.IsCompleted) return;
         try
         {
             if (_lastForkchoice is null || _importedSinceHeadStep || _importer!.IsHeadStale) await RunHeadStepAsync(token);
@@ -3064,6 +3069,10 @@ public sealed class BeaconSyncOrchestrator(
                 throw new BeaconNodeApiException(BeaconNodeApiError.InvalidRequest, $"Slot {slot} is not after the head at slot {head.HeadSlot}.");
             if (ValidForkchoice(head) is not { } sent)
                 throw new BeaconNodeApiException(BeaconNodeApiError.NotReady, $"The execution layer has not confirmed the head {head.HeadRoot} VALID.");
+            // The head step may have outlasted the caller's wait or the slot.
+            if (produced.Task.IsCompleted) return;
+            if (slot < slotClock.CurrentSlot)
+                throw new BeaconNodeApiException(BeaconNodeApiError.InvalidRequest, $"Slot {slot} is behind the current slot {slotClock.CurrentSlot}.");
             produced.TrySetResult(await produce(importer, head, sent));
         }
         catch (Exception e)
@@ -3073,7 +3082,7 @@ public sealed class BeaconSyncOrchestrator(
         }
     }
 
-    /// <summary>Gives the pool the sampled columns of a block this node published and imports the block as one from gossip.</summary>
+    /// <summary>Gives the pool the sampled columns of a block this node published, imports the block as one from gossip and answers the item with whether it was integrated.</summary>
     private async Task ImportLocalBlockAsync(LocalBlockItem item, CancellationToken token)
     {
         ulong slot = item.Block.Message!.Slot;
@@ -3082,8 +3091,43 @@ public sealed class BeaconSyncOrchestrator(
             foreach (ulong column in custody.SampledColumns) columnPool.Add(item.Root, slot, item.Columns[column]);
         }
 
-        BlockImportResult result = await ImportBlockAsync(new ForkedSignedBeaconBlock.OfFulu(item.Block), token, knownRoot: item.Root);
-        if (result is not (BlockImportResult.Imported or BlockImportResult.FutureSlot) && _logger.IsWarn) _logger.Warn($"The block {item.Root} this node published for slot {slot} was not imported: {result}");
+        BlockImportResult result;
+        try
+        {
+            result = await ImportBlockAsync(new ForkedSignedBeaconBlock.OfFulu(item.Block), token, knownRoot: item.Root);
+        }
+        catch (Exception e)
+        {
+            item.Integrated.TrySetException(e);
+            throw;
+        }
+
+        // Before its slot the block waits for a retry, so the publication is answered after it.
+        if (result == BlockImportResult.FutureSlot)
+        {
+            _earlyLocalBlocks.Add(item);
+            return;
+        }
+
+        AnswerLocalBlock(item, result);
+    }
+
+    private void AnswerLocalBlock(LocalBlockItem item, BlockImportResult result)
+    {
+        // Known already when another import of the same block won the race.
+        bool integrated = result is BlockImportResult.Imported or BlockImportResult.AlreadyKnown;
+        item.Integrated.TrySetResult(integrated);
+        if (!integrated && _logger.IsWarn) _logger.Warn($"The block {item.Root} this node published for slot {item.Block.Message!.Slot} was not imported: {result}");
+    }
+
+    /// <summary>Answers the publications of the early local blocks due by <paramref name="slot"/>, whose retry has run.</summary>
+    private void AnswerEarlyLocalBlocks(ulong slot)
+    {
+        foreach (LocalBlockItem due in _earlyLocalBlocks.FindAll(early => early.Block.Message!.Slot <= slot))
+        {
+            _earlyLocalBlocks.Remove(due);
+            AnswerLocalBlock(due, _importer!.IsKnown(due.Root) ? BlockImportResult.Imported : BlockImportResult.FutureSlot);
+        }
     }
 
     private void TrackExecutionSyncTransition(PayloadStatusV1 status)
@@ -3162,6 +3206,7 @@ public sealed class BeaconSyncOrchestrator(
         }
 
         await DrainPendingRetriesAsync(token);
+        AnswerEarlyLocalBlocks(slot);
         RecoverGloasColumns(token);
         await DrainPendingEnvelopesAsync(token);
         ReleaseIdleColumnWatches();
@@ -3182,9 +3227,12 @@ public sealed class BeaconSyncOrchestrator(
     public bool TryQueueGloasBlockProduction(ulong slot, BlsSignature randaoReveal, Hash256 graffiti, TaskCompletionSource<ProducedGloasBlock> produced) =>
         _work.Writer.TryWrite(new ProduceGloasBlockItem(slot, randaoReveal, graffiti, produced));
 
-    /// <summary>Queues the import of a block this node published, with its data column sidecars: all of them in column order, or none for a block without blobs.</summary>
-    public ValueTask QueueLocalBlockAsync(SignedBeaconBlock block, Hash256 root, DataColumnSidecar[] columns, CancellationToken token) =>
-        _work.Writer.WriteAsync(new LocalBlockItem(block, root, columns), token);
+    /// <summary>
+    /// Queues the import of a block this node published, with its data column sidecars: all of them in column order, or none for a block without
+    /// blobs. <paramref name="integrated"/> is answered with whether the block was imported.
+    /// </summary>
+    public ValueTask QueueLocalBlockAsync(SignedBeaconBlock block, Hash256 root, DataColumnSidecar[] columns, TaskCompletionSource<bool> integrated, CancellationToken token) =>
+        _work.Writer.WriteAsync(new LocalBlockItem(block, root, columns, integrated), token);
 
     /// <inheritdoc/>
     public bool TryQueueBeaconBlock(ForkedSignedBeaconBlock block, GossipVerdict verdict) => _work.Writer.TryWrite(new GossipBlockItem(block, verdict));

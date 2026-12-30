@@ -96,6 +96,11 @@ public sealed class ProposerApi(
         {
             throw ValidatorApiHead.NotReady($"The node did not build the block of slot {slot} in time.");
         }
+        finally
+        {
+            // Abandons the item a timeout or cancellation leaves queued, so the worker skips it.
+            produced.TrySetCanceled(CancellationToken.None);
+        }
     }
 
     /// <inheritdoc/>
@@ -107,15 +112,14 @@ public sealed class ProposerApi(
     /// </para>
     /// <para>
     /// The block and its sidecars are then published, and the block is queued to the import worker as one from gossip, with the sidecars of the
-    /// columns the node samples. The call returns once it is queued, so a block that fails its full import was still published, which the route
-    /// answers with 202 and this call does not report.
+    /// columns the node samples. The call returns once the worker has imported it or refused it; a refused block was still published.
     /// </para>
     /// </remarks>
     /// <exception cref="BeaconNodeApiException">
     /// <see cref="BeaconNodeApiError.InvalidRequest"/> as the interface says; <see cref="BeaconNodeApiError.NotReady"/> before gossip has started,
     /// or when publishing failed.
     /// </exception>
-    public async ValueTask PublishBlock(SignedBlockContents contents, CancellationToken cancellationToken)
+    public async ValueTask<bool> PublishBlock(SignedBlockContents contents, CancellationToken cancellationToken)
     {
         SignedBeaconBlock signed = contents.SignedBlock;
         if (signed.Message is not { Body.ExecutionPayload: not null } block) throw ValidatorApiHead.InvalidRequest("The block has no body or no execution payload.");
@@ -136,8 +140,10 @@ public sealed class ProposerApi(
             failure ??= columnFailure;
         }
 
-        await orchestrator.QueueLocalBlockAsync(signed, SszRoots.HashTreeRoot(block), columns, cancellationToken);
+        TaskCompletionSource<bool> integrated = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await orchestrator.QueueLocalBlockAsync(signed, SszRoots.HashTreeRoot(block), columns, integrated, cancellationToken);
         if (failure is not null) throw ValidatorApiHead.NotReady($"The block was published, but not all of its data column sidecars: {failure}");
+        return await integrated.Task.WaitAsync(cancellationToken);
     }
 
     /// <summary>The fulu/p2p-interface.md <c>beacon_block</c> checks of <paramref name="signed"/> the node can make against the head snapshot.</summary>

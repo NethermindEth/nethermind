@@ -61,6 +61,11 @@ public sealed class GloasProposerApi(
         {
             throw ValidatorApiHead.NotReady($"The node did not build the block of slot {slot} in time.");
         }
+        finally
+        {
+            // Abandons the item a timeout or cancellation leaves queued, so the worker skips it.
+            produced.TrySetCanceled(CancellationToken.None);
+        }
     }
 
     /// <inheritdoc/>

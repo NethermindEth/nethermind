@@ -127,6 +127,9 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
     // What handles each topic to join on demand, by name; written under _subscriptionLock, read on the network thread.
     private readonly ConcurrentDictionary<string, TopicHandler> _topicHandlers = new();
 
+    // Each joined topic's own seen messages, kept across a repeated join. Guarded by _subscriptionLock.
+    private readonly Dictionary<string, LruKeyCache<ValueHash256>> _seenJoinedMessages = [];
+
     private delegate MessageValidity TopicHandler(ReadOnlySpan<byte> message, GossipVerdict verdict, PeerId? source);
 
     private readonly ByteBudget _unseenBlockEnvelopes = new(UnseenBlockEnvelopeBytes, UnseenBlockEnvelopeCount);
@@ -198,7 +201,12 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
         lock (_subscriptionLock)
         {
             // Its own seen messages, so a flood on one topic cannot evict those of another.
-            LruKeyCache<ValueHash256> seenMessages = new(SeenCacheSize, $"beacon gossip seen {name} messages");
+            if (!_seenJoinedMessages.TryGetValue(name, out LruKeyCache<ValueHash256>? seenMessages))
+            {
+                seenMessages = new(SeenCacheSize, $"beacon gossip seen {name} messages");
+                _seenJoinedMessages[name] = seenMessages;
+            }
+
             // Before the topic is subscribed, so its first message finds the handler.
             _topicHandlers[name] = (message, verdict, source) => Handle(name, message, verdict, handler, source, seenMessages);
             foreach ((ForkDigest digest, Dictionary<string, ITopic> topics) in _joinedTopics)
@@ -214,6 +222,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
         lock (_subscriptionLock)
         {
             _topicHandlers.TryRemove(name, out _);
+            _seenJoinedMessages.Remove(name);
             foreach (Dictionary<string, ITopic> topics in _joinedTopics.Values)
             {
                 if (!topics.TryGetValue(name, out ITopic? topic)) continue;

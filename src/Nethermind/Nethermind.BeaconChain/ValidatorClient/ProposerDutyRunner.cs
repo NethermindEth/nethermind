@@ -171,7 +171,14 @@ public sealed class ProposerDutyRunner(
             BeaconBlockHeader header = new() { Slot = block.Slot, ProposerIndex = block.ProposerIndex, ParentRoot = block.ParentRoot, StateRoot = block.StateRoot, BodyRoot = SszRoots.HashTreeRoot(block.Body) };
             if (await SignBlockAsync(duty, header, lastSignedSlots, cancellationToken) is not { } signature) return;
 
-            await proposerApi.PublishBlock(new SignedBlockContents(new SignedBeaconBlock { Message = block, Signature = signature }, produced.Blobs, produced.KzgProofs), cancellationToken);
+            bool imported = await proposerApi.PublishBlock(new SignedBlockContents(new SignedBeaconBlock { Message = block, Signature = signature }, produced.Blobs, produced.KzgProofs), cancellationToken);
+            if (!imported)
+            {
+                Metrics.BeaconChainValidatorBlocksNotImported++;
+                if (_logger.IsWarn) _logger.Warn($"Published block {SszRoots.HashTreeRoot(block)} of slot {slot} for validator {duty.ValidatorIndex}, but the node failed to import it");
+                return;
+            }
+
             Metrics.BeaconChainValidatorBlocksProposed++;
             if (_logger.IsInfo) _logger.Info($"Proposed block {SszRoots.HashTreeRoot(block)} of slot {slot} for validator {duty.ValidatorIndex} with {produced.Blobs.Count} blobs");
         }

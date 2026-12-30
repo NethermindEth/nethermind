@@ -22,7 +22,7 @@ public interface IGossipRouter
     void UnsubscribeDigest(ForkDigest forkDigest);
 
     /// <summary>Joins the topic <paramref name="name"/> on every subscribed digest, and gives <paramref name="handler"/> its messages until it is left.</summary>
-    /// <remarks>Digests subscribed later join it too. A repeated join only replaces the handler, and the messages it has seen, where the topic is already joined.</remarks>
+    /// <remarks>Digests subscribed later join it too. A repeated join only replaces the handler where the topic is already joined, and keeps the messages seen on it.</remarks>
     void JoinTopic<T>(string name, IGossipMessageHandler<T> handler) where T : class;
 
     /// <summary>Leaves the topic <paramref name="name"/> on every digest; does nothing when it is not joined.</summary>

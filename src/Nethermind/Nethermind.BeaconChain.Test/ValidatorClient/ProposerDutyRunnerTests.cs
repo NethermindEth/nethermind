@@ -34,11 +34,11 @@ public class ProposerDutyRunnerTests
     private static readonly TimeSpan RunBound = TimeSpan.FromSeconds(30);
 
     [Test]
-    public async Task Prepares_the_fee_recipient_once_an_epoch_and_at_the_start_of_each_slot_of_its_own_signs_and_publishes_the_nodes_block()
+    public async Task Prepares_the_fee_recipient_once_an_epoch_and_at_the_start_of_each_slot_of_its_own_signs_and_publishes_the_nodes_block([Values] bool imported)
     {
         // Validator 9 is not configured, so the block of its slot is not asked for.
-        Harness harness = new(Spec, new() { [ProposalSlot] = 1, [ProposalSlot + 1] = 9, [ProposalSlot + 2] = 2, [Epoch * Spec.SlotsPerEpoch + Spec.SlotsPerEpoch] = 1 });
-        ulong proposedBefore = Metrics.BeaconChainValidatorBlocksProposed;
+        Harness harness = new(Spec, new() { [ProposalSlot] = 1, [ProposalSlot + 1] = 9, [ProposalSlot + 2] = 2, [Epoch * Spec.SlotsPerEpoch + Spec.SlotsPerEpoch] = 1 }) { Imported = imported };
+        (ulong proposedBefore, ulong notImportedBefore) = (Metrics.BeaconChainValidatorBlocksProposed, Metrics.BeaconChainValidatorBlocksNotImported);
 
         await harness.RunFrom(ProposalSlot, until: (Epoch + 1) * Spec.SlotsPerEpoch + 1);
 
@@ -59,7 +59,8 @@ public class ProposerDutyRunnerTests
         }));
         Assert.That(harness.Published.Select(static contents => SszRoots.HashTreeRoot(contents.SignedBlock.Message!)), Is.EqualTo(harness.SignedHeaders.Select(static header => SszRoots.HashTreeRoot(header))),
             "the header signed has the root of the block published");
-        Assert.That(Metrics.BeaconChainValidatorBlocksProposed - proposedBefore, Is.EqualTo(3UL));
+        Assert.That((Metrics.BeaconChainValidatorBlocksProposed - proposedBefore, Metrics.BeaconChainValidatorBlocksNotImported - notImportedBefore), Is.EqualTo(imported ? (3UL, 0UL) : (0UL, 3UL)),
+            "a published block the node failed to import is counted apart");
     }
 
     private static IEnumerable<TestCaseData> FailedProposals()
@@ -194,7 +195,7 @@ public class ProposerDutyRunnerTests
             Node.PublishBlock(default!, default).ReturnsForAnyArgs(call =>
             {
                 Published.Add(call.ArgAt<SignedBlockContents>(0));
-                return ValueTask.CompletedTask;
+                return new ValueTask<bool>(Imported);
             });
             Node.ProduceGloasBlock(default, default, default!, default).ReturnsForAnyArgs(call =>
             {
@@ -234,6 +235,9 @@ public class ProposerDutyRunnerTests
         public List<SignedBlockContents> Published { get; } = [];
         /// <summary>The signed Gloas blocks and envelopes published, in order.</summary>
         public List<object> PublishedGloas { get; } = [];
+
+        /// <summary>Whether the node imports the blocks published.</summary>
+        public bool Imported { get; init; } = true;
 
         /// <summary>The slot whose block pays another fee recipient than the configured one.</summary>
         public ulong? OtherFeeRecipientAt { get; set; }

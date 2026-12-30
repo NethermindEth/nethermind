@@ -225,14 +225,14 @@ public class ValidatorEndpointsTests : BeaconApiFixture
 
     /// <remarks>The produced block is published back as the validator client would sign it, so the JSON writer and reader and both SSZ containers must agree.</remarks>
     [Test]
-    public async Task A_produced_block_round_trips_through_publication_in_either_encoding([Values] bool ssz)
+    public async Task A_produced_block_round_trips_through_publication_in_either_encoding([Values] bool ssz, [Values] bool integrated)
     {
         BeaconBlock block = RichBlock(FuluSlot, Root).Message!;
         byte[][] blobs = [Enumerable.Repeat((byte)0x0b, Ckzg.BytesPerBlob).ToArray()];
         byte[][] proofs = [.. Enumerable.Range(0, Ckzg.CellsPerExtBlob).Select(static cell => Enumerable.Repeat((byte)cell, Ckzg.BytesPerProof).ToArray())];
         _api.ProduceBlock(FuluSlot, Signature, OtherRoot, Arg.Any<CancellationToken>()).Returns(new ValueTask<ProducedBlock>(new ProducedBlock(block, blobs, proofs, 7, 8)));
         SignedBlockContents? published = null;
-        _api.PublishBlock(Arg.Do<SignedBlockContents>(contents => published = contents), Arg.Any<CancellationToken>()).Returns(ValueTask.CompletedTask);
+        _api.PublishBlock(Arg.Do<SignedBlockContents>(contents => published = contents), Arg.Any<CancellationToken>()).Returns(new ValueTask<bool>(integrated));
 
         using HttpRequestMessage produce = new(HttpMethod.Get, $"/eth/v3/validator/blocks/{FuluSlot}?randao_reveal={Signature}&graffiti={OtherRoot}&builder_boost_factor=100");
         produce.Headers.Accept.ParseAdd(ssz ? "application/octet-stream" : "application/json");
@@ -244,7 +244,7 @@ public class ValidatorEndpointsTests : BeaconApiFixture
         using HttpResponseMessage publication = await _host.Client.SendAsync(publish);
 
         using IDisposable scope = Assert.EnterMultipleScope();
-        Assert.That((produced.StatusCode, publication.StatusCode), Is.EqualTo((HttpStatusCode.OK, HttpStatusCode.OK)));
+        Assert.That((produced.StatusCode, publication.StatusCode), Is.EqualTo((HttpStatusCode.OK, integrated ? HttpStatusCode.OK : HttpStatusCode.Accepted)), "202 for a broadcast block that failed its import");
         Assert.That(new[] { "Eth-Consensus-Version", "Eth-Execution-Payload-Blinded", "Eth-Execution-Payload-Value", "Eth-Consensus-Block-Value" }.Select(name => produced.Headers.GetValues(name).Single()),
             Is.EqualTo(new[] { "fulu", "false", "7", "8" }));
         Assert.That(envelope, Is.EqualTo(("fulu", "false", "7", "8")));
