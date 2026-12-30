@@ -22,7 +22,6 @@ using Nethermind.Blockchain.Tracing;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Facade.Proxy.Models.Simulate;
 using Nethermind.Int256;
-using Nethermind.JsonRpc;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
@@ -888,6 +887,38 @@ public partial class EthRpcModuleTests
         request.MaxPriorityFeePerGas = null;
         request.MaxFee = UInt256.One << 128;
         SimulatePayload<TransactionForRpc> payload = new() { BlockStateCalls = [new() { Calls = [request] }] };
+
+        string response = await ctx.Test.TestEthRpc("eth_simulateV1", payload);
+
+        JToken? error = JToken.Parse(response)["error"];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error?["message"]?.Value<string>(), Does.Contain(FrameTxValidation.FeeTooHigh), response);
+            Assert.That(error?["code"]?.Value<int>(), Is.Not.EqualTo(ErrorCodes.InternalError), response);
+        }
+    }
+
+    [Test]
+    public async Task FrameRpc_SimulateBudgetPushedTo2To128ByTheResolvedNonce_IsRejectedAsInvalidInput()
+    {
+        TestSpecProvider specProvider = new(Eip8250Prototype.Instance);
+        using Context ctx = await Context.Create(specProvider);
+        FrameTransactionForRpc request = UnsignedFrameRequest();
+        request.MaxFeePerGas = 1;
+        request.MaxPriorityFeePerGas = null;
+        UInt256 gasAtNonceZero = request.ToTransaction(true, null, specProvider.GenesisSpec).Data!.MaxFee;
+        request.MaxFeePerGas = (UInt256.One << 128) / gasAtNonceZero - 1;
+        SimulatePayload<TransactionForRpc> payload = new()
+        {
+            BlockStateCalls =
+            [
+                new()
+                {
+                    StateOverrides = new() { [TestItem.AddressC] = new AccountOverride { Nonce = 128, Balance = 1_000_000_000_000_000_000UL } },
+                    Calls = [request],
+                },
+            ],
+        };
 
         string response = await ctx.Test.TestEthRpc("eth_simulateV1", payload);
 

@@ -76,15 +76,17 @@ public class FrameTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction
             Gas = maxGas;
     }
 
-    /// <summary>Resolves an account nonce in the call's state, preserving keyed sequences and explicit fee budgets.</summary>
-    public static void ResolveCallNonce(Transaction tx, IAccountStateProvider state, IReleaseSpec spec, FrameTransactionForRpc? request)
+    /// <summary>Resolves an account nonce in the call's state, preserving keyed sequences and explicit fee budgets. Returns an error when the repriced budget no longer fits 2^128.</summary>
+    public static string? ResolveCallNonce(Transaction tx, IAccountStateProvider state, IReleaseSpec spec, FrameTransactionForRpc? request)
     {
-        if (KeyedNonceManager.UsesKeyedNonce(tx)) return;
+        if (KeyedNonceManager.UsesKeyedNonce(tx)) return null;
         ulong nonce = state.GetNonce(tx.SenderAddress ?? Address.Zero);
-        if (tx.Nonce == nonce) return;
+        if (tx.Nonce == nonce) return null;
         tx.Nonce = nonce;
         // EIP-8250 charges for the encoded nonce, which can change after overrides or earlier simulated calls.
-        if (spec.IsEip8250Enabled) request?.ApplyFeeBudget(tx, spec);
+        if (!spec.IsEip8250Enabled || request is null) return null;
+        request.ApplyFeeBudget(tx, spec);
+        return FrameTxValidation.AreFeesBelow2To128(tx) ? null : FrameTxValidation.FeeTooHigh;
     }
 
     public override Result<Transaction> ToTransaction(bool validateUserInput = false, ulong? gasCap = null, IReleaseSpec? spec = null)
