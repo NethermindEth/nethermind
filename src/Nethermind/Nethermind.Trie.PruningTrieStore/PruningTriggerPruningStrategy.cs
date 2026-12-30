@@ -20,19 +20,16 @@ public class PruningTriggerPruningStrategy : IPruningStrategy, IDisposable
 
     public PruningTriggerPruningStrategy(
         IFullPruningDb fullPruningDb,
-        IPruningStrategy basePruningStrategy,
-        ulong pruningBoundary)
+        IPruningStrategy basePruningStrategy)
     {
         _fullPruningDb = fullPruningDb;
         _basePruningStrategy = basePruningStrategy;
         // Full pruning needs the best persisted state to keep changing, so while it runs the base strategy is
-        // wrapped in the same "last persisted block is too old" trigger the dirty-cache path already uses. Only
-        // blocks older than the pruning boundary can be persisted, and that helper measures from the boundary
-        // rather than from the head - a head-relative comparison is always true during a full prune, because the
-        // head is by construction at least `pruningBoundary` ahead of the last persisted block, so it forces a
-        // snapshot on every single block.
-        _duringFullPruningStrategy = basePruningStrategy.WhenLastPersistedBlockIsTooOld(
-            SnapshotIntervalDuringFullPruning, pruningBoundary);
+        // wrapped in the same "last persisted block is too old" trigger the dirty-cache path already uses. That
+        // helper counts the commit sets behind the pruning boundary rather than measuring from the head - a
+        // head-relative comparison is always true during a full prune, because the head is by construction at
+        // least the pruning boundary ahead of the last persisted block, so it forces a snapshot on every block.
+        _duringFullPruningStrategy = basePruningStrategy.WhenLastPersistedBlockIsTooOld(SnapshotIntervalDuringFullPruning);
         _fullPruningDb.PruningFinished += OnPruningFinished;
         _fullPruningDb.PruningStarted += OnPruningStarted;
     }

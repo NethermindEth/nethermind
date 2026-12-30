@@ -569,7 +569,8 @@ public sealed class TrieStore : ITrieStore, IPruningTrieStore
     }
 
     private TrieStoreState CaptureCurrentState() => new(PersistedMemoryUsedByDirtyCache, DirtyMemoryUsedByDirtyCache,
-            LatestCommittedBlockNumber, LastPersistedBlockNumber);
+            LatestCommittedBlockNumber, LastPersistedBlockNumber,
+            (ulong)_commitSetQueue.CountBeforeOrAt(LatestCommittedBlockNumber.SaturatingSub(_maxDepth)));
 
     public void Prune()
     {

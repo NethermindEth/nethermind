@@ -42,6 +42,21 @@ public class CommitSetQueue
         }
     }
 
+    internal int CountBeforeOrAt(ulong blockNumber)
+    {
+        lock (_queue)
+        {
+            int count = 0;
+            foreach (BlockCommitSet set in _queue)
+            {
+                if (set.BlockNumber > blockNumber) break;
+                count++;
+            }
+
+            return count;
+        }
+    }
+
     public void Enqueue(BlockCommitSet set)
     {
         lock (_queue) _queue.Add(set);

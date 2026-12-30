@@ -13,32 +13,27 @@ namespace Nethermind.Trie.PruningTrieStore.Test
         private IPruningStrategy _baseStrategy = null!;
         private MaxBlockInCachePruneStrategy _strategy = null!;
         private const ulong MaxBlockFromPersisted = 10;
-        private const ulong PruneBoundary = 32;
 
         [SetUp]
         public void Setup()
         {
             _baseStrategy = Substitute.For<IPruningStrategy>();
-            _strategy = new MaxBlockInCachePruneStrategy(_baseStrategy, MaxBlockFromPersisted, PruneBoundary);
+            _strategy = new MaxBlockInCachePruneStrategy(_baseStrategy, MaxBlockFromPersisted);
         }
 
         [Test]
-        public void ShouldPruneDirtyNode_should_return_true_when_block_difference_exceeds_max_block_from_persisted()
+        public void ShouldPruneDirtyNode_should_return_true_when_persistable_commit_sets_reach_max_block_from_persisted()
         {
-            ulong latestCommittedBlock = 100;
-            ulong lastPersistedBlock = latestCommittedBlock - PruneBoundary - MaxBlockFromPersisted;
-            TrieStoreState state = new(100, 200, latestCommittedBlock, lastPersistedBlock);
+            TrieStoreState state = new(100, 200, 100, 58, MaxBlockFromPersisted);
 
             _baseStrategy.ShouldPruneDirtyNode(state).Returns(false);
             Assert.That(_strategy.ShouldPruneDirtyNode(state), Is.True);
         }
 
         [Test]
-        public void ShouldPruneDirtyNode_should_delegate_to_base_strategy_when_block_difference_is_less_than_max_block_from_persisted()
+        public void ShouldPruneDirtyNode_should_delegate_to_base_strategy_when_persistable_commit_sets_are_fewer_than_max_block_from_persisted()
         {
-            ulong latestCommittedBlock = 100;
-            ulong lastPersistedBlock = latestCommittedBlock - PruneBoundary - MaxBlockFromPersisted + 1;
-            TrieStoreState state = new(100, 200, latestCommittedBlock, lastPersistedBlock);
+            TrieStoreState state = new(100, 200, 100, 59, MaxBlockFromPersisted - 1);
 
             _baseStrategy.ShouldPruneDirtyNode(state).Returns(true);
             Assert.That(_strategy.ShouldPruneDirtyNode(state), Is.True);
@@ -46,17 +41,14 @@ namespace Nethermind.Trie.PruningTrieStore.Test
             Assert.That(_strategy.ShouldPruneDirtyNode(state), Is.False);
         }
 
-        // Regression: ulong subtraction must not wrap. The block count since last persist is
-        // below the max (so master delegated to the base strategy), but a naive ulong subtraction
-        // underflows to near-ulong.MaxValue and would force a prune on every low block.
-        [TestCase(10ul, 0ul, TestName = "latest committed block below prune boundary")]
-        [TestCase(40ul, 20ul, TestName = "last persisted block ahead of reorg boundary")]
-        public void ShouldPruneDirtyNode_should_not_force_prune_without_underflow_when_few_blocks_since_persist(ulong latestCommittedBlock, ulong lastPersistedBlock)
+        // A reorg below the last persisted block queues commit sets while the head and the last persisted block stay put.
+        [Test]
+        public void ShouldPruneDirtyNode_should_return_true_for_commit_sets_queued_below_last_persisted_block()
         {
-            TrieStoreState state = new(100, 200, latestCommittedBlock, lastPersistedBlock);
+            TrieStoreState state = new(100, 200, 400, 392, MaxBlockFromPersisted);
 
             _baseStrategy.ShouldPruneDirtyNode(state).Returns(false);
-            Assert.That(_strategy.ShouldPruneDirtyNode(state), Is.False);
+            Assert.That(_strategy.ShouldPruneDirtyNode(state), Is.True);
         }
     }
 }

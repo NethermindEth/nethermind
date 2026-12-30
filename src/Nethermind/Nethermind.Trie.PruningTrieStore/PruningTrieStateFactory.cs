@@ -152,8 +152,8 @@ public class MainPruningTrieStoreFactory
         IPruningStrategy pruningStrategy = Prune
             .WhenCacheReaches(pruningConfig.DirtyCacheMb.MB)
             .WhenPersistedCacheReaches(pruningConfig.CacheMb.MB - pruningConfig.DirtyCacheMb.MB)
-            .WhenLastPersistedBlockIsTooOld(pruningConfig.MaxUnpersistedBlockCount, pruningConfig.PruningBoundary)
-            .UnlessLastPersistedBlockIsTooNew(pruningConfig.MinUnpersistedBlockCount, pruningConfig.PruningBoundary);
+            .WhenLastPersistedBlockIsTooOld(pruningConfig.MaxUnpersistedBlockCount)
+            .UnlessLastPersistedBlockIsTooNew(pruningConfig.MinUnpersistedBlockCount);
 
         if (!pruningConfig.Mode.IsMemory())
         {
@@ -163,7 +163,7 @@ public class MainPruningTrieStoreFactory
 
         if (stateDb is IFullPruningDb fullPruningDb)
         {
-            pruningStrategy = new PruningTriggerPruningStrategy(fullPruningDb, pruningStrategy, pruningConfig.PruningBoundary);
+            pruningStrategy = new PruningTriggerPruningStrategy(fullPruningDb, pruningStrategy);
         }
 
         // Interpose the barrier on the node storage flush so a block's deferred block-data is made durable

@@ -470,7 +470,7 @@ namespace Nethermind.Trie.PruningTrieStore.Test
             NodeStorage storage = new(memDb);
 
             using TrieStore fullTrieStore = CreateTrieStore(
-                pruningStrategy: new MemoryLimit(16.MB).WhenLastPersistedBlockIsTooOld(4, 0),
+                pruningStrategy: new MemoryLimit(16.MB).WhenLastPersistedBlockIsTooOld(4),
                 kvStore: memDb,
                 persistenceStrategy: new ConstantInterval(4),
                 new PruningConfig()
@@ -485,7 +485,11 @@ namespace Nethermind.Trie.PruningTrieStore.Test
             using (ICommitter _ = fullTrieStore.BeginStateBlockCommit(1, a)) { }
             using (ICommitter _ = fullTrieStore.BeginStateBlockCommit(2, a)) { }
             using (ICommitter _ = fullTrieStore.BeginStateBlockCommit(3, a)) { }
-            using (ICommitter _ = fullTrieStore.BeginStateBlockCommit(4, a)) { }
+            // Four commit sets behind the pruning boundary of 4 trigger the snapshot.
+            for (int blockNumber = 4; blockNumber <= 7; blockNumber++)
+            {
+                using ICommitter _ = fullTrieStore.BeginStateBlockCommit(blockNumber, a);
+            }
 
             fullTrieStore.WaitForPruning();
             using (Assert.EnterMultipleScope())
@@ -551,7 +555,7 @@ namespace Nethermind.Trie.PruningTrieStore.Test
                 pruningStrategy: new TestPruningStrategy(true, true)
                 {
                     ShouldPrunePersistedEnabled = false,
-                }.WhenLastPersistedBlockIsTooOld(4, 0),
+                }.WhenLastPersistedBlockIsTooOld(4),
                 persistenceStrategy: new ConstantInterval(4),
                 pruningConfig: new PruningConfig()
                 {
@@ -601,7 +605,7 @@ namespace Nethermind.Trie.PruningTrieStore.Test
 
             using TrieStore fullTrieStore = CreateTrieStore(
                 kvStore: memDb,
-                pruningStrategy: new MemoryLimit(16.MB).WhenLastPersistedBlockIsTooOld(4, 0),
+                pruningStrategy: new MemoryLimit(16.MB).WhenLastPersistedBlockIsTooOld(4),
                 persistenceStrategy: new ConstantInterval(4),
                 pruningConfig: new PruningConfig()
                 {
@@ -699,7 +703,7 @@ namespace Nethermind.Trie.PruningTrieStore.Test
 
             using TrieStore fullTrieStore = CreateTrieStore(
                 kvStore: memDb,
-                pruningStrategy: new MemoryLimit(16.MB).WhenLastPersistedBlockIsTooOld(4, 0),
+                pruningStrategy: new MemoryLimit(16.MB).WhenLastPersistedBlockIsTooOld(4),
                 persistenceStrategy: new ConstantInterval(4),
                 pruningConfig: new PruningConfig()
                 {
@@ -835,7 +839,7 @@ namespace Nethermind.Trie.PruningTrieStore.Test
 
             using TrieStore fullTrieStore = CreateTrieStore(
                 kvStore: memDb,
-                pruningStrategy: new MemoryLimit(16.MB).WhenLastPersistedBlockIsTooOld(4, 0),
+                pruningStrategy: new MemoryLimit(16.MB).WhenLastPersistedBlockIsTooOld(4),
                 persistenceStrategy: new ConstantInterval(4),
                 pruningConfig: new PruningConfig()
                 {
@@ -1127,6 +1131,92 @@ namespace Nethermind.Trie.PruningTrieStore.Test
             }
 
             trieStore.Dispose();
+        }
+
+        [Test]
+        public void Snapshots_a_deep_fork_before_it_passes_the_old_head()
+        {
+            const ulong pruningBoundary = 8;
+            const ulong canonicalTip = 400;
+            const ulong forkPoint = 20;
+            TestFinalizedStateProvider finalizedStateProvider = new(pruningBoundary);
+            using TrieStore trieStore = CreateTrieStore(
+                // A base that always asks for a snapshot, so only the block count can hold it back.
+                pruningStrategy: new TestPruningStrategy(shouldPrune: true).UnlessLastPersistedBlockIsTooNew(8),
+                pruningConfig: new PruningConfig { PruningBoundary = pruningBoundary, PruneDelayMilliseconds = 0 },
+                finalizedStateProvider: finalizedStateProvider);
+            BlockHeader genesis = Build.A.BlockHeader.WithNumber(0).WithStateRoot(Keccak.EmptyTreeHash).TestObject;
+            // No finality: the finalized block stays at genesis.
+            finalizedStateProvider.SetFinalizedPoint(genesis);
+            PatriciaTree tree = new(trieStore.GetTrieStore(null), LimboLogs.Instance);
+
+            BlockHeader head = genesis;
+            BlockHeader forkHeader = genesis;
+            long canonicalPeakDirtyMemory = 0;
+            for (ulong number = 1; number <= canonicalTip; number++)
+            {
+                head = CommitRandomBlock(trieStore, tree, head, (int)number);
+                if (number == forkPoint) forkHeader = head;
+                if (number > pruningBoundary * 4) canonicalPeakDirtyMemory = Math.Max(canonicalPeakDirtyMemory, trieStore.DirtyMemoryUsedByDirtyCache);
+            }
+
+            Assert.That(trieStore.LastPersistedBlockNumber, Is.EqualTo(canonicalTip - pruningBoundary));
+
+            List<BlockHeader> branch = [];
+            long branchPeakDirtyMemory = 0;
+            ulong persistedMidway = 0;
+            head = forkHeader;
+            for (ulong number = forkPoint + 1; number < canonicalTip; number++)
+            {
+                head = CommitRandomBlock(trieStore, tree, head, (int)number + 1_000_000);
+                branch.Add(head);
+                branchPeakDirtyMemory = Math.Max(branchPeakDirtyMemory, trieStore.DirtyMemoryUsedByDirtyCache);
+                if (number == canonicalTip / 2) persistedMidway = trieStore.LastPersistedBlockNumber;
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                // A snapshot persisted branch states while the branch was still below the old head.
+                Assert.That(persistedMidway, Is.InRange(forkPoint + 1, canonicalTip / 2));
+                Assert.That(branchPeakDirtyMemory, Is.LessThanOrEqualTo(canonicalPeakDirtyMemory * 2));
+            }
+
+            for (ulong number = canonicalTip; number <= canonicalTip + pruningBoundary * 5; number++)
+            {
+                head = CommitRandomBlock(trieStore, tree, head, (int)number + 1_000_000);
+                branch.Add(head);
+            }
+
+            foreach (BlockHeader header in branch)
+            {
+                Assert.That(CountMissingNodes(tree, header.StateRoot!), Is.Zero, $"Missing nodes at branch block {header.Number}");
+            }
+        }
+
+        private static BlockHeader CommitRandomBlock(TrieStore trieStore, PatriciaTree tree, BlockHeader parent, int seed)
+        {
+            using (trieStore.BeginScope(parent))
+            {
+                using (trieStore.BeginBlockCommit(parent.Number + 1))
+                {
+                    tree.RootHash = parent.StateRoot!;
+                    tree.Set(Keccak.Compute(seed.ToBigEndianByteArray()).Bytes, Keccak.Compute(seed.ToBigEndianByteArray()).BytesToArray());
+                    tree.Set(Keccak.Compute((seed * 10000).ToBigEndianByteArray()).Bytes, Keccak.Compute(seed.ToBigEndianByteArray()).BytesToArray());
+                    // Rewritten in every block, so each snapshot replaces the nodes on its path.
+                    tree.Set(TestItem.KeccakA.Bytes, Keccak.Compute(seed.ToBigEndianByteArray()).BytesToArray());
+                    tree.Commit();
+                }
+            }
+
+            trieStore.WaitForPruning();
+            return Build.A.BlockHeader.WithParent(parent).WithStateRoot(tree.RootHash).TestObject;
+        }
+
+        private static long CountMissingNodes(PatriciaTree tree, Hash256 root)
+        {
+            TrieStatsCollector collector = new(new MemDb(), LimboLogs.Instance, expectAccounts: false);
+            tree.Accept(new NodeRecordVisitorAdapter<TrieStatsCollector.Context>(collector), rootHash: root);
+            return collector.Stats.MissingNodes;
         }
 
         [Test]
