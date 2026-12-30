@@ -191,7 +191,9 @@ public sealed partial class BlockCodeCache : ICodeCache
 
     private sealed class Retained
     {
-        public readonly ConcurrentDictionary<ValueHash256, Entry> Code = new();
+        // Clear retains every lock added on growth. Keep the stripe count fixed across blocks.
+        public readonly ConcurrentDictionary<ValueHash256, Entry> Code =
+            new(concurrencyLevel: Math.Max(Environment.ProcessorCount, 16), capacity: 1_024);
 
         /// <summary>Entries with the stamp each had when its user finished, or 0 when loaded outside a transaction, oldest first from <see cref="_evictableHead"/>.</summary>
         /// <remarks>
