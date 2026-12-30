@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using Autofac;
@@ -9,6 +11,7 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
+using Nethermind.Core.Test.Blockchain;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Db;
 using Nethermind.JsonRpc;
@@ -45,20 +48,16 @@ public class NonFinalityDeepReorgTests : BaseEngineModuleTests
 
     // Snap serving raises the pruning boundary to 128, so after 200 blocks the last persisted block is 40 to 72,
     // and after 330 blocks it is 170 to 202. A fork at 20 is below it in both, and beyond its boundary in the second.
+    // A branch to 400 passes the old head by more than the boundary and the 32-block snapshot trigger.
     [TestCase(200UL, 20UL, 100UL, TestName = "Follows_branch_forked_below_last_persisted_block")]
     [TestCase(330UL, 20UL, 100UL, TestName = "Follows_branch_forked_beyond_pruning_boundary_of_last_persisted_block")]
+    [TestCase(200UL, 20UL, 400UL, TestName = "Follows_branch_forked_below_last_persisted_block_past_old_head_and_restart")]
     public async Task Follows_branch_never_executed_after_non_finality_persist(ulong canonicalTip, ulong forkPoint, ulong branchTip)
     {
         using MergeTestBlockchain producerA = await CreateNode(null);
         using MergeTestBlockchain producerB = await CreateNode(null);
-        using MergeTestBlockchain node = await CreateNode(config =>
-        {
-            // Snapshot after 32 blocks beyond the boundary instead of 300; same trigger, fewer blocks.
-            config.MaxUnpersistedBlockCount = 32;
-            // Room for 1 MB of persisted nodes instead of 256 MB, so the branch's reads fill it as on mainnet.
-            config.DirtyCacheMb = 1536;
-            config.CacheMb = 1537;
-        });
+        SharedMemDbFactory dbFactory = new();
+        MergeTestBlockchain node = await CreateNode(ConfigureNode, dbFactory);
         Hash256 genesis = node.BlockTree.Genesis!.Hash!;
 
         List<ExecutionPayloadV3> chainA = [];
@@ -74,37 +73,84 @@ public class NonFinalityDeepReorgTests : BaseEngineModuleTests
         for (ulong n = forkPoint + 1; n <= branchTip; n++) chainB.Add(await Produce(producerB, 'B', 6));
 
         // No finality: the finalized hash stays at genesis.
-        foreach (ExecutionPayloadV3 payload in chainA) await Import(node, payload, genesis);
-        await node.WaitForCommitted(chainA[^1].BlockHash);
-        TrieStore trieStore = (TrieStore)node.Container.Resolve<MainPruningTrieStoreFactory>().PruningTrieStore;
+        try
+        {
+            foreach (ExecutionPayloadV3 payload in chainA) await Import(node, payload, genesis);
+            await node.WaitForCommitted(chainA[^1].BlockHash);
+            TrieStore trieStore = (TrieStore)node.Container.Resolve<MainPruningTrieStoreFactory>().PruningTrieStore;
+            ulong lastPersisted = await WaitForPersistence(trieStore, canonicalTip);
+
+            Assert.That(forkPoint, Is.LessThan(lastPersisted));
+
+            foreach (ExecutionPayloadV3 payload in chainB)
+            {
+                await Import(node, payload, genesis);
+                await node.WaitForCommitted(payload.BlockHash);
+                // Let the prune scheduled by this commit run before the next block.
+                await Task.Delay(20);
+            }
+
+            // Beyond the old head, only the branch can have been persisted.
+            if (branchTip > canonicalTip) Assert.That(await WaitForPersistence(trieStore, branchTip), Is.GreaterThan(canonicalTip));
+
+            // Without finality nothing is deleted, so every branch state stays complete, persisted or not.
+            for (int i = 9; i < chainB.Count; i += 10)
+            {
+                Assert.That(CountMissingNodes(node, chainB[i].BlockHash), Is.Zero, $"Missing nodes at branch block {chainB[i].BlockNumber}");
+            }
+
+            Assert.That(CountMissingNodes(node, chainB[^1].BlockHash), Is.Zero);
+            if (branchTip <= canonicalTip) return;
+
+            // Restart: a new container on the same databases resumes from the branch state that shutdown persisted.
+            node.Dispose();
+            ulong persistedOnShutdown = trieStore.LastPersistedBlockNumber;
+            Assert.That(persistedOnShutdown, Is.GreaterThan(canonicalTip));
+            node = await CreateNode(ConfigureNode, dbFactory, restart: true);
+            Assert.That(CountMissingNodes(node, chainB[(int)(persistedOnShutdown - forkPoint - 1)].BlockHash), Is.Zero);
+        }
+        finally
+        {
+            node.Dispose();
+        }
+    }
+
+    private static void ConfigureNode(IPruningConfig config)
+    {
+        // Snapshot after 32 blocks beyond the boundary instead of 300; same trigger, fewer blocks.
+        config.MaxUnpersistedBlockCount = 32;
+        // Room for 1 MB of persisted nodes instead of 256 MB, so the branch's reads fill it as on mainnet.
+        config.DirtyCacheMb = 1536;
+        config.CacheMb = 1537;
+    }
+
+    private static async Task<ulong> WaitForPersistence(TrieStore trieStore, ulong head)
+    {
         ulong lastPersisted;
         do
         {
             lastPersisted = trieStore.LastPersistedBlockNumber;
             await Task.Delay(500);
-        } while (lastPersisted != trieStore.LastPersistedBlockNumber || trieStore.LatestCommittedBlockNumber < canonicalTip);
+        } while (lastPersisted != trieStore.LastPersistedBlockNumber || trieStore.LatestCommittedBlockNumber < head);
 
-        Assert.That(forkPoint, Is.LessThan(lastPersisted));
-
-        foreach (ExecutionPayloadV3 payload in chainB)
-        {
-            await Import(node, payload, genesis);
-            await node.WaitForCommitted(payload.BlockHash);
-            // Let the prune scheduled by this commit run before the next block.
-            await Task.Delay(20);
-        }
-
-        BlockHeader tip = node.BlockTree.FindHeader(chainB[^1].BlockHash)!;
-        TrieStats stats = node.StateReader.CollectStats(tip, node.DbProvider.CodeDb, LimboLogs.Instance);
-        Assert.That(stats.MissingNodes, Is.Zero);
+        return lastPersisted;
     }
 
-    private static async Task<MergeTestBlockchain> CreateNode(System.Action<IPruningConfig>? configure)
+    private static long CountMissingNodes(MergeTestBlockchain node, Hash256 blockHash)
+    {
+        BlockHeader header = node.BlockTree.FindHeader(blockHash)!;
+        return node.StateReader.CollectStats(header, node.DbProvider.CodeDb, LimboLogs.Instance).MissingNodes;
+    }
+
+    private static async Task<MergeTestBlockchain> CreateNode(Action<IPruningConfig>? configure, IDbFactory? dbFactory = null, bool restart = false)
     {
         PatriciaChain chain = new();
         await chain.BuildMergeTestBlockchain(builder =>
         {
             builder.AddSingleton<ISpecProvider>(new TestSingleReleaseSpecProvider(Cancun.Instance));
+            if (dbFactory is not null) builder.AddSingleton(dbFactory);
+            // The genesis is already in the databases after a restart.
+            if (restart) builder.ConfigureTestConfiguration(conf => conf.SuggestGenesisOnStart = false);
             if (configure is not null)
             {
                 builder.AddDecorator<IPruningConfig>((_, config) =>
@@ -150,6 +196,18 @@ public class NonFinalityDeepReorgTests : BaseEngineModuleTests
         ExecutionPayloadV3 payload = (await producer.EngineRpcModule.engine_getPayloadV3(Bytes.FromHexString(forkchoice.Data.PayloadId!))).Data!.ExecutionPayload;
         await Import(producer, payload, payload.BlockHash);
         return payload;
+    }
+
+    // Hands every container the same in-memory databases, as a restart reopens the same directory.
+    private sealed class SharedMemDbFactory : IDbFactory
+    {
+        private readonly MemDbFactory _memDbFactory = new();
+        private readonly ConcurrentDictionary<string, object> _dbs = new();
+
+        public IDb CreateDb(DbSettings dbSettings) => (IDb)_dbs.GetOrAdd(dbSettings.DbName, _ => _memDbFactory.CreateDb(dbSettings));
+
+        public IColumnsDb<T> CreateColumnsDb<T>(DbSettings dbSettings) where T : struct, Enum =>
+            (IColumnsDb<T>)_dbs.GetOrAdd(dbSettings.DbName, _ => _memDbFactory.CreateColumnsDb<T>(dbSettings));
     }
 
     private static async Task Import(MergeTestBlockchain chain, ExecutionPayloadV3 payload, Hash256 finalized)
