@@ -17,8 +17,13 @@ jobs:
   update-docs:
     name: Update docs
     runs-on: ubuntu-latest
-    # Component releases (e.g. the zkVM guests and Bootnode) ship no docs
-    if: github.event_name != 'release' || (!startsWith(github.event.release.tag_name, 'zkvm-guests-') && !startsWith(github.event.release.tag_name, 'bootnode-'))
+    # Patch releases don't update the docs, and component releases (e.g. the zkVM guests and Bootnode) ship none
+    if: >-
+      github.event_name != 'release' || (
+        (endsWith(github.event.release.tag_name, '.0') || contains(github.event.release.tag_name, '.0-')) &&
+        !startsWith(github.event.release.tag_name, 'zkvm-guests-') &&
+        !startsWith(github.event.release.tag_name, 'bootnode-')
+      )
     steps:
       - name: Create GitHub app token
         id: gh-app
