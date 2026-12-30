@@ -54,6 +54,7 @@ public partial class DebugRpcModuleTests
     [TestCase("600100", "{\"ignoredOpcodes\":[\"0x0\"]}", "{\"0x60\":1}")]
     [TestCase("600100", "{\"ignoredOpcodes\":[\"0x100\"]}", "{\"0x60\":1}")]
     [TestCase("600100", "{\"stackTopItemsSize\":0}", "{\"0x0\":1}")]
+    [TestCase("600100", "{\"ignoredOpcodes\":[\"\"]}", "{\"0x60\":1}")]
     public async Task Debug_traceCall_erc7562Tracer_opcode_config_and_implicit_stop(string code, string config, string expected)
     {
         using Context ctx = await Context.Create(new TestSpecProvider(Cancun.Instance));
@@ -157,6 +158,26 @@ public partial class DebugRpcModuleTests
         }
     }
 
+    [TestCase("fe", "invalid opcode: INVALID")]
+    [TestCase("0c", "invalid opcode: opcode 0xc not defined")]
+    public async Task Debug_traceCall_erc7562Tracer_mux_preserves_child_opcode_error(string opcode, string error)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Cancun.Instance));
+        string response = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, "debug_traceCall", FlatTransaction(), "latest", new
+        {
+            tracer = "muxTracer",
+            tracerConfig = new { erc7562Tracer = new { }, callTracer = new { } },
+            stateOverrides = ErcOverrides(FlatCall(FlatChild, "f1") + "00", opcode)
+        });
+        JToken envelope = JToken.Parse(response);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(envelope["error"], Is.Null, response);
+            Assert.That((string?)envelope["result"]?["erc7562Tracer"]?["calls"]?[0]?["error"], Is.EqualTo(error), response);
+            Assert.That((string?)envelope["result"]?["callTracer"]?["calls"]?[0]?["error"], Is.EqualTo(error), response);
+        }
+    }
+
     [Test]
     public async Task Debug_traceCall_erc7562Tracer_code_deposit_out_of_gas(
         [Values("Frontier", "Homestead", "Cancun")] string fork,
@@ -230,6 +251,7 @@ public partial class DebugRpcModuleTests
     [TestCase("{\"withLog\":1}", "json: cannot unmarshal number into Go struct field erc7562TracerConfig.withLog of type bool")]
     [TestCase("[]", "json: cannot unmarshal array into Go value of type native.erc7562TracerConfig")]
     [TestCase("{\"stackTopItemsSize\":-1}", "stackTopItemsSize must not be negative")]
+    [TestCase("{\"ignoredOpcodes\":[\"0x\"]}", "json: cannot unmarshal hex string \"0x\" into Go struct field erc7562TracerConfig.ignoredOpcodes of type hexutil.Uint64")]
     public async Task Debug_traceCall_erc7562Tracer_invalid_config_is_safe(string config, string error)
     {
         using Context ctx = await Context.Create(new TestSpecProvider(Cancun.Instance));

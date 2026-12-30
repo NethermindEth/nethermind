@@ -22,7 +22,7 @@ using Nethermind.Int256;
 namespace Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Call;
 
 /// <summary>Augments native call frames with ERC-7562 validation metadata.</summary>
-internal sealed class NativeErc7562Tracer : GethLikeNativeTxTracer
+internal sealed class NativeErc7562Tracer : GethLikeNativeTxTracer, ITxTracer
 {
     internal const string TracerName = "erc7562Tracer";
     private readonly NativeCallTracer _inner;
@@ -97,6 +97,8 @@ internal sealed class NativeErc7562Tracer : GethLikeNativeTxTracer
     }
 
     public override void ReportActionErrorDetails(string error) => _inner.ReportActionErrorDetails(error);
+    void ITxTracer.ReportActionErrorDetails(string error, bool actionOnly) =>
+        ((ITxTracer)_inner).ReportActionErrorDetails(error, actionOnly);
     public override void ReportCodeDepositError(string error) => _inner.ReportCodeDepositError(error);
 
     public override void ReportLog(LogEntry log) => _inner.ReportLog(log);
@@ -472,6 +474,11 @@ internal sealed class NativeErc7562Tracer : GethLikeNativeTxTracer
                         if (opcode.ValueKind != JsonValueKind.String)
                             throw new NativeTracerConfigException("json: cannot unmarshal non-string into Go struct field erc7562TracerConfig.ignoredOpcodes of type hexutil.Uint64");
                         string text = opcode.GetString()!;
+                        if (text.Length == 0)
+                        {
+                            ignored[(byte)Instruction.STOP] = true;
+                            continue;
+                        }
                         string? error = !text.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? "hex string without 0x prefix"
                             : text.Length == 2 ? "hex string \"0x\"" : text.Length > 3 && text[2] == '0' ? "hex number with leading zero digits"
                             : text.Length > 18 ? "hex number > 64 bits" : null;
