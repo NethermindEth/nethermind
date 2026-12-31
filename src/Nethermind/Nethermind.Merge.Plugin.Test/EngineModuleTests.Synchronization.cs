@@ -928,23 +928,30 @@ public partial class EngineModuleTests
     }
 
     [Test]
-    public async Task Forward_sync_does_not_follow_a_late_sibling_of_the_head()
+    public async Task Forward_sync_follows_the_forkchoice_when_a_late_header_ends_the_window([Values(2, 4)] int followedLength, [Values] bool linked, [Values] bool selectsLateHeader)
     {
         using MergeTestBlockchain chain = await CreateBlockchain();
         IEngineRpcModule rpc = chain.EngineRpcModule;
         Hash256 startingHead = chain.BlockTree.HeadHash!;
         ExecutionPayload start = ExecutionPayload.Create(chain.BlockTree.Head!);
-        ExecutionPayload[] followed = await CreateBlockRequestBranch(chain, start, Address.Zero, 2);
+        ExecutionPayload[] followed = await CreateBlockRequestBranch(chain, start, Address.Zero, followedLength);
         ExecutionPayload[] other = await CreateBlockRequestBranch(chain, start, TestItem.AddressD, 2);
 
-        await rpc.engine_newPayloadV1(followed[1]);
-        await rpc.engine_forkchoiceUpdatedV1(new ForkchoiceStateV1(followed[1].BlockHash, startingHead, startingHead));
+        await rpc.engine_newPayloadV1(followed[^1]);
+        await SetHead(followed[^1]);
         InsertBeaconHeader(chain, other[0]);
-        InsertBeaconHeader(chain, followed[0]);
+        foreach (ExecutionPayload payload in followed[..^1].Reverse()) InsertBeaconHeader(chain, payload);
         InsertBeaconHeader(chain, other[1]);
+        if (linked) InsertBeaconHeader(chain, other[0]);
+        if (selectsLateHeader) await SetHead(other[1]);
 
-        BlockHeader[]? headers = new ChainLevelHelper(chain.BlockTree, chain.BeaconPivot!, new SyncConfig(), chain.LogManager).GetNextHeaders(10);
-        Assert.That(headers?.Select(static h => h.Hash), Is.EqualTo(new[] { startingHead, followed[0].BlockHash }));
+        // Linked late headers show no mismatch until the window goes above them.
+        int window = linked ? 10 : 3;
+        IEnumerable<Hash256> expected = (selectsLateHeader ? other : followed).Select(static p => p.BlockHash).Prepend(startingHead).Take(window);
+        BlockHeader[]? headers = new ChainLevelHelper(chain.BlockTree, chain.BeaconPivot!, new SyncConfig(), chain.LogManager).GetNextHeaders(window);
+        Assert.That(headers?.Select(static h => h.Hash), Is.EqualTo(expected));
+
+        Task SetHead(ExecutionPayload head) => rpc.engine_forkchoiceUpdatedV1(new ForkchoiceStateV1(head.BlockHash, startingHead, startingHead));
     }
 
     [Test]

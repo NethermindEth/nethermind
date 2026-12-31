@@ -239,7 +239,9 @@ public class ForkchoiceUpdatedHandler(
                 return ForkchoiceUpdatedV1Result.Syncing;
             }
 
-            if (blockInfo is { IsBeaconMainChain: false, IsBeaconInfo: true })
+            // Late headers can mark a head before it is selected, so the mark alone does not tell that forward sync follows it.
+            if (blockInfo.IsBeaconInfo
+                && (!blockInfo.IsBeaconMainChain || (beaconPivot.ProcessDestination is { } destination && IsInconsistent(newHeadHeader, destination))))
             {
                 ReorgBeaconChainDuringSync(newHeadHeader, blockInfo);
             }
