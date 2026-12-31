@@ -88,11 +88,6 @@ public static class VirtualMachineStatics
     /// pool.</remarks>
     internal const int MaxCachedFrameDepth = 16;
 
-    public static readonly UInt256 P255Int = new(0, 0, 0, 9223372036854775808); // 2^255
-    public static ref readonly UInt256 P255 => ref P255Int;
-    public static readonly UInt256 BigInt256 = 256;
-    public static readonly UInt256 BigInt32 = 32;
-
     public static readonly byte[] BytesZero = [0];
 
     public static readonly byte[] BytesZero32 =
