@@ -14,7 +14,14 @@ public class AccountOverride
 {
     public ulong? Nonce { get; set; }
     public UInt256? Balance { get; set; }
+
+    /// <summary>The bytecode to install in place of the account's code.</summary>
+    /// <remarks>
+    /// Treat the array as immutable. Deserialization can share it across requests, and applying the
+    /// override can retain it with its hash and analysis. Assign a new array to change the code.
+    /// </remarks>
     public byte[]? Code { get; set; }
+
     public Address? MovePrecompileToAddress { get; set; }
 
     /// <summary>

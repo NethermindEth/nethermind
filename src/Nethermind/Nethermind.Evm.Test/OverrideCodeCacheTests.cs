@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Nethermind.Core.Crypto;
 using Nethermind.Evm.CodeAnalysis;
+using Nethermind.Serialization.Json;
 using NUnit.Framework;
 
 namespace Nethermind.Evm.Test;
@@ -34,6 +35,30 @@ public class OverrideCodeCacheTests
         }
 
         Assert.That(reused, Is.True);
+    }
+
+    [Test]
+    public void Overrides_with_the_same_hex_sample_keep_distinct_code_and_hashes()
+    {
+        EthereumJsonSerializer serializer = new();
+        byte[] first = new byte[32];
+        byte[] second = (byte[])first.Clone();
+        second[6] = 1; // Hex digits 12 and 13 fall between the first two samples.
+
+        foreach (byte[] expected in new[] { first, second, first })
+        {
+            string json = $"{{\"code\":\"0x{Convert.ToHexStringLower(expected)}\"}}";
+            byte[] decoded = serializer.Deserialize<AccountOverride>(json)?.Code
+                ?? throw new AssertionException("Missing override code.");
+            OverrideCodeCache.Resolve(decoded, out ValueHash256 hash, out CodeInfo info);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(decoded, Is.EqualTo(expected));
+                Assert.That(hash, Is.EqualTo(ValueKeccak.Compute(expected)));
+                Assert.That(info.ExecutionCodeSpan.SequenceEqual(expected), Is.True);
+            }
+        }
     }
 
     [Test]
