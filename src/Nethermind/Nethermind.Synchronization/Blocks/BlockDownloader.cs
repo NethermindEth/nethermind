@@ -478,7 +478,7 @@ namespace Nethermind.Synchronization.Blocks
             foreach (KeyValuePair<Hash256, BlockEntry> kv in _downloadRequests)
             {
                 BlockEntry entry = kv.Value;
-                if (!entry.AccessListStored) entry.AccessListStored = IsAccessListStored(entry.Header);
+                if (!entry.AccessListStored && entry.EncodedAccessList is null) entry.AccessListStored = IsAccessListStored(entry.Header);
             }
         }
 
