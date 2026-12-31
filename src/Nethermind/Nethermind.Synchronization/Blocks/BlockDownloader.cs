@@ -92,7 +92,13 @@ namespace Nethermind.Synchronization.Blocks
         // Separate from the flag above, so that a request whose headers predate the wake-up leaves the check to the next one.
         private bool _wakeUpPending;
 
+        // The lowest block found invalid that no block at or above its height has followed, with the time it was first found so.
+        private RejectedBlock? _firstRejection;
+
         public int DownloadRequestBufferSize => _downloadRequests.Count;
+
+        public DateTime? FirstRejectionSinceLastAcceptedBlock => Volatile.Read(ref _firstRejection)?.At;
+
         private SemaphoreSlim _requestLock = new(1);
 
         public BlockDownloader(
@@ -143,6 +149,30 @@ namespace Nethermind.Synchronization.Blocks
 
             _syncReport.FullSyncBlocksDownloaded.TargetValue = Math.Max(_syncReport.FullSyncBlocksDownloaded.TargetValue, e.Block.Number);
             _syncReport.FullSyncBlocksDownloaded.Update(_blockTree.BestSuggestedHeader?.Number ?? 0UL);
+            MarkAccepted(e.Block.Number);
+        }
+
+        // The record keeps the time of the first rejection and the lowest rejected block: a block rejected below the
+        // recorded one, on another branch or under a block judged before its ancestors, is where the node now stands,
+        // and it has accepted nothing at that height since the first rejection either.
+        private void MarkRejected(BlockHeader header)
+        {
+            RejectedBlock? rejection = Volatile.Read(ref _firstRejection);
+            if (rejection is null || header.Number < rejection.Number)
+            {
+                Interlocked.CompareExchange(ref _firstRejection, new RejectedBlock(header.Number, rejection?.At ?? DateTime.UtcNow), rejection);
+            }
+        }
+
+        // Only a block at or above the rejected one shows that the node is past it: the blocks accepted before the
+        // rejection are still to become the head, and the same blocks can be handed to the downloader again.
+        private void MarkAccepted(ulong blockNumber)
+        {
+            RejectedBlock? rejection = Volatile.Read(ref _firstRejection);
+            if (rejection is not null && blockNumber >= rejection.Number)
+            {
+                Interlocked.CompareExchange(ref _firstRejection, null, rejection);
+            }
         }
 
         public async Task<BlocksRequest?> PrepareRequest(CancellationToken cancellation)
@@ -272,6 +302,7 @@ namespace Nethermind.Synchronization.Blocks
 
                         if (peer is not null) _syncPeerPool.ReportBreachOfProtocol(peer, DisconnectReason.ForwardSyncFailed, $"invalid block received: {errorMessage}. Block: {currentBlock.Header.ToString(BlockHeader.Format.Short)}");
                         entry.RetryBlockRequest();
+                        MarkRejected(currentBlock.Header);
 
                         // At this point, the chain is somehow invalid. `IForwardHeaderProvider` returned a chain whose block
                         // is interpreted as invalid. `IForwardHeaderProvider` need to provide a different chain later on.
@@ -289,7 +320,11 @@ namespace Nethermind.Synchronization.Blocks
                     }
                 }
 
-                if (invalidBodyEntry is not null && !cancellation.IsCancellationRequested) OnInvalidBlockBody(invalidBodyEntry.Header);
+                if (invalidBodyEntry is not null && !cancellation.IsCancellationRequested)
+                {
+                    MarkRejected(invalidBodyEntry.Header);
+                    OnInvalidBlockBody(invalidBodyEntry.Header);
+                }
 
                 if (unservedEntry is not null && !cancellation.IsCancellationRequested)
                 {
@@ -379,6 +414,7 @@ namespace Nethermind.Synchronization.Blocks
                 && _blockValidator.ValidateBodyAgainstHeader(entry.Header, block.Body, out _))
             {
                 entry.RejectBody();
+                MarkRejected(entry.Header);
                 OnInvalidBlockBody(entry.Header);
             }
         }
@@ -405,6 +441,8 @@ namespace Nethermind.Synchronization.Blocks
                 }
             }
         }
+
+        private sealed record RejectedBlock(ulong Number, DateTime At);
 
         private readonly record struct BodyRoots(Hash256 TxRoot, Hash256 UnclesHash, Hash256? WithdrawalsRoot)
         {
@@ -1415,6 +1453,7 @@ namespace Nethermind.Synchronization.Blocks
 
             AddBlockResult addResult = _blockTree.SuggestBlock(currentBlock, suggestOptions);
             bool handled = HandleAddResult(bestPeer, currentBlock.Header, isFirstInBatch, addResult);
+            MarkAccepted(currentBlock.Number);
 
             if (!shouldProcess && downloadReceipts && addResult is AddBlockResult.Added or AddBlockResult.AlreadyKnown)
             {

@@ -15,6 +15,7 @@ using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
@@ -25,6 +26,7 @@ using Nethermind.JsonRpc;
 using Nethermind.Logging;
 using Nethermind.State;
 using Nethermind.Synchronization;
+using Nethermind.Synchronization.Blocks;
 using NSubstitute;
 using NUnit.Framework;
 using Nethermind.Core.Extensions;
@@ -71,7 +73,7 @@ public class NodeHealthServiceTests
         IClHealthTracker tracker = Substitute.For<IClHealthTracker>();
         NodeHealthService nodeHealthService =
             new(syncServer, blockProcessingQueue, blockProducerRunner, new HealthChecksConfig(),
-                healthHintService, ethSyncingInfo, tracker, null, new[] { drive }, test.IsMining);
+                healthHintService, ethSyncingInfo, Substitute.For<IForwardSyncController>(), tracker, null, new[] { drive }, test.IsMining);
         CheckHealthResult result = nodeHealthService.CheckHealth();
         AssertHealth(result, test.ExpectedHealthy, test.ExpectedMessage, test.ExpectedLongMessage, test.IsSyncing, test.ExpectedErrors);
     }
@@ -93,6 +95,9 @@ public class NodeHealthServiceTests
         blockProcessingQueue.IsEmpty.Returns(test.QueuedBlocks == 0);
         blockProcessingQueue.FirstFailureSinceLastProcessedBlock.Returns(
             test.SecondsSinceFirstFailedBlock is { } seconds ? DateTime.UtcNow.AddSeconds(-(double)seconds) : null);
+        IForwardSyncController forwardSyncController = Substitute.For<IForwardSyncController>();
+        forwardSyncController.FirstRejectionSinceLastAcceptedBlock.Returns(
+            test.SecondsSinceFirstRejectedBlock is { } rejectedSecondsAgo ? DateTime.UtcNow.AddSeconds(-(double)rejectedSecondsAgo) : null);
         ISyncModeSelector syncModeSelector = new StaticSelector(test.SyncMode);
         syncServer.GetPeerCount().Returns(test.PeerCount);
         IDriveInfo drive = Substitute.For<IDriveInfo>();
@@ -102,24 +107,24 @@ public class NodeHealthServiceTests
 
         static BlockHeaderBuilder GetBlockHeader(ulong blockNumber) => Build.A.BlockHeader.WithNumber(blockNumber);
 
-        blockFinder.Head.Returns(new Block(GetBlockHeader(4).WithDifficulty(0).TestObject));
-        if (test.IsSyncing)
+        blockFinder.Head.Returns(new Block(GetBlockHeader(test.HeadNumber).WithDifficulty(0).TestObject));
+        blockFinder.FindBestSuggestedHeader().Returns(GetBlockHeader(test.BestSuggestedNumber ?? (test.IsSyncing ? 15UL : 2UL)).TestObject);
+        SyncConfig syncConfig = new();
+        if (test.OldReceiptsPending)
         {
-            blockFinder.FindBestSuggestedHeader().Returns(GetBlockHeader(15).TestObject);
-        }
-        else
-        {
-            blockFinder.FindBestSuggestedHeader().Returns(GetBlockHeader(2).TestObject);
+            // As a node that synced from a pivot and has not downloaded the receipts below it yet.
+            syncConfig.FastSync = true;
+            blockFinder.SyncPivot.Returns((2UL, Keccak.Zero));
         }
 
         IEthSyncingInfo ethSyncingInfo = new EthSyncingInfo(blockFinder, Substitute.For<ISyncPointers>(),
-            new SyncConfig(), syncModeSelector, Substitute.For<ISyncProgressResolver>(), Synchronization.No.BeaconSync, new TestLogManager());
+            syncConfig, syncModeSelector, Substitute.For<ISyncProgressResolver>(), Synchronization.No.BeaconSync, new TestLogManager());
         IClHealthTracker tracker = Substitute.For<IClHealthTracker>();
         tracker.CheckClAlive().Returns(test.ClAlive);
         NodeHealthService nodeHealthService =
             new(syncServer, blockProcessingQueue, blockProducerRunner,
                 new HealthChecksConfig { MaxIntervalWithoutProcessedBlock = test.MaxIntervalWithoutProcessedBlock },
-                healthHintService, ethSyncingInfo, tracker, UInt256.Zero, new[] { drive }, false);
+                healthHintService, ethSyncingInfo, forwardSyncController, tracker, UInt256.Zero, new[] { drive }, false);
 
         CheckHealthResult result = nodeHealthService.CheckHealth();
         AssertHealth(result, test.ExpectedHealthy, test.ExpectedMessage, test.ExpectedLongMessage, test.IsSyncing, test.ExpectedErrors);
@@ -163,7 +168,7 @@ public class NodeHealthServiceTests
         clHealthTracker.CheckClAlive().Returns(true);
         NodeHealthService health = new(syncServer, processor, Substitute.For<IBlockProducerRunner>(),
             new HealthChecksConfig { MaxIntervalWithoutProcessedBlock = limitSeconds }, Substitute.For<IHealthHintService>(),
-            ethSyncingInfo, clHealthTracker, UInt256.Zero, [], false);
+            ethSyncingInfo, Substitute.For<IForwardSyncController>(), clHealthTracker, UInt256.Zero, [], false);
 
         // A block leaves the queue after the processor has noted how it went, so time measured from here on is time
         // since it was processed or failed.
@@ -234,6 +239,10 @@ public class NodeHealthServiceTests
         public int QueuedBlocks { get; set; }
         public bool ProcessorStopped { get; set; }
         public ulong? SecondsSinceFirstFailedBlock { get; set; }
+        public ulong? SecondsSinceFirstRejectedBlock { get; set; }
+        public ulong HeadNumber { get; set; } = 4;
+        public ulong? BestSuggestedNumber { get; set; }
+        public bool OldReceiptsPending { get; set; }
 
         public override string ToString() =>
             $"Lp: {Lp} ExpectedHealthy: {ExpectedHealthy}, ExpectedDescription: {ExpectedMessage}, ExpectedLongDescription: {ExpectedLongMessage}";
@@ -640,6 +649,109 @@ public class NodeHealthServiceTests
                 ExpectedMessage = "Still syncing. Peers: 10.",
                 ExpectedErrors = [],
                 ExpectedLongMessage = "The node is still syncing, CurrentBlock: 4, HighestBlock: 15. Peers: 10."
+            };
+            yield return new CheckHealthPostMergeTest()
+            {
+                Lp = 23,
+                IsSyncing = true,
+                PeerCount = 10,
+                // A node that finds a block of the chain it syncs to invalid stays below it: the block never reaches
+                // the queue, so nothing is queued and nothing fails.
+                MaxIntervalWithoutProcessedBlock = 60,
+                SecondsSinceProcessedBlock = 600,
+                SecondsSinceFirstRejectedBlock = 100,
+                ExpectedHealthy = false,
+                ExpectedMessage = "Still syncing. Peers: 10. Stopped processing blocks.",
+                ExpectedErrors = new[] { "NotProcessingBlocks" },
+                ExpectedLongMessage = "The node is still syncing, CurrentBlock: 4, HighestBlock: 15. Peers: 10. The node stopped processing blocks."
+            };
+            yield return new CheckHealthPostMergeTest()
+            {
+                Lp = 24,
+                IsSyncing = true,
+                PeerCount = 10,
+                // One rejected block is not a node left behind: the limit has to pass after it with no block
+                // accepted at its height, however long the node waited for blocks before it.
+                MaxIntervalWithoutProcessedBlock = 60,
+                SecondsSinceProcessedBlock = 600,
+                SecondsSinceFirstRejectedBlock = 30,
+                ExpectedHealthy = true,
+                ExpectedMessage = "Still syncing. Peers: 10.",
+                ExpectedErrors = [],
+                ExpectedLongMessage = "The node is still syncing, CurrentBlock: 4, HighestBlock: 15. Peers: 10."
+            };
+            yield return new CheckHealthPostMergeTest()
+            {
+                Lp = 25,
+                IsSyncing = true,
+                PeerCount = 10,
+                // A node that processes blocks is past the rejected block or on another branch.
+                MaxIntervalWithoutProcessedBlock = 60,
+                SecondsSinceProcessedBlock = 1,
+                SecondsSinceFirstRejectedBlock = 600,
+                ExpectedHealthy = true,
+                ExpectedMessage = "Still syncing. Peers: 10.",
+                ExpectedErrors = [],
+                ExpectedLongMessage = "The node is still syncing, CurrentBlock: 4, HighestBlock: 15. Peers: 10."
+            };
+            yield return new CheckHealthPostMergeTest()
+            {
+                Lp = 26,
+                IsSyncing = true,
+                PeerCount = 10,
+                // No limit set: rejected blocks are not reported either.
+                SecondsSinceProcessedBlock = 600,
+                SecondsSinceFirstRejectedBlock = 600,
+                ExpectedHealthy = true,
+                ExpectedMessage = "Still syncing. Peers: 10.",
+                ExpectedErrors = [],
+                ExpectedLongMessage = "The node is still syncing, CurrentBlock: 4, HighestBlock: 15. Peers: 10."
+            };
+            yield return new CheckHealthPostMergeTest()
+            {
+                Lp = 27,
+                IsSyncing = true,
+                PeerCount = 10,
+                // A node at the head that still downloads old receipts reads as syncing, but it has blocks to
+                // process every slot: when the consensus client offers it none that it accepts, nothing is queued,
+                // nothing fails and sync rejects nothing.
+                BestSuggestedNumber = 4,
+                OldReceiptsPending = true,
+                MaxIntervalWithoutProcessedBlock = 60,
+                SecondsSinceProcessedBlock = 600,
+                ExpectedHealthy = false,
+                ExpectedMessage = "Still syncing. Peers: 10. Stopped processing blocks.",
+                ExpectedErrors = new[] { "NotProcessingBlocks" },
+                ExpectedLongMessage = "The node is still syncing, CurrentBlock: 4, HighestBlock: 4. Peers: 10. The node stopped processing blocks."
+            };
+            yield return new CheckHealthPostMergeTest()
+            {
+                Lp = 28,
+                IsSyncing = true,
+                PeerCount = 10,
+                BestSuggestedNumber = 4,
+                OldReceiptsPending = true,
+                MaxIntervalWithoutProcessedBlock = 60,
+                SecondsSinceProcessedBlock = 1,
+                ExpectedHealthy = true,
+                ExpectedMessage = "Still syncing. Peers: 10.",
+                ExpectedErrors = [],
+                ExpectedLongMessage = "The node is still syncing, CurrentBlock: 4, HighestBlock: 4. Peers: 10."
+            };
+            yield return new CheckHealthPostMergeTest()
+            {
+                Lp = 29,
+                IsSyncing = true,
+                PeerCount = 10,
+                // A new node that the consensus client has given no target yet has nothing to process.
+                HeadNumber = 0,
+                BestSuggestedNumber = 0,
+                MaxIntervalWithoutProcessedBlock = 60,
+                SecondsSinceProcessedBlock = 600,
+                ExpectedHealthy = true,
+                ExpectedMessage = "Still syncing. Peers: 10.",
+                ExpectedErrors = [],
+                ExpectedLongMessage = "The node is still syncing, CurrentBlock: 0, HighestBlock: 0. Peers: 10."
             };
         }
     }
