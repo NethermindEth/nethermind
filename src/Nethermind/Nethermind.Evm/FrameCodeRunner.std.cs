@@ -13,8 +13,11 @@ public abstract partial class FrameCodeRunner<TGasPolicy>
     // The built-in prewarmer needs the active fork's handlers. Keep the plugin callback independent of them.
     internal virtual void ReportInterpreted(CodeInfo codeInfo, int opCodes, OpcodeBodySet bodies) => OnInterpreted(codeInfo, opCodes);
 
-    /// <summary>The opaque per-code slot a runner keeps its state in: one per code, shared by every machine and thread running it.</summary>
-    /// <remarks>Core never reads or writes it. Publish into it with <see cref="System.Threading.Interlocked.CompareExchange{T}(ref T, T, T)"/>.</remarks>
+    /// <summary>Stores runner state shared by all machines and threads executing this code.</summary>
+    /// <remarks>
+    /// The VM recognizes a warm map when the built-in runner is active. Other runners own their state.
+    /// Use <see cref="System.Threading.Interlocked.CompareExchange{T}(ref T, T, T)"/> to publish it without replacing another runner's state.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     protected static ref object? CodeState(CodeInfo codeInfo) => ref codeInfo.FrameCodeRunnerState;
 
