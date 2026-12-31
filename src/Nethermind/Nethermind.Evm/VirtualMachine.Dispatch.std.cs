@@ -1350,22 +1350,47 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             return TailDispatch(ref stack, gas, ref state, pc, opCodeCount, NextHandler(ref stack, ref state, pc));
         }
 
-        /// <summary>Executes PUSH1 (32|64) followed by PUSH0 or PUSH1 offset and KECCAK256 without touching the stack for the operands.</summary>
+        /// <summary>Executes PUSH1 (32|64) followed by PUSH0, PUSH1 offset or SWAP1 and KECCAK256.</summary>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static EvmExceptionType ImmediateKeccak(
             ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
         {
-            if ((nuint)stack.Head >= EvmStack.MaxStackSize - 2) goto Plain;
-
             uint imm = BinaryPrimitives.ReadUInt32LittleEndian(
                 MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Add(ref stack.Code, pc + 1), sizeof(uint)));
             uint length = (byte)imm;
-            uint pushWidth = (uint)(byte)(imm >> 8) - (uint)Instruction.PUSH0;
-            ulong cost = (GasCostOf.VeryLow + GasCostOf.Base + GasCostOf.Sha3) + pushWidth + (ulong)(length >> 4) * 3UL;
-            if (gas < cost) goto Plain;
+            byte second = (byte)(imm >> 8);
+            nint head = stack.Head;
+            ulong cost;
+            ulong offset;
+            nint step;
+            nint destSlot;
+            if (second == (byte)Instruction.SWAP1)
+            {
+                cost = (2 * GasCostOf.VeryLow + GasCostOf.Sha3) + (ulong)(length >> 4) * 3UL;
+                if ((nuint)(head - 1) >= EvmStack.MaxStackSize - 2 || gas < cost) goto Plain;
 
-            ulong offset = ((imm >> 16) & 0xFFu) & (0u - pushWidth);
+                destSlot = head - 1;
+                ref ulong offsetRef = ref Unsafe.As<byte, ulong>(
+                    ref Unsafe.Add(ref stack.StackBase, destSlot * EvmStack.WordSize));
+                if (!FitsMemoryOffset(ref offsetRef)) goto Plain;
+
+                offset = offsetRef;
+                step = 4;
+            }
+            else
+            {
+                if ((nuint)head >= EvmStack.MaxStackSize - 2) goto Plain;
+
+                uint pushWidth = (uint)second - (uint)Instruction.PUSH0;
+                cost = (GasCostOf.VeryLow + GasCostOf.Base + GasCostOf.Sha3) + pushWidth + (ulong)(length >> 4) * 3UL;
+                if (gas < cost) goto Plain;
+
+                offset = ((imm >> 16) & 0xFFu) & (0u - pushWidth);
+                destSlot = head;
+                step = 4 + (nint)pushWidth;
+            }
+
             ref byte source = ref state.Memory.GetActiveInitializedRange(offset, length);
             if (Unsafe.IsNullRef(ref source)) goto Plain;
 
@@ -1377,10 +1402,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 : ref TryFindKeccak64(memo, ref source);
             if (Unsafe.IsNullRef(ref hitDigest)) goto Miss;
 
-            nint head = stack.Head;
-            WriteKeccakDigest(ref Unsafe.Add(ref stack.StackBase, head * EvmStack.WordSize), ref hitDigest);
-            stack.Head = head + 1;
-            pc += 4 + (nint)pushWidth;
+            WriteKeccakDigest(ref Unsafe.Add(ref stack.StackBase, destSlot * EvmStack.WordSize), ref hitDigest);
+            stack.Head = destSlot + 1;
+            pc += step;
             return TailDispatch(ref stack, gas - cost, ref state, pc, count + 3, NextHandler(ref stack, ref state, pc));
 
         Miss:
@@ -1395,19 +1419,36 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         private static EvmExceptionType ImmediateKeccakMiss(
             ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
         {
-            nint head = stack.Head;
             uint imm = BinaryPrimitives.ReadUInt32LittleEndian(
                 MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Add(ref stack.Code, pc + 1), sizeof(uint)));
             uint length = (byte)imm;
-            uint pushWidth = (uint)(byte)(imm >> 8) - (uint)Instruction.PUSH0;
-            ulong cost = (GasCostOf.VeryLow + GasCostOf.Base + GasCostOf.Sha3) + pushWidth + (ulong)(length >> 4) * 3UL;
-            ulong offset = ((imm >> 16) & 0xFFu) & (0u - pushWidth);
-            ref byte source = ref state.Memory.GetActiveInitializedRange(offset, length);
+            byte second = (byte)(imm >> 8);
+            nint head = stack.Head;
+            ulong cost;
+            ulong offset;
+            nint step;
+            nint destSlot;
+            if (second == (byte)Instruction.SWAP1)
+            {
+                cost = (2 * GasCostOf.VeryLow + GasCostOf.Sha3) + (ulong)(length >> 4) * 3UL;
+                destSlot = head - 1;
+                offset = Unsafe.As<byte, ulong>(ref Unsafe.Add(ref stack.StackBase, destSlot * EvmStack.WordSize));
+                step = 4;
+            }
+            else
+            {
+                uint pushWidth = (uint)second - (uint)Instruction.PUSH0;
+                cost = (GasCostOf.VeryLow + GasCostOf.Base + GasCostOf.Sha3) + pushWidth + (ulong)(length >> 4) * 3UL;
+                offset = ((imm >> 16) & 0xFFu) & (0u - pushWidth);
+                destSlot = head;
+                step = 4 + (nint)pushWidth;
+            }
 
+            ref byte source = ref state.Memory.GetActiveInitializedRange(offset, length);
             EvmWord digest = ComputeAndMemoizeKeccak(state.Vm, ref source, length);
-            Unsafe.WriteUnaligned(ref Unsafe.Add(ref stack.StackBase, head * EvmStack.WordSize), digest);
-            stack.Head = head + 1;
-            pc += 4 + (nint)pushWidth;
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref stack.StackBase, destSlot * EvmStack.WordSize), digest);
+            stack.Head = destSlot + 1;
+            pc += step;
             return TailDispatch(ref stack, gas - cost, ref state, pc, count + 3, NextHandler(ref stack, ref state, pc));
         }
 
