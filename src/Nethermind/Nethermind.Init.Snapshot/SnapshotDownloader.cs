@@ -53,7 +53,14 @@ internal sealed class SnapshotDownloader(ILogManager logManager) : IDisposable
 
         if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
         {
+            // A file longer than the snapshot gets a 416 too. Not every server names the size in it (Cloudflare does not).
+            long? remoteSize = response.Content.Headers.ContentRange?.Length
+                ?? (await _client.ProbeAsync(url, cancellationToken).ConfigureAwait(false)).Length;
             ThrowIfResized(GetFileSize(destinationPath), existingSize);
+            // Not an IOException, which the caller retries: asking again gets the same answer.
+            if (remoteSize != existingSize)
+                throw new InvalidDataException(
+                    $"The snapshot file has {existingSize} bytes, but the server reports {remoteSize?.ToString() ?? "no size"} for the snapshot, so the file is not taken for complete. Remove it, then restart to download it again.");
 
             if (_logger.IsInfo)
                 _logger.Info("Snapshot file already fully downloaded (server returned 416).");

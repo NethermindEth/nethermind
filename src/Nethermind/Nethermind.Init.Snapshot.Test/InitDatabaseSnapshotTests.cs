@@ -89,8 +89,12 @@ public class InitDatabaseSnapshotTests
     public async Task Execute_FreeSpaceBelowExtractionEstimate_ThrowsIOException(bool linked)
     {
         long snapshotSize = WriteSnapshotTar();
+        // A linked archive goes back through the download. A server that names no size and ignores ranges leaves the
+        // extraction's check as the only one.
+        using FlakySnapshotServer server = new() { Content = File.ReadAllBytes(_snapshotPath), SupportsRanges = false, OmitContentLength = true };
         if (linked)
         {
+            _snapshotConfig.DownloadUrl = server.Url;
             string target = Path.Combine(_tempDir.Path, "elsewhere.tar");
             File.Move(_snapshotPath, target);
             File.CreateSymbolicLink(_snapshotPath, target);
@@ -293,7 +297,12 @@ public class InitDatabaseSnapshotTests
     [TestCase(nameof(SnapshotStage.Downloaded), "missing", IncludePlatform = "Linux", TestName = "DownloadedWithALinkToAMissingFile")] // creating links needs a privilege on Windows
     [TestCase(nameof(SnapshotStage.Extracted), "missing", IncludePlatform = "Linux", TestName = "ExtractedWithALinkToAMissingFile")]
     [TestCase(nameof(SnapshotStage.Completed), "empty", IncludePlatform = "Linux", TestName = "CompletedWithALinkToAnEmptyFile")]
-    public async Task Execute_CheckpointPastDownloadWithoutArchiveOrDatabase_RedownloadsAndExtracts(string stage, string? linkedTo = null)
+    // A node that shares the file emptied it and was stopped while downloading into it again, or this node kept an old
+    // partial file that it could not empty before it streamed.
+    [TestCase(nameof(SnapshotStage.Downloaded), "partial", IncludePlatform = "Linux", TestName = "DownloadedWithALinkToAPartialFile")]
+    [TestCase(nameof(SnapshotStage.Verified), "partial", IncludePlatform = "Linux", TestName = "VerifiedWithALinkToAPartialFile")]
+    [TestCase(nameof(SnapshotStage.Completed), "partial", true, IncludePlatform = "Linux", TestName = "CompletedWithALinkToAPartialFileWhenStreaming")]
+    public async Task Execute_CheckpointPastDownloadWithoutArchiveOrDatabase_RedownloadsAndExtracts(string stage, string? linkedTo = null, bool streaming = false)
     {
         using FlakySnapshotServer server = new();
         server.Content = TestArchive.BuildTar();
@@ -304,10 +313,13 @@ public class InitDatabaseSnapshotTests
             linkTarget = new FileInfo(_snapshotPath).LinkTarget;
             if (linkedTo == "empty")
                 File.WriteAllBytes(archive, []);
+            else if (linkedTo == "partial")
+                File.WriteAllBytes(archive, server.Content[..1000]);
         }
 
         AdvanceCheckpoint(Enum.Parse<SnapshotStage>(stage));
         _snapshotConfig.DownloadUrl = server.Url;
+        _snapshotConfig.Streaming = streaming;
         InitDatabaseSnapshot step = new(_api, DrivesWithFreeSpace(long.MaxValue));
 
         await step.Execute(CancellationToken.None);
@@ -339,9 +351,11 @@ public class InitDatabaseSnapshotTests
         }
 
         server.Content = archive;
+        // As another node that downloads into the same file again and has not finished.
+        File.WriteAllBytes(_snapshotPath, archive[..1000]);
         await step.Execute(CancellationToken.None);
 
-        Assert.That(File.Exists(Path.Combine(_dbPath, "state.bin")), Is.True, "the restart must download the archive again");
+        Assert.That(File.Exists(Path.Combine(_dbPath, "state.bin")), Is.True, "the restart must complete the download again");
     }
 
     [TestCase(false, false, TestName = "Execute_LinkedArchiveExtracted_RemovesTheArchiveAndKeepsTheLink")]
@@ -358,6 +372,8 @@ public class InitDatabaseSnapshotTests
         AdvanceCheckpoint(SnapshotStage.Downloaded);
         if (failsChecksum)
             _snapshotConfig.Checksum = Convert.ToHexString(SHA256.HashData([9, 9, 9]));
+        using FlakySnapshotServer server = new() { Content = File.ReadAllBytes(archive) };
+        _snapshotConfig.DownloadUrl = server.Url;
 
         await new InitDatabaseSnapshot(_api, DrivesWithFreeSpace(long.MaxValue)).Execute(CancellationToken.None);
 
