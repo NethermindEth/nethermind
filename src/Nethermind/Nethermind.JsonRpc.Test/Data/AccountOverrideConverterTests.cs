@@ -49,4 +49,39 @@ public class AccountOverrideConverterTests
             Assert.That(property.GetValue(roundTripped), Is.EqualTo(sample));
         }
     }
+
+    [Test]
+    public void Repeated_code_overrides_reuse_cached_byte_array_across_hex_casing()
+    {
+        byte[] code = new byte[4096];
+        new Random(42).NextBytes(code);
+        string lowerJson = $"{{\"code\":\"0x{Convert.ToHexStringLower(code)}\"}}";
+        string upperJson = $"{{\"code\":\"0x{Convert.ToHexString(code)}\"}}";
+        EthereumJsonSerializer serializer = new();
+
+        AccountOverride? first = serializer.Deserialize<AccountOverride>(lowerJson);
+        AccountOverride? second = serializer.Deserialize<AccountOverride>(lowerJson);
+        AccountOverride? third = serializer.Deserialize<AccountOverride>(upperJson);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first?.Code, Is.EqualTo(code));
+            Assert.That(second?.Code, Is.SameAs(first!.Code));
+            Assert.That(third?.Code, Is.SameAs(first.Code));
+        }
+    }
+
+    [Test]
+    public void Invalid_or_boundary_code_overrides_preserve_converter_semantics()
+    {
+        EthereumJsonSerializer serializer = new();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(serializer.Deserialize<AccountOverride>("{\"code\":\"0x\"}")?.Code, Is.Empty);
+            Assert.That(serializer.Deserialize<AccountOverride>("{\"code\":\"\"}")?.Code, Is.Null);
+            Assert.That(serializer.Deserialize<AccountOverride>("{\"code\":\"0x123\"}")?.Code, Is.EqualTo(new byte[] { 0x01, 0x23 }));
+            Assert.That(() => serializer.Deserialize<AccountOverride>("{\"code\":\"0x6080zz\"}"), Throws.InstanceOf<Exception>());
+        }
+    }
 }
