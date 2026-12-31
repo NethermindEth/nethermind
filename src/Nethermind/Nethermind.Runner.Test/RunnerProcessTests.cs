@@ -352,7 +352,8 @@ public partial class RunnerProcessTests
         CrashHook.SaveStartupHook(startupHook);
         RunnerProcess runner = StartIsolatedNodeWith(new Dictionary<string, string>
         {
-            // Without descriptors, the runtime can end the process when it has to start its recompilation thread
+            // Without descriptors, the runtime can end the process when it has to start its recompilation thread, so a node
+            // that keeps running is tested without it. The warning's retry under tiered compilation is checked by hand only
             ["DOTNET_TieredCompilation"] = keepsRunning ? "0" : "1",
             ["DOTNET_STARTUP_HOOKS"] = startupHook,
             // Test runs with --crashdump pass this on to child processes; this crash is wanted and needs no dump

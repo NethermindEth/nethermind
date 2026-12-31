@@ -22,7 +22,8 @@ namespace Nethermind.Runner;
 /// The report of a crash for want of descriptors is often lost. The runtime prepares each method that is called for the first
 /// time for recompilation, on a thread that it ends when idle. If it cannot start the thread again, the call throws an
 /// <see cref="OutOfMemoryException"/>, which the runtime ignores in the handler of an unhandled exception. So another thread
-/// also warns while the process still runs. It has its own thread because its write can block forever.
+/// also warns while the process still runs. It has its own thread because its write can block forever, and it never ends
+/// the process: a failed check is retried.
 /// </para>
 /// </remarks>
 internal sealed class CrashReporter
@@ -99,9 +100,10 @@ internal sealed class CrashReporter
                 WriteLine($"The process can crash at any time. {reason}");
                 pause = _warningInterval;
             }
-            catch (OutOfMemoryException)
+            catch (Exception)
             {
-                // Only the first call of a method fails for want of a thread, so the next check gets further
+                // Without descriptors, loading or preparing code can fail, for example with an OutOfMemoryException when the
+                // runtime cannot start a thread. Such failures are retried at the next check, which gets further
                 pause = _checkInterval;
             }
         }
