@@ -346,7 +346,7 @@ namespace Nethermind.Synchronization.Blocks
             KeyValuePair<Hash256, BlockEntry>[] entries = _downloadRequests.ToArray();
             Array.Sort(entries, static (a, b) => a.Value.Header.Number.CompareTo(b.Value.Header.Number));
 
-            // Withholding required data drops the peer, which can put the feed to sleep before
+            // Withholding required data or serving an invalid body drops the peer, which can put the feed to sleep before
             // the block, or a block behind it, gets its verdict.
             HashSet<Hash256> unserved = [];
             foreach (KeyValuePair<Hash256, BlockEntry> kv in entries)
@@ -356,7 +356,7 @@ namespace Nethermind.Synchronization.Blocks
                 {
                     unserved.Add(kv.Key);
                 }
-                else
+                else if (!entry.HasInvalidBody)
                 {
                     _downloadRequests.TryRemove(kv);
                 }
@@ -500,7 +500,7 @@ namespace Nethermind.Synchronization.Blocks
             foreach (KeyValuePair<Hash256, BlockEntry> kv in _downloadRequests)
             {
                 BlockEntry entry = kv.Value;
-                if (!entry.AccessListStored) entry.AccessListStored = IsAccessListStored(entry.Header);
+                if (!entry.AccessListStored && entry.EncodedAccessList is null) entry.AccessListStored = IsAccessListStored(entry.Header);
             }
         }
 
