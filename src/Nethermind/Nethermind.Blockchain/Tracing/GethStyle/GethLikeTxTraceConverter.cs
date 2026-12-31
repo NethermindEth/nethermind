@@ -85,7 +85,7 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
     public override void Write(
         Utf8JsonWriter writer,
         GethLikeTxTrace? value,
-        JsonSerializerOptions options) => WriteAsync(writer, value, options, flush: null).GetAwaiter().GetResult();
+        JsonSerializerOptions options) => WriteAsync(writer, value, options, flush: null).SafeWait();
 
     // The ordinary converter supplies no flush callback, so it always completes synchronously.
     internal static async ValueTask WriteAsync(Utf8JsonWriter writer, GethLikeTxTrace? value, JsonSerializerOptions options, Func<ValueTask>? flush)
@@ -180,7 +180,7 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
     internal static void WriteEntry(
         Utf8JsonWriter writer,
         GethTxTraceEntry entry,
-        IDictionary<UInt256, UInt256>? storage) => WriteEntryAsync(writer, entry, storage, flush: null).GetAwaiter().GetResult();
+        IDictionary<UInt256, UInt256>? storage) => WriteEntryAsync(writer, entry, storage, flush: null).SafeWait();
 
     private static async ValueTask WriteEntryAsync(Utf8JsonWriter writer, GethTxTraceEntry entry,
         IDictionary<UInt256, UInt256>? storage, Func<ValueTask>? flush)
