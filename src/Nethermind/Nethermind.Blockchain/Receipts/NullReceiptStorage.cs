@@ -36,8 +36,9 @@ namespace Nethermind.Blockchain.Receipts
 
         public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator)
         {
+            // Empty rather than unavailable, so callers do not read the block to look for receipts another way.
             iterator = new ReceiptsIterator();
-            return false;
+            return true;
         }
 
         public ulong MigratedBlockNumber { get; set; } = 0;

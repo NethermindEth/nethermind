@@ -357,6 +357,18 @@ public class LogFinderTests
         Assert.That(() => _logFinder.FindLogs(logFilter), Throws.Nothing);
     }
 
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Does_not_read_the_block_when_receipts_are_not_stored()
+    {
+        IBlockFinder blockFinder = Substitute.For<IBlockFinder>();
+        BlockHeader header = Build.A.BlockHeader.TestObject;
+
+        FilterLog[] logs = CreateLogFinder(blockFinder, NullReceiptStorage.Instance).FindLogs(AllBlockFilter().Build(), header, header).ToArray();
+
+        Assert.That(logs, Is.Empty);
+        blockFinder.DidNotReceiveWithAnyArgs().FindBlock(Arg.Any<Hash256>(), Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>());
+    }
+
     private static (Block Block, Transaction Transaction, TxReceipt Receipt) BuildNonCanonicalTestBlock(Block parent, bool withReceiptsRoot = false)
     {
         LogEntry log = Build.A.LogEntry.WithAddress(TestItem.AddressE).WithTopics(TestItem.KeccakF).TestObject;

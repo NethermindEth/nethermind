@@ -924,7 +924,7 @@ namespace Nethermind.JsonRpc.Test.Modules
             blockTree.FindBlock(newestBlockParameter).Returns(headBlock);
 
             // A null case means no receipts, which is how the pruned-receipts fallback onto tx gas limits is reached.
-            IReceiptStorage receiptStorage = receiptGasUsed is null ? NullReceiptStorage.Instance : GetTestReceiptStorageForBlockWithGasUsed(headBlock, receiptGasUsed);
+            IReceiptStorage receiptStorage = receiptGasUsed is null ? TestPersistentReceiptStorage.Create() : GetTestReceiptStorageForBlockWithGasUsed(headBlock, receiptGasUsed);
 
             FeeHistoryOracle feeHistoryOracle = GetSubstitutedFeeHistoryOracle(blockTree: blockTree, receiptStorage: receiptStorage);
 
