@@ -153,31 +153,30 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             where TWidth : struct, EvmInstructions.IOpCount
             where TConditional : struct, IFlag
         {
-            nint jumpPc = pc;
-            bool wide = TWidth.Count == 2;
-            if (TWidth.Count == 0)
-            {
-                int discardWidth = Unsafe.Add(ref stack.Code, pc) - (int)Instruction.PUSH0;
-                jumpPc = pc + discardWidth + 2;
-                wide = Unsafe.Add(ref stack.Code, jumpPc) == (byte)Instruction.PUSH2;
-            }
-
             ulong cost = GasCostOf.VeryLow + (TConditional.IsActive ? GasCostOf.JumpI : GasCostOf.Jump) + GasCostOf.JumpDest
                 + (TWidth.Count == 0 ? GasCostOf.VeryLow + GasCostOf.Base : 0);
             if (!FitsStack(stack.Head, TConditional.IsActive ? 1 : 0, 1) || gas < cost)
                 return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
 
-            if (TWidth.Count == 0) count += 2;
+            nint jumpPc = TWidth.Count == 0
+                ? pc + (nint)Unsafe.Add(ref stack.Code, pc) + (2 - (byte)Instruction.PUSH0)
+                : pc;
+            ref byte jumpPush = ref Unsafe.Add(ref stack.Code, jumpPc);
+
             if (TConditional.IsActive && EvmStack.IsSlotZero(ref stack.PopBytesByRefUnchecked()))
             {
-                pc = jumpPc + (wide ? 4 : 3);
-                return TailDispatch(ref stack, gas - (cost - GasCostOf.JumpDest), ref state, pc, count + 2, NextHandler(ref stack, ref state, pc));
+                pc = jumpPc + (TWidth.Count == 0
+                    ? (nint)jumpPush + (2 - (byte)Instruction.PUSH0)
+                    : TWidth.Count + 2);
+                return TailDispatch(ref stack, gas - (cost - GasCostOf.JumpDest), ref state, pc,
+                    count + (TWidth.Count == 0 ? 4 : 2), NextHandler(ref stack, ref state, pc));
             }
 
             gas -= cost;
-            count += 3;
-            ref byte immediate = ref Unsafe.Add(ref stack.Code, jumpPc + 1);
-            pc = (wide ? (nint)EvmStack.ReadPush2(ref immediate) : immediate) + 1;
+            count += TWidth.Count == 0 ? 5 : 3;
+            pc = (TWidth.Count == 2 || (TWidth.Count == 0 && jumpPush == (byte)Instruction.PUSH2)
+                ? (nint)EvmStack.ReadPush2(ref Unsafe.Add(ref jumpPush, 1))
+                : Unsafe.Add(ref jumpPush, 1)) + 1;
             if (count >= state.CancellationPollAt)
                 return ExitOpcode(ref state, true, gas, pc, count, EvmExceptionType.None);
             return TailDispatch(ref stack, gas, ref state, pc, count, NextHandler(ref stack, ref state, pc));
@@ -237,13 +236,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 : Unsafe.As<byte, UInt256>(ref left) == Unsafe.As<byte, UInt256>(ref right);
         }
 
-        /// <summary>Tests up to two DUP operands and an optional comparison and ISZERO before PUSH2 JUMPI.</summary>
+        /// <summary>Tests up to two DUP operands and an optional comparison and ISZERO before PUSH2 (or PUSH1 when enabled) JUMPI.</summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static EvmExceptionType DirectBranch<TDups, TTest, TInvert>(
+        internal static EvmExceptionType DirectBranch<TDups, TTest, TInvert, TAllowPush1>(
             ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
             where TDups : struct, EvmInstructions.IOpCount
             where TTest : struct
             where TInvert : struct, IFlag
+            where TAllowPush1 : struct, IFlag
         {
             bool compare = typeof(TTest) != typeof(OffFlag);
             int operands = compare ? 2 : 1;
@@ -251,65 +251,101 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ulong cost = (ulong)(setupOps + 1) * GasCostOf.VeryLow + GasCostOf.JumpI + GasCostOf.JumpDest;
             int peak = TDups.Count + (compare ? 0 : 1);
             nint head = stack.Head;
-            nint leftSlot;
-            nint rightSlot = 0;
-            if (TDups.Count == 1 && compare)
+            bool take;
+            if (TDups.Count == 0)
             {
-                leftSlot = head - 1 - (Unsafe.Add(ref stack.Code, pc) & 15);
-                if (gas < cost || (nuint)(leftSlot | head) >= EvmStack.MaxStackSize - 1) goto Plain;
-            }
-            else
-            {
-                if (gas < cost || (nuint)head >= (uint)(EvmStack.MaxStackSize - peak)) goto Plain;
-                if (TDups.Count == 0)
+                if (gas < cost || !FitsStack(head, operands, peak)) goto Plain;
+                nint newHead = head - operands;
+                stack.Head = newHead;
+                ref byte right = ref Unsafe.Add(ref stack.StackBase, newHead * EvmStack.WordSize);
+                if (compare)
                 {
-                    if (head < operands) goto Plain;
-                    leftSlot = head - 1;
-                }
-                else if (TDups.Count == 1)
-                {
-                    leftSlot = head - 1 - (Unsafe.Add(ref stack.Code, pc) & 15);
-                    if (leftSlot < 0) goto Plain;
+                    ref byte left = ref Unsafe.Add(ref right, EvmStack.WordSize);
+                    take = typeof(TTest) == typeof(EvmInstructions.OpBitwiseEq)
+                        ? EqualWords(ref left, ref right)
+                        : typeof(TTest) == typeof(EvmInstructions.OpLt)
+                            ? EvmInstructions.CompareWords<EvmInstructions.OpLt>(ref Unsafe.As<byte, ulong>(ref left), ref Unsafe.As<byte, ulong>(ref right))
+                            : EvmInstructions.CompareWords<EvmInstructions.OpGt>(ref Unsafe.As<byte, ulong>(ref left), ref Unsafe.As<byte, ulong>(ref right));
                 }
                 else
                 {
-                    // The second DUP reads past the first copy. DUP2 now selects the original top.
-                    ushort pair = Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref stack.Code, pc));
-                    rightSlot = head - 1 - (pair & 15);
-                    leftSlot = head - ((pair >> 8) & 15);
-                    if ((leftSlot | rightSlot) < 0) goto Plain;
+                    take = !EvmStack.IsSlotZero(ref right);
                 }
             }
-
-            if (TDups.Count != operands) stack.Head = head - (operands - TDups.Count);
-            gas -= cost;
-            count += setupOps + 3;
-
-            ref byte left = ref Unsafe.Add(ref stack.StackBase, leftSlot * EvmStack.WordSize);
-            bool take;
-            if (compare)
+            else
             {
-                nint actualRight = TDups.Count == 2 ? rightSlot : head - (2 - TDups.Count);
-                ref byte right = ref Unsafe.Add(ref stack.StackBase, actualRight * EvmStack.WordSize);
-                take = typeof(TTest) == typeof(EvmInstructions.OpBitwiseEq)
-                    ? EqualWords(ref left, ref right)
-                    : typeof(TTest) == typeof(EvmInstructions.OpLt)
-                        ? EvmInstructions.CompareWords<EvmInstructions.OpLt>(ref Unsafe.As<byte, ulong>(ref left), ref Unsafe.As<byte, ulong>(ref right))
-                        : EvmInstructions.CompareWords<EvmInstructions.OpGt>(ref Unsafe.As<byte, ulong>(ref left), ref Unsafe.As<byte, ulong>(ref right));
+                nint leftSlot;
+                nint rightSlot = 0;
+                if (TDups.Count == 1 && compare)
+                {
+                    leftSlot = head - 1 - (Unsafe.Add(ref stack.Code, pc) & 15);
+                    if (gas < cost || (nuint)(leftSlot | head) >= EvmStack.MaxStackSize - 1) goto Plain;
+                }
+                else
+                {
+                    if (gas < cost || (nuint)head >= (uint)(EvmStack.MaxStackSize - peak)) goto Plain;
+                    if (TDups.Count == 1)
+                    {
+                        leftSlot = head - 1 - (Unsafe.Add(ref stack.Code, pc) & 15);
+                        if (leftSlot < 0) goto Plain;
+                    }
+                    else
+                    {
+                        // The second DUP reads past the first copy. DUP2 now selects the original top.
+                        ushort pair = Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref stack.Code, pc));
+                        rightSlot = head - 1 - (pair & 15);
+                        leftSlot = head - ((pair >> 8) & 15);
+                        if ((leftSlot | rightSlot) < 0) goto Plain;
+                    }
+                }
+
+                if (TDups.Count != operands) stack.Head = head - (operands - TDups.Count);
+
+                ref byte left = ref Unsafe.Add(ref stack.StackBase, leftSlot * EvmStack.WordSize);
+                if (compare)
+                {
+                    nint actualRight = TDups.Count == 2 ? rightSlot : head - (2 - TDups.Count);
+                    ref byte right = ref Unsafe.Add(ref stack.StackBase, actualRight * EvmStack.WordSize);
+                    take = typeof(TTest) == typeof(EvmInstructions.OpBitwiseEq)
+                        ? EqualWords(ref left, ref right)
+                        : typeof(TTest) == typeof(EvmInstructions.OpLt)
+                            ? EvmInstructions.CompareWords<EvmInstructions.OpLt>(ref Unsafe.As<byte, ulong>(ref left), ref Unsafe.As<byte, ulong>(ref right))
+                            : EvmInstructions.CompareWords<EvmInstructions.OpGt>(ref Unsafe.As<byte, ulong>(ref left), ref Unsafe.As<byte, ulong>(ref right));
+                }
+                else take = !EvmStack.IsSlotZero(ref left);
             }
-            else take = !EvmStack.IsSlotZero(ref left);
 
             if (TInvert.IsActive ? !take : take)
             {
-                pc = (nint)EvmStack.ReadPush2(ref Unsafe.Add(ref stack.Code, pc + setupOps + 1)) + 1;
+                gas -= cost;
+                count += setupOps + 3;
+                if (TAllowPush1.IsActive)
+                {
+                    ref byte push = ref Unsafe.Add(ref stack.Code, pc + setupOps);
+                    pc = (push == (byte)Instruction.PUSH2
+                        ? (nint)EvmStack.ReadPush2(ref Unsafe.Add(ref push, 1))
+                        : Unsafe.Add(ref push, 1)) + 1;
+                }
+                else
+                {
+                    pc = (nint)EvmStack.ReadPush2(ref Unsafe.Add(ref stack.Code, pc + setupOps + 1)) + 1;
+                }
                 if (count >= state.CancellationPollAt)
                     return ExitOpcode(ref state, true, gas, pc, count, EvmExceptionType.None);
             }
             else
             {
-                pc += setupOps + 4;
-                gas += GasCostOf.JumpDest;
-                count--;
+                gas -= cost - GasCostOf.JumpDest;
+                count += setupOps + 2;
+                if (TAllowPush1.IsActive)
+                {
+                    // PUSH1 (0x60) advances by setupOps + 3; PUSH2 (0x61) advances by setupOps + 4.
+                    pc += (nint)Unsafe.Add(ref stack.Code, pc + setupOps) + (setupOps + 2 - (byte)Instruction.PUSH0);
+                }
+                else
+                {
+                    pc += setupOps + 4;
+                }
             }
             return TailDispatch(ref stack, gas, ref state, pc, count, NextHandler(ref stack, ref state, pc));
 

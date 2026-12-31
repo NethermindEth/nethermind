@@ -619,4 +619,58 @@ public partial class FrameCodeRunnerTests
                 Is.EqualTo(BasicBlockProgram.Slot(BasicBlockProgram.Operation.ImmediateKeccak)));
         }
     }
+
+    [TestCase("10", nameof(BasicBlockProgram.Operation.Lt))]
+    [TestCase("1015", nameof(BasicBlockProgram.Operation.NotLt))]
+    [TestCase("11", nameof(BasicBlockProgram.Operation.Gt))]
+    [TestCase("1115", nameof(BasicBlockProgram.Operation.NotGt))]
+    [TestCase("14", nameof(BasicBlockProgram.Operation.Eq))]
+    [TestCase("1415", nameof(BasicBlockProgram.Operation.NotEq))]
+    public void Basic_blocks_execute_push1_conditional_branches(string prefixOps, string expectedOpName)
+    {
+        BasicBlockProgram.Operation expectedOp = Enum.Parse<BasicBlockProgram.Operation>(expectedOpName);
+        // Load two input words at PC 0..5, then run prefixOps + PUSH1 <target> JUMPI, fallthrough returns 1, target returns 2.
+        const string setup = "5f35602035";
+        const string fallthrough = "60015f5260205ff3";
+        int branchStart = setup.Length / 2;
+        int target = branchStart + prefixOps.Length / 2 + 3 + fallthrough.Length / 2;
+        string hex = $"{setup}{prefixOps}60{target:x2}57{fallthrough}5b60025f5260205ff3";
+        CodeInfo code = new(Bytes.FromHexString(hex));
+        _runner.Inner = new BasicBlockRunner(0);
+
+        (ulong a, ulong b)[] pairs = [(0UL, 0UL), (0UL, 1UL), (1UL, 0UL), (5UL, 5UL), (5UL, 9UL), (9UL, 5UL)];
+        foreach ((ulong a, ulong b) in pairs)
+        {
+            byte[] input = [.. new UInt256(a).ToBigEndian(), .. new UInt256(b).ToBigEndian()];
+            AssertSameFrame(code, Spec, gas: 500, input: input);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(PublishedProgram(code).Dispatch[branchStart], Is.EqualTo(BasicBlockProgram.Slot(expectedOp)));
+            byte[] equalInput = [.. new UInt256(1UL).ToBigEndian(), .. new UInt256(1UL).ToBigEndian()];
+            byte[] ltInput = [.. new UInt256(1UL).ToBigEndian(), .. new UInt256(2UL).ToBigEndian()];
+            for (ulong gas = 10; gas <= 45; gas++)
+            {
+                AssertSameFrame(code, Spec, gas, equalInput);
+                AssertSameFrame(code, Spec, gas, ltInput);
+            }
+        }
+    }
+
+    [Test]
+    public void Basic_blocks_execute_gas_bounded_push1_loop()
+    {
+        // PUSH1 0; JUMPDEST(2); PUSH2 0x0100; GAS; LT; PUSH1 0x15; JUMPI; PUSH1 1; ADD; PUSH2 0x1234; POP; PUSH1 0x02; JUMP; JUMPDEST(21); PUSH0; MSTORE; PUSH1 0x20; PUSH0; RETURN
+        CodeInfo code = new(Bytes.FromHexString("60005b6101005a10601557600101611234506002565b5f5260205ff3"));
+        _runner.Inner = new BasicBlockRunner(0);
+
+        Outcome result = AssertSameFrame(code, Spec, gas: 20_000);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Exception, Is.EqualTo(EvmExceptionType.None));
+            Assert.That(PublishedProgram(code).Dispatch[7], Is.EqualTo(BasicBlockProgram.Slot(BasicBlockProgram.Operation.Lt)));
+            Assert.That(PublishedProgram(code).Dispatch[14], Is.EqualTo(BasicBlockProgram.Slot(BasicBlockProgram.Operation.DiscardJump)));
+        }
+    }
 }

@@ -345,11 +345,18 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
     {
         if (code.Length < 4) return Operation.Ordinary;
         Instruction test = code[0];
-        int next = test is LT or GT or EQ ? 1 : 0;
+        bool isCompare = test is LT or GT or EQ;
+        int next = isCompare ? 1 : 0;
         bool invert = code[next] == ISZERO;
         if (invert) next++;
-        if (code[next..] is not [PUSH2, _, _, JUMPI, ..] || !IsTarget(code[(next + 1)..], destinations))
-            return Operation.Ordinary;
+        bool validTarget = code[next..] switch
+        {
+            [PUSH2, _, _, JUMPI, ..] => IsTarget(code[(next + 1)..], destinations),
+            [PUSH1, _, JUMPI, ..] when dups == 0 && isCompare =>
+                JumpDestinationAnalyzer.IsJumpDestination(destinations, (byte)code[next + 1]),
+            _ => false
+        };
+        if (!validTarget) return Operation.Ordinary;
 
         // The comparison tags are paired by inversion, with a pair for each DUP count.
         byte offset = (byte)(2 * dups + (invert ? 1 : 0));

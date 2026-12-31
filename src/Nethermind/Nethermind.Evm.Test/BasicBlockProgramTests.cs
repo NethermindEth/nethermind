@@ -366,6 +366,23 @@ internal class BasicBlockProgramTests
         Assert.That(Decode(new CodeInfo(bytes), 2), Is.EqualTo(expected));
     }
 
+    [TestCase("10600157", Op.Lt)]
+    [TestCase("1015600157", Op.NotLt)]
+    [TestCase("11600157", Op.Gt)]
+    [TestCase("1115600157", Op.NotGt)]
+    [TestCase("14600157", Op.Eq)]
+    [TestCase("1415600157", Op.NotEq)]
+    public void Conditional_branches_also_fuse_push1_targets(string hex, Op expected)
+    {
+        CodeInfo valid = new(Convert.FromHexString("5b5b" + hex));
+        CodeInfo invalid = new(Convert.FromHexString("605b" + hex));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Decode(valid, 2), Is.EqualTo(expected));
+            Assert.That(Decode(invalid, 2), Is.EqualTo(Op.Ordinary));
+        }
+    }
+
     [Test]
     public void Invalid_extended_immediates_do_not_hide_later_jump_targets(
         [Values(Instruction.DUPN, Instruction.SWAPN, Instruction.EXCHANGE)] Instruction extended)
