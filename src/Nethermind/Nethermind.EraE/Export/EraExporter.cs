@@ -103,6 +103,16 @@ public sealed class EraExporter(
             earlierFiles[i] = ReadEpochFiles(earlierEpochFiles.GetValueOrDefault(epoch));
             if (FindReusableFile(earlierFiles[i], writeFrom, writeTo) is null)
                 EnsureNoBlocksLost(earlierFiles[i], epoch, writeFrom, writeTo);
+
+            // This export overwrites or deletes the placeholder of an exported epoch, so no manifest entry of it is kept.
+            foreach (EpochFile earlier in earlierFiles[i])
+            {
+                if (!earlier.IsPlaceholder) continue;
+
+                string name = Path.GetFileName(earlier.Path);
+                cachedChecksums.Remove(name);
+                cachedAccumulators.Remove(name);
+            }
         }
 
         // A rewritten epoch whose new file takes the name of an earlier file replaces it in place. Remove the manifest
@@ -441,7 +451,8 @@ public sealed class EraExporter(
 
     /// <summary>
     /// Keeps the entries of an earlier export whose era files are still in the directory, so the manifests cover the
-    /// whole directory.
+    /// whole directory. A root read from a file is added to <paramref name="cachedAccumulators"/>, so reusing that file
+    /// does not open it again after epochs have been written.
     /// </summary>
     private SortedDictionary<long, ManifestEntry> CollectEarlierEntries(
         string destinationPath,
@@ -455,7 +466,7 @@ public sealed class EraExporter(
             cancellation.ThrowIfCancellationRequested();
             string path = Path.Combine(destinationPath, fileName);
             if (EraPathUtils.TryGetEpoch(fileName, out long epoch) && fileSystem.File.Exists(path))
-                manifest[epoch] = new ManifestEntry(fileName, checksum, GetAccumulatorRoot(cachedAccumulators, path));
+                manifest[epoch] = new ManifestEntry(fileName, checksum, cachedAccumulators[fileName] = GetAccumulatorRoot(cachedAccumulators, path));
         }
 
         return manifest;

@@ -478,6 +478,64 @@ public class EraExporterTests
     }
 
     [Test]
+    public async Task Export_WhenAnInterruptedExportsPlaceholderIsListed_SupersedesIt()
+    {
+        await using IContainer container = EraETestModule.BuildContainerBuilderWithBlockTreeOfLength(16).Build();
+        string directory = container.ResolveTempDirPath();
+        Directory.CreateDirectory(directory);
+        string placeholder = EraPathUtils.Filename(EraETestModule.TestNetwork, 0, Keccak.Zero);
+        // A version entry alone, as an interrupted export leaves it: no index to read an accumulator root from.
+        await File.WriteAllBytesAsync(Path.Combine(directory, placeholder), [0x65, 0x32, 0, 0, 0, 0, 0, 0]);
+        await File.WriteAllTextAsync(Path.Combine(directory, EraExporter.ChecksumsSHA256FileName), $"{new string('1', 64)}  {placeholder}\n");
+
+        await container.Resolve<IEraExporter>().Export(directory, 0, 15);
+
+        string epoch0 = Path.GetFileName(Directory.GetFiles(directory).Single(EraPathUtils.IsEraFile));
+        Assert.That((await File.ReadAllLinesAsync(Path.Combine(directory, EraExporter.ChecksumsSHA256FileName))).Single(), Does.EndWith("  " + epoch0));
+    }
+
+    [Test]
+    public async Task Export_WhenAReusedFileIsLockedAfterEpochsAreWritten_DoesNotReopenIt()
+    {
+        string epoch0 = "";
+        string epoch1 = "";
+        FileStream? held = null;
+        bool armed = false;
+        await using IContainer container = EraETestModule.BuildContainerBuilderWithBlockTreeOfLength(48)
+            .AddSingleton<IEraEConfig>(new EraEConfig { MaxEraSize = 16, NetworkName = EraETestModule.TestNetwork, Concurrency = 1 })
+            .AddSingleton(CreateFaultyFileSystem(
+                path =>
+                {
+                    if (armed && path == epoch0) held = new FileStream(epoch1, FileMode.Open, FileAccess.Read, FileShare.None);
+                    return false;
+                },
+                static _ => false)).Build();
+        string directory = container.ResolveTempDirPath();
+        IEraExporter sut = container.Resolve<IEraExporter>();
+        await sut.Export(directory, 8, 31);
+        epoch0 = Directory.GetFiles(directory, $"{EraETestModule.TestNetwork}-00000-*").Single();
+        epoch1 = Directory.GetFiles(directory, $"{EraETestModule.TestNetwork}-00001-*").Single();
+        File.Delete(Path.Combine(directory, EraExporter.AccumulatorFileName));
+        armed = true;
+
+        try
+        {
+            // Epoch 0 is replaced under its own name, then epoch 1 is reused while another process holds it.
+            await sut.Export(directory, 0, 31);
+        }
+        finally
+        {
+            held?.Dispose();
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(held, Is.Not.Null, "the file was locked during the export");
+            Assert.That(await File.ReadAllLinesAsync(Path.Combine(directory, EraExporter.ChecksumsSHA256FileName)), Has.Length.EqualTo(2));
+        }
+    }
+
+    [Test]
     public async Task Export_WhenFailingAfterReplacingAFileUnderItsOwnName_DropsItsEntriesUntilARetry([Values] bool postMerge, [Values] bool failManifest)
     {
         // The genesis of the post-merge fixture is pre-merge, so its wider export starts at 1.
