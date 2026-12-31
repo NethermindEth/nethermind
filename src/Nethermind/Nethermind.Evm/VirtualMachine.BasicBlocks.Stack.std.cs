@@ -159,11 +159,70 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
 
             ref byte slot = ref Unsafe.Add(ref stack.StackBase, (head - (push ? 0 : 1)) * EvmStack.WordSize);
-            if (mode == 1)
-                Unsafe.InitBlockUnaligned(ref slot, byte.MaxValue, (uint)TWidth.Count);
-            if (mode == 3)
-                Unsafe.CopyBlockUnaligned(ref slot, ref Unsafe.Subtract(ref slot, EvmStack.WordSize), (uint)TWidth.Count);
-            Unsafe.InitBlockUnaligned(ref Unsafe.Add(ref slot, TWidth.Count), 0, (uint)(EvmStack.WordSize - TWidth.Count));
+            // Store full vector halves or limbs without overlapping writes so the next 32-byte read forwards cleanly.
+            if (TWidth.Count is sizeof(ulong) or EvmStack.AddressSize)
+            {
+                bool wide = TWidth.Count == EvmStack.AddressSize;
+                if (Vector256.IsHardwareAccelerated)
+                {
+                    Vector256<byte> mask = (wide
+                        ? Vector256.Create(ulong.MaxValue, ulong.MaxValue, uint.MaxValue, 0UL)
+                        : Vector256.CreateScalar(ulong.MaxValue)).AsByte();
+                    Vector256<byte> value = mode == 1
+                        ? mask
+                        : Vector256.LoadUnsafe(ref Unsafe.Add(ref slot, mode == 3 ? -EvmStack.WordSize : 0)) & mask;
+                    value.StoreUnsafe(ref slot);
+                }
+                else if (Vector128.IsHardwareAccelerated)
+                {
+                    if (wide)
+                    {
+                        if (mode == 1)
+                            Vector128<byte>.AllBitsSet.StoreUnsafe(ref slot);
+                        else if (mode == 3)
+                            Vector128.LoadUnsafe(ref Unsafe.Subtract(ref slot, EvmStack.WordSize)).StoreUnsafe(ref slot);
+                        Vector128<byte> highMask = Vector128.CreateScalar(uint.MaxValue).AsByte();
+                        Vector128<byte> high = mode == 1
+                            ? highMask
+                            : Vector128.LoadUnsafe(ref Unsafe.Add(ref slot, mode == 3 ? -16 : 16)) & highMask;
+                        high.StoreUnsafe(ref slot, 16);
+                    }
+                    else
+                    {
+                        Vector128<byte> lowMask = Vector128.CreateScalar(ulong.MaxValue).AsByte();
+                        Vector128<byte> low = mode == 1
+                            ? lowMask
+                            : Vector128.LoadUnsafe(ref Unsafe.Add(ref slot, mode == 3 ? -EvmStack.WordSize : 0)) & lowMask;
+                        low.StoreUnsafe(ref slot);
+                        Vector128<byte>.Zero.StoreUnsafe(ref slot, 16);
+                    }
+                }
+                else
+                {
+                    ref UInt256 destination = ref Unsafe.As<byte, UInt256>(ref slot);
+                    if (mode == 1)
+                    {
+                        destination = wide
+                            ? new UInt256(ulong.MaxValue, ulong.MaxValue, uint.MaxValue, 0UL)
+                            : new UInt256(ulong.MaxValue);
+                    }
+                    else
+                    {
+                        ref readonly UInt256 source = ref mode == 3 ? ref Unsafe.Subtract(ref destination, 1) : ref destination;
+                        destination = wide
+                            ? new UInt256(source.u0, source.u1, (uint)source.u2, 0UL)
+                            : new UInt256(source.u0);
+                    }
+                }
+            }
+            else
+            {
+                if (mode == 1)
+                    Unsafe.InitBlockUnaligned(ref slot, byte.MaxValue, (uint)TWidth.Count);
+                if (mode == 3)
+                    Unsafe.CopyBlockUnaligned(ref slot, ref Unsafe.Subtract(ref slot, EvmStack.WordSize), (uint)TWidth.Count);
+                Unsafe.InitBlockUnaligned(ref Unsafe.Add(ref slot, TWidth.Count), 0, (uint)(EvmStack.WordSize - TWidth.Count));
+            }
             if (push) stack.Head = head + 1;
             pc += literal ? TWidth.Count + 2 : 7 + mode;
             return TailDispatch(ref stack, gas - cost, ref state, pc, count + ops, NextHandler(ref stack, ref state, pc));
