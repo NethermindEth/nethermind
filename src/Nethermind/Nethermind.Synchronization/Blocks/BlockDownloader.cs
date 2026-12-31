@@ -188,7 +188,12 @@ namespace Nethermind.Synchronization.Blocks
             {
                 if (IsProcessingQueueFull()) return null;
 
-                _hasUncheckedEntries |= Interlocked.Exchange(ref _wakeUpPending, false);
+                if (Interlocked.Exchange(ref _wakeUpPending, false))
+                {
+                    _hasUncheckedEntries = true;
+                    RefreshStoredAccessLists();
+                }
+
                 using IOwnedReadOnlyList<BlockHeader?>? headers = await _forwardHeaderProvider.GetBlockHeaders(headLag, (ulong)HeaderLookupSize + 1, cancellation);
                 if (cancellation.IsCancellationRequested) return null; // check before every heavy operation
                 {
@@ -284,7 +289,7 @@ namespace Nethermind.Synchronization.Blocks
                 }
                 // Should only happen because of a lot of reorg
                 // or if the `HeaderLookupSize` become smaller significantly.
-                else if (_downloadRequests.Count > headers.Count * 2)
+                else if (_downloadRequests.Count > headers.Count * 2 && !Volatile.Read(ref _wakeUpPending))
                 {
                     PruneRequestMap(headers!);
                 }
@@ -313,6 +318,9 @@ namespace Nethermind.Synchronization.Blocks
 
         public void PruneDownloadBuffer()
         {
+            // A request still being prepared must not apply the size limit to the entries kept here.
+            Volatile.Write(ref _wakeUpPending, true);
+
             KeyValuePair<Hash256, BlockEntry>[] entries = _downloadRequests.ToArray();
             Array.Sort(entries, static (a, b) => a.Value.Header.Number.CompareTo(b.Value.Header.Number));
 
@@ -461,6 +469,16 @@ namespace Nethermind.Synchronization.Blocks
                 {
                     _downloadRequests.Remove(kv.Key, out _);
                 }
+            }
+        }
+
+        /// <summary>Finds the access lists that were stored while the feed slept, such as by <c>engine_newPayload</c>.</summary>
+        private void RefreshStoredAccessLists()
+        {
+            foreach (KeyValuePair<Hash256, BlockEntry> kv in _downloadRequests)
+            {
+                BlockEntry entry = kv.Value;
+                if (!entry.AccessListStored) entry.AccessListStored = IsAccessListStored(entry.Header);
             }
         }
 
@@ -1295,7 +1313,7 @@ namespace Nethermind.Synchronization.Blocks
         protected virtual bool ShouldDownloadAccessList(BlockHeader header, bool shouldProcess) => !shouldProcess;
 
         /// <summary>Whether the block access list of this header is already in the store, so that it is not downloaded.</summary>
-        /// <remarks>Checked once, when the block enters the download buffer; processing takes a stored list from the store.</remarks>
+        /// <remarks>Checked when the block enters the download buffer and when the feed wakes up; processing takes a stored list from the store.</remarks>
         protected virtual bool IsAccessListStored(BlockHeader header) => false;
 
         /// <summary>Whether this header requires receipts before suggestion.</summary>
@@ -1578,7 +1596,7 @@ namespace Nethermind.Synchronization.Blocks
             /// <summary>Whether the body is found valid while the block waits for its data, so that it is not validated on each pass.</summary>
             public bool IsBodyValid { get; set; }
             public bool NoAccessListPeer { get; set; }
-            public bool AccessListStored { get; init; }
+            public bool AccessListStored { get; set; }
             public bool SkipReceiptDownload { get; set; }
             public bool HasAccessList => AccessListStored || (CanExecuteMissingData && (SkipAccessListDownload || NoAccessListPeer)) || Header.BlockAccessListHash is null || EncodedAccessList is not null || Block?.BlockAccessList is not null;
             public bool HasReceipt => (CanExecuteMissingData && (SkipReceiptDownload || SkipAccessListDownload || (NoAccessListPeer && !AccessListStored && EncodedAccessList is null))) || !Header.HasTransactions || Receipts?.Length > 0;
