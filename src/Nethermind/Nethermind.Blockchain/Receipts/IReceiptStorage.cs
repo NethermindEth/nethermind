@@ -44,10 +44,11 @@ namespace Nethermind.Blockchain.Receipts
 
         /// <summary>The lowest block from which the transaction index is known to reach the head.</summary>
         /// <remarks>
-        /// Raised when entries are removed and when a canonical block is stored without being indexed, and kept across
-        /// restarts, so it does not depend on the current <see cref="IReceiptConfig.TxLookupLimit"/>. It never goes
-        /// down: entries written again below it are not counted. <c>0</c> when nothing was recorded, which includes a
-        /// database last written by a version that did not record it.
+        /// Raised when entries are removed and when a canonical block with transactions is stored without being
+        /// indexed, and kept across restarts, so it does not depend on the current
+        /// <see cref="IReceiptConfig.TxLookupLimit"/>. It never goes down: entries written again below it are not
+        /// counted. <c>0</c> when nothing was recorded, which includes a database last written by a version that did
+        /// not record it.
         /// </remarks>
         ulong LowestIndexedTxBlockNumber => 0;
 

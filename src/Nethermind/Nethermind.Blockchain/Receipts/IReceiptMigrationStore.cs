@@ -12,6 +12,9 @@ namespace Nethermind.Blockchain.Receipts
         TxReceipt?[] GetForMigration(ulong blockNumber, Hash256 blockHash) => Get(blockHash, recover: false);
         void InsertForMigration(Block block, TxReceipt[] receipts);
         ulong MigratedBlockNumber { get; set; }
+
+        /// <summary>Indexes the transactions of <paramref name="block"/> as canonical when <see cref="IReceiptConfig.TxLookupLimit"/> allows it.</summary>
+        /// <remarks>Stores and removes nothing else, so a refusal leaves <see cref="IReceiptStorage.LowestIndexedTxBlockNumber"/> as it is.</remarks>
         void EnsureCanonical(Block block);
 
         /// <summary>Deletes migrated transaction-index entries while keeping implementation-specific caches coherent.</summary>

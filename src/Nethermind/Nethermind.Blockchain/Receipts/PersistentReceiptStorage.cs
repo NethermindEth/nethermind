@@ -209,12 +209,16 @@ namespace Nethermind.Blockchain.Receipts
         {
             Block block = e.Block;
             ulong lastBlockNumber = _blockTree.FindBestSuggestedHeader()?.Number ?? 0UL;
+            bool hasTransactions = block.Transactions.Length > 0;
+
+            // Capture the lookup-limit horizon now, for the deferred writer too; at dequeue time queue lag would skip near-horizon indexes.
+            bool shouldIndex = ShouldIndexTxs(block.Number, lastBlockNumber);
+            // An empty block has no entry to miss, so it leaves the index complete.
+            if (!shouldIndex && hasTransactions) RaiseLowestIndexedTxBlockNumber(block.Number + 1);
 
             if (_deferredWriter is null)
             {
-                // Asked for an empty block too, so that every path records a block left out of the index alike.
-                bool indexed = ShouldIndexTxsOrRecordFloor(block.Number, lastBlockNumber) && block.Transactions.Length > 0;
-                if (indexed) WriteForegroundCanonical(block, lastBlockNumber);
+                if (shouldIndex && hasTransactions) WriteForegroundCanonical(block, lastBlockNumber);
                 NewCanonicalReceipts?.Invoke(this, e);
 
                 // Don't block the main loop on pruning the old index.
@@ -222,8 +226,6 @@ namespace Nethermind.Blockchain.Receipts
                 return;
             }
 
-            // Capture the lookup-limit horizon now; at dequeue time queue lag would skip near-horizon indexes.
-            bool shouldIndex = ShouldIndexTxsOrRecordFloor(block.Number, lastBlockNumber);
             if (shouldIndex)
             {
                 PendingTxIndexValue pending = _receiptConfig.CompactTxIndex
@@ -421,19 +423,33 @@ namespace Nethermind.Blockchain.Receipts
             IWriteBatch writeBatch,
             HashSet<ValueHash256>? finalDeletedTxHashes = null)
         {
-            // Here and not where the prune starts: without the old block no entry is removed, and that block may yet
-            // be stored and indexed. Written before the batch that removes the entries is committed.
-            RaiseLowestIndexedTxBlockNumber(block.Number + 1);
+            if (block.TransactionCount == 0) return true;
+
             try
             {
                 RemoveBlockTx(ref block, writeBatch, finalDeletedTxHashes);
-                return true;
             }
             catch (RlpReaderException exception)
             {
                 WarnMalformedTxIndexPrune(block.Number, exception);
                 return false;
             }
+
+            // Here and not where the prune starts: only a block whose entries are staged for removal leaves the
+            // index, and a missing, empty or unreadable one stages none. Written before the batch is committed.
+            try
+            {
+                RaiseLowestIndexedTxBlockNumber(block.Number + 1);
+            }
+            catch
+            {
+                // The caller commits the batch when it disposes it, and the record does not cover these removals.
+                writeBatch.Clear();
+                finalDeletedTxHashes?.Clear();
+                throw;
+            }
+
+            return true;
         }
 
         private void WarnMalformedTxIndexPrune(ulong blockNumber, RlpReaderException exception)
@@ -444,25 +460,11 @@ namespace Nethermind.Blockchain.Receipts
             }
         }
 
-        /// <summary>
-        /// Tells whether a canonical block is indexed under the current <see cref="IReceiptConfig.TxLookupLimit"/>, and
-        /// records a refusal in <see cref="LowestIndexedTxBlockNumber"/>, as the index then starts above the block.
-        /// </summary>
+        /// <summary>Tells whether a canonical block is indexed under the current <see cref="IReceiptConfig.TxLookupLimit"/>.</summary>
         /// <remarks>
-        /// Not a pure check: the record is persisted and never lowered. Call it only for a block that is being stored
-        /// as canonical, with the number of the best known block. <see cref="EnsureCanonical(Block, ulong?)"/> skips
-        /// on the same answer. A caller that can still reject the block asks <see cref="ShouldIndexTxs"/> and records
-        /// the refusal itself once the block is accepted.
+        /// Records nothing. A path that stores a canonical block with transactions on a refusal raises
+        /// <see cref="LowestIndexedTxBlockNumber"/> itself, once the block is accepted and before it is written.
         /// </remarks>
-        private bool ShouldIndexTxsOrRecordFloor(ulong blockNumber, ulong lastBlockNumber)
-        {
-            if (ShouldIndexTxs(blockNumber, lastBlockNumber)) return true;
-
-            RaiseLowestIndexedTxBlockNumber(blockNumber + 1);
-            return false;
-        }
-
-        /// <summary>Tells whether a canonical block is indexed under the current <see cref="IReceiptConfig.TxLookupLimit"/>. Records nothing.</summary>
         private bool ShouldIndexTxs(ulong blockNumber, ulong lastBlockNumber) =>
             _receiptConfig.TxLookupLimit != ulong.MaxValue
             && !(_receiptConfig.TxLookupLimit is > 0ul and ulong txLookupLimit && lastBlockNumber >= txLookupLimit && blockNumber <= lastBlockNumber - txLookupLimit);
@@ -472,9 +474,9 @@ namespace Nethermind.Blockchain.Receipts
 
         /// <summary>Records that the index no longer covers the blocks below <paramref name="blockNumber"/>.</summary>
         /// <remarks>
-        /// Called before the entries are removed and written at once, not with their batch: an interruption between
-        /// the two leaves the record above the index, never below it, and concurrent writers cannot persist a lower
-        /// value after a higher one.
+        /// Called before the entries are removed, or the unindexed block is stored, and written at once, not with
+        /// their batch: an interruption between the two leaves the record above the index, never below it, and
+        /// concurrent writers cannot persist a lower value after a higher one.
         /// </remarks>
         private void RaiseLowestIndexedTxBlockNumber(ulong blockNumber)
         {
@@ -1293,7 +1295,14 @@ namespace Nethermind.Blockchain.Receipts
             _receipts.PreventFlush();
             try
             {
-                txReceipts = WriteBody(block, txReceipts, spec, storeBody ? _receiptsDb : null, writeFlags, toDatabase, flatFileWrites);
+                bool recordSkippedIndex = false;
+                if (ensureCanonical && block.Transactions.Length > 0)
+                {
+                    lastBlockNumber ??= _blockTree.FindBestSuggestedHeader()?.Number ?? 0UL;
+                    recordSkippedIndex = !ShouldIndexTxs(block.Number, lastBlockNumber.Value);
+                }
+
+                txReceipts = WriteBody(block, txReceipts, spec, storeBody ? _receiptsDb : null, writeFlags, toDatabase, flatFileWrites, recordSkippedIndex);
 
                 if (ensureCanonical)
                 {
@@ -1317,9 +1326,14 @@ namespace Nethermind.Blockchain.Receipts
             ReceiptsInserted?.Invoke(this, new(block.Header, txReceipts));
         }
 
-        private TxReceipt[] WriteBody(Block block, TxReceipt[]? txReceipts, IReleaseSpec spec, IWriteOnlyKeyValueStore? bodies, WriteFlags writeFlags, bool toDatabase, StagedFlatFileWrites? flatFileWrites)
+        /// <param name="recordSkippedIndex">Whether the block is stored as canonical with transactions the index leaves out.</param>
+        private TxReceipt[] WriteBody(Block block, TxReceipt[]? txReceipts, IReleaseSpec spec, IWriteOnlyKeyValueStore? bodies, WriteFlags writeFlags, bool toDatabase, StagedFlatFileWrites? flatFileWrites, bool recordSkippedIndex)
         {
             txReceipts = PrepareReceiptsForWrite(block, txReceipts, spec, out RlpBehaviors behaviors);
+
+            // Once the receipts are accepted, as rejected ones store no block, and before they are written, as the
+            // record must not trail the stored blocks.
+            if (recordSkippedIndex) RaiseLowestIndexedTxBlockNumber(block.Number + 1);
 
             if (bodies is not null)
             {
@@ -1479,7 +1493,8 @@ namespace Nethermind.Blockchain.Receipts
                 int stagedBefore = _flatFileWrites.Count;
                 try
                 {
-                    TxReceipt[] written = _storage.WriteBody(block, receipts, _storage._specProvider.GetSpec(block.Header), _bodies, WriteFlags.None, toDatabase: false, _flatFileWrites);
+                    bool recordSkippedIndex = block.Transactions.Length > 0 && !_storage.ShouldIndexTxs(block.Number, LastBlockNumber);
+                    TxReceipt[] written = _storage.WriteBody(block, receipts, _storage._specProvider.GetSpec(block.Header), _bodies, WriteFlags.None, toDatabase: false, _flatFileWrites, recordSkippedIndex);
                     _storage.EnsureCanonical(block, LastBlockNumber, _transactions, _txLocationsToDelete);
                     _inserted.Add((block.Header, written, HasAllSenders(block)));
                     _lowestBlockNumber = Math.Min(_lowestBlockNumber, block.Number);
@@ -1567,6 +1582,14 @@ namespace Nethermind.Blockchain.Receipts
                 try
                 {
                     BlockHeader header = prepared.Header;
+                    // Counted on the block when it is decoded, as its hashes are not prepared while the index is off.
+                    int transactionCount = prepared.IsNetworkEncoded ? txHashes.Length : prepared.DecodedBlock!.Transactions.Length;
+                    if (transactionCount > 0 && !_storage.ShouldIndexTxs(header.Number, LastBlockNumber))
+                    {
+                        // Before the receipts are staged: the caller may commit the batch after a failure here.
+                        _storage.RaiseLowestIndexedTxBlockNumber(header.Number + 1);
+                    }
+
                     _storage.StoreReceipts(_bodies, header.Number, header.Hash!, encodedRlp, WriteFlags.None, _flatFileWrites);
                     _storage.EnsureCanonical(header.Number, header.Hash!, txHashes, LastBlockNumber, _transactions, _txLocationsToDelete);
 
@@ -2115,9 +2138,10 @@ namespace Nethermind.Blockchain.Receipts
         {
             // Stages the index only. Callers either hold _writeLock through batch disposal or provide a private
             // invalidation list for publication-time cache removal.
+            if (block.Transactions.Length == 0) return;
+
             Span<byte> buffer = stackalloc byte[Rlp.MaxLengthOfUInt64Rlp];
             if (!TryGetCanonicalIndexValue(block.Number, block.Hash!, lastBlockNumber, buffer, out ReadOnlySpan<byte> value)) return;
-            if (block.Transactions.Length == 0) return;
 
             // A cached location the entry moves away from may still be canonical, as when the transaction's earlier
             // block is not yet replaced, so it is dropped rather than left to the canonical check.
@@ -2147,12 +2171,10 @@ namespace Nethermind.Blockchain.Receipts
         {
             // Stages the index only. Callers either hold _writeLock through batch disposal or provide a private
             // invalidation list for publication-time cache removal.
-            // Asked before the hashes are looked at: a refusal is recorded, and a caller that knows the index is off
-            // passes no hashes.
+            if (txHashes.IsEmpty) return;
+
             Span<byte> buffer = stackalloc byte[Rlp.MaxLengthOfUInt64Rlp];
             if (!TryGetCanonicalIndexValue(blockNumber, blockHash, lastBlockNumber, buffer, out ReadOnlySpan<byte> value)) return;
-
-            if (txHashes.IsEmpty) return;
 
             txLocationsToDelete?.AddRange(txHashes);
             for (int i = 0; i < txHashes.Length; i++)
@@ -2168,7 +2190,7 @@ namespace Nethermind.Blockchain.Receipts
         private bool TryGetCanonicalIndexValue(ulong blockNumber, Hash256 blockHash, ulong? lastBlockNumber, Span<byte> buffer, out ReadOnlySpan<byte> value)
         {
             ulong bestBlockNumber = lastBlockNumber ?? _blockTree.FindBestSuggestedHeader()?.Number ?? 0UL;
-            if (!ShouldIndexTxsOrRecordFloor(blockNumber, bestBlockNumber))
+            if (!ShouldIndexTxs(blockNumber, bestBlockNumber))
             {
                 value = default;
                 return false;

@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
@@ -295,20 +296,31 @@ public class DeferredReceiptStorageTests(bool useCompactReceipts)
         }
     }
 
-    [TestCase(true, true, 2ul, TestName = "Deferred_prune_raises_the_index_floor_above_the_block_it_removes")]
-    [TestCase(true, false, 0ul, TestName = "Deferred_prune_leaves_the_index_floor_when_the_old_body_is_missing")]
-    [TestCase(false, false, 0ul, TestName = "Deferred_prune_leaves_the_index_floor_when_the_old_block_is_unknown")]
+    public enum OldBlock { Stored, Empty, Malformed, MissingBody, Unknown }
+
+    [TestCase(OldBlock.Stored, 2ul, TestName = "Deferred_prune_raises_the_index_floor_above_the_block_it_removes")]
+    [TestCase(OldBlock.Empty, 0ul, TestName = "Deferred_prune_leaves_the_index_floor_when_the_old_block_is_empty")]
+    [TestCase(OldBlock.Malformed, 0ul, TestName = "Deferred_prune_leaves_the_index_floor_when_the_old_body_is_malformed")]
+    [TestCase(OldBlock.MissingBody, 0ul, TestName = "Deferred_prune_leaves_the_index_floor_when_the_old_body_is_missing")]
+    [TestCase(OldBlock.Unknown, 0ul, TestName = "Deferred_prune_leaves_the_index_floor_when_the_old_block_is_unknown")]
     [MaxTime(Timeout.MaxTestTime)]
-    public void Deferred_prune_records_the_index_floor_only_for_a_block_it_removes(bool hashKnown, bool bodyStored, ulong expectedFloor)
+    public void Deferred_prune_records_the_index_floor_only_for_a_block_it_removes(OldBlock old, ulong expectedFloor)
     {
         _receiptConfig.TxLookupLimit = 1;
-        Block oldBlock = Build.A.Block.WithNumber(1).WithTransactions(Build.A.Transaction.WithNonce(1).SignedAndResolved().TestObject).TestObject;
+        Block oldBlock = old == OldBlock.Empty
+            ? Build.A.Block.WithNumber(1).TestObject
+            : Build.A.Block.WithNumber(1).WithTransactions(Build.A.Transaction.WithNonce(1).SignedAndResolved().TestObject).TestObject;
         Block newBlock = Build.A.Block.WithNumber(2).WithTransactions(Build.A.Transaction.WithNonce(2).SignedAndResolved().TestObject).TestObject;
 
         _blockTree.FindBestSuggestedHeader().Returns(newBlock.Header);
-        _blockTree.FindBlockHash(oldBlock.Number).Returns(hashKnown ? oldBlock.Hash : null);
+        _blockTree.FindBlockHash(oldBlock.Number).Returns(old == OldBlock.Unknown ? null : oldBlock.Hash);
         _blockTree.FindBlockHash(newBlock.Number).Returns(newBlock.Hash);
-        _blockStore.GetReceiptRecoveryBlock(oldBlock.Number, oldBlock.Hash!).Returns(bodyStored ? new ReceiptRecoveryBlock(oldBlock) : (ReceiptRecoveryBlock?)null);
+        _blockStore.GetReceiptRecoveryBlock(oldBlock.Number, oldBlock.Hash!).Returns(old switch
+        {
+            OldBlock.Stored or OldBlock.Empty => new ReceiptRecoveryBlock(oldBlock),
+            OldBlock.Malformed => new ReceiptRecoveryBlock(null, oldBlock.Header, new byte[] { 0x80 }, transactionCount: 1),
+            _ => (ReceiptRecoveryBlock?)null
+        });
 
         _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(newBlock));
         _writer.Pump();
@@ -317,6 +329,42 @@ public class DeferredReceiptStorageTests(bool useCompactReceipts)
         {
             Assert.That(_storage.FindBlockHash(newBlock.Transactions[0].Hash!), Is.EqualTo(newBlock.Hash), "the new block is indexed");
             Assert.That(_storage.LowestIndexedTxBlockNumber, Is.EqualTo(expectedFloor));
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Deferred_prune_removes_nothing_while_the_index_floor_cannot_be_written()
+    {
+        _receiptConfig.TxLookupLimit = 1;
+        Transaction oldTransaction = Build.A.Transaction.WithNonce(1).SignedAndResolved().TestObject;
+        Block oldBlock = Build.A.Block.WithNumber(1).WithTransactions(oldTransaction).TestObject;
+        Block newBlock = Build.A.Block.WithNumber(2).WithTransactions(Build.A.Transaction.WithNonce(2).SignedAndResolved().TestObject).TestObject;
+
+        TestMemDb transactionDb = (TestMemDb)_receiptsDb.GetColumnDb(ReceiptsColumns.Transactions);
+        transactionDb.Set(oldTransaction.Hash!.Bytes, oldBlock.Hash!.BytesToArray());
+        _blockTree.FindBestSuggestedHeader().Returns(newBlock.Header);
+        _blockTree.FindBlockHash(oldBlock.Number).Returns(oldBlock.Hash);
+        _blockTree.FindBlockHash(newBlock.Number).Returns(newBlock.Hash);
+        _blockStore.GetReceiptRecoveryBlock(oldBlock.Number, oldBlock.Hash).Returns(_ => new ReceiptRecoveryBlock(oldBlock));
+        Hash256 floorKey = Keccak.Compute(nameof(IReceiptStorage.LowestIndexedTxBlockNumber));
+        TestMemDb defaultColumn = (TestMemDb)_receiptsDb.GetColumnDb(ReceiptsColumns.Default);
+        defaultColumn.WriteFunc = (key, _) => key.AsSpan().SequenceEqual(floorKey.Bytes) ? throw new IOException("Test failure") : true;
+
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(newBlock));
+        _writer.Pump();
+        byte[]? oldEntryWhileFailing = transactionDb[oldTransaction.Hash.Bytes];
+        ulong floorWhileFailing = _storage.LowestIndexedTxBlockNumber;
+
+        defaultColumn.WriteFunc = null;
+        _writer.Drain();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(oldEntryWhileFailing, Is.Not.Null, "an entry the record does not cover is kept");
+            Assert.That(floorWhileFailing, Is.Zero);
+            Assert.That(transactionDb[oldTransaction.Hash.Bytes], Is.Null, "removed once the record is written");
+            Assert.That(_storage.LowestIndexedTxBlockNumber, Is.EqualTo(oldBlock.Number + 1));
+            Assert.That(transactionDb[newBlock.Transactions[0].Hash!.Bytes], Is.Not.Null, "the new block is indexed");
         }
     }
 
