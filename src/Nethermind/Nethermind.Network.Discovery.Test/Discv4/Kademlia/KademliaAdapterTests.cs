@@ -943,21 +943,20 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
 
             ConfigureBondCallback();
 
-            _msgSender
-                .When(x => x.SendMsg(Arg.Any<FindNodeMsg>()))
-                .Do(ci =>
-                {
-                    ArraySegment<Node> neighbours1 = expected[..12];
+            // The handler closes the request 100 ms after a short first packet, so both packets are built first and
+            // arrive in order on the sender's call path: a second packet that waits for a thread pool thread can
+            // arrive after that.
+            NeighborsMsg first = Neighbors(expected[..12]);
+            NeighborsMsg second = Neighbors(expected[12..]);
+            _msgSender.SendMsg(Arg.Any<FindNodeMsg>()).Returns(async _ =>
+            {
+                await _adapter.OnIncomingMsg(first);
+                await _adapter.OnIncomingMsg(second);
+                return true;
+            });
 
-                    NeighborsMsg neighbors = new(_receiver.Address, _timestamper.UnixTime.SecondsLong + 1, neighbours1);
-                    neighbors = AddReceiverFarAddress(neighbors);
-                    Task.Run(() => _adapter.OnIncomingMsg(neighbors));
-
-                    ArraySegment<Node> neighbours2 = expected[12..];
-                    NeighborsMsg neighbors2 = new(_receiver.Address, _timestamper.UnixTime.SecondsLong + 1, neighbours2);
-                    neighbors2 = AddReceiverFarAddress(neighbors2);
-                    Task.Run(() => _adapter.OnIncomingMsg(neighbors2));
-                });
+            NeighborsMsg Neighbors(Node[] nodes) =>
+                AddReceiverFarAddress(new NeighborsMsg(_receiver.Address, _timestamper.UnixTime.SecondsLong + 1, nodes));
 
             Node[]? result = await _adapter.FindNeighbours(_receiver, TestItem.PublicKeyC, token);
             Assert.That(result, Is.EquivalentTo(expected));
