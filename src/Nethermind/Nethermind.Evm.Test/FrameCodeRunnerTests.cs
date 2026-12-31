@@ -87,9 +87,12 @@ public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
         Run(new CodeInfo(code), Spec, tracer, gas, input, bare);
 
     private Outcome Run(CodeInfo code, IReleaseSpec spec, UntracedTracer tracer, ulong gas = 1_000_000, byte[]? input = null,
-        bool bare = false, FrameTxContext? frameContext = null)
+        bool bare = false, FrameTxContext? frameContext = null) =>
+        RunOn(bare ? _bare : Machine, code, spec, tracer, gas, input, frameContext);
+
+    private Outcome RunOn(EthereumVirtualMachine machine, CodeInfo code, IReleaseSpec spec, UntracedTracer tracer, ulong gas,
+        byte[]? input, FrameTxContext? frameContext)
     {
-        EthereumVirtualMachine machine = bare ? _bare : Machine;
         if (!TestState.AccountExists(Recipient)) TestState.CreateAccount(Recipient, UInt256.Zero);
         using ExecutionEnvironment environment = ExecutionEnvironment.Rent(code, Recipient, Sender, Recipient, 0, UInt256.Zero, input ?? ReadOnlyMemory<byte>.Empty);
         using StackAccessTracker accessTracker = new();
@@ -354,6 +357,31 @@ public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
         {
             Assert.That(actual, Is.EqualTo(expected));
             Assert.That(code.FrameCodeRunnerState, Is.Null);
+        }
+    }
+
+    [Test]
+    public void A_warm_jump_uses_the_current_forks_call_destinations([Values] bool cancelable)
+    {
+        // Attach the runner directly so a warm map can bypass BasicBlockRunner.Run.
+        using EthereumVirtualMachine machine = new(new TestBlockhashProvider(SpecProvider), SpecProvider, LimboLogs.Instance, new BasicBlockRunner(0));
+        byte[] bytes = [(byte)Instruction.PUSH2, 0, 4, (byte)Instruction.JUMP, (byte)Instruction.CALLDEST, (byte)Instruction.STOP];
+        CodeInfo code = new(bytes);
+        Osaka subroutines = new() { IsEip7979Enabled = true };
+        Outcome ExecuteOn(IReleaseSpec spec) => RunOn(machine, code, spec, new(cancelable), 100, null, null);
+
+        Outcome disabled = ExecuteOn(Spec);
+        BasicBlockProgram program = PublishedProgram(code);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(disabled.Exception, Is.EqualTo(EvmExceptionType.InvalidJumpDestination));
+            Assert.That(program.Dispatch, Is.Not.Empty);
+            Assert.That(ExecuteOn(Spec), Is.EqualTo(disabled));
+            Outcome enabled = ExecuteOn(subroutines);
+            Assert.That(enabled.Exception, Is.EqualTo(EvmExceptionType.None));
+            Assert.That(enabled, Is.EqualTo(Run(code, subroutines, new(cancelable), gas: 100, bare: true)));
+            Assert.That(code.FrameCodeRunnerState, Is.SameAs(program));
+            Assert.That(ExecuteOn(Spec), Is.EqualTo(disabled));
         }
     }
 
@@ -668,6 +696,32 @@ public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
     }
 
     [Test]
+    public void Basic_blocks_poll_a_warm_jump_after_a_noncancelable_transaction()
+    {
+        _runner.Inner = new BasicBlockRunner(0);
+        CodeInfo code = new(PollBoundaryCode());
+        IReleaseSpec spec = Spec;
+
+        Outcome first = Run(code, spec, new());
+        BasicBlockProgram program = PublishedProgram(code);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first.Exception, Is.EqualTo(EvmExceptionType.None));
+            Assert.That(first.Polls, Is.Zero);
+            Assert.That(program.Dispatch[1023], Is.EqualTo(BasicBlockProgram.Slot(Operation.Push2Jump)));
+        }
+
+        // After the entry poll, only the fused jump can poll before STOP.
+        UntracedTracer tracer = new(cancelable: true, cancelAtPoll: 2);
+        Assert.Throws<OperationCanceledException>(() => Run(code, spec, tracer));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.PollCount, Is.EqualTo(2));
+            Assert.That(code.FrameCodeRunnerState, Is.SameAs(program));
+        }
+    }
+
+    [Test]
     public void Basic_blocks_poll_on_repeated_backward_jumps([Values("5b5f5f015061000056", "5b5b5f15151561000157")] string loop)
     {
         byte[] code = Bytes.FromHexString(loop);
@@ -794,6 +848,29 @@ public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
         _runner.Inner = new BasicBlockRunner(0);
 
         Assert.That(Run(code, cancelable: true, input: input), Is.EqualTo(interpreted));
+    }
+
+    [Test]
+    public void Keccak_memo_handles_both_widths_in_either_order([Values(32, 64)] int firstLength)
+    {
+        int secondLength = firstLength == 32 ? 64 : 32;
+        byte[] input = Enumerable.Range(1, 64).Select(static i => (byte)i).ToArray();
+        ValueHash256 first = ValueKeccak.Compute(input.AsSpan(0, firstLength));
+        ValueHash256 second = ValueKeccak.Compute(input.AsSpan(0, secondLength));
+        byte[] expected = [.. first.Bytes, .. second.Bytes, .. first.Bytes, .. second.Bytes];
+
+        // Copy both words, hash each width twice, then return all four digests in execution order.
+        string pair = $"60{firstLength:x2}5f2060{secondLength:x2}5f20";
+        CodeInfo code = new(Bytes.FromHexString($"60405f5f37{pair}{pair}6060526040526020525f5260805ff3"));
+        _runner.Inner = new BasicBlockRunner(0);
+        Outcome outcome = AssertSameFrame(code, Spec, input: input);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(outcome.Exception, Is.EqualTo(EvmExceptionType.None));
+            Assert.That(outcome.Output, Is.EqualTo(expected.ToHexString()));
+            Assert.That(_bare._keccakMemo, Is.Not.Null);
+            Assert.That(Machine._keccakMemo, Is.Not.Null);
+        }
     }
 
     [TestCase("6080604052", 0, 17UL, EvmExceptionType.OutOfGas, 3)]

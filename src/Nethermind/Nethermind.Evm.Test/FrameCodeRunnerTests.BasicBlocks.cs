@@ -314,6 +314,21 @@ public partial class FrameCodeRunnerTests
         }
     }
 
+    [TestCase("5f6040526040602a5b", 30UL)] // Overwrite the active third word.
+    [TestCase("6040602a5b", 22UL)] // Expand to three words in the inline buffer.
+    [TestCase("610400602a5b", 114UL)] // The 33rd word needs a new backing and quadratic gas.
+    public void Basic_blocks_charge_duplicated_stores_once_at_the_gas_boundary(string prefix, ulong exactGas)
+    {
+        CodeInfo code = new(Bytes.FromHexString($"{prefix}815200"));
+        _runner.Inner = new BasicBlockRunner(0);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(AssertSameFrame(code, Spec, exactGas - 1).Exception, Is.EqualTo(EvmExceptionType.OutOfGas));
+            Assert.That(AssertSameFrame(code, Spec, exactGas).Exception, Is.EqualTo(EvmExceptionType.None));
+            Assert.That(PublishedProgram(code).Dispatch[prefix.Length / 2], Is.EqualTo(BasicBlockProgram.Slot(BasicBlockProgram.Operation.DupMStore)));
+        }
+    }
+
     [Test]
     public void Basic_blocks_preserve_immediate_memory_offsets([Values("5f", "6001", "6040", "610140", "6103ff", "61ffff")] string offset)
     {

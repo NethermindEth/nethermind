@@ -250,6 +250,9 @@ public class HostMemoryFastPathTests
         yield return Case("Selector chain interrupted by STOP", Setup.Fresh, [PUSH0, .. miss, .. miss, STOP, .. miss[1..], .. miss, STOP]);
         yield return Case("Selector match at the end of a three-arm batch", Setup.Fresh,
             [PUSH0, .. miss, .. miss, .. miss, DUP1, PUSH4, 0, 0, 0, 0, (byte)Instruction.EQ, PUSH2, 0, 46, JUMPI, STOP, JUMPDEST, GAS, STOP]);
+        foreach (ushort target in (ushort[])[1, 64, ushort.MaxValue])
+            yield return Case($"Selector after a missed batch rejects target {target}", Setup.Fresh,
+                [PUSH1, JUMPDEST, .. Repeated(4, miss), DUP1, PUSH4, 0, 0, 0, JUMPDEST, (byte)Instruction.EQ, .. Push2(target), JUMPI, STOP]);
 
         foreach (byte op in (byte[])[MUL, DIV, MOD])
         {
