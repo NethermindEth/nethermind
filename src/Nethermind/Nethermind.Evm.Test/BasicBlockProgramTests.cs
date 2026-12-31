@@ -36,12 +36,10 @@ internal class BasicBlockProgramTests
         [Op.SelectorPivot] = "80635b0000011161000157",
         [Op.ReadSelector] = "5f3560e01c",
         [Op.Jump] = "600156",
-        [Op.JumpIf] = "600157",
         [Op.Push2] = "61023450",
         [Op.Push2Jump] = "61000156",
         [Op.Push2JumpIf] = Branch,
         [Op.DiscardJump] = "605b5061000156",
-        [Op.DiscardJumpIf] = "61abcd50600157",
         [Op.Return1] = "9056",
         [Op.Return2] = "91905056",
         [Op.Return3] = "9291505056",
@@ -82,6 +80,7 @@ internal class BasicBlockProgramTests
         [Op.And64] = Mask64 + "16",
         [Op.DupAnd64] = Mask64 + "8116",
         [Op.Literal160] = "73" + new string('f', 40) + "16",
+        [Op.LiteralDup160] = "73" + new string('f', 40) + "8116",
         [Op.Literal64] = "67ffffffffffffffff16",
         [Op.PushAdd] = "60ff01",
         [Op.PushShl] = "60051b",
@@ -92,6 +91,7 @@ internal class BasicBlockProgramTests
         [Op.CheckedMultiply] = "8082028215828483041417",
         [Op.PushPush] = "605b60fe",
         [Op.PushDup] = "605b81",
+        [Op.ImmediateKeccak] = "60405f20",
         [Op.DupLoad] = "8f35",
         [Op.Push0MLoad] = "5f51",
         [Op.Push1MLoad] = "604051",
@@ -276,8 +276,24 @@ internal class BasicBlockProgramTests
             Assert.That(BasicBlockProgram.Decode(selector.CodeSpan, 0, paris, []), Is.EqualTo(Op.ReadSelector));
             Assert.That(BasicBlockProgram.Decode(Convert.FromHexString(Mask160), 0, byzantium, []), Is.EqualTo(Op.PushPush));
             Assert.That(BasicBlockProgram.Decode(Convert.FromHexString(_examples[Op.ReturnZero]), 0, paris, []), Is.EqualTo(Op.Ordinary));
+            Assert.That(BasicBlockProgram.Decode(Convert.FromHexString("60405f20"), 0, paris, []), Is.EqualTo(Op.Ordinary));
+            Assert.That(BasicBlockProgram.Decode(Convert.FromHexString("6040600020"), 0, paris, []), Is.EqualTo(Op.ImmediateKeccak));
         }
     }
+
+    [TestCase("600156", Op.Jump)]
+    [TestCase("600157", Op.Jump)]
+    [TestCase("605b5061000156", Op.DiscardJump)]
+    [TestCase("61abcd50600157", Op.DiscardJump)]
+    [TestCase("60205f20", Op.ImmediateKeccak)]
+    [TestCase("60405f20", Op.ImmediateKeccak)]
+    [TestCase("6020608020", Op.ImmediateKeccak)]
+    [TestCase("6040602020", Op.ImmediateKeccak)]
+    [TestCase("60305f20", Op.Ordinary)]
+    [TestCase("73ffffffffffffffffffffffffffffffffffffffff8f16", Op.LiteralDup160)]
+    [TestCase("73ffffffffffffffffffffffffffffffffffffffff8016", Op.Ordinary)]
+    public void Merged_jumps_and_new_fusions_decode_expected_shapes(string hex, Op expected) =>
+        Assert.That(Decode(new CodeInfo(Convert.FromHexString("5b5b" + hex)), 2), Is.EqualTo(expected));
 
     [TestCase("60fe80", Op.PushDup)]
     [TestCase("60fe8035", Op.PushDup)]

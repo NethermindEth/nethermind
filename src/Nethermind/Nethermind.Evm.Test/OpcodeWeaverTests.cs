@@ -407,7 +407,7 @@ public class OpcodeWeaverTests
 
     [Test]
     public void Host_fallback_preserves_exact_target_and_rejects_work_after_the_call(
-        [Values("ExecuteOpcode", "ExecuteJumpIfOpcode", "ExecuteSelectorChain", "ReadPaddedInput", "FailCheckedOpcode", "ExecuteKeccakMemoMiss")] string name,
+        [Values("ExecuteOpcode", "ExecuteJumpIfOpcode", "ExecuteSelectorChain", "ReadPaddedInput", "FailCheckedOpcode", "ExecuteKeccakMemoMiss", "ImmediateKeccakMiss")] string name,
         [Values] bool tailPosition)
     {
         using ModuleDefinition module = ModuleDefinition.CreateModule("Test", ModuleKind.Dll);

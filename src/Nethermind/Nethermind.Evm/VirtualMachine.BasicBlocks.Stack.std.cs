@@ -199,7 +199,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         private static bool MultiplyWide(in UInt256 x, in UInt256 y, out UInt256 product) =>
             UInt256.MultiplyOverflow(in x, in y, out product);
 
-        /// <summary>Constructs a mask, applies it in place or masks a duplicate of the top word.</summary>
+        /// <summary>Constructs a mask, applies it in place or masks a duplicate of an existing stack word.</summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static EvmExceptionType FastMask<TWidth, TMode>(
             ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
@@ -207,15 +207,28 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             where TMode : struct, EvmInstructions.IOpCount
         {
             int mode = TMode.Count;
-            bool literal = mode == 4;
-            bool push = mode is 1 or 3;
-            int ops = literal ? 2 : 4 + mode;
+            bool literal = mode >= 4;
+            bool push = mode is 1 or 3 or 5;
+            bool duplicate = mode is 3 or 5;
+            int ops = mode == 4 ? 2 : mode == 5 ? 3 : 4 + mode;
             ulong cost = (ulong)ops * GasCostOf.VeryLow;
             nint head = stack.Head;
-            if (!FitsStack(head, mode == 1 ? 0 : 1, literal ? 1 : 3) || gas < cost)
-                return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
+            nint sourceSlot = 0;
+            if (duplicate)
+            {
+                if (gas < cost || (nuint)head >= (uint)(EvmStack.MaxStackSize - (mode == 5 ? 2 : 3)))
+                    goto Plain;
+                sourceSlot = head - (Unsafe.Add(ref stack.Code, pc + (mode == 5 ? TWidth.Count + 1 : 8)) & 15);
+                if (sourceSlot < 0)
+                    goto Plain;
+            }
+            else if (!FitsStack(head, mode == 1 ? 0 : 1, literal ? 1 : 3) || gas < cost)
+            {
+                goto Plain;
+            }
 
             ref byte slot = ref Unsafe.Add(ref stack.StackBase, (head - (push ? 0 : 1)) * EvmStack.WordSize);
+            ref byte source = ref duplicate ? ref Unsafe.Add(ref stack.StackBase, sourceSlot * EvmStack.WordSize) : ref slot;
             // Store full vector halves or limbs without overlapping writes so the next 32-byte read forwards cleanly.
             if (TWidth.Count is sizeof(ulong) or EvmStack.AddressSize)
             {
@@ -227,7 +240,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         : Vector256.CreateScalar(ulong.MaxValue)).AsByte();
                     Vector256<byte> value = mode == 1
                         ? mask
-                        : Vector256.LoadUnsafe(ref Unsafe.Add(ref slot, mode == 3 ? -EvmStack.WordSize : 0)) & mask;
+                        : Vector256.LoadUnsafe(ref source) & mask;
                     value.StoreUnsafe(ref slot);
                 }
                 else if (Vector128.IsHardwareAccelerated)
@@ -236,12 +249,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     {
                         if (mode == 1)
                             Vector128<byte>.AllBitsSet.StoreUnsafe(ref slot);
-                        else if (mode == 3)
-                            Vector128.LoadUnsafe(ref Unsafe.Subtract(ref slot, EvmStack.WordSize)).StoreUnsafe(ref slot);
+                        else if (duplicate)
+                            Vector128.LoadUnsafe(ref source).StoreUnsafe(ref slot);
                         Vector128<byte> highMask = Vector128.CreateScalar(uint.MaxValue).AsByte();
                         Vector128<byte> high = mode == 1
                             ? highMask
-                            : Vector128.LoadUnsafe(ref Unsafe.Add(ref slot, mode == 3 ? -16 : 16)) & highMask;
+                            : Vector128.LoadUnsafe(ref source, 16) & highMask;
                         high.StoreUnsafe(ref slot, 16);
                     }
                     else
@@ -249,7 +262,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         Vector128<byte> lowMask = Vector128.CreateScalar(ulong.MaxValue).AsByte();
                         Vector128<byte> low = mode == 1
                             ? lowMask
-                            : Vector128.LoadUnsafe(ref Unsafe.Add(ref slot, mode == 3 ? -EvmStack.WordSize : 0)) & lowMask;
+                            : Vector128.LoadUnsafe(ref source) & lowMask;
                         low.StoreUnsafe(ref slot);
                         Vector128<byte>.Zero.StoreUnsafe(ref slot, 16);
                     }
@@ -265,10 +278,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     }
                     else
                     {
-                        ref readonly UInt256 source = ref mode == 3 ? ref Unsafe.Subtract(ref destination, 1) : ref destination;
+                        ref readonly UInt256 word = ref Unsafe.As<byte, UInt256>(ref source);
                         destination = wide
-                            ? new UInt256(source.u0, source.u1, (uint)source.u2, 0UL)
-                            : new UInt256(source.u0);
+                            ? new UInt256(word.u0, word.u1, (uint)word.u2, 0UL)
+                            : new UInt256(word.u0);
                     }
                 }
             }
@@ -276,13 +289,16 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             {
                 if (mode == 1)
                     Unsafe.InitBlockUnaligned(ref slot, byte.MaxValue, (uint)TWidth.Count);
-                if (mode == 3)
-                    Unsafe.CopyBlockUnaligned(ref slot, ref Unsafe.Subtract(ref slot, EvmStack.WordSize), (uint)TWidth.Count);
+                if (duplicate)
+                    Unsafe.CopyBlockUnaligned(ref slot, ref source, (uint)TWidth.Count);
                 Unsafe.InitBlockUnaligned(ref Unsafe.Add(ref slot, TWidth.Count), 0, (uint)(EvmStack.WordSize - TWidth.Count));
             }
             if (push) stack.Head = head + 1;
-            pc += literal ? TWidth.Count + 2 : 7 + mode;
+            pc += literal ? TWidth.Count + (duplicate ? 3 : 2) : 7 + mode;
             return TailDispatch(ref stack, gas - cost, ref state, pc, count + ops, NextHandler(ref stack, ref state, pc));
+
+        Plain:
+            return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
         }
 
         /// <summary>Loads a word from a memory array when the unsigned index passes the length check.</summary>

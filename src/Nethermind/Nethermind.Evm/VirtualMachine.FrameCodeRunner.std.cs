@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.CodeAnalysis;
@@ -64,9 +65,18 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         FrameCodeRunner<TGasPolicy> runner = _frameCodeRunner!;
         CodeInfo codeInfo = VmState.Env.CodeInfo;
+        OpcodeBodySet bodies = _frameCodeBodies ??= GetFrameCodeBodies(Spec);
+        if (runner is BasicBlockRunner && CanRunBasicBlocks && !bodies.UsesCallDestinations
+            && BasicBlockRunner.CanMapLength(codeInfo.CodeLength)
+            && Volatile.Read(ref codeInfo.FrameCodeRunnerState) is BasicBlockProgram { Dispatch.Length: > 0 } warm
+            && warm.BodySetId == bodies.Id)
+        {
+            return RunBasicBlocks<TCancelable>(warm, ref stack, ref gas, ref programCounter);
+        }
+
         // The machine polled just before the offer, so the runner starts with none of the interval spent.
         int opCodesSincePoll = 0;
-        EvmExceptionType result = runner.Run(this, codeInfo, _frameCodeBodies ??= GetFrameCodeBodies(Spec), ref stack, ref gas,
+        EvmExceptionType result = runner.Run(this, codeInfo, bodies, ref stack, ref gas,
             ref programCounter, ref opCodesSincePoll, TCancelable.IsActive ? FrameRunFlags.Cancelable : FrameRunFlags.None);
         if (result == FrameCodeRunner<TGasPolicy>.Declined)
             return RunDispatchLoop<OffFlag, TCancelable>(ref stack, ref gas, ref programCounter, _opcodeHandlers, HandedBackSincePoll<TCancelable>(opCodesSincePoll));
@@ -93,6 +103,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
     partial void PrepareFrameCodeRunner<TTracingInst>(IReleaseSpec spec) where TTracingInst : struct, IFlag
     {
+        _blockHandlers = null;
         if (!TTracingInst.IsActive && _frameCodeRunner is not null)
             _frameCodeBodies ??= GetFrameCodeBodies(spec);
     }

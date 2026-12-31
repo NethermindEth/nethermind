@@ -30,15 +30,15 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
     {
         Ordinary, Decode,
         Selector, ThreeSelectors, SelectorPivot, ReadSelector,
-        Jump, JumpIf, DiscardJump, DiscardJumpIf,
+        Jump, DiscardJump,
         Return1, Return2, Return3, Return4, ReturnZero, ReturnConstant, ReturnAfterPop,
         Call, CallDup, CallZeroDup, CallConstantDup, AddJump,
         JumpIfZero, DupJumpIf, DupJumpIfZero,
         Lt, NotLt, DupLt, DupNotLt, DupDupLt, DupDupNotLt,
         Gt, NotGt, DupGt, DupNotGt, DupDupGt, DupDupNotGt,
         Eq, NotEq, DupEq, DupNotEq,
-        Mask160, And160, DupAnd160, Mask64, And64, DupAnd64, Literal160, Literal64,
-        PushAdd, PushDupAdd, DupAdd, DupDupAdd, PushPush, PushDup,
+        Mask160, And160, DupAnd160, Mask64, And64, DupAnd64, Literal160, LiteralDup160, Literal64,
+        PushAdd, PushDupAdd, DupAdd, DupDupAdd, PushPush, PushDup, ImmediateKeccak,
         Push0MLoad, Push1MLoad, Push2MLoad, Push0MStore, Push1MStore, Push2MStore,
         DupDup, SwapDup, DupSwap, DupSwapPop, Reverse,
         Pop2, Pop3, Pop4, Pop5, Pop6, SwapPop, SwapPop2, SwapPop3, SwapPop4, SwapPop5,
@@ -269,7 +269,12 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
                 _ => Operation.Push2
             },
             LT or GT or EQ or ISZERO => Conditional(code, 0, destinations),
-            PUSH20 when code.Length >= 22 && code[21] == AND && !bytes.Slice(1, 20).ContainsAnyExcept((byte)0xff) => Operation.Literal160,
+            PUSH20 when code.Length >= 22 && !bytes.Slice(1, 20).ContainsAnyExcept((byte)0xff) => code[21..] switch
+            {
+                [AND, ..] => Operation.Literal160,
+                [>= DUP2 and <= DUP16, AND, ..] => Operation.LiteralDup160,
+                _ => Operation.Ordinary
+            },
             PUSH8 when code.Length >= 10 && code[9] == AND && !bytes.Slice(1, 8).ContainsAnyExcept((byte)0xff) => Operation.Literal64,
             _ => Operation.Ordinary
         };
@@ -381,17 +386,22 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
             case SHR when bodies[SHR].IsDefined: return Operation.PushShr;
             case ADD:
                 return code[3..] is [PUSH2, _, _, JUMP, ..] && IsTarget(code[4..], destinations) ? Operation.AddJump : Operation.PushAdd;
+            case PUSH0 when (byte)code[1] is EvmStack.WordSize or (2 * EvmStack.WordSize)
+                && bodies[PUSH0].IsDefined && code.Length >= 4 && code[3] == KECCAK256:
+                return Operation.ImmediateKeccak;
             case PUSH1:
+                if ((byte)code[1] is EvmStack.WordSize or (2 * EvmStack.WordSize)
+                    && code.Length >= 5 && code[4] == KECCAK256)
+                    return Operation.ImmediateKeccak;
                 if (MemoryMarshal.AsBytes(code) is [_, 1, _, 1, (byte)PUSH1, 160 or 64, (byte)SHL, (byte)SUB, ..]
                     && bodies[SHL].IsDefined)
                 {
                     Operation mask = (byte)code[5] == 160 ? Operation.Mask160 : Operation.Mask64;
-                    return code[8..] switch { [AND, ..] => mask + 1, [DUP2, AND, ..] => mask + 2, _ => mask };
+                    return code[8..] switch { [AND, ..] => mask + 1, [>= DUP2 and <= DUP16, AND, ..] => mask + 2, _ => mask };
                 }
                 return Operation.PushPush;
             case JUMP or JUMPI:
-                if (!JumpDestinationAnalyzer.IsJumpDestination(destinations, (byte)code[1])) return Operation.Ordinary;
-                return code[2] == JUMP ? Operation.Jump : Operation.JumpIf;
+                return JumpDestinationAnalyzer.IsJumpDestination(destinations, (byte)code[1]) ? Operation.Jump : Operation.Ordinary;
             case POP: return DiscardJump(code[3..], destinations, Operation.Ordinary);
             case DUP1 when code.Length == 3 || Duplicate(code[2..], destinations) == Operation.Ordinary:
                 return Operation.PushDup;
@@ -404,10 +414,8 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
 
     private static Operation DiscardJump(ReadOnlySpan<Instruction> code, long[] destinations, Operation fallback) => code switch
     {
-        [PUSH1, _, JUMP or JUMPI, ..] when JumpDestinationAnalyzer.IsJumpDestination(destinations, (byte)code[1]) =>
-            code[2] == JUMP ? Operation.DiscardJump : Operation.DiscardJumpIf,
-        [PUSH2, _, _, JUMP or JUMPI, ..] when IsTarget(code[1..], destinations) =>
-            code[3] == JUMP ? Operation.DiscardJump : Operation.DiscardJumpIf,
+        [PUSH1, _, JUMP or JUMPI, ..] when JumpDestinationAnalyzer.IsJumpDestination(destinations, (byte)code[1]) => Operation.DiscardJump,
+        [PUSH2, _, _, JUMP or JUMPI, ..] when IsTarget(code[1..], destinations) => Operation.DiscardJump,
         _ => fallback
     };
 
