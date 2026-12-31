@@ -330,14 +330,14 @@ namespace Nethermind.Synchronization.Blocks
             foreach (KeyValuePair<Hash256, BlockEntry> kv in entries)
             {
                 BlockEntry entry = kv.Value;
-                if (entry.Block is not null && (entry.IsRequiredDataUnserved || unserved.Contains(entry.Header.ParentHash)))
-                {
-                    unserved.Add(kv.Key);
-                }
-                else if (!entry.HasInvalidBody)
-                {
-                    _downloadRequests.TryRemove(kv);
-                }
+                if (entry.HasInvalidBody) continue;
+
+                bool hasBody = entry.Block is not null;
+                bool isUnserved = (hasBody && entry.IsRequiredDataUnserved) || unserved.Contains(entry.Header.ParentHash);
+                if (isUnserved) unserved.Add(kv.Key);
+
+                // A block whose body did not arrive is requested again, and the bodies behind it stay.
+                if (!isUnserved || !hasBody) _downloadRequests.TryRemove(kv);
             }
         }
 
