@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Collections.Generic;
 using System.Numerics;
 using Nethermind.Core.Extensions;
 using Nethermind.Int256;
@@ -91,5 +92,92 @@ public class InPlaceMathOperandTests : VirtualMachineTestsBase
             ? BigInteger.Zero
             : op == Instruction.DIV ? a / b : a % b;
         AssertStorage(UInt256.Zero, expected);
+    }
+
+    [Test]
+    public void Byte_extraction_matches_reference_across_indices(
+        [Values(
+            "0x00", "0x01", "0x07", "0x08", "0x0f", "0x10", "0x17", "0x18", "0x1e", "0x1f",
+            "0x20", "0x8000000000000000", "0x010000000000000000",
+            "0x8000000000000000000000000000000000000000000000000000000000000005")] string indexHex)
+    {
+        byte[] word = Bytes.FromHexString("0x0102030405060708111213141516171821222324252627283132333435363738");
+        byte[] indexBytes = Bytes.FromHexString(indexHex);
+        byte[] code = Prepare.EvmCode
+            .PushData(word)
+            .PushData(indexBytes)
+            .Op(Instruction.BYTE)
+            .PushData(0)
+            .Op(Instruction.SSTORE)
+            .Done;
+
+        _ = Execute(code);
+
+        BigInteger idx = new(indexBytes, isUnsigned: true, isBigEndian: true);
+        BigInteger expected = idx < 32 ? word[(int)idx] : BigInteger.Zero;
+        AssertStorage(UInt256.Zero, expected);
+    }
+
+    [Test]
+    public void SignExtend_matches_reference_across_all_limb_boundaries(
+        [Values(
+            "0x00", "0x01", "0x07", "0x08", "0x0f", "0x10", "0x17", "0x18", "0x1e", "0x1f",
+            "0x20", "0x8000000000000000", "0x010000000000000000")] string posHex,
+        [Values(
+            "0x7f807f807f807f80807f807f807f807f7f807f807f807f80807f807f807f807f",
+            "0x807f807f807f807f7f807f807f807f80807f807f807f807f7f807f807f807f80")] string wordHex)
+    {
+        byte[] wordBytes = Bytes.FromHexString(wordHex);
+        byte[] posBytes = Bytes.FromHexString(posHex);
+        byte[] code = Prepare.EvmCode
+            .PushData(wordBytes)
+            .PushData(posBytes)
+            .Op(Instruction.SIGNEXTEND)
+            .PushData(0)
+            .Op(Instruction.SSTORE)
+            .Done;
+
+        _ = Execute(code);
+
+        BigInteger pos = new(posBytes, isUnsigned: true, isBigEndian: true);
+        byte[] expected = (byte[])wordBytes.Clone();
+        if (pos < 31)
+        {
+            int signByteIndex = 31 - (int)pos;
+            byte fill = (expected[signByteIndex] & 0x80) != 0 ? (byte)0xFF : (byte)0x00;
+            for (int i = 0; i < signByteIndex; i++)
+                expected[i] = fill;
+        }
+        AssertStorage(UInt256.Zero, expected);
+    }
+
+    [Test]
+    public void Exp_power_of_two_and_ten_fast_paths_match_biginteger_traced_and_untraced(
+        [Values("0x02", "0x0a")] string baseHex,
+        [Values(
+            "0x00", "0x01", "0x06", "0x08", "0x12", "0x13", "0x14",
+            "0x3f", "0x40", "0x60", "0x7f", "0x80", "0xa0", "0xbf", "0xc0", "0xff", "0x0100", "0x0101",
+            "0x010000000000000000")] string expHex)
+    {
+        byte[] baseBytes = Bytes.FromHexString(baseHex);
+        byte[] expBytes = Bytes.FromHexString(expHex);
+        byte[] code = Prepare.EvmCode
+            .PushData(expBytes)
+            .PushData(baseBytes)
+            .Op(Instruction.EXP)
+            .PushData(0)
+            .Op(Instruction.SSTORE)
+            .Done;
+
+        _ = Execute(code);
+
+        BigInteger b = new(baseBytes, isUnsigned: true, isBigEndian: true);
+        BigInteger e = new(expBytes, isUnsigned: true, isBigEndian: true);
+        BigInteger mod = BigInteger.One << 256;
+        BigInteger expected = BigInteger.ModPow(b, e, mod);
+        AssertStorage(UInt256.Zero, expected);
+
+        IReadOnlyList<(ulong Cost, bool HasSubtrace, int Pushes)> tracedOps = TraceVmOperations(code, streaming: false);
+        Assert.That(tracedOps[2].Pushes, Is.EqualTo(1));
     }
 }
