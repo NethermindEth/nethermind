@@ -164,6 +164,8 @@ public sealed class ProposerApi(
         // Published before the import is queued, which can wait for room, so peers get the columns with the block.
         (DataColumnSidecar[] Columns, string Failure)? unpublished = PublishColumns(digest, columns);
         PartialPublication publication = new(block.Slot, signed.Signature, [], new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously));
+        // Started before the import waits for room, so a retry meanwhile finds the columns that were not published.
+        ValueTask<bool> answer = AnswerPublicationAsync(root, publication, unpublished, cancellationToken);
         try
         {
             // The block is on the network and marked seen, so its import must not depend on the caller.
@@ -174,7 +176,7 @@ public sealed class ProposerApi(
             publication.Integrated.TrySetException(ValidatorApiHead.NotReady("The block was published, but the node stopped before importing it."));
         }
 
-        return await AnswerPublicationAsync(root, publication, unpublished, cancellationToken);
+        return await answer;
     }
 
     /// <summary>Publishes <paramref name="columns"/>.</summary>

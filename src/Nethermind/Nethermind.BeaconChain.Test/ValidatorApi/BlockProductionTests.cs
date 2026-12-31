@@ -179,6 +179,7 @@ public class BlockProductionTests
         BeaconNodeApiException? partial = await Assert.ThrowsAsync<BeaconNodeApiException>(async () => await node.Publish(contents));
         int publishedFirst = node.Published.Count;
         node.UnpublishableTopic = null;
+        BeaconNodeApiException? wrongSigner = await Assert.ThrowsAsync<BeaconNodeApiException>(async () => await node.Publish(new SignedBlockContents(node.Sign(produced.Block, Proposer + 1), produced.Blobs, produced.KzgProofs)));
         BeaconNodeApiException? mismatched = await Assert.ThrowsAsync<BeaconNodeApiException>(async () => await node.Publish(new SignedBlockContents(contents.SignedBlock, [], [])));
         int publishedAfterMismatch = node.Published.Count;
         bool integrated = await node.Publish(contents);
@@ -186,10 +187,40 @@ public class BlockProductionTests
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(partial!.Error, Is.EqualTo(BeaconNodeApiError.ColumnsUnpublished));
         Assert.That(publishedFirst, Is.EqualTo(1 + Eip7594DasConstants.NumberOfColumns - 1), "the block and every other column");
-        Assert.That((mismatched!.Error, publishedAfterMismatch), Is.EqualTo((BeaconNodeApiError.InvalidRequest, publishedFirst)), "a retry without the blobs publishes nothing");
+        Assert.That((wrongSigner!.Error, mismatched!.Error, publishedAfterMismatch), Is.EqualTo((BeaconNodeApiError.InvalidRequest, BeaconNodeApiError.InvalidRequest, publishedFirst)),
+            "a retry by another signer or without the blobs publishes nothing");
         Assert.That(node.Published.Skip(publishedFirst).Select(static published => published.Topic), Is.EqualTo(new[] { columnTopic }), "the retry passes the already-seen check");
         Assert.That(integrated, Is.True);
         Assert.That(node.Importer.IsKnown(SszRoots.HashTreeRoot(produced.Block)), Is.True);
+    }
+
+    [Test]
+    public async Task A_retry_while_the_import_waits_for_room_in_the_full_queue_publishes_the_missing_column()
+    {
+        using ProposingNode node = new(blobCount: 1, genesisAnchor: false);
+        await node.Start(ProposalSlot, millisecondsIntoSlot: 100);
+        await node.Api.PrepareBeaconProposers([new ProposerPreparation(Proposer, FeeRecipient)], CancellationToken.None);
+        ProducedBlock produced = await node.Produce(node.RandaoReveal(Proposer));
+        SignedBlockContents contents = new(node.Sign(produced.Block, Proposer), produced.Blobs, produced.KzgProofs);
+        string columnTopic = GossipTopics.Topic(ForkDigest.Compute(Spec, Spec.GetEpoch(ProposalSlot)), GossipTopics.DataColumnSidecarTopicName(3));
+        while (node.Orchestrator.WorkWriter.TryWrite(new BeaconSyncOrchestrator.PrepareSlotItem(ProposalSlot))) { }
+        node.UnpublishableTopic = columnTopic;
+
+        Task<bool> first = node.Api.PublishBlock(contents, CancellationToken.None).AsTask();
+        node.UnpublishableTopic = null;
+        Task<bool> retry = node.Api.PublishBlock(contents, CancellationToken.None).AsTask();
+        bool retryWaitsForTheImport = !retry.IsCompleted;
+        int published = node.Published.Count;
+        string lastTopic = node.Published[^1].Topic;
+        using CancellationTokenSource stopping = new();
+        await stopping.CancelAsync();
+        await Assert.CatchAsync<OperationCanceledException>(async () => await node.Orchestrator.RunWorkerAsync(stopping.Token));
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(retryWaitsForTheImport, Is.True);
+        Assert.That((published, lastTopic), Is.EqualTo((1 + Eip7594DasConstants.NumberOfColumns, columnTopic)), "the retry published the missing column while the queue was full");
+        Assert.That((await Assert.ThrowsAsync<BeaconNodeApiException>(async () => await first.WaitAsync(TimeSpan.FromSeconds(10))))!.Error, Is.EqualTo(BeaconNodeApiError.ColumnsUnpublished));
+        Assert.That((await Assert.ThrowsAsync<BeaconNodeApiException>(async () => await retry.WaitAsync(TimeSpan.FromSeconds(10))))!.Error, Is.EqualTo(BeaconNodeApiError.NotReady));
     }
 
     public enum Admission { QueueFull, Queued, HeldForItsSlot }
