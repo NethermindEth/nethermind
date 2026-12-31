@@ -176,11 +176,6 @@ public sealed class RlpxHost : IRlpxHost, IStoppableService
 
         _isInitialized = true;
         RlpxProcessingThreads processingThreads = new(_processingThreadCount, _logger);
-        lock (_lock)
-        {
-            _processingThreads = processingThreads;
-        }
-
         IStreamListener? listener = null;
         IPEndPoint? endpoint;
         try
@@ -204,6 +199,8 @@ public sealed class RlpxHost : IRlpxHost, IStoppableService
             shuttingDown = _shuttingDown;
             if (!shuttingDown)
             {
+                // Dials need the threads, so a host that failed to initialize never dials.
+                _processingThreads = processingThreads;
                 _listener = listener;
                 _acceptLoop = Task.Run(() => AcceptLoopAsync(listener));
             }
@@ -236,7 +233,7 @@ public sealed class RlpxHost : IRlpxHost, IStoppableService
         }
         catch
         {
-            listener.Dispose();
+            DisposeUnused(listener);
             throw;
         }
     }

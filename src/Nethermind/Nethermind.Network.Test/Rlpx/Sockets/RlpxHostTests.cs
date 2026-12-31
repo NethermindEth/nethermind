@@ -385,16 +385,37 @@ public class RlpxHostTests
     }
 
     [Test]
-    public async Task Releases_the_listener_when_its_endpoint_cannot_be_read()
+    public async Task Releases_the_listener_and_does_not_dial_when_its_endpoint_cannot_be_read()
     {
         IStreamListener listener = Substitute.For<IStreamListener>();
         listener.LocalEndpoint.Returns(static _ => throw new IOException("endpoint"));
-        await using IContainer container = CreateScriptedContainer(listener);
+        IStreamSocket dialed = Substitute.For<IStreamSocket>();
+        await using IContainer container = CreateScriptedContainer(listener, dialed);
         IRlpxHost host = container.Resolve<IRlpxHost>();
 
         Assert.That(host.Init, Throws.InstanceOf<IOException>());
 
         listener.Received(1).Dispose();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(await host.ConnectAsync(new Node(TestItem.PublicKeyB, new IPEndPoint(IPAddress.Loopback, 30303))), Is.False);
+            Assert.That(dialed.ReceivedCalls(), Is.Empty);
+        }
+
+        await host.Shutdown();
+    }
+
+    [Test]
+    public async Task Reports_a_port_in_use_when_the_listener_also_fails_to_dispose()
+    {
+        IStreamListener listener = Substitute.For<IStreamListener>();
+        listener.When(static l => l.Listen(Arg.Any<IPEndPoint>(), Arg.Any<int>())).Do(static _ => throw new SocketException((int)SocketError.AddressAlreadyInUse));
+        listener.When(static l => l.Dispose()).Do(static _ => throw new IOException("dispose"));
+        await using IContainer container = CreateScriptedContainer(listener);
+        IRlpxHost host = container.Resolve<IRlpxHost>();
+
+        Assert.That(host.Init, Throws.TypeOf<PortInUseException>());
+
         await host.Shutdown();
     }
 
