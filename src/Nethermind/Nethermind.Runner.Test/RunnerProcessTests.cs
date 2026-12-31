@@ -310,8 +310,12 @@ public partial class RunnerProcessTests
         // Enough for the next checks, which must not repeat the warning
         await Task.Delay(TimeSpan.FromSeconds(5));
 
-        Assert.That(runner.Output.Split(warning), Has.Length.EqualTo(2), runner.Output);
-        if (OperatingSystem.IsLinux()) Assert.That(runner.Output, Does.Contain($"limit of {maxOpenFiles} open files"));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(runner.HasExited, Is.False, runner.Output);
+            Assert.That(runner.Output.Split(warning), Has.Length.EqualTo(2), runner.Output);
+            if (OperatingSystem.IsLinux()) Assert.That(runner.Output, Does.Contain($"limit of {maxOpenFiles} open files"));
+        }
     }
 
     [Test]
