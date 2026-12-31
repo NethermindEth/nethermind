@@ -14,7 +14,6 @@ using Autofac;
 using Nethermind.BalRecorder;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
-using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
@@ -60,7 +59,7 @@ public class BodiesSyncFeedTests
     public void Setup()
     {
         _syncingFromBlockTree = Build.A.BlockTree()
-            .WithTransactions(new InMemoryReceiptStorage())
+            .WithTransactions(TestPersistentReceiptStorage.Create())
             .OfChainLength(100)
             .TestObject;
 

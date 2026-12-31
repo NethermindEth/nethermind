@@ -975,8 +975,6 @@ namespace Nethermind.Blockchain.Receipts
             return receipts;
         }
 
-        public bool CanGetReceiptsByHash(ulong blockNumber) => blockNumber >= MigratedBlockNumber;
-
         public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator)
         {
             if (_receiptsCache.TryGet(blockHash, out TxReceipt[] receipts))
@@ -992,7 +990,7 @@ namespace Nethermind.Blockchain.Receipts
                 return true;
             }
 
-            if (!CanGetReceiptsByHash(blockNumber))
+            if (blockNumber < MigratedBlockNumber)
             {
                 iterator = new ReceiptsIterator();
                 return false;
@@ -1058,9 +1056,9 @@ namespace Nethermind.Blockchain.Receipts
             // To the database, because the migration deletes the old entry without flushing the flat file store.
             => InsertCore(block, receipts, _specProvider.GetSpec(block.Header), ensureCanonical: true, WriteFlags.None, lastBlockNumber: null, toDatabase: true);
 
-        bool IReceiptMigrationStore.TryDeleteTransactionIndexForMigration(ulong blockNumber, ReadOnlySpan<Hash256> transactionHashes)
+        void IReceiptMigrationStore.DeleteTransactionIndexForMigration(ulong blockNumber, ReadOnlySpan<Hash256> transactionHashes)
         {
-            if (transactionHashes.IsEmpty) return true;
+            if (transactionHashes.IsEmpty) return;
 
             RaiseLowestIndexedTxBlockNumber(blockNumber + 1);
             lock (_writeLock)
@@ -1072,8 +1070,6 @@ namespace Nethermind.Blockchain.Receipts
                     if (_txLocationCacheEnabled) _txLocations.Delete(in transactionHash.ValueHash256);
                 }
             }
-
-            return true;
         }
 
         public void InsertDeferred(Block block, TxReceipt[]? txReceipts, IReleaseSpec spec)

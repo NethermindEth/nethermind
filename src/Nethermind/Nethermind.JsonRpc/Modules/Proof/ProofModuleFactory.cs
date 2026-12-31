@@ -50,7 +50,7 @@ namespace Nethermind.JsonRpc.Modules.Proof
                 .AddScoped<IBlockValidator>(Always.Valid) // Why?
 
                 // Specific for proof rpc
-                .AddScoped<IReceiptStorage>(new InMemoryReceiptStorage()) // Umm.... not `NullReceiptStorage`?
+                .AddScoped<IReceiptStorage>(NullReceiptStorage.Instance)
                 .AddScoped<IRewardCalculator>(NoBlockRewards.Instance)
 
                 .AddScoped<ITracer, Tracer>()
@@ -58,7 +58,7 @@ namespace Nethermind.JsonRpc.Modules.Proof
                 // Only the receipt replay runs here: proof_call generates its witness in an environment of its own.
                 .AddReadOnlyQueryModules(readOnlyQueryModules, ReadOnlyQueryKind.Trace));
 
-            // The tracer need a in memory receipts while the proof RPC does not.
+            // The tracer needs a null receipt storage while the proof RPC does not.
             // Eh, its a good idea to separate what need block processing and what does not anyway.
             // IWitnessGeneratingBlockProcessingEnvFactory used by proof_call is resolved from the parent scope.
             ILifetimeScope proofRpcScope = rootLifetimeScope.BeginLifetimeScope((builder) => builder

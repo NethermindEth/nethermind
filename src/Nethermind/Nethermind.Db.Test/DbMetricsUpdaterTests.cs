@@ -80,6 +80,10 @@ namespace Nethermind.Db.Test
             DbMetricsUpdater<DbOptions> updater = new("Test", null!, null!, null, null!, false, new(logger));
             updater.ProcessStatisticsString(testDump);
 
+            // A background GC that finishes marking inside the measured window counts the unused part of this thread's
+            // allocation context as allocated (dotnet/runtime#134724, fixed for .NET 12 by dotnet/runtime#134855).
+            // A blocking collection leaves the context empty, and it stays empty while nothing allocates.
+            GC.Collect();
             long allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
             updater.ProcessStatisticsString(testDump);
             long allocatedBytes = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;

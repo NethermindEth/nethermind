@@ -141,7 +141,7 @@ public partial class BlockDownloaderTests
                 }
             }
 
-            Assert.That(ctx.ReceiptStorage.Count, Is.EqualTo(withReceipts ? receiptCount : 0));
+            Assert.That(ctx.ReceiptCount, Is.EqualTo(withReceipts ? receiptCount : 0));
         }
     }
 
@@ -165,13 +165,13 @@ public partial class BlockDownloaderTests
         // The state arrives while bodies downloaded for insertion are still buffered without their receipts.
         syncPeer.ExtendTree(16);
         await ctx.HandleFastSyncOneRequest(peerInfo);
-        int insertedReceipts = ctx.ReceiptStorage.Count;
+        int insertedReceipts = ctx.ReceiptCount;
         await ctx.FullSyncUntilNoRequest(peerInfo);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(ctx.BlockTree.BestSuggestedHeader!.Number, Is.EqualTo(peerInfo.HeadNumber));
-            Assert.That(ctx.ReceiptStorage.Count, Is.EqualTo(insertedReceipts), "the buffered blocks must be processed, not inserted");
+            Assert.That(ctx.ReceiptCount, Is.EqualTo(insertedReceipts), "the buffered blocks must be processed, not inserted");
         }
         Assert.That(suggestedStateRoots.SuggestedOptions.Any(options => options == BlockTreeSuggestOptions.None), Is.True,
             "fast-sync suggestions must not opt into asynchronous processing");
@@ -396,7 +396,7 @@ public partial class BlockDownloaderTests
         {
             Assert.That(ctx.BlockTree.IsMainChain(gapBlockHash), Is.True);
             Assert.That(ctx.BlockTree.BestSuggestedHeader!.Number, Is.EqualTo(peerInfo.HeadNumber));
-            Assert.That(ctx.ReceiptStorage.Count, Is.GreaterThan(0));
+            Assert.That(ctx.ReceiptCount, Is.GreaterThan(0));
             // One header batch spans the state, and only the blocks above it are processed.
             Assert.That(suggestedStateRoots.SuggestedOptions.Select(static options => options.ContainsFlag(BlockTreeSuggestOptions.ShouldProcess)),
                 Is.EqualTo(Enumerable.Range(1, (int)peerInfo.HeadNumber).Select(number => (ulong)number > advancedState)));
@@ -498,7 +498,7 @@ public partial class BlockDownloaderTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(finalRequest, Is.Null);
-            Assert.That(ctx.ReceiptStorage.Count, Is.Zero);
+            Assert.That(ctx.ReceiptCount, Is.Zero);
 
             BlockTreeSuggestOptions processingOptions = BlockTreeSuggestOptions.ShouldProcess | BlockTreeSuggestOptions.NonBlockingProcessing;
             Assert.That(suggestedStateRoots.SuggestedOptions, Is.Not.Empty);
@@ -1694,7 +1694,6 @@ public partial class BlockDownloaderTests
             .AddSingleton<SuggestedStateRoots>()
             .AddSingleton<IFullStateFinder, SuggestedFullStateFinder>()
             .AddDecorator<IBlockTree, StateTrackingBlockTree>()
-            .AddSingleton<IReceiptStorage, InMemoryReceiptStorage>()
             .AddSingleton<ISealValidator>(Always.Valid)
             .AddSingleton<ISpecProvider>(new MainnetSpecProvider())
             .AddSingleton<IBlockValidator>(Always.Valid)
@@ -1737,7 +1736,22 @@ public partial class BlockDownloaderTests
         public SyncFeedComponent<BlocksRequest> ForwardSyncFeedComponent { get; init; }
         public IForwardSyncController ForwardSyncController { get; init; }
         public IBlockTree BlockTree { get; init; }
-        public InMemoryReceiptStorage ReceiptStorage { get; init; }
+        public IReceiptStorage ReceiptStorage { get; init; }
+
+        public int ReceiptCount
+        {
+            get
+            {
+                int count = 0;
+                for (ulong number = 1; number <= BlockTree.BestKnownNumber; number++)
+                {
+                    if (BlockTree.FindBlock(number, BlockTreeLookupOptions.None) is { } block) count += ReceiptStorage.Get(block).Length;
+                }
+
+                return count;
+            }
+        }
+
         public ISyncPeerPool PeerPool { get; init; }
 
         public Context(
@@ -1745,7 +1759,7 @@ public partial class BlockDownloaderTests
             SyncFeedComponent<BlocksRequest> ForwardSyncFeedComponent,
             IForwardSyncController ForwardSyncController,
             IBlockTree BlockTree,
-            InMemoryReceiptStorage ReceiptStorage,
+            IReceiptStorage ReceiptStorage,
             ISyncPeerPool PeerPool
         )
         {
@@ -1864,7 +1878,7 @@ public partial class BlockDownloaderTests
         public virtual void ShouldFastSyncedUntil(ulong blockNumber) =>
             Assert.That(BlockTree.BestSuggestedHeader!.Number, Is.EqualTo(blockNumber));
 
-        public void Deconstruct(out ResponseBuilder ResponseBuilder, out SyncFeedComponent<BlocksRequest> ForwardSyncFeedComponent, out IForwardSyncController ForwardSyncController, out IBlockTree BlockTree, out InMemoryReceiptStorage ReceiptStorage, out ISyncPeerPool PeerPool)
+        public void Deconstruct(out ResponseBuilder ResponseBuilder, out SyncFeedComponent<BlocksRequest> ForwardSyncFeedComponent, out IForwardSyncController ForwardSyncController, out IBlockTree BlockTree, out IReceiptStorage ReceiptStorage, out ISyncPeerPool PeerPool)
         {
             ResponseBuilder = this.ResponseBuilder;
             ForwardSyncFeedComponent = this.ForwardSyncFeedComponent;
@@ -1947,7 +1961,7 @@ public partial class BlockDownloaderTests
         private readonly Response _flags;
 
         public IBlockTree BlockTree { get; private set; } = null!;
-        private IReceiptStorage _receiptStorage = new InMemoryReceiptStorage();
+        private IReceiptStorage _receiptStorage = TestPersistentReceiptStorage.Create();
 
         public string Name => "Mock";
         public DisconnectReason? DisconnectReason { get; private set; }
@@ -1974,7 +1988,7 @@ public partial class BlockDownloaderTests
 
         private void BuildTree(ulong chainLength, bool withReceipts)
         {
-            _receiptStorage = new InMemoryReceiptStorage();
+            _receiptStorage = TestPersistentReceiptStorage.Create();
             BlockTreeBuilder builder = Build.A.BlockTree(MainnetSpecProvider.Instance);
             if (withReceipts)
             {

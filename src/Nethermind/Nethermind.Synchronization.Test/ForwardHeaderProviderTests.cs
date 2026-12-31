@@ -1335,7 +1335,6 @@ public partial class ForwardHeaderProviderTests
         Block genesis = Build.A.Block.Genesis.TestObject;
         ContainerBuilder b = new ContainerBuilder()
             .AddModule(new TestNethermindModule(configProvider))
-            .AddSingleton<IReceiptStorage, InMemoryReceiptStorage>()
             .AddSingleton<ISealValidator>(Always.Valid)
             .AddSingleton<ISpecProvider>(new MainnetSpecProvider())
             .AddSingleton<IBlockValidator>(Always.Valid)
@@ -1394,7 +1393,7 @@ public partial class ForwardHeaderProviderTests
         private readonly Response _flags;
 
         public IBlockTree BlockTree { get; private set; } = null!;
-        private IReceiptStorage _receiptStorage = new InMemoryReceiptStorage();
+        private IReceiptStorage _receiptStorage = TestPersistentReceiptStorage.Create();
 
         public string Name => "Mock";
         public DisconnectReason? DisconnectReason { get; private set; }
@@ -1421,7 +1420,7 @@ public partial class ForwardHeaderProviderTests
 
         private void BuildTree(long chainLength, bool withReceipts)
         {
-            _receiptStorage = new InMemoryReceiptStorage();
+            _receiptStorage = TestPersistentReceiptStorage.Create();
             BlockTreeBuilder builder = Build.A.BlockTree(MainnetSpecProvider.Instance);
             if (withReceipts)
             {
