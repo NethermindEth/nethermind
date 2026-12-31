@@ -585,7 +585,9 @@ public class PrewarmerScopeProvider(
             }
 
             long sw = _measureMetric ? Stopwatch.GetTimestamp() : 0;
-            if (preBlockCache.TryGetValue(in storageCell, out value))
+            // A concurrent prewarmer reader may have backfilled the slot after the first probe.
+            if (preBlockCache.TryGetValue(in storageCell, out value)
+                || (isPrewarmer && preBlockCache.TryGetValue(in storageCell, out value)))
             {
                 if (_measureMetric) _metricObserver.Observe(Stopwatch.GetTimestamp() - sw, _labels.SlotGetHit);
                 _metrics.IncrementStorageTreeCache();
