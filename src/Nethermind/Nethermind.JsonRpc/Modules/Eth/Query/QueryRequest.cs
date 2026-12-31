@@ -22,13 +22,53 @@ internal sealed class QueryException(int code, string message) : Exception(messa
     public static QueryException Invalid(string message) => new(ErrorCodes.InvalidParams, message);
 }
 
+/// <summary>A validated block bound: either a node <see cref="BlockParameter"/> or a canonical hex quantity above <see cref="ulong.MaxValue"/>.</summary>
+internal readonly struct QueryBlockBound : IEquatable<QueryBlockBound>
+{
+    public BlockParameter? Parameter { get; }
+    private readonly string? _aboveUInt64Hex;
+
+    private QueryBlockBound(BlockParameter? parameter, string? aboveUInt64Hex)
+    {
+        Parameter = parameter;
+        _aboveUInt64Hex = aboveUInt64Hex;
+    }
+
+    public bool IsAboveUInt64 => _aboveUInt64Hex is not null;
+
+    public static QueryBlockBound FromParameter(BlockParameter parameter) => new(parameter, null);
+
+    public static QueryBlockBound AboveUInt64(string canonicalHexLower) => new(null, canonicalHexLower);
+
+    public static int CompareAboveUInt64(QueryBlockBound left, QueryBlockBound right)
+    {
+        string a = left._aboveUInt64Hex!;
+        string b = right._aboveUInt64Hex!;
+        int lenCmp = a.Length.CompareTo(b.Length);
+        return lenCmp != 0 ? lenCmp : string.CompareOrdinal(a, b);
+    }
+
+    public bool Equals(QueryBlockBound other) =>
+        _aboveUInt64Hex is not null
+            ? string.Equals(_aboveUInt64Hex, other._aboveUInt64Hex, StringComparison.Ordinal)
+            : other._aboveUInt64Hex is null && Parameter == other.Parameter;
+
+    public override bool Equals(object? obj) => obj is QueryBlockBound other && Equals(other);
+
+    public override int GetHashCode() => _aboveUInt64Hex is not null ? StringComparer.Ordinal.GetHashCode(_aboveUInt64Hex) : Parameter?.GetHashCode() ?? 0;
+
+    public static bool operator ==(QueryBlockBound left, QueryBlockBound right) => left.Equals(right);
+
+    public static bool operator !=(QueryBlockBound left, QueryBlockBound right) => !left.Equals(right);
+}
+
 /// <summary>A query request that passed validation, with typed filter values.</summary>
 internal sealed class QueryRequest
 {
     private static readonly string[] AddressFilters = ["miner", "from", "to", "address"];
 
-    public BlockParameter? FromBlock { get; private set; }
-    public BlockParameter? ToBlock { get; private set; }
+    public QueryBlockBound? FromBlock { get; private set; }
+    public QueryBlockBound? ToBlock { get; private set; }
     public bool Descending { get; private set; }
     public ulong? Target { get; private set; }
 
@@ -86,18 +126,25 @@ internal sealed class QueryRequest
 
     private static string? ReadString(JsonElement value) => value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
-    private static ulong ParseTarget(string? text)
+    private static ReadOnlySpan<char> ValidateCanonicalHexQuantity(string? text, string message)
     {
         if (text is not { Length: >= 3 } || !text.StartsWith("0x", StringComparison.Ordinal) || (text.Length > 3 && text[2] == '0'))
-            throw QueryException.Invalid("target must be a quantity");
+            throw QueryException.Invalid(message);
 
         ReadOnlySpan<char> hex = text.AsSpan(2);
         for (int i = 0; i < hex.Length; i++)
         {
             char c = hex[i];
             if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
-                throw QueryException.Invalid("target must be a quantity");
+                throw QueryException.Invalid(message);
         }
+
+        return hex;
+    }
+
+    private static ulong ParseTarget(string? text)
+    {
+        ReadOnlySpan<char> hex = ValidateCanonicalHexQuantity(text, "target must be a quantity");
 
         if (hex.Length == 1 && hex[0] == '0')
             throw QueryException.Invalid("target must be at least 0x1");
@@ -108,19 +155,23 @@ internal sealed class QueryRequest
         return ulong.Parse(hex, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture);
     }
 
-    private static ulong ParseQuantity(string? text, string name) =>
-        text is { Length: >= 3 and <= 18 } && text.StartsWith("0x", StringComparison.Ordinal) &&
-        (text.Length == 3 || text[2] != '0') && text[^1] != '\0' &&
-        ulong.TryParse(text.AsSpan(2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out ulong number)
-            ? number : throw QueryException.Invalid($"{name} must be a quantity");
-
-    private static BlockParameter ParseBlock(JsonElement value, string name) => ReadString(value) switch
+    private static QueryBlockBound ParseBlockQuantity(string text, string name)
     {
-        "earliest" => BlockParameter.Earliest,
-        "latest" => BlockParameter.Latest,
-        "safe" => BlockParameter.Safe,
-        "finalized" => BlockParameter.Finalized,
-        string text => new BlockParameter(ParseQuantity(text, name)),
+        ReadOnlySpan<char> hex = ValidateCanonicalHexQuantity(text, $"{name} must be a quantity");
+        if (hex.Length > 16)
+            return QueryBlockBound.AboveUInt64(hex.ToString().ToLowerInvariant());
+
+        return QueryBlockBound.FromParameter(new BlockParameter(ulong.Parse(hex, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture)));
+    }
+
+    private static QueryBlockBound ParseBlock(JsonElement value, string name) => ReadString(value) switch
+    {
+        // MIP-16 defines earliest (explicit or omitted) as genesis (block 0), independent of LowestServedBlock.
+        "earliest" => QueryBlockBound.FromParameter(new BlockParameter(0UL)),
+        "latest" => QueryBlockBound.FromParameter(BlockParameter.Latest),
+        "safe" => QueryBlockBound.FromParameter(BlockParameter.Safe),
+        "finalized" => QueryBlockBound.FromParameter(BlockParameter.Finalized),
+        string text => ParseBlockQuantity(text, name),
         _ => throw QueryException.Invalid($"{name} must be a quantity or a tag")
     };
 

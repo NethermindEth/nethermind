@@ -3,9 +3,11 @@
 
 using System;
 using System.Buffers;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -49,6 +51,7 @@ public sealed class StoredTraceSource(
     private readonly SemaphoreSlim _replayLock = new(1, 1);
     private readonly Lock _coverageLock = new();
     private long _cachedCanonicalVersion = -1;
+    private ulong _highestHeadNumber;
     private readonly List<CertifiedRange> _certifiedRanges = [];
 
     private readonly record struct CertifiedRange(ulong From, ulong To, Hash256 FromHash, Hash256 ToHash, bool RequiresReplay);
@@ -219,6 +222,7 @@ public sealed class StoredTraceSource(
         CompiledFilter compiled = new(filter);
         int maxWorkers = EffectiveMaxWorkers;
         bool canParallel = maxWorkers > 1 && Interlocked.CompareExchange(ref _parallelLock, 1, 0) == 0;
+        Task? pendingWorkers = null;
         try
         {
             ulong nextExpected = descending ? high : low;
@@ -252,7 +256,9 @@ public sealed class StoredTraceSource(
                 yield break;
             }
 
-            int windowSize = InitialParallelWindow;
+            // Read the first block synchronously before any speculative parallel batch so a slow later block
+            // can never hold back a completed first block across the page deadline.
+            int windowSize = 1;
             List<ulong> batch = [];
 
             using IEnumerator<ulong> numbers = Blocks(low, high, descending, candidates, cancellationToken).GetEnumerator();
@@ -275,58 +281,131 @@ public sealed class StoredTraceSource(
                     nextExpected = batch[0];
                 }
 
-                BlockFramesResult[] results = new BlockFramesResult[batch.Count];
-                bool[] completed = new bool[batch.Count];
-                bool canceled = false;
                 if (batch.Count == 1)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    results[0] = ReadBlockFrames(batch[0], descending, filter, compiled, cancellationToken);
-                    completed[0] = true;
+                    BlockFramesResult single = ReadBlockFrames(batch[0], descending, filter, compiled, cancellationToken);
+                    if (single.BudgetExceeded is { } budget) throw new QueryBudgetExceededException(batch[0], budget.Message, budget);
+                    if (single.Error is not null) throw new ResourceNotFoundException(single.Error);
+                    yield return (single.Header!, single.Frames!);
+                    nextExpected = descending ? (batch[0] > 0 ? batch[0] - 1 : 0) : batch[0] + 1;
                 }
                 else
                 {
+                    ulong[] batchBlocks = [.. batch];
+                    BlockFramesResult[] results = new BlockFramesResult[batchBlocks.Length];
+                    bool[] completed = new bool[batchBlocks.Length];
+                    CancellationTokenSource batchCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    CancellationToken batchToken = batchCts.Token;
+                    SemaphoreSlim slotReady = new(0);
+                    int nextSlot = -1;
+                    int workerCount = Math.Min(maxWorkers, batchBlocks.Length);
+                    int activeWorkers = workerCount;
+                    ExceptionDispatchInfo? workerError = null;
+                    Task[] workers = new Task[workerCount];
+                    for (int w = 0; w < workerCount; w++)
+                    {
+                        workers[w] = Task.Run(() =>
+                        {
+                            try
+                            {
+                                while (!batchToken.IsCancellationRequested)
+                                {
+                                    int idx = Interlocked.Increment(ref nextSlot);
+                                    if (idx >= batchBlocks.Length) break;
+                                    results[idx] = ReadBlockFrames(batchBlocks[idx], descending, filter, compiled, batchToken);
+                                    Volatile.Write(ref completed[idx], true);
+                                    slotReady.Release();
+                                }
+                            }
+                            catch (OperationCanceledException) when (batchToken.IsCancellationRequested)
+                            {
+                            }
+                            catch (Exception ex)
+                            {
+                                Interlocked.CompareExchange(ref workerError, ExceptionDispatchInfo.Capture(ex), null);
+                            }
+                            finally
+                            {
+                                if (Interlocked.Decrement(ref activeWorkers) == 0)
+                                {
+                                    slotReady.Release();
+                                }
+                            }
+                        }, CancellationToken.None);
+                    }
+
                     try
                     {
-                        ParallelOptions options = new() { MaxDegreeOfParallelism = Math.Min(maxWorkers, batch.Count), CancellationToken = cancellationToken };
-                        Parallel.For(0, batch.Count, options, i =>
+                        for (int i = 0; i < batchBlocks.Length; i++)
                         {
-                            results[i] = ReadBlockFrames(batch[i], descending, filter, compiled, cancellationToken);
-                            Volatile.Write(ref completed[i], true);
-                        });
+                            if (HasSkippedPrefix(batchBlocks[i], out ulong skippedEnd) && blockFinder.FindHeader(skippedEnd) is { } skippedHdr)
+                            {
+                                yield return (skippedHdr, []);
+                            }
+
+                            // Deliver completed slots immediately in traversal order without waiting for later speculative reads.
+                            while (!Volatile.Read(ref completed[i]))
+                            {
+                                if (Volatile.Read(ref activeWorkers) == 0) break;
+                                slotReady.Wait(cancellationToken);
+                            }
+
+                            if (!Volatile.Read(ref completed[i]))
+                            {
+                                workerError?.Throw();
+                                cancellationToken.ThrowIfCancellationRequested();
+                                break;
+                            }
+
+                            BlockFramesResult result = results[i];
+                            if (result.BudgetExceeded is { } budget) throw new QueryBudgetExceededException(batchBlocks[i], budget.Message, budget);
+                            if (result.Error is not null) throw new ResourceNotFoundException(result.Error);
+                            yield return (result.Header!, result.Frames!);
+                            nextExpected = descending ? (batchBlocks[i] > 0 ? batchBlocks[i] - 1 : 0) : batchBlocks[i] + 1;
+                        }
                     }
-                    catch (OperationCanceledException)
+                    finally
                     {
-                        canceled = true;
+                        batchCts.Cancel();
+                        Task allDone = Task.WhenAll(workers);
+                        if (allDone.IsCompleted)
+                        {
+                            slotReady.Dispose();
+                            batchCts.Dispose();
+                        }
+                        else
+                        {
+                            pendingWorkers = allDone;
+                            _ = allDone.ContinueWith(
+                                static (_, state) =>
+                                {
+                                    (SemaphoreSlim sem, CancellationTokenSource cts) = ((SemaphoreSlim, CancellationTokenSource))state!;
+                                    sem.Dispose();
+                                    cts.Dispose();
+                                },
+                                (slotReady, batchCts),
+                                TaskScheduler.Default);
+                        }
                     }
                 }
 
-                for (int i = 0; i < results.Length; i++)
-                {
-                    if (HasSkippedPrefix(batch[i], out ulong skippedEnd) && blockFinder.FindHeader(skippedEnd) is { } skippedHdr)
-                    {
-                        yield return (skippedHdr, []);
-                    }
-
-                    if (!Volatile.Read(ref completed[i]))
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        break;
-                    }
-                    BlockFramesResult result = results[i];
-                    if (result.BudgetExceeded is { } budget) throw new QueryBudgetExceededException(batch[i], budget.Message, budget);
-                    if (result.Error is not null) throw new ResourceNotFoundException(result.Error);
-                    yield return (result.Header!, result.Frames!);
-                    nextExpected = descending ? (batch[i] > 0 ? batch[i] - 1 : 0) : batch[i] + 1;
-                }
-                if (canceled) cancellationToken.ThrowIfCancellationRequested();
-
-                windowSize = Math.Min(windowSize * 2, MaxParallelWindow);
+                windowSize = windowSize == 1 ? InitialParallelWindow : Math.Min(windowSize * 2, MaxParallelWindow);
             }
         }
         finally
         {
-            if (canParallel) Volatile.Write(ref _parallelLock, 0);
+            if (canParallel)
+            {
+                if (pendingWorkers is { IsCompleted: false } pending)
+                {
+                    _ = pending.ContinueWith(static _ => Volatile.Write(ref _parallelLock, 0), TaskScheduler.Default);
+                }
+                else
+                {
+                    Volatile.Write(ref _parallelLock, 0);
+                }
+            }
         }
     }
 
@@ -974,10 +1053,17 @@ public sealed class StoredTraceSource(
 
         long canonicalVersion = blockFinder.CanonicalChainVersion;
         EthCapabilities? caps = capabilitiesProvider?.GetCapabilities();
+        ulong currentHead = blockFinder.Head?.Number ?? 0;
+        bool hasFiniteRetention = traceStoreConfig?.BlocksToKeep is > 0;
         ulong traceRetentionFloor = traceStoreConfig?.BlocksToKeep is > 0 and var keep
-            && blockFinder.Head is { } head && head.Number >= keep
-            ? head.Number - keep + 1
+            && currentHead >= keep
+            ? currentHead - keep + 1
             : 0;
+        if (hasFiniteRetention)
+        {
+            ulong prunerWatermark = ReadPrunerCheckpoint();
+            if (prunerWatermark > traceRetentionFloor) traceRetentionFloor = prunerWatermark;
+        }
         ulong bodyRetentionFloor = blockFinder.LowestServedBlock > 1 ? blockFinder.LowestServedBlock : 0;
         if (caps is not null)
         {
@@ -988,7 +1074,7 @@ public sealed class StoredTraceSource(
         bool canTrustCachedReplay = caps is not null && !caps.State.Disabled && caps.State.OldestBlock is not null && GetReplayModule() is not null;
         ulong stateFloor = canTrustCachedReplay ? caps!.State.OldestBlock!.Value : ulong.MaxValue;
 
-        List<(ulong Start, ulong End)> gaps = ComputeUncoveredGaps(low, high, canonicalVersion, retentionFloor, canTrustCachedReplay, stateFloor);
+        List<(ulong Start, ulong End)> gaps = ComputeUncoveredGaps(low, high, canonicalVersion, currentHead, hasFiniteRetention, retentionFloor, canTrustCachedReplay, stateFloor);
         foreach ((ulong gapStart, ulong gapEnd) in gaps)
         {
             ulong runFrom = 0;
@@ -1048,12 +1134,34 @@ public sealed class StoredTraceSource(
         return coverage;
     }
 
-    private void RevalidateCacheOnCanonicalChange(long canonicalVersion)
+    private ulong ReadPrunerCheckpoint()
+    {
+        Span<byte> checkpoint = traceStore.GetSpan(TraceStorePruner.CheckpointKey);
+        try
+        {
+            return checkpoint.Length == sizeof(ulong) ? BinaryPrimitives.ReadUInt64BigEndian(checkpoint) : 0;
+        }
+        finally
+        {
+            traceStore.DangerousReleaseMemory(checkpoint);
+        }
+    }
+
+    private void RevalidateCacheOnCanonicalChange(long canonicalVersion, ulong currentHead, bool hasFiniteRetention)
     {
         List<CertifiedRange> snapshot;
         lock (_coverageLock)
         {
-            if (canonicalVersion < 0 || _cachedCanonicalVersion >= canonicalVersion) return;
+            if (canonicalVersion < 0) return;
+            bool headRewound = hasFiniteRetention && (currentHead < _highestHeadNumber || (canonicalVersion != _cachedCanonicalVersion && currentHead <= _highestHeadNumber));
+            if (currentHead > _highestHeadNumber) _highestHeadNumber = currentHead;
+            if (headRewound)
+            {
+                _certifiedRanges.Clear();
+                _cachedCanonicalVersion = canonicalVersion;
+                return;
+            }
+            if (_cachedCanonicalVersion >= canonicalVersion) return;
             if (_certifiedRanges.Count == 0)
             {
                 _cachedCanonicalVersion = canonicalVersion;
@@ -1097,11 +1205,13 @@ public sealed class StoredTraceSource(
         ulong low,
         ulong high,
         long canonicalVersion,
+        ulong currentHead,
+        bool hasFiniteRetention,
         ulong retentionFloor,
         bool canTrustCachedReplay,
         ulong stateFloor)
     {
-        RevalidateCacheOnCanonicalChange(canonicalVersion);
+        RevalidateCacheOnCanonicalChange(canonicalVersion, currentHead, hasFiniteRetention);
 
         List<CertifiedRange> candidates = [];
         lock (_coverageLock)
@@ -1190,7 +1300,7 @@ public sealed class StoredTraceSource(
     private void RecordCertifiedRange(long canonicalVersion, CertifiedRange range)
     {
         if (canonicalVersion < 0 || blockFinder.CanonicalChainVersion != canonicalVersion) return;
-        RevalidateCacheOnCanonicalChange(canonicalVersion);
+        RevalidateCacheOnCanonicalChange(canonicalVersion, blockFinder.Head?.Number ?? 0, traceStoreConfig?.BlocksToKeep is > 0);
 
         lock (_coverageLock)
         {

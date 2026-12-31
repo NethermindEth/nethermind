@@ -1660,6 +1660,174 @@ public class OtsRpcModuleTests
         Assert.That(source.CertifiedRangeCount, Is.LessThanOrEqualTo(StoredTraceSource.MaxCertifiedRanges));
     }
 
+    private sealed class RewindBlockFinder(IBlockFinder inner, Func<Block?> getHead, Func<long> getVersion) : IBlockFinder
+    {
+        public Hash256? HeadHash => getHead()?.Hash;
+        public Hash256? GenesisHash => inner.GenesisHash;
+        public Hash256? PendingHash => inner.PendingHash;
+        public Hash256? FinalizedHash => inner.FinalizedHash;
+        public Hash256? SafeHash => inner.SafeHash;
+        public Block? Head => getHead();
+        public long CanonicalChainVersion => getVersion();
+        public Block? FindBlock(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) => inner.FindBlock(blockHash, options, blockNumber);
+        public Block? FindBlock(ulong blockNumber, BlockTreeLookupOptions options) => inner.FindBlock(blockNumber, options);
+        public bool HasBlock(ulong blockNumber, Hash256 blockHash) => inner.HasBlock(blockNumber, blockHash);
+        public (BlockInfo? Info, ChainLevelInfo? Level) GetInfo(ulong number, Hash256 blockHash) => inner.GetInfo(number, blockHash);
+        public UInt256? GetTotalDifficulty(BlockHeader header) => inner.GetTotalDifficulty(header);
+        public BlockHeader? FindHeader(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) => inner.FindHeader(blockHash, options, blockNumber);
+        public BlockHeader? FindHeader(ulong blockNumber, BlockTreeLookupOptions options) => inner.FindHeader(blockNumber, options);
+        public void FindCanonicalHeadersIfBloomMatches(ulong firstBlockNumber, Func<ReadOnlySpan<byte>, bool> bloomMatches, Memory<BlockHeader?> headers, Memory<bool> found) =>
+            inner.FindCanonicalHeadersIfBloomMatches(firstBlockNumber, bloomMatches, headers, found);
+        public void FindCanonicalHeadersIfBloomMatches(ReadOnlyMemory<ulong> blockNumbers, Func<ReadOnlySpan<byte>, bool> bloomMatches, Memory<BlockHeader?> headers, Memory<bool> found) =>
+            inner.FindCanonicalHeadersIfBloomMatches(blockNumbers, bloomMatches, headers, found);
+        public Hash256? FindBlockHash(ulong blockNumber) => inner.FindBlockHash(blockNumber);
+        public bool IsMainChain(BlockHeader blockHeader) => inner.IsMainChain(blockHeader);
+        public bool IsMainChain(Hash256 blockHash, bool throwOnMissingHash = true) => inner.IsMainChain(blockHash, throwOnMissingHash);
+        public BlockHeader? FindBestSuggestedHeader() => inner.FindBestSuggestedHeader();
+        public ulong GetLowestBlock() => 0UL;
+    }
+
+    [Test]
+    public async Task Stored_trace_source_invalidates_finite_retention_cache_on_rewind_and_pruner_watermark()
+    {
+        await using Fixture f = new(positions: false);
+        for (int i = 0; i < 4; i++) f.AddBlock(Call(TestItem.AddressA));
+        // Blocks 1..4 are now stored; simulate head at 3, certify 1..3, advance to 4, delete block 1 + rewind head back to 3.
+        ulong tip = f.Tree.Head!.Number;
+        ulong b1 = tip - 3;
+        ulong b3 = tip - 1;
+        ulong currentHeadNum = b3;
+        long version = 10;
+
+        RewindBlockFinder rewindFinder = new(f.Tree, () => f.Tree.FindBlock(currentHeadNum), () => version);
+
+        StoredTraceSource source = new(
+            f.Store,
+            rewindFinder,
+            f.Container.Resolve<ITraceSerializer<ParityLikeTxTrace>>(),
+            f.Container.Resolve<ISpecProvider>(),
+            traceStoreConfig: new TraceStoreConfig { Enabled = true, BlocksToKeep = 3 });
+
+        source.EnsureRangeAvailable(b1, b3, CancellationToken.None);
+
+        // Advance head to tip (b3 + 1), delete b1 trace, then rewind head back to b3 (canonical version bumps).
+        currentHeadNum = tip;
+        version++;
+        f.Store.Remove(f.Tree.FindHeader(b1)!.Hash!.Bytes);
+        currentHeadNum = b3;
+        version++;
+
+        Assert.That(() => source.EnsureRangeAvailable(b1, b3, CancellationToken.None),
+            Throws.InstanceOf<ResourceNotFoundException>());
+    }
+
+    private sealed class DelayingBlockSpanDb(IDb inner, Hash256 slowBlockHash, int delayMs) : IDb
+    {
+        public string Name => inner.Name;
+        public byte[]? this[ReadOnlySpan<byte> key] { get => inner[key]; set => inner[key] = value; }
+        public byte[]? Get(ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None) => inner.Get(key, flags);
+
+        public Span<byte> GetSpan(scoped ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None)
+        {
+            if (key.SequenceEqual(slowBlockHash.Bytes))
+            {
+                Thread.Sleep(delayMs);
+            }
+            return inner.GetSpan(key, flags);
+        }
+
+        public void DangerousReleaseMemory(in ReadOnlySpan<byte> span) => inner.DangerousReleaseMemory(in span);
+        public bool KeyExists(ReadOnlySpan<byte> key) => inner.KeyExists(key);
+        public void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None) => inner.Set(key, value, flags);
+        public void PutSpan(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, WriteFlags flags = WriteFlags.None) => inner.PutSpan(key, value, flags);
+        public void Remove(ReadOnlySpan<byte> key) => inner.Remove(key);
+        public IEnumerable<KeyValuePair<byte[], byte[]>> GetAll(bool ordered = false) => inner.GetAll(ordered);
+        public IEnumerable<byte[]> GetAllKeys(bool ordered = false) => inner.GetAllKeys(ordered);
+        public IEnumerable<byte[]> GetAllValues(bool ordered = false) => inner.GetAllValues(ordered);
+        public IWriteBatch StartWriteBatch() => inner.StartWriteBatch();
+        public void Flush(bool onlyWal = false) => inner.Flush(onlyWal);
+        public void Clear() => inner.Clear();
+        public void Dispose() { }
+    }
+
+    [Test]
+    public async Task Stored_trace_source_parallel_read_delivers_first_block_before_slow_second_block_cancels()
+    {
+        await using Fixture f = new(positions: false);
+        f.AddBlock(Call(TestItem.AddressA));
+        f.AddBlock(Call(TestItem.AddressA));
+        ulong b2 = f.Tree.Head!.Number;
+        ulong b1 = b2 - 1;
+        Hash256 slowHash = f.Tree.FindHeader(b2)!.Hash!;
+
+        // Use a small delay only during ReadFrames (after warming coverage on f.Store).
+        DelayingBlockSpanDb slowDb = new(f.Store, slowHash, delayMs: 250);
+        StoredTraceSource source = new(
+            slowDb,
+            f.Tree,
+            f.Container.Resolve<ITraceSerializer<ParityLikeTxTrace>>(),
+            f.Container.Resolve<ISpecProvider>(),
+            traceStoreConfig: new TraceStoreConfig { Enabled = true, BlocksToKeep = 0, DeserializationParallelization = 2 });
+
+        // Warm coverage certificate first (slowDb runs once during certification with no timeout).
+        source.EnsureRangeAvailable(b1, b2, CancellationToken.None);
+
+        // Now read b1..b2 with target=0x1 and a tight budget (100ms < 250ms delay on b2).
+        // The completed first block MUST be yielded before b2's slow read cancels the budget.
+        using CancellationTokenSource cts = new(100);
+        QueryTraceFilter filter = new(null, null, null, IncludeReverted: false, TransfersOnly: false, SelectedFields: null);
+        (BlockHeader Header, List<QueryFrame> Frames) first = source.ReadFrames(b1, b2, descending: false, filter, cts.Token).First();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first.Header.Number, Is.EqualTo(b1));
+            Assert.That(first.Frames, Is.Not.Empty);
+            Assert.That(cts.IsCancellationRequested, Is.False);
+        }
+    }
+
+    [Test]
+    public async Task Frontier_top_level_create_with_skipped_code_deposit_reports_empty_output()
+    {
+        // Pre-Homestead (Frontier): PUSH1 100, PUSH1 0, RETURN (5 bytes; intrinsic gas = 21_276).
+        // Deposit cost for 100 bytes is 20_000 gas, exceeding the ~3_700 remaining gas.
+        // TryChargeCodeDeposit returns true without inserting code; MIP-16 output must be "0x" in both decoded and streaming paths.
+        byte[] initCode = [0x60, 0x64, 0x60, 0x00, 0xf3];
+        using BasicTestBlockchain chain = await CreateExecutionChain(Frontier.Instance);
+
+        Transaction createTx = Build.A.Transaction
+            .WithTo(null)
+            .WithData(initCode)
+            .WithNonce(0)
+            .WithGasLimit(25_000)
+            .WithGasPrice(2_000_000_000)
+            .SignedAndResolved(TestItem.PrivateKeyB, isEip155Enabled: false)
+            .TestObject;
+
+        Block block = await chain.AddBlock(createTx);
+        ParityLikeTxTrace storedTrace = ReadExecutionTrace(chain, block);
+        IStoredTraceSource source = chain.Container.Resolve<IStoredTraceSource>();
+        QueryTraceFilter all = new(null, null, null, IncludeReverted: true, TransfersOnly: false, SelectedFields: null);
+
+        List<QueryFrame> decoded = [];
+        QueryFrame.CollectFromTraces(block.Header, [storedTrace], descending: false, all, decoded);
+        List<QueryFrame> streamed = source.ReadFrames(block.Number, block.Number, descending: false, all, CancellationToken.None).Single().Frames;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.StateReader.GetCode(block.Header, ContractAddress.From(TestItem.AddressB, 0)), Is.Empty);
+            Assert.That(storedTrace.Action!.CodeDepositSkipped, Is.True);
+            Assert.That(decoded, Has.Count.EqualTo(1));
+            Assert.That(decoded[0].Type, Is.EqualTo("CREATE"));
+            Assert.That(decoded[0].Reverted, Is.False);
+            Assert.That(decoded[0].Output, Is.EqualTo("0x"));
+            Assert.That(streamed, Has.Count.EqualTo(1));
+            Assert.That(streamed[0].Type, Is.EqualTo("CREATE"));
+            Assert.That(streamed[0].Reverted, Is.False);
+            Assert.That(streamed[0].Output, Is.EqualTo("0x"));
+        }
+    }
+
     [Test]
     public async Task Stored_trace_source_preserves_lower_cache_entries_across_tip_reorg()
     {

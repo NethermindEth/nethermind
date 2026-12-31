@@ -19,11 +19,13 @@ using Nethermind.Specs.Test;
 using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Eip2930;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Evm;
 using Nethermind.Facade.Eth;
+using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Facade.Filters;
 using Nethermind.Facade.Find;
 using Nethermind.Int256;
@@ -222,7 +224,8 @@ public partial class EthRpcModuleTests
     [TestCase("eth_queryLogs", """{"target":"0x01"}""", ErrorCodes.InvalidParams)]
     [TestCase("eth_queryLogs", """{"fromBlock":"1"}""", ErrorCodes.InvalidParams)]
     [TestCase("eth_queryLogs", """{"toBlock":"0x01"}""", ErrorCodes.InvalidParams)]
-    [TestCase("eth_queryLogs", """{"toBlock":"0x1111111111111111111111111111111111111111111111111111111111111111"}""", ErrorCodes.InvalidParams)]
+    [TestCase("eth_queryLogs", """{"toBlock":"0x0111111111111111111111111111111111111111111111111111111111111111"}""", ErrorCodes.InvalidParams)]
+    [TestCase("eth_queryLogs", """{"toBlock":"0x1111111111111111111111111111111111111111111111111111111111111111"}""", ErrorCodes.StandardResourceNotFound)]
     [TestCase("eth_queryLogs", """{"fromBlock":"pending"}""", ErrorCodes.InvalidParams)]
     [TestCase("eth_queryLogs", """{"fromBlock":"0x2","toBlock":"0x1"}""", ErrorCodes.InvalidParams)]
     [TestCase("eth_queryLogs", """{"order":"desc","fromBlock":"0x1","toBlock":"0x2"}""", ErrorCodes.InvalidParams)]
@@ -1220,6 +1223,219 @@ public partial class EthRpcModuleTests
         Assert.That(resp.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.StandardResourceNotFound));
     }
 
+    [Test]
+    public async Task Query_explicit_earliest_resolves_to_genesis_even_when_lowest_served_block_is_higher()
+    {
+        using TestRpcBlockchain chain = await QueryChain();
+        LowestServedBlockFinder finder = new(chain.BlockFinder, earliestBlock: 100);
+        IQueryRpcModule module = CreateQueryModule(chain, blockFinder: finder);
+
+        JsonNode asc = Result(await RpcTest.TestSerializedRequest(module, "eth_queryBlocks", new
+        {
+            fromBlock = "earliest",
+            toBlock = "0x5",
+            order = "asc",
+            fields = new { blocks = new[] { "number" } },
+        }));
+
+        JsonNode descExplicit = Result(await RpcTest.TestSerializedRequest(module, "eth_queryBlocks", new
+        {
+            fromBlock = "0x5",
+            toBlock = "earliest",
+            order = "desc",
+            fields = new { blocks = new[] { "number" } },
+        }));
+
+        JsonNode descOmitted = Result(await RpcTest.TestSerializedRequest(module, "eth_queryBlocks", new
+        {
+            fromBlock = "0x5",
+            order = "desc",
+            fields = new { blocks = new[] { "number" } },
+        }));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(asc["fromBlock"]!["number"]!.GetValue<string>(), Is.EqualTo("0x0"));
+            Assert.That(asc["toBlock"]!["number"]!.GetValue<string>(), Is.EqualTo("0x5"));
+            Assert.That(descExplicit["toBlock"]!["number"]!.GetValue<string>(), Is.EqualTo("0x0"));
+            Assert.That(descExplicit.ToJsonString(), Is.EqualTo(descOmitted.ToJsonString()));
+        }
+    }
+
+    [Test]
+    public async Task Query_block_bounds_above_uint64_return_not_found_or_invalid_when_inverted()
+    {
+        using TestRpcBlockchain chain = await QueryChain();
+        IQueryRpcModule module = CreateQueryModule(chain);
+
+        using JsonDocument ascTooHigh = JsonDocument.Parse(await RpcTest.TestSerializedRequest(module, "eth_queryBlocks", new
+        {
+            fromBlock = "0x0",
+            toBlock = "0x10000000000000000",
+            order = "asc",
+        }));
+        using JsonDocument ascInverted = JsonDocument.Parse(await RpcTest.TestSerializedRequest(module, "eth_queryBlocks", new
+        {
+            fromBlock = "0x10000000000000000",
+            toBlock = "0x0",
+            order = "asc",
+        }));
+        using JsonDocument descInverted = JsonDocument.Parse(await RpcTest.TestSerializedRequest(module, "eth_queryBlocks", new
+        {
+            fromBlock = "0x10000000000000000",
+            toBlock = "0x20000000000000000",
+            order = "desc",
+        }));
+        using JsonDocument descTooHigh = JsonDocument.Parse(await RpcTest.TestSerializedRequest(module, "eth_queryBlocks", new
+        {
+            fromBlock = "0x10000000000000000",
+            toBlock = "0x0",
+            order = "desc",
+        }));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ascTooHigh.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.StandardResourceNotFound));
+            Assert.That(ascInverted.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.InvalidParams));
+            Assert.That(descInverted.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.InvalidParams));
+            Assert.That(descTooHigh.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.StandardResourceNotFound));
+        }
+    }
+
+    [Test]
+    public async Task Query_stored_receipt_preflight_fast_path_works_through_full_info_receipt_finder()
+    {
+        using TestRpcBlockchain chain = await QueryChain();
+        ulong head = chain.BlockTree.Head!.Number;
+        CountingFindBlockFinder countingFinder = new(chain.BlockFinder);
+
+        FullInfoReceiptFinder fullInfoFinder = new(chain.ReceiptStorage, Substitute.For<IReceiptsRecovery>(), chain.BlockFinder);
+        IEthCapabilitiesProvider caps = Substitute.For<IEthCapabilitiesProvider>();
+        caps.GetCapabilities().Returns(new EthCapabilities(
+            new ChainHead(head, chain.BlockTree.Head.Hash!),
+            new ResourceAvailability(true),
+            new ResourceAvailability(false, 0),
+            new ResourceAvailability(false, 0),
+            new ResourceAvailability(true)));
+
+        // Non-matching log query over 1..head: preflight should use receiptStorage.HasBlock via FullInfoReceiptFinder without FindBlock body loads.
+        IQueryRpcModule module = CreateQueryModule(
+            chain,
+            receipts: fullInfoFinder,
+            receiptStorage: chain.ReceiptStorage,
+            caps: caps,
+            receiptConfig: new ReceiptConfig { StoreReceipts = true, DeriveFromState = false },
+            blockFinder: countingFinder);
+
+        JsonNode page = Result(await RpcTest.TestSerializedRequest(module, "eth_queryLogs", new
+        {
+            fromBlock = "0x1",
+            toBlock = Hex(head),
+            filter = new { address = new Address("0x000000000000000000000000000000000000dead").ToString(true, false) },
+        }));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(page["data"]!["logs"]!.AsArray(), Is.Empty);
+            Assert.That(countingFinder.FindBlockCalls, Is.EqualTo(0), "preflight should probe IReceiptStorage.HasBlock without loading block bodies");
+        }
+    }
+
+    private sealed class CountingFindBlockFinder(IBlockFinder inner) : IBlockFinder
+    {
+        public int FindBlockCalls { get; private set; }
+        public Hash256? HeadHash => inner.HeadHash;
+        public Hash256? GenesisHash => inner.GenesisHash;
+        public Hash256? PendingHash => inner.PendingHash;
+        public Hash256? FinalizedHash => inner.FinalizedHash;
+        public Hash256? SafeHash => inner.SafeHash;
+        public Block? Head => inner.Head;
+        public long CanonicalChainVersion => inner.CanonicalChainVersion;
+        public Block? FindBlock(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null)
+        {
+            FindBlockCalls++;
+            return inner.FindBlock(blockHash, options, blockNumber);
+        }
+        public Block? FindBlock(ulong blockNumber, BlockTreeLookupOptions options)
+        {
+            FindBlockCalls++;
+            return inner.FindBlock(blockNumber, options);
+        }
+        public bool HasBlock(ulong blockNumber, Hash256 blockHash) => inner.HasBlock(blockNumber, blockHash);
+        public (BlockInfo? Info, ChainLevelInfo? Level) GetInfo(ulong number, Hash256 blockHash) => inner.GetInfo(number, blockHash);
+        public UInt256? GetTotalDifficulty(BlockHeader header) => inner.GetTotalDifficulty(header);
+        public BlockHeader? FindHeader(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) => inner.FindHeader(blockHash, options, blockNumber);
+        public BlockHeader? FindHeader(ulong blockNumber, BlockTreeLookupOptions options) => inner.FindHeader(blockNumber, options);
+        public void FindCanonicalHeadersIfBloomMatches(ulong firstBlockNumber, System.Func<System.ReadOnlySpan<byte>, bool> bloomMatches, System.Memory<BlockHeader?> headers, System.Memory<bool> found) =>
+            inner.FindCanonicalHeadersIfBloomMatches(firstBlockNumber, bloomMatches, headers, found);
+        public void FindCanonicalHeadersIfBloomMatches(System.ReadOnlyMemory<ulong> blockNumbers, System.Func<System.ReadOnlySpan<byte>, bool> bloomMatches, System.Memory<BlockHeader?> headers, System.Memory<bool> found) =>
+            inner.FindCanonicalHeadersIfBloomMatches(blockNumbers, bloomMatches, headers, found);
+        public Hash256? FindBlockHash(ulong blockNumber) => inner.FindBlockHash(blockNumber);
+        public bool IsMainChain(BlockHeader blockHeader) => inner.IsMainChain(blockHeader);
+        public bool IsMainChain(Hash256 blockHash, bool throwOnMissingHash = true) => inner.IsMainChain(blockHash, throwOnMissingHash);
+        public BlockHeader? FindBestSuggestedHeader() => inner.FindBestSuggestedHeader();
+        public ulong GetLowestBlock() => inner.GetLowestBlock();
+    }
+
+    [Test]
+    public async Task Query_access_list_byte_budget_and_authorization_list_count_are_accurate()
+    {
+        // AuthorizationListForRpc.Count must use the original collection length without projecting/allocating tuples.
+        AuthorizationTuple[] tuples =
+        [
+            new(1, TestItem.AddressA, 0, new Signature(new byte[65])),
+            new(1, TestItem.AddressB, 1, new Signature(new byte[65])),
+            new(1, TestItem.AddressC, 2, new Signature(new byte[65])),
+        ];
+        AuthorizationListForRpc authRpc = AuthorizationListForRpc.FromAuthorizationList(tuples);
+        Assert.That(authRpc.Count, Is.EqualTo(3));
+
+        // EIP-2930 transaction with 32 access-list addresses and empty storageKeys serializes to ~2,384 bytes when selecting accessList.
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).WithConfig(new JsonRpcConfig { Timeout = -1 }).Build();
+        AccessList.Builder builder = new();
+        for (int i = 1; i <= 32; i++)
+        {
+            byte[] bytes = new byte[20];
+            bytes[19] = (byte)i;
+            builder.AddAddress(new Address(bytes));
+        }
+        AccessList accessList = builder.Build();
+        for (int b = 0; b < 2; b++)
+        {
+            ulong nonce = chain.ReadOnlyState.GetNonce(TestItem.AddressA);
+            Transaction tx = Build.A.Transaction
+                .WithType(TxType.AccessList)
+                .WithChainId(chain.SpecProvider.ChainId)
+                .WithTo(TestItem.AddressC)
+                .WithAccessList(accessList)
+                .WithNonce(nonce)
+                .WithGasLimit(200_000)
+                .WithGasPrice(20.GWei)
+                .SignedAndResolved(TestItem.PrivateKeyA)
+                .TestObject;
+            await chain.AddBlock(tx);
+        }
+
+        ulong head = chain.BlockTree.Head!.Number;
+        QueryRpcModule impl = (QueryRpcModule)CreateQueryModule(chain);
+        // Budget of 3,500 bytes fits 1 block (~2,384 bytes serialized) but MUST NOT fit 2 blocks (~4,768 bytes serialized).
+        impl.MaxResponseBytes = 3_500;
+        IQueryRpcModule module = impl;
+
+        JsonNode page = Result(await RpcTest.TestSerializedRequest(module, "eth_queryTransactions", new
+        {
+            fromBlock = Hex(head - 1),
+            toBlock = Hex(head),
+            fields = new { transactions = new[] { "accessList" } },
+        }));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Number(page["cursorBlock"]!["number"]!), Is.EqualTo(head - 1));
+            Assert.That(page["data"]!["transactions"]!.AsArray().Count, Is.EqualTo(1));
+        }
+    }
+
     private sealed class LowestServedBlockFinder(IBlockFinder inner, ulong earliestBlock) : IBlockFinder
     {
         public Hash256? HeadHash => inner.HeadHash;
@@ -1347,7 +1563,7 @@ public partial class EthRpcModuleTests
         return chain;
     }
 
-    private static IQueryRpcModule CreateQueryModule(TestRpcBlockchain chain, IStoredTraceSource? traces = null, ILogFinder? logFinder = null, IJsonRpcConfig? rpcConfig = null, ILogIndexStorage? logIndex = null, IReceiptFinder? receipts = null, IEthCapabilitiesProvider? caps = null, IReceiptConfig? receiptConfig = null, IBlockFinder? blockFinder = null) => new QueryRpcModule(
+    private static IQueryRpcModule CreateQueryModule(TestRpcBlockchain chain, IStoredTraceSource? traces = null, ILogFinder? logFinder = null, IJsonRpcConfig? rpcConfig = null, ILogIndexStorage? logIndex = null, IReceiptFinder? receipts = null, IEthCapabilitiesProvider? caps = null, IReceiptConfig? receiptConfig = null, IBlockFinder? blockFinder = null, IReceiptStorage? receiptStorage = null) => new QueryRpcModule(
         blockFinder ?? chain.BlockFinder,
         chain.Bridge,
         receipts ?? chain.Container.ResolveKeyed<IReceiptFinder>(IReceiptFinder.RegenerableKey),
@@ -1359,7 +1575,8 @@ public partial class EthRpcModuleTests
         logIndex ?? chain.Container.Resolve<ILogIndexStorage>(),
         traces,
         caps,
-        receiptConfig);
+        receiptConfig,
+        receiptStorage);
 
     private static (ulong From, ulong To) QueryRange(TestRpcBlockchain chain, bool descending) =>
         descending ? (chain.BlockTree.Head!.Number, 1UL) : (1UL, chain.BlockTree.Head!.Number);
