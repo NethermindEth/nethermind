@@ -41,4 +41,45 @@ public class InPlaceMathOperandTests : VirtualMachineTestsBase
         };
         AssertStorage(UInt256.Zero, expected);
     }
+
+    [Test]
+    public void Wide_dividend_by_narrow_and_wide_divisor_matches_biginteger(
+        [Values(Instruction.DIV, Instruction.MOD)] Instruction op,
+        [Values(
+            "0x00",
+            "0x07",
+            "0x0de0b6b3a7640000",
+            "0xc097ce7bc90715b34b9f1000000000",
+            "0xfffffffffffffffe0000000000000001",
+            "0xffffffffffffffff0000000000000005",
+            "0x0300000000000000000000000000000007",
+            "0x0100000000000000000000000000000000000000000000000b",
+            "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")] string dividendHex,
+        [Values(
+            "0x00",
+            "0x01",
+            "0x03",
+            "0x0de0b6b3a7640000",
+            "0xffffffffffffffff",
+            "0x0100000000000000000000000000000000")] string divisorHex)
+    {
+        byte[] dividendBytes = Bytes.FromHexString(dividendHex);
+        byte[] divisorBytes = Bytes.FromHexString(divisorHex);
+        byte[] code = Prepare.EvmCode
+            .PushData(divisorBytes)
+            .PushData(dividendBytes)
+            .Op(op)
+            .PushData(0)
+            .Op(Instruction.SSTORE)
+            .Done;
+
+        _ = Execute(code);
+
+        BigInteger a = new(dividendBytes, isUnsigned: true, isBigEndian: true);
+        BigInteger b = new(divisorBytes, isUnsigned: true, isBigEndian: true);
+        BigInteger expected = b.IsZero
+            ? BigInteger.Zero
+            : op == Instruction.DIV ? a / b : a % b;
+        AssertStorage(UInt256.Zero, expected);
+    }
 }

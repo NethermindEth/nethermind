@@ -4,6 +4,7 @@
 using System;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics.X86;
 
 namespace Nethermind.Evm;
 
@@ -89,16 +90,75 @@ public static partial class EvmInstructions
     private static partial void MulMod256(in UInt256 a, in UInt256 b, in UInt256 m, out UInt256 result)
         => UInt256.MultiplyMod(in a, in b, in m, out result);
 
+#pragma warning disable SYSLIB5004
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static (ulong Quotient, ulong Remainder) X64DivRem(ulong lower, ulong upper, ulong divisor) =>
+        X86Base.X64.DivRem(lower, upper, divisor);
+#pragma warning restore SYSLIB5004
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static partial void Divide256(in UInt256 a, in UInt256 b, out UInt256 result)
     {
         Debug.Assert(!b.IsZero);
+        if (X86Base.X64.IsSupported && (b.u1 | b.u2 | b.u3) == 0)
+        {
+            ulong d = b.u0;
+            ulong q3 = 0, q2 = 0, r = a.u3;
+            if (r != 0)
+            {
+                if (r >= d) (q3, r) = Math.DivRem(r, d);
+                (q2, r) = X64DivRem(a.u2, r, d);
+            }
+            else if (a.u2 >= d)
+            {
+                (q2, r) = Math.DivRem(a.u2, d);
+            }
+            else
+            {
+                r = a.u2;
+            }
+            (ulong q1, r) = X64DivRem(a.u1, r, d);
+            (ulong q0, _) = X64DivRem(a.u0, r, d);
+            result = new UInt256(q0, q1, q2, q3);
+            return;
+        }
+        if (a < b)
+        {
+            result = default;
+            return;
+        }
         UInt256.Divide(in a, in b, out result);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static partial void Mod256(in UInt256 a, in UInt256 b, out UInt256 result)
-        => UInt256.Mod(in a, in b, out result);
+    {
+        Debug.Assert(!b.IsZero);
+        if (X86Base.X64.IsSupported && (b.u1 | b.u2 | b.u3) == 0)
+        {
+            ulong d = b.u0;
+            ulong r = a.u3;
+            if (r != 0)
+            {
+                if (r >= d) r %= d;
+                (_, r) = X64DivRem(a.u2, r, d);
+            }
+            else
+            {
+                r = a.u2 >= d ? a.u2 % d : a.u2;
+            }
+            (_, r) = X64DivRem(a.u1, r, d);
+            (_, r) = X64DivRem(a.u0, r, d);
+            result = new UInt256(r);
+            return;
+        }
+        if (a < b)
+        {
+            result = a;
+            return;
+        }
+        UInt256.Mod(in a, in b, out result);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static partial void Exp256(in UInt256 a, in UInt256 exponent, out UInt256 result)

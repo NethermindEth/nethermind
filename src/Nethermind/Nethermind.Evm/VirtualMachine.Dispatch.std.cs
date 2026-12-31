@@ -927,27 +927,100 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if (head < 2 || gas < TOpMath.GasCost) return false;
 
             ref byte slot = ref Unsafe.Add(ref stack.StackBase, (head - 2) * EvmStack.WordSize);
-            ref UInt256 right = ref Unsafe.As<byte, UInt256>(ref slot);
-            ref UInt256 left = ref Unsafe.Add(ref right, 1);
-            if ((right.u1 | right.u2 | right.u3 | left.u1 | left.u2 | left.u3) != 0) return false;
-
+            ref ulong limbs = ref Unsafe.As<byte, ulong>(ref slot);
             if (typeof(TOpMath) == typeof(EvmInstructions.OpMul))
             {
+                if (Vector256.IsHardwareAccelerated)
+                {
+                    Vector256<ulong> rightVec = Vector256.LoadUnsafe(ref limbs);
+                    Vector256<ulong> leftVec = Vector256.LoadUnsafe(ref limbs, 4);
+                    Vector256<ulong> upperMask = Vector256.Create(0UL, ulong.MaxValue, ulong.MaxValue, ulong.MaxValue);
+                    bool narrow = Avx.IsSupported
+                        ? Avx.TestZ(rightVec | leftVec, upperMask)
+                        : ((rightVec | leftVec) & upperMask) == Vector256<ulong>.Zero;
+                    if (!narrow) return false;
+                }
+                else
+                {
+                    ref UInt256 right = ref Unsafe.As<byte, UInt256>(ref slot);
+                    ref UInt256 left = ref Unsafe.Add(ref right, 1);
+                    if ((right.u1 | right.u2 | right.u3 | left.u1 | left.u2 | left.u3) != 0) return false;
+                }
+
                 next = Unsafe.Add(ref stack.DispatchCode, pc + 1);
                 if (next == (byte)Instruction.ADD) return false;
-                Unsafe.WriteUnaligned(ref slot, Math.BigMul(left.u0, right.u0));
-                stack.Head--;
+
+                stack.Head = head - 1;
+                UInt128 product = Math.BigMul(Unsafe.Add(ref limbs, 4), limbs);
+                if (Vector128.IsHardwareAccelerated)
+                {
+                    EvmStack.WriteTwoLimbsToSlot(ref slot, (ulong)product, (ulong)(product >> 64));
+                }
+                else
+                {
+                    Unsafe.WriteUnaligned(ref slot, product);
+                }
+                return true;
+            }
+
+            if (X86Base.X64.IsSupported)
+            {
+                if (Vector256.IsHardwareAccelerated)
+                {
+                    Vector256<ulong> rightVec = Vector256.LoadUnsafe(ref limbs);
+                    Vector256<ulong> leftVec = Vector256.LoadUnsafe(ref limbs, 4);
+                    Vector256<ulong> upperMask = Vector256.Create(0UL, ulong.MaxValue, ulong.MaxValue, ulong.MaxValue);
+                    Vector256<ulong> highLimbs = Avx2.IsSupported
+                        ? rightVec | Avx2.Permute4x64(leftVec, 0b_11_10_10_00)
+                        : rightVec | Vector256.Create(0UL, leftVec.GetElement(2), leftVec.GetElement(2), leftVec.GetElement(3));
+                    if (!Avx.TestZ(highLimbs, upperMask)) return false;
+                }
+                else
+                {
+                    ref UInt256 right = ref Unsafe.As<byte, UInt256>(ref slot);
+                    ref UInt256 left = ref Unsafe.Add(ref right, 1);
+                    if ((right.u1 | right.u2 | right.u3 | left.u2 | left.u3) != 0) return false;
+                }
+
+                ulong d = limbs;
+                ulong l1 = Unsafe.Add(ref limbs, 5);
+                // Unsigned l1 < d guarantees both d != 0 and a 64-bit quotient, covering 64/64 and 128/64 in one div.
+                if (l1 < d)
+                {
+                    stack.Head = head - 1;
+                    (ulong q0, ulong r0) = EvmInstructions.X64DivRem(Unsafe.Add(ref limbs, 4), l1, d);
+                    EvmStack.WriteSmallWordToSlot(ref slot, typeof(TOpMath) == typeof(EvmInstructions.OpDiv) ? q0 : r0);
+                    next = Unsafe.Add(ref stack.DispatchCode, pc + 1);
+                    return true;
+                }
+
+                if (d != 0) return false;
+
+                stack.Head = head - 1;
+                EvmStack.WriteSmallWordToSlot(ref slot, 0UL);
+                next = Unsafe.Add(ref stack.DispatchCode, pc + 1);
+                return true;
             }
             else
             {
+                ref UInt256 right = ref Unsafe.As<byte, UInt256>(ref slot);
+                ref UInt256 left = ref Unsafe.Add(ref right, 1);
+                if ((right.u1 | right.u2 | right.u3 | left.u1 | left.u2 | left.u3) != 0) return false;
+
                 stack.Head = head - 1;
-                // The divisor slot already holds the required result for a zero divisor.
                 ulong d = right.u0;
-                if (d != 0)
-                    Unsafe.WriteUnaligned(ref slot, typeof(TOpMath) == typeof(EvmInstructions.OpDiv) ? left.u0 / d : left.u0 % d);
+                if (Vector128.IsHardwareAccelerated)
+                {
+                    ulong value = d == 0 ? 0UL : (typeof(TOpMath) == typeof(EvmInstructions.OpDiv) ? left.u0 / d : left.u0 % d);
+                    EvmStack.WriteSmallWordToSlot(ref slot, value);
+                }
+                else if (d != 0)
+                {
+                    limbs = typeof(TOpMath) == typeof(EvmInstructions.OpDiv) ? left.u0 / d : left.u0 % d;
+                }
                 next = Unsafe.Add(ref stack.DispatchCode, pc + 1);
+                return true;
             }
-            return true;
         }
 
         private const ushort SelectorEqual = (byte)Instruction.EQ | ((byte)Instruction.PUSH2 << 8);
