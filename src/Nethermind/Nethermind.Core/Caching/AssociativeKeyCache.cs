@@ -140,7 +140,7 @@ public sealed partial class AssociativeKeyCache<TKey>
         where TRefreshTicker : struct, IFlag
     {
         TKey storedKey = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_keys), baseIdx + way);
-        if (!Sse.IsSupported) Interlocked.MemoryBarrier();
+        Volatile.ReadBarrier();
 
         long h2 = Volatile.Read(ref headerRef);
         if (h1 != h2 || !storedKey.Equals(in key)) return false;
@@ -291,7 +291,7 @@ public sealed partial class AssociativeKeyCache<TKey>
                 long lockedHeader = (h & EpochMask) | newSeq | LockMarker;
 
                 Volatile.Write(ref headerRef, lockedHeader);
-                if (!Sse.IsSupported) Interlocked.MemoryBarrier();
+                Volatile.WriteBarrier();
 
                 storedKey = default;
                 Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_tickers), baseIdx + i) = 0;
@@ -359,7 +359,7 @@ public sealed partial class AssociativeKeyCache<TKey>
                     // Seqlock write: lock → null Key → unlock (clears OccupiedBit)
                     long newSeq = ((h & SeqMask) + SeqInc) & SeqMask;
                     Volatile.Write(ref headerRef, (h & EpochMask) | newSeq | LockMarker);
-                    if (!Sse.IsSupported) Interlocked.MemoryBarrier();
+                    Volatile.WriteBarrier();
 
                     Unsafe.Add(ref keys, baseIdx + i) = default;
                     Unsafe.Add(ref tickers, baseIdx + i) = 0;
@@ -414,9 +414,9 @@ public sealed partial class AssociativeKeyCache<TKey>
         long lockedHeader = tagToStore | newSeq | LockMarker;
 
         // STLR on ARM64 is release-only: subsequent stores can move before it.
-        // Barrier ensures Key/Ticker stores stay after the lock.
+        // Write barrier keeps Key/Ticker stores ordered after the lock store.
         Volatile.Write(ref header, lockedHeader);
-        if (!Sse.IsSupported) Interlocked.MemoryBarrier();
+        Volatile.WriteBarrier();
 
         keySlot = key;
         tickerSlot = ticker;

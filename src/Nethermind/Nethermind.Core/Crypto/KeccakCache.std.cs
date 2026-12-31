@@ -71,12 +71,6 @@ public static unsafe partial class KeccakCache
     private const int InputLengthOfKeccak = ValueHash256.MemorySize;
     private const int InputLengthOfAddress = Address.Size;
     private const int CacheLineSizeBytes = 64;
-    // x86/x64 TSO guarantees load-load ordering without a fence; weaker ISAs (e.g. Arm64) need a read barrier.
-    private static bool NeedsReadBarrier
-    {
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.X86);
-    }
 
     private static readonly uint BucketMask;
     private static readonly Entry* Memory;
@@ -216,7 +210,7 @@ public static unsafe partial class KeccakCache
         {
             Vector256<byte> copyVec = Unsafe.As<byte, Vector256<byte>>(ref e.Value.Aligned32);
             ValueHash256 cachedKeccak = e.Keccak256;
-            if (NeedsReadBarrier) Interlocked.MemoryBarrier();
+            Volatile.ReadBarrier();
 
             if (seq1 == Volatile.Read(ref e.Combined) &&
                 copyVec == Unsafe.As<byte, Vector256<byte>>(ref inputRef))
@@ -230,7 +224,7 @@ public static unsafe partial class KeccakCache
             Vector128<byte> copy0 = Vector128.LoadUnsafe(ref e.Value.Aligned32);
             Vector128<byte> copy1 = Vector128.LoadUnsafe(ref e.Value.Aligned32, 16);
             ValueHash256 cachedKeccak = e.Keccak256;
-            if (NeedsReadBarrier) Interlocked.MemoryBarrier();
+            Volatile.ReadBarrier();
 
             if (seq1 == Volatile.Read(ref e.Combined) &&
                 ((copy0 ^ Vector128.LoadUnsafe(ref inputRef))
@@ -253,7 +247,7 @@ public static unsafe partial class KeccakCache
             ulong d1 = Unsafe.Add(ref cached, 1);
             ulong d2 = Unsafe.Add(ref cached, 2);
             ulong d3 = Unsafe.Add(ref cached, 3);
-            if (NeedsReadBarrier) Interlocked.MemoryBarrier();
+            Volatile.ReadBarrier();
 
             if (seq1 == Volatile.Read(ref e.Combined) && diff == 0)
             {
@@ -280,7 +274,7 @@ public static unsafe partial class KeccakCache
             uint copyStart = Unsafe.As<byte, uint>(ref e.Value.Start);
             Vector128<byte> copyAligned = Unsafe.As<byte, Vector128<byte>>(ref e.Value.Aligned32);
             ValueHash256 cachedKeccak = e.Keccak256;
-            if (NeedsReadBarrier) Interlocked.MemoryBarrier();
+            Volatile.ReadBarrier();
 
             if (seq1 == Volatile.Read(ref e.Combined) &&
                 copyStart == Unsafe.As<byte, uint>(ref inputRef) &&
@@ -303,7 +297,7 @@ public static unsafe partial class KeccakCache
             ulong d1 = Unsafe.Add(ref cached, 1);
             ulong d2 = Unsafe.Add(ref cached, 2);
             ulong d3 = Unsafe.Add(ref cached, 3);
-            if (NeedsReadBarrier) Interlocked.MemoryBarrier();
+            Volatile.ReadBarrier();
 
             if (seq1 == Volatile.Read(ref e.Combined) && diff == 0)
             {
@@ -329,7 +323,7 @@ public static unsafe partial class KeccakCache
         {
             Vector512<byte> copy = Vector512.LoadUnsafe(ref e.Value.Start);
             ValueHash256 cachedKeccak = e.Keccak256;
-            if (NeedsReadBarrier) Interlocked.MemoryBarrier();
+            Volatile.ReadBarrier();
 
             if (seq1 == Volatile.Read(ref e.Combined) &&
                 copy == Vector512.LoadUnsafe(ref inputRef))
@@ -343,7 +337,7 @@ public static unsafe partial class KeccakCache
             Vector256<byte> copyLow = Vector256.LoadUnsafe(ref e.Value.Start);
             Vector256<byte> copyHigh = Vector256.LoadUnsafe(ref e.Value.Start, 32);
             ValueHash256 cachedKeccak = e.Keccak256;
-            if (NeedsReadBarrier) Interlocked.MemoryBarrier();
+            Volatile.ReadBarrier();
 
             if (seq1 == Volatile.Read(ref e.Combined) &&
                 ((copyLow ^ Vector256.LoadUnsafe(ref inputRef))
@@ -360,7 +354,7 @@ public static unsafe partial class KeccakCache
             Vector128<byte> copy2 = Vector128.LoadUnsafe(ref e.Value.Start, 32);
             Vector128<byte> copy3 = Vector128.LoadUnsafe(ref e.Value.Start, 48);
             ValueHash256 cachedKeccak = e.Keccak256;
-            if (NeedsReadBarrier) Interlocked.MemoryBarrier();
+            Volatile.ReadBarrier();
 
             if (seq1 == Volatile.Read(ref e.Combined) &&
                 ((copy0 ^ Vector128.LoadUnsafe(ref inputRef))
@@ -389,7 +383,7 @@ public static unsafe partial class KeccakCache
             ulong d1 = Unsafe.Add(ref cached, 1);
             ulong d2 = Unsafe.Add(ref cached, 2);
             ulong d3 = Unsafe.Add(ref cached, 3);
-            if (NeedsReadBarrier) Interlocked.MemoryBarrier();
+            Volatile.ReadBarrier();
 
             if (seq1 == Volatile.Read(ref e.Combined) && diff == 0)
             {
@@ -415,9 +409,8 @@ public static unsafe partial class KeccakCache
         Payload copy = e.Value;
         ValueHash256 cachedKeccak = e.Keccak256;
 
-        // Weak-memory barrier (see above)
-        if (NeedsReadBarrier)
-            Interlocked.MemoryBarrier();
+        // Keep the trailing seq re-read after the payload copy on weak-memory ISAs.
+        Volatile.ReadBarrier();
 
         if (seq1 == Volatile.Read(ref e.Combined) &&
             MemoryMarshal.CreateReadOnlySpan(ref copy.Start, input.Length).SequenceEqual(input))

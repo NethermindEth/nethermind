@@ -215,8 +215,8 @@ public sealed partial class AssociativeCache<TKey, TValue>
         ref Entry e = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_entries), baseIdx + way);
         TKey storedKey = e.Key;
         TValue? storedValue = e.Value;
-        // Prevent ARM64 from reordering the trailing seq re-read before Key/Value loads.
-        if (!Sse.IsSupported) Interlocked.MemoryBarrier();
+        // Keep the trailing seq re-read after the Key/Value loads on weak-memory ISAs.
+        Volatile.ReadBarrier();
 
         long h2 = Volatile.Read(ref headerRef);
         // LockMarker is bit 63 (sign bit), so h1 < 0 tests the lock without loading a 64-bit mask.
@@ -465,7 +465,7 @@ public sealed partial class AssociativeCache<TKey, TValue>
                 long lockedHeader = (h & EpochMask) | newSeq | LockMarker;
 
                 Volatile.Write(ref headerRef, lockedHeader);
-                if (!Sse.IsSupported) Interlocked.MemoryBarrier();
+                Volatile.WriteBarrier();
 
                 e.Key = default;
                 e.Value = null;
@@ -535,7 +535,7 @@ public sealed partial class AssociativeCache<TKey, TValue>
                     // Seqlock write: lock → null fields → unlock (clears OccupiedBit)
                     long newSeq = ((h & SeqMask) + SeqInc) & SeqMask;
                     Volatile.Write(ref headerRef, (h & EpochMask) | newSeq | LockMarker);
-                    if (!Sse.IsSupported) Interlocked.MemoryBarrier();
+                    Volatile.WriteBarrier();
 
                     ref Entry e = ref Unsafe.Add(ref entries, baseIdx + i);
                     if (RuntimeHelpers.IsReferenceOrContainsReferences<TKey>())
@@ -604,9 +604,9 @@ public sealed partial class AssociativeCache<TKey, TValue>
         long lockedHeader = tagToStore | newSeq | LockMarker;
 
         // STLR on ARM64 is release-only: subsequent stores can move before it.
-        // Barrier ensures Key/Value/Ticker stores stay after the lock.
+        // Write barrier keeps Key/Value/Ticker stores ordered after the lock store.
         Volatile.Write(ref header, lockedHeader);
-        if (!Sse.IsSupported) Interlocked.MemoryBarrier();
+        Volatile.WriteBarrier();
 
         entry.Key = key;
         entry.Value = value;

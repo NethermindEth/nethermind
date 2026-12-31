@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Runtime.CompilerServices;
-using System.Runtime.Intrinsics.X86;
 using System.Threading;
 using static Nethermind.Core.Caching.SeqlockHeader;
 
@@ -44,8 +43,8 @@ public sealed partial class AssociativeCache<TKey, TValue>
             {
                 key = entry.Key;
                 value = entry.Value;
-                // Prevent ARM64 from reordering the trailing seq re-read before Key/Value loads.
-                if (!Sse.IsSupported) Interlocked.MemoryBarrier();
+                // Keep the trailing seq re-read after the Key/Value loads on weak-memory ISAs.
+                Volatile.ReadBarrier();
 
                 if (Volatile.Read(ref header) == h1) return true;
             }
