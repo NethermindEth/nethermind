@@ -3,7 +3,6 @@
 
 using System;
 using System.Buffers;
-using System.IO;
 using System.IO.Pipelines;
 using System.Threading;
 using System.Threading.Tasks;
@@ -12,6 +11,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.JsonRpc.Modules.DebugModule;
 using Nethermind.JsonRpc.Modules.Subscribe;
+using Nethermind.JsonRpc.WebSockets;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 using NSubstitute;
@@ -23,7 +23,7 @@ namespace Nethermind.JsonRpc.Test.Modules;
 public class TraceChainSubscriptionBackpressureTests
 {
     [Test]
-    public async Task Single_large_opcode_entry_flushes_inside_the_notification_without_changing_its_json()
+    public async Task Single_large_opcode_entry_flushes_inside_the_notification_without_changing_its_json([Values] bool socket)
     {
         using GethLikeTxTrace trace = new()
         {
@@ -34,24 +34,42 @@ public class TraceChainSubscriptionBackpressureTests
         ArrayBufferWriter<byte> expected = new();
         JsonRpcResponseWriter.Write(expected, notification, EthereumJsonSerializer.JsonOptions);
         using FlushRecordingStream stream = new();
-        PipeWriter pipe = PipeWriter.Create(stream, new StreamPipeWriterOptions(leaveOpen: true));
-        try
+        if (socket)
         {
-            await notification.WriteToAsync(pipe, CancellationToken.None);
-            await pipe.FlushAsync();
+            const int maxUnsentBytes = 64 * 1024;
+            Assert.That(expected.WrittenCount, Is.GreaterThan(maxUnsentBytes));
+            using SocketSendLock sendLock = new(maxUnsentBytes);
+            await sendLock.WaitAsync(CancellationToken.None);
+            try
+            {
+                await SocketJsonRpcResponseWriter.WriteMessageAsync(stream, sendLock, notification, CancellationToken.None);
+                Assert.That(sendLock.IsFaulted, Is.False);
+            }
+            finally
+            {
+                sendLock.Release();
+            }
         }
-        finally
+        else
         {
-            await pipe.CompleteAsync();
-        }
-        using (Assert.EnterMultipleScope())
-        {
+            PipeWriter pipe = PipeWriter.Create(stream, new StreamPipeWriterOptions(leaveOpen: true));
+            try
+            {
+                await notification.WriteToAsync(pipe, CancellationToken.None);
+                await pipe.FlushAsync();
+            }
+            finally
+            {
+                await pipe.CompleteAsync();
+            }
             Assert.That(stream.FirstFlushLength, Is.Positive.And.LessThan(expected.WrittenCount / 2));
-            Assert.That(stream.ToArray(), Is.EqualTo(expected.WrittenSpan.ToArray()));
         }
+
+        byte[] expectedMessage = socket ? [.. expected.WrittenSpan, (byte)'\n'] : expected.WrittenSpan.ToArray();
+        Assert.That(stream.ToArray(), Is.EqualTo(expectedMessage));
     }
 
-    private sealed class FlushRecordingStream : MemoryStream
+    private sealed class FlushRecordingStream : MemoryMessageStream
     {
         internal long? FirstFlushLength { get; private set; }
 
