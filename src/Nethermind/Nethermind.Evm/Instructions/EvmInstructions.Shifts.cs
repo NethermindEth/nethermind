@@ -262,7 +262,11 @@ public static partial class EvmInstructions
     {
         bool left = op == Instruction.SHL;
         Vector256<ulong> fill = op == Instruction.SAR
-            ? Avx2.Permute4x64(Avx2.CompareGreaterThan(Vector256<long>.Zero, value.AsInt64()).AsUInt64(), 0xff)
+            ? Avx2.Permute4x64(
+                (Avx512F.VL.IsSupported
+                    ? Avx512F.VL.ShiftRightArithmetic(value.AsInt64(), 63)
+                    : Avx2.CompareGreaterThan(Vector256<long>.Zero, value.AsInt64())).AsUInt64(),
+                0xff)
             : Vector256<ulong>.Zero;
         if (checkRange && !Avx.TestZ(shift, ~Vector256.CreateScalar(255UL))) return fill;
 
