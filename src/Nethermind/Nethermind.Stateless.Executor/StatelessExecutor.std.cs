@@ -28,15 +28,15 @@ public static partial class StatelessExecutor
             KzgPolynomialCommitments.InitializeAsync().GetAwaiter().GetResult();
     }
 
-    static partial void TraceSystemCalls(StatelessBlockProcessingEnv blockProcessingEnv, IBlockTracer? blockTracer) =>
-        blockProcessingEnv.SystemCallTracer = blockTracer;
+    static partial void TraceSystemCalls(StatelessBlockProcessingEnv blockProcessingEnv, ITxTracer? tracer) =>
+        blockProcessingEnv.SystemCallTracer = tracer;
 
-    /// <summary>Executes the stateless input <paramref name="data"/> as the guest does, reporting it to
-    /// <paramref name="blockTracer"/>, the system calls too, each as a trace of no transaction.</summary>
+    /// <summary>Executes the stateless input <paramref name="data"/> as the guest does, reporting its transactions to
+    /// <paramref name="blockTracer"/> and what its system calls run to <paramref name="systemCallTracer"/>.</summary>
     /// <returns>Whether the block is valid.</returns>
     /// <remarks>Host only: for tools that study what the guest runs, such as the guest profile collector
     /// (<c>tools/GuestProfile</c>). The guest build has no tracing.</remarks>
-    public static bool Trace(ReadOnlySpan<byte> data, IBlockTracer blockTracer)
+    public static bool Trace(ReadOnlySpan<byte> data, IBlockTracer blockTracer, ITxTracer? systemCallTracer = null)
     {
         StatelessPayload payload = InputDecoder.Decode(data);
         Block block = payload.GetBlock();
@@ -49,6 +49,6 @@ public static partial class StatelessExecutor
             return false;
 
         using Witness witness = payload.Witness.ToWitness();
-        return Execute(block, witness, specProvider, spec, validateHashes: false, blockTracer);
+        return Execute(block, witness, specProvider, spec, validateHashes: false, blockTracer, systemCallTracer);
     }
 }

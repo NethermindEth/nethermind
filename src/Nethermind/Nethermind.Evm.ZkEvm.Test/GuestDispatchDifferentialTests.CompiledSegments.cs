@@ -43,10 +43,11 @@ public partial class GuestDispatchDifferentialTests
             Assert.Ignore($"Built without a guest profile: build with -p:ZkGuestProfile=<path to {CompiledSegmentPrograms.ProfileFileName}>.");
 
         byte[] code = Convert.FromHexString(hex);
-        foreach (IReleaseSpec spec in (IReleaseSpec[])[ReleaseSpec, Constantinople.Instance])
+        // The ends of the guest's fork range, as a segment holds its static gas, and a fork before it.
+        foreach (IReleaseSpec spec in (IReleaseSpec[])[ReleaseSpec, Amsterdam.Instance, Constantinople.Instance])
         {
             nint entry = CompiledSegmentAt(code, hash, spec);
-            if (spec == ReleaseSpec) Assert.That(entry, Is.Not.EqualTo((nint)0), "The profile has no segment for this program");
+            if (spec != Constantinople.Instance) Assert.That(entry, Is.Not.EqualTo((nint)0), "The profile has no segment for this program");
             // A fork without an opcode the segment holds must leave it to the interpreter.
             if (entry == 0) continue;
 

@@ -45,7 +45,7 @@ internal static class Coverage
             try
             {
                 byte[] framed = File.ReadAllBytes(file);
-                if (!StatelessExecutor.Trace(ZiskFrame.Unwrap(framed), census))
+                if (!StatelessExecutor.Trace(ZiskFrame.Unwrap(framed), census, census))
                 {
                     Console.WriteLine($"{name}: the guest finds the block invalid; left out");
                     rejected.Add(name);

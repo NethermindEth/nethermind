@@ -108,7 +108,7 @@ public class StatelessInputGeneratorTests
 
     [Test]
     [NonParallelizable]
-    public async Task Tracing_reports_the_system_calls_and_keeps_what_they_return()
+    public async Task Tracing_reports_the_system_calls_apart_from_the_transactions_and_keeps_what_they_return()
     {
         (Block block, Witness witness, ISpecProvider specProvider) = CreateBlock(amsterdam: false, currentChainActivation: true);
         using (witness)
@@ -116,31 +116,31 @@ public class StatelessInputGeneratorTests
             byte[] encoded = (await InputGenerator.EncodeInput(block, witness, specProvider))!;
             CalledContracts called = new();
             // A valid block has the requests its system calls returned.
-            Assert.That(StatelessExecutor.Trace(encoded, called), Is.True);
+            Assert.That(StatelessExecutor.Trace(encoded, new TransactionsOnly(), called), Is.True);
 
             IReleaseSpec spec = specProvider.GetSpec(block.Header);
-            Assert.That(called.Contracts, Is.EquivalentTo(
-                new[] { spec.DepositContractAddress, spec.Eip7002ContractAddress, spec.Eip7251ContractAddress }));
+            // Not the deposit contract, which a transaction calls.
+            Assert.That(called.Contracts, Is.EquivalentTo(new[] { spec.Eip7002ContractAddress, spec.Eip7251ContractAddress }));
         }
     }
 
-    private sealed class CalledContracts : BlockTracer
+    private sealed class CalledContracts : TxTracer
     {
+        public CalledContracts() => IsTracingInstructions = true;
+
         public HashSet<Address> Contracts { get; } = [];
-        public override ITxTracer StartNewTxTrace(Transaction? tx) => new Instructions(Contracts);
 
-        private sealed class Instructions : TxTracer
+        public override void StartOperation(int pc, Instruction opcode, ulong gas, in ExecutionEnvironment env) =>
+            Contracts.Add(env.ExecutingAccount);
+    }
+
+    /// <summary>Takes no trace without a transaction, as block tracers that do not trace rewards may.</summary>
+    private sealed class TransactionsOnly : BlockTracer
+    {
+        public override ITxTracer StartNewTxTrace(Transaction? tx)
         {
-            private readonly HashSet<Address> _contracts;
-
-            public Instructions(HashSet<Address> contracts)
-            {
-                _contracts = contracts;
-                IsTracingInstructions = true;
-            }
-
-            public override void StartOperation(int pc, Instruction opcode, ulong gas, in ExecutionEnvironment env) =>
-                _contracts.Add(env.ExecutingAccount);
+            ArgumentNullException.ThrowIfNull(tx);
+            return NullTxTracer.Instance;
         }
     }
 

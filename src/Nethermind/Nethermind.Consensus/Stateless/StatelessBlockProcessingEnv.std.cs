@@ -13,10 +13,10 @@ namespace Nethermind.Consensus.Stateless;
 
 public partial class StatelessBlockProcessingEnv
 {
-    /// <summary>Gets each system call too, as a trace of no transaction; the block processor gives it the transactions only.</summary>
+    /// <summary>Gets what every system call runs, which the block processor's tracer does not. Its owner disposes it.</summary>
     /// <remarks>Set before <see cref="BlockProcessor"/> is first read. The calls of a block with an access list (EIP-7928)
     /// run on the processors of its manager and are not reported.</remarks>
-    internal IBlockTracer? SystemCallTracer { get; set; }
+    internal ITxTracer? SystemCallTracer { get; set; }
 
     partial void TraceSystemCalls(ref ITransactionProcessor processor)
     {
@@ -33,16 +33,11 @@ public partial class StatelessBlockProcessingEnv
             // Must not share nodes between lookups: the guest's TrieNode.Unseal mutates written nodes in place.
             WitnessNodeStorage.CreateTrieStore(witness.State), witness.CreateCodeDb(), UnavailableStateHeaderProvider.Instance, logManager);
 
-    /// <summary>Reports what it runs to <paramref name="blockTracer"/> besides the caller's own tracer.</summary>
-    private sealed class SystemCallTracingProcessor(ITransactionProcessor processor, IBlockTracer blockTracer) : ITransactionProcessor
+    /// <summary>Reports what it runs to <paramref name="tracer"/> besides the caller's own tracer.</summary>
+    private sealed class SystemCallTracingProcessor(ITransactionProcessor processor, ITxTracer tracer) : ITransactionProcessor
     {
-        public TransactionResult Process(Transaction transaction, ITxTracer txTracer, ExecutionOptions options)
-        {
-            ITxTracer tracer = blockTracer.StartNewTxTrace(null);
-            TransactionResult result = processor.Process(transaction, new CompositeTxTracer(txTracer, tracer), options);
-            blockTracer.EndTxTrace();
-            return result;
-        }
+        public TransactionResult Process(Transaction transaction, ITxTracer txTracer, ExecutionOptions options) =>
+            processor.Process(transaction, new CompositeTxTracer(txTracer, tracer), options);
 
         public void SetBlockExecutionContext(BlockHeader blockHeader) => processor.SetBlockExecutionContext(blockHeader);
         public void SetBlockExecutionContext(in BlockExecutionContext blockExecutionContext) => processor.SetBlockExecutionContext(in blockExecutionContext);

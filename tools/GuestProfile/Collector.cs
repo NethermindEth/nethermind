@@ -73,7 +73,7 @@ internal static class Collector
                 bool valid;
                 try
                 {
-                    valid = StatelessExecutor.Trace(input, census);
+                    valid = StatelessExecutor.Trace(input, census, census);
                 }
                 catch (Exception ex)
                 {
