@@ -581,15 +581,15 @@ public partial class BeaconSyncOrchestratorTests
         (ulong slot, GossipRouter router, Harness harness) = CreatePayloadVoteHarness();
         harness.Router.Seen().RequiresPtc = true;
         int ticksBefore = harness.Importer.Ticks.Count;
-        await harness.Orchestrator.EnqueueSlotTickAsync(WallSlot + 1, CancellationToken.None);
+        await harness.Orchestrator.EnqueueSlotTickAsync(slot + 1, CancellationToken.None);
         Assert.That(PtcVote(router, slot, validatorIndex: 1), Is.EqualTo(MessageValidity.Ignored), "fixture: the vote is raised");
-        await harness.Orchestrator.EnqueueSlotTickAsync(WallSlot + 2, CancellationToken.None);
+        await harness.Orchestrator.EnqueueSlotTickAsync(slot + 2, CancellationToken.None);
 
         await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
         await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(harness.Importer.Ticks.Skip(ticksBefore), Is.EqualTo((ulong[])[WallSlot + 1, WallSlot + 2]), "the skipped tick is applied for its vote, then the newest");
+        Assert.That(harness.Importer.Ticks.Skip(ticksBefore), Is.EqualTo((ulong[])[slot + 1, slot + 2]), "the skipped tick is applied for its vote, then the newest");
         Assert.That(harness.Importer.TicksAtGossipOperations, Is.EqualTo((int[])[ticksBefore + 1]), "the vote is verified after the skipped tick and before the newest");
     }
 
@@ -633,17 +633,17 @@ public partial class BeaconSyncOrchestratorTests
         (ulong slot, GossipRouter router, Harness harness) = CreatePayloadVoteHarness();
         harness.Router.Seen().RequiresPtc = true;
         int ticksBefore = harness.Importer.Ticks.Count;
-        await harness.Orchestrator.EnqueueSlotTickAsync(WallSlot + 1, CancellationToken.None);
+        await harness.Orchestrator.EnqueueSlotTickAsync(slot + 1, CancellationToken.None);
         Assert.That(PtcVote(router, slot, validatorIndex: 1), Is.EqualTo(MessageValidity.Ignored), "fixture: the vote is raised");
         using CancellationTokenSource cancelled = new();
         cancelled.Cancel();
-        await Assert.CatchAsync<OperationCanceledException>(async () => await harness.Orchestrator.EnqueueSlotTickAsync(WallSlot + 2, cancelled.Token), "fixture: the newer tick is stamped but never queued");
+        await Assert.CatchAsync<OperationCanceledException>(async () => await harness.Orchestrator.EnqueueSlotTickAsync(slot + 2, cancelled.Token), "fixture: the newer tick is stamped but never queued");
 
         await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
         await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(harness.Importer.Ticks.Skip(ticksBefore), Is.EqualTo((ulong[])[WallSlot + 1]), "the skipped tick is applied for its vote");
+        Assert.That(harness.Importer.Ticks.Skip(ticksBefore), Is.EqualTo((ulong[])[slot + 1]), "the skipped tick is applied for its vote");
         Assert.That(harness.Importer.TicksAtGossipOperations, Is.EqualTo((int[])[ticksBefore + 1]), "the vote is verified after that tick");
     }
 

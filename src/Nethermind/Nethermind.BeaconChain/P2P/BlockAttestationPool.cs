@@ -68,7 +68,7 @@ public sealed class BlockAttestationPool(BeaconChainSpec spec, SlotClock slotClo
     /// For each vote held of a slot before <paramref name="slot"/>, its committee aggregates combined into one on-chain attestation
     /// (electra/validator.md <c>compute_on_chain_aggregate</c>), with the signatures still to aggregate.
     /// </summary>
-    /// <returns>The candidates, most attesters first, whose <see cref="Attestation.Signature"/> is unset: aggregating the returned signatures is left to the few a block includes.</returns>
+    /// <returns>The candidates, whose <see cref="Attestation.Signature"/> is unset: aggregating the returned signatures is left to the few a block includes.</returns>
     public List<(Attestation Attestation, BlsSignature[] Signatures)> GetOnChainCandidates(ulong slot)
     {
         Dictionary<Hash256, SortedList<ulong, Aggregate>> votes = [];
@@ -104,11 +104,10 @@ public sealed class BlockAttestationPool(BeaconChainSpec spec, SlotClock slotClo
             candidates.Add((new Attestation { AggregationBits = aggregationBits, Data = committees.Values[0].Data, CommitteeBits = committeeBits }, signatures));
         }
 
-        candidates.Sort(static (first, second) => Count(second.Item1.AggregationBits!).CompareTo(Count(first.Item1.AggregationBits!)));
         return candidates;
     }
 
-    public static int Count(BitArray bits)
+    private static int Count(BitArray bits)
     {
         int count = 0;
         for (int i = 0; i < bits.Length; i++)

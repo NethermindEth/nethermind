@@ -77,7 +77,8 @@ public class BlockProductionTests
         if (builtEarly)
         {
             await node.PrepareNextSlot();
-            node.SetClock(ProposalSlot, 100);
+            await node.Tick(ProposalSlot, 100);
+            await Assert.ThrowsAsync<BeaconNodeApiException>(async () => await node.Produce(node.RandaoReveal(Proposer + 1)));
         }
 
         ProducedBlock produced = await node.Produce(node.RandaoReveal(Proposer));
@@ -100,7 +101,7 @@ public class BlockProductionTests
         Assert.That((produced.Blobs, produced.KzgProofs), Is.EqualTo((node.Blobs, node.Proofs)));
         Assert.That(produced.ExecutionPayloadValue, Is.EqualTo(PayloadValue));
         Assert.That(produced.ConsensusBlockValue, Is.GreaterThan(UInt256.Zero), "the attestations and the sync aggregate reward the proposer");
-        Assert.That(node.Builds, Is.EqualTo(1), builtEarly ? "the payload of the next slot was built two thirds into the slot before" : "the payload was built when the block was asked for");
+        Assert.That(node.Builds, Is.EqualTo(1), builtEarly ? "the payload of the next slot was built two thirds into the slot before, and a refused request left it" : "the payload was built when the block was asked for");
 
         Assert.That(node.Published.Select(static message => message.Topic), Is.EqualTo(new[] { GossipTopics.Topic(digest, GossipTopics.BeaconBlock) }.Concat(Enumerable.Range(0, blobCount == 0 ? 0 : Eip7594DasConstants.NumberOfColumns)
             .Select(column => GossipTopics.Topic(digest, GossipTopics.DataColumnSidecarTopicName(CustodyGroups.ComputeSubnetForDataColumnSidecar((ulong)column)))))));
@@ -146,12 +147,146 @@ public class BlockProductionTests
     }
 
     [Test]
-    public async Task A_block_published_inside_the_clock_allowance_before_its_slot_is_answered_once_its_slot_imports_it()
+    public async Task A_broadcast_block_is_imported_although_its_caller_stopped_waiting()
+    {
+        using ProposingNode node = new(blobCount: 0, genesisAnchor: false);
+        await node.Start(ProposalSlot, millisecondsIntoSlot: 100);
+        await node.Api.PrepareBeaconProposers([new ProposerPreparation(Proposer, FeeRecipient)], CancellationToken.None);
+        ProducedBlock produced = await node.Produce(node.RandaoReveal(Proposer));
+        using CancellationTokenSource stopped = new();
+        await stopped.CancelAsync();
+
+        Task<bool> publication = node.Api.PublishBlock(new SignedBlockContents(node.Sign(produced.Block, Proposer), produced.Blobs, produced.KzgProofs), stopped.Token).AsTask();
+        await node.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(await Assert.CatchAsync<Exception>(async () => await publication), Is.InstanceOf<OperationCanceledException>());
+        Assert.That(node.Published, Has.Count.EqualTo(1));
+        Assert.That(node.Importer.IsKnown(SszRoots.HashTreeRoot(produced.Block)), Is.True);
+    }
+
+    [Test]
+    public async Task A_block_published_without_one_of_its_columns_publishes_only_that_column_when_published_again()
+    {
+        using ProposingNode node = new(blobCount: 1, genesisAnchor: false);
+        await node.Start(ProposalSlot, millisecondsIntoSlot: 100);
+        await node.Api.PrepareBeaconProposers([new ProposerPreparation(Proposer, FeeRecipient)], CancellationToken.None);
+        ProducedBlock produced = await node.Produce(node.RandaoReveal(Proposer));
+        SignedBlockContents contents = new(node.Sign(produced.Block, Proposer), produced.Blobs, produced.KzgProofs);
+        string columnTopic = GossipTopics.Topic(ForkDigest.Compute(Spec, Spec.GetEpoch(ProposalSlot)), GossipTopics.DataColumnSidecarTopicName(3));
+        node.UnpublishableTopic = columnTopic;
+
+        BeaconNodeApiException? partial = await Assert.ThrowsAsync<BeaconNodeApiException>(async () => await node.Publish(contents));
+        int publishedFirst = node.Published.Count;
+        node.UnpublishableTopic = null;
+        BeaconNodeApiException? wrongSigner = await Assert.ThrowsAsync<BeaconNodeApiException>(async () => await node.Publish(new SignedBlockContents(node.Sign(produced.Block, Proposer + 1), produced.Blobs, produced.KzgProofs)));
+        BeaconNodeApiException? mismatched = await Assert.ThrowsAsync<BeaconNodeApiException>(async () => await node.Publish(new SignedBlockContents(contents.SignedBlock, [], [])));
+        int publishedAfterMismatch = node.Published.Count;
+        bool integrated = await node.Publish(contents);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(partial!.Error, Is.EqualTo(BeaconNodeApiError.ColumnsUnpublished));
+        Assert.That(publishedFirst, Is.EqualTo(1 + Eip7594DasConstants.NumberOfColumns - 1), "the block and every other column");
+        Assert.That((wrongSigner!.Error, mismatched!.Error, publishedAfterMismatch), Is.EqualTo((BeaconNodeApiError.InvalidRequest, BeaconNodeApiError.InvalidRequest, publishedFirst)),
+            "a retry by another signer or without the blobs publishes nothing");
+        Assert.That(node.Published.Skip(publishedFirst).Select(static published => published.Topic), Is.EqualTo(new[] { columnTopic }), "the retry passes the already-seen check");
+        Assert.That(integrated, Is.True);
+        Assert.That(node.Importer.IsKnown(SszRoots.HashTreeRoot(produced.Block)), Is.True);
+    }
+
+    [Test]
+    public async Task A_retry_while_the_import_waits_for_room_in_the_full_queue_publishes_the_missing_column()
+    {
+        using ProposingNode node = new(blobCount: 1, genesisAnchor: false);
+        await node.Start(ProposalSlot, millisecondsIntoSlot: 100);
+        await node.Api.PrepareBeaconProposers([new ProposerPreparation(Proposer, FeeRecipient)], CancellationToken.None);
+        ProducedBlock produced = await node.Produce(node.RandaoReveal(Proposer));
+        SignedBlockContents contents = new(node.Sign(produced.Block, Proposer), produced.Blobs, produced.KzgProofs);
+        string columnTopic = GossipTopics.Topic(ForkDigest.Compute(Spec, Spec.GetEpoch(ProposalSlot)), GossipTopics.DataColumnSidecarTopicName(3));
+        while (node.Orchestrator.WorkWriter.TryWrite(new BeaconSyncOrchestrator.PrepareSlotItem(ProposalSlot))) { }
+        node.UnpublishableTopic = columnTopic;
+
+        Task<bool> first = node.Api.PublishBlock(contents, CancellationToken.None).AsTask();
+        node.UnpublishableTopic = null;
+        Task<bool> retry = node.Api.PublishBlock(contents, CancellationToken.None).AsTask();
+        bool retryWaitsForTheImport = !retry.IsCompleted;
+        int published = node.Published.Count;
+        string lastTopic = node.Published[^1].Topic;
+        using CancellationTokenSource stopping = new();
+        await stopping.CancelAsync();
+        await Assert.CatchAsync<OperationCanceledException>(async () => await node.Orchestrator.RunWorkerAsync(stopping.Token));
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(retryWaitsForTheImport, Is.True);
+        Assert.That((published, lastTopic), Is.EqualTo((1 + Eip7594DasConstants.NumberOfColumns, columnTopic)), "the retry published the missing column while the queue was full");
+        Assert.That((await Assert.ThrowsAsync<BeaconNodeApiException>(async () => await first.WaitAsync(TimeSpan.FromSeconds(10))))!.Error, Is.EqualTo(BeaconNodeApiError.ColumnsUnpublished));
+        Assert.That((await Assert.ThrowsAsync<BeaconNodeApiException>(async () => await retry.WaitAsync(TimeSpan.FromSeconds(10))))!.Error, Is.EqualTo(BeaconNodeApiError.NotReady));
+    }
+
+    /// <summary>The block of <see cref="ProposalSlot"/>, built by another node that has ticked into that slot.</summary>
+    private static async Task<ProducedBlock> ProduceInItsSlot(int blobCount)
+    {
+        using ProposingNode builder = new(blobCount, genesisAnchor: false);
+        await builder.Start(ProposalSlot, millisecondsIntoSlot: 100);
+        await builder.Api.PrepareBeaconProposers([new ProposerPreparation(Proposer, FeeRecipient)], CancellationToken.None);
+        return await builder.Produce(builder.RandaoReveal(Proposer));
+    }
+
+    public enum Admission { QueueFull, Queued, HeldForItsSlot }
+
+    [Test]
+    public async Task A_published_block_the_worker_stops_before_importing_has_its_columns_published_and_is_refused([Values] Admission admission)
+    {
+        ProducedBlock produced = await ProduceInItsSlot(blobCount: 1);
+        using ProposingNode node = new(blobCount: 1, genesisAnchor: false);
+        await node.Start(admission == Admission.HeldForItsSlot ? ProposalSlot - 1 : ProposalSlot, admission == Admission.HeldForItsSlot ? (long)Spec.SecondsPerSlot * 1000 - 200 : 100);
+        if (admission == Admission.QueueFull)
+        {
+            while (node.Orchestrator.WorkWriter.TryWrite(new BeaconSyncOrchestrator.PrepareSlotItem(ProposalSlot))) { }
+        }
+
+        Task<bool> publication = node.Api.PublishBlock(new SignedBlockContents(node.Sign(produced.Block, Proposer), produced.Blobs, produced.KzgProofs), CancellationToken.None).AsTask();
+        if (admission == Admission.HeldForItsSlot) await node.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
+        bool waiting = !publication.IsCompleted;
+        int publishedBeforeStop = node.Published.Count;
+        using CancellationTokenSource stopping = new();
+        await stopping.CancelAsync();
+        await Assert.CatchAsync<OperationCanceledException>(async () => await node.Orchestrator.RunWorkerAsync(stopping.Token));
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(waiting, Is.True);
+        Assert.That(publishedBeforeStop, Is.EqualTo(1 + Eip7594DasConstants.NumberOfColumns), "the columns go out with the block, before the import is admitted");
+        BeaconNodeApiException? refusal = await Assert.ThrowsAsync<BeaconNodeApiException>(async () => await publication.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.That(refusal!.Error, Is.EqualTo(BeaconNodeApiError.NotReady));
+        Assert.That(refusal.Message, Does.Contain("stopped before importing"));
+    }
+
+    [Test]
+    public async Task A_block_requested_inside_the_clock_allowance_before_its_slot_is_built_once_its_slot_is_ticked()
     {
         using ProposingNode node = new(blobCount: 0, genesisAnchor: false);
         await node.Start(ProposalSlot - 1, millisecondsIntoSlot: (long)Spec.SecondsPerSlot * 1000 - 200);
         await node.Api.PrepareBeaconProposers([new ProposerPreparation(Proposer, FeeRecipient)], CancellationToken.None);
-        ProducedBlock produced = await node.Produce(node.RandaoReveal(Proposer));
+
+        Task<ProducedBlock> request = node.Api.ProduceBlock(ProposalSlot, node.RandaoReveal(Proposer), Graffiti, CancellationToken.None).AsTask();
+        await node.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
+        int buildsBeforeItsTick = node.Builds;
+        await node.Tick(ProposalSlot, 100);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(buildsBeforeItsTick, Is.Zero, "the head is selected only once the slot's tick has cleared the proposer boost and applied the votes before it");
+        Assert.That((await request).Block.Slot, Is.EqualTo(ProposalSlot));
+        HeadSnapshot headBeforeRequest = node.Heads.Current!;
+        await node.Produce(node.RandaoReveal(Proposer));
+        Assert.That(node.Heads.Current, Is.Not.SameAs(headBeforeRequest), "a request selects its parent with a head step of its own, as an applied vote leaves the cached head current");
+    }
+
+    [Test]
+    public async Task A_block_published_inside_the_clock_allowance_before_its_slot_is_answered_once_its_slot_imports_it()
+    {
+        ProducedBlock produced = await ProduceInItsSlot(blobCount: 0);
+        using ProposingNode node = new(blobCount: 0, genesisAnchor: false);
+        await node.Start(ProposalSlot - 1, millisecondsIntoSlot: (long)Spec.SecondsPerSlot * 1000 - 200);
 
         Task<bool> publication = node.Api.PublishBlock(new SignedBlockContents(node.Sign(produced.Block, Proposer), produced.Blobs, produced.KzgProofs), CancellationToken.None).AsTask();
         await node.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
@@ -182,6 +317,64 @@ public class BlockProductionTests
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(refusal, slotPassed ? Is.TypeOf<BeaconNodeApiException>() : Is.InstanceOf<OperationCanceledException>());
         Assert.That(node.Builds, Is.Zero);
+    }
+
+    [Test]
+    public async Task The_block_packs_the_votes_whose_new_flags_reward_the_proposer_most_before_those_with_more_attesters()
+    {
+        // Each slot of the anchor's epoch has one committee, of two members.
+        const ulong slot = 14;
+        using ProposingNode node = new(blobCount: 0, genesisAnchor: false);
+        await node.Start(slot, millisecondsIntoSlot: 100);
+        int proposer = (int)node.State.ProposerLookahead![(int)slot];
+        await node.Api.PrepareBeaconProposers([new ProposerPreparation((ulong)proposer, FeeRecipient)], CancellationToken.None);
+        // Included more than five slots late, a vote earns its target flag only; the vote of the slot before earns its source and head flags too.
+        for (ulong late = 0; late < Presets.MaxAttestationsElectra; late++) node.PoolVote(late, members: 2);
+        node.PoolVote(slot - 1, members: 1);
+
+        Task<ProducedBlock> request = node.Api.ProduceBlock(slot, node.RandaoReveal(proposer), Graffiti, CancellationToken.None).AsTask();
+        await node.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
+        Attestation[] packed = (await request).Block.Body!.Attestations!;
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(packed, Has.Length.EqualTo(Presets.MaxAttestationsElectra));
+        Assert.That(packed.Select(static attestation => attestation.Data!.Slot), Has.Member(slot - 1));
+    }
+
+    [Test]
+    public async Task A_head_that_moves_after_the_next_slot_was_prepared_has_that_payload_built_again_on_it()
+    {
+        const ulong nextSlot = ProposalSlot + 1;
+        using ProposingNode node = new(blobCount: 0, genesisAnchor: false);
+        await node.Start(ProposalSlot, millisecondsIntoSlot: 100);
+        ulong nextProposer = node.State.ProposerLookahead![(int)nextSlot];
+        await node.Api.PrepareBeaconProposers([new ProposerPreparation(Proposer, FeeRecipient), new ProposerPreparation(nextProposer, FeeRecipient)], CancellationToken.None);
+        ProducedBlock produced = await node.Produce(node.RandaoReveal(Proposer));
+        node.SetClock(ProposalSlot, 9_000);
+        node.Orchestrator.WorkWriter.TryWrite(new BeaconSyncOrchestrator.PrepareSlotItem(nextSlot));
+        await node.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
+
+        await node.Publish(new SignedBlockContents(node.Sign(produced.Block, Proposer), produced.Blobs, produced.KzgProofs));
+
+        ulong nextSlotTime = Spec.GenesisTime + nextSlot * Spec.SecondsPerSlot;
+        Hash256? anchorPayload = node.State.LatestExecutionPayloadHeader!.BlockHash;
+        Assert.That(node.BuildRequests.Select(static build => (build.Forkchoice.HeadBlockHash, build.Attributes.Timestamp)),
+            Is.EqualTo(new[] { (anchorPayload, Spec.GenesisTime + ProposalSlot * Spec.SecondsPerSlot), (anchorPayload, nextSlotTime), (PayloadHash, nextSlotTime) }),
+            "the next slot's payload was built on the anchor, then again on the block that became the head");
+    }
+
+    [Test]
+    public async Task The_next_slots_payload_is_not_built_early_while_the_node_is_syncing()
+    {
+        ulong wallSlot = Presets.SlotsPerEpoch + 2;
+        using ProposingNode node = new(blobCount: 0, genesisAnchor: false);
+        await node.Start(wallSlot, millisecondsIntoSlot: 9_000);
+        await node.Api.PrepareBeaconProposers([new ProposerPreparation(node.State.ProposerLookahead![(int)wallSlot + 1], FeeRecipient)], CancellationToken.None);
+
+        node.Orchestrator.WorkWriter.TryWrite(new BeaconSyncOrchestrator.PrepareSlotItem(wallSlot + 1));
+        await node.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
+
+        Assert.That(node.Builds, Is.Zero, "a build on the head last sent would move an execution layer that is ahead back to it");
     }
 
     public enum ProductionFlaw { RandaoOfAnotherValidator, NoFeeRecipient, PayloadOffParent, NoPayload, SlotOfHead }
@@ -390,9 +583,17 @@ public class BlockProductionTests
         PeerId? IBeaconP2P.LocalPeerId => null;
         Task IBeaconP2P.StartAsync(CancellationToken token) => Task.CompletedTask;
         ITopic IBeaconP2P.GetTopic(string topicId) => new GossipDigestWindowTests.SilentTopic();
-        void IBeaconP2P.Publish(string topicId, byte[] data) => Published.Add((topicId, data));
+        /// <summary>The topic publishing to fails, as with no peer on it.</summary>
+        public string? UnpublishableTopic { get; set; }
+
+        void IBeaconP2P.Publish(string topicId, byte[] data)
+        {
+            if (topicId == UnpublishableTopic) throw new InvalidOperationException("no peer on the topic");
+            Published.Add((topicId, data));
+        }
         public List<(Hash256 BlockHash, int BlobCount, byte[][] Requests)> NewPayloads { get; } = [];
         public int Builds => _builds.Count;
+        public IReadOnlyList<(ForkchoiceStateV1 Forkchoice, PayloadAttributes Attributes)> BuildRequests => _builds;
 
         /// <summary>The execution block the built payload names as its parent, or <c>null</c> for the head of the forkchoice state it was asked on.</summary>
         public Hash256? PayloadParent { get; set; }
@@ -408,6 +609,14 @@ public class BlockProductionTests
             Orchestrator.Initialize(Importer, new ForkedBeaconState.OfFulu(State), new ForkedSignedBeaconBlock.OfFulu(AnchorBlock), AnchorRoot);
             Orchestrator.GossipStarted = true;
             await Orchestrator.RunHeadStepAsync(CancellationToken.None);
+        }
+
+        /// <summary>Sets the clock <paramref name="millisecondsIntoSlot"/> into <paramref name="slot"/> and runs the worker's tick of that slot.</summary>
+        public async Task Tick(ulong slot, long millisecondsIntoSlot)
+        {
+            SetClock(slot, millisecondsIntoSlot);
+            Orchestrator.WorkWriter.TryWrite(new BeaconSyncOrchestrator.SlotTickItem(slot));
+            await Orchestrator.ProcessQueuedAsync(CancellationToken.None);
         }
 
         public void SetClock(ulong slot, long millisecondsIntoSlot) =>
@@ -446,8 +655,8 @@ public class BlockProductionTests
         public AttestationData SeedOperations()
         {
             int[] committee = CommitteeCache.Build(State, 0).GetBeaconCommittee(0, 0).ToArray();
-            AttestationData vote = Vote(Hash256.Zero);
-            AttestationData offSource = Vote(Keccak.Compute("a source the state does not justify"));
+            AttestationData vote = Vote(Hash256.Zero, 0);
+            AttestationData offSource = Vote(Keccak.Compute("a source the state does not justify"), 0);
             BlockAttestationPool blockPool = _container.Resolve<BlockAttestationPool>();
             blockPool.Add(new Attestation
             {
@@ -485,7 +694,7 @@ public class BlockProductionTests
         {
             int[] committee = CommitteeCache.Build(State, 0).GetBeaconCommittee(0, 0).ToArray();
             int[] outsiders = [.. Enumerable.Range(0, ValidatorCount).Except(committee).Take(committee.Length)];
-            AttestationData vote = Vote(Hash256.Zero);
+            AttestationData vote = Vote(Hash256.Zero, 0);
             _container.Resolve<BlockAttestationPool>().Add(new Attestation
             {
                 AggregationBits = new BitArray(committee.Length, true),
@@ -495,9 +704,25 @@ public class BlockProductionTests
             });
         }
 
-        private AttestationData Vote(Hash256 sourceRoot) => new()
+        /// <summary>Pools the aggregate of the first <paramref name="members"/> of committee 0 at <paramref name="slot"/>, voting for the anchor.</summary>
+        public void PoolVote(ulong slot, int members)
         {
-            Slot = 0,
+            int[] committee = CommitteeCache.Build(State, 0).GetBeaconCommittee(slot, 0).ToArray();
+            AttestationData vote = Vote(Hash256.Zero, slot);
+            BitArray bits = new(committee.Length);
+            for (int position = 0; position < members; position++) bits[position] = true;
+            _container.Resolve<BlockAttestationPool>().Add(new Attestation
+            {
+                AggregationBits = bits,
+                Data = vote,
+                Signature = GloasTestFixtures.AggregateSignature(AttesterSigningRoot(vote), committee[..members]),
+                CommitteeBits = new BitArray(Presets.MaxCommitteesPerSlot) { [0] = true },
+            });
+        }
+
+        private AttestationData Vote(Hash256 sourceRoot, ulong slot) => new()
+        {
+            Slot = slot,
             BeaconBlockRoot = AnchorRoot,
             Source = new Checkpoint { Epoch = 0, Root = sourceRoot },
             Target = new Checkpoint { Epoch = 0, Root = AnchorRoot },

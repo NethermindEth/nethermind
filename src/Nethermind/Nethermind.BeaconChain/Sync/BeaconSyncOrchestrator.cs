@@ -157,6 +157,8 @@ public sealed class BeaconSyncOrchestrator(
 
     // Publications of blocks this node imported before their slot, answered once the slot's tick has retried them. Touched by the worker only.
     private readonly List<LocalBlockItem> _earlyLocalBlocks = [];
+    // Block requests admitted before their slot's tick, built once it and the votes before it are applied.
+    private readonly List<EarlyProduction> _earlyProductions = [];
 
     /// <summary>1 while a <see cref="VoteWakeItem"/> may be queued in the work channel, so a vote flood adds at most one item there.</summary>
     private int _voteWakeQueued;
@@ -273,6 +275,8 @@ public sealed class BeaconSyncOrchestrator(
     private ulong _anchorSlot;
     private ulong _anchorCheckpointEpoch;
     private HeadView? _lastHead;
+    // The slot whose payload the worker last prepared, two thirds into the slot before.
+    private ulong _preparedSlot;
     private bool _elInSync;
 
     private (Hash256 Root, Hash256 ExecutionHash, bool Full)? _appliedValidHead;
@@ -329,6 +333,9 @@ public sealed class BeaconSyncOrchestrator(
 
     /// <summary><see cref="ProduceBlockItem"/> for a Gloas slot (<see cref="GloasBlockProducer"/>).</summary>
     private sealed record ProduceGloasBlockItem(ulong Slot, BlsSignature RandaoReveal, Hash256 Graffiti, TaskCompletionSource<ProducedGloasBlock> Produced) : WorkItem;
+
+    /// <summary>A block request of either fork held until the tick of <paramref name="Slot"/> is applied.</summary>
+    private sealed record EarlyProduction(ulong Slot, Func<CancellationToken, Task> Build, Func<Exception, bool> Refuse);
 
     /// <summary>A block this node published for a validator, with its data column sidecars: all of them in column order, or none for a block without blobs.</summary>
     private sealed record LocalBlockItem(SignedBeaconBlock Block, Hash256 Root, DataColumnSidecar[] Columns, TaskCompletionSource<bool> Integrated) : WorkItem;
@@ -553,7 +560,8 @@ public sealed class BeaconSyncOrchestrator(
         _digestBytes = null;
         _nextRotation = GossipTopics.NextRotation(spec, epoch);
 
-        importer.OnSlotTick(slotClock.CurrentSlot);
+        _appliedSlotTick = slotClock.CurrentSlot;
+        importer.OnSlotTick(_appliedSlotTick);
         statusHolder.EarliestAvailableSlotSource = EarliestAvailableSlot;
         if (engine is EngineDriver driver) driver.IsCatchingUp = () => IsForkchoiceHeadCatchingUp;
         StatusMessageV2 anchorStatus = new()
@@ -697,6 +705,10 @@ public sealed class BeaconSyncOrchestrator(
     }
 
     /// <summary>The single consumer of the work and vote channels; completes when the work channel is completed or the token fires.</summary>
+    /// <remarks>
+    /// The work channel is completed once it stops, so a writer waiting for room in it fails instead of waiting for ever, and the locally
+    /// published blocks it has not imported and the block requests it has not built are refused.
+    /// </remarks>
     internal async Task RunWorkerAsync(CancellationToken token)
     {
         ChannelReader<WorkItem> reader = _work.Reader;
@@ -711,7 +723,22 @@ public sealed class BeaconSyncOrchestrator(
         finally
         {
             peerManager.PeerAdmitted -= OnPeerAdmitted;
+            _work.Writer.TryComplete();
+            // No slot tick follows, so the blocks already admitted, queued or held for their slot, are never imported.
+            while (reader.TryRead(out WorkItem? item))
+            {
+                if (item is LocalBlockItem local) RefuseStopped(local);
+            }
+
+            foreach (LocalBlockItem early in _earlyLocalBlocks) RefuseStopped(early);
+            _earlyLocalBlocks.Clear();
+            foreach (EarlyProduction early in _earlyProductions)
+                early.Refuse(ValidatorApiHead.NotReady("The node stopped before building the block."));
+            _earlyProductions.Clear();
         }
+
+        static void RefuseStopped(LocalBlockItem item) =>
+            item.Integrated.TrySetException(ValidatorApiHead.NotReady("The block was published, but the node stopped before importing it."));
     }
 
     /// <summary>Queues each admitted peer for the worker; an admission the full queue refuses is left to the slot tick.</summary>
@@ -750,6 +777,12 @@ public sealed class BeaconSyncOrchestrator(
                        TryReadVoteBefore(_heldAggregates.Reader, reachedTick.Slot + 1, out vote))
                 {
                     await ProcessVoteAsync(vote, token);
+                }
+
+                foreach (EarlyProduction due in _earlyProductions.FindAll(early => early.Slot <= _appliedSlotTick))
+                {
+                    _earlyProductions.Remove(due);
+                    await due.Build(token);
                 }
             }
         }
@@ -954,11 +987,8 @@ public sealed class BeaconSyncOrchestrator(
                 if (_importer is BlockImporter importer && _lastHead is { } currentHead)
                 {
                     importer.PrepareNextSlot(currentHead.HeadRoot, prepare.Slot);
-                    if (ValidForkchoice(currentHead) is { } sent)
-                    {
-                        if (spec.IsGloasSlot(prepare.Slot)) await gloasBlockProducer.PreparePayloadAsync(importer, currentHead, sent.Head, sent.Safe, sent.Finalized, prepare.Slot);
-                        else await beaconBlockProducer.PreparePayloadAsync(importer, currentHead.HeadRoot, sent.Head, sent.Safe, sent.Finalized, prepare.Slot);
-                    }
+                    _preparedSlot = prepare.Slot;
+                    await PreparePayloadAsync(importer, currentHead, prepare.Slot);
                 }
                 break;
             case ProduceBlockItem produce:
@@ -2922,6 +2952,7 @@ public sealed class BeaconSyncOrchestrator(
             _logger.Info(GloasForkBanner.Render(head.HeadSlot, spec.GetEpoch(head.HeadSlot)));
         }
 
+        Hash256? previousHeadRoot = _lastHead?.HeadRoot;
         _lastHead = head;
         Metrics.BeaconChainHeadSlot = head.HeadSlot;
         Volatile.Write(ref _publishedHeadSlot, head.HeadSlot);
@@ -2944,6 +2975,23 @@ public sealed class BeaconSyncOrchestrator(
         {
             StartGossip();
         }
+
+        // A head that moves after the next slot's payload was prepared leaves that build on the old head, which the proposal discards.
+        if (head.HeadRoot != previousHeadRoot && _preparedSlot == slotClock.CurrentSlot + 1 && importer is BlockImporter blockImporter)
+            await PreparePayloadAsync(blockImporter, head, _preparedSlot);
+    }
+
+    /// <summary>Has the execution layer start building the payload of <paramref name="slot"/> on <paramref name="head"/>, unless the node is syncing.</summary>
+    /// <remarks>
+    /// While the node catches up, an execution layer ahead of it keeps its own head, and a build on the older head last sent would move it
+    /// back; <see cref="IProposerApi.ProduceBlock"/> refuses then anyway.
+    /// </remarks>
+    private async Task PreparePayloadAsync(BlockImporter importer, HeadView head, ulong slot)
+    {
+        if (slotClock.IsSyncing(slotClock.SyncDistance(head.HeadSlot))) return;
+        if (ValidForkchoice(head) is not { } sent) return;
+        if (spec.IsGloasSlot(slot)) await gloasBlockProducer.PreparePayloadAsync(importer, head, sent.Head, sent.Safe, sent.Finalized, slot);
+        else await beaconBlockProducer.PreparePayloadAsync(importer, head.HeadRoot, sent.Head, sent.Safe, sent.Finalized, slot);
     }
 
     private void PublishHead(IBlockImporter importer, HeadView head, ulong finalizedEpoch, bool executionInSync)
@@ -3055,14 +3103,25 @@ public sealed class BeaconSyncOrchestrator(
     private ForkchoiceHashes? ValidForkchoice(HeadView head) =>
         _lastForkchoice is { Status.Status: PayloadStatus.Valid } last && head.HeadExecutionHash is { } headExec && last.Hashes.Head == SentHead(head.HeadRoot, headExec) ? last.Hashes : null;
 
-    /// <summary>Builds the asked block on the head, after a head step when imports or a tick moved it, and answers <paramref name="produced"/> with the block or the refusal.</summary>
-    /// <remarks>A request whose caller stopped waiting is already answered, and is skipped; one of a slot the clock has passed is refused.</remarks>
+    /// <summary>Builds the asked block on the head a head step selects, and answers <paramref name="produced"/> with the block or the refusal.</summary>
+    /// <remarks>
+    /// A request whose caller stopped waiting is already answered, and is skipped; one of a slot the clock has passed is refused. One admitted
+    /// before its slot's tick waits for it, so the head is selected with the proposer boost cleared and the votes before the slot applied
+    /// (phase0/validator.md "Block proposal").
+    /// </remarks>
     private async Task ProduceBlockAsync<TBlock>(ulong slot, TaskCompletionSource<TBlock> produced, Func<BlockImporter, HeadView, ForkchoiceHashes, Task<TBlock>> produce, CancellationToken token)
     {
         if (produced.Task.IsCompleted) return;
+        if (slot > _appliedSlotTick)
+        {
+            _earlyProductions.Add(new EarlyProduction(slot, workerToken => ProduceBlockAsync(slot, produced, produce, workerToken), produced.TrySetException));
+            return;
+        }
+
         try
         {
-            if (_lastForkchoice is null || _importedSinceHeadStep || _importer!.IsHeadStale) await RunHeadStepAsync(token);
+            // Always: a vote applied since the last head step does not mark the cached head stale.
+            await RunHeadStepAsync(token);
             if (_importer is not BlockImporter importer || _lastHead is not { } head)
                 throw new BeaconNodeApiException(BeaconNodeApiError.NotReady, "The node has no head to build a block on.");
             if (head.HeadSlot >= slot)

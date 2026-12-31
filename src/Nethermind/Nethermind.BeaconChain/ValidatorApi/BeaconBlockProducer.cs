@@ -31,9 +31,10 @@ namespace Nethermind.BeaconChain.ValidatorApi;
 /// validator proposes the next slot; otherwise it starts when the block is asked for and the execution layer has no time to fill it.
 /// </para>
 /// <para>
-/// Attestations are packed greedily, most attesters first, from the on-chain aggregates of the <see cref="BlockAttestationPool"/>: each is run
-/// through <c>process_attestation</c> on a copy of the block's state, and one is kept only when it passes and sets a participation flag the
-/// state does not have yet, up to <c>MAX_ATTESTATIONS_ELECTRA</c>. The sync aggregate combines the best contribution held of each
+/// Attestations are packed greedily from the on-chain aggregates of the <see cref="BlockAttestationPool"/>, the one whose new participation
+/// flags reward the proposer most first, ranked again against the flags of those packed before it: each is run through
+/// <c>process_attestation</c> on a copy of the block's state, and one is kept only when it passes and sets a participation flag the state
+/// does not have yet, up to <c>MAX_ATTESTATIONS_ELECTRA</c>. The sync aggregate combines the best contribution held of each
 /// subcommittee for the previous slot and the parent root, and is kept only when <c>process_sync_aggregate</c> accepts it with its
 /// signature. Slashings, voluntary exits and BLS-to-execution changes are left empty: the node pools none.
 /// </para>
@@ -91,8 +92,6 @@ public sealed class BeaconBlockProducer(
     public async Task<ProducedBlock> ProduceAsync(BlockImporter importer, Hash256 headRoot, Hash256 headExecHash, Hash256 safeExecHash, Hash256 finalizedExecHash,
         ulong slot, BlsSignature randaoReveal, Hash256 graffiti)
     {
-        PreparedPayload? prepared = _prepared;
-        _prepared = null;
         if (importer.AdvanceForProposal(headRoot, slot) is not ({ } preState, { } cache))
             throw new BeaconNodeApiException(BeaconNodeApiError.NotReady, $"The post-state of the head {headRoot} is not held.");
 
@@ -105,6 +104,9 @@ public sealed class BeaconBlockProducer(
         if (preState.LatestExecutionPayloadHeader!.BlockHash != headExecHash)
             throw new BeaconNodeApiException(BeaconNodeApiError.NotReady, $"The execution layer's head {headExecHash} is not the payload of the head {headRoot}.");
 
+        // Taken only now, so a refused request leaves the early build to the next one.
+        PreparedPayload? prepared = _prepared;
+        _prepared = null;
         byte[] payloadId = prepared is not null && prepared.ParentRoot == headRoot && prepared.Slot == slot && prepared.FeeRecipient == feeRecipient
             ? prepared.PayloadId
             : await StartBuild(headExecHash, safeExecHash, finalizedExecHash, Attributes(preState, feeRecipient));

@@ -146,7 +146,7 @@ public class GloasBlockProductionTests
             ProductionFlaw.SlotPastTheNext => FirstSlot + 2,
             _ => FirstSlot,
         };
-        node.SetClock(FirstSlot);
+        await node.Tick(FirstSlot);
         if (flaw != ProductionFlaw.NoFeeRecipient) await node.PrepareProposers();
         int signer = (int)node.ProposerOf(FirstSlot) + (flaw == ProductionFlaw.RandaoOfAnotherValidator ? 1 : 0);
 
@@ -288,7 +288,15 @@ public class GloasBlockProductionTests
             await Orchestrator.RunHeadStepAsync(CancellationToken.None);
         }
 
-        public void SetClock(ulong slot) => _time.Set(DateTimeOffset.FromUnixTimeSeconds((long)(Spec.GenesisTime + slot * Spec.SecondsPerSlot)).UtcDateTime.AddMilliseconds(100));
+        /// <summary>Moves the clock to <paramref name="slot"/> and runs the worker's tick of it.</summary>
+        public async Task Tick(ulong slot)
+        {
+            SetClock(slot);
+            Orchestrator.WorkWriter.TryWrite(new BeaconSyncOrchestrator.SlotTickItem(slot));
+            await Orchestrator.ProcessQueuedAsync(CancellationToken.None);
+        }
+
+        private void SetClock(ulong slot) => _time.Set(DateTimeOffset.FromUnixTimeSeconds((long)(Spec.GenesisTime + slot * Spec.SecondsPerSlot)).UtcDateTime.AddMilliseconds(100));
 
         public ulong ProposerOf(ulong slot) => State.ProposerLookahead![(int)(slot - FirstSlot)];
 
@@ -305,7 +313,7 @@ public class GloasBlockProductionTests
                 await Orchestrator.ProcessQueuedAsync(CancellationToken.None);
             }
 
-            SetClock(slot);
+            await Tick(slot);
             return await Produce(slot, (int)ProposerOf(slot));
         }
 
