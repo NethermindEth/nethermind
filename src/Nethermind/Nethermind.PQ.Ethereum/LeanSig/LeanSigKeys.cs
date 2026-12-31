@@ -232,6 +232,10 @@ public sealed class LeanSigSecretKey : IDisposable
     /// Decodes a secret key; null when the bytes are not a valid encoding or the trees do not have the shapes that
     /// key generation gives them (signing relies on those shapes).
     /// </summary>
+    /// <remarks>
+    /// Only the shapes are checked. The PRF key, the parameter and the tree nodes are taken as they are, so a key that
+    /// changed in storage can decode and then sign signatures that do not verify.
+    /// </remarks>
     public static LeanSigSecretKey? FromBytes(LeanSigParameters parameters, ReadOnlySpan<byte> bytes)
     {
         ArgumentNullException.ThrowIfNull(parameters);
@@ -254,7 +258,8 @@ public sealed class LeanSigSecretKey : IDisposable
 
         ulong w = (ulong)c.LeavesPerBottomTree, half = (ulong)(c.LogLifetime / 2);
         if (activation % w != 0 || active % w != 0 || active < 2 * w || active > c.Lifetime || activation > c.Lifetime - active) return null;
-        if (leftIndex < activation / w || (leftIndex + 2) * w > activation + active) return null;
+        // Compared in bottom trees: the product (leftIndex + 2) * w wraps for an index near 2^64 / w.
+        if (leftIndex < activation / w || leftIndex > (activation + active) / w - 2) return null;
         if (top.Depth != (ulong)c.LogLifetime || top.LowestLayer != half || top.Layers.Length != (int)half + 1) return null;
         foreach (LeanSigLayer layer in top.Layers) if (layer.Count == 0) return null;
         if (top.Layers[0].StartIndex > activation / w || top.Layers[0].StartIndex + (ulong)top.Layers[0].Count < (activation + active) / w) return null;
