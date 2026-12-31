@@ -154,6 +154,8 @@ public sealed class BeaconSyncOrchestrator(
 
     // Publications of blocks this node imported before their slot, answered once the slot's tick has retried them. Touched by the worker only.
     private readonly List<LocalBlockItem> _earlyLocalBlocks = [];
+    // Block requests admitted before their slot's tick, built once it and the votes before it are applied.
+    private readonly List<ProduceBlockItem> _earlyProductions = [];
 
     /// <summary>1 while a <see cref="VoteWakeItem"/> may be queued in the work channel, so a vote flood adds at most one item there.</summary>
     private int _voteWakeQueued;
@@ -695,7 +697,7 @@ public sealed class BeaconSyncOrchestrator(
     /// <summary>The single consumer of the work and vote channels; completes when the work channel is completed or the token fires.</summary>
     /// <remarks>
     /// The work channel is completed once it stops, so a writer waiting for room in it fails instead of waiting for ever, and the locally
-    /// published blocks it has not imported are refused.
+    /// published blocks it has not imported and the block requests it has not built are refused.
     /// </remarks>
     internal async Task RunWorkerAsync(CancellationToken token)
     {
@@ -720,6 +722,9 @@ public sealed class BeaconSyncOrchestrator(
 
             foreach (LocalBlockItem early in _earlyLocalBlocks) RefuseStopped(early);
             _earlyLocalBlocks.Clear();
+            foreach (ProduceBlockItem early in _earlyProductions)
+                early.Produced.TrySetException(ValidatorApiHead.NotReady("The node stopped before building the block."));
+            _earlyProductions.Clear();
         }
 
         static void RefuseStopped(LocalBlockItem item) =>
@@ -762,6 +767,12 @@ public sealed class BeaconSyncOrchestrator(
                        TryReadVoteBefore(_heldAggregates.Reader, reachedTick.Slot + 1, out vote))
                 {
                     await ProcessVoteAsync(vote, token);
+                }
+
+                foreach (ProduceBlockItem due in _earlyProductions.FindAll(early => early.Slot <= _appliedSlotTick))
+                {
+                    _earlyProductions.Remove(due);
+                    await ProduceBlockAsync(due, token);
                 }
             }
         }
@@ -3050,10 +3061,20 @@ public sealed class BeaconSyncOrchestrator(
         _lastForkchoice is { Status.Status: PayloadStatus.Valid } last && head.HeadExecutionHash is { } headExec && last.Hashes.Head == SentHead(head.HeadRoot, headExec) ? last.Hashes : null;
 
     /// <summary>Builds the asked block on the head, after a head step when imports or a tick moved it, and answers the item with the block or the refusal.</summary>
-    /// <remarks>An item whose caller stopped waiting is already answered, and is skipped, as is one of a slot the clock has passed.</remarks>
+    /// <remarks>
+    /// An item whose caller stopped waiting is already answered, and is skipped, as is one of a slot the clock has passed. One admitted before
+    /// its slot's tick waits for it, so the head is selected with the proposer boost cleared and the votes before the slot applied
+    /// (phase0/validator.md "Block proposal").
+    /// </remarks>
     private async Task ProduceBlockAsync(ProduceBlockItem item, CancellationToken token)
     {
         if (item.Produced.Task.IsCompleted) return;
+        if (item.Slot > _appliedSlotTick)
+        {
+            _earlyProductions.Add(item);
+            return;
+        }
+
         try
         {
             if (_importedSinceHeadStep || _importer!.IsHeadStale) await RunHeadStepAsync(token);

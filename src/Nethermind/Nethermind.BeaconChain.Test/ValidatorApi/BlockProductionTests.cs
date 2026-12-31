@@ -77,7 +77,7 @@ public class BlockProductionTests
         if (builtEarly)
         {
             await node.PrepareNextSlot();
-            node.SetClock(ProposalSlot, 100);
+            await node.Tick(ProposalSlot, 100);
             await Assert.ThrowsAsync<BeaconNodeApiException>(async () => await node.Produce(node.RandaoReveal(Proposer + 1)));
         }
 
@@ -223,16 +223,23 @@ public class BlockProductionTests
         Assert.That((await Assert.ThrowsAsync<BeaconNodeApiException>(async () => await retry.WaitAsync(TimeSpan.FromSeconds(10))))!.Error, Is.EqualTo(BeaconNodeApiError.NotReady));
     }
 
+    /// <summary>The block of <see cref="ProposalSlot"/>, built by another node that has ticked into that slot.</summary>
+    private static async Task<ProducedBlock> ProduceInItsSlot(int blobCount)
+    {
+        using ProposingNode builder = new(blobCount, genesisAnchor: false);
+        await builder.Start(ProposalSlot, millisecondsIntoSlot: 100);
+        await builder.Api.PrepareBeaconProposers([new ProposerPreparation(Proposer, FeeRecipient)], CancellationToken.None);
+        return await builder.Produce(builder.RandaoReveal(Proposer));
+    }
+
     public enum Admission { QueueFull, Queued, HeldForItsSlot }
 
     [Test]
     public async Task A_published_block_the_worker_stops_before_importing_has_its_columns_published_and_is_refused([Values] Admission admission)
     {
+        ProducedBlock produced = await ProduceInItsSlot(blobCount: 1);
         using ProposingNode node = new(blobCount: 1, genesisAnchor: false);
-        if (admission == Admission.HeldForItsSlot) await node.Start(ProposalSlot - 1, millisecondsIntoSlot: (long)Spec.SecondsPerSlot * 1000 - 200);
-        else await node.Start(ProposalSlot, millisecondsIntoSlot: 100);
-        await node.Api.PrepareBeaconProposers([new ProposerPreparation(Proposer, FeeRecipient)], CancellationToken.None);
-        ProducedBlock produced = await node.Produce(node.RandaoReveal(Proposer));
+        await node.Start(admission == Admission.HeldForItsSlot ? ProposalSlot - 1 : ProposalSlot, admission == Admission.HeldForItsSlot ? (long)Spec.SecondsPerSlot * 1000 - 200 : 100);
         if (admission == Admission.QueueFull)
         {
             while (node.Orchestrator.WorkWriter.TryWrite(new BeaconSyncOrchestrator.PrepareSlotItem(ProposalSlot))) { }
@@ -255,12 +262,28 @@ public class BlockProductionTests
     }
 
     [Test]
-    public async Task A_block_published_inside_the_clock_allowance_before_its_slot_is_answered_once_its_slot_imports_it()
+    public async Task A_block_requested_inside_the_clock_allowance_before_its_slot_is_built_once_its_slot_is_ticked()
     {
         using ProposingNode node = new(blobCount: 0, genesisAnchor: false);
         await node.Start(ProposalSlot - 1, millisecondsIntoSlot: (long)Spec.SecondsPerSlot * 1000 - 200);
         await node.Api.PrepareBeaconProposers([new ProposerPreparation(Proposer, FeeRecipient)], CancellationToken.None);
-        ProducedBlock produced = await node.Produce(node.RandaoReveal(Proposer));
+
+        Task<ProducedBlock> request = node.Api.ProduceBlock(ProposalSlot, node.RandaoReveal(Proposer), Graffiti, CancellationToken.None).AsTask();
+        await node.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
+        int buildsBeforeItsTick = node.Builds;
+        await node.Tick(ProposalSlot, 100);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(buildsBeforeItsTick, Is.Zero, "the head is selected only once the slot's tick has cleared the proposer boost and applied the votes before it");
+        Assert.That((await request).Block.Slot, Is.EqualTo(ProposalSlot));
+    }
+
+    [Test]
+    public async Task A_block_published_inside_the_clock_allowance_before_its_slot_is_answered_once_its_slot_imports_it()
+    {
+        ProducedBlock produced = await ProduceInItsSlot(blobCount: 0);
+        using ProposingNode node = new(blobCount: 0, genesisAnchor: false);
+        await node.Start(ProposalSlot - 1, millisecondsIntoSlot: (long)Spec.SecondsPerSlot * 1000 - 200);
 
         Task<bool> publication = node.Api.PublishBlock(new SignedBlockContents(node.Sign(produced.Block, Proposer), produced.Blobs, produced.KzgProofs), CancellationToken.None).AsTask();
         await node.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
@@ -582,7 +605,15 @@ public class BlockProductionTests
             Importer = (BlockImporter)_container.Resolve<IBlockImporterFactory>().Create(new ForkedBeaconState.OfFulu(State), new ForkedSignedBeaconBlock.OfFulu(AnchorBlock), AnchorRoot);
             Orchestrator.Initialize(Importer, new ForkedBeaconState.OfFulu(State), new ForkedSignedBeaconBlock.OfFulu(AnchorBlock), AnchorRoot);
             Orchestrator.GossipStarted = true;
-            await Orchestrator.RunHeadStepAsync(CancellationToken.None);
+            await Tick(wallSlot, millisecondsIntoSlot);
+        }
+
+        /// <summary>Sets the clock <paramref name="millisecondsIntoSlot"/> into <paramref name="slot"/> and runs the worker's tick of that slot.</summary>
+        public async Task Tick(ulong slot, long millisecondsIntoSlot)
+        {
+            SetClock(slot, millisecondsIntoSlot);
+            Orchestrator.WorkWriter.TryWrite(new BeaconSyncOrchestrator.SlotTickItem(slot));
+            await Orchestrator.ProcessQueuedAsync(CancellationToken.None);
         }
 
         public void SetClock(ulong slot, long millisecondsIntoSlot) =>
