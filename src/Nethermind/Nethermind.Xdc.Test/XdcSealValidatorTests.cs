@@ -33,7 +33,7 @@ internal class XdcSealValidatorTests
             //Should this throw instead?
             return false;
         }
-        ulong parentRound = extraFields.QuorumCert.ProposedBlockInfo.Round;
+        ulong parentRound = extraFields.QuorumCert!.ProposedBlockInfo.Round;
         ulong epochStart = extraFields.BlockRound - extraFields.BlockRound % spec.EpochLength;
 
         return parentRound < epochStart;
@@ -70,15 +70,14 @@ internal class XdcSealValidatorTests
     }
 
     [Test]
-    public void ValidateSeal_ValidSeal_ReturnsTrue([Values] bool highS)
+    public void ValidateSeal_ValidSeal_ReturnsTrue()
     {
         EthereumEcdsa ecdsa = new(0);
         XdcSealValidator validator = new(Substitute.For<IMasternodesCalculator>(), Substitute.For<IEpochSwitchManager>(), Substitute.For<ISpecProvider>());
         XdcBlockHeader header = Build.A.XdcBlockHeader()
         .TestObject;
         header.Beneficiary = TestItem.AddressA;
-        Signature seal = ecdsa.Sign(TestItem.PrivateKeyA, header);
-        header.Validator = (highS ? XdcTestHelper.CreateMalleableSignature(seal) : seal).BytesWithRecovery;
+        header.Validator = ecdsa.Sign(TestItem.PrivateKeyA, header).BytesWithRecovery;
 
         using (Assert.EnterMultipleScope())
         {
@@ -124,6 +123,12 @@ internal class XdcSealValidatorTests
         foldedRecoveryIdSig[64] += 2;
         yield return new TestCaseData(header, foldedRecoveryIdSig)
             .SetName("RecoveryIdAboveOne");
+
+        header = Build.A.XdcBlockHeader().TestObject;
+        header.Beneficiary = TestItem.AddressA;
+        Signature keyASeal = new EthereumEcdsa(0).Sign(TestItem.PrivateKeyA, header);
+        yield return new TestCaseData(header, XdcTestHelper.CreateMalleableSignature(keyASeal).BytesWithRecovery)
+            .SetName("HighS");
     }
 
     [TestCaseSource(nameof(InvalidSignatureCases))]
@@ -273,6 +278,32 @@ internal class XdcSealValidatorTests
         XdcSealValidator validator = new(masternodesCalculator, epochSwitchManager, specProvider);
 
         Assert.That(validator.ValidateParams(parent, header), Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void ValidateParams_ReorderedEpochSwitchValidators_AreRejectedFromTheFork([Values] bool forkActive, [Values] bool reordered)
+    {
+        Address[] masternodes = [TestItem.AddressA, TestItem.AddressB, TestItem.AddressC];
+        Address[] inHeader = reordered ? [TestItem.AddressA, TestItem.AddressC, TestItem.AddressB] : masternodes;
+        XdcBlockHeader header = Build.A.XdcBlockHeader()
+            .WithValidators(inHeader)
+            .WithExtraFieldsV2(new ExtraFieldsV2(900, new QuorumCertificate(new BlockRoundInfo(Hash256.Zero, 899, 1), [], 1)))
+            .TestObject;
+        header.Author = masternodes[0];
+
+        IXdcReleaseSpec releaseSpec = Substitute.For<IXdcReleaseSpec>();
+        releaseSpec.EpochLength.Returns(900UL);
+        releaseSpec.IsTipValidatorOrderEnabled.Returns(forkActive);
+        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(releaseSpec);
+        IMasternodesCalculator masternodesCalculator = Substitute.For<IMasternodesCalculator>();
+        masternodesCalculator.CalculateNextEpochMasternodes(Arg.Any<ulong>(), Arg.Any<Hash256>(), Arg.Any<IXdcReleaseSpec>())
+            .Returns((masternodes, Array.Empty<Address>()));
+        IEpochSwitchManager epochSwitchManager = Substitute.For<IEpochSwitchManager>();
+        epochSwitchManager.IsEpochSwitchAtBlock(Arg.Any<XdcBlockHeader>()).Returns(true);
+        XdcSealValidator validator = new(masternodesCalculator, epochSwitchManager, specProvider);
+
+        Assert.That(validator.ValidateParams(Build.A.XdcBlockHeader().TestObject, header, out string? error), Is.EqualTo(!(forkActive && reordered)), error);
     }
 
     // Snapshots exist only once their gap block is processed, so forward sync must defer such a header, not reject it.

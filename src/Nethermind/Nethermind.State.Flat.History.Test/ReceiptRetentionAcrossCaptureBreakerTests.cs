@@ -128,6 +128,7 @@ public class ReceiptRetentionAcrossCaptureBreakerTests
 
     private PersistentReceiptStorage CreateStorage() => new(
         _receiptsDb,
+        TestTieredBlockDataStore.DatabaseOnly(_receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)),
         _specProvider,
         new ReceiptsRecovery(new EthereumEcdsa(_specProvider.ChainId), _specProvider),
         _blockTree,

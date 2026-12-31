@@ -157,7 +157,7 @@ public class BlockchainTestsRunner(in BlockchainTestsRunnerOptions options, ITes
                 else if (loadedTest is BlockchainTest test && (_filterRegex is null || test.Name is null || _filterRegex.IsMatch(test.Name)))
                 {
                     test.ChainId = _chainId;
-                    started.Add((test.FixtureId ?? test.Name, test.ForkName));
+                    started.Add(((test.FixtureId ?? test.Name)!, test.ForkName));
                     yield return test;
                 }
             }

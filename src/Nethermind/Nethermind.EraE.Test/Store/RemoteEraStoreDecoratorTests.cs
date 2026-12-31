@@ -193,7 +193,7 @@ public class RemoteEraStoreDecoratorTests
     private async Task<(ulong Epoch, string Filename)> StageRemoteEpochAsync(IContainer ctx, uint? servedAs = null)
     {
         string exportDir = ctx.ResolveTempDirPath();
-        string eraFile = EraPathUtils.GetAllEraFiles(exportDir, EraETestModule.TestNetwork).First();
+        string eraFile = EraPathUtils.GetAllEraFiles(exportDir, EraETestModule.TestNetwork).Order().First();
         string filename = Path.GetFileName(eraFile);
         ulong epoch = ParseEpoch(filename);
         byte[] sha256 = SHA256.HashData(await File.ReadAllBytesAsync(eraFile));

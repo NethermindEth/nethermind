@@ -103,6 +103,16 @@ public sealed class EraExporter(
             earlierFiles[i] = ReadEpochFiles(earlierEpochFiles.GetValueOrDefault(epoch));
             if (FindReusableFile(earlierFiles[i], writeFrom, writeTo) is null)
                 EnsureNoBlocksLost(earlierFiles[i], epoch, writeFrom, writeTo);
+
+            // This export overwrites or deletes the placeholder of an exported epoch, so no manifest entry of it is kept.
+            foreach (EpochFile earlier in earlierFiles[i])
+            {
+                if (!earlier.IsPlaceholder) continue;
+
+                string name = Path.GetFileName(earlier.Path);
+                cachedChecksums.Remove(name);
+                cachedAccumulators.Remove(name);
+            }
         }
 
         // A rewritten epoch whose new file takes the name of an earlier file replaces it in place. Remove the manifest
@@ -122,10 +132,12 @@ public sealed class EraExporter(
             invalidated |= cachedChecksums.Remove(finalName) | cachedAccumulators.Remove(finalName);
         }
 
+        // Collected before any epoch is written, as it fails on an earlier file whose accumulator root cannot be read.
+        SortedDictionary<long, ManifestEntry> manifest = CollectEarlierEntries(destinationPath, cachedChecksums, cachedAccumulators, cancellation);
         if (invalidated)
         {
             cancellation.ThrowIfCancellationRequested();
-            await WriteManifests(destinationPath, CollectEarlierEntries(destinationPath, cachedChecksums, cachedAccumulators).Values, cancellation);
+            await WriteManifests(destinationPath, manifest.Values, cancellation);
         }
 
         await Parallel.ForEachAsync(epochIdxs, new ParallelOptions
@@ -135,8 +147,11 @@ public sealed class EraExporter(
         },
         (epochIdx, cancel) => new ValueTask(WriteEpoch(epochIdx, cancel)));
 
+        // An earlier file may have been moved away while the epochs were written.
+        foreach (long epoch in manifest.Where(e => !fileSystem.File.Exists(Path.Combine(destinationPath, e.Value.FileName))).Select(static e => e.Key).ToArray())
+            manifest.Remove(epoch);
+
         // The epochs of this export replace the entries of an earlier one.
-        SortedDictionary<long, ManifestEntry> manifest = CollectEarlierEntries(destinationPath, cachedChecksums, cachedAccumulators);
         for (int i = 0; i < fileNames.Count; i++)
             manifest[(long)startEpoch + i] = new ManifestEntry(fileNames[i], checksums[i], accumulators[i]);
 
@@ -284,22 +299,15 @@ public sealed class EraExporter(
 
         if (cachedChecksums.TryGetValue(fileName, out ValueHash256 cachedChecksum))
         {
-            // Fast path: both values available from the manifest files — no need to hash the era file.
+            // Fast path: the checksum comes from the manifest — no need to hash the era file.
             checksums[idx] = cachedChecksum;
-            accumulators[idx] = cachedAccumulators.GetValueOrDefault(fileName);
+            accumulators[idx] = GetAccumulatorRoot(cachedAccumulators, existingFile);
         }
         else
         {
             // Slow path: manifest missing or stale — read the era file directly.
             using EraReader reader = new(existingFile);
-            try
-            {
-                accumulators[idx] = reader.ReadAccumulatorRoot();
-            }
-            catch (EraException)
-            {
-                accumulators[idx] = default;
-            }
+            accumulators[idx] = ReadAccumulatorRoot(reader);
             checksums[idx] = reader.CalculateChecksum();
         }
 
@@ -447,41 +455,95 @@ public sealed class EraExporter(
 
     /// <summary>
     /// Keeps the entries of an earlier export whose era files are still in the directory, so the manifests cover the
-    /// whole directory.
+    /// whole directory. A root read from a file is added to <paramref name="cachedAccumulators"/>, so reusing that file
+    /// does not open it again after epochs have been written. Only EraE files of this network are read: the row of any
+    /// other file is carried over with the root the manifest lists, or zero.
     /// </summary>
     private SortedDictionary<long, ManifestEntry> CollectEarlierEntries(
         string destinationPath,
         Dictionary<string, ValueHash256> cachedChecksums,
-        Dictionary<string, ValueHash256> cachedAccumulators)
+        Dictionary<string, ValueHash256> cachedAccumulators,
+        CancellationToken cancellation)
     {
         SortedDictionary<long, ManifestEntry> manifest = [];
         foreach ((string fileName, ValueHash256 checksum) in cachedChecksums)
         {
-            if (EraPathUtils.TryGetEpoch(fileName, out long epoch) && fileSystem.File.Exists(Path.Combine(destinationPath, fileName)))
-                manifest[epoch] = new ManifestEntry(fileName, checksum, cachedAccumulators.GetValueOrDefault(fileName));
+            cancellation.ThrowIfCancellationRequested();
+            string path = Path.Combine(destinationPath, fileName);
+            if (!EraPathUtils.TryGetEpoch(fileName, out long epoch) || !fileSystem.File.Exists(path))
+                continue;
+
+            if (!cachedAccumulators.TryGetValue(fileName, out ValueHash256 accumulator)
+                && EraPathUtils.TryParseEpochFile(fileName, _networkName, out _, out _))
+            {
+                accumulator = GetAccumulatorRoot(cachedAccumulators, path);
+                cachedAccumulators[fileName] = accumulator;
+            }
+            manifest[epoch] = new ManifestEntry(fileName, checksum, accumulator);
         }
 
         return manifest;
     }
 
+    /// <summary>
+    /// The accumulator root the manifest lists for an era file, or the one stored in the file when the manifest has no
+    /// entry for it. A missing entry is not a zero root: that is how the manifest records a post-merge epoch.
+    /// </summary>
+    private static ValueHash256 GetAccumulatorRoot(Dictionary<string, ValueHash256> cachedAccumulators, string eraFile)
+    {
+        string fileName = Path.GetFileName(eraFile);
+        if (cachedAccumulators.TryGetValue(fileName, out ValueHash256 cached))
+            return cached;
+
+        try
+        {
+            using EraReader reader = new(eraFile);
+            return ReadAccumulatorRoot(reader);
+        }
+        catch (Exception e) when (e is EraException or ArgumentException)
+        {
+            throw new EraException($"Cannot read the accumulator root of {fileName}, which {AccumulatorFileName} does not list: {e.Message} Remove or repair the file before exporting.", e);
+        }
+    }
+
+    /// <summary>
+    /// The accumulator root an era file stores, or zero when it stores none, as in a post-merge epoch.
+    /// </summary>
+    private static ValueHash256 ReadAccumulatorRoot(EraReader reader) =>
+        reader.HasAccumulatorRoot ? reader.ReadAccumulatorRoot() : default;
+
     private async Task WriteManifests(string destinationPath, IReadOnlyCollection<ManifestEntry> entries, CancellationToken cancellation)
     {
         string accumulatorPath = Path.Combine(destinationPath, AccumulatorFileName);
-        fileSystem.File.Delete(accumulatorPath);
-        await WriteLines(accumulatorPath, entries, static e => $"{e.Accumulator.ToString(false)}  {e.FileName}", cancellation);
-
         string checksumSha256FilePath = Path.Combine(destinationPath, ChecksumsSHA256FileName);
-        fileSystem.File.Delete(checksumSha256FilePath);
-        await WriteLines(checksumSha256FilePath, entries, static e => $"{e.Checksum.ToString(false)}  {e.FileName}", cancellation);
-
         string checksumFilePath = Path.Combine(destinationPath, ChecksumsFileName);
-        fileSystem.File.Delete(checksumFilePath);
-        await WriteLines(checksumFilePath, entries, static e => $"0x{e.Checksum.ToString(false)}", cancellation);
+
+        // Finish all writes before replacing any manifest: a retry reads the earlier entries from them.
+        string suffix = $".{Guid.NewGuid():N}.tmp";
+        string pendingAccumulatorPath = accumulatorPath + suffix;
+        string pendingSha256Path = checksumSha256FilePath + suffix;
+        string pendingChecksumPath = checksumFilePath + suffix;
+        try
+        {
+            await WriteLines(pendingAccumulatorPath, entries, static e => $"{e.Accumulator.ToString(false)}  {e.FileName}", cancellation);
+            await WriteLines(pendingSha256Path, entries, static e => $"{e.Checksum.ToString(false)}  {e.FileName}", cancellation);
+            await WriteLines(pendingChecksumPath, entries, static e => $"0x{e.Checksum.ToString(false)}", cancellation);
+            fileSystem.File.Move(pendingAccumulatorPath, accumulatorPath, overwrite: true);
+            fileSystem.File.Move(pendingSha256Path, checksumSha256FilePath, overwrite: true);
+            fileSystem.File.Move(pendingChecksumPath, checksumFilePath, overwrite: true);
+        }
+        catch
+        {
+            fileSystem.File.Delete(pendingAccumulatorPath);
+            fileSystem.File.Delete(pendingSha256Path);
+            fileSystem.File.Delete(pendingChecksumPath);
+            throw;
+        }
     }
 
     private async Task WriteLines(string path, IEnumerable<ManifestEntry> entries, Func<ManifestEntry, string> format, CancellationToken cancellation)
     {
-        await using FileSystemStream stream = fileSystem.FileStream.New(path, FileMode.Create, FileAccess.Write, FileShare.None);
+        await using FileSystemStream stream = fileSystem.FileStream.New(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         await using StreamWriter writer = new(stream);
 
         foreach (ManifestEntry entry in entries)

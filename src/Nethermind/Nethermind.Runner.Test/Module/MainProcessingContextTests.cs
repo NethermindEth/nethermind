@@ -50,7 +50,7 @@ public class MainProcessingContextTests
     {
         public int BlocksTraced { get; private set; }
         public override void StartNewBlockTrace(Block block) => BlocksTraced++;
-        public override ITxTracer StartNewTxTrace(Transaction tx) => NullTxTracer.Instance;
+        public override ITxTracer StartNewTxTrace(Transaction? tx) => NullTxTracer.Instance;
     }
 
     [Test]

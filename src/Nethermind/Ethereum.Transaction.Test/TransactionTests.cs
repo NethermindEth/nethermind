@@ -37,7 +37,7 @@ public class TransactionTests
             foreach (string testFile in Directory.EnumerateFiles(testDir))
             {
                 string json = File.ReadAllText(testFile);
-                Dictionary<string, TransactionTestJson> testsInFile = JsonSerializer.Deserialize<Dictionary<string, TransactionTestJson>>(json);
+                Dictionary<string, TransactionTestJson> testsInFile = JsonSerializer.Deserialize<Dictionary<string, TransactionTestJson>>(json)!;
                 foreach (KeyValuePair<string, TransactionTestJson> namedTest in testsInFile)
                 {
                     tests.Add(CreateTest(testDir, namedTest.Key, namedTest.Value));
@@ -75,12 +75,12 @@ public class TransactionTests
 
     private static void RunTest(TransactionTest test, IReleaseSpec spec)
     {
-        ValidTransactionTest validTest = test as ValidTransactionTest;
+        ValidTransactionTest? validTest = test as ValidTransactionTest;
         Nethermind.Core.Transaction transaction;
         try
         {
             byte[] rlp = Bytes.FromHexString(test.Rlp);
-            transaction = Rlp.Decode<Nethermind.Core.Transaction>(rlp);
+            transaction = Rlp.Decode<Nethermind.Core.Transaction>(rlp)!;
         }
         catch (Exception)
         {
@@ -90,7 +90,7 @@ public class TransactionTests
             throw;
         }
 
-        bool useChainId = transaction.Signature.V > 28UL;
+        bool useChainId = transaction.Signature!.V > 28UL;
         TxValidator validator = new(useChainId ? BlockchainIds.Mainnet : 0UL);
 
         if (validTest is not null)
@@ -130,38 +130,38 @@ public class TransactionTests
 
     public class TransactionJson
     {
-        public string Nonce { get; set; }
-        public string GasPrice { get; set; }
-        public string GasLimit { get; set; }
-        public string To { get; set; }
-        public string Value { get; set; }
-        public string V { get; set; }
-        public string R { get; set; }
-        public string S { get; set; }
-        public string Data { get; set; }
+        public string Nonce { get; set; } = null!;
+        public string GasPrice { get; set; } = null!;
+        public string GasLimit { get; set; } = null!;
+        public string To { get; set; } = null!;
+        public string Value { get; set; } = null!;
+        public string V { get; set; } = null!;
+        public string R { get; set; } = null!;
+        public string S { get; set; } = null!;
+        public string Data { get; set; } = null!;
     }
 
     public class TransactionTestJson
     {
-        public string Rlp { get; set; }
-        public string Sender { get; set; }
-        public string BlockNumber { get; set; }
-        public TransactionJson Transaction { get; set; }
+        public string Rlp { get; set; } = null!;
+        public string Sender { get; set; } = null!;
+        public string BlockNumber { get; set; } = null!;
+        public TransactionJson Transaction { get; set; } = null!;
     }
 
     public class ValidTransactionTest(string network, string name, string rlp)
         : TransactionTest(network, name, rlp)
     {
-        public Address Sender { get; set; }
+        public Address Sender { get; set; } = null!;
         public UInt256 BlockNumber { get; set; }
         public ulong Nonce { get; set; }
         public UInt256 GasPrice { get; set; }
         public ulong GasLimit { get; set; }
-        public Address To { get; set; }
+        public Address? To { get; set; }
         public UInt256 Value { get; set; }
         public byte V { get; set; }
         public UInt256 R { get; set; }
         public UInt256 S { get; set; }
-        public byte[] Data { get; set; }
+        public byte[] Data { get; set; } = null!;
     }
 }

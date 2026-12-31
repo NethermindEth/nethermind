@@ -99,7 +99,7 @@ public partial class DebugRpcModuleTests
         ISyncConfig syncConfig = chain.Container.Resolve<ISyncConfig>();
         IReceiptConfig receiptConfig = chain.Container.Resolve<IReceiptConfig>();
         ISyncPointers pointers = chain.Container.Resolve<ISyncPointers>();
-        ISyncFeed<ReceiptsSyncBatch?> feed = chain.Container.Resolve<ISyncFeed<ReceiptsSyncBatch?>>();
+        IBarrierSyncFeed<ReceiptsSyncBatch> feed = chain.Container.Resolve<IBarrierSyncFeed<ReceiptsSyncBatch>>();
         Assert.That(feed, Is.TypeOf<ReceiptsSyncFeed>(), "use the production receipt feed, not a readiness substitute");
         chain.BlockTree.SyncPivot = (head, chain.BlockTree.Head.Hash!);
         pointers.LowestInsertedReceiptBlockNumber = head;
@@ -129,7 +129,7 @@ public partial class DebugRpcModuleTests
         if (history)
             Assert.That(chain.Container.Resolve<IHistoryPruner>().CutoffBlockNumber, Is.EqualTo(head - 32));
         if (!scenario.StartsWith("uninitialized-", StringComparison.Ordinal))
-            ((ReceiptsSyncFeed)feed).InitializeFeed();
+            feed.InitializeFeed();
         executed.Clear();
 
         string response = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceTransaction", TestItem.KeccakA.ToString());
@@ -168,7 +168,7 @@ public partial class DebugRpcModuleTests
         chain.BlockTree.SyncPivot = (block.Number, block.Hash!);
         ISyncPointers pointers = chain.Container.Resolve<ISyncPointers>();
         pointers.LowestInsertedReceiptBlockNumber = null;
-        ReceiptsSyncFeed feed = (ReceiptsSyncFeed)chain.Container.Resolve<ISyncFeed<ReceiptsSyncBatch?>>();
+        ReceiptsSyncFeed feed = (ReceiptsSyncFeed)chain.Container.Resolve<IBarrierSyncFeed<ReceiptsSyncBatch>>();
         feed.InitializeFeed();
         using ReceiptsSyncBatch? batch = await feed.PrepareRequest();
         Assert.That(batch, Is.Not.Null);
@@ -223,8 +223,8 @@ public partial class DebugRpcModuleTests
         chain.BlockTree.SyncPivot = (block.Number, block.Hash!);
         ISyncPointers pointers = chain.Container.Resolve<ISyncPointers>();
         pointers.LowestInsertedReceiptBlockNumber = 1;
-        ISyncFeed<ReceiptsSyncBatch?> feed = chain.Container.Resolve<ISyncFeed<ReceiptsSyncBatch?>>();
-        ((ReceiptsSyncFeed)feed).InitializeFeed();
+        IBarrierSyncFeed<ReceiptsSyncBatch> feed = chain.Container.Resolve<IBarrierSyncFeed<ReceiptsSyncBatch>>();
+        feed.InitializeFeed();
         ISyncProgressResolver progress = chain.Container.Resolve<ISyncProgressResolver>();
         Assert.That(progress.IsFastBlocksReceiptsFinished(), Is.True);
 
@@ -331,6 +331,10 @@ public partial class DebugRpcModuleTests
             return converter.Read(ref reader, typeof(ulong), options);
         }
         Assert.That(Read(), Is.EqualTo(1UL));
+        // A background GC that finishes marking inside the measured window counts the unused part of this thread's
+        // allocation context as allocated (dotnet/runtime#134724, fixed for .NET 12 by dotnet/runtime#134855).
+        // A blocking collection leaves the context empty, and it stays empty while nothing allocates.
+        GC.Collect();
         long before = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < 100; i++) Read();
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;

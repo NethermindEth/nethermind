@@ -54,7 +54,7 @@ internal class XdcSealValidator(
 
         ExtraFieldsV2 extraFieldsV2 = xdcHeader.ExtraConsensusData!;
 
-        if (extraFieldsV2.BlockRound <= extraFieldsV2.QuorumCert.ProposedBlockInfo.Round)
+        if (extraFieldsV2.BlockRound <= extraFieldsV2.QuorumCert!.ProposedBlockInfo.Round)
         {
             error = "Round number is not greater than the round in the QC.";
             return false;
@@ -62,7 +62,7 @@ internal class XdcSealValidator(
 
         IXdcReleaseSpec xdcSpec = SpecProvider.GetXdcSpec(xdcHeader); // will throw if no spec found
 
-        Address[] masternodes;
+        Address[]? masternodes;
 
         if (epochSwitchManager.IsEpochSwitchAtBlock(xdcHeader))
         {
@@ -71,7 +71,7 @@ internal class XdcSealValidator(
                 error = "Vote nonce in checkpoint block non-zero.";
                 return false;
             }
-            (masternodes, Address[] penalties) = MasternodesCalculator.CalculateNextEpochMasternodes(xdcHeader.Number, xdcHeader.ParentHash, xdcSpec)
+            (masternodes, Address[] penalties) = MasternodesCalculator.CalculateNextEpochMasternodes(xdcHeader.Number, xdcHeader.ParentHash!, xdcSpec)
                 ?? throw new BlockTreeNotReadyException($"No snapshot yet to calculate the masternodes of epoch switch block #{xdcHeader.Number}.");
 
             if (!ValidateEpochFields(xdcHeader, masternodes, penalties, out error))
@@ -97,7 +97,7 @@ internal class XdcSealValidator(
         return true;
     }
 
-    protected virtual bool ValidateEpochFields(XdcBlockHeader xdcHeader, Address[] masternodes, Address[] penalties, out string? error)
+    protected virtual bool ValidateEpochFields(XdcBlockHeader xdcHeader, Address[] masternodes, Address[] penalties, [NotNullWhen(false)] out string? error)
     {
         if (xdcHeader.Validators is null || xdcHeader.Validators.Length == 0)
         {
@@ -109,12 +109,12 @@ internal class XdcSealValidator(
             error = "Invalid signer list on checkpoint block.";
             return false;
         }
-        if (!xdcHeader.ValidatorsAddress.ListsAreEqual(masternodes))
+        if (!ValidatorsMatch(xdcHeader, masternodes))
         {
             error = "Validators does not match what's stored in snapshot minus its penalty.";
             return false;
         }
-        if (!xdcHeader.PenaltiesAddress.ListsAreEqual(penalties))
+        if (!xdcHeader.PenaltiesAddress!.ListsAreEqual(penalties))
         {
             error = "Penalties does not match.";
             return false;
@@ -123,7 +123,13 @@ internal class XdcSealValidator(
         return true;
     }
 
-    protected virtual bool ValidateNonEpochFields(XdcBlockHeader xdcHeader, out string? error)
+    /// <summary>Whether the validators of an epoch switch header match <paramref name="masternodes"/>, in order from <c>TIPValidatorOrder</c>.</summary>
+    protected bool ValidatorsMatch(XdcBlockHeader xdcHeader, Address[] masternodes) =>
+        SpecProvider.GetXdcSpec(xdcHeader).IsTipValidatorOrderEnabled
+            ? xdcHeader.ValidatorsAddress!.Value.AsSpan().SequenceEqual(masternodes)
+            : xdcHeader.ValidatorsAddress!.ListsAreEqual(masternodes);
+
+    protected virtual bool ValidateNonEpochFields(XdcBlockHeader xdcHeader, [NotNullWhen(false)] out string? error)
     {
         if (xdcHeader.Validators is not null && xdcHeader.Validators.Length != 0)
         {
@@ -150,14 +156,16 @@ internal class XdcSealValidator(
         if (!HasValidSealEncoding(xdcHeader)) return false;
         if (header.Author is null)
         {
-            // XDPoSChain recovers the seal with plain Ecrecover: no low-S rule, and no signer from a recovery byte above 1.
-            if (xdcHeader.Validator is null || xdcHeader.Validator.Length != 65 || xdcHeader.Validator[64] > 1)
+            if (xdcHeader.Validator is null || xdcHeader.Validator.Length != 65)
                 return false;
 
             Signature signature = new(xdcHeader.Validator.AsSpan(0, 64), xdcHeader.Validator[64]);
+            // XDPoSChain recovers no signer from a recovery byte above 1, and its verifyMsgSignature also requires a low S.
+            if (!signature.IsCanonical())
+                return false;
 
             ValueHash256 hash = HeaderDecoder.ComputeValueHash(xdcHeader, RlpBehaviors.ForSealing);
-            Address signer = _ethereumEcdsa.RecoverAddress(signature, in hash);
+            Address? signer = _ethereumEcdsa.RecoverAddress(signature, in hash);
 
             header.Author = signer;
         }

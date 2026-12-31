@@ -43,7 +43,7 @@ public class EthStatsPluginTests
         using IContainer container = builder.Build();
 
         Assert.That(container.Resolve<IEnumerable<StepInfo>>(),
-            Has.Some.Matches<StepInfo>(static s => s.StepType == typeof(EthStatsStep)));
+            Has.Some.Matches<StepInfo>(static s => s!.StepType == typeof(EthStatsStep)));
     }
 
     [Test]

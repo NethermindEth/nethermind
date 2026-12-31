@@ -8,6 +8,7 @@ using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
+using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Db;
@@ -36,7 +37,7 @@ public class LogFinderSerializeBenchmarks
     [GlobalSetup]
     public void Setup()
     {
-        InMemoryReceiptStorage receiptStorage = new();
+        PersistentReceiptStorage receiptStorage = TestPersistentReceiptStorage.Create();
         BlockTreeBuilder builder = Build.A.BlockTree().WithHeaderStore(new HeaderStore(new MemDb(), new MemDb()));
         builder.BlockInfoDb = new MemDb();
         builder.BlocksDb = new MemDb();

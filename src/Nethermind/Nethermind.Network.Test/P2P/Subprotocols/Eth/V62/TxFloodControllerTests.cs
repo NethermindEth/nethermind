@@ -21,11 +21,11 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
     [TestFixture]
     public class TxFloodControllerTests
     {
-        private TxFloodController _controller;
-        private Eth62ProtocolHandler _handler;
-        private ISession _session;
-        private TestLogger _testLogger;
-        private ITimestamper _timestamper;
+        private TxFloodController _controller = null!;
+        private Eth62ProtocolHandler _handler = null!;
+        private ISession _session = null!;
+        private TestLogger _testLogger = null!;
+        private ITimestamper _timestamper = null!;
         private DateTime _now;
 
         private readonly AcceptTxResult Flooding = AcceptTxResult.NonceGap;
@@ -96,7 +96,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             _controller.Report(Flooding);
 
             _session.DidNotReceiveWithAnyArgs()
-                .InitiateDisconnect(DisconnectReason.TxFlooding, null);
+                .InitiateDisconnect(DisconnectReason.TxFlooding, null!);
 
             for (int i = 0; i < 6000 - 601; i++)
             {
@@ -153,7 +153,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             Assert.That(_controller.IsDowngraded, Is.True);
 
             ReportTimes(AcceptTxResult.FrameSimulationFailed, 6_000 - 601);
-            _session.DidNotReceiveWithAnyArgs().InitiateDisconnect(DisconnectReason.TxFlooding, null);
+            _session.DidNotReceiveWithAnyArgs().InitiateDisconnect(DisconnectReason.TxFlooding, null!);
 
             ReportTimes(AcceptTxResult.FrameSimulationFailed, 1);
             _session.Received(1).InitiateDisconnect(DisconnectReason.TxFlooding, Arg.Any<string>());
@@ -178,7 +178,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(_controller.IsDowngraded, Is.False);
-                _session.DidNotReceiveWithAnyArgs().InitiateDisconnect(DisconnectReason.TxFlooding, null);
+                _session.DidNotReceiveWithAnyArgs().InitiateDisconnect(DisconnectReason.TxFlooding, null!);
             }
 
             AcceptTxResult rejection = stateGasRejection ? AcceptTxResult.FrameTxVerifyStateGasTooHigh : AcceptTxResult.NonceGap;
@@ -187,7 +187,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             _controller.Report(rejection);
             Assert.That(_controller.IsDowngraded, Is.True);
             for (int i = 601; i < 6000; i++) _controller.Report(rejection);
-            _session.DidNotReceiveWithAnyArgs().InitiateDisconnect(DisconnectReason.TxFlooding, null);
+            _session.DidNotReceiveWithAnyArgs().InitiateDisconnect(DisconnectReason.TxFlooding, null!);
             _controller.Report(rejection);
             _session.Received(1).InitiateDisconnect(DisconnectReason.TxFlooding, Arg.Any<string>());
         }
@@ -206,7 +206,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(_controller.IsDowngraded, Is.True);
-                _session.DidNotReceiveWithAnyArgs().InitiateDisconnect(DisconnectReason.TxFlooding, null);
+                _session.DidNotReceiveWithAnyArgs().InitiateDisconnect(DisconnectReason.TxFlooding, null!);
             }
         }
 
@@ -234,7 +234,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
 
             _controller.Report(AcceptTxResult.AlreadyKnown);
 
-            _session.DidNotReceiveWithAnyArgs().InitiateDisconnect(DisconnectReason.TxFlooding, null);
+            _session.DidNotReceiveWithAnyArgs().InitiateDisconnect(DisconnectReason.TxFlooding, null!);
         }
 
         [Test]
@@ -287,11 +287,11 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
         {
             ReportPooledRequestWindow(32_768, 0);
 
-            _session.DidNotReceiveWithAnyArgs().InitiateDisconnect(DisconnectReason.TxFlooding, null);
+            _session.DidNotReceiveWithAnyArgs().InitiateDisconnect(DisconnectReason.TxFlooding, null!);
 
             ReportPooledRequestWindow(32_768, 0);
 
-            _session.DidNotReceiveWithAnyArgs().InitiateDisconnect(DisconnectReason.TxFlooding, null);
+            _session.DidNotReceiveWithAnyArgs().InitiateDisconnect(DisconnectReason.TxFlooding, null!);
 
             ClosePooledRequestWindow();
 
@@ -310,7 +310,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             ReportPooledRequestWindow(32_768, 0, 65_536);
             ClosePooledRequestWindow();
 
-            _session.DidNotReceiveWithAnyArgs().InitiateDisconnect(DisconnectReason.TxFlooding, null);
+            _session.DidNotReceiveWithAnyArgs().InitiateDisconnect(DisconnectReason.TxFlooding, null!);
             Assert.That(_controller.IsDowngraded, Is.True);
         }
 
@@ -341,7 +341,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             ReportUsefulResponses(requested, 2);
             ClosePooledRequestWindow();
 
-            _session.DidNotReceiveWithAnyArgs().InitiateDisconnect(DisconnectReason.TxFlooding, null);
+            _session.DidNotReceiveWithAnyArgs().InitiateDisconnect(DisconnectReason.TxFlooding, null!);
             Assert.That(_controller.IsDowngraded, Is.False);
         }
 
@@ -410,7 +410,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
 
             ReportPooledRequestWindow(32_768, 0);
 
-            _session.DidNotReceiveWithAnyArgs().InitiateDisconnect(DisconnectReason.TxFlooding, null);
+            _session.DidNotReceiveWithAnyArgs().InitiateDisconnect(DisconnectReason.TxFlooding, null!);
 
             ClosePooledRequestWindow();
 

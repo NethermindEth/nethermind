@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
+using Nethermind.Blockchain.FlatFiles;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Receipts;
@@ -38,12 +39,12 @@ public class LogIndexBuildBenchmark
     private const int LogsPerTransaction = 2;
     private const int TopicsPerLog = 3;
 
-    private ISpecProvider _specProvider;
-    private IBlockTree _blockTree;
-    private IBlockStore _blockStore;
-    private TestMemColumnsDb<ReceiptsColumns> _receiptsDb;
-    private LogIndexStorage _aggregator;
-    private PersistentReceiptStorage _receiptStorage;
+    private ISpecProvider _specProvider = null!;
+    private IBlockTree _blockTree = null!;
+    private IBlockStore _blockStore = null!;
+    private TestMemColumnsDb<ReceiptsColumns> _receiptsDb = null!;
+    private LogIndexStorage _aggregator = null!;
+    private PersistentReceiptStorage _receiptStorage = null!;
 
     [GlobalSetup]
     public void Setup()
@@ -130,7 +131,7 @@ public class LogIndexBuildBenchmark
     };
 
     private PersistentReceiptStorage CreateReceiptStorage() =>
-        new(_receiptsDb, _specProvider, new ReceiptsRecovery(new EthereumEcdsa(_specProvider.ChainId), _specProvider), _blockTree, _blockStore, new ReceiptConfig());
+        new(_receiptsDb, TestTieredBlockDataStore.DatabaseOnly(_receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)), _specProvider, new ReceiptsRecovery(new EthereumEcdsa(_specProvider.ChainId), _specProvider), _blockTree, _blockStore, new ReceiptConfig());
 
     private static T[] CreatePool<T>(int count, Func<byte[], T> create, Random random)
     {
@@ -162,10 +163,10 @@ public class LogIndexBuildBenchmark
         public IEnumerator<int> GetEnumerator(Address address, int from, int to) => throw new NotSupportedException();
         public IEnumerator<int> GetEnumerator(int topicIndex, Hash256 topic, int from, int to) => throw new NotSupportedException();
 
-        public LogIndexAggregate Aggregate(IReadOnlyList<BlockReceipts> batch, bool isBackwardSync, LogIndexUpdateStats stats = null) =>
+        public LogIndexAggregate Aggregate(IReadOnlyList<BlockReceipts> batch, bool isBackwardSync, LogIndexUpdateStats? stats = null) =>
             aggregator.Aggregate(batch, isBackwardSync, stats);
 
-        public Task AddReceiptsAsync(LogIndexAggregate aggregate, LogIndexUpdateStats stats = null)
+        public Task AddReceiptsAsync(LogIndexAggregate aggregate, LogIndexUpdateStats? stats = null)
         {
             int min = Math.Min(aggregate.FirstBlockNum, aggregate.LastBlockNum);
             int max = Math.Max(aggregate.FirstBlockNum, aggregate.LastBlockNum);

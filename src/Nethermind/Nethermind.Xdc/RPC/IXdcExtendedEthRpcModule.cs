@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Nethermind.Blockchain.Find;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Int256;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Modules;
 
@@ -45,11 +46,22 @@ public interface IXdcExtendedEthRpcModule : IRpcModule
     /// <remarks>
     /// Overrides the client's own <c>eth_getAccountInfo</c>, which reports the code itself in place of the
     /// hash, size and storage root XDC callers expect. Registered after the core module so this definition
-    /// wins; <c>XdcTestBlockchainTests.XdcOverridesTheCoreAccountInfoEndpoint</c> guards that ordering.
+    /// wins; <c>XdcTestBlockchainTests.XdcOverridesTheCoreEthEndpoint</c> guards that ordering.
     /// </remarks>
     [JsonRpcMethod(
         Description = "Returns balance, nonce, code hash and size, and storage root for an account.",
         IsSharable = true,
         IsImplemented = true)]
     Task<ResultWrapper<XdcAccountInfo>> eth_getAccountInfo(Address accountAddress, BlockParameter? blockParameter = null);
+
+    /// <summary>Returns the blob base fee of the next block, which is always zero on XDC.</summary>
+    /// <remarks>
+    /// Overrides the client's own <c>eth_blobBaseFee</c>, which returns null for a head without blob gas fields; XDC
+    /// headers never carry them, while XDPoSChain answers zero, as its BLOBBASEFEE opcode pushes.
+    /// </remarks>
+    [JsonRpcMethod(
+        Description = "Returns the blob base fee of the next block, which is always zero on XDC.",
+        IsSharable = true,
+        IsImplemented = true)]
+    ResultWrapper<UInt256?> eth_blobBaseFee();
 }

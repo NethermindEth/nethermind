@@ -118,7 +118,7 @@ public partial class BlockDownloaderTests
         bool withReceipts = enableFastSync;
         ulong notSyncedTreeStartingBlockNumber = 3;
 
-        InMemoryReceiptStorage? receiptStorage = withReceipts ? new InMemoryReceiptStorage() : null;
+        PersistentReceiptStorage? receiptStorage = withReceipts ? TestPersistentReceiptStorage.Create() : null;
         BlockTreeTests.BlockTreeTestScenario.ScenarioBuilder blockTrees = BlockTreeTests.BlockTreeTestScenario
             .GoesLikeThis()
             .WithBlockTrees(notSyncedTreeStartingBlockNumber + 1, headNumber + 1, receiptStorage: receiptStorage)
@@ -175,7 +175,7 @@ public partial class BlockDownloaderTests
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(ctx.ReceiptStorage.Count, Is.EqualTo(withReceipts ? (int)receiptCount : 0));
+                Assert.That(ctx.ReceiptCount, Is.EqualTo(withReceipts ? (int)receiptCount : 0));
                 Assert.That(ctx.BeaconPivot.ProcessDestination?.Number, Is.EqualTo(ulong.Max(insertedBeaconBlocks - fastSyncLag, beaconPivot)));
             }
         }
@@ -975,7 +975,7 @@ public partial class BlockDownloaderTests
         SyncFeedComponent<BlocksRequest> ForwardSyncFeedComponent,
         IForwardSyncController ForwardSyncController,
         IBlockTree BlockTree,
-        InMemoryReceiptStorage ReceiptStorage,
+        IReceiptStorage ReceiptStorage,
         ISyncPeerPool PeerPool
     ) : Context(
         ResponseBuilder,

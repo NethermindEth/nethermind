@@ -285,7 +285,7 @@ public class BN254PairingCheckPrecompileTests : PrecompileTests<BN254PairingChec
             }
 
             byte[] sum = [.. point, .. g1];
-            point = BN254AddPrecompile.Instance.Run(sum, Prague.Instance).Data;
+            point = BN254AddPrecompile.Instance.Run(sum, Prague.Instance).Data!;
         }
 
         int mismatches = 0;
@@ -320,6 +320,6 @@ public class BN254PairingCheckPrecompileTests : PrecompileTests<BN254PairingChec
         byte[] input = new byte[96];
         Convert.FromHexString(G1Generator).CopyTo(input, 0);
         scalar.TryWriteBytes(input.AsSpan(96 - scalar.GetByteCount(isUnsigned: true)), out _, isUnsigned: true, isBigEndian: true);
-        return BN254MulPrecompile.Instance.Run(input, Prague.Instance).Data;
+        return BN254MulPrecompile.Instance.Run(input, Prague.Instance).Data!;
     }
 }

@@ -130,11 +130,23 @@ public class EraExporter(
             checksumEntries[epoch] = (checksums[i], fileNames[i]);
         }
 
-        fileSystem.File.Delete(accumulatorPath);
-        await WriteFileAsync(accumulatorPath, accumulatorEntries, cancellation);
-
-        fileSystem.File.Delete(checksumPath);
-        await WriteFileAsync(checksumPath, checksumEntries, cancellation);
+        // Finish both writes before replacing either manifest: a retry reads the earlier entries from them.
+        string suffix = $".{Guid.NewGuid():N}.tmp";
+        string pendingAccumulatorPath = accumulatorPath + suffix;
+        string pendingChecksumPath = checksumPath + suffix;
+        try
+        {
+            await WriteFileAsync(pendingAccumulatorPath, accumulatorEntries, cancellation);
+            await WriteFileAsync(pendingChecksumPath, checksumEntries, cancellation);
+            fileSystem.File.Move(pendingAccumulatorPath, accumulatorPath, overwrite: true);
+            fileSystem.File.Move(pendingChecksumPath, checksumPath, overwrite: true);
+        }
+        catch
+        {
+            fileSystem.File.Delete(pendingAccumulatorPath);
+            fileSystem.File.Delete(pendingChecksumPath);
+            throw;
+        }
 
         // Only now, with every epoch exported and the manifests naming the new files, delete the files they replace.
         for (int i = 0; i < fileNames.Count; i++)
@@ -325,7 +337,7 @@ public class EraExporter(
 
     private async Task WriteFileAsync(string path, SortedDictionary<long, (ValueHash256 Hash, string FileName)> entries, CancellationToken cancellationToken)
     {
-        await using FileSystemStream stream = fileSystem.FileStream.New(path, FileMode.Create, FileAccess.Write, FileShare.None);
+        await using FileSystemStream stream = fileSystem.FileStream.New(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         await using StreamWriter writer = new(stream);
 
         foreach ((ValueHash256 hash, string fileName) in entries.Values)

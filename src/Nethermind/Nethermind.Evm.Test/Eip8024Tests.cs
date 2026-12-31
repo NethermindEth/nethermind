@@ -39,8 +39,8 @@ public class Eip8024Tests : VirtualMachineTestsBase
         ParityLikeTxTrace trace = tracer.BuildResult();
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(trace.Action.Error, Is.Null);
-            Assert.That(trace.VmTrace.Operations[depth + 1].Push.Select(static word => new UInt256(word, true)),
+            Assert.That(trace.Action!.Error, Is.Null);
+            Assert.That(trace.VmTrace!.Operations![depth + 1]!.Push!.Select(static word => new UInt256(word, true)),
                 Is.EqualTo(Enumerable.Range(2, depth).Append(2).Select(static value => (UInt256)value)));
         }
     }

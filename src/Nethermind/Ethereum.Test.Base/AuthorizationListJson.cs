@@ -9,10 +9,10 @@ namespace Ethereum.Test.Base;
 public class AuthorizationListJson
 {
     public UInt256 ChainId { get; set; }
-    public Address Address { get; set; }
+    public Address Address { get; set; } = null!;
     public UInt256 Nonce { get; set; }
     public ulong V { get; set; }
-    public string R { get; set; }
-    public string S { get; set; }
-    public Address Signer { get; set; }
+    public string R { get; set; } = null!;
+    public string S { get; set; } = null!;
+    public Address Signer { get; set; } = null!;
 }

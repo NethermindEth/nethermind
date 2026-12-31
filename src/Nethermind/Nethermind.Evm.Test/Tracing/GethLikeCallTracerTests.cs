@@ -940,12 +940,14 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
 
     [Test]
     public void Invalid_opcode_action_detail_does_not_change_struct_step(
-        [Values(Instruction.INVALID, (Instruction)0x0c, (Instruction)0xe0)] Instruction opcode,
+        [Values(Instruction.INVALID, (Instruction)0x0c, (Instruction)0xe0, Instruction.VOUCH)] Instruction opcode,
         [Values] bool child, [Values] TraceDispatch dispatch) =>
         AssertOpcodeActionDetail(opcode, MainnetSpecProvider.ShanghaiActivation, opcode switch
         {
             Instruction.INVALID => "invalid opcode: INVALID",
             (Instruction)0x0c => "invalid opcode: opcode 0xc not defined",
+            // Geth has no name for the draft EIP-8565 VOUCH, which Shanghai does not define.
+            Instruction.VOUCH => "invalid opcode: opcode 0xa5 not defined",
             _ => "invalid opcode: RJUMP"
         }, child, dispatch);
 
@@ -1932,7 +1934,7 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
             Assert.That(catchFrame.Error, Is.Null, "a frame that swallows a child revert and returns must stay successful");
             Assert.That(catchFrame.Logs, Is.Not.Null, "the post-catch log belongs to the catcher frame");
 
-            NativeCallTracerLogEntry catcherLog = catchFrame.Logs.AssertSingle();
+            NativeCallTracerLogEntry catcherLog = catchFrame.Logs!.AssertSingle();
             Assert.That(catcherLog.Address, Is.EqualTo(catchAddress));
             Assert.That(catcherLog.Position, Is.EqualTo(1UL));
             Assert.That(catcherLog.Index, Is.EqualTo(0UL));
@@ -2185,7 +2187,7 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(root.Logs.AssertSingle().Position, Is.Zero);
+            Assert.That(root.Logs!.AssertSingle().Position, Is.Zero);
             Assert.That(root.Calls.AssertSingle().Type, Is.EqualTo(Instruction.SELFDESTRUCT));
         }
     }

@@ -55,13 +55,13 @@ public class StackSlabCallDepthBenchmarks
     private static readonly Address Contract = TestItem.AddressC;
     private static readonly IReleaseSpec Spec = Cancun.Instance;
 
-    private IWorldState _state;
-    private IDisposable _stateScope;
-    private EthereumCodeInfoRepository _codeInfoRepository;
-    private EthereumVirtualMachine _vm;
-    private CodeInfo _codeInfo;
-    private byte[] _input;
-    private StackSlab _heldSlab;
+    private IWorldState _state = null!;
+    private IDisposable _stateScope = null!;
+    private EthereumCodeInfoRepository _codeInfoRepository = null!;
+    private EthereumVirtualMachine _vm = null!;
+    private CodeInfo _codeInfo = null!;
+    private byte[] _input = null!;
+    private StackSlab _heldSlab = null!;
 
     // Frames deeper than the VM caches per depth come from the frame and environment pools: 32 takes one
     // more of them than a thread keeps to itself, 64 and 256 leave most of them to the tier threads share.
@@ -114,7 +114,7 @@ public class StackSlabCallDepthBenchmarks
             }
         }
 
-        VmState<EthereumGasPolicy> child = _vm.FrameCache[1];
+        VmState<EthereumGasPolicy>? child = _vm.FrameCache[1];
         bool childOnManagedArray = child?.DataStack is not null;
         if (child is null || childOnManagedArray == Slab)
         {

@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
@@ -24,7 +25,7 @@ using Nethermind.History;
 
 namespace Nethermind.Synchronization.FastBlocks
 {
-    public class BodiesSyncFeed : BarrierSyncFeed<BodiesSyncBatch?>
+    public class BodiesSyncFeed : BarrierSyncFeed<BodiesSyncBatch>
     {
         protected override ulong? LowestInsertedNumber => _syncPointers.LowestInsertedBodyNumber;
         protected override int BarrierWhenStartedMetadataDbKey => MetadataDbKeys.BodiesBarrierWhenStarted;
@@ -43,8 +44,7 @@ namespace Nethermind.Synchronization.FastBlocks
         // Only sizes the next request, which is not built yet; its own allocation checks the exact range.
         private readonly FastBlocksRequestSizeStrategy _approximateAllocationStrategy;
 
-        private const ulong DefaultFlushDbInterval = 100000; // About every 10GB on mainnet
-        private readonly ulong _flushDbInterval; // About every 10GB on mainnet
+        private readonly ulong _flushDbInterval;
 
         private readonly IBlockTree _blockTree;
         private readonly IBlockValidator _blockValidator;
@@ -52,17 +52,16 @@ namespace Nethermind.Synchronization.FastBlocks
         private readonly ISyncReport _syncReport;
         private readonly ISyncPeerPool _syncPeerPool;
         private readonly ISyncPointers _syncPointers;
-        private readonly IDb _blocksDb;
+        private readonly IBlockStore _blockStore;
         private readonly IHistoryPruner _historyPruner;
         private readonly BodiesDownloadStrategy _bodiesDownloadStrategy;
 
         private SyncStatusList _syncStatusList;
 
-        private bool ShouldFinish => !_syncConfig.DownloadBodiesInFastSync || AllDownloaded;
+        protected override bool ShouldFinish => !_syncConfig.DownloadBodiesInFastSync || AllDownloaded;
         private bool AllDownloaded => (_syncPointers.LowestInsertedBodyNumber ?? ulong.MaxValue) <= _barrier;
 
         public override bool IsFinished => AllDownloaded;
-        public override string FeedName => nameof(BodiesSyncFeed);
 
         public BodiesSyncFeed(
             ISpecProvider specProvider,
@@ -73,11 +72,11 @@ namespace Nethermind.Synchronization.FastBlocks
             ISyncConfig syncConfig,
             ISyncReport syncReport,
             IHistoryPruner historyPruner,
-            [KeyFilter(DbNames.Blocks)] IDb blocksDb,
+            IBlockStore blockStore,
             [KeyFilter(DbNames.Metadata)] IDb metadataDb,
             ILogManager logManager,
             ulong flushDbInterval = DefaultFlushDbInterval)
-            : base(metadataDb, specProvider, logManager.GetClassLogger<BodiesSyncFeed>())
+            : base(syncConfig, metadataDb, specProvider, logManager.GetClassLogger<BodiesSyncFeed>())
         {
             _blockTree = blockTree;
             _blockValidator = blockValidator;
@@ -85,7 +84,7 @@ namespace Nethermind.Synchronization.FastBlocks
             _syncPeerPool = syncPeerPool;
             _syncConfig = syncConfig;
             _syncReport = syncReport;
-            _blocksDb = blocksDb;
+            _blockStore = blockStore;
             _historyPruner = historyPruner;
             _flushDbInterval = flushDbInterval;
             _bodiesDownloadStrategy = new(_blockTree, _syncReport, _historyPruner);
@@ -112,7 +111,6 @@ namespace Nethermind.Synchronization.FastBlocks
                 ResetSyncStatusList();
                 InitializeMetadataDb();
             }
-            base.InitializeFeed();
             PersistCompletionMarker();
             _syncReport.FastBlocksBodies.Reset(0, _pivotNumber - _barrier);
         }
@@ -124,65 +122,41 @@ namespace Nethermind.Synchronization.FastBlocks
                 _syncPointers.LowestInsertedBodyNumber,
                 _barrier);
 
-        protected override SyncMode ActivationSyncModes { get; } = SyncMode.FastBodies & ~SyncMode.FastBlocks;
-
-        public override bool IsMultiFeed => true;
-
-        public override AllocationContexts Contexts => AllocationContexts.Bodies;
-
-        private bool ShouldBuildANewBatch()
+        protected override void OnFinished()
         {
-            if (ShouldFinish)
-            {
-                ResetSyncStatusList();
-                Finish();
-                PostFinishCleanUp();
-
-                return false;
-            }
-            return true;
-        }
-
-        private void PostFinishCleanUp()
-        {
+            ResetSyncStatusList();
             _syncReport.FastBlocksBodies.Update(_pivotNumber - _barrier);
             _syncReport.FastBlocksBodies.MarkEnd();
             Flush();
         }
 
-        public override async Task<BodiesSyncBatch?> PrepareRequest(CancellationToken token = default)
+        protected override async Task<BodiesSyncBatch?> TryPrepareBatch(CancellationToken token)
         {
             BodiesSyncBatch? batch = null;
-            if (ShouldBuildANewBatch())
+            BlockInfo?[] infos;
+
+            // Set the request size depending on the approximate allocation strategy.
+            int requestSize =
+                (await _syncPeerPool.EstimateRequestLimit(RequestType.Bodies, _approximateAllocationStrategy, AllocationContexts.Bodies, token))
+                ?? GethSyncLimits.MaxBodyFetch;
+
+            while (!_syncStatusList.TryGetInfosForBatch(requestSize, _bodiesDownloadStrategy, out infos))
             {
-                BlockInfo?[] infos;
+                token.ThrowIfCancellationRequested();
 
-                // Set the request size depending on the approximate allocation strategy.
-                int requestSize =
-                    (await _syncPeerPool.EstimateRequestLimit(RequestType.Bodies, _approximateAllocationStrategy, AllocationContexts.Bodies, token))
-                    ?? GethSyncLimits.MaxBodyFetch;
-
-                while (!_syncStatusList.TryGetInfosForBatch(requestSize, _bodiesDownloadStrategy, out infos))
-                {
-                    token.ThrowIfCancellationRequested();
-
-                    // Otherwise, the progress does not update correctly
-                    Flush();
-                    UpdateSyncReport();
-                }
-
-                if (infos[0] is not null)
-                {
-                    batch = new BodiesSyncBatch(infos);
-                    // Used for peer allocation. It pick peer which have the at least this number
-                    batch.Prioritized = true;
-                }
+                // Otherwise, the progress does not update correctly
+                Flush();
+                UpdateSyncReport();
             }
 
-            if (
-                (_syncPointers.LowestInsertedBodyNumber ?? ulong.MaxValue) - _syncStatusList.LowestInsertWithoutGaps > _flushDbInterval ||
-                _syncStatusList.LowestInsertWithoutGaps <= _barrier // Other state depends on LowestInsertedBodyNumber, so this need to flush or it wont finish
-            )
+            if (infos[0] is not null)
+            {
+                batch = new BodiesSyncBatch(infos);
+                // Used for peer allocation. It pick peer which have the at least this number
+                batch.Prioritized = true;
+            }
+
+            if (ShouldFlush(_syncStatusList.LowestInsertWithoutGaps, _flushDbInterval))
             {
                 Flush();
             }
@@ -193,7 +167,7 @@ namespace Nethermind.Synchronization.FastBlocks
         private void Flush()
         {
             ulong lowestInsertedAtPoint = _syncStatusList.LowestInsertWithoutGaps;
-            _blocksDb.FlushOrThrow();
+            _blockStore.Flush();
             _syncPointers.LowestInsertedBodyNumber = lowestInsertedAtPoint;
             PersistCompletionMarker();
         }

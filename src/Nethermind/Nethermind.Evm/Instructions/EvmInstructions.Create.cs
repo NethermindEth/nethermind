@@ -329,7 +329,8 @@ public static partial class EvmInstructions
 
         // EIP-684: if the account already exists with code or a non-zero nonce, the creation fails.
         // Collision behaves as an immediate exceptional halt - burned callGas counts as block_execution.
-        if (isNonZeroAccount)
+        // EIP-8360: a TCREATE that targets the transaction sender fails the same way.
+        if (isNonZeroAccount || (isTransientCreate && contractAddress == vm.TxExecutionContext.FrameTxContext?.Sender))
         {
             if (chargeCreateStateGas)
             {

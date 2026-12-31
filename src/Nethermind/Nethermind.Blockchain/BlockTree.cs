@@ -29,7 +29,6 @@ using Nethermind.Db;
 using Nethermind.Evm;
 using Nethermind.Int256;
 using Nethermind.Logging;
-using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State;
 using Nethermind.State.Repositories;
@@ -68,6 +67,7 @@ namespace Nethermind.Blockchain
         protected readonly ILogger Logger;
         protected readonly ISpecProvider SpecProvider;
         private readonly ISyncConfig _syncConfig;
+        private readonly ISyncPivotStore _syncPivotStore;
         private readonly IChainLevelInfoRepository _chainLevelInfoRepository;
         private readonly IStateBoundary _stateBoundary;
         private readonly BlockTreeMutationLock _mutationLock;
@@ -99,7 +99,7 @@ namespace Nethermind.Blockchain
         private BlockHeader? _lowestInsertedHeader;
 
         /// <inheritdoc/>
-        public bool StoredPivotDisabledUpdater { get; private set; }
+        public bool StoredPivotDisabledUpdater => _syncPivotStore.StoredPivotDisabledUpdater;
 
         public BlockHeader? BestSuggestedBeaconHeader { get; private set; }
 
@@ -149,6 +149,7 @@ namespace Nethermind.Blockchain
             IChainLevelInfoRepository chainLevelInfoRepository,
             ISpecProvider specProvider,
             ISyncConfig syncConfig,
+            ISyncPivotStore syncPivotStore,
             IStateBoundary stateBoundary,
             ILogManager logManager,
             BlockTreeMutationLock mutationLock,
@@ -163,14 +164,13 @@ namespace Nethermind.Blockchain
             _balStore = balStore;
             SpecProvider = specProvider;
             _syncConfig = syncConfig;
+            _syncPivotStore = syncPivotStore;
             _chainLevelInfoRepository = chainLevelInfoRepository;
             _stateBoundary = stateBoundary;
             _mutationLock = mutationLock;
             _oldestBlock = syncConfig.AncientBodiesBarrierCalc;
 
             _genesisBlockNumber = genesisBlockNumber;
-
-            LoadSyncPivot();
 
             byte[]? deletePointer = _blockInfoDb.Get(DeletePointerAddressInDb);
             if (deletePointer is not null)
@@ -1023,7 +1023,7 @@ namespace Nethermind.Blockchain
             }
 
             ulong currentNumber = deleteHeader.Number;
-            List<Hash256> currentHashes = [deleteHeader.Hash];
+            ArrayPoolList<Hash256> currentHashes = new(1) { deleteHeader.Hash };
             ulong highestRemainingLevel = currentNumber.SaturatingSub(1ul);
             ChainLevelInfo? nextLevel = null;
 
@@ -1050,7 +1050,7 @@ namespace Nethermind.Blockchain
                 }
 
                 // just finding what the next descendants will be
-                List<Hash256> nextHashes = nextLevel is null ? [] : FindChildren(nextLevel, currentHashes);
+                ArrayPoolList<Hash256> nextHashes = nextLevel is null ? ArrayPoolList<Hash256>.Empty() : FindChildren(nextLevel, currentHashes);
 
                 UpdateDeletePointer(nextHashes.Count == 0 ? null : nextHashes[0]);
 
@@ -1071,8 +1071,10 @@ namespace Nethermind.Blockchain
                     _balStore.Delete(currentNumber, currentHash);
                 }
 
+                currentHashes.Dispose();
                 if (nextHashes.Count == 0)
                 {
+                    nextHashes.Dispose();
                     break;
                 }
 
@@ -1091,9 +1093,9 @@ namespace Nethermind.Blockchain
             }
         }
 
-        private List<Hash256> FindChildren(ChainLevelInfo level, List<Hash256> parentHashes)
+        private ArrayPoolList<Hash256> FindChildren(ChainLevelInfo level, ArrayPoolList<Hash256> parentHashes)
         {
-            List<Hash256> childHashes = [];
+            ArrayPoolList<Hash256> childHashes = new(0);
             for (int i = 0; i < level.BlockInfos.Length; i++)
             {
                 Hash256 potentialChildHash = level.BlockInfos[i].BlockHash;
@@ -1625,41 +1627,16 @@ namespace Nethermind.Blockchain
             return _chainLevelInfoRepository.MultiLoadLevel(levelNumbers);
         }
 
-        private (ulong BlockNumber, Hash256? BlockHash) _syncPivot;
         public (ulong BlockNumber, Hash256? BlockHash) SyncPivot
         {
-            get => _syncPivot;
-            set
-            {
-                if (Logger.IsTrace) Logger.Trace($"Sync pivot updated from {SyncPivot} to {value}");
-
-                WriteSyncPivot(_metadataDb, value);
-                _syncPivot = value;
-            }
+            get => _syncPivotStore.SyncPivot;
+            set => _syncPivotStore.SyncPivot = value;
         }
 
         /// <inheritdoc/>
         public void ReplaceSyncPivot((ulong BlockNumber, Hash256 BlockHash) pivot)
         {
-            if (Logger.IsTrace) Logger.Trace($"Sync pivot replaced from {SyncPivot} to {pivot}");
-
-            using (IWriteBatch batch = _metadataDb.StartWriteBatch())
-            {
-                try
-                {
-                    WriteSyncPivot(batch, pivot);
-                    Span<byte> hashRlp = stackalloc byte[Rlp.LengthOfKeccakRlp];
-                    batch.PutSpan(MetadataDbKeys.LowestInsertedFastHeaderHash, Rlp.Encode((Hash256?)null, hashRlp));
-                    batch.PutSpan(MetadataDbKeys.ReplacedSyncPivotHash, Rlp.Encode(pivot.BlockHash, hashRlp));
-                }
-                catch
-                {
-                    batch.Clear();
-                    throw;
-                }
-            }
-
-            _syncPivot = pivot;
+            _syncPivotStore.ReplaceSyncPivot(pivot);
             _lowestInsertedHeader = null;
             ResetExecutionHeaderProgress();
         }
@@ -1670,16 +1647,6 @@ namespace Nethermind.Blockchain
             BestSuggestedHeader = Head?.Header;
             BestKnownNumber = Head?.Number ?? 0;
         }
-
-        private static void WriteSyncPivot(IWriteOnlyKeyValueStore store, (ulong BlockNumber, Hash256? BlockHash) pivot)
-        {
-            Span<byte> pivotData = stackalloc byte[Rlp.LengthOf(pivot.BlockNumber) + Rlp.LengthOf(pivot.BlockHash)];
-            RlpWriter writer = RlpWriter.ContentWriter(pivotData);
-            writer.Encode(pivot.BlockNumber);
-            writer.Encode(pivot.BlockHash);
-            store.PutSpan(((long)MetadataDbKeys.UpdatedPivotData).ToBigEndianSpanWithoutLeadingZeros(out _), pivotData);
-        }
-
 
         public virtual bool IsBetterThanHead(BlockHeader? header)
         {

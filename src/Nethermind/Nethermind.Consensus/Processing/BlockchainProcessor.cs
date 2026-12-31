@@ -18,6 +18,7 @@ using Nethermind.Evm;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
+using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -91,14 +92,22 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
     // and preparing the branch is not charged to its first block.
     private CancellationTokenSource? _blockDeadline;
     private Hash256? _deadlineBlockHash;
-    // The block that last ran out of time, and how many times in a row: each retry of it gets twice the time, so a
-    // valid block that is just slow on this node is still reached instead of being abandoned at the same point forever.
-    private Hash256? _timedOutBlockHash;
-    private int _timedOutCount;
+    // How many times each block ran out of time: each retry gets twice the time, so a valid block that is just slow on
+    // this node is still reached instead of being abandoned at the same point forever. Kept per block, as retries of
+    // slow siblings can alternate.
+    private readonly LruCache<Hash256AsKey, int> _timeouts = new(TimeoutCacheSize, nameof(BlockchainProcessor));
+    private const int TimeoutCacheSize = 64;
     private const int MaxTimeoutDoublings = 4;
     private Task? _recoveryTask;
     private Task? _processorTask;
     private DateTime _lastProcessedBlock;
+    // Whether the last queue entry that was not skipped failed. Only touched while a queue entry is processed, and
+    // entries are processed one at a time.
+    private bool _lastQueueEntryFailed;
+    // When the first block failed with none processed since, in UTC ticks, and 0 while none has; read from other
+    // threads. Not folded into the flag above because the recovery loop writes it too, on its own thread, and a block
+    // that fails there while a branch is processed must not stop the blocks of that branch from counting.
+    private long _firstFailureTicks;
     // The last total difficulty looked up for the metric, and the last block that has it; both null when it was unknown.
     private UInt256? _lastTotalDifficulty;
     private Hash256? _lastTotalDifficultyBlockHash;
@@ -148,7 +157,18 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
         _stats.NewProcessingStatistics += OnNewProcessingStatistics;
         _branchProcessor.BlockExecuted += OnBlockExecuted;
         _branchProcessor.BlockProcessing += RearmBlockDeadline;
+        _branchProcessor.BlockProcessed += OnBranchBlockProcessed;
         if (blockTracers is not null) _compositeBlockTracer.AddRange(blockTracers);
+    }
+
+    // One queue entry can be a whole branch, as in a reorg or catching up, and the entry itself counts only when it is
+    // done, so each of its blocks counts for IsProcessingBlocks as it completes. Not after a failed entry, until an
+    // entry is processed again: the blocks of a branch that fails are not kept as processed, so a retry runs them
+    // again, and a node that only ever fails the last block of its branch would look as if it were processing on
+    // every retry.
+    private void OnBranchBlockProcessed(object? sender, BlockProcessedEventArgs e)
+    {
+        if (!_lastQueueEntryFailed) _lastProcessedBlock = DateTime.UtcNow;
     }
 
     // The limit is per block, so a long branch, as in a reorg or catching up, is not judged by its total time.
@@ -163,7 +183,7 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
 
     private int BlockProcessingTimeout(Hash256? blockHash)
     {
-        int doublings = blockHash is not null && blockHash == _timedOutBlockHash ? Math.Min(_timedOutCount, MaxTimeoutDoublings) : 0;
+        int doublings = blockHash is not null && _timeouts.TryGet(blockHash, out int timeouts) ? Math.Min(timeouts, MaxTimeoutDoublings) : 0;
         return (int)Math.Min((long)_options.BlockProcessingTimeoutMs << doublings, int.MaxValue);
     }
 
@@ -443,7 +463,6 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
         {
             Interlocked.Increment(ref _queueCount);
             TrackInFlight(blockHash);
-            _lastProcessedBlock = DateTime.UtcNow;
             try
             {
                 BlockAdded?.Invoke(this, new BlockEventArgs(block));
@@ -531,6 +550,9 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
     public void Resume()
     {
         using BlockTreeMutationLock.Scope mutation = _mutationLock.Enter();
+        // Time spent paused is not time without a processed block. Set before the gate opens, so that nobody finds
+        // the gate open and the time not yet moved.
+        if (_pauseGate.IsPaused) _lastProcessedBlock = DateTime.UtcNow;
         if (_pauseGate.Resume() && _logger.IsInfo) _logger.Info("Block processing resumed.");
     }
 
@@ -569,6 +591,7 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
         {
             _branchProcessor.BlockExecuted -= OnBlockExecuted;
             _branchProcessor.BlockProcessing -= RearmBlockDeadline;
+            _branchProcessor.BlockProcessed -= OnBranchBlockProcessed;
             // Blocks still queued when the loops ended get no BlockRemoved; whoever waits for them is let go here,
             // whether or not a loop faulted, since a waiter may be holding the engine API's lock.
             foreach (KeyValuePair<VerdictSource, byte> pending in _pendingVerdicts)
@@ -649,7 +672,11 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
                 if (_logger.IsWarn) _logger.Warn($"Recovering block failed. Block: {blockRef}, Exception: {e}");
                 // Once per queued copy. A second removal for the same block takes a copy off whatever entry the
                 // hash names by then, which after a re-enqueue is a live one, and releases its waiters early.
-                if (!notified) DecrementQueue(blockRef.BlockHash, work.Verdict, ProcessingResult.Exception, e);
+                if (!notified)
+                {
+                    MarkFailed();
+                    DecrementQueue(blockRef.BlockHash, work.Verdict, ProcessingResult.Exception, e);
+                }
             }
         }
     }
@@ -754,6 +781,16 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
                 _stats.Start();
                 Block? processedBlock = Process(block, blockRef.ProcessingOptions, _compositeBlockTracer.GetTracer(), deadline?.Token ?? CancellationToken, out string? error);
 
+                // A block counts for IsProcessingBlocks when it is processed, not when it is queued, so a node that
+                // fails every block it is given does not look as if it were processing. A processed block need not
+                // become the head, as the engine API's payloads do not, so a new head alone is not enough.
+                if (processedBlock is not null)
+                {
+                    _lastProcessedBlock = DateTime.UtcNow;
+                    _lastQueueEntryFailed = false;
+                    Volatile.Write(ref _firstFailureTicks, 0);
+                }
+
                 if (processedBlock is null)
                 {
                     NotifyFailedOrSkipped(blockRef, work.Verdict, block, error);
@@ -791,13 +828,15 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
         [MethodImpl(MethodImplOptions.NoInlining)]
         void NotifyTimedOut(BlockRef blockRef, VerdictSource? verdict, OperationCanceledException exception)
         {
+            _lastQueueEntryFailed = true;
+            MarkFailed();
             // The block that ran out of time can be an ancestor the queued block's branch had to process first.
-            Hash256? slowBlockHash = _deadlineBlockHash ?? blockRef.BlockHash;
+            Hash256 slowBlockHash = _deadlineBlockHash ?? blockRef.BlockHash;
             int timeoutMs = BlockProcessingTimeout(slowBlockHash);
-            _timedOutCount = slowBlockHash == _timedOutBlockHash ? _timedOutCount + 1 : 1;
-            _timedOutBlockHash = slowBlockHash;
+            int timeouts = _timeouts.Get(slowBlockHash) + 1;
+            _timeouts.Set(slowBlockHash, timeouts);
 
-            string retry = _timedOutCount <= MaxTimeoutDoublings ? "a retry of it gets twice the time" : "a retry of it gets no more time";
+            string retry = timeouts <= MaxTimeoutDoublings ? "a retry of it gets twice the time" : "a retry of it gets no more time";
             if (_logger.IsError) _logger.Error($"Processing block {slowBlockHash} took longer than {timeoutMs} ms; abandoned without a verdict, and {retry}. If this node is just slow, raise Blocks.BlockProcessingTimeoutMs or set it to 0 to disable.");
             OnBlockRemoved(new BlockRemovedEventArgs(blockRef.BlockHash, ProcessingResult.Exception, exception), verdict, processed: true);
         }
@@ -805,6 +844,8 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
         [MethodImpl(MethodImplOptions.NoInlining)]
         void NotifyException(BlockRef blockRef, VerdictSource? verdict, Exception exception)
         {
+            _lastQueueEntryFailed = true;
+            MarkFailed();
             if (_logger.IsWarn) _logger.Warn($"Processing block failed. Block: {blockRef}, Exception: {exception}");
             OnBlockRemoved(new BlockRemovedEventArgs(blockRef.BlockHash, ProcessingResult.Exception, exception), verdict, processed: true);
         }
@@ -812,6 +853,13 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
         [MethodImpl(MethodImplOptions.NoInlining)]
         void NotifyFailedOrSkipped(BlockRef blockRef, VerdictSource? verdict, Block block, string? error)
         {
+            // Only an invalid block comes with an error; a skipped one, such as a block that is not better than the
+            // head, says nothing about the processor either way.
+            if (error is not null)
+            {
+                _lastQueueEntryFailed = true;
+                MarkFailed();
+            }
             if (_logger.IsTrace) _logger.Trace($"Failed / skipped processing {block.ToString(Block.Format.Full)}");
             OnBlockRemoved(new BlockRemovedEventArgs(blockRef.BlockHash, ProcessingResult.ProcessingError, error), verdict, processed: true);
         }
@@ -930,6 +978,17 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
     public bool IsProcessingBlocks(ulong? maxProcessingInterval) =>
         _processorTask?.IsCompleted == false && _recoveryTask?.IsCompleted == false &&
         (_pauseGate.IsPaused || maxProcessingInterval is null || _lastProcessedBlock.AddSeconds(maxProcessingInterval.Value) > DateTime.UtcNow);
+
+    public DateTime? FirstFailureSinceLastProcessedBlock
+    {
+        get
+        {
+            long ticks = Volatile.Read(ref _firstFailureTicks);
+            return ticks == 0 ? null : new DateTime(ticks, DateTimeKind.Utc);
+        }
+    }
+
+    private void MarkFailed() => Interlocked.CompareExchange(ref _firstFailureTicks, DateTime.UtcNow.Ticks, 0);
 
     private void UpdateTotalDifficultyMetric(Block lastProcessed)
     {

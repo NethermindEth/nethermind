@@ -43,6 +43,9 @@ internal sealed class FlakySnapshotServer : IDisposable
 
     public bool OmitContentLength { get; set; }
 
+    /// <summary>As Cloudflare, which does not name the size in a 416.</summary>
+    public bool OmitContentRangeOn416 { get; set; }
+
     public int? HangOnceAfterBytes { get; set; }
 
     public bool IgnoreRangeOnce { get; set; }
@@ -155,7 +158,8 @@ internal sealed class FlakySnapshotServer : IDisposable
             if (ranged && from >= content.Length)
             {
                 response.StatusCode = 416;
-                response.Headers["Content-Range"] = $"bytes */{content.Length}";
+                if (!OmitContentRangeOn416)
+                    response.Headers["Content-Range"] = $"bytes */{content.Length}";
                 response.Close();
                 return;
             }

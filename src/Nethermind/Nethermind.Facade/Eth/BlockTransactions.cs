@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -12,6 +11,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Int256;
 using Nethermind.Serialization.Json;
+using Nethermind.Core.Collections;
 
 namespace Nethermind.Facade.Eth;
 
@@ -247,7 +247,7 @@ public sealed class BlockTransactionsConverter : JsonConverter<BlockTransactions
     private static T[] ReadAll<T>(ref Utf8JsonReader reader, JsonSerializerOptions options, JsonTokenType elementToken) where T : class
     {
         JsonConverter<T>? converter = TypeInfoJsonSerializer.GetTypeInfo<T>(options).Converter as JsonConverter<T>;
-        List<T> items = [];
+        using ArrayPoolListRef<T> items = new(0);
         do
         {
             if (reader.TokenType != elementToken) ThrowUnexpectedElement(reader.TokenType, elementToken);

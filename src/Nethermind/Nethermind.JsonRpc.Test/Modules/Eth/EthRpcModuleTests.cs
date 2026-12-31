@@ -28,7 +28,9 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Eip2930;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Messages;
+using Nethermind.Core.Precompiles;
 using Nethermind.Core.Specs;
+using Nethermind.Core.Test;
 using Nethermind.Core.Test.Blockchain;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Json;
@@ -59,7 +61,9 @@ using Newtonsoft.Json.Linq;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
 using NUnit.Framework;
+using Nethermind.Db;
 using Nethermind.State;
+using Nethermind.State.Flat;
 
 namespace Nethermind.JsonRpc.Test.Modules.Eth;
 
@@ -2170,6 +2174,24 @@ public partial class EthRpcModuleTests
         }
     }
 
+    // Zero values under a cut proof are the answer for an account or slot that does not exist, so a lost node must fail.
+    [Test]
+    public async Task Eth_get_proof_fails_on_a_missing_trie_node([Values(FlatDbColumns.StateTopNodes, FlatDbColumns.StorageNodes)] FlatDbColumns lostColumn)
+    {
+        using Context ctx = await Context.Create(useFlatDb: true);
+        ctx.Test.WorldStateManager.FlushCache(CancellationToken.None);
+        ctx.Test.Container.Resolve<IColumnsDb<FlatDbColumns>>().GetColumnDb(lostColumn).Clear();
+
+        string serialized = await ctx.Test.TestEthRpc("eth_getProof", TestItem.AddressA.Bytes.ToHexString(true), new[] { "0x1" }, "latest");
+
+        JToken? error = JToken.Parse(serialized)["error"];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((int?)error?["code"], Is.EqualTo(ErrorCodes.ResourceNotFound), serialized);
+            Assert.That((string?)error?["message"], Does.StartWith("missing trie node"));
+        }
+    }
+
     [Test]
     public async Task Eth_get_block_by_number_empty_param()
     {
@@ -2283,7 +2305,7 @@ public partial class EthRpcModuleTests
     {
         using Context ctx = await Context.Create();
         IBlockFinder blockFinder = Substitute.For<IBlockFinder>();
-        InMemoryReceiptStorage receiptFinder = new();
+        PersistentReceiptStorage receiptFinder = TestPersistentReceiptStorage.Create();
 
         Block block = Build.A.Block.WithNumber(1)
             .WithStateRoot(new Hash256("0x1ef7300d8961797263939a3d29bbba4ccf1702fabf02d8ad7a20b454edb6fd2f"))
@@ -2305,7 +2327,7 @@ public partial class EthRpcModuleTests
         ctx.Test = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).WithBlockFinder(blockFinder).WithReceiptFinder(receiptFinder).Build();
         string serialized = await ctx.Test.TestEthRpc("eth_getBlockByNumber", TestItem.KeccakA.ToString(), "true");
 
-        Assert.That(JToken.Parse(serialized), Is.EqualTo(JToken.Parse("""{"jsonrpc":"2.0","result":{"difficulty":"0xf4240","extraData":"0x010203","gasLimit":"0x3d0900","gasUsed":"0x0","hash":"0xe3026a6708b90d5cb25557ac38ddc3f5ef550af10f31e1cf771524da8553fa1c","logsBloom":"0x00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000","miner":"0x0000000000000000000000000000000000000000","mixHash":"0x2ba5557a4c62a513c7e56d1bf13373e0da6bec016755483e91589fe1c6d212e2","nonce":"0x00000000000003e8","number":"0x1","parentHash":"0xff483e972a04a9a62bb4b7d04ae403c615604e4090521ecc5bb7af67f71be09c","receiptsRoot":"0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421","sha3Uncles":"0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347","size":"0x221","stateRoot":"0x1ef7300d8961797263939a3d29bbba4ccf1702fabf02d8ad7a20b454edb6fd2f","timestamp":"0xf4240","transactions":[{"nonce":"0x0","blockHash":"0xe3026a6708b90d5cb25557ac38ddc3f5ef550af10f31e1cf771524da8553fa1c","blockNumber":"0x1","blockTimestamp":"0xf4240","transactionIndex":"0x0","from":"0x2d36e6c27c34ea22620e7b7c45de774599406cf3","to":"0x0000000000000000000000000000000000000000","value":"0x1","gasPrice":"0x1","gas":"0x5208","input":"0x","type":"0x0","v":"0x0","r":"0x0","s":"0x0","hash":null}],"transactionsRoot":"0x29cc403075ed3d1d6af940d577125cc378ee5a26f7746cbaf87f1cf4a38258b5","uncles":[]},"id":67}""")).Using(JToken.EqualityComparer));
+        Assert.That(JToken.Parse(serialized), Is.EqualTo(JToken.Parse("""{"jsonrpc":"2.0","result":{"difficulty":"0xf4240","extraData":"0x010203","gasLimit":"0x3d0900","gasUsed":"0x0","hash":"0xe3026a6708b90d5cb25557ac38ddc3f5ef550af10f31e1cf771524da8553fa1c","logsBloom":"0x00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000","miner":"0x0000000000000000000000000000000000000000","mixHash":"0x2ba5557a4c62a513c7e56d1bf13373e0da6bec016755483e91589fe1c6d212e2","nonce":"0x00000000000003e8","number":"0x1","parentHash":"0xff483e972a04a9a62bb4b7d04ae403c615604e4090521ecc5bb7af67f71be09c","receiptsRoot":"0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421","sha3Uncles":"0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347","size":"0x221","stateRoot":"0x1ef7300d8961797263939a3d29bbba4ccf1702fabf02d8ad7a20b454edb6fd2f","timestamp":"0xf4240","transactions":[{"nonce":"0x0","blockHash":"0xe3026a6708b90d5cb25557ac38ddc3f5ef550af10f31e1cf771524da8553fa1c","blockNumber":"0x1","blockTimestamp":"0xf4240","transactionIndex":"0x0","from":"0x2d36e6c27c34ea22620e7b7c45de774599406cf3","to":"0x0000000000000000000000000000000000000000","value":"0x1","gasPrice":"0x1","gas":"0x5208","input":"0x","type":"0x0","v":"0x0","r":"0x0","s":"0x0","hash":"0x4bf0a64c7b74a0694138293d9d15015d75c68bcd6a3862e19c7eff3ffab68695"}],"transactionsRoot":"0x29cc403075ed3d1d6af940d577125cc378ee5a26f7746cbaf87f1cf4a38258b5","uncles":[]},"id":67}""")).Using(JToken.EqualityComparer));
     }
 
     [Test]
@@ -3006,6 +3028,36 @@ public partial class EthRpcModuleTests
         Assert.That(serialized, Is.EqualTo(expected));
     }
 
+    // The given list adds nothing the run would not find, so the answer is the one for no given list. It has as many
+    // addresses and keys as the list the run finds, while missing an address and a key of it.
+    [TestCase(true, TestName = "Eth_create_access_list_reports_the_gas_of_the_list_it_returns_when_the_given_list_repeats_an_entry")]
+    [TestCase(false, TestName = "Eth_create_access_list_reports_the_gas_of_the_list_it_returns_when_the_given_list_names_a_precompile")]
+    public async Task Eth_create_access_list_reports_the_gas_of_the_list_it_returns(bool repeatedEntry)
+    {
+        using TestRpcBlockchain test = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build(new TestSpecProvider(Berlin.Instance));
+
+        (byte[] code, AccessListForRpc _) = GetTestAccessList();
+        AccessListTransactionForRpc transaction = test.JsonSerializer.Deserialize<AccessListTransactionForRpc>($"{{\"type\":\"0x1\", \"data\": \"{code.ToHexString(true)}\"}}")
+            ?? throw new InvalidOperationException("Expected an access-list transaction.");
+        string expected = await test.TestEthRpc("eth_createAccessList", transaction, "0x0", null, false);
+
+        Address createdContract = new("0xbd770416a3345f91e4b34576cb804a576fa48eb1");
+        AccessList.Builder given = new();
+        if (repeatedEntry)
+        {
+            given.AddAddress(createdContract).AddStorage(UInt256.One).AddAddress(createdContract).AddStorage(UInt256.One);
+        }
+        else
+        {
+            given.AddAddress(PrecompiledAddresses.ECRecover).AddAddress(createdContract).AddStorage(UInt256.One).AddStorage((UInt256)2);
+        }
+
+        transaction.AccessList = AccessListForRpc.FromAccessList(given.Build());
+        string serialized = await test.TestEthRpc("eth_createAccessList", transaction, "0x0", null, false);
+
+        Assert.That(serialized, Is.EqualTo(expected));
+    }
+
     [Test]
     public async Task Eth_createAccessList_cannot_exceed_gas_cap()
     {
@@ -3566,7 +3618,7 @@ public partial class EthRpcModuleTests
     {
         using Context ctx = await Context.Create();
         IBlockFinder blockFinder = Substitute.For<IBlockFinder>();
-        InMemoryReceiptStorage receiptFinder = new();
+        PersistentReceiptStorage receiptFinder = TestPersistentReceiptStorage.Create();
 
         Block block = Build.A.Block.WithNumber(1)
             .WithStateRoot(new Hash256("0x1ef7300d8961797263939a3d29bbba4ccf1702fabf02d8ad7a20b454edb6fd2f"))

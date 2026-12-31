@@ -24,9 +24,9 @@ namespace Nethermind.Blockchain.Test.Runner
             while (true)
             {
                 Console.WriteLine("P/B");
-                string[] input = Console.ReadLine().Split();
+                string[] input = Console.ReadLine()!.Split();
                 string command = input[0];
-                string testWildcard = input.Length <= 1 ? null : input[1];
+                string? testWildcard = input.Length <= 1 ? null : input[1];
 
                 Stopwatch stopwatch = new();
                 if (command == "p")
@@ -35,14 +35,14 @@ namespace Nethermind.Blockchain.Test.Runner
                     Console.WriteLine("Performance test should not run in the DEBUG mode");
 #else
                     stopwatch.Start();
-                    await RunAllStateTestsAsync(testWildcard, s => new PerfStateTest(s));
+                    await RunAllStateTestsAsync(testWildcard!, s => new PerfStateTest(s));
 #endif
                 }
                 else if (command == "b")
                 {
                     stopwatch.Start();
-                    await RunAllStateTestsAsync(testWildcard, s => new StateTestsBugHunter(s));
-                    await RunAllBlockchainTestAsync(testWildcard, b => new BlockchainTestsBugHunter(b));
+                    await RunAllStateTestsAsync(testWildcard!, s => new StateTestsBugHunter(s));
+                    await RunAllBlockchainTestAsync(testWildcard!, b => new BlockchainTestsBugHunter(b));
                 }
                 else
                 {

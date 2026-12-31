@@ -16,6 +16,7 @@ using Nethermind.Stats;
 using Nethermind.Synchronization;
 using Nethermind.TxPool;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Logging;
 using Nethermind.Network;
@@ -25,6 +26,7 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V62;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V65;
 using Nethermind.Network.Rlpx;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Stats.Model;
 using Nethermind.Synchronization.Peers;
 using Nethermind.Xdc.P2P;
@@ -44,6 +46,12 @@ namespace Nethermind.Xdc.Test;
 [TestFixture, Parallelizable(ParallelScope.All)]
 public class XdcProtocolHandlerTests
 {
+    // An empty list for the block info, a 65-byte signature and gap number 0
+    private const string VoteWithoutBlockInfo = "f845c0b841"
+        + "0101010101010101010101010101010101010101010101010101010101010101"
+        + "0101010101010101010101010101010101010101010101010101010101010101"
+        + "0080";
+
     internal static (XdcProtocolHandler handler, IMessageSerializationService serializer, ISession session,
         IVotesManager votesManager, ITimeoutCertificateManager timeoutManager, ISyncInfoManager syncInfoManager)
         CreateAll(int suggestedAheadOfHead = 0, ulong headNumber = 100, ISyncPeerPool? syncPeerPool = null, INodeStats? nodeStats = null,
@@ -213,6 +221,31 @@ public class XdcProtocolHandlerTests
             handler.HandleMessage(packet);
 
             timeoutManager.Received(1).OnReceiveTimeout(timeout);
+        }
+    }
+
+    [TestCase(XdcMessageCode.VoteMsg, "c0", TestName = "Vote message without a vote")]
+    [TestCase(XdcMessageCode.VoteMsg, VoteWithoutBlockInfo, TestName = "Vote message without block info")]
+    [TestCase(XdcMessageCode.TimeoutMsg, "c0", TestName = "Timeout message without a timeout")]
+    public void HandleMessage_EmptyConsensusMessage_IsRejectedAsMalformed(int packetType, string payload)
+    {
+        (XdcProtocolHandler handler, IMessageSerializationService serializer, _,
+            IVotesManager votesManager, ITimeoutCertificateManager timeoutManager, _) = CreateAll();
+        using (handler)
+        {
+            ZeroPacket packet = CreatePacket((byte)packetType);
+            byte[] data = Bytes.FromHexString(payload);
+            serializer.Deserialize<VoteMsg>(packet).Returns(_ => new VoteMsgSerializer().Deserialize(data));
+            serializer.Deserialize<TimeoutMsg>(packet).Returns(_ => new TimeoutMsgSerializer().Deserialize(data));
+
+            HandleIncomingStatus(handler, serializer);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(() => handler.HandleMessage(packet), Throws.InstanceOf<RlpReaderException>());
+                votesManager.DidNotReceiveWithAnyArgs().OnReceiveVote(default!);
+                timeoutManager.DidNotReceiveWithAnyArgs().OnReceiveTimeout(default!);
+            }
         }
     }
 

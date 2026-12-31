@@ -236,7 +236,7 @@ public static partial class BlockProcessing
         if (executionStatus is ExecutionStatus.Invalid or ExecutionStatus.Irrelevant)
             throw new BeaconStateException($"Execution payload was rejected by the execution layer ({executionStatus})");
 
-        Transaction.MerkleizeList(payload.Transactions ?? [], 1_048_576UL, out UInt256 transactionsRoot);
+        Transaction.MerkleizeList(payload.Transactions ?? [], Presets.MaxTransactionsPerPayload, out UInt256 transactionsRoot);
         Withdrawal.MerkleizeList(payload.Withdrawals ?? [], (ulong)Presets.MaxWithdrawalsPerPayload, out UInt256 withdrawalsRoot);
         state.LatestExecutionPayloadHeader = new ExecutionPayloadHeader
         {

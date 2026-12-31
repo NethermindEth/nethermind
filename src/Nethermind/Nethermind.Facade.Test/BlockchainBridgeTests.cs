@@ -52,14 +52,14 @@ namespace Nethermind.Facade.Test;
 
 public class BlockchainBridgeTests
 {
-    private IBlockchainBridge _blockchainBridge;
-    private IBlockTree _blockTree;
-    private IReceiptStorage _receiptStorage;
-    private ITransactionProcessor _transactionProcessor;
-    private ManualTimestamper _timestamper;
-    private ISpecProvider _specProvider;
-    private IStateReader _stateReader;
-    private IContainer _container;
+    private IBlockchainBridge _blockchainBridge = null!;
+    private IBlockTree _blockTree = null!;
+    private IReceiptStorage _receiptStorage = null!;
+    private ITransactionProcessor _transactionProcessor = null!;
+    private ManualTimestamper _timestamper = null!;
+    private ISpecProvider _specProvider = null!;
+    private IStateReader _stateReader = null!;
+    private IContainer _container = null!;
 
     private const ExecutionOptions CallOptions = ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps;
 
@@ -167,13 +167,13 @@ public class BlockchainBridgeTests
         Assert.That(_blockchainBridge.TryGetTransaction(transactions[index].Hash!, out TransactionLookupResult? result), Is.True);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(result!.Value.Transaction.Nonce, Is.EqualTo((ulong)index));
+            Assert.That(result!.Value.Transaction!.Nonce, Is.EqualTo((ulong)index));
             Assert.That(result.Value.Transaction.Hash, Is.EqualTo(TestItem.Keccaks[index]));
             Assert.That(result.Value.Transaction.SenderAddress, Is.EqualTo(TestItem.Addresses[index]));
         }
         Assert.That(result.Value.ExtraData, Is.EqualTo(new TransactionForRpcContext(
             chainId: _specProvider.ChainId,
-            blockHash: block.Hash,
+            blockHash: block.Hash!,
             blockNumber: block.Number,
             txIndex: receipts[index].Index,
             blockTimestamp: block.Timestamp,
@@ -319,7 +319,7 @@ public class BlockchainBridgeTests
 
         public StoredChain()
         {
-            BlockStore = new BlockStore(new MemDb());
+            BlockStore = TestTieredBlockDataStore.BlockStoreOver(new MemDb());
             BlockTree = Substitute.For<IBlockTree>();
             BlockTree.FindHeader(Arg.Any<Hash256>(), Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>())
                 .Returns(call => !_fullBlocks && _header?.Hash == call.Arg<Hash256>() ? _header : null);
@@ -375,7 +375,7 @@ public class BlockchainBridgeTests
         }
 
         private PersistentReceiptStorage CreateReceiptStorage(TestMemColumnsDb<ReceiptsColumns> receiptsDb) =>
-            new(receiptsDb, _specProvider, new ReceiptsRecovery(new EthereumEcdsa(_specProvider.ChainId), _specProvider), BlockTree, BlockStore, new ReceiptConfig());
+            new(receiptsDb, TestTieredBlockDataStore.DatabaseOnly(receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)), _specProvider, new ReceiptsRecovery(new EthereumEcdsa(_specProvider.ChainId), _specProvider), BlockTree, BlockStore, new ReceiptConfig());
 
         public void Dispose() => _container.Dispose();
     }
@@ -944,7 +944,7 @@ public class BlockchainBridgeTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(callOutput.AccessList!.Any(e => e.Address == PrecompiledAddresses.ECRecover), Is.False);
-            Assert.That(callOutput.AccessList.Any(e => e.Address == TestItem.AddressC), Is.True);
+            Assert.That(callOutput.AccessList!.Any(e => e.Address == TestItem.AddressC), Is.True);
         }
     }
 

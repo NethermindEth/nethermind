@@ -16,7 +16,7 @@ public static class TestThread
     /// </remarks>
     public static bool CompletesWithin(Action action, TimeSpan timeout)
     {
-        Exception error = null;
+        Exception? error = null;
         Thread thread = new(() =>
         {
             try { action(); }

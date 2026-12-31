@@ -78,7 +78,7 @@ public class PooledTransactionRequestsTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(pool.Count, Is.EqualTo(1));
-                Assert.That(request.Hashes.Length, Is.EqualTo(count));
+                Assert.That(request!.Hashes.Length, Is.EqualTo(count));
             }
             foreach (ValueHash256 hash in request.Hashes) Assert.That(hash, Is.EqualTo(TestItem.KeccakA.ValueHash256));
             Assert.That(requests.TryClaim(1, out _), Is.False);

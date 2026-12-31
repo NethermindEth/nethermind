@@ -33,6 +33,7 @@ using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.State;
+using Nethermind.Evm.Test.Tracing;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Facade.Proxy.Models.Simulate;
@@ -58,11 +59,11 @@ namespace Nethermind.Evm.Test;
 [TestFixture]
 public partial class FrameTxProcessorTests
 {
-    private ISpecProvider _specProvider;
-    private OverridableReleaseSpec _spec;
-    private ITransactionProcessor _transactionProcessor;
-    private IWorldState _stateProvider;
-    private IDisposable _worldStateCloser;
+    private ISpecProvider _specProvider = null!;
+    private OverridableReleaseSpec _spec = null!;
+    private ITransactionProcessor _transactionProcessor = null!;
+    private IWorldState _stateProvider = null!;
+    private IDisposable _worldStateCloser = null!;
     private IReleaseSpec Spec => _specProvider.GenesisSpec;
 
     private static readonly Address Sender = TestItem.AddressA;
@@ -136,11 +137,11 @@ public partial class FrameTxProcessorTests
         bool hasRefund = clearStorage && !assertReverts;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(tracer.TraceResult.MaxUsedGas,
-                hasRefund ? Is.GreaterThan(tracer.TraceResult.GasUsed) : Is.EqualTo(tracer.TraceResult.GasUsed));
+            Assert.That(tracer.TraceResult!.MaxUsedGas,
+                hasRefund ? Is.GreaterThan(tracer.TraceResult.GasUsed!) : Is.EqualTo(tracer.TraceResult.GasUsed));
             Assert.That(gas.GasRefund, hasRefund ? Is.GreaterThan(0) : Is.Zero);
             Assert.That(gas.GasRefund, Is.EqualTo(tracer.TraceResult.MaxUsedGas - tracer.TraceResult.GasUsed));
-            Assert.That(gas.GasRefund, Is.LessThanOrEqualTo(tracer.TraceResult.MaxUsedGas / RefundHelper.MaxRefundQuotientEIP3529));
+            Assert.That(gas.GasRefund, Is.LessThanOrEqualTo(tracer.TraceResult.MaxUsedGas!.Value / RefundHelper.MaxRefundQuotientEIP3529));
         }
     }
 
@@ -838,8 +839,9 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
-    public void Execute_InitcodeSelfDestructs_FailsTheCreationAndKeepsTheEndowment()
+    public void Execute_FrameCreatesAndSelfDestructsContractInSameTx_DeletesTheCreatedAccount()
     {
+        _spec.IsEip4758Enabled = false;
         UInt256 endowment = 3;
         byte[] childInitCode = Prepare.EvmCode.PushData(Recipient).Op(Instruction.SELFDESTRUCT).Done;
         byte[] salt = new byte[32];
@@ -849,7 +851,24 @@ public partial class FrameTxProcessorTests
         _stateProvider.Commit(Spec);
         _stateProvider.CommitTree(0);
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        DeployContract(Observer, Prepare.EvmCode.Create2(childInitCode, salt, endowment).PushData(0).Op(Instruction.SSTORE).Op(Instruction.STOP).Done, endowment);
+        DeployContract(Observer, Prepare.EvmCode.Create2(childInitCode, salt, endowment).Op(Instruction.POP).Op(Instruction.STOP).Done, endowment);
+
+        TransactionResult result = Process(FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer)));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, "frame tx creating and self-destructing a contract still executes");
+            Assert.That(_stateProvider.GetBalance(Recipient), Is.EqualTo((UInt256)1 + endowment), "the endowed child was created and its self-destruct transferred the balance, so a vacuous pass where the CREATE2 never ran is ruled out");
+            Assert.That(_stateProvider.AccountExists(child), Is.False, "a contract created and self-destructed in the same frame tx must be finalized and deleted per EIP-6780, not left in state");
+        }
+    }
+
+    [Test]
+    public void Execute_FrameTargetSelfDestructs_SendsTheBalanceAndKeepsTheCode([Values] bool eip4758)
+    {
+        _spec.IsEip4758Enabled = eip4758;
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Observer, Prepare.EvmCode.PushData(Recipient).Op(Instruction.SELFDESTRUCT).Done, 5);
 
         FrameReceiptTracer tracer = new();
         TransactionResult result = Process(FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer)), tracer: tracer);
@@ -858,144 +877,34 @@ public partial class FrameTxProcessorTests
         {
             Assert.That(result.TransactionExecuted, Is.True);
             Assert.That(tracer.FrameReceipts![1].Status, Is.EqualTo(TxFrameReceipt.StatusSuccess));
-            Assert.That(_stateProvider.GetBalance(Recipient), Is.EqualTo((UInt256)1));
-            Assert.That(_stateProvider.GetBalance(Observer), Is.EqualTo(endowment));
-            Assert.That(_stateProvider.AccountExists(child), Is.False);
-        }
-
-        AssertStorage(Observer, 0, UInt256.Zero);
-    }
-
-    [Test]
-    public void Execute_NestedCallSelfDestructs_RevertsOnlyThatCall()
-    {
-        Address child = TestItem.AddressD;
-        DeployContract(child, Prepare.EvmCode.PushData(Recipient).Op(Instruction.SELFDESTRUCT).Done, 5);
-        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        DeployContract(Observer, Prepare.EvmCode
-            .Call(child, 100_000).PushData(0).Op(Instruction.SSTORE)
-            .Op(Instruction.RETURNDATASIZE).PushData(1).Op(Instruction.SSTORE)
-            .PushData(1).PushData(2).Op(Instruction.SSTORE)
-            .Op(Instruction.STOP).Done);
-
-        FrameReceiptTracer tracer = new();
-        TransactionResult result = Process(FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer)), tracer: tracer);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.TransactionExecuted, Is.True);
-            Assert.That(tracer.FrameReceipts![1].Status, Is.EqualTo(TxFrameReceipt.StatusSuccess));
-            Assert.That(_stateProvider.GetBalance(child), Is.EqualTo((UInt256)5));
-            Assert.That(_stateProvider.IsContract(child), Is.True);
-            Assert.That(_stateProvider.AccountExists(Recipient), Is.False);
-            Assert.That(tracer.FrameReceipts[1].ExecutionGasUsed, Is.LessThan(100_000UL));
-        }
-
-        AssertStorage(Observer, 0, UInt256.Zero);
-        AssertStorage(Observer, 1, UInt256.Zero);
-        AssertStorage(Observer, 2, UInt256.One);
-    }
-
-    [Test]
-    public void Execute_FrameTargetSelfDestructsWithEmptyStack_RevertsWithoutChargingGas()
-    {
-        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        DeployContract(Observer, [(byte)Instruction.SELFDESTRUCT], 5);
-
-        FrameReceiptTracer tracer = new();
-        TransactionResult result = Process(FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer)), tracer: tracer);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.TransactionExecuted, Is.True);
-            Assert.That(tracer.FrameReceipts![1].Status, Is.EqualTo(TxFrameReceipt.StatusFailure));
-            Assert.That(tracer.FrameReceipts[1].ExecutionGasUsed, Is.LessThan(GasCostOf.SelfDestructEip150));
-            Assert.That(_stateProvider.GetBalance(Observer), Is.EqualTo((UInt256)5));
+            Assert.That(_stateProvider.GetBalance(Recipient), Is.EqualTo((UInt256)5));
+            Assert.That(_stateProvider.GetBalance(Observer), Is.EqualTo(UInt256.Zero));
             Assert.That(_stateProvider.IsContract(Observer), Is.True);
         }
     }
 
     [Test]
-    public void Execute_TracedFrameSelfDestruct_ReportsNeitherGasCostNorStackFault([Values] bool populatedStack)
+    public void Execute_FrameCreatesAndSelfDestructsContractInSameTxUnderEip4758_KeepsTheCreatedAccount()
     {
-        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        DeployContract(Observer, populatedStack
-            ? Prepare.EvmCode.PushData(Recipient).Op(Instruction.SELFDESTRUCT).Done
-            : [(byte)Instruction.SELFDESTRUCT], 5);
-
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer));
-        GethLikeTxMemoryTracer tracer = new(tx, GethTraceOptions.Default);
-
-        Assert.That(Process(tx, tracer: tracer).TransactionExecuted, Is.True);
-
-        GethTxTraceEntry entry = tracer.BuildResult().Entries.Single(e => e.Opcode == nameof(Instruction.SELFDESTRUCT));
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(entry.GasCost, Is.Zero);
-            Assert.That(entry.Error, Is.Null);
-        }
-    }
-
-    [Test]
-    public void Execute_TracedFrameSelfDestructWithJavaScriptTracer_ReportsStepThenRevertFault([Values] bool populatedStack)
-    {
-        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        DeployContract(Observer, populatedStack
-            ? Prepare.EvmCode.PushData(Recipient).Op(Instruction.SELFDESTRUCT).Done
-            : [(byte)Instruction.SELFDESTRUCT], 5);
-        GethTraceOptions options = GethTraceOptions.Default with
-        {
-            Tracer = """
-                {
-                    events: [],
-                    step: function(log) { if (log.op.toString() == "SELFDESTRUCT") this.events.push("step:" + log.getCost() + ":" + (log.getError() || "")); },
-                    fault: function(log) { this.events.push("fault:" + log.getError()); },
-                    result: function() { return this.events; }
-                }
-                """
-        };
-
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer));
-        using JsonDocument document = TraceThroughReceiptsTracer(tx, options, baseFeePerGas: 0, out _);
-
-        Assert.That(document.RootElement.EnumerateArray().Select(static e => e.GetString()), Is.EqualTo(new[] { "step:0:", "fault:execution reverted" }));
-    }
-
-    [Test]
-    public void Execute_FrameSelfDestructTracedWithPrestateTracer_DoesNotRecordTheBeneficiary()
-    {
-        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        DeployContract(Observer, Prepare.EvmCode.PushData(Recipient).Op(Instruction.SELFDESTRUCT).Done, 5);
-
-        using JsonDocument document = TraceThroughReceiptsTracer(
-            FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer)), PrestateOptions(diffMode: false), UInt256.Zero, out _);
-
-        Assert.That(document.RootElement.TryGetProperty(Recipient.ToString(), out _), Is.False);
-    }
-
-    [Test]
-    public void Execute_CreatedChildSelfDestructsInFrameTracedWithPrestateDiffMode_KeepsTheChildAndSkipsTheBeneficiary()
-    {
-        _spec.IsEip8246Enabled = false;
-        byte[] childInit = Prepare.EvmCode.ForInitOf(Prepare.EvmCode.PushData(Recipient).Op(Instruction.SELFDESTRUCT).Done).Done;
+        _spec.IsEip4758Enabled = true;
+        byte[] runtime = Prepare.EvmCode.PushData(Recipient).Op(Instruction.SELFDESTRUCT).Done;
+        byte[] init = Prepare.EvmCode.ForInitOf(runtime).Done;
         byte[] salt = new byte[32];
-        Address child = ContractAddress.From(Observer, salt, childInit);
+        Address child = ContractAddress.From(Observer, salt, init);
 
         _stateProvider.CreateAccount(Recipient, 1);
         _stateProvider.Commit(Spec);
         _stateProvider.CommitTree(0);
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        DeployContract(Observer, Prepare.EvmCode.Create2(childInit, salt, UInt256.Zero).Op(Instruction.POP)
-            .Call(child, 100_000).Op(Instruction.POP).Op(Instruction.STOP).Done);
+        DeployContract(Observer, Prepare.EvmCode.Create2(init, salt, 3).Op(Instruction.POP).Call(child, 100_000).Op(Instruction.STOP).Done, 3);
 
-        using JsonDocument document = TraceThroughReceiptsTracer(
-            FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer)), PrestateOptions(diffMode: true), UInt256.Zero, out _);
-        JsonElement post = document.RootElement.GetProperty("post");
+        TransactionResult result = Process(FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer, stateGasLimit: 1_000_000)));
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(post.TryGetProperty(child.ToString(), out _), Is.True);
-            Assert.That(post.TryGetProperty(Recipient.ToString(), out _), Is.False);
+            Assert.That(result.TransactionExecuted, Is.True);
+            Assert.That(_stateProvider.GetBalance(Recipient), Is.EqualTo((UInt256)4));
+            Assert.That(_stateProvider.IsContract(child), Is.True);
         }
     }
 
@@ -1021,6 +930,69 @@ public partial class FrameTxProcessorTests
             Assert.That(_stateProvider.GetNonce(tcreated), Is.EqualTo(0UL), "EIP-8360 resets the nonce at the end of the frame tx");
             Assert.That(_stateProvider.IsContract(tcreated), Is.False, "EIP-8360 drops the code at the end of the frame tx");
         }
+    }
+
+    [Test]
+    public void Execute_TcreateTargetingSender_CollidesWhileAnotherAddressSucceeds()
+    {
+        Transaction tx = TcreateSenderTx(out Address other);
+        using GethLikeTxMemoryTracer tracer = new(tx, GethTraceOptions.Default);
+
+        Process(tx, tracer: tracer);
+
+        using GethLikeTxTrace trace = tracer.BuildResult();
+        int index = trace.Entries.FindLastIndex(entry => entry.Opcode == nameof(Instruction.TCREATE));
+        GethTxTraceEntry create = trace.Entries[index];
+        GethTxTraceEntry next = trace.Entries[index + 1];
+        GethTxTraceEntry stop = trace.Entries.Single(entry => entry.Opcode == nameof(Instruction.STOP));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(next.Depth, Is.EqualTo(create.Depth), "sender initcode must not run");
+            Assert.That(next.Gas, Is.EqualTo((create.Gas - create.GasCost - Eip8038Constants.WarmAccess) / 64), "only the EIP-150 reserve remains");
+            Assert.That(stop.GetStackWord(0), Is.EqualTo(AddressAsWord(other)), "other TCREATE result");
+            Assert.That(stop.GetStackWord(1), Is.EqualTo(UInt256.Zero), "sender TCREATE result");
+            Assert.That(stop.GetStackWord(2), Is.EqualTo((UInt256)ApproveCode(FrameFlags.ApproveExecution).Length), "other code size");
+            Assert.That(stop.GetStackWord(3), Is.EqualTo(UInt256.Zero), "sender code size before verification");
+        }
+    }
+
+    [Test]
+    public void Execute_TcreateTargetingSender_CannotApproveOrChargeThePayerOnReplay()
+    {
+        Transaction tx = TcreateSenderTx(out _);
+
+        TransactionResult first = Process(tx);
+        UInt256 afterFirst = _stateProvider.GetBalance(Recipient);
+        TransactionResult replay = Process(tx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first.TransactionExecuted, Is.False);
+            Assert.That(first.Error, Is.EqualTo(TransactionResult.ErrorType.MalformedTransaction));
+            Assert.That(afterFirst, Is.EqualTo(1.Ether), "payer after first attempt");
+            Assert.That(replay.TransactionExecuted, Is.False);
+            Assert.That(replay.Error, Is.EqualTo(TransactionResult.ErrorType.MalformedTransaction));
+            Assert.That(_stateProvider.GetBalance(Recipient), Is.EqualTo(afterFirst), "payer after replay");
+        }
+    }
+
+    private Transaction TcreateSenderTx(out Address other)
+    {
+        UseBogotaWithEip8360();
+        byte[] init = Prepare.EvmCode.ForInitOf(ApproveCode(FrameFlags.ApproveExecution)).Done;
+        byte[] salt = new byte[32];
+        byte[] otherSalt = UInt256.One.ToBigEndian();
+        Address sender = ContractAddress.FromTransientCreate(Observer, salt, init);
+        other = ContractAddress.FromTransientCreate(Observer, otherSalt, init);
+        DeployContract(Observer, Prepare.EvmCode
+            .TCreate(init, otherSalt, 0).TCreate(init, salt, 0)
+            .PushData(other).Op(Instruction.EXTCODESIZE)
+            .PushData(sender).Op(Instruction.EXTCODESIZE).Op(Instruction.STOP).Done);
+        DeployContract(Recipient, ApproveCode(FrameFlags.ApprovePayment), 1.Ether);
+        Transaction tx = FrameTx(0, Frame(FrameMode.Default, target: Observer),
+            Frame(FrameMode.Verify, FrameFlags.ApproveExecution), Frame(FrameMode.Verify, FrameFlags.ApprovePayment, Recipient));
+        tx.SenderAddress = sender;
+        return tx;
     }
 
     // EIP-7851: a later frame follows the delegation an earlier one set with SETSELFDELEGATE; a reverted frame
@@ -1301,6 +1273,154 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
+    public void CallAndRestore_FrameSelfDestructsSameTxContract_DoesNotLeakTheDestroyMarkAcrossTheRestore()
+    {
+        _spec.IsEip4758Enabled = false;
+        byte[] childInitCode = Prepare.EvmCode.PushData(Recipient).Op(Instruction.SELFDESTRUCT).Done;
+        byte[] salt = new byte[32];
+        Address child = ContractAddress.From(Observer, salt, childInitCode);
+
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Observer, Prepare.EvmCode.Create2(childInitCode, salt, UInt256.Zero).Op(Instruction.POP).Op(Instruction.STOP).Done);
+
+        TransactionResult result = CallAndRestore(FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer)));
+        Assert.That(result.TransactionExecuted, Is.True, "the CallAndRestore run executes the self-destructing frame");
+
+        _stateProvider.CreateAccount(child, 0);
+        _stateProvider.Set(new StorageCell(child, 0), (UInt256)7);
+        _stateProvider.Commit(Spec);
+
+        AssertStorage(child, 0, 7, "CallAndRestore runs with Commit|Restore, so the frame destroy must journal rather than take the un-committed O(1) mark; otherwise the destroyed-this-round set survives the restore and silently drops this later write to the same address");
+    }
+
+    [Test]
+    public void Execute_PrefixCreatedContractSelfDestructedInBody_AssertFrameReverts_RestoresTheContract()
+    {
+        _spec.IsEip4758Enabled = false;
+        Address factory = TestItem.AddressF;
+        Address reverter = TestItem.AddressD;
+
+        byte[] senderRuntime = ApproveCode(FrameFlags.ApproveExecutionAndPayment);
+        byte[] senderInit = Prepare.EvmCode.ForInitOf(senderRuntime).Done;
+        byte[] senderSalt = new byte[32];
+        Address smartSender = ContractAddress.From(factory, senderSalt, senderInit);
+
+        byte[] childRuntime = Prepare.EvmCode.PushData(Beneficiary).Op(Instruction.SELFDESTRUCT).Done;
+        byte[] childInit = Prepare.EvmCode.ForInitOf(childRuntime).Done;
+        byte[] childSalt = new byte[32];
+        childSalt[31] = 1;
+        Address child = ContractAddress.From(factory, childSalt, childInit);
+
+        DeployContract(factory, Prepare.EvmCode
+            .Create2(senderInit, senderSalt, UInt256.Zero).Op(Instruction.POP)
+            .Create2(childInit, childSalt, UInt256.Zero).Op(Instruction.POP)
+            .Op(Instruction.STOP).Done);
+        _stateProvider.CreateAccount(smartSender, 1.Ether);
+        _stateProvider.Commit(Spec);
+        _stateProvider.CommitTree(0);
+        DeployContract(reverter, Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.REVERT).Done);
+
+        Transaction tx = FrameTx(nonce: 0,
+            new TxFrame(FrameMode.Default, 0, factory, executionGasLimit: 1_000_000,
+                stateGasLimit: (ulong)(2 * GasCostOf.NewAccountState + GasCostOf.CodeDepositState * (senderRuntime.Length + childRuntime.Length)),
+                UInt256.Zero, default),
+            SelfVerifyFrame(),
+            Frame(FrameMode.Sender, target: child),
+            Frame(FrameMode.Assert, target: reverter, stateGasLimit: 0));
+        tx.SenderAddress = smartSender;
+
+        TransactionResult result = Process(tx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, "an ASSERT revert leaves the frame transaction included");
+            Assert.That(_stateProvider.AccountExists(child), Is.True,
+                "a contract created in the validation prefix and self-destructed in a rolled-back body frame must be restored, not finalized for deletion");
+            Assert.That(_stateProvider.GetCode(child), Is.SequenceEqualTo(childRuntime), "the restored contract keeps its runtime code");
+        }
+    }
+
+    [Test]
+    public void Execute_PrefixCreatedSenderSelfDestructsUnderEip4758_KeepsItsNonceAndRejectsTheReplay()
+    {
+        _spec.IsEip4758Enabled = true;
+        Address factory = TestItem.AddressF;
+
+        byte[] senderRuntime = BranchOnStackTop(Prepare.EvmCode.CALLDATASIZE().Done,
+            whenTrue: Prepare.EvmCode.PushData(Recipient).Op(Instruction.SELFDESTRUCT).Done,
+            whenFalse: ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        byte[] senderInit = Prepare.EvmCode.ForInitOf(senderRuntime).Done;
+        byte[] senderSalt = new byte[32];
+        Address smartSender = ContractAddress.From(factory, senderSalt, senderInit);
+
+        DeployContract(factory, Prepare.EvmCode.Create2(senderInit, senderSalt, UInt256.Zero).Op(Instruction.POP).Op(Instruction.STOP).Done);
+        _stateProvider.CreateAccount(Recipient, 1);
+        _stateProvider.CreateAccount(smartSender, 1.Ether);
+        _stateProvider.Commit(Spec);
+        _stateProvider.CommitTree(0);
+
+        Transaction tx = FrameTx(nonce: 0,
+            new TxFrame(FrameMode.Default, 0, factory, executionGasLimit: 1_000_000,
+                stateGasLimit: (ulong)(GasCostOf.NewAccountState + GasCostOf.CodeDepositState * senderRuntime.Length),
+                UInt256.Zero, default),
+            SelfVerifyFrame(),
+            Frame(FrameMode.Sender, data: [1]));
+        tx.SenderAddress = smartSender;
+
+        TransactionResult result = Process(tx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(_stateProvider.GetBalance(Recipient), Is.GreaterThan((UInt256)1), "the SENDER frame swept the sender's balance");
+            Assert.That(_stateProvider.AccountExists(smartSender), Is.True, "EIP-4758 never deletes the account");
+            Assert.That(_stateProvider.GetCode(smartSender), Is.SequenceEqualTo(senderRuntime));
+            Assert.That(_stateProvider.GetNonce(smartSender), Is.EqualTo(2UL), "CREATE2 set the nonce to 1 and the payment approval advanced it");
+        }
+
+        _stateProvider.AddToBalance(smartSender, 1.Ether, Spec);
+        _stateProvider.Commit(Spec);
+
+        TransactionResult replay = Process(tx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(replay.TransactionExecuted, Is.False);
+            Assert.That(replay.Error, Is.EqualTo(TransactionResult.ErrorType.TransactionNonceTooLow));
+        }
+    }
+
+    [Test]
+    public void Execute_ContractCreatedBeforeABatchSelfDestructsInIt_BatchUnrolls_RestoresTheContract()
+    {
+        _spec.IsEip4758Enabled = false;
+        Address reverter = TestItem.AddressD;
+        byte[] childRuntime = Prepare.EvmCode.PushData(Recipient).Op(Instruction.SELFDESTRUCT).Done;
+        byte[] childInit = Prepare.EvmCode.ForInitOf(childRuntime).Done;
+        byte[] salt = new byte[32];
+        Address child = ContractAddress.From(Observer, salt, childInit);
+
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Observer, Prepare.EvmCode.Create2(childInit, salt, 5).Op(Instruction.POP).Op(Instruction.STOP).Done, 5);
+        DeployContract(reverter, Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.REVERT).Done);
+
+        TransactionResult result = Process(FrameTx(nonce: 0,
+            SelfVerifyFrame(),
+            Frame(FrameMode.Sender, target: Observer, stateGasLimit: (ulong)(GasCostOf.NewAccountState + GasCostOf.CodeDepositState * childRuntime.Length)),
+            Frame(FrameMode.Sender, flags: FrameFlags.AtomicBatch, target: child),
+            Frame(FrameMode.Sender, target: reverter)));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True);
+            Assert.That(_stateProvider.AccountExists(child), Is.True);
+            Assert.That(_stateProvider.GetCode(child), Is.SequenceEqualTo(childRuntime));
+            Assert.That(_stateProvider.GetBalance(child), Is.EqualTo((UInt256)5));
+            Assert.That(_stateProvider.GetBalance(Recipient), Is.EqualTo(UInt256.Zero));
+        }
+    }
+
+    [Test]
     public void Execute_PayerlessRevertingAssertFrame_IsRejectedNotThrown()
     {
         Address reverter = TestItem.AddressD;
@@ -1439,7 +1559,7 @@ public partial class FrameTxProcessorTests
         // check passes for free and a wrapped fee is collected out of nothing.
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
         Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Default, target: Recipient));
-        tx.MaxFee = UInt256.MaxValue;
+        tx.MaxFee = (UInt256.One << 128) - 1;
 
         TransactionResult result = Process(tx, baseFeePerGas: UInt256.One << 255);
 
@@ -2650,7 +2770,7 @@ public partial class FrameTxProcessorTests
         Assert.That(beneficiaryChanges, Is.Not.Null, "beneficiary accessed and recorded in the BAL");
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(beneficiaryChanges.BalanceChange, Is.Null, "zero balance change omitted");
+            Assert.That(beneficiaryChanges!.BalanceChange, Is.Null, "zero balance change omitted");
             Assert.That(beneficiaryChanges.NonceChange, Is.Null);
             Assert.That(beneficiaryChanges.CodeChange, Is.Null);
         }
@@ -2744,6 +2864,44 @@ public partial class FrameTxProcessorTests
             .PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done);
 
         return Process(FrameTx(nonce: 0, SelfVerifyFrame())).TransactionExecuted;
+    }
+
+    /// <summary>EIP-8141: APPROVE in a static context halts exceptionally unless the frame is a VERIFY frame.</summary>
+    /// <remarks>The paymaster's frame STATICCALLs the paymaster itself with one byte of input (the frame itself carries
+    /// none), and the inner call runs APPROVE(payment). In a VERIFY frame that approves the payer; in a SENDER frame the
+    /// inner call halts, no payer is set, and the transaction is invalid.</remarks>
+    [TestCase(FrameMode.Verify, ExpectedResult = true, TestName = "Execute_ApproveInAStaticCallOfAVerifyFrame_Approves")]
+    [TestCase(FrameMode.Sender, ExpectedResult = false, TestName = "Execute_ApproveInAStaticCallOutsideAVerifyFrame_Halts")]
+    public bool Execute_ApproveInAStaticCall_HaltsOutsideAVerifyFrame(FrameMode mode)
+    {
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecution));
+        Address paymaster = TestItem.AddressD;
+        byte[] staticCallSelf = Prepare.EvmCode
+            .PushData(0).PushData(0).PushData(1).PushData(0).Op(Instruction.ADDRESS).PushData(100_000)
+            .Op(Instruction.STATICCALL).Op(Instruction.POP).Op(Instruction.STOP).Done;
+        DeployContract(paymaster, BranchOnStackTop(Prepare.EvmCode.Op(Instruction.CALLDATASIZE).Done, ApproveCode(FrameFlags.ApprovePayment), staticCallSelf), 1.Ether);
+
+        Transaction tx = FrameTx(nonce: 0,
+            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, target: null, gasLimit: 200_000, UInt256.Zero, default),
+            Frame(mode, FrameFlags.ApprovePayment, paymaster));
+
+        return Process(tx).TransactionExecuted;
+    }
+
+    [Test]
+    public void Execute_ApproveInAStaticCallWithThePayerSet_BurnsTheForwardedGas([Values(FrameMode.Default, FrameMode.Sender)] FrameMode mode)
+    {
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        Address paymaster = TestItem.AddressD;
+        byte[] staticCallSelf = Prepare.EvmCode
+            .PushData(0).PushData(0).PushData(1).PushData(0).Op(Instruction.ADDRESS).PushData(100_000)
+            .Op(Instruction.STATICCALL).Op(Instruction.POP).Op(Instruction.STOP).Done;
+        DeployContract(paymaster, BranchOnStackTop(Prepare.EvmCode.Op(Instruction.CALLDATASIZE).Done, ApproveCode(FrameFlags.ApprovePayment), staticCallSelf), 1.Ether);
+
+        FrameReceiptTracer tracer = new();
+        Process(FrameTx(nonce: 0, SelfVerifyFrame(), Frame(mode, FrameFlags.ApprovePayment, paymaster)), tracer: tracer);
+
+        Assert.That(tracer.FrameReceipts![1].GasUsed, Is.GreaterThan(100_000L));
     }
 
     /// <remarks>The transitions are independent, and static validation is not on the <c>eth_call</c> or
@@ -2994,6 +3152,19 @@ public partial class FrameTxProcessorTests
             Assert.That(approving.GasSpent - reverting.GasSpent, Is.GreaterThan(100_000L),
                 "an exceptional halt consumes the assertion frame's whole gas limit");
         }
+    }
+
+    [Test]
+    public void Execute_AssertFrameCallsApprove_ReportsAStaticCallViolation()
+    {
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Recipient, ApproveCode(FrameFlags.ApprovePayment));
+
+        TestAllTracerWithOutput tracer = new();
+        Process(FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Assert, FrameFlags.ApprovePayment, target: Recipient)),
+            tracer: tracer);
+
+        Assert.That(tracer.ReportedActionErrors, Does.Contain(EvmExceptionType.StaticCallViolation));
     }
 
     // The unwind stops at the validation prefix: that state is what the transaction is charged for.
@@ -4167,7 +4338,7 @@ public partial class FrameTxProcessorTests
         {
             foreach (UInt256 key in keys)
             {
-                Assert.That(managerChanges.HasStorageChange(KeyedNonceManager.StorageSlot(Sender, key).Index), Is.True,
+                Assert.That(managerChanges!.HasStorageChange(KeyedNonceManager.StorageSlot(Sender, key).Index), Is.True,
                     $"the slot consumed for key {key} must be in the BAL");
             }
 
@@ -4902,7 +5073,7 @@ public partial class FrameTxProcessorTests
         AccountChangesAtIndex? recentRoot = tracedState.GetGeneratingBlockAccessList()!.GetAccountChanges(Eip8272Constants.RecentRootAddress);
         Assert.That(recentRoot, Is.Not.Null, "the recent root contract is accessed and recorded in the BAL");
         UInt256 slotKey = RecentRootStore.StorageKey(sourceId, committedSlot % Eip8272Constants.RecentRootLength).ToUInt256();
-        Assert.That(recentRoot.StorageReads, Does.Contain(slotKey), "the referenced ring-buffer slot is recorded as a read");
+        Assert.That(recentRoot!.StorageReads, Does.Contain(slotKey), "the referenced ring-buffer slot is recorded as a read");
     }
 
     [Test]
@@ -6377,11 +6548,11 @@ public partial class FrameTxProcessorTests
             Assert.That(result.FrameResults, Has.Length.EqualTo(4));
             Assert.That(result.FrameResults!.Select(static frame => frame.Logs.Count),
                 Is.EqualTo(batchFails ? new[] { 0, 0, 0, 1 } : new[] { 0, 2, 0, 1 }));
-            Assert.That(result.FrameResults.SelectMany(static frame => frame.Logs).Select(static log => log.LogIndex),
+            Assert.That(result.FrameResults!.SelectMany(static frame => frame.Logs).Select(static log => log.LogIndex),
                 Is.EqualTo(result.Logs.Select(static log => log.LogIndex)));
             Assert.That(result.Logs.Select(static log => log.LogIndex), Is.EqualTo(Enumerable.Range(0, expected.Length).Select(static i => (ulong)i)),
                 "an unrolled frame's logs give their indices back, as in the receipt");
-            Assert.That(result.FrameResults.SelectMany(static frame => frame.Logs).Select(static log => log.BlockHash),
+            Assert.That(result.FrameResults!.SelectMany(static frame => frame.Logs).Select(static log => log.BlockHash),
                 Has.All.EqualTo(TestItem.KeccakH), "the processed block's hash must reach the per-frame logs");
             Assert.That(result.Logs.Select(static log => $"{log.Address}:{log.Topics[^1]}"),
                 Is.EqualTo(expected.Select(static log => $"{log.Address}:{log.Topics[^1]}")),
@@ -6523,7 +6694,7 @@ public partial class FrameTxProcessorTests
         {
             Assert.That(result.ReturnData, Is.EqualTo(new UInt256(0xaa).ToBigEndian()));
             Assert.That(result.FrameResults!.Select(static frame => frame.Status), Is.EqualTo(new ulong[] { 1, 0, 0 }));
-            Assert.That(result.FrameResults[1].ReturnData, Is.EqualTo(new UInt256(0xaa).ToBigEndian()));
+            Assert.That(result.FrameResults![1].ReturnData, Is.EqualTo(new UInt256(0xaa).ToBigEndian()));
             Assert.That(result.FrameResults[2].ReturnData, Is.EqualTo(new UInt256(0xbb).ToBigEndian()));
             Assert.That(result.Error!.EvmException, Is.EqualTo(EvmExceptionType.Revert));
             Assert.That(result.Error.Data, Is.EqualTo(new UInt256(0xaa).ToBigEndian()));

@@ -41,11 +41,11 @@ public class SnappyTests
         public byte[] TestEncode(byte[] input)
         {
             IByteBuffer result = UnpooledByteBufferAllocator.Default.Buffer();
-            Encode(null, input.ToUnpooledByteBuffer(), result);
+            Encode(null!, input.ToUnpooledByteBuffer(), result);
             return result.ReadAllBytesAsArray();
         }
 
-        public void TestEncode(IByteBuffer input, IByteBuffer output) => Encode(null, input, output);
+        public void TestEncode(IByteBuffer input, IByteBuffer output) => Encode(null!, input, output);
     }
 
     [Test]
@@ -74,7 +74,7 @@ public class SnappyTests
         IChannelHandlerContext context = Substitute.For<IChannelHandlerContext>();
         context.Allocator.Returns(UnpooledByteBufferAllocator.Default);
 
-        NettyBufferPacket received = null;
+        NettyBufferPacket? received = null;
         session.When(static s => s.ReceiveMessage(Arg.Any<NettyBufferPacket>()))
             .Do(call =>
             {
@@ -99,7 +99,7 @@ public class SnappyTests
             Assert.That(received, Is.Not.Null);
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(received.PacketType, Is.EqualTo(packetType));
+                Assert.That(received!.PacketType, Is.EqualTo(packetType));
                 Assert.That(received.Buffer.ReadAllBytesAsArray(), Is.EqualTo(expectedUncompressed));
             }
         }

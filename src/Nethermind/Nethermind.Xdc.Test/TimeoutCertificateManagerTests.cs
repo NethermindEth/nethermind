@@ -56,18 +56,23 @@ public class TimeoutCertificateManagerTests
         }
     }
 
-    [Test]
-    public void VerifyTC_SnapshotMissing_ReturnsFalse()
+    // headNumber=3000, epoch=900, gap=450
+    [TestCase(2250UL, true, TestName = "VerifyTC_LatestGapNumber_LooksUpSnapshot")]
+    [TestCase(450UL, true, TestName = "VerifyTC_GapNumberWithinThreeEpochs_LooksUpSnapshot")]
+    [TestCase(2251UL, false, TestName = "VerifyTC_GapNumberNotAGapBlock_SkipsSnapshotLookup")]
+    [TestCase(0UL, false, TestName = "VerifyTC_GapNumberTooFarBelowHead_SkipsSnapshotLookup")]
+    [TestCase(3150UL, false, TestName = "VerifyTC_GapNumberAboveHead_SkipsSnapshotLookup")]
+    public void VerifyTC_SnapshotMissing_ReturnsFalse(ulong gapNumber, bool expectedLookup)
     {
-        TimeoutCertificate tc = new(1, [TestItem.RandomSignatureA], 0);
+        TimeoutCertificate tc = new(1, [TestItem.RandomSignatureA], gapNumber);
         ISnapshotManager snapshotManager = Substitute.For<ISnapshotManager>();
         snapshotManager.GetSnapshotByGapNumber(Arg.Any<ulong>())
                     .Returns((Snapshot?)null);
         IBlockTree blockTree = Substitute.For<IBlockTree>();
-        XdcBlockHeader header = Build.A.XdcBlockHeader().TestObject;
+        XdcBlockHeader header = Build.A.XdcBlockHeader().WithNumber(3000).TestObject;
         blockTree.Head.Returns(new Block(header));
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
-        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(new XdcReleaseSpec() { V2Configs = [new V2ConfigParams()] });
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(new XdcReleaseSpec() { EpochLength = 900, Gap = 450, V2Configs = [new V2ConfigParams()] });
         TimeoutCertificateManager tcManager = new(
             new XdcConsensusContext(),
             Substitute.For<ITimeoutTimer>(),
@@ -84,7 +89,8 @@ public class TimeoutCertificateManagerTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(ok, Is.False);
-            Assert.That(err, Does.Contain("Failed to get snapshot"));
+            Assert.That(err, Does.Contain(expectedLookup ? "Failed to get snapshot" : "cannot back a timeout certificate"));
+            snapshotManager.Received(expectedLookup ? 1 : 0).GetSnapshotByGapNumber(gapNumber);
         }
     }
 
@@ -101,7 +107,7 @@ public class TimeoutCertificateManagerTests
             .Head
             .Returns(new Block(header));
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
-        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(new XdcReleaseSpec() { V2Configs = [new V2ConfigParams()] });
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(new XdcReleaseSpec() { EpochLength = 900, Gap = 450, V2Configs = [new V2ConfigParams()] });
         TimeoutCertificateManager tcManager = new(
             new XdcConsensusContext(),
             Substitute.For<ITimeoutTimer>(),
@@ -268,6 +274,25 @@ public class TimeoutCertificateManagerTests
         }
     }
 
+    [TestCase(5UL, 0UL, false, 1, TestName = "A re-signed timeout is not relayed")]
+    [TestCase(6UL, 0UL, false, 1, TestName = "A re-signed timeout for the next round is not relayed")]
+    [TestCase(5UL, 450UL, false, 2, TestName = "A timeout for another gap is relayed")]
+    [TestCase(5UL, 0UL, true, 2, TestName = "The node's own timeout is always sent")]
+    [TestCase(16UL, 0UL, false, 0, TestName = "A timeout for a far-ahead round is not relayed")]
+    public async Task HandleTimeoutVote_SecondTimeoutOfASigner_IsRelayedOnlyWhenNeeded(ulong round, ulong secondGap, bool isMine, int expectedRelays)
+    {
+        XdcConsensusContext ctx = new() { CurrentRound = 5 };
+        (XdcProtocolHandler peer, ISession peerSession) = XdcTestPeer.Create();
+        using XdcProtocolHandler _ = peer;
+        TimeoutCertificateManager tcManager = BuildTimeoutCertificateManager(ctx, SyncPeerPoolOf(peer));
+
+        await tcManager.HandleTimeoutVote(XdcTestHelper.BuildSignedTimeout(TestItem.PrivateKeyA, round, 0));
+        // Stands in for a second valid signature by the same key, which a random nonce would give.
+        await tcManager.HandleTimeoutVote(new Timeout(round, XdcTestHelper.BuildSignedTimeout(TestItem.PrivateKeyA, round + 1, 0).Signature, secondGap, isMine) { Signer = TestItem.AddressA });
+
+        peerSession.Received(expectedRelays).DeliverMessage(Arg.Any<TimeoutMsg>());
+    }
+
     [Test]
     public async Task HandleTimeoutVote_ThresholdReached_RetainsRecentTimeouts()
     {
@@ -289,6 +314,21 @@ public class TimeoutCertificateManagerTests
             Assert.That(retainedTimeouts, Has.Count.EqualTo(1));
             Assert.That(retainedTimeouts.Single().Value, Has.Count.EqualTo(keys.Length));
         }
+    }
+
+    // Rounds that end with a QC build no TC, so timeouts below the quorum must not wait for one to be dropped.
+    [TestCase(11UL, 1)]
+    [TestCase(12UL, 0)]
+    public async Task HandleTimeoutVote_RoundAdvancesWithoutTc_DropsTimeoutsPastRetention(ulong newRound, int expectedCount)
+    {
+        Address[] masternodes = [TestItem.AddressA, TestItem.AddressB, TestItem.AddressC];
+        XdcConsensusContext context = new() { CurrentRound = 1 };
+        TimeoutCertificateManager manager = BuildPoolingManager(context, masternodes, masternodes);
+        await manager.HandleTimeoutVote(XdcTestHelper.BuildSignedTimeout(TestItem.PrivateKeyA, 1, 0));
+
+        context.SetNewRound(newRound);
+
+        Assert.That(manager.GetReceivedTimeouts(), Has.Count.EqualTo(expectedCount));
     }
 
     // As in XDPoSChain, a TC formed from the local pool is announced with a SyncInfo, so peers that missed timeouts advance too.
@@ -334,7 +374,7 @@ public class TimeoutCertificateManagerTests
             Assert.That(context.CurrentRound, Is.EqualTo(round + 1));
             ValueHash256 msgHash = TimeoutCertificateManager.ComputeTimeoutMsgHash(round, gap);
             EthereumEcdsa ecdsa = new(0);
-            Assert.That(context.HighestTC.Signatures.Select(sig => ecdsa.RecoverAddress(sig, msgHash)), Is.SubsetOf(tcEpochMasternodes));
+            Assert.That(context.HighestTC.Signatures!.Select(sig => ecdsa.RecoverAddress(sig, msgHash)), Is.SubsetOf(tcEpochMasternodes));
         }
     }
 

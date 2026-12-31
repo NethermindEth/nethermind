@@ -155,7 +155,7 @@ public unsafe class EvmOpcodesBenchmark
     {
         get
         {
-            string filter = Environment.GetEnvironmentVariable(OpcodeFilterEnvironmentVariable);
+            string filter = Environment.GetEnvironmentVariable(OpcodeFilterEnvironmentVariable)!;
             if (string.IsNullOrWhiteSpace(filter))
             {
                 foreach (Instruction opcode in AllSupportedOpcodes)

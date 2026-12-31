@@ -26,6 +26,9 @@ using NUnit.Framework;
 
 namespace Nethermind.Store.Test.NodeBuffer;
 
+/// <remarks>The trie node counters are process-wide and some tests assert exact deltas. NUnit still overlaps parallel
+/// tests with a <c>[NonParallelizable]</c> method; only a top-level non-parallel fixture runs alone.</remarks>
+[TestFixture, NonParallelizable]
 internal class NodeRecordBulkSetTests
 {
     private const int SmallGenerationBytes = 64 * 1024;
@@ -66,31 +69,31 @@ internal class NodeRecordBulkSetTests
 
     public static IEnumerable<TestCaseData> PatriciaTreeCases()
     {
-        List<(Hash256 key, byte[] value)> existing = PatriciaTreeBulkSetterTests.GenRandomOfLength(10000, seed: 1);
-        List<(Hash256 key, byte[] value)> changes =
+        List<(Hash256 key, byte[]? value)> existing = PatriciaTreeBulkSetterTests.GenRandomOfLength(10000, seed: 1);
+        List<(Hash256 key, byte[]? value)> changes =
         [
-            .. existing.Take(2500).Select(item => (item.key, (byte[])[.. item.value, 1])),
-            .. existing.Skip(2500).Take(2500).Select(item => (item.key, (byte[])null)),
+            .. existing.Take(2500).Select(item => (item.key, (byte[])[.. item.value!, 1])),
+            .. existing.Skip(2500).Take(2500).Select(item => (item.key, (byte[]?)null)),
             .. PatriciaTreeBulkSetterTests.GenRandomOfLength(5000, seed: 2),
         ];
         // Nine keys under each first nibble, then one sharing all but the last nibble with the first, so deleting enough of them
         // collapses a full root branch, updated in parallel, onto a leaf or an extension under nibble 0.
-        List<(Hash256 key, byte[] value)> fullRoot =
+        List<(Hash256 key, byte[]? value)> fullRoot =
         [
             .. Enumerable.Range(0, 144).Select(i => (Key((byte)((i / 9) << 4 | i % 9), 0), ExistingValue)),
             (Key(0, 1), ExistingValue),
         ];
-        List<(Hash256 key, byte[] value)> missingNibble = [.. PatriciaTreeBulkSetterTests.GenRandomOfLength(8192, seed: 4).Where(item => LacksNibble7AtTopLevels(item.key))];
-        List<(Hash256 key, byte[] value)> missingNibbleExisting = missingNibble[..(missingNibble.Count / 2)];
-        List<(Hash256 key, byte[] value)> missingNibbleChanges =
+        List<(Hash256 key, byte[]? value)> missingNibble = [.. PatriciaTreeBulkSetterTests.GenRandomOfLength(8192, seed: 4).Where(item => LacksNibble7AtTopLevels(item.key))];
+        List<(Hash256 key, byte[]? value)> missingNibbleExisting = missingNibble[..(missingNibble.Count / 2)];
+        List<(Hash256 key, byte[]? value)> missingNibbleChanges =
         [
-            .. missingNibbleExisting.Take(1000).Select(item => (item.key, (byte[])[.. item.value, 1])),
-            .. missingNibbleExisting.Skip(1000).Take(1000).Select(item => (item.key, (byte[])null)),
+            .. missingNibbleExisting.Take(1000).Select(item => (item.key, (byte[])[.. item.value!, 1])),
+            .. missingNibbleExisting.Skip(1000).Take(1000).Select(item => (item.key, (byte[]?)null)),
             .. missingNibble[(missingNibble.Count / 2)..],
         ];
-        List<(Hash256 key, byte[] value)> embeddedBranch = Items((EmbeddedBranchKeyA, OneByteValue), (EmbeddedBranchKeyB, OneByteValue), (CollapseKeyC, ExistingValue));
-        List<(Hash256 key, byte[] value)> embeddedExtension = [.. embeddedBranch, (DivergingAt60Key, ExistingValue)];
-        List<(Hash256 key, byte[] value)> fullDepth = Items((Hash256.Zero, ExistingValue));
+        List<(Hash256 key, byte[]? value)> embeddedBranch = Items((EmbeddedBranchKeyA, OneByteValue), (EmbeddedBranchKeyB, OneByteValue), (CollapseKeyC, ExistingValue));
+        List<(Hash256 key, byte[]? value)> embeddedExtension = [.. embeddedBranch, (DivergingAt60Key, ExistingValue)];
+        List<(Hash256 key, byte[]? value)> fullDepth = Items((Hash256.Zero, ExistingValue));
         for (int nibble = 0; nibble < 2 * Hash256.Size; nibble++)
         {
             byte[] key = new byte[Hash256.Size];
@@ -132,17 +135,17 @@ internal class NodeRecordBulkSetTests
             return new Hash256(key);
         }
 
-        static List<(Hash256 key, byte[] value)> Deletes(List<(Hash256 key, byte[] value)> items) => [.. items.Select(item => (item.key, (byte[])null))];
+        static List<(Hash256 key, byte[]? value)> Deletes(List<(Hash256 key, byte[]? value)> items) => [.. items.Select(item => (item.key, (byte[]?)null))];
 
-        static List<(Hash256 key, byte[] value)> Items(params (Hash256 key, byte[] value)[] items) => [.. items];
+        static List<(Hash256 key, byte[]? value)> Items(params (Hash256 key, byte[]? value)[] items) => [.. items];
     }
 
     [TestCaseSource(nameof(PatriciaTreeCases))]
-    public void Root_and_reachable_nodes_match_patricia_tree(List<(Hash256 key, byte[] value)> existingItems, List<(Hash256 key, byte[] value)> items, bool smallGenerations, bool fromSource, bool canParallelize)
+    public void Root_and_reachable_nodes_match_patricia_tree(List<(Hash256 key, byte[]? value)> existingItems, List<(Hash256 key, byte[]? value)> items, bool smallGenerations, bool fromSource, bool canParallelize)
     {
         CommitRecordingTrieStore trieStore = new();
         PatriciaTree tree = new(new ScopedTrieStore(trieStore, null), LimboLogs.Instance);
-        foreach ((Hash256 key, byte[] value) in existingItems) tree.Set(key.Bytes, value);
+        foreach ((Hash256 key, byte[]? value) in existingItems) tree.Set(key.Bytes, value!);
         tree.Commit();
         Hash256 expectedExistingRoot = tree.RootHash;
         Dictionary<TreePath, byte[]> existingNodes = trieStore.TakeCommitted();
@@ -162,8 +165,8 @@ internal class NodeRecordBulkSetTests
         (ValueHash256 Hash, ulong Pointer) root = BulkSet(buffer, source, null, fromSource ? (expectedExistingRoot.ValueHash256, 0) : existingRoot, items, canParallelize);
         int fetchCount = source.FetchCount;
 
-        Dictionary<Hash256, byte[]> expectedValues = [];
-        foreach ((Hash256 key, byte[] value) in existingItems.Concat(items))
+        Dictionary<Hash256, byte[]?> expectedValues = [];
+        foreach ((Hash256 key, byte[]? value) in existingItems.Concat(items))
         {
             if (value is null || value.Length == 0) expectedValues.Remove(key);
             else expectedValues[key] = value;
@@ -171,7 +174,7 @@ internal class NodeRecordBulkSetTests
 
         (_, Dictionary<TreePath, byte[]> expectedReachable) = BuildExpectedTrie(expectedValues);
         Dictionary<TreePath, byte[]> expectedBufferNodes = fromSource
-            ? expectedWritten.Where(node => expectedReachable.TryGetValue(node.Key, out byte[] rlp) && node.Value.AsSpan().SequenceEqual(rlp)).ToDictionary()
+            ? expectedWritten.Where(node => expectedReachable.TryGetValue(node.Key, out byte[]? rlp) && node.Value.AsSpan().SequenceEqual(rlp)).ToDictionary()
             : expectedReachable;
         IEnumerable<Hash256> keys = existingItems.Concat(items).Select(item => item.key).Distinct();
         using (Assert.EnterMultipleScope())
@@ -189,24 +192,24 @@ internal class NodeRecordBulkSetTests
     [Test]
     public void Repeated_batches_keep_final_roots_and_reachable_rlps_including_deletion_to_empty([Values] bool canParallelize)
     {
-        List<(Hash256 key, byte[] value)> initial = PatriciaTreeBulkSetterTests.GenRandomOfLength(1024, seed: 7);
-        List<(Hash256 key, byte[] value)> added = PatriciaTreeBulkSetterTests.GenRandomOfLength(256, seed: 8);
-        List<(Hash256 key, byte[] value)>[] batches =
+        List<(Hash256 key, byte[]? value)> initial = PatriciaTreeBulkSetterTests.GenRandomOfLength(1024, seed: 7);
+        List<(Hash256 key, byte[]? value)> added = PatriciaTreeBulkSetterTests.GenRandomOfLength(256, seed: 8);
+        List<(Hash256 key, byte[]? value)>[] batches =
         [
             initial,
-            [.. initial.Take(512).Select(item => (item.key, NewValue)), .. initial.Skip(512).Select(item => (item.key, (byte[])null)), .. added],
-            [.. initial.Take(512).Concat(added).Select(item => (item.key, (byte[])null))],
+            [.. initial.Take(512).Select(item => (item.key, NewValue)), .. initial.Skip(512).Select(item => (item.key, (byte[]?)null)), .. added],
+            [.. initial.Take(512).Concat(added).Select(item => (item.key, (byte[]?)null))],
             added,
         ];
         using NodeRecordBuffer buffer = new(0, SmallGenerationBytes);
         using NodeRecordBufferPin retain = buffer.PinHead();
         DictionaryNodeSource source = new(new Dictionary<TreePath, byte[]>(), NewWarmedNodeBuffer(1), null);
-        Dictionary<Hash256, byte[]> values = [];
+        Dictionary<Hash256, byte[]?> values = [];
         (ValueHash256 Hash, ulong Pointer) root = (ValueKeccak.EmptyTreeHash, 0);
-        foreach (List<(Hash256 key, byte[] value)> batch in batches)
+        foreach (List<(Hash256 key, byte[]? value)> batch in batches)
         {
             root = BulkSet(buffer, source, null, root, batch, canParallelize);
-            foreach ((Hash256 key, byte[] value) in batch)
+            foreach ((Hash256 key, byte[]? value) in batch)
             {
                 if (value is null) values.Remove(key);
                 else values[key] = value;
@@ -227,7 +230,7 @@ internal class NodeRecordBulkSetTests
     {
         if (Core.Cpu.RuntimeInformation.IsSingleProcessor) Assert.Ignore("Requires parallel trie work.");
 
-        List<(Hash256 key, byte[] value)> items = [.. PatriciaTreeBulkSetterTests.GenRandomOfLength(8192, seed: 3).Where(item => LacksNibble7AtTopLevels(item.key))];
+        List<(Hash256 key, byte[]? value)> items = [.. PatriciaTreeBulkSetterTests.GenRandomOfLength(8192, seed: 3).Where(item => LacksNibble7AtTopLevels(item.key))];
         (Hash256 expectedRoot, _) = BuildExpectedTrie(items.ToDictionary(item => item.key, item => item.value));
 
         (ValueHash256 serialRoot, int serialBatches) = BulkSetCountingBatches(canParallelize: false);
@@ -269,7 +272,7 @@ internal class NodeRecordBulkSetTests
         using NodeRecordBuffer buffer = new(0, SmallGenerationBytes);
         using NodeRecordBufferPin retain = buffer.PinHead();
         DictionaryNodeSource source = new(new Dictionary<TreePath, byte[]>(), NewWarmedNodeBuffer(1), null);
-        (ValueHash256 Hash, ulong Pointer) root = BulkSet(buffer, source, null, (ValueKeccak.EmptyTreeHash, 0), existingKeys.Select(key => (new Hash256(key), ExistingValue)).ToList(), canParallelize: false);
+        (ValueHash256 Hash, ulong Pointer) root = BulkSet(buffer, source, null, (ValueKeccak.EmptyTreeHash, 0), existingKeys.Select(key => (new Hash256(key), (byte[]?)ExistingValue)).ToList(), canParallelize: false);
 
         ulong before = Frontier(buffer);
         (ValueHash256 Hash, ulong Pointer) after = BulkSet(buffer, source, null, root, keys.Select(key => (new Hash256(key), existingKeys.Contains(key) ? ExistingValue : null)).ToList(), canParallelize: false);
@@ -315,7 +318,7 @@ internal class NodeRecordBulkSetTests
     public void WarmUp_fetches_only_nodes_outside_the_buffer_and_bulk_set_then_reads_them_without_fetching()
     {
         Hash256 address = TestItem.KeccakA;
-        List<(Hash256 key, byte[] value)> items = PatriciaTreeBulkSetterTests.GenRandomOfLength(1000, seed: 4);
+        List<(Hash256 key, byte[]? value)> items = PatriciaTreeBulkSetterTests.GenRandomOfLength(1000, seed: 4);
         using NodeRecordBuffer buffer = new(0, SmallGenerationBytes);
         using NodeRecordBufferPin retain = buffer.PinHead();
         (ValueHash256 Hash, ulong Pointer) root = BulkSet(buffer, new DictionaryNodeSource(new Dictionary<TreePath, byte[]>(), NewWarmedNodeBuffer(1), address), address, (ValueKeccak.EmptyTreeHash, 0), items, canParallelize: false);
@@ -334,7 +337,7 @@ internal class NodeRecordBulkSetTests
         (ValueHash256 Hash, ulong Pointer) newRoot = BulkSet(persistedBuffer, source, address, persistedRoot, [(items[0].key, NewValue)], canParallelize: false);
 
         PatriciaTree tree = new(new RawScopedTrieStore(new MemDb()), LimboLogs.Instance);
-        foreach ((Hash256 key, byte[] value) in items) tree.Set(key.Bytes, value);
+        foreach ((Hash256 key, byte[]? value) in items) tree.Set(key.Bytes, value!);
         tree.Set(items[0].key.Bytes, NewValue);
         tree.UpdateRootHash();
 
@@ -352,6 +355,53 @@ internal class NodeRecordBulkSetTests
             int before = source.FetchCount;
             source.WarmUp(walkedBuffer, walkedRoot, key.ValueHash256, forDelete: false);
             return source.FetchCount - before;
+        }
+    }
+
+    [Test]
+    public void Rejected_write_batch_does_not_count_an_unencoded_root()
+    {
+        using NodeRecordBuffer buffer = new(0, SmallGenerationBytes);
+        BatchCountingStore store = new(new DictionaryNodeSource(new Dictionary<TreePath, byte[]>(), NewWarmedNodeBuffer(1), null).Over(buffer), rejectWrites: true);
+        long before = Trie.Metrics.TreeNodeRlpEncodings;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.Throws<InvalidOperationException>(() =>
+            {
+                using ArrayPoolListRef<PatriciaTree.BulkSetEntry> entries = Entries([(CollapseKeyA, ExistingValue)]);
+                NodeRecordBulkSet.BulkSet(store, null, (ValueKeccak.EmptyTreeHash, 0), entries, canParallelize: false);
+            });
+            Assert.That(store.Batches, Is.EqualTo(1));
+            Assert.That(Trie.Metrics.TreeNodeRlpEncodings - before, Is.Zero);
+        }
+    }
+
+    [Test]
+    public void Trie_node_counters_count_encoded_hashed_and_decoded_nodes([Values] bool warmUp)
+    {
+        List<(Hash256 key, byte[]? value)> items = PatriciaTreeBulkSetterTests.GenRandomOfLength(100, seed: 6);
+        long encodings = Trie.Metrics.TreeNodeRlpEncodings;
+        long hashes = Trie.Metrics.TreeNodeHashCalculations;
+        (DictionaryNodeSource source, _, Dictionary<TreePath, byte[]> persisted, (ValueHash256 Hash, ulong Pointer) root) = PersistedTrie(items);
+        encodings = Trie.Metrics.TreeNodeRlpEncodings - encodings;
+        hashes = Trie.Metrics.TreeNodeHashCalculations - hashes;
+
+        long decodings = Trie.Metrics.TreeNodeRlpDecodings;
+        using NodeRecordBuffer buffer = new(0, SmallGenerationBytes);
+        using NodeRecordBufferPin retain = buffer.PinHead();
+        if (warmUp) source.WarmUp(buffer, root, items[0].key.ValueHash256, forDelete: false);
+        long warmUpDecodings = Trie.Metrics.TreeNodeRlpDecodings - decodings;
+        BulkSet(buffer, source, null, root, [(items[0].key, NewValue)], canParallelize: false);
+        decodings = Trie.Metrics.TreeNodeRlpDecodings - decodings;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(encodings, Is.GreaterThanOrEqualTo(persisted.Count), "encodings of the nodes a bulk set wrote");
+            Assert.That(hashes, Is.GreaterThanOrEqualTo(persisted.Count), "hashes of the nodes a bulk set wrote");
+            Assert.That(source.FetchCount, Is.Positive, "nodes read from the source");
+            Assert.That(warmUpDecodings, Is.EqualTo(warmUp ? source.FetchCount : 0), "decodings during warm-up");
+            Assert.That(decodings, Is.EqualTo(source.FetchCount), "each fetched RLP is decoded once, even with warm-up");
         }
     }
 
@@ -420,7 +470,7 @@ internal class NodeRecordBulkSetTests
     [Test]
     public void Warm_up_keeps_borrowed_ancestors_alive_at_every_key_depth()
     {
-        List<(Hash256 key, byte[] value)> items = [(new Hash256(new byte[32]), ExistingValue)];
+        List<(Hash256 key, byte[]? value)> items = [(new Hash256(new byte[32]), ExistingValue)];
         for (int depth = 0; depth < 64; depth++)
         {
             byte[] key = new byte[32];
@@ -447,7 +497,7 @@ internal class NodeRecordBulkSetTests
     [Test]
     public void Delete_warming_loads_only_the_sibling_needed_by_a_collapsing_branch([Values] bool forDelete, [Values] bool threeChildren, [Values] bool inlineDeletedLeaf)
     {
-        List<(Hash256 key, byte[] value)> items = [(CollapseKeyA, inlineDeletedLeaf ? [1] : ExistingValue), (CollapseKeyB, ExistingValue), (CollapseKeyC, ExistingValue)];
+        List<(Hash256 key, byte[]? value)> items = [(CollapseKeyA, inlineDeletedLeaf ? [1] : ExistingValue), (CollapseKeyB, ExistingValue), (CollapseKeyC, ExistingValue)];
         if (threeChildren) items.Add((CollapseKeyD, ExistingValue));
         (DictionaryNodeSource source, WarmedNodeBuffer warmed, _, (ValueHash256 Hash, ulong Pointer) persistedRoot) = PersistedTrie(items);
         using NodeRecordBuffer buffer = new(0, SmallGenerationBytes);
@@ -463,7 +513,7 @@ internal class NodeRecordBulkSetTests
         int before = source.FetchCount;
         (ValueHash256 Hash, ulong Pointer) updated = BulkSet(buffer, source, null, persistedRoot, [(CollapseKeyA, null)], false);
         PatriciaTree expected = new(new RawScopedTrieStore(new MemDb()), LimboLogs.Instance);
-        foreach ((Hash256 key, byte[] value) in items.Where(item => item.key != CollapseKeyA)) expected.Set(key.Bytes, value);
+        foreach ((Hash256 key, byte[]? value) in items.Where(item => item.key != CollapseKeyA)) expected.Set(key.Bytes, value!);
         expected.UpdateRootHash();
         using (Assert.EnterMultipleScope())
         {
@@ -520,7 +570,7 @@ internal class NodeRecordBulkSetTests
     [Test]
     public void Warm_up_stops_at_an_embedded_branch_or_extension([Values] bool embeddedExtension, [Values] bool forDelete)
     {
-        List<(Hash256 key, byte[] value)> items = [(EmbeddedBranchKeyA, OneByteValue), (EmbeddedBranchKeyB, OneByteValue), (embeddedExtension ? DivergingAt60Key : DivergingAt61Key, ExistingValue)];
+        List<(Hash256 key, byte[]? value)> items = [(EmbeddedBranchKeyA, OneByteValue), (EmbeddedBranchKeyB, OneByteValue), (embeddedExtension ? DivergingAt60Key : DivergingAt61Key, ExistingValue)];
         (DictionaryNodeSource source, _, _, (ValueHash256 Hash, ulong Pointer) persistedRoot) = PersistedTrie(items);
         using NodeRecordBuffer buffer = new(0, SmallGenerationBytes);
         using NodeRecordBufferPin retain = buffer.PinHead();
@@ -544,7 +594,7 @@ internal class NodeRecordBulkSetTests
         const int fillerBatch = 16;
         using NodeRecordBuffer buffer = new(compressedBudget, SmallGenerationBytes);
         DictionaryNodeSource source = new(new Dictionary<TreePath, byte[]>(), NewWarmedNodeBuffer(1), null);
-        List<(Hash256 key, byte[] value)> items = PatriciaTreeBulkSetterTests.GenRandomOfLength(100, seed: 5);
+        List<(Hash256 key, byte[]? value)> items = PatriciaTreeBulkSetterTests.GenRandomOfLength(100, seed: 5);
         (ValueHash256 Hash, ulong Pointer) fillerRoot = (ValueKeccak.EmptyTreeHash, 0);
         int fillerSeed = 0;
         NodeRecordBufferPin trieRetain = buffer.PinHead();
@@ -572,8 +622,8 @@ internal class NodeRecordBulkSetTests
             Assert.That(source.FetchCount, Is.Zero, "nodes read from the buffer");
         }
 
-        (ValueHash256 Hash, ulong Pointer) updatedRoot = BulkSet(buffer, source, null, newRoot, [(items[1].key, NewValue), (items[2].key, (byte[])null)], canParallelize: false);
-        Dictionary<Hash256, byte[]> values = items.Skip(3).ToDictionary(item => item.key, item => item.value);
+        (ValueHash256 Hash, ulong Pointer) updatedRoot = BulkSet(buffer, source, null, newRoot, [(items[1].key, NewValue), (items[2].key, (byte[]?)null)], canParallelize: false);
+        Dictionary<Hash256, byte[]?> values = items.Skip(3).ToDictionary(item => item.key, item => item.value);
         values[items[0].key] = NewValue;
         values[items[1].key] = NewValue;
         (Hash256 expectedRoot, Dictionary<TreePath, byte[]> expectedNodes) = BuildExpectedTrie(values);
@@ -591,7 +641,7 @@ internal class NodeRecordBulkSetTests
         {
             while (fillerRoot.Pointer == 0 || NodeRecordBufferTests.GenerationOf(fillerRoot.Pointer) < generation)
             {
-                List<(Hash256 key, byte[] value)> filler = [.. Enumerable.Range(fillerSeed, fillerBatch).Select(seed => (Keccak.Compute(BitConverter.GetBytes(seed)), FillerValue))];
+                List<(Hash256 key, byte[]? value)> filler = [.. Enumerable.Range(fillerSeed, fillerBatch).Select(seed => (Keccak.Compute(BitConverter.GetBytes(seed)), FillerValue))];
                 fillerRoot = BulkSet(buffer, source, TestItem.KeccakA, (ValueKeccak.EmptyTreeHash, 0), filler, canParallelize: false);
                 fillerSeed += fillerBatch;
             }
@@ -621,7 +671,7 @@ internal class NodeRecordBulkSetTests
             Assert.That(actual.Select(node => node.Path), Is.EqualTo(expectedPaths.Select(TreePath.FromHexString)));
             foreach ((TreePath path, ulong pointer) in actual)
             {
-                Assert.That(TryGetNode(buffer, root.Pointer, path, out TrieNode node), Is.True, path.ToString());
+                Assert.That(TryGetNode(buffer, root.Pointer, path, out TrieNode? node), Is.True, path.ToString());
                 Assert.That(node?.FullRlp.ToArray(), Is.EqualTo(buffer.TryLocate(pointer, out NodeRecord record) ? record.Rlp.ToArray() : null), path.ToString());
             }
             foreach (string path in new[] { "3", "10", "11", "20" })
@@ -765,7 +815,7 @@ internal class NodeRecordBulkSetTests
         using NodeRecordBuffer buffer = new(0, SmallGenerationBytes);
         using NodeRecordBufferPin retain = buffer.PinHead();
         DictionaryNodeSource source = new(new Dictionary<TreePath, byte[]>(), NewWarmedNodeBuffer(1), null);
-        List<(Hash256 key, byte[] value)> items = [(Keccak.Zero, ExistingValue)];
+        List<(Hash256 key, byte[]? value)> items = [(Keccak.Zero, ExistingValue)];
         for (int depth = 0; depth < 64; depth++)
         {
             byte[] key = new byte[32];
@@ -781,7 +831,7 @@ internal class NodeRecordBulkSetTests
                 .Concat(Enumerable.Range(0, 64).Select(depth => TreePath.FromHexString(new string('0', depth) + "1")))
                 .Append(TreePath.FromHexString(new string('0', 64)));
             Assert.That(buffer.EnumerateNodes(root.Pointer, 0).Select(node => node.Path), Is.EquivalentTo(expected));
-            Assert.That(TryGetNode(buffer, root.Pointer, TreePath.FromHexString(new string('0', 64)), out TrieNode leaf), Is.True);
+            Assert.That(TryGetNode(buffer, root.Pointer, TreePath.FromHexString(new string('0', 64)), out TrieNode? leaf), Is.True);
             Assert.That(leaf?.FullRlp.ToArray(), Is.EqualTo(expectedLeafRlp));
         }
     }
@@ -793,8 +843,8 @@ internal class NodeRecordBulkSetTests
         DictionaryNodeSource source = new(new Dictionary<TreePath, byte[]>(), NewWarmedNodeBuffer(1), null);
         (ValueHash256 Hash, ulong Pointer) root;
         using (buffer.PinHead()) root = BulkSet(buffer, source, null, (ValueKeccak.EmptyTreeHash, 0), [(TestItem.KeccakA, ExistingValue)], false);
-        Assert.That(TryGetNode(buffer, root.Pointer, TreePath.Empty, out TrieNode node), Is.True);
-        byte[] expected = node.FullRlp.ToArray();
+        Assert.That(TryGetNode(buffer, root.Pointer, TreePath.Empty, out TrieNode? node), Is.True);
+        byte[] expected = node!.FullRlp.ToArray()!;
         buffer.Dispose();
         Assert.That(node.FullRlp.ToArray(), Is.EqualTo(expected));
     }
@@ -820,7 +870,7 @@ internal class NodeRecordBulkSetTests
     }
 
     /// <summary>The buffered node at exactly <paramref name="path"/> below <paramref name="rootPointer"/>, reached by record pointers.</summary>
-    private static bool TryGetNode(INodeRecordBuffer buffer, ulong rootPointer, TreePath path, [NotNullWhen(true)] out TrieNode node)
+    private static bool TryGetNode(INodeRecordBuffer buffer, ulong rootPointer, TreePath path, [NotNullWhen(true)] out TrieNode? node)
     {
         (TreePath Path, ulong Pointer, NodeRecord Record) match = buffer.EnumerateNodes(rootPointer, 0).FirstOrDefault(found => found.Path == path);
         node = match.Pointer == 0 ? null : match.Record.ToTrieNode();
@@ -835,7 +885,7 @@ internal class NodeRecordBulkSetTests
     }
 
     /// <summary>Builds <paramref name="items"/> into a trie and returns a source that serves its persisted nodes through a new warmed buffer.</summary>
-    private (DictionaryNodeSource Source, WarmedNodeBuffer Warmed, Dictionary<TreePath, byte[]> Persisted, (ValueHash256 Hash, ulong Pointer) Root) PersistedTrie(List<(Hash256 key, byte[] value)> items)
+    private (DictionaryNodeSource Source, WarmedNodeBuffer Warmed, Dictionary<TreePath, byte[]> Persisted, (ValueHash256 Hash, ulong Pointer) Root) PersistedTrie(List<(Hash256 key, byte[]? value)> items)
     {
         using NodeRecordBuffer original = new(0, SmallGenerationBytes);
         using NodeRecordBufferPin retain = original.PinHead();
@@ -848,24 +898,24 @@ internal class NodeRecordBulkSetTests
     /// <summary>Whether <paramref name="key"/> has no nibble 7 at depths 0 to 2, so a trie of such keys has no full branch at these depths.</summary>
     private static bool LacksNibble7AtTopLevels(Hash256 key) => key.Bytes[0] >> 4 != 7 && (key.Bytes[0] & 0xf) != 7 && key.Bytes[1] >> 4 != 7;
 
-    private static (ValueHash256 Hash, ulong Pointer) BulkSet(INodeRecordBuffer buffer, DictionaryNodeSource source, Hash256 address, (ValueHash256 Hash, ulong Pointer) root, List<(Hash256 key, byte[] value)> items, bool canParallelize)
+    private static (ValueHash256 Hash, ulong Pointer) BulkSet(INodeRecordBuffer buffer, DictionaryNodeSource source, Hash256? address, (ValueHash256 Hash, ulong Pointer) root, List<(Hash256 key, byte[]? value)> items, bool canParallelize)
     {
         using ArrayPoolListRef<PatriciaTree.BulkSetEntry> entries = Entries(items);
         return NodeRecordBulkSet.BulkSet(source.Over(buffer), address, root, entries, canParallelize);
     }
 
-    private static ArrayPoolListRef<PatriciaTree.BulkSetEntry> Entries(List<(Hash256 key, byte[] value)> items)
+    private static ArrayPoolListRef<PatriciaTree.BulkSetEntry> Entries(List<(Hash256 key, byte[]? value)> items)
     {
         ArrayPoolListRef<PatriciaTree.BulkSetEntry> entries = new(items.Count);
-        foreach ((Hash256 key, byte[] value) in items) entries.Add(new PatriciaTree.BulkSetEntry(key.ValueHash256, value));
+        foreach ((Hash256 key, byte[]? value) in items) entries.Add(new PatriciaTree.BulkSetEntry(key.ValueHash256, value));
         return entries;
     }
 
-    private static (Hash256 Root, Dictionary<TreePath, byte[]> Nodes) BuildExpectedTrie(IReadOnlyDictionary<Hash256, byte[]> values)
+    private static (Hash256 Root, Dictionary<TreePath, byte[]> Nodes) BuildExpectedTrie(IReadOnlyDictionary<Hash256, byte[]?> values)
     {
         CommitRecordingTrieStore store = new();
         PatriciaTree tree = new(new ScopedTrieStore(store, null), LimboLogs.Instance);
-        foreach ((Hash256 key, byte[] value) in values) tree.Set(key.Bytes, value);
+        foreach ((Hash256 key, byte[]? value) in values) tree.Set(key.Bytes, value!);
         tree.Commit();
         return (tree.RootHash, store.TakeCommitted());
     }
@@ -877,7 +927,7 @@ internal class NodeRecordBulkSetTests
         buffer.EnumerateNodes(rootPointer, 0).First(node => node.Path == path).Pointer;
 
     /// <summary>The values at <paramref name="keys"/>, read by a <see cref="PatriciaTree"/> from the records linked from <paramref name="root"/>, falling back to <paramref name="source"/>.</summary>
-    private static byte[][] ReadValues(INodeRecordBuffer buffer, DictionaryNodeSource source, (ValueHash256 Hash, ulong Pointer) root, IEnumerable<Hash256> keys)
+    private static byte[]?[] ReadValues(INodeRecordBuffer buffer, DictionaryNodeSource source, (ValueHash256 Hash, ulong Pointer) root, IEnumerable<Hash256> keys)
     {
         PatriciaTree tree = new(new LinkedRecordResolver(Rlps(buffer, root), source), LimboLogs.Instance) { RootHash = new(root.Hash) };
         return keys.Select(key => tree.Get(key.Bytes) is { IsEmpty: false } value ? value.ToArray() : null).ToArray();
@@ -886,17 +936,17 @@ internal class NodeRecordBulkSetTests
     private sealed class LinkedRecordResolver(Dictionary<TreePath, byte[]> linked, DictionaryNodeSource source) : IScopedTrieStore
     {
         public TrieNode FindCachedOrUnknown(in TreePath path, Hash256 hash) => new(NodeType.Unknown, hash);
-        public byte[] TryLoadRlp(in TreePath path, Hash256 hash, ReadFlags flags = ReadFlags.None)
+        public byte[]? TryLoadRlp(in TreePath path, Hash256 hash, ReadFlags flags = ReadFlags.None)
         {
             TreePath nodePath = path;
-            return linked.TryGetValue(path, out byte[] rlp) && ValueKeccak.Compute(rlp) == hash.ValueHash256 ? rlp
+            return linked.TryGetValue(path, out byte[]? rlp) && ValueKeccak.Compute(rlp) == hash.ValueHash256 ? rlp
                 : FlatTestHelpers.LoadRlp((action, nodes) => source.TryLoad(nodePath, hash.ValueHash256, action, nodes));
         }
         public byte[] LoadRlp(in TreePath path, Hash256 hash, ReadFlags flags = ReadFlags.None) =>
             TryLoadRlp(path, hash, flags) ?? throw new MissingTrieNodeException($"Trie node missing hash={hash} path={path}", null, path, hash);
-        public ITrieNodeResolver GetStorageTrieNodeResolver(Hash256 address) => this;
+        public ITrieNodeResolver GetStorageTrieNodeResolver(Hash256? address) => this;
         public INodeStorage.KeyScheme Scheme => INodeStorage.KeyScheme.HalfPath;
-        public ICommitter BeginCommit(TrieNode root, WriteFlags flags = WriteFlags.None) => throw new NotSupportedException();
+        public ICommitter BeginCommit(TrieNode? root, WriteFlags flags = WriteFlags.None) => throw new NotSupportedException();
     }
 
     private static IEnumerable<string> InvalidRecords(INodeRecordBuffer buffer, (ValueHash256 Hash, ulong Pointer) root)
@@ -934,7 +984,7 @@ internal class NodeRecordBulkSetTests
             return committed;
         }
 
-        public override ICommitter BeginCommit(Hash256 address, TrieNode root, WriteFlags writeFlags) =>
+        public override ICommitter BeginCommit(Hash256? address, TrieNode? root, WriteFlags writeFlags) =>
             new RecordingCommitter(_committed, base.BeginCommit(address, root, writeFlags));
     }
 
@@ -942,14 +992,14 @@ internal class NodeRecordBulkSetTests
     {
         public TrieNode CommitNode(ref TreePath path, TrieNode node)
         {
-            committed[path] = node.FullRlp.ToArray();
+            committed[path] = node.FullRlp.ToArray()!;
             return committer.CommitNode(ref path, node);
         }
 
         public void Dispose() => committer.Dispose();
     }
 
-    private sealed class BatchCountingStore(INodeRecordStore store) : INodeRecordStore
+    private sealed class BatchCountingStore(INodeRecordStore store, bool rejectWrites = false) : INodeRecordStore
     {
         private int _batches;
 
@@ -960,6 +1010,7 @@ internal class NodeRecordBulkSetTests
         public INodeRecordWriteBatch StartWriteBatch(int alignedTotalLength)
         {
             Interlocked.Increment(ref _batches);
+            if (rejectWrites) throw new InvalidOperationException("Batch rejected");
             return store.StartWriteBatch(alignedTotalLength);
         }
 

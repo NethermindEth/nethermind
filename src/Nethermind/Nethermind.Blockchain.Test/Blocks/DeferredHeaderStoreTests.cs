@@ -117,6 +117,20 @@ public class DeferredHeaderStoreTests
         }
     }
 
+    [Test]
+    public void Persistence_barrier_makes_blocks_durable_without_deferred_writes()
+    {
+        TestMemDb headerDb = new(), blockNumberDb = new(), blockDb = new();
+        DeferredBlockDataWriter disabled = DeferredWriteTestHelpers.DisabledWriter();
+        StatePersistenceBarrier barrier = new();
+        _ = new HeaderStore(headerDb, blockNumberDb, null, disabled, barrier);
+        _ = new BlockStore(blockDb, TestTieredBlockDataStore.DatabaseOnly(blockDb), null, disabled, barrier);
+
+        barrier.FlushDeferred();
+
+        Assert.That(new[] { headerDb.FlushCount, blockNumberDb.FlushCount, blockDb.FlushCount }, Is.All.EqualTo(1));
+    }
+
     /// <summary>
     /// The deferred writer runs its queue in order, and the startup check reads a body without its header as a broken
     /// block tree, so a suggested block's header must be written no later than its body.
@@ -125,7 +139,7 @@ public class DeferredHeaderStoreTests
     public void Suggested_block_header_is_findable_at_once_and_written_ahead_of_its_body()
     {
         TestMemDb blocksDb = new();
-        BlockStore blockStore = new(blocksDb, null, _writer, persistenceBarrier: _barrier);
+        BlockStore blockStore = new(blocksDb, TestTieredBlockDataStore.DatabaseOnly(blocksDb), null, _writer, persistenceBarrier: _barrier);
         BlockTree tree = Build.A.BlockTree().WithBlockStore(blockStore).WithHeaderStore(_store).OfChainLength(1).BlockTree;
         _writer.Pump();
 
@@ -142,7 +156,7 @@ public class DeferredHeaderStoreTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(Reopen().Get(block.Hash!, shouldCache: false)?.Hash, Is.EqualTo(block.Hash), "the header is the first write");
-            Assert.That(new BlockStore(blocksDb).Get(block.Number, block.Hash!), Is.Null, "the body is written after it");
+            Assert.That(new BlockStore(blocksDb, TestTieredBlockDataStore.DatabaseOnly(blocksDb)).Get(block.Number, block.Hash!), Is.Null, "the body is written after it");
         }
     }
 
@@ -157,7 +171,7 @@ public class DeferredHeaderStoreTests
         TestMemDb blocksDb = new(), headersDb = new(), blockNumbersDb = new(), blockInfosDb = new(), metadataDb = new();
         BlockTreeBuilder Builder(DeferredBlockDataWriter writer, StatePersistenceBarrier barrier) => Build.A.BlockTree()
             .WithBlocksDb(blocksDb).WithHeadersDb(headersDb).WithBlocksNumberDb(blockNumbersDb).WithBlockInfoDb(blockInfosDb).WithMetadataDb(metadataDb)
-            .WithBlockStore(new BlockStore(blocksDb, null, writer, persistenceBarrier: barrier))
+            .WithBlockStore(new BlockStore(blocksDb, TestTieredBlockDataStore.DatabaseOnly(blocksDb), null, writer, persistenceBarrier: barrier))
             .WithHeaderStore(new HeaderStore(headersDb, blockNumbersDb, null, writer, barrier));
 
         StatePersistenceBarrier firstBarrier = new();
