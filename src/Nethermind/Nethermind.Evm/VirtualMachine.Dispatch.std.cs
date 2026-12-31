@@ -4,6 +4,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Numerics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -900,7 +901,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount, nint target) =>
             throw new InvalidOperationException("Host tail dispatch was not woven.");
 
-        /// <summary>Executes untraced MUL, DIV or MOD when both operands fit in a single limb.</summary>
+        /// <summary>Executes untraced MUL, DIV or MOD when both operands fit in a single limb, or DIV/MOD by a power of two.</summary>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static EvmExceptionType ExecuteNarrowArithmetic<TOpMath>(
@@ -913,6 +914,67 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if (typeof(TOpMath) == typeof(EvmInstructions.OpMul))
                 return ExecuteOpcode<Math2Opcode<EvmInstructions.OpMul, OffFlag>, OffFlag, OffFlag, OnFlag>(
                     ref stack, gas, ref state, pc, opCodeCount);
+            if (Avx2.IsSupported)
+            {
+                return typeof(TOpMath) == typeof(EvmInstructions.OpDiv)
+                    ? ExecuteWidePowerOfTwo<EvmInstructions.OpDiv>(ref stack, gas, ref state, pc, opCodeCount)
+                    : ExecuteWidePowerOfTwo<EvmInstructions.OpMod>(ref stack, gas, ref state, pc, opCodeCount);
+            }
+            if (typeof(TOpMath) == typeof(EvmInstructions.OpDiv))
+                return ExecuteOpcode<Math2Opcode<EvmInstructions.OpDiv, OffFlag>, OffFlag, OffFlag, OnFlag>(
+                    ref stack, gas, ref state, pc, opCodeCount);
+            return ExecuteOpcode<Math2Opcode<EvmInstructions.OpMod, OffFlag>, OffFlag, OffFlag, OnFlag>(
+                ref stack, gas, ref state, pc, opCodeCount);
+        }
+
+        /// <summary>Executes untraced 256-bit power-of-two or zero DIV/MOD without a call frame, or forwards to the plain handler.</summary>
+        [SkipLocalsInit]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static EvmExceptionType ExecuteWidePowerOfTwo<TOpMath>(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount)
+            where TOpMath : struct, EvmInstructions.IOpMath2Param
+        {
+            nint head = stack.Head;
+            if (Avx2.IsSupported && head >= 2 && gas >= GasCostOf.Low)
+            {
+                ref byte slot = ref Unsafe.Add(ref stack.StackBase, (head - 2) * EvmStack.WordSize);
+                Vector256<ulong> rightVec = Vector256.LoadUnsafe(ref Unsafe.As<byte, ulong>(ref slot));
+                Vector256<ulong> cleared = rightVec & (rightVec - Vector256<ulong>.One);
+                if (Avx.TestZ(cleared, cleared))
+                {
+                    uint nz = Vector256.Equals(rightVec, Vector256<ulong>.Zero).ExtractMostSignificantBits() ^ 0xFu;
+                    if ((nz & (nz - 1u)) == 0)
+                    {
+                        stack.Head = head - 1;
+                        if (nz == 0)
+                        {
+                            EvmStack.WriteSmallWordToSlot(ref slot, 0UL);
+                        }
+                        else
+                        {
+                            int limbIndex = BitOperations.TrailingZeroCount(nz);
+                            ulong limb = Unsafe.Add(ref Unsafe.As<byte, ulong>(ref slot), limbIndex);
+                            if (typeof(TOpMath) == typeof(EvmInstructions.OpDiv))
+                            {
+                                byte shift = (byte)((limbIndex << 6) + BitOperations.TrailingZeroCount(limb));
+                                EvmInstructions.ShiftRightLogicalNeighbor(ref slot, shift);
+                            }
+                            else
+                            {
+                                Vector256<long> idx = Vector256.Create((long)limbIndex);
+                                Vector256<long> lanes = Vector256.Create(0L, 1L, 2L, 3L);
+                                Vector256<ulong> mask = Vector256.GreaterThan(idx, lanes).AsUInt64()
+                                    | (Vector256.Equals(idx, lanes).AsUInt64() & Vector256.Create(limb - 1UL));
+                                (Vector256.LoadUnsafe(ref Unsafe.As<byte, ulong>(ref slot), 4) & mask).AsByte().StoreUnsafe(ref slot);
+                            }
+                        }
+
+                        return TailDispatch(ref stack, gas - GasCostOf.Low, ref state, pc + 1, opCodeCount + 1,
+                            NextHandler(ref stack, ref state, pc + 1));
+                    }
+                }
+            }
+
             if (typeof(TOpMath) == typeof(EvmInstructions.OpDiv))
                 return ExecuteOpcode<Math2Opcode<EvmInstructions.OpDiv, OffFlag>, OffFlag, OffFlag, OnFlag>(
                     ref stack, gas, ref state, pc, opCodeCount);

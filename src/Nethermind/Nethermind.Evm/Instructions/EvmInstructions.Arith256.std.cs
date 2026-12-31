@@ -3,7 +3,9 @@
 
 using System;
 using System.Diagnostics;
+using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 
 namespace Nethermind.Evm;
@@ -100,31 +102,54 @@ public static partial class EvmInstructions
     internal static partial void Divide256(in UInt256 a, in UInt256 b, out UInt256 result)
     {
         Debug.Assert(!b.IsZero);
-        if (X86Base.X64.IsSupported && (b.u1 | b.u2 | b.u3) == 0)
+        ulong b123 = b.u1 | b.u2 | b.u3;
+        if (b123 == 0)
         {
             ulong d = b.u0;
-            ulong q3 = 0, q2 = 0, r = a.u3;
-            if (r != 0)
+            if (!Avx2.IsSupported && (d & (d - 1UL)) == 0)
             {
-                if (r >= d) (q3, r) = Math.DivRem(r, d);
-                (q2, r) = X64DivRem(a.u2, r, d);
+                ShiftRight(a.u0, a.u1, a.u2, a.u3, BitOperations.TrailingZeroCount(d), signed: false, out result);
+                return;
             }
-            else if (a.u2 >= d)
+            if (X86Base.X64.IsSupported)
             {
-                (q2, r) = Math.DivRem(a.u2, d);
+                ulong q3 = 0, q2 = 0, r = a.u3;
+                if (r != 0)
+                {
+                    if (r >= d) (q3, r) = Math.DivRem(r, d);
+                    (q2, r) = X64DivRem(a.u2, r, d);
+                }
+                else if (a.u2 >= d)
+                {
+                    (q2, r) = Math.DivRem(a.u2, d);
+                }
+                else
+                {
+                    r = a.u2;
+                }
+                (ulong q1, r) = X64DivRem(a.u1, r, d);
+                (ulong q0, _) = X64DivRem(a.u0, r, d);
+                if (Vector256.IsHardwareAccelerated)
+                {
+                    Unsafe.SkipInit(out result);
+                    Vector256.Create(q0, q1, q2, q3).AsByte().StoreUnsafe(ref Unsafe.As<UInt256, byte>(ref result));
+                }
+                else
+                {
+                    result = new UInt256(q0, q1, q2, q3);
+                }
+                return;
             }
-            else
-            {
-                r = a.u2;
-            }
-            (ulong q1, r) = X64DivRem(a.u1, r, d);
-            (ulong q0, _) = X64DivRem(a.u0, r, d);
-            result = new UInt256(q0, q1, q2, q3);
-            return;
         }
         if (a < b)
         {
             result = default;
+            return;
+        }
+        if (!Avx2.IsSupported && b123 != 0 && b.u0 == 0 && (b123 & (b123 - 1UL)) == 0 && ((b.u1 & b.u2) | ((b.u1 | b.u2) & b.u3)) == 0)
+        {
+            int limbIndex = b.u1 != 0 ? 1 : (b.u2 != 0 ? 2 : 3);
+            ShiftRight(a.u0, a.u1, a.u2, a.u3, (limbIndex << 6) + BitOperations.TrailingZeroCount(b123), signed: false, out result);
             return;
         }
         UInt256.Divide(in a, in b, out result);
@@ -134,27 +159,57 @@ public static partial class EvmInstructions
     private static partial void Mod256(in UInt256 a, in UInt256 b, out UInt256 result)
     {
         Debug.Assert(!b.IsZero);
-        if (X86Base.X64.IsSupported && (b.u1 | b.u2 | b.u3) == 0)
+        ulong b123 = b.u1 | b.u2 | b.u3;
+        if (b123 == 0)
         {
             ulong d = b.u0;
-            ulong r = a.u3;
-            if (r != 0)
+            if (!Avx2.IsSupported && (d & (d - 1UL)) == 0)
             {
-                if (r >= d) r %= d;
-                (_, r) = X64DivRem(a.u2, r, d);
+                result = new UInt256(a.u0 & (d - 1UL));
+                return;
             }
-            else
+            if (X86Base.X64.IsSupported)
             {
-                r = a.u2 >= d ? a.u2 % d : a.u2;
+                ulong r = a.u3;
+                if (r != 0)
+                {
+                    if (r >= d) r %= d;
+                    (_, r) = X64DivRem(a.u2, r, d);
+                }
+                else
+                {
+                    r = a.u2 >= d ? a.u2 % d : a.u2;
+                }
+                (_, r) = X64DivRem(a.u1, r, d);
+                (_, r) = X64DivRem(a.u0, r, d);
+                Unsafe.SkipInit(out result);
+                EvmStack.WriteSmallWordToSlot(ref Unsafe.As<UInt256, byte>(ref result), r);
+                return;
             }
-            (_, r) = X64DivRem(a.u1, r, d);
-            (_, r) = X64DivRem(a.u0, r, d);
-            result = new UInt256(r);
-            return;
         }
         if (a < b)
         {
             result = a;
+            return;
+        }
+        if (!Avx2.IsSupported && b123 != 0 && b.u0 == 0 && (b123 & (b123 - 1UL)) == 0 && ((b.u1 & b.u2) | ((b.u1 | b.u2) & b.u3)) == 0)
+        {
+            int limbIndex = b.u1 != 0 ? 1 : (b.u2 != 0 ? 2 : 3);
+            ulong lowMask = b123 - 1UL;
+            ulong m1 = limbIndex > 1 ? ulong.MaxValue : lowMask;
+            ulong m2 = limbIndex > 2 ? ulong.MaxValue : (limbIndex == 2 ? lowMask : 0UL);
+            ulong m3 = limbIndex == 3 ? lowMask : 0UL;
+            if (Vector128.IsHardwareAccelerated)
+            {
+                Unsafe.SkipInit(out result);
+                ref byte dst = ref Unsafe.As<UInt256, byte>(ref result);
+                Vector128.Create(a.u0, a.u1 & m1).AsByte().StoreUnsafe(ref dst);
+                Vector128.Create(a.u2 & m2, a.u3 & m3).AsByte().StoreUnsafe(ref dst, 16);
+            }
+            else
+            {
+                result = new UInt256(a.u0, a.u1 & m1, a.u2 & m2, a.u3 & m3);
+            }
             return;
         }
         UInt256.Mod(in a, in b, out result);

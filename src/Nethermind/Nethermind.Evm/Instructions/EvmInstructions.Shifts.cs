@@ -256,6 +256,24 @@ public static partial class EvmInstructions
             ShiftRight(value.u0, value.u1, value.u2, value.u3, amount, false, out value);
     }
 
+    /// <summary>Shifts the word one slot above <paramref name="slot"/> right logically by <paramref name="amount"/> in [0, 255] into <paramref name="slot"/>.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void ShiftRightLogicalNeighbor(ref byte slot, byte amount)
+    {
+        if (Avx2.IsSupported)
+        {
+            Vector256<ulong> shifted = ShiftVector(Vector256.LoadUnsafe(ref As<byte, ulong>(ref slot), 4),
+                Vector256.CreateScalar((ulong)amount), Instruction.SHR, checkRange: false);
+            shifted.AsByte().StoreUnsafe(ref slot);
+        }
+        else
+        {
+            ref readonly UInt256 val = ref Add(ref As<byte, UInt256>(ref slot), 1);
+            ShiftRight(val.u0, val.u1, val.u2, val.u3, amount, signed: false, out UInt256 result);
+            EvmStack.WriteUInt256ToSlot(ref slot, in result);
+        }
+    }
+
     /// <summary>Shifts four limbs together, using the neighboring limb for bits that cross a word boundary.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Vector256<ulong> ShiftVector(Vector256<ulong> value, Vector256<ulong> shift, Instruction op, bool checkRange = true)
