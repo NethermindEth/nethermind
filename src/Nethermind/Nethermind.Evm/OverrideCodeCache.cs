@@ -21,11 +21,11 @@ namespace Nethermind.Evm;
 /// Remembers the decoded bytes, Keccak hash, and analysed <see cref="CodeInfo"/> of code that arrives in state overrides.
 /// </summary>
 /// <remarks>
-/// RPC clients replaying calls send the same override code again and again, and every call decoded, hashed, and
-/// built (and later jump-analysed) a fresh <see cref="CodeInfo"/>. Small direct-mapped tables keyed by reference
-/// identity, sampled UTF-8 hex, and content hash answer repeats without allocating or re-hashing; every content or
-/// hex hit is verified byte for byte, so the bytes, hash, and <see cref="CodeInfo"/> always belong to exactly what
-/// the caller passed. Entries are immutable and replaced whole, so concurrent requests at worst compute an entry twice.
+/// The JSON table reuses decoded bytes after checking the full hex token. The identity and content tables
+/// also retain the hash and <see cref="CodeInfo"/>. If both evict an entry, the next lookup rebuilds it
+/// from the bytes. A displaced identity can reuse a content slot after checking the array reference.
+/// Content matches across arrays require byte equality. Concurrent misses can construct independent
+/// entries for the same code. Each table publishes complete entries or arrays in a single write.
 /// </remarks>
 internal static class OverrideCodeCache
 {
@@ -40,22 +40,17 @@ internal static class OverrideCodeCache
     }
 
     [InlineArray(Slots)]
-    private struct EntryTable
+    private struct Table<T>
     {
-        private Entry? _element0;
+        private T _element0;
     }
 
-    [InlineArray(Slots)]
-    private struct SlotTable
-    {
-        private byte _element0;
-    }
-
-    private static EntryTable _entries;
-    private static EntryTable _byRef;
-    private static EntryTable _byHex;
-    // A second reference per slot can point into the content table without retaining another entry.
-    private static SlotTable _displaced;
+    private static Table<Entry?> _entries;
+    private static Table<Entry?> _byRef;
+    // JSON hits only need the bytes. Let the analysis expire when both entry tables evict it.
+    private static Table<byte[]?> _byHex;
+    // A displaced identity can name a content slot without retaining another entry.
+    private static Table<byte> _displaced;
 
     /// <summary>Reads a JSON override <c>code</c> property, reusing the cached <c>byte[]</c> on verified UTF-8 hex hits.</summary>
     public static byte[]? ReadCode(ref Utf8JsonReader reader, JsonSerializerOptions options)
@@ -68,18 +63,18 @@ internal static class OverrideCodeCache
             {
                 ReadOnlySpan<byte> hexDigits = utf8[2..];
                 int hexSlot = HashHexSample(hexDigits) & (Slots - 1);
-                Entry? cached = Volatile.Read(ref _byHex[hexSlot]);
-                if (cached is not null && MatchesUtf8Hex(hexDigits, cached.Code))
+                byte[]? cached = Volatile.Read(ref _byHex[hexSlot]);
+                if (cached is not null && MatchesUtf8Hex(hexDigits, cached))
                 {
-                    return cached.Code;
+                    return cached;
                 }
 
                 byte[]? decoded = TypeInfoJsonSerializer.Deserialize<byte[]>(ref reader, options);
                 if (decoded is { Length: > 0 and <= MaxCachedLength })
                 {
-                    Entry resolved = ResolveEntry(decoded);
+                    byte[] resolved = ResolveEntry(decoded).Code;
                     Volatile.Write(ref _byHex[hexSlot], resolved);
-                    return resolved.Code;
+                    return resolved;
                 }
 
                 return decoded;

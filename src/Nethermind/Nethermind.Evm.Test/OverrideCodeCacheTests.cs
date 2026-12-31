@@ -63,6 +63,40 @@ public class OverrideCodeCacheTests
         }
     }
 
+    [Test, NonParallelizable]
+    public void Concurrent_json_overrides_verify_shared_prefixes_after_cache_replacement()
+    {
+        const int Keys = 513;
+        byte[][] codes = new byte[Keys][];
+        ValueHash256[] hashes = new ValueHash256[Keys];
+        string[] documents = new string[Keys];
+        for (int i = 0; i < Keys; i++)
+        {
+            // The last four bytes participate in the sample. Vary the two bytes just before them
+            // so all keys share one hex slot, even when their content and identity slots churn.
+            byte[] code = codes[i] = new byte[64];
+            code[58] = (byte)(i >> 8);
+            code[59] = (byte)i;
+            hashes[i] = ValueKeccak.Compute(code);
+            documents[i] = $"{{\"code\":\"0x{Convert.ToHexStringLower(code)}\"}}";
+        }
+
+        Parallel.For(0, 4, worker =>
+        {
+            EthereumJsonSerializer serializer = new();
+            for (int visit = 0; visit < 2 * Keys; visit++)
+            {
+                int key = (visit + worker * 127) % Keys;
+                byte[] decoded = serializer.Deserialize<AccountOverride>(documents[key])?.Code
+                    ?? throw new AssertionException("Missing override code.");
+                OverrideCodeCache.Resolve(decoded, out ValueHash256 hash, out CodeInfo info);
+                if (hash != hashes[key] || !decoded.AsSpan().SequenceEqual(codes[key])
+                    || !info.ExecutionCodeSpan.SequenceEqual(codes[key]))
+                    throw new InvalidOperationException($"Wrong bytes or hash for override {key}.");
+            }
+        });
+    }
+
     [Test]
     public void Different_bytes_never_share_an_entry()
     {
@@ -155,7 +189,9 @@ public class OverrideCodeCacheTests
     [Test, NonParallelizable]
     public void A_displaced_reference_keeps_the_other_array_and_rechecks_stale_hints([Values] bool evictOriginal)
     {
-        byte[] original = Guid.NewGuid().ToByteArray();
+        EthereumJsonSerializer serializer = new();
+        string json = $"{{\"code\":\"0x{Guid.NewGuid():N}\"}}";
+        byte[] original = ReadCode();
         byte[] rival = FindCollision(original, byReference: true);
         byte[] replacement = FindCollision(evictOriginal ? original : rival, byReference: false);
 
@@ -165,16 +201,22 @@ public class OverrideCodeCacheTests
         OverrideCodeCache.Resolve(original, out _, out CodeInfo repeated);
         OverrideCodeCache.Resolve(replacement, out _, out _);
         OverrideCodeCache.Resolve(rival, out _, out CodeInfo occupant);
-        OverrideCodeCache.Resolve(original, out ValueHash256 hash, out CodeInfo info);
+        byte[] decoded = ReadCode();
+        OverrideCodeCache.Resolve(decoded, out ValueHash256 hash, out CodeInfo info);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(recovered, Is.SameAs(first));
             Assert.That(repeated, Is.SameAs(first));
             Assert.That(occupant, Is.SameAs(second));
+            Assert.That(decoded, Is.SameAs(original));
+            Assert.That(ReferenceEquals(info, first), Is.EqualTo(!evictOriginal));
             Assert.That(hash, Is.EqualTo(ValueKeccak.Compute(original)));
             Assert.That(info.CodeSpan.SequenceEqual(original), Is.True);
         }
+
+        byte[] ReadCode() => serializer.Deserialize<AccountOverride>(json)?.Code
+            ?? throw new AssertionException("Missing override code.");
     }
 
     private static byte[] FindCollision(byte[] code, bool byReference)
