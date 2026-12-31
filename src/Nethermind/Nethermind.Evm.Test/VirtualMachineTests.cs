@@ -93,12 +93,12 @@ public class VirtualMachineTests : VirtualMachineTestsBase
             .SetName("Checked_JUMPI_insufficient_gas_before_stack_check");
     }
 
-    private static IEnumerable<TestCaseData> DeferredOverdrawCases()
+    private static IEnumerable<TestCaseData> InsufficientExecutionGasCases()
     {
-        yield return new TestCaseData(GasCostOf.Transaction + 5, "600160015a").SetName("GAS_after_deferred_overdraw");
-        yield return new TestCaseData(GasCostOf.Transaction + 5, "6001600057").SetName("JUMPI_after_deferred_overdraw");
-        yield return new TestCaseData(GasCostOf.Transaction + 5, "60016001").SetName("Padding_after_deferred_overdraw");
-        yield return new TestCaseData(GasCostOf.Transaction + 2, "600101").SetName("Checked_ADD_after_deferred_overdraw");
+        yield return new TestCaseData(GasCostOf.Transaction + 5, "600160015a").SetName("PUSH1_runs_out_of_gas_before_GAS");
+        yield return new TestCaseData(GasCostOf.Transaction + 5, "6001600057").SetName("PUSH1_runs_out_of_gas_before_JUMPI");
+        yield return new TestCaseData(GasCostOf.Transaction + 5, "60016001").SetName("PUSH1_runs_out_of_gas_before_padding");
+        yield return new TestCaseData(GasCostOf.Transaction + 2, "600101").SetName("PUSH1_runs_out_of_gas_before_ADD");
         yield return new TestCaseData(GasCostOf.Transaction, "01").SetName("Checked_ADD_without_execution_gas");
     }
 
@@ -878,8 +878,8 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         }
     }
 
-    [TestCaseSource(nameof(DeferredOverdrawCases))]
-    public void Untraced_deferred_overdraw_keeps_checked_failure_ordering(ulong gasLimit, string bytecode)
+    [TestCaseSource(nameof(InsufficientExecutionGasCases))]
+    public void Untraced_dispatch_reports_out_of_gas_and_spends_the_full_limit(ulong gasLimit, string bytecode)
     {
         TestAllTracerWithOutput receipt = ExecuteUntraced(
             gasLimit, Bytes.FromHexString(bytecode), blockGasLimit: DefaultBlockGasLimit);
