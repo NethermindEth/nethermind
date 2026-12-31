@@ -32,8 +32,6 @@ public sealed class RegeneratingReceiptFinder(
 
     public Hash256? FindBlockHash(Hash256 txHash) => inner.FindBlockHash(txHash);
 
-    public bool CanGetReceiptsByHash(ulong blockNumber) => inner.CanGetReceiptsByHash(blockNumber);
-
     public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks) => inner.Prefetch(blocks);
     public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks, bool prefetchBodies) => inner.Prefetch(blocks, prefetchBodies);
 
@@ -87,8 +85,8 @@ public sealed class RegeneratingReceiptFinder(
         }
 
         if (got) iterator.Dispose();
-        // The array-backed iterator is the same one InMemoryReceiptStorage uses; the obsoletion targets the
-        // storage-side callers that should stream from disk, which a regenerated block by definition cannot.
+        // The obsoletion targets the storage-side callers that should stream from disk, which a regenerated block by
+        // definition cannot.
 #pragma warning disable 618
         iterator = new ReceiptsIterator(regenerated);
 #pragma warning restore 618

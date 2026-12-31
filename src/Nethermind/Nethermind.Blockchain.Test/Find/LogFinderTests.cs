@@ -60,7 +60,8 @@ public class LogFinderTests
     {
         _specProvider = Substitute.For<ISpecProvider>();
         _specProvider.GetSpec(Arg.Any<ForkActivation>()).IsEip155Enabled.Returns(true);
-        _receiptStorage = new InMemoryReceiptStorage(allowReceiptIterator);
+        PersistentReceiptStorage receiptStorage = TestPersistentReceiptStorage.Create();
+        _receiptStorage = receiptStorage;
         BlockTreeBuilder blockTreeBuilder = Build.A.BlockTree()
             .WithTransactions(_receiptStorage, LogsForBlockBuilder)
             .OfChainLength(out _headTestBlock, chainLength);
@@ -69,6 +70,12 @@ public class LogFinderTests
         _blockTree = _rawBlockTree;
         _receiptsRecovery = Substitute.For<IReceiptsRecovery>();
         _logFinder = CreateLogFinder();
+        if (!allowReceiptIterator)
+        {
+            // Receipts below the migration pointer are read without the iterator.
+            receiptStorage.ClearCache();
+            receiptStorage.MigratedBlockNumber = ulong.MaxValue;
+        }
     }
 
     private void SetupHeadWithNoTransaction()
@@ -252,7 +259,7 @@ public class LogFinderTests
     private void AssertParallelScanYieldsLogsInBlockOrderAndStopsWhenAbandoned(int logsTaken)
     {
         const int chainLength = 600;
-        _receiptStorage = new InMemoryReceiptStorage();
+        _receiptStorage = TestPersistentReceiptStorage.Create();
         _blockTree = Build.A.BlockTree()
             .WithTransactions(_receiptStorage, static (_, _) => [Build.A.LogEntry.WithAddress(TestItem.AddressA).TestObject])
             .OfChainLength(chainLength)
@@ -370,10 +377,10 @@ public class LogFinderTests
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
-    public void filter_by_block_hash_finds_logs_of_a_stored_block_that_is_not_canonical([Values] bool siblingOfCanonical, [Values] bool persistentReceipts)
+    public void filter_by_block_hash_finds_logs_of_a_stored_block_that_is_not_canonical([Values] bool siblingOfCanonical, [Values] bool recoverTxHashes)
     {
         PersistentReceiptStorage? persistentStorage = null;
-        if (persistentReceipts)
+        if (recoverTxHashes)
         {
             // Records without tx hashes make the storage recover them from the body of the requested block.
             TestSpecProvider specProvider = new(Byzantium.Instance);
@@ -1261,7 +1268,6 @@ public class LogFinderTests
         public Hash256? FindBlockHash(Hash256 txHash) => null;
         public TxReceipt[] Get(Block block, bool recover = true, bool recoverSender = true) => throw Create();
         public TxReceipt[] Get(Hash256 blockHash, bool recover = true) => throw Create();
-        public bool CanGetReceiptsByHash(ulong blockNumber) => true;
 
         public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator)
         {
@@ -1291,7 +1297,6 @@ public class LogFinderTests
         public Hash256? FindBlockHash(Hash256 txHash) => inner.FindBlockHash(txHash);
         public TxReceipt[] Get(Block block, bool recover = true, bool recoverSender = true) => inner.Get(block, recover, recoverSender);
         public TxReceipt[] Get(Hash256 blockHash, bool recover = true) => inner.Get(blockHash, recover);
-        public bool CanGetReceiptsByHash(ulong blockNumber) => inner.CanGetReceiptsByHash(blockNumber);
 
         public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator)
         {
@@ -1309,7 +1314,6 @@ public class LogFinderTests
         public Hash256? FindBlockHash(Hash256 txHash) => inner.FindBlockHash(txHash);
         public TxReceipt[] Get(Block block, bool recover = true, bool recoverSender = true) => inner.Get(block, recover, recoverSender);
         public TxReceipt[] Get(Hash256 blockHash, bool recover = true) => inner.Get(blockHash, recover);
-        public bool CanGetReceiptsByHash(ulong blockNumber) => inner.CanGetReceiptsByHash(blockNumber);
         public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator) =>
             inner.TryGetReceiptsIterator(blockNumber, blockHash, out iterator);
 
@@ -1370,7 +1374,6 @@ public class LogFinderTests
         public Hash256? FindBlockHash(Hash256 txHash) => null;
         public TxReceipt[] Get(Block block, bool recover = true, bool recoverSender = true) => [];
         public TxReceipt[] Get(Hash256 blockHash, bool recover = true) => [];
-        public bool CanGetReceiptsByHash(ulong blockNumber) => true;
 
         public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator)
         {
