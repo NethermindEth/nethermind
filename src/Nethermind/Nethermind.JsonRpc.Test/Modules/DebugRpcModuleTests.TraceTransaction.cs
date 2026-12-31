@@ -449,6 +449,36 @@ public partial class DebugRpcModuleTests
     }
 
     [Test]
+    public async Task Debug_traceCall_repeated_deadlines_do_not_poison_next_call(
+        [Values(null, "callTracer", "{fault:function(){},result:function(){return {};}}")] string? tracer)
+    {
+        DeadlineExecution clock = new() { Expiry = "before" };
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .Build(builder => builder.AddDecorator<ITransactionProcessorAdapter>((_, inner) => new DeadlineAdapter(inner, clock)));
+        ulong nonce = chain.ReadOnlyState.GetNonce(TestItem.AddressB);
+        Block block = await chain.AddBlock(CreateDeadlineTransactions(nonce));
+        clock.Target = nonce + 3;
+        IDebugRpcModule module = WithDeadlineClock(chain.DebugRpcModule, clock);
+        var call = new { from = TestItem.AddressB, to = TestItem.AddressC, nonce = $"0x{clock.Target:x}", gas = "0x186a0" };
+        var options = new { tracer, timeout = "1s", streamMode = false };
+        for (int attempt = 0; attempt < 10; attempt++)
+        {
+            clock.Enabled = true;
+            JToken expired = JToken.Parse(await RpcTest.TestSerializedRequest(module, "debug_traceCall", call, block.Hash!, options));
+            clock.Enabled = false;
+            JToken recovered = JToken.Parse(await RpcTest.TestSerializedRequest(module, "debug_traceCall", call, block.Hash!, options));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That((int?)expired["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidInput), expired.ToString());
+                Assert.That((string?)expired["error"]?["message"], Is.EqualTo("execution timeout"), expired.ToString());
+                Assert.That(recovered["error"], Is.Null, recovered.ToString());
+                Assert.That(recovered["result"], Is.Not.Null);
+                Assert.That(clock.Timers, Has.All.Property(nameof(ExecutionTimer.Disposed)).True);
+            }
+        }
+    }
+
+    [Test]
     public async Task Debug_traceCall_streamed_deadline_before_commit_returns_rpc_error([Values] bool indexed)
     {
         DeadlineExecution clock = new() { Expiry = "before" };
