@@ -14,7 +14,7 @@ namespace Nethermind.Core.Test;
 public static class TestPersistentReceiptStorage
 {
     /// <summary>A receipt storage over its own in-memory database.</summary>
-    public static PersistentReceiptStorage Create() => Create(new TestMemColumnsDb<ReceiptsColumns>());
+    public static PersistentReceiptStorage Create() => Create(new MemColumnsDb<ReceiptsColumns>());
 
     /// <summary>A receipt storage over <paramref name="receiptsDb"/>.</summary>
     /// <remarks>
