@@ -81,7 +81,8 @@ public sealed class StorageIndexConverter : JsonConverter<StorageIndex>
             throw new JsonException();
         }
 
-        return UInt256Converter.ReadHex(hex);
+        // The key is DATA, so a bare "0x" is slot 0, though it is not a valid QUANTITY.
+        return hex.Length == 2 ? UInt256.Zero : UInt256Converter.ReadHex(hex);
     }
 
     public override void Write(Utf8JsonWriter writer, StorageIndex value, JsonSerializerOptions options) =>
