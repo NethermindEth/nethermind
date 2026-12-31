@@ -4,6 +4,7 @@
 using System.Collections.Generic;
 using System.Numerics;
 using Nethermind.Core.Extensions;
+using Nethermind.Evm.Tracing;
 using Nethermind.Int256;
 using NUnit.Framework;
 
@@ -157,7 +158,7 @@ public class InPlaceMathOperandTests : VirtualMachineTestsBase
         [Values(
             "0x00", "0x01", "0x06", "0x08", "0x12", "0x13", "0x14",
             "0x3f", "0x40", "0x60", "0x7f", "0x80", "0xa0", "0xbf", "0xc0", "0xff", "0x0100", "0x0101",
-            "0x010000000000000000")] string expHex)
+            "0x010000000000000000", "0x010000000000000001")] string expHex)
     {
         byte[] baseBytes = Bytes.FromHexString(baseHex);
         byte[] expBytes = Bytes.FromHexString(expHex);
@@ -169,7 +170,7 @@ public class InPlaceMathOperandTests : VirtualMachineTestsBase
             .Op(Instruction.SSTORE)
             .Done;
 
-        _ = Execute(code);
+        Execute(NullTxTracer.Instance, code);
 
         BigInteger b = new(baseBytes, isUnsigned: true, isBigEndian: true);
         BigInteger e = new(expBytes, isUnsigned: true, isBigEndian: true);
