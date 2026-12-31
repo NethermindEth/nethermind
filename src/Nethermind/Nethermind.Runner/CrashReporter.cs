@@ -18,6 +18,12 @@ namespace Nethermind.Runner;
 /// never be released: the console's is held for as long as whatever reads the standard output has stopped reading.
 /// The crashing thread keeps its own locks meanwhile, so a crash inside a lock that logging needs may miss the log.
 /// Create it at the start of the process, as a thread cannot be started once no file descriptor is left.
+/// <para>
+/// The report of a crash for want of descriptors is often lost. The runtime prepares each method that is called for the first
+/// time for recompilation, on a thread that it ends when idle. If it cannot start the thread again, the call throws an
+/// <see cref="OutOfMemoryException"/>, which the runtime ignores in the handler of an unhandled exception. So another thread
+/// also warns while the process still runs. It has its own thread because its write can block forever.
+/// </para>
 /// </remarks>
 internal sealed class CrashReporter
 {
@@ -28,6 +34,8 @@ internal sealed class CrashReporter
     private const int TooManyOpenFiles = 24;
 
     private static readonly TimeSpan _timeout = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan _checkInterval = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan _warningInterval = TimeSpan.FromMinutes(5);
 
     private readonly ManualResetEventSlim _crashed = new();
     private readonly ManualResetEventSlim _reported = new();
@@ -39,6 +47,7 @@ internal sealed class CrashReporter
         if (!OperatingSystem.IsWindows()) Write(StandardError, [], 0);
 
         new Thread(ReportCrash) { IsBackground = true, Name = "Crash reporter" }.Start();
+        if (!OperatingSystem.IsWindows()) new Thread(WarnOfDescriptorExhaustion) { IsBackground = true, Name = "Descriptors" }.Start();
     }
 
     /// <summary>Logs the first unhandled exception and waits, for a bounded time, until the log is written.</summary>
@@ -71,6 +80,31 @@ internal sealed class CrashReporter
         }
 
         _reported.Set();
+    }
+
+    /// <summary>Warns while no descriptor is left, at most once per <see cref="_warningInterval"/>.</summary>
+    private static void WarnOfDescriptorExhaustion()
+    {
+        TimeSpan pause = _checkInterval;
+
+        while (true)
+        {
+            try
+            {
+                Thread.Sleep(pause);
+                pause = _checkInterval;
+
+                if (FindDescriptorExhaustion() is not { } reason) continue;
+
+                WriteLine($"The process can crash at any time. {reason}");
+                pause = _warningInterval;
+            }
+            catch (OutOfMemoryException)
+            {
+                // Only the first call of a method fails for want of a thread, so the next check gets further
+                pause = _checkInterval;
+            }
+        }
     }
 
     /// <remarks>

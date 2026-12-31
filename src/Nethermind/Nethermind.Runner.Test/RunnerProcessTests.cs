@@ -292,19 +292,68 @@ public partial class RunnerProcessTests
         string request = consoleBlocked ? $"{CrashHook.BlockConsole}, {CrashHook.UseAllDescriptors}" : CrashHook.UseAllDescriptors;
         string output = await Crash(dataDirectory.Path, request, maxOpenFiles);
 
-        Assert.That(output, Does.Contain("Too many open files: "));
-        if (OperatingSystem.IsLinux()) Assert.That(output, Does.Contain($"limit of {maxOpenFiles} open files"));
+        // At the start of a line, unlike in the warning of the running process
+        Assert.That(output, Does.Match("(?m)^Too many open files: "));
+        if (OperatingSystem.IsLinux()) Assert.That(output, Does.Match($"(?m)^Too many open files: .*limit of {maxOpenFiles} open files"));
+    }
+
+    [Test]
+    [Platform(Exclude = "Win")]
+    public async Task Running_node_with_no_file_descriptor_left_warns_once()
+    {
+        const int maxOpenFiles = 2048;
+        const string warning = "The process can crash at any time. Too many open files: ";
+        using TempPath dataDirectory = TempPath.GetTempDirectory();
+        using RunnerProcess runner = await StartNodeWithCrashHook(dataDirectory.Path, $"{CrashHook.UseAllDescriptors}, {CrashHook.KeepRunning}", maxOpenFiles);
+
+        await runner.WaitForOutputAsync(warning);
+        // Enough for the next checks, which must not repeat the warning
+        await Task.Delay(TimeSpan.FromSeconds(5));
+
+        Assert.That(runner.Output.Split(warning), Has.Length.EqualTo(2), runner.Output);
+        if (OperatingSystem.IsLinux()) Assert.That(runner.Output, Does.Contain($"limit of {maxOpenFiles} open files"));
+    }
+
+    [Test]
+    [Platform(Exclude = "Win")]
+    public async Task Warning_that_nobody_reads_does_not_keep_a_later_crash_from_the_log_file()
+    {
+        using TempPath dataDirectory = TempPath.GetTempDirectory();
+        string logFile = Path.Combine(dataDirectory.Path, "logs", "hoodi.log");
+        using RunnerProcess runner = await StartNodeWithCrashHook(dataDirectory.Path,
+            $"{CrashHook.BlockStandardError}, {CrashHook.UseAllDescriptors}, {CrashHook.ReturnDescriptors}", maxOpenFiles: 2048);
+
+        // The process does not exit, as the runtime also writes to the standard error
+        Assert.That(() => ReadLog(logFile), Does.Match(CriticalError()).And.Contain(CrashHook.ExceptionMessage).After(30).Seconds.PollEvery(200));
+
+        static string ReadLog(string path)
+        {
+            using StreamReader reader = new(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+            return reader.ReadToEnd();
+        }
     }
 
     /// <summary>Starts a node, makes it crash with an exception that nothing handles and returns its output.</summary>
     private static async Task<string> Crash(string dataDirectory, string request, int? maxOpenFiles = null)
     {
+        using RunnerProcess runner = await StartNodeWithCrashHook(dataDirectory, request, maxOpenFiles);
+
+        Assert.That(await runner.WaitForExitAsync(), Is.Not.EqualTo(ExitCodes.Ok), runner.Output);
+
+        return runner.Output;
+    }
+
+    private static async Task<RunnerProcess> StartNodeWithCrashHook(string dataDirectory, string request, int? maxOpenFiles)
+    {
+        bool keepsRunning = request.Contains(CrashHook.KeepRunning) || request.Contains(CrashHook.ReturnDescriptors);
         string requestFile = Path.Combine(dataDirectory, "crash-request");
         string startupHook = Path.Combine(dataDirectory, "CrashStartupHook.dll");
         Directory.CreateDirectory(dataDirectory);
         CrashHook.SaveStartupHook(startupHook);
-        using RunnerProcess runner = StartIsolatedNodeWith(new Dictionary<string, string>
+        RunnerProcess runner = StartIsolatedNodeWith(new Dictionary<string, string>
         {
+            // Without descriptors, the runtime can end the process when it has to start its recompilation thread
+            ["DOTNET_TieredCompilation"] = keepsRunning ? "0" : "1",
             ["DOTNET_STARTUP_HOOKS"] = startupHook,
             // Test runs with --crashdump pass this on to child processes; this crash is wanted and needs no dump
             ["DOTNET_DbgEnableMiniDump"] = "0",
@@ -316,9 +365,7 @@ public partial class RunnerProcessTests
         File.WriteAllText($"{requestFile}.tmp", request);
         File.Move($"{requestFile}.tmp", requestFile);
 
-        Assert.That(await runner.WaitForExitAsync(), Is.Not.EqualTo(ExitCodes.Ok), runner.Output);
-
-        return runner.Output;
+        return runner;
     }
 
     [GeneratedRegex("A critical error has occurred")]
