@@ -151,19 +151,19 @@ public static class VirtualMachineStatics
 
 internal sealed class KeccakMemo
 {
-    public const int Sets32Bits = 9;
+    public const int Sets32Bits = 8;
     public const int Sets32 = 1 << Sets32Bits;
-    public const int Set32Words = 16; // 2 ways * (4 key + 4 digest) = 128B (64 KiB total, below LOH)
+    public const int Set32Words = 16; // 2 ways * (4 key + 4 digest) = 128B (32 KiB total, below LOH)
 
     public const int Sets64Bits = 8;
     public const int Sets64 = 1 << Sets64Bits;
     public const int Way64Words = 12; // 8 key + 4 digest = 96B
     public const int Set64Words = 2 * Way64Words; // 2 ways = 192B (48 KiB total, below LOH)
 
-    [InlineArray((Sets32 * 2) / 64)]
-    public struct Valid32Map
+    [InlineArray(Sets32)]
+    public struct Tags32Map
     {
-        private ulong _element0;
+        private uint _element0;
     }
 
     [InlineArray(Sets32 / 64)]
@@ -172,10 +172,10 @@ internal sealed class KeccakMemo
         private ulong _element0;
     }
 
-    [InlineArray((Sets64 * 2) / 64)]
-    public struct Valid64Map
+    [InlineArray(Sets64)]
+    public struct Tags64Map
     {
-        private ulong _element0;
+        private uint _element0;
     }
 
     [InlineArray(Sets64 / 64)]
@@ -186,9 +186,10 @@ internal sealed class KeccakMemo
 
     public ulong[]? Entries32;
     public ulong[]? Entries64;
-    public Valid32Map Valid32;
+    public uint Misses;
+    public Tags32Map Tags32;
     public Victim32Map Victim32;
-    public Valid64Map Valid64;
+    public Tags64Map Tags64;
     public Victim64Map Victim64;
 }
 

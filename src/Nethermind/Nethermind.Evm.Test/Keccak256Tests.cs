@@ -125,5 +125,66 @@ namespace Nethermind.Evm.Test
             AssertStorage(2, ValueKeccak.Compute(wordB).Bytes);
             AssertStorage(3, ValueKeccak.Compute(ba).Bytes);
         }
+
+        [Test]
+        public void High_cardinality_32_and_64_byte_keccak_loops_exercise_memo_tags_and_eviction()
+        {
+            // Run 600 chained 32-byte and 64-byte hashes twice so occupied 256-set 2-way buckets exercise
+            // both tag rejections and bimodal replacement without ever returning a stale digest.
+            byte[] code = Prepare.EvmCode
+                .PushData(1)
+                .PushData(0)
+                .Op(Instruction.MSTORE)
+                .PushData(2)
+                .PushData(32)
+                .Op(Instruction.MSTORE)
+                .PushData(600)
+                .Op(Instruction.JUMPDEST) // PC 13
+                .PushData(32)
+                .PushData(0)
+                .Op(Instruction.KECCAK256)
+                .PushData(0)
+                .Op(Instruction.MSTORE)
+                .PushData(64)
+                .PushData(0)
+                .Op(Instruction.KECCAK256)
+                .PushData(32)
+                .Op(Instruction.MSTORE)
+                .PushData(1)
+                .Op(Instruction.SWAP1)
+                .Op(Instruction.SUB)
+                .Op(Instruction.DUP1)
+                .PushData(13)
+                .Op(Instruction.JUMPI)
+                .Op(Instruction.POP)
+                .PushData(0)
+                .Op(Instruction.MLOAD)
+                .PushData(0)
+                .Op(Instruction.SSTORE)
+                .PushData(32)
+                .Op(Instruction.MLOAD)
+                .PushData(1)
+                .Op(Instruction.SSTORE)
+                .Done;
+
+            byte[] slot0 = new UInt256(1).ToBigEndian();
+            byte[] slot1 = new UInt256(2).ToBigEndian();
+            byte[] combined = new byte[64];
+            for (int i = 0; i < 600; i++)
+            {
+                slot0 = ValueKeccak.Compute(slot0).Bytes.ToArray();
+                Buffer.BlockCopy(slot0, 0, combined, 0, 32);
+                Buffer.BlockCopy(slot1, 0, combined, 32, 32);
+                slot1 = ValueKeccak.Compute(combined).Bytes.ToArray();
+            }
+
+            for (int pass = 0; pass < 2; pass++)
+            {
+                TestAllTracerWithOutput receipt = Execute(Activation, 5_000_000UL, code);
+                Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Success));
+                AssertStorage(0, slot0);
+                AssertStorage(1, slot1);
+            }
+        }
     }
 }

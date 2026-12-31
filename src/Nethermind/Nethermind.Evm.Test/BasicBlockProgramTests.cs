@@ -36,10 +36,12 @@ internal class BasicBlockProgramTests
         [Op.SelectorPivot] = "80635b0000011161000157",
         [Op.ReadSelector] = "5f3560e01c",
         [Op.Jump] = "600156",
+        [Op.JumpIf] = "600157",
         [Op.Push2] = "61023450",
         [Op.Push2Jump] = "61000156",
         [Op.Push2JumpIf] = Branch,
         [Op.DiscardJump] = "605b5061000156",
+        [Op.DiscardJumpIf] = "605b5061000157",
         [Op.Return1] = "9056",
         [Op.Return2] = "91905056",
         [Op.Return3] = "9291505056",
@@ -110,7 +112,6 @@ internal class BasicBlockProgramTests
         [Op.Pop3] = "505050",
         [Op.Pop4] = "50505050",
         [Op.Pop5] = "5050505050",
-        [Op.Pop6] = "50505050505050",
         [Op.SwapPop] = "9f50",
         [Op.SwapPop2] = "9f5050",
         [Op.SwapPop3] = "9f505050",
@@ -119,8 +120,7 @@ internal class BasicBlockProgramTests
         [Op.SwapSwap] = "9191",
         [Op.SwapSwapPop] = "909150",
         [Op.SwapSwapPop2] = "90915050",
-        [Op.SwapSwapPop3] = "9091505050",
-        [Op.SwapSwapPop4] = "90915050505050"
+        [Op.SwapSwapPop3] = "9091505050"
     };
 
     private static IEnumerable<Op> Fusions => Enum.GetValues<Op>().Except([Op.Ordinary, Op.Decode, Op.Count]);
@@ -282,9 +282,11 @@ internal class BasicBlockProgramTests
     }
 
     [TestCase("600156", Op.Jump)]
-    [TestCase("600157", Op.Jump)]
+    [TestCase("600157", Op.JumpIf)]
     [TestCase("605b5061000156", Op.DiscardJump)]
-    [TestCase("61abcd50600157", Op.DiscardJump)]
+    [TestCase("61abcd50600157", Op.DiscardJumpIf)]
+    [TestCase("50505050505050", Op.Pop5)]
+    [TestCase("90915050505050", Op.SwapSwapPop3)]
     [TestCase("60205f20", Op.ImmediateKeccak)]
     [TestCase("60405f20", Op.ImmediateKeccak)]
     [TestCase("6020608020", Op.ImmediateKeccak)]
@@ -296,7 +298,7 @@ internal class BasicBlockProgramTests
     [TestCase("60305f20", Op.Ordinary)]
     [TestCase("73ffffffffffffffffffffffffffffffffffffffff8f16", Op.LiteralDup160)]
     [TestCase("73ffffffffffffffffffffffffffffffffffffffff8016", Op.Ordinary)]
-    public void Merged_jumps_and_new_fusions_decode_expected_shapes(string hex, Op expected) =>
+    public void Dedicated_jumps_capped_pops_and_new_fusions_decode_expected_shapes(string hex, Op expected) =>
         Assert.That(Decode(new CodeInfo(Convert.FromHexString("5b5b" + hex)), 2), Is.EqualTo(expected));
 
     [TestCase("60fe80", Op.PushDup)]

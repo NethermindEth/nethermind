@@ -30,7 +30,7 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
     {
         Ordinary, Decode,
         Selector, ThreeSelectors, SelectorPivot, ReadSelector,
-        Jump, DiscardJump,
+        Jump, JumpIf, DiscardJump, DiscardJumpIf,
         Return1, Return2, Return3, Return4, ReturnZero, ReturnConstant, ReturnAfterPop,
         Call, CallDup, CallZeroDup, CallConstantDup, AddJump,
         JumpIfZero, DupJumpIf, DupJumpIfZero,
@@ -41,8 +41,8 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
         PushAdd, PushDupAdd, DupAdd, DupDupAdd, PushPush, PushDup, ImmediateKeccak,
         Push0MLoad, Push1MLoad, Push2MLoad, Push0MStore, Push1MStore, Push2MStore,
         DupDup, SwapDup, DupSwap, DupSwapPop, Reverse,
-        Pop2, Pop3, Pop4, Pop5, Pop6, SwapPop, SwapPop2, SwapPop3, SwapPop4, SwapPop5,
-        SwapSwap, SwapSwapPop, SwapSwapPop2, SwapSwapPop3, SwapSwapPop4,
+        Pop2, Pop3, Pop4, Pop5, SwapPop, SwapPop2, SwapPop3, SwapPop4, SwapPop5,
+        SwapSwap, SwapSwapPop, SwapSwapPop2, SwapSwapPop3,
         PushShl, PushShr,
         Push2Jump, Push2JumpIf, Push2, CheckedMultiply, CheckedArrayLoad,
         CopyLoop, ReplaceSum, DupMStore, DupLoad,
@@ -406,8 +406,10 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
                     return code[8..] switch { [AND, ..] => mask + 1, [>= DUP2 and <= DUP16, AND, ..] => mask + 2, _ => mask };
                 }
                 return Operation.PushPush;
-            case JUMP or JUMPI:
+            case JUMP:
                 return JumpDestinationAnalyzer.IsJumpDestination(destinations, (byte)code[1]) ? Operation.Jump : Operation.Ordinary;
+            case JUMPI:
+                return JumpDestinationAnalyzer.IsJumpDestination(destinations, (byte)code[1]) ? Operation.JumpIf : Operation.Ordinary;
             case POP: return DiscardJump(code[3..], destinations, Operation.Ordinary);
             case DUP1 when code.Length == 3 || Duplicate(code[2..], destinations) == Operation.Ordinary:
                 return Operation.PushDup;
@@ -420,8 +422,10 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
 
     private static Operation DiscardJump(ReadOnlySpan<Instruction> code, long[] destinations, Operation fallback) => code switch
     {
-        [PUSH1, _, JUMP or JUMPI, ..] when JumpDestinationAnalyzer.IsJumpDestination(destinations, (byte)code[1]) => Operation.DiscardJump,
-        [PUSH2, _, _, JUMP or JUMPI, ..] when IsTarget(code[1..], destinations) => Operation.DiscardJump,
+        [PUSH1, _, JUMP, ..] when JumpDestinationAnalyzer.IsJumpDestination(destinations, (byte)code[1]) => Operation.DiscardJump,
+        [PUSH1, _, JUMPI, ..] when JumpDestinationAnalyzer.IsJumpDestination(destinations, (byte)code[1]) => Operation.DiscardJumpIf,
+        [PUSH2, _, _, JUMP, ..] when IsTarget(code[1..], destinations) => Operation.DiscardJump,
+        [PUSH2, _, _, JUMPI, ..] when IsTarget(code[1..], destinations) => Operation.DiscardJumpIf,
         _ => fallback
     };
 
@@ -429,7 +433,7 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
     {
         Instruction first = code[0], second = code[1];
         if (first == POP)
-            return second == POP ? Operation.Pop2 + ExtraPops(code) : Operation.Ordinary;
+            return second == POP ? Operation.Pop2 + ExtraPops(code, 5) : Operation.Ordinary;
 
         if (first <= SWAP4)
         {
@@ -442,20 +446,20 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
                 case [SWAP1, POP, SWAP2, SWAP1, POP, JUMP, ..]: return Operation.ReturnAfterPop;
             }
         }
-        if (second == POP) return Operation.SwapPop + ExtraPops(code);
+        if (second == POP) return Operation.SwapPop + ExtraPops(code, 6);
         if (second is >= SWAP1 and <= SWAP16)
         {
             if (first is SWAP1 or SWAP2 && first != second && second is SWAP1 or SWAP2 && code.Length > 2 && code[2] == first)
                 return Operation.Reverse;
-            return Operation.SwapSwap + ExtraPops(code);
+            return Operation.SwapSwap + ExtraPops(code, 5);
         }
         return second is >= DUP1 and <= DUP16 ? Operation.SwapDup : Operation.Ordinary;
     }
 
-    private static byte ExtraPops(ReadOnlySpan<Instruction> code)
+    private static byte ExtraPops(ReadOnlySpan<Instruction> code, int limit)
     {
         int count = 2;
-        while (count < 6 && count < code.Length && code[count] == POP) count++;
+        while (count < limit && count < code.Length && code[count] == POP) count++;
         return (byte)(count - 2);
     }
 }
