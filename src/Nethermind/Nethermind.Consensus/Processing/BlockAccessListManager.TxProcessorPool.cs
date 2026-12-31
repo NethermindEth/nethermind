@@ -41,7 +41,7 @@ public partial class BlockAccessListManager
 {
     private interface ITxProcessorWithWorldStateManager : IDisposable
     {
-        void Setup(Block block, BlockExecutionContext blockExecutionContext, BalReadStoragePlan? readPlan);
+        void Setup(Block block, in BlockExecutionContext blockExecutionContext, BalReadStoragePlan? readPlan);
         TxProcessorWithWorldState Get(uint? balIndex = null);
         TxProcessorWithWorldState GetPreExecution() => Get(0u);
         TxProcessorWithWorldState GetPostExecution() => Get(uint.MaxValue);
@@ -86,6 +86,7 @@ public partial class BlockAccessListManager
 
         private Block? _currentBlock;
         private BlockExecutionContext _currentCtx;
+        private long _contextVersion;
         private int _lastBalIndex;
         private BalReadStoragePlan? _readPlan;
 
@@ -132,11 +133,12 @@ public partial class BlockAccessListManager
             }
         }
 
-        public void Setup(Block block, BlockExecutionContext blockExecutionContext, BalReadStoragePlan? readPlan)
+        public void Setup(Block block, in BlockExecutionContext blockExecutionContext, BalReadStoragePlan? readPlan)
         {
             _readPlan = readPlan;
             _currentBlock = block;
             _currentCtx = blockExecutionContext;
+            _contextVersion++;
             PreBlockStorageWriteBacks = null;
 
             int previousSize = _lastBalIndex + 1;
@@ -202,7 +204,7 @@ public partial class BlockAccessListManager
                 parentReader = processor.GetParentReader(header) ?? RentParentReader(header);
                 // Install a fresh BAL before Setup so the worker has somewhere to record changes.
                 processor.WorldState.SetGeneratingBlockAccessList(RentBal(idx));
-                processor.Setup(block, _currentCtx, (uint)idx, parentReader, readPlan, PreBlockStorageWriteBacks);
+                processor.Setup(block, in _currentCtx, _contextVersion, (uint)idx, parentReader, readPlan, PreBlockStorageWriteBacks);
                 return processor;
             }
             catch
@@ -430,11 +432,11 @@ public partial class BlockAccessListManager
             _txProcessorWithWorldState.WorldState.SetGeneratingBlockAccessList(new());
         }
 
-        public void Setup(Block block, BlockExecutionContext blockExecutionContext, BalReadStoragePlan? readPlan)
+        public void Setup(Block block, in BlockExecutionContext blockExecutionContext, BalReadStoragePlan? readPlan)
         {
             if (readPlan is not null)
                 ThrowReadCoverageUnavailable();
-            _txProcessorWithWorldState.Setup(block, blockExecutionContext, 0u, parentReader: null);
+            _txProcessorWithWorldState.Setup(block, in blockExecutionContext, contextVersion: 0, 0u, parentReader: null);
         }
 
         [DoesNotReturn]
@@ -473,6 +475,7 @@ public partial class BlockAccessListManager
         private ParentReaderLease? _parentReader;
         private bool _parentReaderAttached;
         private BalReadCoverage? _readCoverage;
+        private long _appliedContextVersion;
 
         public TxProcessorWithWorldState(
             bool parallel,
@@ -516,7 +519,7 @@ public partial class BlockAccessListManager
         /// safe: the parent reader only reads the parent state, which no slice writes, and the BAL-backed world state
         /// resets its own per-slice caches in its <c>Setup</c> and <c>ClearParentReader</c>.
         /// </remarks>
-        public void Setup(Block block, BlockExecutionContext blockExecutionContext, uint balIndex, ParentReaderLease? parentReader, BalReadStoragePlan? readPlan = null,
+        public void Setup(Block block, in BlockExecutionContext blockExecutionContext, long contextVersion, uint balIndex, ParentReaderLease? parentReader, BalReadStoragePlan? readPlan = null,
             PreBlockStorageWriteBacks? preBlockStorageWriteBacks = null)
         {
             if (_parentReaderAttached) ThrowParentReaderStillAttached();
@@ -530,7 +533,11 @@ public partial class BlockAccessListManager
             WorldState.Clear();
             WorldState.SetIndex(balIndex);
             _balWorldState?.SetBlockAccessIndex(balIndex);
-            TxProcessorAdapter.SetBlockExecutionContext(blockExecutionContext);
+            if (contextVersion == 0 || _appliedContextVersion != contextVersion)
+            {
+                TxProcessorAdapter.SetBlockExecutionContext(in blockExecutionContext);
+                _appliedContextVersion = contextVersion;
+            }
             if (_balWorldState is not null)
             {
                 if (parentReader is null) ThrowParentReaderUnavailable();
