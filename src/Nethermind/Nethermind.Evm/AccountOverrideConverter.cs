@@ -56,7 +56,7 @@ public sealed class AccountOverrideConverter : JsonConverter<AccountOverride>
                     result.Balance = TypeInfoJsonSerializer.Deserialize<UInt256?>(ref reader, options);
                     break;
                 case Code:
-                    result.Code = TypeInfoJsonSerializer.Deserialize<byte[]>(ref reader, options);
+                    result.Code = OverrideCodeCache.ReadCode(ref reader, options);
                     break;
                 case MovePrecompileToAddress:
                     result.MovePrecompileToAddress = TypeInfoJsonSerializer.Deserialize<Address>(ref reader, options);

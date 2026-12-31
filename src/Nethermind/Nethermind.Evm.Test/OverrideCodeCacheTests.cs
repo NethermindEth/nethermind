@@ -89,4 +89,57 @@ public class OverrideCodeCacheTests
             Assert.That(info.IsEmpty, Is.True);
         }
     }
+
+    [Test]
+    public void Same_array_reference_resolves_directly_to_the_same_code_info()
+    {
+        byte[] code = [0x60, 0x80, 0x60, 0x40, 0x52, .. Guid.NewGuid().ToByteArray()];
+        OverrideCodeCache.Resolve(code, out ValueHash256 firstHash, out CodeInfo firstInfo);
+        OverrideCodeCache.Resolve(code, out ValueHash256 secondHash, out CodeInfo secondInfo);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(secondHash, Is.EqualTo(firstHash));
+            Assert.That(secondInfo, Is.SameAs(firstInfo));
+        }
+    }
+
+    [Test]
+    public void Matches_utf8_hex_case_insensitively_and_rejects_any_invalid_byte(
+        [Values(1, 2, 15, 16, 17, 31, 32, 33, 64, 513)] int length)
+    {
+        byte[] code = new byte[length];
+        for (int i = 0; i < length; i++)
+            code[i] = (byte)((i * 73 + 0x5a) & 0xFF);
+
+        byte[] lower = System.Text.Encoding.ASCII.GetBytes(Convert.ToHexStringLower(code));
+        byte[] upper = System.Text.Encoding.ASCII.GetBytes(Convert.ToHexString(code));
+        byte[] mixed = (byte[])lower.Clone();
+        for (int i = 0; i < mixed.Length; i += 3)
+            mixed[i] = upper[i];
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(OverrideCodeCache.MatchesUtf8Hex(lower, code), Is.True);
+            Assert.That(OverrideCodeCache.MatchesUtf8Hex(upper, code), Is.True);
+            Assert.That(OverrideCodeCache.MatchesUtf8Hex(mixed, code), Is.True);
+            Assert.That(OverrideCodeCache.MatchesUtf8Hex(lower[..^1], code), Is.False);
+        }
+
+        // Verify control characters (e.g. 0x10 vs '0' = 0x30) and non-hex ASCII are rejected at every position.
+        foreach (int pos in new[] { 0, lower.Length / 2, lower.Length - 1 })
+        {
+            byte saved = lower[pos];
+            foreach (byte bad in new byte[] { (byte)(saved ^ 0x20), (byte)'g', (byte)'G', (byte)'/', (byte)':', 0x10 })
+            {
+                if ((bad | 0x20) == (saved | 0x20) && (saved | 0x20) is >= (byte)'a' and <= (byte)'f')
+                    continue;
+                if (bad == saved)
+                    continue;
+                lower[pos] = bad;
+                Assert.That(OverrideCodeCache.MatchesUtf8Hex(lower, code), Is.False, $"len={length} pos={pos} bad=0x{bad:x2}");
+            }
+            lower[pos] = saved;
+        }
+    }
 }
