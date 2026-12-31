@@ -551,7 +551,8 @@ public sealed class BeaconSyncOrchestrator(
         _digestBytes = null;
         _nextRotation = GossipTopics.NextRotation(spec, epoch);
 
-        importer.OnSlotTick(slotClock.CurrentSlot);
+        _appliedSlotTick = slotClock.CurrentSlot;
+        importer.OnSlotTick(_appliedSlotTick);
         statusHolder.EarliestAvailableSlotSource = EarliestAvailableSlot;
         if (engine is EngineDriver driver) driver.IsCatchingUp = () => IsForkchoiceHeadCatchingUp;
         StatusMessageV2 anchorStatus = new()
@@ -3060,7 +3061,7 @@ public sealed class BeaconSyncOrchestrator(
     private ForkchoiceHashes? ValidForkchoice(HeadView head) =>
         _lastForkchoice is { Status.Status: PayloadStatus.Valid } last && head.HeadExecutionHash is { } headExec && last.Hashes.Head == SentHead(head.HeadRoot, headExec) ? last.Hashes : null;
 
-    /// <summary>Builds the asked block on the head, after a head step when imports or a tick moved it, and answers the item with the block or the refusal.</summary>
+    /// <summary>Builds the asked block on the head a head step selects, and answers the item with the block or the refusal.</summary>
     /// <remarks>
     /// An item whose caller stopped waiting is already answered, and is skipped, as is one of a slot the clock has passed. One admitted before
     /// its slot's tick waits for it, so the head is selected with the proposer boost cleared and the votes before the slot applied
@@ -3077,7 +3078,8 @@ public sealed class BeaconSyncOrchestrator(
 
         try
         {
-            if (_importedSinceHeadStep || _importer!.IsHeadStale) await RunHeadStepAsync(token);
+            // Always: a vote applied since the last head step does not mark the cached head stale.
+            await RunHeadStepAsync(token);
             if (_importer is not BlockImporter importer || _lastHead is not { } head)
                 throw new BeaconNodeApiException(BeaconNodeApiError.NotReady, "The node has no head to build a block on.");
             if (head.HeadSlot >= item.Slot)

@@ -276,6 +276,9 @@ public class BlockProductionTests
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(buildsBeforeItsTick, Is.Zero, "the head is selected only once the slot's tick has cleared the proposer boost and applied the votes before it");
         Assert.That((await request).Block.Slot, Is.EqualTo(ProposalSlot));
+        HeadSnapshot headBeforeRequest = node.Heads.Current!;
+        await node.Produce(node.RandaoReveal(Proposer));
+        Assert.That(node.Heads.Current, Is.Not.SameAs(headBeforeRequest), "a request selects its parent with a head step of its own, as an applied vote leaves the cached head current");
     }
 
     [Test]
@@ -605,7 +608,7 @@ public class BlockProductionTests
             Importer = (BlockImporter)_container.Resolve<IBlockImporterFactory>().Create(new ForkedBeaconState.OfFulu(State), new ForkedSignedBeaconBlock.OfFulu(AnchorBlock), AnchorRoot);
             Orchestrator.Initialize(Importer, new ForkedBeaconState.OfFulu(State), new ForkedSignedBeaconBlock.OfFulu(AnchorBlock), AnchorRoot);
             Orchestrator.GossipStarted = true;
-            await Tick(wallSlot, millisecondsIntoSlot);
+            await Orchestrator.RunHeadStepAsync(CancellationToken.None);
         }
 
         /// <summary>Sets the clock <paramref name="millisecondsIntoSlot"/> into <paramref name="slot"/> and runs the worker's tick of that slot.</summary>
