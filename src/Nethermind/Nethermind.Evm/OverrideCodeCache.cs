@@ -86,12 +86,12 @@ internal static class OverrideCodeCache
     /// Kept by reference and served to later callers with equal bytes, so it must not be modified afterwards,
     /// as the world state already assumes of override code.
     /// </param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void Resolve(byte[] code, out ValueHash256 codeHash, out CodeInfo codeInfo)
     {
-        if (code.Length == 0 || code.Length > MaxCachedLength)
+        if ((uint)(code.Length - 1) >= MaxCachedLength)
         {
-            codeHash = code.Length == 0 ? ValueKeccak.OfAnEmptyString : ValueKeccak.Compute(code);
-            codeInfo = new CodeInfo(code);
+            ResolveUncached(code, out codeHash, out codeInfo);
             return;
         }
 
@@ -100,15 +100,26 @@ internal static class OverrideCodeCache
         codeInfo = entry.Info;
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ResolveUncached(byte[] code, out ValueHash256 codeHash, out CodeInfo codeInfo)
+    {
+        codeHash = code.Length == 0 ? ValueKeccak.OfAnEmptyString : ValueKeccak.Compute(code);
+        codeInfo = new CodeInfo(code);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Entry ResolveEntry(byte[] code)
     {
-        ref Entry? refSlot = ref _byRef[RuntimeHelpers.GetHashCode(code) & (Slots - 1)];
-        Entry? byRef = Volatile.Read(ref refSlot);
-        if (byRef is not null && ReferenceEquals(byRef.Code, code))
-        {
-            return byRef;
-        }
+        int refIndex = RuntimeHelpers.GetHashCode(code) & (Slots - 1);
+        Entry? entry = Volatile.Read(ref _byRef[refIndex]);
+        return entry is not null && ReferenceEquals(entry.Code, code)
+            ? entry
+            : ResolveMiss(code, refIndex);
+    }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static Entry ResolveMiss(byte[] code, int refIndex)
+    {
         ref Entry? slot = ref _entries[((ReadOnlySpan<byte>)code).FastHash() & (Slots - 1)];
         Entry? entry = Volatile.Read(ref slot);
         if (entry is not null && (ReferenceEquals(entry.Code, code) || entry.Info.CodeSpan.SequenceEqual(code)))
@@ -120,7 +131,7 @@ internal static class OverrideCodeCache
         CodeInfo codeInfo = new(code);
         Entry created = new(code, in codeHash, codeInfo);
         Volatile.Write(ref slot, created);
-        Volatile.Write(ref refSlot, created);
+        Volatile.Write(ref _byRef[refIndex], created);
         return created;
     }
 

@@ -104,6 +104,27 @@ public class OverrideCodeCacheTests
         });
     }
 
+    [TestCase(1, true)]
+    [TestCase(65536, true)]
+    [TestCase(65537, false)]
+    [NonParallelizable]
+    public void Only_override_code_within_the_size_limit_is_cached(int length, bool cacheable)
+    {
+        byte[] code = new byte[length];
+        code[^1] = 0x5b;
+
+        OverrideCodeCache.Resolve(code, out ValueHash256 firstHash, out CodeInfo first);
+        OverrideCodeCache.Resolve(code, out ValueHash256 secondHash, out CodeInfo second);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(firstHash, Is.EqualTo(ValueKeccak.Compute(code)));
+            Assert.That(secondHash, Is.EqualTo(firstHash));
+            Assert.That(second.CodeSpan.SequenceEqual(code), Is.True);
+            Assert.That(ReferenceEquals(first, second), Is.EqualTo(cacheable));
+        }
+    }
+
     [Test]
     public void Empty_code_has_the_empty_hash()
     {
