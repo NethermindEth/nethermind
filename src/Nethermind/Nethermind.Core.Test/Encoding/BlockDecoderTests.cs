@@ -422,9 +422,18 @@ public class BlockDecoderTests
         for (int i = 0; i < 8; i++)
             BlockBodyDecoder.HashTransactionsOfBlock(encoded).Dispose();
 
-        long start = GC.GetAllocatedBytesForCurrentThread();
-        using ArrayPoolSpan<ValueHash256> hashes = BlockBodyDecoder.HashTransactionsOfBlock(encoded);
-        long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+        // A per-call allocation shows in every window. Two one-offs show in one window only, so the minimum excludes
+        // them: the unused part of this thread's allocation context, which a background GC that finishes marking counts
+        // as allocated (dotnet/runtime#134724, fixed for .NET 12 by dotnet/runtime#134855), and the arrays rented anew
+        // after a gen2 collection trimmed the shared array pool.
+        long allocated = long.MaxValue;
+        for (int window = 0; window < 5; window++)
+        {
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            ArrayPoolSpan<ValueHash256> hashes = BlockBodyDecoder.HashTransactionsOfBlock(encoded);
+            allocated = Math.Min(allocated, GC.GetAllocatedBytesForCurrentThread() - start);
+            hashes.Dispose();
+        }
 
         Assert.That(allocated, Is.Zero);
     }

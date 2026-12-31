@@ -3853,6 +3853,10 @@ public class RetryCacheTests
         void AssertRefusedWithoutReservation(string when)
         {
             TestHandler late = new();
+            // A background GC that finishes marking inside the measured window counts the unused part of this thread's
+            // allocation context as allocated (dotnet/runtime#134724, fixed for .NET 12 by dotnet/runtime#134855).
+            // A blocking collection leaves the context empty, and it stays empty while nothing allocates.
+            GC.Collect();
             long before = GC.GetAllocatedBytesForCurrentThread();
             AnnounceResult result = cache.Announced(1, late);
             long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
@@ -3934,6 +3938,10 @@ public class RetryCacheTests
             TestHandler[] fallbacks = [new(), new(), new(), new()];
             AnnounceWithFallbacks(cache, resource, source, fallbacks);
             int associations = cache.RetainedAssociationsInUse;
+            // A background GC that finishes marking inside the measured window counts the unused part of this thread's
+            // allocation context as allocated (dotnet/runtime#134724, fixed for .NET 12 by dotnet/runtime#134855).
+            // A blocking collection leaves the context empty, and it stays empty while nothing allocates.
+            GC.Collect();
             long before = GC.GetAllocatedBytesForCurrentThread();
             AnnounceResult result = cache.Announced(resource, replacement);
             long allocated = GC.GetAllocatedBytesForCurrentThread() - before;

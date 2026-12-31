@@ -214,6 +214,10 @@ public class LongConverterTests : ConverterTestBase<long>
     {
         ULongConverter.FromString(s);
         LongConverter.FromString(s);
+        // A background GC that finishes marking inside the measured window counts the unused part of this thread's
+        // allocation context as allocated (dotnet/runtime#134724, fixed for .NET 12 by dotnet/runtime#134855).
+        // A blocking collection leaves the context empty, and it stays empty while nothing allocates.
+        GC.Collect();
         long before = GC.GetAllocatedBytesForCurrentThread();
         ULongConverter.FromString(s);
         LongConverter.FromString(s);
