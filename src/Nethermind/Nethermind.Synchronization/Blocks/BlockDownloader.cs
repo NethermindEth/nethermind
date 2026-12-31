@@ -326,18 +326,15 @@ namespace Nethermind.Synchronization.Blocks
 
             // Withholding required data or serving an invalid body drops the peer, which can put the feed to sleep before
             // the block, or a block behind it, gets its verdict.
-            HashSet<Hash256> unserved = [];
+            bool behindUnserved = false;
             foreach (KeyValuePair<Hash256, BlockEntry> kv in entries)
             {
                 BlockEntry entry = kv.Value;
                 if (entry.HasInvalidBody) continue;
 
-                bool hasBody = entry.Block is not null;
-                bool isUnserved = (hasBody && entry.IsRequiredDataUnserved) || unserved.Contains(entry.Header.ParentHash);
-                if (isUnserved) unserved.Add(kv.Key);
-
-                // A block whose body did not arrive is requested again, and the bodies behind it stay.
-                if (!isUnserved || !hasBody) _downloadRequests.TryRemove(kv);
+                // The bodies above stay even when one between them is missing. The wake-up drops those of an abandoned branch.
+                behindUnserved |= entry.Block is not null && entry.IsRequiredDataUnserved;
+                if (!behindUnserved || entry.Block is null) _downloadRequests.TryRemove(kv);
             }
         }
 
