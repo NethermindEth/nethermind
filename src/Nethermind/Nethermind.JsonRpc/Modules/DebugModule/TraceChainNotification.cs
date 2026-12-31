@@ -8,7 +8,6 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain.Tracing.GethStyle;
-using Nethermind.Core.Extensions;
 using Nethermind.JsonRpc.Modules.Subscribe;
 using Nethermind.Serialization.Json;
 
@@ -22,7 +21,7 @@ internal sealed class TraceChainNotification : JsonRpcSubscriptionResponse<Trace
         Params = new() { Subscription = subscriptionId, Result = block };
     }
 
-    public ValueTask WriteToAsync(PipeWriter pipe, CancellationToken cancellationToken)
+    public async ValueTask WriteToAsync(PipeWriter pipe, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         JsonSerializerOptions options = EthereumJsonSerializer.JsonOptions;
@@ -39,7 +38,7 @@ internal sealed class TraceChainNotification : JsonRpcSubscriptionResponse<Trace
         writer.WritePropertyName("hash"u8);
         TypeInfoJsonSerializer.Serialize(writer, block.Hash, options);
         writer.WriteStartArray("traces"u8);
-        Action flush = FlushWhenFull;
+        Func<ValueTask> flush = FlushWhenFull;
         foreach (TraceChainTransaction? transaction in block.Traces)
         {
             if (transaction is null)
@@ -54,26 +53,25 @@ internal sealed class TraceChainNotification : JsonRpcSubscriptionResponse<Trace
                 if (transaction.Result is { } result)
                 {
                     writer.WritePropertyName("result"u8);
-                    GethLikeTxTraceConverter.WriteWithFlush(writer, result, options, flush);
+                    await GethLikeTxTraceConverter.WriteAsync(writer, result, options, flush);
                 }
                 if (transaction.Error is { } error) writer.WriteString("error"u8, error);
                 writer.WriteEndObject();
             }
-            FlushWhenFull();
+            await FlushWhenFull();
         }
         writer.WriteEndArray();
         writer.WriteEndObject();
         writer.WriteEndObject();
         writer.WriteEndObject();
         writer.Flush();
-        return ValueTask.CompletedTask;
 
-        void FlushWhenFull()
+        async ValueTask FlushWhenFull()
         {
             if (writer.BytesCommitted + writer.BytesPending - flushed < StreamableResultWriter.FlushThresholdBytes) return;
             cancellationToken.ThrowIfCancellationRequested();
             writer.Flush();
-            FlushResult result = pipe.FlushAsync(cancellationToken).SafeGetResult();
+            FlushResult result = await pipe.FlushAsync(cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             if (result.IsCanceled || result.IsCompleted) throw new IOException("Trace chain notification could not be flushed.");
             flushed = writer.BytesCommitted;

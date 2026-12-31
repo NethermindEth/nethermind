@@ -86,6 +86,35 @@ public class TraceChainSubscriptionBackpressureTests
         Assert.That(stream.ToArray(), Is.EqualTo(expectedMessage));
     }
 
+    [Test]
+    public async Task Notification_yields_while_the_first_flush_is_backpressured()
+    {
+        using GethLikeTxTrace trace = new() { ReturnValue = DistinctHexChunks() };
+        TraceChainBlock block = new(1, TestItem.KeccakA, [new TraceChainTransaction(TestItem.KeccakB, trace, null)]);
+        using TraceChainNotification notification = new("0x01", block);
+        using FlushRecordingStream stream = new() { HoldFlush = true };
+        PipeWriter pipe = PipeWriter.Create(stream, new StreamPipeWriterOptions(leaveOpen: true));
+        TaskCompletionSource<Task> returned = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task write = Task.Run(async () =>
+        {
+            Task pending = notification.WriteToAsync(pipe, CancellationToken.None).AsTask();
+            returned.TrySetResult(pending);
+            await pending;
+        });
+        try
+        {
+            await stream.FlushEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Task pending = await returned.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.That(pending.IsCompleted, Is.False);
+        }
+        finally
+        {
+            stream.ReleaseFlush.TrySetResult();
+            try { await write.WaitAsync(TimeSpan.FromSeconds(5)); }
+            finally { await pipe.CompleteAsync(); }
+        }
+    }
+
     private static byte[] DistinctHexChunks()
     {
         byte[] bytes = new byte[32 * 1024 + 19];
@@ -96,11 +125,19 @@ public class TraceChainSubscriptionBackpressureTests
     private sealed class FlushRecordingStream : MemoryMessageStream
     {
         internal long? FirstFlushLength { get; private set; }
+        internal bool HoldFlush { get; init; }
+        internal TaskCompletionSource FlushEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource ReleaseFlush { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public override Task FlushAsync(CancellationToken cancellationToken)
+        public override async Task FlushAsync(CancellationToken cancellationToken)
         {
             FirstFlushLength ??= Length;
-            return base.FlushAsync(cancellationToken);
+            if (HoldFlush)
+            {
+                FlushEntered.TrySetResult();
+                await ReleaseFlush.Task.WaitAsync(cancellationToken);
+            }
+            await base.FlushAsync(cancellationToken);
         }
     }
 

@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading.Tasks;
 using Collections.Pooled;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
@@ -84,9 +85,10 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
     public override void Write(
         Utf8JsonWriter writer,
         GethLikeTxTrace? value,
-        JsonSerializerOptions options) => WriteWithFlush(writer, value, options);
+        JsonSerializerOptions options) => WriteAsync(writer, value, options, flush: null).GetAwaiter().GetResult();
 
-    internal static void WriteWithFlush(Utf8JsonWriter writer, GethLikeTxTrace? value, JsonSerializerOptions options, Action? flush = null)
+    // The ordinary converter supplies no flush callback, so it always completes synchronously.
+    internal static async ValueTask WriteAsync(Utf8JsonWriter writer, GethLikeTxTrace? value, JsonSerializerOptions options, Func<ValueTask>? flush)
     {
         if (value is null)
         {
@@ -126,18 +128,18 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
         TypeInfoJsonSerializer.Serialize(writer, value.Failed, options);
 
         writer.WritePropertyName("returnValue"u8);
-        if (flush is not null && value.ReturnValue is { Length: > 1024 } output) WriteSegmentedHex(writer, output, flush);
+        if (flush is not null && value.ReturnValue is { Length: > 1024 } output) await WriteSegmentedHexAsync(writer, output, flush);
         else TypeInfoJsonSerializer.Serialize(writer, value.ReturnValue, options);
 
         writer.WritePropertyName("structLogs"u8);
-        WriteEntriesWithStorageForwardPass(writer, value.Entries, flush);
+        await WriteEntriesWithStorageForwardPassAsync(writer, value.Entries, flush);
 
         writer.WriteEndObject();
     }
 
-    private static void WriteEntriesWithStorageForwardPass(
+    private static async ValueTask WriteEntriesWithStorageForwardPassAsync(
         Utf8JsonWriter writer,
-        List<GethTxTraceEntry> entries, Action? flush)
+        List<GethTxTraceEntry> entries, Func<ValueTask>? flush)
     {
         using PooledDictionary<AddressAsKey, PooledDictionary<UInt256, UInt256>> runningByAddress = new(4);
         writer.WriteStartArray();
@@ -155,8 +157,8 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
                     }
                     map[delta.Key] = delta.Value;
                 }
-                WriteEntry(writer, entry, map, flush);
-                flush?.Invoke();
+                await WriteEntryAsync(writer, entry, map, flush);
+                if (flush is not null) await flush();
             }
         }
         finally
@@ -178,7 +180,10 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
     internal static void WriteEntry(
         Utf8JsonWriter writer,
         GethTxTraceEntry entry,
-        IDictionary<UInt256, UInt256>? storage, Action? flush = null)
+        IDictionary<UInt256, UInt256>? storage) => WriteEntryAsync(writer, entry, storage, flush: null).GetAwaiter().GetResult();
+
+    private static async ValueTask WriteEntryAsync(Utf8JsonWriter writer, GethTxTraceEntry entry,
+        IDictionary<UInt256, UInt256>? storage, Func<ValueTask>? flush)
     {
         writer.WriteStartObject();
         writer.WriteNumber("pc"u8, entry.ProgramCounter);
@@ -192,12 +197,11 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
         if (entry.Stack is { } stack)
         {
             writer.WriteStartArray("stack"u8);
-            ReadOnlySpan<byte> stackSpan = stack.Span;
-            for (int i = 0; i < stackSpan.Length; i += EvmStack.WordSize)
+            for (int i = 0; i < stack.Length; i += EvmStack.WordSize)
             {
                 HexWriter.WriteUInt256HexRawValue(writer,
-                    new UInt256(stackSpan.Slice(i, EvmStack.WordSize), isBigEndian: true));
-                flush?.Invoke();
+                    new UInt256(stack.Span.Slice(i, EvmStack.WordSize), isBigEndian: true));
+                if (flush is not null) await flush();
             }
             writer.WriteEndArray();
         }
@@ -205,12 +209,11 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
         if (entry.Memory is { IsEmpty: false } memory)
         {
             writer.WriteStartArray("memory"u8);
-            ReadOnlySpan<byte> memSpan = memory.Span;
-            for (int i = 0; i < memSpan.Length; i += EvmPooledMemory.WordSize)
+            for (int i = 0; i < memory.Length; i += EvmPooledMemory.WordSize)
             {
                 HexWriter.WriteFixed32HexRawValue(writer,
-                    memSpan.Slice(i, EvmPooledMemory.WordSize), addHexPrefix: true);
-                flush?.Invoke();
+                    memory.Span.Slice(i, EvmPooledMemory.WordSize), addHexPrefix: true);
+                if (flush is not null) await flush();
             }
             writer.WriteEndArray();
         }
@@ -222,7 +225,7 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
             foreach (KeyValuePair<UInt256, UInt256> kv in effectiveStorage)
             {
                 HexWriter.WriteUInt256StorageSlot(writer, kv.Key, kv.Value);
-                flush?.Invoke();
+                if (flush is not null) await flush();
             }
             writer.WriteEndObject();
         }
@@ -231,25 +234,28 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
         {
             writer.WritePropertyName("returnData"u8);
             if (flush is null) ByteArrayConverter.Convert(writer, returnData.Span, skipLeadingZeros: false);
-            else WriteSegmentedHex(writer, returnData.Span, flush);
+            else await WriteSegmentedHexAsync(writer, returnData, flush);
         }
         writer.WriteEndObject();
     }
 
-    private static void WriteSegmentedHex(Utf8JsonWriter writer, ReadOnlySpan<byte> bytes, Action flush)
+    private static async ValueTask WriteSegmentedHexAsync(Utf8JsonWriter writer, ReadOnlyMemory<byte> bytes, Func<ValueTask> flush)
     {
         const int ChunkBytes = 1024;
-        Span<byte> hex = stackalloc byte[Math.Min(bytes.Length, ChunkBytes) * 2];
         writer.WriteStringValueSegment("0x"u8, isFinalSegment: false);
         while (bytes.Length > ChunkBytes)
         {
-            bytes[..ChunkBytes].OutputBytesToByteHex(hex, extraNibble: false);
-            writer.WriteStringValueSegment(hex, isFinalSegment: false);
+            WriteHexSegment(writer, bytes.Span[..ChunkBytes], isFinalSegment: false);
             bytes = bytes[ChunkBytes..];
-            flush();
+            await flush();
         }
-        Span<byte> last = hex[..(bytes.Length * 2)];
-        bytes.OutputBytesToByteHex(last, extraNibble: false);
-        writer.WriteStringValueSegment(last, isFinalSegment: true);
+        WriteHexSegment(writer, bytes.Span, isFinalSegment: true);
+
+        static void WriteHexSegment(Utf8JsonWriter writer, ReadOnlySpan<byte> bytes, bool isFinalSegment)
+        {
+            Span<byte> hex = stackalloc byte[bytes.Length * 2];
+            bytes.OutputBytesToByteHex(hex, extraNibble: false);
+            writer.WriteStringValueSegment(hex, isFinalSegment);
+        }
     }
 }
