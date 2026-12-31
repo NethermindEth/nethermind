@@ -13,7 +13,7 @@ public class SpecNameParserTests
 {
     private static IEnumerable<TestCaseData> PostAmsterdamNamedForks()
     {
-        yield return new TestCaseData("Heze", Heze.Instance);
+        yield return new TestCaseData("Hegota", Hegota.Instance);
         yield return new TestCaseData("Bogota", Bogota.Instance);
     }
 
@@ -55,6 +55,7 @@ public class SpecNameParserTests
         Assert.That(SpecNameParser.Parse("Eip7805Prototype"), Is.SameAs(Eip7805Prototype.Instance));
 
     [TestCase("NotAFork", "NotAFork")]
+    [TestCase("Heze", "Heze")]
     [TestCase("Merge+9999", "Paris+9999")]
     public void Parse_names_the_offending_fork_when_unmapped(string specName, string resolvedSpecName)
     {

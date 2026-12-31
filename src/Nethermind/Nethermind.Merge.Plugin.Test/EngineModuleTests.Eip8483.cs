@@ -28,7 +28,7 @@ public partial class EngineModuleTests
     [Test]
     public async Task GetPayloadV6_returns_pq_registration_requests_from_the_predeploys()
     {
-        using MergeTestBlockchain chain = await CreateBlockchain(Heze.Instance);
+        using MergeTestBlockchain chain = await CreateBlockchain(Hegota.Instance);
         // 80 bytes of pq_data: the 40-byte leanXMSS key the proof signs, then 40 bytes the contract stores unchecked.
         byte[] validatorPqData = [.. PqValidatorXmssPubkey, .. Enumerable.Repeat((byte)0x11, 40)];
         byte[] sweepThreshold = [0x12, 0x34];

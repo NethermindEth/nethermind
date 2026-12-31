@@ -182,18 +182,18 @@ public class ForkTests
     }
 
     [Test]
-    public void Heze_enables_only_pq_registration_requests_on_top_of_Amsterdam()
+    public void Hegota_enables_only_pq_registration_requests_on_top_of_Amsterdam()
     {
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(Heze.Instance.Parent, Is.SameAs(Amsterdam.Instance));
-            Assert.That(Heze.Instance.IsEip8483Enabled, Is.True);
-            Assert.That(Heze.Instance.IsEip7805Enabled, Is.False);
-            Assert.That(Heze.Instance.IsEip8141Enabled, Is.False);
-            Assert.That(Heze.Instance.IsEip4758Enabled, Is.False);
-            Assert.That(Heze.Instance.EngineApiNewPayloadVersion, Is.EqualTo(Amsterdam.Instance.EngineApiNewPayloadVersion));
-            Assert.That(Heze.Instance.EngineApiForkchoiceVersion, Is.EqualTo(Amsterdam.Instance.EngineApiForkchoiceVersion));
-            Assert.That(Heze.Instance.EngineApiGetPayloadVersion, Is.EqualTo(Amsterdam.Instance.EngineApiGetPayloadVersion));
+            Assert.That(Hegota.Instance.Parent, Is.SameAs(Amsterdam.Instance));
+            Assert.That(Hegota.Instance.IsEip8483Enabled, Is.True);
+            Assert.That(Hegota.Instance.IsEip7805Enabled, Is.False);
+            Assert.That(Hegota.Instance.IsEip8141Enabled, Is.False);
+            Assert.That(Hegota.Instance.IsEip4758Enabled, Is.False);
+            Assert.That(Hegota.Instance.EngineApiNewPayloadVersion, Is.EqualTo(Amsterdam.Instance.EngineApiNewPayloadVersion));
+            Assert.That(Hegota.Instance.EngineApiForkchoiceVersion, Is.EqualTo(Amsterdam.Instance.EngineApiForkchoiceVersion));
+            Assert.That(Hegota.Instance.EngineApiGetPayloadVersion, Is.EqualTo(Amsterdam.Instance.EngineApiGetPayloadVersion));
         }
     }
 
@@ -202,7 +202,7 @@ public class ForkTests
     {
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(Bogota.Instance.Parent, Is.SameAs(Heze.Instance));
+            Assert.That(Bogota.Instance.Parent, Is.SameAs(Hegota.Instance));
             Assert.That(Bogota.Instance.IsEip8483Enabled, Is.True);
             Assert.That(Bogota.Instance.IsEip7805Enabled, Is.False);
             Assert.That(Bogota.Instance.EngineApiNewPayloadVersion, Is.EqualTo(Amsterdam.Instance.EngineApiNewPayloadVersion));

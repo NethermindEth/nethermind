@@ -423,7 +423,7 @@ public partial class EthRpcModuleTests
     [Test]
     public async Task Eth_config_includes_pq_registration_request_contracts()
     {
-        using Context ctx = await Context.Create(new TestSpecProvider(new OverridableReleaseSpec(Heze.Instance)));
+        using Context ctx = await Context.Create(new TestSpecProvider(new OverridableReleaseSpec(Hegota.Instance)));
         JToken result = JToken.Parse(await ctx.Test.TestEthRpc("eth_config"));
 
         using (Assert.EnterMultipleScope())

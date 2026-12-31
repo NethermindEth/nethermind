@@ -6,13 +6,13 @@ namespace Nethermind.Specs.Forks;
 /// <summary>Fork enabling EIP-8483 post-quantum registration requests on top of Amsterdam.</summary>
 /// <remarks>
 /// Sits between <see cref="Amsterdam"/> and <see cref="Bogota"/>, keeping Amsterdam's Engine API versions.
-/// Scheduled by the Geth-genesis <c>hezeTime</c>.
+/// Scheduled by the Geth-genesis <c>hegotaTime</c>.
 /// </remarks>
-public class Heze() : NamedReleaseSpec<Heze>(Amsterdam.Instance)
+public class Hegota() : NamedReleaseSpec<Hegota>(Amsterdam.Instance)
 {
     public override void Apply(NamedReleaseSpec spec)
     {
-        spec.Name = "Heze";
+        spec.Name = "Hegota";
         spec.IsEip8483Enabled = true;
     }
 }

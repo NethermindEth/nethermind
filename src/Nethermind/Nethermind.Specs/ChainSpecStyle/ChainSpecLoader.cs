@@ -428,7 +428,7 @@ public class ChainSpecLoader(IJsonSerializer serializer, ILogManager logManager)
         chainSpec.PragueTimestamp = chainSpec.Parameters.Eip7002TransitionTimestamp;
         chainSpec.OsakaTimestamp = chainSpec.Parameters.Eip7594TransitionTimestamp;
         chainSpec.AmsterdamTimestamp = chainSpec.Parameters.Eip7928TransitionTimestamp;
-        chainSpec.HezeTimestamp = chainSpec.Parameters.Eip8483TransitionTimestamp;
+        chainSpec.HegotaTimestamp = chainSpec.Parameters.Eip8483TransitionTimestamp;
         chainSpec.BogotaTimestamp = chainSpec.Parameters.BogotaTransitionTimestamp;
 
         // TheMerge parameters

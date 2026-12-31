@@ -443,10 +443,10 @@ public partial class EngineModuleTests
             (Amsterdam.Instance, EngineApiVersions.NewPayload.V4, MergeErrorCodes.UnsupportedFork),
             (Osaka.Instance, EngineApiVersions.NewPayload.V5, MergeErrorCodes.UnsupportedFork),
             (Amsterdam.Instance, EngineApiVersions.NewPayload.V5, ErrorCodes.None),
-            (Heze.Instance, EngineApiVersions.NewPayload.V5, ErrorCodes.None),
+            (Hegota.Instance, EngineApiVersions.NewPayload.V5, ErrorCodes.None),
             (Bogota.Instance, EngineApiVersions.NewPayload.V5, ErrorCodes.None),
             (Amsterdam.Instance, EngineApiVersions.NewPayload.V6, MergeErrorCodes.UnsupportedFork),
-            (Heze.Instance, EngineApiVersions.NewPayload.V6, MergeErrorCodes.UnsupportedFork),
+            (Hegota.Instance, EngineApiVersions.NewPayload.V6, MergeErrorCodes.UnsupportedFork),
             (Bogota.Instance, EngineApiVersions.NewPayload.V6, MergeErrorCodes.UnsupportedFork),
         ];
 

@@ -62,7 +62,7 @@ namespace Nethermind.Specs
                 nameof(BPO4) => BPO4.Instance,
                 nameof(BPO5) => BPO5.Instance,
                 nameof(Amsterdam) => Amsterdam.Instance,
-                nameof(Heze) => Heze.Instance,
+                nameof(Hegota) => Hegota.Instance,
                 nameof(Bogota) => Bogota.Instance,
                 nameof(Eip8141Prototype) => Eip8141Prototype.Instance,
                 nameof(Eip8250Prototype) => Eip8250Prototype.Instance,

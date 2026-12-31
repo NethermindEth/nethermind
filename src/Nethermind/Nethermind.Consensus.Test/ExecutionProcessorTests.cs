@@ -173,7 +173,7 @@ public class ExecutionProcessorTests
             Eip8282Constants.BuilderExitRequestPredeployAddress
         })
         { TestName = "GetAccessList_AtAmsterdam_AlsoCoversTheBuilderQueues" };
-        yield return new TestCaseData(Heze.Instance, 1UL, new[]
+        yield return new TestCaseData(Hegota.Instance, 1UL, new[]
         {
             Eip7002Constants.WithdrawalRequestPredeployAddress,
             Eip7251Constants.ConsolidationRequestPredeployAddress,
