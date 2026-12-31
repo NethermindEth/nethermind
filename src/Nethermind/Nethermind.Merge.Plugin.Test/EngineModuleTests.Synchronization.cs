@@ -869,7 +869,7 @@ public partial class EngineModuleTests
             await rpc.engine_forkchoiceUpdatedV1(new ForkchoiceStateV1(shortBranch[2].BlockHash, startingHead, startingHead));
             for (int i = 1; i >= 0; i--)
             {
-                chain.BlockTree.Insert(shortBranch[i].TryGetBlock().Data!.Header, BlockTreeInsertHeaderOptions.BeaconHeaderInsert | BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+                InsertBeaconHeader(chain, shortBranch[i]);
             }
         }
 
@@ -882,7 +882,7 @@ public partial class EngineModuleTests
     }
 
     [Test]
-    public async Task Forward_sync_follows_the_head_when_late_headers_of_another_branch_take_the_beacon_main_chain([Values] bool partlyDownloaded)
+    public async Task Forward_sync_follows_the_head_when_late_headers_of_another_branch_take_the_beacon_main_chain([Values(null, true, false)] bool? followedDownloaded)
     {
         using MergeTestBlockchain chain = await CreateBlockchain();
         IEngineRpcModule rpc = chain.EngineRpcModule;
@@ -894,21 +894,24 @@ public partial class EngineModuleTests
         await SyncHeadersTo(followed, 1);
         foreach (ExecutionPayload payload in followed[2..]) await rpc.engine_newPayloadV1(payload);
 
-        if (partlyDownloaded)
-        {
-            AddBlockResult result = await chain.BlockTree.SuggestBlockAsync(followed[0].TryGetBlock().Data!, BlockTreeSuggestOptions.FillBeaconBlock);
-            Assert.That(result, Is.EqualTo(AddBlockResult.Added));
-        }
+        if (followedDownloaded == true) await Download(followed[0]);
 
         await rpc.engine_newPayloadV1(other[^1]);
         await SetHead(other[^1]);
         await SetHead(followed[^1]);
         InsertHeadersBelow(other, 2);
+        if (followedDownloaded == false) await Download(other[0]);
 
         // Forward sync starts from the last downloaded block of the followed branch.
         IEnumerable<Hash256> expected = followed.Select(static p => p.BlockHash).Prepend(startingHead);
         BlockHeader[]? headers = new ChainLevelHelper(chain.BlockTree, chain.BeaconPivot!, new SyncConfig(), chain.LogManager).GetNextHeaders(10);
-        Assert.That(headers?.Select(static h => h.Hash), Is.EqualTo(partlyDownloaded ? expected.Skip(1) : expected));
+        Assert.That(headers?.Select(static h => h.Hash), Is.EqualTo(followedDownloaded == true ? expected.Skip(1) : expected));
+
+        async Task Download(ExecutionPayload payload)
+        {
+            AddBlockResult result = await chain.BlockTree.SuggestBlockAsync(payload.TryGetBlock().Data!, BlockTreeSuggestOptions.FillBeaconBlock);
+            Assert.That(result, Is.EqualTo(AddBlockResult.Added));
+        }
 
         async Task SyncHeadersTo(ExecutionPayload[] branch, int index)
         {
@@ -923,10 +926,169 @@ public partial class EngineModuleTests
         {
             while (--index >= 0)
             {
-                chain.BlockTree.Insert(branch[index].TryGetBlock().Data!.Header, BlockTreeInsertHeaderOptions.BeaconHeaderInsert | BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+                InsertBeaconHeader(chain, branch[index]);
             }
         }
     }
+
+    [Test]
+    public async Task Forward_sync_follows_the_forkchoice_when_a_late_header_ends_the_window([Values(2, 4)] int followedLength, [Values] bool linked, [Values] bool selectsLateHeader)
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain();
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        Hash256 startingHead = chain.BlockTree.HeadHash!;
+        ExecutionPayload start = ExecutionPayload.Create(chain.BlockTree.Head!);
+        ExecutionPayload[] followed = await CreateBlockRequestBranch(chain, start, Address.Zero, followedLength);
+        ExecutionPayload[] other = await CreateBlockRequestBranch(chain, start, TestItem.AddressD, 2);
+
+        await rpc.engine_newPayloadV1(followed[^1]);
+        await SetHead(followed[^1]);
+        InsertBeaconHeader(chain, other[0]);
+        foreach (ExecutionPayload payload in followed[..^1].Reverse()) InsertBeaconHeader(chain, payload);
+        InsertBeaconHeader(chain, other[1]);
+        if (linked) InsertBeaconHeader(chain, other[0]);
+        if (selectsLateHeader) await SetHead(other[1]);
+
+        // Linked late headers show no mismatch until the window goes above them.
+        int window = linked ? 10 : 3;
+        IEnumerable<Hash256> expected = (selectsLateHeader ? other : followed).Select(static p => p.BlockHash).Prepend(startingHead).Take(window);
+        BlockHeader[]? headers = new ChainLevelHelper(chain.BlockTree, chain.BeaconPivot!, new SyncConfig(), chain.LogManager).GetNextHeaders(window);
+        Assert.That(headers?.Select(static h => h.Hash), Is.EqualTo(expected));
+
+        Task SetHead(ExecutionPayload head) => rpc.engine_forkchoiceUpdatedV1(new ForkchoiceStateV1(head.BlockHash, startingHead, startingHead));
+    }
+
+    [Test]
+    public async Task Forward_sync_follows_the_head_when_its_downloaded_sibling_is_first_at_the_level()
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain();
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        Hash256 startingHead = chain.BlockTree.HeadHash!;
+        ExecutionPayload start = ExecutionPayload.Create(chain.BlockTree.Head!);
+        ExecutionPayload[] followed = await CreateBlockRequestBranch(chain, start, Address.Zero, 2);
+        ExecutionPayload[] other = await CreateBlockRequestBranch(chain, start, TestItem.AddressD, 2);
+
+        foreach (ExecutionPayload[] branch in new[] { other, followed })
+        {
+            await rpc.engine_newPayloadV1(branch[1]);
+            await rpc.engine_forkchoiceUpdatedV1(new ForkchoiceStateV1(branch[1].BlockHash, startingHead, startingHead));
+            InsertBeaconHeader(chain, branch[0]);
+        }
+
+        InsertBeaconHeader(chain, other[1]);
+        foreach (ExecutionPayload payload in other)
+        {
+            AddBlockResult result = await chain.BlockTree.SuggestBlockAsync(payload.TryGetBlock().Data!, BlockTreeSuggestOptions.FillBeaconBlock);
+            Assert.That(result, Is.EqualTo(AddBlockResult.Added));
+        }
+        Assert.That(chain.BlockTree.FindLevel(other[1].BlockNumber)!.BeaconMainChainBlock!.BlockHash, Is.EqualTo(other[1].BlockHash));
+
+        BlockHeader[]? headers = new ChainLevelHelper(chain.BlockTree, chain.BeaconPivot!, new SyncConfig(), chain.LogManager).GetNextHeaders(10);
+        Assert.That(headers?.Select(static h => h.Hash), Is.EqualTo(followed.Select(static p => p.BlockHash).Prepend(startingHead)));
+    }
+
+    [Test]
+    public async Task Forward_sync_requests_a_new_header_sync_when_a_gap_hides_the_followed_branch()
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain();
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        Hash256 startingHead = chain.BlockTree.HeadHash!;
+        ExecutionPayload start = ExecutionPayload.Create(chain.BlockTree.Head!);
+        ExecutionPayload[] followed = await CreateBlockRequestBranch(chain, start, Address.Zero, 6);
+        ExecutionPayload other = (await CreateBlockRequestBranch(chain, start, TestItem.AddressD, 1))[0];
+
+        await rpc.engine_newPayloadV1(followed[^1]);
+        await rpc.engine_forkchoiceUpdatedV1(new ForkchoiceStateV1(followed[^1].BlockHash, startingHead, startingHead));
+        foreach (int index in new[] { 4, 2, 1, 0 }) InsertBeaconHeader(chain, followed[index]);
+        InsertBeaconHeader(chain, other);
+        Assert.That(chain.BeaconPivot!.ShouldForceStartNewSync, Is.False);
+
+        BlockHeader[]? headers = new ChainLevelHelper(chain.BlockTree, chain.BeaconPivot!, new SyncConfig(), chain.LogManager).GetNextHeaders(10);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(headers?.Select(static h => h.Hash), Is.EqualTo(new[] { startingHead, other.BlockHash }));
+            Assert.That(chain.BeaconPivot!.ShouldForceStartNewSync, Is.True);
+        }
+    }
+
+    /// <param name="duringForkchoice">Whether the repair runs inside the forkchoice update, or the update inside the repair.</param>
+    [Test]
+    public async Task Forward_sync_follows_a_forkchoice_that_races_with_the_repair_of_the_old_branch([Values] bool duringForkchoice)
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain(configurer: static builder => builder.AddDecorator<IBlockTree, UpdateHookBlockTree>());
+        UpdateHookBlockTree blockTree = (UpdateHookBlockTree)chain.BlockTree;
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        Hash256 startingHead = blockTree.HeadHash!;
+        ExecutionPayload start = ExecutionPayload.Create(blockTree.Head!);
+        ExecutionPayload[] followed = await CreateBlockRequestBranch(chain, start, Address.Zero, 4);
+        ExecutionPayload[] other = await CreateBlockRequestBranch(chain, start, TestItem.AddressD, 4);
+
+        await rpc.engine_newPayloadV1(followed[^1]);
+        await SetHead(followed[^1]);
+        InsertBeaconHeader(chain, other[0]);
+        foreach (ExecutionPayload payload in followed[..^1].Reverse()) InsertBeaconHeader(chain, payload);
+        foreach (ExecutionPayload payload in other[1..].Reverse()) InsertBeaconHeader(chain, payload);
+
+        BlockHeader[]? headers = null;
+        blockTree.BeforeNextUpdate = duringForkchoice ? GetNextHeaders : () => SetHead(other[^1]).GetAwaiter().GetResult();
+        if (duringForkchoice) await SetHead(other[^1]);
+        else GetNextHeaders();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.BeaconPivot!.ProcessDestination?.Hash, Is.EqualTo(other[^1].BlockHash));
+            Assert.That(headers?.Select(static h => h.Hash), Is.EqualTo(new[] { startingHead, other[0].BlockHash, other[1].BlockHash }));
+            Assert.That(other.Select(p => blockTree.FindLevel(p.BlockNumber)!.BeaconMainChainBlock!.BlockHash), Is.EqualTo(other.Select(static p => p.BlockHash)));
+        }
+
+        void GetNextHeaders() => headers = new ChainLevelHelper(blockTree, chain.BeaconPivot!, new SyncConfig(), chain.LogManager).GetNextHeaders(3);
+
+        Task SetHead(ExecutionPayload head) => rpc.engine_forkchoiceUpdatedV1(new ForkchoiceStateV1(head.BlockHash, startingHead, startingHead));
+    }
+
+    /// <summary>Runs an action right before the next update of the beacon main chain is written.</summary>
+    private sealed class UpdateHookBlockTree(IBlockTree inner) : BlockTreeTestDouble(inner)
+    {
+        public Action? BeforeNextUpdate { get; set; }
+
+        public override void UpdateBeaconMainChain(IReadOnlyList<BlockInfo>? blockInfos, ulong clearBeaconMainChainStartPoint)
+        {
+            Action? action = BeforeNextUpdate;
+            BeforeNextUpdate = null;
+            action?.Invoke();
+            base.UpdateBeaconMainChain(blockInfos, clearBeaconMainChainStartPoint);
+        }
+    }
+
+    [Test]
+    public async Task Returns_to_the_old_head_after_its_sibling_restarted_the_header_sync()
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain();
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        Hash256 startingHead = chain.BlockTree.HeadHash!;
+        ExecutionPayload start = ExecutionPayload.Create(chain.BlockTree.Head!);
+        ExecutionPayload[] branch = await CreateBlockRequestBranch(chain, start, Address.Zero, 3);
+        ExecutionPayload sibling = (await CreateBlockRequestBranch(chain, start, TestItem.AddressD, 3))[^1];
+
+        await rpc.engine_newPayloadV1(branch[1]);
+        await SetHead(branch[1]);
+        await rpc.engine_newPayloadV1(branch[2]);
+        await rpc.engine_newPayloadV1(sibling);
+
+        // The parent of the sibling stays unknown, so each update to it starts a header sync, the second one from the same pivot.
+        for (int i = 0; i < 2; i++)
+        {
+            await SetHead(sibling);
+            await SetHead(branch[^1]);
+            Assert.That(chain.BeaconPivot!.ProcessDestination?.Hash, Is.EqualTo(branch[^1].BlockHash), $"update {i}");
+        }
+
+        Task SetHead(ExecutionPayload head) => rpc.engine_forkchoiceUpdatedV1(new ForkchoiceStateV1(head.BlockHash, startingHead, startingHead));
+    }
+
+    private static void InsertBeaconHeader(MergeTestBlockchain chain, ExecutionPayload payload) =>
+        chain.BlockTree.Insert(payload.TryGetBlock().Data!.Header, BlockTreeInsertHeaderOptions.BeaconHeaderInsert | BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
 
     [Test]
     public async Task Blocks_from_cache_inserted_when_fast_headers_sync_finish_before_newPayloadV1_request()

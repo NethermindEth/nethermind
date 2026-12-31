@@ -104,16 +104,19 @@ public class ChainLevelHelper(
                 }
             }
 
-            if (headers.Count > 0 && headers[^1].Hash != newHeader.ParentHash)
+            // A late sibling of the destination can link to late headers below it, which leaves no parent mismatch to notice.
+            BlockHeader? destination = _beaconPivot.ProcessDestination;
+            bool replacesDestination = newHeader.Number == destination?.Number && newHeader.Hash != destination.Hash;
+            if (replacesDestination || (headers.Count > 0 && headers[^1].Hash != newHeader.ParentHash))
             {
-                if (TryRestoreBeaconMainChainBelow(newHeader, headers))
+                if (TryRestoreBeaconMainChain(newHeader, headers))
                 {
                     i = headers.Count;
                     startingPoint = headers[^1].Number + 1;
                     continue;
                 }
 
-                if (_logger.IsDebug) _logger.Debug($"ChainLevelHelper - header {startingPoint} is not canonical descendent of header before it. Hash: {newHeader.Hash}, Expected parent: {newHeader.ParentHash}, Actual parent: {headers[^1].Hash}. Could be a concurrent reorg.");
+                if (_logger.IsDebug && headers.Count > 0) _logger.Debug($"ChainLevelHelper - header {startingPoint} is not canonical descendent of header before it. Hash: {newHeader.Hash}, Expected parent: {newHeader.ParentHash}, Actual parent: {headers[^1].Hash}. Could be a concurrent reorg.");
 
                 break;
             }
@@ -164,58 +167,78 @@ public class ChainLevelHelper(
     }
 
     /// <summary>
-    /// Marks the ancestors of <paramref name="header"/> as the beacon main chain, down to the one in <paramref name="headers"/>
+    /// Marks the ancestors of the process destination as the beacon main chain, down to the one in <paramref name="headers"/>
     /// or to the last downloaded one, and leaves in <paramref name="headers"/> only headers of that chain.
     /// </summary>
+    /// <param name="header">The header that does not descend from the last of <paramref name="headers"/>, or is a sibling of the destination.</param>
     /// <remarks>
     /// Headers of a branch that is no longer followed can still arrive and mark their levels after a reorg. No later forkchoice
-    /// update corrects them, as its head is already marked, so forward sync would stop at this header.
+    /// update corrects them, as its head is already marked, so forward sync would stop or follow that branch. The marks do not
+    /// tell which side of the mismatch is stale, so the walk starts from the destination.
     /// </remarks>
-    private bool TryRestoreBeaconMainChainBelow(BlockHeader header, List<BlockHeader> headers)
+    private bool TryRestoreBeaconMainChain(BlockHeader header, List<BlockHeader> headers)
     {
-        // Only the chain up to the process destination is known to be the followed one.
-        if (header.Number > (_beaconPivot.ProcessDestination?.Number ?? 0)) return false;
+        BlockHeader? destination = _beaconPivot.ProcessDestination;
+        if (destination?.Hash is null || header.Number > destination.Number) return false;
 
         List<BlockInfo> branch = [];
-        BlockHeader? current = header;
-        for (int parentIndex = headers.Count - 1; parentIndex >= 0; parentIndex--)
+        ulong number = destination.Number;
+        Hash256 hash = destination.Hash;
+        while (true)
         {
-            Hash256 parentHash = current.ParentHash!;
-            if (headers[parentIndex].Hash == parentHash)
+            if (number < header.Number && header.Number - number <= (ulong)headers.Count && headers[^(int)(header.Number - number)].Hash == hash)
             {
-                CollectionsMarshal.SetCount(headers, parentIndex + 1);
-                RestoreBranch();
+                if (!RestoreBranch()) return TryRestoreBeaconMainChain(header, headers);
+                CollectionsMarshal.SetCount(headers, headers.Count - (int)(header.Number - number) + 1);
                 return true;
             }
 
-            ulong parentNumber = current.Number - 1;
-            BlockInfo? parentInfo = _blockTree.GetInfo(parentNumber, parentHash).Info;
-            if (parentInfo is null) return false;
-            if (!parentInfo.IsBeaconInfo)
+            (BlockInfo? info, ChainLevelInfo? level) = _blockTree.GetInfo(number, hash);
+            if (info is null) return MissingHeader();
+            if (!info.IsBeaconInfo)
             {
                 // A downloaded block is no longer a beacon block, and forward sync continues from it.
-                if (_blockTree.FindHeader(parentHash, BlockTreeLookupOptions.None, parentNumber) is not { } downloaded) return false;
+                if (_blockTree.FindHeader(hash, BlockTreeLookupOptions.None, number) is not { } downloaded) return MissingHeader();
+                if (!RestoreBranch()) return TryRestoreBeaconMainChain(header, headers);
                 headers.Clear();
                 headers.Add(downloaded);
-                RestoreBranch();
                 return true;
             }
 
-            parentInfo.BlockNumber = parentNumber;
-            branch.Add(parentInfo);
+            // The split can be below the first of the headers when a block of the other branch is downloaded, so the walk goes on
+            // as far as the one in GetStartingPoint.
+            if (_syncConfig.FastSync && number < _beaconPivot.PivotDestinationNumber) return false;
 
-            current = _blockTree.FindHeader(parentHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing, parentNumber);
-            if (current is null) return false;
+            if (level?.BeaconMainChainBlock?.BlockHash != hash)
+            {
+                info.BlockNumber = number;
+                branch.Add(info);
+            }
+
+            BlockHeader? current = _blockTree.FindHeader(hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing, number);
+            if (current is null) return MissingHeader();
+            hash = current.ParentHash!;
+            number--;
         }
 
-        return false;
-
-        void RestoreBranch()
+        bool MissingHeader()
         {
-            if (branch.Count == 0) return;
-            branch.Reverse();
-            _blockTree.UpdateBeaconMainChain(branch, branch[^1].BlockNumber);
-            if (_logger.IsDebug) _logger.Debug($"Restored {branch.Count} beacon main chain blocks below {header.ToString(BlockHeader.Format.FullHashAndNumber)}");
+            OnMissingBeaconHeader(number);
+            return false;
+        }
+
+        // A concurrent reorg sets the destination before it marks its branch, so when the destination is still the same after the
+        // write, that reorg marks its branch over this one. Otherwise the walk has to be repeated from the new destination.
+        bool RestoreBranch()
+        {
+            if (branch.Count > 0)
+            {
+                branch.Reverse();
+                _blockTree.UpdateBeaconMainChain(branch, branch[^1].BlockNumber);
+                if (_logger.IsDebug) _logger.Debug($"Restored {branch.Count} beacon main chain blocks around {header.ToString(BlockHeader.Format.FullHashAndNumber)}");
+            }
+
+            return _beaconPivot.ProcessDestination?.Hash == destination.Hash;
         }
     }
 
