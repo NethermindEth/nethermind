@@ -170,7 +170,7 @@ public class DebugRpcModule(
         {
             return ResultWrapper<GethLikeTxTrace>.Fail(ex.Message, ErrorCodes.InvalidInput);
         }
-        catch (Exception exception) when (exception is NativeTracerConfigException or NativeErc7562Tracer.UnsupportedFrameTransactionException)
+        catch (Exception exception) when (IsNativeTracerInputError(exception))
         {
             return ResultWrapper<GethLikeTxTrace>.Fail(exception.Message, ErrorCodes.InvalidInput);
         }
@@ -329,7 +329,7 @@ public class DebugRpcModule(
         {
             return TracingFailed<GethLikeTxTrace>(ex);
         }
-        catch (NativeTracerConfigException ex)
+        catch (Exception ex) when (IsNativeTracerInputError(ex))
         {
             return ResultWrapper<GethLikeTxTrace>.Fail(ex.Message, ErrorCodes.InvalidInput);
         }
@@ -450,6 +450,9 @@ public class DebugRpcModule(
 
         return (hasJavaScript, false);
     }
+
+    private static bool IsNativeTracerInputError(Exception exception) =>
+        exception is NativeTracerConfigException or NativeErc7562Tracer.UnsupportedFrameTransactionException;
 
     private bool CanStreamStructLogs(GethTraceOptions? options)
     {
@@ -648,7 +651,7 @@ public class DebugRpcModule(
         {
             transactionTrace = debugBridge.GetTransactionTrace(blockHash, index, cancellationToken, WithBufferedLimit(options));
         }
-        catch (NativeTracerConfigException ex)
+        catch (Exception ex) when (IsNativeTracerInputError(ex))
         {
             return ResultWrapper<GethLikeTxTrace>.Fail(ex.Message, ErrorCodes.InvalidInput);
         }
@@ -702,7 +705,7 @@ public class DebugRpcModule(
         {
             transactionTrace = debugBridge.GetTransactionTrace(block!, transactionHash, cancellationToken, WithBufferedLimit(options));
         }
-        catch (NativeTracerConfigException ex)
+        catch (Exception ex) when (IsNativeTracerInputError(ex))
         {
             return ResultWrapper<GethLikeTxTrace>.Fail(ex.Message, ErrorCodes.InvalidInput);
         }
@@ -756,7 +759,7 @@ public class DebugRpcModule(
         {
             transactionTrace = debugBridge.GetTransactionTrace(block, targetTxHash, cancellationToken, WithBufferedLimit(options));
         }
-        catch (NativeTracerConfigException ex)
+        catch (Exception ex) when (IsNativeTracerInputError(ex))
         {
             return ResultWrapper<GethLikeTxTrace>.Fail(ex.Message, ErrorCodes.InvalidInput);
         }
