@@ -16,11 +16,10 @@ internal static class BeaconPivotExtensions
     /// </remarks>
     public static void MoveProcessDestination(this IBeaconPivot beaconPivot, IBlockTree blockTree, BlockHeader header)
     {
+        beaconPivot.ProcessDestination = header; // Set before the mark, see ChainLevelHelper.TryRestoreBeaconMainChain.
         if (header.Number <= blockTree.BestKnownBeaconNumber)
         {
             blockTree.UpdateBeaconMainChain([new BlockInfo(header.GetOrCalculateHash(), 0) { BlockNumber = header.Number }], blockTree.BestKnownBeaconNumber);
         }
-
-        beaconPivot.ProcessDestination = header;
     }
 }

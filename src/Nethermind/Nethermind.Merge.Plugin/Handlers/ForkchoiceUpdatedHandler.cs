@@ -478,9 +478,11 @@ public class ForkchoiceUpdatedHandler(
     private void ReorgBeaconChainDuringSync(BlockHeader newHeadHeader, BlockInfo newHeadBlockInfo)
     {
         if (_logger.IsInfo) _logger.Info("BeaconChain reorged during the sync or cache rebuilt");
-        IReadOnlyList<BlockInfo> beaconMainChainBranch = GetBeaconChainBranch(newHeadHeader, newHeadBlockInfo);
-        _blockTree.UpdateBeaconMainChain(beaconMainChainBranch, Math.Max(beaconPivot.ProcessDestination?.Number ?? 0, newHeadHeader.Number));
+        // Set before the branch is read and marked, see ChainLevelHelper.TryRestoreBeaconMainChain.
+        ulong previousDestination = beaconPivot.ProcessDestination?.Number ?? 0;
         beaconPivot.ProcessDestination = newHeadHeader;
+        IReadOnlyList<BlockInfo> beaconMainChainBranch = GetBeaconChainBranch(newHeadHeader, newHeadBlockInfo);
+        _blockTree.UpdateBeaconMainChain(beaconMainChainBranch, Math.Max(previousDestination, newHeadHeader.Number));
     }
 
     private IReadOnlyList<BlockInfo> GetBeaconChainBranch(BlockHeader newHeadHeader, BlockInfo newHeadBlockInfo)
