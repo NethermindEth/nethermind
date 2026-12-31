@@ -323,7 +323,8 @@ public class DebugBridge : IDebugBridge
             throw new InvalidDataException("Receipts root mismatch");
         }
 
-        _receiptStorage.Insert(block, txReceipts);
+        // A block selected by hash may be off the main chain: its transactions are then not indexed as canonical.
+        _receiptStorage.Insert(block, txReceipts, ensureCanonical: _blockTree.IsMainChain(block.Header));
     }
 
     public GethLikeTxTrace? GetTransactionTrace(Hash256 transactionHash, CancellationToken cancellationToken, GethTraceOptions? gethTraceOptions = null, Utf8JsonWriter? writer = null, PipeWriter? pipeWriter = null) =>

@@ -2118,7 +2118,10 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool flatFil
         }
     }
 
-    public enum UnindexedStore { AddedToMain, Insert, BatchDecoded, BatchNetwork, BatchPrepared }
+    public enum UnindexedStore { AddedToMain, Insert, Migration, BatchDecoded, BatchNetwork, BatchPrepared, BatchPreparedNetwork }
+
+    private void AssumeStoreTakesTheReceipts(UnindexedStore store) =>
+        Assume.That(store is not (UnindexedStore.BatchNetwork or UnindexedStore.BatchPreparedNetwork) || useCompactReceipts, "Only compact receipts encode network receipts.");
 
     /// <summary>Stores <paramref name="block"/> as canonical through one of the paths that leave it out of the index.</summary>
     private void StoreCanonical(UnindexedStore store, Block block, TxReceipt[] receipts)
@@ -2131,22 +2134,32 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool flatFil
             case UnindexedStore.Insert:
                 _storage.Insert(block, receipts);
                 return;
+            case UnindexedStore.Migration:
+                ((IReceiptMigrationStore)_storage).InsertForMigration(block, receipts);
+                return;
         }
 
         // Disposed, and so committed, also when the insert throws: the receipts feed does the same.
         using IPreparedReceiptsInsertBatch batch = (IPreparedReceiptsInsertBatch)_storage.StartInsertBatch();
+        IReleaseSpec spec = _specProvider.GetSpec(block.Header);
+        ReceiptMessageDecoder messageDecoder = new();
         switch (store)
         {
             case UnindexedStore.BatchDecoded:
                 batch.Insert(block, receipts);
                 break;
             case UnindexedStore.BatchNetwork:
-                ReceiptMessageDecoder messageDecoder = new();
                 byte[] message = RlpTestHelper.EncodeSequence([.. receipts.Select(receipt => messageDecoder.Encode(receipt, RlpBehaviors.Eip658Receipts))]);
                 Assert.That(batch.TryInsertNetworkReceipts(block, message, withBloom: true), Is.True);
                 break;
+            case UnindexedStore.BatchPreparedNetwork:
+                byte[] encodedBlock = new BlockDecoder().Encode(block);
+                byte[] encodedReceipts = RlpTestHelper.EncodeSequence([.. receipts.Select(receipt => messageDecoder.Encode(receipt, RlpBehaviors.Eip658Receipts))]);
+                Assert.That(batch.TryPrepareNetworkReceipts(block.Header, encodedBlock, encodedReceipts, withBloom: true, spec, out PreparedReceiptsInsert? preparedNetwork), Is.True);
+                batch.InsertPrepared(preparedNetwork!);
+                break;
             default:
-                Assert.That(batch.TryPrepare(block, receipts, _specProvider.GetSpec(block.Header), out PreparedReceiptsInsert? prepared), Is.True);
+                Assert.That(batch.TryPrepare(block, receipts, spec, out PreparedReceiptsInsert? prepared), Is.True);
                 batch.InsertPrepared(prepared!);
                 break;
         }
@@ -2155,7 +2168,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool flatFil
     [Test]
     public void LowestIndexedTxBlockNumber_rises_only_above_an_unindexed_block_that_has_transactions([Values] UnindexedStore store, [Values] bool withTransactions)
     {
-        Assume.That(store != UnindexedStore.BatchNetwork || useCompactReceipts, "Only compact receipts encode network receipts.");
+        AssumeStoreTakesTheReceipts(store);
         _receiptConfig.TxLookupLimit = ulong.MaxValue;
         (Block block, TxReceipt[] receipts) = PrepareBlock(withTransactions ? null : Build.A.Block.WithNumber(1).TestObject);
         _blockTree.FindBestSuggestedHeader().Returns(block.Header);
@@ -2165,11 +2178,57 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool flatFil
         Assert.That(_storage.LowestIndexedTxBlockNumber, Is.EqualTo(withTransactions ? block.Number + 1 : 0ul));
     }
 
+    // A rewind announces its target again, a migration and debug_insertReceipts store a block again: the limit then
+    // refuses a block whose entries, written under an earlier limit, are all still there.
+    [Test]
+    public void LowestIndexedTxBlockNumber_is_not_raised_for_an_unindexed_block_whose_entries_are_there([Values] UnindexedStore store, [Values] bool compactEntry)
+    {
+        AssumeStoreTakesTheReceipts(store);
+        _receiptConfig.TxLookupLimit = ulong.MaxValue;
+        (Block block, TxReceipt[] receipts) = PrepareBlock();
+        _blockTree.FindBestSuggestedHeader().Returns(block.Header);
+        IDb transactionDb = _receiptsDb.GetColumnDb(ReceiptsColumns.Transactions);
+        byte[] indexEntry = compactEntry ? Rlp.Encode(block.Number) : block.Hash!.BytesToArray();
+        transactionDb.Set(block.Transactions[0].Hash!.Bytes, indexEntry);
+
+        StoreCanonical(store, block, receipts);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(transactionDb[block.Transactions[0].Hash!.Bytes], Is.EqualTo(indexEntry), "the entry is kept");
+            Assert.That(_storage.LowestIndexedTxBlockNumber, Is.Zero, "the index still covers the block");
+        }
+    }
+
+    [Test]
+    public void LowestIndexedTxBlockNumber_rises_above_an_unindexed_block_the_index_covers_only_in_part(
+        [Values] UnindexedStore store, [Values] bool compactEntry, [Values] bool entriesOfAnotherBlock)
+    {
+        AssumeStoreTakesTheReceipts(store);
+        _receiptConfig.TxLookupLimit = ulong.MaxValue;
+        (Block block, _) = PrepareBlock(Build.A.Block.WithNumber(5)
+            .WithTransactions(Build.A.Transaction.WithNonce(1).SignedAndResolved().TestObject, Build.A.Transaction.WithNonce(2).SignedAndResolved().TestObject)
+            .WithReceiptsRoot(TestItem.KeccakA)
+            .TestObject);
+        TxReceipt[] receipts = [Build.A.Receipt.WithCalculatedBloom().TestObject, Build.A.Receipt.WithCalculatedBloom().TestObject];
+        Block indexedBlock = entriesOfAnotherBlock ? Build.A.Block.WithNumber(4).TestObject : block;
+        _blockTree.FindBestSuggestedHeader().Returns(block.Header);
+        IDb transactionDb = _receiptsDb.GetColumnDb(ReceiptsColumns.Transactions);
+        byte[] indexEntry = compactEntry ? Rlp.Encode(indexedBlock.Number) : indexedBlock.Hash!.BytesToArray();
+        transactionDb.Set(block.Transactions[0].Hash!.Bytes, indexEntry);
+        // The second transaction has an entry only where it names another block.
+        if (entriesOfAnotherBlock) transactionDb.Set(block.Transactions[1].Hash!.Bytes, indexEntry);
+
+        StoreCanonical(store, block, receipts);
+
+        Assert.That(_storage.LowestIndexedTxBlockNumber, Is.EqualTo(block.Number + 1));
+    }
+
     [Test]
     public void An_unindexed_block_is_not_stored_when_its_index_floor_cannot_be_written(
-        [Values(UnindexedStore.Insert, UnindexedStore.BatchDecoded, UnindexedStore.BatchNetwork, UnindexedStore.BatchPrepared)] UnindexedStore store)
+        [Values(UnindexedStore.Insert, UnindexedStore.Migration, UnindexedStore.BatchDecoded, UnindexedStore.BatchNetwork, UnindexedStore.BatchPrepared)] UnindexedStore store)
     {
-        Assume.That(store != UnindexedStore.BatchNetwork || useCompactReceipts, "Only compact receipts encode network receipts.");
+        AssumeStoreTakesTheReceipts(store);
         _receiptConfig.TxLookupLimit = ulong.MaxValue;
         (Block block, TxReceipt[] receipts) = PrepareBlock();
         _blockTree.FindBestSuggestedHeader().Returns(block.Header);

@@ -332,6 +332,37 @@ public class DeferredReceiptStorageTests(bool useCompactReceipts)
         }
     }
 
+    // The entries of a block announced beyond the limit are all there, as after a head rewind. The queued write of a
+    // sibling that shares the transaction lands afterwards and points its entry away.
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Deferred_skip_raises_the_index_floor_only_while_a_canonical_write_is_queued([Values] bool siblingWriteQueued)
+    {
+        _receiptConfig.TxLookupLimit = 1;
+        _receiptConfig.CompactTxIndex = false;
+        Transaction shared = Build.A.Transaction.WithNonce(1).SignedAndResolved().TestObject;
+        Block block = Build.A.Block.WithNumber(1).WithTransactions(shared).TestObject;
+        Block sibling = Build.A.Block.WithNumber(1).WithTimestamp(1).WithTransactions(shared).TestObject;
+        BlockHeader next = Build.A.BlockHeader.WithNumber(2).TestObject;
+        IDb transactionDb = _receiptsDb.GetColumnDb(ReceiptsColumns.Transactions);
+        transactionDb.PutSpan(shared.Hash!.Bytes, block.Hash!.Bytes);
+
+        if (siblingWriteQueued)
+        {
+            _blockTree.FindBestSuggestedHeader().Returns(sibling.Header);
+            _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(sibling));
+        }
+
+        _blockTree.FindBestSuggestedHeader().Returns(next);
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(block));
+        _writer.Drain();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(transactionDb[shared.Hash.Bytes], Is.EqualTo((siblingWriteQueued ? sibling : block).Hash!.BytesToArray()), "the queued write lands after the block is announced");
+            Assert.That(_storage.LowestIndexedTxBlockNumber, Is.EqualTo(siblingWriteQueued ? block.Number + 1 : 0ul));
+        }
+    }
+
     [Test, MaxTime(Timeout.MaxTestTime)]
     public void Deferred_prune_removes_nothing_while_the_index_floor_cannot_be_written()
     {

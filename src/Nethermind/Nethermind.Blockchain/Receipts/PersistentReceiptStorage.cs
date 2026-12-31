@@ -213,8 +213,7 @@ namespace Nethermind.Blockchain.Receipts
 
             // Capture the lookup-limit horizon now, for the deferred writer too; at dequeue time queue lag would skip near-horizon indexes.
             bool shouldIndex = ShouldIndexTxs(block.Number, lastBlockNumber);
-            // An empty block has no entry to miss, so it leaves the index complete.
-            if (!shouldIndex && hasTransactions) RaiseLowestIndexedTxBlockNumber(block.Number + 1);
+            if (!shouldIndex && hasTransactions) RecordSkippedIndex(block);
 
             if (_deferredWriter is null)
             {
@@ -462,8 +461,8 @@ namespace Nethermind.Blockchain.Receipts
 
         /// <summary>Tells whether a canonical block is indexed under the current <see cref="IReceiptConfig.TxLookupLimit"/>.</summary>
         /// <remarks>
-        /// Records nothing. A path that stores a canonical block with transactions on a refusal raises
-        /// <see cref="LowestIndexedTxBlockNumber"/> itself, once the block is accepted and before it is written.
+        /// Records nothing. A path that stores a canonical block on a refusal calls <see cref="RecordSkippedIndex(Block)"/>
+        /// itself, once the block is accepted and before it is written.
         /// </remarks>
         private bool ShouldIndexTxs(ulong blockNumber, ulong lastBlockNumber) =>
             _receiptConfig.TxLookupLimit != ulong.MaxValue
@@ -489,6 +488,56 @@ namespace Nethermind.Blockchain.Receipts
                 _defaultColumn.PutSpan(LowestIndexedTxBlockNumberKey.Bytes, blockNumber.ToBigEndianSpanWithoutLeadingZeros(out _));
                 Volatile.Write(ref _lowestIndexedTxBlockNumber, blockNumber);
             }
+        }
+
+        /// <summary>
+        /// Raises <see cref="LowestIndexedTxBlockNumber"/> above a canonical block that is stored without being
+        /// indexed, unless the index has every entry of the block already.
+        /// </summary>
+        /// <remarks>
+        /// <see cref="ShouldIndexTxs"/> answers for the current limit only. A block that was indexed under an earlier
+        /// one and is announced or stored again, as by a head rewind or a receipts migration, keeps its entries, and
+        /// an empty block has none to miss. Nothing is read for a block below the record. The entries count only
+        /// while no canonical write is queued, as one may still point a transaction of this block at another block.
+        /// </remarks>
+        private void RecordSkippedIndex(Block block)
+        {
+            if (block.Number < LowestIndexedTxBlockNumber) return;
+
+            // Before the entries are read: a queued write is removed from here only once it is in the index.
+            bool indexIsSettled = _pendingCanonical.IsEmpty;
+            foreach (Transaction transaction in block.Transactions)
+            {
+                Hash256 transactionHash = transaction.Hash ?? transaction.CalculateHash();
+                if (indexIsSettled && HasIndexEntry(transactionHash.Bytes, block.Number, block.Hash!)) continue;
+
+                RaiseLowestIndexedTxBlockNumber(block.Number + 1);
+                return;
+            }
+        }
+
+        /// <inheritdoc cref="RecordSkippedIndex(Block)"/>
+        private void RecordSkippedIndex(ulong blockNumber, Hash256 blockHash, ReadOnlySpan<ValueHash256> transactionHashes)
+        {
+            if (blockNumber < LowestIndexedTxBlockNumber) return;
+
+            bool indexIsSettled = _pendingCanonical.IsEmpty;
+            foreach (ref readonly ValueHash256 transactionHash in transactionHashes)
+            {
+                if (indexIsSettled && HasIndexEntry(transactionHash.Bytes, blockNumber, blockHash)) continue;
+
+                RaiseLowestIndexedTxBlockNumber(blockNumber + 1);
+                return;
+            }
+        }
+
+        /// <summary>Tells whether the durable index names the block for a transaction, by hash or, in the compact form, by number.</summary>
+        private bool HasIndexEntry(ReadOnlySpan<byte> transactionHash, ulong blockNumber, Hash256 blockHash)
+        {
+            TxIndexEntry entry = default;
+            return _transactionDb.TryGet(transactionHash, ReadFlags.None, static (value, target) => target[0] = TxIndexEntry.Decode(value), new Span<TxIndexEntry>(ref entry))
+                && entry.Found
+                && (entry.BlockHash is { } indexedBlockHash ? indexedBlockHash == blockHash : entry.BlockNumber == blockNumber);
         }
 
         public Hash256? FindBlockHash(Hash256 txHash)
@@ -1333,7 +1382,7 @@ namespace Nethermind.Blockchain.Receipts
 
             // Once the receipts are accepted, as rejected ones store no block, and before they are written, as the
             // record must not trail the stored blocks.
-            if (recordSkippedIndex) RaiseLowestIndexedTxBlockNumber(block.Number + 1);
+            if (recordSkippedIndex) RecordSkippedIndex(block);
 
             if (bodies is not null)
             {
@@ -1582,12 +1631,12 @@ namespace Nethermind.Blockchain.Receipts
                 try
                 {
                     BlockHeader header = prepared.Header;
-                    // Counted on the block when it is decoded, as its hashes are not prepared while the index is off.
-                    int transactionCount = prepared.IsNetworkEncoded ? txHashes.Length : prepared.DecodedBlock!.Transactions.Length;
-                    if (transactionCount > 0 && !_storage.ShouldIndexTxs(header.Number, LastBlockNumber))
+                    if (!_storage.ShouldIndexTxs(header.Number, LastBlockNumber))
                     {
                         // Before the receipts are staged: the caller may commit the batch after a failure here.
-                        _storage.RaiseLowestIndexedTxBlockNumber(header.Number + 1);
+                        // From the block when it is decoded, as its hashes are not prepared while the index is off.
+                        if (prepared.IsNetworkEncoded) _storage.RecordSkippedIndex(header.Number, header.Hash!, txHashes);
+                        else _storage.RecordSkippedIndex(prepared.DecodedBlock!);
                     }
 
                     _storage.StoreReceipts(_bodies, header.Number, header.Hash!, encodedRlp, WriteFlags.None, _flatFileWrites);
@@ -1721,7 +1770,7 @@ namespace Nethermind.Blockchain.Receipts
             {
                 // Once the receipts are accepted, as rejected ones store no block, and before they are written, as the
                 // record must not trail the stored blocks.
-                if (recordSkippedIndex) RaiseLowestIndexedTxBlockNumber(block.Number + 1);
+                if (recordSkippedIndex) RecordSkippedIndex(block);
                 StoreReceipts(bodies, block.Number, block.Hash!, rlp, WriteFlags.None, flatFileWrites);
                 insertedReceipts = DecodeInsertedNetworkReceiptsIfSubscribed(block.Header, spec, rlp, txHashes, block);
             }
