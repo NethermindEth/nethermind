@@ -1660,6 +1660,170 @@ public class OtsRpcModuleTests
         Assert.That(source.CertifiedRangeCount, Is.LessThanOrEqualTo(StoredTraceSource.MaxCertifiedRanges));
     }
 
+    [Test]
+    public async Task Stored_trace_source_preserves_lower_cache_entries_across_tip_reorg()
+    {
+        await using Fixture f = new(positions: true);
+        for (int i = 0; i < 6; i++) f.AddBlock(Call(TestItem.AddressA));
+        ulong tip = f.Tree.Head!.Number;
+
+        CountingSpanDb countingDb = new(f.Store);
+        StoredTraceSource source = new(
+            countingDb,
+            f.Tree,
+            f.Container.Resolve<ITraceSerializer<ParityLikeTxTrace>>(),
+            f.Container.Resolve<ISpecProvider>(),
+            traceStoreConfig: new TraceStoreConfig { Enabled = true, BlocksToKeep = 0 });
+
+        // Certify blocks 1..4 as one range and block 6 (tip) as a separate range.
+        source.EnsureRangeAvailable(1, 4, CancellationToken.None);
+        source.EnsureRangeAvailable(tip, tip, CancellationToken.None);
+        int readsBeforeReorg = countingDb.SpanReads;
+
+        // Reorg ONLY the tip block (height 6): blocks 1..4 must remain cached and NOT be re-read.
+        Block parent = f.Blocks[^2];
+        Block replacement = Build.A.Block.WithParent(parent).WithTimestamp(parent.Timestamp + 99).WithReceiptsRoot(TestItem.KeccakA).TestObject;
+        f.Tree.SuggestBlock(replacement);
+        f.Tree.TryUpdateMainChain(replacement.Header, true, true, replacement);
+
+        source.EnsureRangeAvailable(1, 4, CancellationToken.None);
+        Assert.That(countingDb.SpanReads, Is.EqualTo(readsBeforeReorg), "Tip reorg must not invalidate lower cached ranges");
+    }
+
+    [Test]
+    public async Task Query_traces_eip7906_assert_revert_preserves_prefix_frame_gas_and_frontier_empty_deposit()
+    {
+        await using Fixture f = new(positions: true);
+        f.AddBlock(Call(TestItem.AddressB));
+        int blockIdx = f.Blocks.Count - 1;
+        Block block = f.Blocks[blockIdx];
+        ulong bn = block.Number;
+        Hash256 txHash = block.Transactions[0].Hash!;
+
+        // 1. EIP-7906 ASSERT frame revert: root error "ASSERT frame reverted" with RolledBackFrames=[2, 3].
+        //    Frame 0 (DEFAULT/VERIFY prefix): committed (reverted=false).
+        //    Frame 1 (unfundable SENDER): Result=null, Error="Reverted", ExecutionGasUsed=3000 -> gasUsed=0xbb8.
+        //    Frame 2 (ASSERT): failed -> reverted=true.
+        //    Frame 3 (skipped): Result=null, Error="frame skipped" -> gasUsed=0x0.
+        ParityTraceAction prefixFrame = new()
+        {
+            Type = "call", CallType = "call", From = TestItem.AddressA, To = TestItem.AddressB, Value = 100,
+            Gas = 50_000, TraceAddress = new([0]), Result = new ParityTraceResult { GasUsed = 12_000, Output = [] }
+        };
+        ParityTraceAction unfundableFrame = new()
+        {
+            Type = "call", CallType = "call", From = TestItem.AddressA, To = TestItem.AddressC, Value = 100,
+            Gas = 50_000, TraceAddress = new([1]), Error = "Reverted", Result = null, ExecutionGasUsed = 3_000
+        };
+        ParityTraceAction assertFrame = new()
+        {
+            Type = "call", CallType = "call", From = TestItem.AddressA, To = TestItem.AddressD, Value = 0,
+            Gas = 50_000, TraceAddress = new([2]), Error = "Reverted", Result = null
+        };
+        ParityTraceAction skippedFrame = new()
+        {
+            Type = "call", CallType = "call", From = TestItem.AddressA, To = TestItem.AddressE, Value = 0,
+            Gas = 50_000, TraceAddress = new([3]), Error = ParityLikeTxTracer.SkippedFrameError, Result = null
+        };
+        ParityTraceAction frontierCreate = new()
+        {
+            Type = "create", CreationMethod = "create", From = TestItem.AddressA, Value = 0,
+            Gas = 100_000, TraceAddress = new([0, 0]), CodeDepositSkipped = true,
+            Result = new ParityTraceResult { Address = TestItem.AddressF, Code = [0xaa, 0xbb, 0xcc], GasUsed = 10_000 }
+        };
+        prefixFrame.Subtraces.Add(frontierCreate);
+
+        ParityTraceAction root = new()
+        {
+            Type = "call", CallType = "call", From = TestItem.AddressA, To = Eip8141Constants.EntryPointAddress,
+            Gas = 200_000, TraceAddress = new([]), Error = ParityLikeTxTracer.AssertFrameRevertedError, Result = null,
+            Subtraces = [prefixFrame, unfundableFrame, assertFrame, skippedFrame]
+        };
+        ParityLikeTxTrace trace = new()
+        {
+            BlockHash = block.Hash, BlockNumber = block.Number, TransactionHash = txHash, TransactionPosition = 0,
+            RolledBackFrames = [2, 3], Precompiles = [], Action = root
+        };
+
+        f.Traces[blockIdx] = [trace];
+        f.Save(blockIdx);
+
+        StoredTraceSource source = new(
+            f.Store,
+            f.Tree,
+            f.Container.Resolve<ITraceSerializer<ParityLikeTxTrace>>(),
+            f.Container.Resolve<ISpecProvider>(),
+            traceStoreConfig: new TraceStoreConfig { Enabled = true, BlocksToKeep = 0, DeserializationParallelization = 1 });
+
+        QueryTraceFilter includeAll = new(null, null, null, IncludeReverted: true, TransfersOnly: false, SelectedFields: null);
+        List<QueryFrame> streamingFrames = source.ReadFrames(bn, bn, descending: false, includeAll, CancellationToken.None).Single().Frames;
+        List<QueryFrame> decodedFrames = [];
+        QueryFrame.CollectFromTraces(block.Header, [trace], descending: false, includeAll, decodedFrames);
+
+        foreach (List<QueryFrame> frames in new[] { streamingFrames, decodedFrames })
+        {
+            QueryFrame f0 = frames.Single(fr => fr.TraceAddress.SequenceEqual([0]));
+            QueryFrame f00 = frames.Single(fr => fr.TraceAddress.SequenceEqual([0, 0]));
+            QueryFrame f1 = frames.Single(fr => fr.TraceAddress.SequenceEqual([1]));
+            QueryFrame f2 = frames.Single(fr => fr.TraceAddress.SequenceEqual([2]));
+            QueryFrame f3 = frames.Single(fr => fr.TraceAddress.SequenceEqual([3]));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(f0.Reverted, Is.False, "Committed validation prefix must not be marked reverted on ASSERT failure");
+                Assert.That(f00.Output, Is.EqualTo("0x"), "Frontier CREATE with skipped code deposit must report empty output");
+                Assert.That(f1.GasUsed, Is.EqualTo("0xbb8"), "Undispatched unfundable frame must report captured execution gas (3000)");
+                Assert.That(f2.Reverted, Is.True);
+                Assert.That(f3.Reverted, Is.True);
+                Assert.That(f3.GasUsed, Is.EqualTo("0x0"), "Skipped frame must report zero gasUsed");
+            }
+        }
+    }
+
+    [Test]
+    public async Task Stored_trace_source_emits_index_proven_empty_prefix_before_candidate_cancel()
+    {
+        using IndexEnvironment env = new();
+        await using Fixture f = new(env, positions: true);
+        f.AddBlock(Call(TestItem.AddressC)); // no AddressA
+        f.AddBlock(Call(TestItem.AddressA)); // has AddressA
+        await BuildIndex(f);
+        ulong emptyBn = f.Blocks[^2].Number;
+        ulong matchBn = f.Blocks[^1].Number;
+
+        using CancellationTokenSource cts = new();
+        ObservedDb observed = new(f.Store, disposeInner: false);
+        byte[] matchHash = f.Blocks[^1].Hash!.Bytes.ToArray();
+        int matchReads = 0;
+        observed.OnSpanKey = key =>
+        {
+            // First read of matchBn is CheckCoverage (preflight); second read is ReadFrames -> cancel during ReadFrames!
+            if (key.AsSpan().SequenceEqual(matchHash) && Interlocked.Increment(ref matchReads) >= 2)
+            {
+                cts.Cancel();
+            }
+        };
+
+        StoredTraceSource source = new(
+            observed,
+            f.Tree,
+            f.Container.Resolve<ITraceSerializer<ParityLikeTxTrace>>(),
+            f.Container.Resolve<ISpecProvider>(),
+            addressIndex: f.Container.Resolve<TraceAddressIndex>(),
+            traceStoreConfig: new TraceStoreConfig { Enabled = true, BlocksToKeep = 0, DeserializationParallelization = 1 });
+
+        QueryTraceFilter filter = new([TestItem.AddressA], null, null, IncludeReverted: false, TransfersOnly: false, SelectedFields: null);
+        List<ulong> yieldedBlocks = [];
+        Assert.Throws<OperationCanceledException>(() =>
+        {
+            foreach ((BlockHeader hdr, _) in source.ReadFrames(emptyBn, matchBn, descending: false, filter, cts.Token))
+            {
+                yieldedBlocks.Add(hdr.Number);
+            }
+        });
+
+        Assert.That(yieldedBlocks, Is.EqualTo(new[] { emptyBn }), "Index-proven empty prefix must be yielded before reading candidate block");
+    }
+
     private sealed class CountingSpanDb(IDb inner) : IDb
     {
         private int _spanReads;

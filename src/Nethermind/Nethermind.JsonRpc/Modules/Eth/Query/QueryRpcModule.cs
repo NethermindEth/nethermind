@@ -73,6 +73,8 @@ public sealed class QueryRpcModule(
 
     private const ulong MaxLinearLogWindow = 4_096;
     private const ulong MaxIndexedLogWindow = 65_536;
+    internal const long DefaultMaxResponseBytes = 32L * 1024 * 1024;
+    internal long MaxResponseBytes { get; set; } = DefaultMaxResponseBytes;
 
     private static readonly HashSet<string> ReceiptOnlyFields =
         JsonNames([typeof(ReceiptForRpc)], "logs", "frameReceipts", "transactionHash", "blockHash", "blockNumber", "transactionIndex", "from", "to", "type", "blockGasUsed", "executionGasUsed", "storageGasUsed");
@@ -117,8 +119,10 @@ public sealed class QueryRpcModule(
             if (startVersion < 0)
                 throw new ResourceNotFoundException("query range changed during the scan");
 
-            BlockHeader from = Header(r.FromBlock ?? (r.Descending ? BlockParameter.Latest : BlockParameter.Earliest));
-            BlockHeader to = Header(r.ToBlock ?? (r.Descending ? BlockParameter.Earliest : BlockParameter.Latest));
+            BlockParameter fromParam = r.FromBlock ?? (r.Descending ? BlockParameter.Latest : new BlockParameter(0UL));
+            BlockParameter toParam = r.ToBlock ?? (r.Descending ? new BlockParameter(0UL) : BlockParameter.Latest);
+            BlockHeader from = Header(fromParam);
+            BlockHeader to = fromParam == toParam ? from : Header(toParam);
             if (r.Descending ? from.Number < to.Number : from.Number > to.Number)
                 throw QueryException.Invalid($"invalid block range params: fromBlock {from.Number}, toBlock {to.Number}");
 
@@ -134,25 +138,21 @@ public sealed class QueryRpcModule(
 
             if (receipts || transactions || size)
             {
-                bool hasStoredReceipts = receiptFinder is not NullReceiptStorage
-                    && (receiptConfig?.StoreReceipts ?? true)
-                    && receiptConfig?.DeriveFromState != true;
                 bool canRegenerate = receiptFinder is RegeneratingReceiptFinder && eip658Floor.HasValue && caps is not null && !caps.State.Disabled;
+                bool useStoredReceiptFastPath = receiptConfig?.DeriveFromState != true && (receiptConfig?.StoreReceipts ?? true);
+                bool bodiesCovered = caps is not null && caps.Head.Number >= hi && !caps.Blocks.Disabled && caps.Blocks.OldestBlock is not null;
+                ulong bodyFloor = bodiesCovered ? caps!.Blocks.OldestBlock!.Value : ulong.MaxValue;
                 ulong checkHi = hi;
-                if (caps is not null && caps.Head.Number >= hi && !caps.Blocks.Disabled
-                    && (!receipts || (hasStoredReceipts && !caps.Receipts.Disabled) || canRegenerate))
+                if (bodiesCovered && (!receipts || canRegenerate))
                 {
-                    ulong? floor = caps.Blocks.OldestBlock;
-                    if (receipts && floor.HasValue)
+                    ulong? floor = bodyFloor;
+                    if (receipts)
                     {
-                        ulong? receiptFloor = hasStoredReceipts && !caps.Receipts.Disabled ? caps.Receipts.OldestBlock : null;
-                        // Regenerating receipts for block B requires EIP-658 and parent block B - 1's state.
-                        if (canRegenerate && caps.State.OldestBlock is { } stateFloor && stateFloor < ulong.MaxValue)
-                        {
-                            ulong regenFloor = Math.Max(stateFloor + 1, eip658Floor!.Value);
-                            receiptFloor = receiptFloor is { } rf ? Math.Min(rf, regenFloor) : regenFloor;
-                        }
-                        floor = receiptFloor is { } first ? Math.Max(first, floor.Value) : null;
+                        // Only independently established state regeneration certifies receipt availability;
+                        // in full sync EthCapabilitiesProvider maps an uninitialized receipt pointer to 0 even if StoreReceipts was off.
+                        floor = caps!.State.OldestBlock is { } stateFloor && stateFloor < ulong.MaxValue
+                            ? Math.Max(Math.Max(stateFloor + 1, eip658Floor!.Value), bodyFloor)
+                            : null;
                     }
                     if (needsStatus && floor.HasValue)
                     {
@@ -171,10 +171,22 @@ public sealed class QueryRpcModule(
                         traceSource.EnsureRangeAvailable(lo, preByzHi, budget.Token);
                     }
 
+                    IReceiptStorage? receiptStorage = useStoredReceiptFastPath ? receiptFinder as IReceiptStorage : null;
                     foreach (ulong number in Range(lo, checkHi))
                     {
                         budget.Token.ThrowIfCancellationRequested();
+                        bool bodyCertified = number >= bodyFloor;
+                        bool postByzantium = eip658Floor is { } f && number >= f;
+                        if (receiptStorage is not null && (!needsStatus || postByzantium) && (bodyCertified || (!transactions && !size)))
+                        {
+                            BlockHeader header = HeaderAt(number);
+                            if (receipts && header.ReceiptsRoot != Keccak.EmptyTreeHash && !receiptStorage.HasBlock(number, header.Hash!))
+                                throw new ResourceNotFoundException($"receipts of block {number} are not available");
+                            continue;
+                        }
+
                         Block block = FindBlock(number);
+                        budget.Token.ThrowIfCancellationRequested();
                         if (receipts && block.Transactions.Length != 0)
                         {
                             TxReceipt[] blockReceipts = GetReceiptsOrThrow(block);
@@ -183,7 +195,7 @@ public sealed class QueryRpcModule(
                             {
                                 if (traceSource is null)
                                     throw new ResourceNotFoundException($"transaction status of block {number} is not available");
-                                if (eip658Floor is { } f && number >= f)
+                                if (postByzantium)
                                     traceSource.EnsureRangeAvailable(number, number, budget.Token);
                             }
                         }
@@ -207,7 +219,7 @@ public sealed class QueryRpcModule(
             List<Item> items = [];
             List<QueryValue>? joinedTransactions = kind.Primary != "transactions" && r.Fields.ContainsKey("transactions") ? [] : null;
             List<QueryValue>? joinedBlocks = kind.Primary != "blocks" && r.Fields.ContainsKey("blocks") ? [] : null;
-            ulong cursor = Page(r, from.Number, to.Number, scan, owned, items, joinedTransactions, joinedBlocks, budget);
+            ulong cursor = Page(r, kind, from.Number, to.Number, scan, owned, items, joinedTransactions, joinedBlocks, budget);
             HashSet<string>? names = r.Fields[kind.Primary];
             if (kind.Primary is "transactions" or "blocks") names ??= SupportedFields[kind.Primary];
             List<QueryValue> primary = [with(items.Count)];
@@ -258,6 +270,7 @@ public sealed class QueryRpcModule(
 
     private ulong Page(
         QueryRequest r,
+        QueryKind kind,
         ulong from,
         ulong to,
         Scan scan,
@@ -267,6 +280,7 @@ public sealed class QueryRpcModule(
         List<QueryValue>? joinedBlocks,
         CancellationTokenSource budget)
     {
+        HashSet<string>? primaryFields = r.Fields[kind.Primary];
         HashSet<string>? transactionFields = joinedTransactions is not null ? r.Fields["transactions"] : null;
         HashSet<string>? blockFields = joinedBlocks is not null ? r.Fields["blocks"] : null;
         bool needTxReceipt = joinedTransactions is not null && NeedsReceipt(transactionFields);
@@ -275,11 +289,18 @@ public sealed class QueryRpcModule(
         HashSet<string>? txNames = joinedTransactions is not null ? transactionFields ?? SupportedFields["transactions"] : null;
         HashSet<string>? blockNames = joinedBlocks is not null ? blockFields ?? SupportedFields["blocks"] : null;
 
+        long maxResponseBytes = MaxResponseBytes;
+        long totalBytes = 0;
         ulong? completed = null;
         try
         {
             foreach ((ulong block, List<Item> found) in scan(r, from, to, owned, budget.Token))
             {
+                if (budget.IsCancellationRequested)
+                {
+                    return completed ?? throw LimitExceeded();
+                }
+
                 if (rpcConfig.MaxLogsPerResponse > 0 && items.Count + found.Count > rpcConfig.MaxLogsPerResponse)
                 {
                     return block == from ? throw LimitExceeded() : r.Descending ? block + 1 : block - 1;
@@ -291,6 +312,23 @@ public sealed class QueryRpcModule(
                 List<QueryValue>? blockObjs = joinedBlocks is not null && found.Count > 0
                     ? BuildBlockRelation(found, blockNames!, needBlockSize, budget.Token)
                     : null;
+
+                if (budget.IsCancellationRequested)
+                {
+                    return completed ?? throw LimitExceeded();
+                }
+
+                if (maxResponseBytes > 0 && found.Count > 0)
+                {
+                    long blockBytes = EstimateItemsBytes(found, primaryFields);
+                    if (blockTxs is not null) blockBytes += EstimateQueryValuesBytes(blockTxs, transactionFields);
+                    if (blockObjs is not null) blockBytes += EstimateQueryValuesBytes(blockObjs, blockFields);
+                    if (totalBytes + blockBytes > maxResponseBytes)
+                    {
+                        return block == from ? throw LimitExceeded() : r.Descending ? block + 1 : block - 1;
+                    }
+                    totalBytes += blockBytes;
+                }
 
                 items.AddRange(found);
                 if (blockTxs is not null) joinedTransactions!.AddRange(blockTxs);
@@ -316,6 +354,82 @@ public sealed class QueryRpcModule(
         return to;
     }
 
+    private static long EstimateItemsBytes(List<Item> found, HashSet<string>? selected)
+    {
+        long bytes = 0;
+        for (int i = 0; i < found.Count; i++)
+        {
+            bytes += EstimatePartsBytes(found[i].Parts, selected);
+        }
+        return bytes;
+    }
+
+    private static long EstimateQueryValuesBytes(List<QueryValue> values, HashSet<string>? selected)
+    {
+        long bytes = 0;
+        for (int i = 0; i < values.Count; i++)
+        {
+            bytes += EstimatePartsBytes(values[i].Parts, selected);
+        }
+        return bytes;
+    }
+
+    private static long EstimatePartsBytes(object[] parts, HashSet<string>? selected)
+    {
+        long size = 2;
+        for (int p = 0; p < parts.Length; p++)
+        {
+            switch (parts[p])
+            {
+                case SerializedLog log:
+                    size += log.Json.Length;
+                    break;
+                case BlockForRpc blk:
+                    size += selected is null ? 700 : selected.Count * 40L;
+                    if (selected is null || selected.Contains("logsBloom")) size += 516;
+                    if (selected is null || selected.Contains("extraData")) size += 2L * (blk.ExtraData?.Length ?? 0);
+                    break;
+                case TransactionForRpc tx:
+                    size += selected is null ? 560 : selected.Count * 40L;
+                    if (selected is null || selected.Contains("input"))
+                    {
+                        if (tx is LegacyTransactionForRpc legacy && legacy.Input is { } inp) size += 2L * inp.Length;
+                    }
+                    if ((selected is null || selected.Contains("accessList")) && tx is AccessListTransactionForRpc alTx && alTx.AccessList is { } al)
+                    {
+                        (int addressesCount, int storageKeysCount) = al.ToAccessList().Count;
+                        size += 50L * addressesCount + 69L * storageKeysCount;
+                    }
+                    if ((selected is null || selected.Contains("authorizationList")) && tx is SetCodeTransactionForRpc scTx && scTx.AuthorizationList is { } auths)
+                    {
+                        size += 220L * System.Linq.Enumerable.Count(auths);
+                    }
+                    if ((selected is null || selected.Contains("frames")) && tx is FrameTransactionForRpc fTx && fTx.Frames is { } frames)
+                    {
+                        foreach (FrameForRpc frame in frames)
+                            size += 120 + 2L * frame.Data.Length;
+                    }
+                    if ((selected is null || selected.Contains("blobVersionedHashes")) && tx is BlobTransactionForRpc bTx && bTx.BlobVersionedHashes is { } hashes)
+                    {
+                        size += 69L * hashes.Length;
+                    }
+                    break;
+                case ReceiptForRpc:
+                    if (selected is null) size += 300;
+                    if (selected is null || selected.Contains("logsBloom")) size += 516;
+                    break;
+                case QueryFrame frame:
+                    size += selected is null ? 360 : selected.Count * 36L;
+                    if (selected is null || selected.Contains("input")) size += frame.Input.Length;
+                    if (selected is null || selected.Contains("output")) size += frame.Output.Length;
+                    if (selected is null || selected.Contains("error")) size += frame.Error?.Length ?? 0;
+                    if (selected is null || selected.Contains("traceAddress")) size += 4L * frame.TraceAddress.Length;
+                    break;
+            }
+        }
+        return size;
+    }
+
     private static QueryException LimitExceeded() =>
         new(ErrorCodes.LimitExceeded, "query exceeds the server budget within its first block");
 
@@ -327,7 +441,9 @@ public sealed class QueryRpcModule(
         {
             cancellationToken.ThrowIfCancellationRequested();
             BlockHeader header = HeaderAt(number);
-            yield return (number, miners is null || miners.Contains(header.Beneficiary!) ? [new Item(number, header.Hash!, 0, [BlockObject(header, needSize)])] : []);
+            List<Item> found = miners is null || miners.Contains(header.Beneficiary!) ? [new Item(number, header.Hash!, 0, [BlockObject(header, needSize)])] : [];
+            cancellationToken.ThrowIfCancellationRequested();
+            yield return (number, found);
         }
     }
 
@@ -341,7 +457,7 @@ public sealed class QueryRpcModule(
         {
             cancellationToken.ThrowIfCancellationRequested();
             Block block = FindBlock(number);
-            if (filterFrom) blockchainBridge.RecoverTxSenders(block);
+            cancellationToken.ThrowIfCancellationRequested();
             TxReceipt[]? receipts = null;
             IReleaseSpec? spec = null;
             UInt256? blobFee = null;
@@ -349,14 +465,29 @@ public sealed class QueryRpcModule(
             List<Item> found = [];
             for (int i = 0; i < block.Transactions.Length; i++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 Transaction transaction = block.Transactions[i];
-                if (!filter.MatchesTo(transaction.To) || !filter.MatchesSelector(transaction.Data.Span) || !filter.MatchesFrom(transaction.SenderAddress)) continue;
+                if (!filter.MatchesTo(transaction.To) || !filter.MatchesSelector(transaction.Data.Span)) continue;
+                if (filterFrom)
+                {
+                    if (transaction.SenderAddress is null)
+                    {
+                        spec ??= specProvider.GetSpec(block.Header);
+                        transaction.SenderAddress = blockchainBridge.RecoverTxSender(transaction, !spec.ValidateChainId);
+                    }
+                    if (!filter.MatchesFrom(transaction.SenderAddress)) continue;
+                }
 
-                if (needReceipt) receipts ??= GetReceiptsOrThrow(block);
+                if (needReceipt)
+                {
+                    receipts ??= GetReceiptsOrThrow(block);
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
                 spec ??= specProvider.GetSpec(block.Header);
                 found.Add(new Item(number, block.Hash!, i, BuildTransactionObject(block, receipts, spec, ref blobFee, i, needStatus, ref preByzantiumStatuses, cancellationToken)));
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             if (r.Descending) found.Reverse();
             yield return (number, found);
         }

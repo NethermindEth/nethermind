@@ -68,8 +68,7 @@ internal sealed class QueryRequest
                     };
                     break;
                 case "target":
-                    ulong target = ParseQuantity(ReadString(value), "target");
-                    r.Target = target > 0 ? target : throw QueryException.Invalid("target must be at least 0x1");
+                    r.Target = ParseTarget(ReadString(value));
                     break;
                 case "filter":
                     r.ParseFilter(value, kind);
@@ -86,6 +85,28 @@ internal sealed class QueryRequest
     }
 
     private static string? ReadString(JsonElement value) => value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private static ulong ParseTarget(string? text)
+    {
+        if (text is not { Length: >= 3 } || !text.StartsWith("0x", StringComparison.Ordinal) || (text.Length > 3 && text[2] == '0'))
+            throw QueryException.Invalid("target must be a quantity");
+
+        ReadOnlySpan<char> hex = text.AsSpan(2);
+        for (int i = 0; i < hex.Length; i++)
+        {
+            char c = hex[i];
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
+                throw QueryException.Invalid("target must be a quantity");
+        }
+
+        if (hex.Length == 1 && hex[0] == '0')
+            throw QueryException.Invalid("target must be at least 0x1");
+
+        if (hex.Length > 16)
+            return ulong.MaxValue;
+
+        return ulong.Parse(hex, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture);
+    }
 
     private static ulong ParseQuantity(string? text, string name) =>
         text is { Length: >= 3 and <= 18 } && text.StartsWith("0x", StringComparison.Ordinal) &&

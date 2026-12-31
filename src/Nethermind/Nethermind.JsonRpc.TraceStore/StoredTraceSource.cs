@@ -221,15 +221,33 @@ public sealed class StoredTraceSource(
         bool canParallel = maxWorkers > 1 && Interlocked.CompareExchange(ref _parallelLock, 1, 0) == 0;
         try
         {
+            ulong nextExpected = descending ? high : low;
+            bool HasSkippedPrefix(ulong candidate, out ulong emptyEnd)
+            {
+                if (descending ? candidate < nextExpected : candidate > nextExpected)
+                {
+                    emptyEnd = descending ? candidate + 1 : candidate - 1;
+                    return true;
+                }
+                emptyEnd = 0;
+                return false;
+            }
+
             if (!canParallel)
             {
                 foreach (ulong number in Blocks(low, high, descending, candidates, cancellationToken))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    if (HasSkippedPrefix(number, out ulong emptyEnd) && blockFinder.FindHeader(emptyEnd) is { } emptyHdr)
+                    {
+                        yield return (emptyHdr, []);
+                    }
+
                     BlockFramesResult result = ReadBlockFrames(number, descending, filter, compiled, cancellationToken);
                     if (result.BudgetExceeded is { } budget) throw new QueryBudgetExceededException(number, budget.Message, budget);
                     if (result.Error is not null) throw new ResourceNotFoundException(result.Error);
                     yield return (result.Header!, result.Frames!);
+                    nextExpected = descending ? (number > 0 ? number - 1 : 0) : number + 1;
                 }
                 yield break;
             }
@@ -248,6 +266,14 @@ public sealed class StoredTraceSource(
                 }
 
                 if (batch.Count == 0) yield break;
+
+                // Emit index-proven empty prefix before reading the first candidate in the batch so cancellation
+                // while reading batch[0] still leaves Page with a valid cursor.
+                if (HasSkippedPrefix(batch[0], out ulong preBatchEmptyEnd) && blockFinder.FindHeader(preBatchEmptyEnd) is { } preBatchHdr)
+                {
+                    yield return (preBatchHdr, []);
+                    nextExpected = batch[0];
+                }
 
                 BlockFramesResult[] results = new BlockFramesResult[batch.Count];
                 bool[] completed = new bool[batch.Count];
@@ -277,6 +303,11 @@ public sealed class StoredTraceSource(
 
                 for (int i = 0; i < results.Length; i++)
                 {
+                    if (HasSkippedPrefix(batch[i], out ulong skippedEnd) && blockFinder.FindHeader(skippedEnd) is { } skippedHdr)
+                    {
+                        yield return (skippedHdr, []);
+                    }
+
                     if (!Volatile.Read(ref completed[i]))
                     {
                         cancellationToken.ThrowIfCancellationRequested();
@@ -286,6 +317,7 @@ public sealed class StoredTraceSource(
                     if (result.BudgetExceeded is { } budget) throw new QueryBudgetExceededException(batch[i], budget.Message, budget);
                     if (result.Error is not null) throw new ResourceNotFoundException(result.Error);
                     yield return (result.Header!, result.Frames!);
+                    nextExpected = descending ? (batch[i] > 0 ? batch[i] - 1 : 0) : batch[i] + 1;
                 }
                 if (canceled) cancellationToken.ThrowIfCancellationRequested();
 
@@ -328,6 +360,7 @@ public sealed class StoredTraceSource(
         Span<byte> data = traceStore.GetSpan(header.Hash!);
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (data.Length <= 1)
             {
                 InvalidateCachedBlock(number);
@@ -616,6 +649,8 @@ public sealed class StoredTraceSource(
         Slice resOutputSlice = default;
         Slice resCodeSlice = default;
         Slice resGasUsedSlice = default;
+        Slice actionExecGasUsedSlice = default;
+        bool codeDepositSkipped = false;
         bool includeInTrace = true;
         string? error = null;
 
@@ -633,6 +668,12 @@ public sealed class StoredTraceSource(
             else if (prop.SequenceEqual("value"u8)) valueSlice = ReadStringSlice(ref reader);
             else if (prop.SequenceEqual("gas"u8)) gasSlice = ReadStringSlice(ref reader);
             else if (prop.SequenceEqual("input"u8)) inputSlice = ReadStringSlice(ref reader, compiled.NeedInput || compiled.SelectorHexes is not null);
+            else if (prop.SequenceEqual("executionGasUsed"u8)) actionExecGasUsedSlice = ReadStringSlice(ref reader);
+            else if (prop.SequenceEqual("codeDepositSkipped"u8))
+            {
+                if (reader.TokenType is JsonTokenType.True or JsonTokenType.False) codeDepositSkipped = reader.GetBoolean();
+                else reader.Skip();
+            }
             else if (prop.SequenceEqual("includeInTrace"u8))
             {
                 if (reader.TokenType is JsonTokenType.True or JsonTokenType.False) includeInTrace = reader.GetBoolean();
@@ -683,7 +724,7 @@ public sealed class StoredTraceSource(
                         {
                             int childStart = found.Count;
                             bool childParentReverted = parentReverted
-                                || (error is not null && !(isRoot && error == ParityLikeTxTracer.FrameTxFailedError))
+                                || (error is not null && !(isRoot && ParityLikeTxTracer.IsFrameTxAggregateRootError(error)))
                                 || (isRoot && QueryFrame.IsFrameRolledBack(rolledBackFrames, childIndex));
                             ReadAction(ref reader, json, blockHash, blockNumber, isRoot: false, rolledBackFrames: null, deferredRootFrameSlots: null, childParentReverted, filter, compiled, found);
                             if (isRoot && deferredRootFrameSlots is not null && found.Count > childStart)
@@ -713,9 +754,9 @@ public sealed class StoredTraceSource(
         }
 
         // ParityTraceAction serializes "error" after "subtraces": propagate revert to descendants now,
-        // except for an EIP-8141 synthetic root's aggregate "frame failed" status, which does not roll back independent frames.
+        // except for an EIP-8141/EIP-7906 synthetic root's aggregate status, which does not roll back independent frames.
         bool reverted = parentReverted || error is not null;
-        bool isAggregateFrameFailed = isRoot && error == ParityLikeTxTracer.FrameTxFailedError;
+        bool isAggregateFrameFailed = isRoot && ParityLikeTxTracer.IsFrameTxAggregateRootError(error);
         if (error is not null && !parentReverted && !isAggregateFrameFailed && found.Count > slot + 1)
         {
             if (!filter.IncludeReverted)
@@ -743,7 +784,12 @@ public sealed class StoredTraceSource(
             && (compiled.ToValues is null || MatchesAddress(effectiveTo.Span(json), compiled.ToValues))
             && (compiled.SelectorHexes is null || MatchesSelectorHex(inputSlice.Span(json), compiled.SelectorHexes)))
         {
-            Slice effectiveOutput = resCodeSlice.IsEmpty ? resOutputSlice : resCodeSlice;
+            Slice effectiveOutput = codeDepositSkipped ? default : (resCodeSlice.IsEmpty ? resOutputSlice : resCodeSlice);
+            Slice effectiveGasUsed = !resGasUsedSlice.IsEmpty
+                ? resGasUsedSlice
+                : !actionExecGasUsedSlice.IsEmpty
+                    ? actionExecGasUsedSlice
+                    : QueryFrame.ConsumesAllGas(error) ? gasSlice : default;
             found[slot] = new QueryFrame
             {
                 Type = frameType,
@@ -751,8 +797,7 @@ public sealed class StoredTraceSource(
                 To = compiled.NeedTo && !effectiveTo.IsEmpty ? Encoding.UTF8.GetString(effectiveTo.Span(json)) : null,
                 Value = compiled.NeedValue ? QuantityOrZero(valueSlice.Span(json)) : "0x0",
                 Gas = compiled.NeedGas ? QuantityOrZero(gasSlice.Span(json)) : "0x0",
-                GasUsed = compiled.NeedGasUsed ? QuantityOrZero(
-                    (resGasUsedSlice.IsEmpty && QueryFrame.ConsumesAllGas(error) ? gasSlice : resGasUsedSlice).Span(json)) : "0x0",
+                GasUsed = compiled.NeedGasUsed ? QuantityOrZero(effectiveGasUsed.Span(json)) : "0x0",
                 Input = compiled.NeedInput ? HexOrEmpty(inputSlice.Span(json)) : "0x",
                 Output = compiled.NeedOutput ? HexOrEmpty(effectiveOutput.Span(json)) : "0x",
                 Error = compiled.NeedError ? error : null,
@@ -965,7 +1010,8 @@ public sealed class StoredTraceSource(
                 for (ulong number = gapStart; ; number++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    CertifyBlockAvailable(number, cancellationToken, out Hash256 blockHash, out bool requiresReplay);
+                    bool indexedValidated = coverage is not null && number >= (ulong)coverage.From && number <= (ulong)coverage.To;
+                    CertifyBlockAvailable(number, indexedValidated, cancellationToken, out Hash256 blockHash, out bool requiresReplay);
                     if (canonicalVersion >= 0 && number >= retentionFloor)
                     {
                         if (hasRun && runTo + 1 == number && (runFrom > 0 || !requiresReplay))
@@ -1002,6 +1048,51 @@ public sealed class StoredTraceSource(
         return coverage;
     }
 
+    private void RevalidateCacheOnCanonicalChange(long canonicalVersion)
+    {
+        List<CertifiedRange> snapshot;
+        lock (_coverageLock)
+        {
+            if (canonicalVersion < 0 || _cachedCanonicalVersion >= canonicalVersion) return;
+            if (_certifiedRanges.Count == 0)
+            {
+                _cachedCanonicalVersion = canonicalVersion;
+                return;
+            }
+            snapshot = [.. _certifiedRanges];
+        }
+
+        // A reorg replaces a suffix of the canonical chain: find the highest cached range whose endpoint hashes still match.
+        // Every lower range is cryptographically anchored beneath it and survives intact.
+        ulong validThrough = 0;
+        bool hasValid = false;
+        for (int i = snapshot.Count - 1; i >= 0; i--)
+        {
+            CertifiedRange r = snapshot[i];
+            if (blockFinder.FindHeader(r.To)?.Hash == r.ToHash && blockFinder.FindHeader(r.From)?.Hash == r.FromHash)
+            {
+                validThrough = r.To;
+                hasValid = true;
+                break;
+            }
+        }
+
+        lock (_coverageLock)
+        {
+            if (_cachedCanonicalVersion >= canonicalVersion) return;
+            if (!hasValid)
+            {
+                _certifiedRanges.Clear();
+            }
+            else
+            {
+                int cut = LowerBoundByTo(validThrough + 1);
+                if (cut < _certifiedRanges.Count) _certifiedRanges.RemoveRange(cut, _certifiedRanges.Count - cut);
+            }
+            _cachedCanonicalVersion = canonicalVersion;
+        }
+    }
+
     private List<(ulong Start, ulong End)> ComputeUncoveredGaps(
         ulong low,
         ulong high,
@@ -1010,6 +1101,8 @@ public sealed class StoredTraceSource(
         bool canTrustCachedReplay,
         ulong stateFloor)
     {
+        RevalidateCacheOnCanonicalChange(canonicalVersion);
+
         List<CertifiedRange> candidates = [];
         lock (_coverageLock)
         {
@@ -1020,8 +1113,6 @@ public sealed class StoredTraceSource(
 
             if (canonicalVersion != _cachedCanonicalVersion)
             {
-                _certifiedRanges.Clear();
-                _cachedCanonicalVersion = canonicalVersion;
                 return [(low, high)];
             }
 
@@ -1099,6 +1190,7 @@ public sealed class StoredTraceSource(
     private void RecordCertifiedRange(long canonicalVersion, CertifiedRange range)
     {
         if (canonicalVersion < 0 || blockFinder.CanonicalChainVersion != canonicalVersion) return;
+        RevalidateCacheOnCanonicalChange(canonicalVersion);
 
         lock (_coverageLock)
         {
@@ -1193,7 +1285,7 @@ public sealed class StoredTraceSource(
         }
     }
 
-    private void CertifyBlockAvailable(ulong number, CancellationToken cancellationToken, out Hash256 blockHash, out bool requiresReplay)
+    private void CertifyBlockAvailable(ulong number, bool indexedValidated, CancellationToken cancellationToken, out Hash256 blockHash, out bool requiresReplay)
     {
         BlockHeader header = blockFinder.FindHeader(number) ?? throw new ResourceNotFoundException($"header {number} is not available");
         blockHash = header.Hash!;
@@ -1203,8 +1295,18 @@ public sealed class StoredTraceSource(
             return;
         }
 
-        Block block = blockFinder.FindBlock(blockHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded, number)
-            ?? throw new ResourceNotFoundException($"block {number} is not available");
+        Block? block = null;
+        if (indexedValidated)
+        {
+            // TraceAddressIndex already validated transaction trace coverage for this block; avoid decoding the full RLP body.
+            if (!blockFinder.HasBlock(number, blockHash))
+                throw new ResourceNotFoundException($"block {number} is not available");
+        }
+        else
+        {
+            block = blockFinder.FindBlock(blockHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded, number)
+                ?? throw new ResourceNotFoundException($"block {number} is not available");
+        }
 
         bool valid;
         bool isLegacy;
@@ -1219,7 +1321,10 @@ public sealed class StoredTraceSource(
                 try
                 {
                     int total = InflateGzip(data, ref rented, cancellationToken);
-                    valid = ValidateBlockJsonAvailability(block, rented.AsSpan(0, total), cancellationToken, out isLegacy);
+                    ReadOnlySpan<byte> json = rented.AsSpan(0, total);
+                    valid = block is not null
+                        ? ValidateBlockJsonAvailability(block, json, cancellationToken, out isLegacy)
+                        : ValidateIndexedJsonLegacyCheck(json, cancellationToken, out isLegacy);
                 }
                 finally
                 {
@@ -1229,8 +1334,16 @@ public sealed class StoredTraceSource(
             else
             {
                 List<ParityLikeTxTrace>? traces = traceSerializer.Deserialize(data);
-                valid = traces is not null && OtsTraceReader.Validate(block, traces, cancellationToken) is null;
-                isLegacy = valid && traces!.Exists(t => t.TransactionHash is not null && t.Precompiles is null);
+                if (block is null)
+                {
+                    valid = traces is not null && traces.Count > 0;
+                    isLegacy = valid && traces!.Exists(t => t.TransactionHash is not null && t.Precompiles is null);
+                }
+                else
+                {
+                    valid = traces is not null && OtsTraceReader.Validate(block, traces, cancellationToken) is null;
+                    isLegacy = valid && traces!.Exists(t => t.TransactionHash is not null && t.Precompiles is null);
+                }
             }
         }
         catch (Exception e) when (e is InvalidDataException or JsonException or FormatException)
@@ -1252,6 +1365,39 @@ public sealed class StoredTraceSource(
         {
             requiresReplay = false;
         }
+    }
+
+    private static bool ValidateIndexedJsonLegacyCheck(ReadOnlySpan<byte> json, CancellationToken cancellationToken, out bool isLegacy)
+    {
+        isLegacy = false;
+        if (json.Length < 2) return false;
+        Utf8JsonReader reader = new(json, new JsonReaderOptions { MaxDepth = ParityLikeTraceSerializer.DefaultDepth });
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartArray) return false;
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (reader.TokenType != JsonTokenType.StartObject) return false;
+            bool hasTxHash = false, hasPrecompiles = false;
+            while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+            {
+                if (reader.TokenType != JsonTokenType.PropertyName) continue;
+                ReadOnlySpan<byte> prop = reader.ValueSpan;
+                reader.Read();
+                if (prop.SequenceEqual("transactionHash"u8) && reader.TokenType == JsonTokenType.String)
+                    hasTxHash = true;
+                else if (prop.SequenceEqual("precompiles"u8) && reader.TokenType == JsonTokenType.StartArray)
+                {
+                    hasPrecompiles = true;
+                    reader.Skip();
+                }
+                else
+                {
+                    reader.Skip();
+                }
+            }
+            if (hasTxHash && !hasPrecompiles) isLegacy = true;
+        }
+        return !reader.Read();
     }
 
     private static bool ValidateBlockJsonAvailability(Block block, ReadOnlySpan<byte> json, CancellationToken cancellationToken, out bool isLegacy)

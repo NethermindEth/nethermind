@@ -139,9 +139,9 @@ public sealed class QueryFrame
         if (descending) found.Reverse();
     }
 
-    // Parity records no result on an exceptional halt. A rejected call never entered the EVM.
+    // Parity records no result on an exceptional halt. A rejected or skipped frame never entered the EVM.
     public static bool ConsumesAllGas(string? error) => error is not
-        (null or "Reverted" or "Insufficient balance for transfer" or "Max call depth exceeded");
+        (null or "Reverted" or "Insufficient balance for transfer" or "Max call depth exceeded" or ParityLikeTxTracer.SkippedFrameError);
 
     internal static bool IsFrameRolledBack(List<int>? rolledBackFrames, int frameIndex)
     {
@@ -175,8 +175,9 @@ public sealed class QueryFrame
             && (filter.To is null || (to is not null && filter.To.Contains(to)))
             && MatchesSelector(action.Input.AsSpan(), filter.Selectors))
         {
-            // A reverted creation has return data but no deployed code.
-            byte[]? output = action.Result?.Code ?? action.Result?.Output;
+            // A reverted creation has return data but no deployed code. A Frontier creation that skipped code deposit deploys empty code.
+            byte[]? output = action.CodeDepositSkipped ? [] : (action.Result?.Code ?? action.Result?.Output);
+            ulong gasUsed = action.Result?.GasUsed ?? action.ExecutionGasUsed ?? (ConsumesAllGas(action.Error) ? action.Gas : 0);
             found.Add(new QueryFrame
             {
                 Type = type,
@@ -184,7 +185,7 @@ public sealed class QueryFrame
                 To = to?.ToString(),
                 Value = action.Value.ToHexString(true),
                 Gas = action.Gas.ToHexString(true),
-                GasUsed = (action.Result?.GasUsed ?? (ConsumesAllGas(action.Error) ? action.Gas : 0)).ToHexString(true),
+                GasUsed = gasUsed.ToHexString(true),
                 Input = action.Input.AsSpan().ToArray().ToHexString(true),
                 Output = (output ?? []).ToHexString(true),
                 Error = action.Error,
@@ -198,9 +199,9 @@ public sealed class QueryFrame
             });
         }
 
-        // An EIP-8141 synthetic root carries the aggregate "frame failed" status without rolling back independent sibling frames;
-        // rolled-back frame ranges come from ReportFramesRolledBack instead.
-        bool propagateRevert = reverted && !(isRoot && action.Error == ParityLikeTxTracer.FrameTxFailedError);
+        // An EIP-8141/EIP-7906 synthetic root carries an aggregate status ("frame failed" or "ASSERT frame reverted")
+        // without rolling back independent sibling or validation-prefix frames; rolled-back ranges come from ReportFramesRolledBack.
+        bool propagateRevert = reverted && !(isRoot && ParityLikeTxTracer.IsFrameTxAggregateRootError(action.Error));
         for (int i = 0; i < action.Subtraces.Count; i++)
         {
             ParityTraceAction subtrace = action.Subtraces[i];

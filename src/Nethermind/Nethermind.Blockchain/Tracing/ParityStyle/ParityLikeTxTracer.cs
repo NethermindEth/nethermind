@@ -806,6 +806,14 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
         PopAction();
     }
 
+    public override void ReportCodeDepositSkipped()
+    {
+        if (_trace.Precompiles is not null && _currentAction is not null)
+        {
+            _currentAction.CodeDepositSkipped = true;
+        }
+    }
+
     public override void ReportActionEnd(ulong gas, Address deploymentAddress, ReadOnlyMemory<byte> deployedCode)
     {
         if (_currentAction!.Result is null)
