@@ -174,7 +174,7 @@ public ref partial struct EvmStack
     internal static void WriteWordFromBigEndianBytes(ref EvmWord word, ref byte value, int length)
     {
         Debug.Assert(length is > sizeof(ulong) and <= WordSize, "Shorter values reach the stack through one limb.");
-        if (Vector256.IsHardwareAccelerated && length == WordSize)
+        if ((Vector256.IsHardwareAccelerated || AdvSimd.Arm64.IsSupported) && length == WordSize)
         {
             word = Unsafe.ReadUnaligned<EvmWord>(ref value).ByteSwap();
             return;
@@ -188,7 +188,20 @@ public ref partial struct EvmStack
             word = Avx2.Shuffle(Vector256.Create(last, first), indices);
             return;
         }
-        if (Avx2.IsSupported)
+        if (AdvSimd.Arm64.IsSupported && length >= HalfWord.Count)
+        {
+            // TBL zeroes out-of-range wrapped indices, keeping both 16-byte loads strictly inside [0, length).
+            HalfWord last = Vector128.LoadUnsafe(ref value, (nuint)(length - HalfWord.Count));
+            HalfWord low = AdvSimd.Arm64.VectorTableLookup(last, Vector128.Create((byte)(HalfWord.Count - 1)) - HalfWord.Indices);
+            HalfWord high = length == HalfWord.Count
+                ? HalfWord.Zero
+                : AdvSimd.Arm64.VectorTableLookup(
+                    Vector128.LoadUnsafe(ref value),
+                    Vector128.Create((byte)(length - HalfWord.Count - 1)) - HalfWord.Indices);
+            word = Vector256.Create(low, high);
+            return;
+        }
+        if (Avx2.IsSupported || AdvSimd.Arm64.IsSupported)
         {
             // The low eight shuffle indices select the last load, the rest select the unshared prefix.
             static ulong RepeatByte(int index) => Vector128.Create((byte)index).AsUInt64().ToScalar();
@@ -196,9 +209,14 @@ public ref partial struct EvmStack
             ulong first = Unsafe.ReadUnaligned<ulong>(ref value);
             ulong last = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref value, length - sizeof(ulong)));
             HalfWord indices = Vector128.Create(RepeatByte(HalfWord.Count - 1), RepeatByte(length - 1)).AsByte() - HalfWord.Indices;
+            HalfWord pair = Vector128.Create(first, last).AsByte();
+            if (AdvSimd.Arm64.IsSupported)
+            {
+                word = Vector256.Create(AdvSimd.Arm64.VectorTableLookup(pair, indices), HalfWord.Zero);
+                return;
+            }
             // Every byte in the unspecified upper lane is masked out.
-            EvmWord bytes = Vector128.Create(first, last).AsByte().ToVector256Unsafe();
-            word = Avx2.Shuffle(bytes, Vector256.Create(indices, HalfWord.AllBitsSet));
+            word = Avx2.Shuffle(pair.ToVector256Unsafe(), Vector256.Create(indices, HalfWord.AllBitsSet));
             return;
         }
         if (IntPtr.Size == sizeof(uint))
