@@ -68,7 +68,7 @@ public class FrameTxStorageIoMeasurement
     /// times above its settled cost.</summary>
     private static readonly TimeSpan ProcessWarmupWindow = TimeSpan.FromSeconds(15);
 
-    private static bool _processWarmed;
+    private static readonly HashSet<bool> _warmedBackends = [];
 
     /// <summary>
     /// Timed submissions per rung. Far below the CPU harnesses' 1,000 because every cold sample needs its
@@ -332,11 +332,11 @@ public class FrameTxStorageIoMeasurement
     /// <see cref="int.MinValue"/> so that none repeats a timed one.</remarks>
     private void WarmProcessOnce()
     {
-        if (_processWarmed) return;
+        if (_warmedBackends.Contains(_arm.UseFlatDb)) return;
 
         long start = Stopwatch.GetTimestamp();
         for (int salt = int.MinValue; Stopwatch.GetElapsedTime(start) < ProcessWarmupWindow; salt++) SubmitFrame(0, salt);
-        _processWarmed = true;
+        _warmedBackends.Add(_arm.UseFlatDb);
     }
 
     private void SubmitFrame(int slotSalt, int uniqueSalt) =>

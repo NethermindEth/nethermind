@@ -103,7 +103,7 @@ public class FrameTxStorageProducerMeasurement
     /// it the first case of a process costs several times a later one.</summary>
     private static readonly TimeSpan ProcessWarmupWindow = TimeSpan.FromSeconds(15);
 
-    private static bool s_processWarmed;
+    private static readonly HashSet<bool> s_warmedBackends = [];
 
     [SetUp]
     public void Setup()
@@ -417,7 +417,7 @@ public class FrameTxStorageProducerMeasurement
 
     private void WarmProcessOnce()
     {
-        if (s_processWarmed) return;
+        if (s_warmedBackends.Contains(_arm.UseFlatDb)) return;
 
         Transaction[] txs = DistinctRanges(1);
         long start = Stopwatch.GetTimestamp();
@@ -426,7 +426,7 @@ public class FrameTxStorageProducerMeasurement
             using ProducerRig rig = RigOver(txs);
             rig.ProduceOnce();
         }
-        s_processWarmed = true;
+        s_warmedBackends.Add(_arm.UseFlatDb);
     }
 
     private ProducerRig RigOver(IReadOnlyList<Transaction> txs) =>
