@@ -126,7 +126,8 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
         TypeInfoJsonSerializer.Serialize(writer, value.Failed, options);
 
         writer.WritePropertyName("returnValue"u8);
-        TypeInfoJsonSerializer.Serialize(writer, value.ReturnValue, options);
+        if (flush is not null && value.ReturnValue is { Length: > 1024 } output) WriteSegmentedHex(writer, output, flush);
+        else TypeInfoJsonSerializer.Serialize(writer, value.ReturnValue, options);
 
         writer.WritePropertyName("structLogs"u8);
         WriteEntriesWithStorageForwardPass(writer, value.Entries, flush);

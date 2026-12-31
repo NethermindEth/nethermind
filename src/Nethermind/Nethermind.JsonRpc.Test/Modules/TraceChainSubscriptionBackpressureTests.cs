@@ -23,10 +23,12 @@ namespace Nethermind.JsonRpc.Test.Modules;
 public class TraceChainSubscriptionBackpressureTests
 {
     [Test]
-    public async Task Single_large_opcode_entry_flushes_inside_the_notification_without_changing_its_json(
-        [Values] bool socket, [Values("memory", "stack", "returnData")] string field)
+    public async Task Single_large_trace_field_flushes_inside_the_notification_without_changing_its_json(
+        [Values] bool socket, [Values("memory", "stack", "returnData", "returnValue")] string field)
     {
         GethTxTraceEntry entry = new() { Opcode = "MSTORE" };
+        using GethLikeTxTrace trace = new();
+        if (field != "returnValue") trace.Entries.Add(entry);
         switch (field)
         {
             case "stack":
@@ -35,13 +37,15 @@ public class TraceChainSubscriptionBackpressureTests
                 entry.Stack = stack;
                 break;
             case "returnData":
-                entry.ReturnData = new byte[32 * 1024];
+                entry.ReturnData = DistinctHexChunks();
+                break;
+            case "returnValue":
+                trace.ReturnValue = DistinctHexChunks();
                 break;
             default:
                 entry.Memory = new byte[32 * 4096];
                 break;
         }
-        using GethLikeTxTrace trace = new() { Entries = [entry] };
         TraceChainBlock block = new(1, TestItem.KeccakA, [new TraceChainTransaction(TestItem.KeccakB, trace, null), null]);
         using TraceChainNotification notification = new("0x01", block);
         ArrayBufferWriter<byte> expected = new();
@@ -80,6 +84,13 @@ public class TraceChainSubscriptionBackpressureTests
 
         byte[] expectedMessage = socket ? [.. expected.WrittenSpan, (byte)'\n'] : expected.WrittenSpan.ToArray();
         Assert.That(stream.ToArray(), Is.EqualTo(expectedMessage));
+    }
+
+    private static byte[] DistinctHexChunks()
+    {
+        byte[] bytes = new byte[32 * 1024 + 19];
+        for (int i = 0; i < bytes.Length; i++) bytes[i] = (byte)(i / 1024 + i % 251);
+        return bytes;
     }
 
     private sealed class FlushRecordingStream : MemoryMessageStream
