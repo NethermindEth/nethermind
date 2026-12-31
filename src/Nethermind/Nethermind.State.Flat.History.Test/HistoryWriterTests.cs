@@ -1302,7 +1302,8 @@ public class HistoryWriterTests
     public async Task SeedPivot_OnAnUnwindowedWriter_DropsTheGenesisCapturedBeforeTheSync()
     {
         StateId pivot = StateAt(100);
-        ListStateSource source = new((AddrA, new Account(5, 500))) { PersistedState = pivot };
+        // The image stops at its first partition: once complete it publishes the pivot as the watermark, which covers block 0 again.
+        ListStateSource source = new((AddrA, new Account(5, 500))) { PersistedState = pivot, BlockFromPartition = 0 };
         using PivotFixture fixture = CreatePivotFixture(source);
 
         // Genesis knew AddrB; by the pivot it is gone, so the image has no row for it.
@@ -1312,7 +1313,13 @@ public class HistoryWriterTests
         Assert.That(fixture.Reader.TryGetAccount(0, AddrB, out _), Is.True, "precondition: genesis is readable before the sync");
 
         fixture.Writer.SeedPivot(100, pivot.StateRoot);
-        Assert.That(fixture.Availability.IsCovered(0), Is.False, "the discarded genesis must not stay covered while the image is written");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(source.Blocked.Wait(TimeSpan.FromSeconds(10)), Is.True);
+            Assert.That(fixture.Availability.IsCovered(0), Is.False, "the discarded genesis must not stay covered while the image is written");
+        }
+
+        source.Resume.Set();
         await fixture.Image.Released.WaitAsync(TimeSpan.FromSeconds(10));
 
         using (Assert.EnterMultipleScope())
