@@ -9,7 +9,6 @@ using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
-using Nethermind.Blockchain.Receipts;
 using Nethermind.Consensus.AuRa;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -334,7 +333,7 @@ public class HashesOnlyBlockReaderTests
     [Test]
     public void Find_CachedBlockOfADeletedChainSlice_ReturnsNull()
     {
-        BlockTreeBuilder builder = Build.A.BlockTree().WithTransactions(new InMemoryReceiptStorage()).OfChainLength(ChainLength);
+        BlockTreeBuilder builder = Build.A.BlockTree().WithTransactions(TestPersistentReceiptStorage.Create()).OfChainLength(ChainLength);
         IBlockTree blockTree = builder.TestObject;
         HashesOnlyBlockReader reader = CreateReader(builder, headWindow: 0);
         Hash256 blockHash = blockTree.FindBlock(2)!.Hash!;
@@ -547,7 +546,7 @@ public class HashesOnlyBlockReaderTests
     private static (IBlockTree BlockTree, HashesOnlyBlockReader Reader, IDb BlockDb) BuildChainWithDb()
     {
         BlockTreeBuilder builder = Build.A.BlockTree()
-            .WithTransactions(new InMemoryReceiptStorage())
+            .WithTransactions(TestPersistentReceiptStorage.Create())
             .OfChainLength(ChainLength);
         return (builder.TestObject, CreateReader(builder), builder.BlocksDb);
     }
@@ -562,7 +561,7 @@ public class HashesOnlyBlockReaderTests
     {
         CountingChainLevels chainLevels = new(new ChainLevelInfoRepository(new MemDb()));
         BlockTreeBuilder builder = Build.A.BlockTree().WithChainLevelInfoRepository(chainLevels)
-            .WithTransactions(new InMemoryReceiptStorage()).OfChainLength(ChainLength);
+            .WithTransactions(TestPersistentReceiptStorage.Create()).OfChainLength(ChainLength);
         return (builder.TestObject, CreateReader(builder), chainLevels, builder);
     }
 

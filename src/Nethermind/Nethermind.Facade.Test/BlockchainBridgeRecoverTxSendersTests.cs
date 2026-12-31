@@ -251,8 +251,6 @@ public class BlockchainBridgeRecoverTxSendersTests(bool compactReceipts)
             return Inner.Get(blockHash, recover);
         }
 
-        public bool CanGetReceiptsByHash(ulong blockNumber) => Inner.CanGetReceiptsByHash(blockNumber);
-
         public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator)
         {
             IteratorReads++;

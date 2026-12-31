@@ -194,7 +194,7 @@ public class LogIndexBuilderTests
         _config = new LogIndexConfig { Enabled = true, MaxReorgDepth = MaxReorgDepth, MaxBatchSize = BatchSize };
         _blockTree = Build.A.BlockTree().OfChainLength(MaxBlock + 1).BlockTree;
         _syncConfig = new SyncConfig { FastSync = true, SnapSync = true };
-        _receiptStorage = new InMemoryReceiptStorage();
+        _receiptStorage = TestPersistentReceiptStorage.Create();
         _logManager = new TestLogManager();
         _testDisposables = [];
 
@@ -591,7 +591,7 @@ public class LogIndexBuilderTests
 
         IBlockTree realTree = _blockTree;
         Block[] islands = [BlockWithTransaction(islandLow), BlockWithTransaction(islandHigh)];
-        InMemoryReceiptStorage receiptStorage = new();
+        PersistentReceiptStorage receiptStorage = TestPersistentReceiptStorage.Create();
         foreach (Block island in islands)
             receiptStorage.Insert(island, [new TxReceipt { Logs = [] }], ensureCanonical: false);
         _receiptStorage = receiptStorage;
@@ -646,7 +646,7 @@ public class LogIndexBuilderTests
 
         IBlockTree realTree = _blockTree;
         Block stalledBlock = BlockWithTransaction(stalledHeight);
-        InMemoryReceiptStorage receiptStorage = new();
+        PersistentReceiptStorage receiptStorage = TestPersistentReceiptStorage.Create();
         _receiptStorage = receiptStorage;
 
         IBlockTree prunedTree = Substitute.For<IBlockTree>();

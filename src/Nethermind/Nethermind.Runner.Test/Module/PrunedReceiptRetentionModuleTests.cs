@@ -4,6 +4,7 @@
 using Autofac;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
+using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Db;
@@ -34,7 +35,7 @@ public class PrunedReceiptRetentionModuleTests
     [Test]
     public void Pruner_follows_a_replacement_receipt_store_unless_overridden([Values] bool overridePruner)
     {
-        InMemoryReceiptStorage replacement = new();
+        PersistentReceiptStorage replacement = TestPersistentReceiptStorage.Create();
         ContainerBuilder builder = new();
         if (overridePruner) builder.AddSingleton<IReceiptPruner>(NullReceiptStorage.Instance);
         using IContainer container = builder
