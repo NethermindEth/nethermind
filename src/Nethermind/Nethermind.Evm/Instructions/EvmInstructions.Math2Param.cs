@@ -503,45 +503,38 @@ public static partial class EvmInstructions
 
         if (TTracingInst.IsActive) vm.TraceOperationReady(ExpCost<Eip160>(expSize));
 
-        if (a.IsZero)
-        {
-            return WriteSmallExpResult<TGasPolicy, TTracingInst>(ref topRef, 0UL, in stack, vm);
-        }
-        if (a.IsOne)
-        {
-            return WriteSmallExpResult<TGasPolicy, TTracingInst>(ref topRef, 1UL, in stack, vm);
-        }
         if (a.IsUint64)
         {
             ulong baseVal = a.u0;
-            if (baseVal == 2UL)
+            if (baseVal <= 1)
             {
-                if (!exponent.IsUint64 || exponent.u0 >= 256UL)
+                return WriteSmallExpResult<TGasPolicy, TTracingInst>(ref topRef, baseVal, in stack, vm);
+            }
+
+            // Only the base-2 shortcut reports an overflowing result as a single zero byte when tracing.
+            if (TTracingInst.IsActive ? baseVal == 2 : (baseVal & (baseVal - 1)) == 0)
+            {
+                // The base is greater than one. An exponent of 256 or more always shifts its bit out.
+                if (expSize > 1)
                 {
                     return WriteSmallExpResult<TGasPolicy, TTracingInst>(ref topRef, 0UL, in stack, vm);
                 }
 
-                uint bit = (uint)exponent.u0;
-                ulong shifted = 1UL << (int)bit;
-                if (bit < 64u)
+                uint bit = (uint)(ulong.TrailingZeroCount(baseVal) * exponent.u0);
+                if (Avx2.IsSupported)
                 {
-                    EvmStack.WriteSmallWordToSlot(ref topRef, shifted);
-                }
-                else if (bit < 128u)
-                {
-                    EvmStack.WriteTwoLimbsToSlot(ref topRef, 0UL, shifted);
+                    // Subtract each limb start. VPSLLVQ clears lanes with counts of 64 or more,
+                    // including unsigned underflow, so only the containing limb can be nonzero.
+                    Vector256<ulong> counts = Vector256.Create((ulong)bit) - Vector256.Create(0UL, 64UL, 128UL, 192UL);
+                    Avx2.ShiftLeftLogicalVariable(Vector256.Create(1UL), counts).AsByte().StoreUnsafe(ref topRef);
                 }
                 else
                 {
-                    ulong u2 = bit < 192u ? shifted : 0UL;
-                    ulong u3 = bit >= 192u ? shifted : 0UL;
-                    if (Vector256.IsHardwareAccelerated)
+                    // The stack stores the low limb first. An out-of-range bit leaves the word zero.
+                    EvmStack.WriteSmallWordToSlot(ref topRef, 0);
+                    if (bit < 256)
                     {
-                        Vector256.Create(0UL, 0UL, u2, u3).AsByte().StoreUnsafe(ref topRef);
-                    }
-                    else
-                    {
-                        EvmStack.WriteUInt256ToSlot(ref topRef, new UInt256(0UL, 0UL, u2, u3));
+                        Add(ref As<byte, ulong>(ref topRef), (int)(bit >> 6)) = 1UL << (int)bit;
                     }
                 }
 
