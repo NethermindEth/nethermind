@@ -20,13 +20,22 @@ public static partial class EvmInstructions
     {
         if (m.u3 == 0)
         {
+            if ((a.u3 | b.u3) == 0 && a < m && b < m)
+            {
+                UInt256.Add(in a, in b, out UInt256 sum);
+                if (sum >= m)
+                    UInt256.Subtract(in sum, in m, out result);
+                else
+                    result = sum;
+                return;
+            }
             UInt256.AddMod(in a, in b, in m, out result);
             return;
         }
 
-        // Round the high-limb average up. On a tie, smaller second limbs still prove a + b < 2m.
+        // Round the high-limb average up. On a tie, smaller second limbs or reduced inputs prove a + b < 2m.
         ulong upper = (a.u3 | b.u3) - ((a.u3 ^ b.u3) >> 1);
-        if (upper < m.u3 || (upper == m.u3 && Math.Max(a.u2, b.u2) < m.u2))
+        if (upper < m.u3 || (upper == m.u3 && (Math.Max(a.u2, b.u2) < m.u2 || (a < m && b < m))))
         {
             bool carry = UInt256.AddOverflow(in a, in b, out UInt256 sum);
             if (carry || sum >= m)
@@ -222,19 +231,126 @@ public static partial class EvmInstructions
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static partial void SignedDivide256(in UInt256 a, in UInt256 b, out UInt256 result)
     {
-        Unsafe.SkipInit(out result);
-        Int256.Divide(
-            in Unsafe.As<UInt256, Int256>(ref Unsafe.AsRef(in a)),
-            in Unsafe.As<UInt256, Int256>(ref Unsafe.AsRef(in b)),
-            out Unsafe.As<UInt256, Int256>(ref result));
+        Debug.Assert(!b.IsZero);
+        ulong signA = (ulong)((long)a.u3 >> 63);
+        ulong signB = (ulong)((long)b.u3 >> 63);
+        ulong aHi = (a.u1 ^ signA) | (a.u2 ^ signA) | (a.u3 ^ signA) | ((a.u0 ^ signA) >> 63);
+        ulong bHi = (b.u1 ^ signB) | (b.u2 ^ signB) | (b.u3 ^ signB) | ((b.u0 ^ signB) >> 63);
+        if ((aHi | bHi) == 0)
+        {
+            long lhs = (long)a.u0;
+            long rhs = (long)b.u0;
+            if (lhs == long.MinValue && rhs == -1L)
+            {
+                result = new UInt256(1UL << 63);
+                return;
+            }
+            long quotient = lhs / rhs;
+            ulong signQ = (ulong)(quotient >> 63);
+            result = new UInt256((ulong)quotient, signQ, signQ, signQ);
+            return;
+        }
+
+        SignedDivideWide(in a, in b, signA, signB, out result);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Negate256(in UInt256 x, out UInt256 result)
+    {
+        ulong u0 = 0UL - x.u0;
+        if (u0 != 0)
+        {
+            result = new UInt256(u0, ~x.u1, ~x.u2, ~x.u3);
+            return;
+        }
+        ulong u1 = 0UL - x.u1;
+        if (u1 != 0)
+        {
+            result = new UInt256(0UL, u1, ~x.u2, ~x.u3);
+            return;
+        }
+        ulong u2 = 0UL - x.u2;
+        result = new UInt256(0UL, 0UL, u2, u2 != 0 ? ~x.u3 : 0UL - x.u3);
+    }
+
+    [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void SignedDivideWide(in UInt256 a, in UInt256 b, ulong signA, ulong signB, out UInt256 result)
+    {
+        Unsafe.SkipInit(out UInt256 absA);
+        scoped ref readonly UInt256 lhs = ref a;
+        if (signA != 0)
+        {
+            Negate256(in a, out absA);
+            lhs = ref absA;
+        }
+
+        Unsafe.SkipInit(out UInt256 absB);
+        scoped ref readonly UInt256 rhs = ref b;
+        if (signB != 0)
+        {
+            Negate256(in b, out absB);
+            rhs = ref absB;
+        }
+
+        Divide256(in lhs, in rhs, out result);
+        if (signA != signB)
+            Negate256(in result, out result);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static partial void SignedMod256(in UInt256 a, in UInt256 b, out UInt256 result)
     {
-        Unsafe.SkipInit(out result);
-        Unsafe.As<UInt256, Int256>(ref Unsafe.AsRef(in a)).Mod(
-            in Unsafe.As<UInt256, Int256>(ref Unsafe.AsRef(in b)),
-            out Unsafe.As<UInt256, Int256>(ref result));
+        Debug.Assert(!b.IsZero);
+        ulong signA = (ulong)((long)a.u3 >> 63);
+        ulong signB = (ulong)((long)b.u3 >> 63);
+        ulong aHi = (a.u1 ^ signA) | (a.u2 ^ signA) | (a.u3 ^ signA) | ((a.u0 ^ signA) >> 63);
+        ulong bHi = (b.u1 ^ signB) | (b.u2 ^ signB) | (b.u3 ^ signB) | ((b.u0 ^ signB) >> 63);
+        if ((aHi | bHi) == 0)
+        {
+            long rhs = (long)b.u0;
+            if (rhs == -1L)
+            {
+                result = default;
+                return;
+            }
+            long rem = (long)a.u0 % rhs;
+            ulong signR = (ulong)(rem >> 63);
+            result = new UInt256((ulong)rem, signR, signR, signR);
+            return;
+        }
+
+        SignedModWide(in a, in b, signA, signB, out result);
+    }
+
+    [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void SignedModWide(in UInt256 a, in UInt256 b, ulong signA, ulong signB, out UInt256 result)
+    {
+        Unsafe.SkipInit(out UInt256 absA);
+        scoped ref readonly UInt256 lhs = ref a;
+        if (signA != 0)
+        {
+            Negate256(in a, out absA);
+            lhs = ref absA;
+        }
+
+        Unsafe.SkipInit(out UInt256 absB);
+        scoped ref readonly UInt256 rhs = ref b;
+        if (signB != 0)
+        {
+            Negate256(in b, out absB);
+            rhs = ref absB;
+        }
+
+        if (rhs.IsOne)
+        {
+            result = default;
+            return;
+        }
+
+        Mod256(in lhs, in rhs, out result);
+        if (signA != 0)
+            Negate256(in result, out result);
     }
 }

@@ -181,4 +181,102 @@ public class InPlaceMathOperandTests : VirtualMachineTestsBase
         IReadOnlyList<(ulong Cost, bool HasSubtrace, int Pushes)> tracedOps = TraceVmOperations(code, streaming: false);
         Assert.That(tracedOps[2].Pushes, Is.EqualTo(1));
     }
+
+    [Test]
+    public void Signed_division_and_modulo_match_biginteger_across_narrow_and_wide_boundaries(
+        [Values(Instruction.SDIV, Instruction.SMOD)] Instruction op,
+        [Values(
+            "0x00",
+            "0x01",
+            "0x07",
+            "0x7fffffffffffffff",
+            "0x8000000000000000",
+            "0x0100000000000000000000000000000005",
+            "0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "0x8000000000000000000000000000000000000000000000000000000000000000",
+            "0xfffffffffffffffffffffffffffffffffffffffffffffffeffffffffffffffff",
+            "0xffffffffffffffffffffffffffffffffffffffffffffffff7fffffffffffffff",
+            "0xffffffffffffffffffffffffffffffffffffffffffffffff8000000000000000",
+            "0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff9",
+            "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")] string dividendHex,
+        [Values(
+            "0x00",
+            "0x01",
+            "0x02",
+            "0x03",
+            "0x0de0b6b3a7640000",
+            "0x7fffffffffffffff",
+            "0x8000000000000000",
+            "0x010000000000000000",
+            "0x8000000000000000000000000000000000000000000000000000000000000000",
+            "0xffffffffffffffffffffffffffffffffffffffffffffffff8000000000000000",
+            "0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffd",
+            "0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe",
+            "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")] string divisorHex)
+    {
+        byte[] dividendBytes = Bytes.FromHexString(dividendHex).PadLeft(32);
+        byte[] divisorBytes = Bytes.FromHexString(divisorHex).PadLeft(32);
+        byte[] code = Prepare.EvmCode
+            .PushData(divisorBytes)
+            .PushData(dividendBytes)
+            .Op(op)
+            .PushData(0)
+            .Op(Instruction.SSTORE)
+            .Done;
+
+        Execute(NullTxTracer.Instance, code);
+
+        BigInteger a = new(dividendBytes, isUnsigned: false, isBigEndian: true);
+        BigInteger b = new(divisorBytes, isUnsigned: false, isBigEndian: true);
+        BigInteger mask = (BigInteger.One << 256) - 1;
+        BigInteger expected = b.IsZero
+            ? BigInteger.Zero
+            : (op == Instruction.SDIV ? a / b : a % b) & mask;
+        AssertStorage(UInt256.Zero, expected);
+    }
+
+    [Test]
+    public void AddMod_matches_biginteger_across_narrow_and_tied_moduli(
+        [Values(
+            "0x00",
+            "0x01",
+            "0x0000000000000000fffffffffffffffffffffffffffffffffffffffffffffffe",
+            "0x30644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87cfd46",
+            "0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe",
+            "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")] string aHex,
+        [Values(
+            "0x00",
+            "0x05",
+            "0x0000000000000000fffffffffffffffffffffffffffffffffffffffffffffffe",
+            "0x30644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87cfd46",
+            "0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe",
+            "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")] string bHex,
+        [Values(
+            "0x00",
+            "0x01",
+            "0x07",
+            "0x0000000000000000ffffffffffffffffffffffffffffffffffffffffffffffff",
+            "0x30644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87cfd47",
+            "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")] string modHex)
+    {
+        byte[] aBytes = Bytes.FromHexString(aHex);
+        byte[] bBytes = Bytes.FromHexString(bHex);
+        byte[] modBytes = Bytes.FromHexString(modHex);
+        byte[] code = Prepare.EvmCode
+            .PushData(modBytes)
+            .PushData(bBytes)
+            .PushData(aBytes)
+            .Op(Instruction.ADDMOD)
+            .PushData(0)
+            .Op(Instruction.SSTORE)
+            .Done;
+
+        Execute(NullTxTracer.Instance, code);
+
+        BigInteger a = new(aBytes, isUnsigned: true, isBigEndian: true);
+        BigInteger b = new(bBytes, isUnsigned: true, isBigEndian: true);
+        BigInteger m = new(modBytes, isUnsigned: true, isBigEndian: true);
+        BigInteger expected = m.IsZero ? BigInteger.Zero : (a + b) % m;
+        AssertStorage(UInt256.Zero, expected);
+    }
 }
