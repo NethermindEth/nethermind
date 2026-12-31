@@ -435,27 +435,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 if (typeof(TOpcode) == typeof(MCopyOpcode<OffFlag, OnFlag>))
                     return ExecuteOpcode<MCopyOpcode<OffFlag, OffFlag>, TTracingInst, OffFlag, OnFlag>(ref stack, gas, ref state, pc, opCodeCount);
 
-                nint fallback = GetFastPathFallback<TOpcode, TTracingInst, TCancelable>();
-                Debug.Assert(fallback != 0, "Every HasUntracedFastPath body must map to a fallback handler.");
-                IL.EnsureLocal(in fallback);
-
-                IL.Emit.Ldarg(nameof(stack));
-                IL.Emit.Ldarg(nameof(gas));
-                IL.Emit.Ldarg(nameof(state));
-                IL.Emit.Ldarg(nameof(pc));
-                IL.Emit.Ldarg(nameof(opCodeCount));
-                IL.Push(fallback);
-                IL.Emit.Tail();
-                IL.Emit.Calli(new StandAloneMethodSig(
-                    CallingConventions.Standard,
-                    TypeRef.Type<EvmExceptionType>(),
-                    TypeRef.Type<EvmStack>().MakeByRefType(),
-                    TypeRef.Type<ulong>(),
-                    TypeRef.Type<DispatchState>().MakeByRefType(),
-                    TypeRef.Type<nint>(),
-                    TypeRef.Type<nint>()));
-                IL.Emit.Ret();
-                throw IL.Unreachable();
+                ThrowUnmappedFastPathFallback<TOpcode>();
             }
 
         FastPathComplete:
@@ -483,9 +463,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     if (exceptionType != EvmExceptionType.None)
                         goto Exit;
                 }
-
-                if (!TContinuable.IsActive)
-                    goto Exit;
 
                 Debug.Assert(state.Vm.ReturnData is null,
                     "A handler that stages ReturnData must report a non-None status, or dispatch will continue past the halt");
@@ -935,7 +912,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             where TOpMath : struct, EvmInstructions.IOpMath2Param
         {
             nint head = stack.Head;
-            if (Avx2.IsSupported && head >= 2 && gas >= GasCostOf.Low)
+            if (head >= 2 && gas >= GasCostOf.Low)
             {
                 ref byte slot = ref Unsafe.Add(ref stack.StackBase, (head - 2) * EvmStack.WordSize);
                 Vector256<ulong> rightVec = Vector256.LoadUnsafe(ref Unsafe.As<byte, ulong>(ref slot));
@@ -999,10 +976,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     Vector256<ulong> rightVec = Vector256.LoadUnsafe(ref limbs);
                     Vector256<ulong> leftVec = Vector256.LoadUnsafe(ref limbs, 4);
                     Vector256<ulong> upperMask = Vector256.Create(0UL, ulong.MaxValue, ulong.MaxValue, ulong.MaxValue);
-                    bool narrow = Avx.IsSupported
-                        ? Avx.TestZ(rightVec | leftVec, upperMask)
-                        : ((rightVec | leftVec) & upperMask) == Vector256<ulong>.Zero;
-                    if (!narrow) return false;
+                    if (!Avx.TestZ(rightVec | leftVec, upperMask)) return false;
                 }
                 else
                 {
@@ -1034,9 +1008,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     Vector256<ulong> rightVec = Vector256.LoadUnsafe(ref limbs);
                     Vector256<ulong> leftVec = Vector256.LoadUnsafe(ref limbs, 4);
                     Vector256<ulong> upperMask = Vector256.Create(0UL, ulong.MaxValue, ulong.MaxValue, ulong.MaxValue);
-                    Vector256<ulong> highLimbs = Avx2.IsSupported
-                        ? rightVec | Avx2.Permute4x64(leftVec, 0b_11_10_10_00)
-                        : rightVec | Vector256.Create(0UL, leftVec.GetElement(2), leftVec.GetElement(2), leftVec.GetElement(3));
+                    Vector256<ulong> highLimbs = rightVec | Avx2.Permute4x64(leftVec, 0b_11_10_10_00);
                     if (!Avx.TestZ(highLimbs, upperMask)) return false;
                 }
                 else
@@ -1327,10 +1299,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             {
                 Vector256<ulong> combined = Vector256.LoadUnsafe(ref limbs) | Vector256.LoadUnsafe(ref limbs, 4);
                 Vector256<ulong> invalidMask = Vector256.Create(~(ulong)uint.MaxValue, ulong.MaxValue, ulong.MaxValue, ulong.MaxValue);
-                bool valid = Avx.IsSupported
-                    ? Avx.TestZ(combined, invalidMask)
-                    : (combined & invalidMask) == Vector256<ulong>.Zero;
-                if (!valid) goto Miss;
+                if (!Avx.TestZ(combined, invalidMask)) goto Miss;
             }
             else
             {
@@ -1390,10 +1359,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             {
                 Vector256<ulong> combined = Vector256.LoadUnsafe(ref limbs) | Vector256.LoadUnsafe(ref limbs, 4);
                 Vector256<ulong> invalidMask = Vector256.Create(~(ulong)uint.MaxValue, ulong.MaxValue, ulong.MaxValue, ulong.MaxValue);
-                bool valid = Avx.IsSupported
-                    ? Avx.TestZ(combined, invalidMask)
-                    : (combined & invalidMask) == Vector256<ulong>.Zero;
-                if (!valid) goto Plain;
+                if (!Avx.TestZ(combined, invalidMask)) goto Plain;
             }
             else
             {
@@ -1719,7 +1685,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if (Vector256.IsHardwareAccelerated)
             {
                 Vector256<ulong> diff = Vector256.LoadUnsafe(ref words) ^ Vector256.LoadUnsafe(ref entry);
-                return Avx.IsSupported ? Avx.TestZ(diff, diff) : diff == Vector256<ulong>.Zero;
+                return Avx.TestZ(diff, diff);
             }
             if (Vector128.IsHardwareAccelerated)
             {
@@ -1741,7 +1707,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             {
                 Vector256<ulong> diff = (Vector256.LoadUnsafe(ref words) ^ Vector256.LoadUnsafe(ref entry))
                     | (Vector256.LoadUnsafe(ref words, 4) ^ Vector256.LoadUnsafe(ref entry, 4));
-                return Avx.IsSupported ? Avx.TestZ(diff, diff) : diff == Vector256<ulong>.Zero;
+                return Avx.TestZ(diff, diff);
             }
             if (Vector128.IsHardwareAccelerated)
             {

@@ -93,7 +93,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         return handler;
     }
 
-    /// <summary>Returns the named handler pointer without recording into <c>DescribeBodies</c>, so it inlines into fast-path misses.</summary>
+    /// <summary>Returns the named handler pointer without recording into <c>DescribeBodies</c>.</summary>
     /// <remarks>Matched by name in <c>Nethermind.Evm.Fody.ModuleWeaver</c> and rewritten to the per-opcode named handler.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
@@ -144,8 +144,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             MLoadOpcode<OffFlag, OffFlag>.Execute(ref stack, ref gas, vm, ref programCounter);
     }
 
-    /// <summary>Returns the next handler for a fast-path opcode body without a table lookup.</summary>
-    /// <remarks>Matched by name in <c>Nethermind.Evm.Fody.ModuleWeaver</c> so fallback targets are validated separately from table coverage.</remarks>
+    /// <summary>Returns the handler that a fast-path opcode body forwards to on a miss, or zero if it has none.</summary>
+    /// <remarks>
+    /// Matched by name in <c>Nethermind.Evm.Fody.ModuleWeaver</c> so fallback targets are validated separately from table coverage.
+    /// <c>RawCalliHelper.ExecuteOpcode</c> makes the direct calls, so every body mapped here must also be listed there.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static nint GetFastPathFallback<TOpcode, TTracingInst, TCancelable>()
         where TOpcode : struct, IOpcodeBody

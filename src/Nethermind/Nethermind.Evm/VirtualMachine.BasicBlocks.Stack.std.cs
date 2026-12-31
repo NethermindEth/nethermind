@@ -3,6 +3,7 @@
 
 using System;
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
@@ -206,6 +207,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             where TWidth : struct, EvmInstructions.IOpCount
             where TMode : struct, EvmInstructions.IOpCount
         {
+            Debug.Assert(TWidth.Count is sizeof(ulong) or EvmStack.AddressSize);
             int mode = TMode.Count;
             bool literal = mode >= 4;
             bool push = mode is 1 or 3 or 5;
@@ -230,68 +232,57 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref byte slot = ref Unsafe.Add(ref stack.StackBase, (head - (push ? 0 : 1)) * EvmStack.WordSize);
             ref byte source = ref duplicate ? ref Unsafe.Add(ref stack.StackBase, sourceSlot * EvmStack.WordSize) : ref slot;
             // Store full vector halves or limbs without overlapping writes so the next 32-byte read forwards cleanly.
-            if (TWidth.Count is sizeof(ulong) or EvmStack.AddressSize)
+            bool wide = TWidth.Count == EvmStack.AddressSize;
+            if (Vector256.IsHardwareAccelerated)
             {
-                bool wide = TWidth.Count == EvmStack.AddressSize;
-                if (Vector256.IsHardwareAccelerated)
+                Vector256<byte> mask = (wide
+                    ? Vector256.Create(ulong.MaxValue, ulong.MaxValue, uint.MaxValue, 0UL)
+                    : Vector256.CreateScalar(ulong.MaxValue)).AsByte();
+                Vector256<byte> value = mode == 1
+                    ? mask
+                    : Vector256.LoadUnsafe(ref source) & mask;
+                value.StoreUnsafe(ref slot);
+            }
+            else if (Vector128.IsHardwareAccelerated)
+            {
+                if (wide)
                 {
-                    Vector256<byte> mask = (wide
-                        ? Vector256.Create(ulong.MaxValue, ulong.MaxValue, uint.MaxValue, 0UL)
-                        : Vector256.CreateScalar(ulong.MaxValue)).AsByte();
-                    Vector256<byte> value = mode == 1
-                        ? mask
-                        : Vector256.LoadUnsafe(ref source) & mask;
-                    value.StoreUnsafe(ref slot);
-                }
-                else if (Vector128.IsHardwareAccelerated)
-                {
-                    if (wide)
-                    {
-                        if (mode == 1)
-                            Vector128<byte>.AllBitsSet.StoreUnsafe(ref slot);
-                        else if (duplicate)
-                            Vector128.LoadUnsafe(ref source).StoreUnsafe(ref slot);
-                        Vector128<byte> highMask = Vector128.CreateScalar(uint.MaxValue).AsByte();
-                        Vector128<byte> high = mode == 1
-                            ? highMask
-                            : Vector128.LoadUnsafe(ref source, 16) & highMask;
-                        high.StoreUnsafe(ref slot, 16);
-                    }
-                    else
-                    {
-                        Vector128<byte> lowMask = Vector128.CreateScalar(ulong.MaxValue).AsByte();
-                        Vector128<byte> low = mode == 1
-                            ? lowMask
-                            : Vector128.LoadUnsafe(ref source) & lowMask;
-                        low.StoreUnsafe(ref slot);
-                        Vector128<byte>.Zero.StoreUnsafe(ref slot, 16);
-                    }
+                    if (mode == 1)
+                        Vector128<byte>.AllBitsSet.StoreUnsafe(ref slot);
+                    else if (duplicate)
+                        Vector128.LoadUnsafe(ref source).StoreUnsafe(ref slot);
+                    Vector128<byte> highMask = Vector128.CreateScalar(uint.MaxValue).AsByte();
+                    Vector128<byte> high = mode == 1
+                        ? highMask
+                        : Vector128.LoadUnsafe(ref source, 16) & highMask;
+                    high.StoreUnsafe(ref slot, 16);
                 }
                 else
                 {
-                    ref UInt256 destination = ref Unsafe.As<byte, UInt256>(ref slot);
-                    if (mode == 1)
-                    {
-                        destination = wide
-                            ? new UInt256(ulong.MaxValue, ulong.MaxValue, uint.MaxValue, 0UL)
-                            : new UInt256(ulong.MaxValue);
-                    }
-                    else
-                    {
-                        ref readonly UInt256 word = ref Unsafe.As<byte, UInt256>(ref source);
-                        destination = wide
-                            ? new UInt256(word.u0, word.u1, (uint)word.u2, 0UL)
-                            : new UInt256(word.u0);
-                    }
+                    Vector128<byte> lowMask = Vector128.CreateScalar(ulong.MaxValue).AsByte();
+                    Vector128<byte> low = mode == 1
+                        ? lowMask
+                        : Vector128.LoadUnsafe(ref source) & lowMask;
+                    low.StoreUnsafe(ref slot);
+                    Vector128<byte>.Zero.StoreUnsafe(ref slot, 16);
                 }
             }
             else
             {
+                ref UInt256 destination = ref Unsafe.As<byte, UInt256>(ref slot);
                 if (mode == 1)
-                    Unsafe.InitBlockUnaligned(ref slot, byte.MaxValue, (uint)TWidth.Count);
-                if (duplicate)
-                    Unsafe.CopyBlockUnaligned(ref slot, ref source, (uint)TWidth.Count);
-                Unsafe.InitBlockUnaligned(ref Unsafe.Add(ref slot, TWidth.Count), 0, (uint)(EvmStack.WordSize - TWidth.Count));
+                {
+                    destination = wide
+                        ? new UInt256(ulong.MaxValue, ulong.MaxValue, uint.MaxValue, 0UL)
+                        : new UInt256(ulong.MaxValue);
+                }
+                else
+                {
+                    ref readonly UInt256 word = ref Unsafe.As<byte, UInt256>(ref source);
+                    destination = wide
+                        ? new UInt256(word.u0, word.u1, (uint)word.u2, 0UL)
+                        : new UInt256(word.u0);
+                }
             }
             if (push) stack.Head = head + 1;
             pc += literal ? TWidth.Count + (duplicate ? 3 : 2) : 7 + mode;
