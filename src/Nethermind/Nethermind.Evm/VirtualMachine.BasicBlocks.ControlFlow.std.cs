@@ -153,29 +153,22 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             where TWidth : struct, EvmInstructions.IOpCount
             where TConditional : struct, IFlag
         {
-            // Width two keeps separate JUMP and JUMPI slots; widths zero and one inspect the jump byte.
             nint jumpPc = pc;
             bool wide = TWidth.Count == 2;
-            bool conditional = TConditional.IsActive;
-            if (TWidth.Count == 1)
-            {
-                conditional = Unsafe.Add(ref stack.Code, pc + 2) == (byte)Instruction.JUMPI;
-            }
-            else if (TWidth.Count == 0)
+            if (TWidth.Count == 0)
             {
                 int discardWidth = Unsafe.Add(ref stack.Code, pc) - (int)Instruction.PUSH0;
                 jumpPc = pc + discardWidth + 2;
                 wide = Unsafe.Add(ref stack.Code, jumpPc) == (byte)Instruction.PUSH2;
-                conditional = Unsafe.Add(ref stack.Code, jumpPc + (wide ? 3 : 2)) == (byte)Instruction.JUMPI;
             }
 
-            ulong cost = GasCostOf.VeryLow + (conditional ? GasCostOf.JumpI : GasCostOf.Jump) + GasCostOf.JumpDest;
-            if (TWidth.Count == 0) cost += GasCostOf.VeryLow + GasCostOf.Base;
-            if (!FitsStack(stack.Head, conditional ? 1 : 0, 1) || gas < cost)
+            ulong cost = GasCostOf.VeryLow + (TConditional.IsActive ? GasCostOf.JumpI : GasCostOf.Jump) + GasCostOf.JumpDest
+                + (TWidth.Count == 0 ? GasCostOf.VeryLow + GasCostOf.Base : 0);
+            if (!FitsStack(stack.Head, TConditional.IsActive ? 1 : 0, 1) || gas < cost)
                 return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
 
             if (TWidth.Count == 0) count += 2;
-            if (conditional && EvmStack.IsSlotZero(ref stack.PopBytesByRefUnchecked()))
+            if (TConditional.IsActive && EvmStack.IsSlotZero(ref stack.PopBytesByRefUnchecked()))
             {
                 pc = jumpPc + (wide ? 4 : 3);
                 return TailDispatch(ref stack, gas - (cost - GasCostOf.JumpDest), ref state, pc, count + 2, NextHandler(ref stack, ref state, pc));

@@ -63,7 +63,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             Bind(Operation.SelectorPivot, &RawCalliHelper.DirectSelect<EvmInstructions.Op0>);
             Bind(Operation.ReadSelector, &RawCalliHelper.DirectExtract);
             Bind(Operation.Jump, &RawCalliHelper.ImmediateJump<EvmInstructions.Op1, OffFlag>);
+            Bind(Operation.JumpIf, &RawCalliHelper.ImmediateJump<EvmInstructions.Op1, OnFlag>);
             Bind(Operation.DiscardJump, &RawCalliHelper.ImmediateJump<EvmInstructions.Op0, OffFlag>);
+            Bind(Operation.DiscardJumpIf, &RawCalliHelper.ImmediateJump<EvmInstructions.Op0, OnFlag>);
             Bind(Operation.Return1, &RawCalliHelper.DirectReturn<EvmInstructions.Op1>);
             Bind(Operation.Return2, &RawCalliHelper.DirectReturn<EvmInstructions.Op2>);
             Bind(Operation.Return3, &RawCalliHelper.DirectReturn<EvmInstructions.Op3>);
@@ -128,7 +130,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             Bind(Operation.Pop3, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op0, EvmInstructions.Op3>);
             Bind(Operation.Pop4, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op0, EvmInstructions.Op4>);
             Bind(Operation.Pop5, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op0, EvmInstructions.Op5>);
-            Bind(Operation.Pop6, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op0, EvmInstructions.Op6>);
             Bind(Operation.SwapPop, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op1, EvmInstructions.Op1>);
             Bind(Operation.SwapPop2, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op1, EvmInstructions.Op2>);
             Bind(Operation.SwapPop3, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op1, EvmInstructions.Op3>);
@@ -138,7 +139,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             Bind(Operation.SwapSwapPop, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op2, EvmInstructions.Op1>);
             Bind(Operation.SwapSwapPop2, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op2, EvmInstructions.Op2>);
             Bind(Operation.SwapSwapPop3, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op2, EvmInstructions.Op3>);
-            Bind(Operation.SwapSwapPop4, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op2, EvmInstructions.Op4>);
             Bind(Operation.PushShl, &RawCalliHelper.FastShift<OnFlag>);
             Bind(Operation.PushShr, &RawCalliHelper.FastShift<OffFlag>);
             Bind(Operation.Push2Jump, &RawCalliHelper.ImmediateJump<EvmInstructions.Op2, OffFlag>);
