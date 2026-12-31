@@ -477,6 +477,57 @@ public class EraExporterTests
         Assert.That(Directory.GetFiles(directory).ToDictionary(static f => f, File.ReadAllBytes), Is.EqualTo(before));
     }
 
+    [TestCase("abc-00001-12345678.era1")]
+    [TestCase("xyz-00001-12345678-noproofs.ere")]
+    public async Task Export_WhenTheChecksumManifestListsAnotherKindOfFile_CarriesItsRowOverWithoutReadingIt(string name)
+    {
+        await using IContainer container = EraETestModule.BuildContainerBuilderWithBlockTreeOfLength(16).Build();
+        string directory = container.ResolveTempDirPath();
+        Directory.CreateDirectory(directory);
+        await File.WriteAllTextAsync(Path.Combine(directory, name), "not an EraE file of this network");
+        string row = $"{new string('1', 64)}  {name}";
+        await File.WriteAllTextAsync(Path.Combine(directory, EraExporter.ChecksumsSHA256FileName), row + "\n");
+
+        await container.Resolve<IEraExporter>().Export(directory, 0, 15);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(await File.ReadAllLinesAsync(Path.Combine(directory, EraExporter.ChecksumsSHA256FileName)), Does.Contain(row));
+            Assert.That(await File.ReadAllLinesAsync(Path.Combine(directory, EraExporter.AccumulatorFileName)), Does.Contain($"{new string('0', 64)}  {name}"));
+        }
+    }
+
+    [Test]
+    public async Task Export_WhenAnEarlierFileIsMovedAwayWhileEpochsAreWritten_DropsItsRows()
+    {
+        string moved = "";
+        using TempPath elsewhere = TempPath.GetTempDirectory();
+        Directory.CreateDirectory(elsewhere.Path);
+        await using IContainer container = EraETestModule.BuildContainerBuilderWithBlockTreeOfLength(32)
+            .AddSingleton(CreateFaultyFileSystem(
+                path =>
+                {
+                    if (moved.Length != 0 && Path.GetFileName(path).Contains("-00001-"))
+                        File.Move(moved, Path.Combine(elsewhere.Path, Path.GetFileName(moved)));
+                    return false;
+                },
+                static _ => false)).Build();
+        string directory = container.ResolveTempDirPath();
+        IEraExporter sut = container.Resolve<IEraExporter>();
+        await sut.Export(directory, 0, 15);
+        moved = Directory.GetFiles(directory).Single(EraPathUtils.IsEraFile);
+
+        await sut.Export(directory, 16, 31);
+
+        string epoch1 = Path.GetFileName(Directory.GetFiles(directory).Single(EraPathUtils.IsEraFile));
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (string manifest in new[] { EraExporter.AccumulatorFileName, EraExporter.ChecksumsSHA256FileName })
+                Assert.That((await File.ReadAllLinesAsync(Path.Combine(directory, manifest))).Single(), Does.EndWith("  " + epoch1), manifest);
+            Assert.That(await File.ReadAllLinesAsync(Path.Combine(directory, EraExporter.ChecksumsFileName)), Has.Length.EqualTo(1));
+        }
+    }
+
     [Test]
     public async Task Export_WhenAnInterruptedExportsPlaceholderIsListed_SupersedesIt()
     {

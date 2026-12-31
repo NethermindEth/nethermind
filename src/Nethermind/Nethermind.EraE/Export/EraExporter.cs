@@ -147,6 +147,10 @@ public sealed class EraExporter(
         },
         (epochIdx, cancel) => new ValueTask(WriteEpoch(epochIdx, cancel)));
 
+        // An earlier file may have been moved away while the epochs were written.
+        foreach (long epoch in manifest.Where(e => !fileSystem.File.Exists(Path.Combine(destinationPath, e.Value.FileName))).Select(static e => e.Key).ToArray())
+            manifest.Remove(epoch);
+
         // The epochs of this export replace the entries of an earlier one.
         for (int i = 0; i < fileNames.Count; i++)
             manifest[(long)startEpoch + i] = new ManifestEntry(fileNames[i], checksums[i], accumulators[i]);
@@ -452,7 +456,8 @@ public sealed class EraExporter(
     /// <summary>
     /// Keeps the entries of an earlier export whose era files are still in the directory, so the manifests cover the
     /// whole directory. A root read from a file is added to <paramref name="cachedAccumulators"/>, so reusing that file
-    /// does not open it again after epochs have been written.
+    /// does not open it again after epochs have been written. Only EraE files of this network are read: the row of any
+    /// other file is carried over with the root the manifest lists, or zero.
     /// </summary>
     private SortedDictionary<long, ManifestEntry> CollectEarlierEntries(
         string destinationPath,
@@ -465,8 +470,13 @@ public sealed class EraExporter(
         {
             cancellation.ThrowIfCancellationRequested();
             string path = Path.Combine(destinationPath, fileName);
-            if (EraPathUtils.TryGetEpoch(fileName, out long epoch) && fileSystem.File.Exists(path))
-                manifest[epoch] = new ManifestEntry(fileName, checksum, cachedAccumulators[fileName] = GetAccumulatorRoot(cachedAccumulators, path));
+            if (!EraPathUtils.TryGetEpoch(fileName, out long epoch) || !fileSystem.File.Exists(path))
+                continue;
+
+            ValueHash256 accumulator = EraPathUtils.TryParseEpochFile(fileName, _networkName, out _, out _)
+                ? cachedAccumulators[fileName] = GetAccumulatorRoot(cachedAccumulators, path)
+                : cachedAccumulators.GetValueOrDefault(fileName);
+            manifest[epoch] = new ManifestEntry(fileName, checksum, accumulator);
         }
 
         return manifest;
