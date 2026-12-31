@@ -95,10 +95,10 @@ public class NonFinalityDeepReorgTests : BaseEngineModuleTests
             // Without finality nothing is deleted, so every branch state stays complete, persisted or not.
             for (int i = 9; i < chainB.Count; i += 10)
             {
-                Assert.That(CountMissingNodes(node, chainB[i].BlockHash), Is.Zero, $"Missing nodes at branch block {chainB[i].BlockNumber}");
+                Assert.That(CountMissingNodes(node, chainB[i]), Is.Zero, $"Missing nodes at branch block {chainB[i].BlockNumber}");
             }
 
-            Assert.That(CountMissingNodes(node, chainB[^1].BlockHash), Is.Zero);
+            Assert.That(CountMissingNodes(node, chainB[^1]), Is.Zero);
             if (branchTip <= canonicalTip) return;
 
             // Restart: a new container on the same databases resumes from the branch state that shutdown persisted.
@@ -106,7 +106,7 @@ public class NonFinalityDeepReorgTests : BaseEngineModuleTests
             ulong persistedOnShutdown = trieStore.LastPersistedBlockNumber;
             Assert.That(persistedOnShutdown, Is.GreaterThan(canonicalTip));
             node = await CreateNode(ConfigureNode, dbFactory, restart: true);
-            Assert.That(CountMissingNodes(node, chainB[(int)(persistedOnShutdown - forkPoint - 1)].BlockHash), Is.Zero);
+            Assert.That(CountMissingNodes(node, chainB[(int)(persistedOnShutdown - forkPoint - 1)]), Is.Zero);
         }
         finally
         {
@@ -135,9 +135,12 @@ public class NonFinalityDeepReorgTests : BaseEngineModuleTests
         return lastPersisted;
     }
 
-    private static long CountMissingNodes(MergeTestBlockchain node, Hash256 blockHash)
+    private static long CountMissingNodes(MergeTestBlockchain node, ExecutionPayloadV3 payload)
     {
-        BlockHeader header = node.BlockTree.FindHeader(blockHash)!;
+        // A missing header would make the walk visit the empty trie and find nothing missing.
+        BlockHeader? header = node.BlockTree.FindHeader(payload.BlockHash);
+        Assert.That(header, Is.Not.Null, $"No header for block {payload.BlockNumber}");
+        Assert.That(header!.StateRoot, Is.EqualTo(payload.StateRoot));
         return node.StateReader.CollectStats(header, node.DbProvider.CodeDb, LimboLogs.Instance).MissingNodes;
     }
 
