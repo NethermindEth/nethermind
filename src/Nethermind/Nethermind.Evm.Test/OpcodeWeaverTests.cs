@@ -346,6 +346,15 @@ public class OpcodeWeaverTests
                 Assert.That(calls, Has.Length.GreaterThanOrEqualTo(name == "DecodeBlock" ? 1 : 2), name);
                 foreach (CilInstruction call in calls) AssertTailDispatch(handler, call.Previous);
             }
+            foreach (MethodDefinition method in dispatch.Methods.Where(m => m.HasBody && m.Name is not ("ExecuteOpcode" or "ExecuteJumpIfOpcode")))
+            {
+                foreach (CilInstruction tail in method.Body.Instructions.Where(i => i.OpCode == OpCodes.Tail && i.Next?.OpCode == OpCodes.Call))
+                {
+                    MethodReference directTarget = (MethodReference)tail.Next.Operand;
+                    Assert.That(directTarget.Name, Is.Not.EqualTo("ExecuteOpcode").And.Not.EqualTo("ExecuteJumpIfOpcode"), method.Name);
+                    Assert.That(tail.Next.Next.OpCode, Is.EqualTo(OpCodes.Ret), method.Name);
+                }
+            }
         }
     }
 
@@ -398,7 +407,8 @@ public class OpcodeWeaverTests
 
     [Test]
     public void Host_fallback_preserves_exact_target_and_rejects_work_after_the_call(
-        [Values("ExecuteOpcode", "ExecuteJumpIfOpcode")] string name, [Values] bool tailPosition)
+        [Values("ExecuteOpcode", "ExecuteJumpIfOpcode", "ExecuteSelectorChain", "ReadPaddedInput", "FailCheckedOpcode")] string name,
+        [Values] bool tailPosition)
     {
         using ModuleDefinition module = ModuleDefinition.CreateModule("Test", ModuleKind.Dll);
         (MethodDefinition marker, MethodDefinition caller, _) = SetUpTailDispatch(module, 5);

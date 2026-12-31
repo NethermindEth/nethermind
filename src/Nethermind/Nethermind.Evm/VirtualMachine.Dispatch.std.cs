@@ -409,6 +409,29 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
                 // The fallback can try another fast path before the plain handler. Each retry receives
                 // the original arguments through a direct tail call without another table lookup.
+                if (typeof(TOpcode) == typeof(KeccakOpcode))
+                    return ExecuteOpcode<KeccakOpcode<OffFlag>, TTracingInst, OffFlag, OnFlag>(ref stack, gas, ref state, pc, opCodeCount);
+                if (typeof(TOpcode) == typeof(CallDataLoadOpcode<OffFlag, OnFlag>))
+                    return ExecuteOpcode<CallDataLoadOpcode<OffFlag, OffFlag>, TTracingInst, OffFlag, OnFlag>(ref stack, gas, ref state, pc, opCodeCount);
+                if (typeof(TOpcode) == typeof(CallDataCopyOpcode))
+                    return ExecuteOpcode<CallDataCopyOpcode<OffFlag>, TTracingInst, OffFlag, OnFlag>(ref stack, gas, ref state, pc, opCodeCount);
+                if (typeof(TOpcode) == typeof(CodeCopyOpcode<OffFlag, OnFlag>))
+                    return ExecuteOpcode<CodeCopyOpcode<OffFlag, OffFlag>, TTracingInst, OffFlag, OnFlag>(ref stack, gas, ref state, pc, opCodeCount);
+                if (typeof(TOpcode) == typeof(ReturnDataCopyOpcode<OffFlag, OnFlag>))
+                    return ExecuteOpcode<ReturnDataCopyOpcode, TTracingInst, OffFlag, OnFlag>(ref stack, gas, ref state, pc, opCodeCount);
+                if (typeof(TOpcode) == typeof(ReturnDataCopyOpcode))
+                    return ExecuteOpcode<ReturnDataCopyOpcode<OffFlag, OffFlag>, TTracingInst, OffFlag, OnFlag>(ref stack, gas, ref state, pc, opCodeCount);
+                if (typeof(TOpcode) == typeof(MLoadOpcode<OffFlag, OnFlag>))
+                    return ExecuteOpcode<MLoadOpcode, TTracingInst, OffFlag, OnFlag>(ref stack, gas, ref state, pc, opCodeCount);
+                if (typeof(TOpcode) == typeof(MLoadOpcode))
+                    return ExecuteOpcode<MLoadOpcode<OffFlag, OffFlag>, TTracingInst, OffFlag, OnFlag>(ref stack, gas, ref state, pc, opCodeCount);
+                if (typeof(TOpcode) == typeof(MStoreOpcode<OffFlag, OnFlag>))
+                    return ExecuteOpcode<MStoreOpcode<OffFlag, OffFlag>, TTracingInst, OffFlag, OnFlag>(ref stack, gas, ref state, pc, opCodeCount);
+                if (typeof(TOpcode) == typeof(MStore8Opcode<OffFlag, OnFlag>))
+                    return ExecuteOpcode<MStore8Opcode<OffFlag, OffFlag>, TTracingInst, OffFlag, OnFlag>(ref stack, gas, ref state, pc, opCodeCount);
+                if (typeof(TOpcode) == typeof(MCopyOpcode<OffFlag, OnFlag>))
+                    return ExecuteOpcode<MCopyOpcode<OffFlag, OffFlag>, TTracingInst, OffFlag, OnFlag>(ref stack, gas, ref state, pc, opCodeCount);
+
                 nint fallback = GetFastPathFallback<TOpcode, TTracingInst, TCancelable>();
                 Debug.Assert(fallback != 0, "Every HasUntracedFastPath body must map to a fallback handler.");
                 IL.EnsureLocal(in fallback);
@@ -564,31 +587,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     if (!failed) goto ChecksPassed;
 
                 CheckFailed:
-                    {
-                        // A failed check leaves through a tail call. Reporting it here would put a call into the
-                        // handler, and RyuJIT then saves callee-saved registers on every path, including the one
-                        // every checked opcode takes.
-                        nint failure = (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&FailCheckedOpcode<TOpcode>;
-                        IL.EnsureLocal(in failure);
-
-                        IL.Emit.Ldarg(nameof(stack));
-                        IL.Emit.Ldarg(nameof(gas));
-                        IL.Emit.Ldarg(nameof(state));
-                        IL.Emit.Ldarg(nameof(pc));
-                        IL.Emit.Ldarg(nameof(opCodeCount));
-                        IL.Push(failure);
-                        IL.Emit.Tail();
-                        IL.Emit.Calli(new StandAloneMethodSig(
-                            CallingConventions.Standard,
-                            TypeRef.Type<EvmExceptionType>(),
-                            TypeRef.Type<EvmStack>().MakeByRefType(),
-                            TypeRef.Type<ulong>(),
-                            TypeRef.Type<DispatchState>().MakeByRefType(),
-                            TypeRef.Type<nint>(),
-                            TypeRef.Type<nint>()));
-                        IL.Emit.Ret();
-                        throw IL.Unreachable();
-                    }
+                    // A failed check leaves through a direct tail call. Reporting it inline would put a non-tail
+                    // call into the handler, causing RyuJIT to save callee-saved registers on the hot path.
+                    return FailCheckedOpcode<TOpcode>(ref stack, gas, ref state, pc, opCodeCount);
 
                 ChecksPassed:
                     if (fixedGas)
@@ -907,7 +908,13 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if (TryNarrowArithmetic<TOpMath>(ref stack, gas, pc, out byte next))
                 return TailDispatch(ref stack, gas - TOpMath.GasCost, ref state, pc + 1, opCodeCount + 1, (nint)state.OpcodeHandlers[next]);
 
-            return ExecuteOpcode<Math2Opcode<TOpMath, OffFlag>, OffFlag, OffFlag, OnFlag>(
+            if (typeof(TOpMath) == typeof(EvmInstructions.OpMul))
+                return ExecuteOpcode<Math2Opcode<EvmInstructions.OpMul, OffFlag>, OffFlag, OffFlag, OnFlag>(
+                    ref stack, gas, ref state, pc, opCodeCount);
+            if (typeof(TOpMath) == typeof(EvmInstructions.OpDiv))
+                return ExecuteOpcode<Math2Opcode<EvmInstructions.OpDiv, OffFlag>, OffFlag, OffFlag, OnFlag>(
+                    ref stack, gas, ref state, pc, opCodeCount);
+            return ExecuteOpcode<Math2Opcode<EvmInstructions.OpMod, OffFlag>, OffFlag, OffFlag, OnFlag>(
                 ref stack, gas, ref state, pc, opCodeCount);
         }
 
@@ -958,7 +965,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref byte immediate = ref Unsafe.Add(ref stack.Code, pc + 1);
             if (Unsafe.Add(ref immediate, 8) == (byte)Instruction.JUMPI
                 && Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref immediate, 4)) is SelectorEqual or SelectorPivot)
-                return TailDispatch(ref stack, gas, ref state, pc, count, (nint)AsTableEntry(&ExecuteSelectorChain));
+                return ExecuteSelectorChain(ref stack, gas, ref state, pc, count);
 
             _ = stack.Push4Bytes<OffFlag, OffFlag>(ref immediate);
             return TailDispatch(ref stack, gas - GasCostOf.VeryLow, ref state, pc + 5, count + 1, NextHandler(ref stack, ref state, pc + 5));

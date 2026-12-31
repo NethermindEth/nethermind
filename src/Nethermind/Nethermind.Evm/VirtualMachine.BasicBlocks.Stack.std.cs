@@ -404,7 +404,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 if (remaining < EvmStack.WordSize)
                 {
                     if (remaining <= 0) goto Outside;
-                    return TailDispatch(ref stack, gas, ref state, pc, count, (nint)AsTableEntry(&ReadPaddedInput));
+                    return ReadPaddedInput(ref stack, gas, ref state, pc, count);
                 }
                 word = ref Unsafe.Add(ref Unsafe.AsRef(in stack.InputData), (nuint)offset);
             }

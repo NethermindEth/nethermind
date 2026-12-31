@@ -44,10 +44,11 @@ internal static class TailDispatchRewriter
                     if (instruction.Operand is not MethodReference reference
                         || reference.DeclaringType.GetElementType().FullName != dispatch.FullName) continue;
 
-                    // The host can call a known fallback directly. Preserve its constructed type arguments and
-                    // enforce the same tail position as an indirect transfer through the dispatch table.
+                    // The host can call a known fallback or helper directly. Preserve its constructed type arguments
+                    // and enforce the same tail position as an indirect transfer through the dispatch table.
                     bool direct = template.Parameters.Count == 5 && method.DeclaringType == dispatch
-                        && instruction.OpCode == OpCodes.Call && reference.Name is "ExecuteOpcode" or "ExecuteJumpIfOpcode";
+                        && instruction.OpCode == OpCodes.Call
+                        && reference.Name is "ExecuteOpcode" or "ExecuteJumpIfOpcode" or "ExecuteSelectorChain" or "ReadPaddedInput" or "FailCheckedOpcode";
                     if (!direct && reference.Name != marker.Name) continue;
                     MethodDefinition target = reference.Resolve();
                     if (target is null || target.DeclaringType != dispatch
