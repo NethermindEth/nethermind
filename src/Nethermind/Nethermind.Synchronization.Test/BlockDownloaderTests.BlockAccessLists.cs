@@ -615,6 +615,35 @@ public partial class BlockDownloaderTests
         Assert.That(request?.BlockAccessListsRequests.Select(static header => header.Hash), Is.EqualTo(new[] { hashes[1 - stored] }));
     }
 
+    [Test]
+    public async Task Keeps_a_block_behind_a_missing_body_when_the_feed_falls_asleep()
+    {
+        byte[] accessList = BlockAccessListEncodings.Canonical;
+        Hash256 accessListHash = Keccak.Compute(accessList);
+        await using IContainer container = CreateNodeWithStateAhead(out Hash256[] hashes,
+            (ValidBlock, TestItem.KeccakA), (ValidBlock, accessListHash), (InvalidBlock, accessListHash));
+        BlockDownloader downloader = container.Resolve<Context>().ForwardSyncFeedComponent.BlockDownloader;
+        PeerInfo peer = CreateBlockAccessListsPeer(3);
+
+        BlocksRequest bodies = (await downloader.PrepareRequest(CancellationToken.None))!;
+        bodies.OwnedBodies = new OwnedBlockBodies([ValidBlock.Body, null, InvalidBlock.Body]);
+        downloader.HandleResponse(bodies, peer);
+        BlocksRequest accessLists = (await downloader.PrepareRequest(CancellationToken.None))!;
+        accessLists.BlockAccessLists = BuildBlockAccessLists(null, accessList, accessList);
+        downloader.HandleResponse(accessLists, peer);
+        downloader.PruneDownloadBuffer();
+
+        (await downloader.PrepareRequest(CancellationToken.None))?.Dispose(); // Asks for the withheld access list again.
+        BlocksRequest missingBody = (await downloader.PrepareRequest(CancellationToken.None))!;
+        Assert.That(missingBody.BodiesRequests.Select(static header => header.Hash), Is.EqualTo(new[] { hashes[1] }));
+        missingBody.OwnedBodies = new OwnedBlockBodies([ValidBlock.Body]);
+        downloader.HandleResponse(missingBody, peer);
+        // One waiting body is validated on each pass: the one that arrived, then the one behind it.
+        for (int i = 0; i < 2; i++) (await downloader.PrepareRequest(CancellationToken.None))?.Dispose();
+
+        Assert.That(container.Resolve<IInvalidChainTracker>().IsOnKnownInvalidChain(hashes[2], out _), Is.True);
+    }
+
     private static void ReturnHeaders(IContainer container, params BlockHeader?[] headers) =>
         container.Resolve<IForwardHeaderProvider>().GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
             .Returns(_ => Task.FromResult<IOwnedReadOnlyList<BlockHeader?>?>(new ArrayPoolList<BlockHeader?>(headers.Length, headers)));
