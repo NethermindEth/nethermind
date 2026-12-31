@@ -1212,11 +1212,8 @@ public partial class VirtualMachine<TGasPolicy>(
     /// <param name="previousCallOutputLength">
     /// The bounded number of reverted output bytes to copy into parent memory.
     /// </param>
-    protected void HandleRevert(VmState<TGasPolicy> previousState, in CallResult callResult, ref nuint previousCallOutputLength) =>
-        HandleRevert(previousState, in callResult, ref previousCallOutputLength, TGasPolicy.GetRemainingGas(previousState.Gas));
-
-    /// <inheritdoc cref="HandleRevert(VmState{TGasPolicy}, in CallResult, ref nuint)"/>
     /// <param name="returnedGas">The gas the frame returns to its caller, after its EIP-8037 state-gas rollback.</param>
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private void HandleRevert(VmState<TGasPolicy> previousState, in CallResult callResult, ref nuint previousCallOutputLength, ulong returnedGas)
     {
         // Restore the world state to the snapshot taken before the execution of the call.

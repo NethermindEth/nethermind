@@ -2705,6 +2705,33 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
         }
     }
 
+    [Test]
+    public void Call_trace_reports_negative_state_gas_when_a_child_clears_its_parents_slot([Values] bool reservoirFunded)
+    {
+        IReleaseSpec spec = MainnetSpecProvider.Instance.GetSpec(MainnetSpecProvider.AmsterdamActivation);
+        TestState.CreateAccount(TestItem.AddressC, 0);
+        TestState.InsertCode(TestItem.AddressC, Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.SSTORE).Done, spec);
+        byte[] code = Prepare.EvmCode
+            .PushData(1).PushData(0).Op(Instruction.SSTORE)
+            .DelegateCall(TestItem.AddressC, 100_000)
+            .Op(Instruction.STOP).Done;
+        ulong reservoir = reservoirFunded ? (ulong)GasCostOf.SSetState : 0;
+        (Block block, Transaction tx) = PrepareTx(MainnetSpecProvider.AmsterdamActivation,
+            Eip7825Constants.DefaultTxGasLimitCap + reservoir, code, blockGasLimit: 2 * Eip7825Constants.DefaultTxGasLimitCap);
+        using NativeCallTracer tracer = new(tx, spec, GetGethTraceOptions(null));
+
+        _processor.Execute(tx, new BlockExecutionContext(block.Header, spec), tracer);
+
+        using GethLikeTxTrace result = tracer.BuildResult();
+        using JsonDocument json = JsonDocument.Parse(JsonSerializer.Serialize(result.CustomTracerResult!.Value, SerializerOptions));
+        JsonElement root = json.RootElement;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(root.GetProperty("calls")[0].GetProperty("stateGasUsed").GetString(), Is.EqualTo($"-0x{GasCostOf.SSetState:x}"));
+            Assert.That(root.GetProperty("stateGasUsed").GetString(), Is.EqualTo("0x0"));
+        }
+    }
+
     public enum FailedChild { CallReverts, CreateReverts, CallHalts }
 
     /// <remarks>
