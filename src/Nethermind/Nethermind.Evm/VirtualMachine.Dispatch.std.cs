@@ -1609,9 +1609,16 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
                 ref ulong target = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(entries64),
                     (nuint)set * KeccakMemo.Set64Words + way * KeccakMemo.Way64Words);
-                Unsafe.WriteUnaligned(ref Unsafe.As<ulong, byte>(ref target), Unsafe.ReadUnaligned<EvmWord>(ref source));
-                Unsafe.WriteUnaligned(ref Unsafe.As<ulong, byte>(ref Unsafe.Add(ref target, 4)),
-                    Unsafe.ReadUnaligned<EvmWord>(ref Unsafe.Add(ref source, EvmStack.WordSize)));
+                if (Vector512.IsHardwareAccelerated)
+                {
+                    Vector512.LoadUnsafe(ref source).StoreUnsafe(ref Unsafe.As<ulong, byte>(ref target));
+                }
+                else
+                {
+                    Unsafe.WriteUnaligned(ref Unsafe.As<ulong, byte>(ref target), Unsafe.ReadUnaligned<EvmWord>(ref source));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<ulong, byte>(ref Unsafe.Add(ref target, 4)),
+                        Unsafe.ReadUnaligned<EvmWord>(ref Unsafe.Add(ref source, EvmStack.WordSize)));
+                }
                 Unsafe.WriteUnaligned(ref Unsafe.As<ulong, byte>(ref Unsafe.Add(ref target, 8)), digest);
             }
 
@@ -1703,6 +1710,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         private static bool Matches64(ref byte source, ref ulong entry)
         {
             ref ulong words = ref Unsafe.As<byte, ulong>(ref source);
+            if (Vector512.IsHardwareAccelerated)
+            {
+                return Vector512.LoadUnsafe(ref words) == Vector512.LoadUnsafe(ref entry);
+            }
             if (Vector256.IsHardwareAccelerated)
             {
                 Vector256<ulong> diff = (Vector256.LoadUnsafe(ref words) ^ Vector256.LoadUnsafe(ref entry))

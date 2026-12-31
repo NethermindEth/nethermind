@@ -71,6 +71,12 @@ public static unsafe partial class KeccakCache
     private const int InputLengthOfKeccak = ValueHash256.MemorySize;
     private const int InputLengthOfAddress = Address.Size;
     private const int CacheLineSizeBytes = 64;
+    // x86/x64 TSO guarantees load-load ordering without a fence; weaker ISAs (e.g. Arm64) need a read barrier.
+    private static bool NeedsReadBarrier
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.X86);
+    }
 
     private static readonly uint BucketMask;
     private static readonly Entry* Memory;
@@ -188,85 +194,236 @@ public static unsafe partial class KeccakCache
         // Early exit: lock held or hash/length mismatch (ignoring version bit).
         if ((seq1 & LockMarker) == 0 && (seq1 & HashLengthMask) == combined)
         {
-            // Fast path for 32-byte input - only copy the 32 bytes we need, not full 88-byte Payload
             if (input.Length == InputLengthOfKeccak)
+                return TryRead32(ref MemoryMarshal.GetReference(input), ref e, seq1, out keccak256);
+            if (input.Length == InputLengthOfAddress)
+                return TryRead20(ref MemoryMarshal.GetReference(input), ref e, seq1, out keccak256);
+            if (input.Length == 64)
+                return TryRead64(ref MemoryMarshal.GetReference(input), ref e, seq1, out keccak256);
+
+            return TryReadOther(input, ref e, seq1, out keccak256);
+        }
+
+        Unsafe.SkipInit(out keccak256);
+        return false;
+    }
+
+    [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryRead32(ref byte inputRef, ref Entry e, ulong seq1, out ValueHash256 keccak256)
+    {
+        if (Vector256.IsHardwareAccelerated)
+        {
+            Vector256<byte> copyVec = Unsafe.As<byte, Vector256<byte>>(ref e.Value.Aligned32);
+            ValueHash256 cachedKeccak = e.Keccak256;
+            if (NeedsReadBarrier) Interlocked.MemoryBarrier();
+
+            if (seq1 == Volatile.Read(ref e.Combined) &&
+                copyVec == Unsafe.As<byte, Vector256<byte>>(ref inputRef))
             {
-                // Speculative reads - copy only Vector256 at Aligned32 and the keccak result
-                Vector256<byte> copyVec = Unsafe.As<byte, Vector256<byte>>(ref e.Value.Aligned32);
-                ValueHash256 cachedKeccak = e.Keccak256;
-
-                // ARM memory barrier: ensure speculative reads complete before seq2.
-                // On x86/x64 (TSO), loads are never reordered - JIT eliminates this entirely.
-                if (!Sse.IsSupported)
-                    Interlocked.MemoryBarrier();
-
-                // Re-read sequence - if changed, a write occurred during our reads
-                if (seq1 == Volatile.Read(ref e.Combined) &&
-                    copyVec == Unsafe.As<byte, Vector256<byte>>(ref MemoryMarshal.GetReference(input)))
-                {
-                    keccak256 = cachedKeccak;
-                    return true;
-                }
+                keccak256 = cachedKeccak;
+                return true;
             }
-            else if (input.Length == InputLengthOfAddress)
+        }
+        else if (Vector128.IsHardwareAccelerated)
+        {
+            Vector128<byte> copy0 = Vector128.LoadUnsafe(ref e.Value.Aligned32);
+            Vector128<byte> copy1 = Vector128.LoadUnsafe(ref e.Value.Aligned32, 16);
+            ValueHash256 cachedKeccak = e.Keccak256;
+            if (NeedsReadBarrier) Interlocked.MemoryBarrier();
+
+            if (seq1 == Volatile.Read(ref e.Combined) &&
+                ((copy0 ^ Vector128.LoadUnsafe(ref inputRef))
+                | (copy1 ^ Vector128.LoadUnsafe(ref inputRef, 16))) == Vector128<byte>.Zero)
             {
-                // Speculative reads for 20-byte address - copy uint + Vector128
-                uint copyStart = Unsafe.As<byte, uint>(ref e.Value.Start);
-                Vector128<byte> copyAligned = Unsafe.As<byte, Vector128<byte>>(ref e.Value.Aligned32);
-                ValueHash256 cachedKeccak = e.Keccak256;
-
-                // ARM memory barrier (see above)
-                if (!Sse.IsSupported)
-                    Interlocked.MemoryBarrier();
-
-                ref byte inputRef = ref MemoryMarshal.GetReference(input);
-                // Re-read sequence and compare
-                if (seq1 == Volatile.Read(ref e.Combined) &&
-                    copyStart == Unsafe.As<byte, uint>(ref inputRef) &&
-                    copyAligned == Unsafe.As<byte, Vector128<byte>>(ref Unsafe.Add(ref inputRef, sizeof(uint))))
-                {
-                    keccak256 = cachedKeccak;
-                    return true;
-                }
+                keccak256 = cachedKeccak;
+                return true;
             }
-            else if (input.Length == 64)
+        }
+        else
+        {
+            ref ulong entryWords = ref Unsafe.As<byte, ulong>(ref e.Value.Aligned32);
+            ref ulong inWords = ref Unsafe.As<byte, ulong>(ref inputRef);
+            ulong diff = (entryWords ^ inWords)
+                | (Unsafe.Add(ref entryWords, 1) ^ Unsafe.Add(ref inWords, 1))
+                | (Unsafe.Add(ref entryWords, 2) ^ Unsafe.Add(ref inWords, 2))
+                | (Unsafe.Add(ref entryWords, 3) ^ Unsafe.Add(ref inWords, 3));
+            ref ulong cached = ref Unsafe.As<ValueHash256, ulong>(ref e.Keccak256);
+            ulong d0 = cached;
+            ulong d1 = Unsafe.Add(ref cached, 1);
+            ulong d2 = Unsafe.Add(ref cached, 2);
+            ulong d3 = Unsafe.Add(ref cached, 3);
+            if (NeedsReadBarrier) Interlocked.MemoryBarrier();
+
+            if (seq1 == Volatile.Read(ref e.Combined) && diff == 0)
             {
-                Vector256<byte> copyLow = Unsafe.ReadUnaligned<Vector256<byte>>(ref e.Value.Start);
-                Vector256<byte> copyHigh = Unsafe.ReadUnaligned<Vector256<byte>>(ref Unsafe.Add(ref e.Value.Start, 32));
-                ValueHash256 cachedKeccak = e.Keccak256;
-
-                if (!Sse.IsSupported)
-                    Interlocked.MemoryBarrier();
-
-                if (seq1 == Volatile.Read(ref e.Combined))
-                {
-                    ref byte inputRef = ref MemoryMarshal.GetReference(input);
-                    Vector256<byte> difference = (copyLow ^ Unsafe.ReadUnaligned<Vector256<byte>>(ref inputRef)) |
-                        (copyHigh ^ Unsafe.ReadUnaligned<Vector256<byte>>(ref Unsafe.Add(ref inputRef, 32)));
-                    if (difference == Vector256<byte>.Zero)
-                    {
-                        keccak256 = cachedKeccak;
-                        return true;
-                    }
-                }
+                Unsafe.SkipInit(out keccak256);
+                ref ulong dst = ref Unsafe.As<ValueHash256, ulong>(ref keccak256);
+                dst = d0;
+                Unsafe.Add(ref dst, 1) = d1;
+                Unsafe.Add(ref dst, 2) = d2;
+                Unsafe.Add(ref dst, 3) = d3;
+                return true;
             }
-            else
+        }
+
+        Unsafe.SkipInit(out keccak256);
+        return false;
+    }
+
+    [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryRead20(ref byte inputRef, ref Entry e, ulong seq1, out ValueHash256 keccak256)
+    {
+        if (Vector128.IsHardwareAccelerated)
+        {
+            uint copyStart = Unsafe.As<byte, uint>(ref e.Value.Start);
+            Vector128<byte> copyAligned = Unsafe.As<byte, Vector128<byte>>(ref e.Value.Aligned32);
+            ValueHash256 cachedKeccak = e.Keccak256;
+            if (NeedsReadBarrier) Interlocked.MemoryBarrier();
+
+            if (seq1 == Volatile.Read(ref e.Combined) &&
+                copyStart == Unsafe.As<byte, uint>(ref inputRef) &&
+                copyAligned == Unsafe.As<byte, Vector128<byte>>(ref Unsafe.Add(ref inputRef, sizeof(uint))))
             {
-                // Uncommon path: copy full Payload for other lengths
-                Payload copy = e.Value;
-                ValueHash256 cachedKeccak = e.Keccak256;
-
-                // ARM memory barrier (see above)
-                if (!Sse.IsSupported)
-                    Interlocked.MemoryBarrier();
-
-                if (seq1 == Volatile.Read(ref e.Combined) &&
-                    MemoryMarshal.CreateReadOnlySpan(ref copy.Start, input.Length).SequenceEqual(input))
-                {
-                    keccak256 = cachedKeccak;
-                    return true;
-                }
+                keccak256 = cachedKeccak;
+                return true;
             }
+        }
+        else
+        {
+            uint startDiff = Unsafe.As<byte, uint>(ref e.Value.Start) ^ Unsafe.As<byte, uint>(ref inputRef);
+            ref ulong entryWords = ref Unsafe.As<byte, ulong>(ref e.Value.Aligned32);
+            ref ulong inWords = ref Unsafe.As<byte, ulong>(ref Unsafe.Add(ref inputRef, sizeof(uint)));
+            ulong diff = startDiff
+                | (entryWords ^ inWords)
+                | (Unsafe.Add(ref entryWords, 1) ^ Unsafe.Add(ref inWords, 1));
+            ref ulong cached = ref Unsafe.As<ValueHash256, ulong>(ref e.Keccak256);
+            ulong d0 = cached;
+            ulong d1 = Unsafe.Add(ref cached, 1);
+            ulong d2 = Unsafe.Add(ref cached, 2);
+            ulong d3 = Unsafe.Add(ref cached, 3);
+            if (NeedsReadBarrier) Interlocked.MemoryBarrier();
+
+            if (seq1 == Volatile.Read(ref e.Combined) && diff == 0)
+            {
+                Unsafe.SkipInit(out keccak256);
+                ref ulong dst = ref Unsafe.As<ValueHash256, ulong>(ref keccak256);
+                dst = d0;
+                Unsafe.Add(ref dst, 1) = d1;
+                Unsafe.Add(ref dst, 2) = d2;
+                Unsafe.Add(ref dst, 3) = d3;
+                return true;
+            }
+        }
+
+        Unsafe.SkipInit(out keccak256);
+        return false;
+    }
+
+    [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryRead64(ref byte inputRef, ref Entry e, ulong seq1, out ValueHash256 keccak256)
+    {
+        if (Vector512.IsHardwareAccelerated)
+        {
+            Vector512<byte> copy = Vector512.LoadUnsafe(ref e.Value.Start);
+            ValueHash256 cachedKeccak = e.Keccak256;
+            if (NeedsReadBarrier) Interlocked.MemoryBarrier();
+
+            if (seq1 == Volatile.Read(ref e.Combined) &&
+                copy == Vector512.LoadUnsafe(ref inputRef))
+            {
+                keccak256 = cachedKeccak;
+                return true;
+            }
+        }
+        else if (Vector256.IsHardwareAccelerated)
+        {
+            Vector256<byte> copyLow = Vector256.LoadUnsafe(ref e.Value.Start);
+            Vector256<byte> copyHigh = Vector256.LoadUnsafe(ref e.Value.Start, 32);
+            ValueHash256 cachedKeccak = e.Keccak256;
+            if (NeedsReadBarrier) Interlocked.MemoryBarrier();
+
+            if (seq1 == Volatile.Read(ref e.Combined) &&
+                ((copyLow ^ Vector256.LoadUnsafe(ref inputRef))
+                | (copyHigh ^ Vector256.LoadUnsafe(ref inputRef, 32))) == Vector256<byte>.Zero)
+            {
+                keccak256 = cachedKeccak;
+                return true;
+            }
+        }
+        else if (Vector128.IsHardwareAccelerated)
+        {
+            Vector128<byte> copy0 = Vector128.LoadUnsafe(ref e.Value.Start);
+            Vector128<byte> copy1 = Vector128.LoadUnsafe(ref e.Value.Start, 16);
+            Vector128<byte> copy2 = Vector128.LoadUnsafe(ref e.Value.Start, 32);
+            Vector128<byte> copy3 = Vector128.LoadUnsafe(ref e.Value.Start, 48);
+            ValueHash256 cachedKeccak = e.Keccak256;
+            if (NeedsReadBarrier) Interlocked.MemoryBarrier();
+
+            if (seq1 == Volatile.Read(ref e.Combined) &&
+                ((copy0 ^ Vector128.LoadUnsafe(ref inputRef))
+                | (copy1 ^ Vector128.LoadUnsafe(ref inputRef, 16))
+                | (copy2 ^ Vector128.LoadUnsafe(ref inputRef, 32))
+                | (copy3 ^ Vector128.LoadUnsafe(ref inputRef, 48))) == Vector128<byte>.Zero)
+            {
+                keccak256 = cachedKeccak;
+                return true;
+            }
+        }
+        else
+        {
+            ref ulong entryWords = ref Unsafe.As<byte, ulong>(ref e.Value.Start);
+            ref ulong inWords = ref Unsafe.As<byte, ulong>(ref inputRef);
+            ulong diff = (entryWords ^ inWords)
+                | (Unsafe.Add(ref entryWords, 1) ^ Unsafe.Add(ref inWords, 1))
+                | (Unsafe.Add(ref entryWords, 2) ^ Unsafe.Add(ref inWords, 2))
+                | (Unsafe.Add(ref entryWords, 3) ^ Unsafe.Add(ref inWords, 3))
+                | (Unsafe.Add(ref entryWords, 4) ^ Unsafe.Add(ref inWords, 4))
+                | (Unsafe.Add(ref entryWords, 5) ^ Unsafe.Add(ref inWords, 5))
+                | (Unsafe.Add(ref entryWords, 6) ^ Unsafe.Add(ref inWords, 6))
+                | (Unsafe.Add(ref entryWords, 7) ^ Unsafe.Add(ref inWords, 7));
+            ref ulong cached = ref Unsafe.As<ValueHash256, ulong>(ref e.Keccak256);
+            ulong d0 = cached;
+            ulong d1 = Unsafe.Add(ref cached, 1);
+            ulong d2 = Unsafe.Add(ref cached, 2);
+            ulong d3 = Unsafe.Add(ref cached, 3);
+            if (NeedsReadBarrier) Interlocked.MemoryBarrier();
+
+            if (seq1 == Volatile.Read(ref e.Combined) && diff == 0)
+            {
+                Unsafe.SkipInit(out keccak256);
+                ref ulong dst = ref Unsafe.As<ValueHash256, ulong>(ref keccak256);
+                dst = d0;
+                Unsafe.Add(ref dst, 1) = d1;
+                Unsafe.Add(ref dst, 2) = d2;
+                Unsafe.Add(ref dst, 3) = d3;
+                return true;
+            }
+        }
+
+        Unsafe.SkipInit(out keccak256);
+        return false;
+    }
+
+    [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool TryReadOther(ReadOnlySpan<byte> input, ref Entry e, ulong seq1, out ValueHash256 keccak256)
+    {
+        // Uncommon path: copy full Payload for other lengths
+        Payload copy = e.Value;
+        ValueHash256 cachedKeccak = e.Keccak256;
+
+        // Weak-memory barrier (see above)
+        if (NeedsReadBarrier)
+            Interlocked.MemoryBarrier();
+
+        if (seq1 == Volatile.Read(ref e.Combined) &&
+            MemoryMarshal.CreateReadOnlySpan(ref copy.Start, input.Length).SequenceEqual(input))
+        {
+            keccak256 = cachedKeccak;
+            return true;
         }
 
         Unsafe.SkipInit(out keccak256);
@@ -289,7 +446,7 @@ public static unsafe partial class KeccakCache
         {
             e.Keccak256 = keccak256;
 
-            // Fast copy for 2 common sizes
+            // Fast copy for 3 common sizes (32B hash/word, 20B address, 64B mapping key)
             if (input.Length == InputLengthOfKeccak)
             {
                 // UInt256 or Hash256 which is Vector256
@@ -305,9 +462,33 @@ public static unsafe partial class KeccakCache
                 Unsafe.As<byte, Vector128<byte>>(ref e.Value.Aligned32) =
                     Unsafe.As<byte, Vector128<byte>>(ref Unsafe.Add(ref bytes1, sizeof(uint)));
             }
+            else if (input.Length == 64)
+            {
+                ref byte inputRef = ref MemoryMarshal.GetReference(input);
+                if (Vector512.IsHardwareAccelerated)
+                {
+                    Vector512.LoadUnsafe(ref inputRef).StoreUnsafe(ref e.Value.Start);
+                }
+                else if (Vector256.IsHardwareAccelerated)
+                {
+                    Vector256.LoadUnsafe(ref inputRef).StoreUnsafe(ref e.Value.Start);
+                    Vector256.LoadUnsafe(ref inputRef, 32).StoreUnsafe(ref e.Value.Start, 32);
+                }
+                else if (Vector128.IsHardwareAccelerated)
+                {
+                    Vector128.LoadUnsafe(ref inputRef).StoreUnsafe(ref e.Value.Start);
+                    Vector128.LoadUnsafe(ref inputRef, 16).StoreUnsafe(ref e.Value.Start, 16);
+                    Vector128.LoadUnsafe(ref inputRef, 32).StoreUnsafe(ref e.Value.Start, 32);
+                    Vector128.LoadUnsafe(ref inputRef, 48).StoreUnsafe(ref e.Value.Start, 48);
+                }
+                else
+                {
+                    Unsafe.CopyBlockUnaligned(ref e.Value.Start, ref inputRef, 64);
+                }
+            }
             else
             {
-                // Non 32 byte or 20 byte input; call CopyTo
+                // Other lengths; call CopyTo
                 input.CopyTo(MemoryMarshal.CreateSpan(ref e.Value.Start, input.Length));
             }
 
