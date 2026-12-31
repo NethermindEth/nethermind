@@ -15,9 +15,9 @@ public sealed partial class AssociativeCache<TKey, TValue>
     /// miss for a present key would make callers reload and re-cache it as another instance.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static partial void SettleRead(ref Entry entry, long expectedTag, ref bool settled, ref TKey key, ref TValue? value)
+    static partial void SettleRead(ref long header, ref Entry entry, long expectedTag, ref bool settled, ref TKey key, ref TValue? value)
     {
-        if (!settled) settled = TryReadSettled(ref entry, expectedTag, out key, out value);
+        if (!settled) settled = TryReadSettled(ref header, ref entry, expectedTag, out key, out value);
     }
 
     /// <summary>Spins briefly for an entry found locked or changed mid-read to settle, then reads its key and value.</summary>
@@ -31,13 +31,13 @@ public sealed partial class AssociativeCache<TKey, TValue>
     /// stays as small as before.
     /// </remarks>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool TryReadSettled(ref Entry entry, long expectedTag, out TKey key, out TValue? value)
+    private static bool TryReadSettled(ref long header, ref Entry entry, long expectedTag, out TKey key, out TValue? value)
     {
         SpinWait spin = default;
         do
         {
             spin.SpinOnce();
-            long h1 = Volatile.Read(ref entry.Header);
+            long h1 = Volatile.Read(ref header);
             if ((h1 & TagMask) != expectedTag) break;
 
             if ((h1 & LockMarker) == 0)
@@ -47,7 +47,7 @@ public sealed partial class AssociativeCache<TKey, TValue>
                 // Prevent ARM64 from reordering the trailing seq re-read before Key/Value loads.
                 if (!Sse.IsSupported) Interlocked.MemoryBarrier();
 
-                if (Volatile.Read(ref entry.Header) == h1) return true;
+                if (Volatile.Read(ref header) == h1) return true;
             }
         }
         while (!spin.NextSpinWillYield);
@@ -58,18 +58,10 @@ public sealed partial class AssociativeCache<TKey, TValue>
     }
 
     /// <remarks>
-    /// Stops at the first ticker at least as new, but proving an entry newest reads all eight, up to seven lines past the
-    /// matched way; that trades loads for the clock read and the shared ticker write. A skipped hit keeps its older stamp,
-    /// so a later stamp in the same clock tick ranks after it, as in access order, where stamping every hit would tie them.
+    /// Compares all eight contiguous tickers in the set against <paramref name="ticker"/>. Skipping a refresh avoids
+    /// both the clock read and dirtying the shared ticker cache line, and preserves access order within a single tick.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static partial void CheckNewestInSet(ref Entry entries, int baseIdx, int way, long ticker, ref bool newest)
-    {
-        for (int j = 0; j < Ways; j++)
-        {
-            if (j != way && Unsafe.Add(ref entries, baseIdx + j).Ticker >= ticker) return;
-        }
-
-        newest = true;
-    }
+    static partial void CheckNewestInSet(ref long setTickers, int way, long ticker, ref bool newest)
+        => newest = IsNewestInSet(ref setTickers, way, ticker);
 }

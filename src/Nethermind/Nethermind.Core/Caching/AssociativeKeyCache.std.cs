@@ -2,24 +2,17 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Runtime.CompilerServices;
+using static Nethermind.Core.Caching.SeqlockHeader;
 
 namespace Nethermind.Core.Caching;
 
 public sealed partial class AssociativeKeyCache<TKey>
 {
     /// <remarks>
-    /// Stops at the first ticker at least as new, but proving an entry newest reads all eight, up to seven lines past the
-    /// matched way; that trades loads for the clock read and the shared ticker write. A skipped hit keeps its older stamp,
-    /// so a later stamp in the same clock tick ranks after it, as in access order, where stamping every hit would tie them.
+    /// Compares all eight contiguous tickers in the set against <paramref name="ticker"/>. Skipping a refresh avoids
+    /// both the clock read and dirtying the shared ticker cache line, and preserves access order within a single tick.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static partial void CheckNewestInSet(ref Entry entries, int baseIdx, int way, long ticker, ref bool newest)
-    {
-        for (int j = 0; j < Ways; j++)
-        {
-            if (j != way && Unsafe.Add(ref entries, baseIdx + j).Ticker >= ticker) return;
-        }
-
-        newest = true;
-    }
+    static partial void CheckNewestInSet(ref long setTickers, int way, long ticker, ref bool newest)
+        => newest = IsNewestInSet(ref setTickers, way, ticker);
 }
