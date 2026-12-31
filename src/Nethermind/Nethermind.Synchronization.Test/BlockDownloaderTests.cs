@@ -471,6 +471,89 @@ public partial class BlockDownloaderTests
         ctx.PeerPool.DidNotReceiveWithAnyArgs().ReportBreachOfProtocol(default!, default, default!);
     }
 
+    /// <summary>
+    /// A node that finds a block of the chain it syncs to invalid stays below it with nothing queued and nothing failed,
+    /// so the time of the first rejection is all that tells it from a node that waits for blocks.
+    /// </summary>
+    [TestCase(false, true)]
+    [TestCase(false, false)]
+    // As a block that failed processing before: it passes validation here and the block tree refuses it.
+    [TestCase(true, false)]
+    public async Task Rejected_block_is_reported_until_a_block_at_its_height_is_accepted(bool rejectedByBlockTree, bool acceptedBySync)
+    {
+        const ulong rejectedBlock = 3;
+        bool rejecting = true;
+        int rejections = 0;
+        IBlockTree? blockTree = null;
+        IBlockValidator blockValidator = Substitute.For<IBlockValidator>();
+        blockValidator.ValidateSuggestedBlock(default!, default!, out _, default).ReturnsForAnyArgs(ci =>
+        {
+            if (!rejecting || ci.ArgAt<Block>(0).Number != rejectedBlock) return true;
+            rejections++;
+            if (rejectedByBlockTree)
+            {
+                blockTree!.ReportBadBlock(ci.ArgAt<Block>(0));
+                return true;
+            }
+
+            ci[2] = "invalid";
+            return false;
+        });
+        blockValidator.ValidateBodyAgainstHeader(Arg.Any<BlockHeader>(), Arg.Any<BlockBody>(), ref Arg.Any<BlockBodyValidationCache>(), out Arg.Any<string?>())
+            .Returns(true);
+        await using IContainer node = CreateNode(builder => builder.AddSingleton<IBlockValidator>(blockValidator));
+        Context ctx = node.Resolve<Context>();
+        blockTree = ctx.BlockTree;
+        PeerInfo peer = new(new SyncPeerMock(5, false, Response.AllCorrect | Response.WithTransactions));
+        ctx.ConfigureBestPeer(peer);
+        DateTime? beforeSync = ctx.ForwardSyncController.FirstRejectionSinceLastAcceptedBlock;
+        SyncResponseHandlingResult downloaded = await ctx.HandleOneRequest(peer);
+
+        using BlocksRequest? refused = await ctx.ForwardSyncFeedComponent.Feed.PrepareRequest();
+        DateTime? rejectedAt = ctx.ForwardSyncController.FirstRejectionSinceLastAcceptedBlock;
+        BlockHeader lastAccepted = ctx.BlockTree.BestSuggestedHeader!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(beforeSync, Is.Null);
+            Assert.That(downloaded, Is.EqualTo(SyncResponseHandlingResult.OK));
+            Assert.That(refused, Is.Null);
+            Assert.That(lastAccepted.Number, Is.EqualTo(rejectedBlock - 1));
+            Assert.That(rejectedAt, Is.Not.Null);
+        }
+
+        // The blocks accepted before the rejected one are processed after it is rejected, and it is downloaded and
+        // validated again. The delay is there so that a second rejection that reset the time would record another one.
+        await Task.Delay(20);
+        ctx.BlockTree.TryUpdateMainChain(lastAccepted, wereProcessed: true, forceUpdateHeadBlock: true);
+        await ctx.HandleOneRequest(peer);
+        using BlocksRequest? refusedAgain = await ctx.ForwardSyncFeedComponent.Feed.PrepareRequest();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ctx.BlockTree.Head!.Number, Is.EqualTo(rejectedBlock - 1));
+            Assert.That(refusedAgain, Is.Null);
+            Assert.That(rejections, Is.EqualTo(2));
+            Assert.That(ctx.BlockTree.BestSuggestedHeader!.Number, Is.EqualTo(rejectedBlock - 1));
+            Assert.That(ctx.ForwardSyncController.FirstRejectionSinceLastAcceptedBlock, Is.EqualTo(rejectedAt));
+        }
+
+        if (acceptedBySync)
+        {
+            rejecting = false;
+            await ctx.FullSyncUntilNoRequest(peer);
+            Assert.That(ctx.BlockTree.BestSuggestedHeader!.Number, Is.GreaterThanOrEqualTo(rejectedBlock));
+        }
+        else
+        {
+            // As a block of another branch that arrives outside sync and becomes the head.
+            Block sibling = Build.A.Block.WithParent(lastAccepted).WithDifficulty(lastAccepted.Difficulty + 1).WithExtraData([1]).TestObject;
+            Assert.That(ctx.BlockTree.SuggestBlock(sibling), Is.EqualTo(AddBlockResult.Added));
+            ctx.BlockTree.TryUpdateMainChain(sibling.Header, wereProcessed: true, forceUpdateHeadBlock: true);
+            Assert.That(ctx.BlockTree.Head!.Hash, Is.EqualTo(sibling.Hash));
+        }
+
+        Assert.That(ctx.ForwardSyncController.FirstRejectionSinceLastAcceptedBlock, Is.Null);
+    }
+
     [Test]
     public async Task Full_sync_keeps_processing_when_head_is_genesis_without_persisted_state()
     {
