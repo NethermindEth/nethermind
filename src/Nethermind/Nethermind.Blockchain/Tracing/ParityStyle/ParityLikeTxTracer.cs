@@ -721,6 +721,10 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
         ParityTraceAction action = CreateAction(gas, value, from, actionTo, input, callType, isPrecompileCall);
         action.Result = null;
         action.Error = GetErrorDescription(error);
+        if (_trace.Precompiles is not null)
+        {
+            action.ExecutionGasUsed = gas > gasLeft ? gas - gasLeft : 0;
+        }
         AttachAction(action);
     }
 

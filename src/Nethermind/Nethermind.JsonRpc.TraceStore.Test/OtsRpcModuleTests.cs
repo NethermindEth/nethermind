@@ -1829,6 +1829,161 @@ public class OtsRpcModuleTests
     }
 
     [Test]
+    public async Task Query_traces_rejected_action_preserves_gas_used_for_nonce_overflow_vs_create2_collision()
+    {
+        await using Fixture f = new(positions: false);
+        Block block = f.Blocks[2];
+        Transaction tx = Build.A.Transaction.WithTo(TestItem.AddressC).WithNonce(1).WithGasLimit(300_000).SignedAndResolved(TestItem.PrivateKeyB).TestObject;
+        Block txBlock = block.WithReplacedBody(new BlockBody([tx], []));
+
+        ParityLikeTxTracer tracer = new(txBlock, tx, ParityTraceTypes.Trace) { CapturePrecompiles = true };
+        tracer.ReportAction(200_000, 0, TestItem.AddressB, TestItem.AddressC, ReadOnlyMemory<byte>.Empty, ExecutionType.TRANSACTION);
+        // CreateNonceOverflow: VM passes EvmExceptionType.Other ("Error") with gasLeft == gas -> 0 gas consumed.
+        tracer.ReportRejectedAction(100_000, 100_000, 0, TestItem.AddressC, TestItem.AddressD, new byte[] { 0x60, 0x00 }, ExecutionType.CREATE, EvmExceptionType.Other);
+        // CREATE2 collision: VM passes gasLeft == 0 -> full forwarded gas consumed.
+        tracer.ReportRejectedAction(50_000, 0, 0, TestItem.AddressC, TestItem.AddressE, new byte[] { 0x60, 0x00 }, ExecutionType.CREATE2, EvmExceptionType.TransactionCollision);
+        tracer.ReportActionEnd(120_000, ReadOnlyMemory<byte>.Empty);
+        ParityLikeTxTrace built = tracer.BuildResult();
+
+        f.Tree.DeleteChainSlice(2);
+        f.Tree.SuggestBlock(txBlock);
+        f.Tree.TryUpdateMainChain(txBlock.Header, true, true, txBlock);
+        f.Blocks[2] = txBlock;
+        f.Traces[2] = [built];
+        f.Save(2);
+
+        IStoredTraceSource source = f.Container.Resolve<IStoredTraceSource>();
+        QueryTraceFilter includeReverted = new(null, null, null, IncludeReverted: true, TransfersOnly: false, SelectedFields: null);
+        List<QueryFrame> streamed = source.ReadFrames(2, 2, false, includeReverted, CancellationToken.None).Single().Frames;
+        List<QueryFrame> decoded = [];
+        QueryFrame.CollectFromTraces(txBlock.Header, [built], false, includeReverted, decoded);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(streamed, Has.Count.EqualTo(3));
+            Assert.That(decoded, Has.Count.EqualTo(3));
+            // Frame 1: CreateNonceOverflow -> 0 gas used
+            Assert.That(streamed[1].Type, Is.EqualTo("CREATE"));
+            Assert.That(streamed[1].Reverted, Is.True);
+            Assert.That(streamed[1].GasUsed, Is.EqualTo("0x0"));
+            Assert.That(decoded[1].GasUsed, Is.EqualTo("0x0"));
+            // Frame 2: CREATE2 collision -> full 50_000 (0xc350) gas used
+            Assert.That(streamed[2].Type, Is.EqualTo("CREATE2"));
+            Assert.That(streamed[2].Reverted, Is.True);
+            Assert.That(streamed[2].GasUsed, Is.EqualTo(50_000UL.ToHexString(true)));
+            Assert.That(decoded[2].GasUsed, Is.EqualTo(50_000UL.ToHexString(true)));
+        }
+    }
+
+    [Test]
+    public async Task Stored_trace_source_keeps_modern_suffix_cached_after_legacy_prefix_state_prunes()
+    {
+        using BasicTestBlockchain chain = await CreateExecutionChain(Osaka.Instance);
+        Block b1 = await chain.AddBlock(ExecutionTransaction(0, TestItem.AddressC, [], 1));
+        await chain.AddBlock(ExecutionTransaction(1, TestItem.AddressC, [], 1));
+        await chain.AddBlock(ExecutionTransaction(2, TestItem.AddressC, [], 1));
+        await chain.AddBlock(ExecutionTransaction(3, TestItem.AddressC, [], 1));
+        Block tipBlock = await chain.AddBlock(ExecutionTransaction(4, TestItem.AddressC, [], 1));
+        ulong legacyBlock = b1.Number;
+        ulong modernStart = legacyBlock + 1;
+        ulong tip = tipBlock.Number;
+
+        // Rewrite legacyBlock as a legacy trace (Precompiles = null) while modernStart..tip stay modern.
+        ParityLikeTxTrace trace1 = ReadExecutionTrace(chain, b1);
+        ParityLikeTxTrace strippedLegacy = new()
+        {
+            Action = trace1.Action,
+            BlockHash = trace1.BlockHash,
+            BlockNumber = trace1.BlockNumber,
+            TransactionHash = trace1.TransactionHash,
+            TransactionPosition = trace1.TransactionPosition,
+            Precompiles = null
+        };
+        IDb traceDb = chain.Container.ResolveKeyed<IDb>(TraceStorePlugin.DbName);
+        ITraceSerializer<ParityLikeTxTrace> serializer = chain.Container.Resolve<ITraceSerializer<ParityLikeTxTrace>>();
+        traceDb.Set(b1.Hash!, serializer.Serialize([strippedLegacy]));
+
+        ulong stateOldest = 0;
+        IEthCapabilitiesProvider caps = Substitute.For<IEthCapabilitiesProvider>();
+        caps.GetCapabilities().Returns(_ => new EthCapabilities(
+            new ChainHead(tip, tipBlock.Hash!),
+            new ResourceAvailability(false, stateOldest),
+            new ResourceAvailability(false, 0),
+            new ResourceAvailability(false, 0),
+            new ResourceAvailability(false, stateOldest)));
+
+        CountingSpanDb countingDb = new(traceDb);
+        StoredTraceSource source = new(
+            countingDb,
+            chain.BlockFinder,
+            serializer,
+            chain.SpecProvider,
+            traceStoreConfig: new TraceStoreConfig { Enabled = true, BlocksToKeep = 0, DeserializationParallelization = 1 },
+            traceFactory: chain.Container.Resolve<IRpcModuleFactory<ITraceRpcModule>>(),
+            capabilitiesProvider: caps);
+
+        // 1. Certify legacyBlock..tip while parent state (legacyBlock - 1) is available.
+        source.EnsureRangeAvailable(legacyBlock, tip, CancellationToken.None);
+
+        // 2. State floor advances to legacyBlock (making legacyBlock's parent state unavailable).
+        stateOldest = legacyBlock;
+
+        // Checking modernStart..tip twice must NOT re-poison the modern suffix with RequiresReplay.
+        source.EnsureRangeAvailable(modernStart, tip, CancellationToken.None);
+        int readsAfterFirst = countingDb.SpanReads;
+        source.EnsureRangeAvailable(modernStart, tip, CancellationToken.None);
+        int readsAfterSecond = countingDb.SpanReads;
+
+        Assert.That(readsAfterSecond, Is.EqualTo(readsAfterFirst), "second availability check of modern suffix must add zero trace reads");
+    }
+
+    [Test]
+    public void Query_frame_collect_from_traces_applies_selected_fields_projection()
+    {
+        byte[] bigInput = new byte[16_384];
+        byte[] bigOutput = new byte[16_384];
+        Array.Fill(bigInput, (byte)0x11);
+        Array.Fill(bigOutput, (byte)0x22);
+
+        BlockHeader header = Build.A.BlockHeader.WithNumber(5).WithHash(TestItem.KeccakA).TestObject;
+        ParityLikeTxTrace trace = new()
+        {
+            BlockHash = header.Hash!,
+            BlockNumber = header.Number,
+            TransactionHash = TestItem.KeccakB,
+            TransactionPosition = 0,
+            Action = new ParityTraceAction
+            {
+                Type = "call",
+                CallType = "call",
+                From = TestItem.AddressA,
+                To = TestItem.AddressB,
+                Value = 0,
+                Gas = 100_000,
+                Input = bigInput,
+                TraceAddress = new([0, 1]),
+                Result = new ParityTraceResult { GasUsed = 21_000, Output = bigOutput },
+            }
+        };
+
+        QueryTraceFilter typeOnly = new(null, null, null, IncludeReverted: false, TransfersOnly: false, SelectedFields: ["type"]);
+        List<QueryFrame> found = [];
+        QueryFrame.CollectFromTraces(header, [trace], descending: false, typeOnly, found);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(found, Has.Count.EqualTo(1));
+            Assert.That(found[0].Type, Is.EqualTo("CALL"));
+            Assert.That(found[0].Input, Is.EqualTo("0x"));
+            Assert.That(found[0].Output, Is.EqualTo("0x"));
+            Assert.That(found[0].TraceAddress, Is.Empty);
+            Assert.That(found[0].From, Is.Null);
+            Assert.That(found[0].To, Is.Null);
+            Assert.That(found[0].TxPosition, Is.EqualTo(0));
+        }
+    }
+
+    [Test]
     public async Task Stored_trace_source_preserves_lower_cache_entries_across_tip_reorg()
     {
         await using Fixture f = new(positions: true);

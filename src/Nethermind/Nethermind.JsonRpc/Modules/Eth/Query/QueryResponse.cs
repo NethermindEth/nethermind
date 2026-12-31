@@ -175,26 +175,39 @@ public sealed class QueryFrame
             && (filter.To is null || (to is not null && filter.To.Contains(to)))
             && MatchesSelector(action.Input.AsSpan(), filter.Selectors))
         {
+            HashSet<string>? fields = filter.SelectedFields;
+            bool needFrom = fields is null || fields.Contains("from");
+            bool needTo = fields is null || fields.Contains("to");
+            bool needValue = fields is null || fields.Contains("value");
+            bool needGas = fields is null || fields.Contains("gas");
+            bool needGasUsed = fields is null || fields.Contains("gasUsed");
+            bool needInput = fields is null || fields.Contains("input");
+            bool needOutput = fields is null || fields.Contains("output");
+            bool needError = fields is null || fields.Contains("error");
+            bool needTxHash = fields is null || fields.Contains("transactionHash");
+            bool needTxIndex = fields is null || fields.Contains("transactionIndex");
+            bool needTraceAddress = fields is null || fields.Contains("traceAddress");
+
             // A reverted creation has return data but no deployed code. A Frontier creation that skipped code deposit deploys empty code.
-            byte[]? output = action.CodeDepositSkipped ? [] : (action.Result?.Code ?? action.Result?.Output);
-            ulong gasUsed = action.Result?.GasUsed ?? action.ExecutionGasUsed ?? (ConsumesAllGas(action.Error) ? action.Gas : 0);
+            byte[]? output = needOutput ? (action.CodeDepositSkipped ? [] : (action.Result?.Code ?? action.Result?.Output)) : null;
+            ulong gasUsed = needGasUsed ? (action.Result?.GasUsed ?? action.ExecutionGasUsed ?? (ConsumesAllGas(action.Error) ? action.Gas : 0)) : 0;
             found.Add(new QueryFrame
             {
                 Type = type,
-                From = action.From?.ToString(),
-                To = to?.ToString(),
-                Value = action.Value.ToHexString(true),
-                Gas = action.Gas.ToHexString(true),
-                GasUsed = gasUsed.ToHexString(true),
-                Input = action.Input.AsSpan().ToArray().ToHexString(true),
-                Output = (output ?? []).ToHexString(true),
-                Error = action.Error,
+                From = needFrom ? action.From?.ToString() : null,
+                To = needTo ? to?.ToString() : null,
+                Value = needValue ? action.Value.ToHexString(true) : "0x0",
+                Gas = needGas ? action.Gas.ToHexString(true) : "0x0",
+                GasUsed = needGasUsed ? gasUsed.ToHexString(true) : "0x0",
+                Input = needInput ? action.Input.AsSpan().ToArray().ToHexString(true) : "0x",
+                Output = needOutput ? (output ?? []).ToHexString(true) : "0x",
+                Error = needError ? action.Error : null,
                 Reverted = reverted,
                 BlockHash = blockHash,
                 BlockNumber = blockNumber,
-                TransactionHash = trace.TransactionHash?.ToString(),
-                TransactionIndex = ((ulong)index).ToHexString(true),
-                TraceAddress = action.TraceAddress.AsSpan().ToArray(),
+                TransactionHash = needTxHash ? trace.TransactionHash?.ToString() : null,
+                TransactionIndex = needTxIndex ? ((ulong)index).ToHexString(true) : "0x0",
+                TraceAddress = needTraceAddress ? action.TraceAddress.AsSpan().ToArray() : [],
                 TxPosition = index,
             });
         }

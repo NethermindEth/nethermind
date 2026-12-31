@@ -1100,11 +1100,10 @@ public sealed class StoredTraceSource(
                     CertifyBlockAvailable(number, indexedValidated, cancellationToken, out Hash256 blockHash, out bool requiresReplay);
                     if (canonicalVersion >= 0 && number >= retentionFloor)
                     {
-                        if (hasRun && runTo + 1 == number && (runFrom > 0 || !requiresReplay))
+                        if (hasRun && runTo + 1 == number && runRequiresReplay == requiresReplay)
                         {
                             runTo = number;
                             runToHash = blockHash;
-                            runRequiresReplay |= requiresReplay;
                         }
                         else
                         {
@@ -1318,19 +1317,19 @@ public sealed class StoredTraceSource(
             int end = first;
             while (end < _certifiedRanges.Count && _certifiedRanges[end].From <= searchTo) end++;
 
-            // Keep an adjacent genesis-anchored non-replay interval separate from a replay-requiring range
-            // so From==0 does not prevent replay state-floor validation on [1..].
+            // Keep adjacent intervals with different RequiresReplay separate so a pruned legacy prefix
+            // never taints a modern suffix, and evict conflicting overlapping intervals on recertification.
             if (first < end)
             {
                 CertifiedRange left = _certifiedRanges[first];
-                if (left.To < range.From && left.From == 0 && !left.RequiresReplay && range.RequiresReplay)
+                if (left.To < range.From && left.RequiresReplay != range.RequiresReplay)
                     first++;
             }
 
             if (first < end)
             {
                 CertifiedRange right = _certifiedRanges[end - 1];
-                if (right.From > range.To && range.From == 0 && !range.RequiresReplay && right.RequiresReplay)
+                if (right.From > range.To && right.RequiresReplay != range.RequiresReplay)
                     end--;
             }
 
@@ -1343,6 +1342,7 @@ public sealed class StoredTraceSource(
             for (int i = first; i < end; i++)
             {
                 CertifiedRange existing = _certifiedRanges[i];
+                if (existing.RequiresReplay != range.RequiresReplay) continue;
                 if (existing.From < mergedFrom)
                 {
                     mergedFrom = existing.From;
@@ -1353,7 +1353,6 @@ public sealed class StoredTraceSource(
                     mergedTo = existing.To;
                     mergedToHash = existing.ToHash;
                 }
-                mergedRequiresReplay |= existing.RequiresReplay;
             }
 
             CertifiedRange merged = new(mergedFrom, mergedTo, mergedFromHash, mergedToHash, mergedRequiresReplay);

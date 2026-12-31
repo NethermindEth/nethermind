@@ -50,7 +50,8 @@ public sealed class QueryRpcModule(
     IStoredTraceSource? traceSource = null,
     IEthCapabilitiesProvider? capabilitiesProvider = null,
     IReceiptConfig? receiptConfig = null,
-    IReceiptStorage? receiptStorage = null) : IQueryRpcModule
+    IReceiptStorage? receiptStorage = null,
+    IBlockTimestampMsProvider? blockTimestampMsProvider = null) : IQueryRpcModule
 {
     private readonly Eip8116Schedule _eip8116 = new(specProvider);
 
@@ -138,12 +139,20 @@ public sealed class QueryRpcModule(
                 throw new ResourceNotFoundException("block is not available");
             }
 
+            // Resolve only tag endpoints first so inverted numeric ranges return -32602 even if an endpoint block does not exist.
             BlockParameter fromParam = fromBound.Parameter!;
             BlockParameter toParam = toBound.Parameter!;
-            BlockHeader from = Header(fromParam);
-            BlockHeader to = fromParam == toParam ? from : Header(toParam);
-            if (r.Descending ? from.Number < to.Number : from.Number > to.Number)
-                throw QueryException.Invalid($"invalid block range params: fromBlock {from.Number}, toBlock {to.Number}");
+            BlockHeader? fromResolved = fromParam.BlockNumber.HasValue ? null : Header(fromParam);
+            ulong fromNumber = fromResolved?.Number ?? (ulong)fromParam.BlockNumber!.Value;
+            BlockHeader? toResolved = fromParam == toParam
+                ? fromResolved
+                : (toParam.BlockNumber.HasValue ? null : Header(toParam));
+            ulong toNumber = toResolved?.Number ?? (ulong)toParam.BlockNumber!.Value;
+            if (r.Descending ? fromNumber < toNumber : fromNumber > toNumber)
+                throw QueryException.Invalid($"invalid block range params: fromBlock {fromNumber}, toBlock {toNumber}");
+
+            BlockHeader from = fromResolved ?? Header(fromParam);
+            BlockHeader to = fromParam == toParam ? from : (toResolved ?? Header(toParam));
 
             // A filter miss or a short first page cannot establish availability for the range.
             bool transactions = r.Fields.TryGetValue("transactions", out HashSet<string>? txFields);
@@ -313,29 +322,40 @@ public sealed class QueryRpcModule(
         long maxResponseBytes = MaxResponseBytes;
         long totalBytes = 0;
         ulong? completed = null;
+        int ownedCount = owned.Count;
+        void ReleaseUncommittedOwned()
+        {
+            if (owned.Count <= ownedCount) return;
+            for (int i = ownedCount; i < owned.Count; i++) owned[i].Dispose();
+            owned.RemoveRange(ownedCount, owned.Count - ownedCount);
+        }
+
         try
         {
             foreach ((ulong block, List<Item> found) in scan(r, from, to, owned, budget.Token))
             {
                 if (budget.IsCancellationRequested)
                 {
+                    ReleaseUncommittedOwned();
                     return completed ?? throw LimitExceeded();
                 }
 
                 if (rpcConfig.MaxLogsPerResponse > 0 && items.Count + found.Count > rpcConfig.MaxLogsPerResponse)
                 {
+                    ReleaseUncommittedOwned();
                     return block == from ? throw LimitExceeded() : r.Descending ? block + 1 : block - 1;
                 }
 
                 List<QueryValue>? blockTxs = joinedTransactions is not null && found.Count > 0
-                    ? BuildBlockTransactionsRelation(found, txNames!, needTxReceipt, needTxStatus, budget.Token)
+                    ? BuildBlockTransactionsRelation(found, txNames!, transactionFields, needTxReceipt, needTxStatus, budget.Token)
                     : null;
                 List<QueryValue>? blockObjs = joinedBlocks is not null && found.Count > 0
-                    ? BuildBlockRelation(found, blockNames!, needBlockSize, budget.Token)
+                    ? BuildBlockRelation(found, blockNames!, blockFields, needBlockSize, budget.Token)
                     : null;
 
                 if (budget.IsCancellationRequested)
                 {
+                    ReleaseUncommittedOwned();
                     return completed ?? throw LimitExceeded();
                 }
 
@@ -346,6 +366,7 @@ public sealed class QueryRpcModule(
                     if (blockObjs is not null) blockBytes += EstimateQueryValuesBytes(blockObjs, blockFields);
                     if (totalBytes + blockBytes > maxResponseBytes)
                     {
+                        ReleaseUncommittedOwned();
                         return block == from ? throw LimitExceeded() : r.Descending ? block + 1 : block - 1;
                     }
                     totalBytes += blockBytes;
@@ -354,6 +375,7 @@ public sealed class QueryRpcModule(
                 items.AddRange(found);
                 if (blockTxs is not null) joinedTransactions!.AddRange(blockTxs);
                 if (blockObjs is not null) joinedBlocks!.AddRange(blockObjs);
+                ownedCount = owned.Count;
                 completed = block;
                 if ((r.Target is { } target && (ulong)items.Count >= target) || budget.IsCancellationRequested)
                     return block;
@@ -361,14 +383,17 @@ public sealed class QueryRpcModule(
         }
         catch (OperationCanceledException) when (budget.IsCancellationRequested)
         {
+            ReleaseUncommittedOwned();
             return completed ?? throw LimitExceeded();
         }
         catch (QueryBudgetExceededException e)
         {
+            ReleaseUncommittedOwned();
             return e.BlockNumber == from ? throw LimitExceeded() : r.Descending ? e.BlockNumber + 1 : e.BlockNumber - 1;
         }
         catch (TraceDataLimitExceededException)
         {
+            ReleaseUncommittedOwned();
             return completed ?? throw LimitExceeded();
         }
 
@@ -406,12 +431,13 @@ public sealed class QueryRpcModule(
                     size += log.Json.Length;
                     break;
                 case BlockForRpc blk:
-                    size += selected is null ? 700 : selected.Count * 40L;
-                    if (selected is null || selected.Contains("logsBloom")) size += 516;
+                    // Conservative upper bound covering Prague/Osaka/Amsterdam block headers (up to 10+ 32-byte hashes + metadata).
+                    size += selected is null ? 1_500L : selected.Count * 92L;
+                    if (selected is null || selected.Contains("logsBloom")) size += 530;
                     if (selected is null || selected.Contains("extraData")) size += 2L * (blk.ExtraData?.Length ?? 0);
                     break;
                 case TransactionForRpc tx:
-                    size += selected is null ? 560 : selected.Count * 40L;
+                    size += selected is null ? 900L : selected.Count * 92L;
                     if (selected is null || selected.Contains("input"))
                     {
                         if (tx is LegacyTransactionForRpc legacy && legacy.Input is { } inp) size += 2L * inp.Length;
@@ -424,28 +450,30 @@ public sealed class QueryRpcModule(
                     }
                     if ((selected is null || selected.Contains("authorizationList")) && tx is SetCodeTransactionForRpc scTx && scTx.AuthorizationList is { } auths)
                     {
-                        size += 220L * auths.Count;
+                        // Each RpcAuthTuple emits chainId, nonce, address, yParity, s (64 hex), r (64 hex) — up to ~330 bytes.
+                        size += 24L + 330L * auths.Count;
                     }
                     if ((selected is null || selected.Contains("frames")) && tx is FrameTransactionForRpc fTx && fTx.Frames is { } frames)
                     {
                         foreach (FrameForRpc frame in frames)
-                            size += 120 + 2L * frame.Data.Length;
+                            size += 140 + 2L * frame.Data.Length;
                     }
-                    if ((selected is null || selected.Contains("blobVersionedHashes")) && tx is BlobTransactionForRpc bTx && bTx.BlobVersionedHashes is { } hashes)
+                    if (selected is null || selected.Contains("blobVersionedHashes"))
                     {
-                        size += 69L * hashes.Length;
+                        if (tx is BlobTransactionForRpc bTx && bTx.BlobVersionedHashes is { } bHashes) size += 69L * bHashes.Length;
+                        else if (tx is FrameTransactionForRpc ftTx && ftTx.BlobVersionedHashes is { } fHashes) size += 69L * fHashes.Length;
                     }
                     break;
                 case ReceiptForRpc:
-                    if (selected is null) size += 300;
-                    if (selected is null || selected.Contains("logsBloom")) size += 516;
+                    if (selected is null) size += 450;
+                    if (selected is null || selected.Contains("logsBloom")) size += 530;
                     break;
                 case QueryFrame frame:
-                    size += selected is null ? 360 : selected.Count * 36L;
+                    size += selected is null ? 600L : selected.Count * 92L;
                     if (selected is null || selected.Contains("input")) size += frame.Input.Length;
                     if (selected is null || selected.Contains("output")) size += frame.Output.Length;
                     if (selected is null || selected.Contains("error")) size += frame.Error?.Length ?? 0;
-                    if (selected is null || selected.Contains("traceAddress")) size += 4L * frame.TraceAddress.Length;
+                    if (selected is null || selected.Contains("traceAddress")) size += 6L * frame.TraceAddress.Length;
                     break;
             }
         }
@@ -458,12 +486,13 @@ public sealed class QueryRpcModule(
     private IEnumerable<(ulong, List<Item>)> ScanBlocks(QueryRequest r, ulong from, ulong to, List<IDisposable> owned, CancellationToken cancellationToken)
     {
         HashSet<Address>? miners = r.Addresses.GetValueOrDefault("miner");
-        bool needSize = r.Fields["blocks"] is not { } sel || sel.Contains("size");
+        HashSet<string>? selectedFields = r.Fields["blocks"];
+        bool needSize = selectedFields is null || selectedFields.Contains("size");
         foreach (ulong number in Range(from, to))
         {
             cancellationToken.ThrowIfCancellationRequested();
             BlockHeader header = HeaderAt(number);
-            List<Item> found = miners is null || miners.Contains(header.Beneficiary!) ? [new Item(number, header.Hash!, 0, [BlockObject(header, needSize)])] : [];
+            List<Item> found = miners is null || miners.Contains(header.Beneficiary!) ? [new Item(number, header.Hash!, 0, [BlockObject(header, needSize, selectedFields)])] : [];
             cancellationToken.ThrowIfCancellationRequested();
             yield return (number, found);
         }
@@ -473,8 +502,9 @@ public sealed class QueryRpcModule(
     {
         CallFilter filter = new(r);
         bool filterFrom = r.Addresses.ContainsKey("from");
-        bool needReceipt = NeedsReceipt(r.Fields["transactions"]);
-        bool needStatus = NeedsStatus(r.Fields["transactions"]);
+        HashSet<string>? selectedFields = r.Fields["transactions"];
+        bool needReceipt = NeedsReceipt(selectedFields);
+        bool needStatus = NeedsStatus(selectedFields);
         foreach (ulong number in Range(from, to))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -506,7 +536,7 @@ public sealed class QueryRpcModule(
                     cancellationToken.ThrowIfCancellationRequested();
                 }
                 spec ??= specProvider.GetSpec(block.Header);
-                found.Add(new Item(number, block.Hash!, i, BuildTransactionObject(block, receipts, spec, ref blobFee, i, needStatus, ref preByzantiumStatuses, cancellationToken)));
+                found.Add(new Item(number, block.Hash!, i, BuildTransactionObject(block, receipts, spec, ref blobFee, i, needStatus, selectedFields, ref preByzantiumStatuses, cancellationToken)));
             }
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -554,12 +584,20 @@ public sealed class QueryRpcModule(
             {
                 List<Item> window = [];
                 List<IDisposable> chunks = [];
+                long maxWindowBytes = MaxResponseBytes;
+                long windowBytes = 0;
+                bool oversized = false;
                 try
                 {
                     foreach (Item log in SerializedLogItems(logs, chunks))
                     {
                         window.Add(log);
-                        if (width > 0 && (ulong)window.Count > cap) break;
+                        if (maxWindowBytes > 0) windowBytes += ((SerializedLog)log.Parts[0]).Json.Length;
+                        if (width > 0 && ((ulong)window.Count > cap || (maxWindowBytes > 0 && windowBytes > maxWindowBytes)))
+                        {
+                            oversized = true;
+                            break;
+                        }
                     }
                 }
                 catch
@@ -568,27 +606,54 @@ public sealed class QueryRpcModule(
                     throw;
                 }
 
-                if ((ulong)window.Count > cap && width > 0)
+                if (oversized && width > 0)
                 {
                     Release(chunks);
                     size = (width + 1) / 2;
                     continue;
                 }
 
-                owned.AddRange(chunks);
+                // Transfer only the chunks belonging to each yielded block into `owned`; dispose any unused chunks
+                // immediately if Page stops early at target or budget before consuming the rest of the window.
+                HashSet<IDisposable> remainingChunks = [.. chunks];
                 window.Reverse();
-                foreach ((ulong, List<Item>) block in GroupByBlock(window))
+                try
                 {
-                    yield return block;
-                    lastYielded = block.Item1;
+                    foreach ((ulong, List<Item>) block in GroupByBlock(window))
+                    {
+                        ulong expected = lastYielded == ulong.MaxValue ? high : lastYielded - 1;
+                        if (block.Item1 < expected)
+                        {
+                            yield return (block.Item1 + 1, []);
+                        }
+
+                        for (int i = 0; i < block.Item2.Count; i++)
+                        {
+                            IDisposable chunk = ((SerializedLog)block.Item2[i].Parts[0]).Logs;
+                            if (remainingChunks.Remove(chunk)) owned.Add(chunk);
+                        }
+
+                        yield return block;
+                        lastYielded = block.Item1;
+                    }
+                }
+                finally
+                {
+                    foreach (IDisposable unused in remainingChunks) unused.Dispose();
                 }
             }
             else if (logs is FoundLogs)
             {
                 // Production LogFinder / IndexedLogFinder yields one complete block per SerializedLogs chunk.
-                // Emit each chunk immediately so Page can stop at target or budget without waiting for another block.
+                // Emit empty-gap progress before each hit block so a slow join on the hit block preserves the gap cursor.
                 foreach ((ulong, List<Item>) block in SerializedLogBlocks(logs, owned))
                 {
+                    ulong expected = lastYielded == ulong.MaxValue ? low : lastYielded + 1;
+                    if (block.Item1 > expected)
+                    {
+                        yield return (block.Item1 - 1, []);
+                    }
+
                     yield return block;
                     lastYielded = block.Item1;
                 }
@@ -597,6 +662,12 @@ public sealed class QueryRpcModule(
             {
                 foreach ((ulong, List<Item>) block in GroupByBlock(SerializedLogItems(logs, owned)))
                 {
+                    ulong expected = lastYielded == ulong.MaxValue ? low : lastYielded + 1;
+                    if (block.Item1 > expected)
+                    {
+                        yield return (block.Item1 - 1, []);
+                    }
+
                     yield return block;
                     lastYielded = block.Item1;
                 }
@@ -869,12 +940,17 @@ public sealed class QueryRpcModule(
 
     private static QueryBlockRef Ref(BlockHeader header) => new(header.Number, header.Hash!, header.ParentHash!);
 
-    private BlockForRpc BlockObject(BlockHeader header, bool needSize)
+    private BlockForRpc BlockObject(BlockHeader header, bool needSize, HashSet<string>? selectedFields)
     {
         Block block = needSize ? FindBlock(header.Hash!, header.Number) : new Block(header);
         BlockForRpc rpc = blockForRpcFactory.Create(block, false, specProvider, skipTxs: true);
         rpc.Uncles = [];
         rpc.Withdrawals = null;
+        if (selectedFields is not null)
+        {
+            if (!selectedFields.Contains("logsBloom")) rpc.LogsBloom = null;
+            if (!selectedFields.Contains("extraData")) rpc.ExtraData = null;
+        }
         return rpc;
     }
 
@@ -918,6 +994,7 @@ public sealed class QueryRpcModule(
     private List<QueryValue> BuildBlockTransactionsRelation(
         List<Item> items,
         HashSet<string> names,
+        HashSet<string>? selectedFields,
         bool needReceipt,
         bool needStatus,
         CancellationToken cancellationToken)
@@ -947,7 +1024,7 @@ public sealed class QueryRpcModule(
             for (int k = start; k < end; k++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                values.Add(new QueryValue(BuildTransactionObject(block, receipts, spec, ref blobFee, indices[k], needStatus, ref preByzantiumStatuses, cancellationToken), names));
+                values.Add(new QueryValue(BuildTransactionObject(block, receipts, spec, ref blobFee, indices[k], needStatus, selectedFields, ref preByzantiumStatuses, cancellationToken), names));
             }
         }
 
@@ -957,6 +1034,7 @@ public sealed class QueryRpcModule(
     private List<QueryValue> BuildBlockRelation(
         List<Item> items,
         HashSet<string> names,
+        HashSet<string>? selectedFields,
         bool needSize,
         CancellationToken cancellationToken)
     {
@@ -965,7 +1043,7 @@ public sealed class QueryRpcModule(
         {
             if (i > 0 && items[i - 1].Block == items[i].Block && items[i - 1].BlockHash == items[i].BlockHash) continue;
             cancellationToken.ThrowIfCancellationRequested();
-            blocks.Add(new QueryValue([BlockObject(HeaderAt(items[i].BlockHash, items[i].Block), needSize)], names));
+            blocks.Add(new QueryValue([BlockObject(HeaderAt(items[i].BlockHash, items[i].Block), needSize, selectedFields)], names));
             cancellationToken.ThrowIfCancellationRequested();
         }
 
@@ -973,17 +1051,31 @@ public sealed class QueryRpcModule(
     }
 
     private object[] BuildTransactionObject(Block block, TxReceipt[]? receipts, IReleaseSpec spec, ref UInt256? feePerBlobGas, int index,
-        bool needStatus, ref Dictionary<int, long>? preByzantiumStatuses, CancellationToken cancellationToken)
+        bool needStatus, HashSet<string>? selectedFields, ref Dictionary<int, long>? preByzantiumStatuses, CancellationToken cancellationToken)
     {
         Transaction tx = block.Transactions[index];
         TxReceipt? receipt = receipts?[index];
         tx.SenderAddress ??= receipt?.Sender ?? blockchainBridge.RecoverTxSender(tx, !spec.ValidateChainId);
-        TransactionForRpcContext context = new(specProvider.ChainId, block.Hash!, block.Number, index, block.Timestamp, block.BaseFeePerGas, spec, excessBlobGas: block.ExcessBlobGas);
+        ulong? blockTimestampMs = blockTimestampMsProvider?.GetTimestampMs(block.Header);
+        TransactionForRpcContext context = new(specProvider.ChainId, block.Hash!, block.Number, index, block.Timestamp, block.BaseFeePerGas, spec, excessBlobGas: block.ExcessBlobGas, blockTimestampMs: blockTimestampMs);
         TransactionForRpc rpcTx = TransactionForRpc.FromTransaction(tx, context);
+        if (selectedFields is not null)
+        {
+            if (!selectedFields.Contains("input") && rpcTx is LegacyTransactionForRpc legacy) legacy.Input = null;
+            if (!selectedFields.Contains("accessList") && rpcTx is AccessListTransactionForRpc alTx) alTx.AccessList = null;
+            if (!selectedFields.Contains("authorizationList") && rpcTx is SetCodeTransactionForRpc scTx) scTx.AuthorizationList = null;
+            if (!selectedFields.Contains("frames") && rpcTx is FrameTransactionForRpc fTx) fTx.Frames = null;
+            if (!selectedFields.Contains("blobVersionedHashes"))
+            {
+                if (rpcTx is BlobTransactionForRpc bTx) bTx.BlobVersionedHashes = null;
+                else if (rpcTx is FrameTransactionForRpc ftTx) ftTx.BlobVersionedHashes = null;
+            }
+        }
         if (receipt is null) return [rpcTx];
         ReceiptForRpc rpcReceipt = new(tx.Hash!, receipt, block.Timestamp, tx.GetGasInfo(spec, block.Header, ref feePerBlobGas));
         rpcReceipt.Logs = null;
         rpcReceipt.FrameReceipts = null;
+        if (selectedFields is not null && !selectedFields.Contains("logsBloom")) rpcReceipt.LogsBloom = null;
         if (needStatus && rpcReceipt.Status is null)
         {
             preByzantiumStatuses ??= LoadPreByzantiumStatuses(block, cancellationToken);
