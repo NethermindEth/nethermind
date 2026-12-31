@@ -317,7 +317,8 @@ public class ExecutionPayloadV4Tests
         Assert.That(block.Header.BlockAccessListHash, Is.EqualTo(block.BlockAccessList!.WireHash));
     }
 
-    // Bogota preserves Amsterdam's V5; EIP-7805 remains independently schedulable.
+    // Heze and Bogota preserve Amsterdam's V5; EIP-7805 remains independently schedulable.
+    [TestCase("hezeTime", EngineApiVersions.NewPayload.V5)]
     [TestCase("bogotaTime", EngineApiVersions.NewPayload.V5)]
     [TestCase("eip8141PrototypeTime", EngineApiVersions.NewPayload.V5)]
     public void ValidateForkOnNewPayload_accepts_the_version_the_genesis_fork_label_selects(string label, int accepted)

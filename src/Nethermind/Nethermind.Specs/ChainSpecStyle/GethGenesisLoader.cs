@@ -22,7 +22,7 @@ namespace Nethermind.Specs.ChainSpecStyle;
 /// Loader for Geth-style genesis.json files as defined in EIP-7949.
 /// Converts Geth-style genesis format to Nethermind's ChainSpec format.
 /// </summary>
-public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManager = null) : IChainSpecLoader
+public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManager = null, ulong? hezeTimestampOverride = null) : IChainSpecLoader
 {
     private readonly ILogger _logger = (logManager ?? LimboLogs.Instance).GetClassLogger<GethGenesisLoader>();
 
@@ -46,6 +46,7 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
         GethGenesisConfigJson config = gethGenesisJson.Config
             ?? throw new ArgumentNullException(nameof(gethGenesisJson.Config));
         ArgumentOutOfRangeException.ThrowIfGreaterThan(config.MinHistoryRetentionEpochs ?? 0, (ulong)uint.MaxValue, nameof(config.MinHistoryRetentionEpochs));
+        config.HezeTime = hezeTimestampOverride ?? config.HezeTime;
         ValidateForkOrder(config);
 
         ChainSpec chainSpec = new()
@@ -117,6 +118,7 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
             ("bpo1Time", null, config.Bpo1Time, true),
             ("bpo2Time", null, config.Bpo2Time, true),
             ("amsterdamTime", null, config.AmsterdamTime, true),
+            ("hezeTime", null, config.HezeTime, true),
             ("bogotaTime", null, config.BogotaTime, true),
             ("bpo3Time", null, config.Bpo3Time, true),
             ("bpo4Time", null, config.Bpo4Time, true),
@@ -308,7 +310,8 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
             [nameof(BPO3)] = new(6),
             [nameof(BPO4)] = new(7),
             [nameof(BPO5)] = new(8),
-            [nameof(Bogota)] = new(9),
+            [nameof(Heze)] = new(9),
+            [nameof(Bogota)] = new(10),
         };
 
     /// <summary>Geth's <c>params.GenesisGasLimit</c>, which geth uses for a genesis gas limit of zero.</summary>
@@ -431,6 +434,7 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
         chainSpec.PragueTimestamp = chainSpec.Parameters.Eip7002TransitionTimestamp;
         chainSpec.OsakaTimestamp = chainSpec.Parameters.Eip7594TransitionTimestamp;
         chainSpec.AmsterdamTimestamp = chainSpec.Parameters.Eip7928TransitionTimestamp;
+        chainSpec.HezeTimestamp = chainSpec.Parameters.Eip8483TransitionTimestamp;
         chainSpec.BogotaTimestamp = chainSpec.Parameters.BogotaTransitionTimestamp;
         chainSpec.MergeForkIdBlockNumber = chainSpec.Parameters.MergeForkIdTransition;
         chainSpec.TerminalTotalDifficulty = chainSpec.Parameters.TerminalTotalDifficulty;

@@ -476,11 +476,14 @@ public class JsonRpcGeneratorTests
                     checkedForks.Add(bound.Value);
                 }
 
-                foreach (Match included in Regex.Matches(note, "including (?<fork>[A-Z][a-z]+)"))
+                foreach (Match included in Regex.Matches(note, "including (?<fork>[A-Z][a-z]+)(?: and (?<fork2>[A-Z][a-z]+))?"))
                 {
-                    NamedReleaseSpec fork = GetFork(included.Groups["fork"].Value);
-                    Assert.That(Takes(method.Method, version, fork, fork.WithdrawalsEnabled), Is.True, $"{method.Name} including {fork.Name}");
-                    checkedForks.Add(included.Groups["fork"].Value);
+                    foreach (Group group in new[] { included.Groups["fork"], included.Groups["fork2"] }.Where(g => g.Success))
+                    {
+                        NamedReleaseSpec fork = GetFork(group.Value);
+                        Assert.That(Takes(method.Method, version, fork, fork.WithdrawalsEnabled), Is.True, $"{method.Name} including {fork.Name}");
+                        checkedForks.Add(group.Value);
+                    }
                 }
 
                 // `withdrawals` must be absent before the fork that brings them and present from it

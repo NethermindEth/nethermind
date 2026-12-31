@@ -21,6 +21,22 @@ public class SpecNameParserTests
         {
             Assert.That(spec, Is.SameAs(Bogota.Instance));
             Assert.That(spec.IsEip8037Enabled, Is.True);
+            Assert.That(spec.IsEip8483Enabled, Is.True);
+            Assert.That(spec.IsEip7805Enabled, Is.False);
+            Assert.That(spec.IsEip8141Enabled, Is.False);
+        }
+    }
+
+    [Test]
+    public void Parse_maps_Heze_to_the_pq_registration_fork()
+    {
+        IReleaseSpec spec = SpecNameParser.Parse("Heze");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(spec, Is.SameAs(Heze.Instance));
+            Assert.That(spec.IsEip8037Enabled, Is.True);
+            Assert.That(spec.IsEip8483Enabled, Is.True);
             Assert.That(spec.IsEip7805Enabled, Is.False);
             Assert.That(spec.IsEip8141Enabled, Is.False);
         }
@@ -47,7 +63,6 @@ public class SpecNameParserTests
         Assert.That(SpecNameParser.Parse("Eip7805Prototype"), Is.SameAs(Eip7805Prototype.Instance));
 
     [TestCase("NotAFork", "NotAFork")]
-    [TestCase("Heze", "Heze")]
     [TestCase("Merge+9999", "Paris+9999")]
     public void Parse_names_the_offending_fork_when_unmapped(string specName, string resolvedSpecName)
     {
