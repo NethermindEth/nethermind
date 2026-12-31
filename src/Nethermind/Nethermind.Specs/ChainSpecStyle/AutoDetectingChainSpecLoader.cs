@@ -15,13 +15,13 @@ namespace Nethermind.Specs.ChainSpecStyle;
 /// A chain spec loader that auto-detects the format of the input file and delegates
 /// to either the regular ChainSpecLoader or the Geth-style GethGenesisLoader.
 /// </summary>
-public class AutoDetectingChainSpecLoader(IJsonSerializer serializer, ILogManager logManager, ulong? hezeTimestampOverride = null) : IChainSpecLoader
+public class AutoDetectingChainSpecLoader(IJsonSerializer serializer, ILogManager logManager) : IChainSpecLoader
 {
     private const int DetectionBufferSize = 4096;
 
     private readonly ILogger _logger = logManager.GetClassLogger<AutoDetectingChainSpecLoader>();
-    private readonly ChainSpecLoader _parityLoader = new(serializer, logManager, hezeTimestampOverride);
-    private readonly GethGenesisLoader _gethLoader = new(serializer, logManager, hezeTimestampOverride);
+    private readonly ChainSpecLoader _parityLoader = new(serializer, logManager);
+    private readonly GethGenesisLoader _gethLoader = new(serializer, logManager);
 
     public ChainSpec Load(Stream streamData)
     {

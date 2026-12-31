@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using Nethermind.Core.Specs;
 using Nethermind.Specs.Forks;
 using NUnit.Framework;
@@ -10,31 +11,22 @@ namespace Nethermind.Specs.Test;
 
 public class SpecNameParserTests
 {
-    // Consensus fixtures name their ordinary consensus fork through this parser. FOCIL is enabled
-    // independently by its EIP-7805 transition or prototype alias.
-    [Test]
-    public void Parse_maps_Bogota_to_the_ordinary_Amsterdam_compatible_fork()
+    private static IEnumerable<TestCaseData> PostAmsterdamNamedForks()
     {
-        IReleaseSpec spec = SpecNameParser.Parse("Bogota");
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(spec, Is.SameAs(Bogota.Instance));
-            Assert.That(spec.IsEip8037Enabled, Is.True);
-            Assert.That(spec.IsEip8483Enabled, Is.True);
-            Assert.That(spec.IsEip7805Enabled, Is.False);
-            Assert.That(spec.IsEip8141Enabled, Is.False);
-        }
+        yield return new TestCaseData("Heze", Heze.Instance);
+        yield return new TestCaseData("Bogota", Bogota.Instance);
     }
 
-    [Test]
-    public void Parse_maps_Heze_to_the_pq_registration_fork()
+    // Consensus fixtures name their ordinary consensus forks through this parser. FOCIL and frame
+    // transactions are enabled independently by their transitions or prototype aliases.
+    [TestCaseSource(nameof(PostAmsterdamNamedForks))]
+    public void Parse_maps_post_Amsterdam_fork_to_its_Amsterdam_compatible_spec(string name, IReleaseSpec expected)
     {
-        IReleaseSpec spec = SpecNameParser.Parse("Heze");
+        IReleaseSpec spec = SpecNameParser.Parse(name);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(spec, Is.SameAs(Heze.Instance));
+            Assert.That(spec, Is.SameAs(expected));
             Assert.That(spec.IsEip8037Enabled, Is.True);
             Assert.That(spec.IsEip8483Enabled, Is.True);
             Assert.That(spec.IsEip7805Enabled, Is.False);

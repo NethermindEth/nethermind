@@ -72,6 +72,7 @@ public class ForkScheduleSpecProviderTests
                 MainnetSpecProvider.BPO1Activation,
                 MainnetSpecProvider.BPO2Activation,
                 MainnetSpecProvider.AmsterdamActivation,
+                MainnetSpecProvider.HezeActivation,
                 MainnetSpecProvider.BogotaActivation,
             ])
             { TestName = "Mainnet" };

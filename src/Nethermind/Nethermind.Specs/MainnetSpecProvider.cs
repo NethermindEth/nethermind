@@ -31,6 +31,7 @@ public class MainnetSpecProvider : ForkScheduleSpecProvider
     public const ulong BPO1BlockTimestamp = 0x69383057;
     public const ulong BPO2BlockTimestamp = 0x695db057;
     public const ulong AmsterdamBlockTimestamp = 0x6b58b057;
+    public const ulong HezeBlockTimestamp = ulong.MaxValue - 1;
     public const ulong BogotaBlockTimestamp = ulong.MaxValue;
 
     public static ForkActivation ShanghaiActivation => (ParisBlockNumber + 1, ShanghaiBlockTimestamp);
@@ -40,7 +41,8 @@ public class MainnetSpecProvider : ForkScheduleSpecProvider
     public static ForkActivation BPO1Activation => (ParisBlockNumber + 5, BPO1BlockTimestamp);
     public static ForkActivation BPO2Activation => (ParisBlockNumber + 6, BPO2BlockTimestamp);
     public static ForkActivation AmsterdamActivation => (ParisBlockNumber + 7, AmsterdamBlockTimestamp);
-    public static ForkActivation BogotaActivation => (ParisBlockNumber + 8, BogotaBlockTimestamp);
+    public static ForkActivation HezeActivation => (ParisBlockNumber + 8, HezeBlockTimestamp);
+    public static ForkActivation BogotaActivation => (ParisBlockNumber + 9, BogotaBlockTimestamp);
 
     public MainnetSpecProvider() : this(new ForkSchedule
     {
@@ -65,6 +67,7 @@ public class MainnetSpecProvider : ForkScheduleSpecProvider
         [BPO1BlockTimestamp] = BPO1.Instance,
         [BPO2BlockTimestamp] = BPO2.Instance,
         [AmsterdamBlockTimestamp] = Amsterdam.Instance,
+        [HezeBlockTimestamp] = Heze.Instance,
         [BogotaBlockTimestamp] = Bogota.Instance,
     })
     { }

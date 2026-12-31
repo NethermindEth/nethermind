@@ -23,7 +23,7 @@ namespace Nethermind.Specs.ChainSpecStyle;
 /// <summary>
 /// This class can load a Parity-style chain spec file and build a <see cref="ChainSpec"/> out of it.
 /// </summary>
-public class ChainSpecLoader(IJsonSerializer serializer, ILogManager logManager, ulong? hezeTimestampOverride = null) : IChainSpecLoader
+public class ChainSpecLoader(IJsonSerializer serializer, ILogManager logManager) : IChainSpecLoader
 {
     private readonly ILogger _logger = logManager.GetClassLogger<ChainSpecLoader>();
 
@@ -47,12 +47,6 @@ public class ChainSpecLoader(IJsonSerializer serializer, ILogManager logManager,
             ?? throw new ArgumentNullException(nameof(chainSpecJson.Params));
         ChainSpecJson.EngineJson engine = chainSpecJson.Engine
             ?? throw new ArgumentNullException(nameof(chainSpecJson.Engine));
-
-        if (hezeTimestampOverride is { } hezeTimestamp)
-        {
-            parameters.NamedForks ??= [with(StringComparer.OrdinalIgnoreCase)];
-            parameters.NamedForks[nameof(Forks.Heze)] = JsonElement.Parse($"{hezeTimestamp}");
-        }
 
         ulong networkId = parameters.NetworkId ?? parameters.ChainId ?? 1;
         ChainSpec chainSpec = new()

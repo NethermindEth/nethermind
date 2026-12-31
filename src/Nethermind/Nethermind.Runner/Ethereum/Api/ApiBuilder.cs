@@ -76,11 +76,8 @@ public class ApiBuilder
 
         ThisNodeInfo.AddInfo("Chainspec    :", _initConfig.ChainSpecPath, sensitive: true);
 
-        ChainSpecFileLoader loader = new(ethereumJsonSerializer, _logManager, _initConfig.OverrideHezeTimestamp);
+        ChainSpecFileLoader loader = new(ethereumJsonSerializer, _logManager);
         ChainSpec chainSpec = loader.LoadEmbeddedOrFromFile(_initConfig.ChainSpecPath);
-
-        if (_initConfig.OverrideHezeTimestamp is not null && _logger.IsInfo)
-            _logger.Info($"Heze activation timestamp overridden to {_initConfig.OverrideHezeTimestamp}");
 
         //overwriting NetworkId which is useful for some devnets (like bloatnet)
         if (_initConfig.NetworkId is not null)

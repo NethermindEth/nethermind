@@ -473,8 +473,10 @@ public class GethGenesisLoaderTests
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, \"byzantiumBlock\": 0, \"constantinopleBlock\": 0, \"petersburgBlock\": 0, \"istanbulBlock\": 0, \"berlinBlock\": 0, \"londonBlock\": 0, \"shanghaiTime\": 20, \"cancunTime\": 20, \"eip8483PrototypeTime\": 10", "Shanghai (EIP-3855) enabled at timestamp 20, but EIP-8483 enabled at timestamp 10")]
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"cancunTime\": 10, \"eip8483PrototypeTime\": 10", null)]
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"bpo2Time\": 20, \"amsterdamTime\": 10", "bpo2Time enabled at timestamp 20, but amsterdamTime enabled at timestamp 10")]
+    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"hezeTime\": 10", "Cancun (EIP-4844) not enabled, but EIP-8483 enabled at timestamp 10")]
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"cancunTime\": 0, \"amsterdamTime\": 20, \"hezeTime\": 10", "amsterdamTime enabled at timestamp 20, but hezeTime enabled at timestamp 10")]
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"cancunTime\": 0, \"hezeTime\": 20, \"bogotaTime\": 10", "hezeTime enabled at timestamp 20, but bogotaTime enabled at timestamp 10")]
+    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"cancunTime\": 0, \"amsterdamTime\": 10, \"hezeTime\": 10, \"bogotaTime\": 10", null)]
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"cancunTime\": 0, \"amsterdamTime\": 10, \"hezeTime\": 15, \"bogotaTime\": 20", null)]
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"amsterdamTime\": 0, \"eip7805PrototypeTime\": 10, \"bpo3Time\": 20", null)]
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"amsterdamTime\": 20, \"eip7805PrototypeTime\": 10", "eip7805PrototypeTime enabled at timestamp 10, but amsterdamTime enabled at timestamp 20")]
@@ -1457,61 +1459,6 @@ public class GethGenesisLoaderTests
             Assert.That(bogota.IsEip8483Enabled, Is.True);
             Assert.That(bogota.Name, Is.EqualTo("Bogota"));
             Assert.That(bogota.InclusionListsEnabled, Is.False);
-        }
-    }
-
-    private const string HezeOverrideForks = ForksThroughShanghaiAtGenesis + ", \"cancunTime\": 0, \"amsterdamTime\": 10";
-
-    [TestCase(HezeOverrideForks)]
-    [TestCase(HezeOverrideForks + ", \"hezeTime\": 30")]
-    public void Heze_override_replaces_the_geth_genesis_time(string configExtra)
-    {
-        ChainSpec chainSpec = LoadWithHezeOverride(BuildStandardGethGenesisJson(configExtra: configExtra), 20);
-
-        AssertHezeActivatesAt20(chainSpec);
-    }
-
-    [TestCase(HezeOverrideForks, 5UL, "amsterdamTime enabled at timestamp 10, but hezeTime enabled at timestamp 5")]
-    [TestCase(HezeOverrideForks + ", \"bogotaTime\": 15", 20UL, "hezeTime enabled at timestamp 20, but bogotaTime enabled at timestamp 15")]
-    public void Heze_override_out_of_order_is_rejected(string configExtra, ulong overrideTimestamp, string expectedError) =>
-        Assert.That(() => LoadWithHezeOverride(BuildStandardGethGenesisJson(configExtra: configExtra), overrideTimestamp),
-            Throws.InstanceOf<InvalidDataException>().With.Message.Contains(expectedError));
-
-    [TestCase("")]
-    [TestCase(", \"heze\": \"0x1e\"")]
-    public void Heze_override_replaces_the_parity_label(string extraParams)
-    {
-        string json = $$"""
-            {
-                "name": "Test",
-                "engine": { "NethDev": {} },
-                "params": { "networkID": "1", "shanghai": "0x0", "cancun": "0x0"{{extraParams}} },
-                "genesis": {
-                    "seal": { "ethereum": { "nonce": "0x0", "mixHash": "0x0000000000000000000000000000000000000000000000000000000000000000" } },
-                    "difficulty": "0x1",
-                    "gasLimit": "0x1000000",
-                    "timestamp": "0x0"
-                }
-            }
-            """;
-
-        AssertHezeActivatesAt20(LoadWithHezeOverride(json, 20));
-    }
-
-    private static ChainSpec LoadWithHezeOverride(string json, ulong timestamp)
-    {
-        using MemoryStream stream = new(Encoding.UTF8.GetBytes(json));
-        return new AutoDetectingChainSpecLoader(new EthereumJsonSerializer(), LimboLogs.Instance, timestamp).Load(stream);
-    }
-
-    private static void AssertHezeActivatesAt20(ChainSpec chainSpec)
-    {
-        ChainSpecBasedSpecProvider provider = new(chainSpec);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(19)).IsEip8483Enabled, Is.False);
-            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(20)).IsEip8483Enabled, Is.True);
         }
     }
 
