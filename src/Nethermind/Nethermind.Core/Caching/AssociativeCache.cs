@@ -115,6 +115,7 @@ public sealed partial class AssociativeCache<TKey, TValue>
         _setGates = new int[_setCount];
     }
 
+    [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public TValue? Get(in TKey key)
     {
@@ -123,25 +124,27 @@ public sealed partial class AssociativeCache<TKey, TValue>
     }
 
     /// <summary>Lookup that refreshes the eviction ticker on hit.</summary>
+    [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGet(in TKey key, out TValue? value)
-        => TryGetCore<OnFlag>(in key, key.GetHashCode64(), out value);
+        => TryGetCore(in key, key.GetHashCode64(), out value, refreshTicker: true);
 
     /// <summary><see cref="TryGet(in TKey, out TValue)"/> with the key's <see cref="IHash64bit{TKey}.GetHashCode64"/> already computed.</summary>
     /// <remarks>For callers probing several caches with one key, so the key is hashed once.</remarks>
+    [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool TryGet(in TKey key, long hashCode, out TValue? value)
-        => TryGetCore<OnFlag>(in key, hashCode, out value);
+        => TryGetCore(in key, hashCode, out value, refreshTicker: true);
 
     /// <summary>Lookup without refreshing the eviction ticker. Use for Set-then-Get patterns.</summary>
+    [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetNoRefresh(in TKey key, out TValue? value)
-        => TryGetCore<OffFlag>(in key, key.GetHashCode64(), out value);
+        => TryGetCore(in key, key.GetHashCode64(), out value, refreshTicker: false);
 
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool TryGetCore<TRefreshTicker>(in TKey key, long hashCode, out TValue? value)
-        where TRefreshTicker : struct, IFlag
+    private bool TryGetCore(in TKey key, long hashCode, out TValue? value, bool refreshTicker)
     {
         if (_setCount == 0)
         {
@@ -168,7 +171,7 @@ public sealed partial class AssociativeCache<TKey, TValue>
                 ref long headerRef = ref Unsafe.Add(ref setHeaders, i);
                 long h1 = Volatile.Read(ref headerRef);
                 if ((h1 & TagMask) != expectedTag) continue;
-                if (TryReadMatchedWay<TRefreshTicker>(ref headerRef, h1, baseIdx, i, expectedTag, in key, out value))
+                if (TryReadMatchedWay(ref headerRef, h1, baseIdx, i, expectedTag, in key, out value, refreshTicker))
                     return true;
             }
             value = null;
@@ -186,7 +189,7 @@ public sealed partial class AssociativeCache<TKey, TValue>
                 ref long headerRef = ref Unsafe.Add(ref setHeaders, i);
                 long h1 = Volatile.Read(ref headerRef);
                 if ((h1 & TagMask) != expectedTag) continue;
-                if (TryReadMatchedWay<TRefreshTicker>(ref headerRef, h1, baseIdx, i, expectedTag, in key, out value))
+                if (TryReadMatchedWay(ref headerRef, h1, baseIdx, i, expectedTag, in key, out value, refreshTicker))
                     return true;
             }
             value = null;
@@ -198,7 +201,7 @@ public sealed partial class AssociativeCache<TKey, TValue>
             ref long headerRef = ref Unsafe.Add(ref setHeaders, i);
             long h1 = Volatile.Read(ref headerRef);
             if ((h1 & TagMask) != expectedTag) continue;
-            if (TryReadMatchedWay<TRefreshTicker>(ref headerRef, h1, baseIdx, i, expectedTag, in key, out value))
+            if (TryReadMatchedWay(ref headerRef, h1, baseIdx, i, expectedTag, in key, out value, refreshTicker))
                 return true;
         }
 
@@ -208,9 +211,8 @@ public sealed partial class AssociativeCache<TKey, TValue>
 
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool TryReadMatchedWay<TRefreshTicker>(
-        ref long headerRef, long h1, int baseIdx, int way, long expectedTag, in TKey key, out TValue? value)
-        where TRefreshTicker : struct, IFlag
+    private bool TryReadMatchedWay(
+        ref long headerRef, long h1, int baseIdx, int way, long expectedTag, in TKey key, out TValue? value, bool refreshTicker)
     {
         ref Entry e = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_entries), baseIdx + way);
         TKey storedKey = e.Key;
@@ -222,33 +224,23 @@ public sealed partial class AssociativeCache<TKey, TValue>
         // LockMarker is bit 63 (sign bit), so h1 < 0 tests the lock without loading a 64-bit mask.
         if (h1 < 0 || h1 != h2)
         {
-            bool settled = false;
-            TKey settledKey = default;
-            TValue? settledValue = null;
-            SettleRead(ref headerRef, ref e, expectedTag, ref settled, ref settledKey, ref settledValue);
-            if (!settled)
-            {
-                value = null;
-                return false;
-            }
-            storedKey = settledKey;
-            storedValue = settledValue;
+            return TryReadContended(ref headerRef, ref e, baseIdx, way, expectedTag, in key, out value, refreshTicker);
         }
 
         if (!storedKey.Equals(in key))
         {
-            value = null;
+            Unsafe.SkipInit(out value);
             return false;
         }
 
-        // JIT eliminates this branch entirely per TRefreshTicker instantiation.
+        // JIT folds this constant branch at each inlined entry point.
         // Eviction age uses the high-resolution clock rather than a shared counter: a
         // per-hit Interlocked on a cache-wide field is a serialized cross-core RMW under
         // concurrent readers (and it dirtied the line _epochAndCount lives on, which
         // every TryGet reads first). Ticker store without the set gate is safe: 8-byte
         // aligned long is atomic on x64/ARM64 hardware, and storing into _tickers leaves
         // _headers and _entries clean on concurrent reader cores.
-        if (TRefreshTicker.IsActive)
+        if (refreshTicker)
         {
             ref long setTickers = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_tickers), baseIdx);
             ref long tickerRef = ref Unsafe.Add(ref setTickers, way);
@@ -257,6 +249,32 @@ public sealed partial class AssociativeCache<TKey, TValue>
             if (!newest) tickerRef = Stopwatch.GetTimestamp();
         }
         value = storedValue;
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool TryReadContended(
+        ref long header, ref Entry entry, int baseIdx, int way, long expectedTag, in TKey key, out TValue? value, bool refreshTicker)
+    {
+        bool settled = false;
+        TKey settledKey = default;
+        TValue? settledValue = null;
+        SettleRead(ref header, ref entry, expectedTag, ref settled, ref settledKey, ref settledValue);
+        if (!settled || !settledKey.Equals(in key))
+        {
+            Unsafe.SkipInit(out value);
+            return false;
+        }
+
+        if (refreshTicker)
+        {
+            ref long setTickers = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_tickers), baseIdx);
+            ref long tickerRef = ref Unsafe.Add(ref setTickers, way);
+            bool newest = false;
+            CheckNewestInSet(ref setTickers, way, tickerRef, ref newest);
+            if (!newest) tickerRef = Stopwatch.GetTimestamp();
+        }
+        value = settledValue;
         return true;
     }
 
@@ -553,6 +571,7 @@ public sealed partial class AssociativeCache<TKey, TValue>
         }
     }
 
+    [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Contains(in TKey key) => TryGetNoRefresh(in key, out _);
 

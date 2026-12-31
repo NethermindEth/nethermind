@@ -64,17 +64,18 @@ public sealed partial class AssociativeKeyCache<TKey>
     }
 
     /// <summary>Lookup that refreshes the eviction ticker on hit.</summary>
+    [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool Get(in TKey key) => GetCore<OnFlag>(in key);
+    public bool Get(in TKey key) => GetCore(in key, refreshTicker: true);
 
     /// <summary>Lookup without refreshing the eviction ticker. Use for Set-then-Get patterns.</summary>
+    [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool GetNoRefresh(in TKey key) => GetCore<OffFlag>(in key);
+    public bool GetNoRefresh(in TKey key) => GetCore(in key, refreshTicker: false);
 
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool GetCore<TRefreshTicker>(in TKey key)
-        where TRefreshTicker : struct, IFlag
+    private bool GetCore(in TKey key, bool refreshTicker)
     {
         if (_setCount == 0) return false;
 
@@ -99,7 +100,7 @@ public sealed partial class AssociativeKeyCache<TKey>
                 ref long headerRef = ref Unsafe.Add(ref setHeaders, i);
                 long h1 = Volatile.Read(ref headerRef);
                 if ((h1 & UnlockedTagMask) != expectedTag) continue;
-                if (TryReadMatchedWay<TRefreshTicker>(ref headerRef, h1, baseIdx, i, in key))
+                if (TryReadMatchedWay(ref headerRef, h1, baseIdx, i, in key, refreshTicker))
                     return true;
             }
             return false;
@@ -116,7 +117,7 @@ public sealed partial class AssociativeKeyCache<TKey>
                 ref long headerRef = ref Unsafe.Add(ref setHeaders, i);
                 long h1 = Volatile.Read(ref headerRef);
                 if ((h1 & UnlockedTagMask) != expectedTag) continue;
-                if (TryReadMatchedWay<TRefreshTicker>(ref headerRef, h1, baseIdx, i, in key))
+                if (TryReadMatchedWay(ref headerRef, h1, baseIdx, i, in key, refreshTicker))
                     return true;
             }
             return false;
@@ -127,7 +128,7 @@ public sealed partial class AssociativeKeyCache<TKey>
             ref long headerRef = ref Unsafe.Add(ref setHeaders, i);
             long h1 = Volatile.Read(ref headerRef);
             if ((h1 & UnlockedTagMask) != expectedTag) continue;
-            if (TryReadMatchedWay<TRefreshTicker>(ref headerRef, h1, baseIdx, i, in key))
+            if (TryReadMatchedWay(ref headerRef, h1, baseIdx, i, in key, refreshTicker))
                 return true;
         }
 
@@ -136,8 +137,7 @@ public sealed partial class AssociativeKeyCache<TKey>
 
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool TryReadMatchedWay<TRefreshTicker>(ref long headerRef, long h1, int baseIdx, int way, in TKey key)
-        where TRefreshTicker : struct, IFlag
+    private bool TryReadMatchedWay(ref long headerRef, long h1, int baseIdx, int way, in TKey key, bool refreshTicker)
     {
         TKey storedKey = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_keys), baseIdx + way);
         Volatile.ReadBarrier();
@@ -145,7 +145,7 @@ public sealed partial class AssociativeKeyCache<TKey>
         long h2 = Volatile.Read(ref headerRef);
         if (h1 != h2 || !storedKey.Equals(in key)) return false;
 
-        if (TRefreshTicker.IsActive)
+        if (refreshTicker)
         {
             ref long setTickers = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_tickers), baseIdx);
             ref long tickerRef = ref Unsafe.Add(ref setTickers, way);
@@ -374,6 +374,7 @@ public sealed partial class AssociativeKeyCache<TKey>
         }
     }
 
+    [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Contains(in TKey key) => Get(in key);
 
