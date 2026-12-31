@@ -25,15 +25,53 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             Unsafe.Add(ref stack.Code, pc) - (int)Instruction.SWAP1 + 1;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static void AddByte(ref byte word, ulong addend)
+        private static void AddByte(ref byte result, ref byte source, ulong addend, bool inPlace)
         {
-            ref ulong low = ref Unsafe.As<byte, ulong>(ref word);
-            unchecked
+            ref readonly UInt256 word = ref Unsafe.As<byte, UInt256>(ref source);
+            if (Vector256.IsHardwareAccelerated)
             {
-                low += addend;
-                if (low < addend && ++Unsafe.Add(ref low, 1) == 0 && ++Unsafe.Add(ref low, 2) == 0)
-                    ++Unsafe.Add(ref low, 3);
+                ulong sum0 = word.u0 + addend;
+                Vector256<ulong> sum = Vector256.LoadUnsafe(ref source).AsUInt64() + Vector256.CreateScalar(addend);
+                if (sum0 < addend)
+                {
+                    sum += word.u1 != ulong.MaxValue
+                        ? Vector256.Create(0UL, 1UL, 0UL, 0UL)
+                        : word.u2 != ulong.MaxValue
+                            ? Vector256.Create(0UL, 1UL, 1UL, 0UL)
+                            : Vector256.Create(0UL, 1UL, 1UL, 1UL);
+                }
+                sum.AsByte().StoreUnsafe(ref result);
+                return;
             }
+
+            if (Vector128.IsHardwareAccelerated)
+            {
+                ulong sum0 = word.u0 + addend;
+                Vector128<ulong> lowSum = Vector128.LoadUnsafe(ref source).AsUInt64() + Vector128.CreateScalar(addend);
+                if (sum0 < addend)
+                {
+                    lowSum += Vector128.Create(0UL, 1UL);
+                    Vector128<ulong> highCarry = word.u1 != ulong.MaxValue
+                        ? Vector128<ulong>.Zero
+                        : word.u2 != ulong.MaxValue
+                            ? Vector128.CreateScalar(1UL)
+                            : Vector128.Create(1UL, 1UL);
+                    (Vector128.LoadUnsafe(ref source, 16).AsUInt64() + highCarry).AsByte().StoreUnsafe(ref result, 16);
+                }
+                else if (!inPlace)
+                {
+                    Vector128.LoadUnsafe(ref source, 16).StoreUnsafe(ref result, 16);
+                }
+                lowSum.AsByte().StoreUnsafe(ref result);
+                return;
+            }
+
+            if (!inPlace)
+                EvmStack.WriteUInt256ToSlot(ref result, word);
+            ref ulong limb = ref Unsafe.As<byte, ulong>(ref result);
+            limb += addend;
+            if (limb < addend && ++Unsafe.Add(ref limb, 1) == 0 && ++Unsafe.Add(ref limb, 2) == 0)
+                ++Unsafe.Add(ref limb, 3);
         }
 
         /// <summary>Applies a PUSH1 shift directly to the top word.</summary>
@@ -75,9 +113,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref byte result = ref Unsafe.Subtract(ref end, duplicate ? 0 : EvmStack.WordSize);
             if (immediate)
             {
-                if (duplicate)
-                    Unsafe.WriteUnaligned(ref result, Unsafe.ReadUnaligned<EvmWord>(ref right));
-                AddByte(ref result, Unsafe.Add(ref stack.Code, pc + 1));
+                AddByte(ref result, ref right, Unsafe.Add(ref stack.Code, pc + 1), inPlace: !duplicate);
             }
             else
             {
@@ -105,9 +141,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
 
             ref byte result = ref Unsafe.Add(ref stack.StackBase, (head - target) * EvmStack.WordSize);
-            if (source != target)
-                Unsafe.WriteUnaligned(ref result, Unsafe.ReadUnaligned<EvmWord>(ref Unsafe.Add(ref stack.StackBase, (head - source) * EvmStack.WordSize)));
-            AddByte(ref result, (byte)operands);
+            ref byte origin = ref Unsafe.Add(ref stack.StackBase, (head - source) * EvmStack.WordSize);
+            AddByte(ref result, ref origin, (byte)operands, inPlace: source == target);
             pc += 6;
             return TailDispatch(ref stack, gas - Cost, ref state, pc, count + 5, NextHandler(ref stack, ref state, pc));
         }

@@ -201,7 +201,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
             if (TShape.Count == 5)
             {
-                AddByte(ref stack.PeekBytesByRefUnchecked(), Unsafe.Add(ref stack.Code, pc + 1));
+                ref byte top = ref stack.PeekBytesByRefUnchecked();
+                AddByte(ref top, ref top, Unsafe.Add(ref stack.Code, pc + 1), inPlace: true);
             }
             else
             {
