@@ -18,11 +18,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static int DupDepth(ref EvmStack stack, nint pc) =>
-            Unsafe.Add(ref stack.Code, pc) - (int)Instruction.DUP1 + 1;
+            (Unsafe.Add(ref stack.Code, pc) & 15) + 1;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static int SwapDepth(ref EvmStack stack, nint pc) =>
-            Unsafe.Add(ref stack.Code, pc) - (int)Instruction.SWAP1 + 1;
+            (Unsafe.Add(ref stack.Code, pc) & 15) + 1;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static void AddByte(ref byte result, ref byte source, ulong addend, bool inPlace)
@@ -99,31 +99,53 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         {
             bool immediate = TMode.Count is 1 or 2;
             bool duplicate = TMode.Count is 2 or 4;
-            int first = immediate ? 1 : DupDepth(ref stack, pc);
-            // The second DUP reads past the newly pushed word. The matcher accepts DUP2 through DUP16 here.
-            int second = duplicate ? DupDepth(ref stack, pc + (immediate ? 2 : 1)) - 1 : 1;
             int ops = duplicate ? 3 : 2;
             ulong cost = (ulong)ops * GasCostOf.VeryLow;
             nint head = stack.Head;
-            if (!FitsStack(head, Math.Max(first, second), duplicate ? 2 : 1) || gas < cost)
-                return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
-
-            ref byte end = ref Unsafe.Add(ref stack.StackBase, head * EvmStack.WordSize);
-            ref byte right = ref Unsafe.Subtract(ref end, second * EvmStack.WordSize);
-            ref byte result = ref Unsafe.Subtract(ref end, duplicate ? 0 : EvmStack.WordSize);
-            if (immediate)
+            if (TMode.Count == 3)
             {
-                AddByte(ref result, ref right, Unsafe.Add(ref stack.Code, pc + 1), inPlace: !duplicate);
+                nint leftSlot = head - 1 - (Unsafe.Add(ref stack.Code, pc) & 15);
+                if (gas < cost || (nuint)(leftSlot | head) >= EvmStack.MaxStackSize - 1) goto Plain;
+                ref UInt256 top = ref Unsafe.As<byte, UInt256>(ref Unsafe.Add(ref stack.StackBase, (head - 1) * EvmStack.WordSize));
+                UInt256.Add(in Unsafe.As<byte, UInt256>(ref Unsafe.Add(ref stack.StackBase, leftSlot * EvmStack.WordSize)),
+                    in top, out top);
+            }
+            else if (gas < cost || (nuint)(head - 1) >= (uint)(EvmStack.MaxStackSize - 1 - (duplicate ? 2 : 1)))
+            {
+                goto Plain;
+            }
+            else if (TMode.Count == 1)
+            {
+                ref byte top = ref Unsafe.Add(ref stack.StackBase, (head - 1) * EvmStack.WordSize);
+                AddByte(ref top, ref top, Unsafe.Add(ref stack.Code, pc + 1), inPlace: true);
+            }
+            else if (TMode.Count == 2)
+            {
+                // The second DUP reads past the newly pushed word. The matcher accepts DUP2 through DUP16 here.
+                nint rightSlot = head - (Unsafe.Add(ref stack.Code, pc + 2) & 15);
+                if (rightSlot < 0) goto Plain;
+                AddByte(ref Unsafe.Add(ref stack.StackBase, head * EvmStack.WordSize),
+                    ref Unsafe.Add(ref stack.StackBase, rightSlot * EvmStack.WordSize),
+                    Unsafe.Add(ref stack.Code, pc + 1), inPlace: false);
+                stack.Head = head + 1;
             }
             else
             {
-                ref byte left = ref Unsafe.Subtract(ref end, first * EvmStack.WordSize);
-                UInt256.Add(in Unsafe.As<byte, UInt256>(ref left), in Unsafe.As<byte, UInt256>(ref right),
-                    out Unsafe.As<byte, UInt256>(ref result));
+                ushort pair = Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref stack.Code, pc));
+                nint leftSlot = head - 1 - (pair & 15);
+                nint rightSlot = head - ((pair >> 8) & 15);
+                if ((leftSlot | rightSlot) < 0) goto Plain;
+                UInt256.Add(
+                    in Unsafe.As<byte, UInt256>(ref Unsafe.Add(ref stack.StackBase, leftSlot * EvmStack.WordSize)),
+                    in Unsafe.As<byte, UInt256>(ref Unsafe.Add(ref stack.StackBase, rightSlot * EvmStack.WordSize)),
+                    out Unsafe.As<byte, UInt256>(ref Unsafe.Add(ref stack.StackBase, head * EvmStack.WordSize)));
+                stack.Head = head + 1;
             }
-            if (duplicate) stack.Head = head + 1;
             pc += ops + (immediate ? 1 : 0);
             return TailDispatch(ref stack, gas - cost, ref state, pc, count + ops, NextHandler(ref stack, ref state, pc));
+
+        Plain:
+            return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
         }
 
         /// <summary>Applies PUSH1 DUPn ADD SWAPm POP directly to the surviving destination.</summary>
@@ -134,15 +156,15 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             const ulong Cost = 4 * GasCostOf.VeryLow + GasCostOf.Base;
             // Load k, DUPn, ADD and SWAPm together. DUPn counts the pushed k, so its low nibble is the original depth.
             uint operands = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref stack.Code, pc + 1));
-            nint source = (int)(operands >> 8) & 15;
-            nint target = (int)(operands >> 24) - (int)Instruction.SWAP1 + 1;
             nint head = stack.Head;
-            if (gas < Cost || head < source || head < target || head >= EvmStack.MaxStackSize - 2)
+            nint sourceSlot = head - ((int)(operands >> 8) & 15);
+            nint targetSlot = head - (((int)(operands >> 24) & 15) + 1);
+            if (gas < Cost || (sourceSlot | targetSlot) < 0 || (nuint)head >= EvmStack.MaxStackSize - 2)
                 return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
 
-            ref byte result = ref Unsafe.Add(ref stack.StackBase, (head - target) * EvmStack.WordSize);
-            ref byte origin = ref Unsafe.Add(ref stack.StackBase, (head - source) * EvmStack.WordSize);
-            AddByte(ref result, ref origin, (byte)operands, inPlace: source == target);
+            ref byte result = ref Unsafe.Add(ref stack.StackBase, targetSlot * EvmStack.WordSize);
+            ref byte origin = ref Unsafe.Add(ref stack.StackBase, sourceSlot * EvmStack.WordSize);
+            AddByte(ref result, ref origin, (byte)operands, inPlace: sourceSlot == targetSlot);
             pc += 6;
             return TailDispatch(ref stack, gas - Cost, ref state, pc, count + 5, NextHandler(ref stack, ref state, pc));
         }
@@ -424,7 +446,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
         {
             nint head = stack.Head;
-            nint source = head + ((int)Instruction.DUP1 - 1) - Unsafe.Add(ref stack.Code, pc);
+            nint source = head - 1 - (Unsafe.Add(ref stack.Code, pc) & 15);
             // DUP still needs a free slot even though the pair consumes a word.
             if ((nuint)(source | head) >= EvmStack.MaxStackSize - 1 || gas < 2 * GasCostOf.VeryLow) goto Plain;
 
@@ -452,9 +474,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             where TSecondPush : struct, IFlag
         {
             const ulong Cost = 2 * GasCostOf.VeryLow;
-            int depth = TSecondPush.IsActive ? 0 : DupDepth(ref stack, pc + 2) - 1;
+            int depth = TSecondPush.IsActive ? 0 : Unsafe.Add(ref stack.Code, pc + 2) & 15;
             nint head = stack.Head;
-            if (!FitsStack(head, depth, 2) || gas < Cost)
+            if (gas < Cost || head < depth || (nuint)head >= EvmStack.MaxStackSize - 2)
                 return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
 
             ref byte first = ref Unsafe.Add(ref stack.StackBase, head * EvmStack.WordSize);
@@ -475,12 +497,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
         {
             const ulong Cost = 2 * GasCostOf.VeryLow;
-            int first = DupDepth(ref stack, pc);
-            int second = DupDepth(ref stack, pc + 1) - 1;
-            if (second == 0) second = first;
             nint head = stack.Head;
-            if (gas < Cost || !FitsStack(head, Math.Max(first, second), 2))
-                return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
+            if (gas < Cost || (nuint)head >= EvmStack.MaxStackSize - 2) goto Plain;
+
+            ushort pair = Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref stack.Code, pc));
+            int first = (pair & 15) + 1;
+            int second = (pair >> 8) & 15;
+            if (second == 0) second = first;
+            if (((head - first) | (head - second)) < 0) goto Plain;
 
             ref byte end = ref Unsafe.Add(ref stack.StackBase, head * EvmStack.WordSize);
             EvmWord firstWord = Unsafe.ReadUnaligned<EvmWord>(ref Unsafe.Subtract(ref end, first * EvmStack.WordSize));
@@ -489,6 +513,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             Unsafe.WriteUnaligned(ref Unsafe.Add(ref end, EvmStack.WordSize), secondWord);
             stack.Head = head + 2;
             return TailDispatch(ref stack, gas - Cost, ref state, pc + 2, count + 2, NextHandler(ref stack, ref state, pc + 2));
+
+        Plain:
+            return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
         }
 
         /// <summary>Applies up to two SWAPs and the following POPs, writing only surviving words.</summary>
@@ -548,23 +575,28 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
         {
             const ulong Cost = 2 * GasCostOf.VeryLow;
-            int swap = SwapDepth(ref stack, pc);
-            int dup = DupDepth(ref stack, pc + 1);
             nint head = stack.Head;
-            if (gas < Cost || !FitsStack(head, Math.Max(swap + 1, dup), 1))
-                return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
+            if (gas < Cost || (nuint)head >= EvmStack.MaxStackSize - 1) goto Plain;
 
-            ref byte top = ref stack.PeekBytesByRefUnchecked();
-            ref byte lower = ref Unsafe.Subtract(ref top, swap * EvmStack.WordSize);
+            ushort pair = Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref stack.Code, pc));
+            nint lowerSlot = head - 2 - (pair & 15);
+            nint dupSlot = head - 1 - ((pair >> 8) & 15);
+            if ((lowerSlot | dupSlot) < 0) goto Plain;
+
+            ref byte baseRef = ref stack.StackBase;
+            ref byte top = ref Unsafe.Add(ref baseRef, (head - 1) * EvmStack.WordSize);
+            ref byte lower = ref Unsafe.Add(ref baseRef, lowerSlot * EvmStack.WordSize);
             EvmWord topWord = Unsafe.ReadUnaligned<EvmWord>(ref top);
             EvmWord lowerWord = Unsafe.ReadUnaligned<EvmWord>(ref lower);
-            EvmWord duplicate = dup == swap + 1 ? topWord : dup == 1 ? lowerWord
-                : Unsafe.ReadUnaligned<EvmWord>(ref Unsafe.Subtract(ref top, (dup - 1) * EvmStack.WordSize));
             Unsafe.WriteUnaligned(ref top, lowerWord);
             Unsafe.WriteUnaligned(ref lower, topWord);
-            Unsafe.WriteUnaligned(ref Unsafe.Add(ref top, EvmStack.WordSize), duplicate);
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref top, EvmStack.WordSize),
+                Unsafe.ReadUnaligned<EvmWord>(ref Unsafe.Add(ref baseRef, dupSlot * EvmStack.WordSize)));
             stack.Head = head + 1;
             return TailDispatch(ref stack, gas - Cost, ref state, pc + 2, count + 2, NextHandler(ref stack, ref state, pc + 2));
+
+        Plain:
+            return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -572,23 +604,28 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
             where TPop : struct, EvmInstructions.IOpCount
         {
-            int dup = DupDepth(ref stack, pc);
-            int swap = SwapDepth(ref stack, pc + 1);
             int ops = 2 + TPop.Count;
             ulong cost = 2 * GasCostOf.VeryLow + (ulong)TPop.Count * GasCostOf.Base;
             nint head = stack.Head;
-            if (gas < cost || !FitsStack(head, Math.Max(dup, swap), 1))
-                return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
+            if (gas < cost || (nuint)head >= EvmStack.MaxStackSize - 1) goto Plain;
 
-            ref byte end = ref Unsafe.Add(ref stack.StackBase, head * EvmStack.WordSize);
-            ref byte lower = ref Unsafe.Subtract(ref end, swap * EvmStack.WordSize);
+            ushort pair = Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref stack.Code, pc));
+            nint dupSlot = head - 1 - (pair & 15);
+            nint lowerSlot = head - 1 - ((pair >> 8) & 15);
+            if ((dupSlot | lowerSlot) < 0) goto Plain;
+
+            ref byte baseRef = ref stack.StackBase;
+            ref byte lower = ref Unsafe.Add(ref baseRef, lowerSlot * EvmStack.WordSize);
             if (TPop.Count == 0)
             {
-                Unsafe.WriteUnaligned(ref end, Unsafe.ReadUnaligned<EvmWord>(ref lower));
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref baseRef, head * EvmStack.WordSize), Unsafe.ReadUnaligned<EvmWord>(ref lower));
                 stack.Head = head + 1;
             }
-            Unsafe.WriteUnaligned(ref lower, Unsafe.ReadUnaligned<EvmWord>(ref Unsafe.Subtract(ref end, dup * EvmStack.WordSize)));
+            Unsafe.WriteUnaligned(ref lower, Unsafe.ReadUnaligned<EvmWord>(ref Unsafe.Add(ref baseRef, dupSlot * EvmStack.WordSize)));
             return TailDispatch(ref stack, gas - cost, ref state, pc + ops, count + ops, NextHandler(ref stack, ref state, pc + ops));
+
+        Plain:
+            return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
         }
 
         /// <summary>Runs up to 64 iterations of a forward word copy and its loop test.</summary>
