@@ -361,12 +361,20 @@ public partial class RunnerProcessTests
             [CrashHook.RequestFileVariable] = requestFile
         }, ["--data-dir", dataDirectory], maxOpenFiles: maxOpenFiles);
 
-        await runner.WaitForOutputAsync("Initialization Completed");
-        // Moved into place, so that the node cannot read it half written
-        File.WriteAllText($"{requestFile}.tmp", request);
-        File.Move($"{requestFile}.tmp", requestFile);
+        try
+        {
+            await runner.WaitForOutputAsync("Initialization Completed");
+            // Moved into place, so that the node cannot read it half written
+            File.WriteAllText($"{requestFile}.tmp", request);
+            File.Move($"{requestFile}.tmp", requestFile);
 
-        return runner;
+            return runner;
+        }
+        catch
+        {
+            runner.Dispose();
+            throw;
+        }
     }
 
     [GeneratedRegex("A critical error has occurred")]
