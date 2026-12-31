@@ -560,6 +560,61 @@ public partial class BlockDownloaderTests
         Assert.That(container.Resolve<IInvalidChainTracker>().IsOnKnownInvalidChain(hashes[1], out _), Is.True);
     }
 
+    [Test]
+    public async Task Keeps_the_blocks_behind_a_withheld_one_when_a_header_lookup_outlasts_the_sleep([Values] bool wakesUpFirst)
+    {
+        byte[] accessList = BlockAccessListEncodings.Canonical;
+        Hash256 accessListHash = Keccak.Compute(accessList);
+        await using IContainer container = CreateNodeWithStateAhead(out _,
+            (ValidBlock, TestItem.KeccakA), (ValidBlock, accessListHash), (ValidBlock, accessListHash), (ValidBlock, accessListHash), (ValidBlock, accessListHash));
+        Context ctx = container.Resolve<Context>();
+        ISyncFeed<BlocksRequest> feed = ctx.ForwardSyncFeedComponent.Feed;
+        BlockDownloader downloader = ctx.ForwardSyncFeedComponent.BlockDownloader;
+        PeerInfo peer = CreateBlockAccessListsPeer(5);
+        IForwardHeaderProvider headerProvider = container.Resolve<IForwardHeaderProvider>();
+        using IOwnedReadOnlyList<BlockHeader?> chain = (await headerProvider.GetBlockHeaders(0, 6, CancellationToken.None))!;
+
+        feed.SyncModeSelectorOnChanged(SyncMode.Full);
+        await ServeBodies(downloader, peer, ValidBlock, ValidBlock, ValidBlock, ValidBlock, ValidBlock);
+        (await AnswerAccessLists(downloader, peer, null, accessList, accessList, accessList, accessList))?.Dispose();
+
+        TaskCompletionSource<IOwnedReadOnlyList<BlockHeader?>?> lookup = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        headerProvider.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>()).Returns(lookup.Task);
+        Task<BlocksRequest?> pending = downloader.PrepareRequest(CancellationToken.None);
+        feed.SyncModeSelectorOnChanged(SyncMode.None);
+        if (wakesUpFirst) feed.SyncModeSelectorOnChanged(SyncMode.Full);
+        lookup.SetResult(new ArrayPoolList<BlockHeader?>(2, [chain[0], chain[1]]));
+        (await pending)?.Dispose();
+
+        Assert.That(downloader.DownloadRequestBufferSize, Is.EqualTo(5));
+    }
+
+    [Test]
+    public async Task Takes_the_access_lists_stored_during_the_sleep([Values] bool ofWithheldBlock)
+    {
+        byte[] accessList = BlockAccessListEncodings.Canonical;
+        Hash256 accessListHash = Keccak.Compute(accessList);
+        await using IContainer container = CreateNodeWithStateAhead(out Hash256[] hashes, (ValidBlock, accessListHash), (ValidBlock, accessListHash));
+        Context ctx = container.Resolve<Context>();
+        ISyncFeed<BlocksRequest> feed = ctx.ForwardSyncFeedComponent.Feed;
+        BlockDownloader downloader = ctx.ForwardSyncFeedComponent.BlockDownloader;
+        PeerInfo peer = CreateBlockAccessListsPeer(2);
+
+        feed.SyncModeSelectorOnChanged(SyncMode.Full);
+        await ServeBodies(downloader, peer, ValidBlock, ValidBlock);
+        BlocksRequest unserved = (await AnswerAccessLists(downloader, peer, null, null))!;
+        unserved.BlockAccessLists = BuildBlockAccessLists(null, null);
+        downloader.HandleResponse(unserved, peer);
+        feed.SyncModeSelectorOnChanged(SyncMode.None);
+
+        int stored = ofWithheldBlock ? 0 : 1;
+        container.Resolve<IBlockAccessListStore>().Insert((ulong)stored + 1, hashes[stored], accessList);
+        feed.SyncModeSelectorOnChanged(SyncMode.Full);
+        using BlocksRequest? request = await downloader.PrepareRequest(CancellationToken.None);
+
+        Assert.That(request?.BlockAccessListsRequests.Select(static header => header.Hash), Is.EqualTo(new[] { hashes[1 - stored] }));
+    }
+
     private static void ReturnHeaders(IContainer container, params BlockHeader?[] headers) =>
         container.Resolve<IForwardHeaderProvider>().GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
             .Returns(_ => Task.FromResult<IOwnedReadOnlyList<BlockHeader?>?>(new ArrayPoolList<BlockHeader?>(headers.Length, headers)));
