@@ -49,7 +49,7 @@ internal static class TailDispatchRewriter
                     bool direct = template.Parameters.Count == 5 && method.DeclaringType == dispatch
                         && instruction.OpCode == OpCodes.Call
                         && reference.Name is "ExecuteOpcode" or "ExecuteJumpIfOpcode" or "ExecuteSelectorChain"
-                            or "ReadPaddedInput" or "FailCheckedOpcode" or "ExecuteKeccakMemoMiss"
+                            or "ReadPaddedInput" or "DupMStoreExpand" or "FailCheckedOpcode" or "ExecuteKeccakMemoMiss"
                             or "ImmediateKeccakMiss" or "ExecuteWidePowerOfTwo";
                     if (!direct && reference.Name != marker.Name) continue;
                     MethodDefinition target = reference.Resolve();
