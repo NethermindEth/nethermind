@@ -375,6 +375,15 @@ public class GuestOpcodeHandlerTests
                 Word(second.IsZero ? BigInteger.Zero : top / second));
         }
 
+        // PUSH32 pads both operands. EXP charges only the significant bytes of the exponent.
+        (int Base, int Exponent, ulong ExponentBytes)[] powers = [(256, 16, 1), (256, 32, 1), (8, 85, 1), (8, 256, 2)];
+        foreach ((int baseValue, int exponent, ulong exponentBytes) in powers)
+        {
+            yield return Succeeds($"EXP {baseValue}^{exponent}",
+                Code([PUSH32, .. Word(exponent), PUSH32, .. Word(baseValue), (byte)Instruction.EXP, PUSH1, 0, MSTORE, STOP]),
+                3 + 3 + GasCostOf.Exp + exponentBytes * GasCostOf.ExpByteEip160 + (3 + 3 + 3), Word(BigInteger.Pow(baseValue, exponent)));
+        }
+
         // At every depth: the word moved to the top is stored first, then the word under it after the copy, or for a
         // swap the word sent down, once the words between are popped.
         for (int n = 1; n <= 16; n++)
