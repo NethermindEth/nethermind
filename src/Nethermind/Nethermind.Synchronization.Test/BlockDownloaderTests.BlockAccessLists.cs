@@ -616,7 +616,7 @@ public partial class BlockDownloaderTests
     }
 
     [Test]
-    public async Task Keeps_a_block_behind_a_missing_body_when_the_feed_falls_asleep()
+    public async Task Keeps_a_block_behind_a_missing_body_when_the_feed_falls_asleep([Values] bool sleepsAgain)
     {
         byte[] accessList = BlockAccessListEncodings.Canonical;
         Hash256 accessListHash = Keccak.Compute(accessList);
@@ -624,6 +624,7 @@ public partial class BlockDownloaderTests
             (ValidBlock, TestItem.KeccakA), (ValidBlock, accessListHash), (InvalidBlock, accessListHash));
         BlockDownloader downloader = container.Resolve<Context>().ForwardSyncFeedComponent.BlockDownloader;
         PeerInfo peer = CreateBlockAccessListsPeer(3);
+        using IOwnedReadOnlyList<BlockHeader?> chain = (await container.Resolve<IForwardHeaderProvider>().GetBlockHeaders(0, 4, CancellationToken.None))!;
 
         BlocksRequest bodies = (await downloader.PrepareRequest(CancellationToken.None))!;
         bodies.OwnedBodies = new OwnedBlockBodies([ValidBlock.Body, null, InvalidBlock.Body]);
@@ -633,7 +634,14 @@ public partial class BlockDownloaderTests
         downloader.HandleResponse(accessLists, peer);
         downloader.PruneDownloadBuffer();
 
+        if (sleepsAgain) ReturnHeaders(container, chain[0], chain[1]);
         (await downloader.PrepareRequest(CancellationToken.None))?.Dispose(); // Asks for the withheld access list again.
+        if (sleepsAgain)
+        {
+            downloader.PruneDownloadBuffer();
+            ReturnHeaders(container, [.. chain]);
+        }
+
         BlocksRequest missingBody = (await downloader.PrepareRequest(CancellationToken.None))!;
         Assert.That(missingBody.BodiesRequests.Select(static header => header.Hash), Is.EqualTo(new[] { hashes[1] }));
         missingBody.OwnedBodies = new OwnedBlockBodies([ValidBlock.Body]);
