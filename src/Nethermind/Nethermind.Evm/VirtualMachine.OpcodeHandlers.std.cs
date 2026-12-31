@@ -203,11 +203,13 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         lookup[(int)Instruction.MOD] = NarrowArithmeticHandler<EvmInstructions.OpMod>();
         RecordBody<Math2Opcode<EvmInstructions.OpMod, OffFlag>>((nint)lookup[(int)Instruction.MOD], OpcodeFlow.Continues);
 
-        // Only JUMP needs a dedicated action-tracing handler for stack underflow.
+        // Only JUMP and KECCAK256 need dedicated action-tracing handlers for stack underflow.
         if (typeof(TTracingInst) == typeof(OffFlag))
         {
             lookup[(int)Instruction.JUMP] = AsTableEntry(&RawCalliHelper.ExecuteJumpFast<OffFlag, OffFlag, TCancelable>);
             RecordBody<JumpOpcode<OffFlag>>((nint)lookup[(int)Instruction.JUMP], OpcodeFlow.Continues);
+            lookup[(int)Instruction.KECCAK256] = AsTableEntry(&RawCalliHelper.ExecuteKeccakFast);
+            RecordBody<KeccakOpcode>((nint)lookup[(int)Instruction.KECCAK256], OpcodeFlow.Continues);
         }
 
         lookup[(int)Instruction.JUMPI] = AsTableEntry(&RawCalliHelper.ExecuteJumpFast<OffFlag, OnFlag, TCancelable>);
