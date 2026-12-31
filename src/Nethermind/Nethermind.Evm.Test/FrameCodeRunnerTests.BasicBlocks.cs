@@ -440,6 +440,9 @@ public partial class FrameCodeRunnerTests
     [TestCase("63000000001461000357", 1023)]
     [TestCase("8063000000001461000357", 1022)]
     [TestCase("6001600160a01b038116", 1021)]
+    [TestCase("73ffffffffffffffffffffffffffffffffffffffff8116", 1022)]
+    [TestCase("60205f20", 1022)]
+    [TestCase("6040600020", 1022)]
     public void Basic_blocks_check_temporary_stack_space(string expression, int limit)
     {
         _runner.Inner = new BasicBlockRunner(0);
@@ -526,5 +529,52 @@ public partial class FrameCodeRunnerTests
         int expected = RunCancelled(code, 3, bare: true);
         _runner.Inner = new BasicBlockRunner(0);
         Assert.That(RunCancelled(code, 3), Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void Basic_blocks_mask_duplicated_addresses_at_any_depth(
+        [Values(2, 3, 16)] int depth, [Values] bool literal)
+    {
+        string mask = literal ? "73" + new string('f', 40) : "6001600160a01b03";
+        string padding = string.Concat(Enumerable.Repeat("6001", depth - 2));
+        string prefix = $"5f35{padding}5b";
+        byte dup = (byte)((int)Instruction.DUP1 + depth - 1);
+        CodeInfo code = new(Bytes.FromHexString($"{prefix}{mask}{dup:x2}165f5260205ff3"));
+        byte[] input = Enumerable.Range(0xa0, 32).Select(static i => (byte)i).ToArray();
+        _runner.Inner = new BasicBlockRunner(0);
+
+        Outcome result = AssertSameFrame(code, Spec, input: input);
+        BasicBlockProgram.Operation expectedOp = literal
+            ? BasicBlockProgram.Operation.LiteralDup160
+            : BasicBlockProgram.Operation.DupAnd160;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Exception, Is.EqualTo(EvmExceptionType.None));
+            Assert.That(PublishedProgram(code).Dispatch[prefix.Length / 2], Is.EqualTo(BasicBlockProgram.Slot(expectedOp)));
+            AssertSameFrame(code, Spec, gas: literal ? 11UL : 23UL, input: input);
+        }
+    }
+
+    [Test]
+    public void Basic_blocks_execute_immediate_keccak_across_hits_misses_and_unexpanded_memory(
+        [Values(32, 64)] int length, [Values("5f", "6000", "6020")] string pushOffset)
+    {
+        string keccak = $"60{length:x2}{pushOffset}20";
+        // First call misses and populates the 2-way memo; second hits the memo; third hashes mutated memory.
+        string prefix = "5f355f526020356020526040356040525b";
+        CodeInfo initialized = new(Bytes.FromHexString($"{prefix}{keccak}{keccak}01805f52{keccak}015f5260205ff3"));
+        CodeInfo unexpanded = new(Bytes.FromHexString($"5b{keccak}5f5260205ff3"));
+        byte[] input = Enumerable.Range(1, 96).Select(static i => (byte)i).ToArray();
+        _runner.Inner = new BasicBlockRunner(0);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(AssertSameFrame(unexpanded, Spec).Exception, Is.EqualTo(EvmExceptionType.None));
+            Assert.That(AssertSameFrame(initialized, Spec, input: input).Exception, Is.EqualTo(EvmExceptionType.None));
+            Assert.That(PublishedProgram(initialized).Dispatch[prefix.Length / 2],
+                Is.EqualTo(BasicBlockProgram.Slot(BasicBlockProgram.Operation.ImmediateKeccak)));
+            for (ulong gas = 40; gas <= 95; gas++)
+                AssertSameFrame(unexpanded, Spec, gas);
+        }
     }
 }

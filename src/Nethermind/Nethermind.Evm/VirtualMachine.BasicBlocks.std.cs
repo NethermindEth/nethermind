@@ -16,6 +16,8 @@ namespace Nethermind.Evm;
 
 public unsafe partial class VirtualMachine<TGasPolicy>
 {
+    private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? _blockHandlers;
+
     internal bool CanRunBasicBlocks => typeof(TGasPolicy) == typeof(EthereumGasPolicy) && _cachedOpcodeTable is { HasHooks: false } && !IsTracingActions;
 
     internal static bool IsInvalidOpcode(OpcodeBody body) => ReferenceEquals(body, BodyDescriptions<InvalidOpcode>.Terminating);
@@ -61,9 +63,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             Bind(Operation.SelectorPivot, &RawCalliHelper.DirectSelect<EvmInstructions.Op0>);
             Bind(Operation.ReadSelector, &RawCalliHelper.DirectExtract);
             Bind(Operation.Jump, &RawCalliHelper.ImmediateJump<EvmInstructions.Op1, OffFlag>);
-            Bind(Operation.JumpIf, &RawCalliHelper.ImmediateJump<EvmInstructions.Op1, OnFlag>);
             Bind(Operation.DiscardJump, &RawCalliHelper.ImmediateJump<EvmInstructions.Op0, OffFlag>);
-            Bind(Operation.DiscardJumpIf, &RawCalliHelper.ImmediateJump<EvmInstructions.Op0, OnFlag>);
             Bind(Operation.Return1, &RawCalliHelper.DirectReturn<EvmInstructions.Op1>);
             Bind(Operation.Return2, &RawCalliHelper.DirectReturn<EvmInstructions.Op2>);
             Bind(Operation.Return3, &RawCalliHelper.DirectReturn<EvmInstructions.Op3>);
@@ -102,6 +102,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             Bind(Operation.And64, &RawCalliHelper.FastMask<EvmInstructions.Op8, EvmInstructions.Op2>);
             Bind(Operation.DupAnd64, &RawCalliHelper.FastMask<EvmInstructions.Op8, EvmInstructions.Op3>);
             Bind(Operation.Literal160, &RawCalliHelper.FastMask<EvmInstructions.Op20, EvmInstructions.Op4>);
+            Bind(Operation.LiteralDup160, &RawCalliHelper.FastMask<EvmInstructions.Op20, EvmInstructions.Op5>);
             Bind(Operation.Literal64, &RawCalliHelper.FastMask<EvmInstructions.Op8, EvmInstructions.Op4>);
             Bind(Operation.PushAdd, &RawCalliHelper.FastSum<EvmInstructions.Op1>);
             Bind(Operation.PushDupAdd, &RawCalliHelper.FastSum<EvmInstructions.Op2>);
@@ -111,6 +112,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             Bind(Operation.CheckedArrayLoad, &RawCalliHelper.CheckedArrayLoad);
             Bind(Operation.PushPush, &RawCalliHelper.FastPair<OnFlag>);
             Bind(Operation.PushDup, &RawCalliHelper.FastPair<OffFlag>);
+            Bind(Operation.ImmediateKeccak, &RawCalliHelper.ImmediateKeccak);
             Bind(Operation.Push0MLoad, &RawCalliHelper.ImmediateMemory<EvmInstructions.Op0, OffFlag>);
             Bind(Operation.Push1MLoad, &RawCalliHelper.ImmediateMemory<EvmInstructions.Op1, OffFlag>);
             Bind(Operation.Push2MLoad, &RawCalliHelper.ImmediateMemory<EvmInstructions.Op2, OffFlag>);
@@ -156,21 +158,25 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
     }
 
-    internal EvmExceptionType RunBasicBlocks(BasicBlockProgram program, scoped ref EvmStack stack, scoped ref TGasPolicy gas,
-        ref nint programCounter, FrameRunFlags flags)
+    internal EvmExceptionType RunBasicBlocks<TCancelable>(BasicBlockProgram program, scoped ref EvmStack stack,
+        scoped ref TGasPolicy gas, ref nint programCounter)
+        where TCancelable : struct, IFlag
     {
         Debug.Assert(CanRunBasicBlocks && program.BodySetId == _frameCodeBodies?.Id);
         Debug.Assert(_cachedOpcodeTable is not null);
-        bool cancelable = (flags & FrameRunFlags.Cancelable) != 0;
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers =
-            _cachedOpcodeTable.GetBlockHandlers(Spec, cancelable);
+            _blockHandlers ??= _cachedOpcodeTable.GetBlockHandlers(Spec, TCancelable.IsActive);
         stack.DispatchCode = ref MemoryMarshal.GetArrayDataReference(program.Dispatch);
-        EvmExceptionType result = cancelable
-            ? RunDispatchLoop<OffFlag, OnFlag>(ref stack, ref gas, ref programCounter, handlers)
-            : RunDispatchLoop<OffFlag, OffFlag>(ref stack, ref gas, ref programCounter, handlers);
+        EvmExceptionType result = RunDispatchLoop<OffFlag, TCancelable>(ref stack, ref gas, ref programCounter, handlers);
         stack.DispatchCode = ref stack.Code;
         return result;
     }
+
+    internal EvmExceptionType RunBasicBlocks(BasicBlockProgram program, scoped ref EvmStack stack, scoped ref TGasPolicy gas,
+        ref nint programCounter, FrameRunFlags flags) =>
+        (flags & FrameRunFlags.Cancelable) != 0
+            ? RunBasicBlocks<OnFlag>(program, ref stack, ref gas, ref programCounter)
+            : RunBasicBlocks<OffFlag>(program, ref stack, ref gas, ref programCounter);
 
     private static partial class RawCalliHelper
     {

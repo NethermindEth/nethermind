@@ -43,6 +43,7 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     {
         _cachedOpcodeTable = null;
         _frameCodeBodies = null;
+        _blockHandlers = null;
     }
 
     private const long OpcodeRefreshInterval = 10_000;

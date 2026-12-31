@@ -149,6 +149,49 @@ public static class VirtualMachineStatics
     }
 }
 
+internal sealed class KeccakMemo
+{
+    public const int Sets32Bits = 9;
+    public const int Sets32 = 1 << Sets32Bits;
+    public const int Set32Words = 16; // 2 ways * (4 key + 4 digest) = 128B (64 KiB total, below LOH)
+
+    public const int Sets64Bits = 8;
+    public const int Sets64 = 1 << Sets64Bits;
+    public const int Way64Words = 12; // 8 key + 4 digest = 96B
+    public const int Set64Words = 2 * Way64Words; // 2 ways = 192B (48 KiB total, below LOH)
+
+    [InlineArray((Sets32 * 2) / 64)]
+    public struct Valid32Map
+    {
+        private ulong _element0;
+    }
+
+    [InlineArray(Sets32 / 64)]
+    public struct Victim32Map
+    {
+        private ulong _element0;
+    }
+
+    [InlineArray((Sets64 * 2) / 64)]
+    public struct Valid64Map
+    {
+        private ulong _element0;
+    }
+
+    [InlineArray(Sets64 / 64)]
+    public struct Victim64Map
+    {
+        private ulong _element0;
+    }
+
+    public ulong[]? Entries32;
+    public ulong[]? Entries64;
+    public Valid32Map Valid32;
+    public Victim32Map Victim32;
+    public Valid64Map Valid64;
+    public Victim64Map Victim64;
+}
+
 /// <summary>Retains nested return scratch and tracks the logical length of the currently staged output.</summary>
 internal struct ReturnDataScratch
 {
@@ -283,7 +326,7 @@ public partial class VirtualMachine<TGasPolicy>(
     private byte[]? _pooledPrecompileScratch;
 
     /// <summary>Lazily allocated 2-way set-associative 32/64-byte Keccak memo storing digests in stack limb layout.</summary>
-    internal object? _keccakMemo;
+    internal KeccakMemo? _keccakMemo;
 
     /// <summary>Whether a pooled precompile scratch is currently borrowed. Always false between transactions.</summary>
     internal bool HoldsPooledPrecompileScratch => _pooledPrecompileScratch is not null;
