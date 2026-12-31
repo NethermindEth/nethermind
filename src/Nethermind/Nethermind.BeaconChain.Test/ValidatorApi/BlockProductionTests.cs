@@ -109,6 +109,9 @@ public class BlockProductionTests
         Assert.That(node.Published.Skip(1).Select(static message => Decode(message.Message)).All(static column => DataColumnSidecarVerifier.VerifyInclusionProof(column) && DataColumnSidecarVerifier.VerifyKzgProofs(column)),
             Is.True, "every published column proves its commitments and cells");
         Assert.That((integrated, node.Importer.IsKnown(root)), Is.EqualTo((true, true)), "the block passed the importer's state transition with every signature checked");
+        DataColumnSidecarPool columnPool = node.ColumnPool;
+        Assert.That(Enumerable.Range(0, Eip7594DasConstants.NumberOfColumns).Count(column => columnPool.TryGet(root, (ulong)column, out _)), Is.EqualTo(blobCount == 0 ? 0 : Eip7594DasConstants.NumberOfColumns),
+            "the proposer keeps every column it published to serve, not only those it samples");
         Assert.That(node.Heads.Current!.Status.HeadRoot, Is.EqualTo(root), "the node's head moved to its own block");
         Assert.That(node.NewPayloads, Is.EqualTo(new[] { (PayloadHash, blobCount, node.ExecutionRequests) }));
     }
@@ -578,6 +581,7 @@ public class BlockProductionTests
         public IProposerApi Api => _container.Resolve<IProposerApi>();
         public BeaconSyncOrchestrator Orchestrator => _container.Resolve<BeaconSyncOrchestrator>();
         public HeadSnapshotHolder Heads => _container.Resolve<HeadSnapshotHolder>();
+        public DataColumnSidecarPool ColumnPool => _container.Resolve<DataColumnSidecarPool>();
         public List<(string Topic, byte[] Message)> Published { get; } = [];
 
         PeerId? IBeaconP2P.LocalPeerId => null;

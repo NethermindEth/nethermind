@@ -3099,14 +3099,12 @@ public sealed class BeaconSyncOrchestrator(
         }
     }
 
-    /// <summary>Gives the pool the sampled columns of a block this node published, imports the block as one from gossip and answers the item with whether it was integrated.</summary>
+    /// <summary>Gives the pool every column of a block this node published, imports the block as one from gossip and answers the item with whether it was integrated.</summary>
     private async Task ImportLocalBlockAsync(LocalBlockItem item, CancellationToken token)
     {
         ulong slot = item.Block.Message!.Slot;
-        if (item.Columns.Length > 0 && _custody.Current is { } custody)
-        {
-            foreach (ulong column in custody.SampledColumns) columnPool.Add(item.Root, slot, item.Columns[column]);
-        }
+        // Every column, not only the sampled ones: the proposer serves its sidecars for the request window (fulu/validator.md "Sidecar retention").
+        foreach (DataColumnSidecar column in item.Columns) columnPool.Add(item.Root, slot, column);
 
         BlockImportResult result;
         try
