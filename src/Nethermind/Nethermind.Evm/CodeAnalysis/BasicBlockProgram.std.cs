@@ -389,10 +389,16 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
             case PUSH0 when (byte)code[1] is EvmStack.WordSize or (2 * EvmStack.WordSize)
                 && bodies[PUSH0].IsDefined && code.Length >= 4 && code[3] == KECCAK256:
                 return Operation.ImmediateKeccak;
+            case SWAP1 when (byte)code[1] is EvmStack.WordSize or (2 * EvmStack.WordSize)
+                && code.Length >= 4 && code[3] == KECCAK256:
+                return Operation.ImmediateKeccak;
             case PUSH1:
-                if ((byte)code[1] is EvmStack.WordSize or (2 * EvmStack.WordSize)
-                    && code.Length >= 5 && code[4] == KECCAK256)
+                if (code.Length >= 5 && (byte)code[1] is EvmStack.WordSize or (2 * EvmStack.WordSize)
+                    && code[4] == KECCAK256)
                     return Operation.ImmediateKeccak;
+                if (code.Length >= 6 && (byte)code[3] is EvmStack.WordSize or (2 * EvmStack.WordSize)
+                    && code[4] == SWAP1 && code[5] == KECCAK256)
+                    return Operation.Ordinary;
                 if (MemoryMarshal.AsBytes(code) is [_, 1, _, 1, (byte)PUSH1, 160 or 64, (byte)SHL, (byte)SUB, ..]
                     && bodies[SHL].IsDefined)
                 {

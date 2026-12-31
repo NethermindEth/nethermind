@@ -443,6 +443,7 @@ public partial class FrameCodeRunnerTests
     [TestCase("73ffffffffffffffffffffffffffffffffffffffff8116", 1022)]
     [TestCase("60205f20", 1022)]
     [TestCase("6040600020", 1022)]
+    [TestCase("60409020", 1023)]
     public void Basic_blocks_check_temporary_stack_space(string expression, int limit)
     {
         _runner.Inner = new BasicBlockRunner(0);
@@ -575,6 +576,32 @@ public partial class FrameCodeRunnerTests
                 Is.EqualTo(BasicBlockProgram.Slot(BasicBlockProgram.Operation.ImmediateKeccak)));
             for (ulong gas = 40; gas <= 95; gas++)
                 AssertSameFrame(unexpanded, Spec, gas);
+        }
+    }
+
+    [Test]
+    public void Basic_blocks_execute_push_swap_keccak_across_offsets_and_faults(
+        [Values(32, 64)] int length,
+        [Values("", "5f", "6020", "640100000000", "68010000000000000000")] string pushOffset)
+    {
+        string keccak = $"60{length:x2}9020";
+        string prefix = $"5f355f52602035602052604035604052{pushOffset}5b";
+        string repeat = pushOffset.Length == 0 ? "" : $"{pushOffset}{keccak}01";
+        CodeInfo code = new(Bytes.FromHexString($"{prefix}{keccak}{repeat}5f5260205ff3"));
+        byte[] input = Enumerable.Range(1, 96).Select(static i => (byte)i).ToArray();
+        _runner.Inner = new BasicBlockRunner(0);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Outcome outcome = AssertSameFrame(code, Spec, gas: 200, input: input);
+            if (pushOffset is "5f" or "6020")
+                Assert.That(outcome.Exception, Is.EqualTo(EvmExceptionType.None));
+            else if (pushOffset.Length == 0)
+                Assert.That(outcome.Exception, Is.EqualTo(EvmExceptionType.StackUnderflow));
+            else
+                Assert.That(outcome.Exception, Is.EqualTo(EvmExceptionType.OutOfGas));
+            Assert.That(PublishedProgram(code).Dispatch[prefix.Length / 2],
+                Is.EqualTo(BasicBlockProgram.Slot(BasicBlockProgram.Operation.ImmediateKeccak)));
         }
     }
 }
