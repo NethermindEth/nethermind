@@ -98,6 +98,7 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
             if (!Test().IsMatch(line) && !Error().IsMatch(line)) continue;
             for (var j = i; j < Math.Min(lines.Length, i + 40); j++)
             {
+                if (keep[j]) continue;
                 keep[j] = true;
                 details += lines[j].Length + 1;
             }

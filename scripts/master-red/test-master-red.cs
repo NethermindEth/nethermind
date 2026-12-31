@@ -234,6 +234,8 @@ Test("fixture_name_does_not_match_flaky_pr", !CompetingFix(new() { [Core] = [nam
 var longLog = "failed Parses (3ms)\nAssertion message: expected 4\n   at Parses.Test()\n" + string.Concat(Enumerable.Repeat(new string('x', 99) + "\n", 2000)) + "last line";
 var excerpt = Inspect(longLog, existing: true).Evidence;
 Test("evidence_keeps_details_of_early_failure", excerpt.Contains("Assertion message: expected 4") && excerpt.Contains("at Parses.Test()") && excerpt.Contains("last line") && excerpt.Length < 100000);
+var adjacent = string.Join("\n", Enumerable.Range(0, 40).Select(n => $"failed Case{n} (1ms)\n" + new string('y', 990))) + "\n" + string.Concat(Enumerable.Repeat(new string('x', 99) + "\n", 2000));
+Test("evidence_keeps_last_of_adjacent_failures", Excerpt(adjacent).Contains("failed Case39") && Excerpt(adjacent).Length < 100000);
 var plugin = Inspect(ErrorLine + " [/src/Nethermind/Nethermind.Merge.Plugin/Nethermind.Merge.Plugin.csproj]", [Job("EEST nethtest / Prepare nethtest matrix")], dry: true);
 Test("non_test_project_build_error_is_rebuilt", plugin is { Decision: "proceed", Projects: "", Builds: "Nethermind.Merge.Plugin\n" });
 var compare = JsonSerializer.SerializeToElement(new { files = new object[] { new { filename = "a.cs", patch = "@@ -1 +1 @@" }, new { filename = "b.png" } } });
