@@ -53,6 +53,15 @@ internal sealed class SnapshotDownloader(ILogManager logManager) : IDisposable
 
         if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
         {
+            // A file longer than the snapshot gets a 416 too. Not every server names the size in it (Cloudflare does not).
+            long? remoteSize = response.Content.Headers.ContentRange?.Length
+                ?? (await _client.ProbeAsync(url, cancellationToken).ConfigureAwait(false)).Length;
+            ThrowIfResized(GetFileSize(destinationPath), existingSize);
+            // Not an IOException, which the caller retries: asking again gets the same answer.
+            if (remoteSize != existingSize)
+                throw new InvalidDataException(
+                    $"The snapshot file has {existingSize} bytes, but the server reports {remoteSize?.ToString() ?? "no size"} for the snapshot, so the file is not taken for complete. Remove it, then restart to download it again.");
+
             if (_logger.IsInfo)
                 _logger.Info("Snapshot file already fully downloaded (server returned 416).");
             return;
@@ -65,6 +74,8 @@ internal sealed class SnapshotDownloader(ILogManager logManager) : IDisposable
 
         await using Stream contentStream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
         await using FileStream fileStream = new(destinationPath, fileMode, FileAccess.Write, FileShare.None, BufferSize, useAsync: true);
+        if (fileMode == FileMode.Append)
+            ThrowIfResized(fileStream.Length, existingSize);
 
         ulong initialProgress = fileMode == FileMode.Append ? (ulong)existingSize : 0UL;
         using ProgressReporter progress = new("Snapshot download", logManager, (ulong)(totalSize ?? 0), ProgressInterval);
@@ -108,6 +119,43 @@ internal sealed class SnapshotDownloader(ILogManager logManager) : IDisposable
         {
             return 0;
         }
+    }
+
+    /// <summary>Removes the archive at <paramref name="path"/>.</summary>
+    /// <remarks>
+    /// A link is kept, as the place the operator chose for the archive, and the file behind it is emptied instead of
+    /// deleted. Deleting it needs its path, which <see cref="FileSystemInfo.ResolveLinkTarget"/> gets wrong where the
+    /// link is relative to a directory that is reached through another link, and that would delete another file.
+    /// Opening the link finds the same file the download was written to. A file that cannot be emptied, such as a
+    /// read-only one, is kept with a warning, as the callers are done with it and have nothing to retry.
+    /// </remarks>
+    internal static void DeleteFile(string path, ILogger logger)
+    {
+        if (new FileInfo(path).LinkTarget is null)
+        {
+            File.Delete(path);
+            return;
+        }
+
+        try
+        {
+            // Not shared: an archive that another node is reading through a link of its own must stay whole.
+            if (GetFileSize(path) > 0)
+                File.OpenHandle(path, FileMode.Truncate, FileAccess.Write, FileShare.None).Dispose();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            if (logger.IsWarn)
+                logger.Warn($"Could not empty the snapshot file behind the link {path:hide}, so it stays on disk and the next snapshot download finds it there. Remove the file or the link by hand. Error: {(SensitiveLogMasking.Enabled ? e.GetType().Name : e.Message)}");
+        }
+    }
+
+    // The server was asked to continue a file of a certain size, and its answer fits no other. A node that reaches the
+    // same archive through a link of its own empties it when it is done with it. The caller retries from the new size.
+    private static void ThrowIfResized(long size, long resumedFrom)
+    {
+        if (size != resumedFrom)
+            throw new IOException("The snapshot file changed while its download was being resumed.");
     }
 
     private static (FileMode fileMode, long bytesToSkip, long? totalSize) ResolveCopyStrategy(
