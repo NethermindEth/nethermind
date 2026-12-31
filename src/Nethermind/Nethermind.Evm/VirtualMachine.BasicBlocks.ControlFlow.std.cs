@@ -5,6 +5,7 @@ using System;
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using Nethermind.Core;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Int256;
@@ -222,10 +223,17 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         // Without SIMD the byte vector comparison tests each byte separately.
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static bool EqualWords(ref byte left, ref byte right) =>
-            Vector128.IsHardwareAccelerated
+        private static bool EqualWords(ref byte left, ref byte right)
+        {
+            if (Avx.IsSupported)
+            {
+                Vector256<byte> diff = Vector256.LoadUnsafe(ref left) ^ Vector256.LoadUnsafe(ref right);
+                return Avx.TestZ(diff, diff);
+            }
+            return Vector128.IsHardwareAccelerated
                 ? Unsafe.ReadUnaligned<EvmWord>(ref left) == Unsafe.ReadUnaligned<EvmWord>(ref right)
                 : Unsafe.As<byte, UInt256>(ref left) == Unsafe.As<byte, UInt256>(ref right);
+        }
 
         /// <summary>Tests up to two DUP operands and an optional comparison and ISZERO before PUSH2 JUMPI.</summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -239,22 +247,48 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             int operands = compare ? 2 : 1;
             int setupOps = TDups.Count + (compare ? 1 : 0) + (TInvert.IsActive ? 1 : 0);
             ulong cost = (ulong)(setupOps + 1) * GasCostOf.VeryLow + GasCostOf.JumpI + GasCostOf.JumpDest;
-            int first = TDups.Count == 0 ? operands : DupDepth(ref stack, pc);
-            // The second DUP reads past the first copy. DUP2 now selects the original top.
-            int second = TDups.Count == 2 ? DupDepth(ref stack, pc + 1) - 1 : 0;
-            int inputs = TDups.Count == 2 ? Math.Max(first, second) : first;
             int peak = TDups.Count + (compare ? 0 : 1);
             nint head = stack.Head;
-            if (!FitsStack(head, inputs, peak) || gas < cost)
-                return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
+            nint leftSlot;
+            nint rightSlot = 0;
+            if (TDups.Count == 1 && compare)
+            {
+                leftSlot = head - 1 - (Unsafe.Add(ref stack.Code, pc) & 15);
+                if (gas < cost || (nuint)(leftSlot | head) >= EvmStack.MaxStackSize - 1) goto Plain;
+            }
+            else
+            {
+                if (gas < cost || (nuint)head >= (uint)(EvmStack.MaxStackSize - peak)) goto Plain;
+                if (TDups.Count == 0)
+                {
+                    if (head < operands) goto Plain;
+                    leftSlot = head - 1;
+                }
+                else if (TDups.Count == 1)
+                {
+                    leftSlot = head - 1 - (Unsafe.Add(ref stack.Code, pc) & 15);
+                    if (leftSlot < 0) goto Plain;
+                }
+                else
+                {
+                    // The second DUP reads past the first copy. DUP2 now selects the original top.
+                    ushort pair = Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref stack.Code, pc));
+                    rightSlot = head - 1 - (pair & 15);
+                    leftSlot = head - ((pair >> 8) & 15);
+                    if ((leftSlot | rightSlot) < 0) goto Plain;
+                }
+            }
 
-            int leftDepth = TDups.Count switch { 0 => 1, 1 => first, _ => second };
-            ref byte left = ref Unsafe.Add(ref stack.StackBase, (head - leftDepth) * EvmStack.WordSize);
+            if (TDups.Count != operands) stack.Head = head - (operands - TDups.Count);
+            gas -= cost;
+            count += setupOps + 3;
+
+            ref byte left = ref Unsafe.Add(ref stack.StackBase, leftSlot * EvmStack.WordSize);
             bool take;
             if (compare)
             {
-                int rightDepth = TDups.Count == 2 ? first : 2 - TDups.Count;
-                ref byte right = ref Unsafe.Add(ref stack.StackBase, (head - rightDepth) * EvmStack.WordSize);
+                nint actualRight = TDups.Count == 2 ? rightSlot : head - (2 - TDups.Count);
+                ref byte right = ref Unsafe.Add(ref stack.StackBase, actualRight * EvmStack.WordSize);
                 take = typeof(TTest) == typeof(EvmInstructions.OpBitwiseEq)
                     ? EqualWords(ref left, ref right)
                     : typeof(TTest) == typeof(EvmInstructions.OpLt)
@@ -263,10 +297,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             }
             else take = !EvmStack.IsSlotZero(ref left);
 
-            if (TDups.Count != operands) stack.Head = head - (operands - TDups.Count);
-            gas -= cost;
-            count += setupOps + 3;
-            if (take != TInvert.IsActive)
+            if (TInvert.IsActive ? !take : take)
             {
                 pc = (nint)EvmStack.ReadPush2(ref Unsafe.Add(ref stack.Code, pc + setupOps + 1)) + 1;
                 if (count >= state.CancellationPollAt)
@@ -279,6 +310,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 count--;
             }
             return TailDispatch(ref stack, gas, ref state, pc, count, NextHandler(ref stack, ref state, pc));
+
+        Plain:
+            return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
         }
     }
 }
