@@ -422,7 +422,7 @@ public class BlockAccessListItemBudgetTests(bool parallel) : BaseEngineModuleTes
     public async Task Request_dequeues_read_the_slots_the_reserve_counts([Values] bool eip8483)
     {
         using MergeTestBlockchain chain = eip8483
-            ? await CreateLowGasLimitChain(Eip8483Prototype.Instance, 10_000_000, static state =>
+            ? await CreateLowGasLimitChain(Heze.Instance, 10_000_000, static state =>
             {
                 EnqueueAboveMax(state);
                 Enqueue(state, Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, 1030);

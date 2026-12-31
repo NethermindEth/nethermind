@@ -807,7 +807,7 @@ public class EthereumRunnerTests
                 config[fork] = 0;
             config["amsterdamTime"] = 0;
             if (chain == "bogota") config["bogotaTime"] = 0;
-            if (chain == "eip8483") config["eip8483PrototypeTime"] = 0;
+            if (chain == "eip8483") config["hezeTime"] = 0;
             if (genesisTimestamp is not null) genesis["timestamp"] = $"0x{genesisTimestamp:x}";
             using MemoryStream modified = new(System.Text.Encoding.UTF8.GetBytes(genesis.ToJsonString()));
             return new AutoDetectingChainSpecLoader(new EthereumJsonSerializer(), NullLogManager.Instance).Load(modified);

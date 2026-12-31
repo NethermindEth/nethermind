@@ -33,7 +33,7 @@ public class BlockAccessListItemReserveTests
     [TestCase(true, 3, 1030, 2 * 5 + 3 * 5 + 1024 * 4, TestName = "Relocated predeploys reserve the queued records up to the per-block maximum")]
     public void Reserve_reads_relocated_queues_by_code_hash(bool knownCode, int validatorRecords, int builderRecords, long expected)
     {
-        ReleaseSpec spec = ((ReleaseSpec)Eip8483Prototype.Instance).Clone();
+        ReleaseSpec spec = ((ReleaseSpec)Heze.Instance).Clone();
         spec.IsEip7002Enabled = false;
         spec.IsEip7251Enabled = false;
         spec.IsEip8282Enabled = false;

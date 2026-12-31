@@ -278,8 +278,7 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
         // table — same source of truth as the Parity loader, driven by Forks/*.cs.
         HardforkLabels.ExpandAll(chainSpec.Parameters, config);
 
-        // After the fan-out, so every label that schedules EIP-8483 gets the predeploy addresses and the prerequisite
-        // check, not only eip8483PrototypeTime.
+        // After the fan-out, so every label that schedules EIP-8483 gets the predeploy addresses and the prerequisite check.
         if (chainSpec.Parameters.Eip8483TransitionTimestamp is not null)
         {
             chainSpec.Parameters.Eip8483ValidatorContractAddress = config.Eip8483ValidatorContractAddress ?? Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress;

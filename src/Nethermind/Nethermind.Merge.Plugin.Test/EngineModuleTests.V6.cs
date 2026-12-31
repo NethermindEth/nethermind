@@ -456,7 +456,7 @@ public partial class EngineModuleTests
     [Test]
     public async Task NewPayload_checks_a_deferred_access_list_against_the_parent_gas_limit_before_decoding([Values] bool posParent, [Values] bool eip8483, [Values] bool overLimit)
     {
-        using MergeTestBlockchain chain = await CreateBlockchain(eip8483 ? Eip8483Prototype.Instance : Amsterdam.Instance);
+        using MergeTestBlockchain chain = await CreateBlockchain(eip8483 ? Heze.Instance : Amsterdam.Instance);
         if (posParent) await ImportPayloadOnHead(chain);
         ExecutionPayloadV4 payload = await GetPayloadV6OnHead(chain);
         ulong parentGasLimit = chain.BlockTree.Head!.GasLimit;
@@ -489,7 +489,7 @@ public partial class EngineModuleTests
     [Test]
     public async Task NewPayloadV5_checks_an_access_list_without_parent_against_the_payload_gas_limit([Values] bool eip8483, [Values] bool overLimit)
     {
-        using MergeTestBlockchain chain = await CreateBlockchain(eip8483 ? Eip8483Prototype.Instance : Amsterdam.Instance);
+        using MergeTestBlockchain chain = await CreateBlockchain(eip8483 ? Heze.Instance : Amsterdam.Instance);
         ExecutionPayloadV4 payload = await GetPayloadV6OnHead(chain);
         payload.ParentHash = TestItem.KeccakF;
         ulong maxItems = payload.GasLimit / Eip7928Constants.ItemCost + (eip8483 ? Eip8483Constants.BalSystemItems : 0);

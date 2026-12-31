@@ -82,8 +82,6 @@ public class ForkTests
     {
         yield return new TestCaseData(Eip4758Prototype.Instance, (Func<IReleaseSpec, bool>)(static spec => spec.IsEip4758Enabled))
         { TestName = "Eip4758Prototype_enables_only_sendall_on_top_of_Amsterdam" };
-        yield return new TestCaseData(Eip8483Prototype.Instance, (Func<IReleaseSpec, bool>)(static spec => spec.IsEip8483Enabled))
-        { TestName = "Eip8483Prototype_enables_only_pq_registration_requests_on_top_of_Amsterdam" };
     }
 
     [TestCaseSource(nameof(AmsterdamPrototypes))]
@@ -95,7 +93,7 @@ public class ForkTests
             Assert.That(isEipEnabled(prototype), Is.True);
             Assert.That(prototype.IsEip7805Enabled, Is.False);
             Assert.That(SpecNameParser.Parse(prototype.Name), Is.SameAs(prototype));
-            Assert.That(isEipEnabled(Amsterdam.Instance), Is.False);
+            Assert.That(isEipEnabled(Bogota.Instance), Is.False);
         }
     }
 
