@@ -107,7 +107,7 @@ public class ChainLevelHelper(
             // A late sibling of the destination can link to late headers below it, which leaves no parent mismatch to notice.
             BlockHeader? destination = _beaconPivot.ProcessDestination;
             bool replacesDestination = newHeader.Number == destination?.Number && newHeader.Hash != destination.Hash;
-            if (headers.Count > 0 && (replacesDestination || headers[^1].Hash != newHeader.ParentHash))
+            if (replacesDestination || (headers.Count > 0 && headers[^1].Hash != newHeader.ParentHash))
             {
                 if (TryRestoreBeaconMainChain(newHeader, headers.AsSpan(), out int validHeaders, out BlockHeader? downloaded))
                 {
@@ -118,7 +118,7 @@ public class ChainLevelHelper(
                     continue;
                 }
 
-                if (_logger.IsDebug) _logger.Debug($"ChainLevelHelper - header {startingPoint} is not canonical descendent of header before it. Hash: {newHeader.Hash}, Expected parent: {newHeader.ParentHash}, Actual parent: {headers[^1].Hash}. Could be a concurrent reorg.");
+                if (_logger.IsDebug && headers.Count > 0) _logger.Debug($"ChainLevelHelper - header {startingPoint} is not canonical descendent of header before it. Hash: {newHeader.Hash}, Expected parent: {newHeader.ParentHash}, Actual parent: {headers[^1].Hash}. Could be a concurrent reorg.");
 
                 break;
             }
@@ -180,12 +180,12 @@ public class ChainLevelHelper(
             }
 
             (BlockInfo? info, ChainLevelInfo? level) = _blockTree.GetInfo(number, hash);
-            if (info is null) return false;
+            if (info is null) return MissingHeader();
             if (!info.IsBeaconInfo)
             {
                 // A downloaded block is no longer a beacon block, and forward sync continues from it.
                 downloaded = _blockTree.FindHeader(hash, BlockTreeLookupOptions.None, number);
-                if (downloaded is null) return false;
+                if (downloaded is null) return MissingHeader();
                 RestoreBranch();
                 return true;
             }
@@ -201,9 +201,15 @@ public class ChainLevelHelper(
             }
 
             current = _blockTree.FindHeader(hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing, number);
-            if (current is null) return false;
+            if (current is null) return MissingHeader();
             hash = current.ParentHash!;
             number--;
+        }
+
+        bool MissingHeader()
+        {
+            OnMissingBeaconHeader(number);
+            return false;
         }
 
         void RestoreBranch()

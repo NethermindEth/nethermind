@@ -955,6 +955,60 @@ public partial class EngineModuleTests
     }
 
     [Test]
+    public async Task Forward_sync_follows_the_head_when_its_downloaded_sibling_is_first_at_the_level()
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain();
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        Hash256 startingHead = chain.BlockTree.HeadHash!;
+        ExecutionPayload start = ExecutionPayload.Create(chain.BlockTree.Head!);
+        ExecutionPayload[] followed = await CreateBlockRequestBranch(chain, start, Address.Zero, 2);
+        ExecutionPayload[] other = await CreateBlockRequestBranch(chain, start, TestItem.AddressD, 2);
+
+        foreach (ExecutionPayload[] branch in new[] { other, followed })
+        {
+            await rpc.engine_newPayloadV1(branch[1]);
+            await rpc.engine_forkchoiceUpdatedV1(new ForkchoiceStateV1(branch[1].BlockHash, startingHead, startingHead));
+            InsertBeaconHeader(chain, branch[0]);
+        }
+
+        InsertBeaconHeader(chain, other[1]);
+        foreach (ExecutionPayload payload in other)
+        {
+            AddBlockResult result = await chain.BlockTree.SuggestBlockAsync(payload.TryGetBlock().Data!, BlockTreeSuggestOptions.FillBeaconBlock);
+            Assert.That(result, Is.EqualTo(AddBlockResult.Added));
+        }
+        Assert.That(chain.BlockTree.FindLevel(other[1].BlockNumber)!.BeaconMainChainBlock!.BlockHash, Is.EqualTo(other[1].BlockHash));
+
+        BlockHeader[]? headers = new ChainLevelHelper(chain.BlockTree, chain.BeaconPivot!, new SyncConfig(), chain.LogManager).GetNextHeaders(10);
+        Assert.That(headers?.Select(static h => h.Hash), Is.EqualTo(followed.Select(static p => p.BlockHash).Prepend(startingHead)));
+    }
+
+    [Test]
+    public async Task Forward_sync_requests_a_new_header_sync_when_a_gap_hides_the_followed_branch()
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain();
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        Hash256 startingHead = chain.BlockTree.HeadHash!;
+        ExecutionPayload start = ExecutionPayload.Create(chain.BlockTree.Head!);
+        ExecutionPayload[] followed = await CreateBlockRequestBranch(chain, start, Address.Zero, 6);
+        ExecutionPayload other = (await CreateBlockRequestBranch(chain, start, TestItem.AddressD, 1))[0];
+
+        await rpc.engine_newPayloadV1(followed[^1]);
+        await rpc.engine_forkchoiceUpdatedV1(new ForkchoiceStateV1(followed[^1].BlockHash, startingHead, startingHead));
+        foreach (int index in new[] { 4, 2, 1, 0 }) InsertBeaconHeader(chain, followed[index]);
+        InsertBeaconHeader(chain, other);
+        Assert.That(chain.BeaconPivot!.ShouldForceStartNewSync, Is.False);
+
+        BlockHeader[]? headers = new ChainLevelHelper(chain.BlockTree, chain.BeaconPivot!, new SyncConfig(), chain.LogManager).GetNextHeaders(10);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(headers?.Select(static h => h.Hash), Is.EqualTo(new[] { startingHead, other.BlockHash }));
+            Assert.That(chain.BeaconPivot!.ShouldForceStartNewSync, Is.True);
+        }
+    }
+
+    [Test]
     public async Task Returns_to_the_old_head_after_its_sibling_restarted_the_header_sync()
     {
         using MergeTestBlockchain chain = await CreateBlockchain();
