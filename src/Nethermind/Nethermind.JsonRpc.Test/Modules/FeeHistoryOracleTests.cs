@@ -878,7 +878,10 @@ namespace Nethermind.JsonRpc.Test.Modules
         public async Task GetFeeHistory_RewardPercentilesWeighEachReceiptByItsOwnGas([Values] bool eip8116Enabled, [Values] ReceiptSource receiptSource)
         {
             using BasicTestBlockchain chain = await BasicTestBlockchain.Create();
-            Block headBlock = Build.A.Block.WithParent(chain.BlockTree.Head!).WithBaseFeePerGas(3).WithGasUsed(100).WithTransactions(GetTestTransactions()).WithReceiptsRoot(TestItem.KeccakA).TestObject;
+            Transaction[] transactions = GetTestTransactions();
+            // The storage caches inserted receipts only when every sender is known.
+            foreach (Transaction transaction in transactions) transaction.SenderAddress = TestItem.AddressA;
+            Block headBlock = Build.A.Block.WithParent(chain.BlockTree.Head!).WithBaseFeePerGas(3).WithGasUsed(100).WithTransactions(transactions).WithReceiptsRoot(TestItem.KeccakA).TestObject;
             // Skip processing: the chain's processor would reject this hand-built block and drop it from the tree.
             chain.BlockTree.SuggestBlock(headBlock, BlockTreeSuggestOptions.None);
             chain.BlockTree.TryUpdateMainChain(headBlock.Header, true, preloadedBlocks: headBlock);
