@@ -367,8 +367,10 @@ namespace Nethermind.Facade
             IBlockTracer<TTrace> tracer = simulateBlockTracerFactory.CreateSimulateBlockTracer(payload.TraceTransfers, env.WorldState, env.SpecProvider, header, cancellationToken);
             try
             {
+                // A flat state served from history has no trie, so the root of a block simulated over it is unknown.
                 SimulateBridgeHelper.ExecutionEnvironment execution = new(env.WorldState, env.SpecProvider, env.CodeInfoRepository,
-                    env.SimulateRequestState, env.BlockProcessor);
+                    env.SimulateRequestState, env.BlockProcessor)
+                { ZeroStateRoot = !env.WorldState.IsTrieBacked };
                 return _simulateBridgeHelper.TrySimulate(header, payload, tracer, execution, gasCapLimit, cancellationToken, blockTree: env.BlockTree);
             }
             finally
