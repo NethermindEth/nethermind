@@ -19,7 +19,7 @@ public interface ISnapshotConfig : IConfig
     [ConfigItem(Description = "The path to the directory to store the snapshot file. It must be outside the database directory and physically separate from it.", DefaultValue = "snapshot", IsSensitiveWhenMasked = true)]
     string SnapshotDirectory { get; set; }
 
-    [ConfigItem(Description = "The name of the snapshot file. The file is removed once it is extracted or fails its checksum. When it is a symbolic link, the link is kept and the file it leads to is emptied.", DefaultValue = "snapshot.zip", IsSensitiveWhenMasked = true)]
+    [ConfigItem(Description = "The name of the snapshot file. The file is removed after extraction, on checksum failure or before a streaming download. For a symbolic link, the link is kept and the target file is emptied.", DefaultValue = "snapshot.zip", IsSensitiveWhenMasked = true)]
     string SnapshotFileName { get; set; }
 
     [ConfigItem(Description = "Number of leading path components to strip when extracting a tar archive (passed as --strip-components to tar). Must be non-negative. Set this to match the depth of the snapshot path embedded in the archive.", DefaultValue = "1")]

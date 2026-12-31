@@ -33,6 +33,7 @@ public class InitDatabaseSnapshot(
     private const int ChecksumBufferSize = 65536;
     private const int ChecksumProgressIntervalSeconds = 30;
     private const string LockFileSuffix = ".snapshot.lock";
+    private const string EmptyArchive = "The snapshot archive is empty. Restart to download it again.";
 
     private readonly ILogger _logger = api.LogManager.GetClassLogger<InitDatabaseSnapshot>();
 
@@ -303,7 +304,7 @@ public class InitDatabaseSnapshot(
         using SafeFileHandle archive = File.OpenHandle(snapshotPath);
         long archiveSize = RandomAccess.GetLength(archive);
         if (archiveSize == 0)
-            throw new IOException("The snapshot archive is empty. Restart to download it again.");
+            throw new IOException(EmptyArchive);
 
         SnapshotDiskSpace.Check(drives, SnapshotDiskSpace.GetRequiredSpaceForExtraction(archiveSize), "extract");
 
@@ -361,11 +362,16 @@ public class InitDatabaseSnapshot(
 
     private async Task<byte[]> ComputeChecksumAsync(string filePath, CancellationToken cancellationToken)
     {
-        using IncrementalHash hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        byte[] buffer = ArrayPool<byte>.Shared.Rent(ChecksumBufferSize);
         await using FileStream fileStream = new(filePath, FileMode.Open, FileAccess.Read,
             FileShare.None, bufferSize: 1, FileOptions.Asynchronous | FileOptions.SequentialScan);
         long fileSize = fileStream.Length;
+        // Not a checksum mismatch, after which the node starts without the snapshot: an archive emptied since its download,
+        // as by a node that reaches it through a link of its own, is downloaded again.
+        if (fileSize == 0)
+            throw new IOException(EmptyArchive);
+
+        using IncrementalHash hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(ChecksumBufferSize);
         long bytesHashed = 0;
         DateTime nextLog = DateTime.UtcNow.AddSeconds(ChecksumProgressIntervalSeconds);
 
