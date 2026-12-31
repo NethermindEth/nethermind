@@ -83,7 +83,9 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
     public override void Write(
         Utf8JsonWriter writer,
         GethLikeTxTrace? value,
-        JsonSerializerOptions options)
+        JsonSerializerOptions options) => WriteWithFlush(writer, value, options);
+
+    internal static void WriteWithFlush(Utf8JsonWriter writer, GethLikeTxTrace? value, JsonSerializerOptions options, Action? flush = null)
     {
         if (value is null)
         {
@@ -126,14 +128,14 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
         TypeInfoJsonSerializer.Serialize(writer, value.ReturnValue, options);
 
         writer.WritePropertyName("structLogs"u8);
-        WriteEntriesWithStorageForwardPass(writer, value.Entries);
+        WriteEntriesWithStorageForwardPass(writer, value.Entries, flush);
 
         writer.WriteEndObject();
     }
 
     private static void WriteEntriesWithStorageForwardPass(
         Utf8JsonWriter writer,
-        List<GethTxTraceEntry> entries)
+        List<GethTxTraceEntry> entries, Action? flush)
     {
         using PooledDictionary<AddressAsKey, PooledDictionary<UInt256, UInt256>> runningByAddress = new(4);
         writer.WriteStartArray();
@@ -151,7 +153,8 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
                     }
                     map[delta.Key] = delta.Value;
                 }
-                WriteEntry(writer, entry, map);
+                WriteEntry(writer, entry, map, flush);
+                flush?.Invoke();
             }
         }
         finally
@@ -173,7 +176,7 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
     internal static void WriteEntry(
         Utf8JsonWriter writer,
         GethTxTraceEntry entry,
-        IDictionary<UInt256, UInt256>? storage)
+        IDictionary<UInt256, UInt256>? storage, Action? flush = null)
     {
         writer.WriteStartObject();
         writer.WriteNumber("pc"u8, entry.ProgramCounter);
@@ -199,8 +202,11 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
             writer.WriteStartArray("memory"u8);
             ReadOnlySpan<byte> memSpan = memory.Span;
             for (int i = 0; i < memSpan.Length; i += EvmPooledMemory.WordSize)
+            {
                 HexWriter.WriteFixed32HexRawValue(writer,
                     memSpan.Slice(i, EvmPooledMemory.WordSize), addHexPrefix: true);
+                flush?.Invoke();
+            }
             writer.WriteEndArray();
         }
 
@@ -209,7 +215,10 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
         {
             writer.WriteStartObject("storage"u8);
             foreach (KeyValuePair<UInt256, UInt256> kv in effectiveStorage)
+            {
                 HexWriter.WriteUInt256StorageSlot(writer, kv.Key, kv.Value);
+                flush?.Invoke();
+            }
             writer.WriteEndObject();
         }
 

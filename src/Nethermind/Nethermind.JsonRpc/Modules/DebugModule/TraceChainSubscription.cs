@@ -82,7 +82,7 @@ internal sealed class TraceChainSubscription : Subscription, IPostAcknowledgemen
 
     internal async Task SendAsync(TraceChainBlock result, CancellationToken token)
     {
-        using JsonRpcResult message = CreateSubscriptionMessage(result, "debug_subscription");
+        using JsonRpcResult message = JsonRpcResult.Single(new TraceChainNotification(Id, result), default);
         try
         {
             await JsonRpcDuplexClient.SendJsonRpcResult(message, token);

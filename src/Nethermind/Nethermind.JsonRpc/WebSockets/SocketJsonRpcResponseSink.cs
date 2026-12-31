@@ -8,6 +8,7 @@ using System.IO;
 using System.IO.Pipelines;
 using System.Threading;
 using System.Threading.Tasks;
+using Nethermind.JsonRpc.Modules.Subscribe;
 using Nethermind.Serialization.Json;
 using Nethermind.Sockets;
 
@@ -205,7 +206,11 @@ internal static class SocketJsonRpcResponseWriter
         CountingStreamPipeWriter writer = sendLock.GetWriter(stream, ResponsePipeWriterOptions, 0);
         try
         {
-            await JsonRpcResponseWriter.WriteAsync(sendLock.GetBodyWriter(writer), response, EthereumJsonSerializer.JsonOptions, cancellationToken);
+            PipeWriter body = sendLock.GetBodyWriter(writer);
+            if (response is JsonRpcSubscriptionResponse and IStreamableResult notification)
+                await notification.WriteToAsync(body, cancellationToken);
+            else
+                await JsonRpcResponseWriter.WriteAsync(body, response, EthereumJsonSerializer.JsonOptions, cancellationToken);
             sendLock.EnsureWithinUnsentLimit(writer);
             return writer;
         }

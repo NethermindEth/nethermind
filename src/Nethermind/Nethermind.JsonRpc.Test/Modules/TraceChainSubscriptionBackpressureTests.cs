@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
+using System.IO;
+using System.IO.Pipelines;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain.Tracing.GethStyle;
@@ -10,6 +13,7 @@ using Nethermind.JsonRpc.Modules;
 using Nethermind.JsonRpc.Modules.DebugModule;
 using Nethermind.JsonRpc.Modules.Subscribe;
 using Nethermind.Logging;
+using Nethermind.Serialization.Json;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -18,6 +22,46 @@ namespace Nethermind.JsonRpc.Test.Modules;
 [TestFixture]
 public class TraceChainSubscriptionBackpressureTests
 {
+    [Test]
+    public async Task Single_large_opcode_entry_flushes_inside_the_notification_without_changing_its_json()
+    {
+        using GethLikeTxTrace trace = new()
+        {
+            Entries = [new GethTxTraceEntry { Opcode = "MSTORE", Memory = new byte[32 * 4096] }]
+        };
+        TraceChainBlock block = new(1, TestItem.KeccakA, [new TraceChainTransaction(TestItem.KeccakB, trace, null), null]);
+        using TraceChainNotification notification = new("0x01", block);
+        ArrayBufferWriter<byte> expected = new();
+        JsonRpcResponseWriter.Write(expected, notification, EthereumJsonSerializer.JsonOptions);
+        using FlushRecordingStream stream = new();
+        PipeWriter pipe = PipeWriter.Create(stream, new StreamPipeWriterOptions(leaveOpen: true));
+        try
+        {
+            await notification.WriteToAsync(pipe, CancellationToken.None);
+            await pipe.FlushAsync();
+        }
+        finally
+        {
+            await pipe.CompleteAsync();
+        }
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(stream.FirstFlushLength, Is.Positive.And.LessThan(expected.WrittenCount / 2));
+            Assert.That(stream.ToArray(), Is.EqualTo(expected.WrittenSpan.ToArray()));
+        }
+    }
+
+    private sealed class FlushRecordingStream : MemoryStream
+    {
+        internal long? FirstFlushLength { get; private set; }
+
+        public override Task FlushAsync(CancellationToken cancellationToken)
+        {
+            FirstFlushLength ??= Length;
+            return base.FlushAsync(cancellationToken);
+        }
+    }
+
     [TestCase(false)]
     [TestCase(true)]
     public async Task Same_connection_waits_before_renting_and_releases_after_failure(bool cancelOwner)
