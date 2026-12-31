@@ -156,6 +156,30 @@ public ref partial struct EvmStack
         }
     }
 
+    /// <summary>Writes a value below 2^128 into a stack slot, in the stack's limb layout.</summary>
+    [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void WriteTwoLimbsToSlot(ref byte slot, ulong low, ulong high)
+    {
+        if (Vector256.IsHardwareAccelerated)
+        {
+            Vector128.Create(low, high).ToVector256().AsByte().StoreUnsafe(ref slot);
+        }
+        else if (Sse2.IsSupported)
+        {
+            Vector128.Create(low, high).AsByte().StoreUnsafe(ref slot);
+            Vector128<byte>.Zero.StoreUnsafe(ref slot, (nuint)Vector128<byte>.Count);
+        }
+        else
+        {
+            ref ulong parts = ref Unsafe.As<byte, ulong>(ref slot);
+            parts = low;
+            Unsafe.Add(ref parts, 1) = high;
+            Unsafe.Add(ref parts, 2) = 0;
+            Unsafe.Add(ref parts, 3) = 0;
+        }
+    }
+
     /// <summary>
     /// Writes the <paramref name="length"/> big-endian bytes at <paramref name="value"/> into
     /// <paramref name="word"/>, zero-extended, in the slot's limb layout.
