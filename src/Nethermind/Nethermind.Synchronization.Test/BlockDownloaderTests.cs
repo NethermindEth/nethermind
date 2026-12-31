@@ -511,7 +511,7 @@ public partial class BlockDownloaderTests
         }
 
         // The blocks accepted before the rejected one are processed after it is rejected, and it is downloaded and
-        // validated again.
+        // validated again. The delay is there so that a second rejection that reset the time would record another one.
         await Task.Delay(20);
         ctx.BlockTree.TryUpdateMainChain(lastAccepted, wereProcessed: true, forceUpdateHeadBlock: true);
         await ctx.HandleOneRequest(peer);
