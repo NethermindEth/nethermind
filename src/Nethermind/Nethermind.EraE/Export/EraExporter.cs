@@ -473,9 +473,12 @@ public sealed class EraExporter(
             if (!EraPathUtils.TryGetEpoch(fileName, out long epoch) || !fileSystem.File.Exists(path))
                 continue;
 
-            ValueHash256 accumulator = EraPathUtils.TryParseEpochFile(fileName, _networkName, out _, out _)
-                ? cachedAccumulators[fileName] = GetAccumulatorRoot(cachedAccumulators, path)
-                : cachedAccumulators.GetValueOrDefault(fileName);
+            if (!cachedAccumulators.TryGetValue(fileName, out ValueHash256 accumulator)
+                && EraPathUtils.TryParseEpochFile(fileName, _networkName, out _, out _))
+            {
+                accumulator = GetAccumulatorRoot(cachedAccumulators, path);
+                cachedAccumulators[fileName] = accumulator;
+            }
             manifest[epoch] = new ManifestEntry(fileName, checksum, accumulator);
         }
 
