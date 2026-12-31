@@ -23,7 +23,7 @@ namespace Nethermind.Runner;
 /// time for recompilation, on a thread that it ends when idle. If it cannot start the thread again, the call throws an
 /// <see cref="OutOfMemoryException"/>, which the runtime ignores in the handler of an unhandled exception. So another thread
 /// also warns while the process still runs. It has its own thread because its write can block forever, and it never ends
-/// the process: a failed check is retried.
+/// the process: a failed check or write is retried, and the first failed check is reported.
 /// </para>
 /// </remarks>
 internal sealed class CrashReporter
@@ -87,6 +87,7 @@ internal sealed class CrashReporter
     private static void WarnOfDescriptorExhaustion()
     {
         TimeSpan pause = _checkInterval;
+        bool failureReported = false;
 
         while (true)
         {
@@ -97,14 +98,21 @@ internal sealed class CrashReporter
 
                 if (FindDescriptorExhaustion() is not { } reason) continue;
 
-                WriteLine($"The process can crash at any time. {reason}");
-                pause = _warningInterval;
+                // A full non-blocking standard error takes nothing, so only a written warning starts the long pause
+                if (WriteLine($"The process can crash at any time. {reason}")) pause = _warningInterval;
             }
-            catch (Exception)
+            catch (Exception e)
             {
                 // Without descriptors, loading or preparing code can fail, for example with an OutOfMemoryException when the
                 // runtime cannot start a thread. Such failures are retried at the next check, which gets further
-                pause = _checkInterval;
+                try
+                {
+                    failureReported = failureReported || WriteLine($"Failed to check the file descriptors: {e.GetType().Name}");
+                }
+                catch (Exception)
+                {
+                    failureReported = false; // Reporting fails the same way, so the next failed check tries again
+                }
             }
         }
     }
@@ -112,19 +120,16 @@ internal sealed class CrashReporter
     /// <remarks>
     /// Except on Windows, avoids the console stream: it takes the lock that a stalled standard output holds.
     /// </remarks>
-    private static void WriteLine(string text)
+    /// <returns>Whether the whole line was written.</returns>
+    private static bool WriteLine(string text)
     {
         byte[] line = Encoding.UTF8.GetBytes(text + Environment.NewLine);
 
-        if (OperatingSystem.IsWindows())
-        {
-            using Stream standardError = Console.OpenStandardError();
-            standardError.Write(line);
-        }
-        else
-        {
-            Write(StandardError, line, line.Length);
-        }
+        if (!OperatingSystem.IsWindows()) return Write(StandardError, line, line.Length) == line.Length;
+
+        using Stream standardError = Console.OpenStandardError();
+        standardError.Write(line);
+        return true;
     }
 
     /// <summary>Checks whether the process can still open the two file descriptors that starting a thread takes.</summary>
