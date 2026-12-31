@@ -372,6 +372,8 @@ public class InitDatabaseSnapshotTests
         AdvanceCheckpoint(SnapshotStage.Downloaded);
         if (failsChecksum)
             _snapshotConfig.Checksum = Convert.ToHexString(SHA256.HashData([9, 9, 9]));
+        else if (openElsewhere) // the other node only reads, so the checksum must be computed beside it
+            _snapshotConfig.Checksum = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(archive)));
         using FlakySnapshotServer server = new() { Content = File.ReadAllBytes(archive) };
         _snapshotConfig.DownloadUrl = server.Url;
 

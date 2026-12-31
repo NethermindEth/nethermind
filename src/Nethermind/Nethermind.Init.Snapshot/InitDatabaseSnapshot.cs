@@ -380,7 +380,7 @@ public class InitDatabaseSnapshot(
     private async Task<byte[]> ComputeChecksumAsync(string filePath, SnapshotCheckpoint checkpoint, CancellationToken cancellationToken)
     {
         await using FileStream fileStream = new(filePath, FileMode.Open, FileAccess.Read,
-            FileShare.None, bufferSize: 1, FileOptions.Asynchronous | FileOptions.SequentialScan);
+            FileShare.Read, bufferSize: 1, FileOptions.Asynchronous | FileOptions.SequentialScan);
         long fileSize = fileStream.Length;
         // Not a checksum mismatch, after which the node starts without the snapshot: an archive emptied since its download,
         // as by a node that reaches it through a link of its own, is downloaded again.
