@@ -3,6 +3,7 @@
 
 using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Db;
 using Nethermind.JsonRpc.Modules;
 
@@ -11,18 +12,49 @@ namespace Nethermind.JsonRpc.TraceStore.Ots;
 internal static class OtsTraceReader
 {
     internal static SearchResult<List<ParityLikeTxTrace>> Read(IDb store, ITraceSerializer<ParityLikeTxTrace> serializer,
-        ITraceStoreConfig config, BlockHeader header)
+        ITraceStoreConfig config, BlockHeader header) => Read(store, serializer, config, header, out _);
+
+    private static SearchResult<List<ParityLikeTxTrace>> Read(IDb store, ITraceSerializer<ParityLikeTxTrace> serializer,
+        ITraceStoreConfig config, BlockHeader header, out bool missing)
     {
+        missing = false;
         if ((config.TraceTypes & ParityTraceTypes.Trace) == 0)
             return new("OTS requires TraceStore.TraceTypes to include Trace.", ErrorCodes.ResourceUnavailable);
 
         Span<byte> data = store.GetSpan(header.Hash!);
         try
         {
-            if (!data.IsEmpty && serializer.Deserialize(data) is { } traces) return new(traces);
+            missing = data.IsEmpty;
+            if (!missing && serializer.Deserialize(data) is { } traces) return new(traces);
             return new($"Stored traces for block {header.Number} ({header.Hash}) are unavailable; OTS cannot certify complete history.", ErrorCodes.ResourceUnavailable);
         }
         finally { store.DangerousReleaseMemory(data); }
+    }
+
+    internal static SearchResult<ParityLikeTxTrace> ReadTransaction(IDb store, ITraceSerializer<ParityLikeTxTrace> serializer,
+        ITraceStoreConfig config, Block block, Hash256 hash, CancellationToken ct,
+        Func<Block, Hash256, CancellationToken, SearchResult<ParityLikeTxTrace>>? replay)
+    {
+        ct.ThrowIfCancellationRequested();
+        SearchResult<List<ParityLikeTxTrace>> stored = Read(store, serializer, config, block.Header, out bool missing);
+        if (replay is not null && missing && !store.KeyExists(block.Hash!))
+        {
+            // A stale receipt can name a canonical replacement block that does not contain this transaction.
+            foreach (Transaction transaction in block.Transactions)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (transaction.Hash == hash) return replay(block, hash, ct);
+            }
+        }
+        if (stored.IsError) return new(stored.Error!, stored.ErrorCode);
+
+        foreach (ParityLikeTxTrace trace in stored.Object!)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (trace.TransactionHash == hash) return new(trace);
+        }
+
+        return new($"Stored trace for {hash} is unavailable.", ErrorCodes.ResourceUnavailable);
     }
 
     internal static string? Validate(Block block, List<ParityLikeTxTrace> traces, CancellationToken ct) =>

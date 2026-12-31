@@ -592,6 +592,23 @@ public class OtsRpcModuleTests
         Assert.That(json.RootElement.TryGetProperty("result", out _), Is.True, json.RootElement.ToString());
     }
 
+    [Test]
+    public async Task Missing_stored_block_trace_replays_only_the_requested_transaction()
+    {
+        using BasicTestBlockchain chain = await CreateExecutionChain(Osaka.Instance);
+        Transaction first = ExecutionTransaction(0, TestItem.AddressC, [], 1);
+        Transaction target = ExecutionTransaction(1, TestItem.AddressD, [], 2);
+        Block block = await chain.AddBlock(first, target);
+        IOtsRpcModule module = chain.Container.Resolve<IRpcModuleFactory<IOtsRpcModule>>().Create();
+        using ResultWrapper<List<OtsTraceEntry>> stored = module.ots_traceTransaction(target.Hash!);
+        Assert.That(stored.Result.ResultType, Is.EqualTo(ResultType.Success), stored.Result.Error);
+        chain.Container.ResolveKeyed<IDb>(TraceStorePlugin.DbName).Remove(block.Hash!.Bytes);
+        using ResultWrapper<List<OtsTraceEntry>> replayed = module.ots_traceTransaction(target.Hash!);
+        Assert.That(replayed.Result.ResultType, Is.EqualTo(ResultType.Success), replayed.Result.Error);
+        EthereumJsonSerializer json = new();
+        Assert.That(json.Serialize(replayed.Data), Is.EqualTo(json.Serialize(stored.Data)));
+    }
+
     public static IReleaseSpec[] ExecutionSpecs => [Shanghai.Instance, Osaka.Instance];
 
     [Test]

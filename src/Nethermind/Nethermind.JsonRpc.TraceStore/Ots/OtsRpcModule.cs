@@ -12,6 +12,7 @@ using Nethermind.Db;
 using Nethermind.Evm;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.JsonRpc.Modules;
+using Nethermind.JsonRpc.Modules.Trace;
 
 namespace Nethermind.JsonRpc.TraceStore.Ots;
 
@@ -29,8 +30,11 @@ public sealed class OtsRpcModule(
     ISpecProvider specProvider,
     ITraceStoreConfig traceStoreConfig,
     IJsonRpcConfig rpcConfig,
-    TraceAddressIndex? addressIndex = null) : IOtsRpcModule
+    TraceAddressIndex? addressIndex = null,
+    Lazy<TraceModuleFactory>? traceFactory = null) : IOtsRpcModule
 {
+    private readonly Lazy<TraceRpcModule>? _archiveReplay = traceFactory is null ? null : new(() => traceFactory.Value.CreateArchiveReplay());
+
     private const int MaxPageSize = 25;
     private const string ChainChanged = "Canonical chain changed during OTS search; retry the request.";
 
@@ -269,66 +273,65 @@ public sealed class OtsRpcModule(
         SearchResult<Block> search = blockFinder.SearchForBlock(new BlockParameter(blockHash.Object!, requireCanonical: true));
         if (search.IsError) return ResultWrapper<List<OtsTraceEntry>>.Fail(search);
         Block block = search.Object!;
-        SearchResult<List<ParityLikeTxTrace>> stored = ReadTraces(block.Header);
-        if (stored.IsError) return ResultWrapper<List<OtsTraceEntry>>.Fail(stored);
+        SearchResult<ParityLikeTxTrace> result = OtsTraceReader.ReadTransaction(traceStore, serializer, traceStoreConfig,
+            block, transactionHash, ct, _archiveReplay is null ? null : ReplayTransaction);
+        if (result.IsError) return ResultWrapper<List<OtsTraceEntry>>.Fail(result);
 
-        foreach (ParityLikeTxTrace trace in stored.Object!)
+        ParityLikeTxTrace trace = result.Object!;
+        if (trace.Action is null || trace.TransactionPosition is not { } index
+            || (uint)index >= (uint)block.Transactions.Length || block.Transactions[index].Hash != transactionHash
+            || trace.BlockHash != block.Hash || trace.BlockNumber != block.Number)
+            return ResultWrapper<List<OtsTraceEntry>>.Fail($"Trace for {transactionHash} is inconsistent.", ErrorCodes.ResourceUnavailable);
+
+        List<OtsTraceEntry> entries = [];
+        Stack<(ParityTraceAction Action, int Depth)> stack = new();
+        stack.Push((trace.Action, 0));
+        while (stack.TryPop(out (ParityTraceAction Action, int Depth) frame))
         {
             ct.ThrowIfCancellationRequested();
-            if (trace.TransactionHash != transactionHash) continue;
-            if (trace.Action is null || trace.TransactionPosition is not { } index
-                || (uint)index >= (uint)block.Transactions.Length || block.Transactions[index].Hash != transactionHash
-                || trace.BlockHash != block.Hash || trace.BlockNumber != block.Number)
-                break;
-
-            List<OtsTraceEntry> entries = [];
-            Stack<(ParityTraceAction Action, int Depth)> stack = new();
-            stack.Push((trace.Action, 0));
-            while (stack.TryPop(out (ParityTraceAction Action, int Depth) frame))
+            ParityTraceAction action = frame.Action;
+            if (!action.IsPrecompiled)
             {
-                ct.ThrowIfCancellationRequested();
-                ParityTraceAction action = frame.Action;
-                if (!action.IsPrecompiled)
+                Address? to = GetDestination(action, trace.Action, block.Transactions[index]);
+                // Balance/depth prechecks reject nested creations before a destination exists.
+                if (to is null && frame.Depth > 0 && action.Type == "create" && action.From is not null
+                    && action.Result is null && action.Subtraces.Count == 0
+                    && action.Error is not null)
+                    continue;
+                if (action.From is null || to is null)
+                    return ResultWrapper<List<OtsTraceEntry>>.Fail("Stored trace lacks a call's sender or destination.", ErrorCodes.ResourceUnavailable);
+
+                string type = action.Type switch
                 {
-                    Address? to = GetDestination(action, trace.Action, block.Transactions[index]);
-                    // Balance/depth prechecks reject nested creations before a destination exists.
-                    if (to is null && frame.Depth > 0 && action.Type == "create" && action.From is not null
-                        && action.Result is null && action.Subtraces.Count == 0
-                        && action.Error is not null)
-                        continue;
-                    if (action.From is null || to is null)
-                        return ResultWrapper<List<OtsTraceEntry>>.Fail("Stored trace lacks a call's sender or destination.", ErrorCodes.ResourceUnavailable);
-
-                    string type = action.Type switch
-                    {
-                        "create" => action.CreationMethod == "create2" ? "CREATE2" : "CREATE",
-                        "suicide" => "SELFDESTRUCT",
-                        "call" => action.CallType?.ToUpperInvariant() ?? "CALL",
-                        null when action.CallType == "init" => "CREATE",
-                        null when action.CallType == "call" => "CALL",
-                        _ => "UNKNOWN"
-                    };
-                    entries.Add(new()
-                    {
-                        Type = type,
-                        Depth = frame.Depth,
-                        From = action.From,
-                        To = to,
-                        Value = type is "STATICCALL" or "DELEGATECALL" ? null : action.Value,
-                        Input = action.Input.ToArray() ?? [],
-                        Output = action.Result?.Code ?? action.Result?.Output ?? []
-                    });
-                }
-                for (int i = action.Subtraces.Count - 1; i >= 0; i--)
-                    stack.Push((action.Subtraces[i], frame.Depth + 1));
+                    "create" => action.CreationMethod == "create2" ? "CREATE2" : "CREATE",
+                    "suicide" => "SELFDESTRUCT",
+                    "call" => action.CallType?.ToUpperInvariant() ?? "CALL",
+                    null when action.CallType == "init" => "CREATE",
+                    null when action.CallType == "call" => "CALL",
+                    _ => "UNKNOWN"
+                };
+                entries.Add(new()
+                {
+                    Type = type,
+                    Depth = frame.Depth,
+                    From = action.From,
+                    To = to,
+                    Value = type is "STATICCALL" or "DELEGATECALL" ? null : action.Value,
+                    Input = action.Input.ToArray() ?? [],
+                    Output = action.Result?.Code ?? action.Result?.Output ?? []
+                });
             }
-
-            if (!blockFinder.IsMainChain(block.Header))
-                return ResultWrapper<List<OtsTraceEntry>>.Fail(ChainChanged, ErrorCodes.ResourceUnavailable);
-            return ResultWrapper<List<OtsTraceEntry>>.Success(entries);
+            for (int i = action.Subtraces.Count - 1; i >= 0; i--)
+                stack.Push((action.Subtraces[i], frame.Depth + 1));
         }
-        return ResultWrapper<List<OtsTraceEntry>>.Fail($"Stored trace for {transactionHash} is unavailable.", ErrorCodes.ResourceUnavailable);
+
+        if (!blockFinder.IsMainChain(block.Header))
+            return ResultWrapper<List<OtsTraceEntry>>.Fail(ChainChanged, ErrorCodes.ResourceUnavailable);
+        return ResultWrapper<List<OtsTraceEntry>>.Success(entries);
     }
+
+    private SearchResult<ParityLikeTxTrace> ReplayTransaction(Block block, Hash256 hash, CancellationToken ct) =>
+        _archiveReplay!.Value.ReplayCanonicalTransaction(block, hash, ct);
 
     internal static Address? GetDestination(ParityTraceAction action, ParityTraceAction root, Transaction transaction) =>
         action.To ?? action.Result?.Address

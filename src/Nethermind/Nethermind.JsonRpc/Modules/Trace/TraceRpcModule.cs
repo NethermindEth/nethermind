@@ -456,6 +456,28 @@ namespace Nethermind.JsonRpc.Modules.Trace
                 })!;
         }
 
+        internal SearchResult<ParityLikeTxTrace> ReplayCanonicalTransaction(Block block, Hash256 hash, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!blockFinder.IsMainChain(block.Header))
+                return new("Canonical block unavailable for transaction replay.", ErrorCodes.ResourceUnavailable);
+
+            int index = FindReplayIndex(block, hash, ParityTraceTypes.Trace);
+            if (index < 0) return new("Transaction unavailable for replay.", ErrorCodes.ResourceUnavailable);
+
+            SearchResult<BlockHeader> parent = blockFinder.SearchForHeader(new BlockParameter(block.Header.ParentHash!));
+            if (parent.IsError) return new(parent.Error!, parent.ErrorCode);
+            if (!blockchainBridge.HasStateForBlock(parent.Object))
+                return new("Archive state is unavailable for OTS tracing.", ErrorCodes.ResourceUnavailable);
+
+            IReadOnlyCollection<ParityLikeTxTrace> traces = ExecuteBlock(parent.Object!, block,
+                new(hash, ParityTraceTypes.Trace, specProvider) { MaxRetainedBytes = MaxTraceDataSize },
+                transactionIndex: index, cancellationToken: ct);
+            return traces.Count == 1 && traces.First().TransactionHash == hash
+                ? new(traces.First())
+                : new("Archive replay did not return the requested transaction trace.", ErrorCodes.ResourceUnavailable);
+        }
+
         /// <summary>
         /// Traces one block. As it replays existing block will charge gas
         /// </summary>

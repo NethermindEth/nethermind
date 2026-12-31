@@ -57,7 +57,11 @@ public class TraceModuleFactory(
             .AddScoped<TransactionProcessorAdapterFactory>(adapterFactory)
             .AddScoped<IBlockValidator>(Always.Valid); // Why?
 
-    public override ITraceRpcModule Create()
+    public override ITraceRpcModule Create() => Create<ITraceRpcModule>();
+
+    internal TraceRpcModule CreateArchiveReplay() => Create<TraceRpcModule>();
+
+    private T Create<T>() where T : ITraceRpcModule
     {
         IOverridableEnv env = overridableEnvFactory.CreateForTracing();
 
@@ -98,6 +102,7 @@ public class TraceModuleFactory(
         ILifetimeScope rpcLifetimeScope = rootLifetimeScope.BeginLifetimeScope((builder) =>
         {
             builder.AddScoped(tracerEnv);
+            if (typeof(T) == typeof(TraceRpcModule)) builder.AddScoped<TraceRpcModule>();
             builder.AddScoped(rpcProcessingScope.Resolve<IRewardCalculator>());
             if (parallelTracer is not null) builder.AddScoped<IParallelBlockTracer>(parallelTracer);
         });
@@ -107,6 +112,6 @@ public class TraceModuleFactory(
         rpcLifetimeScope.Disposer.AddInstanceForAsyncDisposal(tracerLifetimeScope);
         rootLifetimeScope.Disposer.AddInstanceForAsyncDisposal(rpcLifetimeScope);
 
-        return rpcLifetimeScope.Resolve<ITraceRpcModule>();
+        return rpcLifetimeScope.Resolve<T>();
     }
 }
