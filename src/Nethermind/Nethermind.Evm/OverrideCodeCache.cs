@@ -29,7 +29,7 @@ namespace Nethermind.Evm;
 /// </remarks>
 internal static class OverrideCodeCache
 {
-    private const int Slots = 256; // power of two
+    private const int Slots = byte.MaxValue + 1;
     private const int MaxCachedLength = 64 * 1024;
 
     private sealed class Entry(byte[] code, in ValueHash256 hash, CodeInfo info)
@@ -45,9 +45,17 @@ internal static class OverrideCodeCache
         private Entry? _element0;
     }
 
+    [InlineArray(Slots)]
+    private struct SlotTable
+    {
+        private byte _element0;
+    }
+
     private static EntryTable _entries;
     private static EntryTable _byRef;
     private static EntryTable _byHex;
+    // A second reference per slot can point into the content table without retaining another entry.
+    private static SlotTable _displaced;
 
     /// <summary>Reads a JSON override <c>code</c> property, reusing the cached <c>byte[]</c> on verified UTF-8 hex hits.</summary>
     public static byte[]? ReadCode(ref Utf8JsonReader reader, JsonSerializerOptions options)
@@ -120,11 +128,28 @@ internal static class OverrideCodeCache
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static Entry ResolveMiss(byte[] code, int refIndex)
     {
-        ref Entry? slot = ref _entries[((ReadOnlySpan<byte>)code).FastHash() & (Slots - 1)];
-        Entry? entry = Volatile.Read(ref slot);
-        if (entry is not null && (ReferenceEquals(entry.Code, code) || entry.Info.CodeSpan.SequenceEqual(code)))
+        byte hint = Volatile.Read(ref _displaced[refIndex]);
+        Entry? displaced = Volatile.Read(ref _entries[hint]);
+        if (displaced is not null && ReferenceEquals(displaced.Code, code))
         {
-            return entry;
+            return displaced;
+        }
+
+        byte contentIndex = unchecked((byte)((ReadOnlySpan<byte>)code).FastHash());
+        ref Entry? slot = ref _entries[contentIndex];
+        Entry? entry = Volatile.Read(ref slot);
+        if (entry is not null)
+        {
+            if (ReferenceEquals(entry.Code, code))
+            {
+                Volatile.Write(ref _displaced[refIndex], contentIndex);
+                return entry;
+            }
+
+            if (entry.Info.CodeSpan.SequenceEqual(code))
+            {
+                return entry;
+            }
         }
 
         ValueHash256 codeHash = ValueKeccak.Compute(code);

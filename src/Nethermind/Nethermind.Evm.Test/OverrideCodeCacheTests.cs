@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Serialization.Json;
 using NUnit.Framework;
@@ -148,6 +150,51 @@ public class OverrideCodeCacheTests
             Assert.That(secondHash, Is.EqualTo(firstHash));
             Assert.That(secondInfo, Is.SameAs(firstInfo));
         }
+    }
+
+    [Test, NonParallelizable]
+    public void A_displaced_reference_keeps_the_other_array_and_rechecks_stale_hints([Values] bool evictOriginal)
+    {
+        byte[] original = Guid.NewGuid().ToByteArray();
+        byte[] rival = FindCollision(original, byReference: true);
+        byte[] replacement = FindCollision(evictOriginal ? original : rival, byReference: false);
+
+        OverrideCodeCache.Resolve(original, out _, out CodeInfo first);
+        OverrideCodeCache.Resolve(rival, out _, out CodeInfo second);
+        OverrideCodeCache.Resolve(original, out _, out CodeInfo recovered);
+        OverrideCodeCache.Resolve(original, out _, out CodeInfo repeated);
+        OverrideCodeCache.Resolve(replacement, out _, out _);
+        OverrideCodeCache.Resolve(rival, out _, out CodeInfo occupant);
+        OverrideCodeCache.Resolve(original, out ValueHash256 hash, out CodeInfo info);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(recovered, Is.SameAs(first));
+            Assert.That(repeated, Is.SameAs(first));
+            Assert.That(occupant, Is.SameAs(second));
+            Assert.That(hash, Is.EqualTo(ValueKeccak.Compute(original)));
+            Assert.That(info.CodeSpan.SequenceEqual(original), Is.True);
+        }
+    }
+
+    private static byte[] FindCollision(byte[] code, bool byReference)
+    {
+        const int SlotMask = 255;
+        int reference = RuntimeHelpers.GetHashCode(code) & SlotMask;
+        int content = ((ReadOnlySpan<byte>)code).FastHash() & SlotMask;
+
+        for (int i = 0; i <= ushort.MaxValue; i++)
+        {
+            byte[] other = [.. code, (byte)(i >> 8), (byte)i];
+            bool sameReferenceSlot = (RuntimeHelpers.GetHashCode(other) & SlotMask) == reference;
+            bool sameContentSlot = (((ReadOnlySpan<byte>)other).FastHash() & SlotMask) == content;
+            if (sameReferenceSlot == byReference && sameContentSlot != byReference)
+            {
+                return other;
+            }
+        }
+
+        throw new AssertionException("Could not isolate a single cache slot collision.");
     }
 
     [Test]
