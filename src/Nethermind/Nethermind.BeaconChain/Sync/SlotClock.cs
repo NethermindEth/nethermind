@@ -59,16 +59,19 @@ public class SlotClock(BeaconChainSpec spec, ITimestamper timestamper)
     public long SlotStartMilliseconds(ulong slot) => _genesisMilliseconds + (long)slot * _slotMilliseconds;
 
     /// <summary>Yields the current slot at the start of every slot.</summary>
+    /// <param name="lastSlot">The slot the caller last ticked; a current slot past it is yielded at once, before the next boundary.</param>
     /// <remarks>
-    /// The first value is the next slot boundary observed after enumeration starts (slot 0 when
-    /// starting before genesis). Slots whose boundary passes while the consumer is still processing
+    /// The first value is the current slot when it is past <paramref name="lastSlot"/>, else the next slot boundary observed after
+    /// enumeration starts (slot 0 when starting before genesis). Slots whose boundary passes while the consumer is still processing
     /// the previous tick are skipped, so the yielded value is always the slot in progress.
     /// </remarks>
-    public async IAsyncEnumerable<ulong> SlotTicks([EnumeratorCancellation] CancellationToken token = default)
+    public async IAsyncEnumerable<ulong> SlotTicks(ulong lastSlot, [EnumeratorCancellation] CancellationToken token)
     {
+        long now = UnixMilliseconds;
+        if (now >= _genesisMilliseconds && CurrentSlot > lastSlot) yield return CurrentSlot;
         while (true)
         {
-            long now = UnixMilliseconds;
+            now = UnixMilliseconds;
             long nextSlotStart = now < _genesisMilliseconds ? _genesisMilliseconds : SlotStartMilliseconds(CurrentSlot + 1);
             // Loop because timers can fire marginally before the requested due time.
             while (now < nextSlotStart)

@@ -551,7 +551,10 @@ public sealed class BeaconSyncOrchestrator(
         _digestBytes = null;
         _nextRotation = GossipTopics.NextRotation(spec, epoch);
 
+        // The slot fork choice is ticked to counts as reached, so the votes of the slot before it are read now rather than a slot later.
         _appliedSlotTick = slotClock.CurrentSlot;
+        _reachedSlotTick = _appliedSlotTick;
+        Volatile.Write(ref _newestSlotTick, _appliedSlotTick);
         importer.OnSlotTick(_appliedSlotTick);
         statusHolder.EarliestAvailableSlotSource = EarliestAvailableSlot;
         if (engine is EngineDriver driver) driver.IsCatchingUp = () => IsForkchoiceHeadCatchingUp;
@@ -3412,7 +3415,8 @@ public sealed class BeaconSyncOrchestrator(
 
     private async Task PumpSlotTicksAsync(CancellationToken token)
     {
-        await foreach (ulong slot in slotClock.SlotTicks(token))
+        // From the slot Initialize ticked, so one whose boundary passed during the engine kick or the replay is ticked too.
+        await foreach (ulong slot in slotClock.SlotTicks(Volatile.Read(ref _newestSlotTick), token))
         {
             await EnqueueSlotTickAsync(slot, token);
         }
