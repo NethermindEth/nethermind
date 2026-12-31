@@ -1562,9 +1562,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         Debug.Assert(length.u0 <= int.MaxValue);
         if (Vector256.IsHardwareAccelerated)
         {
-            Vector256<ulong> combined = Unsafe.BitCast<UInt256, Vector256<ulong>>(destination)
-                | Unsafe.BitCast<UInt256, Vector256<ulong>>(source)
-                | Unsafe.BitCast<UInt256, Vector256<ulong>>(length);
+            Vector256<ulong> combined = Vector256.LoadUnsafe(ref Unsafe.As<UInt256, ulong>(ref Unsafe.AsRef(in destination)))
+                | Vector256.LoadUnsafe(ref Unsafe.As<UInt256, ulong>(ref Unsafe.AsRef(in source)))
+                | Vector256.LoadUnsafe(ref Unsafe.As<UInt256, ulong>(ref Unsafe.AsRef(in length)));
             return (combined & ~Vector256.CreateScalar((ulong)int.MaxValue)) == Vector256<ulong>.Zero;
         }
 

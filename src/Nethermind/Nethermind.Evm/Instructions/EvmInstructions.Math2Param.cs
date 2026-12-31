@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
@@ -510,6 +511,52 @@ public static partial class EvmInstructions
         {
             return WriteSmallExpResult<TGasPolicy, TTracingInst>(ref topRef, 1UL, in stack, vm);
         }
+        if (a.IsUint64)
+        {
+            ulong baseVal = a.u0;
+            if (baseVal == 2UL)
+            {
+                if (!exponent.IsUint64 || exponent.u0 >= 256UL)
+                {
+                    return WriteSmallExpResult<TGasPolicy, TTracingInst>(ref topRef, 0UL, in stack, vm);
+                }
+
+                uint bit = (uint)exponent.u0;
+                ulong shifted = 1UL << (int)bit;
+                if (bit < 64u)
+                {
+                    EvmStack.WriteSmallWordToSlot(ref topRef, shifted);
+                }
+                else if (bit < 128u)
+                {
+                    EvmStack.WriteTwoLimbsToSlot(ref topRef, 0UL, shifted);
+                }
+                else
+                {
+                    ulong u2 = bit < 192u ? shifted : 0UL;
+                    ulong u3 = bit >= 192u ? shifted : 0UL;
+                    if (Vector256.IsHardwareAccelerated)
+                    {
+                        Vector256.Create(0UL, 0UL, u2, u3).AsByte().StoreUnsafe(ref topRef);
+                    }
+                    else
+                    {
+                        EvmStack.WriteUInt256ToSlot(ref topRef, new UInt256(0UL, 0UL, u2, u3));
+                    }
+                }
+
+                if (TTracingInst.IsActive) stack.ReportPushWord(ref topRef);
+                return EvmExceptionType.None;
+            }
+
+            if (baseVal == 10UL && exponent.IsUint64 && exponent.u0 <= 19UL)
+            {
+                ulong power = Add(ref MemoryMarshal.GetArrayDataReference(DecimalPowers.Table), (nuint)exponent.u0);
+                EvmStack.WriteSmallWordToSlot(ref topRef, power);
+                if (TTracingInst.IsActive) stack.ReportPushWord(ref topRef);
+                return EvmExceptionType.None;
+            }
+        }
 
         // The result goes to a local first: the exponent it overwrites is still an input.
         Exp256(in a, in exponent, out UInt256 expResult);
@@ -519,6 +566,33 @@ public static partial class EvmInstructions
         // Jump forward to be unpredicted by the branch predictor.
     StackUnderflow:
         return EvmExceptionType.StackUnderflow;
+    }
+
+    private static class DecimalPowers
+    {
+        internal static readonly ulong[] Table =
+        [
+            1UL,
+            10UL,
+            100UL,
+            1_000UL,
+            10_000UL,
+            100_000UL,
+            1_000_000UL,
+            10_000_000UL,
+            100_000_000UL,
+            1_000_000_000UL,
+            10_000_000_000UL,
+            100_000_000_000UL,
+            1_000_000_000_000UL,
+            10_000_000_000_000UL,
+            100_000_000_000_000UL,
+            1_000_000_000_000_000UL,
+            10_000_000_000_000_000UL,
+            100_000_000_000_000_000UL,
+            1_000_000_000_000_000_000UL,
+            10_000_000_000_000_000_000UL,
+        ];
     }
 
     private static ulong ExpCost<Eip160>(ulong expSize) where Eip160 : struct, IFlag =>

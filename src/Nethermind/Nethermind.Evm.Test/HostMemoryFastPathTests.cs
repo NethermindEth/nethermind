@@ -369,9 +369,11 @@ public class HostMemoryFastPathTests
         }
         yield return Fallbacks("KECCAK256 past initialized memory", Setup.GrownDirtyArray, [PUSH1, 32, PUSH0, KECCAK256], 1);
         yield return Fallbacks("KECCAK256 past active memory", Setup.ActiveWord, [PUSH1, 64, PUSH0, KECCAK256], 1);
-        foreach (byte length in (byte[])[0, 31, 33, 63, 65, 96])
+        yield return Fallbacks("KECCAK256 of 0 bytes", Setup.Fresh, [.. twoWords, PUSH1, 0, PUSH0, KECCAK256], 0);
+        foreach (byte length in (byte[])[31, 33, 63, 65, 96])
             yield return Fallbacks($"KECCAK256 of {length} bytes", Setup.Fresh, [.. twoWords, PUSH1, length, PUSH0, KECCAK256], 1);
-        yield return Fallbacks("KECCAK256 of nothing at a wide offset", Setup.ActiveWord, [PUSH0, PUSH32, .. WordA, KECCAK256], 1);
+        yield return Fallbacks("KECCAK256 of nothing at a wide offset", Setup.ActiveWord, [PUSH0, PUSH32, .. WordA, KECCAK256], 0);
+        yield return Fallbacks("KECCAK256 of nothing short of gas", Setup.ActiveWord, [PUSH0, PUSH32, .. WordA, KECCAK256], 1, gas: 2 + 3 + 29);
         yield return Fallbacks("KECCAK256 at 2^32", Setup.ActiveWord, [PUSH1, 32, PUSH5, 1, 0, 0, 0, 0, KECCAK256], 1);
         yield return Fallbacks("KECCAK256 with a wide offset", Setup.ActiveWord, [PUSH1, 32, PUSH32, 1, .. new byte[31], KECCAK256], 1);
         yield return Fallbacks("KECCAK256 with a wide length", Setup.ActiveWord, [PUSH32, 1, .. new byte[30], 32, PUSH0, KECCAK256], 1);
