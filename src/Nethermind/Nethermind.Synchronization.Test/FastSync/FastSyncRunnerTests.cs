@@ -44,7 +44,7 @@ public class FastSyncRunnerTests
     public void Setup()
     {
         _syncModeSelector = new(Substitute.For<ISyncProgressResolver>(), Substitute.For<ISyncPeerPool>(), _syncConfig, No.BeaconSync, Substitute.For<IBetterPeerStrategy>(), LimboLogs.Instance);
-        _syncModeSelector.SetMode(SyncMode.Selected, SyncMode.None);
+        _syncModeSelector.SetMode(SyncMode.All, SyncMode.None);
         _bodies = new();
         _receipts = new();
         _blockAccessLists = new();
@@ -65,7 +65,7 @@ public class FastSyncRunnerTests
     {
         Task run = CreateRunner().Run(token);
         await Task.WhenAll(_bodies.Started, _blockAccessLists.Started).WaitAsync(token);
-        Assert.That(_syncModeSelector.Current, Is.EqualTo(SyncMode.FastSync | SyncMode.FastBodies | SyncMode.FastBlockAccessLists));
+        Assert.That(_syncModeSelector.Current, Is.EqualTo(SyncMode.FastBodies | SyncMode.FastReceipts | SyncMode.FastBlockAccessLists));
         _blockAccessLists.Complete();
         Assert.That(_receipts.Started.IsCompleted, Is.False);
 
@@ -74,7 +74,7 @@ public class FastSyncRunnerTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(_bodies.IsFinished, Is.True);
-            Assert.That(_syncModeSelector.Current & ~SyncMode.FastBlockAccessLists, Is.EqualTo(SyncMode.FastSync | SyncMode.FastReceipts));
+            Assert.That(_syncModeSelector.Current & ~SyncMode.FastBlockAccessLists, Is.EqualTo(SyncMode.FastReceipts));
         }
 
         _receipts.Complete();
@@ -104,7 +104,12 @@ public class FastSyncRunnerTests
         _ = _headersSyncRunner.Received(1).Run(Arg.Any<CancellationToken>());
         (headersFinishLast ? state : headers).SetResult();
         await Task.Delay(10 * PollIntervalMs, token);
-        Assert.That(_bodies.Started.IsCompleted || _blockAccessLists.Started.IsCompleted, Is.False);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_bodies.Started.IsCompleted || _blockAccessLists.Started.IsCompleted, Is.False);
+            SyncMode oldBlocks = SyncMode.FastBodies | SyncMode.FastReceipts | SyncMode.FastBlockAccessLists;
+            Assert.That(_syncModeSelector.Current, Is.EqualTo(headersFinishLast ? oldBlocks | SyncMode.FastHeaders : oldBlocks));
+        }
 
         (headersFinishLast ? headers : state).SetResult();
         await run.WaitAsync(token);
@@ -185,7 +190,7 @@ public class FastSyncRunnerTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(_receipts.Started.IsCompleted, Is.False);
-            Assert.That(_syncModeSelector.Current & ~SyncMode.FastBlockAccessLists, Is.EqualTo(SyncMode.FastSync | SyncMode.FastBodies));
+            Assert.That(_syncModeSelector.Current & ~SyncMode.FastBlockAccessLists, Is.EqualTo(SyncMode.FastBodies | SyncMode.FastReceipts));
             // The databases may already be disposed on shutdown.
             _blocksDb.Received(cancelled ? 0 : 1).Tune(ITunableDb.TuneType.Default);
         }

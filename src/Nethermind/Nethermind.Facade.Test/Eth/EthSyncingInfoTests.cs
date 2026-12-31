@@ -293,7 +293,6 @@ namespace Nethermind.Facade.Test.Eth
 
         [TestCase(true, SyncMode.StateNodes | SyncMode.FastBodies, 3500L, 3500UL)]
         [TestCase(true, SyncMode.StateNodes, 12000L, 10000UL)]
-        [TestCase(true, SyncMode.BeaconHeaders | SyncMode.SnapRanges, 3500L, 3500UL)]
         [TestCase(true, SyncMode.FastBodies, 3500L, null)]
         [TestCase(false, SyncMode.StateNodes, 3500L, null)]
         [NonParallelizable]

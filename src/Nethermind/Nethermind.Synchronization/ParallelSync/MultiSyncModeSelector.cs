@@ -40,6 +40,9 @@ namespace Nethermind.Synchronization.ParallelSync
         IBetterPeerStrategy betterPeerStrategy,
         ILogManager logManager) : ISyncModeSelector
     {
+        // The sync runners set the others while they run.
+        private const SyncMode SelectedModes = SyncMode.WaitingForBlock | SyncMode.Disconnected | SyncMode.StateNodes | SyncMode.Full | SyncMode.BeaconHeaders;
+
         private readonly ISyncProgressResolver _syncProgressResolver = syncProgressResolver;
         private readonly ISyncPeerPool _syncPeerPool = syncPeerPool;
         private readonly ISyncConfig _syncConfig = syncConfig;
@@ -161,7 +164,7 @@ namespace Nethermind.Synchronization.ParallelSync
                         CheckAddFlag(best.IsInStateSync, SyncMode.StateNodes, ref newModes);
                         CheckAddFlag(best.IsInDisconnected, SyncMode.Disconnected, ref newModes);
                         CheckAddFlag(best.IsInWaitingForBlock, SyncMode.WaitingForBlock, ref newModes);
-                        SyncMode current = Current & SyncMode.Selected;
+                        SyncMode current = Current & SelectedModes;
                         if (IsTheModeSwitchWorthMentioning(current, newModes))
                         {
                             if (_logger.IsInfo)
@@ -195,7 +198,7 @@ namespace Nethermind.Synchronization.ParallelSync
                 _logger.Trace($"Changing state to {newModes.ToFlagsString()} | {reason}");
             }
 
-            SetMode(SyncMode.Selected, newModes);
+            SetMode(SelectedModes, newModes);
         }
 
         public void SetMode(SyncMode mask, SyncMode value)

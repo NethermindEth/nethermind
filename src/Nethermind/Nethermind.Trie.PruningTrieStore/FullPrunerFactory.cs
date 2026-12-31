@@ -72,7 +72,7 @@ public class FullPrunerFactory(
             drive,
             trieStore,
             logManager,
-            () => !syncModeSelector.Value.Current.HaveNotSyncedStateYet());
+            () => (syncModeSelector.Value.Current & SyncMode.StateNodes) == 0);
     }
 
     private IPruningTrigger? CreateAutomaticTrigger(string dbPath, IChainEstimations chainEstimations)

@@ -188,7 +188,7 @@ namespace Nethermind.Synchronization.Reporting
                 }
             }
 
-            if ((currentSyncMode & SyncMode.Disconnected) != 0 && _syncConfig.SynchronizationEnabled)
+            if (currentSyncMode == SyncMode.Disconnected && _syncConfig.SynchronizationEnabled)
             {
                 WriteNotStartedReport();
             }
@@ -198,9 +198,13 @@ namespace Nethermind.Synchronization.Reporting
                 WriteDbSyncReport();
             }
 
-            if (_reportId % NoProgressStateSyncReportFrequency == 0)
+            // With Full, blocks are still catching up to the head and state sync may not have started.
+            if ((currentSyncMode & (SyncMode.StateNodes | SyncMode.Full)) == SyncMode.StateNodes)
             {
-                WriteStateSyncReport(currentSyncMode & SyncMode.StateSync);
+                if (_reportId % NoProgressStateSyncReportFrequency == 0)
+                {
+                    WriteStateNodesReport();
+                }
             }
 
             if ((currentSyncMode & SyncMode.FastBlocks) != 0)
@@ -257,19 +261,7 @@ namespace Nethermind.Synchronization.Reporting
             if (_logger.IsTrace) _logger.Trace(builder.ToString());
         }
 
-        private void WriteStateSyncReport(SyncMode stateSyncPhase)
-        {
-            string? phase = stateSyncPhase switch
-            {
-                SyncMode.StateWaiting => "waiting for the headers to reach a recent pivot",
-                SyncMode.SnapRanges => "downloading state ranges",
-                SyncMode.StateHealing => "healing the state",
-                SyncMode.StateVerifying => "verifying the state",
-                _ => null
-            };
-
-            if (phase is not null) _logger.Info($"State sync: {phase}");
-        }
+        private void WriteStateNodesReport() => _logger.Info("Syncing state nodes");
 
         private void WriteDbSyncReport() => _logger.Info("Syncing previously downloaded blocks from DB (partial offline mode until it finishes)");
 
@@ -333,7 +325,7 @@ namespace Nethermind.Synchronization.Reporting
             _lastCatchUpSample = (now, head.Timestamp);
 
             // The head cannot advance until state sync completes, so an estimate would only ever say the gap is not closing.
-            string eta = !currentSyncMode.HaveNotSyncedStateYet() ? FormatCatchUpEta(previousSample, now, head.Timestamp, secondsBehind) : "";
+            string eta = (currentSyncMode & SyncMode.StateNodes) == 0 ? FormatCatchUpEta(previousSample, now, head.Timestamp, secondsBehind) : "";
             string message = $"Head block is {FormatSeconds(secondsBehind)} old: the node is behind the chain or the chain is not producing blocks.{eta}";
 
             // Only a node that had already reached the tip is worth warning about; on a first sync

@@ -144,17 +144,10 @@ public class StateSyncRunner(
         {
             // Clean shutdown — swallow so Synchronizer doesn't log "State sync failed".
         }
-        finally
-        {
-            SetPhase(SyncMode.None);
-        }
     }
-
-    private void SetPhase(SyncMode phase) => syncModeSelector.SetMode(SyncMode.StateSync, phase);
 
     private async Task<BlockHeader> WaitForStateSyncPivot(CancellationToken token)
     {
-        SetPhase(SyncMode.StateWaiting);
         BlockHeader? pivot = stateSyncPivot.GetPivotHeader();
         while (pivot is null)
         {
@@ -225,7 +218,6 @@ public class StateSyncRunner(
         token.ThrowIfCancellationRequested();
         ThrowIfPivotInvalid();
         if (_logger.IsInfo) _logger.Info("Starting snap sync.");
-        SetPhase(SyncMode.SnapRanges);
         await snapSyncRunner.Run(token);
         ThrowIfPivotInvalid();
         if (_logger.IsInfo) _logger.Info("Snap sync completed.");
@@ -332,7 +324,6 @@ public class StateSyncRunner(
     public async Task RunBalHealing(BlockHeader firstPivot, CancellationToken token)
     {
         if (_logger.IsInfo) _logger.Info($"Starting BAL healing from block {firstPivot.Number}.");
-        SetPhase(SyncMode.StateHealing);
 
         Hash256 root = balHealing.Reassemble(stateSyncPivot.UpdatedStorages, token)
             ?? throw new InvalidHealingStateException("BAL healing failed - trie reassembly produced no base state root.");
@@ -343,7 +334,6 @@ public class StateSyncRunner(
         while (!token.IsCancellationRequested)
         {
             await StateSyncPrecursorWait(token);
-            SetPhase(SyncMode.StateHealing);
 
             if (!blockTree.IsMainChain(currentPivot)) throw new PivotReorgedException(currentPivot);
 
@@ -450,7 +440,6 @@ public class StateSyncRunner(
             if (!syncConfig.StaticSnapPivot && (syncModeSelector.Current & SyncMode.StateNodes) == 0)
                 continue;
 
-            SetPhase(SyncMode.StateHealing);
             await stateSyncDispatcher.Run(token);
             ThrowIfPivotInvalid();
 
@@ -521,7 +510,6 @@ public class StateSyncRunner(
     {
         if (!force && !syncConfig.VerifyTrieOnStateSyncFinished) return;
 
-        SetPhase(SyncMode.StateVerifying);
         bool verified;
         try
         {
@@ -596,7 +584,6 @@ public class StateSyncRunner(
 
     private async Task StateSyncPrecursorWait(CancellationToken token)
     {
-        SetPhase(SyncMode.StateWaiting);
         ThrowIfPivotInvalid();
         await syncModeSelector.WaitUntilMode(m => (m & SyncMode.StateNodes) != 0, token);
         ThrowIfPivotInvalid();

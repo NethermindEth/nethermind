@@ -158,7 +158,7 @@ namespace Nethermind.HealthChecks
         {
             if (syncingResult.IsSyncing)
             {
-                if ((syncingResult.SyncMode & SyncMode.Disconnected) != 0)
+                if (syncingResult.SyncMode == SyncMode.Disconnected)
                 {
                     messages.Add(("Sync degraded",
                         $"Sync degraded(no useful peers), CurrentBlock: {syncingResult.CurrentBlock}, HighestBlock: {syncingResult.HighestBlock}"));

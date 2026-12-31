@@ -47,7 +47,9 @@ public class FastSyncRunner(
             await Task.Delay(_pollInterval, token);
         }
 
-        syncModeSelector.SetMode(SyncMode.FastSync, SyncMode.FastSync);
+        // All at once, as the node would look synced between the state sync and the downloads that follow it.
+        // The mode of a failed download stays set, as its data is still missing.
+        syncModeSelector.SetMode(SyncMode.FastBlocks, GetUnfinishedDownloads());
         bool[] succeeded = await Task.WhenAll(
             RunAndLog("State", stateSyncRunner.Run, token),
             RunAndLog("Old headers", RunHeaders, token));
@@ -56,9 +58,8 @@ public class FastSyncRunner(
         if (!Array.TrueForAll(succeeded, static success => success)) return;
 
         await Task.WhenAll(
-            // First, to set its mode before the other can clear the last one.
-            RunAndLog("Old block access lists", RunBlockAccessLists, token),
-            RunAndLog("Old bodies and receipts", RunBodiesThenReceipts, token));
+            RunAndLog("Old bodies and receipts", RunBodiesThenReceipts, token),
+            RunAndLog("Old block access lists", RunBlockAccessLists, token));
     }
 
     // Logs here because one download may wait for long after the other has failed.
@@ -81,21 +82,34 @@ public class FastSyncRunner(
         return false;
     }
 
+    private SyncMode GetUnfinishedDownloads()
+    {
+        SyncMode unfinished = SyncMode.None;
+        if (!syncProgressResolver.IsFastBlocksHeadersFinished()) unfinished |= SyncMode.FastHeaders;
+        if (!syncProgressResolver.IsFastBlocksBodiesFinished()) unfinished |= SyncMode.FastBodies;
+        if (!syncProgressResolver.IsFastBlocksReceiptsFinished()) unfinished |= SyncMode.FastReceipts;
+        if (!syncProgressResolver.IsFastBlockAccessListsFinished()) unfinished |= SyncMode.FastBlockAccessLists;
+        return unfinished;
+    }
+
     private async Task RunHeaders(CancellationToken token)
     {
-        if (!syncProgressResolver.IsFastBlocksHeadersFinished())
-            await RunWithMode(SyncMode.FastHeaders, headersSyncRunner.Run(token));
+        if (syncProgressResolver.IsFastBlocksHeadersFinished()) return;
+
+        await headersSyncRunner.Run(token);
+        token.ThrowIfCancellationRequested();
+        syncModeSelector.SetMode(SyncMode.FastHeaders, SyncMode.None);
     }
 
     private async Task RunBodiesThenReceipts(CancellationToken token)
     {
         if (!syncProgressResolver.IsFastBlocksBodiesFinished())
-            await RunWithMode(SyncMode.FastBodies, RunTuned(bodiesFeed, bodiesDispatcher, blocksDb, syncConfig.BlocksDbTuneDbMode, token));
+            await RunTuned(bodiesFeed, bodiesDispatcher, blocksDb, syncConfig.BlocksDbTuneDbMode, token);
+        syncModeSelector.SetMode(SyncMode.FastBodies, SyncMode.None);
 
         if (!syncProgressResolver.IsFastBlocksReceiptsFinished())
-            await RunWithMode(SyncMode.FastReceipts, RunTuned(receiptsFeed, receiptsDispatcher, receiptsDb, syncConfig.TuneDbMode, token));
-
-        syncModeSelector.SetMode(SyncMode.FastSync, SyncMode.None);
+            await RunTuned(receiptsFeed, receiptsDispatcher, receiptsDb, syncConfig.TuneDbMode, token);
+        syncModeSelector.SetMode(SyncMode.FastReceipts, SyncMode.None);
     }
 
     private async Task RunBlockAccessLists(CancellationToken token)
@@ -105,26 +119,12 @@ public class FastSyncRunner(
         // which can take until the next fork.
         while (!run.IsCompleted)
         {
-            SetMode(SyncMode.FastBlockAccessLists, !syncProgressResolver.IsFastBlockAccessListsFinished());
+            syncModeSelector.SetMode(SyncMode.FastBlockAccessLists, syncProgressResolver.IsFastBlockAccessListsFinished() ? SyncMode.None : SyncMode.FastBlockAccessLists);
             await Task.WhenAny(run, Task.Delay(_pollInterval, CancellationToken.None));
         }
 
         await run;
-        SetMode(SyncMode.FastBlockAccessLists, false);
-    }
-
-    // The flag stays set when the download fails, as the data is still missing.
-    private async Task RunWithMode(SyncMode mode, Task run)
-    {
-        SetMode(mode, true);
-        await run;
-        SetMode(mode, false);
-    }
-
-    private void SetMode(SyncMode mode, bool isSet)
-    {
-        if (isSet) syncModeSelector.SetMode(mode, mode);
-        else syncModeSelector.SetMode(mode, SyncMode.None);
+        syncModeSelector.SetMode(SyncMode.FastBlockAccessLists, SyncMode.None);
     }
 
     private static async Task RunTuned<T>(

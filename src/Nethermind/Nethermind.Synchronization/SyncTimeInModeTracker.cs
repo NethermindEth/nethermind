@@ -22,7 +22,7 @@ namespace Nethermind.Synchronization;
 /// </remarks>
 public sealed class SyncTimeInModeTracker : IDisposable
 {
-    // SyncMode.FastSync is left out, as it only spans the downloads reported here.
+    // Leaf modes only: SyncMode.FastBlocks is the combination of FastHeaders/FastBodies/FastReceipts/FastBlockAccessLists.
     private static readonly SyncMode[] ReportableModes =
     [
         SyncMode.WaitingForBlock,
@@ -36,10 +36,6 @@ public sealed class SyncTimeInModeTracker : IDisposable
         SyncMode.DbLoad,
         SyncMode.BeaconHeaders,
         SyncMode.UpdatingPivot,
-        SyncMode.StateWaiting,
-        SyncMode.SnapRanges,
-        SyncMode.StateHealing,
-        SyncMode.StateVerifying,
     ];
 
     private readonly ISyncModeSelector _syncModeSelector;

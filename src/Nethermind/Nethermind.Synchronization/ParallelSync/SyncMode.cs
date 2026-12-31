@@ -20,11 +20,6 @@ namespace Nethermind.Synchronization.ParallelSync
         /// </summary>
         Disconnected = 2,
         /// <summary>
-        /// The fast sync runner has not finished all of its downloads. Set by the runner, and stays set when a download fails.
-        /// </summary>
-        /// <remarks>Bridges the time between two downloads, during which no other flag tells that the node is still syncing.</remarks>
-        FastSync = 4,
-        /// <summary>
         /// The state at or after the pivot is not available yet and has to be downloaded. The download itself waits until <see cref="Full"/> brings the headers close enough to the head, as peers do not return old trie nodes.
         /// </summary>
         StateNodes = 16,
@@ -61,37 +56,12 @@ namespace Nethermind.Synchronization.ParallelSync
         /// </summary>
         UpdatingPivot = 8192,
         /// <summary>
-        /// State sync waits for the headers to get close to the head, or for a pivot.
-        /// </summary>
-        StateWaiting = 16384,
-        /// <summary>
-        /// Snap sync downloads the state ranges.
-        /// </summary>
-        SnapRanges = 32768,
-        /// <summary>
-        /// State sync completes the state up to a pivot, with trie nodes or block access lists.
-        /// </summary>
-        StateHealing = 65536,
-        /// <summary>
-        /// The synced state is verified before it is finalized.
-        /// </summary>
-        StateVerifying = 131072,
-
-        /// <summary>
-        /// The modes that <see cref="MultiSyncModeSelector"/> selects. The sync runners set the others while they run.
-        /// </summary>
-        Selected = WaitingForBlock | Disconnected | StateNodes | Full | BeaconHeaders,
-        /// <summary>
         /// Stage of fast sync that downloads headers, bodies or receipts from pivot to beginning of chain in parallel.
         /// </summary>
         FastBlocks = FastHeaders | FastBodies | FastReceipts | FastBlockAccessLists,
-        /// <summary>
-        /// All phases of a running state sync, of which at most one is set at a time.
-        /// </summary>
-        /// <remarks>Unlike <see cref="StateNodes"/>, stays set while a beacon mode is selected.</remarks>
-        StateSync = StateWaiting | SnapRanges | StateHealing | StateVerifying,
 
-        All = Selected | FastSync | FastBlocks | DbLoad | UpdatingPivot | StateSync
+        All = WaitingForBlock | Disconnected | FastBlocks | StateNodes | Full | DbLoad |
+              FastHeaders | FastBodies | FastReceipts | FastBlockAccessLists | BeaconHeaders | UpdatingPivot
     }
 
     public static class SyncModeExtensions
@@ -110,7 +80,7 @@ namespace Nethermind.Synchronization.ParallelSync
         public static bool HaveNotSyncedBodiesYet(this SyncMode syncMode) =>
             syncMode.HasFlag(SyncMode.FastHeaders) ||
             syncMode.HasFlag(SyncMode.FastBodies) ||
-            syncMode.HaveNotSyncedStateYet() ||
+            syncMode.HasFlag(SyncMode.StateNodes) ||
             syncMode.HasFlag(SyncMode.BeaconHeaders) ||
             syncMode.HasFlag(SyncMode.UpdatingPivot);
 
@@ -118,14 +88,14 @@ namespace Nethermind.Synchronization.ParallelSync
             syncMode.HasFlag(SyncMode.FastHeaders) ||
             syncMode.HasFlag(SyncMode.FastBodies) ||
             syncMode.HasFlag(SyncMode.FastReceipts) ||
-            syncMode.HaveNotSyncedStateYet() ||
+            syncMode.HasFlag(SyncMode.StateNodes) ||
             syncMode.HasFlag(SyncMode.BeaconHeaders) ||
             syncMode.HasFlag(SyncMode.UpdatingPivot);
 
         public static bool HaveNotSyncedBlockAccessListsYet(this SyncMode syncMode) =>
             syncMode.HasFlag(SyncMode.FastHeaders) ||
             syncMode.HasFlag(SyncMode.FastBlockAccessLists) ||
-            syncMode.HaveNotSyncedStateYet() ||
+            syncMode.HasFlag(SyncMode.StateNodes) ||
             syncMode.HasFlag(SyncMode.BeaconHeaders) ||
             syncMode.HasFlag(SyncMode.UpdatingPivot);
 
@@ -135,7 +105,7 @@ namespace Nethermind.Synchronization.ParallelSync
             syncMode.HasFlag(SyncMode.UpdatingPivot);
 
         public static bool HaveNotSyncedStateYet(this SyncMode syncMode) =>
-            (syncMode & (SyncMode.StateNodes | SyncMode.StateSync)) != 0 ||
+            syncMode.HasFlag(SyncMode.StateNodes) ||
             syncMode.HasFlag(SyncMode.UpdatingPivot);
 
         /// <summary>

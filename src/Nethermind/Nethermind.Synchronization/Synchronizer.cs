@@ -155,15 +155,23 @@ namespace Nethermind.Synchronization
 
         private void GCOnFeedFinished(object? sender, SyncModeChangedEventArgs e)
         {
-            // The runners also clear their modes when they are stopped by a shutdown.
-            if (_syncCancellation is not { IsCancellationRequested: false }) return;
-
-            bool stateSyncFinished = (e.Previous & SyncMode.StateSync) != 0 && (e.Current & SyncMode.StateSync) == 0;
-            bool oldBlocksFinished = (e.Previous & ~e.Current & SyncMode.FastBlocks) != 0;
-            if (stateSyncFinished || oldBlocksFinished)
+            if (WasAnyModeFinished(e, SyncMode.StateNodes, SyncMode.FastReceipts, SyncMode.FastBlockAccessLists, SyncMode.FastBlocks))
             {
                 GC.Collect(2, GCCollectionMode.Aggressive, true, true);
             }
+        }
+
+        private static bool WasAnyModeFinished(SyncModeChangedEventArgs e, params ReadOnlySpan<SyncMode> modes)
+        {
+            foreach (SyncMode mode in modes)
+            {
+                if (e.WasModeFinished(mode))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private void StartForwardSyncComponents()

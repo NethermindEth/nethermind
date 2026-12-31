@@ -94,7 +94,7 @@ namespace Nethermind.Facade.Eth
                 IsSyncing = true
             };
 
-            if (_syncConfig.SnapSync && syncMode.HaveNotSyncedStateYet())
+            if (_syncConfig.SnapSync && (syncMode & SyncMode.StateNodes) != 0)
             {
                 result.SyncedAccounts = (ulong)SyncMetrics.SnapSyncedAccounts;
                 result.SyncedStorage = (ulong)SyncMetrics.SnapSyncedStorageSlots;

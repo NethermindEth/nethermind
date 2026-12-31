@@ -527,36 +527,6 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
         }
     }
 
-    [Test]
-    public async Task Sets_each_phase_and_clears_it_at_the_end([Values] bool verified)
-    {
-        List<SyncMode> phases = [];
-        ISyncModeSelector syncModeSelector = Substitute.For<ISyncModeSelector>();
-        syncModeSelector.Current.Returns(SyncMode.StateNodes);
-        syncModeSelector.When(static s => s.SetMode(SyncMode.StateSync, Arg.Any<SyncMode>())).Do(call =>
-        {
-            SyncMode phase = call.ArgAt<SyncMode>(1);
-            if (phases.Count == 0 || phases[^1] != phase) phases.Add(phase);
-        });
-        using IContainer container = BuildRunnerContainer(builder => builder
-            .AddSingleton(syncModeSelector)
-            .AddDecorator<ITreeSyncStore>((_, inner) => new VerificationTreeSyncStore(inner, (_, _) => verified)));
-        ISyncConfig syncConfig = container.Resolve<ISyncConfig>();
-        syncConfig.SnapSync = true;
-        syncConfig.BalHealing = false;
-        syncConfig.VerifyTrieOnStateSyncFinished = true;
-        _pivot.GetPivotHeader().Returns(container.Resolve<IBlockTree>().FindHeader(10)!);
-
-        Task run = container.Resolve<IStateSyncRunner>().Run(default).WaitAsync(TimeSpan.FromSeconds(30));
-        if (verified) await run;
-        else await Assert.ThatAsync(() => run, Throws.InvalidOperationException);
-
-        Assert.That(phases, Is.EqualTo(new[]
-        {
-            SyncMode.StateWaiting, SyncMode.SnapRanges, SyncMode.StateWaiting, SyncMode.StateHealing, SyncMode.StateVerifying, SyncMode.None
-        }));
-    }
-
     // The snap sync runner can return normally on a shutdown during the state ranges, having saved the checkpoint of
     // the partial ranges, which must then stay as it is.
     [Test]

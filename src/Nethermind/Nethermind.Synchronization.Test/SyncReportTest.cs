@@ -196,18 +196,15 @@ namespace Nethermind.Synchronization.Test
             return harness.Reported(BehindMessage);
         }
 
-        [TestCase(SyncMode.StateNodes, null)]
-        [TestCase(SyncMode.Full | SyncMode.StateNodes | SyncMode.StateWaiting | SyncMode.FastHeaders, "waiting for the headers")]
-        [TestCase(SyncMode.StateNodes | SyncMode.SnapRanges | SyncMode.FastHeaders, "downloading state ranges")]
-        [TestCase(SyncMode.BeaconHeaders | SyncMode.StateHealing, "healing the state")]
-        [TestCase(SyncMode.StateNodes | SyncMode.StateVerifying, "verifying the state")]
-        public void State_sync_report_names_the_running_phase(SyncMode syncMode, string? phase)
+        [TestCase(SyncMode.StateNodes, ExpectedResult = true)]
+        [TestCase(SyncMode.Full | SyncMode.StateNodes, ExpectedResult = false)]
+        public bool State_sync_is_reported_only_once_blocks_caught_up(SyncMode syncMode)
         {
             using SyncBehindHarness harness = new(syncMode);
 
             harness.Tick();
 
-            Assert.That(harness.Reported($"State sync: {phase}"), Is.EqualTo(phase is not null));
+            return harness.Reported("Syncing state nodes");
         }
 
         [Test]

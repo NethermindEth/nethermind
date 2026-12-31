@@ -655,7 +655,7 @@ namespace Nethermind.Synchronization.Test.ParallelSync
 
             selector.SetMode(SyncMode.FastBodies, SyncMode.FastBodies);
             selector.SetMode(SyncMode.FastReceipts, SyncMode.FastReceipts);
-            selector.SetMode(SyncMode.Selected, SyncMode.Full);
+            selector.SetMode(SyncMode.Disconnected | SyncMode.Full, SyncMode.Full);
             selector.Update();
             selector.SetMode(SyncMode.FastReceipts, SyncMode.None);
             selector.SetMode(SyncMode.FastReceipts, SyncMode.None);
