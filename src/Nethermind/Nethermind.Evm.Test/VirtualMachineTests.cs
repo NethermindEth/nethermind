@@ -2609,7 +2609,10 @@ public class VirtualMachineTests : VirtualMachineTestsBase
             for (int i = 0; i < exponents.Count; i++)
             {
                 UInt256 expected = ExpReference(baseValue, exponents[i]);
-                Assert.That(new UInt256(tracer.Pushes[i * 3 + 2], isBigEndian: true), Is.EqualTo(expected), $"exponent {exponents[i]}");
+                bool shortPush = exponents[i].IsZero || baseValue.IsZero || baseValue.IsOne
+                    || (baseValue == new UInt256(2) && expected.IsZero);
+                byte[] expectedPush = shortPush ? [(byte)expected.u0] : expected.ToBigEndian();
+                Assert.That(tracer.Pushes[i * 3 + 2], Is.EqualTo(expectedPush), $"exponent {exponents[i]}");
             }
         }
     }
