@@ -128,7 +128,6 @@ public class GethGenesisDevnetTests
     /// <summary>Runs the devnet checks on a synthetic genesis, so they are exercised without <see cref="GenesisDirectoryVariable"/>.</summary>
     [TestCase(nameof(Osaka))]
     [TestCase(nameof(BPO2))]
-    [TestCase(nameof(Hegota))]
     [TestCase(nameof(Bogota))]
     public void Synthetic_genesis_passes_devnet_checks(string forkName)
     {

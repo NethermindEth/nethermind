@@ -421,7 +421,6 @@ namespace Nethermind.Specs.ChainSpecStyle
                 Consider(chainSpec.PragueTimestamp, "Prague");
                 Consider(chainSpec.OsakaTimestamp, "Osaka");
                 Consider(chainSpec.AmsterdamTimestamp, "Amsterdam");
-                Consider(chainSpec.HegotaTimestamp, "Hegota");
                 Consider(chainSpec.BogotaTimestamp, "Bogota");
 
                 return latestName;

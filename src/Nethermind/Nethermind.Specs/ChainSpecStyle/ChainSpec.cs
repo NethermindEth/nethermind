@@ -89,8 +89,6 @@ namespace Nethermind.Specs.ChainSpecStyle
         public ulong? OsakaTimestamp { get; set; }
         public ulong? AmsterdamTimestamp { get; set; }
 
-        public ulong? HegotaTimestamp { get; set; }
-
         public ulong? BogotaTimestamp { get; set; }
 
         /// <summary>

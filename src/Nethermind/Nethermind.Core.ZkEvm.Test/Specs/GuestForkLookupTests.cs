@@ -14,7 +14,6 @@ public class GuestForkLookupTests
     [TestCase("Frontier")]
     [TestCase("osaka")]
     [TestCase("AMSTERDAM")]
-    [TestCase("Hegota")]
     [TestCase("Bogota")]
     public void Finds_a_scheduled_fork_by_name_ignoring_case(string name)
     {

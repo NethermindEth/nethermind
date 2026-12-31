@@ -62,9 +62,7 @@ public class GethGenesisConfigJson : IHasNamedForks
     public ulong? Bpo1Time { get => GetTime(); set => SetTime(value); }
     public ulong? Bpo2Time { get => GetTime(); set => SetTime(value); }
     public ulong? AmsterdamTime { get => GetTime(); set => SetTime(value); }
-    /// <summary>Activation time for Hegota (EIP-8483), in Unix timestamp seconds; <c>null</c> leaves it unscheduled.</summary>
-    public ulong? HegotaTime { get => GetTime(); set => SetTime(value); }
-    // Ordinary consensus fork following Hegota; it does not activate EIP-7805.
+    /// <summary>Activation time for Bogota (EIP-8483), in Unix timestamp seconds; <c>null</c> leaves it unscheduled.</summary>
     public ulong? BogotaTime { get => GetTime(); set => SetTime(value); }
     public ulong? Bpo3Time { get => GetTime(); set => SetTime(value); }
     public ulong? Bpo4Time { get => GetTime(); set => SetTime(value); }

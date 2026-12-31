@@ -433,7 +433,7 @@ public class BlockValidatorTests
             .WithBal(bal)
             .TestObject;
         BlockValidator sut = new(new TxValidator(TestBlockchainIds.ChainId), Always.Valid, Always.Valid,
-            new CustomSpecProvider(((ForkActivation)0, Hegota.Instance)), LimboLogs.Instance);
+            new CustomSpecProvider(((ForkActivation)0, Bogota.Instance)), LimboLogs.Instance);
 
         bool isValid = sut.ValidateSuggestedBlock(suggestedBlock, parent, out string? error);
 

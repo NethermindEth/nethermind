@@ -117,7 +117,6 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
             ("bpo1Time", null, config.Bpo1Time, true),
             ("bpo2Time", null, config.Bpo2Time, true),
             ("amsterdamTime", null, config.AmsterdamTime, true),
-            ("hegotaTime", null, config.HegotaTime, true),
             ("bogotaTime", null, config.BogotaTime, true),
             ("bpo3Time", null, config.Bpo3Time, true),
             ("bpo4Time", null, config.Bpo4Time, true),
@@ -308,8 +307,7 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
             [nameof(BPO3)] = new(6),
             [nameof(BPO4)] = new(7),
             [nameof(BPO5)] = new(8),
-            [nameof(Hegota)] = new(9),
-            [nameof(Bogota)] = new(10),
+            [nameof(Bogota)] = new(9),
         };
 
     /// <summary>Geth's <c>params.GenesisGasLimit</c>, which geth uses for a genesis gas limit of zero.</summary>
@@ -432,7 +430,6 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
         chainSpec.PragueTimestamp = chainSpec.Parameters.Eip7002TransitionTimestamp;
         chainSpec.OsakaTimestamp = chainSpec.Parameters.Eip7594TransitionTimestamp;
         chainSpec.AmsterdamTimestamp = chainSpec.Parameters.Eip7928TransitionTimestamp;
-        chainSpec.HegotaTimestamp = chainSpec.Parameters.Eip8483TransitionTimestamp;
         chainSpec.BogotaTimestamp = chainSpec.Parameters.BogotaTransitionTimestamp;
         chainSpec.MergeForkIdBlockNumber = chainSpec.Parameters.MergeForkIdTransition;
         chainSpec.TerminalTotalDifficulty = chainSpec.Parameters.TerminalTotalDifficulty;

@@ -11,7 +11,7 @@ internal static partial class JsonRpcGenerator
         "The version of `payloadAttributes` is that of the newest non-null field present: `withdrawals` 2, `parentBeaconBlockRoot` 3, " +
         "`slotNumber` or `targetGasLimit` 4, and non-null `inclusionListTransactions` 5, else 1. " +
         "It must be the version of the fork at its `timestamp` (1 Paris, 2 Shanghai, 3 Cancun to Osaka, " +
-        "4 Amsterdam to Bogota while EIP-7805 is inactive, 5 when EIP-7805 is enabled), " +
+        "4 Amsterdam and Bogota while EIP-7805 is inactive, 5 when EIP-7805 is enabled), " +
         "and every field of that version is required: `timestamp`, `prevRandao` and `suggestedFeeRecipient` in all of them.";
 
     private const string UnsupportedFork = "Otherwise it fails with `-38005` (Unsupported fork).";
@@ -51,7 +51,7 @@ internal static partial class JsonRpcGenerator
             "and `executionRequests` is required. For a block from Prague and before Amsterdam. " + NewPayloadErrors,
         [nameof(IEngineRpcModule.engine_newPayloadV5)] = "The `executionPayload` needs `withdrawals`, `blobGasUsed`, `excessBlobGas`, `blockAccessList` and `slotNumber`, " +
             "each present and not `null`. `parentBeaconBlockRoot` must not be `null`, and `executionRequests` is required. " +
-            "For a block from Amsterdam on, including Hegota and Bogota, while EIP-7805 is inactive. " + NewPayloadErrors,
+            "For a block from Amsterdam on, including Bogota, while EIP-7805 is inactive. " + NewPayloadErrors,
         [nameof(IEngineRpcModule.engine_newPayloadV6)] = "The `executionPayload` needs the fields of `engine_newPayloadV5`, for a block from Amsterdam with EIP-7805 enabled. " + NewPayloadErrors,
 
         [nameof(IEngineRpcModule.engine_getPayloadV1)] = "Returns a payload built for a block before Cancun. " + UnsupportedFork,

@@ -319,7 +319,7 @@ public class ChainSpecLoaderTests
     }
 
     [TestCase("eip8483TransitionTimestamp", "", "Shanghai (EIP-3855) not enabled, but EIP-8483 enabled at timestamp 16")]
-    [TestCase("hegota", "", "Shanghai (EIP-3855) not enabled, but EIP-8483 enabled at timestamp 16")]
+    [TestCase("bogota", "", "Shanghai (EIP-3855) not enabled, but EIP-8483 enabled at timestamp 16")]
     [TestCase("eip8483TransitionTimestamp", WithdrawalsAt16 + BlobGasAt16 + BeaconRootAt16, "Shanghai (EIP-3855) not enabled, but EIP-8483 enabled at timestamp 16")]
     [TestCase("eip8483TransitionTimestamp", Push0At16 + BlobGasAt16 + BeaconRootAt16, "Shanghai (EIP-4895) not enabled, but EIP-8483 enabled at timestamp 16")]
     [TestCase("eip8483TransitionTimestamp", Push0At16 + WithdrawalsAt16 + BeaconRootAt16, "Cancun (EIP-4844) not enabled, but EIP-8483 enabled at timestamp 16")]

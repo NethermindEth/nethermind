@@ -68,7 +68,7 @@ public class BlockAccessListRecoveryStepTests
         Block block = Build.A.Block.WithNumber(BlockNumber).WithGasLimit(gasLimit).WithBlockAccessListHash(StoredHash).TestObject;
         new BlockAccessListStore(TestTieredBlockDataStore.DatabaseOnly(db)).Insert(BlockNumber, block.Hash!, StoredRlp);
 
-        CreateStep(db, spec: eip8483 ? Hegota.Instance : Amsterdam.Instance).RecoverDataForQueuedProcessing(block);
+        CreateStep(db, spec: eip8483 ? Bogota.Instance : Amsterdam.Instance).RecoverDataForQueuedProcessing(block);
 
         Assert.That(block.BlockAccessList?.WireHash, expectAttached ? Is.EqualTo(StoredHash) : Is.Null);
     }
