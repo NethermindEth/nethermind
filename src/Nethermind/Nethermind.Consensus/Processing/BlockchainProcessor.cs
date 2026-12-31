@@ -466,17 +466,20 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
             try
             {
                 BlockAdded?.Invoke(this, new BlockEventArgs(block));
-                if (blockRef.Resolve(_blockTree))
+                bool useRecoveryQueue = _queueCount > 1;
+                // Resolving a hash-only reference here would make the recovery queue hold the block after all.
+                if (useRecoveryQueue || blockRef.Resolve(_blockTree))
                 {
                     if (_logger.IsTrace) _logger.Trace($"A new block {block.ToString(Block.Format.Short)} enqueued for processing.");
-                    if (_queueCount > 1)
+                    if (useRecoveryQueue)
                     {
-                        Interlocked.Add(ref _currentRecoveryQueueSize, block.Transactions.Length);
+                        int heldTransactions = blockRef.Block?.Transactions.Length ?? 0;
+                        Interlocked.Add(ref _currentRecoveryQueueSize, heldTransactions);
                         if (!_recoveryQueue.Writer.TryWrite(work))
                         {
                             // Refused only once the queue is completed, at shutdown. Dropped silently it would leave
                             // the in-flight entry a copy nothing takes off, and every later wait on that hash hanging.
-                            Interlocked.Add(ref _currentRecoveryQueueSize, -block.Transactions.Length);
+                            Interlocked.Add(ref _currentRecoveryQueueSize, -heldTransactions);
                             DecrementQueue(blockRef.BlockHash, verdict, ProcessingResult.QueueException);
                             return;
                         }
@@ -644,7 +647,15 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
             bool notified = false;
             try
             {
-                Interlocked.Add(ref _currentRecoveryQueueSize, -blockRef.Block!.Transactions.Length);
+                Interlocked.Add(ref _currentRecoveryQueueSize, -(blockRef.Block?.Transactions.Length ?? 0));
+                if (!blockRef.Resolve(_blockTree))
+                {
+                    if (_logger.IsTrace) _logger.Trace($"Block {blockRef.BlockHash} was removed from the DB before its recovery. Skipping.");
+                    notified = true;
+                    DecrementQueue(blockRef.BlockHash, work.Verdict, ProcessingResult.MissingBlock);
+                    continue;
+                }
+
                 if (_logger.IsTrace) _logger.Trace($"Recovering addresses for block {blockRef.BlockHash}.");
                 using (work.Workers?.Enter()) Preprocess(blockRef.Block);
 
@@ -674,8 +685,11 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
                 // hash names by then, which after a re-enqueue is a live one, and releases its waiters early.
                 if (!notified)
                 {
-                    MarkFailed();
-                    DecrementQueue(blockRef.BlockHash, work.Verdict, ProcessingResult.Exception, e);
+                    // A block that could not be read has not failed processing: reported as Exception, it would make
+                    // newPayload answer an error where the queue's own failures answer SYNCING.
+                    bool loaded = blockRef.Block is not null;
+                    if (loaded) MarkFailed();
+                    DecrementQueue(blockRef.BlockHash, work.Verdict, loaded ? ProcessingResult.Exception : ProcessingResult.QueueException, e);
                 }
             }
         }
