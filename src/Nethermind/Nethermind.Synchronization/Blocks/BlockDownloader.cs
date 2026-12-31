@@ -1534,6 +1534,8 @@ namespace Nethermind.Synchronization.Blocks
                     }
                 case AddBlockResult.InvalidBlock:
                     {
+                        // A block that failed processing before passes validation here, and the tree refuses it.
+                        MarkRejected(block);
                         // Validator-level reason (e.g. InvalidReceiptsRoot, BAL hash mismatch) is logged
                         // separately via InvalidBlockException by the validator/processor; see preceding
                         // 'Rejected invalid block' log lines and the RLP dump at /tmp/block_<hash>.rlp.

@@ -109,6 +109,13 @@ public class NodeHealthServiceTests
 
         blockFinder.Head.Returns(new Block(GetBlockHeader(test.HeadNumber).WithDifficulty(0).TestObject));
         blockFinder.FindBestSuggestedHeader().Returns(GetBlockHeader(test.BestSuggestedNumber ?? (test.IsSyncing ? 15UL : 2UL)).TestObject);
+        if (test.BestSuggestedAbandoned)
+        {
+            // Processed, and no longer the block of the main chain at its height.
+            BlockHeader abandoned = blockFinder.FindBestSuggestedHeader()!;
+            blockFinder.FindLevel(abandoned.Number).Returns(new ChainLevelInfo(false, new BlockInfo(abandoned.Hash!, 0) { WasProcessed = true }));
+        }
+
         SyncConfig syncConfig = new();
         if (test.OldReceiptsPending)
         {
@@ -243,6 +250,7 @@ public class NodeHealthServiceTests
         public ulong HeadNumber { get; set; } = 4;
         public ulong? BestSuggestedNumber { get; set; }
         public bool OldReceiptsPending { get; set; }
+        public bool BestSuggestedAbandoned { get; set; }
 
         public override string ToString() =>
             $"Lp: {Lp} ExpectedHealthy: {ExpectedHealthy}, ExpectedDescription: {ExpectedMessage}, ExpectedLongDescription: {ExpectedLongMessage}";
@@ -752,6 +760,22 @@ public class NodeHealthServiceTests
                 ExpectedMessage = "Still syncing. Peers: 10.",
                 ExpectedErrors = [],
                 ExpectedLongMessage = "The node is still syncing, CurrentBlock: 0, HighestBlock: 0. Peers: 10."
+            };
+            yield return new CheckHealthPostMergeTest()
+            {
+                Lp = 30,
+                IsSyncing = true,
+                PeerCount = 10,
+                // As 27, after a switch to a shorter branch: the header left behind is not a block to catch up to.
+                BestSuggestedNumber = 15,
+                BestSuggestedAbandoned = true,
+                OldReceiptsPending = true,
+                MaxIntervalWithoutProcessedBlock = 60,
+                SecondsSinceProcessedBlock = 600,
+                ExpectedHealthy = false,
+                ExpectedMessage = "Still syncing. Peers: 10. Stopped processing blocks.",
+                ExpectedErrors = new[] { "NotProcessingBlocks" },
+                ExpectedLongMessage = "The node is still syncing, CurrentBlock: 4, HighestBlock: 4. Peers: 10. The node stopped processing blocks."
             };
         }
     }

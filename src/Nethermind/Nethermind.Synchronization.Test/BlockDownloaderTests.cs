@@ -475,17 +475,27 @@ public partial class BlockDownloaderTests
     /// A node that finds a block of the chain it syncs to invalid stays below it with nothing queued and nothing failed,
     /// so the time of the first rejection is all that tells it from a node that waits for blocks.
     /// </summary>
-    [Test]
-    public async Task Rejected_block_is_reported_until_a_block_at_its_height_is_accepted([Values] bool acceptedBySync)
+    [TestCase(false, true)]
+    [TestCase(false, false)]
+    // As a block that failed processing before: it passes validation here and the block tree refuses it.
+    [TestCase(true, false)]
+    public async Task Rejected_block_is_reported_until_a_block_at_its_height_is_accepted(bool rejectedByBlockTree, bool acceptedBySync)
     {
         const ulong rejectedBlock = 3;
         bool rejecting = true;
         int rejections = 0;
+        IBlockTree? blockTree = null;
         IBlockValidator blockValidator = Substitute.For<IBlockValidator>();
         blockValidator.ValidateSuggestedBlock(default!, default!, out _, default).ReturnsForAnyArgs(ci =>
         {
             if (!rejecting || ci.ArgAt<Block>(0).Number != rejectedBlock) return true;
             rejections++;
+            if (rejectedByBlockTree)
+            {
+                blockTree!.ReportBadBlock(ci.ArgAt<Block>(0));
+                return true;
+            }
+
             ci[2] = "invalid";
             return false;
         });
@@ -493,6 +503,7 @@ public partial class BlockDownloaderTests
             .Returns(true);
         await using IContainer node = CreateNode(builder => builder.AddSingleton<IBlockValidator>(blockValidator));
         Context ctx = node.Resolve<Context>();
+        blockTree = ctx.BlockTree;
         PeerInfo peer = new(new SyncPeerMock(5, false, Response.AllCorrect | Response.WithTransactions));
         ctx.ConfigureBestPeer(peer);
         DateTime? beforeSync = ctx.ForwardSyncController.FirstRejectionSinceLastAcceptedBlock;

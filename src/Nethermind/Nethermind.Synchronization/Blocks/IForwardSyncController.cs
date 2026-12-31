@@ -31,9 +31,9 @@ public interface IForwardSyncController
     /// height was accepted or became the head since.
     /// </summary>
     /// <remarks>
-    /// A block found invalid here is not suggested, so it never reaches the processing queue and is not a processing
-    /// failure. A node that finds a block of the chain it syncs to invalid stops at that block, however often the block
-    /// is downloaded again.
+    /// A block that fails validation here, or that the block tree refuses as invalid, never reaches the processing queue
+    /// and is not a processing failure. A node that finds a block of the chain it syncs to invalid stops at that block,
+    /// however often the block is downloaded again.
     /// </remarks>
     public DateTime? FirstRejectionSinceLastAcceptedBlock { get; }
 }
