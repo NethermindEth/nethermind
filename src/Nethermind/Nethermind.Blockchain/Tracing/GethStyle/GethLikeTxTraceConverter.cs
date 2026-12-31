@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Collections.Pooled;
 using Nethermind.Core;
+using Nethermind.Core.Extensions;
 using Nethermind.Evm;
 using Nethermind.Int256;
 using Nethermind.Serialization.Json;
@@ -192,8 +193,11 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
             writer.WriteStartArray("stack"u8);
             ReadOnlySpan<byte> stackSpan = stack.Span;
             for (int i = 0; i < stackSpan.Length; i += EvmStack.WordSize)
+            {
                 HexWriter.WriteUInt256HexRawValue(writer,
                     new UInt256(stackSpan.Slice(i, EvmStack.WordSize), isBigEndian: true));
+                flush?.Invoke();
+            }
             writer.WriteEndArray();
         }
 
@@ -225,8 +229,26 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
         if (entry.ReturnData is { } returnData)
         {
             writer.WritePropertyName("returnData"u8);
-            ByteArrayConverter.Convert(writer, returnData.Span, skipLeadingZeros: false);
+            if (flush is null) ByteArrayConverter.Convert(writer, returnData.Span, skipLeadingZeros: false);
+            else WriteSegmentedHex(writer, returnData.Span, flush);
         }
         writer.WriteEndObject();
+    }
+
+    private static void WriteSegmentedHex(Utf8JsonWriter writer, ReadOnlySpan<byte> bytes, Action flush)
+    {
+        const int ChunkBytes = 1024;
+        Span<byte> hex = stackalloc byte[Math.Min(bytes.Length, ChunkBytes) * 2];
+        writer.WriteStringValueSegment("0x"u8, isFinalSegment: false);
+        while (bytes.Length > ChunkBytes)
+        {
+            bytes[..ChunkBytes].OutputBytesToByteHex(hex, extraNibble: false);
+            writer.WriteStringValueSegment(hex, isFinalSegment: false);
+            bytes = bytes[ChunkBytes..];
+            flush();
+        }
+        Span<byte> last = hex[..(bytes.Length * 2)];
+        bytes.OutputBytesToByteHex(last, extraNibble: false);
+        writer.WriteStringValueSegment(last, isFinalSegment: true);
     }
 }

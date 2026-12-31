@@ -23,12 +23,25 @@ namespace Nethermind.JsonRpc.Test.Modules;
 public class TraceChainSubscriptionBackpressureTests
 {
     [Test]
-    public async Task Single_large_opcode_entry_flushes_inside_the_notification_without_changing_its_json([Values] bool socket)
+    public async Task Single_large_opcode_entry_flushes_inside_the_notification_without_changing_its_json(
+        [Values] bool socket, [Values("memory", "stack", "returnData")] string field)
     {
-        using GethLikeTxTrace trace = new()
+        GethTxTraceEntry entry = new() { Opcode = "MSTORE" };
+        switch (field)
         {
-            Entries = [new GethTxTraceEntry { Opcode = "MSTORE", Memory = new byte[32 * 4096] }]
-        };
+            case "stack":
+                byte[] stack = new byte[32 * 1000];
+                Array.Fill(stack, byte.MaxValue);
+                entry.Stack = stack;
+                break;
+            case "returnData":
+                entry.ReturnData = new byte[32 * 1024];
+                break;
+            default:
+                entry.Memory = new byte[32 * 4096];
+                break;
+        }
+        using GethLikeTxTrace trace = new() { Entries = [entry] };
         TraceChainBlock block = new(1, TestItem.KeccakA, [new TraceChainTransaction(TestItem.KeccakB, trace, null), null]);
         using TraceChainNotification notification = new("0x01", block);
         ArrayBufferWriter<byte> expected = new();
