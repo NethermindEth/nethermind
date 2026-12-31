@@ -542,7 +542,7 @@ public static partial class EvmInstructions
                 return EvmExceptionType.None;
             }
 
-            if (baseVal == 10UL && exponent.IsUint64 && exponent.u0 <= 19UL)
+            if (baseVal == 10UL && expSize == 1 && exponent.u0 <= 19UL)
             {
                 ulong power = Add(ref MemoryMarshal.GetArrayDataReference(DecimalPowers.Table), (nuint)exponent.u0);
                 EvmStack.WriteSmallWordToSlot(ref topRef, power);
