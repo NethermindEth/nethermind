@@ -12,6 +12,8 @@ using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 using InlineIL;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Int256;
 
@@ -1243,6 +1245,346 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if (TConditional.IsActive)
                 return ExecuteJumpIfOpcode<OffFlag, TCancelable>(ref stack, gas, ref state, pc, opCodeCount);
             return ExecuteOpcode<JumpOpcode<OffFlag>, OffFlag, TCancelable, OnFlag>(ref stack, gas, ref state, pc, opCodeCount);
+        }
+
+        private sealed class KeccakMemo
+        {
+            public const int Sets32Bits = 9;
+            public const int Sets32 = 1 << Sets32Bits;
+            public const int Set32Words = 16; // 2 ways * (4 key + 4 digest) = 128B (64 KiB total, below LOH)
+
+            public const int Sets64Bits = 8;
+            public const int Sets64 = 1 << Sets64Bits;
+            public const int Way64Words = 12; // 8 key + 4 digest = 96B
+            public const int Set64Words = 2 * Way64Words; // 2 ways = 192B (48 KiB total, below LOH)
+
+            public ulong[]? Entries32;
+            public ulong[]? Entries64;
+            public readonly ulong[] Valid32 = new ulong[(Sets32 * 2) / 64];
+            public readonly ulong[] Victim32 = new ulong[Sets32 / 64];
+            public readonly ulong[] Valid64 = new ulong[(Sets64 * 2) / 64];
+            public readonly ulong[] Victim64 = new ulong[Sets64 / 64];
+        }
+
+        /// <summary>Probes the per-VM limb-order 32/64-byte 2-way memo or handles empty inputs inline.</summary>
+        [SkipLocalsInit]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType ExecuteKeccakFast(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount)
+        {
+            const ulong Cost32 = GasCostOf.Sha3 + GasCostOf.Sha3Word;
+            const ulong Cost64 = GasCostOf.Sha3 + 2 * GasCostOf.Sha3Word;
+
+            nint head = stack.Head;
+            if (head < 2) goto Plain;
+
+            ref byte slot = ref Unsafe.Add(ref stack.StackBase, (head - 2) * EvmStack.WordSize);
+            ref ulong limbs = ref Unsafe.As<byte, ulong>(ref slot);
+            ulong count = limbs;
+            if (((count - EvmStack.WordSize) & ~(ulong)EvmStack.WordSize) != 0) goto CheckEmpty;
+
+            if (Vector256.IsHardwareAccelerated)
+            {
+                Vector256<ulong> combined = Vector256.LoadUnsafe(ref limbs) | Vector256.LoadUnsafe(ref limbs, 4);
+                Vector256<ulong> invalidMask = Vector256.Create(~(ulong)uint.MaxValue, ulong.MaxValue, ulong.MaxValue, ulong.MaxValue);
+                bool valid = Avx.IsSupported
+                    ? Avx.TestZ(combined, invalidMask)
+                    : (combined & invalidMask) == Vector256<ulong>.Zero;
+                if (!valid) goto Plain;
+            }
+            else
+            {
+                ref UInt256 lengthWord = ref Unsafe.As<byte, UInt256>(ref slot);
+                ref UInt256 offsetWord = ref Unsafe.Add(ref lengthWord, 1);
+                if ((lengthWord.u1 | lengthWord.u2 | lengthWord.u3
+                    | (offsetWord.u0 >> 32) | offsetWord.u1 | offsetWord.u2 | offsetWord.u3) != 0)
+                    goto Plain;
+            }
+
+            if (count == EvmStack.WordSize)
+            {
+                if (gas < Cost32) goto Plain;
+                ref byte source = ref state.Memory.GetActiveInitializedWord(Unsafe.Add(ref limbs, 4));
+                if (Unsafe.IsNullRef(ref source)) goto Plain;
+
+                if (state.Vm._keccakMemo is not KeccakMemo { Entries32: { } entries32 } memo32)
+                    goto Miss;
+
+                uint set = HashKeccak32(ref source);
+                uint wayBit = set << 1;
+                ulong validMask = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(memo32.Valid32), wayBit >> 6);
+                ref ulong setBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(entries32), (nuint)set * KeccakMemo.Set32Words);
+                if (((validMask >> (int)wayBit) & 1UL) != 0 && Matches32(ref source, ref setBase))
+                {
+                    WriteKeccakDigest(ref slot, ref Unsafe.Add(ref setBase, 4));
+                    gas -= Cost32;
+                    goto Hit;
+                }
+                if (((validMask >> (int)(wayBit + 1)) & 1UL) != 0 && Matches32(ref source, ref Unsafe.Add(ref setBase, 8)))
+                {
+                    WriteKeccakDigest(ref slot, ref Unsafe.Add(ref setBase, 12));
+                    gas -= Cost32;
+                    goto Hit;
+                }
+                goto Miss;
+            }
+            else
+            {
+                if (gas < Cost64) goto Plain;
+                ref byte source = ref state.Memory.GetActiveInitializedRange(Unsafe.Add(ref limbs, 4), 64);
+                if (Unsafe.IsNullRef(ref source)) goto Plain;
+
+                if (state.Vm._keccakMemo is not KeccakMemo { Entries64: { } entries64 } memo64)
+                    goto Miss;
+
+                uint set = HashKeccak64(ref source);
+                uint wayBit = set << 1;
+                ulong validMask = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(memo64.Valid64), wayBit >> 6);
+                ref ulong setBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(entries64), (nuint)set * KeccakMemo.Set64Words);
+                if (((validMask >> (int)wayBit) & 1UL) != 0 && Matches64(ref source, ref setBase))
+                {
+                    WriteKeccakDigest(ref slot, ref Unsafe.Add(ref setBase, 8));
+                    gas -= Cost64;
+                    goto Hit;
+                }
+                ref ulong way1 = ref Unsafe.Add(ref setBase, KeccakMemo.Way64Words);
+                if (((validMask >> (int)(wayBit + 1)) & 1UL) != 0 && Matches64(ref source, ref way1))
+                {
+                    WriteKeccakDigest(ref slot, ref Unsafe.Add(ref way1, 8));
+                    gas -= Cost64;
+                    goto Hit;
+                }
+                goto Miss;
+            }
+
+        Hit:
+            stack.Head = head - 1;
+            pc++;
+            opCodeCount++;
+            return TailDispatch(ref stack, gas, ref state, pc, opCodeCount, NextHandler(ref stack, ref state, pc));
+
+        CheckEmpty:
+            if (count != 0 || gas < GasCostOf.Sha3 || !EvmStack.IsSlotZero(ref slot)) goto Plain;
+            EvmStack.WriteUInt256ToSlot(ref slot, new UInt256(
+                0x7bfad8045d85a470UL, 0xe500b653ca82273bUL, 0x927e7db2dcc703c0UL, 0xc5d2460186f7233cUL));
+            gas -= GasCostOf.Sha3;
+            goto Hit;
+
+        Miss:
+            return ExecuteKeccakMemoMiss(ref stack, gas, ref state, pc, opCodeCount);
+
+        Plain:
+            return ExecuteOpcode<KeccakOpcode<OffFlag>, OffFlag, OffFlag, OnFlag>(
+                ref stack, gas, ref state, pc, opCodeCount);
+        }
+
+        [SkipLocalsInit]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static EvmExceptionType ExecuteKeccakMemoMiss(
+            ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount)
+        {
+            nint head = stack.Head;
+            ref byte slot = ref Unsafe.Add(ref stack.StackBase, (head - 2) * EvmStack.WordSize);
+            ref ulong limbs = ref Unsafe.As<byte, ulong>(ref slot);
+            ulong count = limbs;
+            ulong offset = Unsafe.Add(ref limbs, 4);
+            ulong cost = GasCostOf.Sha3 + GasCostOf.Sha3Word * (count >> 5);
+            ref byte source = ref state.Memory.GetActiveInitializedRange(offset, count);
+
+            KeccakMemo memo = (state.Vm._keccakMemo as KeccakMemo) ?? CreateKeccakMemo(state.Vm);
+            KeccakCache.ComputeTo(MemoryMarshal.CreateReadOnlySpan(ref source, (int)count), out ValueHash256 hash);
+            EvmWord digest = Unsafe.As<ValueHash256, EvmWord>(ref hash).ByteSwap();
+
+            if (count == EvmStack.WordSize)
+            {
+                ulong[] entries32 = memo.Entries32 ??= GC.AllocateUninitializedArray<ulong>(KeccakMemo.Sets32 * KeccakMemo.Set32Words);
+                uint set = HashKeccak32(ref source);
+                uint wayBit = set << 1;
+                ref ulong validWord = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(memo.Valid32), wayBit >> 6);
+                uint way;
+                if (((validWord >> (int)wayBit) & 1UL) == 0)
+                {
+                    way = 0;
+                    validWord |= 1UL << (int)wayBit;
+                }
+                else if (((validWord >> (int)(wayBit + 1)) & 1UL) == 0)
+                {
+                    way = 1;
+                    validWord |= 1UL << (int)(wayBit + 1);
+                }
+                else
+                {
+                    ref ulong victimWord = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(memo.Victim32), set >> 6);
+                    way = (uint)((victimWord >> (int)set) & 1UL);
+                    victimWord ^= 1UL << (int)set;
+                }
+
+                ref ulong target = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(entries32), (nuint)set * KeccakMemo.Set32Words + way * 8);
+                Unsafe.WriteUnaligned(ref Unsafe.As<ulong, byte>(ref target), Unsafe.ReadUnaligned<EvmWord>(ref source));
+                Unsafe.WriteUnaligned(ref Unsafe.As<ulong, byte>(ref Unsafe.Add(ref target, 4)), digest);
+            }
+            else
+            {
+                ulong[] entries64 = memo.Entries64 ??= GC.AllocateUninitializedArray<ulong>(KeccakMemo.Sets64 * KeccakMemo.Set64Words);
+                uint set = HashKeccak64(ref source);
+                uint wayBit = set << 1;
+                ref ulong validWord = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(memo.Valid64), wayBit >> 6);
+                uint way;
+                if (((validWord >> (int)wayBit) & 1UL) == 0)
+                {
+                    way = 0;
+                    validWord |= 1UL << (int)wayBit;
+                }
+                else if (((validWord >> (int)(wayBit + 1)) & 1UL) == 0)
+                {
+                    way = 1;
+                    validWord |= 1UL << (int)(wayBit + 1);
+                }
+                else
+                {
+                    ref ulong victimWord = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(memo.Victim64), set >> 6);
+                    way = (uint)((victimWord >> (int)set) & 1UL);
+                    victimWord ^= 1UL << (int)set;
+                }
+
+                ref ulong target = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(entries64),
+                    (nuint)set * KeccakMemo.Set64Words + way * KeccakMemo.Way64Words);
+                Unsafe.WriteUnaligned(ref Unsafe.As<ulong, byte>(ref target), Unsafe.ReadUnaligned<EvmWord>(ref source));
+                Unsafe.WriteUnaligned(ref Unsafe.As<ulong, byte>(ref Unsafe.Add(ref target, 4)),
+                    Unsafe.ReadUnaligned<EvmWord>(ref Unsafe.Add(ref source, EvmStack.WordSize)));
+                Unsafe.WriteUnaligned(ref Unsafe.As<ulong, byte>(ref Unsafe.Add(ref target, 8)), digest);
+            }
+
+            Unsafe.WriteUnaligned(ref slot, digest);
+            stack.Head = head - 1;
+            gas -= cost;
+            pc++;
+            opCodeCount++;
+            return TailDispatch(ref stack, gas, ref state, pc, opCodeCount, NextHandler(ref stack, ref state, pc));
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static KeccakMemo CreateKeccakMemo(VirtualMachine<TGasPolicy> vm)
+        {
+            KeccakMemo memo = new();
+            vm._keccakMemo = memo;
+            return memo;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static uint HashKeccak32(ref byte source)
+        {
+            const ulong M0 = 0x9E3779B97F4A7C15UL;
+            const ulong M1 = 0xBF58476D1CE4E5B9UL;
+            if (Vector128.IsHardwareAccelerated)
+            {
+                ref ulong words = ref Unsafe.As<byte, ulong>(ref source);
+                Vector128<ulong> lo = Vector128.LoadUnsafe(ref words);
+                Vector128<ulong> hi = Vector128.LoadUnsafe(ref words, 2);
+                Vector128<ulong> folded = lo ^ ((hi << 23) | (hi >> 41));
+                ulong mix = (folded.ToScalar() * M0) ^ (folded.GetElement(1) * M1);
+                return (uint)((mix + (mix >> 32)) * M0 >> (64 - KeccakMemo.Sets32Bits));
+            }
+            else
+            {
+                ref ulong words = ref Unsafe.As<byte, ulong>(ref source);
+                ulong mix = ((words + Unsafe.Add(ref words, 2) * M0) ^ (Unsafe.Add(ref words, 1) + Unsafe.Add(ref words, 3) * M1));
+                return (uint)((mix * M0) >> (64 - KeccakMemo.Sets32Bits));
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static uint HashKeccak64(ref byte source)
+        {
+            const ulong M0 = 0x9E3779B97F4A7C15UL;
+            const ulong M1 = 0xBF58476D1CE4E5B9UL;
+            if (Vector256.IsHardwareAccelerated)
+            {
+                ref ulong words = ref Unsafe.As<byte, ulong>(ref source);
+                Vector256<ulong> v0 = Vector256.LoadUnsafe(ref words);
+                Vector256<ulong> v1 = Vector256.LoadUnsafe(ref words, 4);
+                Vector256<ulong> mixed = v0 ^ ((v1 << 17) | (v1 >> 47));
+                Vector128<ulong> folded = mixed.GetLower() ^ ((mixed.GetUpper() << 29) | (mixed.GetUpper() >> 35));
+                ulong mix = (folded.ToScalar() * M0) ^ (folded.GetElement(1) * M1);
+                return (uint)((mix + (mix >> 32)) * M0 >> (64 - KeccakMemo.Sets64Bits));
+            }
+            else
+            {
+                ref ulong words = ref Unsafe.As<byte, ulong>(ref source);
+                ulong a = words ^ (Unsafe.Add(ref words, 5) * M1);
+                ulong b = Unsafe.Add(ref words, 1) ^ Unsafe.Add(ref words, 6);
+                ulong c = Unsafe.Add(ref words, 2) ^ Unsafe.Add(ref words, 7);
+                ulong d = Unsafe.Add(ref words, 3) ^ (Unsafe.Add(ref words, 4) * M0);
+                ulong mix = (a + c * M0) ^ (b + d * M1);
+                return (uint)((mix * M0) >> (64 - KeccakMemo.Sets64Bits));
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool Matches32(ref byte source, ref ulong entry)
+        {
+            ref ulong words = ref Unsafe.As<byte, ulong>(ref source);
+            if (Vector256.IsHardwareAccelerated)
+            {
+                Vector256<ulong> diff = Vector256.LoadUnsafe(ref words) ^ Vector256.LoadUnsafe(ref entry);
+                return Avx.IsSupported ? Avx.TestZ(diff, diff) : diff == Vector256<ulong>.Zero;
+            }
+            if (Vector128.IsHardwareAccelerated)
+            {
+                Vector128<ulong> diff = (Vector128.LoadUnsafe(ref words) ^ Vector128.LoadUnsafe(ref entry))
+                    | (Vector128.LoadUnsafe(ref words, 2) ^ Vector128.LoadUnsafe(ref entry, 2));
+                return diff == Vector128<ulong>.Zero;
+            }
+            return ((words ^ entry)
+                | (Unsafe.Add(ref words, 1) ^ Unsafe.Add(ref entry, 1))
+                | (Unsafe.Add(ref words, 2) ^ Unsafe.Add(ref entry, 2))
+                | (Unsafe.Add(ref words, 3) ^ Unsafe.Add(ref entry, 3))) == 0;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool Matches64(ref byte source, ref ulong entry)
+        {
+            ref ulong words = ref Unsafe.As<byte, ulong>(ref source);
+            if (Vector256.IsHardwareAccelerated)
+            {
+                Vector256<ulong> diff = (Vector256.LoadUnsafe(ref words) ^ Vector256.LoadUnsafe(ref entry))
+                    | (Vector256.LoadUnsafe(ref words, 4) ^ Vector256.LoadUnsafe(ref entry, 4));
+                return Avx.IsSupported ? Avx.TestZ(diff, diff) : diff == Vector256<ulong>.Zero;
+            }
+            if (Vector128.IsHardwareAccelerated)
+            {
+                Vector128<ulong> diff = (Vector128.LoadUnsafe(ref words) ^ Vector128.LoadUnsafe(ref entry))
+                    | (Vector128.LoadUnsafe(ref words, 2) ^ Vector128.LoadUnsafe(ref entry, 2))
+                    | (Vector128.LoadUnsafe(ref words, 4) ^ Vector128.LoadUnsafe(ref entry, 4))
+                    | (Vector128.LoadUnsafe(ref words, 6) ^ Vector128.LoadUnsafe(ref entry, 6));
+                return diff == Vector128<ulong>.Zero;
+            }
+            return ((words ^ entry)
+                | (Unsafe.Add(ref words, 1) ^ Unsafe.Add(ref entry, 1))
+                | (Unsafe.Add(ref words, 2) ^ Unsafe.Add(ref entry, 2))
+                | (Unsafe.Add(ref words, 3) ^ Unsafe.Add(ref entry, 3))
+                | (Unsafe.Add(ref words, 4) ^ Unsafe.Add(ref entry, 4))
+                | (Unsafe.Add(ref words, 5) ^ Unsafe.Add(ref entry, 5))
+                | (Unsafe.Add(ref words, 6) ^ Unsafe.Add(ref entry, 6))
+                | (Unsafe.Add(ref words, 7) ^ Unsafe.Add(ref entry, 7))) == 0;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void WriteKeccakDigest(ref byte slot, ref ulong digestRef)
+        {
+            if (Vector256.IsHardwareAccelerated)
+            {
+                Vector256.LoadUnsafe(ref digestRef).AsByte().StoreUnsafe(ref slot);
+            }
+            else if (Vector128.IsHardwareAccelerated)
+            {
+                Vector128.LoadUnsafe(ref digestRef).AsByte().StoreUnsafe(ref slot);
+                Vector128.LoadUnsafe(ref digestRef, 2).AsByte().StoreUnsafe(ref slot, 16);
+            }
+            else
+            {
+                EvmStack.WriteUInt256ToSlot(ref slot, in Unsafe.As<ulong, UInt256>(ref digestRef));
+            }
         }
     }
 }

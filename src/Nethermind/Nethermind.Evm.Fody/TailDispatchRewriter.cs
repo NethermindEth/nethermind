@@ -48,7 +48,8 @@ internal static class TailDispatchRewriter
                     // and enforce the same tail position as an indirect transfer through the dispatch table.
                     bool direct = template.Parameters.Count == 5 && method.DeclaringType == dispatch
                         && instruction.OpCode == OpCodes.Call
-                        && reference.Name is "ExecuteOpcode" or "ExecuteJumpIfOpcode" or "ExecuteSelectorChain" or "ReadPaddedInput" or "FailCheckedOpcode";
+                        && reference.Name is "ExecuteOpcode" or "ExecuteJumpIfOpcode" or "ExecuteSelectorChain"
+                            or "ReadPaddedInput" or "FailCheckedOpcode" or "ExecuteKeccakMemoMiss";
                     if (!direct && reference.Name != marker.Name) continue;
                     MethodDefinition target = reference.Resolve();
                     if (target is null || target.DeclaringType != dispatch

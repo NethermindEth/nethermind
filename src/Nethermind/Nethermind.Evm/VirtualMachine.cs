@@ -282,6 +282,9 @@ public partial class VirtualMachine<TGasPolicy>(
     /// call needs is borrowed for that transaction rather than kept for the life of this instance.</remarks>
     private byte[]? _pooledPrecompileScratch;
 
+    /// <summary>Lazily allocated 2-way set-associative 32/64-byte Keccak memo storing digests in stack limb layout.</summary>
+    internal object? _keccakMemo;
+
     /// <summary>Whether a pooled precompile scratch is currently borrowed. Always false between transactions.</summary>
     internal bool HoldsPooledPrecompileScratch => _pooledPrecompileScratch is not null;
 
@@ -944,6 +947,7 @@ public partial class VirtualMachine<TGasPolicy>(
     {
         VmState<TGasPolicy>?[] frames = Interlocked.Exchange(ref FrameCache, Array.Empty<VmState<TGasPolicy>?>());
         EnvironmentCache = Array.Empty<ExecutionEnvironment?>();
+        _keccakMemo = null;
         if (_currentState is null && _stateStack.Count == 0)
         {
             VmState<TGasPolicy>.ReturnCachedStacks(frames);
