@@ -168,10 +168,10 @@ namespace Nethermind.Synchronization.Blocks
         // rejection are still to become the head, and the same blocks can be handed to the downloader again.
         private void MarkAccepted(ulong blockNumber)
         {
-            RejectedBlock? rejection = Volatile.Read(ref _firstRejection);
-            if (rejection is not null && blockNumber >= rejection.Number)
+            // Retried: a lower block rejected meanwhile replaces the record, and this block is past that one too
+            while (Volatile.Read(ref _firstRejection) is { } rejection && blockNumber >= rejection.Number)
             {
-                Interlocked.CompareExchange(ref _firstRejection, null, rejection);
+                if (ReferenceEquals(Interlocked.CompareExchange(ref _firstRejection, null, rejection), rejection)) return;
             }
         }
 
