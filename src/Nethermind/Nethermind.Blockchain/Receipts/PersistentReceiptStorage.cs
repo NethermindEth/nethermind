@@ -353,7 +353,6 @@ namespace Nethermind.Blockchain.Receipts
         private void PruneOldTxIndex(Block newMain)
         {
             if (!TryGetOldTxIndexBlockNumber(newMain, out ulong oldBlockNumber)) return;
-            RaiseLowestIndexedTxBlockNumber(oldBlockNumber + 1);
 
             lock (_writeLock)
             {
@@ -377,7 +376,6 @@ namespace Nethermind.Blockchain.Receipts
             oldBlock = default;
             if (!TryGetOldTxIndexBlockNumber(newMain, out ulong oldBlockNumber)) return false;
 
-            RaiseLowestIndexedTxBlockNumber(oldBlockNumber + 1);
             return TryGetOldTxIndexBlock(oldBlockNumber, out oldBlock);
         }
 
@@ -423,6 +421,9 @@ namespace Nethermind.Blockchain.Receipts
             IWriteBatch writeBatch,
             HashSet<ValueHash256>? finalDeletedTxHashes = null)
         {
+            // Here and not where the prune starts: without the old block no entry is removed, and that block may yet
+            // be stored and indexed. Written before the batch that removes the entries is committed.
+            RaiseLowestIndexedTxBlockNumber(block.Number + 1);
             try
             {
                 RemoveBlockTx(ref block, writeBatch, finalDeletedTxHashes);

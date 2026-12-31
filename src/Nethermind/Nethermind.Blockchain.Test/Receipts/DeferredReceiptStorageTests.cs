@@ -295,6 +295,31 @@ public class DeferredReceiptStorageTests(bool useCompactReceipts)
         }
     }
 
+    [TestCase(true, true, 2ul, TestName = "Deferred_prune_raises_the_index_floor_above_the_block_it_removes")]
+    [TestCase(true, false, 0ul, TestName = "Deferred_prune_leaves_the_index_floor_when_the_old_body_is_missing")]
+    [TestCase(false, false, 0ul, TestName = "Deferred_prune_leaves_the_index_floor_when_the_old_block_is_unknown")]
+    [MaxTime(Timeout.MaxTestTime)]
+    public void Deferred_prune_records_the_index_floor_only_for_a_block_it_removes(bool hashKnown, bool bodyStored, ulong expectedFloor)
+    {
+        _receiptConfig.TxLookupLimit = 1;
+        Block oldBlock = Build.A.Block.WithNumber(1).WithTransactions(Build.A.Transaction.WithNonce(1).SignedAndResolved().TestObject).TestObject;
+        Block newBlock = Build.A.Block.WithNumber(2).WithTransactions(Build.A.Transaction.WithNonce(2).SignedAndResolved().TestObject).TestObject;
+
+        _blockTree.FindBestSuggestedHeader().Returns(newBlock.Header);
+        _blockTree.FindBlockHash(oldBlock.Number).Returns(hashKnown ? oldBlock.Hash : null);
+        _blockTree.FindBlockHash(newBlock.Number).Returns(newBlock.Hash);
+        _blockStore.GetReceiptRecoveryBlock(oldBlock.Number, oldBlock.Hash!).Returns(bodyStored ? new ReceiptRecoveryBlock(oldBlock) : (ReceiptRecoveryBlock?)null);
+
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(newBlock));
+        _writer.Pump();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_storage.FindBlockHash(newBlock.Transactions[0].Hash!), Is.EqualTo(newBlock.Hash), "the new block is indexed");
+            Assert.That(_storage.LowestIndexedTxBlockNumber, Is.EqualTo(expectedFloor));
+        }
+    }
+
     [Test, MaxTime(Timeout.MaxTestTime)]
     public void Pending_index_scan_resolves_each_tx_to_its_own_block()
     {

@@ -2245,6 +2245,46 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool flatFil
         }
     }
 
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void LowestIndexedTxBlockNumber_is_not_raised_by_a_prune_that_finds_no_old_block([Values] bool hashKnown)
+    {
+        // On the storage of the fixture, which reads the limit when it prunes: a second storage would also listen to
+        // the block tree, and its prune could be the one that sets the signal.
+        _receiptConfig.TxLookupLimit = 1000ul;
+        Block newHead = Build.A.Block.WithNumber(1001).TestObject;
+        ulong oldBlockNumber = newHead.Number - 1000ul;
+        using ManualResetEventSlim pruneLookedForTheOldBlock = new();
+        _blockTree.FindBestSuggestedHeader().Returns(newHead.Header);
+        if (hashKnown)
+        {
+            _blockTree.FindBlockHash(oldBlockNumber).Returns(TestItem.KeccakB);
+            _blockStore.GetReceiptRecoveryBlock(oldBlockNumber, TestItem.KeccakB).Returns(_ =>
+            {
+                pruneLookedForTheOldBlock.Set();
+                return (ReceiptRecoveryBlock?)null;
+            });
+        }
+        else
+        {
+            _blockTree.FindBlockHash(oldBlockNumber).Returns(_ =>
+            {
+                pruneLookedForTheOldBlock.Set();
+                return (Hash256?)null;
+            });
+        }
+
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(newHead));
+
+        // The old index is pruned in a Task.Run, which the thread pool of a loaded runner can start well after a second.
+        bool pruneRan = pruneLookedForTheOldBlock.Wait(10000);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(pruneRan, Is.True);
+            Assert.That(_storage.LowestIndexedTxBlockNumber, Is.Zero, "nothing was removed");
+        }
+    }
+
     [Test]
     public void LowestIndexedTxBlockNumber_stays_zero_while_every_block_is_indexed()
     {
