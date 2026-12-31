@@ -164,19 +164,18 @@ public class ChainLevelHelper(
         validHeaders = 0;
         downloaded = null;
 
-        BlockHeader? current = _beaconPivot.ProcessDestination;
-        if (current?.Hash is null || header.Number > current.Number) return false;
+        BlockHeader? destination = _beaconPivot.ProcessDestination;
+        if (destination?.Hash is null || header.Number > destination.Number) return false;
 
         List<BlockInfo> branch = [];
-        ulong number = current.Number;
-        Hash256 hash = current.Hash;
+        ulong number = destination.Number;
+        Hash256 hash = destination.Hash;
         while (true)
         {
             if (number < header.Number && header.Number - number <= (ulong)headers.Length && headers[^(int)(header.Number - number)].Hash == hash)
             {
                 validHeaders = headers.Length - (int)(header.Number - number) + 1;
-                RestoreBranch();
-                return true;
+                return RestoreBranch() || TryRestoreBeaconMainChain(header, headers, out validHeaders, out downloaded);
             }
 
             (BlockInfo? info, ChainLevelInfo? level) = _blockTree.GetInfo(number, hash);
@@ -186,8 +185,7 @@ public class ChainLevelHelper(
                 // A downloaded block is no longer a beacon block, and forward sync continues from it.
                 downloaded = _blockTree.FindHeader(hash, BlockTreeLookupOptions.None, number);
                 if (downloaded is null) return MissingHeader();
-                RestoreBranch();
-                return true;
+                return RestoreBranch() || TryRestoreBeaconMainChain(header, headers, out validHeaders, out downloaded);
             }
 
             // The split can be below the first of the headers when a block of the other branch is downloaded, so the walk goes on
@@ -200,7 +198,7 @@ public class ChainLevelHelper(
                 branch.Add(info);
             }
 
-            current = _blockTree.FindHeader(hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing, number);
+            BlockHeader? current = _blockTree.FindHeader(hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing, number);
             if (current is null) return MissingHeader();
             hash = current.ParentHash!;
             number--;
@@ -212,12 +210,18 @@ public class ChainLevelHelper(
             return false;
         }
 
-        void RestoreBranch()
+        // A concurrent reorg sets the destination before it marks its branch, so when the destination is still the same after the
+        // write, that reorg marks its branch over this one. Otherwise the walk has to be repeated from the new destination.
+        bool RestoreBranch()
         {
-            if (branch.Count == 0) return;
-            branch.Reverse();
-            _blockTree.UpdateBeaconMainChain(branch, branch[^1].BlockNumber);
-            if (_logger.IsDebug) _logger.Debug($"Restored {branch.Count} beacon main chain blocks around {header.ToString(BlockHeader.Format.FullHashAndNumber)}");
+            if (branch.Count > 0)
+            {
+                branch.Reverse();
+                _blockTree.UpdateBeaconMainChain(branch, branch[^1].BlockNumber);
+                if (_logger.IsDebug) _logger.Debug($"Restored {branch.Count} beacon main chain blocks around {header.ToString(BlockHeader.Format.FullHashAndNumber)}");
+            }
+
+            return _beaconPivot.ProcessDestination?.Hash == destination.Hash;
         }
     }
 

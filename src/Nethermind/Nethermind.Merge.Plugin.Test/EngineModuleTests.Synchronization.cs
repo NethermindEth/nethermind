@@ -1008,6 +1008,55 @@ public partial class EngineModuleTests
         }
     }
 
+    /// <param name="duringForkchoice">Whether the repair runs inside the forkchoice update, or the update inside the repair.</param>
+    [Test]
+    public async Task Forward_sync_follows_a_forkchoice_that_races_with_the_repair_of_the_old_branch([Values] bool duringForkchoice)
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain(configurer: static builder => builder.AddDecorator<IBlockTree, UpdateHookBlockTree>());
+        UpdateHookBlockTree blockTree = (UpdateHookBlockTree)chain.BlockTree;
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        Hash256 startingHead = blockTree.HeadHash!;
+        ExecutionPayload start = ExecutionPayload.Create(blockTree.Head!);
+        ExecutionPayload[] followed = await CreateBlockRequestBranch(chain, start, Address.Zero, 4);
+        ExecutionPayload[] other = await CreateBlockRequestBranch(chain, start, TestItem.AddressD, 4);
+
+        await rpc.engine_newPayloadV1(followed[^1]);
+        await SetHead(followed[^1]);
+        InsertBeaconHeader(chain, other[0]);
+        foreach (ExecutionPayload payload in followed[..^1].Reverse()) InsertBeaconHeader(chain, payload);
+        foreach (ExecutionPayload payload in other[1..].Reverse()) InsertBeaconHeader(chain, payload);
+
+        BlockHeader[]? headers = null;
+        blockTree.BeforeNextUpdate = duringForkchoice ? GetNextHeaders : () => SetHead(other[^1]).GetAwaiter().GetResult();
+        if (duringForkchoice) await SetHead(other[^1]);
+        else GetNextHeaders();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.BeaconPivot!.ProcessDestination?.Hash, Is.EqualTo(other[^1].BlockHash));
+            Assert.That(headers?.Select(static h => h.Hash), Is.EqualTo(new[] { startingHead, other[0].BlockHash, other[1].BlockHash }));
+            Assert.That(other.Select(p => blockTree.FindLevel(p.BlockNumber)!.BeaconMainChainBlock!.BlockHash), Is.EqualTo(other.Select(static p => p.BlockHash)));
+        }
+
+        void GetNextHeaders() => headers = new ChainLevelHelper(blockTree, chain.BeaconPivot!, new SyncConfig(), chain.LogManager).GetNextHeaders(3);
+
+        Task SetHead(ExecutionPayload head) => rpc.engine_forkchoiceUpdatedV1(new ForkchoiceStateV1(head.BlockHash, startingHead, startingHead));
+    }
+
+    /// <summary>Runs an action right before the next update of the beacon main chain is written.</summary>
+    private sealed class UpdateHookBlockTree(IBlockTree inner) : BlockTreeTestDouble(inner)
+    {
+        public Action? BeforeNextUpdate { get; set; }
+
+        public override void UpdateBeaconMainChain(IReadOnlyList<BlockInfo>? blockInfos, ulong clearBeaconMainChainStartPoint)
+        {
+            Action? action = BeforeNextUpdate;
+            BeforeNextUpdate = null;
+            action?.Invoke();
+            base.UpdateBeaconMainChain(blockInfos, clearBeaconMainChainStartPoint);
+        }
+    }
+
     [Test]
     public async Task Returns_to_the_old_head_after_its_sibling_restarted_the_header_sync()
     {
