@@ -156,6 +156,23 @@ namespace Nethermind.TxPool.Collections
                 : 0;
         }
 
+        /// <summary>Finds the transaction that uses account nonce <paramref name="nonce"/> of <paramref name="sender"/>.</summary>
+        /// <remarks>An EIP-8250 keyed transaction is skipped, as its <c>Nonce</c> is a sequence in its own domain.</remarks>
+        internal MempoolTransaction? FindByAccountNonce(Address sender, ulong nonce)
+        {
+            using McsLock.Disposable lockRelease = Lock.Acquire();
+
+            if (_buckets.TryGetValue(sender, out EnhancedSortedSet<MempoolTransaction>? bucket))
+            {
+                foreach (MempoolTransaction transaction in bucket)
+                {
+                    if (transaction.Nonce == nonce && !KeyedNonceManager.UsesKeyedNonce(transaction.Transaction)) return transaction;
+                }
+            }
+
+            return null;
+        }
+
         /// <summary>The nonce following a sender's pending transactions when the bucket count alone settles it,
         /// without walking the bucket.</summary>
         /// <remarks>Declines whenever the bucket holds an EIP-8250 keyed entry: its <c>Nonce</c> is a sequence in

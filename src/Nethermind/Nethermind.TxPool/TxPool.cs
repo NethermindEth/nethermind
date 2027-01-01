@@ -3451,6 +3451,23 @@ namespace Nethermind.TxPool
         public bool TryGetPendingTransaction(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? transaction) =>
             TryGetPendingTransactionByHash(in hash, out transaction);
 
+        /// <inheritdoc/>
+        public bool TryGetPendingTransaction(Address sender, ulong nonce, [NotNullWhen(true)] out MempoolTransaction? transaction)
+        {
+            transaction = _transactions.FindByAccountNonce(sender, nonce);
+            if (transaction is not null) return true;
+
+            Hash256? missing = null;
+            while (_blobTransactions.FindByAccountNonce(sender, nonce) is { } light && light.Hash != missing)
+            {
+                if (_blobTransactions.TryGetMempoolTransaction(light.Hash!, out transaction)) return true;
+                // A same-nonce replacement can take the place of the light record before its full one is read.
+                missing = light.Hash;
+            }
+
+            return _broadcaster.TryGetPersistentTx(sender, nonce, out transaction);
+        }
+
         private bool TryGetPendingTransactionByHash(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? transaction) =>
             _blobTransactions.TryGetMempoolTransaction(hash, out transaction)
             || _transactions.TryGetValue(hash, out transaction)

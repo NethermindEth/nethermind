@@ -310,6 +310,30 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
+        public void Lookup_by_nonce_should_find_a_transaction_only_the_broadcaster_still_holds()
+        {
+            _txPool = CreatePool(new TxPoolConfig { Size = 1 });
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            EnsureSenderBalance(TestItem.AddressB, UInt256.MaxValue);
+            Transaction local = GetTransaction(0, GasCostOf.Transaction, 1, TestItem.AddressF, [], TestItem.PrivateKeyA);
+            Transaction better = GetTransaction(0, GasCostOf.Transaction, 10, TestItem.AddressF, [], TestItem.PrivateKeyB);
+#pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
+            Assert.That(_txPool.SubmitTx(local, TxHandlingOptions.PersistentBroadcast), Is.EqualTo(AcceptTxResult.Accepted));
+            Assert.That(_txPool.SubmitTx(better, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+#pragma warning restore NUnit2045
+            Assert.That(_txPool.GetPendingTransactionsBySender(TestItem.AddressA), Is.Empty, "precondition: evicted from the pool");
+
+            bool found = _txPool.TryGetPendingTransaction(TestItem.AddressA, 0, out MempoolTransaction? transaction);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(found, Is.True);
+                Assert.That(transaction?.Hash, Is.EqualTo(local.Hash));
+                Assert.That(_txPool.TryGetPendingTransaction(TestItem.AddressA, 1, out _), Is.False);
+            }
+        }
+
+        [Test]
         public async Task Derived_pool_rejection_cannot_recycle_retained_transaction()
         {
             _txPool = CreatePool();
