@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using Microsoft.Extensions.ObjectPool;
@@ -533,6 +534,8 @@ public partial class BlockAccessListManager
             WorldState.Clear();
             WorldState.SetIndex(balIndex);
             _balWorldState?.SetBlockAccessIndex(balIndex);
+            Debug.Assert(contextVersion == 0 || _balWorldState is not null,
+                "Only parallel processors can reuse a block context without resetting cumulative gas.");
             if (contextVersion == 0 || _appliedContextVersion != contextVersion)
             {
                 TxProcessorAdapter.SetBlockExecutionContext(in blockExecutionContext);
