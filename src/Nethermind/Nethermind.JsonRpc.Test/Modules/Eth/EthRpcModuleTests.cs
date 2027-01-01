@@ -469,6 +469,86 @@ public partial class EthRpcModuleTests
         Assert.That(serialized, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":null,\"id\":67}"));
     }
 
+    [Test]
+    public async Task Eth_getTransactionBySenderAndNonce_finds_mined_transaction([Values(0UL, 1UL, 2UL)] ulong nonce)
+    {
+        using Context ctx = await Context.Create();
+        Transaction expected = FindMinedTransaction(ctx.Test, TestItem.AddressA, nonce);
+
+        string serialized = await ctx.Test.TestEthRpc("eth_getTransactionBySenderAndNonce", TestItem.AddressA, nonce.ToHexString(true));
+
+        string byHash = await ctx.Test.TestEthRpc("eth_getTransactionByHash", expected.Hash);
+        Assert.That(JToken.Parse(serialized), Is.EqualTo(JToken.Parse(byHash)).Using(JToken.EqualityComparer));
+    }
+
+    [Test]
+    public async Task Eth_getTransactionBySenderAndNonce_finds_pending_transaction([Values] bool blob)
+    {
+        using Context ctx = await Context.CreateWithCancunEnabled();
+        TransactionBuilder<Transaction> builder = Build.A.Transaction.To(TestItem.AddressB).WithNonce(3).WithMaxFeePerGas(10.GWei).WithMaxPriorityFeePerGas(10.GWei);
+        builder = blob ? builder.WithShardBlobTxTypeAndFields() : builder.WithType(TxType.EIP1559);
+        MempoolTransaction transaction = builder.SignedAndResolved(TestItem.PrivateKeyA).MempoolTestObject;
+        Assert.That(ctx.Test.TxPool.SubmitTx(transaction, TxHandlingOptions.PersistentBroadcast), Is.EqualTo(AcceptTxResult.Accepted));
+
+        using ResultWrapper<TransactionForRpc?> result = ctx.Test.EthRpcModule.eth_getTransactionBySenderAndNonce(TestItem.AddressA, 3);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Data?.Hash, Is.EqualTo(transaction.Hash));
+            Assert.That(result.Data?.BlockHash, Is.Null);
+        }
+    }
+
+    [Test]
+    public async Task Eth_getTransactionBySenderAndNonce_returns_null_without_a_matching_transaction()
+    {
+        using Context ctx = await Context.Create();
+        Transaction deployment = Build.A.Transaction.WithCode([]).WithNonce(3).WithGasLimit(100_000).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        await ctx.Test.AddBlock(deployment);
+        Address contract = ContractAddress.From(TestItem.AddressA, 3);
+        ctx.Test.StateReader.TryGetAccount(ctx.Test.BlockTree.Head!.Header, contract, out AccountStruct account);
+        Assert.That(account.Nonce, Is.EqualTo(1UL), "the creation used the contract's nonce 0");
+
+        using (Assert.EnterMultipleScope())
+        {
+            foreach ((Address sender, ulong nonce) in new[] { (TestItem.AddressA, 4UL), (TestItem.AddressF, 0UL), (contract, 0UL) })
+            {
+                using ResultWrapper<TransactionForRpc?> result = ctx.Test.EthRpcModule.eth_getTransactionBySenderAndNonce(sender, nonce);
+                Assert.That(result.Result.ResultType, Is.EqualTo(ResultType.Success), $"{sender} {nonce}");
+                Assert.That(result.Data, Is.Null, $"{sender} {nonce}");
+            }
+        }
+    }
+
+    [TestCase(1UL, 3UL, true, TestName = "Transaction in the oldest block with state")]
+    [TestCase(0UL, 2UL, true, TestName = "Transaction in the oldest block with state, below the head")]
+    [TestCase(0UL, 3UL, false, TestName = "Transaction below the oldest block with state")]
+    [TestCase(2UL, 4UL, false, TestName = "No state for the head")]
+    public async Task Eth_getTransactionBySenderAndNonce_with_pruned_state(ulong nonce, ulong oldestStateBlock, bool found)
+    {
+        IBlockchainBridge bridge = Substitute.For<IBlockchainBridge>();
+        bridge.HasStateForBlock(Arg.Any<BlockHeader>()).Returns(call => call.Arg<BlockHeader>().Number >= oldestStateBlock);
+        using Context ctx = await Context.Create(blockchainBridge: bridge);
+
+        using ResultWrapper<TransactionForRpc?> result = ctx.Test.EthRpcModule.eth_getTransactionBySenderAndNonce(TestItem.AddressA, nonce);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.ErrorCode, Is.EqualTo(found ? ErrorCodes.None : ErrorCodes.ResourceUnavailable));
+            Assert.That(result.Data?.Hash, Is.EqualTo(found ? FindMinedTransaction(ctx.Test, TestItem.AddressA, nonce).Hash : null));
+        }
+    }
+
+    private static Transaction FindMinedTransaction(TestRpcBlockchain chain, Address sender, ulong nonce)
+    {
+        for (Block? block = chain.BlockTree.Head; block is not null; block = chain.BlockTree.FindParent(block, BlockTreeLookupOptions.None))
+        {
+            if (block.Transactions.FirstOrDefault(tx => tx.SenderAddress == sender && tx.Nonce == nonce) is { } transaction) return transaction;
+        }
+
+        throw new InvalidOperationException($"No transaction of {sender} with nonce {nonce}.");
+    }
+
     [TestCase(false, "{\"jsonrpc\":\"2.0\",\"result\":{\"difficulty\":\"0xf4240\",\"extraData\":\"0x010203\",\"gasLimit\":\"0x3d0900\",\"gasUsed\":\"0x0\",\"hash\":\"0xa2a9f03b9493046696099d27b2612b99497aa1f392ec966716ab393c715a5bb6\",\"logsBloom\":\"0x00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\",\"miner\":\"0x0000000000000000000000000000000000000000\",\"mixHash\":\"0x2ba5557a4c62a513c7e56d1bf13373e0da6bec016755483e91589fe1c6d212e2\",\"nonce\":\"0x00000000000003e8\",\"number\":\"0x0\",\"parentHash\":\"0xff483e972a04a9a62bb4b7d04ae403c615604e4090521ecc5bb7af67f71be09c\",\"receiptsRoot\":\"0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421\",\"sha3Uncles\":\"0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347\",\"size\":\"0x201\",\"stateRoot\":\"0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421\",\"timestamp\":\"0xf4240\",\"transactions\":[],\"transactionsRoot\":\"0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421\",\"uncles\":[]},\"id\":67}")]
     [TestCase(true, "{\"jsonrpc\":\"2.0\",\"result\":{\"difficulty\":\"0xf4240\",\"extraData\":\"0x010203\",\"gasLimit\":\"0x3d0900\",\"gasUsed\":\"0x0\",\"hash\":\"0xa2a9f03b9493046696099d27b2612b99497aa1f392ec966716ab393c715a5bb6\",\"logsBloom\":\"0x00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\",\"miner\":\"0x0000000000000000000000000000000000000000\",\"mixHash\":\"0x2ba5557a4c62a513c7e56d1bf13373e0da6bec016755483e91589fe1c6d212e2\",\"nonce\":\"0x00000000000003e8\",\"number\":\"0x0\",\"parentHash\":\"0xff483e972a04a9a62bb4b7d04ae403c615604e4090521ecc5bb7af67f71be09c\",\"receiptsRoot\":\"0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421\",\"sha3Uncles\":\"0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347\",\"size\":\"0x201\",\"stateRoot\":\"0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421\",\"timestamp\":\"0xf4240\",\"baseFeePerGas\":\"0x0\",\"transactions\":[],\"transactionsRoot\":\"0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421\",\"uncles\":[]},\"id\":67}")]
     public async Task Eth_get_uncle_by_block_number_and_index(bool eip1559, string expectedJson)

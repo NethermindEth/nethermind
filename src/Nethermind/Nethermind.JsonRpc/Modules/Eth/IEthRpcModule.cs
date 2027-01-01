@@ -307,6 +307,14 @@ namespace Nethermind.JsonRpc.Modules.Eth
 
         [JsonRpcMethod(IsImplemented = true,
             ResultCanBeNull = true,
+            Description = "Retrieves the transaction an account sent with the given nonce: the mined one, or the pending one when the nonce is not used yet."
+                + " A mined transaction is found through the historical state, so one older than the state the node keeps fails with a resource unavailable error.",
+            IsSharable = true)]
+        ResultWrapper<TransactionForRpc?> eth_getTransactionBySenderAndNonce(
+            [JsonRpcParameter(ExampleValue = "[\"0xadb540569e2db497bd973c141b0b63be98461e40\",\"0x5b\"]")] Address sender, ulong nonce);
+
+        [JsonRpcMethod(IsImplemented = true,
+            ResultCanBeNull = true,
             Description = "Retrieves a transaction RLP by block hash and index",
             IsSharable = true)]
         ResultWrapper<ArrayPoolList<byte>?> eth_getRawTransactionByBlockHashAndIndex(
