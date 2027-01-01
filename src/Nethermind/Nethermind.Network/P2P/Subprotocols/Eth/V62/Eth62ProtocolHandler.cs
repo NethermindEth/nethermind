@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
@@ -48,6 +49,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
         protected readonly record struct TransactionsRequest(IOwnedReadOnlyList<MempoolTransaction> Transactions, int StartIndex)
         {
             internal IDisposable? WorkReservation { get; init; }
+            internal bool MadeHashingProgress { get; init; }
             internal bool Solicited { get; init; }
             internal PooledTransactionRequests.ResponseContext? ResponseContext { get; init; }
         }
@@ -379,7 +381,8 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                 ReportReceivedTransaction(AcceptTxResult.MaxTxSizeExceeded);
             }
 
-            TryScheduleTransactions(msg, _handleSlow);
+            if (msg.HasDeferredFrameHashes) ScheduleFrameTransactions(msg, pooled: false);
+            else TryScheduleTransactions(msg, _handleSlow);
         }
 
         private static bool ContainsBlobTransaction(ReadOnlySpan<MempoolTransaction> transactions)
@@ -415,9 +418,78 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
         private protected void HandlePooledTransactions(TransactionsMessage msg, bool solicited = false,
             PeerWorkQuota.Reservation? reservation = null, PooledTransactionRequests.ResponseContext? context = null)
         {
-            if (!TryScheduleTransactions(msg, _handlePooledTransactionsSlow, solicited, reservation, context))
+            if (msg.HasDeferredFrameHashes)
+            {
+                context?.Dispose();
+                ScheduleFrameTransactions(msg, pooled: true);
+            }
+            else if (!TryScheduleTransactions(msg, _handlePooledTransactionsSlow, solicited, reservation, context))
             {
                 IgnorePooledTransactionResponse();
+            }
+        }
+
+        private static readonly TimeSpan HashingSlice = TimeSpan.FromMilliseconds(50);
+
+        private protected void ScheduleFrameTransactions(TransactionsMessage message, bool pooled,
+            PooledTransactionRequests.Request? snapshot = null, Func<PooledTransactionRequests.ResponseContext>? createContext = null)
+        {
+            if (!TryScheduleTransactions(message, HashAndHandle, snapshot is not null, snapshot?.Reservation))
+            {
+                snapshot?.Dispose();
+                if (pooled) IgnorePooledTransactionResponse();
+            }
+
+            ValueTask HashAndHandle(TransactionsRequest request, CancellationToken cancellationToken)
+            {
+                bool progressed = false;
+                bool rescheduled = false;
+                bool transferred = false;
+                try
+                {
+                    ReadOnlySpan<MempoolTransaction> transactions = request.Transactions.AsSpan();
+                    long started = Stopwatch.GetTimestamp();
+                    for (int i = request.StartIndex; ; i++)
+                    {
+                        if (Session.IsClosing) return ValueTask.CompletedTask;
+                        bool sliceUsed = i > request.StartIndex && i < transactions.Length
+                            && Stopwatch.GetElapsedTime(started) >= HashingSlice;
+                        if (sliceUsed || cancellationToken.IsCancellationRequested)
+                        {
+                            rescheduled = i > request.StartIndex && BackgroundTaskScheduler.TryRescheduleBackgroundTask(
+                                request with { StartIndex = i }, HashAndHandle, request.WorkReservation,
+                                static (continued, lease) => continued with { WorkReservation = lease });
+                            return ValueTask.CompletedTask;
+                        }
+
+                        if (i == transactions.Length) break;
+                        Transaction tx = transactions[i].Transaction;
+                        if (tx.Type != TxType.FrameTx || tx.FullHash is not null) continue;
+                        FrameTxHash.SetHashes(tx);
+                        progressed = true;
+                    }
+
+                    request = request with { StartIndex = 0, MadeHashingProgress = progressed, ResponseContext = createContext?.Invoke() };
+                    transferred = true;
+                }
+                catch (Exception exception) when (exception is RlpReaderException or SubprotocolException)
+                {
+                    RlpxErrorHandler.TryHandle(Session, exception, Logger);
+                    return ValueTask.CompletedTask;
+                }
+                finally
+                {
+                    if (!rescheduled) snapshot?.Dispose();
+                    if (!rescheduled && !transferred)
+                    {
+                        ReturnUnsubmittedTransactions(request.Transactions.AsSpan());
+                        request.Transactions.Dispose();
+                        if (pooled) IgnorePooledTransactionResponse();
+                    }
+                }
+
+                if (pooled) return HandlePooledTransactionsSlow(request, cancellationToken);
+                return HandleSlow(request, cancellationToken);
             }
         }
 
@@ -447,7 +519,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             try
             {
                 _floodController.ReportPooledTransactionsReturned(request.Transactions.AsSpan());
-                if (!cancellationToken.IsCancellationRequested
+                if ((!cancellationToken.IsCancellationRequested || request.MadeHashingProgress)
                     && request.ResponseContext is { } context
                     && this is IMessageHandler<PooledTransactionRequestMessage> requester)
                 {
@@ -490,7 +562,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
 
                     if (cancellationToken.IsCancellationRequested)
                     {
-                        if (currentIdx == request.StartIndex)
+                        if (currentIdx == request.StartIndex && !request.MadeHashingProgress)
                         {
                             // Cancelled before processing any transaction; rescheduling would just loop. Disposal handled in finally.
                             return ValueTask.CompletedTask;
@@ -523,7 +595,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
         }
 
         protected bool TryContinueTransactions(TransactionsRequest request, int index) =>
-            BackgroundTaskScheduler.TryRescheduleBackgroundTask(request with { StartIndex = index }, _handleSlow,
+            BackgroundTaskScheduler.TryRescheduleBackgroundTask(request with { StartIndex = index, MadeHashingProgress = false }, _handleSlow,
                 request.WorkReservation, static (continued, lease) => continued with { WorkReservation = lease });
 
         protected static void ReturnUnsubmittedTransactions(ReadOnlySpan<MempoolTransaction> transactions)
