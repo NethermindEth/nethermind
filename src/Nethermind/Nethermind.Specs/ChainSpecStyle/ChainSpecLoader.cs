@@ -47,7 +47,7 @@ public class ChainSpecLoader(IJsonSerializer serializer, ILogManager logManager)
             ?? throw new ArgumentNullException(nameof(chainSpecJson.Params));
         if (parameters.NamedForks?.ContainsKey("eip8483Prototype") == true)
         {
-            throw new InvalidDataException("eip8483Prototype is no longer supported, use bogota");
+            throw new InvalidDataException("eip8483Prototype is no longer supported, use bogota; if both are set, check which timestamp is correct");
         }
 
         ChainSpecJson.EngineJson engine = chainSpecJson.Engine

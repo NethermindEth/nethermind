@@ -322,7 +322,7 @@ public class ChainSpecLoaderTests
     [TestCase("EIP8483Prototype", "\"bogota\": \"0x10\",")]
     public void Rejects_retired_eip8483_prototype(string label, string extraParams) =>
         Assert.That(() => LoadChainSpecWithTransition(label, 16, extraParams),
-            Throws.InstanceOf<InvalidDataException>().With.Message.Contains("eip8483Prototype is no longer supported, use bogota"));
+            Throws.InstanceOf<InvalidDataException>().With.Message.Contains("eip8483Prototype is no longer supported, use bogota; if both are set, check which timestamp is correct"));
 
     [TestCase("eip8483TransitionTimestamp", "", "Shanghai (EIP-3855) not enabled, but EIP-8483 enabled at timestamp 16")]
     [TestCase("bogota", "", "Shanghai (EIP-3855) not enabled, but EIP-8483 enabled at timestamp 16")]

@@ -493,7 +493,7 @@ public class GethGenesisLoaderTests
     [Test]
     public void Rejects_retired_eip8483_prototype_time([Values("\"eip8483PrototypeTime\": 0", "\"bogotaTime\": 10, \"EIP8483PrototypeTime\": 10")] string config) =>
         Assert.That(() => LoadStandardGethGenesis(configExtra: config),
-            Throws.InstanceOf<InvalidDataException>().With.Message.Contains("eip8483PrototypeTime is no longer supported, use bogotaTime"));
+            Throws.InstanceOf<InvalidDataException>().With.Message.Contains("eip8483PrototypeTime is no longer supported, use bogotaTime; if both are set, check which timestamp is correct"));
 
     private static readonly string[] RequiredForks =
     [
