@@ -318,7 +318,7 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
     /// keep the two aligned. An unknown (null) total difficulty falls back to the earlier rules, and a stored zero
     /// cannot reach a nonzero terminal total difficulty, so neither case needs a guard here.
     /// </remarks>
-    private static bool IsChildPostMerge(ISpecProvider specProvider, BlockHeader parent, UInt256? parentTotalDifficulty, ulong childNumber) =>
+    internal static bool IsChildPostMerge(ISpecProvider specProvider, BlockHeader parent, UInt256? parentTotalDifficulty, ulong childNumber) =>
         parent.Difficulty.IsZero
         || (ForkActivation)childNumber >= specProvider.MergeBlockNumber
         || (specProvider.TerminalTotalDifficulty is { } terminalTotalDifficulty && parentTotalDifficulty >= terminalTotalDifficulty);
@@ -346,7 +346,7 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
     /// slotless parent on both grids (one Gnosis head in 12 with a 12 s slot length), and the slot is then wrong.
     /// </para>
     /// </remarks>
-    private ulong? GetSlotNumber(IReleaseSpec spec, ISpecProvider specProvider, BlockHeader parent, ulong? childSlot, ulong timestamp)
+    internal ulong? GetSlotNumber(IReleaseSpec spec, ISpecProvider specProvider, BlockHeader parent, ulong? childSlot, ulong timestamp)
     {
         if (!spec.IsEip7843Enabled)
         {

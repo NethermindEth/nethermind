@@ -10,12 +10,16 @@ using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Int256;
 using Nethermind.JsonRpc.Modules.Eth;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Specs;
+using Nethermind.Specs.Forks;
+using Nethermind.Specs.Test;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 
@@ -52,8 +56,8 @@ public partial class EthRpcModuleTests
               "ethSentToCoinbase": "7",
               "gasFees": "84000",
               "results": [
-                { "coinbaseDiff": "42007", "ethSentToCoinbase": "7", "fromAddress": "{{TestItem.AddressA}}", "gasFees": "42000", "gasPrice": "2", "gasUsed": 21000, "toAddress": "{{BundleCoinbase}}", "txHash": "{{toCoinbase.Hash}}", "value": "0x" },
-                { "coinbaseDiff": "42000", "ethSentToCoinbase": "0", "fromAddress": "{{TestItem.AddressA}}", "gasFees": "42000", "gasPrice": "2", "gasUsed": 21000, "toAddress": "{{TestItem.AddressB}}", "txHash": "{{toOther.Hash}}", "value": "0x" }
+                { "coinbaseDiff": "42007", "ethSentToCoinbase": "7", "fromAddress": "{{TestItem.AddressC}}", "gasFees": "42000", "gasPrice": "2", "gasUsed": 21000, "toAddress": "{{BundleCoinbase}}", "txHash": "{{toCoinbase.Hash}}", "value": "0x" },
+                { "coinbaseDiff": "42000", "ethSentToCoinbase": "0", "fromAddress": "{{TestItem.AddressC}}", "gasFees": "42000", "gasPrice": "2", "gasUsed": 21000, "toAddress": "{{TestItem.AddressB}}", "txHash": "{{toOther.Hash}}", "value": "0x" }
               ],
               "stateBlockNumber": {{head.Number}},
               "totalGasUsed": 42000
@@ -86,24 +90,48 @@ public partial class EthRpcModuleTests
     {
         yield return Case("Next block number", Instruction.NUMBER, 1, static (_, head) => head.Number + 1);
         yield return Case("Later block number", Instruction.NUMBER, 3, static (_, head) => head.Number + 3);
-        yield return Case("Timestamp", Instruction.TIMESTAMP, 1, static (chain, head) => head.Timestamp + chain.Container.Resolve<IBlocksConfig>().SecondsPerSlot);
+        yield return Case("Timestamp", Instruction.TIMESTAMP, 1, static (chain, head) => head.Timestamp + SecondsPerSlot(chain));
         yield return Case("Gas limit", Instruction.GASLIMIT, 1, static (_, head) => head.GasLimit);
-        yield return Case("State block hash from the next block", Instruction.BLOCKHASH, 1, static (_, head) => new UInt256(head.Hash!.Bytes, isBigEndian: true));
-        yield return Case("State block parent hash from a later block", Instruction.BLOCKHASH, 3, static (_, head) => new UInt256(head.ParentHash!.Bytes, isBigEndian: true), blocksBelowHead: 1);
+        yield return Case("State block hash from the next block", Instruction.BLOCKHASH, 1, HeadHash);
+        yield return Case("State block hash from a later block", Instruction.BLOCKHASH, 3, HeadHash);
+        yield return Case("State block hash at its own height", Instruction.BLOCKHASH, 0, static (_, _) => UInt256.Zero);
+        yield return Case("State block parent hash at the state block's height", Instruction.BLOCKHASH, 0, HeadParentHash, blocksBelowHead: 1);
+        yield return Case("State block parent hash from the next block", Instruction.BLOCKHASH, 1, HeadParentHash, blocksBelowHead: 1);
+        yield return Case("State block parent hash from a later block", Instruction.BLOCKHASH, 3, HeadParentHash, blocksBelowHead: 1);
+        yield return Case("State block hash in the history contract from the next block", Instruction.BLOCKHASH, 1, HeadHash, spec: BlockhashFromState());
+        yield return Case("State block hash in the history contract from a later block", Instruction.BLOCKHASH, 3, HeadHash, spec: BlockhashFromState());
+        yield return Case("Slot of the timestamp", Instruction.SLOTNUM, 1, static (_, _) => 13, spec: Amsterdam.Instance, prepare: static (chain, specProvider, head, request) =>
+        {
+            specProvider.BeaconChainGenesisTimestamp = head.Timestamp - 10 * SecondsPerSlot(chain);
+            request.Timestamp = head.Timestamp + 3 * SecondsPerSlot(chain);
+        });
+        yield return Case("Randomness after the terminal block", Instruction.PREVRANDAO, 1, static (_, head) => new UInt256(head.MixHash!.Bytes, isBigEndian: true), prepare: EndProofOfWorkAtHead);
+        yield return Case("Difficulty at the terminal block's height", Instruction.PREVRANDAO, 0, static (_, head) => head.Difficulty, prepare: EndProofOfWorkAtHead);
 
-        static TestCaseData Case(string name, Instruction instruction, int distance, Func<TestRpcBlockchain, BlockHeader, UInt256> expected, int blocksBelowHead = 0) =>
-            new TestCaseData(instruction, distance, expected, blocksBelowHead).SetName("Bundle block context: " + name);
+        static UInt256 HeadHash(TestRpcBlockchain chain, BlockHeader head) => new(head.Hash!.Bytes, isBigEndian: true);
+        static UInt256 HeadParentHash(TestRpcBlockchain chain, BlockHeader head) => new(head.ParentHash!.Bytes, isBigEndian: true);
+        static ulong SecondsPerSlot(TestRpcBlockchain chain) => chain.Container.Resolve<IBlocksConfig>().SecondsPerSlot;
+        static IReleaseSpec BlockhashFromState() => new OverridableReleaseSpec(Prague.Instance) { IsEip7709Enabled = true };
+        static void EndProofOfWorkAtHead(TestRpcBlockchain chain, TestSpecProvider specProvider, BlockHeader head, CallBundleRequest request) =>
+            specProvider.TerminalTotalDifficulty = chain.BlockTree.GetTotalDifficulty(head);
+
+        static TestCaseData Case(string name, Instruction instruction, int distance, Func<TestRpcBlockchain, BlockHeader, UInt256> expected, int blocksBelowHead = 0,
+            IReleaseSpec? spec = null, Action<TestRpcBlockchain, TestSpecProvider, BlockHeader, CallBundleRequest>? prepare = null) =>
+            new TestCaseData(instruction, distance, expected, blocksBelowHead, spec ?? London.Instance, prepare).SetName("Bundle block context: " + name);
     }
 
     [TestCaseSource(nameof(BundleBlockContexts))]
-    public async Task Eth_callBundle_runs_in_the_requested_block(Instruction instruction, int distance, Func<TestRpcBlockchain, BlockHeader, UInt256> expected, int blocksBelowHead)
+    public async Task Eth_callBundle_runs_in_the_requested_block(Instruction instruction, int distance, Func<TestRpcBlockchain, BlockHeader, UInt256> expected, int blocksBelowHead,
+        IReleaseSpec spec, Action<TestRpcBlockchain, TestSpecProvider, BlockHeader, CallBundleRequest>? prepare)
     {
-        using Context ctx = await Context.CreateWithLondonEnabled();
+        TestSpecProvider specProvider = new(spec);
+        using Context ctx = await Context.Create(specProvider);
         BlockHeader head = ctx.Test.BlockTree.Head!.Header;
         Prepare code = Prepare.EvmCode;
         if (instruction == Instruction.BLOCKHASH) code = code.PushData((byte)(head.Number - (ulong)blocksBelowHead));
-        CallBundleRequest request = Bundle(ctx, BundleCreation(0, code.Op(instruction).PushData(0).Op(Instruction.MSTORE).RETURN(0, 32).Done));
+        CallBundleRequest request = Bundle(ctx, BundleCreation(0, code.Op(instruction).PushData(0).Op(Instruction.MSTORE).RETURN(0, 32).Done, gasLimit: 1_000_000));
         request.BlockNumber = head.Number + (ulong)distance;
+        prepare?.Invoke(ctx.Test, specProvider, head, request);
 
         ResultWrapper<CallBundleResponse> result = ctx.Test.EthRpcModule.eth_callBundle(request);
 
@@ -124,7 +152,7 @@ public partial class EthRpcModuleTests
         yield return Case("Unfunded sender", ErrorCodes.TransactionRejected, static request =>
             request.Txs = [RawBytes(Build.A.Transaction.WithGasPrice(2).WithGasLimit(21_000).SignedAndResolved(TestItem.PrivateKeyF).TestObject)]);
         yield return Case("Signed for another chain", ErrorCodes.TransactionRejected, static request =>
-            request.Txs = [RawBytes(Build.A.Transaction.WithGasPrice(2).WithGasLimit(21_000).SignedAndResolved(new EthereumEcdsa(99), TestItem.PrivateKeyA).TestObject)]);
+            request.Txs = [RawBytes(Build.A.Transaction.WithGasPrice(2).WithGasLimit(21_000).SignedAndResolved(new EthereumEcdsa(99), TestItem.PrivateKeyC).TestObject)]);
 
         static TestCaseData Case(string name, int errorCode, Action<CallBundleRequest> change) => new TestCaseData(errorCode, change).SetName("Rejected bundle: " + name);
     }
@@ -148,11 +176,11 @@ public partial class EthRpcModuleTests
         BaseFee = 0
     };
 
-    private static Transaction BundleTransaction(ulong nonce, Address to, uint value = 0) =>
-        Build.A.Transaction.WithNonce(nonce).To(to).WithValue(value).WithGasPrice(2).WithGasLimit(21_000).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+    private static Transaction BundleTransaction(ulong nonce, Address to, uint value = 0, ulong gasLimit = 21_000) =>
+        Build.A.Transaction.WithNonce(nonce).To(to).WithValue(value).WithGasPrice(2).WithGasLimit(gasLimit).SignedAndResolved(TestItem.PrivateKeyC).TestObject;
 
-    private static Transaction BundleCreation(ulong nonce, byte[] initCode) =>
-        Build.A.Transaction.WithNonce(nonce).WithCode(initCode).WithGasPrice(2).WithGasLimit(200_000).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+    private static Transaction BundleCreation(ulong nonce, byte[] initCode, ulong gasLimit = 200_000) =>
+        Build.A.Transaction.WithNonce(nonce).WithCode(initCode).WithGasPrice(2).WithGasLimit(gasLimit).SignedAndResolved(TestItem.PrivateKeyC).TestObject;
 
     private static byte[] RawBytes(Transaction transaction) => TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
 

@@ -249,6 +249,12 @@ namespace Nethermind.Facade
             IWorldState worldState = scope.Component.WorldState;
             ITransactionProcessor processor = scope.Component.TransactionProcessor;
             scope.Component.RequestState.BlobBaseFeeOverride = null;
+            if (header.Number > parent.Number)
+            {
+                // EIP-2935: the block after the state block records its hash, also when the bundle runs in a later one.
+                scope.Component.BlockhashStore.ApplyBlockhashStateChanges(parent.CreateSimulatedChild(header.Timestamp), spec);
+                worldState.Commit(spec, commitRoots: false);
+            }
             processor.SetBlockExecutionContext(blockExecutionContextFactory?.Create(header, spec) ?? new BlockExecutionContext(header, spec));
 
             Address coinbase = header.GasBeneficiary ?? Address.Zero;
@@ -297,16 +303,22 @@ namespace Nethermind.Facade
         {
             BlockHeader source = CloneWithPostMergeFlag(parent);
             BlockHeader header = source.CreateSimulatedChild(parent.Timestamp + blocksConfig.SecondsPerSlot);
-            IReleaseSpec spec = specProvider.GetSpec(blockOverride.Number ?? header.Number, blockOverride.Time ?? header.Timestamp);
-            header.IsPostMerge = source.IsPostMerge;
-            header.Difficulty = parent.Difficulty;
+            ulong number = blockOverride.Number ?? header.Number;
+            IReleaseSpec spec = specProvider.GetSpec(number, blockOverride.Time ?? header.Timestamp);
+            bool followsParent = number > parent.Number;
+            header.IsPostMerge = source.IsPostMerge
+                || followsParent && SimulateBridgeHelper.IsChildPostMerge(specProvider, parent, blockTree.GetTotalDifficulty(parent), number);
+            // The first block after the merge takes no difficulty from its proof-of-work parent.
+            if (source.IsPostMerge || !header.IsPostMerge) header.Difficulty = parent.Difficulty;
             header.MixHash = parent.MixHash;
             header.Beneficiary = parent.GasBeneficiary;
             header.BaseFeePerGas = BaseFeeCalculator.Calculate(parent, spec);
             header.ExcessBlobGas = spec.IsEip4844Enabled ? BlobGasCalculator.CalculateExcessBlobGas(parent, spec) : null;
-            // BLOCKHASH takes the ancestry of a block that does not follow its state block from the hash of the latter.
-            if (blockOverride.Number is { } number && number != header.Number) header.Hash = parent.Hash;
             blockOverride.ApplyOverrides(header);
+            header.SlotNumber = _simulateBridgeHelper.GetSlotNumber(spec, specProvider, parent, header.SlotNumber, header.Timestamp);
+            // BLOCKHASH finds the state block by Hash and serves it only to a block that descends from it.
+            header.Hash = parent.Hash;
+            header.ParentHash = followsParent ? parent.Hash : parent.ParentHash;
             return (header, spec);
         }
 
@@ -844,6 +856,7 @@ namespace Nethermind.Facade
         public record BlockProcessingComponents(
             ITransactionProcessor TransactionProcessor,
             IWorldState WorldState,
+            IBlockhashStore BlockhashStore,
             SingleCallRequestState RequestState
         );
     }
