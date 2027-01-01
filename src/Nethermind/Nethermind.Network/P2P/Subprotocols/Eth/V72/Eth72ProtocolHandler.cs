@@ -1133,6 +1133,10 @@ public class Eth72ProtocolHandler(
                             RemoveCellState(hash.ValueHash256);
                             _sparseBlobPoolPeerRegistry.Clear(hash);
                         }
+                        else if (hash is not null && result == AcceptTxResult.IntrinsicGasTooLow)
+                        {
+                            AbandonRejectedTransaction(hash);
+                        }
                     }
                     else
                     {
@@ -1782,16 +1786,18 @@ public class Eth72ProtocolHandler(
         }
     }
 
-    /// <summary>Drops the cell requests of a rejected transaction whose peer stays connected.</summary>
+    /// <summary>Drops the cell requests and the registry entry of a rejected transaction whose peer stays connected.</summary>
     /// <remarks>Unlike <see cref="RemoveCellState"/>, keeps the ID of a request already sent, so that the response is
     /// ignored as stale instead of disconnecting the peer as unrequested.</remarks>
-    private void AbandonCellRequests(ValueHash256 hash)
+    private void AbandonRejectedTransaction(Hash256 hash)
     {
         lock (_cellStateLock)
         {
-            RemovePendingCellRequestLocked(hash);
-            RemoveActiveSentCellRequest(hash);
+            RemovePendingCellRequestLocked(hash.ValueHash256);
+            RemoveActiveSentCellRequest(hash.ValueHash256);
         }
+
+        _sparseBlobPoolPeerRegistry.Clear(hash);
     }
 
     private void RemoveSentCellRequest(ValueHash256 hash, long requestId)
@@ -2053,8 +2059,7 @@ public class Eth72ProtocolHandler(
 
             if (accepted.Value == AcceptTxResult.IntrinsicGasTooLow && tx.Hash is not null)
             {
-                AbandonCellRequests(tx.Hash.ValueHash256);
-                _sparseBlobPoolPeerRegistry.Clear(tx.Hash);
+                AbandonRejectedTransaction(tx.Hash);
                 return;
             }
         }

@@ -1671,18 +1671,20 @@ public class Eth72ProtocolHandlerTests
     }
 
     [Test]
-    public void should_not_fetch_cells_of_sparse_transaction_rejected_for_intrinsic_gas([Values] bool announcedAgain)
+    public void should_not_fetch_cells_of_blob_transaction_rejected_for_intrinsic_gas([Values] bool fullV0, [Values] bool announcedAgain)
     {
         _blobCustodyTracker.Update(BlobCellMask.FromIndices([2, 7]));
-        MempoolTransaction tx = BuildSamplerBlobTransaction();
+        MempoolTransaction tx = BuildSamplerBlobTransaction(fullV0 ? Cancun.Instance : Osaka.Instance);
+        MempoolTransaction body = fullV0 ? tx : BuildElidedBlobTransaction(tx);
+        int announcedSize = body.GetLength();
         HandleIncomingStatusMessage();
-        RejectBodyForIntrinsicGas(BuildElidedBlobTransaction(tx));
+        RejectBodyForIntrinsicGas(body, fullV0);
 
         if (announcedAgain)
         {
             // The pool knows the rejected hash, so this announcement does not bring the body again.
             _transactionPool.IsKnown(tx.Hash!.ValueHash256).Returns(true);
-            AnnounceBlobTransaction(tx.Hash!, BuildElidedBlobTransaction(tx).GetLength(), TxType.Blob);
+            AnnounceBlobTransaction(tx.Hash!, announcedSize, TxType.Blob);
         }
 
         ((ISparseBlobPoolPeer)_handler).MaintainSparseBlobState(DateTimeOffset.UtcNow + Eth72ProtocolHandler.SamplerProviderWait * 2);
@@ -1707,17 +1709,19 @@ public class Eth72ProtocolHandlerTests
         _session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
     }
 
-    private void RejectBodyForIntrinsicGas(MempoolTransaction elidedTx)
+    private void RejectBodyForIntrinsicGas(MempoolTransaction body, bool fullV0 = false)
     {
         _transactionPool.ValidateTxForBlobSampling(Arg.Any<MempoolTransaction>()).Returns(AcceptTxResult.IntrinsicGasTooLow);
-        AnnounceBlobTransaction(elidedTx.Hash!, elidedTx.GetLength(), TxType.Blob);
+        _transactionPool.SubmitTx(Arg.Any<MempoolTransaction>(), TxHandlingOptions.None).Returns(AcceptTxResult.IntrinsicGasTooLow);
+        AnnounceBlobTransaction(body.Hash!, body.GetLength(), TxType.Blob);
         using PooledTransactionsMessage66 response = new(
-            GetLastGetPooledTransactionsRequestId(elidedTx.Hash!),
-            new PooledTransactionsMessage65(new[] { elidedTx }.ToPooledList()));
+            GetLastGetPooledTransactionsRequestId(body.Hash!),
+            new PooledTransactionsMessage65(new[] { body }.ToPooledList()));
 
         HandleZeroMessage(response, Eth66MessageCode.PooledTransactions);
 
-        _transactionPool.Received(1).ValidateTxForBlobSampling(Arg.Any<MempoolTransaction>());
+        _transactionPool.Received(fullV0 ? 0 : 1).ValidateTxForBlobSampling(Arg.Any<MempoolTransaction>());
+        _transactionPool.Received(fullV0 ? 1 : 0).SubmitTx(Arg.Any<MempoolTransaction>(), TxHandlingOptions.None);
     }
 
     // One method per case: these read an object back from the process-wide TxDecoder.TxObjectPool, and a
@@ -7813,12 +7817,12 @@ public class Eth72ProtocolHandlerTests
         throw new AssertionException($"Could not build blob transaction with {nameof(fullProvider)}={fullProvider}.");
     }
 
-    private MempoolTransaction BuildSamplerBlobTransaction()
+    private MempoolTransaction BuildSamplerBlobTransaction(IReleaseSpec? spec = null)
     {
         for (int nonce = 0; nonce < MaxSamplerTransactionAttempts; nonce++)
         {
             MempoolTransaction tx = Build.A.Transaction
-                .WithShardBlobTxTypeAndFields(spec: Osaka.Instance)
+                .WithShardBlobTxTypeAndFields(spec: spec ?? Osaka.Instance)
                 .WithNonce((ulong)nonce)
                 .SignedAndResolved()
                 .MempoolTestObject;
