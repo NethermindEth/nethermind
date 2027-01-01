@@ -332,10 +332,59 @@ public class DeferredReceiptStorageTests(bool useCompactReceipts)
         }
     }
 
-    // The entries of a block announced beyond the limit are all there, as after a head rewind. The queued write of a
-    // sibling that shares the transaction lands afterwards and points its entry away.
     [Test, MaxTime(Timeout.MaxTestTime)]
-    public void Deferred_skip_raises_the_index_floor_only_while_a_canonical_write_is_queued([Values] bool siblingWriteQueued)
+    public void Deferred_skip_notifies_before_index_io_and_retries_a_failed_floor_write_before_pruning()
+    {
+        _receiptConfig.TxLookupLimit = 1;
+        (Block oldBlock, _) = PrepareBlock();
+        Block skipped = Build.A.Block.WithNumber(2).WithTransactions(Build.A.Transaction.WithNonce(2).SignedAndResolved().TestObject).TestObject;
+        _blockTree.FindBestSuggestedHeader().Returns(Build.A.BlockHeader.WithNumber(3).TestObject);
+        _blockStore.GetReceiptRecoveryBlock(oldBlock.Number, oldBlock.Hash!).Returns(_ => new ReceiptRecoveryBlock(oldBlock));
+        TestMemDb transactionDb = (TestMemDb)_receiptsDb.GetColumnDb(ReceiptsColumns.Transactions);
+        transactionDb.Set(oldBlock.Transactions[0].Hash!.Bytes, oldBlock.Hash!.BytesToArray());
+        TestMemDb defaultColumn = (TestMemDb)_receiptsDb.GetColumnDb(ReceiptsColumns.Default);
+        Hash256 floorKey = Keccak.Compute(nameof(IReceiptStorage.LowestIndexedTxBlockNumber));
+        int attempts = 0;
+        byte[]? firstFloor = null;
+        bool oldEntryPresentOnRetry = false;
+        defaultColumn.WriteFunc = (key, value) =>
+        {
+            if (!key.AsSpan().SequenceEqual(floorKey.Bytes)) return true;
+            if (++attempts == 1)
+            {
+                firstFloor = value;
+                throw new IOException("Transient write failure");
+            }
+            oldEntryPresentOnRetry = transactionDb[oldBlock.Transactions[0].Hash!.Bytes] is not null;
+            return true;
+        };
+        Block? notified = null;
+        _storage.NewCanonicalReceipts += (_, e) => notified = e.Block;
+
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(skipped));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(notified, Is.SameAs(skipped));
+            Assert.That(transactionDb.ReadsCount, Is.Zero, "no inline index lookup");
+            Assert.That(attempts, Is.Zero, "no inline floor write");
+        }
+
+        _writer.Pump();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(firstFloor, Is.EqualTo(new byte[] { 3 }), "the skip comes before the prune of block 1");
+            Assert.That(oldEntryPresentOnRetry, Is.True);
+            Assert.That(CreateStorage(null).LowestIndexedTxBlockNumber, Is.EqualTo(skipped.Number + 1), "the retry persisted the skipped block's floor");
+            Assert.That(transactionDb[oldBlock.Transactions[0].Hash!.Bytes], Is.Null, "the old entry was still pruned");
+        }
+    }
+
+    public enum PendingWrite { None, SameBlock, Sibling }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Deferred_skip_checks_the_index_after_earlier_queued_writes([Values] PendingWrite pending)
     {
         _receiptConfig.TxLookupLimit = 1;
         _receiptConfig.CompactTxIndex = false;
@@ -344,12 +393,13 @@ public class DeferredReceiptStorageTests(bool useCompactReceipts)
         Block sibling = Build.A.Block.WithNumber(1).WithTimestamp(1).WithTransactions(shared).TestObject;
         BlockHeader next = Build.A.BlockHeader.WithNumber(2).TestObject;
         IDb transactionDb = _receiptsDb.GetColumnDb(ReceiptsColumns.Transactions);
-        transactionDb.PutSpan(shared.Hash!.Bytes, block.Hash!.Bytes);
+        if (pending != PendingWrite.SameBlock) transactionDb.PutSpan(shared.Hash!.Bytes, block.Hash!.Bytes);
 
-        if (siblingWriteQueued)
+        if (pending != PendingWrite.None)
         {
-            _blockTree.FindBestSuggestedHeader().Returns(sibling.Header);
-            _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(sibling));
+            Block queued = pending == PendingWrite.Sibling ? sibling : block;
+            _blockTree.FindBestSuggestedHeader().Returns(queued.Header);
+            _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(queued));
         }
 
         _blockTree.FindBestSuggestedHeader().Returns(next);
@@ -358,8 +408,8 @@ public class DeferredReceiptStorageTests(bool useCompactReceipts)
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(transactionDb[shared.Hash.Bytes], Is.EqualTo((siblingWriteQueued ? sibling : block).Hash!.BytesToArray()), "the queued write lands after the block is announced");
-            Assert.That(_storage.LowestIndexedTxBlockNumber, Is.EqualTo(siblingWriteQueued ? block.Number + 1 : 0ul));
+            Assert.That(transactionDb[shared.Hash!.Bytes], Is.EqualTo((pending == PendingWrite.Sibling ? sibling : block).Hash!.BytesToArray()));
+            Assert.That(_storage.LowestIndexedTxBlockNumber, Is.EqualTo(pending == PendingWrite.Sibling ? block.Number + 1 : 0ul));
         }
     }
 

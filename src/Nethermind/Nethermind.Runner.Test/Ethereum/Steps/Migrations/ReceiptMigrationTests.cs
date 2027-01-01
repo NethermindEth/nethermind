@@ -7,6 +7,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
@@ -19,6 +20,7 @@ using Nethermind.Db;
 using Nethermind.Init.Steps.Migrations;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Specs;
 using Nethermind.State.Repositories;
 using Nethermind.Synchronization.ParallelSync;
 using NSubstitute;
@@ -182,23 +184,25 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
         }
 
         [Test]
-        public async Task Applies_the_index_policy_to_receipts_in_the_historical_store_without_rewriting_them([Values(0UL, ulong.MaxValue)] ulong txLookupLimit)
+        public async Task Applies_the_index_policy_to_receipts_in_the_historical_store_without_rewriting_them([Values(0UL, 1UL, 2UL, ulong.MaxValue)] ulong txLookupLimit)
         {
             PersistentReceiptStorage source = TestPersistentReceiptStorage.Create();
             BlockTreeBuilder blockTreeBuilder = Core.Test.Builders.Build.A.BlockTree()
                 .WithTransactions(source)
-                .OfChainLength(2);
+                .OfChainLength(3);
             IBlockTree blockTree = blockTreeBuilder.TestObject;
             Block block = blockTree.FindBlock(1)!;
             // Only the flat file store holds the receipts, so the migration reads none from the database.
             TestMemColumnsDb<ReceiptsColumns> receiptsDb = new();
-            PersistentReceiptStorage flatFiles = TestPersistentReceiptStorage.Create(receiptsDb);
+            ReceiptConfig config = new() { ReceiptsMigration = true, TxLookupLimit = txLookupLimit };
+            PersistentReceiptStorage flatFiles = CreateMigrationStorage(receiptsDb, blockTree, config);
             flatFiles.Insert(block, source.Get(block), ensureCanonical: false);
             flatFiles.MigratedBlockNumber = ulong.MaxValue;
             TestReceiptStorage receiptStorage = new(TestPersistentReceiptStorage.Create(), flatFiles);
             byte[] transactionIndexKey = block.Transactions[0].Hash!.BytesToArray();
-            receiptsDb.GetColumnDb(ReceiptsColumns.Transactions).Set(transactionIndexKey, [1]);
-            receiptsDb.GetColumnDb(ReceiptsColumns.Default).Set(transactionIndexKey, [1]);
+            if (txLookupLimit == ulong.MaxValue) receiptsDb.GetColumnDb(ReceiptsColumns.Transactions).Set(transactionIndexKey, [1]);
+            receiptsDb.GetColumnDb(ReceiptsColumns.Default).Set(transactionIndexKey, new ReceiptStorageDecoder().Encode(source.Get(block)[0], RlpBehaviors.Storage));
+            Assert.That(flatFiles.FindBlockHash(block.Transactions[0].Hash!), Is.EqualTo(block.Hash));
             ISyncModeSelector syncModeSelector = Substitute.For<ISyncModeSelector>();
             syncModeSelector.Current.Returns(SyncMode.WaitingForBlock);
 
@@ -207,21 +211,82 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
                 blockTree,
                 syncModeSelector,
                 blockTreeBuilder.ChainLevelInfoRepository,
-                new ReceiptConfig { StoreReceipts = true, ReceiptsMigration = true, TxLookupLimit = txLookupLimit },
+                config,
                 receiptsDb,
                 Substitute.For<IReceiptsRecovery>(),
                 LimboLogs.Instance);
 
             await migration.Run(CancellationToken.None);
 
-            bool neverIndexed = txLookupLimit == ulong.MaxValue;
+            bool expired = txLookupLimit is 1 or ulong.MaxValue;
+            config.TxLookupLimit = 0;
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(flatFiles.FindBlockHash(block.Transactions[0].Hash!), neverIndexed ? Is.Null : Is.EqualTo(block.Hash));
-                Assert.That(receiptsDb.GetColumnDb(ReceiptsColumns.Transactions).Get(transactionIndexKey), neverIndexed ? Is.Null : Is.Not.Null);
+                Assert.That(flatFiles.FindBlockHash(block.Transactions[0].Hash!), expired ? Is.Null : Is.EqualTo(block.Hash));
+                Assert.That(receiptsDb.GetColumnDb(ReceiptsColumns.Transactions).Get(transactionIndexKey), expired ? Is.Null : Is.Not.Null);
+                Assert.That(flatFiles.LowestIndexedTxBlockNumber, Is.EqualTo(expired ? block.Number + 1 : 0UL));
                 Assert.That(receiptsDb.GetColumnDb(ReceiptsColumns.Default).Get(transactionIndexKey), Is.Null, "where old versions had the index");
             }
         }
+
+        public enum IndexGap { None, MissingReceipts, Rewind }
+
+        [TestCase(null, IndexGap.None, 0UL, TestName = "Forced_unlimited_migration_restores_the_index_floor_across_restarts")]
+        [TestCase(null, IndexGap.MissingReceipts, 2UL, TestName = "Forced_unlimited_migration_stops_the_index_floor_at_missing_receipts")]
+        [TestCase(null, IndexGap.Rewind, 5UL, TestName = "Forced_unlimited_migration_does_not_count_a_block_rewound_during_the_read")]
+        [TestCase(3UL, IndexGap.None, 5UL, TestName = "Explicit_migration_below_the_index_floor_cannot_bridge_a_gap")]
+        [TestCase(4UL, IndexGap.None, 0UL, TestName = "Explicit_migration_reaching_the_index_floor_restores_it")]
+        public async Task Unlimited_migration_only_reports_the_contiguous_reindexed_range(ulong? end, IndexGap gap, ulong expectedFloor)
+        {
+            PersistentReceiptStorage source = TestPersistentReceiptStorage.Create();
+            BlockTreeBuilder builder = Core.Test.Builders.Build.A.BlockTree().WithTransactions(source).OfChainLength(5);
+            IBlockTree tree = builder.TestObject;
+            Block first = tree.FindBlock(1)!;
+            Block last = tree.FindBlock(4)!;
+            TestMemColumnsDb<ReceiptsColumns> db = new();
+            ReceiptConfig config = new() { ReceiptsMigration = true, ForceReceiptsMigration = true, TxLookupLimit = 0 };
+            PersistentReceiptStorage storage = CreateMigrationStorage(db, tree, config);
+            ((IReceiptMigrationStore)storage).DeleteTransactionIndexForMigration(last.Number, [last.Transactions[0].Hash!]);
+            IReceiptMigrationStore legacy = LegacyReceipts(tree, source);
+            if (gap == IndexGap.MissingReceipts) legacy.GetForMigration(first.Number, first.Hash!).Returns([]);
+            if (gap == IndexGap.Rewind)
+            {
+                TxReceipt[] receipts = source.Get(last);
+                legacy.GetForMigration(last.Number, last.Hash!).Returns(_ =>
+                {
+                    tree.TryRewindHead(last.ParentHash!);
+                    return receipts;
+                });
+            }
+            ISyncModeSelector selector = Substitute.For<ISyncModeSelector>();
+            selector.Current.Returns(SyncMode.WaitingForBlock);
+            ReceiptMigration migration = new(new TestReceiptStorage(legacy, storage), tree, selector, builder.ChainLevelInfoRepository,
+                config, db, Substitute.For<IReceiptsRecovery>(), LimboLogs.Instance);
+
+            if (end.HasValue)
+            {
+                await migration.Run(0, end.Value);
+                await migration._migrationTask!;
+            }
+            else
+            {
+                await migration.Run(CancellationToken.None);
+            }
+
+            PersistentReceiptStorage reopened = CreateMigrationStorage(db, tree, config);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(reopened.FindBlockHash(first.Transactions[0].Hash!), gap == IndexGap.MissingReceipts ? Is.Null : Is.EqualTo(first.Hash));
+                if (gap == IndexGap.Rewind) Assert.That(tree.IsMainChain(last.Header), Is.False);
+                else Assert.That(reopened.FindBlockHash(last.Transactions[0].Hash!), end == 3 ? Is.Null : Is.EqualTo(last.Hash));
+                Assert.That(storage.LowestIndexedTxBlockNumber, Is.EqualTo(expectedFloor));
+                Assert.That(reopened.LowestIndexedTxBlockNumber, Is.EqualTo(expectedFloor));
+            }
+        }
+
+        private static PersistentReceiptStorage CreateMigrationStorage(IColumnsDb<ReceiptsColumns> db, IBlockTree tree, ReceiptConfig config) =>
+            new(db, TestTieredBlockDataStore.DatabaseOnly(db.GetColumnDb(ReceiptsColumns.Blocks)), MainnetSpecProvider.Instance,
+                Substitute.For<IReceiptsRecovery>(), tree, Substitute.For<IBlockStore>(), config);
 
         [TestCase(null, 0UL, false, false, false, false)] // No change to migrate
         [TestCase(5UL, 5UL, false, false, false, true)] // Explicit command and partially migrated
@@ -713,7 +778,11 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
         {
             public Hash256? FindBlockHash(Hash256 txHash) => inStorage.FindBlockHash(txHash);
 
-            public void InsertForMigration(Block block, TxReceipt[] receipts) => outStorage.InsertForMigration(block, receipts);
+            public ulong LowestIndexedTxBlockNumber => outStorage.LowestIndexedTxBlockNumber;
+
+            public bool InsertForMigration(Block block, TxReceipt[] receipts) => outStorage.InsertForMigration(block, receipts);
+
+            public void RecordReindexedRange(ulong from, ulong previousFloor) => outStorage.RecordReindexedRange(from, previousFloor);
 
             public void DeleteTransactionIndexForMigration(ulong blockNumber, ReadOnlySpan<Hash256> transactionHashes) => outStorage.DeleteTransactionIndexForMigration(blockNumber, transactionHashes);
 
@@ -737,7 +806,7 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
             public bool HasBlock(ulong blockNumber, Hash256 hash) => outStorage.HasBlock(blockNumber, hash);
             public void Flush() => outStorage.Flush();
 
-            public void EnsureCanonical(Block block) => outStorage.EnsureCanonical(block);
+            public bool EnsureCanonical(Block block) => outStorage.EnsureCanonical(block);
 
             public void RemoveReceipts(Block block)
             {

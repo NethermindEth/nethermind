@@ -106,7 +106,12 @@ namespace Nethermind.Blockchain.Receipts
 
         private sealed class PruneTxIndexOperation(PersistentReceiptStorage owner, Block block) : IDeferredWriteOperation
         {
-            public void Execute() => owner.PruneOldTxIndex(block);
+            public void Execute()
+            {
+                // Only skipped blocks take this path. Check the index after earlier queued writes have landed.
+                if (block.Transactions.Length > 0) owner.RecordSkippedIndex(block);
+                owner.PruneOldTxIndex(block);
+            }
         }
 
         // Serialises deferred receipts/canonical writes and synchronous removals. Shared with _pendingReceipts.
@@ -209,15 +214,17 @@ namespace Nethermind.Blockchain.Receipts
         {
             Block block = e.Block;
             ulong lastBlockNumber = _blockTree.FindBestSuggestedHeader()?.Number ?? 0UL;
-            bool hasTransactions = block.Transactions.Length > 0;
 
             // Capture the lookup-limit horizon now, for the deferred writer too; at dequeue time queue lag would skip near-horizon indexes.
             bool shouldIndex = ShouldIndexTxs(block.Number, lastBlockNumber);
-            if (!shouldIndex && hasTransactions) RecordSkippedIndex(block);
 
             if (_deferredWriter is null)
             {
-                if (shouldIndex && hasTransactions) WriteForegroundCanonical(block, lastBlockNumber);
+                if (block.Transactions.Length > 0)
+                {
+                    if (shouldIndex) WriteForegroundCanonical(block, lastBlockNumber);
+                    else RecordSkippedIndex(block);
+                }
                 NewCanonicalReceipts?.Invoke(this, e);
 
                 // Don't block the main loop on pruning the old index.
@@ -485,9 +492,27 @@ namespace Nethermind.Blockchain.Receipts
             {
                 if (blockNumber <= _lowestIndexedTxBlockNumber) return;
 
-                _defaultColumn.PutSpan(LowestIndexedTxBlockNumberKey.Bytes, blockNumber.ToBigEndianSpanWithoutLeadingZeros(out _));
-                Volatile.Write(ref _lowestIndexedTxBlockNumber, blockNumber);
+                SetLowestIndexedTxBlockNumber(blockNumber);
             }
+        }
+
+        void IReceiptMigrationStore.RecordReindexedRange(ulong from, ulong previousFloor)
+        {
+            if (from >= previousFloor) return;
+
+            // The rebuilt entries must be durable before a restart can see a lower floor.
+            _transactionDb.SyncWal();
+            lock (_lowestIndexedTxBlockNumberLock)
+            {
+                if (_lowestIndexedTxBlockNumber == previousFloor && _receiptConfig.TxLookupLimit is null or 0)
+                    SetLowestIndexedTxBlockNumber(from);
+            }
+        }
+
+        private void SetLowestIndexedTxBlockNumber(ulong blockNumber)
+        {
+            _defaultColumn.PutSpan(LowestIndexedTxBlockNumberKey.Bytes, blockNumber.ToBigEndianSpanWithoutLeadingZeros(out _));
+            Volatile.Write(ref _lowestIndexedTxBlockNumber, blockNumber);
         }
 
         /// <summary>
@@ -535,9 +560,16 @@ namespace Nethermind.Blockchain.Receipts
         private bool HasIndexEntry(ReadOnlySpan<byte> transactionHash, ulong blockNumber, Hash256 blockHash)
         {
             TxIndexEntry entry = default;
-            return _transactionDb.TryGet(transactionHash, ReadFlags.None, static (value, target) => target[0] = TxIndexEntry.Decode(value), new Span<TxIndexEntry>(ref entry))
-                && entry.Found
-                && (entry.BlockHash is { } indexedBlockHash ? indexedBlockHash == blockHash : entry.BlockNumber == blockNumber);
+            try
+            {
+                return _transactionDb.TryGet(transactionHash, ReadFlags.None, static (value, target) => target[0] = TxIndexEntry.Decode(value), new Span<TxIndexEntry>(ref entry))
+                    && entry.Found
+                    && (entry.BlockHash is { } indexedBlockHash ? indexedBlockHash == blockHash : entry.BlockNumber == blockNumber);
+            }
+            catch (RlpReaderException)
+            {
+                return false;
+            }
         }
 
         public Hash256? FindBlockHash(Hash256 txHash)
@@ -1103,7 +1135,7 @@ namespace Nethermind.Blockchain.Receipts
             LowerMigratedBlockNumber(block.Number);
         }
 
-        void IReceiptMigrationStore.InsertForMigration(Block block, TxReceipt[] receipts)
+        bool IReceiptMigrationStore.InsertForMigration(Block block, TxReceipt[] receipts)
             // To the database, because the migration deletes the old entry without flushing the flat file store.
             => InsertCore(block, receipts, _specProvider.GetSpec(block.Header), ensureCanonical: true, WriteFlags.None, lastBlockNumber: null, toDatabase: true);
 
@@ -1337,8 +1369,9 @@ namespace Nethermind.Blockchain.Receipts
             }
         }
 
-        private void InsertCore(Block block, TxReceipt[]? txReceipts, IReleaseSpec spec, bool ensureCanonical, WriteFlags writeFlags, ulong? lastBlockNumber, bool storeBody = true, bool toDatabase = false)
+        private bool InsertCore(Block block, TxReceipt[]? txReceipts, IReleaseSpec spec, bool ensureCanonical, WriteFlags writeFlags, ulong? lastBlockNumber, bool storeBody = true, bool toDatabase = false)
         {
+            bool indexed;
             using StagedFlatFileWrites flatFileWrites = new(capacity: 1);
             // Until the receipts are written too, so a flush cannot make them durable without the index.
             _receipts.PreventFlush();
@@ -1353,10 +1386,7 @@ namespace Nethermind.Blockchain.Receipts
 
                 txReceipts = WriteBody(block, txReceipts, spec, storeBody ? _receiptsDb : null, writeFlags, toDatabase, flatFileWrites, recordSkippedIndex);
 
-                if (ensureCanonical)
-                {
-                    EnsureCanonical(block, lastBlockNumber);
-                }
+                indexed = ensureCanonical && EnsureCanonical(block, lastBlockNumber);
 
                 flatFileWrites.WriteTo(_receipts);
                 CacheInserted(block, txReceipts);
@@ -1373,6 +1403,7 @@ namespace Nethermind.Blockchain.Receipts
             }
 
             ReceiptsInserted?.Invoke(this, new(block.Header, txReceipts));
+            return indexed;
         }
 
         /// <param name="recordSkippedIndex">Whether the block is stored as canonical with transactions the index leaves out.</param>
@@ -1923,7 +1954,7 @@ namespace Nethermind.Blockchain.Receipts
             _receipts.Flush();
         }
 
-        public void EnsureCanonical(Block block) => EnsureCanonical(block, null);
+        public bool EnsureCanonical(Block block) => EnsureCanonical(block, null);
 
         public void RemoveReceipts(Block block)
         {
@@ -2169,17 +2200,17 @@ namespace Nethermind.Blockchain.Receipts
             }
         }
 
-        private void EnsureCanonical(Block block, ulong? lastBlockNumber)
+        private bool EnsureCanonical(Block block, ulong? lastBlockNumber)
         {
             lock (_writeLock)
             {
                 using IWriteBatch writeBatch = _transactionDb.StartWriteBatch();
-                EnsureCanonical(block, lastBlockNumber, writeBatch);
+                return EnsureCanonical(block, lastBlockNumber, writeBatch);
             }
         }
 
         [SkipLocalsInit]
-        private void EnsureCanonical(
+        private bool EnsureCanonical(
             Block block,
             ulong? lastBlockNumber,
             IWriteBatch writeBatch,
@@ -2187,10 +2218,10 @@ namespace Nethermind.Blockchain.Receipts
         {
             // Stages the index only. Callers either hold _writeLock through batch disposal or provide a private
             // invalidation list for publication-time cache removal.
-            if (block.Transactions.Length == 0) return;
+            if (block.Transactions.Length == 0) return true;
 
             Span<byte> buffer = stackalloc byte[Rlp.MaxLengthOfUInt64Rlp];
-            if (!TryGetCanonicalIndexValue(block.Number, block.Hash!, lastBlockNumber, buffer, out ReadOnlySpan<byte> value)) return;
+            if (!TryGetCanonicalIndexValue(block.Number, block.Hash!, lastBlockNumber, buffer, out ReadOnlySpan<byte> value)) return false;
 
             // A cached location the entry moves away from may still be canonical, as when the transaction's earlier
             // block is not yet replaced, so it is dropped rather than left to the canonical check.
@@ -2207,6 +2238,8 @@ namespace Nethermind.Blockchain.Receipts
                     _txLocations.Delete(in tx.Hash.ValueHash256);
                 }
             }
+
+            return true;
         }
 
         [SkipLocalsInit]

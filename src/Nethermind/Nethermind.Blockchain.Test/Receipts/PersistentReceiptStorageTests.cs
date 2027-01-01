@@ -2201,6 +2201,25 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool flatFil
     }
 
     [Test]
+    public void Malformed_index_entry_raises_the_floor_without_losing_the_canonical_notification(
+        [ValueSource(nameof(MalformedIndexValues))] byte[] value)
+    {
+        _receiptConfig.TxLookupLimit = ulong.MaxValue;
+        (Block block, _) = PrepareBlock();
+        _receiptsDb.GetColumnDb(ReceiptsColumns.Transactions).Set(block.Transactions[0].Hash!.Bytes, value);
+        Block? notified = null;
+        _storage.NewCanonicalReceipts += (_, e) => notified = e.Block;
+
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(block));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(notified, Is.SameAs(block));
+            Assert.That(_storage.LowestIndexedTxBlockNumber, Is.EqualTo(block.Number + 1));
+        }
+    }
+
+    [Test]
     public void LowestIndexedTxBlockNumber_rises_above_an_unindexed_block_the_index_covers_only_in_part(
         [Values] UnindexedStore store, [Values] bool compactEntry, [Values] bool entriesOfAnotherBlock)
     {

@@ -46,9 +46,9 @@ namespace Nethermind.Blockchain.Receipts
         /// <remarks>
         /// Raised when entries are removed and when a canonical block with transactions is stored while the index has
         /// no entries for it, and kept across restarts, so it does not depend on the current
-        /// <see cref="IReceiptConfig.TxLookupLimit"/>. It never goes down: entries written again below it are not
-        /// counted. <c>0</c> when nothing was recorded, which includes a database last written by a version that did
-        /// not record it.
+        /// <see cref="IReceiptConfig.TxLookupLimit"/>. Only a migration that rebuilds a contiguous range up to the
+        /// floor without a limit can lower it. <c>0</c> when nothing was recorded, including a database last
+        /// written by a version that did not record it.
         /// </remarks>
         ulong LowestIndexedTxBlockNumber => 0;
 

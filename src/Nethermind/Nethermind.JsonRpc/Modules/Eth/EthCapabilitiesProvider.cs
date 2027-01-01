@@ -86,9 +86,8 @@ public sealed class EthCapabilitiesProvider(
             oldestIndexed = Math.Max(oldestIndexed, newest.SaturatingSub(txLookupLimit - 1));
         }
 
-        if (oldestIndexed > headNumber) return Disabled;
-
         ulong oldest = Math.Max(oldestIndexed, storedReceipts.OldestBlock ?? 0ul);
+        if (oldest > headNumber) return Disabled;
         // Without a limit nothing leaves the index, so only the history window applies.
         if (txLookupLimit == 0ul) return storedReceipts with { OldestBlock = oldest };
 

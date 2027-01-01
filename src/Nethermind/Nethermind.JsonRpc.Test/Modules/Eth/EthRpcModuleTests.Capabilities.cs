@@ -479,6 +479,22 @@ public partial class EthRpcModuleTests
         }
     }
 
+    [Test]
+    public void Eth_capabilities_tx_index_disables_hash_lookups_when_stored_receipts_start_above_head([Values(0ul, 500ul)] ulong limit)
+    {
+        EthCapabilities caps = GetCaps(
+            headNumber: 1000,
+            lowestInsertedReceipt: 1001,
+            receiptConfig: new ReceiptConfig { TxLookupLimit = limit },
+            lowestIndexedTxBlock: 900);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(caps.Tx, Is.EqualTo(Disabled));
+            Assert.That(caps.Receipts, Is.EqualTo(Disabled));
+        }
+    }
+
     // Head is 1000 and the storage recorded that the index starts at 600. A null expectedOldest stands for a disabled resource.
     [TestCase(null, 600ul, 600ul, null, TestName = "Eth_capabilities_tx_index_recorded_floor_holds_with_an_unset_limit")]
     [TestCase(0ul, 600ul, 600ul, null, TestName = "Eth_capabilities_tx_index_recorded_floor_holds_with_a_zero_limit")]

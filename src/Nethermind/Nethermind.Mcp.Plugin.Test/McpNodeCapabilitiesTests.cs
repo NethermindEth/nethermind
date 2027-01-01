@@ -156,6 +156,32 @@ public class McpNodeCapabilitiesTests
         }
     }
 
+    [TestCase(500UL, 0UL, "hash lookups only from block 19999629")]
+    [TestCase(1000UL, 0UL, "hash lookups are unavailable")]
+    [TestCase(0UL, Head + 1, "hash lookups are unavailable")]
+    public void Transaction_history_hint_uses_the_best_suggested_block_and_checks_the_head(ulong ahead, ulong recorded, string expected)
+    {
+        NodeFixture node = new() { BodiesFrom = 0, ReceiptsFrom = 0, Receipts = { TxLookupLimit = 1_000 } };
+        McpNodeCapabilities capabilities = node.Create();
+        node.BlockTree.BestSuggestedHeader.Returns(Build.A.BlockHeader.WithNumber(Head + ahead).TestObject);
+        node.ReceiptStorage.LowestIndexedTxBlockNumber.Returns(recorded);
+
+        Assert.That(capabilities.DescribeTransactionHistoryLimit(), Does.Contain(expected));
+    }
+
+    [TestCase(0UL, Head - 999)]
+    [TestCase(2_000UL, Head - 999)]
+    [TestCase(500UL, Head - 499)]
+    public void Transaction_history_hint_uses_the_later_of_recorded_and_current_index_floors(ulong limit, ulong expectedFloor)
+    {
+        NodeFixture node = new() { BodiesFrom = 0, ReceiptsFrom = 0, Receipts = { TxLookupLimit = limit } };
+        node.ReceiptStorage.LowestIndexedTxBlockNumber.Returns(Head - 999);
+
+        string hint = node.Create().DescribeTransactionHistoryLimit();
+
+        Assert.That(hint, Does.Contain($"hash lookups only from block {expectedFloor}"));
+    }
+
     [Test]
     public void Transaction_history_hint_respects_receipt_storage([Values] bool stored, [Values(0UL, 2_350_000UL, ulong.MaxValue)] ulong limit)
     {
