@@ -35,6 +35,7 @@ using Nethermind.JsonRpc.Modules;
 using Nethermind.JsonRpc.Modules.DebugModule;
 using Nethermind.JsonRpc.Modules.Eth;
 using Nethermind.JsonRpc.Modules.Trace;
+using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
@@ -46,6 +47,7 @@ using Nethermind.State.Flat.History;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Proofs;
 using Nethermind.State.Repositories;
+using Nethermind.Trie.Pruning;
 using NUnit.Framework;
 using ResultType = Nethermind.Facade.Proxy.Models.Simulate.ResultType;
 
@@ -1020,50 +1022,48 @@ public class EthSimulateTestsBlocksAndTransactions
         }
     }
 
-    [TestCase(0, "state", -1, false)]
-    [TestCase(1, "state", -1, true)]
-    [TestCase(0, "state", 1, true)]
-    [TestCase(0, "stateDiff", 0, false)]
-    [TestCase(1, "stateDiff", 1, false)]
-    [TestCase(1, "stateDiff", 0, true)]
-    [TestCase(1, "stateDiff", 2, true)]
-    [TestCase(0, "balance", 1, false)]
-    [TestCase(0, "balance", 2, true)]
-    public async Task Historical_simulation_keeps_root_for_no_op_overrides(int originalSlot, string field, int value, bool changedState)
+    [TestCase(0, "state", -1, false, false)]
+    [TestCase(1, "state", -1, false, true)]
+    [TestCase(0, "state", 1, false, true)]
+    [TestCase(1, "state", 1, false, false)]
+    [TestCase(1, "state", 1, true, true)]
+    [TestCase(1, "state", 2, false, true)]
+    [TestCase(1, "state", 0, false, true)]
+    [TestCase(0, "stateDiff", 0, false, false)]
+    [TestCase(1, "stateDiff", 1, false, false)]
+    [TestCase(1, "stateDiff", 0, false, true)]
+    [TestCase(1, "stateDiff", 2, false, true)]
+    [TestCase(0, "balance", 1, false, false)]
+    [TestCase(0, "balance", 2, false, true)]
+    public async Task Historical_simulation_keeps_root_for_no_op_overrides(int originalSlot, string field, int value, bool hasSecondSlot, bool changedState)
     {
         await using IContainer container = CreateFlatSimulationContainer(Paris.Instance);
         (Block historical, _) = SetUpFlatSimulationBlocks(container, postMerge: true);
         Address address = TestItem.AddressA;
-        Hash256 storageRoot = originalSlot != 0 ? TestItem.KeccakA : Keccak.EmptyTreeHash;
-        Account account = new(1, UInt256.One, storageRoot, Keccak.OfAnEmptyString);
+        UInt256 secondIndex = new(2);
+        byte secondValue = hasSecondSlot ? (byte)3 : (byte)0;
         HistoryRowFormat rowFormat = container.Resolve<HistoryRowFormat>();
         IColumnsDb<FlatHistoryColumns> columns = container.Resolve<IColumnsDb<FlatHistoryColumns>>();
-        byte[] key = new byte[HistoryKeyLayout.AccountKeyLength + sizeof(ulong)];
         ValueHash256 accountPath = address.ToAccountPath;
+        StorageTree storageTree = new(NullTrieStore.Instance, LimboLogs.Instance);
+        SeedSlot(UInt256.One, (byte)originalSlot);
+        SeedSlot(secondIndex, secondValue);
+        storageTree.UpdateRootHash();
+        Account account = new(1, UInt256.One, storageTree.RootHash, Keccak.OfAnEmptyString);
+        byte[] key = new byte[HistoryKeyLayout.AccountKeyLength + sizeof(ulong)];
         accountPath.Bytes.CopyTo(key);
         rowFormat.EncodeSuffixBlock(key.AsSpan(HistoryKeyLayout.AccountKeyLength), historical.Number);
         columns.GetColumnDb(FlatHistoryColumns.AccountHistory).Set(key, AccountDecoder.Slim.Encode(account));
 
-        if (originalSlot != 0)
-        {
-            // History stores [4B address path | hashed slot | remaining 16B address key | block suffix].
-            byte[] storageKey = new byte[HistoryKeyLayout.Storage.FlatKeyLength + sizeof(ulong)];
-            accountPath.Bytes[..4].CopyTo(storageKey);
-            ValueHash256 slotHash = ValueKeccak.Zero;
-            StorageTree.ComputeKeyWithLookup(UInt256.One, ref slotHash);
-            slotHash.Bytes.CopyTo(storageKey.AsSpan(4));
-            accountPath.Bytes[4..HistoryKeyLayout.ScopeKeyLength].CopyTo(storageKey.AsSpan(4 + Hash256.Size));
-            rowFormat.EncodeSuffixBlock(storageKey.AsSpan(HistoryKeyLayout.Storage.FlatKeyLength), historical.Number);
-            columns.GetColumnDb(FlatHistoryColumns.StorageHistory).Set(storageKey, [(byte)originalSlot]);
-        }
-
         IStateReader reader = container.Resolve<IWorldStateManager>().GlobalStateReader;
         using (Assert.EnterMultipleScope())
         {
-            ValueHash256? storedRoot = reader.TryGetAccount(historical.Header, address, out AccountStruct stored) ? stored.StorageRoot : null;
-            Assert.That(storedRoot, Is.EqualTo(storageRoot.ValueHash256));
+            Assert.That(reader.TryGetAccount(historical.Header, address, out AccountStruct stored) ? stored.StorageRoot : (ValueHash256?)null,
+                Is.EqualTo(storageTree.RootHash.ValueHash256));
             reader.GetStorage(historical.Header, address, UInt256.One, out UInt256 storedSlot);
             Assert.That(storedSlot, Is.EqualTo(new UInt256((ulong)originalSlot)));
+            reader.GetStorage(historical.Header, address, secondIndex, out UInt256 storedSecondSlot);
+            Assert.That(storedSecondSlot, Is.EqualTo(new UInt256(secondValue)));
         }
 
         const string empty = "{\"calls\":[]}";
@@ -1085,6 +1085,22 @@ public class EthSimulateTestsBlocksAndTransactions
                 Assert.That(actual[i].GetProperty("hash").GetString() == expected[i].GetProperty("hash").GetString(),
                     Is.EqualTo(!changedState));
             }
+        }
+
+        void SeedSlot(in UInt256 index, byte slotValue)
+        {
+            if (slotValue == 0) return;
+            // History stores [4B address path | hashed slot | remaining 16B address key | block suffix].
+            byte[] storageKey = new byte[HistoryKeyLayout.Storage.FlatKeyLength + sizeof(ulong)];
+            accountPath.Bytes[..4].CopyTo(storageKey);
+            ValueHash256 slotHash = ValueKeccak.Zero;
+            StorageTree.ComputeKeyWithLookup(index, ref slotHash);
+            slotHash.Bytes.CopyTo(storageKey.AsSpan(4));
+            accountPath.Bytes[4..HistoryKeyLayout.ScopeKeyLength].CopyTo(storageKey.AsSpan(4 + Hash256.Size));
+            rowFormat.EncodeSuffixBlock(storageKey.AsSpan(HistoryKeyLayout.Storage.FlatKeyLength), historical.Number);
+            byte[] valueBytes = [slotValue];
+            columns.GetColumnDb(FlatHistoryColumns.StorageHistory).Set(storageKey, valueBytes);
+            storageTree.Set(index, valueBytes);
         }
 
         async Task<JsonDocument> Simulate(string blockCalls)

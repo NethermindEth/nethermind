@@ -4,14 +4,18 @@
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Int256;
+using Nethermind.Logging;
 using Nethermind.State.Flat.NodeBuffer;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.Trie;
 using Nethermind.Trie.NodeBuffer;
+using Nethermind.Trie.Pruning;
 
 namespace Nethermind.State.Flat;
 
@@ -188,28 +192,64 @@ public sealed class SnapshotBundle : IDisposable
             }
         }
 
+        Dictionary<HashedKey<Address>, (Hash256 PriorRoot, StorageTree? Tree)>? replacements = null;
         if (!_selfDestructedAccountAddresses.IsEmpty)
         {
-            // Clear markers also hide older slot rows when the starting account has no storage.
-            foreach ((_, bool hadNoStorage) in _selfDestructedAccountAddresses)
+            foreach ((HashedKey<Address> address, bool hadNoStorage) in _selfDestructedAccountAddresses)
             {
-                if (!hadNoStorage) return true;
+                if (hadNoStorage) continue;
+                if (_addressesWithChangedSlots?.ContainsKey(address) != true) return true;
+
+                // A clear followed by replacement writes also deletes omitted slots. Compare roots
+                // without loading the old trie: the replacement writes describe the whole new trie.
+                Hash256 priorRoot = DoGetAccount(address.Key, excludeChanged: true, out _)!.StorageRoot;
+                (replacements ??= []).Add(address, (priorRoot, null));
             }
         }
 
         if (!_changedSlots.IsEmpty)
         {
-            // Any remaining current clear started from empty storage, so it gives the correct
-            // starting value (zero) without consulting older slot rows.
             foreach ((HashedKey<(Address, UInt256)> key, UInt256? slot) in _changedSlots)
             {
-                int clearIndex = DetermineSelfDestructSnapshotIdx(key.Key.Item1);
+                (Address address, UInt256 index) = key.Key;
+                if (replacements is not null)
+                {
+                    ref (Hash256 PriorRoot, StorageTree? Tree) replacement = ref CollectionsMarshal.GetValueRefOrNullRef(replacements, new HashedKey<Address>(address));
+                    if (!System.Runtime.CompilerServices.Unsafe.IsNullRef(ref replacement))
+                    {
+                        if (slot is { } value)
+                        {
+                            WriteReplacementSlot(replacement.Tree ??= new(NullTrieStore.Instance, LimboLogs.Instance), index, value);
+                        }
+                        continue;
+                    }
+                }
+
+                // A remaining current clear started empty, so the starting slot value was zero.
+                int clearIndex = DetermineSelfDestructSnapshotIdx(address);
                 GetSnapshotSlot(key, clearIndex, out UInt256? previous);
                 if (slot.GetValueOrDefault() != previous.GetValueOrDefault()) return true;
             }
         }
 
+        if (replacements is not null)
+        {
+            foreach ((_, (Hash256 priorRoot, StorageTree? tree)) in replacements)
+            {
+                if (tree is null) return true; // All replacement slots were deleted or zero.
+                tree.UpdateRootHash();
+                if (tree.RootHash != priorRoot) return true;
+            }
+        }
+
         return false;
+    }
+
+    private static void WriteReplacementSlot(StorageTree tree, in UInt256 index, in UInt256 value)
+    {
+        Span<byte> bytes = stackalloc byte[32];
+        value.ToBigEndian(bytes);
+        tree.Set(index, bytes.WithoutLeadingZeros());
     }
 
     // The snapshot list stays fixed until Commit, which joins the parent-slot readers.
