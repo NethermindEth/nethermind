@@ -5,8 +5,10 @@ using System.Collections.Generic;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Test.Encoding;
 using Nethermind.Network.P2P.Subprotocols.Eth.V69.Messages;
 using Nethermind.Serialization.FluentRlp;
+using Nethermind.Serialization.Rlp;
 using NUnit.Framework;
 
 namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V69;
@@ -77,5 +79,25 @@ public class StatusMessageSerializerTests
         StatusMessageSerializer69 serializer = new();
 
         Assert.That(() => serializer.Deserialize(Bytes.FromHexString(message)), Throws.InstanceOf<RlpReaderException>());
+    }
+
+    [Test]
+    public void Deserialize_rejects_oversized_or_list_fork_hash([Values] bool scalarIsList)
+    {
+        byte[] forkId = RlpTestHelper.EncodeSequence(
+            scalarIsList ? RlpTestHelper.OfEmptyList : Rlp.Encode(new byte[] { 1, 1, 1, 1, 1 }),
+            RlpTestHelper.OfEmptyByteArray);
+        byte[] payload = RlpTestHelper.EncodeSequence(
+            Rlp.Encode(69),
+            Rlp.Encode(1UL),
+            Rlp.Encode(Keccak.Zero),
+            forkId,
+            RlpTestHelper.OfEmptyByteArray,
+            Rlp.Encode(1UL),
+            Rlp.Encode(Keccak.Zero));
+        StatusMessageSerializer69 serializer = new();
+
+        Assert.That(() => serializer.Deserialize(payload),
+            Throws.InstanceOf<RlpReaderException>().And.Not.InstanceOf<RlpLimitException>());
     }
 }

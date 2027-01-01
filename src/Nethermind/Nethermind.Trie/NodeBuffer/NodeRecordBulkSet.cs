@@ -15,7 +15,6 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Threading;
 using Nethermind.Core;
 using Nethermind.Serialization.FluentRlp;
-using Nethermind.Serialization.Rlp;
 
 using BulkSetEntry = Nethermind.Trie.PatriciaTree.BulkSetEntry;
 

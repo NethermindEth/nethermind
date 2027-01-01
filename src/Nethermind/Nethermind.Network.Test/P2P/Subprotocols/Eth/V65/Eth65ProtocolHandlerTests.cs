@@ -29,7 +29,6 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V62;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V65;
 using Nethermind.Network.P2P.Subprotocols.Eth.V65.Messages;
-using Nethermind.Network.Rlpx;
 using Nethermind.Network.Test.Builders;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
@@ -197,8 +196,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V65
             _syncManager = Substitute.For<ISyncServer>();
             _session.DeliverMessage(Arg.Any<GetPooledTransactionsMessage>()).Returns(call =>
             {
-                using DisposableByteBuffer encoded = _svc.ZeroSerialize(call.Arg<GetPooledTransactionsMessage>()).AsDisposable();
-                return encoded.ReadableBytes;
+                return _svc.SerializeToArray(call.Arg<GetPooledTransactionsMessage>()).Length;
             });
             _transactionPool = Substitute.For<ITxPool>();
             _transactionPool.NotifyAboutTx(
@@ -425,8 +423,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V65
             _txGossipPolicy.ShouldListenToGossipedTransactions.Returns(canGossipTransactions);
             _session.DeliverMessage(Arg.Any<GetPooledTransactionsMessage>()).Returns(call =>
             {
-                using DisposableByteBuffer encoded = _svc.ZeroSerialize(call.Arg<GetPooledTransactionsMessage>()).AsDisposable();
-                return encoded.ReadableBytes;
+                return _svc.SerializeToArray(call.Arg<GetPooledTransactionsMessage>()).Length;
             });
             using NewPooledTransactionHashesMessage msg = new(new[] { TestItem.KeccakA, TestItem.KeccakB }.ToPooledList());
 
@@ -472,12 +469,8 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V65
                 out Arg.Any<long>());
         }
 
-        private void HandleZeroMessage<T>(T msg, int messageCode) where T : P2PMessage
-        {
-            using DisposableByteBuffer getBlockHeadersPacket = _svc.ZeroSerialize(msg).AsDisposable();
-            getBlockHeadersPacket.ReadByte();
-            _handler.HandleMessage(new NettyBufferPacket(getBlockHeadersPacket) { PacketType = (byte)messageCode });
-        }
+        private void HandleZeroMessage<T>(T msg, int messageCode) where T : P2PMessage =>
+            _handler.HandleMessage(_svc.ToPacket(msg, messageCode));
 
         private static ValueHash256[] GenerateValueHashes(int count)
         {
@@ -505,9 +498,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V65
         {
             using StatusMessage statusMsg = new() { GenesisHash = _genesisBlock.Hash, BestHash = _genesisBlock.Hash };
 
-            using DisposableByteBuffer statusPacket = _svc.ZeroSerialize(statusMsg).AsDisposable();
-            statusPacket.ReadByte();
-            _handler.HandleMessage(new NettyBufferPacket(statusPacket) { PacketType = 0 });
+            _handler.HandleMessage(_svc.ToPacket(statusMsg, 0));
         }
 
         [Test]
@@ -542,10 +533,10 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V65
                 HandleIncomingStatusMessage();
                 _session.DeliverMessage(Arg.Any<GetPooledTransactionsMessage>()).Returns(call =>
                 {
-                    using DisposableByteBuffer encoded = _svc.ZeroSerialize(call.Arg<GetPooledTransactionsMessage>()).AsDisposable();
+                    int length = _svc.SerializeToArray(call.Arg<GetPooledTransactionsMessage>()).Length;
                     return outcome switch
                     {
-                        SendOutcome.Sent => encoded.ReadableBytes,
+                        SendOutcome.Sent => length,
                         SendOutcome.Dropped => 0,
                         _ => throw new InvalidOperationException("local send failed")
                     };

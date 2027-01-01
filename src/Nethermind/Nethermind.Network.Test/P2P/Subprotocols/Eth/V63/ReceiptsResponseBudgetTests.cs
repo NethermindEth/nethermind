@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using DotNetty.Buffers;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Extensions;
@@ -14,7 +13,6 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V63;
 using Nethermind.Network.P2P.Subprotocols.Eth.V63.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V70.Messages;
 using Nethermind.Serialization.FluentRlp;
-using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using NUnit.Framework;
 using ReceiptsMessage66 = Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages.ReceiptsMessage;
@@ -31,10 +29,9 @@ public class ReceiptsResponseBudgetTests
     public void Sparse_legacy_receipts_keep_later_positions_within_the_request([Values] bool fits)
     {
         using ReceiptsMessage message = new(BuildBlocks(fits ? [1, 2] : [2, 2]));
-        using DisposableByteBuffer content = Unpooled.WrappedBuffer(
-            new ReceiptsMessageSerializer(MainnetSpecProvider.Instance).SerializeToArray(message)).AsDisposable();
+        byte[] content = new ReceiptsMessageSerializer(MainnetSpecProvider.Instance).SerializeToArray(message);
 
-        Assert.That(() => ReceiptsResponseBudget.ThrowIfExceeded(content.AsSpan(), null, 3, [1, 1, 2], allowOmissions: true),
+        Assert.That(() => ReceiptsResponseBudget.ThrowIfExceeded(content, null, 3, [1, 1, 2], allowOmissions: true),
             fits ? Throws.Nothing : Throws.TypeOf<SubprotocolException>());
     }
 
@@ -45,10 +42,9 @@ public class ReceiptsResponseBudgetTests
     public void Sparse_legacy_receipts_match_known_counts_exactly(int[] receiptsPerList, int[] expectedCounts, bool matches)
     {
         using ReceiptsMessage message = new(BuildBlocks(receiptsPerList));
-        using DisposableByteBuffer content = Unpooled.WrappedBuffer(
-            new ReceiptsMessageSerializer(MainnetSpecProvider.Instance).SerializeToArray(message)).AsDisposable();
+        byte[] content = new ReceiptsMessageSerializer(MainnetSpecProvider.Instance).SerializeToArray(message);
 
-        Assert.That(() => ReceiptsResponseBudget.ThrowIfExceeded(content.AsSpan(), null, expectedCounts.Length, expectedCounts, allowOmissions: true),
+        Assert.That(() => ReceiptsResponseBudget.ThrowIfExceeded(content, null, expectedCounts.Length, expectedCounts, allowOmissions: true),
             matches ? Throws.Nothing : Throws.TypeOf<SubprotocolException>());
     }
 
@@ -57,7 +53,7 @@ public class ReceiptsResponseBudgetTests
         [ValueSource(nameof(Envelopes))] Envelope envelope,
         [ValueSource(nameof(Scenarios))] Scenario scenario)
     {
-        using DisposableByteBuffer content = envelope.Encode(BuildBlocks(scenario.ReceiptsPerBlock)).AsDisposable();
+        byte[] content = envelope.Encode(BuildBlocks(scenario.ReceiptsPerBlock));
 
         Action check = () => ReceiptsResponseBudget.ThrowIfExceeded(content.AsSpan(), envelope.FieldsBeforeReceipts, scenario.RequestedBlocks, scenario.MaxReceiptsPerBlock);
 
@@ -84,12 +80,8 @@ public class ReceiptsResponseBudgetTests
     [TestCase(new byte[] { 0xc6, 0x01, 0xfb, 0x7f, 0xff, 0xff, 0xff }, 1, TestName = "Block list in an envelope declaring the largest length")]
     [TestCase(new byte[] { 0xc7, 0x01, 0x80, 0xfb, 0x7f, 0xff, 0xff, 0xff }, 2, TestName = "Block list in an eth70 envelope declaring the largest length")]
     [TestCase(new byte[] { 0xfb, 0x80, 0x00, 0x00, 0x00 }, null, TestName = "Block list declaring a length too large for an int")]
-    public void Truncated_response_is_rejected_as_malformed(byte[] payload, int? fieldsBeforeReceipts)
-    {
-        using DisposableByteBuffer content = Unpooled.WrappedBuffer(payload).AsDisposable();
-
-        Assert.That(() => ReceiptsResponseBudget.ThrowIfExceeded(content.AsSpan(), fieldsBeforeReceipts, 1, [5]), Throws.TypeOf<RlpReaderException>());
-    }
+    public void Truncated_response_is_rejected_as_malformed(byte[] payload, int? fieldsBeforeReceipts) =>
+        Assert.That(() => ReceiptsResponseBudget.ThrowIfExceeded(payload, fieldsBeforeReceipts, 1, [5]), Throws.TypeOf<RlpReaderException>());
 
     private static ArrayPoolList<TxReceipt[]?> BuildBlocks(int[] receiptsPerBlock) =>
         receiptsPerBlock.Select(static count => Enumerable.Repeat(Build.A.Receipt.WithAllFieldsFilled.TestObject, count).ToArray()).ToPooledList<TxReceipt[]?>(receiptsPerBlock.Length);
@@ -99,17 +91,17 @@ public class ReceiptsResponseBudgetTests
         yield return new Envelope("eth/63", null, static blocks =>
         {
             using ReceiptsMessage message = new(blocks);
-            return Unpooled.WrappedBuffer(new ReceiptsMessageSerializer(MainnetSpecProvider.Instance).SerializeToArray(message));
+            return new ReceiptsMessageSerializer(MainnetSpecProvider.Instance).SerializeToArray(message);
         });
         yield return new Envelope("eth/66", 1, static blocks =>
         {
             using ReceiptsMessage66 message = new(RequestId, new ReceiptsMessage(blocks));
-            return Unpooled.WrappedBuffer(new ReceiptsMessageSerializer66(new ReceiptsMessageSerializer(MainnetSpecProvider.Instance)).SerializeToArray(message));
+            return new ReceiptsMessageSerializer66(new ReceiptsMessageSerializer(MainnetSpecProvider.Instance)).SerializeToArray(message);
         });
         yield return new Envelope("eth/70", 2, static blocks =>
         {
             using ReceiptsMessage70 message = new(RequestId, blocks, true);
-            return Unpooled.WrappedBuffer(new ReceiptsMessageSerializer70(MainnetSpecProvider.Instance).SerializeToArray(message));
+            return new ReceiptsMessageSerializer70(MainnetSpecProvider.Instance).SerializeToArray(message);
         });
     }
 
@@ -127,7 +119,7 @@ public class ReceiptsResponseBudgetTests
         yield return new Scenario("receipts over a zero count", [1], 1, [0], true);
     }
 
-    public sealed record Envelope(string Name, int? FieldsBeforeReceipts, Func<ArrayPoolList<TxReceipt[]?>, IByteBuffer> Encode)
+    public sealed record Envelope(string Name, int? FieldsBeforeReceipts, Func<ArrayPoolList<TxReceipt[]?>, byte[]> Encode)
     {
         public override string ToString() => Name;
     }

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using BenchmarkDotNet.Attributes;
-using DotNetty.Buffers;
 using Nethermind.Blockchain;
 using Nethermind.Consensus.Comparers;
 using Nethermind.Consensus.Validators;
@@ -22,7 +22,9 @@ using Nethermind.Network.P2P.Analyzers;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages;
 using Nethermind.Network.Rlpx;
+using Nethermind.Network.Rlpx.Sockets;
 using Nethermind.Network.Test;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Stats;
 using Nethermind.Synchronization;
@@ -77,9 +79,7 @@ namespace Nethermind.Network.Benchmarks
             statusMessage.GenesisHash = Keccak.Compute("0");
             statusMessage.TotalDifficulty = 131200;
             statusMessage.NetworkId = 1;
-            IByteBuffer bufStatus = _ser.ZeroSerialize(statusMessage);
-            _zeroPacket = new NettyBufferPacket(bufStatus);
-            _zeroPacket.PacketType = bufStatus.ReadByte();
+            _zeroPacket = _ser.ToPacket(statusMessage, Eth62MessageCode.Status);
 
             _handler.HandleMessage(_zeroPacket);
 
@@ -95,23 +95,26 @@ namespace Nethermind.Network.Benchmarks
         [Benchmark(Baseline = true)]
         public void Current()
         {
-            IByteBuffer buf = _ser.ZeroSerialize(_txMsg);
-            _zeroPacket = new NettyBufferPacket(buf);
-            _zeroPacket.PacketType = buf.ReadByte();
-            _zeroPacket.PacketType = Eth62MessageCode.Transactions;
-            _handler.HandleMessage(_zeroPacket);
+            PooledPacket packet = SerializeToPacket();
+            _handler.HandleMessage(packet);
+            packet.Release();
         }
 
         [Benchmark]
-        public void JustSerialize() => _ser.ZeroSerialize(_txMsg);
+        public void JustSerialize()
+        {
+            (byte[] buffer, _) = SocketRlpxConnection.Serialize(_ser, _txMsg, ArrayPool<byte>.Shared);
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
 
         [Benchmark]
-        public void SerializeAndCreatePacket()
+        public void SerializeAndCreatePacket() => SerializeToPacket().Release();
+
+        private PooledPacket SerializeToPacket()
         {
-            IByteBuffer buf = _ser.ZeroSerialize(_txMsg);
-            _zeroPacket = new NettyBufferPacket(buf);
-            _zeroPacket.PacketType = buf.ReadByte();
-            _zeroPacket.PacketType = Eth62MessageCode.Transactions;
+            (byte[] buffer, int length) = SocketRlpxConnection.Serialize(_ser, _txMsg, ArrayPool<byte>.Shared);
+            int offset = Rlp.LengthOf(_txMsg.AdaptivePacketType);
+            return new PooledPacket(ArrayPool<byte>.Shared, buffer, offset, length - offset) { PacketType = Eth62MessageCode.Transactions };
         }
     }
 }

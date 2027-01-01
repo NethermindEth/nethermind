@@ -36,7 +36,9 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V65.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V66;
 using Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages;
 using Nethermind.Network.Rlpx;
+using Nethermind.Network.Rlpx.Sockets;
 using Nethermind.Network.Test.Builders;
+using Nethermind.Network.Test.Rlpx.Sockets;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Stats;
@@ -119,8 +121,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
                 _session.When(s => s.DeliverMessage(Arg.Any<P2PMessage>())).Do(c => c.Arg<P2PMessage>().AddTo(_disposables));
                 _session.DeliverMessage(Arg.Any<Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages.GetPooledTransactionsMessage>()).Returns(call =>
                 {
-                    using DisposableByteBuffer encoded = _svc.ZeroSerialize(call.Arg<Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages.GetPooledTransactionsMessage>()).AsDisposable();
-                    return encoded.ReadableBytes;
+                    return _svc.SerializeToArray(call.Arg<Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages.GetPooledTransactionsMessage>()).Length;
                 });
             }
 
@@ -170,12 +171,8 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
             _disposables?.Dispose();
         }
 
-        private void Receive<T>(Eth66ProtocolHandler handler, T message, int code) where T : P2PMessage
-        {
-            using DisposableByteBuffer packet = _svc.ZeroSerialize(message).AsDisposable();
-            packet.ReadByte();
-            handler.HandleMessage(new NettyBufferPacket(packet) { PacketType = (byte)code });
-        }
+        private void Receive<T>(Eth66ProtocolHandler handler, T message, int code) where T : P2PMessage =>
+            handler.HandleMessage(_svc.ToPacket(message, code));
 
         [Test]
         public async Task A_full_reply_quota_bounds_refusals_and_preserves_a_ten_second_pause([Values] bool releaseQuota)
@@ -400,12 +397,8 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
                 Assert.That(pool.RetryCache.TryDeferRequest(senderBacklog, other), Is.True);
             }
 
-            void HandleOther<T>(T message, int code) where T : P2PMessage
-            {
-                using DisposableByteBuffer packet = _svc.ZeroSerialize(message).AsDisposable();
-                packet.ReadByte();
-                other.HandleMessage(new NettyBufferPacket(packet) { PacketType = (byte)code });
-            }
+            void HandleOther<T>(T message, int code) where T : P2PMessage =>
+                other.HandleMessage(_svc.ToPacket(message, code));
         }
 
         [Test]
@@ -1102,13 +1095,10 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
         {
             using Network.P2P.Subprotocols.Eth.V66.Messages.PooledTransactionsMessage response = new(
                 1111, new PooledTransactionsMessage(IOwnedReadOnlyList<MempoolTransaction>.Empty));
-            using DisposableByteBuffer packet = _svc.ZeroSerialize(response).AsDisposable();
-            packet.EnsureWritable(1);
-            packet.WriteByte(0);
-            packet.ReadByte();
+            byte[] packet = [.. _svc.SerializeToArray(response), 0];
             HandleIncomingStatusMessage();
 
-            Assert.That(() => _handler.HandleMessage(new NettyBufferPacket(packet) { PacketType = Eth66MessageCode.PooledTransactions }), Throws.Nothing);
+            Assert.That(() => _handler.HandleMessage(new Packet(packet) { PacketType = Eth66MessageCode.PooledTransactions }), Throws.Nothing);
             _transactionPool.DidNotReceive().SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
         }
 
@@ -1566,10 +1556,10 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
                     throw new ArgumentOutOfRangeException(nameof(messageCode), messageCode, null);
             }
 
-            using PooledBufferLeakDetector detector = new();
-            HandleUndecodableResponse(messageCode, requestId, detector);
-            Assert.That(() => HandleUndecodableResponse(messageCode, requestId, detector), Throws.TypeOf<SubprotocolException>());
-            Assert.That(() => HandleUndecodableResponse(messageCode, requestId + 1, detector), Throws.TypeOf<SubprotocolException>());
+            TrackingArrayPool pool = new();
+            HandleUndecodableResponse(messageCode, requestId, pool);
+            Assert.That(() => HandleUndecodableResponse(messageCode, requestId, pool), Throws.TypeOf<SubprotocolException>());
+            Assert.That(() => HandleUndecodableResponse(messageCode, requestId + 1, pool), Throws.TypeOf<SubprotocolException>());
 
             Exception? responseException = null;
             try
@@ -1581,7 +1571,11 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
                 responseException = exception;
             }
 
-            Assert.That(responseException, Is.TypeOf<TimeoutException>());
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(responseException, Is.TypeOf<TimeoutException>());
+                Assert.That(pool.Outstanding, Is.Empty, "packet buffers returned");
+            }
         }
 
 
@@ -1675,12 +1669,8 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
                 out Arg.Any<long>());
         }
 
-        private void HandleZeroMessage<T>(T msg, int messageCode) where T : P2PMessage
-        {
-            using DisposableByteBuffer getBlockHeadersPacket = _svc.ZeroSerialize(msg).AsDisposable();
-            getBlockHeadersPacket.ReadByte();
-            _handler.HandleMessage(new NettyBufferPacket(getBlockHeadersPacket) { PacketType = (byte)messageCode });
-        }
+        private void HandleZeroMessage<T>(T msg, int messageCode) where T : P2PMessage =>
+            _handler.HandleMessage(_svc.ToPacket(msg, messageCode));
 
         private static MessageDictionary<TMsg, TData> GetDictionary<TMsg, TData>(Eth66ProtocolHandler handler, string fieldName)
             where TMsg : P2PMessage, IEth66Message
@@ -1697,12 +1687,19 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
             Assert.That(SpinWait.SpinUntil(() => dictionary.TryExpireRequest(requestId), TimeSpan.FromSeconds(1)), Is.True);
         }
 
-        private void HandleUndecodableResponse(int messageCode, long requestId, PooledBufferLeakDetector detector)
+        private void HandleUndecodableResponse(int messageCode, long requestId, TrackingArrayPool pool)
         {
-            using DisposableByteBuffer source = UndecodableResponse.Create(requestId).AsDisposable();
-            using DisposableByteBuffer content = detector.Allocator.Buffer(source.ReadableBytes).AsDisposable();
-            content.WriteBytes(source, source.ReaderIndex, source.ReadableBytes);
-            _handler.HandleMessage(new NettyBufferPacket(content) { PacketType = (byte)messageCode });
+            byte[] content = UndecodableResponse.Create(requestId);
+            PooledPacket packet = new(pool, pool.Rent(content.Length), 0, content.Length) { PacketType = (byte)messageCode };
+            content.CopyTo(packet.Buffer, 0);
+            try
+            {
+                _handler.HandleMessage(packet);
+            }
+            finally
+            {
+                packet.Release();
+            }
         }
 
         private void HandleIncomingStatusMessage()
@@ -1711,9 +1708,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
             statusMsg.GenesisHash = _genesisBlock.Hash;
             statusMsg.BestHash = _genesisBlock.Hash;
 
-            using DisposableByteBuffer statusPacket = _svc.ZeroSerialize(statusMsg).AsDisposable();
-            statusPacket.ReadByte();
-            _handler.HandleMessage(new NettyBufferPacket(statusPacket) { PacketType = 0 });
+            _handler.HandleMessage(_svc.ToPacket(statusMsg, 0));
         }
 
         [Test]
@@ -1813,8 +1808,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
                     if (outcome == RequestSendOutcome.Throws) throw new InvalidOperationException("local send failed");
                     return 0;
                 }
-                using DisposableByteBuffer encoded = _svc.ZeroSerialize(call.Arg<GetPooledTransactionsMessage66>()).AsDisposable();
-                return encoded.ReadableBytes;
+                return _svc.SerializeToArray(call.Arg<GetPooledTransactionsMessage66>()).Length;
             });
             try
             {

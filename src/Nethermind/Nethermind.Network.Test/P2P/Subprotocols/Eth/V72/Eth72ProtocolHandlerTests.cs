@@ -54,17 +54,12 @@ using PooledTransactionsMessage66 = Nethermind.Network.P2P.Subprotocols.Eth.V66.
 using TransactionsMessage = Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages.TransactionsMessage;
 using RecordingBackgroundTaskScheduler = Nethermind.Network.Test.P2P.Subprotocols.Eth.V66.Eth66ProtocolHandlerTests.RecordingBackgroundTaskScheduler;
 using Autofac;
-using DotNetty.Buffers;
-using DotNetty.Common.Concurrency;
-using DotNetty.Transport.Channels;
-using DotNetty.Transport.Channels.Embedded;
 using Nethermind.Config;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Test.Threading;
 using Nethermind.Init.Modules;
 using Nethermind.Network.Config;
 using Nethermind.Network.P2P.Analyzers;
-using Nethermind.Network.Test.Rlpx.TestWrappers;
 using static Nethermind.Network.Test.P2P.Subprotocols.Eth.PooledTransactionRetryCache;
 using GetPooledTransactionsMessage66 = Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages.GetPooledTransactionsMessage;
 
@@ -105,13 +100,11 @@ public class Eth72ProtocolHandlerTests
         _syncManager = Substitute.For<ISyncServer>();
         _session.DeliverMessage(Arg.Any<GetPooledTransactionsMessage>()).Returns(call =>
         {
-            using DisposableByteBuffer encoded = _svc.ZeroSerialize(call.Arg<GetPooledTransactionsMessage>()).AsDisposable();
-            return encoded.ReadableBytes;
+            return _svc.SerializeToArray(call.Arg<GetPooledTransactionsMessage>()).Length;
         });
         _session.DeliverMessage(Arg.Any<GetCellsMessage72>()).Returns(call =>
         {
-            using DisposableByteBuffer encoded = _svc.ZeroSerialize(call.Arg<GetCellsMessage72>()).AsDisposable();
-            return encoded.ReadableBytes;
+            return _svc.SerializeToArray(call.Arg<GetCellsMessage72>()).Length;
         });
         _transactionPool = Substitute.For<ITxPool>();
         _transactionPool.NotifyAboutTx(
@@ -1300,15 +1293,12 @@ public class Eth72ProtocolHandlerTests
         using PooledTransactionsMessage66 response = new(
             1111,
             new PooledTransactionsMessage65(Array.Empty<MempoolTransaction>().ToPooledList()));
-        using DisposableByteBuffer packet = _svc.ZeroSerialize(response).AsDisposable();
-        packet.EnsureWritable(1);
-        packet.WriteByte(0);
-        packet.ReadByte();
+        byte[] packet = [.. _svc.SerializeToArray(response), 0];
 
         HandleIncomingStatusMessage();
 
         Assert.That(
-            () => _handler.HandleMessage(new NettyBufferPacket(packet) { PacketType = Eth66MessageCode.PooledTransactions }),
+            () => _handler.HandleMessage(new Packet(packet) { PacketType = Eth66MessageCode.PooledTransactions }),
             Throws.Nothing);
     }
 
@@ -1486,8 +1476,8 @@ public class Eth72ProtocolHandlerTests
         _handler.HandleMessage(PooledTransactionRequestMessage.New(tx.Hash!));
         using PooledTransactionsMessage66 response = new(GetLastGetPooledTransactionsRequestId(tx.Hash!),
             new PooledTransactionsMessage65(IOwnedReadOnlyList<MempoolTransaction>.Empty));
-        using DisposableByteBuffer packet = SerializePooledResponse(response, malformed);
-        Action receive = () => _handler.HandleMessage(new NettyBufferPacket(packet) { PacketType = Eth66MessageCode.PooledTransactions });
+        byte[] packet = SerializePooledResponse(response, malformed);
+        Action receive = () => _handler.HandleMessage(new Packet(packet) { PacketType = Eth66MessageCode.PooledTransactions });
         if (malformed)
             Assert.That(receive, Throws.Exception);
         else
@@ -1502,15 +1492,13 @@ public class Eth72ProtocolHandlerTests
         }
     }
 
-    private DisposableByteBuffer SerializePooledResponse(PooledTransactionsMessage66 response, bool malformed)
+    private byte[] SerializePooledResponse(PooledTransactionsMessage66 response, bool malformed)
     {
-        DisposableByteBuffer packet = _svc.ZeroSerialize(response).AsDisposable();
+        byte[] packet = _svc.SerializeToArray(response);
         if (malformed)
         {
-            packet.EnsureWritable(1);
-            packet.WriteByte(0);
+            packet = [.. packet, 0];
         }
-        packet.ReadByte();
         return packet;
     }
 
@@ -2620,12 +2608,9 @@ public class Eth72ProtocolHandlerTests
         _sparseBlobPoolPeerRegistry.RecordAnnouncement(otherPeer, tx.Hash!, requestedMask);
 
         using CellsMessage72 response = new(GetLastGetCellsRequestId(tx.Hash!, requestedMask), [], [], BlobCellMask.Empty.ToBytes());
-        using DisposableByteBuffer packet = _svc.ZeroSerialize(response).AsDisposable();
-        packet.EnsureWritable(1);
-        packet.WriteByte(0);
-        packet.ReadByte();
+        byte[] packet = [.. _svc.SerializeToArray(response), 0];
 
-        Assert.That(() => _handler.HandleMessage(new NettyBufferPacket(packet) { PacketType = Eth72MessageCode.Cells }), Throws.TypeOf<RlpReaderException>());
+        Assert.That(() => _handler.HandleMessage(new Packet(packet) { PacketType = Eth72MessageCode.Cells }), Throws.TypeOf<RlpReaderException>());
         Assert.That(otherPeer.CellRequests, Has.Count.EqualTo(1));
         Assert.That(otherPeer.CellRequests[0], Is.EqualTo((tx.Hash!, requestedMask)));
     }
@@ -7604,17 +7589,11 @@ public class Eth72ProtocolHandlerTests
     {
         using StatusMessage69 statusMsg = new() { ProtocolVersion = 72, GenesisHash = _genesisBlock.Hash!, LatestBlockHash = _genesisBlock.Hash! };
 
-        using DisposableByteBuffer statusPacket = _svc.ZeroSerialize(statusMsg).AsDisposable();
-        statusPacket.ReadByte();
-        _handler.HandleMessage(new NettyBufferPacket(statusPacket) { PacketType = 0 });
+        _handler.HandleMessage(_svc.ToPacket(statusMsg, 0));
     }
 
-    private void HandleZeroMessage<T>(T msg, int messageCode) where T : P2PMessage
-    {
-        using DisposableByteBuffer packet = _svc.ZeroSerialize(msg).AsDisposable();
-        packet.ReadByte();
-        _handler.HandleMessage(new NettyBufferPacket(packet) { PacketType = (byte)messageCode });
-    }
+    private void HandleZeroMessage<T>(T msg, int messageCode) where T : P2PMessage =>
+        _handler.HandleMessage(_svc.ToPacket(msg, messageCode));
 
     private long GetLastGetCellsRequestId(Hash256 hash, BlobCellMask cellMask)
         => _deliveredMessages
@@ -10089,22 +10068,15 @@ public class Eth72ProtocolHandlerTests
         ManualTimestamper clock = new();
         RecreateHandler(requestClock: clock);
         PacketReceiptTracker receipts = _session.InboundReceipts;
-        NettyBufferPacket packet = new(Unpooled.Buffer(0));
-        try
+        ZeroPacket packet = new Packet([]);
+        receipts.Stamp(packet);
+        DateTimeOffset arrival = clock.UtcNowOffset;
+        clock.Add(TimeSpan.FromSeconds(11));
+        using (Assert.EnterMultipleScope())
         {
-            receipts.Stamp(packet);
-            DateTimeOffset arrival = clock.UtcNowOffset;
-            clock.Add(TimeSpan.FromSeconds(11));
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(packet.ReceiptSequence, Is.EqualTo(1));
-                Assert.That(packet.ReceivedAt, Is.EqualTo(arrival));
-                Assert.That(receipts.IsActive, Is.True);
-            }
-        }
-        finally
-        {
-            packet.Release();
+            Assert.That(packet.ReceiptSequence, Is.EqualTo(1));
+            Assert.That(packet.ReceivedAt, Is.EqualTo(arrival));
+            Assert.That(receipts.IsActive, Is.True);
         }
     }
 
@@ -11418,10 +11390,10 @@ public class Eth72ProtocolHandlerTests
             DisconnectReason.ClientQuitting, DisconnectType.Remote, "test completed"));
         if (maintenanceCompletion)
         {
-            IChannel channel = Substitute.For<IChannel>();
-            channel.IsWritable.Returns(_ => writable);
+            IRlpxConnection connection = Substitute.For<IRlpxConnection>();
+            connection.IsWritable.Returns(_ => writable);
             realSession = new Session(30303, new Node(TestItem.PublicKeyA, "127.0.0.1", 30303),
-                new NettyRlpxConnection(channel, LimboLogs.Instance), NullDisconnectsAnalyzer.Instance, LimboLogs.Instance);
+                connection, NullDisconnectsAnalyzer.Instance, LimboLogs.Instance);
             IProtocolHandler p2p = Substitute.For<IProtocolHandler>();
             p2p.ProtocolCode.Returns("p2p");
             p2p.MessageIdSpaceSize.Returns(16);
@@ -11880,9 +11852,10 @@ public class Eth72ProtocolHandlerTests
         using SparseBlobPoolPeerRegistry registry = new(
             _transactionPool, _blobCustodyTracker, RunImmediatelyScheduler.Instance,
             LimboLogs.Instance, TimeSpan.Zero, timerFactory: timers, timestamper: clock);
-        EmbeddedChannel channel = new();
+        IRlpxConnection connection = Substitute.For<IRlpxConnection>();
+        connection.IsWritable.Returns(true);
         Session realSession = new(30303, new Node(TestItem.PublicKeyA, "127.0.0.1", 30303),
-            new NettyRlpxConnection(channel, LimboLogs.Instance), NullDisconnectsAnalyzer.Instance, LimboLogs.Instance);
+            connection, NullDisconnectsAnalyzer.Instance, LimboLogs.Instance);
         IProtocolHandler p2p = Substitute.For<IProtocolHandler>();
         p2p.ProtocolCode.Returns("p2p");
         p2p.MessageIdSpaceSize.Returns(16);
@@ -11908,20 +11881,7 @@ public class Eth72ProtocolHandlerTests
             sparseBlobPoolPeerRegistry: registry, cellQualityClock: qualityClock, requestClock: clock);
         HandleIncomingStatusMessage();
         ISparseBlobPoolPeer peer = (ISparseBlobPoolPeer)_handler;
-        bool defer = false;
-        Queue<Action> queued = new();
         bool backgroundQueued = false;
-        IEventExecutor executor = Substitute.For<IEventExecutor>();
-        executor.GetNext().Returns(executor);
-        executor.InEventLoop.Returns(_ => !defer);
-        executor.When(x => x.Execute(Arg.Any<Action<object, object>>(), Arg.Any<object>(), Arg.Any<object>())).Do(call =>
-        {
-            Action action = () => call.ArgAt<Action<object, object>>(0)(call.ArgAt<object>(1), call.ArgAt<object>(2));
-            if (defer) queued.Enqueue(action);
-            else action();
-        });
-        channel.Pipeline.AddLast(new ZeroFrameMerger(LimboLogs.Instance, realSession.InboundReceipts));
-        channel.Pipeline.AddLast(executor, new ZeroNettyP2PHandler(realSession, LimboLogs.Instance));
         try
         {
             BlobCellMask mask = BlobCellMask.FromIndices([4]);
@@ -11957,24 +11917,12 @@ public class Eth72ProtocolHandlerTests
                 Assert.That(registry.RecordAnnouncement(peer, transaction.Hash!, BlobCellMask.Full), Is.True);
                 Assert.That(registry.TryRequestCells(transaction.Hash!, responseMask, peer.Id), Is.True);
             }
-            using CellsMessage72 reply = new(lastRequestId, [transaction.Hash!.ValueHash256], [cells], responseMask.ToBytes())
-            { AdaptivePacketType = 16 + Eth72MessageCode.Cells };
-            using DisposableByteBuffer serialized = _svc.ZeroSerialize(reply).AsDisposable();
-            using DisposableByteBuffer frames = new ZeroPacketSplitterTestWrapper().Encode(serialized).AsDisposable();
+            using CellsMessage72 reply = new(lastRequestId, [transaction.Hash!.ValueHash256], [cells], responseMask.ToBytes());
+            ZeroPacket packet = _svc.ToPacket(reply, 16 + Eth72MessageCode.Cells);
             Advance(Timeouts.Eth - TimeSpan.FromSeconds(1));
-            defer = true;
-            while (frames.IsReadable())
-            {
-                int offset = frames.ReaderIndex;
-                int payload = (frames.GetByte(offset) << 16) | (frames.GetByte(offset + 1) << 8) | frames.GetByte(offset + 2);
-                int frameLength = Frame.HeaderSize + payload + Frame.CalculatePadding(payload);
-                if (finalChunkLate && frames.ReadableBytes == frameLength)
-                {
-                    Advance(TimeSpan.FromSeconds(2));
-                }
-                channel.WriteInbound(frames.ReadRetainedSlice(frameLength));
-            }
-            Assert.That(queued, Has.Count.EqualTo(1));
+            if (finalChunkLate) Advance(TimeSpan.FromSeconds(2));
+            // The transport stamps a packet once its last chunk arrives, then queues it for the processing thread.
+            realSession.InboundReceipts.Stamp(packet);
             if (!finalChunkLate)
             {
                 Advance(Timeouts.Cleanup + Timeouts.Cleanup);
@@ -11988,8 +11936,8 @@ public class Eth72ProtocolHandlerTests
                 }
             }
             if (removeBeforeClaim) registry.Clear(transaction.Hash!);
-            defer = false;
-            queued.Dequeue()();
+            realSession.ReceiveMessage(packet);
+            realSession.InboundReceipts.Complete(packet.ReceiptSequence);
             backgroundQueued = background.HasPendingTask;
             Assert.That(backgroundQueued, Is.EqualTo(delayBackground && !finalChunkLate && !removeBeforeClaim));
             if (removeBeforeClaim)
@@ -12012,7 +11960,6 @@ public class Eth72ProtocolHandlerTests
                 Assert.That(background.HasPendingTask, Is.True);
                 background.RunNext();
             }
-            channel.CheckException();
             if (backgroundQueued)
             {
                 _transactionPool.DidNotReceive().MergeBlobCells(transaction.Hash!, responseMask, Arg.Any<byte[][]>(), out Arg.Any<BlobCellMask>());
@@ -12086,10 +12033,7 @@ public class Eth72ProtocolHandlerTests
         }
         finally
         {
-            defer = false;
-            while (queued.TryDequeue(out Action? action)) action();
             if (background.HasPendingTask) background.RunNext(new CancellationToken(canceled: true));
-            channel.FinishAndReleaseAll();
             realSession.MarkDisconnected(DisconnectReason.ClientQuitting, DisconnectType.Local, "test completed");
         }
 
@@ -12493,9 +12437,9 @@ public class Eth72ProtocolHandlerTests
     [Test]
     public void cell_timeouts_during_local_channel_backpressure_are_neutral([Values] bool writable, [Values] bool decorated)
     {
-        IChannel channel = Substitute.For<IChannel>();
-        channel.IsWritable.Returns(true);
-        Session session = new(30303, new Node(TestItem.PublicKeyB, "127.0.0.1", 30304), new NettyRlpxConnection(channel, LimboLogs.Instance),
+        IRlpxConnection connection = Substitute.For<IRlpxConnection>();
+        connection.IsWritable.Returns(true);
+        Session session = new(30303, new Node(TestItem.PublicKeyB, "127.0.0.1", 30304), connection,
             NullDisconnectsAnalyzer.Instance, LimboLogs.Instance);
         _session = decorated ? new ForwardingSession(session) : session;
         try
@@ -12519,7 +12463,7 @@ public class Eth72ProtocolHandlerTests
                 AnnounceBodyRequest(peer, HashFromInt(1000 + i));
                 Assert.That(peer.TrySendPooledTransactionRequest(HashFromInt(1000 + i)), Is.True);
             }
-            channel.IsWritable.Returns(writable);
+            connection.IsWritable.Returns(writable);
             clock.Add(TimeSpan.FromSeconds(11));
             peer.MaintainSparseBlobState(clock.UtcNowOffset);
 
@@ -12527,7 +12471,7 @@ public class Eth72ProtocolHandlerTests
             if (!writable)
             {
                 Assert.That(GetBodyEvidence(_handler, TimeProvider.System), Is.EqualTo((0, 0)));
-                channel.IsWritable.Returns(true);
+                connection.IsWritable.Returns(true);
                 using (Assert.EnterMultipleScope())
                 {
                     Assert.That(peer.TrySendGetCells(HashFromInt(100), mask), Is.True);
@@ -13260,9 +13204,7 @@ public class Eth72ProtocolHandlerTests
             AnnounceBodyRequest(peer, body.Hash!);
             Assert.That(peer.TrySendPooledTransactionRequest(body.Hash!), Is.True);
             using PooledTransactionsMessage66 reply = new(GetLastGetPooledTransactionsRequestId(body.Hash!), new PooledTransactionsMessage65(new[] { body }.ToPooledList()));
-            using DisposableByteBuffer encoded = _svc.ZeroSerialize(reply).AsDisposable();
-            encoded.ReadByte();
-            NettyBufferPacket packet = new(encoded) { PacketType = Eth66MessageCode.PooledTransactions };
+            ZeroPacket packet = _svc.ToPacket(reply, Eth66MessageCode.PooledTransactions);
             receipts.Stamp(packet);
             clock.Add(Timeouts.Eth + TimeSpan.FromSeconds(1));
             quality.Advance(Timeouts.Eth + TimeSpan.FromSeconds(1));
@@ -15006,8 +14948,7 @@ public class Eth72ProtocolHandlerTests
         HandleIncomingStatusMessage();
         _session.DeliverMessage(Arg.Any<GetCellsMessage72>()).Returns(call =>
         {
-            using DisposableByteBuffer encoded = _svc.ZeroSerialize(call.Arg<GetCellsMessage72>()).AsDisposable();
-            return encoded.ReadableBytes;
+            return _svc.SerializeToArray(call.Arg<GetCellsMessage72>()).Length;
         });
         ISparseBlobPoolPeer peer = (ISparseBlobPoolPeer)_handler;
         BlobCellMask mask = BlobCellMask.FromIndices([4]);

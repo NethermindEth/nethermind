@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
-using DotNetty.Buffers;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
@@ -213,12 +213,9 @@ public class ReceiptsMessageSerializerTests
         using ReceiptsMessage message = new(data.ToPooledList<TxReceipt[]?>());
         ReceiptsMessageSerializer serializer = new(MainnetSpecProvider.Instance);
 
-        using DisposableByteBuffer buffer = Unpooled.Buffer(serializer.GetLength(message) + 1).AsDisposable();
-        buffer.WriteByte(RlpTestHelper.OfEmptyList[0]);
-        buffer.ReadByte();
+        byte[] buffer = [RlpTestHelper.OfEmptyList[0], .. serializer.SerializeToArray(message)];
 
-        serializer.Serialize(buffer, message);
-        using ReceiptsMessage deserialized = serializer.Deserialize(buffer);
+        using ReceiptsMessage deserialized = serializer.Deserialize(buffer.AsSpan(1));
 
         Assert.That(deserialized.TxReceipts.Count, Is.EqualTo(data.Length));
     }

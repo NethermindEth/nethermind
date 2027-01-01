@@ -7,7 +7,6 @@ using System.IO;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
-using DotNetty.Buffers;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Scheduler;
 using Nethermind.Core;
@@ -53,7 +52,7 @@ public class BackgroundTaskSchedulerWrapperTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(handler.Schedule(3, rejected), Is.False);
-                Assert.That(rejected.Buffer.ReferenceCount, Is.Zero);
+                Assert.That(rejected.IsDisposed, Is.True);
             }
         }
         finally
@@ -96,7 +95,7 @@ public class BackgroundTaskSchedulerWrapperTests
                     OwnedRequest request = new();
                     disposed.Add(request.Disposed.Task);
                     if (flooder.Schedule(3, request)) accepted++;
-                    else Assert.That(request.Buffer.ReferenceCount, Is.Zero);
+                    else Assert.That(request.IsDisposed, Is.True);
                 }
                 totalAccepted += accepted;
                 Assert.That(accepted, Is.EqualTo(capacity / 16 - 64),
@@ -134,12 +133,12 @@ public class BackgroundTaskSchedulerWrapperTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(handler.Schedule(requestKind, rejected), Is.False);
-            Assert.That(rejected.Buffer.ReferenceCount, Is.Zero);
+            Assert.That(rejected.IsDisposed, Is.True);
         }
         await request.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(request.Buffer.ReferenceCount, Is.Zero);
+            Assert.That(request.IsDisposed, Is.True);
             Assert.That(request.Canceled, Is.True);
             handler.Session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
         }
@@ -156,7 +155,7 @@ public class BackgroundTaskSchedulerWrapperTests
         await accepted.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(accepted.Buffer.ReferenceCount, Is.Zero);
+            Assert.That(accepted.IsDisposed, Is.True);
             Assert.That(accepted.Executed, Is.True);
         }
     }
@@ -175,7 +174,7 @@ public class BackgroundTaskSchedulerWrapperTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(reply.Disposed.Task.IsCompleted, Is.True);
-            Assert.That(reply.Buffer.ReferenceCount, Is.Zero);
+            Assert.That(reply.IsDisposed, Is.True);
             Assert.That(reply.Runs, Is.EqualTo(1));
             Assert.That(reply.Canceled, Is.True);
             Assert.That(reply.Executed, Is.False);
@@ -204,7 +203,7 @@ public class BackgroundTaskSchedulerWrapperTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(snap.Schedule(requestKind, rejected), Is.False);
-                Assert.That(rejected.Buffer.ReferenceCount, Is.Zero);
+                Assert.That(rejected.IsDisposed, Is.True);
             }
             eth.Session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
 
@@ -215,7 +214,7 @@ public class BackgroundTaskSchedulerWrapperTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(accepted.Executed, Is.True);
-                Assert.That(accepted.Buffer.ReferenceCount, Is.Zero);
+                Assert.That(accepted.IsDisposed, Is.True);
             }
         }
         finally
@@ -245,10 +244,10 @@ public class BackgroundTaskSchedulerWrapperTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(replacement.Schedule(3, rejected), Is.False);
-                Assert.That(rejected.Buffer.ReferenceCount, Is.Zero);
+                Assert.That(rejected.IsDisposed, Is.True);
             }
             await scheduler.Drain();
-            Assert.That(requests.TrueForAll(static request => request.Canceled && request.Buffer.ReferenceCount == 0), Is.True);
+            Assert.That(requests.TrueForAll(static request => request.Canceled && request.IsDisposed), Is.True);
             using OwnedRequest accepted = new();
             Assert.That(replacement.Schedule(3, accepted), Is.True);
             await scheduler.Drain();
@@ -272,7 +271,7 @@ public class BackgroundTaskSchedulerWrapperTests
             using OwnedRequest request = new() { Fail = completion == 1 };
             Assert.That(handler.Schedule(requestKind, request), Is.True);
             await scheduler.Drain(new CancellationToken(completion == 2));
-            Assert.That(request.Buffer.ReferenceCount, Is.Zero);
+            Assert.That(request.IsDisposed, Is.True);
         }
     }
 
@@ -287,7 +286,7 @@ public class BackgroundTaskSchedulerWrapperTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(handler.Schedule(requestKind, rejected), Is.False);
-                Assert.That(rejected.Buffer.ReferenceCount, Is.Zero);
+                Assert.That(rejected.IsDisposed, Is.True);
             }
         }
         scheduler.Reject = false;
@@ -474,7 +473,7 @@ public class BackgroundTaskSchedulerWrapperTests
         await scheduler.Drain();
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(failed.Buffer.ReferenceCount, Is.Zero);
+            Assert.That(failed.IsDisposed, Is.True);
             handler.Session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
         }
         using OwnedRequest honest = new();
@@ -493,7 +492,7 @@ public class BackgroundTaskSchedulerWrapperTests
         Assert.That(handler.Reschedule(request, reservation), Is.False);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(request.Buffer.ReferenceCount, Is.EqualTo(1));
+            Assert.That(request.IsDisposed, Is.False);
             Assert.That(request.Started.Task.IsCompleted, Is.False);
         }
     }
@@ -573,12 +572,12 @@ public class BackgroundTaskSchedulerWrapperTests
                 using (Assert.EnterMultipleScope())
                 {
                     Assert.That(handler.ScheduleClassified(kind, rejected), Is.False);
-                    Assert.That(rejected.Buffer.ReferenceCount, Is.Zero);
+                    Assert.That(rejected.IsDisposed, Is.True);
                 }
                 await scheduler.Drain(new CancellationToken(round == 0 && fault == 7));
                 using (Assert.EnterMultipleScope())
                 {
-                    Assert.That(requests.TrueForAll(static request => request.Buffer.ReferenceCount == 0), Is.True);
+                    Assert.That(requests.TrueForAll(static request => request.IsDisposed), Is.True);
                     Assert.That(requests.GetRange(round * limit, limit).TrueForAll(request =>
                         round == 0 ? !request.Executed && request.Canceled == (fault == 7) : request.Executed), Is.True);
                     handler.Session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
@@ -662,7 +661,7 @@ public class BackgroundTaskSchedulerWrapperTests
             Assert.That(handler.Reschedule(suffix, original, binderThrows: failure == 2), Is.False);
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(suffix.Buffer.ReferenceCount, Is.EqualTo(1));
+                Assert.That(suffix.IsDisposed, Is.False);
                 Assert.That(suffix.Started.Task.IsCompleted, Is.False);
             }
             scheduler.Reject = false;
@@ -693,7 +692,7 @@ public class BackgroundTaskSchedulerWrapperTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(handler.ScheduleWithReservation(failed, _ => throw new InvalidOperationException("binding failed")), Is.False);
-            Assert.That(failed.Buffer.ReferenceCount, Is.Zero);
+            Assert.That(failed.IsDisposed, Is.True);
         }
         using OwnedRequest honest = new();
         Assert.That(handler.Schedule(3, honest), Is.True);
@@ -773,7 +772,6 @@ public class BackgroundTaskSchedulerWrapperTests
 
     internal sealed class OwnedRequest : IDisposable
     {
-        public IByteBuffer Buffer { get; } = PooledByteBufferAllocator.Default.Buffer(64);
         public bool Fail { get; init; }
         public Exception? Failure { get; init; }
         public Task? Gate { get; init; }
@@ -782,6 +780,7 @@ public class BackgroundTaskSchedulerWrapperTests
         public bool Executed { get; private set; }
         public bool Canceled { get; private set; }
         public int Runs => Volatile.Read(ref _runs);
+        public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
         private int _disposed;
         private int _runs;
 
@@ -805,7 +804,6 @@ public class BackgroundTaskSchedulerWrapperTests
         {
             if (Interlocked.Exchange(ref _disposed, 1) == 0)
             {
-                Buffer.Release();
                 Disposed.TrySetResult();
             }
         }
@@ -1122,7 +1120,7 @@ public class BackgroundTaskSchedulerWrapperTests
                 using (Assert.EnterMultipleScope())
                 {
                     Assert.That(source.Schedule(kind, rejected), Is.False);
-                    Assert.That(rejected.Buffer.ReferenceCount, Is.Zero);
+                    Assert.That(rejected.IsDisposed, Is.True);
                 }
             }
             source.Session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
@@ -1137,7 +1135,7 @@ public class BackgroundTaskSchedulerWrapperTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(source.Schedule(kind, excess), Is.False);
-                Assert.That(excess.Buffer.ReferenceCount, Is.Zero);
+                Assert.That(excess.IsDisposed, Is.True);
                 Assert.That(Metrics.PeerBackgroundRequestsDropped - droppedBefore, Is.EqualTo(2));
             }
             source.Session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
@@ -1148,7 +1146,7 @@ public class BackgroundTaskSchedulerWrapperTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(accepted.Executed, Is.True);
-                Assert.That(accepted.Buffer.ReferenceCount, Is.Zero);
+                Assert.That(accepted.IsDisposed, Is.True);
             }
         }
         finally

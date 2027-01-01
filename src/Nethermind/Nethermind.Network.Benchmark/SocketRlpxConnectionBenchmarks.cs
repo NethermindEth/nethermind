@@ -68,7 +68,7 @@ public class SocketRlpxConnectionBenchmarks
             _threads.Next(),
             LimboLogs.Instance,
             TimeSpan.Zero,
-            ZeroFrameDecoder.DefaultMaxInboundFrameSize);
+            Frame.DefaultMaxInboundFrameSize);
         _session = new CountingSession();
         _connection.Start(_session);
         await _peer.SendAsync(FakeHandshakeService.Message);

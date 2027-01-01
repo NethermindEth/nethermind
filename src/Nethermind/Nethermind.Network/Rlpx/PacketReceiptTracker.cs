@@ -5,7 +5,6 @@ using System;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
-using System.Threading.Tasks;
 using Nethermind.Core;
 
 namespace Nethermind.Network.Rlpx;
@@ -37,18 +36,10 @@ public sealed class PacketReceiptTracker
     private bool _closed;
     private long _issued;
     private long _completed;
-    private Task? _executorLifetime;
-    private bool IsClosedLocked => _closed || _executorLifetime?.IsCompleted == true;
 
     internal bool IsClosed
     {
-        get { lock (_lock) return IsClosedLocked; }
-    }
-
-    internal void BindExecutorLifetime(Task lifetime)
-    {
-        if (_sentinel) return;
-        lock (_lock) _executorLifetime = lifetime;
+        get { lock (_lock) return _closed; }
     }
 
     internal void BindClock(ITimestamper clock)
@@ -68,7 +59,7 @@ public sealed class PacketReceiptTracker
         if (!IsActive) return;
         lock (_lock)
         {
-            if (IsClosedLocked || _issued == long.MaxValue)
+            if (_closed || _issued == long.MaxValue)
             {
                 _closed = true;
                 return;
@@ -94,14 +85,14 @@ public sealed class PacketReceiptTracker
             lock (receipts._lock)
             {
                 _watermark ??= receipts._issued;
-                return receipts.IsClosedLocked || receipts._completed >= _watermark.Value;
+                return receipts._closed || receipts._completed >= _watermark.Value;
             }
         }
     }
 
     internal bool HasCompleted(long watermark)
     {
-        lock (_lock) return IsClosedLocked || _completed >= watermark;
+        lock (_lock) return _closed || _completed >= watermark;
     }
 
     internal void Complete(long sequence)
@@ -109,7 +100,7 @@ public sealed class PacketReceiptTracker
         if (sequence == 0) return;
         lock (_lock)
         {
-            if (IsClosedLocked) return;
+            if (_closed) return;
             if (_completed == long.MaxValue || sequence != _completed + 1)
                 _closed = true;
             else

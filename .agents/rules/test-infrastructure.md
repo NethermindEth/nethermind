@@ -64,10 +64,10 @@ The rule: **if production modules already wire a component, use them — don't c
   - Keep each test body focused on what makes the case unique; the helper should not hide behavior that matters for understanding the test
 - Use `[TestCaseSource]` (not `[TestCase]`) when cases need non-constant data, named scenarios, or grow beyond a handful — keep the source method or `IEnumerable<TestCaseData>` next to the test it feeds. The same applies to a single parameter: reach for `[ValueSource]` rather than an inline `[Values]` list that no longer fits the signature line
 
-## DotNetty `IByteBuffer` in tests
+## RLPx packets in tests
 
-- Prefer `using DisposableByteBuffer` via `.AsDisposable()` for releasing `IByteBuffer` in tests
-- For leak-detection tests, use `PooledBufferLeakDetector` from `Nethermind.Network.Test`
+- Build a received packet with `ToPacket` and the serialized bytes with `SerializeToArray`, from `MessageSerializationServiceExtensions` in `Nethermind.Network.Test`
+- For leak-detection tests in `Nethermind.Network.Test`, rent through its internal `TrackingArrayPool`, which reports buffers never returned or returned twice
 
 ## `Assert.Multiple` — wrap independent assertions on the same fixture
 

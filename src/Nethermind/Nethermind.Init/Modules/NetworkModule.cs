@@ -226,16 +226,9 @@ public class NetworkModule(IConfigProvider configProvider) : Module
             .AddProtocolHandler<Subprotocols.Eth.V71.Eth71ProtocolHandler>()
             .AddProtocolHandler<Subprotocols.Eth.V72.Eth72ProtocolHandler>()
 
-            ;
+            .AddSingleton<IRlpxHost, RlpxHost>()
 
-        if (configProvider.GetConfig<INetworkConfig>().RlpxTransport == RlpxTransport.Sockets)
-        {
-            builder.AddSingleton<IRlpxHost, SocketRlpxHost>();
-        }
-        else
-        {
-            builder.Bind<IRlpxHost, RlpxHost>();
-        }
+            ;
     }
 
     private sealed class TxGossipPolicySource(ILifetimeScope lifetimeScope) : ITxGossipPolicySource

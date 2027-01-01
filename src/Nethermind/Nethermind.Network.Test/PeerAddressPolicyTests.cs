@@ -18,6 +18,7 @@ using Nethermind.Logging;
 using Nethermind.Network.Config;
 using Nethermind.Network.Discovery.Discv4;
 using Nethermind.Network.Rlpx;
+using Nethermind.Network.Rlpx.Sockets;
 using Nethermind.Network.IP;
 using Nethermind.Network.P2P;
 using Nethermind.Network.P2P.Analyzers;
@@ -369,7 +370,7 @@ public class PeerAddressPolicyTests
         [Values("10.0.0.2", "8.8.8.8", "0.0.0.0", "127.0.0.1", "100.64.0.1")] string external,
         [Values("10.1.2.3", "127.0.0.1", "169.254.1.2", "fc00::1", "9.9.9.9")] string target)
     {
-        RlpxHostIntegrationTests.FailingClientChannelFactory factory = new();
+        RlpxHostIntegrationTests.FailingClientSocketFactory factory = new();
         IIPResolver resolver = Substitute.For<IIPResolver>();
         resolver.Resolve(Arg.Any<CancellationToken>()).Returns(new ValueTask<IIPResolver.NethermindIp>(
             new IIPResolver.NethermindIp(local is null ? IPAddress.Any : IPAddress.Parse(local), IPAddress.Parse(external))));
@@ -382,7 +383,7 @@ public class PeerAddressPolicyTests
         {
             await host.Init();
             await host.ConnectAsync(new Node(TestItem.PublicKeyB, target, 30303));
-            Assert.That(factory.CreatedClientChannels, Is.EqualTo(external == "127.0.0.1" || target == "9.9.9.9" || external is "10.0.0.2" or "0.0.0.0" && target is "10.1.2.3" or "fc00::1" ? 1 : 0));
+            Assert.That(factory.CreatedSockets, Is.EqualTo(external == "127.0.0.1" || target == "9.9.9.9" || external is "10.0.0.2" or "0.0.0.0" && target is "10.1.2.3" or "fc00::1" ? 1 : 0));
         }
         finally { await host.Shutdown(); }
     }
@@ -390,7 +391,7 @@ public class PeerAddressPolicyTests
     [Test]
     public async Task Explicit_private_target_reaches_dialer([Values("static", "trusted", "bootnode")] string privilege)
     {
-        RlpxHostIntegrationTests.FailingClientChannelFactory factory = new();
+        RlpxHostIntegrationTests.FailingClientSocketFactory factory = new();
         IIPResolver resolver = Substitute.For<IIPResolver>();
         resolver.Resolve(Arg.Any<CancellationToken>()).Returns(new ValueTask<IIPResolver.NethermindIp>(new IIPResolver.NethermindIp(IPAddress.Any, IPAddress.Parse("8.8.8.8"))));
         NetworkConfig config = new() { P2PPort = RlpxHostIntegrationTests.GetAvailablePort(), ProcessingThreadCount = 1, RlpxHostShutdownCloseTimeoutMs = 100 };
@@ -406,7 +407,7 @@ public class PeerAddressPolicyTests
                 IsTrusted = privilege == "trusted",
                 IsBootnode = privilege == "bootnode"
             });
-            Assert.That(factory.CreatedClientChannels, Is.EqualTo(1));
+            Assert.That(factory.CreatedSockets, Is.EqualTo(1));
         }
         finally { await host.Shutdown(); }
     }
@@ -514,7 +515,7 @@ public class PeerAddressPolicyTests
             return [IPAddress.Loopback, IPAddress.IPv6Loopback, IPAddress.Parse("169.254.1.2"), IPAddress.Parse("fe80::1"),
                 IPAddress.Parse(interfaceAddress)];
         });
-        RlpxHostIntegrationTests.FailingClientChannelFactory factory = new();
+        RlpxHostIntegrationTests.FailingClientSocketFactory factory = new();
         NetworkConfig config = new() { P2PPort = RlpxHostIntegrationTests.GetAvailablePort(), ProcessingThreadCount = 1, RlpxHostShutdownCloseTimeoutMs = 100 };
         await using IContainer container = RlpxHostIntegrationTests.CreateContainer(config, resolver,
             new NetworkListenerState(IPAddress.Any, IPAddress.Loopback, LimboLogs.Instance), factory, localAddressSource: source);
@@ -527,7 +528,7 @@ public class PeerAddressPolicyTests
             await host.ConnectAsync(new Node(TestItem.PublicKeyD, "169.254.1.2", 30303));
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(factory.CreatedClientChannels, Is.EqualTo(privateInterface ? 1 : 0));
+                Assert.That(factory.CreatedSockets, Is.EqualTo(privateInterface ? 1 : 0));
                 Assert.That(container.Resolve<LocalAddressSource>(), Is.SameAs(source));
                 Assert.That(scans, Is.EqualTo(1));
             }

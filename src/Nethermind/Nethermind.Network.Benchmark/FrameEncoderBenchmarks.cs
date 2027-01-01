@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using BenchmarkDotNet.Attributes;
-using DotNetty.Buffers;
-using DotNetty.Transport.Channels.Embedded;
 using Nethermind.Core.Crypto;
 using Nethermind.Logging;
 using Nethermind.Network.Rlpx;
@@ -12,10 +11,10 @@ using Nethermind.Network.Rlpx;
 namespace Nethermind.Network.Benchmarks;
 
 /// <summary>
-/// Measures the outbound encoder through the channel write path, including the output buffer allocation.
+/// Measures the outbound encoder, including the output buffer allocation.
 /// </summary>
 [MemoryDiagnoser]
-public class PacketSplitterWriteBenchmarks
+public class FrameEncoderBenchmarks
 {
     private const int MessagesPerOperation = 64;
 
@@ -26,7 +25,7 @@ public class PacketSplitterWriteBenchmarks
     public bool Snappy { get; set; }
 
     private byte[] _packet = null!;
-    private EmbeddedChannel _channel = null!;
+    private FrameEncoder _encoder = null!;
     private FrameMacProcessor _macProcessor = null!;
 
     [GlobalSetup]
@@ -53,33 +52,25 @@ public class PacketSplitterWriteBenchmarks
         _packet[0] = 0x10;
 
         _macProcessor = new FrameMacProcessor(secrets);
-        ZeroPacketSplitter splitter = new(new FrameCipher(aes), _macProcessor);
-        if (Snappy) splitter.EnableSnappy(NullLogManager.Instance);
-        _channel = new EmbeddedChannel(splitter);
-        _channel.Configuration.Allocator = PooledByteBufferAllocator.Default;
+        _encoder = new FrameEncoder(new FrameCipher(aes), _macProcessor);
+        if (Snappy) _encoder.EnableSnappy(NullLogManager.Instance.GetClassLogger<FrameEncoderBenchmarks>());
     }
 
     [Benchmark(OperationsPerInvoke = MessagesPerOperation)]
-    public int Write()
+    public int Encode()
     {
         int written = 0;
         for (int i = 0; i < MessagesPerOperation; i++)
         {
-            IByteBuffer input = PooledByteBufferAllocator.Default.Buffer(_packet.Length);
-            input.WriteBytes(_packet);
-            _channel.WriteOutbound(input);
-            IByteBuffer output = _channel.ReadOutbound<IByteBuffer>();
-            written += output.ReadableBytes;
-            output.Release();
+            FrameEncoder.EncodingMode mode = _encoder.Mode;
+            byte[] output = ArrayPool<byte>.Shared.Rent(_encoder.GetMaxEncodedLength(_packet.Length, mode));
+            written += _encoder.Encode(_packet, output, mode);
+            ArrayPool<byte>.Shared.Return(output);
         }
 
         return written;
     }
 
     [GlobalCleanup]
-    public void Cleanup()
-    {
-        _channel.FinishAndReleaseAll();
-        _macProcessor.Dispose();
-    }
+    public void Cleanup() => _macProcessor.Dispose();
 }

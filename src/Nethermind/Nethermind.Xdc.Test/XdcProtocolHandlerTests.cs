@@ -9,7 +9,6 @@ using Nethermind.Core.Test;
 using Nethermind.Network.P2P.Subprotocols;
 using Nethermind.Network.P2P.Subprotocols.Eth.V63;
 using Nethermind.Network.P2P.Subprotocols.Eth.V63.Messages;
-using DotNetty.Buffers;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Scheduler;
 using Nethermind.Stats;
@@ -97,13 +96,7 @@ public class XdcProtocolHandlerTests
         return (handler, serializer, session, votesManager, timeoutManager, syncInfoManager);
     }
 
-    private static NettyBufferPacket CreatePacket(int packetType)
-    {
-        IByteBuffer buffer = Unpooled.Buffer();
-        NettyBufferPacket packet = new(buffer);
-        packet.PacketType = (byte)packetType;
-        return packet;
-    }
+    private static ZeroPacket CreatePacket(int packetType) => new Packet(Array.Empty<byte>()) { PacketType = packetType };
 
     [Test]
     public async Task Legacy_responses_require_pending_requests_before_decoding(
@@ -123,43 +116,36 @@ public class XdcProtocolHandlerTests
             session.When(s => s.DeliverMessage(Arg.Any<P2PMessage>()))
                 .Do(call => call.Arg<P2PMessage>().AddTo(disposables));
             HandleIncomingStatus(handler, serializer);
-            NettyBufferPacket packet = CreatePacket(packetType);
-            try
+            ZeroPacket packet = CreatePacket(packetType);
+            serializer.Deserialize<BlockHeadersMessage>(packet)
+                .Returns(new BlockHeadersMessage(IOwnedReadOnlyList<BlockHeader>.Empty));
+            serializer.Deserialize<BlockBodiesMessage>(packet)
+                .Returns(new BlockBodiesMessage(Array.Empty<Block>()));
+            serializer.Deserialize<NodeDataMessage>(packet).Returns(new NodeDataMessage(null));
+            Task? request = solicited ? packetType switch
             {
-                serializer.Deserialize<BlockHeadersMessage>(packet)
-                    .Returns(new BlockHeadersMessage(IOwnedReadOnlyList<BlockHeader>.Empty));
-                serializer.Deserialize<BlockBodiesMessage>(packet)
-                    .Returns(new BlockBodiesMessage(Array.Empty<Block>()));
-                serializer.Deserialize<NodeDataMessage>(packet).Returns(new NodeDataMessage(null));
-                Task? request = solicited ? packetType switch
-                {
-                    Eth62MessageCode.BlockHeaders => DisposeResult(((ISyncPeer)handler).GetBlockHeaders(1, 1, 0, CancellationToken.None)),
-                    Eth62MessageCode.BlockBodies => DisposeResult(((ISyncPeer)handler).GetBlockBodies([TestItem.KeccakA], CancellationToken.None)),
-                    _ => DisposeResult(handler.GetNodeData([TestItem.KeccakA], CancellationToken.None))
-                } : null;
-                serializer.ClearReceivedCalls();
+                Eth62MessageCode.BlockHeaders => DisposeResult(((ISyncPeer)handler).GetBlockHeaders(1, 1, 0, CancellationToken.None)),
+                Eth62MessageCode.BlockBodies => DisposeResult(((ISyncPeer)handler).GetBlockBodies([TestItem.KeccakA], CancellationToken.None)),
+                _ => DisposeResult(handler.GetNodeData([TestItem.KeccakA], CancellationToken.None))
+            } : null;
+            serializer.ClearReceivedCalls();
 
-                if (request is not null)
-                {
-                    handler.HandleMessage(packet);
-                    await request;
-                }
-                else
-                {
-                    Assert.Throws<SubprotocolException>(() => handler.HandleMessage(packet));
-                }
-
-                serializer.Received(solicited && packetType == Eth62MessageCode.BlockHeaders ? 1 : 0)
-                    .Deserialize<BlockHeadersMessage>(packet);
-                serializer.Received(solicited && packetType == Eth62MessageCode.BlockBodies ? 1 : 0)
-                    .Deserialize<BlockBodiesMessage>(packet);
-                serializer.Received(solicited && packetType == Eth63MessageCode.NodeData ? 1 : 0)
-                    .Deserialize<NodeDataMessage>(packet);
-            }
-            finally
+            if (request is not null)
             {
-                packet.Release();
+                handler.HandleMessage(packet);
+                await request;
             }
+            else
+            {
+                Assert.Throws<SubprotocolException>(() => handler.HandleMessage(packet));
+            }
+
+            serializer.Received(solicited && packetType == Eth62MessageCode.BlockHeaders ? 1 : 0)
+                .Deserialize<BlockHeadersMessage>(packet);
+            serializer.Received(solicited && packetType == Eth62MessageCode.BlockBodies ? 1 : 0)
+                .Deserialize<BlockBodiesMessage>(packet);
+            serializer.Received(solicited && packetType == Eth63MessageCode.NodeData ? 1 : 0)
+                .Deserialize<NodeDataMessage>(packet);
         }
     }
 
@@ -645,11 +631,7 @@ public class XdcProtocolHandlerTests
             }
         }
 
-        void Receive<T>(T message) where T : P2PMessage
-        {
-            using DisposableByteBuffer encoded = serializer.ZeroSerialize(message).AsDisposable();
-            encoded.ReadByte();
-            handler.HandleMessage(new NettyBufferPacket(encoded) { PacketType = (byte)message.PacketType });
-        }
+        void Receive<T>(T message) where T : P2PMessage =>
+            handler.HandleMessage(serializer.ToPacket(message, message.PacketType));
     }
 }

@@ -6,7 +6,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Numerics;
-using DotNetty.Transport.Channels.Embedded;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
@@ -424,24 +423,18 @@ public class ProtocolsManagerTests
         public Context ReceiveDisconnect()
         {
             using DisconnectMessage message = new(EthDisconnectReason.Other);
-            using DisposableByteBuffer disconnectPacket = _serializer.ZeroSerialize(message).AsDisposable();
-
-            // to account for AdaptivePacketType byte
-            disconnectPacket.ReadByte();
-            _currentSession.ReceiveMessage(new NettyBufferPacket(disconnectPacket) { PacketType = P2PMessageCode.Disconnect });
+            _currentSession.ReceiveMessage(_serializer.ToPacket(message, P2PMessageCode.Disconnect));
             return this;
         }
 
         public Context ReceiveAddCapability()
         {
-            _currentSession.ReceiveMessage(new NettyBufferPacket(DotNetty.Buffers.Unpooled.Empty) { PacketType = P2PMessageCode.AddCapability });
+            _currentSession.ReceiveMessage(new Packet([]) { PacketType = P2PMessageCode.AddCapability });
             return this;
         }
 
         public Context ReceiveHelloThroughPipeline(int port)
         {
-            using PooledBufferLeakDetector detector = new();
-            EmbeddedChannel channel = new(new ZeroNettyP2PHandler(_currentSession, LimboLogs.Instance));
             using HelloMessage hello = new()
             {
                 P2PVersion = 5,
@@ -450,16 +443,7 @@ public class ProtocolsManagerTests
                 NodeId = TestItem.PublicKeyB,
                 Capabilities = new ArrayPoolList<Capability>(1) { new(Protocol.Eth, 68) }
             };
-            try
-            {
-                DotNetty.Buffers.IByteBuffer buffer = detector.Allocator.Buffer();
-                buffer.WriteBytes(new HelloMessageSerializer().SerializeToArray(hello));
-                channel.WriteInbound(new NettyBufferPacket(buffer) { PacketType = P2PMessageCode.Hello });
-            }
-            finally
-            {
-                channel.FinishAndReleaseAll();
-            }
+            _currentSession.ReceiveMessage(new Packet(new HelloMessageSerializer().SerializeToArray(hello)) { PacketType = P2PMessageCode.Hello });
             return this;
         }
 
@@ -538,10 +522,7 @@ public class ProtocolsManagerTests
 
         private Context ReceiveStatus(StatusMessage msg)
         {
-            using DisposableByteBuffer statusPacket = _serializer.ZeroSerialize(msg).AsDisposable();
-            statusPacket.ReadByte();
-
-            _currentSession.ReceiveMessage(new NettyBufferPacket(statusPacket) { PacketType = Eth62MessageCode.Status + 16 });
+            _currentSession.ReceiveMessage(_serializer.ToPacket(msg, Eth62MessageCode.Status + 16));
             return this;
         }
 
@@ -587,11 +568,7 @@ public class ProtocolsManagerTests
 
         private Context ReceiveHello(HelloMessage msg)
         {
-            using DisposableByteBuffer helloPacket = _serializer.ZeroSerialize(msg).AsDisposable();
-            // to account for AdaptivePacketType byte
-            helloPacket.ReadByte();
-
-            _currentSession.ReceiveMessage(new NettyBufferPacket(helloPacket) { PacketType = P2PMessageCode.Hello });
+            _currentSession.ReceiveMessage(_serializer.ToPacket(msg, P2PMessageCode.Hello));
             return this;
         }
 
@@ -896,27 +873,18 @@ public class ProtocolsManagerTests
             Assert.That(() => first.InboundReceipts.BindClock(new Nethermind.Core.ManualTimestamper()), Throws.Nothing);
             Assert.That(() => second.InboundReceipts.BindClock(new Nethermind.Core.ManualTimestamper()), Throws.Nothing);
         }
-        first.InboundReceipts.BindExecutorLifetime(Task.CompletedTask);
-        second.InboundReceipts.BindExecutorLifetime(new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task);
         first.InboundReceipts.Activate();
         second.InboundReceipts.Activate();
-        NettyBufferPacket packet = new(DotNetty.Buffers.Unpooled.Buffer(0));
-        try
+        ZeroPacket packet = new Packet([]);
+        first.InboundReceipts.Stamp(packet);
+        using (Assert.EnterMultipleScope())
         {
-            first.InboundReceipts.Stamp(packet);
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(first.InboundReceipts, Is.SameAs(second.InboundReceipts));
-                Assert.That(first.InboundReceipts.IsClosed, Is.True);
-                Assert.That(second.InboundReceipts.IsClosed, Is.True);
-                Assert.That(first.InboundReceipts.IsActive, Is.False);
-                Assert.That(packet.ReceiptSequence, Is.Zero);
-                Assert.That(first.IsChannelWritable, Is.False);
-            }
-        }
-        finally
-        {
-            packet.Release();
+            Assert.That(first.InboundReceipts, Is.SameAs(second.InboundReceipts));
+            Assert.That(first.InboundReceipts.IsClosed, Is.True);
+            Assert.That(second.InboundReceipts.IsClosed, Is.True);
+            Assert.That(first.InboundReceipts.IsActive, Is.False);
+            Assert.That(packet.ReceiptSequence, Is.Zero);
+            Assert.That(first.IsChannelWritable, Is.False);
         }
     }
 

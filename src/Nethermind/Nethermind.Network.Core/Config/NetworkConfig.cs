@@ -63,7 +63,9 @@ namespace Nethermind.Network.Config
         public int MaxCandidatePeerCount { get; set; } = 10000;
         public int CandidatePeerCountCleanupThreshold { get; set; } = 11000;
         public bool DiagTracerEnabled { get; set; } = false;
+        [Obsolete]
         public int NettyArenaOrder { get; set; } = INetworkConfig.DefaultNettyArenaOrder;
+        [Obsolete]
         public uint MaxNettyArenaCount { get; set; } = INetworkConfig.DefaultMaxNettyArenaCount;
         public NetworkNode[] Bootnodes { get; set; } = [];
         public bool EnableUPnP { get; set; } = false;
@@ -74,6 +76,7 @@ namespace Nethermind.Network.Config
         public int MaxOutgoingConnectPerSec { get; set; } = 20;
         public int ConnectTimeoutMs { get; set; } = 2000;
         public int ProcessingThreadCount { get; set; } = 1;
+        [Obsolete]
         public RlpxTransport RlpxTransport { get; set; } = RlpxTransport.Sockets;
         public string? ClientIdMatcher { get; set; } = null;
         public bool DisableDiscV4DnsFeeder { get; set; } = false;

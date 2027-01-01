@@ -11,9 +11,6 @@ using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
-using DotNetty.Buffers;
-using DotNetty.Codecs;
-using DotNetty.Transport.Channels;
 using Nethermind.Config;
 using Nethermind.Consensus.Scheduler;
 using Nethermind.Core;
@@ -34,14 +31,15 @@ using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.P2P.ProtocolHandlers;
 using Nethermind.Network.Rlpx;
 using Nethermind.Network.Rlpx.Handshake;
+using Nethermind.Network.Rlpx.Sockets;
 using Nethermind.Network.Test.P2P;
+using Nethermind.Network.Test.Rlpx.Sockets;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
 using Nethermind.Synchronization.Peers;
 using Nethermind.TxPool;
 using NSubstitute;
 using NUnit.Framework;
-using IEventExecutorGroup = DotNetty.Common.Concurrency.IEventExecutorGroup;
 
 namespace Nethermind.Network.Test
 {
@@ -1238,25 +1236,18 @@ namespace Nethermind.Network.Test
 
         private static void CompleteInboundTransportHandshake(Session session, PublicKey claimedIdentity)
         {
-            using PooledBufferLeakDetector detector = new();
-            IHandshakeService handshakeService = Substitute.For<IHandshakeService>();
-            handshakeService.Ack(Arg.Any<EncryptionHandshake>(), Arg.Any<Packet>()).Returns(call =>
-            {
-                EncryptionHandshake handshake = call.Arg<EncryptionHandshake>();
-                handshake.RemoteNodeId = claimedIdentity;
-                handshake.Secrets = NetTestVectors.BuildSecretsWithSameIngressAndEgress();
-                return new Packet([]);
-            });
-            IChannelHandlerContext context = Substitute.For<IChannelHandlerContext>();
-            context.Allocator.Returns(detector.Allocator);
-            context.WriteAndFlushAsync(Arg.Any<object>()).Returns(call =>
-            {
-                ((IByteBuffer)call.Arg<object>()).Release();
-                return Task.CompletedTask;
-            });
-            NettyHandshakeHandler handler = new(new MessageSerializationService(), handshakeService, session,
-                HandshakeRole.Recipient, LimboLogs.Instance, Substitute.For<IEventExecutorGroup>(), TimeSpan.Zero);
-            handler.ChannelRead(context, detector.Allocator.Buffer(0, 0));
+            (InMemoryRlpxSocket socket, InMemoryRlpxSocket peer) = InMemoryRlpxSocket.CreatePair();
+            RlpxProcessingThreads threads = new(1, LimboLogs.Instance.GetClassLogger<PeerManagerTests>());
+            FakeHandshakeService handshakeService = new(NetTestVectors.BuildSecretsWithSameIngressAndEgress(), claimedIdentity);
+            SocketRlpxConnection connection = new(socket, HandshakeRole.Recipient, handshakeService, new MessageSerializationService(),
+                threads.Next(), LimboLogs.Instance, TimeSpan.Zero, Frame.DefaultMaxInboundFrameSize);
+            connection.Start(session);
+            peer.SendAllAsync(FakeHandshakeService.Message).GetAwaiter().GetResult();
+            // A session that is refused once its peer is identified closes instead of initializing.
+            Assert.That(() => session.State, Is.GreaterThanOrEqualTo(SessionState.Initialized).After(10000, 10), "the transport handshake completes");
+            connection.DisconnectAsync().GetAwaiter().GetResult();
+            connection.Completion.GetAwaiter().GetResult();
+            threads.StopAsync().GetAwaiter().GetResult();
         }
 
         [Test]
@@ -1272,8 +1263,8 @@ namespace Nethermind.Network.Test
             ctx.RlpxPeer.CreateIncoming(CreateIncomingSessionTemplate(victim.Id));
             Session incoming = ctx.Sessions.Last();
 
-            new ZeroNettyP2PHandler(incoming, LimboLogs.Instance).ExceptionCaught(
-                Substitute.For<IChannelHandlerContext>(), new CorruptedFrameException("invalid header MAC"));
+            int privilegedRlpViolations = 0;
+            RlpxErrorHandler.TryHandle(incoming, new InvalidFrameException("invalid header MAC"), LimboLogs.Instance.GetClassLogger<PeerManagerTests>(), ref privilegedRlpViolations);
 
             using (Assert.EnterMultipleScope())
             {
@@ -1692,7 +1683,7 @@ namespace Nethermind.Network.Test
         /// <summary>Completes the handshake and P2P init, which is when a session's deferred disconnect takes effect.</summary>
         private static void InitializeSessions(Peer peer)
         {
-            PacketSender packetSender = new(Substitute.For<IMessageSerializationService>(), LimboLogs.Instance, TimeSpan.Zero);
+            IPacketSender packetSender = Substitute.For<IPacketSender>();
 
             void EnsureSession(ISession? session)
             {
@@ -3052,7 +3043,7 @@ namespace Nethermind.Network.Test
                 FilterPeersByRecentIp = false,
                 RlpxHostShutdownCloseTimeoutMs = 100
             };
-            RlpxHostIntegrationTests.FailingClientChannelFactory channels = new();
+            RlpxHostIntegrationTests.FailingClientSocketFactory channels = new();
             await using IContainer container = RlpxHostIntegrationTests.CreateContainer(config, resolver, channelFactory: channels);
             RlpxHost transport = container.Resolve<RlpxHost>();
             IRlpxHost host = Substitute.For<IRlpxHost>();
@@ -3101,7 +3092,7 @@ namespace Nethermind.Network.Test
                 await ctx.PeerManager.StopAsync();
                 using (Assert.EnterMultipleScope())
                 {
-                    Assert.That(channels.CreatedClientChannels, Is.EqualTo(becomesPublic ? 0 : 1));
+                    Assert.That(channels.CreatedSockets, Is.EqualTo(becomesPublic ? 0 : 1));
                     Assert.That(ctx.PeerPool.Peers[candidate.Id].Stats!.DidEventHappen(NodeStatsEventType.Connecting), Is.EqualTo(!becomesPublic));
                     Assert.That(ctx.PeerPool.Peers[candidate.Id].Stats!.DidEventHappen(NodeStatsEventType.ConnectionFailed), Is.EqualTo(!becomesPublic));
                     if (becomesPublic)
@@ -3902,7 +3893,7 @@ namespace Nethermind.Network.Test
                 FilterPeersByRecentIp = false,
                 RlpxHostShutdownCloseTimeoutMs = 100
             };
-            RlpxHostIntegrationTests.FailingClientChannelFactory channels = new();
+            RlpxHostIntegrationTests.FailingClientSocketFactory channels = new();
             await using IContainer container = RlpxHostIntegrationTests.CreateContainer(config, resolver, channelFactory: channels);
             RlpxHost transport = container.Resolve<RlpxHost>();
             IRlpxHost host = Substitute.For<IRlpxHost>();
@@ -3943,7 +3934,7 @@ namespace Nethermind.Network.Test
                 {
                     Assert.That(ctx.PeerManager.ActivePeers, Has.Count.EqualTo(48));
                     Assert.That(await transport.ConnectAsync(candidate), Is.False);
-                    Assert.That(channels.CreatedClientChannels, Is.Zero);
+                    Assert.That(channels.CreatedSockets, Is.Zero);
                 }
             }
             finally
@@ -4005,7 +3996,7 @@ namespace Nethermind.Network.Test
                 FilterPeersByRecentIp = false,
                 RlpxHostShutdownCloseTimeoutMs = 100
             };
-            RlpxHostIntegrationTests.FailingClientChannelFactory channels = new();
+            RlpxHostIntegrationTests.FailingClientSocketFactory channels = new();
             await using IContainer container = RlpxHostIntegrationTests.CreateContainer(config, resolver, channelFactory: channels);
             RlpxHost transport = container.Resolve<RlpxHost>();
             IRlpxHost host = Substitute.For<IRlpxHost>();
@@ -4064,7 +4055,7 @@ namespace Nethermind.Network.Test
                     Assert.That(inbound.Skip(shed).All(session => !session.IsClosing), Is.True);
                     Assert.That(ctx.PeerManager.ActivePeers.Count(peer => !peer.Node.IsStatic && !peer.Node.IsTrusted && peer.InSession is { IsClosing: false }),
                         Is.EqualTo(inboundCount - shed));
-                    Assert.That(channels.CreatedClientChannels, Is.EqualTo(eligible ? 1 : 0));
+                    Assert.That(channels.CreatedSockets, Is.EqualTo(eligible ? 1 : 0));
                     if (eligible)
                     {
                         host.Received().ShouldContact(candidate.Address.Address, Arg.Any<bool>());

@@ -29,7 +29,6 @@ using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.P2P.ProtocolHandlers;
 using Nethermind.Network.Rlpx;
 using Nethermind.Serialization.FluentRlp;
-using Nethermind.Serialization.Rlp;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
 using NSubstitute;
@@ -62,12 +61,6 @@ namespace Nethermind.Network.Test.P2P
         private IMessageSerializationService _serializer = null!;
         private readonly Node node = new(TestItem.PublicKeyA, "127.0.0.1", 30303);
         private INodeStatsManager _nodeStatsManager = null!;
-
-        private Packet CreatePacket<T>(T message) where T : P2PMessage => new(new NettyBufferPacket(_serializer.ZeroSerialize(message))
-        {
-            Protocol = message.Protocol,
-            PacketType = (byte)message.PacketType,
-        });
 
         [Test]
         public void Unknown_capability_hello_flood_at_default_capacity_preserves_ban_and_honest_negotiation()
@@ -266,7 +259,7 @@ namespace Nethermind.Network.Test.P2P
         public void Pongs_to_ping()
         {
             P2PProtocolHandler p2PProtocolHandler = CreateSession();
-            p2PProtocolHandler.HandleMessage(CreatePacket(PingMessage.Instance));
+            p2PProtocolHandler.HandleMessage(CreateP2PPacket(PingMessage.Instance));
             _session.Received(1).DeliverMessage(Arg.Any<PongMessage>());
         }
 
@@ -439,16 +432,7 @@ namespace Nethermind.Network.Test.P2P
                 P2PVersion = 5,
             };
 
-            using DisposableByteBuffer data = _serializer.ZeroSerialize(message).AsDisposable();
-            data.ReadByte(); // adaptive packet type
-
-            Packet packet = new(data.ReadAllBytesAsArray())
-            {
-                Protocol = message.Protocol,
-                PacketType = (byte)message.PacketType,
-            };
-
-            p2PProtocolHandler.HandleMessage(packet);
+            p2PProtocolHandler.HandleMessage(CreateP2PPacket(message));
 
             _session.Received(1).InitiateDisconnect(DisconnectReason.MessageLimitsBreached, Arg.Any<string>());
         }
@@ -486,16 +470,7 @@ namespace Nethermind.Network.Test.P2P
                 P2PVersion = 5,
             };
 
-            using DisposableByteBuffer data = _serializer.ZeroSerialize(message).AsDisposable();
-            data.ReadByte(); // adaptive packet type
-
-            Packet packet = new(data.ReadAllBytesAsArray())
-            {
-                Protocol = message.Protocol,
-                PacketType = (byte)message.PacketType,
-            };
-
-            p2PProtocolHandler.HandleMessage(packet);
+            p2PProtocolHandler.HandleMessage(CreateP2PPacket(message));
 
             _session.DidNotReceive().InitiateDisconnect(DisconnectReason.MessageLimitsBreached, Arg.Any<string>());
         }
@@ -887,16 +862,11 @@ namespace Nethermind.Network.Test.P2P
         /// Creates a Packet from a P2P message by stripping the adaptive type byte,
         /// matching what the real network path produces for P2PProtocolHandler.HandleMessage(ZeroPacket).
         /// </summary>
-        private Packet CreateP2PPacket<T>(T message) where T : P2PMessage
+        private Packet CreateP2PPacket<T>(T message) where T : P2PMessage => new(_serializer.SerializeToArray(message))
         {
-            using DisposableByteBuffer data = _serializer.ZeroSerialize(message).AsDisposable();
-            data.ReadByte();
-            return new Packet(data.ReadAllBytesAsArray())
-            {
-                Protocol = message.Protocol,
-                PacketType = (byte)message.PacketType,
-            };
-        }
+            Protocol = message.Protocol,
+            PacketType = (byte)message.PacketType,
+        };
 
         private static HelloMessage CreateHello() => new()
         {
@@ -912,17 +882,12 @@ namespace Nethermind.Network.Test.P2P
         private byte[] CreateMalformedHelloData()
         {
             using HelloMessage hello = CreateHello();
-            using DisposableByteBuffer data = _serializer.ZeroSerialize(hello).AsDisposable();
-            data.ReadByte(); // adaptive packet type
-            byte[] full = data.ReadAllBytesAsArray();
+            byte[] full = _serializer.SerializeToArray(hello);
             return full[..(full.Length / 2)];
         }
-        internal static void HandleHello(P2PProtocolHandler handler, MessageSerializationService serializer, HelloMessage hello)
-        {
-            using DisposableByteBuffer encoded = serializer.ZeroSerialize(hello).AsDisposable();
-            encoded.ReadByte();
-            handler.HandleMessage(new Packet(new NettyBufferPacket(encoded) { PacketType = P2PMessageCode.Hello, Protocol = Protocol.P2P }));
-        }
+
+        internal static void HandleHello(P2PProtocolHandler handler, MessageSerializationService serializer, HelloMessage hello) =>
+            handler.HandleMessage(new Packet(Protocol.P2P, P2PMessageCode.Hello, serializer.SerializeToArray(hello)));
 
         [Test]
         public async Task Hello_deadline_respects_direction_and_already_validated_messages([Values] bool inbound, [Values] bool hello)

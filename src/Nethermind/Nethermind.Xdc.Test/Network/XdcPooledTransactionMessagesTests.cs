@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System;
-using DotNetty.Buffers;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -12,7 +10,6 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Network.P2P.Subprotocols.Eth.V65.Messages;
 using Nethermind.Network.Test;
 using Nethermind.Serialization.FluentRlp;
-using Nethermind.Serialization.Rlp;
 using Nethermind.Stats.SyncLimits;
 using Nethermind.Xdc.P2P;
 using Nethermind.Xdc.P2P.Messages;
@@ -44,8 +41,8 @@ public class XdcPooledTransactionMessagesTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(message.PacketType, Is.EqualTo(XdcMessageCode.NewPooledTransactionHashes));
-            Assert.That(Hex(buffer => serializer.Serialize(buffer, message)),
-                Is.EqualTo(Hex(buffer => serializer.Serialize(buffer, upstream))));
+            Assert.That(Hex(serializer.SerializeToArray(message)),
+                Is.EqualTo(Hex(serializer.SerializeToArray(upstream))));
         }
     }
 
@@ -58,8 +55,8 @@ public class XdcPooledTransactionMessagesTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(message.PacketType, Is.EqualTo(XdcMessageCode.GetPooledTransactions));
-            Assert.That(Hex(buffer => new XdcGetPooledTransactionsMessageSerializer().Serialize(buffer, message)),
-                Is.EqualTo(Hex(buffer => new GetPooledTransactionsMessageSerializer().Serialize(buffer, upstream))));
+            Assert.That(Hex(new XdcGetPooledTransactionsMessageSerializer().SerializeToArray(message)),
+                Is.EqualTo(Hex(new GetPooledTransactionsMessageSerializer().SerializeToArray(upstream))));
         }
     }
 
@@ -73,8 +70,8 @@ public class XdcPooledTransactionMessagesTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(message.PacketType, Is.EqualTo(XdcMessageCode.PooledTransactions));
-            Assert.That(Hex(buffer => serializer.Serialize(buffer, message)),
-                Is.EqualTo(Hex(buffer => serializer.Serialize(buffer, upstream))));
+            Assert.That(Hex(serializer.SerializeToArray(message)),
+                Is.EqualTo(Hex(serializer.SerializeToArray(upstream))));
         }
     }
 
@@ -84,8 +81,7 @@ public class XdcPooledTransactionMessagesTests
         XdcGetPooledTransactionsMessageSerializer serializer = new();
         using XdcGetPooledTransactionsMessage message = new(ValueHashes.ToPooledList());
 
-        IByteBuffer buffer = Unpooled.Buffer();
-        serializer.Serialize(buffer, message);
+        byte[] buffer = serializer.SerializeToArray(message);
         using XdcGetPooledTransactionsMessage deserialized = serializer.Deserialize(buffer);
 
         Assert.That(deserialized.Hashes.AsSpan(), Is.SequenceEqualTo(ValueHashes));
@@ -97,8 +93,7 @@ public class XdcPooledTransactionMessagesTests
     {
         XdcGetPooledTransactionsMessageSerializer serializer = new();
         using XdcGetPooledTransactionsMessage message = new(new ValueHash256[NethermindSyncLimits.MaxHashesFetch + 1].ToPooledList());
-        using DisposableByteBuffer buffer = Unpooled.Buffer().AsDisposable();
-        serializer.Serialize(buffer, message);
+        byte[] buffer = serializer.SerializeToArray(message);
 
         Assert.That(() => serializer.Deserialize(buffer),
             Throws.InstanceOf<RlpReaderException>().With.Message.Contains(nameof(XdcGetPooledTransactionsMessage)));
@@ -107,10 +102,5 @@ public class XdcPooledTransactionMessagesTests
     private static ArrayPoolList<MempoolTransaction> Transactions() =>
         new(1) { Build.A.Transaction.SignedAndResolved().TestObject };
 
-    private static string Hex(Action<IByteBuffer> serialize)
-    {
-        IByteBuffer buffer = Unpooled.Buffer();
-        serialize(buffer);
-        return buffer.ReadAllHex();
-    }
+    private static string Hex(byte[] serialized) => serialized.ToHexString();
 }

@@ -4,7 +4,6 @@
 using System;
 using System.Buffers;
 using CkzgLib;
-using DotNetty.Buffers;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -60,8 +59,7 @@ public class Eth72MessageSerializerTests
         byte[] cellMask = BlobCellMask.FromIndices([1, 7]).ToBytes();
         using GetCellsMessage72 message = new(1234, [Hash256.Zero], cellMask);
 
-        using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer().AsDisposable();
-        serializer.Serialize(buffer, message);
+        byte[] buffer = serializer.SerializeToArray(message);
         using GetCellsMessage72 actual = serializer.Deserialize(buffer);
 
         using (Assert.EnterMultipleScope())
@@ -82,14 +80,9 @@ public class Eth72MessageSerializerTests
             "f401e1a0000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f9001000000000000000000000000000080");
         using GetCellsMessage72 message = new(1, [new ValueHash256(hashBytes)], cellMask);
 
-        using DisposableByteBuffer serialized = PooledByteBufferAllocator.Default.Buffer().AsDisposable();
-        serializer.Serialize(serialized, message);
-        byte[] actualBytes = new byte[serialized.ReadableBytes];
-        serialized.GetBytes(serialized.ReaderIndex, actualBytes);
+        byte[] actualBytes = serializer.SerializeToArray(message);
 
-        using DisposableByteBuffer canonical = PooledByteBufferAllocator.Default.Buffer().AsDisposable();
-        canonical.WriteBytes(expected);
-        using GetCellsMessage72 deserialized = serializer.Deserialize(canonical);
+        using GetCellsMessage72 deserialized = serializer.Deserialize(expected);
 
         using (Assert.EnterMultipleScope())
         {
@@ -108,8 +101,7 @@ public class Eth72MessageSerializerTests
         byte[][][] cells = [[CreateCell(1)]];
         using CellsMessage72 message = new(5678, [Hash256.Zero], cells, cellMask);
 
-        using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer().AsDisposable();
-        serializer.Serialize(buffer, message);
+        byte[] buffer = serializer.SerializeToArray(message);
         using CellsMessage72 actual = serializer.Deserialize(buffer);
 
         using (Assert.EnterMultipleScope())
@@ -131,14 +123,9 @@ public class Eth72MessageSerializerTests
         byte[] expected = BuildCanonicalCellsVector(hashBytes, cellMask, blobMajorCells);
         using CellsMessage72 message = new(1, [new ValueHash256(hashBytes)], [blobMajorCells], cellMask);
 
-        using DisposableByteBuffer serialized = PooledByteBufferAllocator.Default.Buffer().AsDisposable();
-        serializer.Serialize(serialized, message);
-        byte[] actualBytes = new byte[serialized.ReadableBytes];
-        serialized.GetBytes(serialized.ReaderIndex, actualBytes);
+        byte[] actualBytes = serializer.SerializeToArray(message);
 
-        using DisposableByteBuffer canonical = PooledByteBufferAllocator.Default.Buffer().AsDisposable();
-        canonical.WriteBytes(expected);
-        using CellsMessage72 deserialized = serializer.Deserialize(canonical);
+        using CellsMessage72 deserialized = serializer.Deserialize(expected);
 
         using (Assert.EnterMultipleScope())
         {
@@ -198,8 +185,7 @@ public class Eth72MessageSerializerTests
         CellsMessageSerializer72 serializer = new(specProvider);
         byte[][] cells = [CreateCell(1), CreateCell(2)];
         using CellsMessage72 message = new([Hash256.Zero], [cells], BlobCellMask.FromIndices([1]).ToBytes());
-        using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer().AsDisposable();
-        serializer.Serialize(buffer, message);
+        byte[] buffer = serializer.SerializeToArray(message);
 
         Assert.That(() => serializer.Deserialize(buffer), Throws.TypeOf<RlpLimitException>());
     }
@@ -214,8 +200,7 @@ public class Eth72MessageSerializerTests
         GetCellsMessageSerializer72 serializer = new();
         using GetCellsMessage72 message = new([Hash256.Zero], [1, 2]);
 
-        using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer().AsDisposable();
-        serializer.Serialize(buffer, message);
+        byte[] buffer = serializer.SerializeToArray(message);
 
         Assert.That(() => serializer.Deserialize(buffer), Throws.TypeOf<RlpReaderException>());
     }
@@ -226,8 +211,7 @@ public class Eth72MessageSerializerTests
         CellsMessageSerializer72 serializer = new();
         using CellsMessage72 message = new([Hash256.Zero], [[CreateCell(1)]], [1, 2]);
 
-        using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer().AsDisposable();
-        serializer.Serialize(buffer, message);
+        byte[] buffer = serializer.SerializeToArray(message);
 
         Assert.That(() => serializer.Deserialize(buffer), Throws.TypeOf<RlpReaderException>());
     }
@@ -240,8 +224,7 @@ public class Eth72MessageSerializerTests
         Array.Fill(cells, []);
         using CellsMessage72 message = new([Hash256.Zero], [cells], BlobCellMask.Full.ToBytes());
 
-        using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer().AsDisposable();
-        serializer.Serialize(buffer, message);
+        byte[] buffer = serializer.SerializeToArray(message);
 
         Assert.That(() => serializer.Deserialize(buffer), Throws.TypeOf<RlpLimitException>());
     }
@@ -256,8 +239,7 @@ public class Eth72MessageSerializerTests
         Array.Fill(cells, [[]]);
         using CellsMessage72 message = new(hashes, cells, BlobCellMask.FromIndices([1]).ToBytes());
 
-        using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer().AsDisposable();
-        serializer.Serialize(buffer, message);
+        byte[] buffer = serializer.SerializeToArray(message);
 
         Assert.That(() => serializer.Deserialize(buffer), Throws.TypeOf<RlpLimitException>());
     }
@@ -274,10 +256,9 @@ public class Eth72MessageSerializerTests
             [cells, cells],
             BlobCellMask.Full.ToBytes());
 
-        using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer().AsDisposable();
-        serializer.Serialize(buffer, message);
+        byte[] buffer = serializer.SerializeToArray(message);
 
-        Assert.That(buffer.ReadableBytes, Is.GreaterThan(Eth72ProtocolHandler.SoftCellsResponseBytes));
+        Assert.That(buffer.Length, Is.GreaterThan(Eth72ProtocolHandler.SoftCellsResponseBytes));
         using CellsMessage72 deserialized = serializer.Deserialize(buffer);
         Assert.That(deserialized.Hashes, Has.Length.EqualTo(2));
     }
@@ -290,8 +271,7 @@ public class Eth72MessageSerializerTests
         Array.Fill(hashes, Hash256.Zero);
         using GetCellsMessage72 message = new(hashes, BlobCellMask.FromIndices([1]).ToBytes());
 
-        using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer().AsDisposable();
-        serializer.Serialize(buffer, message);
+        byte[] buffer = serializer.SerializeToArray(message);
 
         using GetCellsMessage72 deserialized = serializer.Deserialize(buffer);
         Assert.That(deserialized.Hashes.Length, Is.EqualTo(hashes.Length));
@@ -305,8 +285,7 @@ public class Eth72MessageSerializerTests
         Array.Fill(hashes, Hash256.Zero);
 
         using GetCellsMessage72 message = new(hashes, BlobCellMask.FromIndices([1]).ToBytes());
-        using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer().AsDisposable();
-        serializer.Serialize(buffer, message);
+        byte[] buffer = serializer.SerializeToArray(message);
 
         using GetCellsMessage72 deserialized = serializer.Deserialize(buffer);
         using (Assert.EnterMultipleScope())
@@ -329,12 +308,11 @@ public class Eth72MessageSerializerTests
             "request" => RlpTestHelper.EncodeSequence(Rlp.Encode(1), hashes, mask),
             _ => RlpTestHelper.EncodeSequence(Rlp.Encode(1), hashes, RlpTestHelper.EncodeSequence([RlpTestHelper.EncodeSequence([Rlp.Encode(CreateCell(1))])]), mask),
         };
-        using DisposableByteBuffer buffer = Unpooled.WrappedBuffer(wire).AsDisposable();
         Action deserialize = messageType switch
         {
-            "announcement" => () => new NewPooledTransactionHashesMessageSerializer72().Deserialize(buffer).Dispose(),
-            "request" => () => new GetCellsMessageSerializer72().Deserialize(buffer).Dispose(),
-            _ => () => new CellsMessageSerializer72().Deserialize(buffer).Dispose(),
+            "announcement" => () => new NewPooledTransactionHashesMessageSerializer72().Deserialize(wire).Dispose(),
+            "request" => () => new GetCellsMessageSerializer72().Deserialize(wire).Dispose(),
+            _ => () => new CellsMessageSerializer72().Deserialize(wire).Dispose(),
         };
 
         if (hashLength == Hash256.Size)
@@ -356,11 +334,9 @@ public class Eth72MessageSerializerTests
             sizes,
             hashes,
             Rlp.Encode(BlobCellMask.Full.ToBytes()));
-        using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer().AsDisposable();
-        buffer.WriteBytes(encoded);
         NewPooledTransactionHashesMessageSerializer72 serializer = new();
 
-        Assert.That(() => serializer.Deserialize(buffer), Throws.InstanceOf<RlpReaderException>());
+        Assert.That(() => serializer.Deserialize(encoded), Throws.InstanceOf<RlpReaderException>());
     }
 
     [Test]
@@ -369,8 +345,7 @@ public class Eth72MessageSerializerTests
         NewPooledTransactionHashesMessageSerializer72 serializer = new();
         using NewPooledTransactionHashesMessage72 message = new([1], [1], [Hash256.Zero], new byte[maskLength]);
 
-        using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer().AsDisposable();
-        serializer.Serialize(buffer, message);
+        byte[] buffer = serializer.SerializeToArray(message);
 
         Assert.That(() => serializer.Deserialize(buffer), Throws.TypeOf<RlpReaderException>());
     }
@@ -392,8 +367,7 @@ public class Eth72MessageSerializerTests
         Array.Fill(hashes, Hash256.Zero);
         using NewPooledTransactionHashesMessage72 message = new(types, sizes, hashes, BlobCellMask.Empty.ToBytes());
 
-        using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer().AsDisposable();
-        serializer.Serialize(buffer, message);
+        byte[] buffer = serializer.SerializeToArray(message);
 
         Assert.That(() => serializer.Deserialize(buffer), Throws.TypeOf<RlpReaderException>());
     }
@@ -405,8 +379,7 @@ public class Eth72MessageSerializerTests
         byte[] cellMask = new byte[BlobCellMask.FixedByteLength + 1];
         using NewPooledTransactionHashesMessage72 message = new([1], [1], [Hash256.Zero], cellMask);
 
-        using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer().AsDisposable();
-        serializer.Serialize(buffer, message);
+        byte[] buffer = serializer.SerializeToArray(message);
 
         Assert.That(() => serializer.Deserialize(buffer), Throws.TypeOf<RlpLimitException>());
     }
@@ -416,12 +389,11 @@ public class Eth72MessageSerializerTests
     {
         NewPooledTransactionHashesMessageSerializer72 serializer = new();
 
-        using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer().AsDisposable();
         byte[] types = [1];
-        buffer.WriteBytes(RlpTestHelper.EncodeSequence(Rlp.Encode(types),
+        byte[] buffer = RlpTestHelper.EncodeSequence(Rlp.Encode(types),
             RlpTestHelper.EncodeSequence(new[] { Rlp.Encode(size) }),
             RlpTestHelper.EncodeSequence(new[] { Rlp.Encode(Hash256.Zero) }),
-            Rlp.Encode(BlobCellMask.Full.ToBytes())));
+            Rlp.Encode(BlobCellMask.Full.ToBytes()));
 
         Assert.That(() => serializer.Deserialize(buffer), Throws.TypeOf<RlpReaderException>());
     }
@@ -431,11 +403,10 @@ public class Eth72MessageSerializerTests
     {
         NewPooledTransactionHashesMessageSerializer72 serializer = new();
 
-        using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer().AsDisposable();
         byte[] types = [1];
-        buffer.WriteBytes(RlpTestHelper.EncodeSequence(Rlp.Encode(types),
+        byte[] buffer = RlpTestHelper.EncodeSequence(Rlp.Encode(types),
             RlpTestHelper.EncodeSequence(new[] { Rlp.Encode(1) }),
-            RlpTestHelper.EncodeSequence(new[] { Rlp.Encode(Hash256.Zero) })));
+            RlpTestHelper.EncodeSequence(new[] { Rlp.Encode(Hash256.Zero) }));
 
         Assert.That(() => serializer.Deserialize(buffer), Throws.TypeOf<RlpReaderException>());
     }
@@ -450,21 +421,16 @@ public class Eth72MessageSerializerTests
         byte[] mask = Convert.FromHexString(maskHex);
         NewPooledTransactionHashesMessageSerializer72 serializer = new();
         using NewPooledTransactionHashesMessage72 message = new(new byte[] { 3 }, new int[] { 1 }, new[] { hash }, mask);
-        using DisposableByteBuffer encoded = PooledByteBufferAllocator.Default.Buffer().AsDisposable();
-        serializer.Serialize(encoded, message);
-        byte[] actual = new byte[encoded.ReadableBytes];
-        encoded.ReadBytes(actual);
+        byte[] actual = serializer.SerializeToArray(message);
         Assert.That(actual, Is.EqualTo(wire));
 
-        using DisposableByteBuffer input = Unpooled.WrappedBuffer(wire).AsDisposable();
-        using NewPooledTransactionHashesMessage72 decoded = serializer.Deserialize(input);
+        using NewPooledTransactionHashesMessage72 decoded = serializer.Deserialize(wire);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(decoded.Types, Is.EqualTo(new byte[] { 3 }));
             Assert.That(decoded.Sizes, Is.EqualTo(new int[] { 1 }));
             Assert.That(decoded.Hashes, Is.EqualTo(new[] { hash }));
             Assert.That(decoded.CellMask, Is.EqualTo(mask));
-            Assert.That(input.ReadableBytes, Is.Zero);
         }
     }
 
@@ -538,8 +504,7 @@ public class Eth72MessageSerializerTests
 
         NewPooledTransactionHashesMessageSerializer72 serializer = new();
         using NewPooledTransactionHashesMessage72 source = new(types, sizes, hashes, BlobCellMask.Empty.ToBytes());
-        using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer().AsDisposable();
-        serializer.Serialize(buffer, source);
+        byte[] buffer = serializer.SerializeToArray(source);
         for (int i = 0; i < 100; i++)
         {
             DecodeAndReadHashes();
@@ -556,9 +521,8 @@ public class Eth72MessageSerializerTests
 
         void DecodeAndReadHashes()
         {
-            buffer.SetReaderIndex(0);
             using NewPooledTransactionHashesMessage72 message = serializer.Deserialize(buffer);
-            if (buffer.ReadableBytes != 0 || message.Types.Count != count || message.Sizes.Count != count || message.Hashes.Count != count)
+            if (message.Types.Count != count || message.Sizes.Count != count || message.Hashes.Count != count)
             {
                 throw new InvalidOperationException("Announcement shape changed during decoding.");
             }
@@ -581,8 +545,7 @@ public class Eth72MessageSerializerTests
     {
         CellsMessageSerializer72 serializer = new();
         using CellsMessage72 message = new(hashes, cells, cellMask);
-        using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer().AsDisposable();
-        serializer.Serialize(buffer, message);
+        byte[] buffer = serializer.SerializeToArray(message);
 
         Assert.That(() => serializer.Deserialize(buffer), Throws.InstanceOf<RlpReaderException>());
     }

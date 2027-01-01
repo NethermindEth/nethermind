@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using DotNetty.Common.Utilities;
+using Nethermind.Core.Extensions;
 using Nethermind.Network.Rlpx;
 using NUnit.Framework;
 
@@ -63,6 +63,27 @@ namespace Nethermind.Network.Test.Rlpx
             macProcessorB.AddMac(b1.AsSpan(0, 16), b1.AsSpan(16, Frame.MacSize), false);
 
             Assert.That(b1.Slice(16, 16), Is.EqualTo(a1.Slice(16, 16)));
+        }
+
+        [TestCase(FrameDecoderTests.ShortNewBlockSingleFrameDecrypted, FrameDecoderTests.ShortNewBlockSingleFrame)]
+        [TestCase(FrameDecoderTests.BigNewBlockSingleFrameDecrypted, FrameDecoderTests.BigNewBlockSingleFrame)]
+        public void Encrypt_and_mac_block(string frame, string expected)
+        {
+            byte[] plaintext = Bytes.FromHexString(frame);
+            int payloadSize = plaintext.Length - Frame.HeaderSize;
+            byte[] encrypted = new byte[Frame.HeaderSize + Frame.MacSize + payloadSize + Frame.MacSize];
+            EncryptionSecrets secrets = NetTestVectors.GetSecretsPair().A;
+            FrameCipher cipher = new(secrets.AesSecret);
+            using FrameMacProcessor macProcessor = new(secrets);
+
+            Span<byte> header = encrypted.AsSpan(0, Frame.HeaderSize);
+            cipher.Encrypt(plaintext.AsSpan(0, Frame.HeaderSize), header);
+            macProcessor.AddMac(header, encrypted.AsSpan(Frame.HeaderSize, Frame.MacSize), true);
+            Span<byte> payload = encrypted.AsSpan(Frame.HeaderSize + Frame.MacSize, payloadSize);
+            cipher.Encrypt(plaintext.AsSpan(Frame.HeaderSize), payload);
+            macProcessor.AddMac(payload, encrypted.AsSpan(Frame.HeaderSize + Frame.MacSize + payloadSize, Frame.MacSize), false);
+
+            Assert.That(encrypted.ToHexString(), Is.EqualTo(expected));
         }
     }
 }

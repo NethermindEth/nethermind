@@ -6,9 +6,6 @@ using System.Linq;
 using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
-using DotNetty.Buffers;
-using DotNetty.Transport.Channels;
-using DotNetty.Transport.Channels.Embedded;
 using Nethermind.Config;
 using Nethermind.Consensus.Scheduler;
 using Nethermind.Core.Test;
@@ -22,6 +19,9 @@ using Nethermind.Network.P2P.Analyzers;
 using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.P2P.ProtocolHandlers;
 using Nethermind.Network.Rlpx;
+using Nethermind.Network.Rlpx.Handshake;
+using Nethermind.Network.Rlpx.Sockets;
+using Nethermind.Network.Test.Rlpx.Sockets;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
 using NSubstitute;
@@ -308,73 +308,68 @@ namespace Nethermind.Network.Test
         public async Task Persistent_backpressure_closes_channel_and_releases_queued_buffer()
         {
             ManualTimeProvider time = new();
-            IMessageSerializationService serializer = new MessageSerializationService(SerializerInfo.Create(new PingMessageSerializer()));
-            PacketSender sender = new(serializer, LimboLogs.Instance, TimeSpan.Zero);
-            NonReadingChannel channel = new(sender);
-            channel.Configuration.WriteBufferLowWaterMark = 0;
-            channel.Configuration.WriteBufferHighWaterMark = 1;
-            DeferredDisconnectConnection connection = new(new NettyRlpxConnection(channel, LimboLogs.Instance));
+            (EncryptionSecrets secrets, _) = NetTestVectors.GetSecretsPair();
+            (InMemoryRlpxSocket socket, InMemoryRlpxSocket peer) = InMemoryRlpxSocket.CreatePair();
+            TrackingArrayPool pool = new();
+            RlpxProcessingThreads threads = new(1, LimboLogs.Instance.GetClassLogger<SessionMonitorTests>());
+            SocketRlpxConnection connection = new(socket, HandshakeRole.Recipient, new FakeHandshakeService(secrets, TestItem.PublicKeyB),
+                new MessageSerializationService(SerializerInfo.Create(new OversizedMessageSerializer())), threads.Next(), LimboLogs.Instance,
+                TimeSpan.Zero, Frame.DefaultMaxInboundFrameSize, pool);
             Session session = new(30312, connection, NullDisconnectsAnalyzer.Instance, LimboLogs.Instance)
             {
                 RemoteHost = "1.2.3.4",
                 RemotePort = 12345,
                 PingSender = _pingSender,
             };
-            session.Handshake(TestItem.PublicKeyB);
-            session.Init(5, sender);
+            TaskCompletionSource initialized = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            session.Initialized += (_, _) => initialized.TrySetResult();
+            TaskCompletionSource neverSends = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
             try
             {
-                sender.Enqueue(PingMessage.Instance);
-                Assert.That(channel.IsWritable, Is.False);
-                IByteBuffer buffer = channel.PendingBuffer!;
-                Assert.That(buffer.ReferenceCount, Is.EqualTo(1));
+                connection.Start(session);
+                await peer.SendAllAsync(FakeHandshakeService.Message);
+                await peer.ReceiveExactlyAsync(FakeHandshakeService.Message.Length, timeout.Token);
+                await initialized.Task.WaitAsync(timeout.Token);
+                socket.SendGate = neverSends.Task;
+
+                connection.Enqueue(new OversizedMessage());
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(connection.IsWritable, Is.False);
+                    Assert.That(pool.Outstanding, Is.Not.Empty);
+                }
+
                 using MonitorHarness monitor = new(session, time);
                 await monitor.Tick(TimeSpan.FromSeconds(2));
                 await monitor.Tick(TimeSpan.FromSeconds(31));
 
                 Assert.That(session.IsClosing, Is.True);
-                await connection.DisconnectRequested.WaitAsync(TimeSpan.FromSeconds(5));
-                await connection.Inner.DisconnectAsync();
-                channel.RunPendingTasks();
-
-                using (Assert.EnterMultipleScope())
-                {
-                    Assert.That(channel.Open, Is.False);
-                    Assert.That(buffer.ReferenceCount, Is.Zero);
-                }
+                await connection.Closed.WaitAsync(TimeSpan.FromSeconds(5));
+                await connection.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.That(pool.Outstanding, Is.Empty);
             }
             finally
             {
-                await channel.CloseAsync();
-                channel.FinishAndReleaseAll();
+                await connection.DisconnectAsync();
+                await threads.StopAsync();
             }
         }
 
-        /// <summary>
-        /// Records the session's close request so the test thread performs it: the embedded channel runs every operation
-        /// on its caller's thread, and its task queue is not thread-safe, so the channel is used from the test thread only.
-        /// </summary>
-        private sealed class DeferredDisconnectConnection(IRlpxConnection inner) : IRlpxConnection
+        /// <summary>A message over the connection's high watermark on its own.</summary>
+        private sealed class OversizedMessage : P2PMessage
         {
-            private readonly TaskCompletionSource _disconnectRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-            public IRlpxConnection Inner => inner;
-            public Task DisconnectRequested => _disconnectRequested.Task;
-            public bool IsWritable => inner.IsWritable;
-            public long WritableTransitions => inner.WritableTransitions;
-            public void EnableSnappy() => inner.EnableSnappy();
-
-            public Task DisconnectAsync()
-            {
-                _disconnectRequested.TrySetResult();
-                return Task.CompletedTask;
-            }
+            public override int PacketType => 0x10;
+            public override string Protocol => "test";
         }
 
-        private sealed class NonReadingChannel(params IChannelHandler[] handlers) : EmbeddedChannel(handlers)
+        private sealed class OversizedMessageSerializer : IMessageSerializer<OversizedMessage>
         {
-            public IByteBuffer? PendingBuffer { get; private set; }
-            protected override void DoWrite(ChannelOutboundBuffer input) => PendingBuffer = input.Current as IByteBuffer;
+            private const int Length = 4_000_000;
+
+            public int GetLength(OversizedMessage message) => Length;
+            public int Serialize(Span<byte> destination, OversizedMessage message) => Length;
+            public OversizedMessage Deserialize(ReadOnlySpan<byte> data) => throw new NotSupportedException();
         }
 
         [Test]

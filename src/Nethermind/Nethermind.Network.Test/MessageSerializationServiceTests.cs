@@ -4,12 +4,12 @@
 using System;
 using System.Buffers;
 using Autofac;
-using DotNetty.Buffers;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Network.P2P.Messages;
-using Nethermind.Network.Rlpx;
+using Nethermind.Network.Rlpx.Sockets;
+using Nethermind.Network.Test.Rlpx.Sockets;
 using Nethermind.Stats.Model;
 using NUnit.Framework;
 
@@ -45,14 +45,14 @@ public class MessageSerializationServiceTests
     }
 
     [Test]
-    public void Deserialize_reads_the_readable_bytes_of_a_byte_buffer_packet()
+    public void Deserialize_reads_the_content_of_a_packet()
     {
         using IContainer container = new ContainerBuilder().AddModule(new TestNethermindModule()).Build();
-        using DisposableByteBuffer buffer = UnpooledByteBufferAllocator.Default.Buffer().AsDisposable();
-        buffer.WriteBytes(Bytes.FromHexString("01c104"));
-        buffer.SkipBytes(1);
+        TrackingArrayPool pool = new();
+        byte[] buffer = pool.Rent(3);
+        Bytes.FromHexString("01c104").CopyTo(buffer, 0);
 
-        DisconnectMessage message = container.Resolve<IMessageSerializationService>().Deserialize<DisconnectMessage>(new NettyBufferPacket(buffer));
+        DisconnectMessage message = container.Resolve<IMessageSerializationService>().Deserialize<DisconnectMessage>(new PooledPacket(pool, buffer, 1, 2));
 
         Assert.That(message.Reason, Is.EqualTo((int)EthDisconnectReason.TooManyPeers));
     }

@@ -155,13 +155,16 @@ public class ConfigFilesTests : ConfigFileTestsBase
     }
 
     [Test]
-    public void Removed_memory_hint_settings_are_accepted_and_reported_as_deprecated()
+    public void Removed_settings_are_accepted_and_reported_as_deprecated()
     {
         Dictionary<string, string> variables = new()
         {
             { "NETHERMIND_INITCONFIG_MEMORYHINT", "2000000000" },
             { "NETHERMIND_DBCONFIG_SKIPMEMORYHINTSETTING", "true" },
             { "NETHERMIND_SYNCCONFIG_FASTBLOCKS", "true" },
+            { "NETHERMIND_NETWORKCONFIG_RLPXTRANSPORT", "DotNetty" },
+            { "NETHERMIND_NETWORKCONFIG_NETTYARENAORDER", "10" },
+            { "NETHERMIND_NETWORKCONFIG_MAXNETTYARENACOUNT", "4" },
             // Changes the derived, obsolete Pruning.Enabled without setting it.
             { "NETHERMIND_PRUNINGCONFIG_MODE", "None" }
         };
@@ -182,10 +185,13 @@ public class ConfigFilesTests : ConfigFileTestsBase
             {
                 "Init.MemoryHint is deprecated: Has no effect. Set Db.SharedBlockCacheSize to set the database cache size.",
                 "Db.SkipMemoryHintSetting is deprecated: Has no effect.",
-                "Sync.FastBlocks is deprecated."
+                "Sync.FastBlocks is deprecated.",
+                "Network.RlpxTransport is deprecated: Has no effect. The DotNetty RLPx transport has been removed.",
+                "Network.NettyArenaOrder is deprecated: Has no effect. The DotNetty RLPx transport has been removed.",
+                "Network.MaxNettyArenaCount is deprecated: Has no effect. The DotNetty RLPx transport has been removed."
             }));
             Assert.That(configProvider.GetNonDefaultValues().Select(static v => v.Name),
-                Has.None.EqualTo("MemoryHint").And.None.EqualTo("SkipMemoryHintSetting"));
+                Has.None.AnyOf("MemoryHint", "SkipMemoryHintSetting", "RlpxTransport", "NettyArenaOrder", "MaxNettyArenaCount"));
         }
     }
 
@@ -599,9 +605,6 @@ public class ConfigFilesTests : ConfigFileTestsBase
 
     [TestCase("*")]
     public void BufferResponses_rpc_is_off(string configWildcard) => Test<IJsonRpcConfig, bool>(configWildcard, static c => c.BufferResponses, false);
-
-    [TestCase("*")]
-    public void Arena_order_is_default(string configWildcard) => Test<INetworkConfig, int>(configWildcard, static c => c.NettyArenaOrder, INetworkConfig.DefaultNettyArenaOrder);
 
     [TestCase("chiado", 17_000_000UL, 5UL, 3000)]
     [TestCase("gnosis", 17_000_000UL, 5UL, 3000)]

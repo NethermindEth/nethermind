@@ -5,7 +5,6 @@ using System;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Threading;
-using DotNetty.Handlers.Timeout;
 using Nethermind.Core.Exceptions;
 using Nethermind.Logging;
 using Nethermind.Network.Rlpx.Sockets;
@@ -15,7 +14,7 @@ using Nethermind.Stats.Model;
 namespace Nethermind.Network.P2P;
 
 /// <summary>
-/// Handles an error in the communication with a peer, as every RLPx transport does.
+/// Handles an error in the communication with a peer.
 /// </summary>
 internal static class RlpxErrorHandler
 {
@@ -32,7 +31,7 @@ internal static class RlpxErrorHandler
     /// </returns>
     public static bool TryHandle(ISession session, Exception exception, ILogger logger, ref int privilegedRlpViolations)
     {
-        if (exception is SocketException or RlpReaderException or ReadTimeoutException or RlpxReadTimeoutException)
+        if (exception is SocketException or RlpReaderException or RlpxReadTimeoutException)
         {
             if (logger.IsTrace) TraceCommunicationError(session, exception, logger);
         }

@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using Autofac;
 using BenchmarkDotNet.Attributes;
-using DotNetty.Buffers;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
@@ -15,7 +15,7 @@ using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.Rlpx;
-using Nethermind.Network.Test;
+using Nethermind.Network.Rlpx.Sockets;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.State.Snap;
@@ -51,7 +51,7 @@ public class SnapMessageBenchmarks
     private IContainer _container = null!;
     private Func<int> _serialize = null!;
     private Func<ZeroPacket, P2PMessage> _deserialize = null!;
-    private NettyBufferPacket _body = null!;
+    private PooledPacket _body = null!;
 
     [ParamsAllValues]
     public Message Type { get; set; }
@@ -161,17 +161,15 @@ public class SnapMessageBenchmarks
     {
         _serialize = () =>
         {
-            IByteBuffer packet = service.ZeroSerialize(message);
-            int length = packet.ReadableBytes;
-            packet.Release();
+            (byte[] buffer, int length) = SocketRlpxConnection.Serialize(service, message, ArrayPool<byte>.Shared);
+            ArrayPool<byte>.Shared.Return(buffer);
             return length;
         };
         _deserialize = body => service.Deserialize<T>(body);
 
-        IByteBuffer packet = service.ZeroSerialize(message);
-        packet.SkipBytes(Rlp.LengthOf(message.AdaptivePacketType));
-        _body = new NettyBufferPacket(Unpooled.WrappedBuffer(packet.ReadAllBytesAsArray()));
-        packet.Release();
+        (byte[] buffer, int length) = SocketRlpxConnection.Serialize(service, message, ArrayPool<byte>.Shared);
+        int offset = Rlp.LengthOf(message.AdaptivePacketType);
+        _body = new PooledPacket(ArrayPool<byte>.Shared, buffer, offset, length - offset);
     }
 
     private static Hash256[] Hashes(int count)

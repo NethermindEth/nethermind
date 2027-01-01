@@ -13,15 +13,15 @@ namespace Nethermind.Network.Rlpx.Sockets;
 /// Dedicated threads that handle what RLPx connections receive, each connection on one of them.
 /// </summary>
 /// <remarks>
-/// As the DotNetty executor group of <see cref="RlpxHost"/>, each thread has one FIFO shared by its connections, so a
-/// connection's items run in order and, with a single thread, every peer's messages are handled one at a time.
+/// Each thread has one FIFO shared by its connections, so a connection's items run in order and, with a single thread,
+/// every peer's messages are handled one at a time.
 /// </remarks>
 internal sealed class RlpxProcessingThreads
 {
     private readonly ProcessingThread[] _threads;
     private int _next = -1;
 
-    /// <param name="count">The number of threads; values of 1 or less mean one, as for the DotNetty executor group.</param>
+    /// <param name="count">The number of threads; values of 1 or less mean one.</param>
     /// <param name="logger">Logs an item that fails unexpectedly.</param>
     public RlpxProcessingThreads(int count, ILogger logger)
     {

@@ -4,9 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
-using System.Linq;
 using Autofac;
-using DotNetty.Buffers;
 using Nethermind.Api.Monitoring;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
@@ -16,7 +14,6 @@ using Nethermind.Facade.Eth;
 using Nethermind.Init;
 using Nethermind.Logging;
 using Nethermind.Monitoring.Metrics;
-using Nethermind.Serialization.Rlp;
 using Nethermind.Synchronization.ParallelSync;
 
 namespace Nethermind.Monitoring;
@@ -27,9 +24,6 @@ public class MonitoringModule : Module
         .AddSingleton<IMonitoringService, MonitoringService>()
         .AddSingleton<IMetricsController, IMetricsConfig, ISyncConfig, IPruningConfig, ISpecProvider, ILogManager>(
             PrepareProductInfoMetrics)
-
-        .AddSingleton<AllocatorMetricsUpdater>()
-        .Intercept<IMonitoringService>(ConfigureDefaultMetrics)
 
         .Intercept<IEthSyncingInfo>((syncInfo, ctx) =>
         {
@@ -74,46 +68,5 @@ public class MonitoringModule : Module
         }
 
         return controller;
-    }
-
-    private void ConfigureDefaultMetrics(IMonitoringService monitoringService, IComponentContext ctx)
-    {
-        // Note: Do not add dependencies outside of monitoring module.
-        AllocatorMetricsUpdater allocatorMetricsUpdater = ctx.Resolve<AllocatorMetricsUpdater>();
-        monitoringService.AddMetricsUpdateAction(() => allocatorMetricsUpdater.UpdateAllocatorMetrics());
-    }
-
-    private class AllocatorMetricsUpdater(ILogManager logManager)
-    {
-        ILogger _logger = logManager.GetClassLogger<AllocatorMetricsUpdater>();
-
-        public void UpdateAllocatorMetrics()
-        {
-            try
-            {
-                SetAllocatorMetrics(NethermindBuffers.RlpxAllocator, "rlpx");
-                SetAllocatorMetrics(NethermindBuffers.Default, "default");
-                SetAllocatorMetrics(PooledByteBufferAllocator.Default, "netty_default");
-            }
-            catch (Exception e)
-            {
-                if (_logger.IsError) _logger.Error("Error during allocator metrics", e);
-            }
-        }
-
-        private static void SetAllocatorMetrics(IByteBufferAllocator allocator, string name)
-        {
-            if (allocator is PooledByteBufferAllocator byteBufferAllocator)
-            {
-                PooledByteBufferAllocatorMetric metric = byteBufferAllocator.Metric;
-                Serialization.Rlp.Metrics.AllocatorArenaCount[name] = metric.DirectArenas().Count;
-                Serialization.Rlp.Metrics.AllocatorChunkSize[name] = metric.ChunkSize;
-                Serialization.Rlp.Metrics.AllocatorUsedHeapMemory[name] = metric.UsedHeapMemory;
-                Serialization.Rlp.Metrics.AllocatorUsedDirectMemory[name] = metric.UsedDirectMemory;
-                Serialization.Rlp.Metrics.AllocatorActiveAllocations[name] = metric.HeapArenas().Sum((it) => it.NumActiveAllocations);
-                Serialization.Rlp.Metrics.AllocatorActiveAllocationBytes[name] = metric.HeapArenas().Sum((it) => it.NumActiveBytes);
-                Serialization.Rlp.Metrics.AllocatorAllocations[name] = metric.HeapArenas().Sum((it) => it.NumAllocations);
-            }
-        }
     }
 }

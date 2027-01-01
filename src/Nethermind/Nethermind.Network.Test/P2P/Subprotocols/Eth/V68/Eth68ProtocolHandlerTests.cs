@@ -37,7 +37,6 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V69;
 using Nethermind.Network.P2P.Subprotocols.Eth.V69.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V70;
 using Nethermind.Network.P2P.Subprotocols.Eth.V71;
-using Nethermind.Network.Rlpx;
 using Nethermind.Network.Test.Builders;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -124,8 +123,7 @@ public class Eth68ProtocolHandlerTests
         _syncManager = Substitute.For<ISyncServer>();
         _session.DeliverMessage(Arg.Any<Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages.GetPooledTransactionsMessage>()).Returns(call =>
         {
-            using DisposableByteBuffer encoded = _svc.ZeroSerialize(call.Arg<Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages.GetPooledTransactionsMessage>()).AsDisposable();
-            return encoded.ReadableBytes;
+            return _svc.SerializeToArray(call.Arg<Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages.GetPooledTransactionsMessage>()).Length;
         });
         _transactionPool = Substitute.For<ITxPool>();
         _transactionPool.NotifyAboutTx(
@@ -214,9 +212,7 @@ public class Eth68ProtocolHandlerTests
                 GenesisHash = _genesisBlock.Hash!,
                 LatestBlockHash = _genesisBlock.Hash!
             };
-            using DisposableByteBuffer packet = _svc.ZeroSerialize(status).AsDisposable();
-            packet.ReadByte();
-            _handler.HandleMessage(new NettyBufferPacket(packet) { PacketType = 0 });
+            _handler.HandleMessage(_svc.ToPacket(status, 0));
         }
 
     }
@@ -1686,9 +1682,7 @@ public class Eth68ProtocolHandlerTests
         statusMsg.GenesisHash = _genesisBlock.Hash;
         statusMsg.BestHash = _genesisBlock.Hash;
 
-        using DisposableByteBuffer statusPacket = _svc.ZeroSerialize(statusMsg).AsDisposable();
-        statusPacket.ReadByte();
-        _handler.HandleMessage(new NettyBufferPacket(statusPacket) { PacketType = 0 });
+        _handler.HandleMessage(_svc.ToPacket(statusMsg, 0));
     }
 
     [Test]
@@ -1854,12 +1848,8 @@ public class Eth68ProtocolHandlerTests
     private long LastPooledRequestId() => _session.ReceivedCalls()
         .SelectMany(static call => call.GetArguments().OfType<GetPooledTransactionsMessage>()).Last().RequestId;
 
-    private void HandleZeroMessage<T>(T msg, byte messageCode) where T : P2PMessage
-    {
-        using DisposableByteBuffer getBlockHeadersPacket = _svc.ZeroSerialize(msg).AsDisposable();
-        getBlockHeadersPacket.ReadByte();
-        _handler.HandleMessage(new NettyBufferPacket(getBlockHeadersPacket) { PacketType = messageCode });
-    }
+    private void HandleZeroMessage<T>(T msg, byte messageCode) where T : P2PMessage =>
+        _handler.HandleMessage(_svc.ToPacket(msg, messageCode));
 
     private void RecreateHandlerWithBlobSupport()
     {

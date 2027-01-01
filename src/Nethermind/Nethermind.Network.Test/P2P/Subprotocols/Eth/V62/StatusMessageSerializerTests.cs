@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Buffers.Binary;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -65,6 +66,24 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             StatusMessageSerializer serializer = new();
 
             Assert.That(() => serializer.Deserialize(Bytes.FromHexString(message)), Throws.InstanceOf<RlpReaderException>());
+        }
+
+        [Test]
+        public void Deserialize_rejects_oversized_or_list_total_difficulty([Values] bool scalarIsList)
+        {
+            byte[] oversizedScalar = new byte[33];
+            oversizedScalar.AsSpan().Fill(1);
+            byte[] payload = RlpTestHelper.EncodeSequence(
+                Rlp.Encode(68),
+                Rlp.Encode(1UL),
+                scalarIsList ? RlpTestHelper.OfEmptyList : Rlp.Encode(oversizedScalar),
+                Rlp.Encode(Keccak.Zero),
+                Rlp.Encode(Keccak.Zero));
+            StatusMessageSerializer serializer = new();
+
+            Assert.That(() => serializer.Deserialize(payload), scalarIsList
+                ? Throws.InstanceOf<RlpReaderException>().And.Not.InstanceOf<RlpLimitException>()
+                : Throws.TypeOf<RlpLimitException>());
         }
 
         [Test]

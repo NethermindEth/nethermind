@@ -13,7 +13,7 @@ using Nethermind.Serialization.Rlp;
 namespace Nethermind.Core;
 
 /// <summary>
-/// A holder for BlockBody[] that must be explicitly disposed or there will be memory leak. May uses netty's buffer directly.
+/// A holder for BlockBody[] that must be explicitly disposed or there will be memory leak.
 /// BlockBody may contain `Memory<byte>` that is explicitly managed. Reusing `BlockBody` from this object after Dispose
 /// is likely to cause corrupted `BlockBody`.
 /// </summary>

@@ -144,6 +144,9 @@ internal sealed class FakeHandshakeService(EncryptionSecrets secrets, PublicKey 
     /// <summary>Gets the AUTH or ACK messages the handshake was given, as received.</summary>
     public List<byte[]> Received { get; } = [];
 
+    /// <summary>Gets or sets the error that the ACK and the agreement throw, as for a malformed AUTH or ACK.</summary>
+    public Exception? Failure { get; set; }
+
     public Packet Auth(PublicKey remoteNodeId, EncryptionHandshake handshake, bool preEip8Format = false) => new(Message);
 
     public Packet Ack(EncryptionHandshake handshake, Packet auth)
@@ -161,6 +164,11 @@ internal sealed class FakeHandshakeService(EncryptionSecrets secrets, PublicKey 
 
     private void Complete(EncryptionHandshake handshake)
     {
+        if (Failure is not null)
+        {
+            throw Failure;
+        }
+
         handshake.Secrets = secrets;
         handshake.RemoteNodeId = remoteNodeId;
     }

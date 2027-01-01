@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections.Generic;
-using DotNetty.Buffers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
@@ -26,8 +25,7 @@ public class BlockBodiesMessageSerializerTests
         byte[] bytes = RlpTestHelper.EncodeSequence(body, RlpTestHelper.OfEmptyList, body, malformed);
         HashSet<Transaction> pooled = TransactionPoolTestHelper.Refill();
 
-        using DisposableByteBuffer buffer = Unpooled.WrappedBuffer(bytes).AsDisposable();
-        using (BlockBodiesMessage message = new BlockBodiesMessageSerializer().Deserialize(buffer))
+        using (BlockBodiesMessage message = new BlockBodiesMessageSerializer().Deserialize(bytes))
         {
             Assert.Throws<RlpReaderException>(() => _ = message.Bodies!.Bodies);
         }

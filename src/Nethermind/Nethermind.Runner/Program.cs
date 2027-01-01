@@ -29,7 +29,6 @@ using Nethermind.Init.Snapshot;
 using Nethermind.JsonRpc;
 using Nethermind.KeyStore.Config;
 using Nethermind.Logging;
-using Nethermind.Logging.Microsoft;
 using Nethermind.Logging.NLog;
 using Nethermind.Runner;
 using Nethermind.Runner.Ethereum;
@@ -43,11 +42,7 @@ using NLog;
 using NLog.Config;
 using ILogger = Nethermind.Logging.ILogger;
 using NullLogger = Nethermind.Logging.NullLogger;
-using DotNettyLoggerFactory = DotNetty.Common.Internal.Logging.InternalLoggerFactory;
 using Testably.Abstractions;
-#if !DEBUG
-using DotNettyLeakDetector = DotNetty.Common.ResourceLeakDetector;
-#endif
 
 if (args is [JavaScriptTracerWorker.Command, string parent] && int.TryParse(parent, out int parentProcessId) && parentProcessId > 0)
     return JavaScriptTracerWorker.Run(Console.OpenStandardInput(), Console.OpenStandardOutput(), parentProcessId);
@@ -249,10 +244,6 @@ async Task<int> RunAsync(ParseResult parseResult, PluginLoader pluginLoader, Can
 
     IpMasker.Enabled = initConfig.MaskIpsInLogs;
     NLogManager logManager = new(initConfig.LogFileName, initConfig.LogDirectory, initConfig.LogRules);
-    DotNettyLoggerFactory.DefaultFactory = new NethermindLoggerFactory(logManager, lowerLogLevel: true);
-#if !DEBUG
-    DotNettyLeakDetector.Level = DotNettyLeakDetector.DetectionLevel.Disabled;
-#endif
 
     logger = logManager.GetClassLogger<Program>();
 
