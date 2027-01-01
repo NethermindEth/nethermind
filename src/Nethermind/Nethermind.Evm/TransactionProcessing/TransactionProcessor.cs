@@ -636,7 +636,8 @@ namespace Nethermind.Evm.TransactionProcessing
                 TGasPolicy.ClearExecutionGas(ref gasAvailable);
 
             JournalCollection<LogEntry>? logs = null;
-            if (spec.IsEip7708Enabled && hasValueTransfer && !senderIsRecipient && !newAccountOutOfGas)
+            if (spec.IsEip7708Enabled && hasValueTransfer && !senderIsRecipient && !newAccountOutOfGas
+                && (_tracerFlags.IsCollectingLogs || _tracerFlags.IsTracingLogs))
             {
                 LogEntry transferLog = TransferLog.CreateTransfer(tx.SenderAddress!, recipient, in value);
                 logs = [transferLog];
