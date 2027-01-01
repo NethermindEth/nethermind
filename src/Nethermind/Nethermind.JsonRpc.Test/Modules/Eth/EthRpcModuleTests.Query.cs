@@ -2205,6 +2205,92 @@ public partial class EthRpcModuleTests
         Assert.That(resp.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.StandardResourceNotFound));
     }
 
+    [Test]
+    public async Task Query_logs_concurrent_body_and_receipt_pruning_under_derive_from_state_returns_resource_not_found()
+    {
+        using TestRpcBlockchain chain = await QueryChain();
+        ulong head = chain.BlockTree.Head!.Number;
+        Block logBlock = chain.BlockTree.FindBlock(4UL)!;
+        // Start with receipts omitted for block 4 (regenerated from state) and body present;
+        // after LogFinder.FindLogs returns its lazy FoundLogs, prune block 4's body (including lookup by hash) and receipts.
+        chain.ReceiptStorage.RemoveReceipts(logBlock);
+
+        ulong bodyFloor = 0;
+        PrunableBodyBlockFinder prunableFinder = new(chain.BlockFinder, () => bodyFloor);
+
+        Nethermind.State.OverridableEnv.IShareableOverridableEnvSource<ReceiptsRegenerationEnv> failingEnv =
+            Substitute.For<Nethermind.State.OverridableEnv.IShareableOverridableEnvSource<ReceiptsRegenerationEnv>>();
+        failingEnv.TryBuildAndOverrideAtTarget(Arg.Any<BlockHeader>(), Arg.Any<Dictionary<Address, AccountOverride>?>(), out Arg.Any<Nethermind.State.OverridableEnv.Scope<ReceiptsRegenerationEnv>?>())
+            .Returns(false);
+        ReceiptsRegenerator regenerator = new(
+            failingEnv,
+            chain.SpecProvider,
+            new Nethermind.Blockchain.Receipts.ReceiptsRootCalculator(),
+            chain.Container.Resolve<Nethermind.Crypto.IEthereumEcdsa>(),
+            Nethermind.Consensus.NoPoS.Instance,
+            Nethermind.Logging.LimboLogs.Instance);
+        RegeneratingReceiptFinder regeneratingFinder = new(
+            chain.ReceiptStorage,
+            chain.ReceiptStorage,
+            prunableFinder,
+            regenerator);
+
+        Nethermind.Facade.IBlockchainBridge bridge = Substitute.For<Nethermind.Facade.IBlockchainBridge>();
+        bridge.HasFullStateForBlock(Arg.Any<BlockHeader>()).Returns(true);
+
+        IEthCapabilitiesProvider caps = Substitute.For<IEthCapabilitiesProvider>();
+        caps.GetCapabilities().Returns(_ => new EthCapabilities(
+            new ChainHead(head, chain.BlockTree.Head.Hash!),
+            new ResourceAvailability(false, head),
+            new ResourceAvailability(false, bodyFloor),
+            new ResourceAvailability(false, bodyFloor),
+            new ResourceAvailability(false, head)));
+
+        LogFinder realLogFinder = new(
+            prunableFinder,
+            regeneratingFinder,
+            chain.ReceiptStorage,
+            Nethermind.Logging.LimboLogs.Instance,
+            new ReceiptsRecovery(chain.Container.Resolve<Nethermind.Crypto.IEthereumEcdsa>(), chain.SpecProvider),
+            chain.SpecProvider,
+            NullBlockTimestampMsProvider.Instance,
+            new ReceiptConfig { StoreReceipts = true, DeriveFromState = true });
+
+        bool pruned = false;
+        ILogFinder pruningLogFinder = new PruningDuringScanLogFinder(realLogFinder, () =>
+        {
+            if (!pruned)
+            {
+                pruned = true;
+                bodyFloor = 5; // removes block 4 body (by number and by hash) and advances Blocks.OldestBlock
+                chain.ReceiptStorage.RemoveReceipts(logBlock);
+            }
+        });
+
+        IQueryRpcModule module = new QueryRpcModule(
+            prunableFinder,
+            bridge,
+            regeneratingFinder,
+            pruningLogFinder,
+            chain.Container.Resolve<FilterStore>(),
+            new BlockForRpcFactory(prunableFinder, NullBlockTimestampMsProvider.Instance),
+            chain.SpecProvider,
+            new JsonRpcConfig { Timeout = -1 },
+            chain.Container.Resolve<ILogIndexStorage>(),
+            capabilitiesProvider: caps,
+            receiptConfig: new ReceiptConfig { StoreReceipts = true, DeriveFromState = true },
+            receiptStorage: chain.ReceiptStorage);
+
+        using JsonDocument resp = JsonDocument.Parse(await RpcTest.TestSerializedRequest(module, "eth_queryLogs", new
+        {
+            fromBlock = "0x4",
+            toBlock = Hex(head),
+            filter = new { topics = new object?[] { QueryTopic } },
+        }));
+
+        Assert.That(resp.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.StandardResourceNotFound));
+    }
+
     private sealed class PruningDuringScanLogFinder(ILogFinder inner, System.Action onFindLogs) : ILogFinder
     {
         public IEnumerable<FilterLog> FindLogs(LogFilter filter, CancellationToken cancellationToken = default) => inner.FindLogs(filter, cancellationToken);
@@ -2534,8 +2620,13 @@ public partial class EthRpcModuleTests
         public Hash256? SafeHash => inner.SafeHash;
         public Block? Head => inner.Head;
         public long CanonicalChainVersion => inner.CanonicalChainVersion;
-        public Block? FindBlock(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) =>
-            blockNumber is { } bn && bn < bodyFloor() ? null : inner.FindBlock(blockHash, options, blockNumber);
+        public Block? FindBlock(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null)
+        {
+            ulong floor = bodyFloor();
+            if (blockNumber is { } bn && bn < floor) return null;
+            if (floor > 0 && inner.FindHeader(blockHash, options, blockNumber) is { } hdr && hdr.Number < floor) return null;
+            return inner.FindBlock(blockHash, options, blockNumber);
+        }
         public Block? FindBlock(ulong blockNumber, BlockTreeLookupOptions options) =>
             blockNumber < bodyFloor() ? null : inner.FindBlock(blockNumber, options);
         public bool HasBlock(ulong blockNumber, Hash256 blockHash) =>

@@ -171,6 +171,7 @@ public sealed class QueryRpcModule(
             ulong lo = Math.Max(1UL, Math.Min(from.Number, to.Number));
             ulong hi = Math.Max(from.Number, to.Number);
             EthCapabilities? caps = capabilitiesProvider?.GetCapabilities();
+            ulong startBodyFloor = caps is not null && !caps.Blocks.Disabled && caps.Blocks.OldestBlock is { } sbf ? sbf : 0UL;
             ulong? eip658Floor = Eip658Floor();
 
             if (receipts || transactions || size)
@@ -455,11 +456,18 @@ public sealed class QueryRpcModule(
                 throw new ResourceNotFoundException("query range changed during the scan");
 
             // PersistentReceiptStorage.TryGetReceiptsIterator yields an empty iterator when a receipt is pruned
-            // mid-scan; re-verify committed blocks if any receipt removal occurred during an eth_queryLogs scan.
-            if (kind.Primary == "logs" && !isRegeneratingFinder && effectiveReceiptStorage is not null)
+            // mid-scan, and RegeneratingReceiptFinder cannot regenerate if a block body is concurrently pruned;
+            // re-verify committed blocks if any receipt removal or body-floor advance occurred during eth_queryLogs.
+            if (kind.Primary == "logs")
             {
-                long endReceiptRemovalVersion = effectiveReceiptStorage.RemovalVersion;
-                if (startReceiptRemovalVersion < 0 || endReceiptRemovalVersion < 0 || endReceiptRemovalVersion != startReceiptRemovalVersion)
+                long endReceiptRemovalVersion = effectiveReceiptStorage?.RemovalVersion ?? -1;
+                bool removalOccurred = effectiveReceiptStorage is not null
+                    && (startReceiptRemovalVersion < 0 || endReceiptRemovalVersion < 0 || endReceiptRemovalVersion != startReceiptRemovalVersion);
+                EthCapabilities? endCaps = capabilitiesProvider?.GetCapabilities();
+                ulong endBodyFloor = endCaps is not null && !endCaps.Blocks.Disabled && endCaps.Blocks.OldestBlock is { } ebf ? ebf : 0UL;
+                bool bodyFloorAdvanced = endBodyFloor > startBodyFloor;
+
+                if (removalOccurred || bodyFloorAdvanced || (isRegeneratingFinder && effectiveReceiptStorage is null))
                 {
                     ulong committedLo = Math.Max(1UL, Math.Min(from.Number, cursor));
                     ulong committedHi = Math.Max(from.Number, cursor);
@@ -469,7 +477,17 @@ public sealed class QueryRpcModule(
                         {
                             cancellationToken.ThrowIfCancellationRequested();
                             BlockHeader header = HeaderAt(number);
-                            if (header.ReceiptsRoot != Keccak.EmptyTreeHash && !effectiveReceiptStorage.HasBlock(number, header.Hash!))
+                            if (header.ReceiptsRoot == Keccak.EmptyTreeHash) continue;
+
+                            bool hasStored = effectiveReceiptStorage is not null && effectiveReceiptStorage.HasBlock(number, header.Hash!);
+                            if (hasStored) continue;
+
+                            bool canRegenBlock = isRegeneratingFinder
+                                && eip658Floor is { } ef && number >= ef
+                                && blockFinder.HasBlock(number, header.Hash!)
+                                && blockFinder.FindHeader(header.ParentHash!, BlockTreeLookupOptions.TotalDifficultyNotNeeded, number - 1) is { } parent
+                                && blockchainBridge.HasFullStateForBlock(parent);
+                            if (!canRegenBlock)
                                 throw new ResourceNotFoundException($"receipts of block {number} are not available");
                         }
                     }
