@@ -511,13 +511,14 @@ public static partial class EvmInstructions
                 return WriteSmallExpResult<TGasPolicy, TTracingInst>(ref topRef, baseVal, in stack, vm);
             }
 
-            // Only the base-2 shortcut reports an overflowing result as a single zero byte when tracing.
-            if (TTracingInst.IsActive ? baseVal == 2 : (baseVal & (baseVal - 1)) == 0)
+            if ((baseVal & (baseVal - 1)) == 0)
             {
                 // The base is greater than one. An exponent of 256 or more always shifts its bit out.
                 if (expSize > 1)
                 {
-                    return WriteSmallExpResult<TGasPolicy, TTracingInst>(ref topRef, 0UL, in stack, vm);
+                    EvmStack.WriteSmallWordToSlot(ref topRef, 0);
+                    if (TTracingInst.IsActive) stack.ReportPushWord(ref topRef);
+                    return EvmExceptionType.None;
                 }
 
                 uint bit = (uint)(ulong.TrailingZeroCount(baseVal) * exponent.u0);
