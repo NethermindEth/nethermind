@@ -304,8 +304,7 @@ public static partial class EvmInstructions
         if (chargeCreateStateGas && !TGasPolicy.TryConsumeCreateStateGas(ref gas))
             goto OutOfGas;
 
-        if (TTracingInst.IsActive)
-            vm.EndInstructionTrace(TGasPolicy.GetRemainingGas(in gas));
+        ulong traceGasLeft = TTracingInst.IsActive ? TGasPolicy.GetRemainingGas(in gas) : 0;
 
         // EIP-150: forward all remaining gas (capped at 63/64) to the creation frame.
         if (!TSpec.TryReserveChildGas<TGasPolicy>(ref gas, spec, out ulong callGas))
@@ -329,13 +328,17 @@ public static partial class EvmInstructions
         // EIP-8360: a TCREATE that targets the transaction sender fails the same way.
         if (isNonZeroAccount || (isTransientCreate && contractAddress == vm.TxExecutionContext.FrameTxContext?.Sender))
         {
+            if (TTracingInst.IsActive) TraceCreateCharged(vm, chargeCreateStateGas, traceGasLeft);
             if (chargeCreateStateGas)
             {
                 vm.CreditStateGasRefund<TEip8037>(ref gas, TGasPolicy.GetCreateStateCost());
             }
 
             if (vm.IsTracingActions)
+            {
+                vm.TraceActionStateGasReservoir(in gas);
                 vm.TxTracer.ReportRejectedAction(callGas, 0, value, env.ExecutingAccount, contractAddress, initCode, TOpCreate.ExecutionType, EvmExceptionType.TransactionCollision);
+            }
 
             vm.ReturnDataBuffer = default;
             EvmExceptionType pushResult = stack.PushZero<TTracingInst, OnFlag>();
@@ -354,6 +357,8 @@ public static partial class EvmInstructions
             && ((!isTransientCreate && !vm.TryMeterBalData(Eip8279Constants.NonceBytes))
                 || (!value.IsZero && !vm.TryMeterBalData(2 * Eip8279Constants.BalanceBytes))))
             goto OutOfGas;
+
+        if (TTracingInst.IsActive) TraceCreateCharged(vm, chargeCreateStateGas, traceGasLeft);
 
         state.ClearStorage(contractAddress);
 
@@ -397,6 +402,16 @@ public static partial class EvmInstructions
         return EvmExceptionType.StaticCallViolation;
     BadInstruction:
         return EvmExceptionType.BadInstruction;
+    }
+
+    /// <summary>Ends the trace of a creation's step after its last charge that can fail, as a halting step reports no state gas.</summary>
+    /// <param name="gasLeft">The gas left before the creation's own gas was reserved.</param>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void TraceCreateCharged<TGasPolicy>(VirtualMachine<TGasPolicy> vm, bool chargedStateGas, ulong gasLeft)
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+    {
+        if (chargedStateGas) vm.TraceOperationStateGasCost(TGasPolicy.GetCreateStateCost());
+        vm.EndInstructionTrace(gasLeft);
     }
 
     private readonly struct CreatePrecheck(

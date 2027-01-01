@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Call;
 using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Consensus.AuRa;
 using Nethermind.Core;
@@ -173,8 +174,11 @@ public class JsonRpcGeneratorTests
                 Type = actionType,
                 CallType = actionType,
                 CreationMethod = actionType == "create" ? "create" : null,
-                Error = error
-            }
+                Error = error,
+                StateGasReservoir = 1,
+                Result = error is null ? new ParityTraceResult { Output = [], StateGasUsed = -1 } : null
+            },
+            VmTrace = new ParityVmTrace { Code = [], Operations = [new ParityVmOperationTrace { StateGasCost = -1, StateUsed = 1 }] }
         };
         using JsonDocument wire = JsonDocument.Parse(new EthereumJsonSerializer().Serialize(trace));
         string response = ReadResponse("trace", "trace_replayTransaction");
@@ -186,6 +190,17 @@ public class JsonRpcGeneratorTests
             AssertDocumentedProperties(wire.RootElement.GetProperty("trace")[0], traceResponse, 4);
             string actionResponse = ReadPropertyBlock(traceResponse, "action", 4);
             AssertDocumentedProperties(wire.RootElement.GetProperty("trace")[0].GetProperty("action"), actionResponse, 6);
+            if (error is null)
+            {
+                string resultResponse = ReadPropertyBlock(traceResponse, "result", 4);
+                AssertDocumentedProperties(wire.RootElement.GetProperty("trace")[0].GetProperty("result"), resultResponse, 6);
+                Assert.That(resultResponse, Does.Contain("- `stateGasUsed`: optional _string_ (signed hex integer)"));
+            }
+
+            string operationResponse = ReadPropertyBlock(ReadPropertyBlock(response, "vmTrace", 2), "ops", 4);
+            JsonElement operation = wire.RootElement.GetProperty("vmTrace").GetProperty("ops")[0];
+            AssertDocumentedProperties(operation, operationResponse, 6);
+            AssertDocumentedProperties(operation.GetProperty("ex"), ReadPropertyBlock(operationResponse, "ex", 6), 8);
         }
     }
 
@@ -200,7 +215,7 @@ public class JsonRpcGeneratorTests
             VmTrace = new ParityVmTrace { Code = [], Operations = [new ParityVmOperationTrace()] }
         }));
 
-        using JsonDocument create = Serialize(new ParityTraceResult { Address = Address.Zero, Code = [] });
+        using JsonDocument create = Serialize(new ParityTraceResult { Address = Address.Zero, Code = [], StateGasUsed = -1 });
         using JsonDocument call = Serialize(new ParityTraceResult { Output = [] });
         JsonElement[] roots = [create.RootElement, call.RootElement];
         string response = ReadResponse("trace", "trace_replayTransaction");
@@ -295,6 +310,9 @@ public class JsonRpcGeneratorTests
         GethLikeTxTrace trace = CreateTraceWithStructLog();
         using JsonDocument wire = JsonDocument.Parse(new EthereumJsonSerializer().Serialize(
             isBlockTrace ? CreateBlockTraceWithFailure(trace) : (object)trace));
+        GethLikeTxTrace preFork = CreateTraceWithStructLog();
+        preFork.Eip8037Gas = null;
+        using JsonDocument preForkWire = JsonDocument.Parse(new EthereumJsonSerializer().Serialize(preFork));
         string response = ReadResponse("debug", method);
         JsonElement traceElement = isBlockTrace ? wire.RootElement[0].GetProperty("result") : wire.RootElement;
         int indentation = isBlockTrace ? 4 : 2;
@@ -316,6 +334,10 @@ public class JsonRpcGeneratorTests
             }
 
             AssertDocumentedPropertiesMatch(traceElement, traceResponse, indentation);
+            // Before Amsterdam a trace leaves the EIP-8037 totals out, so the response marks them, and only them, optional
+            Assert.That(traceElement.EnumerateObject().Select(static p => p.Name).Where(n => !preForkWire.RootElement.TryGetProperty(n, out _)),
+                Is.EquivalentTo(new[] { "gasRefund", "regularGasUsed", "stateGasUsed" }));
+            AssertOptionalExactlyWhenOmitted([traceElement, preForkWire.RootElement], traceResponse, indentation);
             AssertDocumentedPropertiesMatch(traceElement.GetProperty("structLogs")[0],
                 ReadPropertyBlock(traceResponse, "structLogs", indentation), indentation + 2);
             Assert.That(traceResponse.Split('\n'), Has.Some.EqualTo($"{new string(' ', indentation)}- `gas`: _integer_"));
@@ -336,12 +358,15 @@ public class JsonRpcGeneratorTests
     private static GethLikeTxTrace CreateTraceWithStructLog() => new()
     {
         TxHash = Keccak.Zero,
+        Eip8037Gas = new TwoDimensionalGas(1, 2, 3),
         Entries =
         [
             new GethTxTraceEntry
             {
                 Opcode = "SSTORE",
                 Error = "out of gas",
+                StateGasCost = 1,
+                StateGasReservoir = 2,
                 Refund = 1,
                 Stack = new ReadOnlyMemory<byte>(new byte[32]),
                 Memory = new ReadOnlyMemory<byte>(new byte[32]),

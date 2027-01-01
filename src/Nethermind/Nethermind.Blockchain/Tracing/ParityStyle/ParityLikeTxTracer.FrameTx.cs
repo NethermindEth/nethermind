@@ -39,7 +39,8 @@ public partial class ParityLikeTxTracer : IFrameTxReceiptTracer
     /// are reported, with a frame's gas and gasUsed being its limit and its receipt's spend, as in callTracer. In the
     /// vmTrace, each frame that ran hangs off a synthetic operation of the root, as a callee hangs off its CALL: its
     /// <c>pc</c> is the frame index, its <c>cost</c> the frame's gas limit and its <c>ex.used</c> that limit less the
-    /// receipt's gasUsed, per the execution-apis frame transaction trace profile.
+    /// receipt's gasUsed, per the execution-apis frame transaction trace profile. That profile leaves state gas to the
+    /// receipts, so no part of the trace reports it.
     /// </remarks>
     private sealed class FrameTxTraceBuilder(ParityLikeTxTracer tracer, Transaction tx)
     {

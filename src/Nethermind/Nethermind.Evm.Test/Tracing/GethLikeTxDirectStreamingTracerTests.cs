@@ -81,6 +81,49 @@ public class GethLikeTxDirectStreamingTracerTests : GethLikeTracerTestsBase
     }
 
     [Test]
+    public void Streams_state_gas_reservoir_before_the_operation_on_Amsterdam()
+    {
+        (Block block, Transaction transaction) = PrepareSetClearSetSlotTx(reservoirFunded: true);
+
+        List<StructLog> logs = StreamLogs(GethTraceOptions.Default,
+            tracer => _processor.Execute(transaction, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), tracer),
+            transaction);
+
+        int[] sstores = [.. Enumerable.Range(0, logs.Count).Where(i => logs[i].Op == "SSTORE")];
+        ulong funded = (ulong)GasCostOf.SSetState - 20;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(sstores.Select(i => logs[i].StateGasCost),
+                Is.EqualTo(new long?[] { GasCostOf.SSetState, -GasCostOf.SSetState, GasCostOf.SSetState }));
+            Assert.That(sstores.Select(i => logs[i].StateGasReservoir), Is.EqualTo(new ulong?[] { funded, null, funded }));
+            Assert.That(logs[sstores[0] + 1].StateGasReservoir, Is.Null);
+            Assert.That(logs[sstores[1] + 1].StateGasReservoir, Is.EqualTo(funded));
+            Assert.That(logs.Where(static l => l.Op != "SSTORE").Select(static l => l.StateGasCost), Is.All.Null);
+        }
+    }
+
+    [Test]
+    public void Streamed_step_that_halts_drops_its_state_gas_cost()
+    {
+        StructLog log = StreamLogs(GethTraceOptions.Default, static tracer =>
+        {
+            using ExecutionEnvironment environment = ExecutionEnvironment.Rent(
+                null!, Address.Zero, Address.Zero, null, callDepth: 0, value: UInt256.Zero, inputData: default);
+
+            tracer.StartOperation(0, Instruction.SSTORE, 100, in environment);
+            ((ITraceOperationStateGas)tracer).ReportOperationStateGasReservoir(7);
+            ((ITraceOperationStateGas)tracer).ReportOperationStateGasCost(GasCostOf.SSetState);
+            tracer.ReportOperationError(EvmExceptionType.OutOfGas);
+        }).Single();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(log.StateGasCost, Is.Null);
+            Assert.That(log.StateGasReservoir, Is.EqualTo(7UL));
+        }
+    }
+
+    [Test]
     public void Streams_refund_counter_before_a_failing_sstore()
     {
         (Block block, Transaction transaction) = PrepareChildClearOutOfGasTx();
@@ -125,7 +168,7 @@ public class GethLikeTxDirectStreamingTracerTests : GethLikeTracerTestsBase
     }
 
     [TestCaseSource(typeof(GethLikeTxMemoryTracerTests), nameof(GethLikeTxMemoryTracerTests.AmsterdamStateGasOperations))]
-    public void Streams_execution_cost_of_operation_on_Amsterdam(byte[] code, string opcode, ulong expectedGasCost, long? expectedRefund)
+    public void Streams_execution_cost_of_operation_on_Amsterdam(byte[] code, string opcode, ulong expectedGasCost, long? expectedRefund, long expectedStateGasCost)
     {
         List<StructLog> logs = StreamLogs(code, GethTraceOptions.Default, 1_000_000, MainnetSpecProvider.AmsterdamActivation);
         StructLog log = logs.Last(l => l.Op == opcode && l.Depth == 1);
@@ -135,6 +178,7 @@ public class GethLikeTxDirectStreamingTracerTests : GethLikeTracerTestsBase
             Assert.That(log.Error, Is.Null);
             Assert.That(log.GasCost, Is.EqualTo(expectedGasCost));
             Assert.That(log.Refund, Is.EqualTo(expectedRefund));
+            Assert.That(log.StateGasCost, Is.EqualTo(expectedStateGasCost));
         }
     }
 
@@ -500,7 +544,9 @@ public class GethLikeTxDirectStreamingTracerTests : GethLikeTracerTestsBase
             e.GetProperty("gasCost").GetUInt64(),
             e.TryGetProperty("error", out JsonElement error) ? error.GetString() : null,
             e.TryGetProperty("refund", out JsonElement refund) ? refund.GetInt64() : null,
-            e.TryGetProperty("returnData", out JsonElement returnData) ? returnData.GetString() : null))];
+            e.TryGetProperty("returnData", out JsonElement returnData) ? returnData.GetString() : null,
+            e.TryGetProperty("stateGasCost", out JsonElement stateGasCost) ? stateGasCost.GetInt64() : null,
+            e.TryGetProperty("stateGasReservoir", out JsonElement stateGasReservoir) ? stateGasReservoir.GetUInt64() : null))];
     }
 
     private byte[] ReturnDataCallCode(string word)
@@ -520,5 +566,6 @@ public class GethLikeTxDirectStreamingTracerTests : GethLikeTracerTestsBase
             .Done;
     }
 
-    private readonly record struct StructLog(string Op, int Depth, ulong GasCost, string? Error, long? Refund, string? ReturnData);
+    private readonly record struct StructLog(string Op, int Depth, ulong GasCost, string? Error, long? Refund, string? ReturnData,
+        long? StateGasCost, ulong? StateGasReservoir);
 }

@@ -11,6 +11,10 @@ namespace Nethermind.Blockchain.Tracing.ParityStyle;
 
 public class ParityLikeTxTrace
 {
+    /// <summary>The format version the trace store wrote this trace with; zero for a trace that is not stored or was stored before versions.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int StoreVersion { get; set; }
+
     public byte[]? Output { get; set; }
 
     public Hash256? BlockHash { get; set; }

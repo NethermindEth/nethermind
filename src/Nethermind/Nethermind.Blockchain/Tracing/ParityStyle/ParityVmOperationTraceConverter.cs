@@ -34,6 +34,11 @@ public class ParityVmOperationTraceConverter : JsonConverter<ParityVmOperationTr
                 reader.Read();
                 value.Cost = reader.GetUInt64();
             }
+            else if (reader.ValueTextEquals("stateGasCost"u8))
+            {
+                reader.Read();
+                value.StateGasCost = reader.GetInt64();
+            }
             else if (reader.ValueTextEquals("ex"u8))
             {
                 reader.Read();
@@ -101,6 +106,11 @@ public class ParityVmOperationTraceConverter : JsonConverter<ParityVmOperationTr
             {
                 reader.Read();
                 value.Used = reader.GetUInt64();
+            }
+            else if (reader.ValueTextEquals("stateUsed"u8))
+            {
+                reader.Read();
+                value.StateUsed = reader.GetUInt64();
             }
             else
             {
@@ -191,6 +201,11 @@ public class ParityVmOperationTraceConverter : JsonConverter<ParityVmOperationTr
         writer.WriteStartObject();
 
         writer.WriteNumber("cost"u8, value.Cost);
+        if (value.StateGasCost != 0)
+        {
+            writer.WriteNumber("stateGasCost"u8, value.StateGasCost);
+        }
+
         writer.WritePropertyName("ex"u8);
         if (value.Halted)
         {
@@ -264,6 +279,11 @@ public class ParityVmOperationTraceConverter : JsonConverter<ParityVmOperationTr
         else
         {
             writer.WriteNullValue();
+        }
+
+        if (value.StateUsed != 0)
+        {
+            writer.WriteNumber("stateUsed"u8, value.StateUsed);
         }
 
         writer.WriteNumber("used"u8, value.Used);

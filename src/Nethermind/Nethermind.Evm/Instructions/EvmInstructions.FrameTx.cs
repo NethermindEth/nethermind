@@ -55,9 +55,10 @@ public static unsafe partial class EvmInstructions
 
         // Charged immediately before the consumption that writes the new state, after every execution charge.
         long nonceStateGas = ctx.NonceStateGas<TGasPolicy>(in plan, vm.WorldState);
-        if (nonceStateGas != 0 && !TGasPolicy.TryConsumeStateGas(ref gas, nonceStateGas))
+        if (nonceStateGas != 0)
         {
-            return EvmExceptionType.OutOfGas;
+            if (!TGasPolicy.TryConsumeStateGas(ref gas, nonceStateGas)) return EvmExceptionType.OutOfGas;
+            vm.TraceOperationStateGasCost(nonceStateGas);
         }
 
         // EIP-8141: the approval takes effect here, journaled with the world-state writes it makes, so a

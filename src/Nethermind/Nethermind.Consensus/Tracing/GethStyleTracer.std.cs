@@ -189,7 +189,7 @@ public partial class GethStyleTracer(
                 effective => CreateOptionsTracer(header, filtered with { DeadlineScope = effective.DeadlineScope }, state, specProvider,
                     logIndex is null ? null : (_, _) => countPrefixLogs ? logIndex : new BlockLogIndex(logIndex.Next)),
                 options with { TxHash = call.Hash }, cancellationToken, callIndex)
-            : new GethLikeBlockStreamingMemoryTracer(filtered, writer, pipeWriter, cancellationToken, (long)spec.GasCosts.DestroyRefund);
+            : new GethLikeBlockStreamingMemoryTracer(filtered, writer, pipeWriter, cancellationToken, (long)spec.GasCosts.DestroyRefund, spec.IsEip8037Enabled);
     }
 
     private static Block CreateCallReplay(Block block, Transaction call, ulong index)
@@ -558,7 +558,7 @@ public partial class GethStyleTracer(
         IBlockTracer<GethLikeTxTrace> tracer = GethLikeBlockDeadlineTracer.Wrap(
             effective => writer is null
                 ? CreateOptionsTracer(block.Header, effective, components.WorldState, specProvider, logIndex is null ? null : (_, _) => logIndex)
-                : new GethLikeBlockStreamingMemoryTracer(effective, writer, pipeWriter, cancellationToken, destroyRefund),
+                : new GethLikeBlockStreamingMemoryTracer(effective, writer, pipeWriter, cancellationToken, destroyRefund, spec.IsEip8037Enabled),
             options.TxHash == txHash ? options : options with { TxHash = txHash }, cancellationToken, enforceNativeExecutionDeadline: enforceNativeExecutionDeadline);
 
         try
@@ -616,8 +616,12 @@ public partial class GethStyleTracer(
             { Tracer.Length: > 0, CaptureJavaScriptErrors: true } => new RecoveringJavaScriptBlockTracer(
                 () => new GethLikeBlockJavaScriptTracer(worldState, specProvider.GetSpec(block), options), options.TxHash, options.DeadlineScope),
             { Tracer.Length: > 0 } => new GethLikeBlockJavaScriptTracer(worldState, specProvider.GetSpec(block), options),
-            _ => new GethLikeBlockMemoryTracer(options, (long)specProvider.GetSpec(block).GasCosts.DestroyRefund),
+            // A simulation runs blocks of more than one fork through this tracer, so it reads the fork of each block.
+            _ => CreateMemoryTracer(options, specProvider.GetSpec(block), specProvider),
         };
+
+    private static GethLikeBlockMemoryTracer CreateMemoryTracer(GethTraceOptions options, IReleaseSpec spec, ISpecProvider specProvider) =>
+        new(options, (long)spec.GasCosts.DestroyRefund, spec.IsEip8037Enabled, specProvider);
 
     private static GethLikeBlockMuxTracer CreateMuxTracer(BlockHeader block, GethTraceOptions options, IWorldState worldState, ISpecProvider specProvider,
         Func<Block, Transaction, BlockLogIndex>? logIndex, bool validateWorkerCount = true)
@@ -699,14 +703,15 @@ public partial class GethStyleTracer(
 
         using Scope<BlockProcessingComponents> scope = blockProcessingEnv.BuildAndOverrideAtTarget(block.Header, options.StateOverrides);
 
-        long destroyRefund = (long)specProvider.GetSpec(block.Header).GasCosts.DestroyRefund;
+        IReleaseSpec spec = specProvider.GetSpec(block.Header);
+        long destroyRefund = (long)spec.GasCosts.DestroyRefund;
         Func<Block, Transaction, BlockLogIndex>? logIndex = sharedLogIndex is null ? null : (_, _) => sharedLogIndex;
         IBlockTracer<GethLikeTxTrace> tracer = GethLikeBlockDeadlineTracer.Wrap(
             effective => writer is null
                 ? CreateOptionsTracer(block.Header, effective, scope.Component.WorldState, specProvider, logIndex)
                 : streamsNative
                     ? new GethLikeBlockNativeStreamingTracer(CreateNativeTracerFactory(effective, scope.Component.WorldState, specProvider, logIndex), writer, pipeWriter, cancellationToken, includeErrorResult, effective.DeadlineScope)
-                    : new GethLikeBlockEnvelopeStreamingTracer(effective, writer, pipeWriter, cancellationToken, destroyRefund),
+                    : new GethLikeBlockEnvelopeStreamingTracer(effective, writer, pipeWriter, cancellationToken, destroyRefund, spec.IsEip8037Enabled),
             options, cancellationToken,
             enforceNativeExecutionDeadline: enforceNativeExecutionDeadline || writer is not null, completeBeforeEmission: streamsNative);
 

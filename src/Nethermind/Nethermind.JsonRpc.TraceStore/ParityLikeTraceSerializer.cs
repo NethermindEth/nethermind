@@ -13,6 +13,11 @@ namespace Nethermind.JsonRpc.TraceStore;
 public class ParityLikeTraceSerializer(ILogManager logManager, int maxDepth = ParityLikeTraceSerializer.DefaultDepth, bool verifySerialized = false) : ITraceSerializer<ParityLikeTxTrace>
 {
     public const int DefaultDepth = 3200;
+
+    /// <summary>The <see cref="ParityLikeTxTrace.StoreVersion"/> of the traces written now.</summary>
+    /// <remarks>Version 1 reports EIP-8037 state gas apart from the execution gas, which earlier traces count it in.</remarks>
+    public const int CurrentVersion = 1;
+
     private static readonly byte[] _emptyBytes = { 0 };
     private static readonly List<ParityLikeTxTrace> _emptyTraces = [];
 
@@ -43,6 +48,11 @@ public class ParityLikeTraceSerializer(ILogManager logManager, int maxDepth = Pa
         if (traces.Count == 0) return _emptyBytes;
 
         CheckDepth(traces);
+
+        foreach (ParityLikeTxTrace trace in traces)
+        {
+            trace.StoreVersion = CurrentVersion;
+        }
 
         using MemoryStream output = RecyclableStream.GetStream("Parity");
         using (GZipStream compressionStream = new(output, CompressionMode.Compress, leaveOpen: true))

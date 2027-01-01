@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Blockchain.Tracing.GethStyle;
@@ -24,6 +26,7 @@ using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
+using Nethermind.JsonRpc.Modules.Trace;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 using Nethermind.Specs;
@@ -41,6 +44,7 @@ public class Eip8360Tests : VirtualMachineTestsBase
     private static readonly IReleaseSpec EnabledSpec = new OverridableReleaseSpec(Bogota.Instance) { IsEip8360Enabled = true };
     private static readonly ISpecProvider EnabledSpecProvider = new TestSpecProvider(EnabledSpec);
     private static readonly IReleaseSpec SetSelfDelegateSpec = new OverridableReleaseSpec(Bogota.Instance) { IsEip8360Enabled = true, IsEip7851Enabled = true };
+    private static readonly IReleaseSpec PaySpec = new OverridableReleaseSpec(EnabledSpec) { IsEip5920Enabled = true };
     private static readonly IReleaseSpec SetCodeFromSpec = new OverridableReleaseSpec(Bogota.Instance) { IsEip8360Enabled = true, IsEip8298Enabled = true };
 
     private static readonly Address Factory = TestItem.AddressC;
@@ -449,17 +453,7 @@ public class Eip8360Tests : VirtualMachineTestsBase
     [TestCase(false, TestName = "SELFDESTRUCT crediting a TCREATE account charges state gas")]
     public void Self_destruct_follows_the_eip_tables(bool fromTransientCreate)
     {
-        byte[] init = fromTransientCreate ? Prepare.EvmCode.SELFDESTRUCT(Sink).Done : EmptyInit;
-        Address tcreated = TCreateAddress(Factory, init);
-        // A pre-existing library, so EIP-6780 only moves its balance.
-        InstallCode(Library, Prepare.EvmCode.SELFDESTRUCT(tcreated).Done, 4);
-        Prepare factory = Prepare.EvmCode.TCreate(init, Salt, (UInt256)(fromTransientCreate ? 5 : 0)).Op(Instruction.POP);
-        if (!fromTransientCreate)
-        {
-            factory.Call(Library, CallGas).Op(Instruction.POP);
-        }
-
-        InstallCode(Factory, factory.STOP().Done, 100);
+        Address tcreated = InstallTransientCreateTransfer(Instruction.SELFDESTRUCT, fromTransientCreate);
 
         TestAllTracerWithOutput tracer = Run();
 
@@ -518,18 +512,9 @@ public class Eip8360Tests : VirtualMachineTestsBase
     [TestCase(false, TestName = "PAY crediting a TCREATE account charges state gas")]
     public void Pay_follows_the_eip_tables(bool fromTransientCreate)
     {
-        IReleaseSpec spec = new OverridableReleaseSpec(EnabledSpec) { IsEip5920Enabled = true };
-        byte[] init = fromTransientCreate ? Eip5920Tests.Pay(Prepare.EvmCode, Sink, 5).STOP().Done : EmptyInit;
-        Address tcreated = TCreateAddress(Factory, init);
-        Prepare factory = Prepare.EvmCode.TCreate(init, Salt, (UInt256)(fromTransientCreate ? 5 : 0)).Op(Instruction.POP);
-        if (!fromTransientCreate)
-        {
-            Eip5920Tests.Pay(factory, tcreated, 4).Op(Instruction.POP);
-        }
+        Address tcreated = InstallTransientCreateTransfer(Instruction.PAY, fromTransientCreate);
 
-        InstallCode(Factory, factory.STOP().Done, 100);
-
-        TestAllTracerWithOutput tracer = Run(spec);
+        TestAllTracerWithOutput tracer = Run(PaySpec);
 
         using (Assert.EnterMultipleScope())
         {
@@ -539,6 +524,103 @@ public class Eip8360Tests : VirtualMachineTestsBase
             Assert.That(TestState.GetBalance(Sink), Is.EqualTo((UInt256)(fromTransientCreate ? 6 : 1)));
             AssertFinalized(tcreated, (UInt256)(fromTransientCreate ? 0 : 4));
         }
+    }
+
+    /// <remarks>
+    /// The transfers pay no NEW_ACCOUNT, so the step's state gas is the EIP-8360 balance change alone. The transaction
+    /// has no reservoir, so that state gas moves gas_left, and PAY's cost still holds its execution charge alone: the
+    /// value charge, the target's access and the ACCOUNT_WRITE of a balance that leaves its original value.
+    /// </remarks>
+    [Test]
+    public void Struct_log_reports_the_state_gas_of_a_tcreate_balance_change(
+        [Values(Instruction.SELFDESTRUCT, Instruction.PAY)] Instruction opcode, [Values] bool fromTransientCreate)
+    {
+        InstallTransientCreateTransfer(opcode, fromTransientCreate);
+        (Block block, Transaction tx) = BuildFactoryCall();
+        GethLikeTxMemoryTracer tracer = new(tx, GethTraceOptions.Default, isEip8037Enabled: true);
+
+        ExecuteFactoryCall(block, tx, tracer, PaySpec);
+
+        using GethLikeTxTrace trace = tracer.BuildResult();
+        GethTxTraceEntry step = trace.Entries.Single(e => e.Opcode == opcode.ToString());
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(step.StateGasCost, Is.EqualTo(fromTransientCreate ? -GasCostOf.NewAccountState : GasCostOf.NewAccountState));
+            if (opcode == Instruction.PAY)
+                Assert.That(step.GasCost, Is.EqualTo(fromTransientCreate
+                    ? Eip8038Constants.AccountWrite + Eip8038Constants.ColdAccountAccess
+                    : 2 * Eip8038Constants.AccountWrite + Eip8038Constants.WarmAccess));
+        }
+    }
+
+    [Test]
+    public void Parity_vm_trace_keeps_the_state_gas_of_a_tcreate_balance_change_out_of_the_cost_of_pay([Values] bool fromTransientCreate)
+    {
+        InstallTransientCreateTransfer(Instruction.PAY, fromTransientCreate);
+        (Block block, Transaction tx) = BuildFactoryCall();
+        ParityLikeTxTracer tracer = new(block, tx, ParityTraceTypes.Trace | ParityTraceTypes.VmTrace);
+
+        ExecuteFactoryCall(block, tx, tracer, PaySpec);
+
+        ParityVmTrace vmTrace = tracer.BuildResult().VmTrace!;
+        if (fromTransientCreate) vmTrace = vmTrace.Operations!.Single(static op => op!.Sub is not null)!.Sub!;
+        ParityVmOperationTrace step = vmTrace.Operations!.Single(op => (Instruction)vmTrace.Code![op!.Pc] == Instruction.PAY)!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(step.StateGasCost, Is.EqualTo(fromTransientCreate ? -GasCostOf.NewAccountState : GasCostOf.NewAccountState));
+            Assert.That(step.Cost, Is.EqualTo(fromTransientCreate
+                ? Eip8038Constants.AccountWrite + Eip8038Constants.ColdAccountAccess
+                : 2 * Eip8038Constants.AccountWrite + Eip8038Constants.WarmAccess));
+        }
+    }
+
+    /// <remarks>
+    /// PAY pays the NEW_ACCOUNT of its target, then runs out of gas on the ACCOUNT_WRITE of the TCREATE account's changed
+    /// balance. The halt undoes the state charge, so the step costs all the gas it had, which bounds where it halted.
+    /// </remarks>
+    [Test]
+    public void Parity_vm_trace_of_pay_halting_on_a_tcreate_balance_write_reports_no_state_gas([Values] bool streamed)
+    {
+        const ulong chargedBeforeWrite = Eip8038Constants.AccountWrite + Eip8038Constants.ColdAccountAccess + (ulong)GasCostOf.NewAccountState;
+        byte[] init = Eip5920Tests.Pay(Prepare.EvmCode, TestItem.AddressF, 1).STOP().Done;
+        // Funded before the transaction, so it pays without an endowment.
+        TestState.CreateAccount(TCreateAddress(Factory, init), 1);
+        TestState.Commit(PaySpec);
+        InstallCode(Factory, Prepare.EvmCode.TCreate(init, Salt, 0).Op(Instruction.POP).STOP().Done);
+        (Block block, Transaction tx) = BuildFactoryCall();
+        tx.GasLimit = 226_000;
+
+        using JsonDocument trace = JsonDocument.Parse(TraceParityVm(block, tx, new TestSpecProvider(PaySpec), streamed, tracer => ExecuteFactoryCall(block, tx, tracer, PaySpec)));
+        JsonElement step = trace.RootElement[0].GetProperty("vmTrace").GetProperty("ops").EnumerateArray()
+            .Single(static op => op.GetProperty("sub").ValueKind != JsonValueKind.Null).GetProperty("sub").GetProperty("ops").EnumerateArray()
+            .Single(static op => op.GetProperty("op").GetString() == nameof(Instruction.PAY));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(step.GetProperty("ex").ValueKind, Is.EqualTo(JsonValueKind.Null));
+            Assert.That(step.TryGetProperty("stateGasCost", out _), Is.False);
+            Assert.That(step.GetProperty("cost").GetUInt64(), Is.InRange(chargedBeforeWrite, chargedBeforeWrite + Eip8038Constants.AccountWrite - 1));
+        }
+    }
+
+    /// <summary>The replay result with the <c>vmTrace</c> that the buffered or the streaming Parity tracer writes for a transaction.</summary>
+    internal static byte[] TraceParityVm(Block block, Transaction tx, ISpecProvider specProvider, bool streamed, Action<ITxTracer> execute)
+    {
+        ArrayBufferWriter<byte> sink = new();
+        using Utf8JsonWriter writer = new(sink);
+        writer.WriteStartArray();
+        using StreamingParityLikeBlockTracer? streaming = streamed
+            ? new(ParityTraceTypes.VmTrace, ParityTraceStreamMode.Replay, includeTxHash: false, writer, pipeWriter: null, CancellationToken.None, specProvider: specProvider)
+            : null;
+        ParityLikeBlockTracer tracer = streaming ?? new ParityLikeBlockTracer(ParityTraceTypes.VmTrace, specProvider);
+        tracer.StartNewBlockTrace(block);
+        execute(((IBlockTracer)tracer).StartNewTxTrace(tx));
+        tracer.EndTxTrace();
+        tracer.EndBlockTrace();
+        if (!streamed) JsonSerializer.Serialize(writer, new ParityTxTraceFromReplay(tracer.BuildResult()), EthereumJsonSerializer.JsonOptions);
+        writer.WriteEndArray();
+        writer.Flush();
+        return sink.WrittenSpan.ToArray();
     }
 
     [Test]
@@ -1151,6 +1233,32 @@ public class Eip8360Tests : VirtualMachineTestsBase
         spec ??= Spec;
         (processor ?? _processor).Execute(tx, new BlockExecutionContext(block.Header, spec), tracer);
         TestState.Commit(spec);
+    }
+
+    /// <summary>Installs a factory that moves value out of the TCREATE account it creates, or into it, with
+    /// <paramref name="opcode"/>: SELFDESTRUCT or PAY.</summary>
+    /// <returns>The TCREATE account.</returns>
+    private Address InstallTransientCreateTransfer(Instruction opcode, bool fromTransientCreate)
+    {
+        bool selfDestructs = opcode == Instruction.SELFDESTRUCT;
+        byte[] init = !fromTransientCreate ? EmptyInit
+            : selfDestructs ? Prepare.EvmCode.SELFDESTRUCT(Sink).Done
+            : Eip5920Tests.Pay(Prepare.EvmCode, Sink, 5).STOP().Done;
+        Address tcreated = TCreateAddress(Factory, init);
+        Prepare factory = Prepare.EvmCode.TCreate(init, Salt, (UInt256)(fromTransientCreate ? 5 : 0)).Op(Instruction.POP);
+        if (!fromTransientCreate && selfDestructs)
+        {
+            // A pre-existing library, so EIP-6780 only moves its balance.
+            InstallCode(Library, Prepare.EvmCode.SELFDESTRUCT(tcreated).Done, 4);
+            factory.Call(Library, CallGas).Op(Instruction.POP);
+        }
+        else if (!fromTransientCreate)
+        {
+            Eip5920Tests.Pay(factory, tcreated, 4).Op(Instruction.POP);
+        }
+
+        InstallCode(Factory, factory.STOP().Done, 100);
+        return tcreated;
     }
 
     private (Block Block, Transaction Tx) BuildFactoryCall()

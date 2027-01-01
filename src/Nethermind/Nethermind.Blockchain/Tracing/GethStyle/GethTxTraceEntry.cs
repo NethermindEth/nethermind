@@ -29,6 +29,14 @@ public class GethTxTraceEntry
     [JsonConverter(typeof(ULongRawJsonConverter))]
     public ulong GasCost { get; set; }
 
+    [JsonConverter(typeof(LongRawJsonConverter))]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public long StateGasCost { get; set; }
+
+    [JsonConverter(typeof(ULongRawJsonConverter))]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ulong StateGasReservoir { get; set; }
+
     public int Depth { get; set; }
 
     public string? Error { get; set; }
