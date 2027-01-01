@@ -220,7 +220,7 @@ public interface IJsonRpcConfig : IConfig
 
     /// <summary>Whether read-only calls run hot code in basic blocks. Defaults to false.</summary>
     /// <remarks>Plugins that omit this option use ordinary dispatch.</remarks>
-    [ConfigItem(Description = "Whether to enable the experimental EVM basic block runner for read-only calls, including `eth_call`, `eth_estimateGas` and `eth_createAccessList`.", DefaultValue = "false")]
+    [ConfigItem(Description = "Whether to enable the experimental EVM basic block runner for read-only calls, including `eth_call`, `eth_estimateGas` and `eth_createAccessList`.", DefaultValue = "false", HiddenFromDocs = true)]
     bool EnableBasicBlockRunner { get => false; set { } }
 
     [ConfigItem(Description = "The path to the JWT secret file required for the Engine API authentication.", DefaultValue = "null", IsSensitiveWhenMasked = true)]
