@@ -315,7 +315,8 @@ public partial class FrameCodeRunnerTests
 
     [TestCase("600160025b90549000", 2113UL)] // SWAP1 SLOAD SWAP1.
     [TestCase("600060025b90549090549000", 2219UL)] // Warm access below the guard.
-    [TestCase("60015400", 2103UL)] // Cold access exactly at the fast guard.
+    [TestCase("60015b5400", 2104UL)] // Standalone cold read after JUMPDEST.
+    [TestCase("60015400", 2103UL)] // Literal key exactly at the fast guard.
     [TestCase("6001545060015400", 2208UL)] // The second access is warm but below the guard.
     [TestCase("60015460015500", 4407UL)] // EIP-2200 requires 2,301 gas on entry to SSTORE.
     public void Basic_blocks_preserve_storage_gas_boundaries(string program, ulong gas)
@@ -356,6 +357,30 @@ public partial class FrameCodeRunnerTests
             UntracedTracer tracer = new(cancelable: true, cancelAtPoll: 3);
             Assert.Throws<OperationCanceledException>(() => Run(code, spec, tracer));
         }
+    }
+
+    [Test]
+    public void The_spare_revert_slot_preserves_the_forks_terminating_handler()
+    {
+        CodeInfo code = new(Bytes.FromHexString("602a60005260206000fdfe"));
+        _runner.Inner = new BasicBlockRunner(0);
+        byte marker = BasicBlockProgram.IsPrivate((byte)Instruction.REVERT)
+            ? BasicBlockProgram.Slot(BasicBlockProgram.Operation.Decode) : (byte)Instruction.REVERT;
+        foreach (IReleaseSpec spec in new[] { SpuriousDragon.Instance, Spec, Amsterdam.Instance })
+        {
+            AssertSameFrame(code, spec);
+            Assert.That(PublishedProgram(code).Dispatch[9], Is.EqualTo(marker));
+        }
+    }
+
+    [TestCase(1023)]
+    [TestCase(1024)]
+    public void A_literal_storage_read_requires_a_temporary_slot(int depth)
+    {
+        CodeInfo code = new(Bytes.FromHexString(string.Concat(Enumerable.Repeat("5f", depth)) + "5b60ff5400"));
+        _runner.Inner = new BasicBlockRunner(0);
+        AssertSameFrame(code, Spec);
+        Assert.That(PublishedProgram(code).Dispatch[depth + 1], Is.EqualTo(BasicBlockProgram.Slot(BasicBlockProgram.Operation.PushSLoad)));
     }
 
     [Test]

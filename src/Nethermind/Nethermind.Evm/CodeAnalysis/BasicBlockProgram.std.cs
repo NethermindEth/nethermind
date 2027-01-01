@@ -45,7 +45,7 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
         SwapSwap, SwapSwapPop, SwapSwapPop2, SwapSwapPop3,
         PushShl, PushShr,
         Push2Jump, Push2JumpIf, Push2, CheckedMultiply, CheckedArrayLoad,
-        CopyLoop, ReplaceSum, DupMStore, DupLoad,
+        CopyLoop, ReplaceSum, DupMStore, DupLoad, PushSLoad,
         Count
     }
 
@@ -75,8 +75,9 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
         for (int i = 1; i < assigned.Length && slot < slots.Length; i++)
             if (!assigned[i] || (Instruction)i is CALLSUB or CALLDEST or RETURNSUB) slots[slot++] = (byte)i;
 
-        // DecodeBlock forwards raw APPROVE to its fork's terminating handler.
+        // DecodeBlock forwards each raw byte to its fork's terminating handler. Reserve REVERT last.
         if (slot < slots.Length && assigned[(byte)APPROVE]) slots[slot++] = (byte)APPROVE;
+        if (slot < slots.Length && assigned[(byte)REVERT]) slots[slot++] = (byte)REVERT;
         return slot;
     }
 
@@ -118,6 +119,7 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
             Instruction opcode = (Instruction)_slots[i];
             OpcodeBody body = bodies[opcode];
             if (opcode == APPROVE && VirtualMachine<EthereumGasPolicy>.IsApproveOpcode(body)) continue;
+            if (opcode == REVERT && VirtualMachine<EthereumGasPolicy>.IsRevertOpcode(body)) continue;
             if (opcode == STOP || body is not { IsDefined: false, Flow: OpcodeFlow.Terminates })
                 return RejectSlot(bodies, i);
         }
@@ -377,6 +379,8 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
         ReadOnlySpan<Instruction> next = code[(pushZero ? 1 : 2)..];
         switch (next)
         {
+            case [SLOAD, ..] when !pushZero && VirtualMachine<EthereumGasPolicy>.IsStandardSLoad(bodies[SLOAD]):
+                return Operation.PushSLoad;
             case [MLOAD, ..]: return pushZero ? Operation.Push0MLoad : Operation.Push1MLoad;
             case [MSTORE, ..]: return pushZero ? Operation.Push0MStore : Operation.Push1MStore;
             case [CALLDATALOAD, PUSH1, _, SHR, ..] when (pushZero || (byte)code[1] == 0) && (byte)next[2] == 224 && bodies[SHR].IsDefined:

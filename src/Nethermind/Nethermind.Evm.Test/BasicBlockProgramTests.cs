@@ -37,6 +37,7 @@ internal class BasicBlockProgramTests
         [Op.ReadSelector] = "5f3560e01c",
         [Op.Jump] = "600156",
         [Op.JumpIf] = "600157",
+        [Op.PushSLoad] = "600154",
         [Op.Push2] = "61023450",
         [Op.Push2Jump] = "61000156",
         [Op.Push2JumpIf] = Branch,
@@ -147,7 +148,7 @@ internal class BasicBlockProgramTests
         {
             Assert.That(slots, Is.Unique);
             Assert.That(slots, Has.None.EqualTo((byte)0));
-            Assert.That(slots.Select(slot => (Instruction)slot).Intersect(Enum.GetValues<Instruction>()).Except([Instruction.APPROVE]),
+            Assert.That(slots.Select(slot => (Instruction)slot).Intersect(Enum.GetValues<Instruction>()).Except([Instruction.APPROVE, Instruction.REVERT]),
                 Is.EquivalentTo(new[] { Instruction.CALLSUB, Instruction.CALLDEST, Instruction.RETURNSUB, Instruction.INVALID }));
             foreach (byte slot in slots)
                 Assert.That(program.Dispatch[slot], Is.EqualTo(BasicBlockProgram.Slot(Op.Decode)), $"0x{slot:x2}");
@@ -163,7 +164,7 @@ internal class BasicBlockProgramTests
     }
 
     [Test]
-    public void Approve_follows_all_undefined_dispatch_bytes()
+    public void Terminating_handlers_follow_all_undefined_dispatch_bytes()
     {
         Instruction[] instructions = Enum.GetValues<Instruction>();
         byte[] slots = new byte[256];
@@ -171,8 +172,10 @@ internal class BasicBlockProgramTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(slots[1..end], Is.Unique);
-            Assert.That(slots[end - 1], Is.EqualTo((byte)Instruction.APPROVE));
-            Assert.That(slots[1..(end - 1)].Select(slot => (Instruction)slot),
+            Assert.That(slots[end - 2], Is.EqualTo((byte)Instruction.APPROVE));
+            Assert.That(slots[end - 1], Is.EqualTo((byte)Instruction.REVERT));
+            Assert.That(VirtualMachine<EthereumGasPolicy>.IsRevertOpcode(_bodies[Instruction.REVERT]), Is.True);
+            Assert.That(slots[1..(end - 2)].Select(slot => (Instruction)slot),
                 Is.SupersetOf(Enumerable.Range(1, byte.MaxValue).Select(i => (Instruction)i).Except(instructions)));
         }
     }
@@ -275,6 +278,7 @@ internal class BasicBlockProgramTests
         {
             foreach (OpcodeBodySet bodies in new[] { byzantium, metered, transient })
             {
+                Assert.That(BasicBlockProgram.Decode(Convert.FromHexString("600154"), 0, bodies, []), Is.EqualTo(Op.Ordinary));
                 Assert.That(BasicBlockProgram.Decode(Convert.FromHexString("905490"), 0, bodies, []), Is.EqualTo(Op.Ordinary));
             }
             Assert.That(BasicBlockProgram.Build(selector, subroutines, 0).Dispatch, Is.Empty);
