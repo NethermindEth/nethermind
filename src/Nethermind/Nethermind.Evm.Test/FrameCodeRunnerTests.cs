@@ -115,6 +115,31 @@ public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
         }
     }
 
+    [Test]
+    public void Suppressing_Amsterdam_logs_preserves_frame_and_empty_code_value_transfers([Values] bool suppressLogs)
+    {
+        Address child = TestItem.AddressC;
+        TestState.CreateAccount(child, UInt256.One);
+        if (!TestState.AccountExists(Recipient)) TestState.CreateAccount(Recipient, UInt256.Zero);
+        CodeInfo code = new(Prepare.EvmCode.CALL(50_000, child, 1, 0, 0, 0, 0).STOP().Done);
+        using ExecutionEnvironment environment = ExecutionEnvironment.Rent(code, Recipient, Sender, Recipient, 0, 2, ReadOnlyMemory<byte>.Empty);
+        using StackAccessTracker accessTracker = new();
+        Snapshot snapshot = TestState.TakeSnapshot();
+        using VmState<EthereumGasPolicy> state = VmState<EthereumGasPolicy>.RentTopLevel(
+            EthereumGasPolicy.FromULong(100_000), ExecutionType.TRANSACTION, environment, in accessTracker, in snapshot);
+        Machine.SetBlockExecutionContext(new BlockExecutionContext(Build.A.BlockHeader.TestObject, Amsterdam.Instance));
+        Machine.SetTxExecutionContext(new TxExecutionContext(Sender, CodeInfoRepository, null, UInt256.Zero) { SuppressLogs = suppressLogs });
+
+        TransactionSubstate result = Machine.ExecuteTransaction<OffFlag>(state, TestState, NullTxTracer.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.EvmExceptionType, Is.EqualTo(EvmExceptionType.None));
+            Assert.That(TestState.GetBalance(child), Is.EqualTo((UInt256)2));
+            Assert.That(result.Logs?.Count ?? 0, Is.EqualTo(suppressLogs ? 0 : 2));
+        }
+    }
+
     private const string CalleeCode = "60006000f3"; // PUSH1 0 PUSH1 0 RETURN
 
     /// <summary>Five zero PUSHes, PUSH20 callee, PUSH3 50000, CALL, STOP: the frame resumes at the STOP, offset 36.</summary>

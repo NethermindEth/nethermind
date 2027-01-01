@@ -2430,7 +2430,7 @@ public partial class VirtualMachine<TGasPolicy>(
     public void AddTransferLog<TEip7708>(Address from, Address to, in UInt256 value)
         where TEip7708 : struct, IFlag
     {
-        if (TEip7708.IsActive && !value.IsZero && from != to)
+        if (TEip7708.IsActive && !value.IsZero && from != to && !TxExecutionContext.SuppressLogs)
             AddLog(TransferLog.CreateTransfer(from, to, value));
     }
 
