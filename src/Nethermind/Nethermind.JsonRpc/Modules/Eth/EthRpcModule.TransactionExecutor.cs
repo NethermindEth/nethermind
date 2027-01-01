@@ -73,12 +73,15 @@ namespace Nethermind.JsonRpc.Modules.Eth
             /// </summary>
             public bool ChecksFork { private get; init; } = true;
 
-            protected virtual Result<Transaction> Prepare(TransactionForRpc call, IReleaseSpec spec)
+            protected virtual Result<Transaction> Prepare(TransactionForRpc call, IReleaseSpec spec) =>
+                Prepare(call, spec, _rpcConfig.GasCap);
+
+            protected Result<Transaction> Prepare(TransactionForRpc call, IReleaseSpec spec, ulong? gasCap)
             {
                 if (AcceptsZeroBlobFeeCap)
                     call = BlobTransactionForRpc.WithZeroBlobFeeCapOmitted(call);
 
-                Result<Transaction> result = call.ToCallTransaction(spec, _rpcConfig.GasCap, validateFeeCapOrder: ValidatesFeeCapOrder, checksFork: ChecksFork);
+                Result<Transaction> result = call.ToCallTransaction(spec, gasCap, validateFeeCapOrder: ValidatesFeeCapOrder, checksFork: ChecksFork);
                 if (result.IsError) return result;
 
                 Transaction tx = result.Data;

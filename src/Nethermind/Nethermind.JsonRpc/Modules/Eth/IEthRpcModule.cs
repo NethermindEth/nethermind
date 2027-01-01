@@ -208,6 +208,7 @@ namespace Nethermind.JsonRpc.Modules.Eth
         [JsonRpcMethod(IsImplemented = true,
             Description = "Executes bundles of calls one after another, each on the state the previous one left (does not create transactions)."
                 + " The calls run after the block of `stateContext`, or before its transaction at `transactionIndex`, and share the gas cap of one `eth_call`."
+                + " The transactions replayed for `transactionIndex` do not count against it."
                 + " A call without `gas` gets the gas limit of its block, or what is left of the gas cap when that is less."
                 + " A call that reverts, fails or needs more than what is left of the gas cap returns its error and does not stop the ones after it.",
             IsSharable = true,

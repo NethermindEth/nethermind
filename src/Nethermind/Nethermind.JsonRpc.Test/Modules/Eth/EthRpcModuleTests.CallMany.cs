@@ -149,6 +149,37 @@ public partial class EthRpcModuleTests
     }
 
     [Test]
+    public async Task Eth_callMany_reports_a_call_without_gas_whose_intrinsic_gas_is_above_the_gas_cap()
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Shanghai.Instance));
+        ctx.Test.RpcConfig.GasCap = 50_000;
+        LegacyTransactionForRpc large = new() { To = TestItem.AddressD, Input = new byte[8 * 1024] };
+
+        ResultWrapper<CallManyResult[][]> result = ctx.Test.EthRpcModule.eth_callMany([new CallManyBundle { Transactions = [large, TargetCall()] }]);
+
+        Assert.That(result.Result.ResultType, Is.EqualTo(ResultType.Success), result.Result.Error);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Data[0][0].Error, Does.Contain("JsonRpc.GasCap"));
+            Assert.That(result.Data[0][1].Value, Is.Empty);
+        }
+    }
+
+    [Test]
+    public async Task Eth_callMany_lowers_the_gas_of_a_call_to_what_is_left_of_the_gas_cap()
+    {
+        using Context ctx = await Context.Create();
+        ctx.Test.RpcConfig.GasCap = 100_000;
+        byte[] code = Prepare.EvmCode.Op(Instruction.GAS).PushData(0).Op(Instruction.MSTORE).RETURN(0, 32).Done;
+        LegacyTransactionForRpc transfer = new() { To = TestItem.AddressD, Gas = GasCostOf.Transaction };
+        LegacyTransactionForRpc call = new() { To = CallManyTarget, Gas = 100_000 };
+
+        ResultWrapper<CallManyResult[][]> result = ctx.Test.EthRpcModule.eth_callMany([new CallManyBundle { Transactions = [transfer, call] }], stateOverride: CodeOverride(code));
+
+        Assert.That(Values(result)[1], Is.EqualTo((UInt256)(100_000 - 2 * GasCostOf.Transaction - GasCostOf.Base)));
+    }
+
+    [Test]
     public async Task Eth_callMany_gives_a_call_without_gas_the_block_gas_limit([Values(null, 1_000_000UL)] ulong? gasLimitOverride)
     {
         using Context ctx = await Context.Create();
@@ -210,6 +241,25 @@ public partial class EthRpcModuleTests
         {
             Assert.That(result.Result.ResultType, Is.EqualTo(ResultType.Success), result.Result.Error);
             Assert.That(result.Data?[0][0].Error, fits ? Is.Null : Does.Contain("JsonRpc.GasCap"));
+        }
+    }
+
+    [Test]
+    public async Task Eth_callMany_keeps_the_results_around_a_frame_transaction_whose_limits_are_above_the_gas_cap()
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
+        FrameTransactionForRpc request = UnsignedFrameRequest();
+        foreach (FrameForRpc frame in request.Frames!) frame.StateGas = 0;
+        ctx.Test.RpcConfig.GasCap = FrameTxValidation.TotalGasLimit(request.ToCallTransaction(Eip8141Prototype.Instance).Data!.Frames!) - 1;
+
+        ResultWrapper<CallManyResult[][]> result = ctx.Test.EthRpcModule.eth_callMany([new CallManyBundle { Transactions = [TargetCall(), request, TargetCall()] }]);
+
+        Assert.That(result.Result.ResultType, Is.EqualTo(ResultType.Success), result.Result.Error);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Data[0][0].Value, Is.Empty);
+            Assert.That(result.Data[0][1].Error, Does.Contain("JsonRpc.GasCap"));
+            Assert.That(result.Data[0][2].Value, Is.Empty);
         }
     }
 

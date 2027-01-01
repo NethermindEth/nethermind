@@ -127,6 +127,8 @@ public partial class EthRpcModule
     private sealed class CallManyTxPreparer(IBlockchainBridge blockchainBridge, IBlockFinder blockFinder, IJsonRpcConfig rpcConfig, ISpecProvider specProvider)
         : CallTxExecutor(blockchainBridge, blockFinder, rpcConfig, specProvider)
     {
-        public Result<Transaction> PrepareCall(TransactionForRpc call, IReleaseSpec spec) => Prepare(call, spec);
+        // Frame limits cannot be lowered to the gas cap, so the bridge reports a call above it without failing the others.
+        public Result<Transaction> PrepareCall(TransactionForRpc call, IReleaseSpec spec) =>
+            call is FrameTransactionForRpc ? Prepare(call, spec, gasCap: null) : Prepare(call, spec);
     }
 }

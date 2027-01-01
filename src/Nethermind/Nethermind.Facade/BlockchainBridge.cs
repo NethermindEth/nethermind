@@ -335,7 +335,7 @@ namespace Nethermind.Facade
             IReleaseSpec spec = blockContext.Spec;
             if (call.FrameRequest is not { } request)
             {
-                return tx.GasLimit > gasBudget && IntrinsicGasCalculator.Calculate(tx, spec, blockContext.Header.GasLimit).MinimalGas > gasBudget
+                return tx.GasLimit >= gasBudget && IntrinsicGasCalculator.Calculate(tx, spec, blockContext.Header.GasLimit).MinimalGas > gasBudget
                     ? SharedGasCapExceeded
                     : null;
             }
