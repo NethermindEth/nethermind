@@ -42,6 +42,20 @@ namespace Nethermind.Facade
         bool TryGetStoredTransaction(BlockHeader header, int index, out Transaction? transaction, out int transactionCount);
 
         CallOutput Call(BlockHeader header, Transaction tx, Dictionary<Address, AccountOverride>? stateOverride = null, UInt256? blobBaseFeeOverride = null, BlockOverride? blockOverride = null, bool noBaseFee = false, CancellationToken cancellationToken = default, FrameTransactionForRpc? frameRequest = null);
+
+        /// <summary>Runs the calls of <paramref name="bundles"/> in order, each on the state the one before it left.</summary>
+        /// <param name="header">The block whose context the calls run in, before the overrides of their bundle.</param>
+        /// <param name="bundles">The calls, which are modified.</param>
+        /// <param name="replayedBlock">The block of <paramref name="header"/> when the calls run before its transaction at
+        /// <paramref name="transactionIndex"/>; null when they run on the state after the block.</param>
+        /// <param name="transactionIndex">The number of transactions of <paramref name="replayedBlock"/> to replay first.</param>
+        /// <param name="stateOverride">Account overrides applied before the first call.</param>
+        /// <param name="gasBudget">The gas all the calls may spend together.</param>
+        /// <param name="cancellationToken">Cancels the replay and the calls.</param>
+        /// <returns>The output of each call, reverted and failed ones included, or the error of a call that could not run at all.</returns>
+        Result<CallOutput[][]> CallMany(BlockHeader header, IReadOnlyList<CallBundle> bundles, Block? replayedBlock, int transactionIndex,
+            Dictionary<Address, AccountOverride>? stateOverride, ulong gasBudget, CancellationToken cancellationToken);
+
         CallOutput EstimateGas(BlockHeader header, Transaction tx, int errorMarginBasisPoints, Dictionary<Address, AccountOverride>? stateOverride = null, UInt256? blobBaseFeeOverride = null, BlockOverride? blockOverride = null, ulong gasCap = 0, bool noBaseFee = false, CancellationToken cancellationToken = default);
 
         /// <summary>Fills the omitted execution and state limits of a frame transaction's frames by replaying it.</summary>

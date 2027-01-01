@@ -510,6 +510,7 @@ public class BlockchainBridgeTests
             .AddSingleton(shared)
             .AddSingleton(exclusive)
             .AddScoped<SimulateReadOnlyBlocksProcessingEnvPool>(ctx => new(ctx.Resolve<ISimulateReadOnlyBlocksProcessingEnvFactory>().Create, 1))
+            .AddScoped(Substitute.For<IShareableOverridableEnvSource<BlockchainBridge.BlockReplayComponents>>())
             .AddScoped<BlockchainBridge>()
             .Build();
         BlockOverride? blockOverride = input switch
