@@ -624,10 +624,11 @@ public static partial class EvmInstructions
             }
         }
 
-        if (!stack.PopUInt256(out UInt256 result, out UInt256 newValue)) goto StackUnderflow;
-
-        // Construct the storage cell for the executing account.
-        StorageCell storageCell = new(vmState.Env.ExecutingAccount, in result);
+        if (!stack.EnsureDepth(2)) goto StackUnderflow;
+        ref UInt256 value = ref Unsafe.As<byte, UInt256>(ref stack.Pop2BytesByRefUnchecked());
+        // Capture both operands before callbacks can inspect or change the managed stack.
+        UInt256 newValue = value;
+        StorageCell storageCell = new(vmState.Env.ExecutingAccount, in Unsafe.Add(ref value, 1));
 
         // Charge gas based on whether this is a cold or warm storage access before reading
         // the slot; BAL records the read only once the access cost is covered.

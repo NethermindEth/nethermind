@@ -3975,7 +3975,11 @@ public class StackSlabTests : VirtualMachineTestsBase
             hookInvoked = true;
             wasSlabBacked = vm.VmState.IsSlabBacked;
             hadDataStack = vm.VmState.DataStack is not null;
-            WriteSlabWord(vm.VmState.MemoryStacks(1).Span, 0, (UInt256)0x7777);
+            Span<byte> slots = vm.VmState.MemoryStacks(3).Span;
+            WriteSlabWord(slots, 0, (UInt256)0x7777);
+            // The key and value have already been popped. Editing their old slots must not change the write.
+            WriteSlabWord(slots, 1, (UInt256)0x8888);
+            WriteSlabWord(slots, 2, (UInt256)2);
         };
 
         try
@@ -3994,6 +3998,8 @@ public class StackSlabTests : VirtualMachineTestsBase
                 Assert.That(hookInvoked, Is.True);
                 Assert.That(wasSlabBacked, Is.False, "custom IGasPolicy must bypass StackSlab");
                 Assert.That(hadDataStack, Is.True);
+                TestState.Get(new StorageCell(contractAddr, UInt256.One), out UInt256 stored);
+                Assert.That(stored, Is.EqualTo((UInt256)0x2222));
                 Assert.That(new UInt256(sub.Output.Span, isBigEndian: true), Is.EqualTo((UInt256)0x7777),
                     "live edits from custom IGasPolicy.ApplyStorageTransitionAccounting must write through on managed backing");
             }
