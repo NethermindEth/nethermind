@@ -806,6 +806,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
         if (!ValidateWhileRecoveringInclusionList(block, parent, workers, out string? validationMessage))
         {
+            RecordBadBlock(block, parentExecuted: true);
             return (TryCacheResult(ValidationResult.Invalid, validationMessage), validationMessage);
         }
 
