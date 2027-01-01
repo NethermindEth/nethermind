@@ -202,7 +202,7 @@ public partial class BlockDownloaderTests
         IBlockAccessListStore accessListStore = node.Resolve<IBlockAccessListStore>();
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(accessListResult, Is.EqualTo(SyncResponseHandlingResult.OK));
+            Assert.That(accessListResult, Is.EqualTo(SyncResponseHandlingResult.OK), "the list reply is delivered from the trace log hooked above");
             Assert.That(ctx.BlockTree.BestSuggestedHeader!.Number, Is.EqualTo((ulong)blockCount));
             Assert.That(headers.Select(header => accessListStore.Exists(header.Number, header.Hash!)), Is.All.True);
         }
