@@ -109,6 +109,21 @@ public partial class EthRpcModuleTests
         }
     }
 
+    [Test]
+    public async Task Eth_callBundle_runs_a_frame_transaction()
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
+        Transaction frameTx = FrameTxTestFrames.FrameTx(TestItem.AddressC, FrameTxTestFrames.Secp256k1Proof(TestItem.AddressC), FrameTxTestFrames.SelfVerify(100_000));
+        frameTx.ChainId = ctx.Test.SpecProvider.ChainId;
+        frameTx.MaxFee = 1.Ether;
+        frameTx.GasPrice = 1;
+        FrameTxTestFrames.SignSecp256k1(frameTx, TestItem.PrivateKeyC);
+
+        JToken results = await CallBundle(ctx, Bundle(ctx, frameTx));
+
+        Assert.That((string?)results[0]!["fromAddress"], Is.EqualTo(TestItem.AddressC.ToString()));
+    }
+
     /// <summary>EIP-8037: a transaction needs room in the execution and in the state gas of the block, not for the sum the ones before it used.</summary>
     [Test]
     public async Task Eth_callBundle_reserves_the_block_gas_per_dimension([Values] bool fits)
@@ -184,14 +199,14 @@ public partial class EthRpcModuleTests
     {
         yield return Case("No transactions", ErrorCodes.InvalidParams, static request => request.Txs = []);
         yield return Case("No block number", ErrorCodes.InvalidParams, static request => request.BlockNumber = null);
-        yield return Case("Unknown state block", ErrorCodes.ResourceNotFound, static request => request.StateBlockNumber = new BlockParameter(1000UL));
+        yield return Case("Unknown state block", ErrorCodes.ResourceNotFound, static request => request.StateBlockNumber = new BlockParameter(1000UL), isRequestError: false);
         yield return Case("Invalid RLP", ErrorCodes.TransactionRejected, static request => request.Txs = [[1, 2, 3]]);
         yield return Case("Used nonce", ErrorCodes.TransactionRejected, static request => request.Txs = [RawBytes(BundleTransaction(0, TestItem.AddressB)), RawBytes(BundleTransaction(0, TestItem.AddressC))]);
         yield return Case("Nonce gap", ErrorCodes.TransactionRejected, static request => request.Txs = [RawBytes(BundleTransaction(0, TestItem.AddressB)), RawBytes(BundleTransaction(2, TestItem.AddressB))]);
         yield return Case("Fee below the base fee", ErrorCodes.TransactionRejected, static request => request.BaseFee = 1000);
         yield return Case("Gas limits above the block's", ErrorCodes.TransactionRejected, static request => request.GasLimit = 20_000);
-        yield return Case("Block gas limit above the gas cap", ErrorCodes.InvalidInput, static request => request.GasLimit = ulong.MaxValue);
-        yield return Case("Block gas limit above the maximum without a gas cap", ErrorCodes.InvalidInput, static request => request.GasLimit = (ulong)long.MaxValue + 1, gasCap: 0);
+        yield return Case("Block gas limit above the gas cap", ErrorCodes.InvalidInput, static request => request.GasLimit = ulong.MaxValue, isRequestError: false);
+        yield return Case("Block gas limit above the maximum without a gas cap", ErrorCodes.InvalidInput, static request => request.GasLimit = (ulong)long.MaxValue + 1, isRequestError: false, gasCap: 0);
         yield return Case("Encoding above the block size limit", ErrorCodes.TransactionRejected, static request =>
             request.Txs = [RawBytes(BundleCreation(0, new byte[2_000])), RawBytes(BundleCreation(1, new byte[2_000]))], spec: new OverridableReleaseSpec(Osaka.Instance) { Eip7934MaxRlpBlockSize = 4_000 });
         yield return Case("Unfunded sender", ErrorCodes.TransactionRejected, static request =>
@@ -199,12 +214,12 @@ public partial class EthRpcModuleTests
         yield return Case("Signed for another chain", ErrorCodes.TransactionRejected, static request =>
             request.Txs = [RawBytes(Build.A.Transaction.WithGasPrice(2).WithGasLimit(21_000).SignedAndResolved(new EthereumEcdsa(99), TestItem.PrivateKeyC).TestObject)]);
 
-        static TestCaseData Case(string name, int errorCode, Action<CallBundleRequest> change, ulong? gasCap = null, IReleaseSpec? spec = null) =>
-            new TestCaseData(errorCode, change, gasCap, spec ?? London.Instance).SetName("Rejected bundle: " + name);
+        static TestCaseData Case(string name, int errorCode, Action<CallBundleRequest> change, bool isRequestError = true, ulong? gasCap = null, IReleaseSpec? spec = null) =>
+            new TestCaseData(errorCode, change, isRequestError, gasCap, spec ?? London.Instance).SetName("Rejected bundle: " + name);
     }
 
     [TestCaseSource(nameof(RejectedBundles))]
-    public async Task Eth_callBundle_rejects(int errorCode, Action<CallBundleRequest> change, ulong? gasCap, IReleaseSpec spec)
+    public async Task Eth_callBundle_rejects(int errorCode, Action<CallBundleRequest> change, bool isRequestError, ulong? gasCap, IReleaseSpec spec)
     {
         using Context ctx = await Context.Create(new TestSpecProvider(spec));
         if (gasCap is not null) ctx.Test.RpcConfig.GasCap = gasCap;
@@ -213,7 +228,11 @@ public partial class EthRpcModuleTests
 
         ResultWrapper<CallBundleResponse> result = ctx.Test.EthRpcModule.eth_callBundle(request);
 
-        Assert.That(result.ErrorCode, Is.EqualTo(errorCode), result.Result.Error);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.ErrorCode, Is.EqualTo(errorCode), result.Result.Error);
+            Assert.That(result.IsRequestError || ErrorCodes.IsRequestError(result.ErrorCode), Is.EqualTo(isRequestError));
+        }
     }
 
     /// <summary>Runs the bundle over JSON-RPC and returns the <c>results</c> of the response.</summary>

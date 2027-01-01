@@ -41,7 +41,7 @@ public partial class EthRpcModule
         for (int i = 0; i < transactions.Length; i++)
         {
             if (bundle.Txs[i] is not { } rlp || DecodeRawTransaction(rlp) is not { } decoded)
-                return ResultWrapper<CallBundleResponse>.Fail($"transaction {i}: Invalid RLP.", ErrorCodes.TransactionRejected);
+                return ResultWrapper<CallBundleResponse>.Fail($"transaction {i}: Invalid RLP.", ErrorCodes.TransactionRejected, isRequestError: true);
             transactions[i] = decoded.Transaction;
         }
 
@@ -60,7 +60,7 @@ public partial class EthRpcModule
         Result<BundleSimulation> result = _blockchainBridge.CallBundle(stateBlock, transactions, block, gasCap, timeout.Token);
         return result.Success(out BundleSimulation? simulation, out string? error)
             ? ResultWrapper<CallBundleResponse>.Success(CreateCallBundleResponse(simulation, stateBlock.Number))
-            : ResultWrapper<CallBundleResponse>.Fail(error, ErrorCodes.TransactionRejected);
+            : ResultWrapper<CallBundleResponse>.Fail(error, ErrorCodes.TransactionRejected, isRequestError: true);
     }
 
     private static CallBundleResponse CreateCallBundleResponse(BundleSimulation simulation, ulong stateBlockNumber)

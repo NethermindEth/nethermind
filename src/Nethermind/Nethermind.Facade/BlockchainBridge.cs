@@ -248,9 +248,7 @@ namespace Nethermind.Facade
             (BlockHeader header, IReleaseSpec spec) = CreateBundleBlock(parent, blockOverride);
             if (ExceedsBlockSize(parent, transactions, spec))
                 return Result<BundleSimulation>.Fail(BlockErrorMessages.ExceededBlockSizeLimit(spec.Eip7934MaxRlpBlockSize));
-            if (!processingEnv.TryBuildAndOverride(parent.Clone(), stateOverride: null, blockOverride: null, out Scope<BlockProcessingComponents>? scope))
-                return Result<BundleSimulation>.Fail(StateUnavailable(parent).Error!);
-            using IDisposable _ = scope;
+            using Scope<BlockProcessingComponents> scope = processingEnv.BuildAndOverride(parent.Clone());
             IWorldState worldState = scope.Component.WorldState;
             ITransactionProcessor processor = scope.Component.TransactionProcessor;
             scope.Component.RequestState.BlobBaseFeeOverride = null;
@@ -302,7 +300,7 @@ namespace Nethermind.Facade
 
         private string? GetBundledTransactionError(Transaction tx, BlockHeader header, IReleaseSpec spec, ulong gasLeft, ulong blobGas)
         {
-            tx.SenderAddress = RecoverTxSender(tx, useSignatureChainId: !spec.ValidateChainId);
+            tx.SenderAddress ??= RecoverTxSender(tx, useSignatureChainId: !spec.ValidateChainId);
             return tx.SenderAddress is null ? "the sender cannot be recovered"
                 : tx.GasLimit > gasLeft ? $"gas limit {tx.GasLimit} exceeds the gas left for the bundle, {gasLeft}"
                 : !FitsBlockGas(tx, header, spec) ? TransactionResult.BlockGasLimitExceeded.ErrorDescription

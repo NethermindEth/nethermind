@@ -463,6 +463,16 @@ public class BlockchainBridgeTests
             Arg.Is<BlockExecutionContext>(static blkCtx => blkCtx.Header.Number != 10));
     }
 
+    /// <summary>The state can be pruned between the caller's <see cref="IBlockchainBridge.HasStateForBlock"/> and the scope opening.</summary>
+    [Test]
+    public void CallBundle_without_state_throws_what_json_rpc_maps_to_resource_unavailable()
+    {
+        BlockHeader parent = Build.A.BlockHeader.WithNumber(10).WithStateRoot(TestItem.KeccakA).TestObject;
+
+        Assert.That(() => _blockchainBridge.CallBundle(parent, [Build.A.Transaction.SignedAndResolved().TestObject], new BlockOverride(), ulong.MaxValue, CancellationToken.None),
+            Throws.TypeOf<StateNotRetainedException>());
+    }
+
     [Test]
     public void EstimateGas_without_state_is_rejected_at_the_requested_gas_limit()
     {
