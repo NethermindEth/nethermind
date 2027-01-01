@@ -70,6 +70,7 @@ public partial class EthRpcModule
         byte[] hashes = new byte[results.Count * Hash256.Size];
         UInt256 totalFees = UInt256.Zero;
         ulong totalGasUsed = 0;
+        ulong totalBlobGasUsed = 0;
         for (int i = 0; i < transactions.Length; i++)
         {
             BundledTransactionResult result = results[i];
@@ -77,6 +78,8 @@ public partial class EthRpcModule
             UInt256 fees = result.GasPrice * result.GasUsed;
             totalFees += fees;
             totalGasUsed += result.GasUsed;
+            ulong blobGasUsed = BlobGasCalculator.CalculateBlobGas(transaction);
+            totalBlobGasUsed += blobGasUsed;
             transaction.Hash!.Bytes.CopyTo(hashes.AsSpan(i * Hash256.Size));
             transactions[i] = new CallBundleTransactionResult
             {
@@ -84,25 +87,31 @@ public partial class EthRpcModule
                 EthSentToCoinbase = result.CoinbaseDiff.SaturatingSub(fees).ToString(),
                 FromAddress = transaction.SenderAddress!,
                 GasFees = fees.ToString(),
-                GasPrice = result.GasPrice.ToString(),
+                GasPrice = PerGas(result.CoinbaseDiff, result.GasUsed).ToString(),
                 GasUsed = result.GasUsed,
-                ToAddress = transaction.To,
+                BlobGasUsed = blobGasUsed == 0 ? null : blobGasUsed,
+                ToAddress = transaction.To?.ToString() ?? "0x",
                 TxHash = transaction.Hash!,
-                Value = result.IsSuccess ? result.Output : null,
-                Revert = result.IsSuccess ? null : result.Output
+                Value = result.Error is null ? result.Output : null,
+                Error = result.Error,
+                Revert = result.Error is null || result.Output.Length == 0 ? null : result.Output
             };
         }
 
         return new CallBundleResponse
         {
             BundleHash = Keccak.Compute(hashes),
-            BundleGasPrice = (simulation.CoinbaseDiff / totalGasUsed).ToString(),
+            BundleGasPrice = PerGas(simulation.CoinbaseDiff, totalGasUsed).ToString(),
             CoinbaseDiff = simulation.CoinbaseDiff.ToString(),
             EthSentToCoinbase = simulation.CoinbaseDiff.SaturatingSub(totalFees).ToString(),
             GasFees = totalFees.ToString(),
             Results = transactions,
             StateBlockNumber = stateBlockNumber,
+            TotalBlobGasUsed = totalBlobGasUsed == 0 ? null : totalBlobGasUsed,
             TotalGasUsed = totalGasUsed
         };
     }
+
+    /// <remarks>Some chains have transactions that use no gas, such as the signing transactions of XDC.</remarks>
+    private static UInt256 PerGas(in UInt256 amount, ulong gas) => gas == 0 ? UInt256.Zero : amount / gas;
 }

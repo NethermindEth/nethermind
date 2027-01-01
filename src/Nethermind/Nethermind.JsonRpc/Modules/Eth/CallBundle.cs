@@ -54,6 +54,11 @@ public class CallBundleResponse
 
     [JsonConverter(typeof(ULongRawJsonConverter))]
     public required ulong TotalGasUsed { get; init; }
+
+    /// <summary>The blob gas of the bundle, omitted when it has no blobs.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    [JsonConverter(typeof(ULongRawJsonConverter))]
+    public ulong? TotalBlobGasUsed { get; init; }
 }
 
 public class CallBundleTransactionResult
@@ -62,13 +67,20 @@ public class CallBundleTransactionResult
     public required string EthSentToCoinbase { get; init; }
     public required Address FromAddress { get; init; }
     public required string GasFees { get; init; }
+
+    /// <summary>What the fee recipient gained per gas, which includes direct payments to it.</summary>
     public required string GasPrice { get; init; }
 
     [JsonConverter(typeof(ULongRawJsonConverter))]
     public required ulong GasUsed { get; init; }
 
-    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
-    public required Address? ToAddress { get; init; }
+    /// <summary>The blob gas of the transaction, omitted when it has no blobs.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    [JsonConverter(typeof(ULongRawJsonConverter))]
+    public ulong? BlobGasUsed { get; init; }
+
+    /// <summary>The recipient, <c>0x</c> for a contract creation.</summary>
+    public required string ToAddress { get; init; }
 
     public required Hash256 TxHash { get; init; }
 
@@ -76,7 +88,11 @@ public class CallBundleTransactionResult
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public byte[]? Value { get; init; }
 
-    /// <summary>The return data of a failed transaction, empty when it failed other than by reverting.</summary>
+    /// <summary>Why the transaction failed, omitted when it succeeded.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Error { get; init; }
+
+    /// <summary>The return data of a reverted transaction, omitted when there is none.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public byte[]? Revert { get; init; }
 }

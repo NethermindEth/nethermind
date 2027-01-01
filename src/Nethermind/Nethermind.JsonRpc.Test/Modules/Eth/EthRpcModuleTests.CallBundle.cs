@@ -35,7 +35,7 @@ public partial class EthRpcModuleTests
     {
         using Context ctx = await Context.CreateWithLondonEnabled();
         BlockHeader head = ctx.Test.BlockTree.Head!.Header;
-        Transaction toCoinbase = BundleTransaction(0, BundleCoinbase, value: 7);
+        Transaction toCoinbase = BundleTransaction(0, BundleCoinbase, value: 42_000);
         Transaction toOther = BundleTransaction(1, TestItem.AddressB, value: 1);
 
         string serialized = await ctx.Test.TestEthRpc("eth_callBundle", new
@@ -48,16 +48,16 @@ public partial class EthRpcModuleTests
             baseFee = "0x0"
         });
 
-        // Gas price 2 and 21000 gas for each transfer.
+        // Gas price 2 and 21000 gas for each transfer; the gas prices of the response also count the payment to the coinbase.
         JToken expected = JToken.Parse($$"""
             {
               "bundleHash": "{{Keccak.Compute(Bytes.Concat(toCoinbase.Hash!.Bytes, toOther.Hash!.Bytes))}}",
-              "bundleGasPrice": "2",
-              "coinbaseDiff": "84007",
-              "ethSentToCoinbase": "7",
+              "bundleGasPrice": "3",
+              "coinbaseDiff": "126000",
+              "ethSentToCoinbase": "42000",
               "gasFees": "84000",
               "results": [
-                { "coinbaseDiff": "42007", "ethSentToCoinbase": "7", "fromAddress": "{{TestItem.AddressC}}", "gasFees": "42000", "gasPrice": "2", "gasUsed": 21000, "toAddress": "{{BundleCoinbase}}", "txHash": "{{toCoinbase.Hash}}", "value": "0x" },
+                { "coinbaseDiff": "84000", "ethSentToCoinbase": "42000", "fromAddress": "{{TestItem.AddressC}}", "gasFees": "42000", "gasPrice": "4", "gasUsed": 21000, "toAddress": "{{BundleCoinbase}}", "txHash": "{{toCoinbase.Hash}}", "value": "0x" },
                 { "coinbaseDiff": "42000", "ethSentToCoinbase": "0", "fromAddress": "{{TestItem.AddressC}}", "gasFees": "42000", "gasPrice": "2", "gasUsed": 21000, "toAddress": "{{TestItem.AddressB}}", "txHash": "{{toOther.Hash}}", "value": "0x" }
               ],
               "stateBlockNumber": {{head.Number}},
@@ -67,23 +67,45 @@ public partial class EthRpcModuleTests
         Assert.That(JToken.Parse(serialized)["result"], Is.EqualTo(expected).Using(JToken.EqualityComparer), serialized);
     }
 
-    [Test]
-    public async Task Eth_callBundle_reports_a_failed_transaction_and_goes_on([Values] bool reverts)
+    [TestCase(Instruction.REVERT, 32, "execution reverted", "0x000000000000000000000000000000000000000000000000000000000000002a")]
+    [TestCase(Instruction.REVERT, 0, "execution reverted", null)]
+    [TestCase(Instruction.INVALID, 0, "invalid instruction", null)]
+    public async Task Eth_callBundle_reports_a_failed_transaction_and_goes_on(Instruction instruction, int outputLength, string error, string? revert)
     {
         using Context ctx = await Context.CreateWithLondonEnabled();
-        byte[] initCode = reverts
-            ? Prepare.EvmCode.PushData(0x2a).PushData(0).Op(Instruction.MSTORE).PushData(32).PushData(0).Op(Instruction.REVERT).Done
-            : Prepare.EvmCode.Op(Instruction.INVALID).Done;
+        byte[] initCode = Prepare.EvmCode.PushData(0x2a).PushData(0).Op(Instruction.MSTORE).PushData(outputLength).PushData(0).Op(instruction).Done;
 
-        ResultWrapper<CallBundleResponse> result = ctx.Test.EthRpcModule.eth_callBundle(Bundle(ctx, BundleCreation(0, initCode), BundleTransaction(1, TestItem.AddressB)));
+        JToken results = await CallBundle(ctx, Bundle(ctx, BundleCreation(0, initCode), BundleTransaction(1, TestItem.AddressB)));
 
-        Assert.That(result.Result.ResultType, Is.EqualTo(ResultType.Success), result.Result.Error);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(result.Data.Results[0].Value, Is.Null);
-            Assert.That(result.Data.Results[0].Revert, Is.EqualTo(reverts ? ((UInt256)0x2a).ToBigEndian() : []));
-            Assert.That(result.Data.Results[0].ToAddress, Is.Null);
-            Assert.That(result.Data.Results[1].Value, Is.Empty);
+            Assert.That((string?)results[0]!["error"], Is.EqualTo(error));
+            Assert.That((string?)results[0]!["revert"], Is.EqualTo(revert));
+            Assert.That(results[0]!["value"], Is.Null);
+            Assert.That((string?)results[0]!["toAddress"], Is.EqualTo("0x"));
+            Assert.That((string?)results[1]!["value"], Is.EqualTo("0x"));
+            Assert.That(results[1]!["error"], Is.Null);
+        }
+    }
+
+    [Test]
+    public async Task Eth_callBundle_reports_blob_gas_and_leaves_the_sidecar_out_of_the_block_size()
+    {
+        OverridableReleaseSpec spec = new(Osaka.Instance);
+        using Context ctx = await Context.Create(new TestSpecProvider(spec));
+        MempoolTransaction blob = Build.A.Transaction.WithShardBlobTxTypeAndFields(spec: spec).WithMaxFeePerGas(2).WithMaxPriorityFeePerGas(2).WithMaxFeePerBlobGas(1000)
+            .WithGasLimit(21_000).To(TestItem.AddressB).SignedAndResolved(TestItem.PrivateKeyC).MempoolTestObject;
+        CallBundleRequest request = Bundle(ctx);
+        request.Txs = [MempoolTxDecoder.Instance.Encode(blob, RlpBehaviors.SkipTypedWrapping)];
+        spec.Eip7934MaxRlpBlockSize = 10_000;
+
+        JToken results = await CallBundle(ctx, request);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(request.Txs[0], Has.Length.GreaterThan(spec.Eip7934MaxRlpBlockSize));
+            Assert.That((ulong?)results[0]!["blobGasUsed"], Is.EqualTo(Eip4844Constants.GasPerBlob));
+            Assert.That((ulong?)results.Root["result"]!["totalBlobGasUsed"], Is.EqualTo(Eip4844Constants.GasPerBlob));
         }
     }
 

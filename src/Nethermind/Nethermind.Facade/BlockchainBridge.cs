@@ -286,12 +286,17 @@ namespace Nethermind.Facade
                 UInt256 balance = worldState.GetBalance(coinbase);
                 tx.TryCalculatePremiumPerGas(header.BaseFeePerGas, out UInt256 gasPrice);
                 results[i] = new BundledTransactionResult(tx, tracer.GasSpent, gasPrice, balance.SaturatingSub(balanceBefore),
-                    tracer.ReturnValue ?? [], tracer.StatusCode == StatusCode.Success);
+                    tracer.ReturnValue ?? [], tracer.StatusCode == StatusCode.Success ? null : DescribeBundledFailure(result, tracer.Error));
                 balanceBefore = balance;
             }
 
             return Result<BundleSimulation>.Success(new BundleSimulation(balanceBefore.SaturatingSub(initialBalance), results));
         }
+
+        /// <remarks>As in Flashbots, a revert is named without its reason, which the return data holds.</remarks>
+        private static string DescribeBundledFailure(TransactionResult result, string? tracerError) =>
+            (result.EvmExceptionType == EvmExceptionType.Revert ? null : result.GetErrorMessage(tracerError))
+            ?? EvmExceptionType.Revert.GetEvmExceptionDescription()!;
 
         private string? GetBundledTransactionError(Transaction tx, BlockHeader header, IReleaseSpec spec, ulong gasLeft, ulong blobGas)
         {
