@@ -18,6 +18,13 @@ namespace Nethermind.Runner;
 /// never be released: the console's is held for as long as whatever reads the standard output has stopped reading.
 /// The crashing thread keeps its own locks meanwhile, so a crash inside a lock that logging needs may miss the log.
 /// Create it at the start of the process, as a thread cannot be started once no file descriptor is left.
+/// <para>
+/// The report of a crash for want of descriptors is often lost. The runtime prepares each method that is called for the first
+/// time for recompilation, on a thread that it ends when idle. If it cannot start the thread again, the call throws an
+/// <see cref="OutOfMemoryException"/>, which the runtime ignores in the handler of an unhandled exception. So another thread
+/// also warns while the process still runs. It has its own thread because its write can block forever, and it never ends
+/// the process: a failed check or write is retried, and the first failed check is reported.
+/// </para>
 /// </remarks>
 internal sealed class CrashReporter
 {
@@ -28,6 +35,8 @@ internal sealed class CrashReporter
     private const int TooManyOpenFiles = 24;
 
     private static readonly TimeSpan _timeout = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan _checkInterval = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan _warningInterval = TimeSpan.FromMinutes(5);
 
     private readonly ManualResetEventSlim _crashed = new();
     private readonly ManualResetEventSlim _reported = new();
@@ -39,6 +48,7 @@ internal sealed class CrashReporter
         if (!OperatingSystem.IsWindows()) Write(StandardError, [], 0);
 
         new Thread(ReportCrash) { IsBackground = true, Name = "Crash reporter" }.Start();
+        if (!OperatingSystem.IsWindows()) new Thread(WarnOfDescriptorExhaustion) { IsBackground = true, Name = "Descriptors" }.Start();
     }
 
     /// <summary>Logs the first unhandled exception and waits, for a bounded time, until the log is written.</summary>
@@ -73,22 +83,53 @@ internal sealed class CrashReporter
         _reported.Set();
     }
 
+    /// <summary>Warns while no descriptor is left, at most once per <see cref="_warningInterval"/>.</summary>
+    private static void WarnOfDescriptorExhaustion()
+    {
+        TimeSpan pause = _checkInterval;
+        bool failureReported = false;
+
+        while (true)
+        {
+            try
+            {
+                Thread.Sleep(pause);
+                pause = _checkInterval;
+
+                if (FindDescriptorExhaustion() is not { } reason) continue;
+
+                // A full non-blocking standard error takes nothing, so only a written warning starts the long pause
+                if (WriteLine($"The process can crash at any time. {reason}")) pause = _warningInterval;
+            }
+            catch (Exception e)
+            {
+                // Without descriptors, loading or preparing code can fail, for example with an OutOfMemoryException when the
+                // runtime cannot start a thread. Such failures are retried at the next check, which gets further
+                try
+                {
+                    failureReported = failureReported || WriteLine($"Failed to check the file descriptors: {e.GetType().Name}");
+                }
+                catch (Exception)
+                {
+                    failureReported = false; // Reporting fails the same way, so the next failed check tries again
+                }
+            }
+        }
+    }
+
     /// <remarks>
     /// Except on Windows, avoids the console stream: it takes the lock that a stalled standard output holds.
     /// </remarks>
-    private static void WriteLine(string text)
+    /// <returns>Whether the whole line was written.</returns>
+    private static bool WriteLine(string text)
     {
         byte[] line = Encoding.UTF8.GetBytes(text + Environment.NewLine);
 
-        if (OperatingSystem.IsWindows())
-        {
-            using Stream standardError = Console.OpenStandardError();
-            standardError.Write(line);
-        }
-        else
-        {
-            Write(StandardError, line, line.Length);
-        }
+        if (!OperatingSystem.IsWindows()) return Write(StandardError, line, line.Length) == line.Length;
+
+        using Stream standardError = Console.OpenStandardError();
+        standardError.Write(line);
+        return true;
     }
 
     /// <summary>Checks whether the process can still open the two file descriptors that starting a thread takes.</summary>

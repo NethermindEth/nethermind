@@ -4,23 +4,30 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Pipes;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
 namespace Nethermind.Runner.Test;
 
-/// <summary>Crashes a runner process on request, with an exception that nothing handles.</summary>
+/// <summary>Uses up what a runner process needs and crashes it with an exception that nothing handles, on request.</summary>
 internal static class CrashHook
 {
     public const string RequestFileVariable = "NETHERMIND_TEST_CRASH_REQUEST";
     public const string UseAllDescriptors = "use all descriptors";
+    public const string KeepRunning = "keep running";
+    /// <summary>With <see cref="UseAllDescriptors"/>, gives them back before the crash, after several checks of the runner.</summary>
+    public const string ReturnDescriptors = "return the descriptors";
+    public const string BlockStandardError = "block the standard error";
     public const string BlockConsole = "block the console";
     public const string ExceptionMessage = "Crash requested by a test";
 
     private static readonly List<SafeFileHandle> _descriptors = [];
+    private static AnonymousPipeServerStream? _unreadPipe;
 
     /// <summary>Saves an assembly for <c>DOTNET_STARTUP_HOOKS</c> that calls <see cref="Start"/> in the process it is loaded in.</summary>
     /// <remarks>
@@ -62,6 +69,7 @@ internal static class CrashHook
 
         string request = File.ReadAllText(requestFile);
         if (request.Contains(BlockConsole)) HoldConsoleLock();
+        if (request.Contains(BlockStandardError)) FillStandardError();
 
         if (request.Contains(UseAllDescriptors))
         {
@@ -73,6 +81,14 @@ internal static class CrashHook
             {
                 // No descriptor is left
             }
+        }
+
+        if (request.Contains(KeepRunning)) return;
+
+        if (request.Contains(ReturnDescriptors))
+        {
+            Thread.Sleep(5000);
+            foreach (SafeFileHandle descriptor in _descriptors) descriptor.Dispose();
         }
 
         throw new InvalidOperationException(ExceptionMessage);
@@ -93,4 +109,36 @@ internal static class CrashHook
         { IsBackground = true }.Start();
         held.Wait();
     }
+
+    /// <summary>Replaces the standard error with a full pipe that nobody reads, so that every write to it blocks.</summary>
+    private static void FillStandardError()
+    {
+        const int standardError = 2;
+
+        _unreadPipe = new AnonymousPipeServerStream(PipeDirection.Out);
+        if (Duplicate((int)_unreadPipe.SafePipeHandle.DangerousGetHandle(), standardError) != standardError) throw new IOException("dup2 failed");
+
+        int written = 0;
+        new Thread(() =>
+        {
+            while (true)
+            {
+                _unreadPipe.WriteByte(0);
+                Interlocked.Increment(ref written);
+            }
+        })
+        { IsBackground = true }.Start();
+
+        // Full once the writes stop
+        int before;
+        do
+        {
+            before = Volatile.Read(ref written);
+            Thread.Sleep(500);
+        }
+        while (before == 0 || before != Volatile.Read(ref written));
+    }
+
+    [DllImport("libc", EntryPoint = "dup2")]
+    private static extern int Duplicate(int descriptor, int target);
 }
