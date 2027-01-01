@@ -882,13 +882,15 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
         {
             // Only an invalid block comes with an error; a skipped one, such as a block that is not better than the
             // head, says nothing about the processor either way.
+            ProcessingResult result = ProcessingResult.Skipped;
             if (error is not null)
             {
+                result = ProcessingResult.ProcessingError;
                 _lastQueueEntryFailed = true;
                 MarkFailed();
             }
             if (_logger.IsTrace) _logger.Trace($"Failed / skipped processing {block.ToString(Block.Format.Full)}");
-            OnBlockRemoved(new BlockRemovedEventArgs(blockRef.BlockHash, ProcessingResult.ProcessingError, error), verdict, processed: true);
+            OnBlockRemoved(new BlockRemovedEventArgs(blockRef.BlockHash, result, error), verdict, processed: true);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]

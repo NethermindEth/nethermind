@@ -783,7 +783,11 @@ public partial class EngineModuleTests
         getPayloadResult.BlockHash = block!.Header.CalculateHash();
 
         ResultWrapper<PayloadStatusV1> executePayloadResult = await rpc.engine_newPayloadV1(getPayloadResult);
-        Assert.That(executePayloadResult.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(executePayloadResult.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(chain.Container.Resolve<IBadBlockStore>().GetAll().Select(static badBlock => badBlock.Hash), Is.EqualTo(new[] { getPayloadResult.BlockHash }));
+        }
     }
 
     [Test]

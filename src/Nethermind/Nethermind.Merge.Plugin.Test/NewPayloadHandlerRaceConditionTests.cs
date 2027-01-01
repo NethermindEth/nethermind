@@ -681,6 +681,28 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         }
     }
 
+    /// <summary>A failed block is invalid, while a skipped one has not been judged and so is answered SYNCING.</summary>
+    [TestCase(ProcessingResult.ProcessingError, PayloadStatus.Invalid)]
+    [TestCase(ProcessingResult.Skipped, PayloadStatus.Syncing)]
+    public async Task ValidateBlockAndProcess_answers_a_copy_removed_without_execution(ProcessingResult removal, string expectedStatus)
+    {
+        Block block = PostMergeBlock();
+        IBlockProcessingQueue processingQueue = Substitute.For<IBlockProcessingQueue>();
+        HeldVerdicts verdicts = new(processingQueue);
+        NewPayloadHandler handler = CreateHandler(
+            block,
+            suggestBlockResult: AddBlockResult.Added,
+            wasProcessed: false,
+            validateSuggestedBlock: true,
+            processingQueue: processingQueue,
+            timeoutMs: LongRequestBudgetMs);
+
+        Task<ResultWrapper<PayloadStatusV1>> request = handler.HandleAsync(ExecutionPayload.Create(block));
+        (await verdicts.Queued(1).WaitAsync(TimeSpan.FromSeconds(10))).Removed(removal);
+
+        Assert.That((await request.WaitAsync(AnswerWait)).Data.Status, Is.EqualTo(expectedStatus));
+    }
+
     /// <summary>
     /// A queue that cannot take the block fails its verdict, and the request fails with it at once instead of waiting
     /// out its budget while holding the engine API's lock.
@@ -710,8 +732,8 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
 
     /// <summary>
     /// A payload sent again while its first copy is between verdict and commit is known to the tree but not yet
-    /// marked processed. Queued again it would be skipped as not better than head and answered INVALID, so the
-    /// handler waits for the first copy instead of enqueueing.
+    /// marked processed. Queued again it would be executed a second time, so the handler waits for the first copy
+    /// instead of enqueueing.
     /// </summary>
     [Test]
     public async Task ValidateBlockAndProcess_waits_for_a_known_copy_still_in_the_queue_instead_of_enqueueing_again()
