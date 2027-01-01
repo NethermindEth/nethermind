@@ -164,7 +164,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V66
                 if (!TryDeserializeTransactions(message, out PooledTransactionsMessage? response, static txMessage => txMessage.EthMessage, pooledResponse: true))
                     return;
                 ReportIn(response, message.Content.Length);
-                if (response.EthMessage.HasDeferredFrameHashes)
+                if (response.EthMessage.HasDeferredFrameHashes && response.EthMessage.Transactions.Count <= snapshot.Hashes.Length)
                 {
                     transferred = true;
                     ScheduleFrameResponse(response, snapshot, receivedAt);

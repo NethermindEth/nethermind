@@ -913,6 +913,36 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
             Assert.That(Requests().Count(), Is.EqualTo(2));
         }
 
+        [Test]
+        public void Pooled_frame_response_with_more_transactions_than_requested_is_rejected_without_hashing()
+        {
+            Eth62ProtocolHandlerTests.CapturingSerializer<PooledTransactionsMessage66> serializer =
+                new(new Network.P2P.Subprotocols.Eth.V66.Messages.PooledTransactionsMessageSerializer());
+            _svc = Build.A.SerializationService().WithEth66().With(serializer).TestObject;
+            RecordingBackgroundTaskScheduler scheduler = new() { Defer = true, QueueCapacity = 48 };
+            _handler.Dispose();
+            _handler = CreateHandler(scheduler);
+            _handler.Init();
+            HandleIncomingStatusMessage();
+            Transaction frame = FrameTxTestFrames.FrameTx(FrameTxTestFrames.SelfVerify(), FrameTxTestFrames.Execution());
+            FrameTxHash.SetHashes(frame);
+            Transaction extra = FrameTxTestFrames.FrameTx(FrameTxTestFrames.SelfVerify());
+            HandleTrackedMessages(FrameTxHash.GetFullHash(frame).ValueHash256);
+            long requestId = _session.ReceivedCalls()
+                .SelectMany(static call => call.GetArguments().OfType<GetPooledTransactionsMessage66>()).Single().RequestId;
+            using PooledTransactionsMessage66 response = new(requestId, new(new ArrayPoolList<MempoolTransaction>(2) { frame, extra }));
+
+            Assert.Throws<SubprotocolException>(() => HandleZeroMessage(response, Eth66MessageCode.PooledTransactions));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(scheduler.SchedulingAttempts, Is.Zero);
+                Assert.That(serializer.Decoded.EthMessage.Transactions, Is.Empty);
+                Assert.That(_handler.RequestedPooledTransactionHashes, Is.Zero);
+                _transactionPool.DidNotReceive().SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
+            }
+        }
+
         private sealed class CancellingEth66ProtocolHandler(Eth66ProtocolHandlerTests fixture,
             IBackgroundTaskScheduler scheduler, CancellationTokenSource cancellation)
             : Eth66ProtocolHandler(fixture._session, fixture._svc, new NodeStatsManager(fixture._timerFactory, LimboLogs.Instance),
