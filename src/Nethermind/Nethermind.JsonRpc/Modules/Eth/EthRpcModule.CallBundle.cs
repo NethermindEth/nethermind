@@ -67,7 +67,7 @@ public partial class EthRpcModule
     {
         IReadOnlyList<BundledTransactionResult> results = simulation.Results;
         CallBundleTransactionResult[] transactions = new CallBundleTransactionResult[results.Count];
-        byte[] hashes = new byte[results.Count * Hash256.Size];
+        KeccakHash bundleHash = KeccakHash.Create();
         UInt256 totalFees = UInt256.Zero;
         ulong totalGasUsed = 0;
         ulong totalBlobGasUsed = 0;
@@ -80,7 +80,7 @@ public partial class EthRpcModule
             totalGasUsed += result.GasUsed;
             ulong blobGasUsed = BlobGasCalculator.CalculateBlobGas(transaction);
             totalBlobGasUsed += blobGasUsed;
-            transaction.Hash!.Bytes.CopyTo(hashes.AsSpan(i * Hash256.Size));
+            bundleHash.Update(transaction.Hash!.Bytes);
             transactions[i] = new CallBundleTransactionResult
             {
                 CoinbaseDiff = result.CoinbaseDiff.ToString(),
@@ -100,7 +100,7 @@ public partial class EthRpcModule
 
         return new CallBundleResponse
         {
-            BundleHash = Keccak.Compute(hashes),
+            BundleHash = new Hash256(bundleHash.GenerateValueHash()),
             BundleGasPrice = PerGas(simulation.CoinbaseDiff, totalGasUsed).ToString(),
             CoinbaseDiff = simulation.CoinbaseDiff.ToString(),
             EthSentToCoinbase = simulation.CoinbaseDiff.SaturatingSub(totalFees).ToString(),

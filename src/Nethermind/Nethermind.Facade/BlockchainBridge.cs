@@ -267,6 +267,8 @@ namespace Nethermind.Facade
             UInt256 balanceBefore = initialBalance;
             ulong gasLeft = gasCap;
             ulong blobGas = 0;
+            CallOutputTracer tracer = new();
+            CancellationTxTracer cancellableTracer = tracer.WithCancellation(cancellationToken);
             BundledTransactionResult[] results = new BundledTransactionResult[transactions.Length];
             for (int i = 0; i < results.Length; i++)
             {
@@ -277,8 +279,8 @@ namespace Nethermind.Facade
                 if (GetBundledTransactionError(tx, header, spec, gasLeft, blobGas) is { } error)
                     return Result<BundleSimulation>.Fail($"transaction {i} ({tx.Hash}): {error}");
 
-                CallOutputTracer tracer = new();
-                TransactionResult result = processor.Execute(tx, tracer.WithCancellation(cancellationToken));
+                tracer.Reset();
+                TransactionResult result = processor.Execute(tx, cancellableTracer);
                 if (!result.TransactionExecuted)
                     return Result<BundleSimulation>.Fail($"transaction {i} ({tx.Hash}): {result.ErrorDescription}");
 
