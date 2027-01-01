@@ -14,6 +14,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Evm;
+using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.JsonRpc.Modules.Eth;
 using Nethermind.Serialization.Rlp;
@@ -86,6 +87,25 @@ public partial class EthRpcModuleTests
         }
     }
 
+    /// <summary>EIP-8037: a transaction needs room in the execution and in the state gas of the block, not for the sum the ones before it used.</summary>
+    [Test]
+    public async Task Eth_callBundle_reserves_the_block_gas_per_dimension([Values] bool fits)
+    {
+        const ulong blockGasLimit = 1_000_000;
+        using Context ctx = await Context.CreateWithAmsterdamEnabled();
+        Prepare code = Prepare.EvmCode;
+        for (int i = 1; i <= 3; i++) code = code.PushData(1).PushData(i).Op(Instruction.SSTORE);
+        Transaction creation = BundleCreation(0, code.Op(Instruction.STOP).Done, gasLimit: blockGasLimit);
+        CallBundleRequest request = Bundle(ctx, creation);
+        request.GasLimit = blockGasLimit;
+        ulong gasUsed = (ulong)(await CallBundle(ctx, request))[0]!["gasUsed"]!;
+
+        request.Txs = [RawBytes(creation), RawBytes(BundleTransaction(1, TestItem.AddressB, gasLimit: fits ? blockGasLimit - gasUsed + 1 : blockGasLimit))];
+        ResultWrapper<CallBundleResponse> result = ctx.Test.EthRpcModule.eth_callBundle(request);
+
+        Assert.That(result.Result.Error, fits ? Is.Null : Does.Contain(TransactionResult.BlockGasLimitExceeded.ErrorDescription));
+    }
+
     private static IEnumerable<TestCaseData> BundleBlockContexts()
     {
         yield return Case("Next block number", Instruction.NUMBER, 1, static (_, head) => head.Number + 1);
@@ -149,24 +169,42 @@ public partial class EthRpcModuleTests
         yield return Case("Fee below the base fee", ErrorCodes.TransactionRejected, static request => request.BaseFee = 1000);
         yield return Case("Gas limits above the block's", ErrorCodes.TransactionRejected, static request => request.GasLimit = 20_000);
         yield return Case("Block gas limit above the gas cap", ErrorCodes.InvalidInput, static request => request.GasLimit = ulong.MaxValue);
+        yield return Case("Block gas limit above the maximum without a gas cap", ErrorCodes.InvalidInput, static request => request.GasLimit = (ulong)long.MaxValue + 1, gasCap: 0);
+        yield return Case("Encoding above the block size limit", ErrorCodes.TransactionRejected, static request =>
+            request.Txs = [RawBytes(BundleCreation(0, new byte[2_000])), RawBytes(BundleCreation(1, new byte[2_000]))], spec: new OverridableReleaseSpec(Osaka.Instance) { Eip7934MaxRlpBlockSize = 4_000 });
         yield return Case("Unfunded sender", ErrorCodes.TransactionRejected, static request =>
             request.Txs = [RawBytes(Build.A.Transaction.WithGasPrice(2).WithGasLimit(21_000).SignedAndResolved(TestItem.PrivateKeyF).TestObject)]);
         yield return Case("Signed for another chain", ErrorCodes.TransactionRejected, static request =>
             request.Txs = [RawBytes(Build.A.Transaction.WithGasPrice(2).WithGasLimit(21_000).SignedAndResolved(new EthereumEcdsa(99), TestItem.PrivateKeyC).TestObject)]);
 
-        static TestCaseData Case(string name, int errorCode, Action<CallBundleRequest> change) => new TestCaseData(errorCode, change).SetName("Rejected bundle: " + name);
+        static TestCaseData Case(string name, int errorCode, Action<CallBundleRequest> change, ulong? gasCap = null, IReleaseSpec? spec = null) =>
+            new TestCaseData(errorCode, change, gasCap, spec ?? London.Instance).SetName("Rejected bundle: " + name);
     }
 
     [TestCaseSource(nameof(RejectedBundles))]
-    public async Task Eth_callBundle_rejects(int errorCode, Action<CallBundleRequest> change)
+    public async Task Eth_callBundle_rejects(int errorCode, Action<CallBundleRequest> change, ulong? gasCap, IReleaseSpec spec)
     {
-        using Context ctx = await Context.CreateWithLondonEnabled();
+        using Context ctx = await Context.Create(new TestSpecProvider(spec));
+        if (gasCap is not null) ctx.Test.RpcConfig.GasCap = gasCap;
         CallBundleRequest request = Bundle(ctx, BundleTransaction(0, TestItem.AddressB));
         change(request);
 
         ResultWrapper<CallBundleResponse> result = ctx.Test.EthRpcModule.eth_callBundle(request);
 
         Assert.That(result.ErrorCode, Is.EqualTo(errorCode), result.Result.Error);
+    }
+
+    /// <summary>Runs the bundle over JSON-RPC and returns the <c>results</c> of the response.</summary>
+    private static async Task<JToken> CallBundle(Context ctx, CallBundleRequest request)
+    {
+        string serialized = await ctx.Test.TestEthRpc("eth_callBundle", new
+        {
+            txs = Array.ConvertAll(request.Txs!, static tx => tx.ToHexString(true)),
+            blockNumber = request.BlockNumber,
+            gasLimit = request.GasLimit,
+            baseFee = request.BaseFee
+        });
+        return JToken.Parse(serialized)["result"]?["results"] ?? throw new InvalidOperationException(serialized);
     }
 
     private static CallBundleRequest Bundle(Context ctx, params Transaction[] transactions) => new()

@@ -50,7 +50,7 @@ namespace Nethermind.Facade
         /// <param name="gasCap">The most the gas limits of the transactions may require, besides the gas limit of the block.</param>
         /// <param name="cancellationToken">Cancels the simulation.</param>
         /// <returns>The result of each transaction, failed ones included, or the error of the first one a block could not include.</returns>
-        Result<BundleSimulation> CallBundle(BlockHeader parent, IReadOnlyList<Transaction> transactions, BlockOverride blockOverride, ulong gasCap, CancellationToken cancellationToken);
+        Result<BundleSimulation> CallBundle(BlockHeader parent, Transaction[] transactions, BlockOverride blockOverride, ulong gasCap, CancellationToken cancellationToken);
 
         CallOutput EstimateGas(BlockHeader header, Transaction tx, int errorMarginBasisPoints, Dictionary<Address, AccountOverride>? stateOverride = null, UInt256? blobBaseFeeOverride = null, BlockOverride? blockOverride = null, ulong gasCap = 0, bool noBaseFee = false, CancellationToken cancellationToken = default);
 

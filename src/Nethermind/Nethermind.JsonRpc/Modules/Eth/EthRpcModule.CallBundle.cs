@@ -23,7 +23,8 @@ public partial class EthRpcModule
         if (bundle.Txs is null or []) return ResultWrapper<CallBundleResponse>.Fail("bundle missing txs", ErrorCodes.InvalidParams);
         if (bundle.BlockNumber is null or 0) return ResultWrapper<CallBundleResponse>.Fail("bundle missing blockNumber", ErrorCodes.InvalidParams);
 
-        ulong gasCap = _rpcConfig.GasCap.EffectiveGasCap();
+        // BlockOverride takes no gas limit above long.MaxValue.
+        ulong gasCap = Math.Min(_rpcConfig.GasCap.EffectiveGasCap(), long.MaxValue);
         if (bundle.GasLimit > gasCap)
             return ResultWrapper<CallBundleResponse>.Fail($"GasLimit value is too large, max value {gasCap}", ErrorCodes.InvalidInput);
 

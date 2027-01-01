@@ -25,6 +25,9 @@ using Block = Nethermind.Core.Block;
 using System.Threading;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.TransactionProcessing;
+using Nethermind.Evm.GasPolicy;
+using Nethermind.Core.Messages;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Facade.Eth;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.State;
@@ -240,9 +243,11 @@ namespace Nethermind.Facade
                 : CallShareable(header, tx, cancellationToken, frameRequest);
         }
 
-        public Result<BundleSimulation> CallBundle(BlockHeader parent, IReadOnlyList<Transaction> transactions, BlockOverride blockOverride, ulong gasCap, CancellationToken cancellationToken)
+        public Result<BundleSimulation> CallBundle(BlockHeader parent, Transaction[] transactions, BlockOverride blockOverride, ulong gasCap, CancellationToken cancellationToken)
         {
             (BlockHeader header, IReleaseSpec spec) = CreateBundleBlock(parent, blockOverride);
+            if (ExceedsBlockSize(parent, transactions, spec))
+                return Result<BundleSimulation>.Fail(BlockErrorMessages.ExceededBlockSizeLimit(spec.Eip7934MaxRlpBlockSize));
             if (!processingEnv.TryBuildAndOverride(parent.Clone(), stateOverride: null, blockOverride: null, out Scope<BlockProcessingComponents>? scope))
                 return Result<BundleSimulation>.Fail(StateUnavailable(parent).Error!);
             using IDisposable _ = scope;
@@ -260,17 +265,16 @@ namespace Nethermind.Facade
             Address coinbase = header.GasBeneficiary ?? Address.Zero;
             UInt256 initialBalance = worldState.GetBalance(coinbase);
             UInt256 balanceBefore = initialBalance;
-            ulong gasLimit = Math.Min(header.GasLimit, gasCap);
-            ulong gasUsed = 0;
+            ulong gasLeft = gasCap;
             ulong blobGas = 0;
-            BundledTransactionResult[] results = new BundledTransactionResult[transactions.Count];
+            BundledTransactionResult[] results = new BundledTransactionResult[transactions.Length];
             for (int i = 0; i < results.Length; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 Transaction tx = transactions[i];
                 tx.Hash ??= tx.CalculateHash();
                 blobGas += BlobGasCalculator.CalculateBlobGas(tx);
-                if (GetBundledTransactionError(tx, header, spec, gasLimit - Math.Min(gasLimit, gasUsed), blobGas) is { } error)
+                if (GetBundledTransactionError(tx, header, spec, gasLeft, blobGas) is { } error)
                     return Result<BundleSimulation>.Fail($"transaction {i} ({tx.Hash}): {error}");
 
                 CallOutputTracer tracer = new();
@@ -278,7 +282,7 @@ namespace Nethermind.Facade
                 if (!result.TransactionExecuted)
                     return Result<BundleSimulation>.Fail($"transaction {i} ({tx.Hash}): {result.ErrorDescription}");
 
-                gasUsed += tracer.GasSpent;
+                gasLeft = gasLeft.SaturatingSub(tracer.GasSpent);
                 UInt256 balance = worldState.GetBalance(coinbase);
                 tx.TryCalculatePremiumPerGas(header.BaseFeePerGas, out UInt256 gasPrice);
                 results[i] = new BundledTransactionResult(tx, tracer.GasSpent, gasPrice, balance.SaturatingSub(balanceBefore),
@@ -294,9 +298,24 @@ namespace Nethermind.Facade
             tx.SenderAddress = RecoverTxSender(tx, useSignatureChainId: !spec.ValidateChainId);
             return tx.SenderAddress is null ? "the sender cannot be recovered"
                 : tx.GasLimit > gasLeft ? $"gas limit {tx.GasLimit} exceeds the gas left for the bundle, {gasLeft}"
+                : !FitsBlockGas(tx, header, spec) ? TransactionResult.BlockGasLimitExceeded.ErrorDescription
                 : blobGas > spec.GasCosts.MaxBlobGasPerBlock ? $"the bundle exceeds the blob gas limit of a block, {spec.GasCosts.MaxBlobGasPerBlock}"
                 : txValidator.IsWellFormed(tx, spec, header.GasLimit).Error;
         }
+
+        /// <summary>Whether <paramref name="tx"/> fits in the gas its block has left, in each dimension under EIP-8037.</summary>
+        private static bool FitsBlockGas(Transaction tx, BlockHeader header, IReleaseSpec spec)
+        {
+            (ulong execution, ulong state) = header.GasUsedPerDimension ?? (header.GasUsed, 0);
+            return Eip8037BlockGasInclusionCheck.TryGetBlockGasReservations(tx, spec, out ulong executionReservation, out ulong stateReservation)
+                && Eip8037BlockGasInclusionCheck.Validate(header.GasLimit, execution, state, executionReservation, stateReservation) == Eip8037BlockGasInclusionCheck.Outcome.Ok;
+        }
+
+        /// <summary>Whether a block of only <paramref name="transactions"/> is above the EIP-7934 limit.</summary>
+        /// <remarks>The header of <paramref name="parent"/> stands in for the block's own, whose roots are unknown.</remarks>
+        private static bool ExceedsBlockSize(BlockHeader parent, Transaction[] transactions, IReleaseSpec spec) =>
+            spec.IsEip7934Enabled
+            && (Rlp.GetDecoder<Block>() ?? new BlockDecoder()).GetLength(new Block(parent, new BlockBody(transactions, null, spec.WithdrawalsEnabled ? [] : null)), RlpBehaviors.None) > spec.Eip7934MaxRlpBlockSize;
 
         /// <summary>Creates the header of the block after <paramref name="parent"/> that a bundle runs in, and its spec.</summary>
         private (BlockHeader Header, IReleaseSpec Spec) CreateBundleBlock(BlockHeader parent, BlockOverride blockOverride)
