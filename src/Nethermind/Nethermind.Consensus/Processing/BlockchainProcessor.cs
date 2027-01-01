@@ -228,8 +228,8 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
     }
 
     /// <inheritdoc/>
-    public ValueTask WaitUntilRemovedAsync(Hash256 blockHash, bool executedOnly = false)
-        => _inFlight.TryGetValue(blockHash, out InFlightBlock? inFlight) && (!executedOnly || inFlight.Executed)
+    public ValueTask WaitUntilRemovedAsync(Hash256 blockHash)
+        => _inFlight.TryGetValue(blockHash, out InFlightBlock? inFlight)
             ? new ValueTask(inFlight.Removed)
             : ValueTask.CompletedTask;
 
@@ -303,9 +303,7 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
 
         static InFlightBlock() => Done.SetResult();
 
-        /// <summary>Whether a copy has had its verdict: from here to removal the block is committing.</summary>
-        public bool Executed => _executed;
-
+        /// <summary>Records that a copy has had its verdict: from here to removal the block is committing.</summary>
         public void MarkExecuted() => _executed = true;
 
         public Task Removed

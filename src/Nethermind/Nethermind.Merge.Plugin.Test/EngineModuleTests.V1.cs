@@ -2471,9 +2471,9 @@ public partial class EngineModuleTests
             return false;
         }
 
-        public ValueTask WaitUntilRemovedAsync(Hash256 blockHash, bool executedOnly = false)
+        public ValueTask WaitUntilRemovedAsync(Hash256 blockHash)
         {
-            ValueTask wait = inner.WaitUntilRemovedAsync(blockHash, executedOnly);
+            ValueTask wait = inner.WaitUntilRemovedAsync(blockHash);
             if (IsCalledFromHandler()) probe.OnRemovalWait(blockHash, !wait.IsCompleted);
             return wait;
         }
