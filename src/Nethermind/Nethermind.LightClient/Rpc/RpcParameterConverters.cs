@@ -68,7 +68,9 @@ internal static class RpcParameterConverters
         public override ProofStorageKey Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
         {
             UInt256 key = ReadParameter(ref reader, type, options, Converter).Value;
-            return new(key, IsFullWidth: reader.GetString()!.Length >= FullWidthMinLength);
+            long length = reader.ValueIsEscaped ? reader.GetString()!.Length
+                : reader.HasValueSequence ? reader.ValueSequence.Length : reader.ValueSpan.Length;
+            return new(key, IsFullWidth: length >= FullWidthMinLength);
         }
         public override void Write(Utf8JsonWriter writer, ProofStorageKey value, JsonSerializerOptions options) => throw new NotSupportedException();
     }

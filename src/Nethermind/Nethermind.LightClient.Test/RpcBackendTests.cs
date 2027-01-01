@@ -3,6 +3,7 @@
 
 using System.Collections.Concurrent;
 using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 using Nethermind.Core;
@@ -3093,6 +3094,18 @@ public class RpcBackendTests
     }
 
     private static JsonElement Parameters(params object?[] values) => JsonSerializer.SerializeToElement(values);
+
+    [Test]
+    public void Proof_key_width_counts_decoded_digits([Values(12, 62, 63, 64)] int digits, [Values] bool escaped)
+    {
+        string zeros = string.Concat(Enumerable.Repeat(escaped ? "\\u0030" : "0", digits - 1));
+        Utf8JsonReader reader = new(Encoding.UTF8.GetBytes($"[\"0x{zeros}1\"]"));
+        reader.Read();
+
+        ProofStorageKey[]? keys = new RpcParameterConverters.StorageKeysConverter().Read(ref reader, typeof(ProofStorageKey[]), JsonSerializerOptions.Default);
+
+        Assert.That(keys, Is.EqualTo(new[] { new ProofStorageKey(UInt256.One, IsFullWidth: digits >= 63) }));
+    }
 
     private static IEnumerable<(string Requested, string Echoed)> ProofKeys()
     {
