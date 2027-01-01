@@ -82,8 +82,6 @@ public class ForkTests
     {
         yield return new TestCaseData(Eip4758Prototype.Instance, (Func<IReleaseSpec, bool>)(static spec => spec.IsEip4758Enabled))
         { TestName = "Eip4758Prototype_enables_only_sendall_on_top_of_Amsterdam" };
-        yield return new TestCaseData(Eip8483Prototype.Instance, (Func<IReleaseSpec, bool>)(static spec => spec.IsEip8483Enabled))
-        { TestName = "Eip8483Prototype_enables_only_pq_registration_requests_on_top_of_Amsterdam" };
     }
 
     [TestCaseSource(nameof(AmsterdamPrototypes))]
@@ -184,16 +182,19 @@ public class ForkTests
     }
 
     [Test]
-    public void Bogota_preserves_Amsterdam_without_inclusion_lists()
+    public void Bogota_enables_only_pq_registration_requests_on_top_of_Amsterdam()
     {
         using (Assert.EnterMultipleScope())
         {
             Assert.That(Bogota.Instance.Parent, Is.SameAs(Amsterdam.Instance));
+            Assert.That(Bogota.Instance.IsEip8483Enabled, Is.True);
             Assert.That(Bogota.Instance.IsEip7805Enabled, Is.False);
+            Assert.That(Bogota.Instance.IsEip8141Enabled, Is.False);
+            Assert.That(Bogota.Instance.IsEip4758Enabled, Is.False);
             Assert.That(Bogota.Instance.EngineApiNewPayloadVersion, Is.EqualTo(Amsterdam.Instance.EngineApiNewPayloadVersion));
             Assert.That(Bogota.Instance.EngineApiForkchoiceVersion, Is.EqualTo(Amsterdam.Instance.EngineApiForkchoiceVersion));
             Assert.That(Bogota.Instance.EngineApiGetPayloadVersion, Is.EqualTo(Amsterdam.Instance.EngineApiGetPayloadVersion));
-            Assert.That(Bogota.Instance.IsEip8141Enabled, Is.False);
+            Assert.That(Amsterdam.Instance.IsEip8483Enabled, Is.False);
             Assert.That(Amsterdam.Instance.IsEip7805Enabled, Is.False);
         }
     }
