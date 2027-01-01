@@ -893,6 +893,8 @@ public class BlockchainProcessorTests
 
         public Task<BlockVerdict> EnqueueForVerdict(Block block, ProcessingOptions options = ProcessingOptions.None) => _processor.EnqueueAndWaitForVerdictAsync(block, options);
 
+        public bool HasPendingVerdict(Block block) => _processor.TryGetPendingVerdict(block, out _);
+
         public ProcessingTestContext OnBlockExecuted(Action<BlockExecutedEventArgs> action)
         {
             _branchProcessor.BlockExecuted += (_, args) => action(args);
@@ -1359,6 +1361,7 @@ public class BlockchainProcessorTests
             .OnBlockExecuted(args => answered |= args.Block.Hash == _block1D2.Hash && args.Answered);
         // Taken once the block is suggested, so it carries the total difficulty the tree gave it.
         Block secondCopy = UnrecoveredCopy(_block1D2);
+        secondCopy.InclusionListTransactions = [Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyA).TestObject];
 
         Task<BlockVerdict> first = context.EnqueueForVerdict(_block1D2);
         await processing.Task.WaitAsync(TimeSpan.FromSeconds(10));
@@ -1369,6 +1372,8 @@ public class BlockchainProcessorTests
         {
             Assert.That(firstVerdict.Result, Is.EqualTo(ProcessingResult.Success));
             Assert.That(firstVerdict.Removed.IsCompleted, Is.False, "the verdict comes before the commit");
+            Assert.That(context.HasPendingVerdict(_block1D2), Is.False, "a copy that has had its verdict has none pending");
+            Assert.That(context.HasPendingVerdict(secondCopy), Is.True);
             Assert.That(answered, Is.True, "a verdict handed out makes a later failure the commit's");
             Assert.That(second.IsCompleted, Is.False, "the first copy's verdict is not the second copy's");
         }

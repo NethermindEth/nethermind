@@ -431,8 +431,18 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
         public bool IsPendingFor(Block block) =>
             !_verdict.Task.IsCompleted
             && BlockHash == block.Hash
-            && (inclusionList ?? []).Select(static transaction => transaction.Hash)
-                .SequenceEqual((block.InclusionListTransactions ?? []).Select(static transaction => transaction.Hash));
+            && HasSameInclusionList(block.InclusionListTransactions ?? []);
+
+        private bool HasSameInclusionList(Transaction[] otherList)
+        {
+            Transaction[] ownList = inclusionList ?? [];
+            if (ownList.Length != otherList.Length) return false;
+            for (int i = 0; i < ownList.Length; i++)
+            {
+                if (ownList[i].Hash != otherList[i].Hash) return false;
+            }
+            return true;
+        }
 
         public void Executed(ProcessingResult result) => _verdict.TrySetResult(new BlockVerdict(result, null, null, _removed.Task));
 

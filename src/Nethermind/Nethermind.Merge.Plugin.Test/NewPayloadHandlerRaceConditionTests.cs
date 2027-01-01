@@ -977,11 +977,16 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         Block block = PostMergeBlock();
 
         TaskCompletionSource<AddBlockResult> timedOutSuggest = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource reachedQueueWait = new(TaskCreationOptions.RunContinuationsAsynchronously);
         ReceivedLineLogger logger = new();
         int suggests = 0;
         IBlockProcessingQueue processingQueue = Substitute.For<IBlockProcessingQueue>();
         HeldVerdicts verdicts = new(processingQueue);
-        processingQueue.WaitUntilRemovedAsync(block.Hash!, false).Returns(_ => new ValueTask(verdicts.AllRemoved()));
+        processingQueue.WaitUntilRemovedAsync(block.Hash!, false).Returns(_ =>
+        {
+            reachedQueueWait.TrySetResult();
+            return new ValueTask(verdicts.AllRemoved());
+        });
 
         NewPayloadHandler handler = CreateHandler(
             block,
@@ -1023,6 +1028,7 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         {
             await logger.Received(3).WaitAsync(AnswerWait);
             timedOutSuggest.SetResult(AddBlockResult.AlreadyKnown);
+            await reachedQueueWait.Task.WaitAsync(AnswerWait);
             Assert.That(resent.IsCompleted, Is.False, "the re-submission waits for the queued copy to leave");
             await processingQueue.Received(1).EnqueueAndWaitForVerdictAsync(Arg.Any<Block>(), Arg.Any<ProcessingOptions>());
         }
@@ -1045,10 +1051,15 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
 
         TaskCompletionSource<AddBlockResult> timedOutSuggest = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource syncCopyRemoved = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource reachedQueueWait = new(TaskCreationOptions.RunContinuationsAsynchronously);
         ReceivedLineLogger logger = new();
         int suggests = 0;
         IBlockProcessingQueue processingQueue = Substitute.For<IBlockProcessingQueue>();
-        processingQueue.WaitUntilRemovedAsync(block.Hash!, false).Returns(_ => new ValueTask(syncCopyRemoved.Task));
+        processingQueue.WaitUntilRemovedAsync(block.Hash!, false).Returns(_ =>
+        {
+            reachedQueueWait.TrySetResult();
+            return new ValueTask(syncCopyRemoved.Task);
+        });
         HeldVerdicts verdicts = new(processingQueue);
 
         NewPayloadHandler handler = CreateHandler(
@@ -1079,7 +1090,10 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         try
         {
             await logger.Received(2).WaitAsync(AnswerWait);
+            timedOutSuggest.SetResult(AddBlockResult.AlreadyKnown);
+            await reachedQueueWait.Task.WaitAsync(AnswerWait);
             Assert.That(resent.IsCompleted, Is.False, "the copy in the queue is sync's and carries no list, so the re-submission must wait for it to leave");
+            await processingQueue.DidNotReceive().EnqueueAndWaitForVerdictAsync(Arg.Any<Block>(), Arg.Any<ProcessingOptions>());
         }
         finally
         {

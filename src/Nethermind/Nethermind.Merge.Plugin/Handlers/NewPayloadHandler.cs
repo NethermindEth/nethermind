@@ -958,6 +958,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
     {
         try
         {
+            // The verdict is not awaited: the request it was for has already been answered.
             if (await suggest is AddBlockResult.Added) _ = Enqueue(block, processingOptions, workers);
         }
         catch (Exception e)
