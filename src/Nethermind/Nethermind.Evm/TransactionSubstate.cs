@@ -194,7 +194,9 @@ public readonly ref partial struct TransactionSubstate
         return BuildRevertMessage(isKnownRevertType ? reason : null);
     }
 
-    internal static string BuildRevertMessage(string? decodedReason) =>
+    /// <summary>Formats a decoded revert reason when the caller does not retain the raw payload.</summary>
+    /// <param name="decodedReason">The decoded reason, or <see langword="null"/> if decoding failed. Do not pass the tracer's fallback label.</param>
+    public static string BuildRevertMessage(string? decodedReason) =>
         string.IsNullOrEmpty(decodedReason) ? "execution reverted" : "execution reverted: " + decodedReason;
 
     private string? TryGetErrorMessage(ReadOnlySpan<byte> span)

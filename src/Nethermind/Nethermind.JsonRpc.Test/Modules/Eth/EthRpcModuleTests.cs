@@ -3459,6 +3459,11 @@ public partial class EthRpcModuleTests
         const string reason = "ERC20: transfer amount exceeds allowance";
         yield return new(Prepare.EvmCode.RevertWithSolidityErrorEncoding(reason).Done, 72, $"execution reverted: {reason}");
         yield return new(Prepare.EvmCode.RevertWithSolidityErrorEncoding("revert").Done, 60, "execution reverted: revert");
+        byte[] panic = Prepare.EvmCode
+            .PushData("0x4e487b71").PushData(0).Op(Instruction.MSTORE)
+            .PushData(1).PushData(32).Op(Instruction.MSTORE)
+            .Revert(36, 28).Done;
+        yield return new(panic, 30, "execution reverted: assert(false)");
         yield return new(Prepare.EvmCode.RevertWithCustomError([0x08, 0x0a, 0x1c, 0x27]).Done, 24, "execution reverted");
         yield return new(Prepare.EvmCode.Revert(0, 0).Done, 6, "execution reverted");
     }
