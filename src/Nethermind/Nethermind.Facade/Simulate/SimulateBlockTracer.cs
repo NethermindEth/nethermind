@@ -12,8 +12,10 @@ using Nethermind.Facade.Proxy.Models.Simulate;
 namespace Nethermind.Facade.Simulate;
 
 /// <param name="maxReturnDataSize">The most bytes of return and revert data that the calls of all blocks may keep.</param>
-public class SimulateBlockTracer(bool isTracingLogs, ISpecProvider spec, long maxReturnDataSize = long.MaxValue) : BlockTracerBase<SimulateCallResult, SimulateTxTracer>
+public class SimulateBlockTracer(bool isTracingLogs, ISpecProvider spec, long maxReturnDataSize) : BlockTracerBase<SimulateCallResult, SimulateTxTracer>
 {
+    public SimulateBlockTracer(bool isTracingLogs, ISpecProvider spec) : this(isTracingLogs, spec, long.MaxValue) { }
+
     private long _returnDataSize;
     private ulong _txIndex = 0;
     private ulong _logIndex = 0;

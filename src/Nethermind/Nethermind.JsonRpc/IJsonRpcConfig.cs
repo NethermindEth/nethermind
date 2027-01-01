@@ -273,7 +273,7 @@ public interface IJsonRpcConfig : IConfig
     long? MaxSimulateCallsPerBlockCap { get; set; }
 
     [ConfigItem(Description = "The max total size, in bytes, of the return and revert data of all calls in one `eth_simulateV1` request. A request whose calls return more fails with a client limit error.", DefaultValue = "33554432")]
-    long? MaxSimulateReturnDataSize { get; set; }
+    long? MaxSimulateReturnDataSize { get => null; set { } }
 
     [ConfigItem(Description = "The error margin used in the `eth_estimateGas` JSON-RPC method, in basis points.", DefaultValue = "150")]
     int EstimateErrorMargin { get; set; }
