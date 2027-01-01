@@ -831,8 +831,8 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             // A payload sent again after its request timed out takes the verdict of that request's copy when it carries
             // the same list and the copy has not had its verdict yet. Otherwise: a payload sent again while its first
             // copy is between verdict and removal is known, and marked processed only part way through that window.
-            // Queued again before the copy is gone it would be skipped as not better than head and answered INVALID,
-            // so let the first copy finish first. A copy already gone costs nothing here.
+            // Queued again before the copy is gone it would be executed a second time for an answer the first copy is
+            // about to settle, so let the first copy finish first. A copy already gone costs nothing here.
             Task<BlockVerdict>? verdict = null;
             if (addResult == AddBlockResult.AlreadyKnown)
             {
@@ -1028,6 +1028,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         ProcessingResult.InclusionListUnsatisfied => (ValidationResult.InclusionListUnsatisfied, null),
         ProcessingResult.ProcessingError => (ValidationResult.Invalid, verdict.Message ?? "Block processing failed."),
         ProcessingResult.QueueException => (null, "Block cannot be added to processing queue."),
+        ProcessingResult.Skipped => (null, "Block was skipped by the processing queue."),
         ProcessingResult.MissingBlock => (null, "Block wasn't found in tree."),
         ProcessingResult.Exception => throw new BlockchainException(verdict.Exception?.Message ?? "Block processing threw exception.", verdict.Exception),
         _ => (null, null)

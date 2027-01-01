@@ -1332,7 +1332,7 @@ public class BlockchainProcessorTests
         BlockVerdict lateVerdict = await context.EnqueueForVerdict(_block2D4).WaitAsync(TimeSpan.FromSeconds(10));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(secondVerdict.Result, Is.EqualTo(ProcessingResult.ProcessingError), "skipped as no better than the head the first copy became");
+            Assert.That(secondVerdict.Result, Is.EqualTo(ProcessingResult.Skipped), "skipped as no better than the head the first copy became");
             Assert.That(secondVerdict.Removed.IsCompleted, Is.True, "a removal verdict arrives with its removal done");
             Assert.That(strandedVerdict.Result, Is.EqualTo(ProcessingResult.QueueException));
             Assert.That(lateVerdict.Result, Is.EqualTo(ProcessingResult.QueueException));
@@ -2130,7 +2130,7 @@ public class BlockchainProcessorTests
         await skipped.Removed.WaitAsync(TimeSpan.FromSeconds(10));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(skipped.Result, Is.EqualTo(ProcessingResult.ProcessingError), "skipped as no better than the head");
+            Assert.That(skipped.Result, Is.EqualTo(ProcessingResult.Skipped), "skipped as no better than the head");
             Assert.That(context.FirstFailureSinceLastProcessedBlock, Is.EqualTo(firstFailure), "a skipped block does not move it");
         }
 
