@@ -289,6 +289,7 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
     private int InsertBlockAccessLists(BlockAccessListsSyncBatch batch, out bool onlyHeadersMissing)
     {
         bool hasBreachedProtocol = false;
+        bool reportedUnavailable = false;
         int validResponsesCount = 0;
         int gaps = 0;
         ulong lowestGap = ulong.MaxValue;
@@ -371,6 +372,8 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
             }
             else if (blockInfo is not null)
             {
+                // A reply cut short does not count, since only an explicit null says that the peer lacks the list.
+                reportedUnavailable |= hasAccessListResponse;
                 if (hasAccessListResponse && IsUnavailableEverywhere(blockInfo.BlockNumber, batch.ResponseSourcePeer?.SyncPeer))
                 {
                     MarkInserted(blockInfo.BlockNumber);
@@ -393,7 +396,7 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
 
         UpdateSyncReport();
         LogPostProcessingBatchInfo(batch, validResponsesCount);
-        onlyHeadersMissing = missingHeaders > 0 && validResponsesCount == 0 && !hasBreachedProtocol;
+        onlyHeadersMissing = missingHeaders > 0 && validResponsesCount == 0 && !hasBreachedProtocol && !reportedUnavailable;
         return validResponsesCount;
     }
 

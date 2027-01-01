@@ -198,6 +198,21 @@ public class BlockAccessListsSyncFeedTests
         return result;
     }
 
+    [TestCase(true, ExpectedResult = SyncResponseHandlingResult.NoProgress)]
+    [TestCase(false, ExpectedResult = SyncResponseHandlingResult.Emptish)]
+    public async Task<SyncResponseHandlingResult> Missing_header_does_not_excuse_a_list_the_peer_reports_unavailable(bool explicitNull)
+    {
+        SetUpThreeBlockFeed();
+        using BlockAccessListsSyncBatch batch = (await _feed.PrepareRequest())!;
+        RemoveHeader(batch.Infos[0]!);
+        batch.Response = explicitNull
+            ? BuildBlockAccessLists(EmptyBlockAccessList, null)
+            : BuildBlockAccessLists(EmptyBlockAccessList);
+        batch.ResponseSourcePeer = CreateSession(TestItem.PublicKeyA);
+
+        return _feed.HandleResponse(batch);
+    }
+
     [Test]
     public async Task Delays_the_next_request_once_when_only_headers_are_missing()
     {
