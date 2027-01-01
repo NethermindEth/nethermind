@@ -534,6 +534,41 @@ public partial class EngineModuleTests
     }
 
     [Test]
+    public async Task Payload_refused_by_the_block_tree_is_inserted_when_sent_again([Values] bool parentOnlyInCache)
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain();
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        BlockTree blockTree = (BlockTree)chain.BlockTree;
+        Hash256 startingHead = blockTree.HeadHash!;
+        ExecutionPayload[] requests = await CreateBlockRequestBranch(chain, ExecutionPayload.Create(Build.A.Block.WithNumber(2).TestObject), Address.Zero, parentOnlyInCache ? 3 : 2);
+        ExecutionPayload pivot = requests[0];
+        ExecutionPayload refused = requests[^1];
+
+        foreach (ExecutionPayload request in requests[..^1]) await rpc.engine_newPayloadV1(request);
+        await rpc.engine_forkchoiceUpdatedV1(new(pivot.BlockHash, startingHead, startingHead));
+
+        blockTree.BlockAcceptingNewBlocks();
+        ResultWrapper<PayloadStatusV1> whileRefused = await rpc.engine_newPayloadV1(refused);
+        blockTree.ReleaseAcceptingNewBlocks();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(whileRefused.Data.Status, Is.EqualTo(PayloadStatus.Syncing));
+            Assert.That(chain.BeaconPivot!.ProcessDestination?.Hash, Is.EqualTo(pivot.BlockHash), "destination while refused");
+        }
+
+        await rpc.engine_newPayloadV1(refused);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.BeaconPivot!.ProcessDestination?.Hash, Is.EqualTo(refused.BlockHash), "destination once inserted");
+            foreach (ExecutionPayload request in requests[1..])
+            {
+                Assert.That(blockTree.FindBlock(request.BlockHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded), Is.Not.Null, $"body {request.BlockNumber}");
+                Assert.That(blockTree.FindHeader(request.BlockHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded), Is.Not.Null, $"header {request.BlockNumber}");
+            }
+        }
+    }
+
+    [Test]
     public async Task first_new_payload_set_beacon_main_chain([Values(null, 1000UL)] ulong? finalTotalDifficulty)
     {
         using MergeTestBlockchain chain = await CreateBlockchain(mergeConfig: new MergeConfig { TerminalTotalDifficulty = finalTotalDifficulty?.ToString(), FinalTotalDifficulty = finalTotalDifficulty?.ToString() });
@@ -614,7 +649,7 @@ public partial class EngineModuleTests
     }
 
     [Test]
-    public async Task Can_set_beacon_pivot_in_new_payload_if_null()
+    public async Task Can_set_beacon_pivot_in_new_payload_if_null([Values] bool refusedFirst)
     {
         using MergeTestBlockchain chain = await CreateBlockchain();
         IEngineRpcModule rpc = chain.EngineRpcModule;
@@ -640,6 +675,14 @@ public partial class EngineModuleTests
             .WithPostMergeFlag(true)
             .WithStateRoot(new Hash256("0x1ef7300d8961797263939a3d29bbba4ccf1702fabf02d8ad7a20b454edb6fd2f")).TestObject;
         newBlock2.CalculateHash();
+
+        if (refusedFirst)
+        {
+            BlockTree blockTree = (BlockTree)chain.BlockTree;
+            blockTree.BlockAcceptingNewBlocks();
+            await rpc.engine_newPayloadV1(ExecutionPayload.Create(newBlock2));
+            blockTree.ReleaseAcceptingNewBlocks();
+        }
 
         Assert.That(chain.BeaconPivot!.BeaconPivotExists(), Is.False);
         ResultWrapper<PayloadStatusV1> result = await rpc.engine_newPayloadV1(ExecutionPayload.Create(newBlock2));

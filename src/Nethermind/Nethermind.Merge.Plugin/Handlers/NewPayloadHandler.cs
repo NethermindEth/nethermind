@@ -412,17 +412,20 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
                 return NewPayloadV1Result.Syncing;
             }
 
-            if (_beaconPivot.ProcessDestination is not null && _beaconPivot.ProcessDestination.Hash == block.ParentHash)
+            bool extendsBeaconMainChain = _beaconPivot.ProcessDestination is not null && _beaconPivot.ProcessDestination.Hash == block.ParentHash;
+            if (extendsBeaconMainChain)
             {
                 insertHeaderOptions |= BlockTreeInsertHeaderOptions.MoveToBeaconMainChain; // we're extending our beacon canonical chain
-                _beaconPivot.ProcessDestination = block.Header;
             }
 
-            _beaconPivot.EnsurePivot(block.Header, true);
-            if (_blockTree.Insert(block, BlockTreeInsertBlockOptions.SkipCanAcceptNewBlocks) == AddBlockResult.Added)
+            if (!TryInsertBeaconBlock(block, insertHeaderOptions))
             {
-                _blockTree.Insert(block.Header, _poSSwitcher.FinalTotalDifficulty, insertHeaderOptions);
+                if (_logger.IsInfo) _logger.Info($"Syncing... Block tree is not accepting blocks, {block} not inserted.");
+                return NewPayloadV1Result.Syncing;
             }
+
+            if (extendsBeaconMainChain) _beaconPivot.ProcessDestination = block.Header;
+            _beaconPivot.EnsurePivot(block.Header, true);
 
             if (_logger.IsInfo) _logger.Info($"Syncing... Inserting block {block}.");
             return NewPayloadV1Result.Syncing;
@@ -1067,7 +1070,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
     /// Pop blocks from cache up to ancestor on the beacon chain. Which is then inserted into the block tree
     /// which I assume will switch the canonical chain.
-    /// Return false if no ancestor that is part of beacon chain found.
+    /// Return false if no ancestor that is part of beacon chain found, or the block tree is not accepting blocks.
     private bool TryInsertDanglingBlock(Block block)
     {
         BlockTreeInsertHeaderOptions insertHeaderOptions = BlockTreeInsertHeaderOptions.BeaconBlockInsert | BlockTreeInsertHeaderOptions.MoveToBeaconMainChain;
@@ -1099,10 +1102,12 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
             while (stack.TryPop(out Block? child))
             {
-                if (_blockTree.Insert(child) == AddBlockResult.Added)
+                if (!TryInsertBeaconBlock(child, insertHeaderOptions))
                 {
-                    _blockTree.Insert(child.Header, _poSSwitcher.FinalTotalDifficulty, insertHeaderOptions);
+                    _blockCacheService.TryAddBlock(block);
+                    return false;
                 }
+
                 _blockCacheService.TryRemoveBlock(child.Hash!);
             }
 
@@ -1111,6 +1116,13 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
         return true;
     }
+
+    /// <remarks>
+    /// The body is refused together with the header: a body stored alone makes the block look known, so a resent payload would never store its header.
+    /// </remarks>
+    private bool TryInsertBeaconBlock(Block block, BlockTreeInsertHeaderOptions insertHeaderOptions) =>
+        _blockTree.Insert(block) == AddBlockResult.Added
+        && _blockTree.Insert(block.Header, _poSSwitcher.FinalTotalDifficulty, insertHeaderOptions) == AddBlockResult.Added;
 
     internal enum ValidationResult
     {
