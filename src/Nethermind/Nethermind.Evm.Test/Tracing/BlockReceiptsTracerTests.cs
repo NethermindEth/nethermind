@@ -137,7 +137,7 @@ namespace Nethermind.Evm.Test.Tracing
         [Test]
         public void Nested_receipts_tracers_retain_frame_data([Values] bool failedFrame, [Values] bool blockHandlesFrames)
         {
-            Block block = Build.A.Block.WithTransactions(Build.A.Transaction.WithType(TxType.FrameTx).TestObject).TestObject;
+            Block block = Build.A.Block.WithTransactions(Build.A.Transaction.WithType(TxType.FrameTx).WithSenderAddress(TestItem.AddressA).TestObject).TestObject;
             ITxTracer leaf = Substitute.For<ITxTracer, IFrameTxReceiptTracer>();
             IBlockTracer leafBlock = blockHandlesFrames
                 ? Substitute.For<IBlockTracer, IFrameTxReceiptTracer>()
@@ -246,7 +246,7 @@ namespace Nethermind.Evm.Test.Tracing
         [Test]
         public void Without_receipts_keeps_block_gas_and_forwards_the_outcome([Values] bool failedFrame)
         {
-            Transaction frameTx = Build.A.Transaction.WithType(TxType.FrameTx).TestObject;
+            Transaction frameTx = Build.A.Transaction.WithType(TxType.FrameTx).WithSenderAddress(TestItem.AddressA).TestObject;
             Transaction failedTx = Build.A.Transaction.TestObject;
             Block block = Build.A.Block.WithTransactions(frameTx, failedTx).TestObject;
             ITxTracer txTracer = Substitute.For<ITxTracer>();

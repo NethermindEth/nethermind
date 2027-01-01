@@ -77,14 +77,39 @@ public class FrameTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction
     }
 
     /// <summary>Resolves an account nonce in the call's state, preserving keyed sequences and explicit fee budgets.</summary>
-    public static void ResolveCallNonce(Transaction tx, IAccountStateProvider state, IReleaseSpec spec, FrameTransactionForRpc? request)
+    /// <returns><see cref="FrameTxValidation.FeeTooHigh"/> when the repriced budget reaches 2^128; otherwise <c>null</c>.</returns>
+    public static string? ResolveCallNonce(Transaction tx, IAccountStateProvider state, IReleaseSpec spec, FrameTransactionForRpc? request)
     {
-        if (KeyedNonceManager.UsesKeyedNonce(tx)) return;
+        if (KeyedNonceManager.UsesKeyedNonce(tx)) return null;
         ulong nonce = state.GetNonce(tx.SenderAddress ?? Address.Zero);
-        if (tx.Nonce == nonce) return;
+        if (tx.Nonce == nonce) return null;
         tx.Nonce = nonce;
         // EIP-8250 charges for the encoded nonce, which can change after overrides or earlier simulated calls.
-        if (spec.IsEip8250Enabled) request?.ApplyFeeBudget(tx, spec);
+        if (!spec.IsEip8250Enabled || request is null) return null;
+        request.ApplyFeeBudget(tx, spec);
+        return FrameTxValidation.AreFeesBelow2To128(tx) ? null : FrameTxValidation.FeeTooHigh;
+    }
+
+    /// <summary>Converts a call whose plain nonce the call state resolves, so the budget is not priced at a nonce that is replaced.</summary>
+    public static Result<Transaction> ToCallTransactionAtStateNonce(TransactionForRpc call, IReleaseSpec spec, ulong? gasCap, bool validateFeeCapOrder = true, bool checksFork = true)
+    {
+        ulong? suppliedNonce = null;
+        FrameTransactionForRpc? restore = null;
+        if (call is FrameTransactionForRpc { MaxFee: null, NonceKeys: null or { Length: 0 }, Nonce: not null } stateNonceCall && spec.IsEip8250Enabled)
+        {
+            suppliedNonce = stateNonceCall.Nonce;
+            restore = stateNonceCall;
+            stateNonceCall.Nonce = null;
+        }
+
+        try
+        {
+            return call.ToCallTransaction(spec, gasCap, validateFeeCapOrder: validateFeeCapOrder, checksFork: checksFork);
+        }
+        finally
+        {
+            if (restore is not null) restore.Nonce = suppliedNonce;
+        }
     }
 
     public override Result<Transaction> ToTransaction(bool validateUserInput = false, ulong? gasCap = null, IReleaseSpec? spec = null)
@@ -97,6 +122,16 @@ public class FrameTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction
 
         if (!FrameForRpc.TryToFrames(Frames, out TxFrame[]? frames))
             return RpcTransactionErrors.NullEntryIn("frames");
+
+        if (FrameTxValidation.ProofClaimError(frames) is { } claimError)
+            return claimError;
+
+        if (BlobVersionedHashes is not null)
+        {
+            foreach (byte[]? hash in BlobVersionedHashes)
+                if (hash is not { Length: Eip4844Constants.BytesPerBlobVersionedHash })
+                    return RpcTransactionErrors.InvalidBlobVersionedHashSize;
+        }
 
         // The caller's gas field is not what this type spends, so the cap the base applied to
         // Transaction.GasLimit leaves the work a frame transaction asks for unbounded.
@@ -113,6 +148,8 @@ public class FrameTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction
         tx.Frames = frames;
         tx.BlobVersionedHashes = BlobVersionedHashes;
         ApplyFeeBudget(tx, spec);
+        if (!FrameTxValidation.AreFeesBelow2To128(tx))
+            return FrameTxValidation.FeeTooHigh;
         return tx;
     }
 

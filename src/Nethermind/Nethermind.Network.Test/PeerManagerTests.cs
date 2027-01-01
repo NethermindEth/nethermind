@@ -648,6 +648,9 @@ namespace Nethermind.Network.Test
 
             ctx.PeerPool.GetOrAdd(new Node(new PrivateKeyGenerator().Generate().PublicKey, "1.2.3.5", 30303));
 
+            // The caller dials on its way out unless the update loop selected the candidate first: then a
+            // connect worker holds the claim and dials after GetOrAdd has returned.
+            await ctx.RlpxPeer.WaitForConnectCallsAsync(1, TimeSpan.FromSeconds(5));
             Assert.That(ctx.RlpxPeer.ConnectAsyncCallsCount, Is.EqualTo(1), "the claim was not released, so the freed slot is unusable");
         }
 
@@ -2963,10 +2966,18 @@ namespace Nethermind.Network.Test
                     && Interlocked.Increment(ref fullSlotTimestamps) == 3)
                     waitEntered.TrySetResult();
             });
+            int failedDials = becomesPublic ? 1 : 2;
+            int expectedSelections = becomesPublic ? 2 : 1;
+            // Start reads the pool once, each selection once, and each failed dial once: its removal checks
+            // stats ownership after it has freed the slot.
+            int expectedReads = 1 + expectedSelections + failedDials;
+            TaskCompletionSource readsObserved = new(TaskCreationOptions.RunContinuationsAsynchronously);
             pool.Peers.Returns(_ =>
             {
-                if (Interlocked.Increment(ref candidateReads) == 2)
+                int reads = Interlocked.Increment(ref candidateReads);
+                if (reads == 2)
                     pool.PeerAdded += Raise.Event<EventHandler<PeerEventArgs>>(pool, new PeerEventArgs(occupyingPeer));
+                if (reads == expectedReads) readsObserved.TrySetResult();
                 return ctx.PeerPool.Peers;
             });
             pool.PeerCount.Returns(_ =>
@@ -2998,15 +3009,16 @@ namespace Nethermind.Network.Test
                     if (index < started.Length - 1) completed[index].SetResult(false);
                 }
             }
-            int failedDials = becomesPublic ? 1 : 2;
-            // Failed-dial removal also reads the pool to check stats ownership.
+            // Nothing awaits the first dial. Its failure frees the slot and only then reads the pool, so
+            // everything awaited above can happen before that read.
+            await readsObserved.Task.WaitAsync(TimeSpan.FromSeconds(5));
             int selectionReads = Volatile.Read(ref candidateReads) - 1 - failedDials;
             await ctx.PeerManager.StopAsync();
 
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(waitEntered.Task.IsCompleted, Is.True);
-                Assert.That(selectionReads, Is.EqualTo(becomesPublic ? 2 : 1));
+                Assert.That(selectionReads, Is.EqualTo(expectedSelections));
                 Assert.That(attempts, Is.EqualTo(becomesPublic ? 1 : 3));
                 for (int index = 0; index < failedDials; index++)
                     Assert.That(ctx.PeerPool.Peers[started[index].Task.Result.Id].Stats!.DidEventHappen(NodeStatsEventType.ConnectionFailed), Is.True);

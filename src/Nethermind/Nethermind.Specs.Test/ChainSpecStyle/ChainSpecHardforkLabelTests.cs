@@ -102,7 +102,8 @@ public class ChainSpecHardforkLabelTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(label.EipPropertyNames, Does.Contain(nameof(ChainParameters.BogotaTransitionTimestamp)));
-            Assert.That(label.Eips, Is.Empty);
+            Assert.That(label.EipPropertyNames, Does.Contain(nameof(ChainParameters.Eip8483TransitionTimestamp)));
+            Assert.That(label.Eips, Is.EqualTo([8483]));
         }
     }
 

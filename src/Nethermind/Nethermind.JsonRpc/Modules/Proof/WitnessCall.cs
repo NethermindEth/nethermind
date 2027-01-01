@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Threading;
+using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Stateless;
@@ -9,9 +10,11 @@ using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Evm;
+using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Facade;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Int256;
+using Nethermind.JsonRpc.Exceptions;
 
 namespace Nethermind.JsonRpc.Modules.Proof;
 
@@ -55,7 +58,7 @@ internal sealed class WitnessCall(
 
         // Pass spec so that on pre-Berlin chains type-defaulted transactions are downgraded to Legacy
         // — matches eth_call / trace_call / debug_traceCall.
-        Result<Transaction> txResult = callRequest.ToCallTransaction(specProvider.GetSpec(sourceHeader), jsonRpcConfig.GasCap);
+        Result<Transaction> txResult = FrameTransactionForRpc.ToCallTransactionAtStateNonce(callRequest, specProvider.GetSpec(sourceHeader), jsonRpcConfig.GasCap);
         if (!txResult.Success(out Transaction? tx, out string? error))
         {
             return ResultWrapper<CallResultWithProof>.Fail(error, ErrorCodes.InvalidInput);
@@ -90,7 +93,8 @@ internal sealed class WitnessCall(
 
         Transaction PrepareCall(IAccountStateProvider state)
         {
-            FrameTransactionForRpc.ResolveCallNonce(tx, state, releaseSpec, callRequest as FrameTransactionForRpc);
+            if (FrameTransactionForRpc.ResolveCallNonce(tx, state, releaseSpec, callRequest as FrameTransactionForRpc) is { } feeError)
+                throw new RejectedCallException(new InvalidTransactionException(callHeader, feeError, TransactionResult.ErrorType.MalformedTransaction.WithDetail(feeError)));
             tx.Hash = tx.CalculateHash();
             return tx;
         }

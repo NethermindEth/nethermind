@@ -22,7 +22,11 @@ namespace Nethermind.TxPool
                 if (!_txSigner.TrySign(tx)) return false;
             }
 
-            if (tx.Type == TxType.FrameTx) FrameTxHash.SetHashes(tx);
+            if (tx.Type == TxType.FrameTx)
+            {
+                if (FrameTxValidation.HashingError(tx) is not null) return false;
+                FrameTxHash.SetHashes(tx);
+            }
             else tx.Hash = tx.CalculateHash();
             return true;
         }

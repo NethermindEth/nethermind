@@ -610,6 +610,54 @@ public class ExecutionPayloadTests
         Assert.That(block.Data!.Header.TxRoot, Is.EqualTo(TxTrie.CalculateRoot(replacementRlps)));
     }
 
+    [TestCase(true, 1, false)]
+    [TestCase(false, 0, false)]
+    [TestCase(false, 1, true)]
+    public void Payload_hash_requires_a_valid_proof_claim(bool truncated, byte key, bool valid)
+    {
+        byte[] data = FrameTxTestFrames.ProofData([key], [1], []);
+        TxFrame proof = new(FrameMode.Proof, FrameFlags.None, TestItem.AddressB, 1, 0, truncated ? data[..^1] : data);
+        byte[] encoded = TxDecoder.Instance.Encode(FrameTxTestFrames.FrameTx(proof), RlpBehaviors.SkipTypedWrapping);
+        ExecutionPayload payload = new() { Transactions = [encoded] };
+        using ExecutionPayloadPreparation preparation = new(payload);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(payload.CalculateHashFromEncodedPayload(), valid ? Is.Not.Null : Is.Null);
+            Assert.That(preparation.TryGetBlock().IsError, Is.EqualTo(!valid));
+        }
+    }
+
+    [Test]
+    public void Malformed_frame_cannot_supply_a_payload_hash([Values(1, 65)] int count)
+    {
+        byte[][] transactions = EncodeTxs(count);
+        transactions[^1] = [(byte)TxType.FrameTx, Rlp.EmptyListByte];
+        ExecutionPayload payload = new() { Transactions = transactions };
+        using ExecutionPayloadPreparation preparation = new(payload);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(payload.CalculateHashFromEncodedPayload(), Is.Null);
+            Assert.That(preparation.TryGetBlock().IsError, Is.True);
+        }
+    }
+
+    [Test]
+    public void Missing_transaction_cannot_name_an_ancestor([Values] bool empty)
+    {
+        byte[][] transactions = new byte[1][];
+        if (empty) transactions[0] = [];
+        ExecutionPayload payload = new() { Transactions = transactions };
+        payload.BlockHash = payload.CalculateHashFromEncodedPayload() ?? TestItem.KeccakB;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(IExecutionPayloadParams.NameIfWellFormed(payload, TestItem.KeccakA), Is.Null);
+            Assert.That(payload.TryGetBlock().IsError, Is.True);
+        }
+    }
+
     [Test]
     public void Preparation_does_not_cache_a_root_for_invalid_transactions([Values(1, 64)] int count)
     {
@@ -837,12 +885,15 @@ public class ExecutionPayloadTests
     }
 
     [Test]
-    public void Names_an_ancestor_only_when_the_transactions_decode([Values] bool malformedTransaction)
+    public void Names_an_ancestor_only_when_the_transactions_decode([Values] bool malformedTransaction, [Values] bool frame)
     {
-        byte[] transaction = malformedTransaction ? [0xC0] : TxDecoder.Instance.Encode(Build.A.Transaction.SignedAndResolved().TestObject, RlpBehaviors.SkipTypedWrapping);
+        Transaction transaction = frame ? FrameTxTestFrames.FrameTx(FrameTxTestFrames.SelfVerify()) : Build.A.Transaction.SignedAndResolved().TestObject;
+        byte[] encoded = malformedTransaction
+            ? frame ? [(byte)TxType.FrameTx, 0xC0] : [0xC0]
+            : TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
         DecodeProbePayload payload = DecodeProbePayload.From(Build.A.Block.WithNumber(1).TestObject);
-        payload.Transactions = [transaction];
-        payload.BlockHash = payload.CalculateHashWithoutDecoding()!;
+        payload.Transactions = [encoded];
+        payload.BlockHash = payload.CalculateHashFromEncodedPayload() ?? TestItem.KeccakB;
 
         using (Assert.EnterMultipleScope())
         {
