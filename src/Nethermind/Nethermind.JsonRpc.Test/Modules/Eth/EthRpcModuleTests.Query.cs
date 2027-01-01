@@ -2875,6 +2875,90 @@ public partial class EthRpcModuleTests
         public ulong GetLowestBlock() => inner.GetLowestBlock();
     }
 
+    [Test]
+    public async Task Query_blocks_caller_cancellation_during_final_canonical_check_aborts_immediately()
+    {
+        using TestRpcBlockchain chain = await QueryChain();
+        ulong tip = chain.BlockTree.Head!.Number;
+        Assert.That(tip, Is.GreaterThanOrEqualTo(4UL));
+
+        // 1. Multi-block page: canceling the caller token on the first IsMainChain(Hash256, ...) lookup
+        //    must stop before inspecting remaining blocks and throw OperationCanceledException instead of returning success.
+        using CancellationTokenSource multiCts = new();
+        int multiHashLookups = 0;
+        IBlockFinder multiFinder = new CancelOnHashMainChainBlockFinder(chain.BlockFinder, () =>
+        {
+            multiHashLookups++;
+            multiCts.Cancel();
+        });
+        IQueryRpcModule multiModule = CreateQueryModule(chain, blockFinder: multiFinder);
+        using JsonDocument multiReq = JsonDocument.Parse(JsonSerializer.Serialize(new
+        {
+            fromBlock = "0x1",
+            toBlock = Hex(tip),
+            fields = new { blocks = new[] { "number", "hash" } },
+        }));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.Throws<System.OperationCanceledException>(() => multiModule.eth_queryBlocks(multiReq.RootElement, multiCts.Token));
+            Assert.That(multiHashLookups, Is.EqualTo(1));
+        }
+
+        // 2. Single-block page: canceling during the only IsMainChain(Hash256, ...) lookup must still abort before returning success.
+        using CancellationTokenSource singleCts = new();
+        int singleHashLookups = 0;
+        IBlockFinder singleFinder = new CancelOnHashMainChainBlockFinder(chain.BlockFinder, () =>
+        {
+            singleHashLookups++;
+            singleCts.Cancel();
+        });
+        IQueryRpcModule singleModule = CreateQueryModule(chain, blockFinder: singleFinder);
+        using JsonDocument singleReq = JsonDocument.Parse(JsonSerializer.Serialize(new
+        {
+            fromBlock = "0x1",
+            toBlock = "0x1",
+            fields = new { blocks = new[] { "number", "hash" } },
+        }));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.Throws<System.OperationCanceledException>(() => singleModule.eth_queryBlocks(singleReq.RootElement, singleCts.Token));
+            Assert.That(singleHashLookups, Is.EqualTo(1));
+        }
+    }
+
+    private sealed class CancelOnHashMainChainBlockFinder(IBlockFinder inner, System.Action onHashMainChain) : IBlockFinder
+    {
+        public Hash256? HeadHash => inner.HeadHash;
+        public Hash256? GenesisHash => inner.GenesisHash;
+        public Hash256? PendingHash => inner.PendingHash;
+        public Hash256? FinalizedHash => inner.FinalizedHash;
+        public Hash256? SafeHash => inner.SafeHash;
+        public Block? Head => inner.Head;
+        public long CanonicalChainVersion => inner.CanonicalChainVersion;
+        public bool IsCanonicalUnchangedThrough(long fromVersion, long toVersion, ulong maxBlockNumber) =>
+            inner.IsCanonicalUnchangedThrough(fromVersion, toVersion, maxBlockNumber);
+        public Block? FindBlock(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) => inner.FindBlock(blockHash, options, blockNumber);
+        public Block? FindBlock(ulong blockNumber, BlockTreeLookupOptions options) => inner.FindBlock(blockNumber, options);
+        public bool HasBlock(ulong blockNumber, Hash256 blockHash) => inner.HasBlock(blockNumber, blockHash);
+        public (BlockInfo? Info, ChainLevelInfo? Level) GetInfo(ulong number, Hash256 blockHash) => inner.GetInfo(number, blockHash);
+        public UInt256? GetTotalDifficulty(BlockHeader header) => inner.GetTotalDifficulty(header);
+        public BlockHeader? FindHeader(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) => inner.FindHeader(blockHash, options, blockNumber);
+        public BlockHeader? FindHeader(ulong blockNumber, BlockTreeLookupOptions options) => inner.FindHeader(blockNumber, options);
+        public void FindCanonicalHeadersIfBloomMatches(ulong firstBlockNumber, System.Func<System.ReadOnlySpan<byte>, bool> bloomMatches, System.Memory<BlockHeader?> headers, System.Memory<bool> found) =>
+            inner.FindCanonicalHeadersIfBloomMatches(firstBlockNumber, bloomMatches, headers, found);
+        public void FindCanonicalHeadersIfBloomMatches(System.ReadOnlyMemory<ulong> blockNumbers, System.Func<System.ReadOnlySpan<byte>, bool> bloomMatches, System.Memory<BlockHeader?> headers, System.Memory<bool> found) =>
+            inner.FindCanonicalHeadersIfBloomMatches(blockNumbers, bloomMatches, headers, found);
+        public Hash256? FindBlockHash(ulong blockNumber) => inner.FindBlockHash(blockNumber);
+        public bool IsMainChain(BlockHeader blockHeader) => inner.IsMainChain(blockHeader);
+        public bool IsMainChain(Hash256 blockHash, bool throwOnMissingHash = true)
+        {
+            onHashMainChain();
+            return inner.IsMainChain(blockHash, throwOnMissingHash);
+        }
+        public BlockHeader? FindBestSuggestedHeader() => inner.FindBestSuggestedHeader();
+        public ulong GetLowestBlock() => inner.GetLowestBlock();
+    }
+
     private static IQueryRpcModule CreateQueryModule(TestRpcBlockchain chain, IStoredTraceSource? traces = null, ILogFinder? logFinder = null, IJsonRpcConfig? rpcConfig = null, ILogIndexStorage? logIndex = null, IReceiptFinder? receipts = null, IEthCapabilitiesProvider? caps = null, IReceiptConfig? receiptConfig = null, IBlockFinder? blockFinder = null, IReceiptStorage? receiptStorage = null, IBlockTimestampMsProvider? blockTimestampMsProvider = null) => new QueryRpcModule(
         blockFinder ?? chain.BlockFinder,
         chain.Bridge,

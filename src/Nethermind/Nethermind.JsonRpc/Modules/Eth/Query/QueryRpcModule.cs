@@ -457,7 +457,7 @@ public sealed class QueryRpcModule(
             ulong rangeMax = Math.Max(from.Number, to.Number);
             if (endVersion < 0 || !blockFinder.IsCanonicalUnchangedThrough(startVersion, endVersion, rangeMax)
                 || !blockFinder.IsMainChain(from) || !blockFinder.IsMainChain(to) || !blockFinder.IsMainChain(last)
-                || !AllItemsCanonical(items))
+                || !AllItemsCanonical(items, cancellationToken))
                 throw new ResourceNotFoundException("query range changed during the scan");
 
             // PersistentReceiptStorage.TryGetReceiptsIterator yields an empty iterator when a receipt is pruned
@@ -499,6 +499,7 @@ public sealed class QueryRpcModule(
                 }
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             return ResultWrapper<QueryResponse>.Success(new QueryResponse(data, Ref(from), Ref(to), Ref(last)) { Owned = owned });
         }
         catch (QueryException e)
@@ -1209,11 +1210,12 @@ public sealed class QueryRpcModule(
         }
     }
 
-    private bool AllItemsCanonical(List<Item> items)
+    private bool AllItemsCanonical(List<Item> items, CancellationToken cancellationToken)
     {
         for (int i = 0; i < items.Count; i++)
         {
             if (i > 0 && items[i - 1].Block == items[i].Block && items[i - 1].BlockHash == items[i].BlockHash) continue;
+            cancellationToken.ThrowIfCancellationRequested();
             if (!blockFinder.IsMainChain(items[i].BlockHash, throwOnMissingHash: false)) return false;
         }
 
