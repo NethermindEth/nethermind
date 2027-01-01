@@ -10,6 +10,10 @@ using Nethermind.Serialization.Json;
 
 namespace Nethermind.LightClient.Rpc;
 
+/// <param name="IsFullWidth">Whether the key was sent with 63 or more hex digits.</param>
+/// <remarks>execution-apis <c>eth_getProof</c> echoes a full-width key as 32 bytes and any other as a quantity.</remarks>
+internal readonly record struct ProofStorageKey(UInt256 Value, bool IsFullWidth);
+
 internal static class RpcParameterConverters
 {
     public sealed class StrictAddressConverter : JsonConverter<Address>
@@ -57,11 +61,23 @@ internal static class RpcParameterConverters
         public override void Write(Utf8JsonWriter writer, StorageIndex value, JsonSerializerOptions options) => Converter.Write(writer, value, options);
     }
 
-    public sealed class StorageKeysConverter : JsonConverter<StorageIndex[]>
+    public sealed class ProofStorageKeyParameterConverter : JsonConverter<ProofStorageKey>
     {
-        private static readonly JsonSerializerOptions Options = new() { Converters = { new StorageIndexParameterConverter() } };
-        public override StorageIndex[]? Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) => JsonSerializer.Deserialize<StorageIndex[]>(ref reader, Options);
-        public override void Write(Utf8JsonWriter writer, StorageIndex[] value, JsonSerializerOptions options) => JsonSerializer.Serialize(writer, value, Options);
+        private const int FullWidthMinLength = 2 + 63;
+        private static readonly StorageIndexConverter Converter = new();
+        public override ProofStorageKey Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
+        {
+            UInt256 key = ReadParameter(ref reader, type, options, Converter).Value;
+            return new(key, IsFullWidth: reader.GetString()!.Length >= FullWidthMinLength);
+        }
+        public override void Write(Utf8JsonWriter writer, ProofStorageKey value, JsonSerializerOptions options) => throw new NotSupportedException();
+    }
+
+    public sealed class StorageKeysConverter : JsonConverter<ProofStorageKey[]>
+    {
+        private static readonly JsonSerializerOptions Options = new() { Converters = { new ProofStorageKeyParameterConverter() } };
+        public override ProofStorageKey[]? Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) => JsonSerializer.Deserialize<ProofStorageKey[]>(ref reader, Options);
+        public override void Write(Utf8JsonWriter writer, ProofStorageKey[] value, JsonSerializerOptions options) => throw new NotSupportedException();
     }
 
     private static T? ReadParameter<T>(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options, JsonConverter<T> converter)

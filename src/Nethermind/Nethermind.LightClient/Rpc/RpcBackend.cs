@@ -152,7 +152,7 @@ internal sealed partial class RpcBackend(IExecutionStateSource execution, Func<V
         finally { if (historical) _historicalStateRequests.Release(); }
     }
 
-    internal async Task<AccountProof> GetProofAsync(Address address, StorageIndex[] storageKeys, JsonElement block, CancellationToken cancellationToken)
+    internal async Task<AccountProof> GetProofAsync(Address address, ProofStorageKey[] storageKeys, JsonElement block, CancellationToken cancellationToken)
     {
         if (storageKeys.Length > 64) throw InvalidParameters();
         UInt256[] keys = new UInt256[storageKeys.Length];
@@ -177,7 +177,8 @@ internal sealed partial class RpcBackend(IExecutionStateSource execution, Func<V
                     ExecutionStorageProof slot = proof.StorageProofs[i];
                     if (slot.Key != keys[i] || ExecutionProofVerifier.VerifyStorage(proof.Account.StorageRoot, slot.Key, slot.Proof) != slot.Value)
                         throw new InvalidDataException("Invalid exported storage proof.");
-                    storage[i] = new() { Key = slot.Key.ToBigEndian(), Value = slot.Value.ToBigEndian(), Proof = slot.Proof };
+                    byte[] key = slot.Key.ToBigEndian();
+                    storage[i] = new() { Key = storageKeys[i].IsFullWidth ? key : key.WithoutLeadingZeros().ToArray(), Value = slot.Value.ToBigEndian(), Proof = slot.Proof };
                 }
                 return new()
                 {
