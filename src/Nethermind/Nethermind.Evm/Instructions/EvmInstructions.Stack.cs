@@ -1239,8 +1239,11 @@ public static partial class EvmInstructions
             // Instruction tracers can inspect the expanded memory even when they do not collect logs.
             if (DispatchFlags.ConstTracing && vm.TxExecutionContext.MaterializeLogMemory)
                 vmState.Memory.LoadSpanAfterGas(in position, in length);
-            for (int i = 0; i < TOpCount.Count; i++)
-                if (!stack.PopLimbo()) return TopicStackUnderflow(ref stack, i);
+            if (TOpCount.Count != 0)
+            {
+                if (!stack.EnsureDepth(TOpCount.Count)) return TopicStackUnderflow(ref stack, (int)stack.Head);
+                stack.Head -= TOpCount.Count;
+            }
             return EvmExceptionType.None;
         }
 

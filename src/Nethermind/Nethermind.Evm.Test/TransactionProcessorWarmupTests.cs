@@ -88,8 +88,13 @@ public class TransactionProcessorWarmupTests
 
     private static IEnumerable<TestCaseData> FailedLogs()
     {
-        yield return new TestCaseData(Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.LOG4).Done, 500_000UL)
-            .SetName("Unobserved_log_checks_topic_stack_underflow");
+        for (int available = 0; available < 4; available++)
+        {
+            Prepare program = Prepare.EvmCode.PushData(0).PushData(0);
+            for (int i = 0; i < available; i++) program.PushData(0);
+            yield return new TestCaseData(program.Op(Instruction.LOG4).Done, 500_000UL)
+                .SetName($"Unobserved_log_checks_topic_stack_underflow_with_{available}_topics");
+        }
         yield return new TestCaseData(Prepare.EvmCode.PushData(1).PushData(UInt256.MaxValue).Op(Instruction.LOG0).Done, 500_000UL)
             .SetName("Unobserved_log_checks_memory_overflow");
         yield return new TestCaseData(Prepare.EvmCode.Log(1024, 0).Done, 22_000UL)
