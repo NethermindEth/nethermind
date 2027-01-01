@@ -167,6 +167,47 @@ public partial class BlockDownloaderTests
         Assert.That(noRequest, Is.Null);
     }
 
+    // A single body and several bodies are attached by separate loops.
+    [Test]
+    public async Task Stores_an_access_list_that_arrives_while_the_body_is_handled([Values(1, 2)] int blockCount)
+    {
+        InterfaceLogger logger = Substitute.For<InterfaceLogger>();
+        logger.IsTrace.Returns(true);
+        IForwardHeaderProvider forwardHeaderProvider = Substitute.For<IForwardHeaderProvider>();
+        await using IContainer node = CreateFastSyncNode(configurer: builder => builder
+            .AddSingleton<IForwardHeaderProvider>(forwardHeaderProvider)
+            .AddSingleton<ILogManager>(new OneLoggerLogManager(new ILogger(logger))));
+        Context ctx = node.Resolve<Context>();
+        ctx.StateMissing = true;
+        byte[] accessList = [0xc0];
+        ConfigureBlockAccessListRequest(ctx, forwardHeaderProvider, [.. Enumerable.Repeat(Keccak.Compute(accessList), blockCount)]);
+        BlockDownloader downloader = ctx.ForwardSyncFeedComponent.BlockDownloader;
+        PeerInfo peer = CreateBlockAccessListsPeer((ulong)blockCount);
+
+        BlocksRequest bodyRequest = (await downloader.PrepareRequest(CancellationToken.None))!;
+        BlocksRequest accessListRequest = (await downloader.PrepareRequest(CancellationToken.None))!;
+        BlockHeader[] headers = [.. accessListRequest.BlockAccessListsRequests];
+        Assert.That(headers, Has.Length.EqualTo(blockCount));
+        accessListRequest.BlockAccessLists = BuildBlockAccessLists([.. Enumerable.Repeat(accessList, blockCount)]);
+        bodyRequest.OwnedBodies = new OwnedBlockBodies([.. Enumerable.Range(0, blockCount).Select(static _ => new BlockBody())]);
+
+        // This message is logged between the creation of the block and its assignment to the entry.
+        SyncResponseHandlingResult? accessListResult = null;
+        logger.When(static log => log.Trace(Arg.Is<string>(static message => message.StartsWith("Adding block to requests map"))))
+            .Do(_ => accessListResult ??= downloader.HandleResponse(accessListRequest, peer));
+
+        downloader.HandleResponse(bodyRequest, peer);
+        using BlocksRequest? next = await downloader.PrepareRequest(CancellationToken.None);
+
+        IBlockAccessListStore accessListStore = node.Resolve<IBlockAccessListStore>();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(accessListResult, Is.EqualTo(SyncResponseHandlingResult.OK));
+            Assert.That(ctx.BlockTree.BestSuggestedHeader!.Number, Is.EqualTo((ulong)blockCount));
+            Assert.That(headers.Select(header => accessListStore.Exists(header.Number, header.Hash!)), Is.All.True);
+        }
+    }
+
     [Test]
     public async Task Sizes_each_request_type_by_the_peers_that_serve_it([Values] bool blockAccessListsPeerFree)
     {
