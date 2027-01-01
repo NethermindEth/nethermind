@@ -245,14 +245,17 @@ public partial class DebugRpcModuleTests
     }
 
     [Test]
-    public async Task GetBundleTraces_ends_when_the_request_is_cancelled()
+    public async Task GetBundleTraces_ends_when_the_request_is_cancelled([Values] bool invalidFees)
     {
         using TestRpcBlockchain chain = await CreateChainWithBrokenFirstTrace(new TestLogger());
         IDebugBridge bridge = chain.Container.Resolve<IDebugBridge>();
         using CancellationTokenSource cancellation = new();
         await cancellation.CancelAsync();
+        TransactionForRpc call = invalidFees
+            ? new EIP1559TransactionForRpc { To = TestItem.AddressC, MaxFeePerGas = 1, MaxPriorityFeePerGas = 2 }
+            : CreateTransaction();
 
-        IEnumerable<GethLikeTxTrace> traces = bridge.GetBundleTraces([CreateBundle(CreateTransaction())], BlockParameter.Latest,
+        IEnumerable<GethLikeTxTrace> traces = bridge.GetBundleTraces([CreateBundle(call)], BlockParameter.Latest,
             null, cancellation.Token, new GethTraceOptions()).Single();
 
         Assert.That(() => traces.ToArray(), Throws.InstanceOf<System.OperationCanceledException>());

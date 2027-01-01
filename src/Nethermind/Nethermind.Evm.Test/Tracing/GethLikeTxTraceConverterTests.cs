@@ -69,6 +69,7 @@ public class GethLikeTxTraceConverterTests
         GethLikeTxTrace result = _serializer.Deserialize<GethLikeTxTrace>(json)!;
 
         AssertTraceEquivalent(result, expectedTrace);
+        Assert.That(result.Failed, Is.EqualTo(expectedTrace.Failed));
     }
 
 

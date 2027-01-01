@@ -436,6 +436,8 @@ public class DebugBridge : IDebugBridge
     {
         foreach (TransactionForRpc txForRpc in bundle.Transactions)
         {
+            // A call that cannot be converted is not traced, so nothing else would notice the cancellation.
+            cancellationToken.ThrowIfCancellationRequested();
             Result<Transaction> txResult = txForRpc.ToCallTransaction(spec, gasCap);
             if (txResult.IsError)
             {

@@ -91,6 +91,8 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
             throw new JsonException($"Custom tracer result object is not supported. Unexpected property: {reader.GetString()}");
         }
 
+        // An object that holds only the error has no "failed" property.
+        if (trace is { TraceError: not null, StructLogErrorCode: null }) trace.Failed = true;
         return trace;
     }
 
