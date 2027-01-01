@@ -2490,6 +2490,8 @@ public partial class EngineModuleTests
 
         public Task<BlockVerdict> EnqueueAndWaitForVerdictAsync(Block block, ProcessingOptions processingOptions) => inner.EnqueueAndWaitForVerdictAsync(block, processingOptions);
 
+        public bool TryGetPendingVerdict(Block block, [NotNullWhen(true)] out Task<BlockVerdict>? verdict) => inner.TryGetPendingVerdict(block, out verdict);
+
         public int Count => inner.Count;
 
         public event EventHandler ProcessingQueueEmpty { add => inner.ProcessingQueueEmpty += value; remove => inner.ProcessingQueueEmpty -= value; }

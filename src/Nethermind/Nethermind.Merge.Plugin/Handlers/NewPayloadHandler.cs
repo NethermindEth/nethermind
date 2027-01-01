@@ -69,14 +69,14 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
     private readonly TimeSpan _timeout;
     private readonly TimeProvider _timeProvider;
 
-    /// <summary>The copies this handler handed to the processing queue that have not left it yet.</summary>
+    /// <summary>The copies requests that timed out in their suggest have yet to hand to the processing queue.</summary>
     /// <remarks>
     /// The engine API runs one newPayload at a time, so a request finds here what the requests before it left
     /// behind. The lock is uncontended then; it keeps the list whole on a node that serves newPayload through two
     /// engine modules, each with its own request lock.
     /// </remarks>
-    private readonly List<QueuedCopy> _queuedCopies = [];
-    private readonly Lock _queuedCopiesLock = new();
+    private readonly List<LateCopy> _lateCopies = [];
+    private readonly Lock _lateCopiesLock = new();
 
     private ulong _lastBlockNumber;
     private ulong _lastBlockGasLimit;
@@ -824,7 +824,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             {
                 // The suggest goes on without this request, and a block it adds would otherwise sit in the tree
                 // unqueued until the CL re-sends the payload.
-                TrackQueuedCopy(block.Hash!, inclusionListDigest: null, verdict: null, EnqueueOnceAddedAsync(suggest, block, processingOptions, workers));
+                TrackLateCopy(block.Hash!, EnqueueOnceAddedAsync(suggest, block, processingOptions, workers));
                 throw;
             }
 
@@ -836,8 +836,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             Task<BlockVerdict>? verdict = null;
             if (addResult == AddBlockResult.AlreadyKnown)
             {
-                verdict = FindPendingVerdict(block.Hash!, ilDigest);
-                if (verdict is null)
+                if (!_processingQueue.TryGetPendingVerdict(block, out verdict))
                 {
                     Task removed = WaitForEarlierCopiesAsync(block.Hash!);
                     // Compared against `removed`: a spent budget and a queue with nothing in flight can both be Task.CompletedTask.
@@ -876,7 +875,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
                 // probably the block is already in the processing queue as a result
                 // of a previous newPayload or the block being discovered during syncing
                 // but add it to the processing queue just in case.
-                verdict ??= Enqueue(block, ilDigest, processingOptions, workers);
+                verdict ??= Enqueue(block, processingOptions, workers);
                 // The block is on its way to the queue, so the line costs the verdict nothing from here.
                 receivedLine?.Write();
                 answer = await verdict.TimeoutOn(timeoutTask, cts);
@@ -926,44 +925,31 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         _blockTree.FindHeader(blockHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded) is { Number: ulong number }
         && _blockTree.WasProcessed(number, blockHash);
 
-    /// <summary>The verdict of a copy this handler queued with <paramref name="ilDigest"/> that has not had its verdict yet.</summary>
-    private Task<BlockVerdict>? FindPendingVerdict(Hash256 blockHash, in ValueHash256 ilDigest)
-    {
-        lock (_queuedCopiesLock)
-        {
-            foreach (QueuedCopy copy in _queuedCopies)
-            {
-                if (copy.BlockHash == blockHash && copy.InclusionListDigest == ilDigest && copy.Verdict is { IsCompleted: false } verdict) return verdict;
-            }
-        }
-
-        return null;
-    }
-
     /// <summary>
-    /// Waits out every copy of the block: those in the queue, and those this handler handed over that the queue has
-    /// not taken yet, such as one still waiting on a suggest that outlived its request.
+    /// Waits out every copy of the block: the one a timed-out request is still to queue once its suggest finishes, and
+    /// then those in the queue, which that copy is among by then.
     /// </summary>
-    private Task WaitForEarlierCopiesAsync(Hash256 blockHash)
+    private async Task WaitForEarlierCopiesAsync(Hash256 blockHash)
     {
-        List<Task> copies = [_processingQueue.WaitUntilRemovedAsync(blockHash).AsTask()];
-        lock (_queuedCopiesLock)
+        List<Task> lateCopies = [];
+        lock (_lateCopiesLock)
         {
-            foreach (QueuedCopy copy in _queuedCopies)
+            foreach (LateCopy copy in _lateCopies)
             {
-                if (copy.BlockHash == blockHash && !copy.Left.IsCompleted) copies.Add(copy.Left);
+                if (copy.BlockHash == blockHash) lateCopies.Add(copy.Queued);
             }
         }
 
-        return Task.WhenAll(copies);
+        await Task.WhenAll(lateCopies);
+        await _processingQueue.WaitUntilRemovedAsync(blockHash);
     }
 
-    private void TrackQueuedCopy(Hash256 blockHash, ValueHash256? inclusionListDigest, Task<BlockVerdict>? verdict, Task left)
+    private void TrackLateCopy(Hash256 blockHash, Task queued)
     {
-        lock (_queuedCopiesLock)
+        lock (_lateCopiesLock)
         {
-            _queuedCopies.RemoveAll(static copy => copy.Left.IsCompleted);
-            _queuedCopies.Add(new QueuedCopy(blockHash, inclusionListDigest, verdict, left));
+            _lateCopies.RemoveAll(static copy => copy.Queued.IsCompleted);
+            _lateCopies.Add(new LateCopy(blockHash, queued));
         }
     }
 
@@ -971,49 +957,17 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
     {
         try
         {
-            if (await suggest is not AddBlockResult.Added) return;
+            if (await suggest is AddBlockResult.Added) _ = Enqueue(block, processingOptions, workers);
         }
         catch (Exception e)
         {
             if (_logger.IsDebug) _logger.Debug($"Suggesting {block.ToString(Block.Format.FullHashAndNumber)} failed after its request timed out: {e}");
-            return;
         }
-
-        await CopyLeftAsync(EnqueueForVerdict(block, processingOptions, workers));
     }
 
-    private Task<BlockVerdict> Enqueue(Block block, ValueHash256? inclusionListDigest, ProcessingOptions processingOptions, ParallelUnbalancedWork.WorkerGroup workers)
+    private Task<BlockVerdict> Enqueue(Block block, ProcessingOptions processingOptions, ParallelUnbalancedWork.WorkerGroup workers)
     {
-        Task<BlockVerdict> verdict = EnqueueForVerdict(block, processingOptions, workers);
-        TrackQueuedCopy(block.Hash!, inclusionListDigest, verdict, CopyLeftAsync(verdict));
-        return verdict;
-    }
-
-    /// <remarks>
-    /// Off the request thread: admission can read the block back from storage when the recovery backlog keeps only
-    /// its hash, and the request's budget has to cover that.
-    /// </remarks>
-    private Task<BlockVerdict> EnqueueForVerdict(Block block, ProcessingOptions processingOptions, ParallelUnbalancedWork.WorkerGroup workers) =>
-        Task.Run(() =>
-        {
-            using (workers.Enter()) return _processingQueue.EnqueueAndWaitForVerdictAsync(block, processingOptions);
-        });
-
-    /// <summary>Completes once the copy <paramref name="verdict"/> is for has left the queue, or never got into it.</summary>
-    private static async Task CopyLeftAsync(Task<BlockVerdict> verdict)
-    {
-        BlockVerdict answer;
-        try
-        {
-            answer = await verdict;
-        }
-        catch (Exception)
-        {
-            // Never queued; the request it was handed to reports the failure.
-            return;
-        }
-
-        await answer.Removed;
+        using (workers.Enter()) return _processingQueue.EnqueueAndWaitForVerdictAsync(block, processingOptions);
     }
 
     /// <remarks>
@@ -1120,14 +1074,9 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         InclusionListUnsatisfied
     }
 
-    /// <summary>A copy this handler handed to the processing queue and the inclusion list it carries, so a resend knows whether that copy's verdict is its own.</summary>
-    /// <param name="InclusionListDigest">
-    /// Null for a copy handed over while its suggest was still pending: sync may add the block first and queue a copy
-    /// without the list, so no resend may take the verdict that follows for its own.
-    /// </param>
-    /// <param name="Verdict">The copy's verdict; null for a copy handed over while its suggest was still pending.</param>
-    /// <param name="Left">Completes once the copy is out of the queue, or never got into it.</param>
-    private readonly record struct QueuedCopy(Hash256 BlockHash, ValueHash256? InclusionListDigest, Task<BlockVerdict>? Verdict, Task Left);
+    /// <summary>A copy still to be queued by a request that timed out in its suggest.</summary>
+    /// <param name="Queued">Completes once the processing queue has the copy, or none is to be queued.</param>
+    private readonly record struct LateCopy(Hash256 BlockHash, Task Queued);
 
     // The IL digest disambiguates a resubmission of the same block with a different, per-call IL.
     /// <param name="GasUsedPerDimension">What execution recorded for this block, so a re-validation under a

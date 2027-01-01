@@ -82,6 +82,59 @@ public class BlockchainProcessorTests
         }
     }
 
+    /// <summary>
+    /// A copy is visible to a re-submission as soon as it is queued for its verdict, while the block is still being
+    /// read back from storage, and its verdict is shared only with the same inclusion list and only until it is given.
+    /// </summary>
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public async Task Pending_verdict_is_found_by_block_and_inclusion_list_until_it_is_given([Values] bool withInclusionList)
+    {
+        Transaction[] inclusionList = [Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyA).TestObject];
+        Transaction[] otherList = [Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyB).TestObject];
+        Block block = Build.A.Block.WithNumber(1).TestObject;
+        if (withInclusionList) block.InclusionListTransactions = inclusionList;
+        Block sameList = new(block.Header, block.Body) { InclusionListTransactions = withInclusionList ? [.. inclusionList] : [] };
+        Block differentList = new(block.Header, block.Body) { InclusionListTransactions = otherList };
+
+        using ManualResetEventSlim releaseLookup = new();
+        await using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule())
+            .AddDecorator<IBlockTree>((_, blockTree) => new HeldLookupBlockTree(blockTree, block.Hash!, releaseLookup))
+            .Build();
+        BlockchainProcessor processor = (BlockchainProcessor)container.Resolve<IMainProcessingContext>().BlockchainProcessor;
+        processor.SoftMaxRecoveryQueueSizeInTx = 0;
+
+        Task<BlockVerdict> verdict = processor.EnqueueAndWaitForVerdictAsync(block, ProcessingOptions.None);
+        Task removed = processor.WaitUntilRemovedAsync(block.Hash!).AsTask();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(processor.TryGetPendingVerdict(sameList, out _), Is.True);
+            Assert.That(processor.TryGetPendingVerdict(differentList, out _), Is.False);
+            Assert.That(processor.TryGetPendingVerdict(Build.A.Block.WithNumber(2).TestObject, out _), Is.False);
+            Assert.That(removed.IsCompleted, Is.False);
+        }
+
+        releaseLookup.Set();
+        // A block with a list is not read back, so it waits in the queue until the stop answers it.
+        await processor.StopAsync();
+        BlockVerdict given = await verdict.WaitAsync(TimeSpan.FromSeconds(10));
+        await removed.WaitAsync(TimeSpan.FromSeconds(10));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(given.Result, Is.EqualTo(ProcessingResult.QueueException).Or.EqualTo(ProcessingResult.MissingBlock));
+            Assert.That(processor.TryGetPendingVerdict(sameList, out _), Is.False);
+        }
+    }
+
+    private sealed class HeldLookupBlockTree(IBlockTree inner, Hash256 heldHash, ManualResetEventSlim release) : BlockTreeTestDouble(inner)
+    {
+        public override Block? FindBlock(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null)
+        {
+            if (blockHash == heldHash && !release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("The lookup was not released");
+            return base.FindBlock(blockHash, options, blockNumber);
+        }
+    }
+
     private sealed class FailingLookupBlockTree(IBlockTree inner, Hash256 failingHash) : BlockTreeTestDouble(inner)
     {
         public override Block? FindBlock(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) =>
