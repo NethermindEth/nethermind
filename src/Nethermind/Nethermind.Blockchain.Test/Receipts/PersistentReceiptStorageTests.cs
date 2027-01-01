@@ -2226,7 +2226,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool flatFil
 
     [Test]
     public void An_unindexed_block_is_not_stored_when_its_index_floor_cannot_be_written(
-        [Values(UnindexedStore.Insert, UnindexedStore.Migration, UnindexedStore.BatchDecoded, UnindexedStore.BatchNetwork, UnindexedStore.BatchPrepared)] UnindexedStore store)
+        [Values(UnindexedStore.Insert, UnindexedStore.Migration, UnindexedStore.BatchDecoded, UnindexedStore.BatchNetwork, UnindexedStore.BatchPrepared, UnindexedStore.BatchPreparedNetwork)] UnindexedStore store)
     {
         AssumeStoreTakesTheReceipts(store);
         _receiptConfig.TxLookupLimit = ulong.MaxValue;
