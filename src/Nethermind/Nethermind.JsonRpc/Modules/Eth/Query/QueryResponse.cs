@@ -270,7 +270,8 @@ internal sealed class QueryValueConverter : JsonConverter<QueryValue>
             }
         }
 
-        ArrayBufferWriter<byte> buffer = _scratchBuffer ??= new ArrayBufferWriter<byte>(1024);
+        ArrayBufferWriter<byte> buffer = _scratchBuffer ?? new ArrayBufferWriter<byte>(1024);
+        _scratchBuffer = null;
         HashSet<string> written = _writtenNames ??= [];
         written.Clear();
         writer.WriteStartObject();
@@ -300,6 +301,7 @@ internal sealed class QueryValueConverter : JsonConverter<QueryValue>
         }
 
         writer.WriteEndObject();
+        if (buffer.Capacity <= 1024 * 1024) _scratchBuffer = buffer;
     }
 
     private static void WriteSelectedLog(Utf8JsonWriter writer, ReadOnlySpan<byte> json, HashSet<string>? names, ulong? logIndexOverride)

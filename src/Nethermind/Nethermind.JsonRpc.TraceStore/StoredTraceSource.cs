@@ -49,10 +49,16 @@ public sealed class StoredTraceSource(
 {
     private readonly Lazy<ITraceRpcModule?> _replay = new(() => traceFactory?.Create());
     private readonly SemaphoreSlim _replayLock = new(1, 1);
+    private readonly int _maxDepth = traceStoreConfig?.MaxDepth is > 0 and var d ? d : ParityLikeTraceSerializer.DefaultDepth;
+    private readonly JsonSerializerOptions _traceJsonOptions = new(EthereumJsonSerializer.JsonOptions)
+    {
+        MaxDepth = traceStoreConfig?.MaxDepth is > 0 and var d ? d : ParityLikeTraceSerializer.DefaultDepth
+    };
     private readonly Lock _coverageLock = new();
     private long _cachedCanonicalVersion = -1;
     private ulong _highestHeadNumber;
     private readonly List<CertifiedRange> _certifiedRanges = [];
+    internal int LastParallelWorkerCount { get; private set; }
 
     private readonly record struct CertifiedRange(ulong From, ulong To, Hash256 FromHash, Hash256 ToHash, bool RequiresReplay);
 
@@ -294,12 +300,21 @@ public sealed class StoredTraceSource(
                 {
                     ulong[] batchBlocks = [.. batch];
                     BlockFramesResult[] results = new BlockFramesResult[batchBlocks.Length];
+                    long[] slotBytes = new long[batchBlocks.Length];
                     bool[] completed = new bool[batchBlocks.Length];
                     CancellationTokenSource batchCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                     CancellationToken batchToken = batchCts.Token;
                     SemaphoreSlim slotReady = new(0);
+                    object budgetGate = new();
+                    long byteCap = filter.MaxResponseBytes;
+                    long outstandingBytes = 0;
+                    CancellationTokenRegistration cancelPulse = batchToken.Register(static g =>
+                    {
+                        lock (g!) Monitor.PulseAll(g);
+                    }, budgetGate);
                     int nextSlot = -1;
                     int workerCount = Math.Min(maxWorkers, batchBlocks.Length);
+                    LastParallelWorkerCount = workerCount;
                     int activeWorkers = workerCount;
                     ExceptionDispatchInfo? workerError = null;
                     Task[] workers = new Task[workerCount];
@@ -311,9 +326,31 @@ public sealed class StoredTraceSource(
                             {
                                 while (!batchToken.IsCancellationRequested)
                                 {
+                                    if (byteCap > 0)
+                                    {
+                                        lock (budgetGate)
+                                        {
+                                            while (!batchToken.IsCancellationRequested && outstandingBytes >= byteCap)
+                                            {
+                                                Monitor.Wait(budgetGate);
+                                            }
+                                        }
+                                        if (batchToken.IsCancellationRequested) break;
+                                    }
+
                                     int idx = Interlocked.Increment(ref nextSlot);
                                     if (idx >= batchBlocks.Length) break;
-                                    results[idx] = ReadBlockFrames(batchBlocks[idx], descending, filter, compiled, batchToken);
+                                    BlockFramesResult res = ReadBlockFrames(batchBlocks[idx], descending, filter, compiled, batchToken);
+                                    long bytes = EstimateFramesBytes(res.Frames);
+                                    slotBytes[idx] = bytes;
+                                    if (byteCap > 0 && bytes > 0)
+                                    {
+                                        lock (budgetGate)
+                                        {
+                                            outstandingBytes += bytes;
+                                        }
+                                    }
+                                    results[idx] = res;
                                     Volatile.Write(ref completed[idx], true);
                                     slotReady.Release();
                                 }
@@ -324,6 +361,8 @@ public sealed class StoredTraceSource(
                             catch (Exception ex)
                             {
                                 Interlocked.CompareExchange(ref workerError, ExceptionDispatchInfo.Capture(ex), null);
+                                batchCts.Cancel();
+                                lock (budgetGate) Monitor.PulseAll(budgetGate);
                             }
                             finally
                             {
@@ -359,6 +398,17 @@ public sealed class StoredTraceSource(
                             }
 
                             BlockFramesResult result = results[i];
+                            results[i] = default;
+                            long consumed = slotBytes[i];
+                            slotBytes[i] = 0;
+                            if (byteCap > 0 && consumed > 0)
+                            {
+                                lock (budgetGate)
+                                {
+                                    outstandingBytes -= consumed;
+                                    if (outstandingBytes < byteCap) Monitor.PulseAll(budgetGate);
+                                }
+                            }
                             if (result.BudgetExceeded is { } budget) throw new QueryBudgetExceededException(batchBlocks[i], budget.Message, budget);
                             if (result.Error is not null) throw new ResourceNotFoundException(result.Error);
                             yield return (result.Header!, result.Frames!);
@@ -368,9 +418,11 @@ public sealed class StoredTraceSource(
                     finally
                     {
                         batchCts.Cancel();
+                        lock (budgetGate) Monitor.PulseAll(budgetGate);
                         Task allDone = Task.WhenAll(workers);
                         if (allDone.IsCompleted)
                         {
+                            cancelPulse.Dispose();
                             slotReady.Dispose();
                             batchCts.Dispose();
                         }
@@ -380,11 +432,12 @@ public sealed class StoredTraceSource(
                             _ = allDone.ContinueWith(
                                 static (_, state) =>
                                 {
-                                    (SemaphoreSlim sem, CancellationTokenSource cts) = ((SemaphoreSlim, CancellationTokenSource))state!;
+                                    (CancellationTokenRegistration reg, SemaphoreSlim sem, CancellationTokenSource cts) = ((CancellationTokenRegistration, SemaphoreSlim, CancellationTokenSource))state!;
+                                    reg.Dispose();
                                     sem.Dispose();
                                     cts.Dispose();
                                 },
-                                (slotReady, batchCts),
+                                (cancelPulse, slotReady, batchCts),
                                 TaskScheduler.Default);
                         }
                     }
@@ -453,7 +506,7 @@ public sealed class StoredTraceSource(
                 {
                     int total = InflateGzip(data, ref rented, cancellationToken);
                     ReadOnlySpan<byte> json = rented.AsSpan(0, total);
-                    List<QueryFrame>? frames = ScanBlockJson(block, json, descending, filter, compiled, out bool expand);
+                    List<QueryFrame>? frames = ScanBlockJson(block, json, descending, filter, compiled, _maxDepth, out bool expand);
                     if (!expand)
                     {
                         if (frames is null)
@@ -463,7 +516,7 @@ public sealed class StoredTraceSource(
                         }
                         return new(header, frames, null, null);
                     }
-                    traces = TypeInfoJsonSerializer.Deserialize<List<ParityLikeTxTrace>>(json, EthereumJsonSerializer.JsonOptions);
+                    traces = TypeInfoJsonSerializer.Deserialize<List<ParityLikeTxTrace>>(json, _traceJsonOptions);
                 }
                 finally
                 {
@@ -531,7 +584,19 @@ public sealed class StoredTraceSource(
         }
     }
 
-    private static List<QueryFrame>? ScanBlockJson(Block block, ReadOnlySpan<byte> json, bool descending, QueryTraceFilter filter, CompiledFilter compiled, out bool expand)
+    private static long EstimateFramesBytes(List<QueryFrame>? frames)
+    {
+        if (frames is null || frames.Count == 0) return 0;
+        long total = 0;
+        for (int i = 0; i < frames.Count; i++)
+        {
+            QueryFrame frame = frames[i];
+            total += 256L + frame.Input.Length + frame.Output.Length + (frame.Error?.Length ?? 0) + 6L * frame.TraceAddress.Length;
+        }
+        return total;
+    }
+
+    private static List<QueryFrame>? ScanBlockJson(Block block, ReadOnlySpan<byte> json, bool descending, QueryTraceFilter filter, CompiledFilter compiled, int maxDepth, out bool expand)
     {
         expand = false;
         if (json.Length < 2) return null;
@@ -543,7 +608,7 @@ public sealed class StoredTraceSource(
         int next = 0;
         List<QueryFrame?> raw = [];
 
-        Utf8JsonReader reader = new(json, new JsonReaderOptions { MaxDepth = ParityLikeTraceSerializer.DefaultDepth });
+        Utf8JsonReader reader = new(json, new JsonReaderOptions { MaxDepth = maxDepth });
         if (!reader.Read() || reader.TokenType != JsonTokenType.StartArray) return null;
 
         while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
@@ -1158,6 +1223,7 @@ public sealed class StoredTraceSource(
             {
                 _certifiedRanges.Clear();
                 _cachedCanonicalVersion = canonicalVersion;
+                _highestHeadNumber = currentHead;
                 return;
             }
             if (_cachedCanonicalVersion >= canonicalVersion) return;
@@ -1231,7 +1297,7 @@ public sealed class StoredTraceSource(
                 CertifiedRange range = _certifiedRanges[i];
                 if (range.From > high) break;
                 if (range.To < retentionFloor) continue;
-                if (range.RequiresReplay && (!canTrustCachedReplay || range.From == 0 || stateFloor > range.From - 1)) continue;
+                if (range.RequiresReplay && (!canTrustCachedReplay || stateFloor >= range.To)) continue;
                 candidates.Add(range);
             }
         }
@@ -1244,8 +1310,8 @@ public sealed class StoredTraceSource(
         foreach (CertifiedRange range in candidates)
         {
             ulong effFrom = Math.Max(range.From, retentionFloor);
+            if (range.RequiresReplay) effFrom = Math.Max(effFrom, stateFloor + 1);
             if (effFrom > range.To) continue;
-            if (range.RequiresReplay && (effFrom == 0 || stateFloor > effFrom - 1)) continue;
 
             Hash256? expectedFromHash = effFrom == range.From ? range.FromHash : blockFinder.FindHeader(effFrom)?.Hash;
             if (expectedFromHash is null
@@ -1432,8 +1498,8 @@ public sealed class StoredTraceSource(
                     int total = InflateGzip(data, ref rented, cancellationToken);
                     ReadOnlySpan<byte> json = rented.AsSpan(0, total);
                     valid = block is not null
-                        ? ValidateBlockJsonAvailability(block, json, cancellationToken, out isLegacy)
-                        : ValidateIndexedJsonLegacyCheck(json, cancellationToken, out isLegacy);
+                        ? ValidateBlockJsonAvailability(block, json, _maxDepth, cancellationToken, out isLegacy)
+                        : ValidateIndexedJsonLegacyCheck(json, _maxDepth, cancellationToken, out isLegacy);
                 }
                 finally
                 {
@@ -1476,11 +1542,11 @@ public sealed class StoredTraceSource(
         }
     }
 
-    private static bool ValidateIndexedJsonLegacyCheck(ReadOnlySpan<byte> json, CancellationToken cancellationToken, out bool isLegacy)
+    private static bool ValidateIndexedJsonLegacyCheck(ReadOnlySpan<byte> json, int maxDepth, CancellationToken cancellationToken, out bool isLegacy)
     {
         isLegacy = false;
         if (json.Length < 2) return false;
-        Utf8JsonReader reader = new(json, new JsonReaderOptions { MaxDepth = ParityLikeTraceSerializer.DefaultDepth });
+        Utf8JsonReader reader = new(json, new JsonReaderOptions { MaxDepth = maxDepth });
         if (!reader.Read() || reader.TokenType != JsonTokenType.StartArray) return false;
         while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
         {
@@ -1509,14 +1575,14 @@ public sealed class StoredTraceSource(
         return !reader.Read();
     }
 
-    private static bool ValidateBlockJsonAvailability(Block block, ReadOnlySpan<byte> json, CancellationToken cancellationToken, out bool isLegacy)
+    private static bool ValidateBlockJsonAvailability(Block block, ReadOnlySpan<byte> json, int maxDepth, CancellationToken cancellationToken, out bool isLegacy)
     {
         isLegacy = false;
         if (json.Length < 2) return false;
 
         string blockHash = block.Hash!.ToString();
         bool[] seen = new bool[block.Transactions.Length];
-        Utf8JsonReader reader = new(json, new JsonReaderOptions { MaxDepth = ParityLikeTraceSerializer.DefaultDepth });
+        Utf8JsonReader reader = new(json, new JsonReaderOptions { MaxDepth = maxDepth });
         if (!reader.Read() || reader.TokenType != JsonTokenType.StartArray) return false;
 
         while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)

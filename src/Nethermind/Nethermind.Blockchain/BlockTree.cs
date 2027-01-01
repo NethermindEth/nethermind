@@ -1319,9 +1319,9 @@ namespace Nethermind.Blockchain
                         Math.Max(previousHeadNumber, lastNumber),
                         batch,
                         out _,
+                        ref mutatedCanonical,
                         clampTo: lastNumber,
-                        snapshot: (observedHighWater, observedGeneration),
-                        onCanonicalMutated: () => BeginCanonicalMutation(ref mutatedCanonical));
+                        snapshot: (observedHighWater, observedGeneration));
                 }
                 else if (previousHeadNumber > lastNumber && observedHighWater <= previousHeadNumber)
                 {
@@ -1863,7 +1863,7 @@ namespace Nethermind.Blockchain
                     try
                     {
                         using BatchWrite batch = _chainLevelInfoRepository.StartBatch();
-                        ClearStaleMarkersAbove(block.Number, batch, out _, onCanonicalMutated: () => BeginCanonicalMutation(ref mutatedCanonical));
+                        ClearStaleMarkersAbove(block.Number, batch, out _, ref mutatedCanonical);
                     }
                     finally
                     {
@@ -2303,11 +2303,11 @@ namespace Nethermind.Blockchain
                         newHeadBlock.Number,
                         batch,
                         out sweptAboveNewHead,
+                        ref mutatedCanonical,
                         (startNumber, endNumber.Value),
                         scanThrough: Head!.Number,
                         bypassHighWaterMark: true,
-                        snapshot: (observedHighWater, observedGeneration),
-                        onCanonicalMutated: () => BeginCanonicalMutation(ref mutatedCanonical));
+                        snapshot: (observedHighWater, observedGeneration));
                 }
 
                 for (ulong i = endNumber.Value; i >= startNumber;)

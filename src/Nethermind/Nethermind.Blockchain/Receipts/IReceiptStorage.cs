@@ -60,6 +60,13 @@ namespace Nethermind.Blockchain.Receipts
         void Flush();
 
         /// <summary>
+        /// Monotonically advancing counter bumped before and after any receipt removal, or <c>-1</c> while a removal is
+        /// in progress or when the implementation does not track removals. Callers snapshot this before and after a
+        /// scan or preflight check to detect concurrent pruning or cache invalidation in O(1).
+        /// </summary>
+        long RemovalVersion => -1;
+
+        /// <summary>
         /// Receipts for canonical chain changed.
         /// </summary>
         event EventHandler<BlockReplacementEventArgs>? NewCanonicalReceipts;

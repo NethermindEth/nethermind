@@ -987,7 +987,7 @@ public class OtsRpcModuleTests
     public async Task Stored_trace_source_read_frames_matches_deserialized_traces([Values] bool descending, [Values] bool includeReverted, [Values] bool transfersOnly)
     {
         using IndexEnvironment env = new();
-        await using Fixture f = new(env);
+        await using Fixture f = new(env, positions: true);
         ParityTraceAction nested = new()
         {
             Type = "call",
@@ -1415,6 +1415,7 @@ public class OtsRpcModuleTests
     [Test]
     public async Task Query_traces_legacy_replay_byte_limit_paginates_and_returns_limit_exceeded([Values] bool parallel)
     {
+        Assume.That(!parallel || Environment.ProcessorCount >= 8, "The parallel reader needs at least two workers.");
         TraceStoreConfig traceConfig = new()
         {
             Enabled = true,
@@ -1431,19 +1432,21 @@ public class OtsRpcModuleTests
 
         Block block1 = await chain.AddBlock(ExecutionTransaction(0, TestItem.AddressC, [], 1));
         Block block2 = await chain.AddBlock(ExecutionTransaction(1, TestItem.AddressD, [], 2));
+        Block block3 = await chain.AddBlock(ExecutionTransaction(2, TestItem.AddressC, [], 3));
 
-        // Rewrite block 2 as a legacy trace (Precompiles = null) while block 1 stays post-upgrade.
-        ParityLikeTxTrace trace2 = ReadExecutionTrace(chain, block2);
-        ParityLikeTxTrace legacy2 = new()
+        // Rewrite block 3 as a legacy trace (Precompiles = null) while blocks 1 and 2 stay post-upgrade,
+        // so batch 1 reads block 1 synchronously and batch 2 runs [block 2, block 3] in parallel across >=2 workers.
+        ParityLikeTxTrace trace3 = ReadExecutionTrace(chain, block3);
+        ParityLikeTxTrace legacy3 = new()
         {
-            Action = trace2.Action,
-            BlockHash = trace2.BlockHash,
-            BlockNumber = trace2.BlockNumber,
-            TransactionHash = trace2.TransactionHash,
-            TransactionPosition = trace2.TransactionPosition
+            Action = trace3.Action,
+            BlockHash = trace3.BlockHash,
+            BlockNumber = trace3.BlockNumber,
+            TransactionHash = trace3.TransactionHash,
+            TransactionPosition = trace3.TransactionPosition
         };
-        byte[] legacyBytes = chain.Container.Resolve<ITraceSerializer<ParityLikeTxTrace>>().Serialize([legacy2]);
-        chain.Container.ResolveKeyed<IDb>(TraceStorePlugin.DbName).Set(block2.Hash!, legacyBytes);
+        byte[] legacyBytes = chain.Container.Resolve<ITraceSerializer<ParityLikeTxTrace>>().Serialize([legacy3]);
+        chain.Container.ResolveKeyed<IDb>(TraceStorePlugin.DbName).Set(block3.Hash!, legacyBytes);
 
         IStoredTraceSource source = chain.Container.Resolve<IStoredTraceSource>();
         IQueryRpcModule queryModule = new QueryRpcModule(
@@ -1458,24 +1461,26 @@ public class OtsRpcModuleTests
             chain.Container.Resolve<ILogIndexStorage>(),
             source);
 
-        // Querying 1..2 must yield block 1 as a completed page instead of failing or exposing -38026.
+        // Querying 1..3 must yield blocks 1..2 as a completed page instead of failing or exposing -38026.
         using ResultWrapper<QueryResponse> page1Result = queryModule.eth_queryTraces(JsonSerializer.SerializeToElement(new
         {
             fromBlock = block1.Number.ToHexString(true),
-            toBlock = block2.Number.ToHexString(true),
+            toBlock = block3.Number.ToHexString(true),
         }, EthereumJsonSerializer.JsonOptions));
         using (Assert.EnterMultipleScope())
         {
             Assert.That(page1Result.Result.ResultType, Is.EqualTo(ResultType.Success), page1Result.Result.Error);
-            Assert.That(page1Result.Data.CursorBlock.Number, Is.EqualTo(block1.Number));
-            Assert.That(page1Result.Data.Data["traces"], Has.Count.EqualTo(1));
+            Assert.That(page1Result.Data.CursorBlock.Number, Is.EqualTo(block2.Number));
+            Assert.That(page1Result.Data.Data["traces"], Has.Count.EqualTo(2));
+            if (parallel)
+                Assert.That(((StoredTraceSource)source).LastParallelWorkerCount, Is.GreaterThanOrEqualTo(2), "batch 2 must run with multiple workers");
         }
 
-        // Starting directly at the unaffordable legacy block 2 must return MIP-16 -32005 (LimitExceeded), not -38026.
+        // Starting directly at the unaffordable legacy block 3 must return MIP-16 -32005 (LimitExceeded), not -38026.
         using ResultWrapper<QueryResponse> page2Result = queryModule.eth_queryTraces(JsonSerializer.SerializeToElement(new
         {
-            fromBlock = block2.Number.ToHexString(true),
-            toBlock = block2.Number.ToHexString(true),
+            fromBlock = block3.Number.ToHexString(true),
+            toBlock = block3.Number.ToHexString(true),
         }, EthereumJsonSerializer.JsonOptions));
         using (Assert.EnterMultipleScope())
         {
@@ -1695,14 +1700,16 @@ public class OtsRpcModuleTests
         // Blocks 1..4 are now stored; simulate head at 3, certify 1..3, advance to 4, delete block 1 + rewind head back to 3.
         ulong tip = f.Tree.Head!.Number;
         ulong b1 = tip - 3;
+        ulong b2 = tip - 2;
         ulong b3 = tip - 1;
         ulong currentHeadNum = b3;
         long version = 10;
 
         RewindBlockFinder rewindFinder = new(f.Tree, () => f.Tree.FindBlock(currentHeadNum), () => version);
+        CountingSpanDb countingStore = new(f.Store);
 
         StoredTraceSource source = new(
-            f.Store,
+            countingStore,
             rewindFinder,
             f.Container.Resolve<ITraceSerializer<ParityLikeTxTrace>>(),
             f.Container.Resolve<ISpecProvider>(),
@@ -1719,6 +1726,14 @@ public class OtsRpcModuleTests
 
         Assert.That(() => source.EnsureRangeAvailable(b1, b3, CancellationToken.None),
             Throws.InstanceOf<ResourceNotFoundException>());
+
+        // After rewinding to b3, checking the retained range b2..b3 twice must cache at the rewound height
+        // instead of clearing the cache on every call until head catches up to the old high-water mark.
+        source.EnsureRangeAvailable(b2, b3, CancellationToken.None);
+        int readsAfterFirst = countingStore.TraceReads;
+        source.EnsureRangeAvailable(b2, b3, CancellationToken.None);
+        int readsAfterSecond = countingStore.TraceReads;
+        Assert.That(readsAfterSecond, Is.EqualTo(readsAfterFirst), "second check at rewound head must add zero block trace reads");
     }
 
     private sealed class DelayingBlockSpanDb(IDb inner, Hash256 slowBlockHash, int delayMs) : IDb
@@ -1936,6 +1951,184 @@ public class OtsRpcModuleTests
         int readsAfterSecond = countingDb.SpanReads;
 
         Assert.That(readsAfterSecond, Is.EqualTo(readsAfterFirst), "second availability check of modern suffix must add zero trace reads");
+    }
+
+    [Test]
+    public async Task Stored_trace_source_clips_all_legacy_run_when_state_floor_advances()
+    {
+        using BasicTestBlockchain chain = await CreateExecutionChain(Osaka.Instance);
+        Block b1 = await chain.AddBlock(ExecutionTransaction(0, TestItem.AddressC, [], 1));
+        Block b2 = await chain.AddBlock(ExecutionTransaction(1, TestItem.AddressC, [], 1));
+        Block b3 = await chain.AddBlock(ExecutionTransaction(2, TestItem.AddressC, [], 1));
+        Block b4 = await chain.AddBlock(ExecutionTransaction(3, TestItem.AddressC, [], 1));
+
+        IDb traceDb = chain.Container.ResolveKeyed<IDb>(TraceStorePlugin.DbName);
+        ITraceSerializer<ParityLikeTxTrace> serializer = chain.Container.Resolve<ITraceSerializer<ParityLikeTxTrace>>();
+        foreach (Block blk in new[] { b1, b2, b3, b4 })
+        {
+            ParityLikeTxTrace orig = ReadExecutionTrace(chain, blk);
+            traceDb.Set(blk.Hash!, serializer.Serialize([new ParityLikeTxTrace
+            {
+                Action = orig.Action,
+                BlockHash = orig.BlockHash,
+                BlockNumber = orig.BlockNumber,
+                TransactionHash = orig.TransactionHash,
+                TransactionPosition = orig.TransactionPosition,
+                Precompiles = null,
+            }]));
+        }
+
+        ulong stateOldest = 0;
+        IEthCapabilitiesProvider caps = Substitute.For<IEthCapabilitiesProvider>();
+        caps.GetCapabilities().Returns(_ => new EthCapabilities(
+            new ChainHead(b4.Number, b4.Hash!),
+            new ResourceAvailability(false, stateOldest),
+            new ResourceAvailability(false, 0),
+            new ResourceAvailability(false, 0),
+            new ResourceAvailability(false, stateOldest)));
+
+        CountingSpanDb countingDb = new(traceDb);
+        StoredTraceSource source = new(
+            countingDb,
+            chain.BlockFinder,
+            serializer,
+            chain.SpecProvider,
+            traceStoreConfig: new TraceStoreConfig { Enabled = true, BlocksToKeep = 0, DeserializationParallelization = 1 },
+            traceFactory: chain.Container.Resolve<IRpcModuleFactory<ITraceRpcModule>>(),
+            capabilitiesProvider: caps);
+
+        // Certify all-legacy run b1..b4 while state 0 is available.
+        source.EnsureRangeAvailable(b1.Number, b4.Number, CancellationToken.None);
+
+        // Move state floor to b1 so b1's parent is pruned while b2..b4 still have retained parents.
+        stateOldest = b1.Number;
+        int readsBefore = countingDb.SpanReads;
+        source.EnsureRangeAvailable(b2.Number, b4.Number, CancellationToken.None);
+        source.EnsureRangeAvailable(b2.Number, b4.Number, CancellationToken.None);
+        int readsAfter = countingDb.SpanReads;
+
+        Assert.That(readsAfter, Is.EqualTo(readsBefore), "clipped legacy suffix must stay cached with zero trace re-reads");
+    }
+
+    [Test]
+    public async Task Stored_trace_source_respects_configured_max_depth()
+    {
+        await using Fixture f = new(positions: true);
+        // Build a nested trace of depth 8 (more than MaxDepth = 4, less than MaxDepth = 32).
+        ParityTraceAction leaf = new()
+        {
+            Type = "call",
+            CallType = "call",
+            From = TestItem.AddressA,
+            To = TestItem.AddressB,
+            Gas = 10_000,
+            Input = Array.Empty<byte>(),
+            TraceAddress = new[] { 0, 0, 0, 0 },
+            Result = new ParityTraceResult { GasUsed = 1_000, Output = [] },
+        };
+        ParityTraceAction cur = leaf;
+        for (int depth = 3; depth >= 0; depth--)
+        {
+            cur = new ParityTraceAction
+            {
+                Type = "call",
+                CallType = "call",
+                From = TestItem.AddressA,
+                To = TestItem.AddressB,
+                Gas = 50_000,
+                Input = Array.Empty<byte>(),
+                TraceAddress = new int[depth],
+                Result = new ParityTraceResult { GasUsed = 2_000, Output = [] },
+                Subtraces = [cur],
+            };
+        }
+
+        f.AddBlock(cur);
+        Block block = f.Tree.Head!;
+        ITraceSerializer<ParityLikeTxTrace> serializer = f.Container.Resolve<ITraceSerializer<ParityLikeTxTrace>>();
+
+        StoredTraceSource shallowSource = new(
+            f.Store,
+            f.Tree,
+            serializer,
+            f.Container.Resolve<ISpecProvider>(),
+            traceStoreConfig: new TraceStoreConfig { Enabled = true, MaxDepth = 4, DeserializationParallelization = 1 });
+
+        StoredTraceSource deepSource = new(
+            f.Store,
+            f.Tree,
+            serializer,
+            f.Container.Resolve<ISpecProvider>(),
+            traceStoreConfig: new TraceStoreConfig { Enabled = true, MaxDepth = 64, DeserializationParallelization = 1 });
+
+        QueryTraceFilter filter = new(null, null, null, true, false, null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(() => shallowSource.EnsureRangeAvailable(block.Number, block.Number, CancellationToken.None),
+                Throws.InstanceOf<ResourceNotFoundException>());
+            Assert.That(() => shallowSource.ReadFrames(block.Number, block.Number, false, filter, CancellationToken.None).ToList(),
+                Throws.InstanceOf<ResourceNotFoundException>());
+            Assert.That(() => deepSource.EnsureRangeAvailable(block.Number, block.Number, CancellationToken.None), Throws.Nothing);
+            Assert.That(deepSource.ReadFrames(block.Number, block.Number, false, filter, CancellationToken.None).Single().Frames, Has.Count.EqualTo(5));
+        }
+    }
+
+    [Test]
+    public async Task Stored_trace_source_parallel_read_bounds_outstanding_decoded_bytes()
+    {
+        Assume.That(Environment.ProcessorCount >= 8, "The parallel reader needs at least two workers.");
+        await using Fixture f = new(positions: true);
+        byte[] payload = new byte[4096];
+        Array.Fill(payload, (byte)0xab);
+        ulong first = 0;
+        ulong last = 0;
+        for (int i = 0; i < 16; i++)
+        {
+            ParityTraceAction action = new()
+            {
+                Type = "call",
+                CallType = "call",
+                From = TestItem.AddressA,
+                To = TestItem.AddressB,
+                Gas = 50_000,
+                Input = payload,
+                TraceAddress = Array.Empty<int>(),
+                Result = new ParityTraceResult { GasUsed = 1_000, Output = [] },
+            };
+            f.AddBlock(action);
+            Block blk = f.Tree.Head!;
+            if (i == 0) first = blk.Number;
+            last = blk.Number;
+        }
+
+        CountingSpanDb countingStore = new(f.Store);
+        StoredTraceSource source = new(
+            countingStore,
+            f.Tree,
+            f.Container.Resolve<ITraceSerializer<ParityLikeTxTrace>>(),
+            f.Container.Resolve<ISpecProvider>(),
+            traceStoreConfig: new TraceStoreConfig { Enabled = true, BlocksToKeep = 0, DeserializationParallelization = 4 });
+
+        // Warm availability cache so subsequent ReadFrames only counts decode reads.
+        source.EnsureRangeAvailable(first, last, CancellationToken.None);
+        int readsBefore = countingStore.SpanReads;
+
+        // Each block decodes ~8.4 KiB of hex input; with MaxResponseBytes = 8 KiB, parallel workers in the
+        // 8-block batch must stop claiming new slots once outstanding decoded bytes reach 8 KiB.
+        QueryTraceFilter tightFilter = new(null, null, null, true, false, null, MaxResponseBytes: 8_192);
+        using IEnumerator<(BlockHeader Header, List<QueryFrame> Frames)> enumerator =
+            source.ReadFrames(first, last, descending: false, tightFilter, CancellationToken.None).GetEnumerator();
+
+        // Batch 1 (1 block) + start of Batch 2 (4 blocks) + start of Batch 3 (8 blocks):
+        // Stop right after pulling the first block of batch 3 (block index 5) and wait briefly for any unthrottled workers.
+        for (int k = 0; k < 6; k++)
+            Assert.That(enumerator.MoveNext(), Is.True);
+
+        await Task.Delay(50);
+        int decodeReads = countingStore.SpanReads - readsBefore;
+        // Without backpressure, batch 3 would eagerly decode all 8 blocks (1+4+8 = 13 reads).
+        // With backpressure at 8 KiB (1 block fills cap), at most workerCount + already-consumed blocks are read.
+        Assert.That(decodeReads, Is.LessThan(13), "parallel workers must pause claiming slots once outstanding decoded bytes exceed the page budget");
     }
 
     [Test]
@@ -2205,13 +2398,16 @@ public class OtsRpcModuleTests
     private sealed class CountingSpanDb(IDb inner) : IDb
     {
         private int _spanReads;
+        private int _traceReads;
         public int SpanReads => Volatile.Read(ref _spanReads);
+        public int TraceReads => Volatile.Read(ref _traceReads);
         public string Name => inner.Name;
         public byte[]? this[ReadOnlySpan<byte> key] { get => inner[key]; set => inner[key] = value; }
         public byte[]? Get(ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None) => inner.Get(key, flags);
         public Span<byte> GetSpan(scoped ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None)
         {
             Interlocked.Increment(ref _spanReads);
+            if (!key.SequenceEqual(TraceStorePruner.CheckpointKey)) Interlocked.Increment(ref _traceReads);
             return inner.GetSpan(key, flags);
         }
         public void DangerousReleaseMemory(in ReadOnlySpan<byte> span) => inner.DangerousReleaseMemory(in span);

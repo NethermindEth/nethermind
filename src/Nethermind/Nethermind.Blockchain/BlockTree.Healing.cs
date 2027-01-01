@@ -52,7 +52,7 @@ namespace Nethermind.Blockchain
             {
                 using BatchWrite batch = _chainLevelInfoRepository.StartBatch();
 
-                repairedAbove = ClearStaleMarkersAbove(start.Number, batch, out _, bypassHighWaterMark: true, onCanonicalMutated: () => BeginCanonicalMutation(ref mutatedCanonical));
+                repairedAbove = ClearStaleMarkersAbove(start.Number, batch, out _, ref mutatedCanonical, bypassHighWaterMark: true);
                 repairedBelow = RepairMarkersBelow(start, maxBlockDepth, batch, ref mutatedCanonical);
             }
             finally
@@ -98,12 +98,12 @@ namespace Nethermind.Blockchain
             ulong fromExclusive,
             BatchWrite batch,
             out bool completedSweep,
+            ref bool mutatedCanonical,
             (ulong Start, ulong End)? deletedRange = null,
             ulong? scanThrough = null,
             ulong? clampTo = null,
             bool bypassHighWaterMark = false,
-            (ulong Level, long Generation)? snapshot = null,
-            Action? onCanonicalMutated = null)
+            (ulong Level, long Generation)? snapshot = null)
         {
             // Cap at the highest level we could have written — a corrupted DB must not drive an unbounded scan.
             ulong bestKnown = Math.Max(BestKnownNumber, BestKnownBeaconNumber);
@@ -171,7 +171,7 @@ namespace Nethermind.Blockchain
 
                         if (level.HasBlockOnMainChain)
                         {
-                            onCanonicalMutated?.Invoke();
+                            BeginCanonicalMutation(ref mutatedCanonical);
                             level.HasBlockOnMainChain = false;
                             _chainLevelInfoRepository.PersistLevel(currentNumber, level, batch);
                             cleared++;

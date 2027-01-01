@@ -661,6 +661,7 @@ public partial class EthRpcModuleTests
             inner.Insert(block, txReceipts, spec, ensureCanonical, writeFlags, lastBlockNumber);
         public bool HasBlock(ulong blockNumber, Hash256 hash) => inner.HasBlock(blockNumber, hash);
         public void RemoveReceipts(Block block) => inner.RemoveReceipts(block);
+        public long RemovalVersion => inner.RemovalVersion;
         public event System.EventHandler<BlockReplacementEventArgs>? NewCanonicalReceipts { add => inner.NewCanonicalReceipts += value; remove => inner.NewCanonicalReceipts -= value; }
         public event System.EventHandler<ReceiptsEventArgs>? ReceiptsInserted { add => inner.ReceiptsInserted += value; remove => inner.ReceiptsInserted -= value; }
     }
@@ -1308,8 +1309,9 @@ public partial class EthRpcModuleTests
         using TestRpcBlockchain chain = await QueryChain();
         ulong head = chain.BlockTree.Head!.Number;
         CountingFindBlockFinder countingFinder = new(chain.BlockFinder);
+        CountingReceiptStorage countingReceipts = new(chain.ReceiptStorage);
 
-        FullInfoReceiptFinder fullInfoFinder = new(chain.ReceiptStorage, Substitute.For<IReceiptsRecovery>(), chain.BlockFinder);
+        FullInfoReceiptFinder fullInfoFinder = new(countingReceipts, Substitute.For<IReceiptsRecovery>(), chain.BlockFinder);
         IEthCapabilitiesProvider caps = Substitute.For<IEthCapabilitiesProvider>();
         caps.GetCapabilities().Returns(new EthCapabilities(
             new ChainHead(head, chain.BlockTree.Head.Hash!),
@@ -1318,32 +1320,91 @@ public partial class EthRpcModuleTests
             new ResourceAvailability(false, 0),
             new ResourceAvailability(true)));
 
-        // Non-matching log query over 1..head: preflight should use receiptStorage.HasBlock via FullInfoReceiptFinder without FindBlock body loads.
+        // Page 1 over 1..head certifies stored receipts via IReceiptStorage.HasBlock without loading block bodies.
         IQueryRpcModule module = CreateQueryModule(
             chain,
             receipts: fullInfoFinder,
-            receiptStorage: chain.ReceiptStorage,
+            receiptStorage: countingReceipts,
             caps: caps,
             receiptConfig: new ReceiptConfig { StoreReceipts = true, DeriveFromState = false },
             blockFinder: countingFinder);
 
-        JsonNode page = Result(await RpcTest.TestSerializedRequest(module, "eth_queryLogs", new
+        JsonNode page1 = Result(await RpcTest.TestSerializedRequest(module, "eth_queryTransactions", new
         {
             fromBlock = "0x1",
+            toBlock = Hex(head),
+            target = "0x1",
+            fields = new { transactions = new[] { "hash", "status" } },
+        }));
+
+        int headersAfterPage1 = countingFinder.FindHeaderCalls;
+        int hasBlockAfterPage1 = countingReceipts.HasBlockCalls;
+        int findBlockAfterPage1 = countingFinder.FindBlockCalls;
+
+        // Page 2 over 2..head must reuse certified receipt coverage: zero HasBlock probes and O(1) header probes.
+        JsonNode page2 = Result(await RpcTest.TestSerializedRequest(module, "eth_queryTransactions", new
+        {
+            fromBlock = "0x2",
+            toBlock = Hex(head),
+            target = "0x1",
+            fields = new { transactions = new[] { "hash", "status" } },
+        }));
+
+        int page2HeaderDelta = countingFinder.FindHeaderCalls - headersAfterPage1;
+        int page2HasBlockDelta = countingReceipts.HasBlockCalls - hasBlockAfterPage1;
+        int page2FindBlockDelta = countingFinder.FindBlockCalls - findBlockAfterPage1;
+
+        // Removing receipts for a block in the cached range must invalidate the coverage cache immediately.
+        Block lastNonEmpty = chain.BlockTree.FindBlock(head)!;
+        Assert.That(lastNonEmpty.Transactions, Is.Not.Empty);
+        chain.ReceiptStorage.RemoveReceipts(lastNonEmpty);
+
+        using JsonDocument afterRemoval = JsonDocument.Parse(await RpcTest.TestSerializedRequest(module, "eth_queryLogs", new
+        {
+            fromBlock = "0x2",
             toBlock = Hex(head),
             filter = new { address = new Address("0x000000000000000000000000000000000000dead").ToString(true, false) },
         }));
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(page["data"]!["logs"]!.AsArray(), Is.Empty);
-            Assert.That(countingFinder.FindBlockCalls, Is.EqualTo(0), "preflight should probe IReceiptStorage.HasBlock without loading block bodies");
+            Assert.That(Number(page1["cursorBlock"]!["number"]!), Is.LessThan(head));
+            Assert.That(Number(page2["cursorBlock"]!["number"]!), Is.GreaterThanOrEqualTo(2UL));
+            Assert.That(hasBlockAfterPage1, Is.GreaterThan(0), "first page must verify stored receipts");
+            Assert.That(page2HasBlockDelta, Is.EqualTo(0), "second page must reuse cached receipt coverage with zero HasBlock probes");
+            Assert.That(page2HeaderDelta, Is.LessThanOrEqualTo(4), "second page must only perform O(1) endpoint header checks");
+            Assert.That(page2FindBlockDelta, Is.LessThanOrEqualTo(2), "second page must only load scanned block(s), not preflight the remaining range");
+            Assert.That(afterRemoval.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.StandardResourceNotFound));
         }
+    }
+
+    private sealed class CountingReceiptStorage(IReceiptStorage inner) : IReceiptStorage
+    {
+        public int HasBlockCalls { get; private set; }
+        public long RemovalVersion => inner.RemovalVersion;
+        public Hash256? FindBlockHash(Hash256 txHash) => inner.FindBlockHash(txHash);
+        public TxReceipt[] Get(Block block, bool recover = true, bool recoverSender = true) => inner.Get(block, recover, recoverSender);
+        public TxReceipt[] Get(Hash256 blockHash, bool recover = true) => inner.Get(blockHash, recover);
+        public bool CanGetReceiptsByHash(ulong blockNumber) => inner.CanGetReceiptsByHash(blockNumber);
+        public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator) => inner.TryGetReceiptsIterator(blockNumber, blockHash, out iterator);
+        public void Insert(Block block, TxReceipt[]? txReceipts, bool ensureCanonical, WriteFlags writeFlags = WriteFlags.None, ulong? lastBlockNumber = null) =>
+            inner.Insert(block, txReceipts, ensureCanonical, writeFlags, lastBlockNumber);
+        public void Insert(Block block, TxReceipt[]? txReceipts, IReleaseSpec spec, bool ensureCanonical, WriteFlags writeFlags = WriteFlags.None, ulong? lastBlockNumber = null) =>
+            inner.Insert(block, txReceipts, spec, ensureCanonical, writeFlags, lastBlockNumber);
+        public bool HasBlock(ulong blockNumber, Hash256 hash)
+        {
+            HasBlockCalls++;
+            return inner.HasBlock(blockNumber, hash);
+        }
+        public void RemoveReceipts(Block block) => inner.RemoveReceipts(block);
+        public event System.EventHandler<BlockReplacementEventArgs>? NewCanonicalReceipts { add => inner.NewCanonicalReceipts += value; remove => inner.NewCanonicalReceipts -= value; }
+        public event System.EventHandler<ReceiptsEventArgs>? ReceiptsInserted { add => inner.ReceiptsInserted += value; remove => inner.ReceiptsInserted -= value; }
     }
 
     private sealed class CountingFindBlockFinder(IBlockFinder inner) : IBlockFinder
     {
         public int FindBlockCalls { get; private set; }
+        public int FindHeaderCalls { get; private set; }
         public Hash256? HeadHash => inner.HeadHash;
         public Hash256? GenesisHash => inner.GenesisHash;
         public Hash256? PendingHash => inner.PendingHash;
@@ -1364,8 +1425,16 @@ public partial class EthRpcModuleTests
         public bool HasBlock(ulong blockNumber, Hash256 blockHash) => inner.HasBlock(blockNumber, blockHash);
         public (BlockInfo? Info, ChainLevelInfo? Level) GetInfo(ulong number, Hash256 blockHash) => inner.GetInfo(number, blockHash);
         public UInt256? GetTotalDifficulty(BlockHeader header) => inner.GetTotalDifficulty(header);
-        public BlockHeader? FindHeader(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) => inner.FindHeader(blockHash, options, blockNumber);
-        public BlockHeader? FindHeader(ulong blockNumber, BlockTreeLookupOptions options) => inner.FindHeader(blockNumber, options);
+        public BlockHeader? FindHeader(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null)
+        {
+            FindHeaderCalls++;
+            return inner.FindHeader(blockHash, options, blockNumber);
+        }
+        public BlockHeader? FindHeader(ulong blockNumber, BlockTreeLookupOptions options)
+        {
+            FindHeaderCalls++;
+            return inner.FindHeader(blockNumber, options);
+        }
         public void FindCanonicalHeadersIfBloomMatches(ulong firstBlockNumber, System.Func<System.ReadOnlySpan<byte>, bool> bloomMatches, System.Memory<BlockHeader?> headers, System.Memory<bool> found) =>
             inner.FindCanonicalHeadersIfBloomMatches(firstBlockNumber, bloomMatches, headers, found);
         public void FindCanonicalHeadersIfBloomMatches(System.ReadOnlyMemory<ulong> blockNumbers, System.Func<System.ReadOnlySpan<byte>, bool> bloomMatches, System.Memory<BlockHeader?> headers, System.Memory<bool> found) =>
@@ -1879,6 +1948,363 @@ public partial class EthRpcModuleTests
             Assert.That(wrapper.Data.CursorBlock.Number, Is.EqualTo(bEmpty));
             Assert.That(wrapper.Data.Data["logs"], Has.Count.EqualTo(1));
             Assert.That(wrapper.Data.Owned, Has.Count.EqualTo(1), "rejected hit block's pooled chunk must not remain in Owned");
+        }
+    }
+
+    [Test]
+    public async Task Query_ascending_logs_eip8116_slow_receipt_read_after_empty_gap_returns_exact_gap_cursor()
+    {
+        OverridableReleaseSpec eip8116Spec = new(Prague.Instance) { IsEip8116Enabled = true };
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .WithConfig(new JsonRpcConfig { Timeout = -1 })
+            .Build(new TestSpecProvider(eip8116Spec));
+
+        ulong nonce1 = chain.ReadOnlyState.GetNonce(TestItem.AddressA);
+        Transaction hit1 = Build.A.Transaction.WithCode(QueryLogsInitCode).WithNonce(nonce1).WithGasLimit(1_000_000).WithGasPrice(20.GWei).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        await chain.AddBlock(hit1);
+        ulong bHit1 = chain.BlockTree.Head!.Number;
+
+        await chain.AddBlock();
+        ulong bEmpty = chain.BlockTree.Head!.Number;
+
+        ulong nonce2 = chain.ReadOnlyState.GetNonce(TestItem.AddressA);
+        Transaction hit2 = Build.A.Transaction.WithCode(QueryLogsInitCode).WithNonce(nonce2).WithGasLimit(1_000_000).WithGasPrice(20.GWei).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        await chain.AddBlock(hit2);
+        ulong bHit2 = chain.BlockTree.Head!.Number;
+
+        // Stall TryGetReceiptsIterator on bHit2 (used by EIP-8116 ComputeTxLogOffsets) after preflight passes.
+        // The empty gap bEmpty must already be committed before the EIP-8116 receipt read on bHit2 runs.
+        IReceiptStorage slowReceipts = new DelayingReceiptStorage(chain.ReceiptStorage, bHit2, 250);
+        IEthCapabilitiesProvider caps = Substitute.For<IEthCapabilitiesProvider>();
+        caps.GetCapabilities().Returns(new EthCapabilities(
+            new ChainHead(bHit2, chain.BlockTree.Head.Hash!),
+            new ResourceAvailability(true),
+            new ResourceAvailability(false, 0),
+            new ResourceAvailability(false, 0),
+            new ResourceAvailability(true)));
+
+        IQueryRpcModule module = CreateQueryModule(
+            chain,
+            receipts: slowReceipts,
+            receiptStorage: slowReceipts,
+            rpcConfig: new JsonRpcConfig { Timeout = 120 },
+            caps: caps,
+            receiptConfig: new ReceiptConfig { StoreReceipts = true, DeriveFromState = false });
+
+        JsonNode page = Result(await RpcTest.TestSerializedRequest(module, "eth_queryLogs", new
+        {
+            fromBlock = Hex(bHit1),
+            toBlock = Hex(bHit2),
+            filter = new { topics = new object?[] { QueryTopic } },
+            fields = new { logs = new[] { "logIndex" } },
+        }));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Number(page["cursorBlock"]!["number"]!), Is.EqualTo(bEmpty));
+            Assert.That(page["data"]!["logs"]!.AsArray().Count, Is.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public async Task Query_frame_tx_frames_only_exceeding_byte_budget_returns_limit_exceeded()
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).WithConfig(new JsonRpcConfig { Timeout = -1 }).Build();
+
+        // Case 1: 1 VERIFY (flags 3, no target, 50_000 gas) + 31 SENDER (flags 0, explicit target, 21_000 gas) -> 4,758 bytes actual.
+        TxFrame[] frames32 = new TxFrame[32];
+        frames32[0] = new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 50_000, 0, UInt256.Zero, System.ReadOnlyMemory<byte>.Empty);
+        for (int i = 1; i < frames32.Length; i++)
+            frames32[i] = new TxFrame(FrameMode.Sender, FrameFlags.None, TestItem.AddressC, 21_000, 0, UInt256.Zero, System.ReadOnlyMemory<byte>.Empty);
+
+        Transaction frameTx32 = new()
+        {
+            Type = TxType.FrameTx,
+            ChainId = chain.SpecProvider.ChainId,
+            SenderAddress = TestItem.AddressA,
+            Frames = frames32,
+            Hash = Keccak.Compute("frame-32-budget"),
+        };
+        Block block32 = Build.A.Block.WithParent(chain.BlockTree.Head!).WithTransactions([frameTx32]).TestObject;
+        QueryRpcModule impl32 = (QueryRpcModule)CreateQueryModule(chain, blockFinder: new SingleSyntheticBlockFinder(chain.BlockFinder, block32));
+        impl32.MaxResponseBytes = 4_700;
+
+        using JsonDocument doc32 = JsonDocument.Parse(await RpcTest.TestSerializedRequest((IQueryRpcModule)impl32, "eth_queryTransactions", new
+        {
+            fromBlock = Hex(block32.Number),
+            toBlock = Hex(block32.Number),
+            fields = new { transactions = new[] { "frames" } },
+        }));
+
+        // Case 2: 1 VERIFY + 63 SENDER with non-zero gas & value -> ~9,560 bytes actual.
+        TxFrame[] frames64 = new TxFrame[64];
+        frames64[0] = new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 50_000, 0, UInt256.Zero, System.ReadOnlyMemory<byte>.Empty);
+        for (int i = 1; i < frames64.Length; i++)
+            frames64[i] = new TxFrame(FrameMode.Sender, FrameFlags.None, TestItem.AddressC, 50_000, 0, UInt256.One, System.ReadOnlyMemory<byte>.Empty);
+
+        Transaction frameTx64 = new()
+        {
+            Type = TxType.FrameTx,
+            ChainId = chain.SpecProvider.ChainId,
+            SenderAddress = TestItem.AddressA,
+            Frames = frames64,
+            Hash = Keccak.Compute("frame-64-budget"),
+        };
+        Block block64 = Build.A.Block.WithParent(chain.BlockTree.Head!).WithTransactions([frameTx64]).TestObject;
+        QueryRpcModule impl64 = (QueryRpcModule)CreateQueryModule(chain, blockFinder: new SingleSyntheticBlockFinder(chain.BlockFinder, block64));
+        impl64.MaxResponseBytes = 9_500;
+
+        using JsonDocument doc64 = JsonDocument.Parse(await RpcTest.TestSerializedRequest((IQueryRpcModule)impl64, "eth_queryTransactions", new
+        {
+            fromBlock = Hex(block64.Number),
+            toBlock = Hex(block64.Number),
+            fields = new { transactions = new[] { "frames" } },
+        }));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(doc32.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.LimitExceeded));
+            Assert.That(doc64.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.LimitExceeded));
+        }
+    }
+
+    [Test]
+    public async Task Query_client_cancellation_aborts_instead_of_returning_partial_page()
+    {
+        using TestRpcBlockchain chain = await QueryChain();
+        ulong head = chain.BlockTree.Head!.Number;
+        using CancellationTokenSource clientCts = new();
+        IQueryRpcModule module = CreateQueryModule(chain);
+
+        // Pre-canceled request must throw OperationCanceledException rather than returning -32005.
+        clientCts.Cancel();
+        JsonElement req = JsonSerializer.SerializeToElement(new { fromBlock = "0x0", toBlock = Hex(head) });
+        Assert.That(() => module.eth_queryBlocks(req, clientCts.Token), Throws.InstanceOf<System.OperationCanceledException>());
+
+        // Canceling mid-scan after block 1 completes must throw OperationCanceledException rather than returning a partial page.
+        using CancellationTokenSource midCts = new();
+        int findHeaderCount = 0;
+        IBlockFinder cancelingFinder = new CallbackHeaderBlockFinder(chain.BlockFinder, num =>
+        {
+            if (num >= 2 && System.Threading.Interlocked.Increment(ref findHeaderCount) >= 2)
+                midCts.Cancel();
+        });
+        IQueryRpcModule midModule = CreateQueryModule(chain, blockFinder: cancelingFinder);
+        Assert.That(() => midModule.eth_queryBlocks(req, midCts.Token), Throws.InstanceOf<System.OperationCanceledException>());
+    }
+
+    private sealed class CallbackHeaderBlockFinder(IBlockFinder inner, System.Action<ulong> onFindHeader) : IBlockFinder
+    {
+        public Hash256? HeadHash => inner.HeadHash;
+        public Hash256? GenesisHash => inner.GenesisHash;
+        public Hash256? PendingHash => inner.PendingHash;
+        public Hash256? FinalizedHash => inner.FinalizedHash;
+        public Hash256? SafeHash => inner.SafeHash;
+        public Block? Head => inner.Head;
+        public long CanonicalChainVersion => inner.CanonicalChainVersion;
+        public Block? FindBlock(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) => inner.FindBlock(blockHash, options, blockNumber);
+        public Block? FindBlock(ulong blockNumber, BlockTreeLookupOptions options) => inner.FindBlock(blockNumber, options);
+        public bool HasBlock(ulong blockNumber, Hash256 blockHash) => inner.HasBlock(blockNumber, blockHash);
+        public (BlockInfo? Info, ChainLevelInfo? Level) GetInfo(ulong number, Hash256 blockHash) => inner.GetInfo(number, blockHash);
+        public UInt256? GetTotalDifficulty(BlockHeader header) => inner.GetTotalDifficulty(header);
+        public BlockHeader? FindHeader(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) => inner.FindHeader(blockHash, options, blockNumber);
+        public BlockHeader? FindHeader(ulong blockNumber, BlockTreeLookupOptions options)
+        {
+            onFindHeader(blockNumber);
+            return inner.FindHeader(blockNumber, options);
+        }
+        public void FindCanonicalHeadersIfBloomMatches(ulong firstBlockNumber, System.Func<System.ReadOnlySpan<byte>, bool> bloomMatches, System.Memory<BlockHeader?> headers, System.Memory<bool> found) =>
+            inner.FindCanonicalHeadersIfBloomMatches(firstBlockNumber, bloomMatches, headers, found);
+        public void FindCanonicalHeadersIfBloomMatches(System.ReadOnlyMemory<ulong> blockNumbers, System.Func<System.ReadOnlySpan<byte>, bool> bloomMatches, System.Memory<BlockHeader?> headers, System.Memory<bool> found) =>
+            inner.FindCanonicalHeadersIfBloomMatches(blockNumbers, bloomMatches, headers, found);
+        public Hash256? FindBlockHash(ulong blockNumber) => inner.FindBlockHash(blockNumber);
+        public bool IsMainChain(BlockHeader blockHeader) => inner.IsMainChain(blockHeader);
+        public bool IsMainChain(Hash256 blockHash, bool throwOnMissingHash = true) => inner.IsMainChain(blockHash, throwOnMissingHash);
+        public BlockHeader? FindBestSuggestedHeader() => inner.FindBestSuggestedHeader();
+        public ulong GetLowestBlock() => inner.GetLowestBlock();
+    }
+
+    [Test]
+    public async Task Query_hash_only_transactions_skip_sender_recovery()
+    {
+        using TestRpcBlockchain chain = await QueryChain();
+        Block block = chain.BlockTree.FindBlock(4UL)!;
+        Assert.That(block.Transactions, Is.Not.Empty);
+        block.Transactions[0].SenderAddress = null;
+
+        Nethermind.Facade.IBlockchainBridge bridge = Substitute.For<Nethermind.Facade.IBlockchainBridge>();
+        bridge.RecoverTxSender(Arg.Any<Transaction>(), Arg.Any<bool>()).Returns(_ => throw new System.InvalidOperationException("RecoverTxSender must not be called when 'from' is unselected"));
+
+        IQueryRpcModule module = new QueryRpcModule(
+            chain.BlockFinder,
+            bridge,
+            chain.ReceiptStorage,
+            chain.Container.Resolve<ILogFinder>(),
+            chain.Container.Resolve<FilterStore>(),
+            new BlockForRpcFactory(chain.BlockFinder, NullBlockTimestampMsProvider.Instance),
+            chain.SpecProvider,
+            new JsonRpcConfig { Timeout = -1 },
+            chain.Container.Resolve<ILogIndexStorage>(),
+            receiptStorage: chain.ReceiptStorage);
+
+        JsonNode txPage = Result(await RpcTest.TestSerializedRequest(module, "eth_queryTransactions", new
+        {
+            fromBlock = "0x4",
+            toBlock = "0x4",
+            fields = new { transactions = new[] { "hash" } },
+        }));
+
+        JsonNode logJoinPage = Result(await RpcTest.TestSerializedRequest(module, "eth_queryLogs", new
+        {
+            fromBlock = "0x4",
+            toBlock = "0x4",
+            fields = new { logs = new[] { "logIndex" }, transactions = new[] { "hash" } },
+        }));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(txPage["data"]!["transactions"]!.AsArray(), Is.Not.Empty);
+            Assert.That(logJoinPage["data"]!["transactions"]!.AsArray(), Is.Not.Empty);
+            bridge.DidNotReceive().RecoverTxSender(Arg.Any<Transaction>(), Arg.Any<bool>());
+        }
+    }
+
+    [Test]
+    public async Task Query_logs_concurrent_receipt_pruning_returns_resource_not_found()
+    {
+        using TestRpcBlockchain chain = await QueryChain();
+        ulong head = chain.BlockTree.Head!.Number;
+        // Block 4 has logs; remove its receipts right as LogFinder is invoked (after preflight passes)
+        // to simulate HistoryPruner.ReclaimBoth pruning mid-scan.
+        Block logBlock = chain.BlockTree.FindBlock(4UL)!;
+        bool pruned = false;
+        ILogFinder innerLogFinder = chain.Container.Resolve<ILogFinder>();
+        ILogFinder pruningLogFinder = new PruningDuringScanLogFinder(innerLogFinder, () =>
+        {
+            if (!pruned)
+            {
+                pruned = true;
+                chain.ReceiptStorage.RemoveReceipts(logBlock);
+            }
+        });
+
+        IQueryRpcModule module = CreateQueryModule(
+            chain,
+            receipts: chain.ReceiptStorage,
+            receiptStorage: chain.ReceiptStorage,
+            logFinder: pruningLogFinder,
+            receiptConfig: new ReceiptConfig { StoreReceipts = true, DeriveFromState = false });
+
+        using JsonDocument resp = JsonDocument.Parse(await RpcTest.TestSerializedRequest(module, "eth_queryLogs", new
+        {
+            fromBlock = "0x4",
+            toBlock = Hex(head),
+            filter = new { topics = new object?[] { QueryTopic } },
+        }));
+
+        Assert.That(resp.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.StandardResourceNotFound));
+    }
+
+    private sealed class PruningDuringScanLogFinder(ILogFinder inner, System.Action onFindLogs) : ILogFinder
+    {
+        public IEnumerable<FilterLog> FindLogs(LogFilter filter, CancellationToken cancellationToken = default) => inner.FindLogs(filter, cancellationToken);
+        public IEnumerable<FilterLog> FindLogs(LogFilter filter, BlockHeader fromBlock, BlockHeader toBlock, CancellationToken cancellationToken = default)
+        {
+            onFindLogs();
+            return inner.FindLogs(filter, fromBlock, toBlock, cancellationToken);
+        }
+    }
+
+    [Test]
+    public async Task Query_regenerating_receipts_preflight_checks_parent_full_state_without_executing_blocks()
+    {
+        using TestRpcBlockchain chain = await QueryChain();
+        ulong head = chain.BlockTree.Head!.Number;
+        // Remove stored receipts for blocks 1..head so every nonempty block requires regeneration.
+        for (ulong n = 1; n <= head; n++)
+        {
+            Block? blk = chain.BlockTree.FindBlock(n);
+            if (blk is not null) chain.ReceiptStorage.RemoveReceipts(blk);
+        }
+
+        int envBuilds = 0;
+        Nethermind.State.OverridableEnv.IShareableOverridableEnvSource<ReceiptsRegenerationEnv> envSource =
+            Substitute.For<Nethermind.State.OverridableEnv.IShareableOverridableEnvSource<ReceiptsRegenerationEnv>>();
+        envSource.TryBuildAndOverrideAtTarget(Arg.Any<BlockHeader>(), Arg.Any<Dictionary<Address, AccountOverride>?>(), out Arg.Any<Nethermind.State.OverridableEnv.Scope<ReceiptsRegenerationEnv>?>())
+            .Returns(_ =>
+            {
+                System.Threading.Interlocked.Increment(ref envBuilds);
+                return false;
+            });
+
+        ReceiptsRegenerator regenerator = new(
+            envSource,
+            chain.SpecProvider,
+            new Nethermind.Blockchain.Receipts.ReceiptsRootCalculator(),
+            chain.Container.Resolve<Nethermind.Crypto.IEthereumEcdsa>(),
+            Nethermind.Consensus.NoPoS.Instance,
+            Nethermind.Logging.LimboLogs.Instance);
+
+        RegeneratingReceiptFinder regeneratingFinder = new(
+            chain.ReceiptStorage,
+            chain.ReceiptStorage,
+            chain.BlockFinder,
+            regenerator);
+
+        ulong fullStateFloor = 0;
+        Nethermind.Facade.IBlockchainBridge bridge = Substitute.For<Nethermind.Facade.IBlockchainBridge>();
+        bridge.HasFullStateForBlock(Arg.Any<BlockHeader>()).Returns(ci => ci.Arg<BlockHeader>().Number >= fullStateFloor);
+        bridge.RecoverTxSender(Arg.Any<Transaction>(), Arg.Any<bool>()).Returns(ci => chain.Bridge.RecoverTxSender(ci.ArgAt<Transaction>(0), ci.ArgAt<bool>(1)));
+
+        // Simulate FlatStateBoundary reporting State.OldestBlock = head while HistoricalFlatDbManager serves 0..head.
+        IEthCapabilitiesProvider caps = Substitute.For<IEthCapabilitiesProvider>();
+        caps.GetCapabilities().Returns(new EthCapabilities(
+            new ChainHead(head, chain.BlockTree.Head.Hash!),
+            new ResourceAvailability(false, head),
+            new ResourceAvailability(false, 0),
+            new ResourceAvailability(false, 0),
+            new ResourceAvailability(false, head)));
+
+        ILogFinder emptyLogFinder = Substitute.For<ILogFinder>();
+        emptyLogFinder.FindLogs(Arg.Any<LogFilter>(), Arg.Any<BlockHeader>(), Arg.Any<BlockHeader>(), Arg.Any<CancellationToken>())
+            .Returns(_ => System.Array.Empty<FilterLog>());
+
+        IQueryRpcModule module = new QueryRpcModule(
+            chain.BlockFinder,
+            bridge,
+            regeneratingFinder,
+            emptyLogFinder,
+            chain.Container.Resolve<FilterStore>(),
+            new BlockForRpcFactory(chain.BlockFinder, NullBlockTimestampMsProvider.Instance),
+            chain.SpecProvider,
+            new JsonRpcConfig { Timeout = -1 },
+            chain.Container.Resolve<ILogIndexStorage>(),
+            capabilitiesProvider: caps,
+            receiptConfig: new ReceiptConfig { StoreReceipts = true, DeriveFromState = true },
+            receiptStorage: chain.ReceiptStorage);
+
+        // Preflight must certify 1..head via HasFullStateForBlock(parent) without executing any block.
+        JsonNode page1 = Result(await RpcTest.TestSerializedRequest(module, "eth_queryLogs", new
+        {
+            fromBlock = "0x1",
+            toBlock = Hex(head),
+            filter = new { address = new Address("0x000000000000000000000000000000000000dead").ToString(true, false) },
+        }));
+
+        // Advance full-state floor past parent of block 1 -> must invalidate cache and return -32001.
+        fullStateFloor = 2;
+        using JsonDocument afterPrune = JsonDocument.Parse(await RpcTest.TestSerializedRequest(module, "eth_queryLogs", new
+        {
+            fromBlock = "0x1",
+            toBlock = Hex(head),
+            filter = new { address = new Address("0x000000000000000000000000000000000000dead").ToString(true, false) },
+        }));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(page1["data"]!["logs"]!.AsArray(), Is.Empty);
+            Assert.That(envBuilds, Is.EqualTo(0), "preflight must certify regeneration prerequisites via HasFullStateForBlock without executing blocks");
+            Assert.That(afterPrune.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.StandardResourceNotFound));
         }
     }
 

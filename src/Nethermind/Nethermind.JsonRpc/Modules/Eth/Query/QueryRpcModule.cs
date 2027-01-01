@@ -51,9 +51,11 @@ public sealed class QueryRpcModule(
     IEthCapabilitiesProvider? capabilitiesProvider = null,
     IReceiptConfig? receiptConfig = null,
     IReceiptStorage? receiptStorage = null,
-    IBlockTimestampMsProvider? blockTimestampMsProvider = null) : IQueryRpcModule
+    IBlockTimestampMsProvider? blockTimestampMsProvider = null,
+    QueryReceiptCoverageCache? receiptCoverageCache = null) : IQueryRpcModule
 {
     private readonly Eip8116Schedule _eip8116 = new(specProvider);
+    private readonly QueryReceiptCoverageCache _receiptCoverage = receiptCoverageCache ?? new();
 
     private static readonly QueryKind Blocks = new("blocks", [], ["miner"]);
     private static readonly QueryKind Transactions = new("transactions", ["blocks"], ["from", "to", "selector"]);
@@ -92,20 +94,20 @@ public sealed class QueryRpcModule(
     /// <param name="owned">Collects what the yielded items reference and the response must release once written.</param>
     private delegate IEnumerable<(ulong Block, List<Item> Items)> Scan(QueryRequest request, ulong from, ulong to, List<IDisposable> owned, CancellationToken cancellationToken);
 
-    public ResultWrapper<QueryResponse> eth_queryBlocks(JsonElement request) => Run(request, Blocks, ScanBlocks);
+    public ResultWrapper<QueryResponse> eth_queryBlocks(JsonElement request, CancellationToken cancellationToken = default) => Run(request, Blocks, ScanBlocks, cancellationToken);
 
-    public ResultWrapper<QueryResponse> eth_queryTransactions(JsonElement request) => Run(request, Transactions, ScanTransactions);
+    public ResultWrapper<QueryResponse> eth_queryTransactions(JsonElement request, CancellationToken cancellationToken = default) => Run(request, Transactions, ScanTransactions, cancellationToken);
 
-    public ResultWrapper<QueryResponse> eth_queryLogs(JsonElement request) => Run(request, Logs, ScanLogs);
+    public ResultWrapper<QueryResponse> eth_queryLogs(JsonElement request, CancellationToken cancellationToken = default) => Run(request, Logs, ScanLogs, cancellationToken);
 
-    public ResultWrapper<QueryResponse> eth_queryTraces(JsonElement request) =>
-        Run(request, Traces, (r, from, to, _, ct) => ScanFrames(r, "traces", transfersOnly: false, from, to, ct));
+    public ResultWrapper<QueryResponse> eth_queryTraces(JsonElement request, CancellationToken cancellationToken = default) =>
+        Run(request, Traces, (r, from, to, _, ct) => ScanFrames(r, "traces", transfersOnly: false, from, to, ct), cancellationToken);
 
     /// <remarks>DELEGATECALL and CALLCODE frames never move value.</remarks>
-    public ResultWrapper<QueryResponse> eth_queryTransfers(JsonElement request) =>
-        Run(request, Transfers, (r, from, to, _, ct) => ScanFrames(r, "transfers", transfersOnly: true, from, to, ct));
+    public ResultWrapper<QueryResponse> eth_queryTransfers(JsonElement request, CancellationToken cancellationToken = default) =>
+        Run(request, Transfers, (r, from, to, _, ct) => ScanFrames(r, "transfers", transfersOnly: true, from, to, ct), cancellationToken);
 
-    private ResultWrapper<QueryResponse> Run(JsonElement request, QueryKind kind, Scan scan)
+    private ResultWrapper<QueryResponse> Run(JsonElement request, QueryKind kind, Scan scan, CancellationToken cancellationToken)
     {
         if (traceSource is null && kind.Primary is "traces" or "transfers")
             return ResultWrapper<QueryResponse>.Fail($"{kind.Primary} are not stored by this node", ErrorCodes.MethodNotSupported);
@@ -114,12 +116,19 @@ public sealed class QueryRpcModule(
         using CancellationTokenSource budget = rpcConfig.Timeout > 0
             ? new(Math.Max(1, rpcConfig.Timeout / 2))
             : new();
+        using CancellationTokenRegistration abort = cancellationToken.UnsafeRegister(static state => ((CancellationTokenSource)state!).Cancel(), budget);
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             QueryRequest r = QueryRequest.Parse(request, kind, SupportedFields);
             long startVersion = blockFinder.CanonicalChainVersion;
             if (startVersion < 0)
                 throw new ResourceNotFoundException("query range changed during the scan");
+
+            bool isRegeneratingFinder = receiptFinder is RegeneratingReceiptFinder;
+            IReceiptStorage? effectiveReceiptStorage = receiptFinder as IReceiptStorage
+                ?? (receiptFinder is FullInfoReceiptFinder or RegeneratingReceiptFinder ? receiptStorage : null);
+            long startReceiptRemovalVersion = effectiveReceiptStorage?.RemovalVersion ?? -1;
 
             QueryBlockBound fromBound = r.FromBlock ?? QueryBlockBound.FromParameter(r.Descending ? BlockParameter.Latest : new BlockParameter(0UL));
             QueryBlockBound toBound = r.ToBlock ?? QueryBlockBound.FromParameter(r.Descending ? new BlockParameter(0UL) : BlockParameter.Latest);
@@ -166,8 +175,8 @@ public sealed class QueryRpcModule(
 
             if (receipts || transactions || size)
             {
-                bool canRegenerate = receiptFinder is RegeneratingReceiptFinder && eip658Floor.HasValue && caps is not null && !caps.State.Disabled;
-                bool useStoredReceiptFastPath = receiptConfig?.DeriveFromState != true && (receiptConfig?.StoreReceipts ?? true);
+                bool canRegenerate = isRegeneratingFinder && eip658Floor.HasValue && (caps is null || !caps.State.Disabled);
+                bool useStoredReceiptFastPath = !isRegeneratingFinder && receiptConfig?.DeriveFromState != true && (receiptConfig?.StoreReceipts ?? true);
                 bool bodiesCovered = caps is not null && caps.Head.Number >= hi && !caps.Blocks.Disabled && caps.Blocks.OldestBlock is not null;
                 ulong bodyFloor = bodiesCovered ? caps!.Blocks.OldestBlock!.Value : ulong.MaxValue;
                 ulong checkHi = hi;
@@ -190,7 +199,7 @@ public sealed class QueryRpcModule(
                     if (floor is { } start) checkHi = Math.Min(checkHi, Math.Max(1UL, start) - 1);
                 }
 
-                // Older receipts can still be regenerated from state.
+                // Older receipts can still be stored on disk or regenerated from historical state.
                 if (lo <= checkHi)
                 {
                     if (needsStatus && traceSource is not null && (eip658Floor is null || lo < eip658Floor.Value))
@@ -199,34 +208,197 @@ public sealed class QueryRpcModule(
                         traceSource.EnsureRangeAvailable(lo, preByzHi, budget.Token);
                     }
 
-                    IReceiptStorage? fastReceiptStorage = useStoredReceiptFastPath
-                        ? receiptFinder as IReceiptStorage ?? (receiptFinder is FullInfoReceiptFinder ? receiptStorage : null)
-                        : null;
-                    foreach (ulong number in Range(lo, checkHi))
-                    {
-                        budget.Token.ThrowIfCancellationRequested();
-                        bool bodyCertified = number >= bodyFloor;
-                        bool postByzantium = eip658Floor is { } f && number >= f;
-                        if (fastReceiptStorage is not null && (!needsStatus || postByzantium) && (bodyCertified || (!transactions && !size)))
-                        {
-                            BlockHeader header = HeaderAt(number);
-                            if (receipts && header.ReceiptsRoot != Keccak.EmptyTreeHash && !fastReceiptStorage.HasBlock(number, header.Hash!))
-                                throw new ResourceNotFoundException($"receipts of block {number} are not available");
-                            continue;
-                        }
+                    IReceiptStorage? fastReceiptStorage = useStoredReceiptFastPath ? effectiveReceiptStorage : null;
+                    bool needBodies = transactions || size;
+                    ulong storedRetentionFloor = (useStoredReceiptFastPath && caps is not null && !caps.Receipts.Disabled && caps.Receipts.OldestBlock is { } rFloor)
+                        ? rFloor
+                        : 0UL;
+                    ulong currentHead = blockFinder.Head?.Number ?? hi;
 
-                        Block block = FindBlock(number);
-                        budget.Token.ThrowIfCancellationRequested();
-                        if (receipts && block.Transactions.Length != 0)
+                    // Split pre-Byzantium status checks from the cacheable post-Byzantium / status-free suffix.
+                    ulong fastStart = lo;
+                    if (needsStatus && (eip658Floor is null || lo < eip658Floor.Value))
+                    {
+                        ulong preByzHi = eip658Floor is { } f ? Math.Min(checkHi, f - 1) : checkHi;
+                        foreach (ulong number in Range(lo, preByzHi))
                         {
-                            TxReceipt[] blockReceipts = GetReceiptsOrThrow(block);
                             budget.Token.ThrowIfCancellationRequested();
-                            if (needsStatus && HasMissingStatus(blockReceipts))
+                            Block block = FindBlock(number);
+                            budget.Token.ThrowIfCancellationRequested();
+                            if (receipts && block.Transactions.Length != 0)
                             {
-                                if (traceSource is null)
+                                TxReceipt[] blockReceipts = GetReceiptsOrThrow(block);
+                                budget.Token.ThrowIfCancellationRequested();
+                                if (HasMissingStatus(blockReceipts) && traceSource is null)
                                     throw new ResourceNotFoundException($"transaction status of block {number} is not available");
-                                if (postByzantium)
-                                    traceSource.EnsureRangeAvailable(number, number, budget.Token);
+                            }
+                        }
+                        fastStart = preByzHi < ulong.MaxValue ? preByzHi + 1 : ulong.MaxValue;
+                    }
+
+                    if (fastStart <= checkHi)
+                    {
+                        bool canUseReceiptCache = receipts && (fastReceiptStorage is not null || canRegenerate) && (!needBodies || bodyFloor <= fastStart);
+                        List<(ulong Start, ulong End)> gaps = canUseReceiptCache
+                            ? _receiptCoverage.ComputeUncoveredGaps(
+                                blockFinder,
+                                blockchainBridge,
+                                fastStart,
+                                checkHi,
+                                startVersion,
+                                currentHead,
+                                startReceiptRemovalVersion,
+                                storedRetentionFloor,
+                                canRegenerate)
+                            : [(fastStart, checkHi)];
+
+                        foreach ((ulong gapStart, ulong gapEnd) in gaps)
+                        {
+                            bool hasRun = false;
+                            ulong runFrom = 0;
+                            ulong runTo = 0;
+                            Hash256? runFromHash = null;
+                            Hash256? runToHash = null;
+                            bool runRequiresState = false;
+
+                            void FlushRun()
+                            {
+                                if (!hasRun) return;
+                                long currentRemovalVersion = effectiveReceiptStorage?.RemovalVersion ?? -1;
+                                _receiptCoverage.RecordCertifiedRange(
+                                    blockFinder,
+                                    startVersion,
+                                    startReceiptRemovalVersion,
+                                    currentRemovalVersion,
+                                    runFrom,
+                                    runTo,
+                                    runFromHash!,
+                                    runToHash!,
+                                    runRequiresState);
+                                hasRun = false;
+                            }
+
+                            try
+                            {
+                                foreach (ulong number in Range(gapStart, gapEnd))
+                                {
+                                    budget.Token.ThrowIfCancellationRequested();
+                                    bool bodyCertified = number >= bodyFloor;
+                                    bool postByzantium = eip658Floor is { } f && number >= f;
+
+                                    if (receipts && fastReceiptStorage is not null && (!needsStatus || postByzantium) && (bodyCertified || !needBodies))
+                                    {
+                                        BlockHeader header = HeaderAt(number);
+                                        if (header.ReceiptsRoot != Keccak.EmptyTreeHash && !fastReceiptStorage.HasBlock(number, header.Hash!))
+                                            throw new ResourceNotFoundException($"receipts of block {number} are not available");
+
+                                        if (startVersion >= 0 && startReceiptRemovalVersion >= 0 && number >= storedRetentionFloor)
+                                        {
+                                            if (hasRun && runTo + 1 == number && !runRequiresState)
+                                            {
+                                                runTo = number;
+                                                runToHash = header.Hash!;
+                                            }
+                                            else
+                                            {
+                                                FlushRun();
+                                                runFrom = number;
+                                                runTo = number;
+                                                runFromHash = header.Hash!;
+                                                runToHash = header.Hash!;
+                                                runRequiresState = false;
+                                                hasRun = true;
+                                            }
+                                        }
+                                        else
+                                        {
+                                            FlushRun();
+                                        }
+                                        continue;
+                                    }
+
+                                    if (receipts && canRegenerate && postByzantium)
+                                    {
+                                        BlockHeader header = HeaderAt(number);
+                                        bool nonEmpty = header.ReceiptsRoot != Keccak.EmptyTreeHash;
+                                        if (!bodyCertified && (needBodies || nonEmpty) && !blockFinder.HasBlock(number, header.Hash!))
+                                            throw new ResourceNotFoundException($"block {number} is not available");
+
+                                        bool requiresState;
+                                        bool certified = true;
+                                        if (!nonEmpty)
+                                        {
+                                            requiresState = false;
+                                        }
+                                        else if (effectiveReceiptStorage is not null && effectiveReceiptStorage.HasBlock(number, header.Hash!))
+                                        {
+                                            requiresState = false;
+                                        }
+                                        else if (blockFinder.FindHeader(header.ParentHash!, BlockTreeLookupOptions.TotalDifficultyNotNeeded, number - 1) is { } parent
+                                            && blockchainBridge.HasFullStateForBlock(parent))
+                                        {
+                                            requiresState = true;
+                                        }
+                                        else if (effectiveReceiptStorage is not null)
+                                        {
+                                            throw new ResourceNotFoundException($"receipts of block {number} are not available");
+                                        }
+                                        else
+                                        {
+                                            // No IReceiptStorage injected alongside RegeneratingReceiptFinder: fall back to finder for stored receipts.
+                                            Block fallbackBlock = FindBlock(header.Hash!, number);
+                                            budget.Token.ThrowIfCancellationRequested();
+                                            if (fallbackBlock.Transactions.Length != 0)
+                                                GetReceiptsOrThrow(fallbackBlock);
+                                            requiresState = false;
+                                            certified = false;
+                                        }
+
+                                        if (certified && startVersion >= 0 && (requiresState || startReceiptRemovalVersion >= 0))
+                                        {
+                                            if (hasRun && runTo + 1 == number && runRequiresState == requiresState)
+                                            {
+                                                runTo = number;
+                                                runToHash = header.Hash!;
+                                            }
+                                            else
+                                            {
+                                                FlushRun();
+                                                runFrom = number;
+                                                runTo = number;
+                                                runFromHash = header.Hash!;
+                                                runToHash = header.Hash!;
+                                                runRequiresState = requiresState;
+                                                hasRun = true;
+                                            }
+                                        }
+                                        else
+                                        {
+                                            FlushRun();
+                                        }
+                                        continue;
+                                    }
+
+                                    FlushRun();
+                                    Block block = FindBlock(number);
+                                    budget.Token.ThrowIfCancellationRequested();
+                                    if (receipts && block.Transactions.Length != 0)
+                                    {
+                                        TxReceipt[] blockReceipts = GetReceiptsOrThrow(block);
+                                        budget.Token.ThrowIfCancellationRequested();
+                                        if (needsStatus && HasMissingStatus(blockReceipts))
+                                        {
+                                            if (traceSource is null)
+                                                throw new ResourceNotFoundException($"transaction status of block {number} is not available");
+                                            if (postByzantium)
+                                                traceSource.EnsureRangeAvailable(number, number, budget.Token);
+                                        }
+                                    }
+                                }
+                            }
+                            finally
+                            {
+                                FlushRun();
                             }
                         }
                     }
@@ -250,6 +422,7 @@ public sealed class QueryRpcModule(
             List<QueryValue>? joinedTransactions = kind.Primary != "transactions" && r.Fields.ContainsKey("transactions") ? [] : null;
             List<QueryValue>? joinedBlocks = kind.Primary != "blocks" && r.Fields.ContainsKey("blocks") ? [] : null;
             ulong cursor = Page(r, kind, from.Number, to.Number, scan, owned, items, joinedTransactions, joinedBlocks, budget);
+            cancellationToken.ThrowIfCancellationRequested();
             HashSet<string>? names = r.Fields[kind.Primary];
             if (kind.Primary is "transactions" or "blocks") names ??= SupportedFields[kind.Primary];
             List<QueryValue> primary = [with(items.Count)];
@@ -269,21 +442,46 @@ public sealed class QueryRpcModule(
                 || !AllItemsCanonical(items))
                 throw new ResourceNotFoundException("query range changed during the scan");
 
+            // PersistentReceiptStorage.TryGetReceiptsIterator yields an empty iterator when a receipt is pruned
+            // mid-scan; re-verify committed blocks if any receipt removal occurred during an eth_queryLogs scan.
+            if (kind.Primary == "logs" && !isRegeneratingFinder && effectiveReceiptStorage is not null)
+            {
+                long endReceiptRemovalVersion = effectiveReceiptStorage.RemovalVersion;
+                if (startReceiptRemovalVersion < 0 || endReceiptRemovalVersion < 0 || endReceiptRemovalVersion != startReceiptRemovalVersion)
+                {
+                    ulong committedLo = Math.Max(1UL, Math.Min(from.Number, cursor));
+                    ulong committedHi = Math.Max(from.Number, cursor);
+                    if (committedLo <= committedHi)
+                    {
+                        foreach (ulong number in Range(committedLo, committedHi))
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            BlockHeader header = HeaderAt(number);
+                            if (header.ReceiptsRoot != Keccak.EmptyTreeHash && !effectiveReceiptStorage.HasBlock(number, header.Hash!))
+                                throw new ResourceNotFoundException($"receipts of block {number} are not available");
+                        }
+                    }
+                }
+            }
+
             return ResultWrapper<QueryResponse>.Success(new QueryResponse(data, Ref(from), Ref(to), Ref(last)) { Owned = owned });
         }
         catch (QueryException e)
         {
             Release(owned);
+            cancellationToken.ThrowIfCancellationRequested();
             return ResultWrapper<QueryResponse>.Fail(e.Message, e.Code);
         }
         catch (ResourceNotFoundException e)
         {
             Release(owned);
+            cancellationToken.ThrowIfCancellationRequested();
             return ResultWrapper<QueryResponse>.Fail(e.Message, ErrorCodes.StandardResourceNotFound);
         }
         catch (OperationCanceledException) when (budget.IsCancellationRequested)
         {
             Release(owned);
+            cancellationToken.ThrowIfCancellationRequested();
             return ResultWrapper<QueryResponse>.Fail(LimitExceeded().Message, ErrorCodes.LimitExceeded);
         }
         catch
@@ -455,8 +653,11 @@ public sealed class QueryRpcModule(
                     }
                     if ((selected is null || selected.Contains("frames")) && tx is FrameTransactionForRpc fTx && fTx.Frames is { } frames)
                     {
+                        // Conservative per-frame wire bound covering mode, flags, optional 42-char target,
+                        // 64-bit executionGas/stateGas, 256-bit wei value, data prefix, keys and punctuation.
+                        size += 16L;
                         foreach (FrameForRpc frame in frames)
-                            size += 140 + 2L * frame.Data.Length;
+                            size += (frame.Target is not null ? 248L : 194L) + 2L * frame.Data.Length;
                     }
                     if ((selected is null || selected.Contains("nonceKeys")) && tx is FrameTransactionForRpc fkTx && fkTx.NonceKeys is { } nonceKeys)
                     {
@@ -650,18 +851,35 @@ public sealed class QueryRpcModule(
             else if (logs is FoundLogs)
             {
                 // Production LogFinder / IndexedLogFinder yields one complete block per SerializedLogs chunk.
-                // Emit empty-gap progress before transferring the next hit's chunk to `owned` so rejecting the hit
-                // does not retain its pooled buffer alongside the completed gap.
-                foreach ((ulong blockNum, List<Item> group, SerializedLogs chunk) in SerializedLogBlocks(logs))
+                // Emit empty-gap progress as soon as the chunk's block number is known — before any EIP-8116
+                // receipt read and before transferring the chunk to `owned` — so a deadline hit or limit rejection
+                // on the hit block still commits the empty gap and releases the excluded chunk.
+                Hash256? cachedOffsetsBlock = null;
+                int[]? cachedOffsets = null;
+                foreach (SerializedLogs chunk in FoundLogs.Serialize(logs))
                 {
+                    if (chunk.Count == 0)
+                    {
+                        chunk.Dispose();
+                        continue;
+                    }
+
                     bool transferred = false;
                     try
                     {
+                        ulong blockNum = ReadQuantity(chunk[0], "blockNumber"u8);
                         ulong expected = lastYielded == ulong.MaxValue ? low : lastYielded + 1;
                         if (blockNum > expected)
                         {
                             yield return (blockNum - 1, []);
                         }
+
+                        Hash256 blockHash = ReadHash256(chunk[0], "blockHash"u8);
+                        int[]? txLogOffsets = GetEip8116TxLogOffsets(blockNum, blockHash, ref cachedOffsetsBlock, ref cachedOffsets);
+                        cancellationToken.ThrowIfCancellationRequested();
+                        List<Item> group = [with(chunk.Count)];
+                        for (int i = 0; i < chunk.Count; i++)
+                            group.Add(CreateLogItem(blockNum, blockHash, chunk, i, txLogOffsets));
 
                         owned.Add(chunk);
                         transferred = true;
@@ -738,36 +956,6 @@ public sealed class QueryRpcModule(
             int[]? txLogOffsets = GetEip8116TxLogOffsets(block, blockHash, ref cachedOffsetsBlock, ref cachedOffsets);
             for (int i = 0; i < chunk.Count; i++)
                 yield return CreateLogItem(block, blockHash, chunk, i, txLogOffsets);
-        }
-    }
-
-    private IEnumerable<(ulong Block, List<Item> Items, SerializedLogs Chunk)> SerializedLogBlocks(IEnumerable<FilterLog> logs)
-    {
-        Hash256? cachedOffsetsBlock = null;
-        int[]? cachedOffsets = null;
-        foreach (SerializedLogs chunk in FoundLogs.Serialize(logs))
-        {
-            if (chunk.Count == 0)
-            {
-                chunk.Dispose();
-                continue;
-            }
-            bool yielded = false;
-            try
-            {
-                ulong block = ReadQuantity(chunk[0], "blockNumber"u8);
-                Hash256 blockHash = ReadHash256(chunk[0], "blockHash"u8);
-                int[]? txLogOffsets = GetEip8116TxLogOffsets(block, blockHash, ref cachedOffsetsBlock, ref cachedOffsets);
-                List<Item> group = [with(chunk.Count)];
-                for (int i = 0; i < chunk.Count; i++)
-                    group.Add(CreateLogItem(block, blockHash, chunk, i, txLogOffsets));
-                yielded = true;
-                yield return (block, group, chunk);
-            }
-            finally
-            {
-                if (!yielded) chunk.Dispose();
-            }
         }
     }
 
@@ -892,7 +1080,8 @@ public sealed class QueryRpcModule(
             r.Selectors,
             r.IncludeReverted,
             transfersOnly,
-            r.Fields[primary]);
+            r.Fields[primary],
+            MaxResponseBytes);
         foreach ((BlockHeader header, List<QueryFrame> frames) in traceSource!.ReadFrames(Math.Min(from, to), Math.Max(from, to), r.Descending, filter, cancellationToken))
         {
             List<Item> found = [];
@@ -1105,7 +1294,8 @@ public sealed class QueryRpcModule(
     {
         Transaction tx = block.Transactions[index];
         TxReceipt? receipt = receipts?[index];
-        tx.SenderAddress ??= receipt?.Sender ?? blockchainBridge.RecoverTxSender(tx, !spec.ValidateChainId);
+        if (selectedFields is null || selectedFields.Contains("from"))
+            tx.SenderAddress ??= receipt?.Sender ?? blockchainBridge.RecoverTxSender(tx, !spec.ValidateChainId);
         ulong? blockTimestampMs = blockTimestampMsProvider?.GetTimestampMs(block.Header);
         TransactionForRpcContext context = new(specProvider.ChainId, block.Hash!, block.Number, index, block.Timestamp, block.BaseFeePerGas, spec, excessBlobGas: block.ExcessBlobGas, blockTimestampMs: blockTimestampMs);
         TransactionForRpc rpcTx = TransactionForRpc.FromTransaction(tx, context);

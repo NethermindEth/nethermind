@@ -23,7 +23,8 @@ public sealed record QueryTraceFilter(
     byte[][]? Selectors,
     bool IncludeReverted,
     bool TransfersOnly,
-    HashSet<string>? SelectedFields);
+    HashSet<string>? SelectedFields,
+    long MaxResponseBytes = QueryRpcModule.DefaultMaxResponseBytes);
 
 /// <summary>Stored Parity-style traces of canonical blocks, read by <see cref="IQueryRpcModule.eth_queryTraces"/>.</summary>
 public interface IStoredTraceSource
