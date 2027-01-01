@@ -96,7 +96,7 @@ jobs:
               echo "No $project.Test; relying on the originally failing test projects" >> "$GITHUB_STEP_SUMMARY"
             fi
           done < "$RUNNER_TEMP/projects"
-          [ "${#tests[@]}" -gt 0 ] || fail "find a test project"
+          [ "${#tests[@]}" -gt 0 ] || [ "${#builds[@]}" -gt 0 ] || fail "find a project to verify"
           for project in "${!builds[@]}"; do
             dotnet build "$project/$project.csproj" -c release || fail "build $project"
           done
