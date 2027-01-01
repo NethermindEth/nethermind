@@ -295,6 +295,24 @@ public partial class FrameCodeRunnerTests
         Assert.That(AssertSameFrame(code, Spec, 205).Exception, Is.EqualTo(expected));
     }
 
+    [TestCase("600060015500", 2307UL, 101UL, 201UL)] // Cold unchanged.
+    [TestCase("60015450600060015500", 4412UL, 2201UL, 2201UL)] // Warm unchanged.
+    public void Storage_writes_respect_the_stipend_sentry(string program, ulong gas, ulong fusakaLeft, ulong amsterdamLeft)
+    {
+        CodeInfo code = new(Bytes.FromHexString(program));
+        _runner.Inner = new BasicBlockRunner(0);
+        foreach (IReleaseSpec spec in new[] { Spec, Amsterdam.Instance })
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(AssertSameFrame(code, spec, gas - 1).Exception, Is.EqualTo(EvmExceptionType.OutOfGas));
+                Outcome result = AssertSameFrame(code, spec, gas);
+                Assert.That(result.Exception, Is.EqualTo(EvmExceptionType.None));
+                Assert.That(result.GasLeft, Is.EqualTo(spec.IsEip8038Enabled ? amsterdamLeft : fusakaLeft));
+            }
+        }
+    }
+
     [TestCase("600160025b90549000", 2113UL)] // SWAP1 SLOAD SWAP1.
     [TestCase("600060025b90549090549000", 2219UL)] // Warm access below the guard.
     [TestCase("60015400", 2103UL)] // Cold access exactly at the fast guard.
@@ -311,6 +329,32 @@ public partial class FrameCodeRunnerTests
                 Assert.That(AssertSameFrame(code, spec, gas - 1).Exception, Is.EqualTo(EvmExceptionType.OutOfGas));
                 Assert.That(AssertSameFrame(code, spec, gas).Exception, Is.EqualTo(EvmExceptionType.None));
             }
+        }
+    }
+
+    [Test]
+    public void Storage_loops_charge_each_iteration_and_poll_at_taken_jumps(
+        [Values("60015450", "600060015b9054905050", "6000600155", "60015450600154506000600155")] string body,
+        [Values] bool conditional)
+    {
+        // Count down from 1,024 so even the high-gas reference run has a finite exit.
+        string prefix = "6104005b" + body + "6001900380";
+        string loop = conditional
+            ? prefix + "60035700"
+            : prefix + $"1560{prefix.Length / 2 + 7:x2}576003565b00";
+        CodeInfo code = new(Bytes.FromHexString(loop));
+        _runner.Inner = new BasicBlockRunner(0);
+        foreach (IReleaseSpec spec in new[] { Spec, Amsterdam.Instance })
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(AssertSameFrame(code, spec, 50_000).Exception, Is.EqualTo(EvmExceptionType.OutOfGas));
+                Outcome completed = AssertSameFrame(code, spec);
+                Assert.That(completed.Exception, Is.EqualTo(EvmExceptionType.None));
+                Assert.That(completed.Polls, Is.GreaterThan(2));
+            }
+            UntracedTracer tracer = new(cancelable: true, cancelAtPoll: 3);
+            Assert.Throws<OperationCanceledException>(() => Run(code, spec, tracer));
         }
     }
 
