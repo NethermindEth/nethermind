@@ -1805,6 +1805,21 @@ public class JsonRpcServiceTests
         Assert.That(result, Is.EqualTo(TestItem.KeccakA));
     }
 
+    [TestCase("0x1")]
+    [TestCase("0x123")]
+    [TestCase("123")]
+    public void Web3_sha3_rejects_odd_length_data(string data) =>
+        AssertJsonRpcError(TestRequest<IWeb3RpcModule>(new Web3RpcModule(LimboLogs.Instance), "web3_sha3", data), ErrorCodes.InvalidParams);
+
+    [TestCase("0x", "0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470")]
+    [TestCase("0x0123", "0x667d3611273365cfb6e64399d5af0bf332ec3e5d6986f76bc7d10839b680eb58")]
+    [TestCase("0123", "0x667d3611273365cfb6e64399d5af0bf332ec3e5d6986f76bc7d10839b680eb58")]
+    public void Web3_sha3_hashes_even_length_data(string data, string expectedHash)
+    {
+        Hash256 result = RpcTest.AssertSuccess<Hash256>(TestRequest<IWeb3RpcModule>(new Web3RpcModule(LimboLogs.Instance), "web3_sha3", data));
+        Assert.That(result, Is.EqualTo(new Hash256(expectedHash)));
+    }
+
     [Test]
     public void String_parameter_receives_raw_json_for_non_string_values()
     {
