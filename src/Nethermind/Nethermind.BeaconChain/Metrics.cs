@@ -165,6 +165,12 @@ public class Metrics
     [Description("Sync committee aggregation duties of the configured validators that published no contribution, by closed-cardinality reason.")]
     public static ConcurrentDictionary<StringLabel, long> BeaconChainValidatorSyncCommitteeContributionsSkipped { get; } = new();
     [CounterMetric]
+    [Description("Payload attestations of the configured validators that the node accepted and published.")]
+    public static ulong BeaconChainValidatorPayloadAttestationsSubmitted { get; set; }
+    [KeyIsLabel("reason")]
+    [Description("Payload timeliness committee duties of the configured validators that published no payload attestation, by closed-cardinality reason.")]
+    public static ConcurrentDictionary<StringLabel, long> BeaconChainValidatorPayloadAttestationsSkipped { get; } = new();
+    [CounterMetric]
     [Description("Blocks of the configured validators that the node accepted and published.")]
     public static ulong BeaconChainValidatorBlocksProposed { get; set; }
     [CounterMetric]

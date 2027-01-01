@@ -58,6 +58,9 @@ public class SlotClock(BeaconChainSpec spec, ITimestamper timestamper)
     /// <summary>The unix time in milliseconds at which <paramref name="slot"/> starts.</summary>
     public long SlotStartMilliseconds(ulong slot) => _genesisMilliseconds + (long)slot * _slotMilliseconds;
 
+    /// <summary>The unix time in milliseconds at which <paramref name="basisPoints"/> of <paramref name="slot"/> have passed.</summary>
+    public long DeadlineMilliseconds(ulong slot, ulong basisPoints) => SlotStartMilliseconds(slot) + (long)spec.GetSlotComponentMilliseconds(basisPoints);
+
     /// <summary>Yields the current slot at the start of every slot.</summary>
     /// <param name="lastSlot">The slot the caller last ticked; a current slot past it is yielded at once, before the next boundary.</param>
     /// <remarks>

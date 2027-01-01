@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.IO;
+using CkzgLib;
+using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.ExecutionRequest;
@@ -121,6 +123,62 @@ public static class PayloadConverter
         };
     }
 
+    /// <summary>Maps an engine API <see cref="ExecutionPayloadV4"/>, as <c>engine_getPayloadV6</c> returns it, field-by-field onto the beacon <see cref="ExecutionPayloadGloas"/>.</summary>
+    /// <exception cref="InvalidDataException">The payload lacks a field Gloas requires.</exception>
+    public static ExecutionPayloadGloas ToExecutionPayloadGloas(ExecutionPayloadV4 payload)
+    {
+        byte[][] transactions = payload.Transactions;
+        TransactionGloas[] gloasTransactions = new TransactionGloas[transactions.Length];
+        for (int i = 0; i < transactions.Length; i++)
+        {
+            gloasTransactions[i] = new TransactionGloas { Bytes = transactions[i] };
+        }
+
+        return new ExecutionPayloadGloas
+        {
+            ParentHash = payload.ParentHash,
+            FeeRecipient = payload.FeeRecipient,
+            StateRoot = payload.StateRoot,
+            ReceiptsRoot = payload.ReceiptsRoot,
+            LogsBloom = payload.LogsBloom,
+            PrevRandao = payload.PrevRandao,
+            BlockNumber = payload.BlockNumber,
+            GasLimit = payload.GasLimit,
+            GasUsed = payload.GasUsed,
+            Timestamp = payload.Timestamp,
+            ExtraData = payload.ExtraData,
+            BaseFeePerGas = payload.BaseFeePerGas,
+            BlockHash = payload.BlockHash,
+            Transactions = gloasTransactions,
+            Withdrawals = ToSszWithdrawals(payload.Withdrawals ?? []),
+            BlobGasUsed = payload.BlobGasUsed ?? throw new InvalidDataException("The payload has no blob_gas_used."),
+            ExcessBlobGas = payload.ExcessBlobGas ?? throw new InvalidDataException("The payload has no excess_blob_gas."),
+            BlockAccessList = payload.BlockAccessList ?? throw new InvalidDataException("The payload has no block_access_list."),
+            SlotNumber = payload.SlotNumber ?? throw new InvalidDataException("The payload has no slot_number."),
+        };
+    }
+
+    /// <summary>The blob commitments of <paramref name="bundle"/>, checked to match the number of its blobs and cell proofs.</summary>
+    /// <exception cref="InvalidDataException">The bundle's counts do not match, or a blob or proof has the wrong length.</exception>
+    public static SszKzgCommitment[] ToCommitments(BlobsBundleV2 bundle)
+    {
+        if (bundle.Blobs.Length != bundle.Commitments.Length || bundle.Proofs.Length != bundle.Blobs.Length * Ckzg.CellsPerExtBlob)
+            throw new InvalidDataException($"The blobs bundle has {bundle.Blobs.Length} blobs, {bundle.Commitments.Length} commitments and {bundle.Proofs.Length} cell proofs.");
+        foreach (byte[] blob in bundle.Blobs)
+        {
+            if (blob.Length != Ckzg.BytesPerBlob) throw new InvalidDataException($"A blob is {blob.Length} bytes long.");
+        }
+
+        foreach (byte[] proof in bundle.Proofs)
+        {
+            if (proof.Length != Ckzg.BytesPerProof) throw new InvalidDataException($"A cell proof is {proof.Length} bytes long.");
+        }
+
+        SszKzgCommitment[] commitments = new SszKzgCommitment[bundle.Commitments.Length];
+        for (int i = 0; i < commitments.Length; i++) commitments[i] = SszKzgCommitment.FromSpan(bundle.Commitments[i]);
+        return commitments;
+    }
+
     /// <summary>
     /// <c>compute_execution_block_hash</c> (gloas/p2p-interface.md): the hash of the execution block header that the envelope's payload, parent
     /// beacon block root and execution requests describe, the same header the engine hashes on <c>engine_newPayloadV5</c>.
@@ -232,6 +290,45 @@ public static class PayloadConverter
                     break;
                 default:
                     throw new InvalidDataException($"Execution request type {request[0]} is not an Electra request type.");
+            }
+        }
+
+        return decoded;
+    }
+
+    /// <summary>The Gloas <c>get_execution_requests</c>: <see cref="ToExecutionRequests"/> with the EIP-8282 builder requests, as <c>engine_getPayloadV6</c> returns them.</summary>
+    /// <exception cref="InvalidDataException">As for <see cref="ToExecutionRequests"/>.</exception>
+    public static ExecutionRequestsGloas ToExecutionRequestsGloas(ReadOnlySpan<byte[]> requests)
+    {
+        // The list is in ascending type order, so the builder requests come last.
+        int electraCount = 0;
+        while (electraCount < requests.Length && requests[electraCount] is [<= (byte)ExecutionRequestType.ConsolidationRequest, ..]) electraCount++;
+        ExecutionRequests electra = ToExecutionRequests(requests[..electraCount]);
+        ExecutionRequestsGloas decoded = new()
+        {
+            Deposits = electra.Deposits,
+            Withdrawals = electra.Withdrawals,
+            Consolidations = electra.Consolidations,
+            BuilderDeposits = [],
+            BuilderExits = [],
+        };
+        int previousType = (int)ExecutionRequestType.ConsolidationRequest;
+        foreach (byte[] request in requests[electraCount..])
+        {
+            if (request.Length < 2 || request[0] <= previousType)
+                throw new InvalidDataException($"Execution request list element of type {(request.Length == 0 ? "none" : request[0])} is empty or out of ascending type order.");
+            previousType = request[0];
+            ReadOnlySpan<byte> data = request.AsSpan(1);
+            switch ((ExecutionRequestType)request[0])
+            {
+                case ExecutionRequestType.BuilderDepositRequest:
+                    decoded.BuilderDeposits = DecodeRequests<BuilderDepositRequest>(data, Presets.MaxBuilderDepositRequestsPerPayload);
+                    break;
+                case ExecutionRequestType.BuilderExitRequest:
+                    decoded.BuilderExits = DecodeRequests<BuilderExitRequest>(data, Presets.MaxBuilderExitRequestsPerPayload);
+                    break;
+                default:
+                    throw new InvalidDataException($"Execution request type {request[0]} is not a Gloas request type.");
             }
         }
 

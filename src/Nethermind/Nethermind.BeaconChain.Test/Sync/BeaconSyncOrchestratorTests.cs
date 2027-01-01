@@ -1616,6 +1616,7 @@ public partial class BeaconSyncOrchestratorTests
         router ??= BeaconTestServices.CreateGossipRouter(Spec, slotClock, BeaconTestServices.CreateStoreHolding(Spec, Hash256.Zero, WallSlot), getTopic: getTopic);
         BeaconChainStatusHolder statusHolder = new(Spec, timestamper);
         ExecutionPayloadEnvelopePool envelopePool = BeaconTestServices.CreateExecutionPayloadEnvelopePool(store);
+        ExecutionPayloadArrivals payloadArrivals = new(slotClock);
         RangeSync rangeSync = new(pool, LimboLogs.Instance, sidecarPool, Spec, RangeSyncTests.ClockAtGenesis(Spec), discovery);
         BeaconSyncOrchestrator orchestrator = BeaconTestServices.CreateBeaconSyncOrchestrator(
             new BeaconChainConfig(),
@@ -1633,7 +1634,8 @@ public partial class BeaconSyncOrchestratorTests
             discovery: discovery,
             columnPool: sidecarPool,
             envelopePool: envelopePool,
-            headSnapshots: headSnapshots);
+            headSnapshots: headSnapshots,
+            payloadArrivals: payloadArrivals);
 
         (SignedBeaconBlock anchorBlock, Hash256 anchorRoot, SignedBeaconBlock[] _) = TestChain.BuildLinkedChain(anchorSlot);
         orchestrator.PtcReader = (_, slot) => importer.Ptc(slot);
@@ -1642,7 +1644,7 @@ public partial class BeaconSyncOrchestratorTests
         orchestrator.Initialize(importer, TestChain.NoAnchorState, new ForkedSignedBeaconBlock.OfFulu(anchorBlock), anchorRoot);
         rangeSync.VerifyBlockSignature = _ => Task.FromResult(blockSignature);
         router.Consumer().Target = orchestrator;
-        return new Harness(orchestrator, importer, engine, pool, router, statusHolder, timestamper, envelopePool);
+        return new Harness(orchestrator, importer, engine, pool, router, statusHolder, timestamper, envelopePool, payloadArrivals);
     }
 
     private static HeadView CreateHead(Hash256 root, ulong slot, ulong finalizedEpoch, Hash256? execHash = null) => new(
@@ -1662,7 +1664,8 @@ public partial class BeaconSyncOrchestratorTests
         GossipRouter Router,
         BeaconChainStatusHolder StatusHolder,
         ManualTimestamper Timestamper,
-        ExecutionPayloadEnvelopePool EnvelopePool);
+        ExecutionPayloadEnvelopePool EnvelopePool,
+        ExecutionPayloadArrivals PayloadArrivals);
 
     private sealed class ScriptedFactory(IBlockImporter importer) : IBlockImporterFactory
     {

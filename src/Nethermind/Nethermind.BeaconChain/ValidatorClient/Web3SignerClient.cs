@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Net;
 using System.Net.Http;
@@ -25,21 +26,12 @@ namespace Nethermind.BeaconChain.ValidatorClient;
 /// The request carries the object, its <c>fork_info</c> and the signing root computed here, which the signer checks against its own.
 /// A slashing-protection refusal (412) or an unknown key (404) is a refused <see cref="ValidatorSignerException"/>; any other
 /// failure, including a request still running at its deadline, is not. An attestation, a sync committee message, a block or a randao reveal is due at
-/// <see cref="SigningDueBps"/> of its slot (a randao reveal of the slot it is asked for in), a selection proof at the aggregation deadline of the slot it is asked for in, as the slot loop
+/// <see cref="SigningDueMilliseconds"/> of its slot (a randao reveal of the slot it is asked for in), a selection proof at the aggregation deadline of the slot it is asked for in, as the slot loop
 /// waits on it, a sync committee selection proof at the contribution deadline of its slot, as the contributions wait on it, and an
 /// aggregate or a contribution by the end of its slot.
 /// </remarks>
 public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainSpec spec, SlotClock slotClock) : IValidatorSigner, IDisposable
 {
-    /// <summary>
-    /// How far into the slot of an attestation or a sync committee message a signing request may run: halfway, so the node verifies and
-    /// publishes what was signed by then before aggregators collect at two thirds of the slot (phase0/validator.md, altair/validator.md).
-    /// </summary>
-    private const ulong SigningDueBps = 5_000;
-
-    private readonly long _signingDueMilliseconds = (long)spec.GetSlotComponentMilliseconds(SigningDueBps);
-    private readonly long _aggregateDueMilliseconds = (long)spec.GetSlotComponentMilliseconds(GloasTiming.AggregateDueBps);
-    private readonly long _contributionDueMilliseconds = (long)spec.GetSlotComponentMilliseconds(GloasTiming.ContributionDueBps);
     private readonly string _signUrl = SignUrl(config.RemoteSignerUrl);
     private readonly string _genesisValidatorsRoot = spec.GenesisValidatorsRoot.ToString();
 
@@ -49,28 +41,30 @@ public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainS
     /// <inheritdoc/>
     public ValueTask<BlsSignature> SignAttestation(BlsPublicKey publicKey, AttestationData data, CancellationToken cancellationToken) =>
         Sign(publicKey, Request("ATTESTATION", DomainType.BeaconAttester, data.Target!.Epoch, SszRoots.HashTreeRoot(data)) with { Attestation = ToDto(data) },
-            $"the attestation of {publicKey} for slot {data.Slot}", slotClock.SlotStartMilliseconds(data.Slot) + _signingDueMilliseconds, cancellationToken);
+            $"the attestation of {publicKey} for slot {data.Slot}", SigningDueMilliseconds(data.Slot), cancellationToken);
 
     /// <inheritdoc/>
     public ValueTask<BlsSignature> SignAggregationSlot(BlsPublicKey publicKey, ulong slot, CancellationToken cancellationToken)
     {
         // compute_signing_root(slot, domain): the hash_tree_root of a uint64 is its little-endian chunk.
         Span<byte> slotRoot = stackalloc byte[Hash256.Size];
+        ulong currentSlot = slotClock.CurrentSlot;
         BinaryPrimitives.WriteUInt64LittleEndian(slotRoot, slot);
         return Sign(publicKey, Request("AGGREGATION_SLOT", DomainType.SelectionProof, spec.GetEpoch(slot), new Hash256(slotRoot)) with { AggregationSlot = new AggregationSlotDto(slot.ToString()) },
-            $"the selection proof of {publicKey} for slot {slot}", slotClock.SlotStartMilliseconds(slotClock.CurrentSlot) + _aggregateDueMilliseconds, cancellationToken);
+            $"the selection proof of {publicKey} for slot {slot}", slotClock.DeadlineMilliseconds(currentSlot, spec.GetFork(currentSlot).AggregateDueBps), cancellationToken);
     }
 
     /// <inheritdoc/>
-    /// <remarks>Sent as <c>AGGREGATE_AND_PROOF_V2</c> with the Electra container, versioned by the fork of the aggregate's slot.</remarks>
+    /// <remarks>Sent as <c>AGGREGATE_AND_PROOF_V2</c>, versioned by the fork of the aggregate's slot, whose container the signing root is of.</remarks>
     public ValueTask<BlsSignature> SignAggregateAndProof(BlsPublicKey publicKey, AggregateAndProof aggregateAndProof, CancellationToken cancellationToken)
     {
         Attestation aggregate = aggregateAndProof.Aggregate!;
         ulong epoch = spec.GetEpoch(aggregate.Data!.Slot);
+        Hash256 root = spec.IsGloasSlot(aggregate.Data.Slot) ? SszRoots.HashTreeRoot(AggregateAndProofGloas.From(aggregateAndProof)) : SszRoots.HashTreeRoot(aggregateAndProof);
         AggregateAndProofDto data = new(aggregateAndProof.AggregatorIndex.ToString(),
             new AttestationDto(HexConvert.BitListToHex(aggregate.AggregationBits!), ToDto(aggregate.Data), aggregate.Signature.ToString(), HexConvert.BitVectorToHex(aggregate.CommitteeBits!)),
             aggregateAndProof.SelectionProof.ToString());
-        return Sign(publicKey, Request("AGGREGATE_AND_PROOF_V2", DomainType.AggregateAndProof, epoch, SszRoots.HashTreeRoot(aggregateAndProof))
+        return Sign(publicKey, Request("AGGREGATE_AND_PROOF_V2", DomainType.AggregateAndProof, epoch, root)
             with
         { AggregateAndProof = new VersionedDto(spec.ForkAtEpoch(epoch).Name.ToUpperInvariant(), data) },
             $"the aggregate of {publicKey} for slot {aggregate.Data.Slot}", slotClock.SlotStartMilliseconds(aggregate.Data.Slot + 1), cancellationToken);
@@ -81,7 +75,7 @@ public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainS
         Sign(publicKey, Request("SYNC_COMMITTEE_MESSAGE", DomainType.SyncCommittee, spec.GetEpoch(slot), beaconBlockRoot)
             with
         { SyncCommitteeMessage = new SyncCommitteeMessageDto(beaconBlockRoot.ToString(), slot.ToString()) },
-            $"the sync committee message of {publicKey} for slot {slot}", slotClock.SlotStartMilliseconds(slot) + _signingDueMilliseconds, cancellationToken);
+            $"the sync committee message of {publicKey} for slot {slot}", SigningDueMilliseconds(slot), cancellationToken);
 
     /// <inheritdoc/>
     public ValueTask<BlsSignature> SignSyncCommitteeSelectionProof(BlsPublicKey publicKey, ulong slot, ulong subcommitteeIndex, CancellationToken cancellationToken) =>
@@ -89,7 +83,7 @@ public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainS
                 SszRoots.HashTreeRoot(new SyncAggregatorSelectionData { Slot = slot, SubcommitteeIndex = subcommitteeIndex }))
             with
         { SyncAggregatorSelectionData = new SyncAggregatorSelectionDataDto(slot.ToString(), subcommitteeIndex.ToString()) },
-            $"the sync committee selection proof of {publicKey} for slot {slot} and subcommittee {subcommitteeIndex}", slotClock.SlotStartMilliseconds(slot) + _contributionDueMilliseconds, cancellationToken);
+            $"the sync committee selection proof of {publicKey} for slot {slot} and subcommittee {subcommitteeIndex}", slotClock.DeadlineMilliseconds(slot, spec.GetFork(slot).ContributionDueBps), cancellationToken);
 
     /// <inheritdoc/>
     public ValueTask<BlsSignature> SignContributionAndProof(BlsPublicKey publicKey, ContributionAndProof contributionAndProof, CancellationToken cancellationToken)
@@ -105,12 +99,39 @@ public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainS
     }
 
     /// <inheritdoc/>
+    public ValueTask<BlsSignature> SignPayloadAttestation(BlsPublicKey publicKey, PayloadAttestationData data, CancellationToken cancellationToken)
+    {
+        ulong epoch = spec.GetEpoch(data.Slot);
+        PayloadAttestationMessageDto message = new(spec.ForkAtEpoch(epoch).Name.ToUpperInvariant(),
+            new PayloadAttestationDataDto(data.BeaconBlockRoot!.ToString(), data.Slot.ToString(), data.PayloadPresent, data.BlobDataAvailable));
+        SigningRequest request = Request("PAYLOAD_ATTESTATION_MESSAGE", DomainType.PtcAttester, epoch, SszRoots.HashTreeRoot(data)) with { PayloadAttestationMessage = message };
+        return Sign(publicKey, request, $"the payload attestation of {publicKey} for slot {data.Slot}", slotClock.SlotStartMilliseconds(data.Slot + 1), cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Web3Signer computes the signing root itself, and its Gloas <c>execution_requests</c> still has the Electra fields only, so it refuses or
+    /// signs wrongly an envelope with builder deposits or exits; the node then refuses the signature.
+    /// </remarks>
+    public ValueTask<BlsSignature> SignExecutionPayloadEnvelope(BlsPublicKey publicKey, ExecutionPayloadEnvelope envelope, CancellationToken cancellationToken)
+    {
+        ulong slot = envelope.Payload!.SlotNumber;
+        ulong epoch = spec.GetEpoch(slot);
+        ArrayBufferWriter<byte> json = new();
+        using (Utf8JsonWriter writer = new(json)) BeaconJsonWriter.WriteExecutionPayloadEnvelope(writer, envelope);
+        SigningRequest request = Request("EXECUTION_PAYLOAD_ENVELOPE", DomainType.BeaconBuilder, epoch, SszRoots.HashTreeRoot(envelope))
+            with
+        { ExecutionPayloadEnvelope = new ExecutionPayloadEnvelopeDto(spec.ForkAtEpoch(epoch).Name.ToUpperInvariant(), JsonElement.Parse(json.WrittenSpan)) };
+        return Sign(publicKey, request, $"the execution payload envelope of {publicKey} for slot {slot}", slotClock.DeadlineMilliseconds(slot, GloasTiming.PayloadDueBps), cancellationToken);
+    }
+
+    /// <inheritdoc/>
     public ValueTask<BlsSignature> SignRandaoReveal(BlsPublicKey publicKey, ulong epoch, CancellationToken cancellationToken)
     {
         Span<byte> epochRoot = stackalloc byte[Hash256.Size];
         BinaryPrimitives.WriteUInt64LittleEndian(epochRoot, epoch);
         return Sign(publicKey, Request("RANDAO_REVEAL", DomainType.Randao, epoch, new Hash256(epochRoot)) with { RandaoReveal = new RandaoRevealDto(epoch.ToString()) },
-            $"the randao reveal of {publicKey} for epoch {epoch}", slotClock.SlotStartMilliseconds(slotClock.CurrentSlot) + _signingDueMilliseconds, cancellationToken);
+            $"the randao reveal of {publicKey} for epoch {epoch}", SigningDueMilliseconds(slotClock.CurrentSlot), cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -121,12 +142,23 @@ public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainS
         BlockHeaderDto header = new(blockHeader.Slot.ToString(), blockHeader.ProposerIndex.ToString(), blockHeader.ParentRoot!.ToString(), blockHeader.StateRoot!.ToString(), blockHeader.BodyRoot!.ToString());
         BlockRequestDto block = new(spec.ForkAtEpoch(epoch).Name.ToUpperInvariant(), header);
         SigningRequest request = Request("BLOCK_V2", DomainType.BeaconProposer, epoch, SszRoots.HashTreeRoot(blockHeader)) with { BeaconBlock = block };
-        return Sign(publicKey, request, $"the block of {publicKey} for slot {blockHeader.Slot}", slotClock.SlotStartMilliseconds(blockHeader.Slot) + _signingDueMilliseconds, cancellationToken);
+        return Sign(publicKey, request, $"the block of {publicKey} for slot {blockHeader.Slot}", SigningDueMilliseconds(blockHeader.Slot), cancellationToken);
     }
 
     public void Dispose() => Http.Dispose();
 
     /// <summary>A signing request of <paramref name="type"/> for an object whose root is <paramref name="objectRoot"/>, signed under <paramref name="domainType"/> of <paramref name="epoch"/>.</summary>
+    /// <summary>
+    /// When a signing request for an attestation or a sync committee message of <paramref name="slot"/> is abandoned: midway between the
+    /// attestation and the aggregation deadline, so the node verifies and publishes what was signed by then before aggregators collect
+    /// (phase0/validator.md, altair/validator.md).
+    /// </summary>
+    private long SigningDueMilliseconds(ulong slot)
+    {
+        BeaconFork fork = spec.GetFork(slot);
+        return slotClock.DeadlineMilliseconds(slot, (fork.AttestationDueBps + fork.AggregateDueBps) / 2);
+    }
+
     private SigningRequest Request(string type, ReadOnlySpan<byte> domainType, ulong epoch, Hash256 objectRoot) =>
         new(type, ForkInfoAt(epoch), Domains.ComputeSigningRoot(objectRoot, Domains.ComputeDomain(domainType, spec.VersionForEpoch(epoch), spec.GenesisValidatorsRoot)).ToString());
 
@@ -205,6 +237,12 @@ public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainS
         [JsonPropertyName("contribution_and_proof"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public ContributionAndProofDto? ContributionAndProof { get; init; }
 
+        [JsonPropertyName("payload_attestation_message"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public PayloadAttestationMessageDto? PayloadAttestationMessage { get; init; }
+
+        [JsonPropertyName("execution_payload_envelope"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public ExecutionPayloadEnvelopeDto? ExecutionPayloadEnvelope { get; init; }
+
         [JsonPropertyName("randao_reveal"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public RandaoRevealDto? RandaoReveal { get; init; }
 
@@ -268,6 +306,20 @@ public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainS
         [property: JsonPropertyName("subcommittee_index")] string SubcommitteeIndex,
         [property: JsonPropertyName("aggregation_bits")] string AggregationBits,
         [property: JsonPropertyName("signature")] string Signature);
+
+    private sealed record PayloadAttestationMessageDto(
+        [property: JsonPropertyName("version")] string Version,
+        [property: JsonPropertyName("data")] PayloadAttestationDataDto Data);
+
+    private sealed record PayloadAttestationDataDto(
+        [property: JsonPropertyName("beacon_block_root")] string BeaconBlockRoot,
+        [property: JsonPropertyName("slot")] string Slot,
+        [property: JsonPropertyName("payload_present")] bool PayloadPresent,
+        [property: JsonPropertyName("blob_data_available")] bool BlobDataAvailable);
+
+    private sealed record ExecutionPayloadEnvelopeDto(
+        [property: JsonPropertyName("version")] string Version,
+        [property: JsonPropertyName("data")] JsonElement Data);
 
     private sealed record RandaoRevealDto([property: JsonPropertyName("epoch")] string Epoch);
 

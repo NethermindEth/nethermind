@@ -21,7 +21,7 @@ namespace Nethermind.BeaconChain.Api.Common;
 /// request's <c>Eth-Consensus-Version</c> header names, and its size limit on the type. A JSON body is read as the minimal-API body
 /// binder reads one: malformed JSON and a missing or <c>null</c> body are 400s.
 /// </remarks>
-internal sealed class SszOrJsonBody<TJson> : IBindableFromHttpContext<SszOrJsonBody<TJson>>, IEndpointParameterMetadataProvider where TJson : class
+public sealed class SszOrJsonBody<TJson> : IBindableFromHttpContext<SszOrJsonBody<TJson>>, IEndpointParameterMetadataProvider where TJson : class
 {
     private HttpRequest? _sszRequest;
 

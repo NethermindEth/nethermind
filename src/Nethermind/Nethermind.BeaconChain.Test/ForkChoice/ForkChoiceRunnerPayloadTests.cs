@@ -466,7 +466,8 @@ public class ForkChoiceRunnerPayloadTests
     {
         GloasForkChoiceHarness harness = new();
         Dictionary<int, GloasForkChoiceHarness.Block> blocks = new() { [0] = ImportVerifiedFirst(harness) };
-        bool IsPayloadValid(int id) => harness.Runner.Snapshot().Nodes.Single(n => n.Root == blocks[id].Root).PayloadValid;
+        ForkChoiceSnapshotNode Node(int id) => harness.Runner.Snapshot().Nodes.Single(n => n.Root == blocks[id].Root);
+        bool IsPayloadValid(int id) => Node(id).PayloadValid;
         foreach (PayloadStep step in PayloadScenarios[index].Steps)
         {
             switch (step)
@@ -488,7 +489,11 @@ public class ForkChoiceRunnerPayloadTests
                     void InvalidatePayload() => harness.Runner.InvalidateExecutionChain(blocks[invalid.Id].Root, blocks[invalid.Payload].BidBlockHash,
                         invalid.ZeroLatestValid ? Hash256.Zero : invalid.LatestValid is { } latest ? blocks[latest].BidBlockHash : null);
                     if (invalid.Refused) Assert.That(InvalidatePayload, Throws.TypeOf<ProtoArrayException>());
-                    else InvalidatePayload();
+                    else
+                    {
+                        InvalidatePayload();
+                        Assert.That(Node(invalid.Payload).PayloadInvalid);
+                    }
                     break;
                 case Validate valid:
                     void ValidatePayload() => harness.Runner.ValidateExecutionChain(blocks[valid.Id].Root, blocks[valid.Payload].BidBlockHash);
@@ -496,7 +501,7 @@ public class ForkChoiceRunnerPayloadTests
                     else ValidatePayload();
                     break;
                 case Verified verified:
-                    Assert.That(harness.Runner.IsPayloadVerified(blocks[verified.Id].Root), Is.EqualTo(verified.Expected));
+                    Assert.That((harness.Runner.IsPayloadVerified(blocks[verified.Id].Root), Node(verified.Id).PayloadHeld), Is.EqualTo((verified.Expected, verified.Expected)));
                     break;
                 case Status status:
                     Assert.That(harness.Runner.GetBlockExecutionStatus(blocks[status.Id].Root), Is.EqualTo(status.Expected));

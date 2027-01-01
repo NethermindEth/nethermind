@@ -6,7 +6,6 @@ using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
-using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.Core.Crypto;
@@ -33,7 +32,6 @@ namespace Nethermind.BeaconChain.Attestations;
 /// <para>
 /// Attestations on a joined subnet are checked against the head state, so joining turns <see cref="HeadSnapshotHolder.CaptureState"/> on.
 /// The Beacon API and the validator API share that flag, so it stays on once the subnets are left.
-/// Attestation topics are not joined on a Gloas digest, so no subnet is advertised from the Gloas fork on.
 /// </para>
 /// <para>
 /// While a subnet is joined, every <see cref="Update"/> builds the committees of the head's epoch and the next one, so the first attestation
@@ -80,8 +78,8 @@ public sealed class AttestationSubnets(BeaconChainSpec spec, IGossipRouter gossi
         if (discovery.LocalCustody?.NodeId is { } nodeId)
         {
             ulong epoch = spec.GetEpoch(currentSlot);
-            Attnets longLived = epoch >= spec.GloasForkEpoch ? Attnets.None : ComputeSubscribedSubnets(nodeId, epoch);
-            if (!longLived.IsEmpty && headSnapshots.Current?.State is ForkedBeaconState.OfFulu { State: { } headState })
+            Attnets longLived = ComputeSubscribedSubnets(nodeId, epoch);
+            if (headSnapshots.Current?.State is { } headState)
             {
                 ulong headEpoch = headState.GetCurrentEpoch();
                 committees.GetOrBuild(headState, headEpoch);

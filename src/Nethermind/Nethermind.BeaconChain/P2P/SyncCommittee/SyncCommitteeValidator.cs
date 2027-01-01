@@ -68,7 +68,7 @@ public sealed class SyncCommitteeValidator(BeaconChainSpec spec, SlotClock slotC
         if (subnet is { } receivedOn && _seenMessages.Get((message.Slot, message.ValidatorIndex, receivedOn)))
             return SyncCommitteeCheck.Ignore(GossipDropReason.Duplicate, $"A message of validator {message.ValidatorIndex} for slot {message.Slot} was already seen on subnet {receivedOn}.");
         if (CheckCurrentSlot(message.Slot) is { } timing) return timing;
-        if (HeadState() is not { } state) return NotCaptured;
+        if (headSnapshots.Current?.State is not { } state) return NotCaptured;
 
         ReadOnlySpan<Validator> validators = state.ReadOnlyValidators;
         if (message.ValidatorIndex >= (ulong)validators.Length)
@@ -81,7 +81,7 @@ public sealed class SyncCommitteeValidator(BeaconChainSpec spec, SlotClock slotC
         if (subnets == 0 || (subnets & validSubnets) != subnets)
             return SyncCommitteeCheck.Reject(GossipDropReason.InvalidField, $"Validator {message.ValidatorIndex} is not in the sync {(subnet is null ? "committee" : $"subcommittee {subnet}")} of slot {message.Slot}.");
 
-        Hash256 domain = state.GetDomain(DomainType.SyncCommittee, spec.GetEpoch(message.Slot));
+        Hash256 domain = GetDomain(DomainType.SyncCommittee, spec.GetEpoch(message.Slot));
         if (!committee.TryGetKey(positions[0], out G1Affine key) || !Verify(key, message.Signature, blockRoot, domain))
             return SyncCommitteeCheck.Reject(GossipDropReason.InvalidSignature, "The signature is invalid.");
 
@@ -125,7 +125,7 @@ public sealed class SyncCommitteeValidator(BeaconChainSpec spec, SlotClock slotC
         if (!bits.HasAnySet()) return SyncCommitteeCheck.Reject(GossipDropReason.InvalidField, "The contribution has no participants.");
         if (!BeaconStateAccessors.IsSyncCommitteeAggregator(message.SelectionProof))
             return SyncCommitteeCheck.Reject(GossipDropReason.InvalidField, $"The selection proof does not select validator {message.AggregatorIndex} as an aggregator.");
-        if (HeadState() is not { } state) return NotCaptured;
+        if (headSnapshots.Current?.State is not { } state) return NotCaptured;
 
         ReadOnlySpan<Validator> validators = state.ReadOnlyValidators;
         if (message.AggregatorIndex >= (ulong)validators.Length)
@@ -140,11 +140,11 @@ public sealed class SyncCommitteeValidator(BeaconChainSpec spec, SlotClock slotC
         ulong epoch = spec.GetEpoch(slot);
         if (!committee.TryGetKey(firstPosition + aggregatorPositions[0], out G1Affine aggregatorPublicKey)
             || !Verify(aggregatorPublicKey, message.SelectionProof, SszRoots.HashTreeRoot(new SyncAggregatorSelectionData { Slot = slot, SubcommitteeIndex = subcommitteeIndex }),
-                state.GetDomain(DomainType.SyncCommitteeSelectionProof, epoch)))
+                GetDomain(DomainType.SyncCommitteeSelectionProof, epoch)))
             return SyncCommitteeCheck.Reject(GossipDropReason.InvalidSignature, "The selection proof is invalid.");
-        if (!Verify(aggregatorPublicKey, signed.Signature, SszRoots.HashTreeRoot(message), state.GetDomain(DomainType.ContributionAndProof, epoch)))
+        if (!Verify(aggregatorPublicKey, signed.Signature, SszRoots.HashTreeRoot(message), GetDomain(DomainType.ContributionAndProof, epoch)))
             return SyncCommitteeCheck.Reject(GossipDropReason.InvalidSignature, "The aggregator signature is invalid.");
-        if (!IsAggregateValid(committee, firstPosition, bits, contribution.Signature, Domains.ComputeSigningRoot(blockRoot, state.GetDomain(DomainType.SyncCommittee, epoch))))
+        if (!IsAggregateValid(committee, firstPosition, bits, contribution.Signature, Domains.ComputeSigningRoot(blockRoot, GetDomain(DomainType.SyncCommittee, epoch))))
             return SyncCommitteeCheck.Reject(GossipDropReason.InvalidSignature, "The aggregate signature is invalid.");
 
         // Set is false when a concurrent copy was accepted first.
@@ -167,7 +167,7 @@ public sealed class SyncCommitteeValidator(BeaconChainSpec spec, SlotClock slotC
 
     private static SyncCommitteeCheck NotCaptured => SyncCommitteeCheck.Ignore(GossipDropReason.Unverifiable, "The head state is not captured yet.");
 
-    private static SyncCommitteeCheck UnknownCommittee(BeaconStateFulu state, ulong slot) =>
+    private static SyncCommitteeCheck UnknownCommittee(ForkedBeaconState state, ulong slot) =>
         SyncCommitteeCheck.Ignore(GossipDropReason.Unverifiable, $"The head at epoch {state.GetCurrentEpoch()} does not know the sync committee of slot {slot}.");
 
     private SyncCommitteeCheck? CheckCurrentSlot(ulong slot) => GossipRules.CurrentSlotRefusal(slotClock, slot) switch
@@ -177,10 +177,11 @@ public sealed class SyncCommitteeValidator(BeaconChainSpec spec, SlotClock slotC
         null => null,
     };
 
-    private BeaconStateFulu? HeadState() => headSnapshots.Current?.State is ForkedBeaconState.OfFulu { State: { } state } ? state : null;
+    /// <summary><c>get_domain</c> by the fork schedule: before the first block of a fork, the head state still names the earlier fork's version.</summary>
+    private Hash256 GetDomain(ReadOnlySpan<byte> domainType, ulong epoch) => Domains.ComputeDomain(domainType, spec.VersionForEpoch(epoch), spec.GenesisValidatorsRoot);
 
     /// <summary>The keys of the committee that signs for <paramref name="slot"/> as the head state holds it, or <c>null</c> when it holds neither period's.</summary>
-    private CommitteeKeys? Committee(BeaconStateFulu state, ulong slot)
+    private CommitteeKeys? Committee(ForkedBeaconState state, ulong slot)
     {
         ulong period = spec.GetEpoch(slot + 1) / Presets.EpochsPerSyncCommitteePeriod;
         ulong headPeriod = state.GetCurrentEpoch() / Presets.EpochsPerSyncCommitteePeriod;

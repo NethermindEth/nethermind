@@ -23,7 +23,8 @@ namespace Nethermind.BeaconChain.ValidatorApi;
 /// </para>
 /// <para>
 /// Holds what every duty needs; each duty's own routes are in <see cref="AttesterDuties.IAttesterApi"/>, <see cref="AggregatorDuties.IAggregatorApi"/>,
-/// <see cref="ProposerDuties.IProposerApi"/> and <see cref="SyncCommitteeDuties.ISyncCommitteeApi"/>, under the same contract. Covers the Fulu duties.
+/// <see cref="ProposerDuties.IProposerApi"/>, <see cref="SyncCommitteeDuties.ISyncCommitteeApi"/> and <see cref="PtcDuties.IPtcApi"/>, under the same
+/// contract. Covers the duties up to Gloas, but proposing up to Fulu only.
 /// Signing is not part of it: the node never sees a key.
 /// </para>
 /// </remarks>

@@ -312,15 +312,17 @@ public class AttesterDutyRunnerTests
     }
 
     [Test]
-    public async Task Duties_of_a_Gloas_epoch_are_neither_fetched_nor_performed()
+    public async Task Duties_go_on_through_the_Gloas_fork_and_move_to_its_deadlines()
     {
         Harness harness = new(Spec with { GloasForkEpoch = Epoch + 1 }, [(1, LastSlot), (1, LastSlot + 1)]);
+        harness.Signer.Configure().SignAggregationSlot(default, default, default).ReturnsForAnyArgs(new ValueTask<BlsSignature>(SelectionProof(aggregates: true)));
 
         await harness.RunFrom(LastSlot, until: LastSlot + 2);
 
         using IDisposable scope = Assert.EnterMultipleScope();
-        Assert.That(harness.Submitted, Is.EqualTo(new[] { new[] { Attestation(LastSlot, 1) } }));
-        await harness.Node.DidNotReceive().GetAttesterDuties(Arg.Is<ulong>(epoch => epoch > Epoch), Arg.Any<IReadOnlyList<ulong>>(), Arg.Any<CancellationToken>());
+        Assert.That(harness.Submitted, Is.EqualTo(new[] { new[] { Attestation(LastSlot, 1) }, [Attestation(LastSlot + 1, 1)] }));
+        Assert.That(harness.Produced.Select(static produced => produced.AtMs), Is.EqualTo(new[] { SlotStartMs(LastSlot) + AttestationDueMs, SlotStartMs(LastSlot + 1) + 3000 }), "gloas/validator.md: attestations are due a quarter into the slot");
+        Assert.That(harness.AggregatesAsked.Select(static asked => asked.AtMs), Is.EqualTo(new[] { SlotStartMs(LastSlot) + AggregateDueMs, SlotStartMs(LastSlot + 1) + 6000 }), "gloas/validator.md: aggregates are due half into the slot");
     }
 
     [Test]
@@ -457,10 +459,7 @@ public class AttesterDutyRunnerTests
         public AttesterDutyRunner Runner(Func<TimeSpan, CancellationToken, Task> delay) =>
             new(new ValidatorClientConfig { Enabled = true, PublicKeys = [Key(1).ToString(), Key(2).ToString(), Key(3).ToString()] }, Node, Node,
                 new Attester(Node, Node, Signer, _spec, Clock, LimboLogs.Instance) { Delay = delay, MaxAttestationsPerSubmission = MaxAttestationsPerSubmission },
-                new Aggregator(Node, Node, Signer, Clock, LimboLogs.Instance), _spec, Clock, LimboLogs.Instance)
-            {
-                Delay = delay,
-            };
+                new Aggregator(Node, Node, Signer, Clock, LimboLogs.Instance), _spec, Clock, new ManualSlotTimer(Clock, delay), LimboLogs.Instance);
 
         /// <summary>Runs from the start of <paramref name="from"/> until the clock reaches the start of <paramref name="until"/>.</summary>
         public async Task RunFrom(ulong from, ulong until)

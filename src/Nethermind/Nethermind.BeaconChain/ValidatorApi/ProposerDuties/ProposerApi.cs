@@ -3,7 +3,6 @@
 
 using System.Collections.Concurrent;
 using System.Threading.Channels;
-using CkzgLib;
 using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.DataAvailability;
@@ -14,9 +13,7 @@ using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
-using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
-using Nethermind.Merge.Plugin.Data;
 using Snappier;
 
 namespace Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
@@ -39,7 +36,6 @@ public sealed class ProposerApi(
     PubkeyCache pubkeys,
     ValidatorApiHead apiHead) : IProposerApi
 {
-    private static readonly ulong[] AllColumns = CreateAllColumns();
     // The blocks published without some of their data column sidecars, by root, until they are finalized.
     private readonly ConcurrentDictionary<Hash256, PartialPublication> _partialPublications = new();
 
@@ -47,14 +43,14 @@ public sealed class ProposerApi(
     public ValueTask<DutiesResult<ProposerDuty>> GetProposerDuties(ulong epoch, CancellationToken cancellationToken)
     {
         apiHead.RequireDutyEpoch(epoch);
-        (HeadSnapshot head, BeaconStateFulu state) = apiHead.RequireHeadState();
+        (HeadSnapshot head, ForkedBeaconState state) = apiHead.RequireHeadState();
         // EIP-7917: proposer_lookahead holds the proposers of the state's current and next epochs.
         ulong headEpoch = state.GetCurrentEpoch();
         if (epoch > headEpoch + 1) throw ValidatorApiHead.NotReady($"The head at epoch {headEpoch} is too far behind to know the proposers of epoch {epoch}.");
         if (epoch < headEpoch) throw ValidatorApiHead.InvalidRequest($"The proposer lookahead of the head at epoch {headEpoch} no longer holds epoch {epoch}.");
 
         ReadOnlySpan<Validator> validators = state.ReadOnlyValidators;
-        ReadOnlySpan<ulong> proposers = state.ProposerLookahead.AsSpan((int)((epoch - headEpoch) * Presets.SlotsPerEpoch), (int)Presets.SlotsPerEpoch);
+        ReadOnlySpan<ulong> proposers = state.ProposerLookahead.Slice((int)((epoch - headEpoch) * Presets.SlotsPerEpoch), (int)Presets.SlotsPerEpoch);
         ulong startSlot = BeaconStateAccessors.ComputeStartSlotAtEpoch(epoch);
         ProposerDuty[] duties = new ProposerDuty[proposers.Length];
         for (int i = 0; i < duties.Length; i++)
@@ -77,7 +73,7 @@ public sealed class ProposerApi(
     /// <inheritdoc/>
     /// <remarks>
     /// The aggregates the <see cref="AttestationPool"/> holds join the <see cref="BlockAttestationPool"/> here, off the import worker, which then
-    /// builds the block with <see cref="BeaconBlockProducer"/>; the call waits for it at most a third of a slot.
+    /// builds the block with <see cref="BeaconBlockProducer"/>; the call waits for it at most as long as attesters wait for a block.
     /// </remarks>
     /// <exception cref="BeaconNodeApiException">
     /// <see cref="BeaconNodeApiError.InvalidRequest"/> for a slot other than the current one or not after the head, a randao reveal that is not the
@@ -89,17 +85,14 @@ public sealed class ProposerApi(
         apiHead.RefuseGloas(spec.GetEpoch(slot));
         (_, ulong latestSlot) = attestationValidator.CurrentSlots();
         if (slot < slotClock.CurrentSlot || slot > latestSlot) throw ValidatorApiHead.InvalidRequest($"Slot {slot} is not the current slot {slotClock.CurrentSlot}.");
-        HeadSnapshot head = apiHead.RequireHeadState().Head;
-        SyncingStatus status = apiHead.Status(head);
-        if (status.IsSyncing || status.IsOptimistic) throw ValidatorApiHead.NotReady(status.IsSyncing ? $"The node is syncing: its head is {status.SyncDistance} slots behind." : "The head's execution payload is not yet verified.");
-        if (slot <= status.HeadSlot) throw ValidatorApiHead.InvalidRequest($"Slot {slot} is not after the head at slot {status.HeadSlot}.");
+        apiHead.RequireHeadToBuildOn(slot);
 
         foreach (Attestation aggregate in attestationPool.GetAggregates()) blockAttestationPool.Add(aggregate);
         TaskCompletionSource<ProducedBlock> produced = new(TaskCreationOptions.RunContinuationsAsynchronously);
         if (!orchestrator.TryQueueBlockProduction(slot, randaoReveal, graffiti, produced))
             throw ValidatorApiHead.NotReady("The import worker is too busy to build a block.");
-        // A third of a slot, past which attesters have voted without the block.
-        TimeSpan productionTimeout = TimeSpan.FromMilliseconds(spec.SecondsPerSlot * 1000 * GloasTiming.AttestationDueBps / Presets.BasisPoints);
+        // Past the attestation deadline attesters have voted without the block.
+        TimeSpan productionTimeout = TimeSpan.FromMilliseconds(spec.GetSlotComponentMilliseconds(spec.GetFork(slot).AttestationDueBps));
         try
         {
             return await produced.Task.WaitAsync(productionTimeout, cancellationToken);
@@ -141,7 +134,7 @@ public sealed class ProposerApi(
         SignedBeaconBlock signed = contents.SignedBlock;
         if (signed.Message is not { Body.ExecutionPayload: not null } block) throw ValidatorApiHead.InvalidRequest("The block has no body or no execution payload.");
         apiHead.RefuseGloas(spec.GetEpoch(block.Slot));
-        (HeadSnapshot head, BeaconStateFulu state) = apiHead.RequireHeadState();
+        (HeadSnapshot head, ForkedBeaconState.OfFulu state) = apiHead.RequireFuluHeadState();
         if (!orchestrator.GossipStarted) throw ValidatorApiHead.NotReady("Gossip has not started yet; the node is still catching up.");
         ForkDigest digest = ForkDigest.Compute(spec, spec.GetEpoch(block.Slot));
         Hash256 root = SszRoots.HashTreeRoot(block);
@@ -155,7 +148,7 @@ public sealed class ProposerApi(
                 return await AnswerPublicationAsync(root, partial, PublishColumns(digest, partial.Unpublished), cancellationToken);
         }
 
-        if (CheckGossipBlock(head, state, signed) is { } refusal) throw ValidatorApiHead.InvalidRequest(refusal);
+        if (CheckGossipBlock(head, state.State, signed) is { } refusal) throw ValidatorApiHead.InvalidRequest(refusal);
         DataColumnSidecar[] columns = DataColumns(signed, contents) ?? throw ValidatorApiHead.InvalidRequest("The blobs or their cell proofs do not match the block's KZG commitments.");
 
         string? failure = apiHead.Publish(GossipTopics.Topic(digest, GossipTopics.BeaconBlock), Snappy.CompressToArray(SignedBeaconBlock.Encode(signed)), "block");
@@ -270,30 +263,15 @@ public sealed class ProposerApi(
     private static DataColumnSidecar[]? DataColumns(SignedBeaconBlock signed, SignedBlockContents contents)
     {
         int blobCount = signed.Message!.Body!.BlobKzgCommitments?.Length ?? 0;
-        if (contents.Blobs.Count != blobCount || contents.KzgProofs.Count != blobCount * Ckzg.CellsPerExtBlob) return null;
+        if (contents.Blobs.Count != blobCount || LocalBlobColumns.PairWithProofs(contents.Blobs, contents.KzgProofs) is not { } blobs) return null;
         if (blobCount == 0) return [];
 
-        using ArrayPoolList<BlobAndProofV2?> blobs = new(blobCount);
-        for (int i = 0; i < blobCount; i++)
-        {
-            byte[][] proofs = new byte[Ckzg.CellsPerExtBlob][];
-            for (int cell = 0; cell < proofs.Length; cell++) proofs[cell] = contents.KzgProofs[i * Ckzg.CellsPerExtBlob + cell];
-            blobs.Add(new BlobAndProofV2(contents.Blobs[i], proofs));
-        }
-
-        DataColumnSidecar[] columns = LocalBlobColumns.Create(signed, blobs, AllColumns);
-        return columns.Length == AllColumns.Length ? columns : null;
+        DataColumnSidecar[] columns = LocalBlobColumns.Create(signed, blobs, LocalBlobColumns.AllColumns);
+        return columns.Length > 0 ? columns : null;
     }
 
     /// <param name="Signature">The signature the block was first published with.</param>
     /// <param name="Unpublished">The data column sidecars of the block that were not published.</param>
     /// <param name="Integrated">The block's import: whether it was integrated.</param>
     private sealed record PartialPublication(ulong Slot, BlsSignature Signature, DataColumnSidecar[] Unpublished, TaskCompletionSource<bool> Integrated);
-
-    private static ulong[] CreateAllColumns()
-    {
-        ulong[] columns = new ulong[Eip7594DasConstants.NumberOfColumns];
-        for (int column = 0; column < columns.Length; column++) columns[column] = (ulong)column;
-        return columns;
-    }
 }

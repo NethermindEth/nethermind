@@ -17,7 +17,7 @@ namespace Nethermind.BeaconChain.ValidatorClient.AttesterDuties;
 /// <para>
 /// It checks the node is synced, asks for the slot's attestation data once and has every validator with a duty in the slot sign it
 /// concurrently. It submits the signed attestations in calls of at most <see cref="AttesterApi.MaxAttestationsPerRequest"/>,
-/// retrying a node that is not ready until aggregators collect at two thirds of the slot.
+/// retrying a node that is not ready until aggregators collect at the aggregation deadline of the slot.
 /// </para>
 /// <para>
 /// A validator is never asked to sign for a target epoch at or before one it was already asked to sign for. That guard lives
@@ -29,7 +29,6 @@ public sealed class Attester(IBeaconNodeValidatorApi node, IAttesterApi attester
     private static readonly TimeSpan SubmitRetryDelay = TimeSpan.FromMilliseconds(50);
 
     private readonly ILogger _logger = logManager.GetClassLogger<Attester>();
-    private readonly long _aggregateDueMilliseconds = (long)spec.GetSlotComponentMilliseconds(GloasTiming.AggregateDueBps);
     private readonly Dictionary<ulong, ulong> _lastSignedTargetEpochs = [];
 
     /// <summary>Waits out a delay; tests replace it to advance a manual clock instead of sleeping.</summary>
@@ -118,7 +117,7 @@ public sealed class Attester(IBeaconNodeValidatorApi node, IAttesterApi attester
 
     private async Task<IReadOnlyList<SubmissionFailure>> SubmitAsync(ulong slot, IReadOnlyList<SingleAttestation> attestations, CancellationToken cancellationToken)
     {
-        long aggregateDue = slotClock.SlotStartMilliseconds(slot) + _aggregateDueMilliseconds;
+        long aggregateDue = slotClock.DeadlineMilliseconds(slot, spec.GetFork(slot).AggregateDueBps);
         while (true)
         {
             try

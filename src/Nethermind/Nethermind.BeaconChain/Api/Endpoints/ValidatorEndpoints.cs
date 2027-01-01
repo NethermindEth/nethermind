@@ -24,7 +24,7 @@ namespace Nethermind.BeaconChain.Api.Endpoints;
 /// API: it decodes the request, makes one call and encodes the result. <see cref="BeaconApiEndpoints"/> turns a <see cref="BeaconNodeApiException"/>
 /// into its status, and every other <c>/eth/v1/validator/*</c> route answers through it as not supported.
 /// </summary>
-internal sealed class ValidatorEndpoints(IProposerApi proposerApi, ISyncCommitteeApi syncCommitteeApi, BeaconChainSpec spec)
+internal sealed class ValidatorEndpoints(IProposerApi proposerApi, IGloasProposerApi gloasProposerApi, ISyncCommitteeApi syncCommitteeApi, BeaconChainSpec spec)
 {
     [HttpGet("/eth/v2/validator/duties/proposer/{epoch}"), Negotiated]
     public async Task<IResult> ProposerDuties(string epoch, CancellationToken cancellationToken)
@@ -103,19 +103,23 @@ internal sealed class ValidatorEndpoints(IProposerApi proposerApi, ISyncCommitte
             json: () => ApiResults.Write(c => WriteProducedBlock(c, fork.Name, produced))), produced).WithConsensusVersion(fork);
     }
 
-    /// <summary>beacon-APIs <c>publishBlockV2</c> of a Fulu <c>SignedBlockContents</c>, in JSON or SSZ, with <c>broadcast_validation</c> <c>gossip</c>, its default, only.</summary>
-    /// <remarks>
-    /// The body is read here rather than bound, because the JSON body binding refuses the SSZ form. A published block that fails its import is
-    /// answered with 202.
-    /// </remarks>
+    /// <summary>beacon-APIs <c>publishBlockV2</c> of a Fulu <c>SignedBlockContents</c> or a Gloas <c>SignedBeaconBlock</c>, in JSON or SSZ, with <c>broadcast_validation</c> <c>gossip</c>, its default, only.</summary>
+    /// <remarks>A published Fulu block that fails its import is answered with 202.</remarks>
     [HttpPost("/eth/v2/beacon/blocks")]
     public async Task<IResult> PublishBlock(HttpContext c, [FromHeader(Name = ResponseEnvelope.ConsensusVersionHeader)] string? consensusVersion,
         [FromQuery(Name = "broadcast_validation")] string? broadcastValidation)
     {
-        if (consensusVersion == "gloas") throw new BeaconNodeApiException(BeaconNodeApiError.NotSupported, "Gloas blocks are not served by this node yet.");
-        if (consensusVersion != "fulu") return Invalid($"The {ResponseEnvelope.ConsensusVersionHeader} header must name fulu.");
+        if (consensusVersion is not ("fulu" or "gloas")) return Invalid($"The {ResponseEnvelope.ConsensusVersionHeader} header must name fulu or gloas.");
         if (broadcastValidation is not null && broadcastValidation != "gossip") return Invalid($"Broadcast validation '{broadcastValidation}' is not served; only gossip is.");
-        (SignedBlockContents? contents, IResult? unreadable) = await ReadSignedBlockContents(c);
+        if (consensusVersion == "gloas")
+        {
+            (SignedBeaconBlockGloas? block, IResult? malformed) = await ReadBody(c, "signed block", DecodeGloasBlock, static json => DecodeGloasBlock(SignedBeaconBlockGloas.Encode(BeaconJsonReader.ReadSignedGloasBlock(json))));
+            if (malformed is not null) return malformed;
+            await gloasProposerApi.PublishGloasBlock(block!, c.RequestAborted);
+            return Results.Ok();
+        }
+
+        (SignedBlockContents? contents, IResult? unreadable) = await ReadBody(c, "block contents", DecodeSignedBlockContents, ReadSignedBlockContents);
         if (unreadable is not null) return unreadable;
         return await proposerApi.PublishBlock(contents!, c.RequestAborted) ? Results.Ok() : Results.Accepted();
     }
@@ -182,9 +186,10 @@ internal sealed class ValidatorEndpoints(IProposerApi proposerApi, ISyncCommitte
         });
     }
 
-    /// <summary>Reads a Fulu <c>SignedBlockContents</c> from a JSON or SSZ body.</summary>
-    /// <returns>The contents, or the error response when they cannot be read.</returns>
-    private static async Task<(SignedBlockContents? Contents, IResult? Error)> ReadSignedBlockContents(HttpContext c)
+    /// <summary>Reads a JSON or SSZ body that the handler takes unbound, because the JSON body binding refuses the SSZ form.</summary>
+    /// <param name="what">What the body holds, for the message of a malformed one.</param>
+    /// <returns>The value, or the error response when it cannot be read.</returns>
+    public static async Task<(TValue? Value, IResult? Error)> ReadBody<TValue>(HttpContext c, string what, Func<byte[], TValue> fromSsz, Func<JsonElement, TValue> fromJson) where TValue : class
     {
         bool ssz = ContentNegotiation.HasContentType(c, ContentNegotiation.OctetStream);
         if (!ssz && !ContentNegotiation.HasContentType(c, ContentNegotiation.Json))
@@ -198,23 +203,15 @@ internal sealed class ValidatorEndpoints(IProposerApi proposerApi, ISyncCommitte
             {
                 using MemoryStream body = new();
                 await c.Request.Body.CopyToAsync(body, c.RequestAborted);
-                SignedBlockContentsWire.Decode(body.ToArray(), out SignedBlockContentsWire wire);
-                byte[][] blobBytes = new byte[wire.Blobs!.Length][];
-                for (int i = 0; i < blobBytes.Length; i++) blobBytes[i] = wire.Blobs[i].Bytes!;
-                byte[][] proofBytes = new byte[wire.KzgProofs!.Length][];
-                for (int i = 0; i < proofBytes.Length; i++) proofBytes[i] = wire.KzgProofs[i].AsSpan().ToArray();
-                return (new SignedBlockContents(wire.SignedBlock!, blobBytes, proofBytes), null);
+                return (fromSsz(body.ToArray()), null);
             }
 
             using JsonDocument document = await JsonDocument.ParseAsync(c.Request.Body, cancellationToken: c.RequestAborted);
-            (SignedBeaconBlock block, byte[][] kzgProofs, byte[][] blobs) = BeaconJsonReader.ReadSignedBlockContents(document.RootElement);
-            // The SSZ codec checks the list limits the JSON form leaves open.
-            SignedBeaconBlock.Decode(SignedBeaconBlock.Encode(block), out SignedBeaconBlock checkedBlock);
-            return (new SignedBlockContents(checkedBlock, blobs, kzgProofs), null);
+            return (fromJson(document.RootElement), null);
         }
         catch (Exception e) when (e is JsonException or FormatException or KeyNotFoundException or InvalidOperationException or InvalidDataException or ArgumentException)
         {
-            return (null, Invalid($"Malformed block contents: {e.Message}"));
+            return (null, Invalid($"Malformed {what}: {e.Message}"));
         }
         catch (BadHttpRequestException e)
         {
@@ -222,13 +219,56 @@ internal sealed class ValidatorEndpoints(IProposerApi proposerApi, ISyncCommitte
         }
     }
 
-    private static byte[] EncodeBlockContents(ProducedBlock produced)
+    private static SignedBeaconBlockGloas DecodeGloasBlock(byte[] ssz)
     {
-        BlockContentsWire contents = new() { Block = produced.Block, KzgProofs = new SszKzgCommitment[produced.KzgProofs.Count], Blobs = new SszBlob[produced.Blobs.Count] };
-        for (int i = 0; i < contents.KzgProofs.Length; i++) contents.KzgProofs[i] = SszKzgCommitment.FromSpan(produced.KzgProofs[i]);
-        for (int i = 0; i < contents.Blobs.Length; i++) contents.Blobs[i] = new SszBlob { Bytes = produced.Blobs[i] };
-        return BlockContentsWire.Encode(contents);
+        SignedBeaconBlockGloas.Decode(ssz, out SignedBeaconBlockGloas block);
+        return block;
     }
+
+    private static SignedBlockContents DecodeSignedBlockContents(byte[] ssz)
+    {
+        SignedBlockContentsWire.Decode(ssz, out SignedBlockContentsWire wire);
+        return new SignedBlockContents(wire.SignedBlock!, ToBytes(wire.Blobs!), ToBytes(wire.KzgProofs!));
+    }
+
+    private static SignedBlockContents ReadSignedBlockContents(JsonElement json)
+    {
+        (byte[][] kzgProofs, byte[][] blobs) = BeaconJsonReader.ReadBlobs(json);
+        // The SSZ codec checks the list limits the JSON form leaves open.
+        SignedBeaconBlock.Decode(SignedBeaconBlock.Encode(BeaconJsonReader.ReadSignedBlock(json)), out SignedBeaconBlock checkedBlock);
+        return new SignedBlockContents(checkedBlock, blobs, kzgProofs);
+    }
+
+    public static byte[][] ToBytes(SszBlob[] blobs)
+    {
+        byte[][] bytes = new byte[blobs.Length][];
+        for (int i = 0; i < bytes.Length; i++) bytes[i] = blobs[i].Bytes!;
+        return bytes;
+    }
+
+    public static byte[][] ToBytes(SszKzgCommitment[] kzgProofs)
+    {
+        byte[][] bytes = new byte[kzgProofs.Length][];
+        for (int i = 0; i < bytes.Length; i++) bytes[i] = kzgProofs[i].AsSpan().ToArray();
+        return bytes;
+    }
+
+    public static SszBlob[] ToWireBlobs(IReadOnlyList<byte[]> blobs)
+    {
+        SszBlob[] wire = new SszBlob[blobs.Count];
+        for (int i = 0; i < wire.Length; i++) wire[i] = new SszBlob { Bytes = blobs[i] };
+        return wire;
+    }
+
+    public static SszKzgCommitment[] ToWireProofs(IReadOnlyList<byte[]> kzgProofs)
+    {
+        SszKzgCommitment[] wire = new SszKzgCommitment[kzgProofs.Count];
+        for (int i = 0; i < wire.Length; i++) wire[i] = SszKzgCommitment.FromSpan(kzgProofs[i]);
+        return wire;
+    }
+
+    private static byte[] EncodeBlockContents(ProducedBlock produced) =>
+        BlockContentsWire.Encode(new BlockContentsWire { Block = produced.Block, KzgProofs = ToWireProofs(produced.KzgProofs), Blobs = ToWireBlobs(produced.Blobs) });
 
     private static async Task WriteProducedBlock(HttpContext c, string version, ProducedBlock produced)
     {
@@ -260,7 +300,7 @@ internal sealed class ValidatorEndpoints(IProposerApi proposerApi, ISyncCommitte
         return result.ExecuteAsync(c);
     });
 
-    private static async Task WriteHexArray(BeaconJsonStream stream, string name, IReadOnlyList<byte[]> items)
+    public static async Task WriteHexArray(BeaconJsonStream stream, string name, IReadOnlyList<byte[]> items)
     {
         stream.Writer.WriteStartArray(name);
         foreach (byte[] item in items)
@@ -352,8 +392,8 @@ internal sealed class ValidatorEndpoints(IProposerApi proposerApi, ISyncCommitte
             HexConvert.BitVectorToHex(contribution.AggregationBits!), contribution.Signature.ToString());
 
     private const string ExecutionPayloadBlindedHeader = "Eth-Execution-Payload-Blinded";
-    private const string ExecutionPayloadValueHeader = "Eth-Execution-Payload-Value";
-    private const string ConsensusBlockValueHeader = "Eth-Consensus-Block-Value";
+    public const string ExecutionPayloadValueHeader = "Eth-Execution-Payload-Value";
+    public const string ConsensusBlockValueHeader = "Eth-Consensus-Block-Value";
 
     public sealed record ProposerPreparationDto(
         [property: JsonPropertyName("validator_index")] string ValidatorIndex,

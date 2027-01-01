@@ -40,11 +40,10 @@ public sealed class SyncCommitteeApi(
         ulong period = epoch / Presets.EpochsPerSyncCommitteePeriod;
         ulong currentPeriod = slotClock.CurrentEpoch / Presets.EpochsPerSyncCommitteePeriod;
         if (period > currentPeriod + 1) throw ValidatorApiHead.InvalidRequest($"Epoch {epoch} is in sync-committee period {period}, after the next period {currentPeriod + 1}.");
-        apiHead.RefuseGloas(epoch);
-        (HeadSnapshot head, BeaconStateFulu state) = apiHead.RequireHeadState();
+        (HeadSnapshot head, ForkedBeaconState state) = apiHead.RequireHeadState();
         ulong headPeriod = state.GetCurrentEpoch() / Presets.EpochsPerSyncCommitteePeriod;
-        SyncCommittee committee = period == headPeriod ? state.CurrentSyncCommittee!
-            : period == headPeriod + 1 ? state.NextSyncCommittee!
+        SyncCommittee committee = period == headPeriod ? state.CurrentSyncCommittee
+            : period == headPeriod + 1 ? state.NextSyncCommittee
             : period > headPeriod ? throw ValidatorApiHead.NotReady($"The head in sync-committee period {headPeriod} is too far behind to know period {period}.")
             : throw ValidatorApiHead.InvalidRequest($"Sync-committee period {period} is before the period {headPeriod} of the head.");
 
@@ -117,7 +116,6 @@ public sealed class SyncCommitteeApi(
     public ValueTask<IReadOnlyList<SubmissionFailure>> SubmitSyncCommitteeMessages(IReadOnlyList<SyncCommitteeMessage> messages, CancellationToken cancellationToken)
     {
         if (messages.Count > Presets.SyncCommitteeSize) throw ValidatorApiHead.InvalidRequest($"At most {Presets.SyncCommitteeSize} sync committee messages may be submitted at once.");
-        foreach (SyncCommitteeMessage message in messages) apiHead.RefuseGloas(spec.GetEpoch(message.Slot));
         apiHead.RequireHeadState();
 
         List<SubmissionFailure> failures = [];
@@ -140,7 +138,6 @@ public sealed class SyncCommitteeApi(
     /// </exception>
     public ValueTask<SyncCommitteeContribution> ProduceSyncCommitteeContribution(ulong slot, ulong subcommitteeIndex, Hash256 beaconBlockRoot, CancellationToken cancellationToken)
     {
-        apiHead.RefuseGloas(spec.GetEpoch(slot));
         if (subcommitteeIndex >= SyncCommitteeContribution.SubnetCount) throw ValidatorApiHead.InvalidRequest($"Subcommittee index {subcommitteeIndex} is not below {SyncCommitteeContribution.SubnetCount}.");
         ExecutionStatus? status = null;
         foreach (ForkChoiceSnapshotNode node in headSnapshots.Current?.ForkChoice?.Nodes ?? [])
@@ -165,11 +162,6 @@ public sealed class SyncCommitteeApi(
     public ValueTask<IReadOnlyList<SubmissionFailure>> SubmitContributionAndProofs(IReadOnlyList<SignedContributionAndProof> contributions, CancellationToken cancellationToken)
     {
         if (contributions.Count > Presets.SyncCommitteeSize) throw ValidatorApiHead.InvalidRequest($"At most {Presets.SyncCommitteeSize} contributions may be submitted at once.");
-        foreach (SignedContributionAndProof contribution in contributions)
-        {
-            if (contribution.Message?.Contribution is { } contributed) apiHead.RefuseGloas(spec.GetEpoch(contributed.Slot));
-        }
-
         apiHead.RequireHeadState();
         foreach (KeyValuePair<(ulong Slot, ulong AggregatorIndex, ulong SubcommitteeIndex), byte[]> held in _unpublished)
         {

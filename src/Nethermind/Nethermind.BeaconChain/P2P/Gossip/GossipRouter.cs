@@ -121,7 +121,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
     private readonly Lock _subscriptionLock = new();
     private readonly Dictionary<ForkDigest, List<ITopic>> _subscriptions = [];
 
-    // The topics joined on demand on each subscribed pre-Gloas digest, by name.
+    // The topics joined on demand on each subscribed digest, by name.
     private readonly Dictionary<ForkDigest, Dictionary<string, ITopic>> _joinedTopics = [];
 
     // What handles each topic to join on demand, by name; written under _subscriptionLock, read on the network thread.
@@ -150,8 +150,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
 
             // The pubsub validator consumes every message (GossipMessageValidator); a topic handler would process an Accepted one twice.
             List<ITopic> subscriptions = [];
-            BeaconFork fork = DigestFork(forkDigest);
-            foreach (string name in fork.GossipTopicNames)
+            foreach (string name in DigestFork(forkDigest).GossipTopicNames)
             {
                 ITopic topic = p2p.Value.GetTopic(GossipTopics.Topic(forkDigest, name));
                 topic.Subscribe();
@@ -159,11 +158,8 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
             }
 
             _subscriptions[forkDigest] = subscriptions;
-            if (fork != BeaconFork.Gloas)
-            {
-                _joinedTopics[forkDigest] = [];
-                JoinKnownTopics(forkDigest);
-            }
+            _joinedTopics[forkDigest] = [];
+            JoinKnownTopics(forkDigest);
 
             if (_logger.IsInfo) _logger.Info($"Subscribed beacon gossip topics for fork digest 0x{forkDigest}");
         }
@@ -278,7 +274,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
             : Handle(name, message, verdict, fuluSlashings, source),
         GossipTopics.ExecutionPayload => Handle(name, message, verdict, envelopes, source),
         GossipTopics.PayloadAttestationMessage => HandlePayloadAttestationMessage(message, verdict, source),
-        _ when !gloasTopic && _topicHandlers.TryGetValue(name, out TopicHandler? handler) => handler(message, verdict, source),
+        _ when _topicHandlers.TryGetValue(name, out TopicHandler? handler) => handler(message, verdict, source),
         _ => Drop(name, GossipDropReason.UnjoinedSubnet, MessageValidity.Ignored),
     };
 

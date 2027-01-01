@@ -95,6 +95,22 @@ public class ForkChoiceRunnerGloasHeadTests
         Assert.That(harness.Runner.GetHeadNode(), Is.EqualTo(expected));
     }
 
+    [TestCase(1UL, true, null, ExpectedResult = true, TestName = "Builds on a verified payload without PTC votes")]
+    [TestCase(1UL, true, true, ExpectedResult = true, TestName = "Builds on a payload the PTC saw")]
+    [TestCase(1UL, true, false, ExpectedResult = false, TestName = "Builds over a payload the PTC voted absent")]
+    [TestCase(2UL, true, false, ExpectedResult = true, TestName = "Ignores the PTC votes on a head older than the previous slot")]
+    [TestCase(1UL, false, null, ExpectedResult = false, TestName = "Builds over a payload that is not the head's")]
+    public bool A_proposal_builds_on_the_payload_of_its_parent_by_should_build_on_full(ulong slotsAfterHead, bool full, bool? ptcVote)
+    {
+        GloasForkChoiceHarness harness = new();
+        GloasForkChoiceHarness.Block first = harness.First;
+        harness.TickTo(first.Slot);
+        harness.Import(first);
+        if (ptcVote is { } seen) harness.AllPtcVote(first, seen, seen);
+
+        return harness.Runner.ShouldBuildOnFull(new ForkChoiceNode(first.Root, full ? ForkChoicePayloadStatus.Full : ForkChoicePayloadStatus.Empty), first.Slot + slotsAfterHead);
+    }
+
     [Test]
     public void Payload_decision_ignores_a_boosted_block_on_another_parent()
     {

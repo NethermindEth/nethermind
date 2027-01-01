@@ -26,11 +26,11 @@ namespace Nethermind.BeaconChain.Test.ValidatorApi.SyncCommitteeDuties;
 public class SyncCommitteeApiTests
 {
     [Test]
-    public async Task Sync_duties_list_every_position_a_validator_holds_in_the_committee_of_the_period([Values] bool nextPeriod)
+    public async Task Sync_duties_list_every_position_a_validator_holds_in_the_committee_of_the_period([Values] bool nextPeriod, [Values] bool gloasHead)
     {
         using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
         BeaconStateFulu state = HeadState(HeadSlot);
-        node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
+        node.Heads.Current = Head(state, HeadRoot, executionInSync: true, gloasHead);
         ulong period = SyncPeriod + (nextPeriod ? 1UL : 0UL);
 
         DutiesResult<SyncDuty> result = await node.SyncCommittee.GetSyncDuties(period * Presets.EpochsPerSyncCommitteePeriod, [0, 3, 63], CancellationToken.None);
@@ -173,6 +173,38 @@ public class SyncCommitteeApiTests
             node.Heads.Current = Head(state, HeadRoot, executionInSync: true) with { ForkChoice = new ForkChoiceSnapshot(Finalized, Finalized, Hash256.Zero, nodes) };
             return Refusal(() => node.SyncCommittee.ProduceSyncCommitteeContribution(HeadSlot, 0, HeadRoot, CancellationToken.None).AsTask());
         }
+    }
+
+    /// <param name="gloasHead">Whether the head is a Gloas block, or still a Fulu one as in the first slots of the fork.</param>
+    [Test]
+    public async Task Gloas_messages_and_contributions_are_checked_under_the_Gloas_fork_version_and_published_on_its_digest([Values] bool gloasHead)
+    {
+        using ValidatorNode node = new(HeadEpoch, HeadSlot, AttestationTimeMs);
+        node.Heads.Current = Head(SyncCommitteeHeadState(HeadSlot), HeadRoot, executionInSync: true, gloasHead);
+        JoinSyncSubnets(node, 0);
+        BeaconStateFulu signing = SyncCommitteeHeadState(HeadSlot);
+        signing.Fork = new Fork { PreviousVersion = signing.Fork!.CurrentVersion, CurrentVersion = node.Spec.GloasForkVersion, Epoch = HeadEpoch };
+        BeaconStateFulu signingUnderFulu = SyncCommitteeHeadState(HeadSlot);
+        SyncCommitteeMessage message = SyncMessage(signing, 2, HeadSlot, HeadRoot);
+        int aggregator = Enumerable.Range(0, 32).First(validator => BeaconStateAccessors.IsSyncCommitteeAggregator(SelectionProof(signing, validator, HeadSlot, 0)));
+        SignedContributionAndProof contribution = Signed(signing, aggregator, Contribution(signing, 0, 2));
+
+        MessageValidity gossiped = await Deliver(node, GossipTopics.SyncCommitteeTopicNames[0], SyncCommitteeMessage.Encode(SyncMessage(signing, 3, HeadSlot, HeadRoot)));
+        IReadOnlyList<SubmissionFailure> failures = await node.SyncCommittee.SubmitSyncCommitteeMessages([message, SyncMessage(signingUnderFulu, 4, HeadSlot, HeadRoot)], CancellationToken.None);
+        SyncCommitteeContribution produced = await node.SyncCommittee.ProduceSyncCommitteeContribution(HeadSlot, 0, HeadRoot, CancellationToken.None);
+        IReadOnlyList<SubmissionFailure> contributionFailures = await node.SyncCommittee.SubmitContributionAndProofs([contribution], CancellationToken.None);
+
+        ForkDigest digest = ForkDigest.Compute(node.Spec, HeadEpoch);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(gossiped, Is.EqualTo(MessageValidity.Accepted));
+        Assert.That(failures, Is.EqualTo(new[] { new SubmissionFailure(1, "The signature is invalid.") }));
+        Assert.That(produced.AggregationBits, Is.EqualTo(Bits([2, 3, 34, 35, 66, 67, 98, 99])));
+        Assert.That(contributionFailures, Is.Empty);
+        Assert.That(node.Published, Is.EqualTo(new[]
+        {
+            (GossipTopics.Topic(digest, GossipTopics.SyncCommitteeTopicNames[0]), Snappy.CompressToArray(SyncCommitteeMessage.Encode(message))),
+            (GossipTopics.Topic(digest, GossipTopics.SyncCommitteeContributionAndProof), Snappy.CompressToArray(SignedContributionAndProof.Encode(contribution))),
+        }));
     }
 
     [Test]

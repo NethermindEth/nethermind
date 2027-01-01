@@ -8,6 +8,7 @@ using System.Text;
 using System.Text.Json;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Sync;
+using Nethermind.BeaconChain.Test.Api;
 using Nethermind.BeaconChain.Types;
 using Nethermind.BeaconChain.ValidatorClient;
 using Nethermind.Core;
@@ -72,6 +73,10 @@ public class Web3SignerClientTests
         yield return new TestCaseData((Func<Web3SignerClient, BlsPublicKey, ValueTask<BlsSignature>>)((signer, key) => signer.SignContributionAndProof(key, ContributionAndProof(), CancellationToken.None)),
             $$$$"""{"type":"SYNC_COMMITTEE_CONTRIBUTION_AND_PROOF","fork_info":{{{{ForkInfo}}}},"signingRoot":"0xae94702468b584a3b1c422bc1b39cc523d9175ba3b9ac1cccb699c00507cc1a5","contribution_and_proof":{"aggregator_index":"11","selection_proof":"0x8f5c34de9e22ceaa7e8d165fc0553b32f02188539e89e2cc91e2eb9077645986550d872ee3403204ae5d554eae3cac12124e18d2324bccc814775316aaef352abc0450812b3ca9fde96ecafa911b3b8bfddca8db4027f08e29c22a9c370ad933","contribution":{"slot":"0","beacon_block_root":"0x235bc3400c2839fd856a524871200bd5e362db615fc4565e1870ed9a2a936464","subcommittee_index":"1","aggregation_bits":"0x24000000000000000000000000000000","signature":"0x9005ed0936f527d416609285b355fe6b9610d730c18b9d2f4942ba7d0eb95ba304ff46b6a2fb86f0c756bf09274db8e11399b7642f9fc5ae50b5bd9c1d87654277a19bfc3df78d36da16f44a48630d9550774a4ca9f3a5b55bbf33345ad2ec71"}}}""")
             .SetName("SYNC_COMMITTEE_CONTRIBUTION_AND_PROOF");
+        yield return new TestCaseData((Func<Web3SignerClient, BlsPublicKey, ValueTask<BlsSignature>>)((signer, key) => signer.SignPayloadAttestation(key,
+                new PayloadAttestationData { BeaconBlockRoot = new Hash256("0xcf8e0d4e9587369b2301d0790347320302cc0943d5a1884560367e8208d920f2"), Slot = 1, PayloadPresent = true, BlobDataAvailable = true }, CancellationToken.None)),
+            $$$$"""{"type":"PAYLOAD_ATTESTATION_MESSAGE","fork_info":{{{{ForkInfo}}}},"signingRoot":"0x48eae9e97661ce9af46c3210ac8597bbfa9f59f74b14ed15d68d29ba0f445822","payload_attestation_message":{"version":"FULU","data":{"beacon_block_root":"0xcf8e0d4e9587369b2301d0790347320302cc0943d5a1884560367e8208d920f2","slot":"1","payload_present":true,"blob_data_available":true}}}""")
+            .SetName("PAYLOAD_ATTESTATION_MESSAGE");
         yield return new TestCaseData((Func<Web3SignerClient, BlsPublicKey, ValueTask<BlsSignature>>)((signer, key) => signer.SignRandaoReveal(key, 3, CancellationToken.None)),
             $$$$"""{"type":"RANDAO_REVEAL","fork_info":{{{{ForkInfo}}}},"signingRoot":"0x3d047c51a8b03630781dc4c5519c17f7de87174246ff2deed0f195c6c775f91e","randao_reveal":{"epoch":"3"}}""")
             .SetName("RANDAO_REVEAL");
@@ -163,11 +168,73 @@ public class Web3SignerClientTests
     }
 
     [Test]
-    public void A_sync_committee_selection_proof_is_abandoned_at_the_contribution_deadline_of_its_slot()
+    public async Task Gloas_aggregate_is_signed_over_the_root_of_the_Gloas_container()
     {
-        ManualTimestamper time = new(DateTimeOffset.FromUnixTimeSeconds((long)Spec.GenesisTime).UtcDateTime);
-        time.Add(TimeSpan.FromMilliseconds(Spec.GetSlotComponentMilliseconds(GloasTiming.ContributionDueBps)));
-        using Web3SignerClient signer = new(new ValidatorClientConfig { RemoteSignerUrl = "http://signer.test:9000/" }, Spec, new SlotClock(Spec, time))
+        AggregateAndProof message = AggregateAndProof();
+        Attestation aggregate = message.Aggregate!;
+        AggregateAndProofGloas expected = new()
+        {
+            AggregatorIndex = message.AggregatorIndex,
+            Aggregate = new AttestationGloas { AggregationBits = aggregate.AggregationBits, Data = aggregate.Data, Signature = aggregate.Signature, CommitteeBits = aggregate.CommitteeBits },
+            SelectionProof = message.SelectionProof,
+        };
+        BeaconChainSpec spec = Spec with { GloasForkEpoch = 0 };
+        string? body = null;
+        using Web3SignerClient signer = GloasSigner(spec, request => body = request);
+
+        await signer.SignAggregateAndProof(new BlsPublicKey(Bytes.FromHexString(PublicKey)), message, CancellationToken.None);
+
+        using JsonDocument request = JsonDocument.Parse(body!);
+        Hash256 domain = Domains.ComputeDomain(DomainType.AggregateAndProof, spec.VersionForEpoch(0), spec.GenesisValidatorsRoot);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(request.RootElement.GetProperty("aggregate_and_proof").GetProperty("version").GetString(), Is.EqualTo("GLOAS"));
+        Assert.That(request.RootElement.GetProperty("signingRoot").GetString(), Is.EqualTo(Domains.ComputeSigningRoot(SszRoots.HashTreeRoot(expected), domain).ToString()));
+    }
+
+    [Test]
+    public async Task An_execution_payload_envelope_is_signed_in_the_builder_domain_and_sent_as_beacon_api_json()
+    {
+        BeaconChainSpec spec = Spec with { GloasForkEpoch = 0 };
+        ExecutionPayloadEnvelope envelope = BeaconApiGloasBlockTests.RichEnvelope(BlockRoot, SyncBlockRoot, slot: 1).Message!;
+        string? body = null;
+        using Web3SignerClient signer = GloasSigner(spec, request => body = request);
+
+        await signer.SignExecutionPayloadEnvelope(new BlsPublicKey(Bytes.FromHexString(PublicKey)), envelope, CancellationToken.None);
+
+        using JsonDocument request = JsonDocument.Parse(body!);
+        JsonElement sent = request.RootElement.GetProperty("execution_payload_envelope");
+        Hash256 domain = Domains.ComputeDomain(DomainType.BeaconBuilder, spec.VersionForEpoch(0), spec.GenesisValidatorsRoot);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((request.RootElement.GetProperty("type").GetString(), sent.GetProperty("version").GetString()), Is.EqualTo(("EXECUTION_PAYLOAD_ENVELOPE", "GLOAS")));
+        Assert.That(sent.GetProperty("data").EnumerateObject().Select(static field => field.Name),
+            Is.EqualTo(new[] { "payload", "execution_requests", "builder_index", "beacon_block_root", "parent_beacon_block_root" }));
+        Assert.That(sent.GetProperty("data").GetProperty("beacon_block_root").GetString(), Is.EqualTo(BlockRoot.ToString()));
+        Assert.That(request.RootElement.GetProperty("signingRoot").GetString(), Is.EqualTo(Domains.ComputeSigningRoot(SszRoots.HashTreeRoot(envelope), domain).ToString()));
+    }
+
+    /// <summary>A signer on <paramref name="spec"/> whose remote signs everything, after giving <paramref name="onRequest"/> the body asked with.</summary>
+    private static Web3SignerClient GloasSigner(BeaconChainSpec spec, Action<string> onRequest) =>
+        new(new ValidatorClientConfig { RemoteSignerUrl = "http://signer.test:9000/" }, spec, new SlotClock(spec, new ManualTimestamper(DateTimeOffset.FromUnixTimeSeconds((long)spec.GenesisTime).UtcDateTime)))
+        {
+            Http = new HttpClient(new ScriptedHandler(async (request, cancellationToken) =>
+            {
+                onRequest(await request.Content!.ReadAsStringAsync(cancellationToken));
+                return Respond(HttpStatusCode.OK, $$"""{"signature":"{{Signature}}"}""");
+            })),
+        };
+
+    /// <param name="attestation">Whether an attestation is signed, due midway between the attestation and aggregation deadlines, or a sync committee selection proof, due at the contribution deadline.</param>
+    [TestCase(false, true, 5_000UL)]
+    [TestCase(false, false, 6_667UL)]
+    [TestCase(true, true, 3_750UL)]
+    [TestCase(true, false, 5_000UL)]
+    public void A_signature_is_abandoned_at_the_deadline_the_fork_of_its_slot_sets(bool gloas, bool attestation, ulong dueBasisPoints)
+    {
+        BeaconChainSpec spec = Spec with { GloasForkEpoch = gloas ? 0 : Presets.FarFutureEpoch };
+        ManualTimestamper time = new(DateTimeOffset.FromUnixTimeSeconds((long)(spec.GenesisTime + Data.Slot * spec.SecondsPerSlot)).UtcDateTime);
+        time.Add(TimeSpan.FromMilliseconds(spec.GetSlotComponentMilliseconds(dueBasisPoints)));
+        BlsPublicKey key = new(Bytes.FromHexString(PublicKey));
+        using Web3SignerClient signer = new(new ValidatorClientConfig { RemoteSignerUrl = "http://signer.test:9000/" }, spec, new SlotClock(spec, time))
         {
             Http = new HttpClient(new ScriptedHandler(static async (_, cancellationToken) =>
             {
@@ -176,7 +243,10 @@ public class Web3SignerClientTests
             })),
         };
 
-        Assert.That(async () => await signer.SignSyncCommitteeSelectionProof(new BlsPublicKey(Bytes.FromHexString(PublicKey)), 0, 0, CancellationToken.None).AsTask().WaitAsync(TimeSpan.FromSeconds(1)),
+        ValueTask<BlsSignature> signing = attestation
+            ? signer.SignAttestation(key, Data, CancellationToken.None)
+            : signer.SignSyncCommitteeSelectionProof(key, Data.Slot, 0, CancellationToken.None);
+        Assert.That(async () => await signing.AsTask().WaitAsync(TimeSpan.FromSeconds(1)),
             Throws.TypeOf<ValidatorSignerException>().With.Property(nameof(ValidatorSignerException.Refused)).False);
     }
 

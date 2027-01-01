@@ -47,8 +47,8 @@ public sealed class AggregatorApi(
     /// fanout. A subscription for a slot that has passed is ignored.
     /// </remarks>
     /// <exception cref="BeaconNodeApiException">
-    /// <see cref="BeaconNodeApiError.InvalidRequest"/> for a committee outside its slot's committee count or a slot after the next epoch,
-    /// and <see cref="BeaconNodeApiError.NotSupported"/> for a Gloas slot; then nothing is subscribed.
+    /// <see cref="BeaconNodeApiError.InvalidRequest"/> for a committee outside its slot's committee count or a slot after the next epoch;
+    /// then nothing is subscribed.
     /// </exception>
     public ValueTask SubscribeToBeaconCommittees(IReadOnlyList<BeaconCommitteeSubscription> subscriptions, CancellationToken cancellationToken)
     {
@@ -59,7 +59,6 @@ public sealed class AggregatorApi(
             if (subscription.CommitteesAtSlot is 0 or > Presets.MaxCommitteesPerSlot || subscription.CommitteeIndex >= subscription.CommitteesAtSlot)
                 throw ValidatorApiHead.InvalidRequest($"Committee {subscription.CommitteeIndex} is not one of the {subscription.CommitteesAtSlot} committees of slot {subscription.Slot}.");
             if (subscription.Slot >= endSlot) throw ValidatorApiHead.InvalidRequest($"Slot {subscription.Slot} is after the epoch following the current epoch {slotClock.CurrentEpoch}.");
-            apiHead.RefuseGloas(spec.GetEpoch(subscription.Slot));
         }
 
         // Checking the attestations of a joined subnet needs the head state.
@@ -83,11 +82,10 @@ public sealed class AggregatorApi(
     /// </remarks>
     public ValueTask<Attestation> GetAggregateAttestation(ulong slot, Hash256 attestationDataRoot, ulong committeeIndex, CancellationToken cancellationToken)
     {
-        apiHead.RefuseGloas(spec.GetEpoch(slot));
         Attestation aggregate = attestationPool.GetAggregate(slot, attestationDataRoot, committeeIndex)
             ?? throw new BeaconNodeApiException(BeaconNodeApiError.NotFound, $"No attestation of committee {committeeIndex} at slot {slot} with data root {attestationDataRoot} is held.");
         Hash256 blockRoot = aggregate.Data!.BeaconBlockRoot!;
-        return ExecutionStatusOf(headSnapshots.Current?.ForkChoice?.Nodes, blockRoot) switch
+        return ExecutionStatusOf(headSnapshots.Current?.ForkChoice?.Nodes, aggregate.Data) switch
         {
             ExecutionStatus.Valid or ExecutionStatus.Irrelevant => new(aggregate),
             ExecutionStatus.Optimistic => throw ValidatorApiHead.NotReady($"Block {blockRoot} is optimistic: its execution payload is not verified yet."),
@@ -96,12 +94,14 @@ public sealed class AggregatorApi(
     }
 
     // Fork choice orders its nodes parents first, so the block of a recent vote is near the end.
-    private static ExecutionStatus? ExecutionStatusOf(IReadOnlyList<ForkChoiceSnapshotNode>? nodes, Hash256 root)
+    // A Gloas vote with index 1 is for the block's own payload too, which was valid when the vote was pooled.
+    private static ExecutionStatus? ExecutionStatusOf(IReadOnlyList<ForkChoiceSnapshotNode>? nodes, AttestationData data)
     {
         if (nodes is null) return null;
         for (int i = nodes.Count - 1; i >= 0; i--)
         {
-            if (nodes[i].Root == root) return nodes[i].ExecutionStatus;
+            if (nodes[i].Root != data.BeaconBlockRoot) continue;
+            return data.Index == 1 && nodes[i].PayloadInvalid ? ExecutionStatus.Invalid : nodes[i].ExecutionStatus;
         }
 
         return null;
@@ -115,11 +115,6 @@ public sealed class AggregatorApi(
     /// <exception cref="BeaconNodeApiException"><see cref="BeaconNodeApiError.NotReady"/> before gossip has started.</exception>
     public async ValueTask<IReadOnlyList<SubmissionFailure>> SubmitAggregateAndProofs(IReadOnlyList<SignedAggregateAndProof> aggregates, CancellationToken cancellationToken)
     {
-        foreach (SignedAggregateAndProof aggregate in aggregates)
-        {
-            if (aggregate.Message?.Aggregate?.Data is { } data) apiHead.RefuseGloas(spec.GetEpoch(data.Slot));
-        }
-
         if (!orchestrator.GossipStarted) throw ValidatorApiHead.NotReady("Gossip has not started yet; the node is still catching up.");
         // beacon_aggregate_and_proof takes the current and the previous epoch.
         foreach (KeyValuePair<(ulong TargetEpoch, ulong AggregatorIndex), byte[]> held in _unpublished)
@@ -146,11 +141,12 @@ public sealed class AggregatorApi(
         if (aggregate.Message is not { Aggregate: { Data.Target: not null, CommitteeBits: { } committeeBits, AggregationBits: { } aggregationBits } attestation } message)
             return "The aggregate has no attestation.";
 
-        byte[] compressed = Snappy.CompressToArray(SignedAggregateAndProof.Encode(aggregate));
+        bool gloas = spec.IsGloasSlot(attestation.Data.Slot);
+        byte[] compressed = Snappy.CompressToArray(gloas ? SignedAggregateAndProofGloas.Encode(SignedAggregateAndProofGloas.From(aggregate)) : SignedAggregateAndProof.Encode(aggregate));
         (ulong TargetEpoch, ulong AggregatorIndex) held = (attestation.Data.Target.Epoch, message.AggregatorIndex);
         TaskCompletionSource<MessageValidity> verdictGiven = new(TaskCreationOptions.RunContinuationsAsynchronously);
         GossipVerdict verdict = new(verdictGiven.TrySetResult, null);
-        MessageValidity checkedHere = gossip.Handle(GossipTopics.BeaconAggregateAndProof, gloasTopic: false, compressed, verdict, source: null);
+        MessageValidity checkedHere = gossip.Handle(GossipTopics.BeaconAggregateAndProof, gloas, compressed, verdict, source: null);
         if (!verdict.IsHandedOff) verdict.Complete(checkedHere);
 
         try

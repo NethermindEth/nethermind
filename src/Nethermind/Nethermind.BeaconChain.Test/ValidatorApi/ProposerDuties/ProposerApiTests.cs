@@ -13,11 +13,11 @@ namespace Nethermind.BeaconChain.Test.ValidatorApi.ProposerDuties;
 public class ProposerApiTests
 {
     [Test]
-    public async Task Proposer_duties_read_the_lookahead_of_the_requested_epoch([Values(0UL, 1UL)] ulong epochsAhead)
+    public async Task Proposer_duties_read_the_lookahead_of_the_requested_epoch([Values(0UL, 1UL)] ulong epochsAhead, [Values] bool gloasHead)
     {
-        using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
+        using ValidatorNode node = new(gloasHead ? HeadEpoch : Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
         BeaconStateFulu state = HeadState(HeadSlot);
-        node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
+        node.Heads.Current = Head(state, HeadRoot, executionInSync: true, gloasHead);
         ulong epoch = HeadEpoch + epochsAhead;
 
         DutiesResult<ProposerDuty> result = await node.Proposer.GetProposerDuties(epoch, CancellationToken.None);

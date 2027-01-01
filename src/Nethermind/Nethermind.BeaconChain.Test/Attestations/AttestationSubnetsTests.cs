@@ -32,7 +32,7 @@ public class AttestationSubnetsTests
         Assert.That(AttestationSubnets.ComputeSubscribedSubnets(new Hash256(nodeId), epoch).ToString(), Is.EqualTo(expected));
 
     [Test]
-    public async Task Update_joins_and_advertises_the_long_lived_subnets_of_the_node_id_once_it_is_known_and_none_from_gloas_on([Values] bool gloas)
+    public async Task Update_joins_and_advertises_the_long_lived_subnets_of_the_node_id_once_it_is_known([Values] bool gloas)
     {
         ulong epoch = BeaconChainSpec.Mainnet.FuluForkEpoch + 10;
         ulong slot = BeaconStateAccessors.ComputeStartSlotAtEpoch(epoch);
@@ -51,16 +51,16 @@ public class AttestationSubnetsTests
         discovery.CreateDiscv5Services(IPAddress.Loopback);
         subnets.Update(slot);
         subnets.Update(slot + 1);
-        metadata.SetAttnets(gloas ? Attnets.None : AttestationSubnets.ComputeSubscribedSubnets(discovery.LocalCustody.NodeId, epoch));
+        Attnets expected = AttestationSubnets.ComputeSubscribedSubnets(discovery.LocalCustody.NodeId, epoch);
+        metadata.SetAttnets(expected);
 
-        Attnets expected = gloas ? Attnets.None : AttestationSubnets.ComputeSubscribedSubnets(discovery.LocalCustody.NodeId, epoch);
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(GossipTopics.BeaconAttestationTopicNames.Where(gossip.IsTopicJoined),
             Is.EqualTo(GossipTopics.BeaconAttestationTopicNames.Where((_, subnet) => expected.Contains((ulong)subnet))));
         Assert.That(metadata.Current.Attnets, Is.EqualTo(expected.ToBitArray()));
-        Assert.That(metadata.Current.SeqNumber, Is.EqualTo(gloas ? startSequence : startSequence + 1), "an unchanged set is not advertised again");
-        Assert.That(discovery.LocalNodeRecord.GetObj<Attnets>("attnets"), Is.EqualTo(gloas ? null : expected));
-        Assert.That(container.Resolve<HeadSnapshotHolder>().CaptureState, Is.EqualTo(!gloas), "attestations on a joined subnet are checked against the head state");
+        Assert.That(metadata.Current.SeqNumber, Is.EqualTo(startSequence + 1), "an unchanged set is not advertised again");
+        Assert.That(discovery.LocalNodeRecord.GetObj<Attnets>("attnets"), Is.EqualTo(expected));
+        Assert.That(container.Resolve<HeadSnapshotHolder>().CaptureState, Is.True, "attestations on a joined subnet are checked against the head state");
     }
 
     // A failure leaves the topic joined on one digest and not on the other, whichever of the two was asked for.

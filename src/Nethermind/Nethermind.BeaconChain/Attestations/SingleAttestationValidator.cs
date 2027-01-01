@@ -22,7 +22,7 @@ using G1Affine = Nethermind.Crypto.Bls.P1Affine;
 namespace Nethermind.BeaconChain.Attestations;
 
 /// <summary>
-/// The electra/p2p-interface.md <c>beacon_attestation_{subnet_id}</c> rules for a <see cref="SingleAttestation"/>, checked against the
+/// The electra and, for a Gloas slot, gloas/p2p-interface.md <c>beacon_attestation_{subnet_id}</c> rules for a <see cref="SingleAttestation"/>, checked against the
 /// published head, for attestations received on a subnet and those submitted through the validator API alike.
 /// </summary>
 /// <remarks>
@@ -88,8 +88,9 @@ public sealed class SingleAttestationValidator(
         (ulong, ulong) seenKey = (target.Epoch, attestation.AttesterIndex);
         if (subnet is not null && _seenAttesters.Get(seenKey))
             return AttestationCheck.Ignore(GossipDropReason.Duplicate, $"An attestation of validator {attestation.AttesterIndex} for target epoch {target.Epoch} was already seen.");
-        if (data.Index != 0) return AttestationCheck.Reject(GossipDropReason.InvalidField, "The attestation data index is not zero.");
-        if (headSnapshots.Current is not { Status.HeadRoot: { } headRoot, ForkChoice: { } forkChoice, State: ForkedBeaconState.OfFulu { State: { } state } })
+        BeaconFork fork = spec.GetFork(data.Slot);
+        if (data.Index > fork.MaxAttestationDataIndex) return AttestationCheck.Reject(GossipDropReason.InvalidField, $"The attestation data index {data.Index} is above {fork.MaxAttestationDataIndex}.");
+        if (headSnapshots.Current is not { Status.HeadRoot: { } headRoot, ForkChoice: { } forkChoice, State: { } state })
             return AttestationCheck.Ignore(GossipDropReason.Unverifiable, "The head state is not captured yet.");
 
         SnapshotNodes snapshot = NodesOf(forkChoice);
@@ -140,6 +141,7 @@ public sealed class SingleAttestationValidator(
         CheckpointRef? trusted = finalized == forkChoice.BootstrapCheckpoint ? forkChoice.BootstrapCheckpoint : null;
         if (snapshot.CheckpointBlock(blockRoot, finalized.Epoch, trusted) != finalized.Root)
             return AttestationCheck.Ignore(GossipDropReason.NotFinalizedDescendant, $"Block {blockRoot} does not descend from the finalized checkpoint {finalized}.");
+        if (CheckPayloadStatus(data, block) is { } payloadRefusal) return payloadRefusal;
 
         // Set is false when a concurrent copy of the vote was accepted first.
         if (!_seenAttesters.Set(seenKey) && subnet is not null)
@@ -155,11 +157,24 @@ public sealed class SingleAttestationValidator(
         });
     }
 
-    private bool IsSignatureValid(BeaconStateFulu state, ulong validatorIndex, Hash256 dataRoot, ulong targetEpoch, BlsSignature signature)
+    /// <summary>gloas/p2p-interface.md <c>verify_attestation_payload_status</c>, with the verdict fork choice gives an aggregate: a payload found invalid is refused though it is no longer held.</summary>
+    /// <returns>What refuses the attestation, or <c>null</c>.</returns>
+    private static AttestationCheck? CheckPayloadStatus(AttestationData data, ForkChoiceSnapshotNode block)
+    {
+        if (data.Index == 0) return null;
+        if (block.Slot == data.Slot) return AttestationCheck.Reject(GossipDropReason.InvalidField, $"The attestation votes for the payload of block {block.Root} in the block's own slot.");
+        if (block.PayloadInvalid) return AttestationCheck.Reject(GossipDropReason.InvalidField, $"The execution payload voted for of block {block.Root} is invalid.");
+        if (!block.PayloadHeld) return AttestationCheck.Ignore(GossipDropReason.Unverifiable, $"The execution payload voted for of block {block.Root} was not seen.");
+        if (!block.PayloadValid) return AttestationCheck.Ignore(GossipDropReason.Unverifiable, $"The execution payload voted for of block {block.Root} is optimistic.");
+        return null;
+    }
+
+    private bool IsSignatureValid(ForkedBeaconState state, ulong validatorIndex, Hash256 dataRoot, ulong targetEpoch, BlsSignature signature)
     {
         long started = Stopwatch.GetTimestamp();
         if (!SignatureSets.TryGetValidatorKey(pubkeys, state.ReadOnlyValidators, validatorIndex, out G1Affine key)) return false;
-        Hash256 domain = state.GetDomain(DomainType.BeaconAttester, targetEpoch);
+        // Not get_domain of the head state: before the first block of a fork, that state still names the earlier fork's version.
+        Hash256 domain = Domains.ComputeDomain(DomainType.BeaconAttester, spec.VersionForEpoch(targetEpoch), spec.GenesisValidatorsRoot);
         bool valid = BlockSignatureBatch.Verify(pubkeys.SignatureVerifier, key, signature, Domains.ComputeSigningRoot(dataRoot, domain), null);
         Metrics.ObserveMicros(Metrics.BeaconChainSingleAttestationSignatureMicros, started);
         return valid;

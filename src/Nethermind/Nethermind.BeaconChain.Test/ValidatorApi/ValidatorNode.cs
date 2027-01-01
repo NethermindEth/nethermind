@@ -16,6 +16,7 @@ using Nethermind.BeaconChain.ValidatorApi;
 using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
 using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
 using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
+using Nethermind.BeaconChain.ValidatorApi.PtcDuties;
 using Nethermind.BeaconChain.ValidatorApi.SyncCommitteeDuties;
 using Nethermind.BeaconChain.Test.P2P.Gossip;
 using Nethermind.Core;
@@ -31,7 +32,13 @@ public sealed class ValidatorNode : IDisposable, IBeaconP2P
 
     public ValidatorNode(ulong gloasForkEpoch, ulong wallSlot, long millisecondsIntoSlot, ISignatureVerifier? signatureVerifier = null)
     {
-        BeaconChainSpec spec = BeaconChainSpec.Mainnet with { GloasForkEpoch = gloasForkEpoch, SignatureVerifier = signatureVerifier ?? BlsSignatureVerifier.Instance };
+        BeaconChainSpec mainnet = BeaconChainSpec.Mainnet;
+        BeaconChainSpec spec = mainnet with
+        {
+            GloasForkEpoch = gloasForkEpoch,
+            Forks = gloasForkEpoch == Presets.FarFutureEpoch ? mainnet.Forks : [.. mainnet.Forks, new ForkScheduleEntry(mainnet.GloasForkVersion, gloasForkEpoch)],
+            SignatureVerifier = signatureVerifier ?? BlsSignatureVerifier.Instance,
+        };
         Clock = new(DateTimeOffset.FromUnixTimeMilliseconds((long)(spec.GenesisTime + wallSlot * spec.SecondsPerSlot) * 1000 + millisecondsIntoSlot).UtcDateTime);
         _container = BeaconChainTestContainer.Builder()
             .AddSingleton(spec)
@@ -45,7 +52,9 @@ public sealed class ValidatorNode : IDisposable, IBeaconP2P
     public IAttesterApi Attester => _container.Resolve<IAttesterApi>();
     public IAggregatorApi Aggregator => _container.Resolve<IAggregatorApi>();
     public IProposerApi Proposer => _container.Resolve<IProposerApi>();
+    public IGloasProposerApi GloasProposer => _container.Resolve<IGloasProposerApi>();
     public ISyncCommitteeApi SyncCommittee => _container.Resolve<ISyncCommitteeApi>();
+    public IPtcApi Ptc => _container.Resolve<IPtcApi>();
     public ManualTimestamper Clock { get; }
     public List<(string Topic, byte[] Message)> Published { get; } = [];
     /// <summary>Whether a publication fails as one with no peers on its topic does.</summary>
@@ -60,6 +69,7 @@ public sealed class ValidatorNode : IDisposable, IBeaconP2P
     public HeadSnapshotHolder Heads => _container.Resolve<HeadSnapshotHolder>();
     public BeaconSyncOrchestrator Orchestrator => _container.Resolve<BeaconSyncOrchestrator>();
     public GossipRouter Gossip => _container.Resolve<GossipRouter>();
+    public ExecutionPayloadArrivals PayloadArrivals => _container.Resolve<ExecutionPayloadArrivals>();
     public IGossipMessageHandler<GossipAttestation> AttestationHandler => _container.Resolve<IGossipMessageHandler<GossipAttestation>>();
     public GossipSeen GossipSeen => _container.Resolve<GossipSeen>();
     /// <summary>Takes what <see cref="Gossip"/> passes; the orchestrator only once a test makes it the target.</summary>

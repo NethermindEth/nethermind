@@ -15,11 +15,71 @@ namespace Nethermind.BeaconChain.DataAvailability;
 
 internal static class LocalBlobColumns
 {
+    /// <summary>Every column index, in order: the columns of a block this node publishes.</summary>
+    public static IReadOnlyList<ulong> AllColumns { get; } = CreateAllColumns();
+
     internal static DataColumnSidecar[] Create(SignedBeaconBlock signed, IReadOnlyList<BlobAndProofV2?> blobs, IReadOnlyList<ulong> sampledColumns)
     {
         BeaconBlock block = signed.Message!;
         BeaconBlockBody body = block.Body!;
-        SszKzgCommitment[] commitments = body.BlobKzgCommitments!;
+        DataColumnSidecar[] columns = CreateCells(body.BlobKzgCommitments!, blobs, sampledColumns);
+        if (columns.Length == 0) return columns;
+
+        Hash256[] branch = CommitmentsProof(body);
+        SignedBeaconBlockHeader header = new()
+        {
+            Message = new BeaconBlockHeader { Slot = block.Slot, ProposerIndex = block.ProposerIndex, ParentRoot = block.ParentRoot, StateRoot = block.StateRoot, BodyRoot = SszRoots.HashTreeRoot(body) },
+            Signature = signed.Signature,
+        };
+        foreach (DataColumnSidecar column in columns)
+        {
+            column.SignedBlockHeader = header;
+            column.KzgCommitmentsInclusionProof = branch;
+        }
+
+        return columns;
+    }
+
+    /// <summary>The Gloas sidecars of the block <paramref name="blockRoot"/> at <paramref name="slot"/>, whose bid carries <paramref name="commitments"/> (gloas/validator.md <c>get_data_column_sidecars</c>).</summary>
+    /// <returns>The sidecars in the order of <paramref name="sampledColumns"/>, or none when the blobs or proofs do not match the commitments.</returns>
+    public static DataColumnSidecarGloas[] CreateGloas(Hash256 blockRoot, ulong slot, SszKzgCommitment[] commitments, IReadOnlyList<BlobAndProofV2?> blobs, IReadOnlyList<ulong> sampledColumns)
+    {
+        DataColumnSidecar[] cells = CreateCells(commitments, blobs, sampledColumns);
+        DataColumnSidecarGloas[] columns = new DataColumnSidecarGloas[cells.Length];
+        for (int c = 0; c < columns.Length; c++)
+        {
+            columns[c] = new DataColumnSidecarGloas { Index = cells[c].Index, Column = cells[c].Column, KzgProofs = cells[c].KzgProofs, Slot = slot, BeaconBlockRoot = blockRoot };
+        }
+
+        return columns;
+    }
+
+    /// <summary>Pairs each blob with its <c>CELLS_PER_EXT_BLOB</c> cell proofs of the flat <paramref name="kzgProofs"/> the beacon API carries.</summary>
+    /// <returns><c>null</c> when the number of proofs does not match the number of blobs.</returns>
+    public static BlobAndProofV2[]? PairWithProofs(IReadOnlyList<byte[]> blobs, IReadOnlyList<byte[]> kzgProofs)
+    {
+        if (kzgProofs.Count != blobs.Count * Ckzg.CellsPerExtBlob) return null;
+        BlobAndProofV2[] paired = new BlobAndProofV2[blobs.Count];
+        for (int i = 0; i < paired.Length; i++)
+        {
+            byte[][] proofs = new byte[Ckzg.CellsPerExtBlob][];
+            for (int cell = 0; cell < proofs.Length; cell++) proofs[cell] = kzgProofs[i * Ckzg.CellsPerExtBlob + cell];
+            paired[i] = new BlobAndProofV2(blobs[i], proofs);
+        }
+
+        return paired;
+    }
+
+    private static ulong[] CreateAllColumns()
+    {
+        ulong[] columns = new ulong[Eip7594DasConstants.NumberOfColumns];
+        for (int column = 0; column < columns.Length; column++) columns[column] = (ulong)column;
+        return columns;
+    }
+
+    /// <summary>The verified cells and proofs of each column, in sidecars whose block header and inclusion proof are left to the caller.</summary>
+    private static DataColumnSidecar[] CreateCells(SszKzgCommitment[] commitments, IReadOnlyList<BlobAndProofV2?> blobs, IReadOnlyList<ulong> sampledColumns)
+    {
         if (blobs.Count != commitments.Length || blobs.Count == 0 || sampledColumns.Count == 0) return [];
         foreach (BlobAndProofV2? blob in blobs)
         {
@@ -36,12 +96,6 @@ internal static class LocalBlobColumns
         }
 
         DasKzg.EnsureInitialized();
-        Hash256[] branch = CommitmentsProof(body);
-        SignedBeaconBlockHeader header = new()
-        {
-            Message = new BeaconBlockHeader { Slot = block.Slot, ProposerIndex = block.ProposerIndex, ParentRoot = block.ParentRoot, StateRoot = block.StateRoot, BodyRoot = SszRoots.HashTreeRoot(body) },
-            Signature = signed.Signature,
-        };
         DataColumnSidecar[] columns = new DataColumnSidecar[sampledColumns.Count];
         for (int c = 0; c < columns.Length; c++)
         {
@@ -51,8 +105,6 @@ internal static class LocalBlobColumns
                 Column = new SszBlobCell[blobs.Count],
                 KzgProofs = new SszKzgCommitment[blobs.Count],
                 KzgCommitments = commitments,
-                SignedBlockHeader = header,
-                KzgCommitmentsInclusionProof = branch,
             };
         }
 

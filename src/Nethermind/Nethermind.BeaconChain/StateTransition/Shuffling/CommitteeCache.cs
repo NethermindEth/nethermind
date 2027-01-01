@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Diagnostics;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core.Crypto;
@@ -116,6 +117,14 @@ public sealed class CommitteeCacheLru(int capacity = CommitteeCacheLru.DefaultCa
     /// <summary><see cref="GetOrBuild(BeaconStateElectra, ulong)"/> for a post-fork <see cref="BeaconStateGloas"/>; the two overloads share one LRU, keyed identically.</summary>
     public CommitteeCache GetOrBuild(BeaconStateGloas state, ulong epoch) =>
         GetOrBuild(state, epoch, state.GetShufflingDecisionRoot(epoch));
+
+    /// <summary><see cref="GetOrBuild(BeaconStateElectra, ulong)"/> for a state of either fork.</summary>
+    public CommitteeCache GetOrBuild(ForkedBeaconState state, ulong epoch) => state switch
+    {
+        ForkedBeaconState.OfFulu fulu => GetOrBuild(fulu.State, epoch),
+        ForkedBeaconState.OfGloas gloas => GetOrBuild(gloas.State, epoch),
+        _ => throw new UnreachableException(),
+    };
 
     internal CommitteeCache GetOrBuild(BeaconStateGloas state, ulong epoch, Hash256 decisionRoot)
     {

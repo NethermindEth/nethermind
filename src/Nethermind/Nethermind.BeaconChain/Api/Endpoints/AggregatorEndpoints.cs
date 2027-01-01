@@ -24,7 +24,7 @@ internal sealed class AggregatorEndpoints(IAggregatorApi aggregatorApi, BeaconCh
         return Results.Ok();
     }
 
-    /// <summary>beacon-APIs <c>getAggregatedAttestationV2</c>: the Electra <c>Attestation</c>, versioned by its slot's fork.</summary>
+    /// <summary>beacon-APIs <c>getAggregatedAttestationV2</c>: the <c>Attestation</c> of its slot's fork.</summary>
     [HttpGet("/eth/v2/validator/aggregate_attestation"), Negotiated(Ssz = true)]
     public async Task<IResult> AggregateAttestation([FromQuery(Name = "attestation_data_root")] string? root, [FromQuery(Name = "slot")] string? slot,
         [FromQuery(Name = "committee_index")] string? committeeIndex, CancellationToken cancellationToken)
@@ -37,11 +37,11 @@ internal sealed class AggregatorEndpoints(IAggregatorApi aggregatorApi, BeaconCh
         Attestation aggregate = await aggregatorApi.GetAggregateAttestation(parsedSlot, parsedRoot!, parsedCommitteeIndex, cancellationToken);
         BeaconFork fork = spec.ForkAtEpoch(spec.GetEpoch(parsedSlot));
         return ApiResults.SszOrJson(
-            ssz: () => ApiResults.Ssz(Attestation.Encode(aggregate)),
+            ssz: () => ApiResults.Ssz(fork == BeaconFork.Gloas ? AttestationGloas.Encode(AttestationGloas.From(aggregate)) : Attestation.Encode(aggregate)),
             json: () => ApiResults.Json(new VersionedDto<AttestationDto>(fork.Name, ToDto(aggregate)))).WithConsensusVersion(fork);
     }
 
-    /// <summary>beacon-APIs <c>publishAggregateAndProofsV2</c>: from Electra the body is a list of Electra <c>SignedAggregateAndProof</c>.</summary>
+    /// <summary>beacon-APIs <c>publishAggregateAndProofsV2</c>: from Electra the body is a list of <c>SignedAggregateAndProof</c>, whose JSON Gloas does not change.</summary>
     [HttpPost("/eth/v2/validator/aggregate_and_proofs"), Negotiated]
     public async Task<IResult> SubmitAggregateAndProofs([FromHeader(Name = ResponseEnvelope.ConsensusVersionHeader)] string? consensusVersion,
         [FromBody] SignedAggregateAndProofDto[] items, CancellationToken cancellationToken)

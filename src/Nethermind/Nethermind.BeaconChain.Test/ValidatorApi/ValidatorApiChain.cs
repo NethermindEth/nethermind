@@ -53,7 +53,7 @@ public static class ValidatorApiChain
     {
         TaskCompletionSource<MessageValidity> given = new(TaskCreationOptions.RunContinuationsAsynchronously);
         GossipVerdict verdict = new(given.TrySetResult, null);
-        MessageValidity checkedNow = node.Gossip.Handle(topicName, gloasTopic: false, Snappy.CompressToArray(message), verdict);
+        MessageValidity checkedNow = node.Gossip.Handle(topicName, gloasTopic: node.Spec.GloasForkEpoch <= HeadEpoch, Snappy.CompressToArray(message), verdict);
         if (!verdict.IsHandedOff) verdict.Complete(checkedNow);
         return await given.Task;
     }
@@ -65,6 +65,7 @@ public static class ValidatorApiChain
         Validator[] validators = state.Validators!;
         GloasTestFixtures.InstallValidatorKeys(validators, ValidatorCount);
         state.Slot = slot;
+        state.GenesisValidatorsRoot = BeaconChainSpec.Mainnet.GenesisValidatorsRoot;
         for (ulong past = slot - Presets.SlotsPerHistoricalRoot; past < slot; past++)
             state.BlockRoots![(int)(past % Presets.SlotsPerHistoricalRoot)] = BlockRootAt(past);
         state.ProposerLookahead = [.. Enumerable.Range(0, (int)Presets.ProposerLookaheadSlots).Select(static slotOffset => (ulong)(ValidatorCount - 1 - slotOffset))];
@@ -93,11 +94,32 @@ public static class ValidatorApiChain
             ForkChoice = new ForkChoiceSnapshot(Finalized, Finalized, Hash256.Zero, Nodes),
         };
 
+    /// <param name="gloas">Whether the head's post-state is <paramref name="state"/> upgraded to Gloas.</param>
+    public static HeadSnapshot Head(BeaconStateFulu state, Hash256 root, bool executionInSync, bool gloas)
+    {
+        HeadSnapshot head = Head(state, root, executionInSync);
+        return gloas ? head with { State = new ForkedBeaconState.OfGloas(GloasForkTransition.UpgradeToGloas(state, BeaconChainSpec.Mainnet)) } : head;
+    }
+
+    /// <summary>A Gloas head at <see cref="HeadSlot"/> on <paramref name="state"/>, whose fork-choice node <paramref name="arrange"/> gives its payload's status.</summary>
+    /// <param name="full">Whether <c>get_head</c> resolved the head FULL.</param>
+    public static HeadSnapshot GloasHead(BeaconStateFulu state, bool full, Func<ForkChoiceSnapshotNode, ForkChoiceSnapshotNode> arrange) =>
+        Head(state, HeadRoot, executionInSync: true, gloas: true) with
+        {
+            FullHeadRoot = full ? HeadRoot : null,
+            ForkChoice = new ForkChoiceSnapshot(Finalized, Finalized, Hash256.Zero, [.. Nodes.Select(node => node.Root == HeadRoot ? arrange(node) : node)]),
+        };
+
     public static ForkChoiceSnapshotNode Node(ulong slot, Hash256 root, Hash256? parent) => new(slot, root, parent, 0, 0, 0, ExecutionStatus.Valid, Keccak.Zero);
 
     public static BlsSignature Sign(BeaconStateFulu state, int validatorIndex, AttestationData data) =>
         GloasTestFixtures.Sign(GloasTestFixtures.ValidatorKey(validatorIndex),
             Domains.ComputeSigningRoot(SszRoots.HashTreeRoot(data), state.GetDomain(DomainType.BeaconAttester, data.Target!.Epoch)));
+
+    /// <summary>Signs under the fork <paramref name="spec"/> schedules at the target epoch, whatever fork the head state is of.</summary>
+    public static BlsSignature Sign(BeaconChainSpec spec, int validatorIndex, AttestationData data) =>
+        GloasTestFixtures.Sign(GloasTestFixtures.ValidatorKey(validatorIndex),
+            Domains.ComputeSigningRoot(SszRoots.HashTreeRoot(data), Domains.ComputeDomain(DomainType.BeaconAttester, spec.VersionForEpoch(data.Target!.Epoch), spec.GenesisValidatorsRoot)));
 
     public static async Task<BeaconNodeApiError?> Refusal(Func<Task> call)
     {

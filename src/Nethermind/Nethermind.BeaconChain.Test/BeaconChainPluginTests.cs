@@ -270,6 +270,7 @@ public class BeaconChainPluginTests
         if (!enabled) return;
         await container.Resolve<AttesterDutyRunner>().StopAsync();
         await container.Resolve<SyncCommitteeDutyRunner>().StopAsync();
+        await container.Resolve<PtcDutyRunner>().StopAsync();
         await container.Resolve<ProposerDutyRunner>().StopAsync();
     }
 

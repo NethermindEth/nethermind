@@ -24,12 +24,12 @@ namespace Nethermind.BeaconChain.ValidatorClient;
 /// </para>
 /// <para>
 /// A committee signs from the last slot before its period until the last slot but one of it (altair/validator.md "Sync Committee"), so the
-/// message of a slot is signed by the committee of the next slot's period. A third into each slot the validators on duty sign the head
+/// message of a slot is signed by the committee of the next slot's period. A third into each slot (a quarter from Gloas on) the validators on duty sign the head
 /// block root, and the messages are submitted in one call. Meanwhile each signs a selection proof for each subcommittee it is in, so that
-/// two thirds in only one signature is left: each one selected signs the node's contribution of its subcommittee for that root, and the
+/// two thirds in (half from Gloas on) only one signature is left: each one selected signs the node's contribution of its subcommittee for that root, and the
 /// contributions are submitted in one call.
 /// </para>
-/// <para>A duty that fails, for whatever reason, is skipped, logged and counted; the next slot runs regardless. Gloas slots are not performed.</para>
+/// <para>A duty that fails, for whatever reason, is skipped, logged and counted; the next slot runs regardless.</para>
 /// </remarks>
 public sealed class SyncCommitteeDutyRunner(
     IValidatorClientConfig config,
@@ -38,6 +38,7 @@ public sealed class SyncCommitteeDutyRunner(
     IValidatorSigner signer,
     BeaconChainSpec spec,
     SlotClock slotClock,
+    ISlotTimer slotTimer,
     ILogManager logManager) : IStoppableService, IDisposable
 {
     /// <summary>
@@ -48,16 +49,9 @@ public sealed class SyncCommitteeDutyRunner(
 
     private readonly ILogger _logger = logManager.GetClassLogger<SyncCommitteeDutyRunner>();
     private readonly ValidatorIndexLookup _validators = new(config, node, logManager.GetClassLogger<SyncCommitteeDutyRunner>());
-    private readonly long _syncMessageDueMilliseconds = (long)spec.GetSlotComponentMilliseconds(GloasTiming.SyncMessageDueBps);
-    private readonly long _contributionDueMilliseconds = (long)spec.GetSlotComponentMilliseconds(GloasTiming.ContributionDueBps);
-    private readonly CancellationTokenSource _stopping = new();
+    private readonly SlotDutyLoop _loop = new("Sync committee duties", slotClock, logManager.GetClassLogger<SyncCommitteeDutyRunner>());
     private readonly Dictionary<ulong, IReadOnlyList<SyncDuty>> _dutiesByPeriod = [];
     private ulong? _preparedEpoch;
-    private CancellationTokenRegistration _driverStopped;
-    private Task _run = Task.CompletedTask;
-
-    /// <summary>Waits out a delay; tests replace it to advance a manual clock instead of sleeping.</summary>
-    internal Func<TimeSpan, CancellationToken, Task> Delay { get; init; } = static (delay, cancellationToken) => Task.Delay(delay, cancellationToken);
 
     string IStoppableService.Description => "sync committee duties";
 
@@ -65,57 +59,28 @@ public sealed class SyncCommitteeDutyRunner(
     /// <returns>The background run, which ends without faulting once stopped.</returns>
     public Task Start(CancellationToken driverStopping)
     {
-        CancellationToken cancellationToken = _stopping.Token;
-        _driverStopped = driverStopping.Register(static state => _ = ((CancellationTokenSource)state!).CancelAsync(), _stopping);
-        return _run = Task.Run(() => RunAsync(cancellationToken), CancellationToken.None);
+        if (_logger.IsInfo) _logger.Info($"Performing sync committee duties for {_validators.KeyCount} validator keys");
+        return _loop.Start(PerformSlotAsync, driverStopping);
     }
 
     /// <summary>Stops the duties and waits until no call to the node or the signer is in flight.</summary>
-    public async Task StopAsync()
+    public Task StopAsync() => _loop.StopAsync();
+
+    public void Dispose() => _loop.Dispose();
+
+    private async Task PerformSlotAsync(ulong slot, CancellationToken cancellationToken)
     {
-        await _stopping.CancelAsync();
-        await _run;
-    }
+        await PrepareAsync(slot, cancellationToken);
+        await slotTimer.WaitUntil(slotClock.DeadlineMilliseconds(slot, spec.GetFork(slot).SyncMessageDueBps), cancellationToken);
+        IReadOnlyList<SyncDuty> duties = DutiesAt(slot);
+        if (duties.Count == 0) return;
 
-    public void Dispose()
-    {
-        _driverStopped.Dispose();
-        _stopping.Cancel();
-        _stopping.Dispose();
-    }
-
-    private async Task RunAsync(CancellationToken cancellationToken)
-    {
-        if (_logger.IsInfo) _logger.Info($"Performing sync committee duties for {_validators.KeyCount} validator keys");
-        try
-        {
-            for (ulong slot = slotClock.CurrentSlot; ; slot = Math.Max(slot + 1, slotClock.CurrentSlot))
-            {
-                await PrepareAsync(slot, cancellationToken);
-                await WaitUntil(slotClock.SlotStartMilliseconds(slot) + _syncMessageDueMilliseconds, cancellationToken);
-                IReadOnlyList<SyncDuty> duties = DutiesAt(slot);
-                if (duties.Count == 0) continue;
-
-                if (await HeadRootToSignAsync(slot, duties.Count, cancellationToken) is not { } headRoot) continue;
-                Task signingMessages = SignMessagesAsync(slot, headRoot, duties, cancellationToken);
-                Task<List<(SyncDuty Duty, ulong SubcommitteeIndex, BlsSignature SelectionProof)>> selecting = SelectAggregationsAsync(slot, duties, cancellationToken);
-                await Task.WhenAll(signingMessages, selecting);
-                await WaitUntil(slotClock.SlotStartMilliseconds(slot) + _contributionDueMilliseconds, cancellationToken);
-                await ContributeAsync(slot, headRoot, await selecting, cancellationToken);
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-        }
-
-        if (_logger.IsInfo) _logger.Info("Sync committee duties stopped");
-    }
-
-    private async Task WaitUntil(long unixMilliseconds, CancellationToken cancellationToken)
-    {
-        // Timers can fire marginally early, and a duty must not be performed before its deadline.
-        for (long remaining = unixMilliseconds - slotClock.UnixMilliseconds; remaining > 0; remaining = unixMilliseconds - slotClock.UnixMilliseconds)
-            await Delay(TimeSpan.FromMilliseconds(remaining), cancellationToken);
+        if (await HeadRootToSignAsync(slot, duties.Count, cancellationToken) is not { } headRoot) return;
+        Task signingMessages = SignMessagesAsync(slot, headRoot, duties, cancellationToken);
+        Task<List<(SyncDuty Duty, ulong SubcommitteeIndex, BlsSignature SelectionProof)>> selecting = SelectAggregationsAsync(slot, duties, cancellationToken);
+        await Task.WhenAll(signingMessages, selecting);
+        await slotTimer.WaitUntil(slotClock.DeadlineMilliseconds(slot, spec.GetFork(slot).ContributionDueBps), cancellationToken);
+        await ContributeAsync(slot, headRoot, await selecting, cancellationToken);
     }
 
     private async Task PrepareAsync(ulong slot, CancellationToken cancellationToken)
@@ -136,8 +101,6 @@ public sealed class SyncCommitteeDutyRunner(
         for (ulong dutyPeriod = period; dutyPeriod <= lastPeriod; dutyPeriod++)
         {
             ulong dutyEpoch = Math.Max(epoch, dutyPeriod * Presets.EpochsPerSyncCommitteePeriod);
-            // The node refuses Gloas duties; this client performs duties up to Fulu.
-            if (dutyEpoch >= spec.GloasForkEpoch) break;
             try
             {
                 DutiesResult<SyncDuty> duties = await syncCommitteeApi.GetSyncDuties(dutyEpoch, _validators.Indices, cancellationToken);
@@ -170,7 +133,7 @@ public sealed class SyncCommitteeDutyRunner(
 
     /// <summary>The duties of the validators that sign the message of <paramref name="slot"/>: those of the committee of the next slot's period.</summary>
     private IReadOnlyList<SyncDuty> DutiesAt(ulong slot) =>
-        spec.GetEpoch(slot) < spec.GloasForkEpoch && _dutiesByPeriod.TryGetValue(spec.GetEpoch(slot + 1) / Presets.EpochsPerSyncCommitteePeriod, out IReadOnlyList<SyncDuty>? duties)
+        _dutiesByPeriod.TryGetValue(spec.GetEpoch(slot + 1) / Presets.EpochsPerSyncCommitteePeriod, out IReadOnlyList<SyncDuty>? duties)
             ? duties
             : [];
 

@@ -239,6 +239,32 @@ public partial class BeaconSyncOrchestratorTests
         Assert.That(harness.Router.Seen().IsEnvelopeSeen(root, envelope.Message!.BuilderIndex), Is.True);
     }
 
+    [Test]
+    public async Task Envelope_waiting_for_blob_data_counts_as_arrived_when_it_was_received_once_its_signature_is_verified([Values] bool beforeItsBlock, [Values] bool validSignature)
+    {
+        Harness harness = CreateHarness();
+        Hash256 anchorRoot = AnchorRoot();
+        harness.Importer.Known.Add(anchorRoot);
+        harness.Importer.EnvelopeVerdict = e => harness.Importer.Known.Contains(e.Message!.BeaconBlockRoot!) ? ExecutionPayloadEnvelopeImportResult.DataUnavailable : ExecutionPayloadEnvelopeImportResult.UnknownBlock;
+        ForkedSignedBeaconBlock block = new ForkedSignedBeaconBlock.OfGloas(CreateMinimalGloasBlock(EnvelopeBlockSlot, anchorRoot));
+        Hash256 root = block.ComputeMessageRoot();
+        if (!beforeItsBlock) await harness.Orchestrator.ImportBlockAsync(block, CancellationToken.None);
+        long receivedAt = harness.Timestamper.UtcNowOffset.ToUnixTimeMilliseconds();
+
+        harness.Orchestrator.TryQueueExecutionPayloadEnvelope(EnvelopeFor(root, EnvelopeBlockSlot), GossipVerdict.None);
+        harness.Timestamper.Add(TimeSpan.FromSeconds(1));
+        harness.Importer.EnvelopeSignature = beforeItsBlock ? null : validSignature;
+        await CompleteWorkerAsync(harness.Orchestrator, CancellationToken.None);
+        bool arrivedUnverified = harness.PayloadArrivals.ArrivedBefore(root, long.MaxValue);
+        harness.Importer.EnvelopeSignature = validSignature;
+        if (beforeItsBlock) await harness.Orchestrator.ImportBlockAsync(block, CancellationToken.None);
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(arrivedUnverified, Is.EqualTo(!beforeItsBlock && validSignature), "an envelope that is not verified has not arrived");
+        Assert.That(harness.PayloadArrivals.ArrivedBefore(root, receivedAt + 1), Is.EqualTo(validSignature));
+        Assert.That(harness.PayloadArrivals.ArrivedBefore(root, receivedAt), Is.False);
+    }
+
     [TestCase(false, TestName = "Parked_full_child_imports_when_background_envelope_request_completes")]
     [TestCase(true, TestName = "Gloas_anchor_first_full_child_recovers_the_anchor_envelope_by_root")]
     public async Task Parked_full_child_recovers_its_parents_envelope_by_root(bool parentIsAnchor)

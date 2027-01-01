@@ -516,8 +516,9 @@ public class StateRequestLimiterTests
         Assert.That(probe.Response.StatusCode, Is.EqualTo(served ? StatusCodes.Status200OK : StatusCodes.Status503ServiceUnavailable));
     }
 
-    [Test]
-    public async Task A_block_publication_is_served_while_block_reads_of_its_client_hold_every_permit()
+    [TestCase("/eth/v2/beacon/blocks")]
+    [TestCase("/eth/v1/beacon/execution_payload_envelopes")]
+    public async Task A_proposal_publication_is_served_while_block_reads_of_its_client_hold_every_permit(string publicationPath)
     {
         using StateRequestLimiter limiter = new(new BeaconApiConfig { MaxConcurrentStateRequests = 1, StateDownloadsPerMinutePerClient = 0 });
         TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -525,7 +526,7 @@ public class StateRequestLimiterTests
 
         DefaultHttpContext read = StateRequest("/eth/v2/beacon/blocks/head", "192.0.2.7");
         await limiter.InvokeAsync(read, _ => Task.CompletedTask);
-        DefaultHttpContext publication = StateRequest("/eth/v2/beacon/blocks", "192.0.2.7");
+        DefaultHttpContext publication = StateRequest(publicationPath, "192.0.2.7");
         publication.Request.Method = HttpMethods.Post;
         await limiter.InvokeAsync(publication, _ => Task.CompletedTask);
         release.SetResult();

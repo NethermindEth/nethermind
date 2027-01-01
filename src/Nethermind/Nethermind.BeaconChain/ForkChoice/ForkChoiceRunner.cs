@@ -393,7 +393,11 @@ public sealed class ForkChoiceRunner
                 node.Weight,
                 node.ExecutionStatus,
                 node.ExecutionBlockHash,
-                node.IsGloas ? _validPayloadHashes.Contains(node.ExecutionBlockHash!) : node.ExecutionStatus == ExecutionStatus.Valid);
+                node.IsGloas ? _validPayloadHashes.Contains(node.ExecutionBlockHash!) : node.ExecutionStatus == ExecutionStatus.Valid)
+            {
+                PayloadHeld = _payloads.Contains(node.Root),
+                PayloadInvalid = _invalidPayloads.Contains(node.Root),
+            };
         }
 
         return new ForkChoiceSnapshot(_store.JustifiedCheckpoint, _store.FinalizedCheckpoint, _store.ProposerBoostRoot, copy)
@@ -1529,6 +1533,24 @@ public sealed class ForkChoiceRunner
             return true;
         ProtoNode boost = _protoArray.Nodes[_protoArray.IndexOf(boostRoot) ?? throw new ForkChoiceException($"Proposer boost root {boostRoot} is unknown to fork choice")];
         return _protoArray.GetParentRoot(boostRoot) != root || boost.ParentPayloadStatus == ForkChoicePayloadStatus.Full;
+    }
+
+    /// <summary>The spec's <c>should_build_on_full</c>: whether a block proposed at <paramref name="slot"/> on <paramref name="head"/> builds on the head's own payload or on the one before it.</summary>
+    /// <remarks>A pre-Gloas head carries its payload, which <c>upgrade_to_gloas</c> seeds <c>latest_block_hash</c> from, so the first Gloas block builds on it although its node is EMPTY.</remarks>
+    /// <param name="head">The head <see cref="GetHeadNode"/> returned.</param>
+    public bool ShouldBuildOnFull(ForkChoiceNode head, ulong slot)
+    {
+        ulong headSlot = _protoArray.GetBlockSlot(head.Root) ?? throw new ForkChoiceException($"Head {head.Root} is unknown to fork choice");
+        if (!_spec.IsGloasSlot(headSlot))
+            return true;
+        if (head.PayloadStatus != ForkChoicePayloadStatus.Full)
+            return false;
+        if (headSlot + 1 != slot)
+            return true;
+
+        // The PTC only voted on a head of the previous slot.
+        PtcVotes votes = _ptcVotes[head.Root];
+        return !PtcVotes.HasQuorum(votes.Timeliness, false) && !PtcVotes.HasQuorum(votes.DataAvailability, false);
     }
 
     /// <summary>

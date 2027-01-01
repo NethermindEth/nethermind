@@ -14,6 +14,7 @@ using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Test.P2P;
 using Nethermind.BeaconChain.Test.P2P.Gossip;
 using Nethermind.BeaconChain.Test.StateTransition;
+using Nethermind.BeaconChain.Test.Types;
 using Nethermind.BeaconChain.Types;
 using Nethermind.BeaconChain.ValidatorApi;
 using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
@@ -177,22 +178,22 @@ public class AggregatorApiTests
     }
 
     [Test]
-    public async Task Aggregate_accepted_but_not_published_is_published_when_submitted_again()
+    public async Task Aggregate_accepted_but_not_published_is_published_when_submitted_again([Values] bool gloas)
     {
-        using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
+        using ValidatorNode node = new(gloas ? HeadEpoch : Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
         node.Heads.Current = Head(HeadState(HeadSlot), HeadRoot, executionInSync: true);
-        node.Store.PutBlock(HeadRoot, TestChain.CreateBlock(HeadSlot, BoundaryRoot));
+        node.Store.PutForkedBlock(HeadRoot, gloas
+            ? new ForkedSignedBeaconBlock.OfGloas(SignedBeaconBlockBuilders.CreateMinimalGloasBlock(HeadSlot, BoundaryRoot))
+            : new ForkedSignedBeaconBlock.OfFulu(TestChain.CreateBlock(HeadSlot, BoundaryRoot)));
         node.Orchestrator.GossipStarted = true;
         AttestationData data = await node.Attester.ProduceAttestationData(HeadSlot, 0, CancellationToken.None);
         SignedAggregateAndProof aggregate = Aggregate(aggregator: 1, member: 0, data), otherOfTheAggregator = Aggregate(aggregator: 1, member: 1, data);
         int checkedOnWorker = 0;
         // As the worker does, an accepted aggregate marks its aggregator seen.
         node.GossipConsumer.AggregateAndProofReceived += (received, verdict) =>
-        {
-            checkedOnWorker++;
-            node.GossipSeen.MarkAggregateSeen(data, received.Message!.Aggregate!.CommitteeBits!, received.Message.Aggregate.AggregationBits!, received.Message.AggregatorIndex);
-            verdict.Complete(MessageValidity.Accepted);
-        };
+            Accept(received.Message!.Aggregate!.CommitteeBits!, received.Message.Aggregate.AggregationBits!, received.Message.AggregatorIndex, verdict);
+        node.GossipConsumer.GloasAggregateAndProofReceived += (received, verdict) =>
+            Accept(received.Message!.Aggregate!.CommitteeBits!, received.Message.Aggregate.AggregationBits!, received.Message.AggregatorIndex, verdict);
 
         node.PublishFails = true;
         IReadOnlyList<SubmissionFailure> failed = await node.Aggregator.SubmitAggregateAndProofs([aggregate], CancellationToken.None);
@@ -205,8 +206,15 @@ public class AggregatorApiTests
         Assert.That(failed.Select(static failure => failure.Message), Is.EqualTo(new[] { "The aggregate was not published: no peers on the topic" }));
         Assert.That((retried, again), Is.EqualTo((Array.Empty<SubmissionFailure>(), Array.Empty<SubmissionFailure>())));
         Assert.That(checkedOnWorker, Is.EqualTo(1), "a resubmission is seen, so it is not checked again");
-        Assert.That(node.Published, Is.EqualTo(new[] { (topic, Snappy.CompressToArray(SignedAggregateAndProof.Encode(aggregate))) }),
-            "only the aggregate accepted is published, once; another of its aggregator is seen");
+        Assert.That(node.Published, Is.EqualTo(new[] { (topic, Snappy.CompressToArray(gloas ? SignedAggregateAndProofGloas.Encode(SignedAggregateAndProofGloas.From(aggregate)) : SignedAggregateAndProof.Encode(aggregate))) }),
+            "only the aggregate accepted is published, once, in the container of its slot's fork; another of its aggregator is seen");
+
+        void Accept(BitArray committeeBits, BitArray aggregationBits, ulong aggregator, GossipVerdict verdict)
+        {
+            checkedOnWorker++;
+            node.GossipSeen.MarkAggregateSeen(data, committeeBits, aggregationBits, aggregator);
+            verdict.Complete(MessageValidity.Accepted);
+        }
     }
 
     private static SignedAggregateAndProof Aggregate(ulong aggregator, int member, AttestationData data) => new()

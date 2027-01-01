@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections;
+using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
@@ -134,6 +135,30 @@ public sealed class SyncCommitteePool(SlotClock slotClock)
             return _bestContributions.GetValueOrDefault((slot, blockRoot, subcommitteeIndex));
         }
     }
+
+    /// <summary>The sync aggregate of the vote for a block to include: the best contribution held of each subcommittee, combined.</summary>
+    public SyncAggregate GetSyncAggregate(ulong slot, Hash256 blockRoot)
+    {
+        BitArray bits = new(Presets.SyncCommitteeSize);
+        List<BlsSignature> signatures = [];
+        for (ulong subcommitteeIndex = 0; subcommitteeIndex < SyncCommitteeContribution.SubnetCount; subcommitteeIndex++)
+        {
+            if (GetBestContribution(slot, blockRoot, subcommitteeIndex) is not { AggregationBits: { } contributed } contribution) continue;
+            int firstPosition = (int)subcommitteeIndex * SyncCommitteeContribution.SubcommitteeSize;
+            for (int position = 0; position < contributed.Length; position++)
+            {
+                if (contributed[position]) bits[firstPosition + position] = true;
+            }
+
+            signatures.Add(contribution.Signature);
+        }
+
+        return signatures.Count == 0 ? EmptySyncAggregate() : new SyncAggregate { SyncCommitteeBits = bits, SyncCommitteeSignature = AggregateSignatures([.. signatures]) };
+    }
+
+    /// <summary>The sync aggregate of a block no member's vote is known for.</summary>
+    public static SyncAggregate EmptySyncAggregate() =>
+        new() { SyncCommitteeBits = new BitArray(Presets.SyncCommitteeSize), SyncCommitteeSignature = new BlsSignature(SignatureSets.G2PointAtInfinity) };
 
     private static int CountParticipants(SyncCommitteeContribution contribution)
     {

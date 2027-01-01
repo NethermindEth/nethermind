@@ -53,6 +53,7 @@ method public WriteSignedBeaconBlock SignedBeaconBlock block - object
 method public WriteBeaconBlock BeaconBlock block - object
 method private WriteBeaconBlockBody BeaconBlockBody body - object
 method public WriteSignedBeaconBlock SignedBeaconBlockGloas block - object
+method public WriteBeaconBlock BeaconBlockGloas block - object
 method private WriteBeaconBlockBody BeaconBlockBodyGloas body - object
 method private WriteSignedExecutionPayloadBid SignedExecutionPayloadBid signed - object
 method private WritePayloadAttestationData PayloadAttestationData data - object
@@ -66,6 +67,7 @@ method private WriteKzgCommitments SszKzgCommitment commitments blob_kzg_commitm
 method private WriteExecutionRequests ExecutionRequests requests - object
 method private WriteExecutionPayload ExecutionPayload payload - object
 method public WriteSignedExecutionPayloadEnvelope SignedExecutionPayloadEnvelope signed - object
+method public WriteExecutionPayloadEnvelope ExecutionPayloadEnvelope envelope - object
 method private WriteExecutionPayload ExecutionPayloadGloas payload - object
 method private WriteWithdrawals SszWithdrawal withdrawals withdrawals array
 method private WriteExecutionPayloadHeader ExecutionPayloadHeader header - object
