@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -376,9 +377,230 @@ public class KBucketTreeTests
         Assert.That(table.GetOccupancy().NodeCount, Is.EqualTo(trusted ? 5 : 2));
     }
 
+    [Test]
+    public void Revocation_evicts_trusted_contact_when_table_limit_is_exceeded_but_bucket_has_room()
+    {
+        int trustedNode = KeyAtDistance(30, 3);
+        HashSet<int> trusted = [trustedNode];
+        KademliaConfig<int> config = new()
+        {
+            CurrentNodeId = SelfHash,
+            KSize = 2,
+            Beta = 0,
+            GetScopedSubnet = node => trusted.Contains(node) ? null : ((UInt128 Prefix, long ScopeId)?)(1, 0L),
+            BucketSubnetLimit = 8,
+            TableSubnetLimit = 2
+        };
+        KBucketTree<int, int> tree = new(config, IntNodeHashProvider.Instance, Int32KademliaDistance.Instance);
+        int first = KeyAtDistance(31, 1);
+        int second = KeyAtDistance(31, 2);
+        int fourth = KeyAtDistance(30, 4);
+        Add(tree, first);
+        Add(tree, second);
+        Add(tree, trustedNode);
+        Assert.That(tree.GetOccupancy().NodeCount, Is.EqualTo(3));
+
+        trusted.Remove(trustedNode);
+        bool evicted = tree.Recheck(trustedNode);
+        BucketAddResult result = tree.TryAddOrRefresh(fourth, fourth, out _);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(evicted, Is.True);
+            Assert.That(result, Is.EqualTo(BucketAddResult.Full));
+            Assert.That(tree.TryGet(trustedNode, out _), Is.False);
+            Assert.That(tree.TryGet(first, out _), Is.True);
+            Assert.That(tree.TryGet(second, out _), Is.True);
+            Assert.That(tree.GetOccupancy().NodeCount, Is.EqualTo(2));
+        }
+    }
+
+    [Test]
+    public void Revocation_eviction_promotes_quota_fitting_replacement_and_notifies_lifecycle()
+    {
+        int ordinary = int.MinValue;
+        int trustedNode = int.MinValue + 1;
+        int replacement = int.MinValue + 2;
+        HashSet<int> trusted = [trustedNode];
+        KademliaConfig<int> config = new()
+        {
+            CurrentNodeId = SelfHash,
+            KSize = 2,
+            Beta = 0,
+            GetScopedSubnet = node => trusted.Contains(node) ? null : ((UInt128 Prefix, long ScopeId)?)(1, 0L),
+            BucketSubnetLimit = 2,
+            TableSubnetLimit = 2
+        };
+        KBucketTree<int, int> tree = new(config, IntNodeHashProvider.Instance, Int32KademliaDistance.Instance);
+        IHealthRoutingTable<int, int> health = tree;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tree.TryAddOrRefresh(ordinary, ordinary, out _), Is.EqualTo(BucketAddResult.Added));
+            Assert.That(tree.TryAddOrRefresh(trustedNode, trustedNode, out _), Is.EqualTo(BucketAddResult.Added));
+            Assert.That(tree.TryAddOrRefresh(replacement, replacement, out _), Is.EqualTo(BucketAddResult.Full));
+            Assert.That(health.TryGetReplacement(replacement, out _, out _), Is.True);
+        }
+
+        List<int> added = [];
+        List<int> removed = [];
+        tree.OnNodeAdded += (_, node) => added.Add(node);
+        tree.OnNodeRemoved += (_, node) => removed.Add(node);
+        trusted.Remove(trustedNode);
+
+        bool evicted = tree.Recheck(trustedNode);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(evicted, Is.True);
+            Assert.That(removed, Is.EqualTo(new[] { trustedNode }));
+            Assert.That(added, Is.EqualTo(new[] { replacement }));
+            Assert.That(tree.TryGet(trustedNode, out _), Is.False);
+            Assert.That(health.TryGetActive(ordinary, out _, out _), Is.True);
+            Assert.That(health.TryGetActive(replacement, out int activeReplacement, out _), Is.True);
+            Assert.That(activeReplacement, Is.EqualTo(replacement));
+            Assert.That(health.TryGetReplacement(replacement, out _, out _), Is.False);
+            Assert.That(tree.GetReplacementCandidates(replacement), Is.Empty);
+            Assert.That(tree.GetOccupancy().NodeCount, Is.EqualTo(2));
+        }
+
+        int thirdOrdinary = int.MinValue + 3;
+        Assert.That(tree.TryAddOrRefresh(thirdOrdinary, thirdOrdinary, out _), Is.EqualTo(BucketAddResult.Full));
+    }
+
+    [Test]
+    public void Revocation_eviction_does_not_promote_unvalidated_replacement()
+    {
+        int ordinary = int.MinValue;
+        int trustedNode = int.MinValue + 1;
+        int replacement = int.MinValue + 2;
+        HashSet<int> trusted = [trustedNode];
+        KademliaConfig<int> config = new()
+        {
+            CurrentNodeId = SelfHash,
+            KSize = 2,
+            Beta = 0,
+            RequireReplacementValidation = true,
+            GetScopedSubnet = node => trusted.Contains(node) ? null : ((UInt128 Prefix, long ScopeId)?)(1, 0L),
+            BucketSubnetLimit = 2,
+            TableSubnetLimit = 2
+        };
+        KBucketTree<int, int> tree = new(config, IntNodeHashProvider.Instance, Int32KademliaDistance.Instance);
+        IHealthRoutingTable<int, int> health = tree;
+        Add(tree, ordinary);
+        Add(tree, trustedNode);
+        tree.TryAddOrRefresh(replacement, replacement, out _);
+
+        trusted.Clear();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tree.Recheck(trustedNode), Is.True);
+            Assert.That(tree.GetOccupancy().NodeCount, Is.EqualTo(1));
+            Assert.That(tree.TryGet(ordinary, out _), Is.True);
+            Assert.That(tree.TryGet(trustedNode, out _), Is.False);
+            Assert.That(health.TryGetReplacement(replacement, out _, out _), Is.True);
+        }
+    }
+
+    [Test]
+    public void Revocation_eviction_invalidates_active_revision_and_notifies()
+    {
+        int first = KeyAtDistance(31, 1);
+        int second = KeyAtDistance(31, 2);
+        int trustedNode = KeyAtDistance(31, 3);
+        HashSet<int> trusted = [trustedNode];
+        KademliaConfig<int> config = new()
+        {
+            CurrentNodeId = SelfHash,
+            KSize = 8,
+            Beta = 0,
+            GetScopedSubnet = node => trusted.Contains(node) ? null : ((UInt128 Prefix, long ScopeId)?)(1, 0L),
+            BucketSubnetLimit = 2,
+            TableSubnetLimit = 2
+        };
+        KBucketTree<int, int> tree = new(config, IntNodeHashProvider.Instance, Int32KademliaDistance.Instance);
+        IHealthRoutingTable<int, int> health = tree;
+        Add(tree, first);
+        Add(tree, second);
+        Add(tree, trustedNode);
+        Assert.That(health.TryGetActive(trustedNode, out int activeTrusted, out object? revision), Is.True);
+
+        trusted.Remove(trustedNode);
+        int removedCount = 0;
+        int removedNode = 0;
+        tree.OnNodeRemoved += (_, node) => { removedCount++; removedNode = node; };
+
+        bool evicted = tree.Recheck(trustedNode);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(evicted, Is.True);
+            Assert.That(removedCount, Is.EqualTo(1));
+            Assert.That(removedNode, Is.EqualTo(trustedNode));
+            Assert.That(tree.TryGet(trustedNode, out _), Is.False);
+            Assert.That(health.TryGetActive(trustedNode, out _, out _), Is.False);
+            Assert.That(health.Remove(trustedNode, activeTrusted, revision!, out _), Is.False);
+            Assert.That(tree.GetOccupancy().NodeCount, Is.EqualTo(2));
+        }
+    }
+
+    [Test]
+    public void Revocation_evicts_over_quota_trusted_replacement_without_lifecycle_notification()
+    {
+        int first = int.MinValue;
+        int second = int.MinValue + 1;
+        int trustedNode = int.MinValue + 2;
+        HashSet<int> trusted = [trustedNode];
+        KademliaConfig<int> config = new()
+        {
+            CurrentNodeId = SelfHash,
+            KSize = 2,
+            Beta = 0,
+            GetScopedSubnet = node => trusted.Contains(node) ? null : ((UInt128 Prefix, long ScopeId)?)(1, 0L),
+            BucketSubnetLimit = 2,
+            TableSubnetLimit = 2
+        };
+        KBucketTree<int, int> tree = new(config, IntNodeHashProvider.Instance, Int32KademliaDistance.Instance);
+        IHealthRoutingTable<int, int> health = tree;
+        Add(tree, first);
+        Add(tree, second);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tree.TryAddOrRefresh(trustedNode, trustedNode, out _), Is.EqualTo(BucketAddResult.Full));
+            Assert.That(health.TryGetReplacement(trustedNode, out _, out _), Is.True);
+        }
+
+        List<int> removed = [];
+        tree.OnNodeRemoved += (_, node) => removed.Add(node);
+        trusted.Remove(trustedNode);
+
+        bool evicted = tree.Recheck(trustedNode);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(evicted, Is.True);
+            Assert.That(removed, Is.Empty);
+            Assert.That(tree.TryGet(trustedNode, out _), Is.False);
+            Assert.That(health.TryGetReplacement(trustedNode, out _, out _), Is.False);
+            Assert.That(tree.GetReplacementCandidates(first), Is.Empty);
+            Assert.That(tree.TryGet(first, out _), Is.True);
+            Assert.That(tree.TryGet(second, out _), Is.True);
+            Assert.That(tree.GetOccupancy().NodeCount, Is.EqualTo(2));
+        }
+
+        int thirdOrdinary = int.MinValue + 3;
+        Assert.That(tree.TryAddOrRefresh(thirdOrdinary, thirdOrdinary, out _), Is.EqualTo(BucketAddResult.Full));
+    }
+
     private sealed class TestExemptions(Func<PublicKey, bool> isExempt) : IDiscoveryNodeExemptions
     {
         public bool IsExempt(PublicKey nodeId) => isExempt(nodeId);
+
+        public event EventHandler<PublicKey>? ExemptionRevoked
+        {
+            add { }
+            remove { }
+        }
     }
 
     private static KBucketTree<Node, ValueHash256> CreateTable()

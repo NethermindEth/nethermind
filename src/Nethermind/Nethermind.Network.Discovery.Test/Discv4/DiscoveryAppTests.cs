@@ -72,14 +72,29 @@ public class DiscoveryAppTests
         ILifetimeScope current = scope!;
         ITrustedNodesManager manager = current.Resolve<ITrustedNodesManager>();
         KademliaConfig<Node> config = current.Resolve<KademliaConfig<Node>>();
+        IHealthRoutingTable<Node, ValueHash256> table = current.Resolve<IHealthRoutingTable<Node, ValueHash256>>();
         Enode trustedEnode = new(TestItem.PublicKeyB, IPAddress.Parse("8.8.8.2"), 30303);
         Node trusted = new(trustedEnode.PublicKey, "8.8.8.2", 30303) { IsTrusted = true };
+        Node ordinary = new(TestItem.PublicKeyC, "8.8.8.3", 30303);
+        Node otherOrdinary = new(TestItem.PublicKeyD, "8.8.8.4", 30303);
 
         Assert.That(config.GetScopedSubnet!(trusted), Is.Not.Null);
+        table.TryAddOrRefresh(ordinary.Id.Hash.ValueHash256, ordinary, out _);
+        table.TryAddOrRefresh(otherOrdinary.Id.Hash.ValueHash256, otherOrdinary, out _);
         await manager.AddAsync(trustedEnode, updateFile: false);
         Assert.That(config.GetScopedSubnet!(trusted), Is.Null);
+        table.TryAddOrRefresh(trusted.Id.Hash.ValueHash256, trusted, out _);
+        Assert.That(table.TryGet(trusted.Id.Hash.ValueHash256, out _), Is.True);
+        int countWithTrusted = table.GetOccupancy().NodeCount;
+
         await manager.RemoveAsync(trustedEnode, updateFile: false);
-        Assert.That(config.GetScopedSubnet!(trusted), Is.Not.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(config.GetScopedSubnet!(trusted), Is.Not.Null);
+            Assert.That(table.TryGet(trusted.Id.Hash.ValueHash256, out _), Is.False);
+            Assert.That(table.TryGet(ordinary.Id.Hash.ValueHash256, out _), Is.True);
+            Assert.That(table.GetOccupancy().NodeCount, Is.EqualTo(countWithTrusted - 1));
+        }
     }
 
     [Test]

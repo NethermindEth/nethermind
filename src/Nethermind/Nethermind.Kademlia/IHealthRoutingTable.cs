@@ -42,6 +42,10 @@ public interface IHealthRoutingTable<TNode, TKadKey> : IRoutingTable<TNode, TKad
 
     /// <summary>Publishes deferred notifications after table and health serialization have been released.</summary>
     void Publish(in RoutingTableNotifications<TNode> notifications);
+
+    /// <summary>Rechecks a stored contact against its current subnet exemption and evicts it if it no longer fits.</summary>
+    /// <returns><see langword="true"/> if the stored contact was evicted.</returns>
+    bool Recheck(in TKadKey nodeHash) => false;
 }
 
 /// <summary>Carries deferred node addition and removal notifications.</summary>

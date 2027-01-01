@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using Nethermind.Core.Crypto;
 
 namespace Nethermind.Network;
@@ -17,4 +18,11 @@ public sealed class NullDiscoveryNodeExemptions : IDiscoveryNodeExemptions
 
     /// <inheritdoc/>
     public bool IsExempt(PublicKey nodeId) => false;
+
+    /// <inheritdoc/>
+    public event EventHandler<PublicKey>? ExemptionRevoked
+    {
+        add { }
+        remove { }
+    }
 }

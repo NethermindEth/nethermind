@@ -41,7 +41,16 @@ public abstract class DiscoveryKademliaModuleBase(Node currentNode, IReadOnlyLis
                     ctx.ResolveOptional<IDiscoveryNodeExemptions>() ?? NullDiscoveryNodeExemptions.Instance);
                 config.PublishQueriedNodesOnly = publishQueriedNodesOnly;
                 return config;
-            });
+            })
+            .AddSingleton<DiscoveryExemptionRevocation>();
+
+        builder.RegisterBuildCallback(scope =>
+        {
+            if (scope.ResolveOptional<IDiscoveryNodeExemptions>() is not null)
+            {
+                scope.Resolve<DiscoveryExemptionRevocation>();
+            }
+        });
 
         builder.RegisterType<DiscoveryPersistenceManager>()
             .UsingConstructor(typeof(INetworkStorage), typeof(INodeStatsManager), typeof(IKademliaMessageSender<PublicKey, Node>),
