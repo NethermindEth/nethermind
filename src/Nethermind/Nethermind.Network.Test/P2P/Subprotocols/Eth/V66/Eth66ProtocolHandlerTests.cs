@@ -913,6 +913,49 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
             Assert.That(Requests().Count(), Is.EqualTo(2));
         }
 
+        private sealed class CancellingEth66ProtocolHandler(Eth66ProtocolHandlerTests fixture,
+            IBackgroundTaskScheduler scheduler, CancellationTokenSource cancellation)
+            : Eth66ProtocolHandler(fixture._session, fixture._svc, new NodeStatsManager(fixture._timerFactory, LimboLogs.Instance),
+                fixture._syncManager, scheduler, fixture._transactionPool, fixture._gossipPolicy,
+                new ForkInfo(fixture._specProvider, fixture._syncManager), LimboLogs.Instance)
+        {
+            private protected override void RecordOmittedBodies(PooledTransactionRequests.Request snapshot,
+                ReadOnlySpan<MempoolTransaction> received) => cancellation.Cancel();
+        }
+
+        [Test]
+        public async Task Partial_frame_response_reports_omissions_once_before_submission([Values] bool cancel)
+        {
+            RecordingBackgroundTaskScheduler scheduler = new() { Defer = true };
+            using CancellationTokenSource cancellation = new();
+            HandleIncomingStatusMessage();
+            _handler.Dispose();
+            _handler = cancel ? new CancellingEth66ProtocolHandler(this, scheduler, cancellation) : CreateHandler(scheduler);
+            _handler.Init();
+            HandleIncomingStatusMessage();
+            Transaction frame = FrameTxTestFrames.FrameTx(FrameTxTestFrames.SelfVerify(), FrameTxTestFrames.Execution());
+            FrameTxHash.SetHashes(frame);
+            ValueHash256 missing = TestItem.KeccakA.ValueHash256;
+            HandleTrackedMessages(missing, FrameTxHash.GetFullHash(frame).ValueHash256);
+            long requestId = _session.ReceivedCalls().SelectMany(static call => call.GetArguments().OfType<GetPooledTransactionsMessage66>()).Single().RequestId;
+            using PooledTransactionsMessage66 response = new(requestId, new(new ArrayPoolList<MempoolTransaction>(1) { frame }));
+            HandleZeroMessage(response, Eth66MessageCode.PooledTransactions);
+
+            await scheduler.RunNext(cancellation.Token);
+
+            if (cancel)
+            {
+                _transactionPool.Received(1).NotifyUndelivered(missing, _handler, 1);
+                _transactionPool.DidNotReceive().SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
+                Assert.That(scheduler.SchedulingAttempts, Is.EqualTo(2));
+                await scheduler.RunNext(CancellationToken.None);
+            }
+
+            _transactionPool.Received(1).SubmitTx(Arg.Is<MempoolTransaction>(tx =>
+                tx.Hash == frame.Hash && tx.Transaction.FullHash == frame.FullHash), Arg.Any<TxHandlingOptions>());
+            _transactionPool.Received(1).NotifyUndelivered(missing, _handler, 1);
+        }
+
         [Test]
         public void Partial_pooled_response_matches_a_frame_tx_by_its_full_hash()
         {

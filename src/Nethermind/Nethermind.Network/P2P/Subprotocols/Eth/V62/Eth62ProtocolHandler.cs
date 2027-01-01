@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
@@ -420,7 +419,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
         {
             if (msg.HasDeferredFrameHashes)
             {
-                Debug.Assert(!solicited && reservation is null && context is null);
+                context?.Dispose();
                 ScheduleFrameTransactions(msg, pooled: true);
             }
             else if (!TryScheduleTransactions(msg, _handlePooledTransactionsSlow, solicited, reservation, context))
@@ -514,7 +513,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             try
             {
                 _floodController.ReportPooledTransactionsReturned(request.Transactions.AsSpan());
-                if (!cancellationToken.IsCancellationRequested
+                if ((!cancellationToken.IsCancellationRequested || request.MadeHashingProgress)
                     && request.ResponseContext is { } context
                     && this is IMessageHandler<PooledTransactionRequestMessage> requester)
                 {
