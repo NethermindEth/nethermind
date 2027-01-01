@@ -56,7 +56,7 @@ public sealed class AccountOverrideConverter : JsonConverter<AccountOverride>
                     result.Balance = TypeInfoJsonSerializer.Deserialize<UInt256?>(ref reader, options);
                     break;
                 case Code:
-                    result.Code = OverrideCodeCache.ReadCode(ref reader, options);
+                    result.CodeSnapshot = OverrideCodeCache.ReadCode(ref reader, options);
                     break;
                 case MovePrecompileToAddress:
                     result.MovePrecompileToAddress = TypeInfoJsonSerializer.Deserialize<Address>(ref reader, options);
@@ -82,7 +82,7 @@ public sealed class AccountOverrideConverter : JsonConverter<AccountOverride>
         writer.WriteStartObject();
         WriteProperty(writer, nameof(AccountOverride.Nonce), value.Nonce, skipNull, options);
         WriteProperty(writer, nameof(AccountOverride.Balance), value.Balance, skipNull, options);
-        WriteProperty(writer, nameof(AccountOverride.Code), value.Code, skipNull, options);
+        WriteProperty(writer, nameof(AccountOverride.Code), value.CodeSnapshot, skipNull, options);
         WriteProperty(writer, nameof(AccountOverride.MovePrecompileToAddress), value.MovePrecompileToAddress, skipNull, options);
         WriteProperty(writer, nameof(AccountOverride.State), value.State, skipNull, options);
         WriteProperty(writer, nameof(AccountOverride.StateDiff), value.StateDiff, skipNull, options);

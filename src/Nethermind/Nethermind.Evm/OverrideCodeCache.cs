@@ -84,6 +84,19 @@ internal static class OverrideCodeCache
         return TypeInfoJsonSerializer.Deserialize<byte[]>(ref reader, options);
     }
 
+    // Caller-owned arrays can change between applications. Never key them by identity.
+    internal static byte[] Snapshot(ReadOnlySpan<byte> code)
+    {
+        if (code.Length is > 0 and <= MaxCachedLength)
+        {
+            byte slot = unchecked((byte)code.FastHash());
+            Entry? cached = Volatile.Read(ref _entries[slot]);
+            if (cached is not null && code.SequenceEqual(cached.Code)) return cached.Code;
+        }
+
+        return code.ToArray();
+    }
+
     /// <summary>Returns the Keccak hash and a <see cref="CodeInfo"/> of <paramref name="code"/>.</summary>
     /// <param name="code">
     /// Kept by reference and served to later callers with equal bytes, so it must not be modified afterwards,

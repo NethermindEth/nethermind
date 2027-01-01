@@ -39,6 +39,56 @@ public class OverrideCodeCacheTests
         Assert.That(reused, Is.True);
     }
 
+    [Test, NonParallelizable]
+    public void Json_overrides_share_the_snapshot_until_the_request_edits_its_code()
+    {
+        EthereumJsonSerializer serializer = new();
+        string hex = Guid.NewGuid().ToString("N");
+        AccountOverride first = Read(hex);
+        AccountOverride second = Read(hex.ToUpperInvariant());
+        byte[] original = first.CodeSnapshot!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(second.CodeSnapshot, Is.SameAs(original));
+            Assert.That(first.HasStateChanges, Is.True);
+            Assert.That(first.Code, Is.Not.SameAs(original));
+            Assert.That(first.CodeSnapshot, Is.SameAs(original));
+
+            first.Code![0] ^= 0xff;
+            byte[] edited = first.CodeSnapshot!;
+            Assert.That(edited, Is.EqualTo(first.Code));
+            Assert.That(edited, Is.Not.SameAs(first.Code));
+            Assert.That(first.CodeSnapshot, Is.SameAs(edited));
+            Assert.That(second.CodeSnapshot, Is.EqualTo(Convert.FromHexString(hex)));
+
+            first.Code = null;
+            Assert.That(first.HasStateChanges, Is.False);
+            Assert.That(first.CodeSnapshot, Is.Null);
+        }
+
+        AccountOverride Read(string digits) => serializer.Deserialize<AccountOverride>($"{{\"code\":\"0x{digits}\"}}")!;
+    }
+
+    [Test, NonParallelizable]
+    public void Caller_owned_code_can_reuse_a_verified_snapshot_but_cannot_modify_it()
+    {
+        byte[] installed = Guid.NewGuid().ToByteArray();
+        OverrideCodeCache.Resolve(installed, out _, out CodeInfo info);
+        byte[] supplied = (byte[])installed.Clone();
+        AccountOverride account = new() { Code = supplied };
+        byte[] snapshot = account.CodeSnapshot!;
+        supplied[0] ^= 0xff;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(snapshot, Is.SameAs(installed));
+            Assert.That(info.CodeSpan.SequenceEqual(snapshot), Is.True);
+            Assert.That(account.CodeSnapshot, Is.EqualTo(supplied));
+            Assert.That(account.CodeSnapshot, Is.Not.SameAs(supplied));
+        }
+    }
+
     [Test]
     public void Overrides_with_the_same_hex_sample_keep_distinct_code_and_hashes()
     {
@@ -50,7 +100,7 @@ public class OverrideCodeCacheTests
         foreach (byte[] expected in new[] { first, second, first })
         {
             string json = $"{{\"code\":\"0x{Convert.ToHexStringLower(expected)}\"}}";
-            byte[] decoded = serializer.Deserialize<AccountOverride>(json)?.Code
+            byte[] decoded = serializer.Deserialize<AccountOverride>(json)?.CodeSnapshot
                 ?? throw new AssertionException("Missing override code.");
             OverrideCodeCache.Resolve(decoded, out ValueHash256 hash, out CodeInfo info);
 
@@ -87,7 +137,7 @@ public class OverrideCodeCacheTests
             for (int visit = 0; visit < 2 * Keys; visit++)
             {
                 int key = (visit + worker * 127) % Keys;
-                byte[] decoded = serializer.Deserialize<AccountOverride>(documents[key])?.Code
+                byte[] decoded = serializer.Deserialize<AccountOverride>(documents[key])?.CodeSnapshot
                     ?? throw new AssertionException("Missing override code.");
                 OverrideCodeCache.Resolve(decoded, out ValueHash256 hash, out CodeInfo info);
                 if (hash != hashes[key] || !decoded.AsSpan().SequenceEqual(codes[key])
@@ -215,7 +265,7 @@ public class OverrideCodeCacheTests
             Assert.That(info.CodeSpan.SequenceEqual(original), Is.True);
         }
 
-        byte[] ReadCode() => serializer.Deserialize<AccountOverride>(json)?.Code
+        byte[] ReadCode() => serializer.Deserialize<AccountOverride>(json)?.CodeSnapshot
             ?? throw new AssertionException("Missing override code.");
     }
 

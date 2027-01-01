@@ -140,7 +140,7 @@ public static class StateOverridesExtensions
                 accountOverride.MovePrecompileToAddress);
         }
 
-        if (accountOverride.Code is { } code)
+        if (accountOverride.CodeSnapshot is { } code)
         {
             OverrideCodeCache.Resolve(code, out ValueHash256 codeHash, out CodeInfo codeInfo);
             stateProvider.InsertCode(address, codeHash, code, currentSpec);
