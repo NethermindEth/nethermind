@@ -121,7 +121,7 @@ public sealed class QueryRpcModule(
         {
             cancellationToken.ThrowIfCancellationRequested();
             QueryRequest r = QueryRequest.Parse(request, kind, SupportedFields);
-            long startVersion = blockFinder.CanonicalChainVersion;
+            long startVersion = WaitForStableCanonicalVersion(budget.Token);
             if (startVersion < 0)
                 throw new ResourceNotFoundException("query range changed during the scan");
 
@@ -449,8 +449,9 @@ public sealed class QueryRpcModule(
                 : cursor == to.Number ? to
                 : items.Count > 0 && items[^1].Block == cursor ? HeaderAt(items[^1].BlockHash, cursor)
                 : HeaderAt(cursor);
-            long endVersion = blockFinder.CanonicalChainVersion;
-            if (endVersion < 0 || endVersion != startVersion
+            long endVersion = WaitForStableCanonicalVersion(budget.Token);
+            ulong rangeMax = Math.Max(from.Number, to.Number);
+            if (endVersion < 0 || !blockFinder.IsCanonicalUnchangedThrough(startVersion, endVersion, rangeMax)
                 || !blockFinder.IsMainChain(from) || !blockFinder.IsMainChain(to) || !blockFinder.IsMainChain(last)
                 || !AllItemsCanonical(items))
                 throw new ResourceNotFoundException("query range changed during the scan");
@@ -524,6 +525,20 @@ public sealed class QueryRpcModule(
     private static void Release(List<IDisposable> owned)
     {
         foreach (IDisposable resource in owned) resource.Dispose();
+    }
+
+    private long WaitForStableCanonicalVersion(CancellationToken cancellationToken)
+    {
+        long version = blockFinder.CanonicalChainVersion;
+        if (version != IBlockFinder.InFlightCanonicalMutationVersion) return version;
+
+        SpinWait spin = default;
+        while ((version = blockFinder.CanonicalChainVersion) == IBlockFinder.InFlightCanonicalMutationVersion)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            spin.SpinOnce();
+        }
+        return version;
     }
 
     private ulong Page(

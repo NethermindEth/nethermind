@@ -2102,6 +2102,8 @@ public partial class EthRpcModuleTests
         public Hash256? SafeHash => inner.SafeHash;
         public Block? Head => inner.Head;
         public long CanonicalChainVersion => inner.CanonicalChainVersion;
+        public bool IsCanonicalUnchangedThrough(long fromVersion, long toVersion, ulong maxBlockNumber) =>
+            inner.IsCanonicalUnchangedThrough(fromVersion, toVersion, maxBlockNumber);
         public Block? FindBlock(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) => inner.FindBlock(blockHash, options, blockNumber);
         public Block? FindBlock(ulong blockNumber, BlockTreeLookupOptions options) => inner.FindBlock(blockNumber, options);
         public bool HasBlock(ulong blockNumber, Hash256 blockHash) => inner.HasBlock(blockNumber, blockHash);
@@ -2644,6 +2646,96 @@ public partial class EthRpcModuleTests
         public bool IsMainChain(Hash256 blockHash, bool throwOnMissingHash = true) => inner.IsMainChain(blockHash, throwOnMissingHash);
         public BlockHeader? FindBestSuggestedHeader() => inner.FindBestSuggestedHeader();
         public ulong GetLowestBlock() => bodyFloor();
+    }
+
+    [Test]
+    public async Task Query_tip_reorg_above_queried_range_succeeds_while_in_range_reorg_rejects()
+    {
+        using TestRpcBlockchain chain = await QueryChain();
+        ulong tip = chain.BlockTree.Head!.Number;
+        Assert.That(tip, Is.GreaterThanOrEqualTo(4UL));
+
+        // 1. A one-block tip reorg at `tip` overlapping a numeric query on `1..(tip - 2)` must NOT fail with -32001.
+        bool didTipReorg = false;
+        Block tipParent = chain.BlockTree.FindBlock(tip - 1)!;
+        Block tipReplacement = Build.A.Block.WithParent(tipParent).WithNonce(777).WithBloom(Bloom.Empty).WithExtraData([7, 7, 7]).TestObject;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.BlockTree.SuggestBlock(tipReplacement, BlockTreeSuggestOptions.ForceDontSetAsMain), Is.EqualTo(AddBlockResult.Added));
+            Assert.That(chain.BlockTree.IsMainChain(tipReplacement.Header), Is.False);
+        }
+        long versionBeforeTipReorg = chain.BlockTree.CanonicalChainVersion;
+
+        IBlockFinder tipReorgFinder = new CallbackHeaderBlockFinder(chain.BlockTree, bn =>
+        {
+            if (!didTipReorg && bn == 2)
+            {
+                didTipReorg = true;
+                Assert.That(chain.BlockTree.TryUpdateMainChain(tipReplacement.Header, true, forceUpdateHeadBlock: true, tipReplacement), Is.True);
+            }
+        });
+        IQueryRpcModule tipReorgModule = CreateQueryModule(chain, blockFinder: tipReorgFinder);
+        JsonNode stablePage = Result(await RpcTest.TestSerializedRequest(tipReorgModule, "eth_queryBlocks", new
+        {
+            fromBlock = "0x1",
+            toBlock = Hex(tip - 2),
+            fields = new { blocks = new[] { "number", "hash" } },
+        }));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(didTipReorg, Is.True);
+            Assert.That(chain.BlockTree.IsMainChain(tipReplacement.Header), Is.True);
+            Assert.That(chain.BlockTree.CanonicalChainVersion, Is.GreaterThan(versionBeforeTipReorg));
+            Assert.That(Number(stablePage["cursorBlock"]!["number"]!), Is.EqualTo(tip - 2));
+            Assert.That(stablePage["data"]!["blocks"]!.AsArray(), Has.Count.EqualTo((int)(tip - 2)));
+        }
+
+        // 2. A reorg touching a block INSIDE the queried range (`tip - 1`) MUST still reject with -32001.
+        bool didInRangeReorg = false;
+        Block deeperParent = chain.BlockTree.FindBlock(tip - 2)!;
+        Block deeperReplacement = Build.A.Block.WithParent(deeperParent).WithNonce(888).WithBloom(Bloom.Empty).WithExtraData([8, 8, 8]).TestObject;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.BlockTree.SuggestBlock(deeperReplacement, BlockTreeSuggestOptions.ForceDontSetAsMain), Is.EqualTo(AddBlockResult.Added));
+            Assert.That(chain.BlockTree.IsMainChain(deeperReplacement.Header), Is.False);
+        }
+        long versionBeforeInRangeReorg = chain.BlockTree.CanonicalChainVersion;
+
+        IBlockFinder inRangeFinder = new CallbackHeaderBlockFinder(chain.BlockTree, bn =>
+        {
+            if (!didInRangeReorg && bn == 2)
+            {
+                didInRangeReorg = true;
+                Assert.That(chain.BlockTree.TryUpdateMainChain(deeperReplacement.Header, true, forceUpdateHeadBlock: true, deeperReplacement), Is.True);
+            }
+        });
+        IQueryRpcModule inRangeModule = CreateQueryModule(chain, blockFinder: inRangeFinder);
+        using JsonDocument inRangeResp = JsonDocument.Parse(await RpcTest.TestSerializedRequest(inRangeModule, "eth_queryBlocks", new
+        {
+            fromBlock = "0x1",
+            toBlock = Hex(tip - 1),
+            fields = new { blocks = new[] { "number", "hash" } },
+        }));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(didInRangeReorg, Is.True);
+            Assert.That(chain.BlockTree.IsMainChain(deeperReplacement.Header), Is.True);
+            Assert.That(chain.BlockTree.CanonicalChainVersion, Is.GreaterThan(versionBeforeInRangeReorg));
+            Assert.That(inRangeResp.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.StandardResourceNotFound));
+        }
+
+        // 3. Momentary in-flight canonical mutation at entry (-2) waits briefly for a stable version instead of failing.
+        int polls = 0;
+        IBlockFinder inFlightFinder = new VersionChangingBlockFinder(chain.BlockTree, () =>
+            ++polls == 1 ? IBlockFinder.InFlightCanonicalMutationVersion : chain.BlockTree.CanonicalChainVersion);
+        IQueryRpcModule inFlightModule = CreateQueryModule(chain, blockFinder: inFlightFinder);
+        JsonNode afterWait = Result(await RpcTest.TestSerializedRequest(inFlightModule, "eth_queryBlocks", new
+        {
+            fromBlock = "0x1",
+            toBlock = "0x2",
+            fields = new { blocks = new[] { "number" } },
+        }));
+        Assert.That(afterWait["data"]!["blocks"]!.AsArray(), Has.Count.EqualTo(2));
     }
 
     private static IQueryRpcModule CreateQueryModule(TestRpcBlockchain chain, IStoredTraceSource? traces = null, ILogFinder? logFinder = null, IJsonRpcConfig? rpcConfig = null, ILogIndexStorage? logIndex = null, IReceiptFinder? receipts = null, IEthCapabilitiesProvider? caps = null, IReceiptConfig? receiptConfig = null, IBlockFinder? blockFinder = null, IReceiptStorage? receiptStorage = null, IBlockTimestampMsProvider? blockTimestampMsProvider = null) => new QueryRpcModule(
