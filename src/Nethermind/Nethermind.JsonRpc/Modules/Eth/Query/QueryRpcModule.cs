@@ -113,10 +113,14 @@ public sealed class QueryRpcModule(
             return ResultWrapper<QueryResponse>.Fail($"{kind.Primary} are not stored by this node", ErrorCodes.MethodNotSupported);
 
         List<IDisposable> owned = [];
+        using CancellationTokenSource requestBudget = rpcConfig.Timeout > 0
+            ? new(rpcConfig.Timeout)
+            : new();
         using CancellationTokenSource budget = rpcConfig.Timeout > 0
             ? new(Math.Max(1, rpcConfig.Timeout / 2))
             : new();
-        using CancellationTokenRegistration abort = cancellationToken.UnsafeRegister(static state => ((CancellationTokenSource)state!).Cancel(), budget);
+        using CancellationTokenRegistration abortRequest = cancellationToken.UnsafeRegister(static state => ((CancellationTokenSource)state!).Cancel(), requestBudget);
+        using CancellationTokenRegistration abortScan = cancellationToken.UnsafeRegister(static state => ((CancellationTokenSource)state!).Cancel(), budget);
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -449,7 +453,7 @@ public sealed class QueryRpcModule(
                 : cursor == to.Number ? to
                 : items.Count > 0 && items[^1].Block == cursor ? HeaderAt(items[^1].BlockHash, cursor)
                 : HeaderAt(cursor);
-            long endVersion = WaitForStableCanonicalVersion(budget.Token);
+            long endVersion = WaitForStableCanonicalVersion(requestBudget.Token);
             ulong rangeMax = Math.Max(from.Number, to.Number);
             if (endVersion < 0 || !blockFinder.IsCanonicalUnchangedThrough(startVersion, endVersion, rangeMax)
                 || !blockFinder.IsMainChain(from) || !blockFinder.IsMainChain(to) || !blockFinder.IsMainChain(last)
@@ -509,7 +513,7 @@ public sealed class QueryRpcModule(
             cancellationToken.ThrowIfCancellationRequested();
             return ResultWrapper<QueryResponse>.Fail(e.Message, ErrorCodes.StandardResourceNotFound);
         }
-        catch (OperationCanceledException) when (budget.IsCancellationRequested)
+        catch (OperationCanceledException) when (budget.IsCancellationRequested || requestBudget.IsCancellationRequested)
         {
             Release(owned);
             cancellationToken.ThrowIfCancellationRequested();

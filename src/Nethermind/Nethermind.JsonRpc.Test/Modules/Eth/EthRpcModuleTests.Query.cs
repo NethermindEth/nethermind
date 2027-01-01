@@ -2738,6 +2738,143 @@ public partial class EthRpcModuleTests
         Assert.That(afterWait["data"]!["blocks"]!.AsArray(), Has.Count.EqualTo(2));
     }
 
+    [Test]
+    public async Task Query_logs_partial_page_waits_for_in_flight_final_version_using_request_deadline()
+    {
+        using TestRpcBlockchain chain = await QueryChain();
+        ulong tip = chain.BlockTree.Head!.Number;
+        Assert.That(tip, Is.GreaterThanOrEqualTo(4UL));
+        ILogFinder baseLogFinder = chain.Container.Resolve<ILogFinder>();
+        ILogIndexStorage noLogIndex = Substitute.For<ILogIndexStorage>();
+
+        // 1. After SlowLogFinder exhausts the scan budget on block 2 (returning cursor 1), an unrelated tip reorg
+        //    still in flight for multiple final version reads must use the remaining request deadline and return
+        //    the completed partial page rather than failing with -32005.
+        Block tipParent = chain.BlockTree.FindBlock(tip - 1)!;
+        Block tipReplacement = Build.A.Block.WithParent(tipParent).WithNonce(901).WithBloom(Bloom.Empty).WithExtraData([9, 0, 1]).TestObject;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.BlockTree.SuggestBlock(tipReplacement, BlockTreeSuggestOptions.ForceDontSetAsMain), Is.EqualTo(AddBlockResult.Added));
+            Assert.That(chain.BlockTree.IsMainChain(tipReplacement.Header), Is.False);
+        }
+
+        bool tipScanBudgetExhausted = false;
+        int tipFinalPolls = 0;
+        ILogFinder tipSlowFinder = new BudgetTrackingSlowLogFinder(new SlowLogFinder(baseLogFinder, 2UL), () => tipScanBudgetExhausted = true);
+        IBlockFinder tipVersionFinder = new DelegatingVersionBlockFinder(chain.BlockTree, () =>
+        {
+            if (!tipScanBudgetExhausted) return chain.BlockTree.CanonicalChainVersion;
+            int poll = ++tipFinalPolls;
+            if (poll == 1) return IBlockFinder.InFlightCanonicalMutationVersion;
+            if (poll == 2)
+            {
+                Assert.That(chain.BlockTree.TryUpdateMainChain(tipReplacement.Header, true, forceUpdateHeadBlock: true, tipReplacement), Is.True);
+                return IBlockFinder.InFlightCanonicalMutationVersion;
+            }
+            return chain.BlockTree.CanonicalChainVersion;
+        });
+        IQueryRpcModule tipModule = CreateQueryModule(chain, logFinder: tipSlowFinder, logIndex: noLogIndex, blockFinder: tipVersionFinder, rpcConfig: new JsonRpcConfig { Timeout = 200 });
+        JsonNode partialPage = Result(await RpcTest.TestSerializedRequest(tipModule, "eth_queryLogs", new
+        {
+            fromBlock = "0x1",
+            toBlock = Hex(tip - 2),
+        }));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tipScanBudgetExhausted, Is.True);
+            Assert.That(tipFinalPolls, Is.GreaterThanOrEqualTo(3));
+            Assert.That(chain.BlockTree.IsMainChain(tipReplacement.Header), Is.True);
+            Assert.That(Number(partialPage["cursorBlock"]!["number"]!), Is.EqualTo(1UL));
+        }
+
+        // 2. Under the same expired scan budget + in-flight final version reads, a reorg touching the queried range
+        //    must still be rejected with -32001 once the mutation settles.
+        Block deeperParent = chain.BlockTree.FindBlock(tip - 2)!;
+        Block deeperReplacement = Build.A.Block.WithParent(deeperParent).WithNonce(902).WithBloom(Bloom.Empty).WithExtraData([9, 0, 2]).TestObject;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.BlockTree.SuggestBlock(deeperReplacement, BlockTreeSuggestOptions.ForceDontSetAsMain), Is.EqualTo(AddBlockResult.Added));
+            Assert.That(chain.BlockTree.IsMainChain(deeperReplacement.Header), Is.False);
+        }
+
+        bool inRangeScanBudgetExhausted = false;
+        int inRangeFinalPolls = 0;
+        ILogFinder inRangeSlowFinder = new BudgetTrackingSlowLogFinder(new SlowLogFinder(baseLogFinder, 2UL), () => inRangeScanBudgetExhausted = true);
+        IBlockFinder inRangeVersionFinder = new DelegatingVersionBlockFinder(chain.BlockTree, () =>
+        {
+            if (!inRangeScanBudgetExhausted) return chain.BlockTree.CanonicalChainVersion;
+            int poll = ++inRangeFinalPolls;
+            if (poll == 1) return IBlockFinder.InFlightCanonicalMutationVersion;
+            if (poll == 2)
+            {
+                Assert.That(chain.BlockTree.TryUpdateMainChain(deeperReplacement.Header, true, forceUpdateHeadBlock: true, deeperReplacement), Is.True);
+                return IBlockFinder.InFlightCanonicalMutationVersion;
+            }
+            return chain.BlockTree.CanonicalChainVersion;
+        });
+        IQueryRpcModule inRangeModule = CreateQueryModule(chain, logFinder: inRangeSlowFinder, logIndex: noLogIndex, blockFinder: inRangeVersionFinder, rpcConfig: new JsonRpcConfig { Timeout = 200 });
+        using JsonDocument inRangeResp = JsonDocument.Parse(await RpcTest.TestSerializedRequest(inRangeModule, "eth_queryLogs", new
+        {
+            fromBlock = "0x1",
+            toBlock = Hex(tip - 1),
+        }));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(inRangeScanBudgetExhausted, Is.True);
+            Assert.That(inRangeFinalPolls, Is.GreaterThanOrEqualTo(3));
+            Assert.That(chain.BlockTree.IsMainChain(deeperReplacement.Header), Is.True);
+            Assert.That(inRangeResp.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.StandardResourceNotFound));
+        }
+    }
+
+    private sealed class BudgetTrackingSlowLogFinder(ILogFinder inner, System.Action onBudgetExhausted) : ILogFinder
+    {
+        public IEnumerable<FilterLog> FindLogs(LogFilter filter, CancellationToken cancellationToken = default) =>
+            inner.FindLogs(filter, cancellationToken);
+
+        public IEnumerable<FilterLog> FindLogs(LogFilter filter, BlockHeader fromBlock, BlockHeader toBlock, CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                return inner.FindLogs(filter, fromBlock, toBlock, cancellationToken);
+            }
+            catch (System.OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                onBudgetExhausted();
+                throw;
+            }
+        }
+    }
+
+    private sealed class DelegatingVersionBlockFinder(IBlockFinder inner, System.Func<long> version) : IBlockFinder
+    {
+        public Hash256? HeadHash => inner.HeadHash;
+        public Hash256? GenesisHash => inner.GenesisHash;
+        public Hash256? PendingHash => inner.PendingHash;
+        public Hash256? FinalizedHash => inner.FinalizedHash;
+        public Hash256? SafeHash => inner.SafeHash;
+        public Block? Head => inner.Head;
+        public long CanonicalChainVersion => version();
+        public bool IsCanonicalUnchangedThrough(long fromVersion, long toVersion, ulong maxBlockNumber) =>
+            inner.IsCanonicalUnchangedThrough(fromVersion, toVersion, maxBlockNumber);
+        public Block? FindBlock(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) => inner.FindBlock(blockHash, options, blockNumber);
+        public Block? FindBlock(ulong blockNumber, BlockTreeLookupOptions options) => inner.FindBlock(blockNumber, options);
+        public bool HasBlock(ulong blockNumber, Hash256 blockHash) => inner.HasBlock(blockNumber, blockHash);
+        public (BlockInfo? Info, ChainLevelInfo? Level) GetInfo(ulong number, Hash256 blockHash) => inner.GetInfo(number, blockHash);
+        public UInt256? GetTotalDifficulty(BlockHeader header) => inner.GetTotalDifficulty(header);
+        public BlockHeader? FindHeader(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) => inner.FindHeader(blockHash, options, blockNumber);
+        public BlockHeader? FindHeader(ulong blockNumber, BlockTreeLookupOptions options) => inner.FindHeader(blockNumber, options);
+        public void FindCanonicalHeadersIfBloomMatches(ulong firstBlockNumber, System.Func<System.ReadOnlySpan<byte>, bool> bloomMatches, System.Memory<BlockHeader?> headers, System.Memory<bool> found) =>
+            inner.FindCanonicalHeadersIfBloomMatches(firstBlockNumber, bloomMatches, headers, found);
+        public void FindCanonicalHeadersIfBloomMatches(System.ReadOnlyMemory<ulong> blockNumbers, System.Func<System.ReadOnlySpan<byte>, bool> bloomMatches, System.Memory<BlockHeader?> headers, System.Memory<bool> found) =>
+            inner.FindCanonicalHeadersIfBloomMatches(blockNumbers, bloomMatches, headers, found);
+        public Hash256? FindBlockHash(ulong blockNumber) => inner.FindBlockHash(blockNumber);
+        public bool IsMainChain(BlockHeader blockHeader) => inner.IsMainChain(blockHeader);
+        public bool IsMainChain(Hash256 blockHash, bool throwOnMissingHash = true) => inner.IsMainChain(blockHash, throwOnMissingHash);
+        public BlockHeader? FindBestSuggestedHeader() => inner.FindBestSuggestedHeader();
+        public ulong GetLowestBlock() => inner.GetLowestBlock();
+    }
+
     private static IQueryRpcModule CreateQueryModule(TestRpcBlockchain chain, IStoredTraceSource? traces = null, ILogFinder? logFinder = null, IJsonRpcConfig? rpcConfig = null, ILogIndexStorage? logIndex = null, IReceiptFinder? receipts = null, IEthCapabilitiesProvider? caps = null, IReceiptConfig? receiptConfig = null, IBlockFinder? blockFinder = null, IReceiptStorage? receiptStorage = null, IBlockTimestampMsProvider? blockTimestampMsProvider = null) => new QueryRpcModule(
         blockFinder ?? chain.BlockFinder,
         chain.Bridge,
