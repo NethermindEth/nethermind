@@ -296,6 +296,17 @@ public class ReadOnlyQueryModuleTests
         result.Result.ResultType == ResultType.Success ? "{}" : new JObject { ["error"] = result.Result.Error }.ToString();
 
     [Test]
+    public void Existing_rpc_configs_can_omit_the_basic_block_runner_setting()
+    {
+        System.Reflection.PropertyInfo? setting = typeof(IJsonRpcConfig).GetProperty(nameof(IJsonRpcConfig.EnableBasicBlockRunner));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(setting?.GetMethod?.IsAbstract, Is.False);
+            Assert.That(setting?.SetMethod?.IsAbstract, Is.False);
+        }
+    }
+
+    [Test]
     public void Basic_block_runner_can_be_configured_independently_for_calls_and_blocks([Values] bool callsEnabled, [Values] bool blocksEnabled)
     {
         JsonRpcConfig config = new();
