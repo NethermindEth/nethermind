@@ -33,10 +33,10 @@ internal static class InstructionNames
     /// <summary>Gets the name Geth gives <paramref name="opcode"/> on a fork that does not define it.</summary>
     /// <remarks>
     /// Geth names the opcodes it knows on every fork, such as PUSH0 before Shanghai, but has no name for the draft
-    /// EIP-8565 VOUCH, so its byte reads as undefined until a fork enables it.
+    /// EIP-8565 VOUCH and EIP-8563 KECCAKF1600, so their bytes read as undefined until a fork enables them.
     /// </remarks>
     internal static string GetNameWhenUndefined(Instruction opcode) =>
-        opcode == Instruction.VOUCH ? GetUndefinedByteName((byte)opcode) : GetName(opcode);
+        opcode is Instruction.VOUCH or Instruction.KECCAKF1600 ? GetUndefinedByteName((byte)opcode) : GetName(opcode);
 
     private static string GetUndefinedByteName(byte value) =>
         string.Create(CultureInfo.InvariantCulture, $"opcode 0x{value:x} not defined");

@@ -69,6 +69,9 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
     /// <summary>Whether the fork of the traced block enables EIP-8565, which decides how <c>log.op</c> names 0xa5.</summary>
     internal bool IsEip8565Enabled { get; init; }
 
+    /// <summary>Whether the fork of the traced block enables EIP-8563, which decides how <c>log.op</c> names 0x21.</summary>
+    internal bool IsEip8563Enabled { get; init; }
+
     /// <summary>Creates a JavaScript tracer using the supplied execution context and engine.</summary>
     /// <remarks>SELFDESTRUCT refunds are credited at transaction finalization, avoiding a second credit at the opcode boundary.</remarks>
     public GethLikeJavaScriptTxTracer(
@@ -340,7 +343,7 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
         _creationOutput = null;
         _log.refund = CurrentRefund;
         _log.pc = pc;
-        _log.op = Log.Opcode.Of(opcode, IsEip8565Enabled);
+        _log.op = Log.Opcode.Of(opcode, IsEip8565Enabled, IsEip8563Enabled);
         _log.gas = gas;
         _log.depth = env.GetGethTraceDepth();
         _log.error = null;

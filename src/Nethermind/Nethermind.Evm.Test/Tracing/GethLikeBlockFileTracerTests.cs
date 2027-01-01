@@ -151,6 +151,7 @@ public class GethLikeBlockFileTracerTests : VirtualMachineTestsBase
     /// </remarks>
     [TestCase(Instruction.VOUCH, false, "opcode 0xa5 not defined", "invalid opcode: opcode 0xa5 not defined")]
     [TestCase(Instruction.VOUCH, true, "VOUCH", "stack underflow (0 <=> 2)")]
+    [TestCase(Instruction.KECCAKF1600, false, "opcode 0x21 not defined", "invalid opcode: opcode 0x21 not defined")]
     [TestCase(Instruction.PUSH0, false, "PUSH0", "invalid opcode: PUSH0")]
     public void Opcode_is_named_as_geth_names_it_on_the_traced_fork(Instruction opcode, bool vouchEnabled, string expectedName, string expectedError)
     {

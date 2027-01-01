@@ -168,7 +168,7 @@ internal static class JavaScriptTracerWorkerContext
         using BinaryReader reader = new(new MemoryStream(payload, writable: false));
         int opcode = reader.ReadInt32();
         bool undefinedOnFork = reader.ReadBoolean();
-        log.op = opcode < 0 ? null : Log.Opcode.Of((Instruction)opcode, eip8565Enabled: !undefinedOnFork);
+        log.op = opcode < 0 ? null : Log.Opcode.Of((Instruction)opcode, eip8565Enabled: !undefinedOnFork, eip8563Enabled: !undefinedOnFork);
         log.pc = reader.ReadInt64();
         log.gas = reader.ReadUInt64();
         log.gasCost = reader.ReadBoolean() ? reader.ReadUInt64() : null;
