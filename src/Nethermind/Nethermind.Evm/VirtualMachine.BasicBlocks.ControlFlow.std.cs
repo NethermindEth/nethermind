@@ -147,34 +147,28 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             return TailDispatch(ref stack, gas - GasCostOf.VeryLow, ref state, pc, count + 1, NextHandler(ref stack, ref state, pc));
         }
 
-        /// <summary>Runs a PUSH1 or PUSH2 jump, optionally preceded by a discarded push.</summary>
+        /// <summary>Runs a PUSH1 or PUSH2 jump. Only an unconditional jump can include a discarded push.</summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static EvmExceptionType ImmediateJump<TWidth, TConditional>(
             ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
             where TWidth : struct, EvmInstructions.IOpCount
             where TConditional : struct, IFlag
         {
+            ulong cost = GasCostOf.VeryLow + (TConditional.IsActive ? GasCostOf.JumpI : GasCostOf.Jump) + GasCostOf.JumpDest
+                + (TWidth.Count == 0 ? GasCostOf.VeryLow + GasCostOf.Base : 0);
+            if (!FitsStack(stack.Head, TConditional.IsActive ? 1 : 0, 1) || gas < cost)
+                return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
+
             nint jumpPc = TWidth.Count == 0
                 ? pc + (nint)Unsafe.Add(ref stack.Code, pc) + (2 - (byte)Instruction.PUSH0)
                 : pc;
             ref byte jumpPush = ref Unsafe.Add(ref stack.Code, jumpPc);
 
-            // Discarded PUSH and POP prefixes share a dispatch slot for both jump kinds.
-            bool conditional = TWidth.Count == 0
-                ? Unsafe.Add(ref jumpPush, (nint)jumpPush + (1 - (byte)Instruction.PUSH0)) == (byte)Instruction.JUMPI
-                : TConditional.IsActive;
-            ulong cost = GasCostOf.VeryLow + (conditional ? GasCostOf.JumpI : GasCostOf.Jump) + GasCostOf.JumpDest
-                + (TWidth.Count == 0 ? GasCostOf.VeryLow + GasCostOf.Base : 0);
-            if (!FitsStack(stack.Head, conditional ? 1 : 0, 1) || gas < cost)
-                return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
-
-            if (conditional && EvmStack.IsSlotZero(ref stack.PopBytesByRefUnchecked()))
+            if (TConditional.IsActive && EvmStack.IsSlotZero(ref stack.PopBytesByRefUnchecked()))
             {
-                pc = jumpPc + (TWidth.Count == 0
-                    ? (nint)jumpPush + (2 - (byte)Instruction.PUSH0)
-                    : TWidth.Count + 2);
+                pc += TWidth.Count + 2;
                 return TailDispatch(ref stack, gas - (cost - GasCostOf.JumpDest), ref state, pc,
-                    count + (TWidth.Count == 0 ? 4 : 2), NextHandler(ref stack, ref state, pc));
+                    count + 2, NextHandler(ref stack, ref state, pc));
             }
 
             gas -= cost;

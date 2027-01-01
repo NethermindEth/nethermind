@@ -430,8 +430,8 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
 
     private static Operation DiscardJump(ReadOnlySpan<Instruction> code, long[] destinations, Operation fallback) => code switch
     {
-        [PUSH1, _, JUMP or JUMPI, ..] when JumpDestinationAnalyzer.IsJumpDestination(destinations, (byte)code[1]) => Operation.DiscardJump,
-        [PUSH2, _, _, JUMP or JUMPI, ..] when IsTarget(code[1..], destinations) => Operation.DiscardJump,
+        [PUSH1, _, JUMP, ..] when JumpDestinationAnalyzer.IsJumpDestination(destinations, (byte)code[1]) => Operation.DiscardJump,
+        [PUSH2, _, _, JUMP, ..] when IsTarget(code[1..], destinations) => Operation.DiscardJump,
         _ => fallback
     };
 
