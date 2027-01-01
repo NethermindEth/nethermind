@@ -27,7 +27,7 @@ public class PeerHealthCheckRoundTests
         await using (local.P2P)
         {
             local.Config.TargetPeerCount = 0;
-            PeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance);
+            BeaconPeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance);
             Task waiting = manager.WaitForAdmissionCapacityAsync(token);
             Assert.That(waiting.IsCompleted, Is.False);
             local.Config.TargetPeerCount = 1;
@@ -44,7 +44,7 @@ public class PeerHealthCheckRoundTests
         int active = 0;
         int started = 0;
         int maximum = 0;
-        Task scheduled = PeerManager.ScheduleDialsAsync(Candidates(4), 2, _ => Task.CompletedTask, async (_, dialToken) =>
+        Task scheduled = BeaconPeerManager.ScheduleDialsAsync(Candidates(4), 2, _ => Task.CompletedTask, async (_, dialToken) =>
         {
             int count = Interlocked.Increment(ref active);
             Interlocked.Increment(ref started);
@@ -94,7 +94,7 @@ public class PeerHealthCheckRoundTests
         TaskCompletionSource waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource capacity = new(TaskCreationOptions.RunContinuationsAsynchronously);
         int dialled = 0;
-        Task scheduled = PeerManager.ScheduleDialsAsync(Candidates(1), 1, async dialToken =>
+        Task scheduled = BeaconPeerManager.ScheduleDialsAsync(Candidates(1), 1, async dialToken =>
         {
             waiting.TrySetResult();
             await capacity.Task.WaitAsync(dialToken);
@@ -111,7 +111,7 @@ public class PeerHealthCheckRoundTests
     {
         List<string> dialled = [];
         List<string> failed = [];
-        await PeerManager.ScheduleDialsAsync(Candidates(2), 1, _ => Task.CompletedTask, (candidate, _) =>
+        await BeaconPeerManager.ScheduleDialsAsync(Candidates(2), 1, _ => Task.CompletedTask, (candidate, _) =>
         {
             lock (dialled) dialled.Add(candidate.PeerId);
             return candidate.PeerId == "peer-0" ? Task.FromException(new InvalidOperationException("malformed record")) : Task.CompletedTask;
@@ -168,7 +168,7 @@ public class PeerHealthCheckRoundTests
 
         try
         {
-            PeerManager peerManager = await StartAndAdmitAsync(client, servers, token);
+            BeaconPeerManager peerManager = await StartAndAdmitAsync(client, servers, token);
             roundStarted.Set();
             await peerManager.RunMaintenanceRoundAsync(token);
 
@@ -224,7 +224,7 @@ public class PeerHealthCheckRoundTests
 
         try
         {
-            PeerManager peerManager = await StartAndAdmitAsync(client, servers, token, new OneLoggerLogManager(failedChecks.Logger));
+            BeaconPeerManager peerManager = await StartAndAdmitAsync(client, servers, token, new OneLoggerLogManager(failedChecks.Logger));
             using CancellationTokenSource roundCancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
             if (continuousMaintenance) client.Config.MinPeerCount = peers + 1;
             roundStarted.Set();
@@ -267,7 +267,7 @@ public class PeerHealthCheckRoundTests
         }
     }
 
-    internal static async Task<PeerManager> StartAndAdmitAsync(Node client, Node[] servers, CancellationToken token, ILogManager? logManager = null)
+    internal static async Task<BeaconPeerManager> StartAndAdmitAsync(Node client, Node[] servers, CancellationToken token, ILogManager? logManager = null)
     {
         foreach (Node node in (Node[])[.. servers, client])
         {
@@ -275,7 +275,7 @@ public class PeerHealthCheckRoundTests
         }
 
         AdvancingTimestamper clock = new();
-        PeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, logManager ?? LoopbackTrace.Or(LimboLogs.Instance), timestamper: clock);
+        BeaconPeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, logManager ?? LoopbackTrace.Or(LimboLogs.Instance), timestamper: clock);
         foreach (Node server in servers)
         {
             Assert.That(await peerManager.TryAddPeerAsync(LoopbackAddress(server.P2P), token), Is.True);

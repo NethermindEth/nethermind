@@ -24,7 +24,7 @@ public class ConsolePasswordProviderTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(consolePasswordProvider1 is FilePasswordProvider, Is.True);
-            Assert.That(((ConsolePasswordProvider)consolePasswordProvider1.AlternativeProvider).Message, Is.EqualTo("Test1"));
+            Assert.That(((ConsolePasswordProvider)consolePasswordProvider1.AlternativeProvider!).Message, Is.EqualTo("Test1"));
         }
 
         BasePasswordProvider consolePasswordProvider2 = consolePasswordProvider1
@@ -33,7 +33,7 @@ public class ConsolePasswordProviderTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(consolePasswordProvider2 is FilePasswordProvider, Is.True);
-            Assert.That(((ConsolePasswordProvider)consolePasswordProvider2.AlternativeProvider).Message, Is.EqualTo("Test2"));
+            Assert.That(((ConsolePasswordProvider)consolePasswordProvider2.AlternativeProvider!).Message, Is.EqualTo("Test2"));
         }
     }
 
@@ -50,7 +50,7 @@ public class ConsolePasswordProviderTests
             return key;
         });
         ConsolePasswordProvider passwordProvider = new(new ConsoleUtils(consoleWrapper));
-        SecureString password = passwordProvider.GetPassword(Address.Zero);
+        SecureString password = passwordProvider.GetPassword(Address.Zero)!;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(password.IsReadOnly(), Is.True);
@@ -116,7 +116,7 @@ public class ConsolePasswordProviderTests
     public class ConsolePasswordProviderTest
     {
         public ConsoleKeyInfo[] InputChars { get; set; } = [];
-        public string ExpectedPassword { get; set; }
+        public string ExpectedPassword { get; set; } = null!;
 
         public override string ToString() => string.Join("; ", ExpectedPassword);
     }

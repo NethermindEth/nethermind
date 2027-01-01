@@ -29,9 +29,9 @@ namespace Nethermind.Consensus.AuRa
         private readonly IValidSealerStrategy _validSealerStrategy = validSealerStrategy ?? throw new ArgumentNullException(nameof(validSealerStrategy));
         private readonly ILogger _logger = logManager?.GetClassLogger<AuRaSealer>() ?? throw new ArgumentNullException(nameof(logManager));
 
-        public Task<Block> SealBlock(Block block, CancellationToken cancellationToken)
+        public Task<Block?> SealBlock(Block block, CancellationToken cancellationToken)
         {
-            Block sealedBlock = Seal(block);
+            Block? sealedBlock = Seal(block);
             if (sealedBlock is not null)
             {
                 sealedBlock.Header.Hash = sealedBlock.Header.CalculateHash();
@@ -40,7 +40,7 @@ namespace Nethermind.Consensus.AuRa
             return Task.FromResult(sealedBlock);
         }
 
-        private Block Seal(Block block)
+        private Block? Seal(Block block)
         {
             // Bail out if we're unauthorized to sign a block
             if (!CanSeal(block.Number, block.ParentHash))
@@ -60,9 +60,9 @@ namespace Nethermind.Consensus.AuRa
             return block;
         }
 
-        public bool CanSeal(ulong blockNumber, Hash256 parentHash)
+        public bool CanSeal(ulong blockNumber, Hash256? parentHash)
         {
-            bool StepNotYetProduced(ulong step) => _blockTree.Head.Header.GetAuRaStep() is { } headStep
+            bool StepNotYetProduced(ulong step) => _blockTree.Head?.Header.GetAuRaStep() is { } headStep
                 ? headStep < step
                 : throw new InvalidOperationException("Head block doesn't have AuRaStep specified.'");
 

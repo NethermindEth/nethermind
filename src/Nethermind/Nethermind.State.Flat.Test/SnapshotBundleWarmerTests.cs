@@ -202,6 +202,61 @@ public class SnapshotBundleWarmerTests
     }
 
     [Test]
+    public void Warm_up_keeps_the_persisted_prefix_when_the_next_record_exceeds_capacity()
+    {
+        byte[] oversized = FlatTestHelpers.LeafRlp(new byte[64 * 1024]);
+        byte[] rootRlp = FlatTestHelpers.ExtensionRlp([0], oversized);
+        ValueHash256 rootHash = ValueKeccak.Compute(rootRlp);
+        using WarmedNodeBuffer warmed = new(2);
+        using INodeRecordBuffer buffer = FlatTestHelpers.NewTestBuffer();
+        DictionaryNodeSource source = new(new Dictionary<TreePath, byte[]>
+        {
+            [TreePath.Empty] = rootRlp,
+            [TreePath.Empty.Append(0)] = oversized,
+        }, warmed, null);
+
+        source.WarmUp(buffer, (rootHash, 0), ValueKeccak.Zero, forDelete: false);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(source.FetchCount, Is.EqualTo(2));
+            Assert.That(warmed.TryGet(null, TreePath.Empty, out NodeRecord root, out _), Is.True);
+            Assert.That(root.Rlp.ToArray(), Is.EqualTo(rootRlp));
+            Assert.That(root.Hash, Is.EqualTo(rootHash));
+            Assert.That(warmed.TryGet(null, TreePath.Empty.Append(0), out _, out _), Is.False, "the oversized child was not published");
+        }
+    }
+
+    [Test]
+    public void Warm_up_drops_unpublished_records_when_decoding_throws()
+    {
+        byte[] malformed = [0xc0];
+        byte[] rootRlp = FlatTestHelpers.ExtensionRlp([0], malformed);
+        ValueHash256 rootHash = ValueKeccak.Compute(rootRlp);
+        using WarmedNodeBuffer warmed = new(2);
+        using INodeRecordBuffer buffer = FlatTestHelpers.NewTestBuffer();
+        DictionaryNodeSource source = new(new Dictionary<TreePath, byte[]>
+        {
+            [TreePath.Empty] = rootRlp,
+            [TreePath.Empty.Append(0)] = malformed,
+        }, warmed, null);
+
+        Assert.That(() => source.WarmUp(buffer, (rootHash, 0), ValueKeccak.Zero, forDelete: false), Throws.Exception);
+        Assert.That(warmed.Count, Is.Zero, "records are published only after the complete walk");
+
+        byte[] leaf = FlatTestHelpers.LeafRlp(0x80);
+        ValueHash256 leafHash = ValueKeccak.Compute(leaf);
+        source = new DictionaryNodeSource(new Dictionary<TreePath, byte[]> { [TreePath.Empty] = leaf }, warmed, null);
+        source.WarmUp(buffer, (leafHash, 0), ValueKeccak.Zero, forDelete: false);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(warmed.TryGet(null, TreePath.Empty, out NodeRecord record, out _), Is.True);
+            Assert.That(record.Rlp.ToArray(), Is.EqualTo(leaf));
+        }
+    }
+
+    [Test]
     public void Returned_transient_resource_clears_warmed_nodes([Values] bool storage)
     {
         ResourcePool.Usage usage = ResourcePool.Usage.MainBlockProcessing;

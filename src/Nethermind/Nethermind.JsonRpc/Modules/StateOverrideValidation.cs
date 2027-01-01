@@ -14,13 +14,16 @@ namespace Nethermind.JsonRpc.Modules;
 
 internal static class StateOverrideValidation
 {
+    private static string StorageConflictMessage(Address address) =>
+        $"account {address.ToString(withEip55Checksum: true)} has both 'state' and 'stateDiff'";
+
     /// <summary>
     /// Returns the error for an account override that sets both <c>state</c> and <c>stateDiff</c>, or
     /// <see langword="null"/> if it sets at most one of them.
     /// </summary>
     public static string? GetStorageConflictError(Address address, AccountOverride? accountOverride) =>
         accountOverride is { State: not null, StateDiff: not null }
-            ? $"account {address.ToString(withEip55Checksum: true)} has both 'state' and 'stateDiff'"
+            ? StorageConflictMessage(address)
             : null;
 
     /// <summary>
@@ -29,12 +32,12 @@ internal static class StateOverrideValidation
     /// </summary>
     /// <remarks>Geth applies overrides in ascending address order and stops at the first conflict.</remarks>
     public static string? GetStorageConflictError(Dictionary<Address, AccountOverride>? overrides) =>
-        GetError(overrides, spec: null);
+        GetError(overrides, spec: null)?.Message;
 
     /// <summary>
     /// Returns the error of the lowest address with a storage conflict or, when a spec is supplied, an invalid precompile move.
     /// </summary>
-    public static string? GetError(Dictionary<Address, AccountOverride>? overrides, IReleaseSpec? spec)
+    public static (string Message, int Code)? GetError(Dictionary<Address, AccountOverride>? overrides, IReleaseSpec? spec)
     {
         if (overrides is null) return null;
 
@@ -48,11 +51,11 @@ internal static class StateOverrideValidation
                 lowest = address;
         }
 
-        return lowest is null ? null : GetStorageConflictError(lowest, overrides[lowest]);
+        return lowest is null ? null : (StorageConflictMessage(lowest), ErrorCodes.InvalidParams);
     }
 
     // Geth applies overrides in ascending address order and checks the move of an account before its storage.
-    private static string? GetErrorWithPrecompileMoves(Dictionary<Address, AccountOverride> overrides, IReleaseSpec spec)
+    private static (string Message, int Code)? GetErrorWithPrecompileMoves(Dictionary<Address, AccountOverride> overrides, IReleaseSpec spec)
     {
         Address[] addresses = [.. overrides.Keys];
         Array.Sort(addresses);
@@ -61,10 +64,10 @@ internal static class StateOverrideValidation
             AccountOverride? accountOverride = overrides[address];
             if (accountOverride?.MovePrecompileToAddress is { } destination
                 && StateOverridesExtensions.GetPrecompileMoveError(address, destination, spec.IsPrecompile(address), overrides) is { } moveError)
-                return moveError;
+                return (moveError, ErrorCodes.InvalidInput);
 
             if (GetStorageConflictError(address, accountOverride) is { } storageError)
-                return storageError;
+                return (storageError, ErrorCodes.InvalidParams);
         }
 
         return null;

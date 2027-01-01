@@ -8,6 +8,7 @@ using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Messages;
 using Nethermind.Serialization.FluentRlp;
 
 namespace Nethermind.Serialization.Rlp.TxDecoders;
@@ -18,14 +19,14 @@ public abstract partial class BaseTxDecoder(TxType txType, Func<Transaction>? tr
 
     // 30MB should be good enough for 300MGas block just filled with call data
     private const int DataLimit = 30 * 1024 * 1024;
-    private static readonly RlpLimit _dataRlpLimit = RlpLimit.For<Transaction>(DataLimit, nameof(Transaction.Data));
+    private static readonly RlpLimit _dataRlpLimit = RlpLimit.ForLocal<Transaction>(DataLimit, nameof(Transaction.Data));
 
     public TxType Type => txType;
 
     public abstract void Decode(ref Transaction? transaction, ReadOnlySpan<byte> transactionSequence, ref RlpReader reader, Memory<byte> source, RlpBehaviors rlpBehaviors = RlpBehaviors.None);
 
     /// <summary>Decodes a transaction sequence whose fields and trailing items <typeparamref name="TPayload"/> decodes.</summary>
-    protected void DecodeTransaction<TPayload>(ref Transaction? transaction, ReadOnlySpan<byte> transactionSequence, ref RlpReader reader, Memory<byte> source, RlpBehaviors rlpBehaviors)
+    protected void DecodeTransaction<TPayload>([NotNull] ref Transaction? transaction, ReadOnlySpan<byte> transactionSequence, ref RlpReader reader, Memory<byte> source, RlpBehaviors rlpBehaviors)
         where TPayload : struct, ITxPayloadDecoder
     {
         if (rlpBehaviors.IsTrustedInput())
@@ -40,7 +41,7 @@ public abstract partial class BaseTxDecoder(TxType txType, Func<Transaction>? tr
 
     // A root of its own: inlined into the dispatch, it would use up the inline budget that the reads need.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void DecodeTransaction<TPayload, TCanonicalChecks>(ref Transaction? transaction, ReadOnlySpan<byte> transactionSequence, ref RlpReader reader, Memory<byte> source, RlpBehaviors rlpBehaviors)
+    private void DecodeTransaction<TPayload, TCanonicalChecks>([NotNull] ref Transaction? transaction, ReadOnlySpan<byte> transactionSequence, ref RlpReader reader, Memory<byte> source, RlpBehaviors rlpBehaviors)
         where TPayload : struct, ITxPayloadDecoder
         where TCanonicalChecks : struct, IFlag
     {
@@ -188,7 +189,7 @@ public abstract partial class BaseTxDecoder(TxType txType, Func<Transaction>? tr
     private static ReadOnlySpan<byte> DecodeSignatureScalar<TCanonicalChecks>(ref RlpReader reader) where TCanonicalChecks : struct, IFlag
     {
         ReadOnlySpan<byte> value = reader.ReadBytes<TCanonicalChecks>();
-        if (value.Length > Hash256.Size) ThrowOverLimit(value.Length, reader.Remaining, RlpLimit.L32);
+        if (value.Length > Hash256.Size) RlpReaderExtensions.ThrowOverL32(value.Length, reader.Remaining);
         return value;
     }
 
@@ -200,8 +201,12 @@ public abstract partial class BaseTxDecoder(TxType txType, Func<Transaction>? tr
         where TCanonicalChecks : struct, IFlag
     {
         ulong v = DecodeSignatureItems<TCanonicalChecks>(ref reader, out ReadOnlySpan<byte> rBytes, out ReadOnlySpan<byte> sBytes);
+        if (v > 1) ThrowInvalidYParity();
         transaction.Signature = SignatureBuilder.FromBytes(v + Signature.VOffset, rBytes, sBytes, rlpBehaviors) ?? transaction.Signature;
     }
+
+    [DoesNotReturn, StackTraceHidden, MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowInvalidYParity() => throw new RlpReaderException($"{TxErrorMessages.InvalidTxSignature} yParity must be 0 or 1.");
 
     /// <summary>Writes the EIP-2718 prefix of a typed transaction whose encoding after the type byte is <paramref name="bodyLength"/> long.</summary>
     protected internal static void StartTypedTransaction(ref RlpWriter writer, TxType txType, int bodyLength, RlpBehaviors rlpBehaviors)

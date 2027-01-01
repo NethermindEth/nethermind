@@ -18,6 +18,8 @@ internal sealed partial record BeaconNetwork
 {
     public required ulong ChainId { get; init; }
     public required string? CheckpointSyncUrl { get; init; }
+    /// <summary>The network config's <c>DEPOSIT_CONTRACT_ADDRESS</c>, or <c>null</c> if it has none.</summary>
+    public required string? DepositContractAddress { get; init; }
     public required string[] Bootnodes { get; init; }
     public required ulong SecondsPerSlot { get; init; }
     public required ulong SlotsPerEpoch { get; init; }
@@ -35,10 +37,12 @@ internal sealed partial record BeaconNetwork
     /// <summary>Whether this network activated Gloas under the pre-v1.7.0-beta.5 <c>upgrade_to_gloas</c>; see <see cref="BeaconChainSpec.PreBeta5GloasUpgrade"/>.</summary>
     public bool PreBeta5GloasUpgrade { get; init; }
 
+    /// <remarks><c>GLOAS_FORK_VERSION</c> 0x07000000 and <c>GLOAS_FORK_EPOCH</c> 505600 are from eth-clients/mainnet PR #20 and consensus-specs v1.7.0 <c>configs/mainnet.yaml</c>.</remarks>
     public static BeaconNetwork Mainnet { get; } = new()
     {
         ChainId = BlockchainIds.Mainnet,
         CheckpointSyncUrl = "https://mainnet.checkpoint.sigp.io",
+        DepositContractAddress = "0x00000000219ab540356cBB839Cbe05303d7705Fa",
         Bootnodes = MainnetBootnodes.Enrs,
         SecondsPerSlot = 12,
         SlotsPerEpoch = 32,
@@ -46,7 +50,8 @@ internal sealed partial record BeaconNetwork
         ForkVersions = Versions("0x00000000", "0x01000000", "0x02000000", "0x03000000", "0x04000000", "0x05000000", "0x06000000"),
         AltairForkEpoch = 74240,
         BellatrixForkEpoch = 144896,
-        GloasForkVersion = Bytes.FromHexString("0x07000000"), // specs/gloas/fork.md GLOAS_FORK_VERSION; not yet published for mainnet
+        GloasForkVersion = Bytes.FromHexString("0x07000000"),
+        GloasForkVersionConfirmed = true,
     };
 
     /// <remarks><c>GLOAS_FORK_VERSION</c> 0x80000910 and <c>GLOAS_FORK_EPOCH</c> 143616 are from eth-clients/hoodi PR #35.</remarks>
@@ -54,6 +59,7 @@ internal sealed partial record BeaconNetwork
     {
         ChainId = BlockchainIds.Hoodi,
         CheckpointSyncUrl = "https://checkpoint-sync.hoodi.ethpandaops.io",
+        DepositContractAddress = "0x00000000219ab540356cBB839Cbe05303d7705Fa",
         Bootnodes = HoodiBootnodes.Enrs,
         SecondsPerSlot = 12,
         SlotsPerEpoch = 32,
@@ -74,6 +80,7 @@ internal sealed partial record BeaconNetwork
     {
         ChainId = BlockchainIds.Sepolia,
         CheckpointSyncUrl = "https://checkpoint-sync.sepolia.ethpandaops.io",
+        DepositContractAddress = "0x7f02C3E3c98b133055B8B348B2Ac625669Ed295D",
         Bootnodes = SepoliaBootnodes.Enrs,
         SecondsPerSlot = 12,
         SlotsPerEpoch = 32,

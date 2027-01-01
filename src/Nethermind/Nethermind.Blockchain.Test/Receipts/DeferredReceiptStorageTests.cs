@@ -5,6 +5,8 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Autofac;
+using Nethermind.Api;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
@@ -13,8 +15,11 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Encoding;
+using Nethermind.Core.Test.IO;
+using Nethermind.Core.Test.Modules;
 using Nethermind.Crypto;
 using Nethermind.Db;
+using Nethermind.Db.Rocks;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -72,7 +77,7 @@ public class DeferredReceiptStorageTests(bool useCompactReceipts)
     }
 
     private PersistentReceiptStorage CreateStorage(DeferredBlockDataWriter? writer, IStatePersistenceBarrier? barrier = null) =>
-        new(_receiptsDb, _specProvider, _receiptsRecovery, _blockTree, _blockStore, _receiptConfig, _decoder, writer, barrier, _logManager)
+        new(_receiptsDb, TestTieredBlockDataStore.DatabaseOnly(_receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)), _specProvider, _receiptsRecovery, _blockTree, _blockStore, _receiptConfig, _decoder, writer, barrier, _logManager)
         { MigratedBlockNumber = 0 };
 
     // Receipts as read by a fresh store over the same database - durable state independent of any overlay.
@@ -92,6 +97,43 @@ public class DeferredReceiptStorageTests(bool useCompactReceipts)
 
         TxReceipt[] receipts = [Build.A.Receipt.WithCalculatedBloom().TestObject];
         return (block, receipts);
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public async Task Container_disposal_drains_queued_receipts_before_closing_their_database()
+    {
+        using TempPath path = TempPath.GetTempDirectory();
+        (Block block, TxReceipt[] receipts) = PrepareBlock();
+
+        await using (IContainer container = CreateContainer())
+        {
+            IReceiptStorage storage = container.Resolve<IReceiptStorage>();
+            DisposalSignal disposal = container.Resolve<DisposalSignal>();
+            // The synchronizer resolves the receipts database under this service, after the writer was created.
+            container.ResolveKeyed<ITunableDb>(DbNames.Receipts);
+
+            // Disposed after everything resolved later, so the insert is still queued when the disposal reaches the writer.
+            container.Resolve<IDeferredBlockDataWriter>().Enqueue(disposal.Started.Wait);
+            storage.InsertDeferred(block, receipts, _specProvider.GetSpec(block.Header));
+        }
+
+        await using IContainer restarted = CreateContainer();
+        Assert.That(restarted.Resolve<IReceiptStorage>().Get(block), Has.Length.EqualTo(receipts.Length));
+
+        IContainer CreateContainer() => new ContainerBuilder()
+            .AddModule(new TestNethermindModule(
+                new InitConfig { BaseDbPath = path.Path },
+                new ReceiptConfig { CompactReceiptStore = useCompactReceipts }))
+            .AddSingleton<IDbFactory, RocksDbFactory>()
+            .AddSingleton<DisposalSignal>()
+            .Build();
+    }
+
+    private sealed class DisposalSignal : IDisposable
+    {
+        public ManualResetEventSlim Started { get; } = new();
+
+        public void Dispose() => Started.Set();
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
@@ -184,6 +226,37 @@ public class DeferredReceiptStorageTests(bool useCompactReceipts)
             Assert.That(_receiptsDb.WriteBatchCount, Is.EqualTo(1), "insert and prune share one RocksDB batch");
         }
 
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Deferred_canonical_cache_does_not_resurrect_a_final_prune_deletion()
+    {
+        _receiptConfig.TxLookupLimit = 1;
+        Transaction sharedTransaction = Build.A.Transaction.WithNonce(1).SignedAndResolved().TestObject;
+        Transaction survivorTransaction = Build.A.Transaction.WithNonce(2).SignedAndResolved().TestObject;
+        Block replacementBlock = Build.A.Block.WithNumber(1).WithTransactions(sharedTransaction).TestObject;
+        Block newBlock = Build.A.Block.WithNumber(2).WithTransactions(sharedTransaction, survivorTransaction).TestObject;
+        Hash256 replacementHash = replacementBlock.Hash!;
+
+        TestMemDb transactionDb = (TestMemDb)_receiptsDb.GetColumnDb(ReceiptsColumns.Transactions);
+        Hash256 initialPruneHash = TestItem.KeccakA;
+        transactionDb.Set(sharedTransaction.Hash!.Bytes, initialPruneHash.BytesToArray());
+        _blockTree.FindBestSuggestedHeader().Returns(newBlock.Header);
+        _blockTree.FindBlockHash(replacementBlock.Number).Returns(initialPruneHash);
+        _blockTree.FindBlockHash(newBlock.Number).Returns(newBlock.Hash);
+
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(newBlock));
+        _blockTree.FindBlockHash(replacementBlock.Number).Returns(replacementHash);
+        _blockStore.GetReceiptRecoveryBlock(replacementBlock.Number, replacementHash).Returns(new ReceiptRecoveryBlock(replacementBlock));
+        _writer.Pump();
+
+        using (Assert.EnterMultipleScope())
+        {
+            _blockStore.Received(1).GetReceiptRecoveryBlock(replacementBlock.Number, replacementHash);
+            Assert.That(transactionDb[sharedTransaction.Hash.Bytes], Is.Null, "the final prune deletion wins in the batch");
+            Assert.That(_storage.FindBlockHash(sharedTransaction.Hash), Is.Null, "the cache must match the final deletion");
+            Assert.That(_storage.FindBlockHash(survivorTransaction.Hash!), Is.EqualTo(newBlock.Hash), "non-deleted transactions remain cached");
+        }
     }
 
     [Test]

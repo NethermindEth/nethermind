@@ -175,7 +175,8 @@ namespace Nethermind.Runner.Ethereum
         /// the shared thread pool queue exactly when the consensus client calls engine_newPayload and engine_getBlobs.
         /// Kestrel's inline scheduling preference is enabled only for an isolated configured EnginePort to reduce
         /// scheduling hops without affecting mixed or shared listeners.
-        /// Public JSON-RPC keeps the thread pool, where a slow call cannot hold up other connections on the same I/O thread.
+        /// Public JSON-RPC keeps the thread pool, where a slow call cannot hold up other connections on the same I/O thread,
+        /// unless <see cref="IJsonRpcConfig.PreferInlineScheduling"/> trades that for lower latency per request.
         /// </remarks>
         private WebHost BuildHost(string[] listenUrls, IJsonRpcUrlCollection urlCollection, bool isEngine, bool configureLegacyServices)
         {
@@ -209,7 +210,7 @@ namespace Nethermind.Runner.Ethereum
             services.AddSingleton<ApplicationLifetime>();
             // WebHost drives only this lifetime, so services that resolve the interface (e.g. the WebSocket pipeline) see shutdown.
             services.Replace(ServiceDescriptor.Singleton<IHostApplicationLifetime>(static provider => provider.GetRequiredService<ApplicationLifetime>()));
-            if (isEngine && IsDedicatedEngineHost(urlCollection))
+            if (isEngine ? IsDedicatedEngineHost(urlCollection) : _configurationProvider.GetConfig<IJsonRpcConfig>().PreferInlineScheduling)
             {
                 services.Configure<SocketTransportOptions>(static options => options.UnsafePreferInlineScheduling = true);
             }

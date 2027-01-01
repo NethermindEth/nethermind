@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 
@@ -12,5 +13,9 @@ namespace Nethermind.Blockchain.Receipts
         void InsertForMigration(Block block, TxReceipt[] receipts);
         ulong MigratedBlockNumber { get; set; }
         void EnsureCanonical(Block block);
+
+        /// <summary>Deletes migrated transaction-index entries while keeping implementation-specific caches coherent.</summary>
+        /// <param name="transactionHashes">The transaction hashes whose index entries should be deleted.</param>
+        void DeleteTransactionIndexForMigration(ReadOnlySpan<Hash256> transactionHashes);
     }
 }

@@ -31,6 +31,9 @@ public class RlpReaderException : Exception
 /// <summary>The exception that is thrown when the input has more items or bytes than a caller allows.</summary>
 public class RlpLimitException(string message) : RlpReaderException(message);
 
+/// <summary>The exception that is thrown when the input is over a limit that a node sets for itself, so that another node can accept the same input.</summary>
+public sealed class RlpLocalLimitException(string message) : RlpLimitException(message);
+
 /// <summary>
 /// Reads canonical RLP items from a span of bytes.
 /// </summary>

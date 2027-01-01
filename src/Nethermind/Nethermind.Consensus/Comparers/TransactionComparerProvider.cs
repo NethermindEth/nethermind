@@ -19,7 +19,7 @@ namespace Nethermind.Consensus.Comparers
 
         public IComparer<MempoolTransaction> GetDefaultComparer() =>
             _defaultComparer ??= new GasPriceTxComparer(blockFinder, specProvider)
-                .ThenBy(CompareTxByTimestamp.Instance.ForMempool())
+                .ThenBy(CompareTxByTimestamp.Instance)
                 .ThenBy(CompareTxByPoolIndex.Instance)
                 .ThenBy(CompareTxByGasLimit.Instance.ForMempool());
 

@@ -28,7 +28,9 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Eip2930;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Messages;
+using Nethermind.Core.Precompiles;
 using Nethermind.Core.Specs;
+using Nethermind.Core.Test;
 using Nethermind.Core.Test.Blockchain;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Json;
@@ -59,7 +61,9 @@ using Newtonsoft.Json.Linq;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
 using NUnit.Framework;
+using Nethermind.Db;
 using Nethermind.State;
+using Nethermind.State.Flat;
 
 namespace Nethermind.JsonRpc.Test.Modules.Eth;
 
@@ -201,8 +205,14 @@ public partial class EthRpcModuleTests
     public async Task Eth_get_transaction_by_hash()
     {
         using Context ctx = await Context.Create();
-        string serialized = await ctx.Test.TestEthRpc("eth_getTransactionByHash", ctx.Test.BlockTree.FindHeadBlock()!.Transactions.Last().Hash!.ToString());
-        Assert.That(JToken.Parse(serialized), Is.EqualTo(JToken.Parse("""{"jsonrpc":"2.0","result":{"hash":"0x7126cf20a0ad8bd51634837d9049615c34c1bff5e1a54e5663f7e23109bff48b","nonce":"0x2","blockHash":"0x29f141925d2d8e357ae5b6040c97aa12d7ac6dfcbe2b20e7b616d8907ac8e1f3","blockNumber":"0x3","blockTimestamp":"0x5e47e919","transactionIndex":"0x1","from":"0xb7705ae4c6f81b66cdb323c65f4e8133690fc099","to":"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358","value":"0x1","gasPrice":"0x1","gas":"0x5208","input":"0x","chainId":"0x1","type":"0x0","v":"0x25","s":"0x575361bb330bf38b9a89dd8279d42a20d34edeaeede9739a7c2bdcbe3242d7bb","r":"0xe7c5ff3cba254c4fe8f9f12c3f202150bb9a0aebeee349ff2f4acb23585f56bd"},"id":67}""")).Using(JToken.EqualityComparer));
+        Hash256 transactionHash = ctx.Test.BlockTree.FindHeadBlock()!.Transactions.Last().Hash!;
+        using ResultWrapper<TransactionForRpc?> directResult = ctx.Test.EthRpcModule.eth_getTransactionByHash(transactionHash);
+        string serialized = await ctx.Test.TestEthRpc("eth_getTransactionByHash", transactionHash.ToString());
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(directResult, Is.TypeOf<DirectTransactionResult>());
+            Assert.That(JToken.Parse(serialized), Is.EqualTo(JToken.Parse("""{"jsonrpc":"2.0","result":{"hash":"0x7126cf20a0ad8bd51634837d9049615c34c1bff5e1a54e5663f7e23109bff48b","nonce":"0x2","blockHash":"0x29f141925d2d8e357ae5b6040c97aa12d7ac6dfcbe2b20e7b616d8907ac8e1f3","blockNumber":"0x3","blockTimestamp":"0x5e47e919","transactionIndex":"0x1","from":"0xb7705ae4c6f81b66cdb323c65f4e8133690fc099","to":"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358","value":"0x1","gasPrice":"0x1","gas":"0x5208","input":"0x","chainId":"0x1","type":"0x0","v":"0x25","s":"0x575361bb330bf38b9a89dd8279d42a20d34edeaeede9739a7c2bdcbe3242d7bb","r":"0xe7c5ff3cba254c4fe8f9f12c3f202150bb9a0aebeee349ff2f4acb23585f56bd"},"id":67}""")).Using(JToken.EqualityComparer));
+        }
     }
 
     [Test]
@@ -301,7 +311,7 @@ public partial class EthRpcModuleTests
     [Test]
     public async Task Eth_pending_transactions_reports_a_frame_transaction_gas_at_the_next_block_spec()
     {
-        Transaction frameTx = FrameTxTestFrames.FrameTx(TestItem.AddressA, [], FrameTxTestFrames.SelfVerify(100_000), FrameTxTestFrames.Pay(100_000));
+        Transaction frameTx = FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.SelfVerify(100_000), FrameTxTestFrames.Pay(100_000));
         frameTx.GasLimit = 200_000;
         frameTx.Hash = TestItem.KeccakA;
         ITxPool txPool = Substitute.For<ITxPool>();
@@ -314,7 +324,6 @@ public partial class EthRpcModuleTests
                 @this.Container.Resolve<FilterStore>(),
                 @this.Container.Resolve<FilterManager>(),
                 @this.BlockFinder,
-                @this.BlockTree,
                 @this.ReceiptFinder,
                 @this.StateReader,
                 txPool,
@@ -330,7 +339,7 @@ public partial class EthRpcModuleTests
                 12,
                 @this.HeadBlockSignal,
                 Substitute.For<IEthCapabilitiesProvider>(),
-                new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance),
+                new BlockForRpcFactory(@this.BlockTree, NullBlockTimestampMsProvider.Instance),
                 NullBlockTimestampMsProvider.Instance))
             .Build(specProvider);
         ulong includedGas = TransactionForRpc.FromTransaction(frameTx, new TransactionForRpcContext(
@@ -408,6 +417,21 @@ public partial class EthRpcModuleTests
                 Is.EqualTo("0x0000bff46984e3725691fa540a8c7589300d8282"));
             Assert.That(result.SelectToken("result.current.systemContracts.BUILDER_EXIT_CONTRACT_ADDRESS")?.Value<string>(),
                 Is.EqualTo("0x000064d678505ad48f8ccb093bc65613800e8282"));
+        }
+    }
+
+    [Test]
+    public async Task Eth_config_includes_pq_registration_request_contracts()
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(new OverridableReleaseSpec(Eip8483Prototype.Instance)));
+        JToken result = JToken.Parse(await ctx.Test.TestEthRpc("eth_config"));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.SelectToken("result.current.systemContracts.VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS")?.Value<string>(),
+                Is.EqualTo(Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress.ToString()));
+            Assert.That(result.SelectToken("result.current.systemContracts.BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS")?.Value<string>(),
+                Is.EqualTo(Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress.ToString()));
         }
     }
 
@@ -555,8 +579,8 @@ public partial class EthRpcModuleTests
     public async Task Eth_get_filter_changes_empty()
     {
         using Context ctx = await Context.Create();
-        _ = await ctx.Test.TestEthRpc("eth_newBlockFilter");
-        string serialized2 = await ctx.Test.TestEthRpc("eth_getFilterChanges", "0");
+        string filterId = await NewFilter(ctx.Test, "eth_newBlockFilter");
+        string serialized2 = await ctx.Test.TestEthRpc("eth_getFilterChanges", filterId);
         Assert.That(serialized2, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":[],\"id\":67}"));
     }
 
@@ -564,8 +588,8 @@ public partial class EthRpcModuleTests
     public async Task Eth_uninstall_filter()
     {
         using Context ctx = await Context.Create();
-        _ = await ctx.Test.TestEthRpc("eth_newBlockFilter");
-        string serialized2 = await ctx.Test.TestEthRpc("eth_uninstallFilter", "0");
+        string filterId = await NewFilter(ctx.Test, "eth_newBlockFilter");
+        string serialized2 = await ctx.Test.TestEthRpc("eth_uninstallFilter", filterId);
         Assert.That(serialized2, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":true,\"id\":67}"));
     }
 
@@ -573,13 +597,14 @@ public partial class EthRpcModuleTests
     public async Task Eth_uninstall_filter_returns_false_for_unknown_id([Values] bool uninstalledBefore)
     {
         using Context ctx = await Context.Create();
+        string filterId = "0x0";
         if (uninstalledBefore)
         {
-            _ = await ctx.Test.TestEthRpc("eth_newBlockFilter");
-            _ = await ctx.Test.TestEthRpc("eth_uninstallFilter", "0");
+            filterId = await NewFilter(ctx.Test, "eth_newBlockFilter");
+            _ = await ctx.Test.TestEthRpc("eth_uninstallFilter", filterId);
         }
 
-        string serialized = await ctx.Test.TestEthRpc("eth_uninstallFilter", "0");
+        string serialized = await ctx.Test.TestEthRpc("eth_uninstallFilter", filterId);
         Assert.That(serialized, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":false,\"id\":67}"));
     }
 
@@ -610,7 +635,38 @@ public partial class EthRpcModuleTests
     }
 
     [Test]
-    public async Task Eth_uninstall_filter_overflow_int()
+    public async Task Eth_new_filter_ids_cannot_be_guessed_from_each_other(
+        [Values("eth_newFilter", "eth_newBlockFilter", "eth_newPendingTransactionFilter")] string method)
+    {
+        using Context ctx = await Context.Create();
+        UInt256 first = await NewFilterId(ctx.Test, method);
+        UInt256 second = await NewFilterId(ctx.Test, method);
+        UInt256 neighbour = second - 1;
+
+        string changes = await ctx.Test.TestEthRpc("eth_getFilterChanges", neighbour.ToHexString(true));
+        string uninstall = await ctx.Test.TestEthRpc("eth_uninstallFilter", neighbour.ToHexString(true));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(second, Is.Not.EqualTo(first + 1), "ids are not sequential");
+            Assert.That(changes, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32000,\"message\":\"filter not found\"},\"id\":67}"));
+            Assert.That(uninstall, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":false,\"id\":67}"));
+            Assert.That(await ctx.Test.TestEthRpc("eth_getFilterChanges", first.ToHexString(true)), Does.Contain("\"result\""), "the first filter is still installed");
+        }
+    }
+
+    private static async Task<string> NewFilter(TestRpcBlockchain chain, string method) =>
+        (await NewFilterId(chain, method)).ToHexString(true);
+
+    private static async Task<UInt256> NewFilterId(TestRpcBlockchain chain, string method)
+    {
+        object[] parameters = method == "eth_newFilter" ? [new { fromBlock = "latest" }] : [];
+        using JsonRpcResponse response = await RpcTest.TestRequest(chain.EthRpcModule, method, parameters);
+        return RpcTest.AssertSuccess<UInt256?>(response)!.Value;
+    }
+
+    [Test]
+    public async Task Eth_uninstall_filter_returns_false_for_id_above_int_range()
     {
         using Context ctx = await Context.Create();
         string serialized = await ctx.Test.TestEthRpc("eth_uninstallFilter", "0xd003d345df");
@@ -621,9 +677,9 @@ public partial class EthRpcModuleTests
     public async Task Eth_get_filter_changes_with_block()
     {
         using Context ctx = await Context.Create();
-        _ = await ctx.Test.TestEthRpc("eth_newBlockFilter");
+        string filterId = await NewFilter(ctx.Test, "eth_newBlockFilter");
         await ctx.Test.AddBlock();
-        string serialized2 = await ctx.Test.TestEthRpc("eth_getFilterChanges", "0");
+        string serialized2 = await ctx.Test.TestEthRpc("eth_getFilterChanges", filterId);
 
         Assert.That(serialized2, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":[\"0x166781de9c5f3328b7fc59c32e1dd1ec892021d95578258004ee221863a817a0\"],\"id\":67}"), serialized2.Replace("\"", "\\\""));
     }
@@ -675,9 +731,9 @@ public partial class EthRpcModuleTests
     public async Task Eth_get_filter_changes_with_tx()
     {
         using Context ctx = await Context.Create();
-        _ = await ctx.Test.TestEthRpc("eth_newPendingTransactionFilter");
+        string filterId = await NewFilter(ctx.Test, "eth_newPendingTransactionFilter");
         ctx.Test.AddTransactions(Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyD).TestObject);
-        string serialized2 = await ctx.Test.TestEthRpc("eth_getFilterChanges", "0");
+        string serialized2 = await ctx.Test.TestEthRpc("eth_getFilterChanges", filterId);
 
         Assert.That(serialized2, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":[\"0x190d9a78dbc61b1856162ab909976a1b28ba4a41ee041341576ea69686cd3b29\"],\"id\":67}"), serialized2.Replace("\"", "\\\""));
     }
@@ -2118,6 +2174,24 @@ public partial class EthRpcModuleTests
         }
     }
 
+    // Zero values under a cut proof are the answer for an account or slot that does not exist, so a lost node must fail.
+    [Test]
+    public async Task Eth_get_proof_fails_on_a_missing_trie_node([Values(FlatDbColumns.StateTopNodes, FlatDbColumns.StorageNodes)] FlatDbColumns lostColumn)
+    {
+        using Context ctx = await Context.Create(useFlatDb: true);
+        ctx.Test.WorldStateManager.FlushCache(CancellationToken.None);
+        ctx.Test.Container.Resolve<IColumnsDb<FlatDbColumns>>().GetColumnDb(lostColumn).Clear();
+
+        string serialized = await ctx.Test.TestEthRpc("eth_getProof", TestItem.AddressA.Bytes.ToHexString(true), new[] { "0x1" }, "latest");
+
+        JToken? error = JToken.Parse(serialized)["error"];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((int?)error?["code"], Is.EqualTo(ErrorCodes.ResourceNotFound), serialized);
+            Assert.That((string?)error?["message"], Does.StartWith("missing trie node"));
+        }
+    }
+
     [Test]
     public async Task Eth_get_block_by_number_empty_param()
     {
@@ -2231,7 +2305,7 @@ public partial class EthRpcModuleTests
     {
         using Context ctx = await Context.Create();
         IBlockFinder blockFinder = Substitute.For<IBlockFinder>();
-        InMemoryReceiptStorage receiptFinder = new();
+        PersistentReceiptStorage receiptFinder = TestPersistentReceiptStorage.Create();
 
         Block block = Build.A.Block.WithNumber(1)
             .WithStateRoot(new Hash256("0x1ef7300d8961797263939a3d29bbba4ccf1702fabf02d8ad7a20b454edb6fd2f"))
@@ -2253,7 +2327,7 @@ public partial class EthRpcModuleTests
         ctx.Test = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).WithBlockFinder(blockFinder).WithReceiptFinder(receiptFinder).Build();
         string serialized = await ctx.Test.TestEthRpc("eth_getBlockByNumber", TestItem.KeccakA.ToString(), "true");
 
-        Assert.That(JToken.Parse(serialized), Is.EqualTo(JToken.Parse("""{"jsonrpc":"2.0","result":{"difficulty":"0xf4240","extraData":"0x010203","gasLimit":"0x3d0900","gasUsed":"0x0","hash":"0xe3026a6708b90d5cb25557ac38ddc3f5ef550af10f31e1cf771524da8553fa1c","logsBloom":"0x00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000","miner":"0x0000000000000000000000000000000000000000","mixHash":"0x2ba5557a4c62a513c7e56d1bf13373e0da6bec016755483e91589fe1c6d212e2","nonce":"0x00000000000003e8","number":"0x1","parentHash":"0xff483e972a04a9a62bb4b7d04ae403c615604e4090521ecc5bb7af67f71be09c","receiptsRoot":"0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421","sha3Uncles":"0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347","size":"0x221","stateRoot":"0x1ef7300d8961797263939a3d29bbba4ccf1702fabf02d8ad7a20b454edb6fd2f","timestamp":"0xf4240","transactions":[{"nonce":"0x0","blockHash":"0xe3026a6708b90d5cb25557ac38ddc3f5ef550af10f31e1cf771524da8553fa1c","blockNumber":"0x1","blockTimestamp":"0xf4240","transactionIndex":"0x0","from":"0x2d36e6c27c34ea22620e7b7c45de774599406cf3","to":"0x0000000000000000000000000000000000000000","value":"0x1","gasPrice":"0x1","gas":"0x5208","input":"0x","type":"0x0","v":"0x0","r":"0x0","s":"0x0","hash":null}],"transactionsRoot":"0x29cc403075ed3d1d6af940d577125cc378ee5a26f7746cbaf87f1cf4a38258b5","uncles":[]},"id":67}""")).Using(JToken.EqualityComparer));
+        Assert.That(JToken.Parse(serialized), Is.EqualTo(JToken.Parse("""{"jsonrpc":"2.0","result":{"difficulty":"0xf4240","extraData":"0x010203","gasLimit":"0x3d0900","gasUsed":"0x0","hash":"0xe3026a6708b90d5cb25557ac38ddc3f5ef550af10f31e1cf771524da8553fa1c","logsBloom":"0x00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000","miner":"0x0000000000000000000000000000000000000000","mixHash":"0x2ba5557a4c62a513c7e56d1bf13373e0da6bec016755483e91589fe1c6d212e2","nonce":"0x00000000000003e8","number":"0x1","parentHash":"0xff483e972a04a9a62bb4b7d04ae403c615604e4090521ecc5bb7af67f71be09c","receiptsRoot":"0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421","sha3Uncles":"0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347","size":"0x221","stateRoot":"0x1ef7300d8961797263939a3d29bbba4ccf1702fabf02d8ad7a20b454edb6fd2f","timestamp":"0xf4240","transactions":[{"nonce":"0x0","blockHash":"0xe3026a6708b90d5cb25557ac38ddc3f5ef550af10f31e1cf771524da8553fa1c","blockNumber":"0x1","blockTimestamp":"0xf4240","transactionIndex":"0x0","from":"0x2d36e6c27c34ea22620e7b7c45de774599406cf3","to":"0x0000000000000000000000000000000000000000","value":"0x1","gasPrice":"0x1","gas":"0x5208","input":"0x","type":"0x0","v":"0x0","r":"0x0","s":"0x0","hash":"0x4bf0a64c7b74a0694138293d9d15015d75c68bcd6a3862e19c7eff3ffab68695"}],"transactionsRoot":"0x29cc403075ed3d1d6af940d577125cc378ee5a26f7746cbaf87f1cf4a38258b5","uncles":[]},"id":67}""")).Using(JToken.EqualityComparer));
     }
 
     [Test]
@@ -2551,7 +2625,7 @@ public partial class EthRpcModuleTests
     {
         using Context ctx = await Context.Create();
         ITxSender txSender = Substitute.ForPartsOf<TxPoolSender>(ctx.Test.TxPool, ctx.Test.TxSealer,
-            ctx.Test.NonceManager, ctx.Test.EthereumEcdsa, ctx.Test.ChainHeadInfoProvider.SpecProvider);
+            ctx.Test.NonceManager, ctx.Test.EthereumEcdsa, ctx.Test.ChainHeadInfoProvider.SpecProvider, ctx.Test.Timestamper);
         IBlockchainBridge bridge = Substitute.For<IBlockchainBridge>();
         using TestRpcBlockchain replaced = ctx.Test;
         ctx.Test = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).WithBlockchainBridge(bridge).WithTxSender(txSender).Build();
@@ -2886,7 +2960,6 @@ public partial class EthRpcModuleTests
                 new FrameForRpc { Mode = (byte)FrameMode.Verify, Flags = (byte)FrameFlags.ApproveExecutionAndPayment, ExecutionGas = 50_000, StateGas = 0 },
                 new FrameForRpc { Mode = (byte)FrameMode.Sender, Target = TestItem.AddressB, ExecutionGas = 50_000, StateGas = 0 },
             ],
-            Signatures = [new FrameSignatureForRpc { Scheme = TxFrameSignature.SchemeSecp256k1 }],
         };
 
         string serialized = await ctx.Test.TestEthRpc("eth_sendTransaction", request);
@@ -2894,7 +2967,7 @@ public partial class EthRpcModuleTests
 #pragma warning disable NUnit2045 // The sent transaction must exist before calculating its gas budget.
         Assert.That(sent, Is.Not.Null, serialized);
 #pragma warning restore NUnit2045
-        Assert.That(FrameTxValidation.TryCalculateGasBudget(sent!, Eip8141Prototype.Instance, out _, out _, out ulong maxGas, estimateSignatureBytes: true), Is.True);
+        Assert.That(FrameTxValidation.TryCalculateGasBudget(sent!, Eip8141Prototype.Instance, out _, out _, out ulong maxGas), Is.True);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(maxGas, Is.GreaterThan(sent!.GasLimit), "the frame gas sum leaves out intrinsic gas");
@@ -2952,6 +3025,36 @@ public partial class EthRpcModuleTests
         }
 
         string serialized = await test.TestEthRpc("eth_createAccessList", transaction, "0x0", null, optimize);
+        Assert.That(serialized, Is.EqualTo(expected));
+    }
+
+    // The given list adds nothing the run would not find, so the answer is the one for no given list. It has as many
+    // addresses and keys as the list the run finds, while missing an address and a key of it.
+    [TestCase(true, TestName = "Eth_create_access_list_reports_the_gas_of_the_list_it_returns_when_the_given_list_repeats_an_entry")]
+    [TestCase(false, TestName = "Eth_create_access_list_reports_the_gas_of_the_list_it_returns_when_the_given_list_names_a_precompile")]
+    public async Task Eth_create_access_list_reports_the_gas_of_the_list_it_returns(bool repeatedEntry)
+    {
+        using TestRpcBlockchain test = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build(new TestSpecProvider(Berlin.Instance));
+
+        (byte[] code, AccessListForRpc _) = GetTestAccessList();
+        AccessListTransactionForRpc transaction = test.JsonSerializer.Deserialize<AccessListTransactionForRpc>($"{{\"type\":\"0x1\", \"data\": \"{code.ToHexString(true)}\"}}")
+            ?? throw new InvalidOperationException("Expected an access-list transaction.");
+        string expected = await test.TestEthRpc("eth_createAccessList", transaction, "0x0", null, false);
+
+        Address createdContract = new("0xbd770416a3345f91e4b34576cb804a576fa48eb1");
+        AccessList.Builder given = new();
+        if (repeatedEntry)
+        {
+            given.AddAddress(createdContract).AddStorage(UInt256.One).AddAddress(createdContract).AddStorage(UInt256.One);
+        }
+        else
+        {
+            given.AddAddress(PrecompiledAddresses.ECRecover).AddAddress(createdContract).AddStorage(UInt256.One).AddStorage((UInt256)2);
+        }
+
+        transaction.AccessList = AccessListForRpc.FromAccessList(given.Build());
+        string serialized = await test.TestEthRpc("eth_createAccessList", transaction, "0x0", null, false);
+
         Assert.That(serialized, Is.EqualTo(expected));
     }
 
@@ -3035,6 +3138,25 @@ public partial class EthRpcModuleTests
         string serialized = await ctx.Test.TestEthRpc("eth_createAccessList", transaction, "latest", stateOverride, true);
 
         Assert.That(JToken.Parse(serialized).SelectToken("result.error")?.Value<string>(), Is.EqualTo(expected), serialized);
+    }
+
+    [Test]
+    public async Task Eth_createAccessList_reports_non_convergence_with_a_state_override([Values] bool optimize)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Osaka.Instance));
+        object? transaction = JsonSerializer.Deserialize<object>(
+            $$"""{"from":"{{TestItem.AddressA}}","to":"{{TestItem.AddressB}}","gas":"0x100000"}""");
+        object? stateOverride = JsonSerializer.Deserialize<object>(
+            $$$"""{"{{{TestItem.AddressB}}}":{"code":"0x5a5400"}}""");
+
+        string response = await ctx.Test.TestEthRpc("eth_createAccessList", transaction, "latest", stateOverride, optimize);
+
+        JToken? error = JToken.Parse(response)["error"];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error?["code"]?.Value<int>(), Is.EqualTo(-32000), response);
+            Assert.That(error?["message"]?.Value<string>(), Does.EndWith("Access list did not converge within the iteration limit."), response);
+        }
     }
 
     [Test]
@@ -3496,7 +3618,7 @@ public partial class EthRpcModuleTests
     {
         using Context ctx = await Context.Create();
         IBlockFinder blockFinder = Substitute.For<IBlockFinder>();
-        InMemoryReceiptStorage receiptFinder = new();
+        PersistentReceiptStorage receiptFinder = TestPersistentReceiptStorage.Create();
 
         Block block = Build.A.Block.WithNumber(1)
             .WithStateRoot(new Hash256("0x1ef7300d8961797263939a3d29bbba4ccf1702fabf02d8ad7a20b454edb6fd2f"))
@@ -3523,7 +3645,7 @@ public partial class EthRpcModuleTests
         Assert.That((new EthereumJsonSerializer().Serialize(new
         {
             jsonrpc = "2.0",
-            result = new BlockForRpc(block, true, Substitute.For<ISpecProvider>()),
+            result = new BlockForRpc(block, null, true, Substitute.For<ISpecProvider>()),
             id = 67
         })), Is.EqualTo(result));
     }
@@ -3777,7 +3899,7 @@ public partial class EthRpcModuleTests
         string serialized = await ctx.Test.TestEthRpc("eth_sign", keyAddress, message.ToHexString(true));
 
         JsonRpcResponse<string> response = ctx.Test.JsonSerializer.Deserialize<JsonRpcResponse<string>>(serialized)!;
-        Address recovered = new EthereumEcdsa(1).RecoverAddress(new Signature(response.Result), Eip191Hasher.HashMessage(message))!;
+        Address recovered = new EthereumEcdsa(1).RecoverAddress(new Signature(response.Result!), Eip191Hasher.HashMessage(message))!;
 
         Assert.That(recovered, Is.EqualTo(new Address(keyAddress)));
     }

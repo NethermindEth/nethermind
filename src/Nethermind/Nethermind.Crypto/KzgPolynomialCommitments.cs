@@ -219,18 +219,31 @@ public static partial class KzgPolynomialCommitments
 
     internal delegate bool ChunkVerifier(int start, int length, ref int failed);
 
+    private const int ChunkFailed = 1;
+    private const int ChunkUnavailable = 2;
+
+    /// <summary>
+    /// Records that a chunk could not be verified because of a local failure rather than invalid input,
+    /// unless another chunk already failed.
+    /// </summary>
+    internal static void MarkChunkUnavailable(ref int failed) => Interlocked.CompareExchange(ref failed, ChunkUnavailable, 0);
+
     /// <summary>
     /// Splits <paramref name="itemCount"/> items into balanced chunks bounded by
     /// [<paramref name="minItemsPerChunk"/>, <paramref name="maxItemsPerChunk"/>] and runs
     /// <paramref name="verifyChunk"/> across workers with early exit on the first failure.
     /// </summary>
+    /// <param name="unavailable">Set when the first recorded failure was a chunk that called
+    /// <see cref="MarkChunkUnavailable"/>.</param>
     internal static bool VerifyInChunks(
         int itemCount,
         int minItemsPerChunk,
         int maxItemsPerChunk,
         ParallelOptions parallelOptions,
-        ChunkVerifier verifyChunk)
+        ChunkVerifier verifyChunk,
+        out bool unavailable)
     {
+        unavailable = false;
         if (itemCount <= 0)
         {
             return true;
@@ -240,7 +253,7 @@ public static partial class KzgPolynomialCommitments
         int maxChunks = itemCount / minItemsPerChunk;
         if (maxChunks <= 1)
         {
-            return verifyChunk(0, itemCount, ref failed);
+            return VerifySingleChunk(itemCount, verifyChunk, out unavailable);
         }
 
         int maxWorkers = parallelOptions.MaxDegreeOfParallelism > 0
@@ -253,7 +266,7 @@ public static partial class KzgPolynomialCommitments
         int chunkCount = Math.Min(maxChunks, targetChunks);
         if (chunkCount <= 1)
         {
-            return verifyChunk(0, itemCount, ref failed);
+            return VerifySingleChunk(itemCount, verifyChunk, out unavailable);
         }
 
         int baseItems = itemCount / chunkCount;
@@ -270,10 +283,20 @@ public static partial class KzgPolynomialCommitments
             int length = baseItems + (chunkIndex < remainder ? 1 : 0);
             if (!verifyChunk(start, length, ref failed))
             {
-                Volatile.Write(ref failed, 1);
+                Interlocked.CompareExchange(ref failed, ChunkFailed, 0);
             }
         });
 
-        return Volatile.Read(ref failed) == 0;
+        int outcome = Volatile.Read(ref failed);
+        unavailable = outcome == ChunkUnavailable;
+        return outcome == 0;
+    }
+
+    private static bool VerifySingleChunk(int itemCount, ChunkVerifier verifyChunk, out bool unavailable)
+    {
+        int failed = 0;
+        bool valid = verifyChunk(0, itemCount, ref failed);
+        unavailable = !valid && failed == ChunkUnavailable;
+        return valid;
     }
 }

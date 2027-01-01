@@ -218,9 +218,6 @@ public static class HexWriter
 
     private const int MaxHexRequest = (int)Eip4844Constants.GasPerBlob * 2;
 
-    /// <summary>Writes a large byte array as hex directly into an <see cref="IBufferWriter{T}"/>.</summary>
-    public static void WriteHexChunked(IBufferWriter<byte> writer, byte[] data) => WriteHexChunked(writer, (ReadOnlySpan<byte>)data);
-
     /// <summary>Writes a large byte span as hex directly into an <see cref="IBufferWriter{T}"/>.</summary>
     public static void WriteHexChunked(IBufferWriter<byte> writer, ReadOnlySpan<byte> data)
     {
@@ -235,9 +232,6 @@ public static class HexWriter
             remaining = remaining[inputLen..];
         }
     }
-
-    /// <summary>Writes a small byte array as hex in a single span into an <see cref="IBufferWriter{T}"/>.</summary>
-    public static void WriteHexSmall(IBufferWriter<byte> writer, byte[] data) => WriteHexSmall(writer, (ReadOnlySpan<byte>)data);
 
     /// <summary>Writes a small byte span as hex in a single span into an <see cref="IBufferWriter{T}"/>.</summary>
     public static void WriteHexSmall(IBufferWriter<byte> writer, ReadOnlySpan<byte> data)

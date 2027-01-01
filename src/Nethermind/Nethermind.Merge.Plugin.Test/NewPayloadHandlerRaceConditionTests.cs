@@ -51,10 +51,10 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
 
         public new static TrackingExecutionPayload Create(Block block) => Create<TrackingExecutionPayload>(block);
 
-        public override Result<Block> TryGetBlock(UInt256? totalDifficulty = null)
+        public override Result<Block> TryGetBlock()
         {
             OnDecoding?.Invoke(ParallelUnbalancedWork.GetCurrentGroup());
-            return base.TryGetBlock(totalDifficulty);
+            return base.TryGetBlock();
         }
     }
 
@@ -609,6 +609,34 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         Assert.That(result.Data.Status, Is.EqualTo(PayloadStatus.Syncing));
     }
 
+    [Test]
+    public async Task Sync_validation_uses_the_payload_worker_group([Values] bool orphan)
+    {
+        Block block = PostMergeBlock();
+        ParallelUnbalancedWork.WorkerGroup? validationWorkers = null;
+        NewPayloadHandler handler = CreateHandler(block, AddBlockResult.Added, wasProcessed: false,
+            validateSuggestedBlock: false, timeoutMs: LongRequestBudgetMs,
+            configure: (tree, state) =>
+            {
+                if (orphan)
+                    tree.FindHeader(block.ParentHash!, Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns((BlockHeader?)null);
+                else
+                    state.HasStateForBlock(Arg.Any<BlockHeader>()).Returns(false);
+            },
+            onValidation: workers => validationWorkers = workers);
+
+        TrackingExecutionPayload payload = TrackingExecutionPayload.Create(block);
+        ParallelUnbalancedWork.WorkerGroup? decodingWorkers = null;
+        payload.OnDecoding = workers => decodingWorkers = workers;
+        ResultWrapper<PayloadStatusV1> result = await handler.HandleAsync(payload);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(validationWorkers, Is.Not.Null.And.SameAs(decodingWorkers));
+        }
+    }
+
     /// <summary>
     /// The verdict is final once the block is executed and validated; the commit and the chain update that follow
     /// do not change it, so newPayload answers on the copy's verdict and does not wait for the copy to leave the queue.
@@ -622,6 +650,7 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
     public async Task ValidateBlockAndProcess_answers_on_the_verdict_without_waiting_for_removal()
     {
         Block block = PostMergeBlock();
+        ParallelUnbalancedWork.WorkerGroup? validationWorkers = null;
 
         IBlockProcessingQueue processingQueue = Substitute.For<IBlockProcessingQueue>();
         HeldVerdicts verdicts = new(processingQueue);
@@ -632,7 +661,8 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
             wasProcessed: false,
             validateSuggestedBlock: true,
             processingQueue: processingQueue,
-            timeoutMs: LongRequestBudgetMs);
+            timeoutMs: LongRequestBudgetMs,
+            onValidation: workers => validationWorkers = workers);
 
         TrackingExecutionPayload payload = TrackingExecutionPayload.Create(block);
         ParallelUnbalancedWork.WorkerGroup? decodingWorkers = null;
@@ -646,8 +676,31 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(copy.Workers, Is.Not.Null.And.SameAs(decodingWorkers));
+            Assert.That(validationWorkers, Is.SameAs(decodingWorkers));
             Assert.That(result.Data.Status, Is.EqualTo(PayloadStatus.Valid));
         }
+    }
+
+    /// <summary>A failed block is invalid, while a skipped one has not been judged and so is answered SYNCING.</summary>
+    [TestCase(ProcessingResult.ProcessingError, PayloadStatus.Invalid)]
+    [TestCase(ProcessingResult.Skipped, PayloadStatus.Syncing)]
+    public async Task ValidateBlockAndProcess_answers_a_copy_removed_without_execution(ProcessingResult removal, string expectedStatus)
+    {
+        Block block = PostMergeBlock();
+        IBlockProcessingQueue processingQueue = Substitute.For<IBlockProcessingQueue>();
+        HeldVerdicts verdicts = new(processingQueue);
+        NewPayloadHandler handler = CreateHandler(
+            block,
+            suggestBlockResult: AddBlockResult.Added,
+            wasProcessed: false,
+            validateSuggestedBlock: true,
+            processingQueue: processingQueue,
+            timeoutMs: LongRequestBudgetMs);
+
+        Task<ResultWrapper<PayloadStatusV1>> request = handler.HandleAsync(ExecutionPayload.Create(block));
+        (await verdicts.Queued(1).WaitAsync(TimeSpan.FromSeconds(10))).Removed(removal);
+
+        Assert.That((await request.WaitAsync(AnswerWait)).Data.Status, Is.EqualTo(expectedStatus));
     }
 
     [Test]
@@ -742,8 +795,8 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
 
     /// <summary>
     /// A payload sent again while its first copy is between verdict and commit is known to the tree but not yet
-    /// marked processed. Queued again it would be skipped as not better than head and answered INVALID, so the
-    /// handler waits for the first copy instead of enqueueing.
+    /// marked processed. Queued again it would be executed a second time, so the handler waits for the first copy
+    /// instead of enqueueing.
     /// </summary>
     [Test]
     public async Task ValidateBlockAndProcess_waits_for_a_known_copy_still_in_the_queue_instead_of_enqueueing_again()
@@ -1429,7 +1482,8 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         ISpecProvider? specProvider = null,
         ILogManager? logManager = null,
         IInvalidChainTracker? invalidChainTracker = null,
-        string? suggestedBlockError = "invalid")
+        string? suggestedBlockError = "invalid",
+        Action<ParallelUnbalancedWork.WorkerGroup?>? onValidation = null)
     {
         IPayloadPreparationService payloadPreparationService = Substitute.For<IPayloadPreparationService>();
         IBlockValidator blockValidator = Substitute.For<IBlockValidator>();
@@ -1449,7 +1503,6 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
             .WithNumber(block.Number - 1)
             .WithDifficulty(UInt256.Zero)
             .TestObject;
-        parent.TotalDifficulty = UInt256.Zero;
 
         Block head = Build.A.Block.WithHeader(parent).TestObject;
         // The block builder recomputes its header's hash; the parent keeps the one the block names.
@@ -1468,9 +1521,18 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         blockTree.GetInfo(block.Number, block.Hash!).Returns(_ =>
             (new BlockInfo(block.Hash!, UInt256.Zero) { WasProcessed = wasProcessedNow?.Invoke() ?? wasProcessed, BlockNumber = block.Number }, null));
 
+        blockValidator.ValidateOrphanedBlock(Arg.Any<Block>(), out Arg.Any<string?>())
+            .Returns(callInfo =>
+            {
+                onValidation?.Invoke(ParallelUnbalancedWork.GetCurrentGroup());
+                callInfo[1] = validateSuggestedBlock ? null : suggestedBlockError;
+                return validateSuggestedBlock;
+            });
+
         blockValidator.ValidateSuggestedBlock(Arg.Any<Block>(), Arg.Any<BlockHeader>(), out Arg.Any<string?>(), false)
             .Returns(callInfo =>
             {
+                onValidation?.Invoke(ParallelUnbalancedWork.GetCurrentGroup());
                 callInfo[2] = validateSuggestedBlock ? null : suggestedBlockError;
                 return validateSuggestedBlock;
             });

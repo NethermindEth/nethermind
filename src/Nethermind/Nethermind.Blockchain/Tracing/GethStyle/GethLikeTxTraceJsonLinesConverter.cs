@@ -45,7 +45,7 @@ internal class GethLikeTxTraceJsonLinesConverter : JsonConverter<GethTxFileTrace
         writer.WriteNumberValue(value.ProgramCounter);
 
         writer.WritePropertyName("op");
-        writer.WriteNumberValue((byte)value.OpcodeRaw);
+        writer.WriteNumberValue((byte)(value.OpcodeRaw ?? throw new InvalidOperationException("The trace entry has no opcode.")));
 
         writer.WritePropertyName("gas");
         HexWriter.WriteUlongHexStringValue(writer, value.Gas);

@@ -39,9 +39,9 @@ public class WebSocketExtensionsTests
 
         public override void Abort() => throw new NotImplementedException();
 
-        public override Task CloseAsync(WebSocketCloseStatus closeStatus, string statusDescription, CancellationToken cancellationToken) => Task.CompletedTask;
+        public override Task CloseAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken) => Task.CompletedTask;
 
-        public override Task CloseOutputAsync(WebSocketCloseStatus closeStatus, string statusDescription, CancellationToken cancellationToken) => throw new NotImplementedException();
+        public override Task CloseOutputAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken) => throw new NotImplementedException();
 
         public override void Dispose() => throw new NotImplementedException();
 
@@ -49,8 +49,8 @@ public class WebSocketExtensionsTests
         {
             LargestReceiveBuffer = Math.Max(LargestReceiveBuffer, buffer.Count);
             // Had to use Array.Fill as it is more performant
-            Array.Fill(buffer.Array, (byte)0, buffer.Offset, buffer.Count);
-            Payload?.CopyTo(buffer.Array, buffer.Offset);
+            Array.Fill(buffer.Array!, (byte)0, buffer.Offset, buffer.Count);
+            Payload?.CopyTo(buffer.Array!, buffer.Offset);
 
             if (_receiveResults.Count == 0 && ReturnTaskWithFaultOnEmptyQueue)
             {
@@ -78,12 +78,12 @@ public class WebSocketExtensionsTests
         }
 
         public override WebSocketCloseStatus? CloseStatus { get; }
-        public override string CloseStatusDescription { get; }
+        public override string CloseStatusDescription { get; } = null!;
         public override WebSocketState State => CurrentState;
         public WebSocketState CurrentState { get; set; } = WebSocketState.Open;
-        public override string SubProtocol { get; }
+        public override string SubProtocol { get; } = null!;
         public bool ReturnTaskWithFaultOnEmptyQueue { get; set; }
-        public byte[] Payload { get; init; }
+        public byte[]? Payload { get; init; }
     }
 
     [SetUp]
@@ -192,7 +192,7 @@ public class WebSocketExtensionsTests
 
     [TestCase(null, " from 203.0.113.7")]
     [TestCase("198.51.100.1", " from 203.0.113.7 (X-Forwarded-For: 198.51.100.1)")]
-    public async Task Created_client_logs_caller_address(string forwardedFor, string expectedFragment)
+    public async Task Created_client_logs_caller_address(string? forwardedFor, string expectedFragment)
     {
         const string secret = "private-rpc-parameter";
         const string request = "{\"params\":[\"" + secret + "\"]";
@@ -208,7 +208,6 @@ public class WebSocketExtensionsTests
         JsonRpcConfig config = new() { Enabled = true };
         JsonRpcWebSocketsModule module = new(
             new JsonRpcProcessor(service, config, Substitute.For<IFileSystem>(), new OneLoggerLogManager(new ILogger(logger))),
-            service,
             Substitute.For<IJsonRpcLocalStats>(),
             LimboLogs.Instance,
             new EthereumJsonSerializer(),

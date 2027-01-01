@@ -20,11 +20,8 @@ public interface IReceiptPruner
     void RemoveReceiptsRange(ulong fromInclusive, ulong toExclusive);
 
     /// <summary>Drops many ranges in one call, so a store keeping a hash-keyed cache can invalidate it once
-    /// instead of once per range. The default loops <see cref="RemoveReceiptsRange"/>.</summary>
-    void RemoveReceiptsRanges(IReadOnlyList<(ulong FromInclusive, ulong ToExclusive)> ranges)
-    {
-        foreach ((ulong fromInclusive, ulong toExclusive) in ranges) RemoveReceiptsRange(fromInclusive, toExclusive);
-    }
+    /// instead of once per range.</summary>
+    void RemoveReceiptsRanges(IReadOnlyList<(ulong FromInclusive, ulong ToExclusive)> ranges);
 
     /// <summary>Drops up to <paramref name="maxEntries"/> transaction-index entries naming blocks below
     /// <paramref name="retainedFromBlock"/>, from <paramref name="resumeFrom"/> on, except those of blocks

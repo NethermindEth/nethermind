@@ -11,7 +11,7 @@ namespace Nethermind.Merge.AuRa.Withdrawals;
 
 public class WithdrawalContractFactory : IWithdrawalContractFactory
 {
-    private readonly Address _contractAddress;
+    private readonly Address? _contractAddress;
 
     public WithdrawalContractFactory(AuRaChainSpecEngineParameters parameters)
     {

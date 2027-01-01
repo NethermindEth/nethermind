@@ -414,6 +414,72 @@ public class BlockDecoderTests
     }
 
     [Test]
+    public void Hashing_a_block_without_frame_transactions_allocates_nothing_after_warmup()
+    {
+        Transaction legacy = Build.A.Transaction.WithNonce(1).WithType(TxType.Legacy).Signed().TestObject;
+        Block block = Build.A.Block.WithNumber(1).WithBaseFeePerGas(1).WithTransactions(legacy).TestObject;
+        byte[] encoded = new BlockDecoder().Encode(block);
+        for (int i = 0; i < 8; i++)
+            BlockBodyDecoder.HashTransactionsOfBlock(encoded).Dispose();
+
+        // A per-call allocation shows in every window. Two one-offs show in one window only, so the minimum excludes
+        // them: the unused part of this thread's allocation context, which a background GC that finishes marking counts
+        // as allocated (dotnet/runtime#134724, fixed for .NET 12 by dotnet/runtime#134855), and the arrays rented anew
+        // after a gen2 collection trimmed the shared array pool.
+        long allocated = long.MaxValue;
+        for (int window = 0; window < 5; window++)
+        {
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            ArrayPoolSpan<ValueHash256> hashes = BlockBodyDecoder.HashTransactionsOfBlock(encoded);
+            allocated = Math.Min(allocated, GC.GetAllocatedBytesForCurrentThread() - start);
+            hashes.Dispose();
+        }
+
+        Assert.That(allocated, Is.Zero);
+    }
+
+    /// <summary>EIP-8141 § Transaction Hash: every path that hashes an encoded block gives a frame transaction its
+    /// signature hash, not the hash of its encoding.</summary>
+    [Test]
+    public void Frame_transaction_hash_is_the_signature_hash_on_every_encoded_block_path()
+    {
+        // The "mixed" vector of the EIP's test cases.
+        byte[] frameTxEncoding = Bytes.FromHexString(FrameTxSszTests.MixedTransaction);
+        Transaction frameTx = TxDecoder.Instance.Decode(frameTxEncoding, RlpBehaviors.SkipTypedWrapping)!;
+        // Without a hash, so receipt recovery from a block in memory has to compute it.
+        Transaction unhashed = TxDecoder.Instance.Decode(frameTxEncoding, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.ExcludeHashes)!;
+        Hash256 expected = new(Bytes.FromHexString(FrameTxSszTests.MixedWideSigHash).AsSpan(0, Hash256.Size));
+        Transaction legacy = Build.A.Transaction.WithNonce(1).WithType(TxType.Legacy).Signed().TestObject;
+        Block block = Build.A.Block.WithNumber(1).WithBaseFeePerGas(1).WithTransactions(legacy, frameTx).TestObject;
+        BlockDecoder decoder = new();
+        byte[] encoded = decoder.Encode(block);
+
+        using ArrayPoolSpan<ValueHash256> batch = BlockBodyDecoder.HashTransactionsOfBlock(encoded);
+        Transaction[] lazy = BlockBodyDecoder.DecodeEncodedTransactionsOfBlock(encoded);
+        ReceiptRecoveryBlock recovery = decoder.DecodeToReceiptRecoveryBlock(null, encoded, RlpBehaviors.None)
+            ?? throw new AssertionException("encoded block should decode for receipt recovery");
+        try
+        {
+            recovery.SkipNextTransaction();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(frameTx.Hash, Is.EqualTo(expected));
+                Assert.That(batch[0], Is.EqualTo(legacy.Hash!.ValueHash256));
+                Assert.That(batch[1], Is.EqualTo(expected.ValueHash256));
+                Assert.That(lazy[1].Hash, Is.EqualTo(expected));
+                Assert.That(recovery.GetNextTransactionValueHash(), Is.EqualTo(expected.ValueHash256));
+                Assert.That(unhashed.Hash, Is.Null);
+                Assert.That(new ReceiptRecoveryBlock(Build.A.Block.WithTransactions(unhashed).TestObject).GetNextTransactionHash(), Is.EqualTo(expected));
+            }
+        }
+        finally
+        {
+            recovery.Dispose();
+            foreach (Transaction transaction in lazy) TxDecoder.TxObjectPool.Return(transaction);
+        }
+    }
+
+    [Test]
     public void Receipt_recovery_transaction_at_an_index_does_not_reference_the_block_memory()
     {
         Transaction[] transactions =

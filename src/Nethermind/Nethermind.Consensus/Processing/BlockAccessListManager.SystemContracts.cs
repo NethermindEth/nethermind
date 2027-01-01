@@ -88,5 +88,6 @@ public partial class BlockAccessListManager
 
         TxProcessorWithWorldState postExecution = _txProcessorWithWorldStateManager.GetPostExecution();
         postExecution.ExecutionRequests.ProcessExecutionRequests(block, postExecution.WorldState, txReceipts, spec);
+        ReconcilePreBlockStorageWipes(block);
     }
 }

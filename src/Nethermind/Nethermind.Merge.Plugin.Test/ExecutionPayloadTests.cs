@@ -17,6 +17,7 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Merge.Plugin.Data;
 using Nethermind.Merge.Plugin.Handlers;
@@ -38,10 +39,10 @@ public class ExecutionPayloadTests
     {
         public bool Converted { get; private set; }
 
-        public override Result<Block> TryGetBlock(Nethermind.Int256.UInt256? totalDifficulty = null)
+        public override Result<Block> TryGetBlock()
         {
             Converted = true;
-            return base.TryGetBlock(totalDifficulty);
+            return base.TryGetBlock();
         }
     }
 
@@ -520,6 +521,80 @@ public class ExecutionPayloadTests
     }
 
     [Test]
+    public void Preparation_keeps_the_withdrawals_hook_and_releases_the_worker_after_conversion()
+    {
+        byte[][] transactions = EncodeTxs(64);
+        WithdrawalProbe payload = new() { Transactions = transactions, Withdrawals = [new Withdrawal { Address = TestItem.AddressA }] };
+        using ExecutionPayloadPreparation preparation = new(payload);
+        Block block = preparation.TryGetBlock().Data!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(block.WithdrawalsRoot, Is.SameAs(Keccak.EmptyTreeHash));
+            Assert.That(block.TxRoot, Is.EqualTo(TxTrie.CalculateRoot(transactions)));
+            Assert.That(payload.PendingRoot, Is.Null);
+        }
+    }
+
+    [Test]
+    public void Preparation_releases_the_worker_when_conversion_throws()
+    {
+        WithdrawalProbe payload = new() { Transactions = EncodeTxs(64), Withdrawals = [new Withdrawal { Address = TestItem.AddressA }], Throws = true };
+        using ExecutionPayloadPreparation preparation = new(payload);
+
+        Assert.Throws<InvalidOperationException>(() => preparation.TryGetBlock());
+        Assert.That(payload.PendingRoot, Is.Null);
+    }
+
+    [Test]
+    public void Conversion_builds_withdrawals_root_before_it_takes_the_pending_transactions_root()
+    {
+        List<string> calls = [];
+        Hash256 pendingRoot = Keccak.Compute("pending root");
+        OrderProbe payload = new(calls) { Transactions = EncodeTxs(2), Withdrawals = [], PendingRoot = new RecordingRootSource(calls, pendingRoot) };
+        Block block = payload.TryGetBlock().Data!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(calls, Is.EqualTo(new[] { "withdrawals", "transactions" }));
+            Assert.That(block.TxRoot, Is.SameAs(pendingRoot));
+        }
+    }
+
+    private sealed class WithdrawalProbe : ExecutionPayload
+    {
+        public bool Throws { get; init; }
+
+        protected override Hash256? BuildWithdrawalsRoot()
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(TransactionsRoot, Is.Null);
+                Assert.That(PendingRoot is not null, Is.EqualTo(!Core.Cpu.RuntimeInformation.IsSingleProcessor));
+            }
+            return Throws ? throw new InvalidOperationException() : Keccak.EmptyTreeHash;
+        }
+    }
+
+    private sealed class OrderProbe(List<string> calls) : ExecutionPayload
+    {
+        protected override Hash256? BuildWithdrawalsRoot()
+        {
+            calls.Add("withdrawals");
+            return base.BuildWithdrawalsRoot();
+        }
+    }
+
+    private sealed class RecordingRootSource(List<string> calls, Hash256 root) : ExecutionPayload.ITransactionRootSource
+    {
+        public Hash256? GetTransactionsRoot(byte[][] transactions)
+        {
+            calls.Add("transactions");
+            return root;
+        }
+    }
+
+    [Test]
     public void Preparation_recomputes_tx_root_when_transactions_change([Values] bool decoded)
     {
         byte[][] originalRlps = EncodeTxs(count: 64);
@@ -533,6 +608,54 @@ public class ExecutionPayloadTests
         Result<Block> block = preparation.TryGetBlock();
 
         Assert.That(block.Data!.Header.TxRoot, Is.EqualTo(TxTrie.CalculateRoot(replacementRlps)));
+    }
+
+    [TestCase(true, 1, false)]
+    [TestCase(false, 0, false)]
+    [TestCase(false, 1, true)]
+    public void Payload_hash_requires_a_valid_proof_claim(bool truncated, byte key, bool valid)
+    {
+        byte[] data = FrameTxTestFrames.ProofData([key], [1], []);
+        TxFrame proof = new(FrameMode.Proof, FrameFlags.None, TestItem.AddressB, 1, 0, truncated ? data[..^1] : data);
+        byte[] encoded = TxDecoder.Instance.Encode(FrameTxTestFrames.FrameTx(proof), RlpBehaviors.SkipTypedWrapping);
+        ExecutionPayload payload = new() { Transactions = [encoded] };
+        using ExecutionPayloadPreparation preparation = new(payload);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(payload.CalculateHashFromEncodedPayload(), valid ? Is.Not.Null : Is.Null);
+            Assert.That(preparation.TryGetBlock().IsError, Is.EqualTo(!valid));
+        }
+    }
+
+    [Test]
+    public void Malformed_frame_cannot_supply_a_payload_hash([Values(1, 65)] int count)
+    {
+        byte[][] transactions = EncodeTxs(count);
+        transactions[^1] = [(byte)TxType.FrameTx, Rlp.EmptyListByte];
+        ExecutionPayload payload = new() { Transactions = transactions };
+        using ExecutionPayloadPreparation preparation = new(payload);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(payload.CalculateHashFromEncodedPayload(), Is.Null);
+            Assert.That(preparation.TryGetBlock().IsError, Is.True);
+        }
+    }
+
+    [Test]
+    public void Missing_transaction_cannot_name_an_ancestor([Values] bool empty)
+    {
+        byte[][] transactions = new byte[1][];
+        if (empty) transactions[0] = [];
+        ExecutionPayload payload = new() { Transactions = transactions };
+        payload.BlockHash = payload.CalculateHashFromEncodedPayload() ?? TestItem.KeccakB;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(IExecutionPayloadParams.NameIfWellFormed(payload, TestItem.KeccakA), Is.Null);
+            Assert.That(payload.TryGetBlock().IsError, Is.True);
+        }
     }
 
     [Test]
@@ -720,11 +843,11 @@ public class ExecutionPayloadTests
 
     private const ulong Eip1559TransitionBlock = 12_965_000;
 
-    // (30M + 30M / 1024) / 10,500; doubled by the elasticity multiplier at the EIP-1559 fork block.
-    [TestCase(Eip1559TransitionBlock + 1, 2_859, true)]
-    [TestCase(Eip1559TransitionBlock + 1, 2_860, false)]
-    [TestCase(Eip1559TransitionBlock, 5_719, true)]
-    [TestCase(Eip1559TransitionBlock, 5_720, false)]
+    // (30M + 30M / 1024) / 9,000; doubled by the elasticity multiplier at the EIP-1559 fork block.
+    [TestCase(Eip1559TransitionBlock + 1, 3_336, true)]
+    [TestCase(Eip1559TransitionBlock + 1, 3_337, false)]
+    [TestCase(Eip1559TransitionBlock, 6_673, true)]
+    [TestCase(Eip1559TransitionBlock, 6_674, false)]
     public void Bounds_count_by_parent_gas_limit(ulong blockNumber, int count, bool expected)
     {
         bool result = Guard(parentProcessed: true).IsWithinParentGasLimit(Payload(count, blockNumber), London.Instance, out string? error, out Hash256? latestValidHash);
@@ -750,6 +873,40 @@ public class ExecutionPayloadTests
             Assert.That(result, Is.False);
             Assert.That(latestValidHash, Is.EqualTo(expected switch { "parent" => TestItem.KeccakA, "zero" => Keccak.Zero, _ => null }));
         }
+    }
+
+    [Test]
+    public void Names_an_ancestor_only_for_the_canonical_hash_of_a_zero_base_fee_payload([Values] bool baseFeeEncoded)
+    {
+        ExecutionPayload payload = ExecutionPayload.Create(Build.A.Block.WithNumber(1).WithBaseFeePerGas(0).TestObject);
+        payload.BlockHash = payload.TryGetBlock().Data!.Header.CalculateHash(baseFeeEncoded ? RlpBehaviors.Eip1559Header : RlpBehaviors.None);
+
+        Assert.That(IExecutionPayloadParams.NameIfWellFormed(payload, TestItem.KeccakA), Is.EqualTo(baseFeeEncoded ? TestItem.KeccakA : null));
+    }
+
+    [Test]
+    public void Names_an_ancestor_only_when_the_transactions_decode([Values] bool malformedTransaction, [Values] bool frame)
+    {
+        Transaction transaction = frame ? FrameTxTestFrames.FrameTx(FrameTxTestFrames.SelfVerify()) : Build.A.Transaction.SignedAndResolved().TestObject;
+        byte[] encoded = malformedTransaction
+            ? frame ? [(byte)TxType.FrameTx, 0xC0] : [0xC0]
+            : TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
+        DecodeProbePayload payload = DecodeProbePayload.From(Build.A.Block.WithNumber(1).TestObject);
+        payload.Transactions = [encoded];
+        payload.BlockHash = payload.CalculateHashFromEncodedPayload() ?? TestItem.KeccakB;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(IExecutionPayloadParams.NameIfWellFormed(payload, TestItem.KeccakA), Is.EqualTo(malformedTransaction ? null : TestItem.KeccakA));
+            Assert.That(payload.KeepsDecodedTransactions, Is.False, "A rejected payload must not keep its decoded transactions.");
+        }
+    }
+
+    private sealed class DecodeProbePayload : ExecutionPayload
+    {
+        public static DecodeProbePayload From(Block block) => Create<DecodeProbePayload>(block);
+
+        public bool KeepsDecodedTransactions => _transactions is not null;
     }
 
     private static readonly IReleaseSpec[] MinTransactionGasForks = [Frontier.Instance, London.Instance, Amsterdam.Instance, Eip8141Prototype.Instance];

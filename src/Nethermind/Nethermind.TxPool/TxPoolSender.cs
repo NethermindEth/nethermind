@@ -11,7 +11,7 @@ using Nethermind.Evm.TransactionProcessing;
 
 namespace Nethermind.TxPool
 {
-    public class TxPoolSender(ITxPool txPool, ITxSealer sealer, INonceManager nonceManager, IEthereumEcdsa ecdsa, IChainHeadSpecProvider specProvider) : ITxSender
+    public class TxPoolSender(ITxPool txPool, ITxSealer sealer, INonceManager nonceManager, IEthereumEcdsa ecdsa, IChainHeadSpecProvider specProvider, ITimestamper timestamper) : ITxSender
     {
         private static readonly AcceptTxResult SenderIsNotSigner = AcceptTxResult.Invalid.WithMessage("sender is not the signer");
 
@@ -23,6 +23,10 @@ namespace Nethermind.TxPool
 
         public ValueTask<(Hash256, AcceptTxResult?)> SendTransaction(MempoolTransaction tx, TxHandlingOptions txHandlingOptions)
         {
+            if (tx.Type == TxType.FrameTx && FrameTxValidation.HashingError(tx.Transaction) is { } hashingError)
+                return new((tx.Hash ?? Hash256.Zero, AcceptTxResult.Invalid.WithMessage(hashingError)));
+
+            tx.Timestamp = timestamper.UnixTime.Seconds;
             bool manageNonce = (txHandlingOptions & TxHandlingOptions.ManagedNonce) == TxHandlingOptions.ManagedNonce;
 
             // A sender recovered here is the signer; a sender the caller set is checked once the transaction is sealed.

@@ -191,6 +191,9 @@ public abstract class WorldStateDecorator(IWorldState state) : IWorldState
     public virtual void ResetTransient()
         => State.ResetTransient();
 
+    public virtual void RemoveEmptyAccounts(in Snapshot snapshot)
+        => State.RemoveEmptyAccounts(in snapshot);
+
     public virtual void AddAccountRead(Address address)
         => State.AddAccountRead(address);
 

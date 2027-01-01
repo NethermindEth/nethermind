@@ -41,7 +41,6 @@ public class ReceiptRegenerationModule : Module
         .AddSingleton<ReceiptsRegenerator>()
         .AddKeyedSingleton<IReceiptFinder>(IReceiptFinder.RegenerableKey, ctx => new RegeneratingReceiptFinder(
             ctx.Resolve<IReceiptFinder>(),
-            ctx.Resolve<IReceiptStorage>(),
             ctx.Resolve<IBlockFinder>(),
             ctx.Resolve<ReceiptsRegenerator>()));
 }

@@ -103,16 +103,6 @@ public class NewPayloadHandler(
                     blockHash = parentHash;
                 }
 
-                // Extract blobVersionedHashes from incoming request (params[1]) and store them
-                Hash256 parentHashObj = new(Bytes.FromHexString(parentHash));
-                JsonArray incomingBlobHashes = BlobHashComputer.ExtractBlobVersionedHashes(request.Params);
-                if (incomingBlobHashes.Count > 0)
-                {
-                    string[] hashArray = BlobHashComputer.ToStringArray(incomingBlobHashes);
-                    _payloadTracker.AssociateBlobVersionedHashes(parentHashObj, hashArray);
-                    _logger.Info($"Stored {hashArray.Length} blobVersionedHashes from incoming newPayload request for parent hash {parentHash}");
-                }
-
                 // Generate a synthetic FCU request
                 _logger.Debug($"Generating synthetic FCU request using parentHash: {parentHash}");
                 JsonRpcRequest fcuRequest = GenerateSyntheticFcuRequest(request, parentHash);
@@ -181,16 +171,6 @@ public class NewPayloadHandler(
                 // Convert parentHash to Hash256 to look up in the payload tracker
                 Hash256 parentHashObj = new(Bytes.FromHexString(parentHash));
 
-                // Extract blobVersionedHashes from incoming request (params[1])
-                JsonArray incomingBlobHashes = BlobHashComputer.ExtractBlobVersionedHashes(request.Params);
-                if (incomingBlobHashes.Count > 0)
-                {
-                    // Store the blob versioned hashes for this block for later retrieval
-                    string[] hashArray = BlobHashComputer.ToStringArray(incomingBlobHashes);
-                    _payloadTracker.AssociateBlobVersionedHashes(parentHashObj, hashArray);
-                    _logger.Info($"Stored {hashArray.Length} blobVersionedHashes from incoming newPayload request for parent hash {parentHash}");
-                }
-
                 // Try to get payloadId associated with this parent hash
                 if (_payloadTracker.TryGetPayloadId(parentHashObj, out string? payloadId) && !string.IsNullOrEmpty(payloadId))
                 {
@@ -212,9 +192,6 @@ public class NewPayloadHandler(
                 _logger.Error($"Error in {_config.ValidationMode} validation flow: {(SensitiveLogMasking.Enabled ? ex.GetType().Name : ex.Message)}", SensitiveLogMasking.Enabled ? null : ex);
             }
 
-            // Register this newPayload for future reference
-            _payloadTracker.RegisterNewPayload(blockHash, parentHash);
-
             // Forward the original request to get the actual response
             JsonRpcResponse response = await _requestForwarder.ForwardRequestToExecutionClient(request);
 
@@ -222,6 +199,11 @@ public class NewPayloadHandler(
             if (response.Result is JsonObject result && result["status"] is not null)
             {
                 string status = result["status"]?.ToString() ?? "unknown";
+                if (response.Error is null && status is "VALID" or "ACCEPTED")
+                {
+                    _payloadTracker.RegisterNewPayload(blockHash, parentHash);
+                }
+
                 _logger.Info($"{_config.ValidationMode} validation block {blockHash} status: {status}");
             }
 
@@ -298,18 +280,5 @@ public class NewPayloadHandler(
             JsonArray { Count: > 0 } arr when arr[0] is JsonObject nested => nested[ParentHashKey]?.ToString() ?? string.Empty,
             _ => string.Empty
         };
-    }
-
-    private static string ExtractParentBeaconBlockRoot(JsonArray parameters)
-    {
-        if (parameters is null || parameters.Count < 3)
-            return string.Empty;
-
-        // The parentBeaconBlockRoot is the third parameter in the NewPayloadV4 request
-        JsonNode? parentBeaconBlockRoot = parameters[2];
-        if (parentBeaconBlockRoot is null || parentBeaconBlockRoot.GetValueKind() == JsonValueKind.Null)
-            return string.Empty;
-
-        return parentBeaconBlockRoot.ToString();
     }
 }

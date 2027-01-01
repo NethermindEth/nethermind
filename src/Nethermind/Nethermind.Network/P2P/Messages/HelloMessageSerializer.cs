@@ -3,6 +3,7 @@
 
 using System;
 using System.Text;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -65,11 +66,10 @@ namespace Nethermind.Network.P2P.Messages
             RlpReader reader = new(msgBytes);
             RlpReader ctx = reader.EnterSequence(out int itemLength);
 
-            HelloMessage helloMessage = new();
-            helloMessage.P2PVersion = ctx.DecodeByte();
-            helloMessage.ClientId = ctx.DecodeString(ClientIdRlpLimit);
+            byte p2PVersion = ctx.DecodeByte();
+            string clientId = ctx.DecodeString(ClientIdRlpLimit);
 
-            helloMessage.Capabilities = ctx.DecodeNonNullArrayPoolList(static (ref RlpReader c) =>
+            ArrayPoolList<Capability> capabilities = ctx.DecodeNonNullArrayPoolList(static (ref RlpReader c) =>
             {
                 RlpReader fields = c.EnterSequence(out int capabilityLength);
 
@@ -84,25 +84,38 @@ namespace Nethermind.Network.P2P.Messages
                 return new Capability(protocolCode, version);
             }, limit: RlpLimit.L64);
 
-            helloMessage.ListenPort = ctx.DecodePositiveInt();
-
-            ReadOnlySpan<byte> publicKeyBytes = ctx.DecodeByteArraySpan(RlpLimit.L64);
-            if (publicKeyBytes.Length != PublicKey.LengthInBytes &&
-                publicKeyBytes.Length != PublicKey.PrefixedLengthInBytes)
+            try
             {
-                throw new NetworkingException(
-                    $"Client {helloMessage.ClientId} sent an invalid public key format " +
-                    $"(length was {publicKeyBytes.Length})",
-                    NetworkExceptionType.HandshakeOrInit);
-            }
-            else
-            {
-                helloMessage.NodeId = new PublicKey(publicKeyBytes);
-            }
+                int listenPort = ctx.ReadInteger<ushort>();
 
-            // EIP-8: later versions can append items.
-            reader.ExitSequenceIgnoringRest(ctx, itemLength);
-            return helloMessage;
+                ReadOnlySpan<byte> publicKeyBytes = ctx.DecodeByteArraySpan(RlpLimit.L64);
+                if (publicKeyBytes.Length != PublicKey.LengthInBytes &&
+                    publicKeyBytes.Length != PublicKey.PrefixedLengthInBytes)
+                {
+                    throw new NetworkingException(
+                        $"Client {clientId} sent an invalid public key format " +
+                        $"(length was {publicKeyBytes.Length})",
+                        NetworkExceptionType.HandshakeOrInit);
+                }
+
+                PublicKey nodeId = new(publicKeyBytes);
+
+                // EIP-8: later versions can append items.
+                reader.ExitSequenceIgnoringRest(ctx, itemLength);
+                return new HelloMessage
+                {
+                    P2PVersion = p2PVersion,
+                    ClientId = clientId,
+                    Capabilities = capabilities,
+                    ListenPort = listenPort,
+                    NodeId = nodeId
+                };
+            }
+            catch
+            {
+                capabilities.Dispose();
+                throw;
+            }
         }
     }
 }

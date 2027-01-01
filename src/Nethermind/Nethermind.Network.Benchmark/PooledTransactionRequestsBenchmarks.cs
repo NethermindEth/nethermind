@@ -28,17 +28,17 @@ public class PooledTransactionRequestsBenchmarks
     {
         long id = ++_id;
         _baseline.Set(id, _hashes.AsSpan().ToArray());
-        _baseline.Delete(id, out ValueHash256[] hashes);
-        return hashes[^1];
+        _baseline.Delete(id, out ValueHash256[]? hashes);
+        return hashes![^1];
     }
 
     [Benchmark]
     public ValueHash256 PoolAndClaim()
     {
         long id = ++_id;
-        _requests.Add(id, _hashes);
-        _requests.TryClaim(id, out PooledTransactionRequests.Request request);
-        using (request) return request.Hashes[^1];
+        _requests.TryAdd(id, _hashes);
+        _requests.TryClaim(id, out PooledTransactionRequests.Request? request);
+        using (request) return request!.Hashes[^1];
     }
 
     [GlobalCleanup]

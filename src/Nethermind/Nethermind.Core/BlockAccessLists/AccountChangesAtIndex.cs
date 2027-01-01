@@ -27,6 +27,9 @@ public class AccountChangesAtIndex(Address address)
     /// <summary>Physical existence after a mutation at this index, independently of EIP-161 emptiness.</summary>
     public bool? AccountExists { get; internal set; }
 
+    /// <summary>How this index removed storage the account held before the block, which a block access list cannot express.</summary>
+    public PreBlockStorageWipe PreBlockStorageWipe { get; internal set; }
+
     public UInt256? PreTxBalance { get; internal set; }
     /// <summary>The nonce before the transaction, or <see langword="null"/> until a nonce change records it.</summary>
     public ulong? PreTxNonce { get; internal set; }
@@ -268,14 +271,24 @@ public class AccountChangesAtIndex(Address address)
     }
 
     /// <summary>Records a slot's transaction prestate known before its first write, such as one hidden by a storage clear.</summary>
-    public void SeedPreTxStorage(in UInt256 key, in UInt256 value)
+    /// <returns>Whether the slot had no prestate before.</returns>
+    public bool SeedPreTxStorage(in UInt256 key, in UInt256 value)
     {
         ref StorageSlot slot = ref GetOrAddSlot(in key);
-        if (slot.HasPreTx) return;
+        if (slot.HasPreTx) return false;
 
         slot.PreTx = value;
         slot.HasPreTx = true;
         slot.JournalEpoch = ulong.MaxValue;
+        return true;
+    }
+
+    /// <summary>Undoes <see cref="SeedPreTxStorage"/> for a slot.</summary>
+    internal void RemovePreTxStorage(in UInt256 key)
+    {
+        ref StorageSlot slot = ref FindSlot(in key);
+        slot.PreTx = default;
+        slot.HasPreTx = false;
     }
 
     /// <summary>Reads the captured transaction-prestate value for a slot, if one was recorded this transaction.</summary>
@@ -384,6 +397,7 @@ public class AccountChangesAtIndex(Address address)
         NonceChange = null;
         CodeChange = null;
         AccountExists = null;
+        PreBlockStorageWipe = PreBlockStorageWipe.None;
         PreTxBalance = null;
         PreTxNonce = null;
         PreTxCode = default;

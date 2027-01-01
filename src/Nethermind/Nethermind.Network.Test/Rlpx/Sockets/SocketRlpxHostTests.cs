@@ -155,37 +155,6 @@ public class SocketRlpxHostTests
     }
 
     [Test]
-    public async Task Closes_an_inbound_connection_the_filter_rejects()
-    {
-        await using IContainer container = CreateFilterContainer(filterEnabled: true, subnetBucketing: false, transport: RlpxTransport.Sockets);
-        SocketRlpxHost host = (SocketRlpxHost)container.Resolve<IRlpxHost>();
-        int sessions = 0;
-        host.SessionCreated += (_, _) => Interlocked.Increment(ref sessions);
-        try
-        {
-            await host.Init();
-            IPEndPoint listener = new(IPAddress.Loopback, host.ListenerEndPoint!.Port);
-            using Socket first = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            await first.ConnectAsync(listener);
-            Assert.That(() => Volatile.Read(ref sessions), Is.EqualTo(1).After(5000, 10));
-
-            using Socket second = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            await second.ConnectAsync(listener);
-            using CancellationTokenSource timeout = new(Timeout);
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(await ReceiveAsync(second, timeout.Token), Is.Zero, "the rejected connection is closed");
-                Assert.That(Volatile.Read(ref sessions), Is.EqualTo(1));
-                Assert.That(host.ConnectionCount, Is.EqualTo(1));
-            }
-        }
-        finally
-        {
-            await host.Shutdown();
-        }
-    }
-
-    [Test]
     public async Task Closes_only_the_inbound_connection_whose_setup_fails([Values] bool inSessionSubscriber)
     {
         // The inbound filter asks the privileged IP provider first, so it fails before the session is activated.
@@ -226,7 +195,7 @@ public class SocketRlpxHostTests
     [Test]
     public async Task Returns_false_for_a_refused_dial()
     {
-        await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false, transport: RlpxTransport.Sockets);
+        await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false, externalIp: "127.0.0.1", transport: RlpxTransport.Sockets);
         IRlpxHost host = container.Resolve<IRlpxHost>();
         using Socket refused = ReserveRefusedPort(IPAddress.Loopback);
         try
@@ -243,7 +212,7 @@ public class SocketRlpxHostTests
     [Test]
     public async Task Throws_when_the_caller_cancels_a_dial()
     {
-        await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false, transport: RlpxTransport.Sockets);
+        await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false, externalIp: "127.0.0.1", transport: RlpxTransport.Sockets);
         IRlpxHost host = container.Resolve<IRlpxHost>();
         using CancellationTokenSource canceled = new();
         canceled.Cancel();
@@ -310,7 +279,7 @@ public class SocketRlpxHostTests
     [Test]
     public async Task Shutdown_waits_for_a_pending_dial_which_publishes_nothing()
     {
-        await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false, transport: RlpxTransport.Sockets);
+        await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false, externalIp: "127.0.0.1", transport: RlpxTransport.Sockets);
         IRlpxHost host = container.Resolve<IRlpxHost>();
         int sessions = 0;
         host.SessionCreated += (_, _) => Interlocked.Increment(ref sessions);

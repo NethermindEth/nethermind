@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Crypto;
 using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -14,13 +15,7 @@ using NUnit.Framework;
 
 namespace Nethermind.Core.Test.Encoding;
 
-/// <summary>
-/// Round-trips of the EIP-8141 frame transaction payload
-/// <c>[chain_id, nonce, sender, frames, signatures, fees, blob_versioned_hashes]</c>, where
-/// <c>fees = [max_priority_fee_per_gas, max_fee_per_gas, max_fee_per_blob_gas]</c>, and the
-/// <c>compute_sig_hash</c> elision rule.
-/// The generic transaction comparer does not cover frame fields, so they are asserted explicitly.
-/// </summary>
+/// <summary>Round-trips of the EIP-8141 frame transaction and validation of its RLP fields.</summary>
 [TestFixture]
 public class FrameTxDecoderTests
 {
@@ -28,8 +23,6 @@ public class FrameTxDecoderTests
     private const int FrameDataDecodeCap = 30 * 1024 * 1024;
     // The largest RLP sequence prefix still carrying its content length inline (0xc0 + 55).
     private const int ShortSequencePrefixMax = 0xf7;
-    // What the decoder divides the available bytes by: a signature entry is a four-item sequence.
-    private const int MinSignatureRlpLength = 5;
 
     private static readonly TxDecoder _txDecoder = TxDecoder.Instance;
 
@@ -57,14 +50,38 @@ public class FrameTxDecoderTests
             Assert.That(decoded.BlobVersionedHashes ?? [], Is.EqualTo(tx.BlobVersionedHashes ?? []));
         }
 
-        AssertFramesEqual(decoded.Frames!, tx.Frames!);
-        AssertSignaturesEqual(decoded.FrameSignatures!, tx.FrameSignatures!);
+        AssertFramesEqual(decoded.Frames!, tx.Frames!, tx.SenderAddress);
+    }
+
+    [Test]
+    public void Valid_payload_leaves_its_sibling_readable()
+    {
+        Transaction first = CreateFrameTx();
+        Transaction second = CreateFrameTx();
+        second.Nonce++;
+        int secondLength = _txDecoder.GetLength(second, RlpBehaviors.None);
+        byte[] bytes = new byte[_txDecoder.GetLength(first, RlpBehaviors.None) + secondLength];
+        RlpWriter writer = RlpWriter.ContentWriter(bytes);
+        _txDecoder.Encode(ref writer, first);
+        _txDecoder.Encode(ref writer, second);
+
+        RlpReader reader = new(bytes);
+        Transaction decodedFirst = _txDecoder.Decode(ref reader)!;
+        Assert.That(reader.Remaining, Is.EqualTo(secondLength));
+        Transaction decodedSecond = _txDecoder.Decode(ref reader)!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(decodedFirst.SenderAddress, Is.EqualTo(first.SenderAddress));
+            Assert.That(decodedSecond.Nonce, Is.EqualTo(second.Nonce));
+            Assert.That(decodedSecond.SenderAddress, Is.EqualTo(second.SenderAddress));
+            Assert.That(reader.Remaining, Is.Zero);
+        }
     }
 
     [Test]
     public void Decode_PayloadWithTrailingSignature_Throws()
     {
-        // The payload is exactly 7 fields with no envelope signature, so an appended [v, r, s] triple must be
+        // The payload is exactly 6 fields with no envelope signature, so an appended [v, r, s] triple must be
         // rejected: decoding it with a spurious signature is a divergence that also changes the transaction hash.
         byte[] payload = TypedPayload(FrameTxBody(trailing:
             [Rlp.Encode(27L), Rlp.Encode(new byte[32]), Rlp.Encode(new byte[32])]));
@@ -81,9 +98,6 @@ public class FrameTxDecoderTests
     [Test]
     public void Decode_PayloadWithEmptySenderField_Throws()
     {
-        // The sender is mandatory: a frame transaction names its payer outright rather than recovering
-        // it from an envelope signature, so — unlike `to` or a frame target — an empty field has no
-        // "absent" meaning and must not decode to a null sender.
         byte[] payload = TypedPayload(FrameTxBody(sender: Rlp.Encode(Array.Empty<byte>()))); // the empty string 0x80
 
         void Decode()
@@ -105,6 +119,8 @@ public class FrameTxDecoderTests
     /// range checks in <see cref="FrameTxValidation.IsWellFormed"/> remain the only thing rejecting it.</remarks>
     [TestCase((byte)7, (byte)0, FrameTxValidation.InvalidMode, TestName = "Decode_FrameModeAboveTheDefinedRange_DecodesAndFailsValidation")]
     [TestCase((byte)1, (byte)8, FrameTxValidation.InvalidFlags, TestName = "Decode_FrameFlagsWithAnUndefinedBit_DecodesAndFailsValidation")]
+    [TestCase((byte)FrameMode.Verify, (byte)0x40, FrameTxValidation.InvalidFlags, TestName = "Decode_VerifyFrameWithReservedBitSix_DecodesAndFailsValidation")]
+    [TestCase((byte)FrameMode.Proof, (byte)0x40, FrameTxValidation.InvalidFlags, TestName = "Decode_ProofFrameWithReservedBitSix_DecodesAndFailsValidation")]
     public void Decode_FrameCarryingAnUndefinedWireValue_DecodesButFailsValidation(byte mode, byte flags, string expectedError)
     {
         byte[] payload = TypedPayload(FrameTxBody(frames: RlpTestHelper.EncodeSequence(new[] { RawFrame(mode, flags) })));
@@ -121,6 +137,44 @@ public class FrameTxDecoderTests
         }
     }
 
+    /// <summary>EIP-8141: every frame has six items, <c>limits</c> a two-item list and <c>data</c> a byte string.</summary>
+    [TestCaseSource(nameof(MalformedFrameCases))]
+    public void Decode_FrameOfAnotherShape_Throws(byte[] frame)
+    {
+        void Decode()
+        {
+            RlpReader reader = new(TypedPayload(FrameTxBody(frames: RlpTestHelper.EncodeSequence(new[] { frame }))));
+            _txDecoder.DecodeGuardNotNull(ref reader, RlpBehaviors.SkipTypedWrapping);
+        }
+
+        Assert.That(Decode, Throws.InstanceOf<RlpReaderException>());
+    }
+
+    private static IEnumerable<TestCaseData> MalformedFrameCases()
+    {
+        byte[] mode = Rlp.Encode((byte)FrameMode.Default);
+        byte[] flags = Rlp.Encode((byte)FrameFlags.None);
+        byte[] target = Rlp.Encode(TestItem.AddressB.Bytes);
+        byte[] limits = RlpTestHelper.EncodeSequence(Rlp.Encode(1_000L), Rlp.Encode(0L));
+        byte[] value = Rlp.Encode(0L);
+        byte[] data = Rlp.Encode(new byte[] { 0x01, 0x02 });
+
+        yield return new TestCaseData(RlpTestHelper.EncodeSequence([mode, flags, Rlp.Encode(Array.Empty<byte>()), limits, value, data]))
+            .SetName("Decode_FrameWithEmptyTarget_Throws");
+        yield return new TestCaseData(RlpTestHelper.EncodeSequence([mode, flags, target, limits, value]))
+            .SetName("Decode_FrameWithFiveItems_Throws");
+        yield return new TestCaseData(RlpTestHelper.EncodeSequence([mode, flags, target, limits, value, data, data]))
+            .SetName("Decode_FrameWithSevenItems_Throws");
+        yield return new TestCaseData(RlpTestHelper.EncodeSequence([mode, flags, target, RlpTestHelper.EncodeSequence(Rlp.Encode(1_000L)), value, data]))
+            .SetName("Decode_FrameWithOneItemLimits_Throws");
+        yield return new TestCaseData(RlpTestHelper.EncodeSequence([mode, flags, target, RlpTestHelper.EncodeSequence(Rlp.Encode(1_000L), Rlp.Encode(0L), Rlp.Encode(0L)), value, data]))
+            .SetName("Decode_FrameWithThreeItemLimits_Throws");
+        yield return new TestCaseData(RlpTestHelper.EncodeSequence([mode, flags, target, Rlp.Encode(1_000L), value, data]))
+            .SetName("Decode_FrameWithScalarLimits_Throws");
+        yield return new TestCaseData(RlpTestHelper.EncodeSequence([mode, flags, target, limits, value, RlpTestHelper.EncodeSequence(Rlp.Encode(new byte[] { 0x01 }), Rlp.Encode(4L))]))
+            .SetName("Decode_FrameWithListData_Throws");
+    }
+
     /// <summary>A frame tuple built from raw mode and flag bytes, bypassing <see cref="TxFrame"/>.</summary>
     private static byte[] RawFrame(byte mode, byte flags) =>
         RlpTestHelper.EncodeSequence([
@@ -129,55 +183,123 @@ public class FrameTxDecoderTests
             Rlp.Encode(TestItem.AddressB.Bytes),
             RlpTestHelper.EncodeSequence(Rlp.Encode(1_000L), Rlp.Encode(0L)), // limits
             Rlp.Encode(0L),                                 // value
-            Rlp.Encode(Array.Empty<byte>())]);              // data
+            Rlp.Encode(mode == (byte)FrameMode.Proof ? FrameTxTestFrames.ProofData([1], [], []) : Array.Empty<byte>())]);
 
     [Test]
-    public void ComputeSigHash_CanonicalHashSignatureBytesChange_HashUnchanged()
+    public void Frame_with_implicit_target_encodes_and_hashes_as_the_sender()
     {
-        Transaction first = CreateFrameTx(signatures:
-            [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, null, default, FilledBytes(65, 0x11))]);
-        Transaction second = CreateFrameTx(signatures:
-            [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, null, default, FilledBytes(65, 0x22))]);
+        Transaction implicitTarget = CreateFrameTx([Frame()]);
+        Transaction explicitTarget = CreateFrameTx([Frame(target: implicitTarget.SenderAddress)]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(EncodeConsensusPayload(implicitTarget), Is.EqualTo(EncodeConsensusPayload(explicitTarget)));
+            Assert.That(implicitTarget.CalculateHash(), Is.EqualTo(explicitTarget.CalculateHash()));
+            Assert.That(FrameTxHash.ComputeFullHash(implicitTarget), Is.EqualTo(FrameTxHash.ComputeFullHash(explicitTarget)));
+        }
+    }
+
+    [Test]
+    public void ComputeSigHash_ProofBytesChange_HashUnchanged([Values] bool zeroMsg)
+    {
+        byte msg = zeroMsg ? (byte)0x00 : (byte)0xab;
+        Transaction first = CreateFrameTx(frames: [ProofFrame(msg, FilledBytes(65, 0x11)), Frame()]);
+        Transaction second = CreateFrameTx(frames: [ProofFrame(msg, FilledBytes(65, 0x22)), Frame()]);
 
         Assert.That(FrameTxSigHash.ComputeValue(second), Is.EqualTo(FrameTxSigHash.ComputeValue(first)));
     }
 
-    [Test]
-    public void ComputeSigHash_CanonicalHashSignatureLengthChange_HashChanges()
+    /// <summary>The hash covers the claim, the proof's length and the flags.</summary>
+    [TestCase(65, 0x01, FrameFlags.None, TestName = "ComputeSigHash_ProofLengthChange_HashChanges")]
+    [TestCase(64, 0x02, FrameFlags.None, TestName = "ComputeSigHash_ClaimChange_HashChanges")]
+    public void ComputeSigHash_ClaimOrProofLengthChange_HashChanges(int proofLength, byte key, FrameFlags flags)
     {
-        Transaction first = CreateFrameTx(signatures:
-            [new TxFrameSignature(TxFrameSignature.SchemeArbitrary, null, default, FilledBytes(65, 0x11))]);
-        Transaction second = CreateFrameTx(signatures:
-            [new TxFrameSignature(TxFrameSignature.SchemeArbitrary, null, default, FilledBytes(66, 0x11))]);
+        Transaction first = CreateFrameTx(frames: [ProofFrame(0xab, FilledBytes(64, 0x11)), Frame()]);
+        Transaction second = CreateFrameTx(frames: [ProofFrame(0xab, FilledBytes(proofLength, 0x11), flags, key), Frame()]);
 
         Assert.That(FrameTxSigHash.ComputeValue(second), Is.Not.EqualTo(FrameTxSigHash.ComputeValue(first)));
     }
 
-    [TestCase(0, "c4018080" + "80")]
-    [TestCase(65, "c4018080" + "41")]
-    [TestCase(128, "c5018080" + "8180")]
-    public void ElidedCanonicalSignature_EncodesLengthAsRlpInteger(int signatureLength, string expectedHex)
+    /// <summary>EIPs#12974: a transaction differing only in same-length proof bytes keeps its hash and changes its full hash.</summary>
+    [Test]
+    public void CalculateHash_ProofSwappedTwin_SharesHashAndDiffersInFullHash([Values] bool leadingProof)
     {
-        TxFrameSignature entry = new(TxFrameSignature.SchemeSecp256k1, null, default, new byte[signatureLength]);
-        byte[] buffer = new byte[16];
-        RlpWriter writer = RlpWriter.ContentWriter(buffer);
+        TxFrame[] Frames(byte fill) => leadingProof
+            ? [ProofFrame(0xab, FilledBytes(65, fill)), Frame()]
+            : [Frame(), ProofFrame(0xab, FilledBytes(65, fill))];
+        Transaction first = CreateFrameTx(frames: Frames(0x11));
+        Transaction second = CreateFrameTx(frames: Frames(0x22));
 
-        TxFrameSignatureDecoder.Instance.Encode(ref writer, entry, elideCanonicalSignatureBytes: true);
-
-        Assert.That(buffer.AsSpan(0, writer.Length).ToArray(), Is.EqualTo(Bytes.FromHexString(expectedHex)));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(second.CalculateHash(), Is.EqualTo(first.CalculateHash()));
+            Assert.That(FrameTxHash.ComputeFullHash(second), Is.Not.EqualTo(FrameTxHash.ComputeFullHash(first)));
+        }
     }
 
     [Test]
-    public void ComputeSigHash_ExplicitDigestSignatureBytesChange_HashChanges()
+    public void GetFullHash_NonFrameTransaction_IsTheHash()
     {
-        // A 32-byte msg signs an external digest; its raw bytes stay in the preimage.
-        byte[] digest = FilledBytes(32, 0xab);
-        Transaction first = CreateFrameTx(signatures:
-            [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, null, digest, FilledBytes(65, 0x11))]);
-        Transaction second = CreateFrameTx(signatures:
-            [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, null, digest, FilledBytes(65, 0x22))]);
+        Transaction legacy = Build.A.Transaction.WithType(TxType.Legacy).Signed().TestObject;
 
-        Assert.That(FrameTxSigHash.ComputeValue(second), Is.Not.EqualTo(FrameTxSigHash.ComputeValue(first)));
+        Assert.That(FrameTxHash.GetFullHash(legacy), Is.EqualTo(legacy.Hash));
+    }
+
+    /// <summary>The hash is also computed before validation, so it must not throw past <c>MAX_FRAMES</c> proof frames.</summary>
+    [Test]
+    public void CalculateHash_MoreProofFramesThanMaxFrames_DoesNotThrow([Values(Eip8141Constants.MaxFrames, Eip8141Constants.MaxFrames + 1)] int proofCount)
+    {
+        TxFrame[] frames = new TxFrame[proofCount + 1];
+        for (int i = 0; i < proofCount; i++) frames[i] = ProofFrame(0xab, FilledBytes(65, (byte)i));
+        frames[proofCount] = Frame();
+
+        Assert.DoesNotThrow(() => CreateFrameTx(frames).CalculateHash());
+    }
+
+    [Test]
+    public void FrameSigHash_HashReset_Dropped([Values] bool viaCopy)
+    {
+        Transaction decoded = EncodeDecode(CreateFrameTx(frames: [ProofFrame(0x00, FilledBytes(65, 0x11)), Frame()]));
+        Transaction tx = viaCopy ? new Transaction() : decoded;
+        if (viaCopy) decoded.CopyTo(tx);
+        else tx.Hash = null;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(decoded.FrameSigHash, viaCopy ? Is.Not.Null : Is.Null);
+            Assert.That(tx.FrameSigHash, Is.Null);
+            Assert.That(FrameTxSigHash.GetValue(tx), Is.EqualTo(FrameTxSigHash.ComputeValue(decoded)));
+        }
+    }
+
+    [Test]
+    public void FrameSigHash_PreHashSet_Dropped([Values] bool memory)
+    {
+        Transaction tx = EncodeDecode(CreateFrameTx(frames: [ProofFrame(0x00, FilledBytes(65, 0x11)), Frame()]));
+        byte[] encoding = EncodeConsensusPayload(tx);
+        Assert.That(tx.FrameSigHash, Is.Not.Null);
+
+        if (memory) tx.SetPreHashMemoryNoLock(encoding);
+        else tx.SetPreHash(encoding);
+
+        Assert.That(tx.FrameSigHash, Is.Null);
+    }
+
+    [Test]
+    public void FrameSigHash_DecodedIntoReusedDestinationExcludingHashes_Dropped()
+    {
+        Transaction? tx = EncodeDecode(CreateFrameTx(frames: [ProofFrame(0x00, FilledBytes(65, 0x11)), Frame()]));
+        Transaction other = CreateFrameTx(frames: [ProofFrame(0x00, FilledBytes(65, 0x22)), Frame(gasLimit: 100_001)]);
+        Assert.That(tx.FrameSigHash, Is.Not.Null);
+
+        RlpReader reader = new(EncodeConsensusPayload(other));
+        _txDecoder.Decode(ref reader, ref tx, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.ExcludeHashes);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tx!.FrameSigHash, Is.Null);
+            Assert.That(FrameTxSigHash.GetValue(tx), Is.EqualTo(FrameTxSigHash.ComputeValue(other)));
+        }
     }
 
     [Test]
@@ -219,13 +341,13 @@ public class FrameTxDecoderTests
     /// <param name="signatures">Replaces the signatures field; defaults to the empty list.</param>
     /// <param name="fees">Replaces the fees field; defaults to three zero per-gas fees.</param>
     /// <param name="trailing">Extra elements appended after <c>blob_versioned_hashes</c>.</param>
-    private static byte[] FrameTxBody(byte[]? chainId = null, byte[]? nonce = null, byte[]? sender = null, byte[]? signatures = null, byte[]? frames = null, byte[]? fees = null, params byte[][] trailing) =>
+    private static byte[] FrameTxBody(byte[]? chainId = null, byte[]? nonce = null, byte[]? sender = null, byte[]? frames = null, byte[]? fees = null, params byte[][] trailing) =>
         RlpTestHelper.EncodeSequence([
             chainId ?? Rlp.Encode(TestBlockchainIds.ChainId),
+            RlpTestHelper.EncodeSequence(),                 // nonce_keys
             nonce ?? Rlp.Encode(0L),                        // nonce
             sender ?? Rlp.Encode(TestItem.AddressA.Bytes),  // sender
             frames ?? RlpTestHelper.EncodeSequence(),       // frames
-            signatures ?? RlpTestHelper.EncodeSequence(),   // signatures
             fees ?? RlpTestHelper.EncodeSequence(Rlp.Encode(0L), Rlp.Encode(0L)),
             RlpTestHelper.EncodeSequence(),                 // blob_versioned_hashes
             .. trailing]);
@@ -257,6 +379,8 @@ public class FrameTxDecoderTests
     public void ComputeSigHash_NonceKeysChange_HashChanges()
     {
         Transaction legacy = CreateFrameTx();
+        Transaction empty = CreateFrameTx();
+        empty.NonceKeys = [];
         Transaction legacyKey = CreateFrameTx();
         legacyKey.NonceKeys = [UInt256.Zero];
         Transaction otherKey = CreateFrameTx();
@@ -264,6 +388,8 @@ public class FrameTxDecoderTests
 
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(EncodeConsensusPayload(empty), Is.EqualTo(EncodeConsensusPayload(legacy)));
+            Assert.That(FrameTxSigHash.ComputeValue(empty), Is.EqualTo(FrameTxSigHash.ComputeValue(legacy)));
             Assert.That(FrameTxSigHash.ComputeValue(legacyKey), Is.Not.EqualTo(FrameTxSigHash.ComputeValue(legacy)));
             Assert.That(FrameTxSigHash.ComputeValue(otherKey), Is.Not.EqualTo(FrameTxSigHash.ComputeValue(legacyKey)));
         }
@@ -288,13 +414,13 @@ public class FrameTxDecoderTests
             Frame(mode: FrameMode.Sender, gasLimit: ulong.MaxValue - 1, stateGasLimit: 1),
         ])).SetName("Roundtrip_TwoDimensionalGasLimits");
 
-        yield return new TestCaseData(CreateFrameTx(signatures:
+        yield return new TestCaseData(CreateFrameTx(frames:
         [
-            new TxFrameSignature(TxFrameSignature.SchemeArbitrary, null, default, FilledBytes(11, 0x77)),
-            new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, null, default, FilledBytes(TxFrameSignature.Secp256k1SignatureLength, 0x11)),
-            new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, TestItem.AddressC, FilledBytes(32, 0xab), FilledBytes(TxFrameSignature.Secp256k1SignatureLength, 0x22)),
-            new TxFrameSignature(TxFrameSignature.SchemeP256, TestItem.AddressD, default, FilledBytes(TxFrameSignature.P256SignatureLength, 0x33)),
-        ])).SetName("Roundtrip_AllSignatureSchemes");
+            ProofFrame(0x00, FilledBytes(Eip8141Constants.Secp256k1ProofLength, 0x11)),
+            ProofFrame(0xab, FilledBytes(Eip8141Constants.LeanSphincsPublicKeySize + Eip8141Constants.LeanSphincsSignatureSize, 0x22)),
+            ProofFrame(0x00, []),
+            Frame(),
+        ])).SetName("Roundtrip_ProofFrames");
 
         Transaction largestNonce = CreateFrameTx();
         largestNonce.Nonce = ulong.MaxValue;
@@ -312,7 +438,45 @@ public class FrameTxDecoderTests
         blobCarrying.BlobVersionedHashes = [FilledBytes(32, 0x01), FilledBytes(32, 0x02)];
         yield return new TestCaseData(blobCarrying).SetName("Roundtrip_WithBlobFields");
 
-        yield return new TestCaseData(WithMaxFee(CreateFrameTx(), UInt256.MaxValue)).SetName("Roundtrip_MaxFeeAtTheUInt256Maximum");
+        yield return new TestCaseData(WithMaxFee(CreateFrameTx(), FrameTxValidation.MaxAllowedFee)).SetName("Roundtrip_MaxFeeAtTheUInt128Maximum");
+    }
+
+    [Test]
+    public void Roundtrip_MaxFeeAtTheUInt256Maximum()
+    {
+        Transaction tx = WithMaxFee(CreateFrameTx(), UInt256.MaxValue);
+        RlpReader reader = new(EncodeConsensusPayload(tx));
+
+        Transaction decoded = _txDecoder.DecodeGuardNotNull(ref reader, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.ExcludeHashes);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(decoded.MaxFee, Is.EqualTo(UInt256.MaxValue));
+            Assert.That(decoded.DecodedMaxFeePerGas, Is.EqualTo(tx.DecodedMaxFeePerGas));
+        }
+    }
+
+    [TestCase(true, TestName = "Hash_MaxFeeAtTwoToThe128_Throws")]
+    [TestCase(false, TestName = "Hash_PriorityFeeAtTwoToThe128_Throws")]
+    public void Hash_FeeAtTwoToThe128_ThrowsAndDecodeWithHashesFails(bool maxFee)
+    {
+        Transaction tx = CreateFrameTx();
+        if (maxFee) tx.MaxFee = UInt256.One << 128;
+        else tx.GasPrice = UInt256.One << 128;
+        byte[] payload = EncodeConsensusPayload(tx);
+
+        void Decode()
+        {
+            RlpReader reader = new(payload);
+            _txDecoder.DecodeGuardNotNull(ref reader, RlpBehaviors.SkipTypedWrapping);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(() => FrameTxHash.ComputeFullHash(tx), Throws.InstanceOf<RlpReaderException>().With.Message.EqualTo(FrameTxValidation.FeeTooHigh));
+            Assert.That(() => FrameTxHash.Compute(tx), Throws.InstanceOf<RlpReaderException>().With.Message.EqualTo(FrameTxValidation.FeeTooHigh));
+            Assert.That(Decode, Throws.InstanceOf<RlpReaderException>().With.Message.EqualTo(FrameTxValidation.FeeTooHigh));
+        }
     }
 
     private static Transaction WithMaxFee(Transaction tx, UInt256 maxFee)
@@ -466,7 +630,7 @@ public class FrameTxDecoderTests
 
     [TestCase(true, 1UL, 3, TestName = "MeasureNonceCalldata_SequentialKeyedNonce_PricesTheSequence")]
     [TestCase(true, Eip8250Constants.MaxNonceSeq, 2, TestName = "MeasureNonceCalldata_SingleUseKeyedNonce_ExemptsTheSequence")]
-    [TestCase(false, Eip8250Constants.MaxNonceSeq, 9, TestName = "MeasureNonceCalldata_PlainNonceAtMax_PricesTheSequence")]
+    [TestCase(false, Eip8250Constants.MaxNonceSeq, 10, TestName = "MeasureNonceCalldata_PlainNonceAtMax_PricesTheSequence")]
     public void MeasureNonceCalldata_PricesTheSequenceUnlessSingleUse(bool keyed, ulong nonceSeq, int nonZeroBytes)
     {
         Transaction tx = CreateFrameTx();
@@ -522,116 +686,6 @@ public class FrameTxDecoderTests
         }
     }
 
-    // EIP-8141 caps the signature count only through gas, and a list this size is payable well inside a
-    // block, so the decoder must not reject it.
-    [Test]
-    public void Decode_SignatureCountBoundedOnlyByGas_IsAccepted([Values(1024, 1025)] int signatureCount)
-    {
-        TxFrameSignature[] signatures = new TxFrameSignature[signatureCount];
-        for (int i = 0; i < signatures.Length; i++)
-        {
-            signatures[i] = new TxFrameSignature(TxFrameSignature.SchemeArbitrary, null, default, default);
-        }
-
-        Transaction tx = CreateFrameTx(signatures: signatures);
-
-        Assert.That(EncodeDecode(tx).FrameSignatures!.Length, Is.EqualTo(signatureCount));
-    }
-
-    // Likewise for the signature length, charged as calldata.
-    [Test]
-    public void Decode_SignatureLengthBoundedOnlyByGas_IsAccepted([Values(65_536, 65_537)] int signatureLength)
-    {
-        Transaction tx = CreateFrameTx(signatures: [new TxFrameSignature(
-            TxFrameSignature.SchemeArbitrary, null, default, FilledBytes(signatureLength, 0x01))]);
-
-        Assert.That(EncodeDecode(tx).FrameSignatures![0].Signature.Length, Is.EqualTo(signatureLength));
-    }
-
-    // The gas budget alone admits 10,000,001 entries at the default MaxBlockGas, so one-byte placeholders would
-    // size an array eight times their own length. RlpLimitException, not the RlpReaderException a null element
-    // raises, is what distinguishes refusing the count from allocating for it.
-    [Test]
-    public void Decode_SignatureCountTheBytesCannotHold_IsRefusedBeforeAllocating([Values(1_024, 100_000)] int count)
-    {
-        byte[] payload = TypedPayload(FrameTxBody(signatures: PlaceholderList(count)));
-
-        Assert.That(() => DecodeConsensusPayload(payload), Throws.InstanceOf<RlpLimitException>());
-    }
-
-    // The reader spans the whole message, so a signature list declared to run past this transaction's payload
-    // would otherwise be sized from a batched message's remaining bytes: 2M entries out of 10MB. The bound is
-    // the transaction's own payload extent, so the entries beyond it are refused before the array is sized.
-    [Test]
-    public void Decode_SignatureListReachingPastThisTransaction_IsRefusedBeforeAllocating([Values] bool allowExtraBytes)
-    {
-        const int count = 64;
-        byte[][] entries = new byte[count][];
-        for (int i = 0; i < entries.Length; i++)
-        {
-            // The five-byte minimum: a four-item sequence of empty items.
-            entries[i] = RlpTestHelper.EncodeSequence(RlpTestHelper.OfEmptyByteArray, RlpTestHelper.OfEmptyByteArray, RlpTestHelper.OfEmptyByteArray, RlpTestHelper.OfEmptyByteArray);
-        }
-
-        byte[] body = FrameTxBody(signatures: RlpTestHelper.EncodeSequence(entries));
-        RlpReader walk = new(body);
-        RlpReader content = walk.EnterSequence(out int itemLength);
-        int contentStart = itemLength - content.Remaining;
-        content.DecodeULong();  // chain_id
-        content.DecodeULong();  // nonce
-        content.DecodeAddress();
-        content.SkipItem(); // frames
-        byte[] payload = TypedPayload(WithDeclaredContentLength(body, contentStart, content.BytesRead));
-
-        Assert.That(() => DecodeConsensusPayload(payload, allowExtraBytes ? RlpBehaviors.AllowExtraBytes : RlpBehaviors.None),
-            Throws.InstanceOf<RlpReaderException>());
-    }
-
-    // The direction an attacker uses: an honest envelope around a payload that declares more than it holds.
-    // Pre-fix the limit came from the bytes of the transaction behind it, so the list was payable and the
-    // 100,000-entry array was allocated before the over-declaration surfaced.
-    [Test]
-    public void Decode_BatchedMessageWhereATransactionOverDeclaresItsPayload_IsRefusedBeforeAllocating()
-    {
-        const int count = 100_000;
-        const int siblingBytes = MinSignatureRlpLength * count;
-
-        byte[] body = FrameTxBody(signatures: PlaceholderList(count));
-        RlpReader walk = new(body);
-        RlpReader content = walk.EnterSequence(out int itemLength);
-        int contentStart = itemLength - content.Remaining;
-        byte[] overDeclared = WithDeclaredContentLength(body, contentStart, body.Length - contentStart + siblingBytes);
-
-        Transaction sibling = CreateFrameTx(signatures: [new TxFrameSignature(
-            TxFrameSignature.SchemeArbitrary, null, default, FilledBytes(siblingBytes, 0x01))]);
-        byte[] message = RlpTestHelper.EncodeSequence([
-            Rlp.Encode(TypedPayload(overDeclared)),
-            Rlp.Encode(EncodeConsensusPayload(sibling))]);
-
-        Assert.That(() => DecodeMessage(message), Throws.InstanceOf<RlpReaderException>());
-    }
-
-    /// <summary>Decodes a batched <c>Transactions</c>-style message: many transactions, one reader.</summary>
-    private static Transaction[] DecodeMessage(byte[] message)
-    {
-        RlpReader reader = new(message);
-        return reader.DecodeNonNullArray(_txDecoder);
-    }
-
-    /// <summary>Re-emits <paramref name="body"/>'s sequence header declaring <paramref name="declared"/> content
-    /// bytes, leaving every byte of the content itself in place.</summary>
-    private static byte[] WithDeclaredContentLength(byte[] body, int contentStart, int declared)
-    {
-        byte[] header = new byte[Rlp.LengthOfSequence(declared) - declared];
-        RlpWriter headerWriter = RlpWriter.ContentWriter(header);
-        headerWriter.StartSequence(declared);
-
-        byte[] doctored = new byte[header.Length + body.Length - contentStart];
-        header.CopyTo(doctored, 0);
-        body.AsSpan(contentStart).CopyTo(doctored.AsSpan(header.Length));
-        return doctored;
-    }
-
     [Test]
     public void Decode_ChainIdAtTwoToThe64_ThrowsRatherThanTruncatingToU64()
     {
@@ -659,7 +713,7 @@ public class FrameTxDecoderTests
 
         if (rejected)
         {
-            Assert.That(() => EncodeDecode(tx), Throws.InstanceOf<RlpLimitException>());
+            Assert.That(() => EncodeDecode(tx), Throws.InstanceOf<RlpLocalLimitException>());
         }
         else
         {
@@ -670,7 +724,7 @@ public class FrameTxDecoderTests
     [Test]
     public void Decode_DeclaredLengthOverrunsTheBuffer_ThrowsRlpException([Range(1, 4)] int overrun)
     {
-        byte[] payload = EncodeConsensusPayload(CreateFrameTx());
+        byte[] payload = EncodeConsensusPayload(CreateFrameTx(frames: []));
         // Byte 0 is the transaction type, byte 1 the payload sequence prefix.
         Assert.That(payload[1] + overrun, Is.LessThanOrEqualTo(ShortSequencePrefixMax),
             "the overrun must keep the short-form prefix, or it declares a length of length instead");
@@ -688,6 +742,7 @@ public class FrameTxDecoderTests
     private static IEnumerable<TestCaseData> TruncatedPayloadCases()
     {
         byte[] chainId = Rlp.Encode(TestBlockchainIds.ChainId);
+        byte[] nonceKeys = RlpTestHelper.EncodeSequence();
         byte[] nonce = Rlp.Encode(0L);
         byte[] sender = Rlp.Encode(TestItem.AddressA.Bytes);
 
@@ -695,9 +750,8 @@ public class FrameTxDecoderTests
         yield return new TestCaseData(new[] { (byte)TxType.FrameTx, Rlp.EmptyListByte })
             .SetName("Decode_EmptyPayloadList_ThrowsTruncated");
         yield return new TestCaseData(TypedPayload(RlpTestHelper.EncodeSequence([
-                chainId, nonce, sender,
+                chainId, nonceKeys, nonce, sender,
                 RlpTestHelper.EncodeSequence(),                     // frames
-                RlpTestHelper.EncodeSequence(),                     // signatures
                 RlpTestHelper.EncodeSequence(Rlp.Encode(0L), Rlp.Encode(0L))]))) // fees; no blob_versioned_hashes
             .SetName("Decode_PayloadWithoutItsLastField_ThrowsTruncated");
 
@@ -707,24 +761,8 @@ public class FrameTxDecoderTests
             Rlp.Encode((byte)FrameFlags.None),
             Rlp.Encode(TestItem.AddressB.Bytes),
             RlpTestHelper.EncodeSequence([[0x88, 0x01]])]);  // limits
-        yield return new TestCaseData(TypedPayload(RlpTestHelper.EncodeSequence([chainId, nonce, sender, RlpTestHelper.EncodeSequence([frameEndingInItsGasLimit])])))
+        yield return new TestCaseData(TypedPayload(RlpTestHelper.EncodeSequence([chainId, nonceKeys, nonce, sender, RlpTestHelper.EncodeSequence([frameEndingInItsGasLimit])])))
             .SetName("Decode_InputEndingInsideAFrame_ThrowsTruncated");
-
-        // The signer declares 20 bytes and two follow it, so the input ends inside the signature entry.
-        byte[] signatureEndingInItsSigner = RlpTestHelper.EncodeSequence([Rlp.Encode(TxFrameSignature.SchemeArbitrary), [0x94, 0x01, 0x02]]);
-        yield return new TestCaseData(TypedPayload(RlpTestHelper.EncodeSequence([
-                chainId, nonce, sender, RlpTestHelper.EncodeSequence(), RlpTestHelper.EncodeSequence([signatureEndingInItsSigner])])))
-            .SetName("Decode_InputEndingInsideASignature_ThrowsTruncated");
-    }
-
-    /// <summary>An RLP list of <paramref name="count"/> single-byte items, without materialising the items.</summary>
-    private static byte[] PlaceholderList(int count)
-    {
-        byte[] bytes = new byte[Rlp.LengthOfSequence(count)];
-        RlpWriter writer = RlpWriter.ContentWriter(bytes);
-        writer.StartSequence(count);
-        bytes.AsSpan(bytes.Length - count).Fill(Rlp.EmptyListByte);
-        return bytes;
     }
 
     private static Transaction DecodeConsensusPayload(byte[] payload, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
@@ -733,7 +771,7 @@ public class FrameTxDecoderTests
         return _txDecoder.DecodeGuardNotNull(ref reader, RlpBehaviors.SkipTypedWrapping | rlpBehaviors);
     }
 
-    private static Transaction EncodeDecode(Transaction tx)
+    internal static Transaction EncodeDecode(Transaction tx)
     {
         byte[] bytes = new byte[_txDecoder.GetLength(tx, RlpBehaviors.None)];
         RlpWriter writer = RlpWriter.ContentWriter(bytes);
@@ -750,7 +788,7 @@ public class FrameTxDecoderTests
         return bytes;
     }
 
-    private static void AssertFramesEqual(TxFrame[] actual, TxFrame[] expected)
+    private static void AssertFramesEqual(TxFrame[] actual, TxFrame[] expected, Address? sender)
     {
         Assert.That(actual.Length, Is.EqualTo(expected.Length));
         using (Assert.EnterMultipleScope())
@@ -759,7 +797,7 @@ public class FrameTxDecoderTests
             {
                 Assert.That(actual[i].Mode, Is.EqualTo(expected[i].Mode), $"frame {i} mode");
                 Assert.That(actual[i].Flags, Is.EqualTo(expected[i].Flags), $"frame {i} flags");
-                Assert.That(actual[i].Target, Is.EqualTo(expected[i].Target), $"frame {i} target");
+                Assert.That(actual[i].Target, Is.EqualTo(expected[i].Target ?? sender), $"frame {i} target");
                 Assert.That(actual[i].ExecutionGasLimit, Is.EqualTo(expected[i].ExecutionGasLimit), $"frame {i} execution gas limit");
                 Assert.That(actual[i].StateGasLimit, Is.EqualTo(expected[i].StateGasLimit), $"frame {i} state gas limit");
                 Assert.That(actual[i].Value, Is.EqualTo(expected[i].Value), $"frame {i} value");
@@ -768,22 +806,7 @@ public class FrameTxDecoderTests
         }
     }
 
-    private static void AssertSignaturesEqual(TxFrameSignature[] actual, TxFrameSignature[] expected)
-    {
-        Assert.That(actual.Length, Is.EqualTo(expected.Length));
-        using (Assert.EnterMultipleScope())
-        {
-            for (int i = 0; i < expected.Length; i++)
-            {
-                Assert.That(actual[i].Scheme, Is.EqualTo(expected[i].Scheme), $"signature {i} scheme");
-                Assert.That(actual[i].Signer, Is.EqualTo(expected[i].Signer), $"signature {i} signer");
-                Assert.That(actual[i].Msg, Is.SequenceEqualTo(expected[i].Msg), $"signature {i} msg");
-                Assert.That(actual[i].Signature, Is.SequenceEqualTo(expected[i].Signature), $"signature {i} bytes");
-            }
-        }
-    }
-
-    internal static Transaction CreateFrameTx(TxFrame[]? frames = null, TxFrameSignature[]? signatures = null) =>
+    internal static Transaction CreateFrameTx(TxFrame[]? frames = null) =>
         WithMaxFee(new Transaction
         {
             Type = TxType.FrameTx,
@@ -791,12 +814,24 @@ public class FrameTxDecoderTests
             Nonce = 42,
             SenderAddress = TestItem.AddressA,
             Frames = frames ?? [Frame()],
-            FrameSignatures = signatures ?? [],
             GasPrice = 1.GWei, // max_priority_fee_per_gas
         }, 3.GWei);
 
     private static TxFrame Frame(FrameMode mode = FrameMode.Default, FrameFlags flags = FrameFlags.None, Address? target = null, ulong gasLimit = 100_000, ulong stateGasLimit = 0, UInt256 value = default, byte[]? data = null) =>
         new(mode, flags, target, gasLimit, stateGasLimit, value, data ?? Array.Empty<byte>());
+
+    /// <summary>A secp256k1-verifier proof frame keyed by <paramref name="key"/> over the one-byte <paramref name="msg"/>,
+    /// zero standing for the canonical signature hash.</summary>
+    private static TxFrame ProofFrame(byte msg, byte[] proof, FrameFlags flags = FrameFlags.None, byte key = 0x01)
+    {
+        byte[] data = new byte[TxFrame.MinClaimLength + proof.Length];
+        data[0] = TxFrame.MinClaimFieldLength;
+        data[1] = TxFrame.MinClaimFieldLength;
+        data[TxFrame.ClaimHeaderLength + 31] = key;
+        data[TxFrame.ClaimHeaderLength + 63] = msg;
+        proof.CopyTo(data, TxFrame.MinClaimLength);
+        return Frame(FrameMode.Proof, flags, Eip8141Constants.Secp256k1VerifierAddress, 3_100, data: data);
+    }
 
     private static byte[] FilledBytes(int length, byte fill)
     {

@@ -3,6 +3,7 @@
 
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
+using Nethermind.Core.Messages;
 using Nethermind.Logging;
 using System.Diagnostics.CodeAnalysis;
 
@@ -19,13 +20,14 @@ public class InvalidBlockInterceptor(
     public bool ValidateOrphanedBlock(Block block, [NotNullWhen(false)] out string? error) => blockValidator.ValidateOrphanedBlock(block, out error);
 
     public bool Validate(BlockHeader header, BlockHeader parent, bool isUncle, [NotNullWhen(false)] out string? error) =>
-        TrackValidationResult(header, blockValidator.Validate(header, parent, isUncle, out error));
+        TrackValidationResult(header, blockValidator.Validate(header, parent, isUncle, out error), error);
 
     public bool Validate(BlockHeader header, BlockHeader parent, bool isUncle, [NotNullWhen(false)] out string? error, bool validateHash) =>
-        TrackValidationResult(header, blockValidator.Validate(header, parent, isUncle, out error, validateHash));
+        TrackValidationResult(header, blockValidator.Validate(header, parent, isUncle, out error, validateHash), error);
 
-    private bool TrackValidationResult(BlockHeader header, bool result)
+    private bool TrackValidationResult(BlockHeader header, bool result, string? error)
     {
+        if (UntrackedValidation.IsActive || error == BlockErrorMessages.FutureSealParameters) return result;
         if (!result)
         {
             if (_logger.IsTrace) _logger.Trace($"Intercepted a bad header {header}");
@@ -46,10 +48,11 @@ public class InvalidBlockInterceptor(
     public bool ValidateSuggestedBlock(Block block, BlockHeader parent, [NotNullWhen(false)] out string? error, bool validateHashes = true)
     {
         bool result = blockValidator.ValidateSuggestedBlock(block, parent, out error, validateHashes);
+        if (UntrackedValidation.IsActive) return result;
         if (!result)
         {
             if (_logger.IsTrace) _logger.Trace($"Intercepted a bad block {block}");
-            if (ShouldNotTrackInvalidation(block))
+            if (error == BlockErrorMessages.FutureSealParameters || ShouldNotTrackInvalidation(block))
             {
                 if (_logger.IsDebug) _logger.Debug($"Block invalidation should not be tracked");
                 return result;
@@ -62,28 +65,23 @@ public class InvalidBlockInterceptor(
 
     public bool ValidateProcessedBlock(Block block, TxReceipt[] receipts, Block suggestedBlock) => ValidateProcessedBlock(block, receipts, suggestedBlock, out _);
 
-    public bool ValidateProcessedBlock(Block processedBlock, TxReceipt[] receipts, Block suggestedBlock, [NotNullWhen(false)] out string? error)
-    {
-        bool result = blockValidator.ValidateProcessedBlock(processedBlock, receipts, suggestedBlock, out error);
-        if (!result)
-        {
-            if (_logger.IsTrace) _logger.Trace($"Intercepted a bad block {processedBlock}");
-            if (ShouldNotTrackInvalidation(processedBlock))
-            {
-                if (_logger.IsDebug) _logger.Debug($"Block invalidation should not be tracked");
-                return result;
-            }
-            invalidChainTracker.OnInvalidBlock(suggestedBlock.Hash!, suggestedBlock.ParentHash);
-        }
-        invalidChainTracker.SetChildParent(suggestedBlock.Hash!, suggestedBlock.ParentHash!);
-
-        return result;
-    }
+    /// <remarks>
+    /// Forwards only. Every block processing environment shares this validator, and an execution result depends on the
+    /// state it ran on, which only the node's own import is sure of. The import reports its execution failures itself:
+    /// the processing queue raises <c>InvalidBlock</c>, which <c>InvalidChainTracker.SetupBlockchainProcessorInterceptor</c>
+    /// subscribes to, and newPayload records the INVALID it answers. Guarded by
+    /// <c>EngineModuleTests.Queue_imported_post_execution_failure_marks_the_block_and_descendants_invalid</c>.
+    /// </remarks>
+    public bool ValidateProcessedBlock(Block processedBlock, TxReceipt[] receipts, Block suggestedBlock, [NotNullWhen(false)] out string? error) =>
+        blockValidator.ValidateProcessedBlock(processedBlock, receipts, suggestedBlock, out error);
 
     private static bool ShouldNotTrackInvalidation(BlockHeader header) => !HeaderValidator.ValidateHash(header);
 
     public bool ValidateBodyAgainstHeader(BlockHeader header, BlockBody toBeValidated, [NotNullWhen(false)] out string? error) =>
         blockValidator.ValidateBodyAgainstHeader(header, toBeValidated, out error);
+
+    public bool ValidateBodyAgainstHeader(BlockHeader header, BlockBody body, ref BlockBodyValidationCache cache, [NotNullWhen(false)] out string? error) =>
+        blockValidator.ValidateBodyAgainstHeader(header, body, ref cache, out error);
 
     private bool ShouldNotTrackInvalidation(Block block) =>
         ShouldNotTrackInvalidation(block.Header) ||

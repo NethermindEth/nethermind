@@ -101,11 +101,11 @@ namespace Nethermind.Trie.Pruning
         public static ulong LastPersistedBlockNumber { get; set; }
 
         [GaugeMetric]
-        [Description("Estimated memory used by cache.")]
+        [Description("Estimated memory used by dirty nodes in the pruning trie store cache. Not set on the flat state backend.")]
         public static long DirtyMemoryUsedByCache { get; set; }
 
         [GaugeMetric]
-        [Description("Estimated memory used by cache.")]
+        [Description("Estimated memory used by the pruning trie store cache. Not set on the flat state backend, which reports node_record_buffer_memory and node_record_buffer_compressed_memory.")]
         public static long MemoryUsedByCache { get; set; }
     }
 }

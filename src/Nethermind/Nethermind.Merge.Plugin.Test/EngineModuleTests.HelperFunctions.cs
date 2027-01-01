@@ -158,7 +158,6 @@ namespace Nethermind.Merge.Plugin.Test
             {
                 TransactionBuilder<Transaction> builder = Build.A.Transaction
                     .WithNonce(senderAccount.Nonce + index)
-                    .WithTimestamp(timestamper.UnixTime.Seconds)
                     .WithTo(to)
                     .WithValue(value.GWei)
                     .WithGasPrice(1.GWei)

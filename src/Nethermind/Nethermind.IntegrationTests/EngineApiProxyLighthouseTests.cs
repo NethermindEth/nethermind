@@ -52,14 +52,14 @@ public class EngineApiProxyLighthouseTests
     private const string BlobTxAddress = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8";
     private const string RecipientAddress = "0x00000000000000000000000000000000000000Ff";
 
-    private Utils.DevnetGenesis _genesis;
-    private INetwork _network;
-    private IContainer _nethermindContainer;
-    private IContainer _proxyContainer;
-    private IContainer _beaconContainer;
-    private IContainer _validatorContainer;
-    private HttpClient _elClient;
-    private HttpClient _beaconClient;
+    private Utils.DevnetGenesis _genesis = null!;
+    private INetwork _network = null!;
+    private IContainer _nethermindContainer = null!;
+    private IContainer _proxyContainer = null!;
+    private IContainer _beaconContainer = null!;
+    private IContainer _validatorContainer = null!;
+    private HttpClient _elClient = null!;
+    private HttpClient _beaconClient = null!;
     private long _headAtSetup;
 
     [OneTimeSetUp]
@@ -260,19 +260,19 @@ public class EngineApiProxyLighthouseTests
     {
         using HttpResponseMessage response = await _beaconClient.GetAsync("/eth/v2/beacon/blocks/head");
         response.EnsureSuccessStatusCode();
-        JsonNode block = JsonNode.Parse(await response.Content.ReadAsStringAsync());
+        JsonNode? block = JsonNode.Parse(await response.Content.ReadAsStringAsync());
 
-        JsonNode executionPayload = block?["data"]?["message"]?["body"]?["execution_payload"];
+        JsonNode? executionPayload = block?["data"]?["message"]?["body"]?["execution_payload"];
         Assert.That(executionPayload, Is.Not.Null, "beacon head block should carry an execution payload (post-merge)");
 
-        string executionBlockHash = executionPayload["block_hash"].GetValue<string>();
-        long clExecutionBlockNumber = long.Parse(executionPayload["block_number"].GetValue<string>());
+        string executionBlockHash = executionPayload!["block_hash"]!.GetValue<string>();
+        long clExecutionBlockNumber = long.Parse(executionPayload["block_number"]!.GetValue<string>());
 
         // The EL must have imported the exact execution block the CL considers canonical.
         JsonNode elBlock = await Utils.SendJsonRpcRequestAsync(_elClient, "eth_getBlockByHash", executionBlockHash, false);
         Assert.That(elBlock, Is.Not.Null, "EL should know the execution block referenced by the consensus head");
 
-        long elBlockNumber = Convert.ToInt64(elBlock["number"].GetValue<string>()[2..], 16);
+        long elBlockNumber = Convert.ToInt64(elBlock["number"]!.GetValue<string>()[2..], 16);
         Assert.That(elBlockNumber, Is.EqualTo(clExecutionBlockNumber),
             "the EL block matching the CL head hash must have the same block number");
     }
@@ -293,12 +293,12 @@ public class EngineApiProxyLighthouseTests
 
         string txHash = await Utils.SignAndSendTransactionAsync(_elClient, signer, tx, Utils.DevnetChainId);
 
-        JsonNode receipt = await Utils.WaitForReceiptAsync(_elClient, txHash, TimeSpan.FromMinutes(2));
+        JsonNode? receipt = await Utils.WaitForReceiptAsync(_elClient, txHash, TimeSpan.FromMinutes(2));
         Assert.That(receipt, Is.Not.Null, "the legacy transaction should be mined into a Lighthouse-produced block");
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(receipt["status"].GetValue<string>(), Is.EqualTo("0x1"), "transaction should succeed");
-            Assert.That(Convert.ToInt64(receipt["blockNumber"].GetValue<string>()[2..], 16), Is.GreaterThan(0),
+            Assert.That(receipt!["status"]!.GetValue<string>(), Is.EqualTo("0x1"), "transaction should succeed");
+            Assert.That(Convert.ToInt64(receipt["blockNumber"]!.GetValue<string>()[2..], 16), Is.GreaterThan(0),
                 "transaction should be included in a non-genesis block");
         }
     }
@@ -311,15 +311,15 @@ public class EngineApiProxyLighthouseTests
         string txHash = await Utils.SendBlobTransactionAsync(
             _elClient, signer, Utils.DevnetChainId, new Address(RecipientAddress), blobCount: 1);
 
-        JsonNode receipt = await Utils.WaitForReceiptAsync(_elClient, txHash, TimeSpan.FromMinutes(2));
+        JsonNode? receipt = await Utils.WaitForReceiptAsync(_elClient, txHash, TimeSpan.FromMinutes(2));
         Assert.That(receipt, Is.Not.Null, "the blob transaction should be mined into a Lighthouse-produced block");
-        Assert.That(receipt["status"].GetValue<string>(), Is.EqualTo("0x1"), "blob transaction should succeed");
+        Assert.That(receipt!["status"]!.GetValue<string>(), Is.EqualTo("0x1"), "blob transaction should succeed");
 
         // The including block must actually carry blob gas, confirming the 4844 payload flowed
         // through the proxy into a Lighthouse-built block.
-        string blockHash = receipt["blockHash"].GetValue<string>();
+        string blockHash = receipt["blockHash"]!.GetValue<string>();
         JsonNode block = await Utils.SendJsonRpcRequestAsync(_elClient, "eth_getBlockByHash", blockHash, false);
-        long blobGasUsed = Convert.ToInt64(block["blobGasUsed"].GetValue<string>()[2..], 16);
+        long blobGasUsed = Convert.ToInt64(block["blobGasUsed"]!.GetValue<string>()[2..], 16);
         Assert.That(blobGasUsed, Is.GreaterThan(0), "the including block should report non-zero blobGasUsed");
     }
 }

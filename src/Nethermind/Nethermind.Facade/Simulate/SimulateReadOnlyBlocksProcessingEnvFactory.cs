@@ -4,6 +4,8 @@
 using System;
 using System.Collections.Generic;
 using Autofac;
+using Autofac.Features.AttributeFilters;
+using Nethermind.Blockchain.FlatFiles;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.BlockAccessLists;
@@ -11,6 +13,7 @@ using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus.Processing;
+using Nethermind.Consensus.Rewards;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Container;
@@ -34,9 +37,10 @@ public class SimulateReadOnlyBlocksProcessingEnvFactory(
     IBlockStore baseBlockStore,
     IHeaderStore baseHeaderStore,
     IDbProvider dbProvider,
+    [KeyFilter(DbNames.BlockAccessLists)] TieredBlockDataStore bals,
     ISpecProvider specProvider,
     IReadOnlyList<IBlockValidationModule> validationModules,
-    ILogManager? logManager = null) : ISimulateReadOnlyBlocksProcessingEnvFactory
+    ILogManager logManager) : ISimulateReadOnlyBlocksProcessingEnvFactory
 {
     // Read once: the root scope's registrations do not change after it is built.
     private IReadOnlyQueryModule[]? _readOnlyQueryModules;
@@ -52,7 +56,7 @@ public class SimulateReadOnlyBlocksProcessingEnvFactory(
         SimulateDictionaryBlockStore tmpBlockStore = new(baseBlockStore);
         ChainLevelInfoRepository tmpChainLevelInfoRepository = new(editableDbProvider.BlockInfosDb);
 
-        IBlockAccessListStore mainBalStore = new BlockAccessListStore(editableDbProvider.BlockAccessListDb);
+        IBlockAccessListStore mainBalStore = new BlockAccessListStore(bals.WithReadOnlyHistoryOver(editableDbProvider.BlockAccessListDb));
 
         BlockTree tempBlockTree = CreateTempBlockTree(specProvider, logManager, editableDbProvider,
             tmpHeaderStore, tmpBlockStore, tmpChainLevelInfoRepository, mainBalStore);
@@ -70,6 +74,7 @@ public class SimulateReadOnlyBlocksProcessingEnvFactory(
             .AddSingleton<IHeaderFinder>(c => c.Resolve<IHeaderStore>())
             .AddSingleton<IBlockhashCache, BlockhashCache>()
             .AddModule(validationModules)
+            .AddSingleton<RewardContractGasLimit>(RewardContractGasLimit.Rpc)
             .AddSingleton<IUnresolvedBlockhashPolicy, NullUnresolvedBlockhashPolicy>()
             .AddDecorator<IBlockhashProvider, SimulateBlockhashProvider>()
             .AddDecorator<IBlockValidator, SimulateBlockValidatorProxy>()
@@ -107,7 +112,7 @@ public class SimulateReadOnlyBlocksProcessingEnvFactory(
     }
 
     private static BlockTree CreateTempBlockTree(
-        ISpecProvider? specProvider,
+        ISpecProvider specProvider,
         ILogManager logManager,
         IReadOnlyDbProvider editableDbProvider,
         SimulateDictionaryHeaderStore tmpHeaderStore,
@@ -119,6 +124,8 @@ public class SimulateReadOnlyBlocksProcessingEnvFactory(
         const int badBlocksStored = 1;
 
         IBadBlockStore badBlockStore = new BadBlockStore(editableDbProvider.BadBlocksDb, badBlocksStored, headerDecoder);
+        SyncConfig syncConfig = new();
+        BlockTreeLogHider blockTreeLogManager = new(logManager);
 
         return new(tmpBlockStore,
             tmpHeaderStore,
@@ -128,9 +135,10 @@ public class SimulateReadOnlyBlocksProcessingEnvFactory(
             tmpBalStore,
             tmpChainLevelInfoRepository,
             specProvider,
-            new SyncConfig(),
+            syncConfig,
+            new SyncPivotStore(editableDbProvider.MetadataDb, syncConfig, blockTreeLogManager),
             NullStateBoundary.Instance,
-            new BlockTreeLogHider(logManager),
+            blockTreeLogManager,
             new BlockTreeMutationLock())
         {
             // Resetting the overlay head must not rewrite the base tree's levels above it into the in-memory write store.
@@ -142,7 +150,7 @@ public class SimulateReadOnlyBlocksProcessingEnvFactory(
     {
         public ILogger GetClassLogger<T>()
         {
-            if (typeof(T) != typeof(BlockTree))
+            if (typeof(T) != typeof(BlockTree) && typeof(T) != typeof(SyncPivotStore))
             {
                 return baseLogManager.GetClassLogger<T>();
             }

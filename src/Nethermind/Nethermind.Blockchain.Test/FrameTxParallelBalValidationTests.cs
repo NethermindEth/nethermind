@@ -118,7 +118,6 @@ public class FrameTxParallelBalValidationTests
             SenderAddress = Sender,
             Frames = [new TxFrame(approves ? FrameMode.Verify : FrameMode.Default, approves ? FrameFlags.ApproveExecutionAndPayment : FrameFlags.None,
                 approves ? null : Sender, executionGasLimit: 200_000, stateGasLimit: 200_000, UInt256.Zero, default)],
-            FrameSignatures = [],
             GasPrice = 1.GWei,
             DecodedMaxFeePerGas = 1.GWei,
         };

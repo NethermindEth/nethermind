@@ -13,7 +13,6 @@ namespace Nethermind.Serialization.Rlp;
 /// <summary>
 /// Decodes the EIP-8141 frame tuple <c>[mode, flags, target, limits, value, data]</c>, where
 /// <c>limits = [execution, state]</c>.
-/// An empty target byte string decodes to null (resolves to the transaction sender).
 /// </summary>
 public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
 {
@@ -21,7 +20,7 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
 
     // EIP8141-DEVIATION: the spec bounds frame data only through gas, which is charged after
     // decoding; this mirrors the base tx data cap to guard the allocation.
-    private static readonly RlpLimit _dataRlpLimit = RlpLimit.For<TxFrame>((int)30.MiB, nameof(TxFrame.Data));
+    private static readonly RlpLimit _dataRlpLimit = RlpLimit.ForLocal<TxFrame>((int)30.MiB, nameof(TxFrame.Data));
 
     protected override TxFrame DecodeInternal(ref RlpReader reader, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
         => rlpBehaviors.IsTrustedInput()
@@ -37,7 +36,7 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
 
         byte mode = fields.DecodeByte<TCanonicalChecks>();
         byte flags = fields.DecodeByte<TCanonicalChecks>();
-        Address? target = fields.DecodeAddressOrNull();
+        Address target = fields.DecodeAddress();
 
         RlpReader limits = fields.EnterSequence<TCanonicalChecks>(out int limitsLength);
         ulong executionGasLimit = limits.DecodeULong<TCanonicalChecks>();
@@ -54,14 +53,17 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
         return new TxFrame((FrameMode)mode, (FrameFlags)flags, target, executionGasLimit, stateGasLimit, value, data);
     }
 
+    public override void Encode(ref RlpWriter writer, TxFrame item, RlpBehaviors rlpBehaviors = RlpBehaviors.None) =>
+        EncodeFrame(ref writer, item, item.Target ?? throw new RlpReaderException("A standalone frame requires a target."));
+
     // A root of its own, so that the writes of each frame keep their inline budget.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    public override void Encode(ref RlpWriter writer, TxFrame item, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+    private static void EncodeFrame(ref RlpWriter writer, TxFrame item, Address target)
     {
-        RlpSequence sequence = writer.StartSequence(GetContentLength(item));
+        RlpSequence sequence = writer.StartSequence(GetFrameContentLength(item));
         writer.Encode((ulong)item.Mode);
         writer.Encode((ulong)item.Flags);
-        writer.Encode(item.Target);
+        writer.Encode(target);
         RlpSequence limits = writer.StartSequence(GetLimitsContentLength(item));
         writer.Encode(item.ExecutionGasLimit);
         writer.Encode(item.StateGasLimit);
@@ -71,7 +73,7 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
         writer.EndSequence(sequence);
     }
 
-    public void EncodeArray(ref RlpWriter writer, TxFrame[]? items)
+    internal void EncodeArray(ref RlpWriter writer, TxFrame[]? items, Address sender)
     {
         if (items is null)
         {
@@ -79,34 +81,21 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
             return;
         }
 
-        RlpSequence sequence = writer.StartSequence(GetArrayContentLength(items));
+        RlpSequence sequence = writer.StartSequence(GetContentLength(items));
         for (int i = 0; i < items.Length; i++)
         {
-            Encode(ref writer, items[i]);
+            EncodeFrame(ref writer, items[i], items[i].Target ?? sender);
         }
 
         writer.EndSequence(sequence);
     }
 
-    public override int GetLength(TxFrame item, RlpBehaviors rlpBehaviors) => Rlp.LengthOfSequence(GetContentLength(item));
+    public override int GetLength(TxFrame item, RlpBehaviors rlpBehaviors) => Rlp.LengthOfSequence(GetFrameContentLength(item));
 
-    public int GetArrayLength(TxFrame[]? items) => items is null ? 1 : Rlp.LengthOfSequence(GetArrayContentLength(items));
-
-    private int GetArrayContentLength(TxFrame[] items)
-    {
-        int length = 0;
-        for (int i = 0; i < items.Length; i++)
-        {
-            length += GetLength(items[i], RlpBehaviors.None);
-        }
-
-        return length;
-    }
-
-    private static int GetContentLength(TxFrame item) =>
+    private static int GetFrameContentLength(TxFrame item) =>
         Rlp.LengthOf((ulong)item.Mode)
         + Rlp.LengthOf((ulong)item.Flags)
-        + Rlp.LengthOf(item.Target)
+        + Rlp.LengthOfAddressRlp
         + Rlp.LengthOfSequence(GetLimitsContentLength(item))
         + Rlp.LengthOf(item.Value)
         + Rlp.LengthOf(item.Data);

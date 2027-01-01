@@ -11,6 +11,7 @@ using Nethermind.Core.Extensions;
 using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.State;
+using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Trie;
 using Nethermind.Trie.NodeBuffer;
 using Nethermind.Trie.Pruning;
@@ -22,7 +23,8 @@ public class PatriciaTreeSyncStore(
     IStateBoundaryWriter stateBoundary,
     ILogManager logManager,
     [KeyFilter(DbNames.Code)] IDb? codeDb = null,
-    ISyncConfig? syncConfig = null) : ITreeSyncStore
+    ISyncConfig? syncConfig = null,
+    FullStateFinder? fullStateFinder = null) : ITreeSyncStore
 {
     private readonly ILogger _logger = logManager.GetClassLogger<PatriciaTreeSyncStore>();
     private Hash256? _stagedRootHash;
@@ -31,6 +33,17 @@ public class PatriciaTreeSyncStore(
 
     public PatriciaTreeSyncStore(INodeStorage nodeStorage, IStateBoundaryWriter stateBoundary, ILogManager logManager)
         : this(nodeStorage, stateBoundary, logManager, null, null)
+    {
+    }
+
+    /// <summary>Creates a store that does not invalidate a full state finder.</summary>
+    public PatriciaTreeSyncStore(
+        INodeStorage nodeStorage,
+        IStateBoundaryWriter stateBoundary,
+        ILogManager logManager,
+        [KeyFilter(DbNames.Code)] IDb? codeDb,
+        ISyncConfig? syncConfig)
+        : this(nodeStorage, stateBoundary, logManager, codeDb, syncConfig, fullStateFinder: null)
     {
     }
 
@@ -45,6 +58,9 @@ public class PatriciaTreeSyncStore(
 
     // Nodes are keyed by hash too, so the node of another root never takes the place of one at the same path.
     public void RemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash) { }
+
+    // For the same reason, a received node never needs the stored node at its path dropped.
+    public bool InvalidatesNodes => false;
 
     public void SaveNode(Hash256? address, in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> data)
     {
@@ -87,6 +103,7 @@ public class PatriciaTreeSyncStore(
         nodeStorage.Flush(onlyWal: false);
         // Records the floor reported through eth_capabilities.
         stateBoundary.OldestStateBlock = pivotHeader.Number;
+        fullStateFinder?.SetCompletedPivot(pivotHeader);
 
         ClearVerificationState();
     }

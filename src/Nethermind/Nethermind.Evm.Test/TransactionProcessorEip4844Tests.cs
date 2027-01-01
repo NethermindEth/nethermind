@@ -28,7 +28,7 @@ internal class TransactionProcessorEip4844Tests
     private IEthereumEcdsa _ethereumEcdsa = null!;
     private ITransactionProcessor _transactionProcessor = null!;
     private IWorldState _stateProvider = null!;
-    private IDisposable _worldStateCloser;
+    private IDisposable _worldStateCloser = null!;
 
     [SetUp]
     public void Setup()

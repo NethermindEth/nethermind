@@ -54,6 +54,7 @@ public class HostMemoryFastPathTests
     private const byte PUSH2 = (byte)Instruction.PUSH2;
     private const byte PUSH4 = (byte)Instruction.PUSH4;
     private const byte PUSH5 = (byte)Instruction.PUSH5;
+    private const byte PUSH8 = (byte)Instruction.PUSH8;
     private const byte PUSH32 = (byte)Instruction.PUSH32;
     private const byte DUP1 = (byte)Instruction.DUP1;
     private const byte DUP2 = (byte)Instruction.DUP2;
@@ -131,6 +132,9 @@ public class HostMemoryFastPathTests
     private static IEnumerable<TestCaseData> Cases()
     {
         byte[] twoWords = [PUSH32, .. WordA, PUSH1, 0, MSTORE, PUSH32, .. WordB, PUSH1, 32, MSTORE];
+        yield return Case("MSTORE at maximum offset with an active word", Setup.ActiveWord,
+            [PUSH1, 1, PUSH8, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, MSTORE, STOP]);
+
         foreach (Setup setup in Enum.GetValues<Setup>())
         {
             // Two words active: loads at the active size less 32, less 31 and at it, and at the initialized size less 1 and plus 1.
@@ -157,6 +161,8 @@ public class HostMemoryFastPathTests
             // A store that starts inside the initialized memory extends it; one that starts past it leaves a gap to clear.
             yield return Case("MSTORE overlapping the end of the initialized memory", setup,
                 [PUSH32, .. WordA, PUSH1, 0, MSTORE, PUSH32, .. WordB, PUSH1, 16, MSTORE, PUSH1, 16, MLOAD, MSIZE, STOP]);
+            yield return Case("MSTORE overwriting an unaligned active word", setup,
+                [.. twoWords, PUSH32, .. WordA, PUSH1, 1, MSTORE, PUSH1, 0, MLOAD, PUSH1, 32, MLOAD, STOP]);
             yield return Case("MSTORE leaving a gap", setup, [PUSH32, .. WordA, PUSH1, 0x80, MSTORE, PUSH1, 0x40, MLOAD, PUSH1, 0x60, MLOAD, MSIZE, STOP]);
             yield return Case("MSTORE8 then MLOAD across it", setup, [PUSH1, 0xa5, PUSH1, 40, MSTORE8, PUSH1, 9, MLOAD, PUSH1, 40, MLOAD, MSIZE, STOP]);
             yield return Case("MSTORE8 inside active memory", setup, [.. twoWords, PUSH1, 0xab, PUSH1, 0, MSTORE8, PUSH1, 0xcd, PUSH1, 31, MSTORE8, PUSH1, 0xef, PUSH1, 63, MSTORE8, PUSH1, 0, MLOAD, PUSH1, 32, MLOAD, STOP]);
@@ -226,6 +232,10 @@ public class HostMemoryFastPathTests
         yield return Fallbacks("MSTORE past the inline memory", Setup.Fresh, [PUSH1, 1, PUSH2, 0x03, 0xe1, MSTORE], 1);
         yield return Fallbacks("MSTORE growing memory a word at a time", Setup.DirtyInline, Repeated(40, MSIZE, MSIZE, MSTORE), 1);
         yield return Fallbacks("MSTORE short of expansion gas", Setup.Fresh, [PUSH1, 1, PUSH1, 0, MSTORE], 1, gas: 3 + 3 + 3 + 2);
+        yield return Fallbacks("MSTORE overwriting an unaligned active word", Setup.DirtyInline,
+            [.. twoWords, PUSH32, .. WordA, PUSH1, 1, MSTORE], 0, gas: 33);
+        yield return Fallbacks("MSTORE overwriting an unaligned active word short of base gas", Setup.DirtyInline,
+            [.. twoWords, PUSH32, .. WordA, PUSH1, 1, MSTORE], 1, gas: 32);
         yield return Fallbacks("MSTORE with one operand", Setup.Fresh, [PUSH1, 0, MSTORE], 1);
         yield return Fallbacks("MSTORE8 inside active initialized memory", Setup.DirtyInline, [.. twoWords, PUSH1, 0xaa, PUSH1, 63, MSTORE8], 0);
         yield return Fallbacks("MSTORE8 past the active size", Setup.Fresh, [.. twoWords, PUSH1, 0xaa, PUSH1, 64, MSTORE8], 1);
@@ -487,12 +497,74 @@ public class HostMemoryFastPathTests
         {
             Assert.That(fast, Is.EqualTo(plain));
             Assert.That(fast.Exception, Is.EqualTo(value <= 1 ? EvmExceptionType.OutOfGas : EvmExceptionType.Stop));
-            // An out-of-gas halt keeps the unspent gas it observed, as the traced handlers do.
             Assert.That(fast.Policy, Is.EqualTo(initial with
             {
-                Value = value <= 1 ? 0UL : ulong.MaxValue - BoundaryGasCost,
+                Value = value <= 1 ? 0UL : value - BoundaryGasCost,
                 UnspentGasBeforeHalt = value <= 1 ? value : 0UL,
             }));
+        }
+    }
+
+    [Test]
+    public void Fixed_dispatch_stops_at_the_first_unaffordable_opcode()
+    {
+        Harness harness = new();
+        byte[] code = [PUSH1, 1, PUSH1, 2, ADD, PUSH1, 3, STOP];
+        Outcome outcome = harness.Run(code, 10, Table.NoTrace, Setup.Fresh);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(outcome.Exception, Is.EqualTo(EvmExceptionType.OutOfGas));
+            Assert.That(outcome.GasLeft, Is.Zero);
+            Assert.That(outcome.Pc, Is.EqualTo((nint)6));
+            Assert.That(outcome.OpCodeCount, Is.EqualTo((nint)4));
+            Assert.That(outcome.Head, Is.EqualTo((nint)1));
+            Assert.That(outcome.Stack, Is.EqualTo("03" + new string('0', EvmStack.WordSize * 2 - 2)));
+            Assert.That(outcome.Policy.UnspentGasBeforeHalt, Is.EqualTo(1UL));
+        }
+    }
+
+    [Test]
+    public void Fixed_dispatch_accepts_unsigned_gas_for_checked_body(
+        [Values((ulong)long.MaxValue + GasCostOf.VeryLow + 1, ulong.MaxValue)] ulong gas)
+    {
+        byte[] stack = new byte[2 * EvmStack.WordSize];
+        stack[0] = 1;
+        stack[EvmStack.WordSize] = 2;
+        byte[] code = [ADD, STOP];
+        Harness harness = new();
+
+        Outcome plain = harness.Run(code, gas, Table.PlainNoTrace, Setup.Fresh, stack: stack);
+        Outcome fast = harness.Run(code, gas, Table.NoTrace, Setup.Fresh, stack: stack);
+        Outcome traced = harness.Run(code, gas, Table.Traced, Setup.Fresh, stack: stack);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fast, Is.EqualTo(plain));
+            Assert.That(fast.Exception, Is.EqualTo(EvmExceptionType.Stop));
+            Assert.That(fast.GasLeft, Is.EqualTo(gas - GasCostOf.VeryLow));
+            Assert.That(fast.Head, Is.EqualTo((nint)1));
+            Assert.That(fast.Stack, Is.EqualTo("03" + new string('0', EvmStack.WordSize * 2 - 2)));
+            Assert.That(traced.Exception, Is.EqualTo(fast.Exception));
+            Assert.That(traced.GasLeft, Is.EqualTo(fast.GasLeft));
+            Assert.That(traced.Head, Is.EqualTo(fast.Head));
+            Assert.That(traced.Stack, Is.EqualTo(fast.Stack));
+        }
+    }
+
+    [TestCase(EvmStack.MaxStackSize - 2, EvmExceptionType.Stop, EvmStack.MaxStackSize - 1, 2)]
+    [TestCase(EvmStack.MaxStackSize - 1, EvmExceptionType.StackOverflow, EvmStack.MaxStackSize - 1, 1)]
+    public void Fixed_stack_growth_checks_the_strict_upper_boundary(int depth, EvmExceptionType exception, int head, int opCodeCount)
+    {
+        byte[] stack = new byte[depth * EvmStack.WordSize];
+        Outcome outcome = new Harness().Run([PUSH0, STOP], AmpleGas, Table.NoTrace, Setup.Fresh, stack: stack);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(outcome.Exception, Is.EqualTo(exception));
+            Assert.That(outcome.GasLeft, Is.EqualTo(AmpleGas - GasCostOf.Base));
+            Assert.That(outcome.Head, Is.EqualTo((nint)head));
+            Assert.That(outcome.OpCodeCount, Is.EqualTo((nint)opCodeCount));
         }
     }
 

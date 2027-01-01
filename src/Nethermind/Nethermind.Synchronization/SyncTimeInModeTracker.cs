@@ -34,7 +34,6 @@ public sealed class SyncTimeInModeTracker : IDisposable
         SyncMode.FastBodies,
         SyncMode.FastReceipts,
         SyncMode.FastBlockAccessLists,
-        SyncMode.FastSync,
         SyncMode.StateNodes,
         SyncMode.Full,
         SyncMode.DbLoad,

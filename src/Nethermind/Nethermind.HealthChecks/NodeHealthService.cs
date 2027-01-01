@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Collections.Generic;
 using System.IO.Abstractions;
 using Autofac.Features.AttributeFilters;
@@ -12,6 +13,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Facade.Eth;
 using Nethermind.Int256;
 using Nethermind.Synchronization;
+using Nethermind.Synchronization.Blocks;
 using Nethermind.Synchronization.ParallelSync;
 
 namespace Nethermind.HealthChecks
@@ -19,9 +21,9 @@ namespace Nethermind.HealthChecks
     public class CheckHealthResult
     {
         public bool Healthy { get; set; }
-        public IEnumerable<(string Message, string LongMessage)> Messages { get; set; }
+        public IEnumerable<(string Message, string LongMessage)> Messages { get; set; } = [];
         public bool IsSyncing { get; set; }
-        public IEnumerable<string> Errors { get; set; }
+        public IEnumerable<string> Errors { get; set; } = [];
     }
 
     public class NodeHealthService(
@@ -31,6 +33,7 @@ namespace Nethermind.HealthChecks
         IHealthChecksConfig healthChecksConfig,
         IHealthHintService healthHintService,
         IEthSyncingInfo ethSyncingInfo,
+        IForwardSyncController forwardSyncController,
         IClHealthTracker clHealthTracker,
         UInt256? terminalTotalDifficulty,
         IDriveInfo[] drives,
@@ -44,6 +47,7 @@ namespace Nethermind.HealthChecks
             IHealthChecksConfig healthChecksConfig,
             IHealthHintService healthHintService,
             IEthSyncingInfo ethSyncingInfo,
+            IForwardSyncController forwardSyncController,
             IClHealthTracker clHealthTracker,
             ISpecProvider specProvider,
             [KeyFilter(nameof(IInitConfig.BaseDbPath))] IDriveInfo[] drives,
@@ -54,6 +58,7 @@ namespace Nethermind.HealthChecks
             healthChecksConfig,
             healthHintService,
             ethSyncingInfo,
+            forwardSyncController,
             clHealthTracker,
             specProvider.TerminalTotalDifficulty,
             drives,
@@ -82,7 +87,12 @@ namespace Nethermind.HealthChecks
                     AddClUnavailableMessage(messages, errors);
                 }
 
-                healthy = syncHealthy & clAlive & hasPeers;
+                // Only a limit the operator set applies here: the network's own hint is not enforced after the Merge.
+                bool processing = healthChecksConfig.MaxIntervalWithoutProcessedBlock is not { } limit
+                    || IsSyncingWithIdleProcessor(syncingResult, limit)
+                    || IsProcessingBlocks(messages, errors);
+
+                healthy = syncHealthy & clAlive & hasPeers & processing;
             }
             else
             {
@@ -134,6 +144,33 @@ namespace Nethermind.HealthChecks
         }
 
         public bool CheckClAlive() => clHealthTracker?.CheckClAlive() ?? true;
+
+        // A syncing node goes without processed blocks for long stretches, so the limit does not apply while its
+        // processor is running with nothing queued. It does apply with a block queued or the processor stopped: a
+        // processor that stalls leaves the node behind, the node then reads as syncing, and exempting every syncing
+        // node would turn the stall the limit is there to report back into a healthy verdict. It applies as well once
+        // a block failed and the limit has passed since with none processed: a node that fails every block falls
+        // behind the same way and its queue is empty between attempts, while a node waiting for headers or state has
+        // no block to fail. The time counts from the failure, as the last processed block of a node that waited for
+        // its blocks can be older than the limit already. The same goes for a block that sync found invalid, which
+        // never reaches the queue: a node that rejects a block of the chain it syncs to stays below that block, reads
+        // as syncing and fails nothing.
+        private bool IsSyncingWithIdleProcessor(SyncingResult syncingResult, ulong limit) =>
+            syncingResult.IsSyncing && IsBehindOrWithoutTarget(syncingResult) && blockProcessingQueue.IsEmpty
+            && IsWithinLimit(blockProcessingQueue.FirstFailureSinceLastProcessedBlock, limit)
+            && IsWithinLimit(forwardSyncController.FirstRejectionSinceLastAcceptedBlock, limit)
+            && blockProcessingQueue.IsProcessingBlocks(null);
+
+        // A node that follows the head while it downloads old bodies and receipts reads as syncing as well. It is
+        // given a block every slot, so the limit holds for it as for a synced node: one that the consensus client
+        // offers nothing it accepts is otherwise healthy for as long as that download runs. A new node that has no
+        // target yet reads as syncing with both numbers at zero, and has nothing to process.
+        private static bool IsBehindOrWithoutTarget(SyncingResult syncingResult) =>
+            syncingResult.HighestBlock == 0
+            || syncingResult.HighestBlock > syncingResult.CurrentBlock + (ulong)EthSyncingInfo.MaxDistanceForSynced;
+
+        private static bool IsWithinLimit(DateTime? since, ulong limit) =>
+            since is not { } start || start.AddSeconds(limit) > DateTime.UtcNow;
 
         private ulong? GetBlockProcessorIntervalHint() => healthChecksConfig.MaxIntervalWithoutProcessedBlock ??
                    healthHintService.MaxSecondsIntervalForProcessingBlocksHint();

@@ -9,6 +9,7 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
+using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.IO;
 using Nethermind.Core.Test.Modules;
@@ -70,7 +71,7 @@ public class LogFinderRocksScanBenchmarks
         builder.HeaderStore.BulkInsert(headers);
         foreach (BlockHeader header in headers)
         {
-            builder.ChainLevelInfoRepository.PersistLevel(header.Number, new ChainLevelInfo(true, new BlockInfo(header.Hash!, header.TotalDifficulty ?? 0) { WasProcessed = true }));
+            builder.ChainLevelInfoRepository.PersistLevel(header.Number, new ChainLevelInfo(true, new BlockInfo(header.Hash!, 0) { WasProcessed = true }));
         }
 
         _headersDb.Flush();
@@ -81,7 +82,7 @@ public class LogFinderRocksScanBenchmarks
         blockTree.SuggestBlock(head);
         blockTree.TryUpdateMainChain(head.Header, true, false, head);
 
-        InMemoryReceiptStorage receiptStorage = new();
+        PersistentReceiptStorage receiptStorage = TestPersistentReceiptStorage.Create();
         _logFinder = new LogFinder(blockTree, receiptStorage, receiptStorage, NullLogManager.Instance,
             new ReceiptsRecovery(new EthereumEcdsa(BlockchainIds.Mainnet), MainnetSpecProvider.Instance), MainnetSpecProvider.Instance,
             NullBlockTimestampMsProvider.Instance);

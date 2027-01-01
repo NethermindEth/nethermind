@@ -39,7 +39,7 @@ internal class MineModuleTests
         Snapshot? snapshotBefore = blockchain.SnapshotManager.GetSnapshotByBlockNumber(oldHead.Number, blockchain.SpecProvider.GetXdcSpec((XdcBlockHeader)tree.Head!.Header!));
 
         Assert.That(snapshotBefore, Is.Not.Null);
-        Assert.That(snapshotBefore.NextEpochCandidates.Length, Is.EqualTo(30));
+        Assert.That(snapshotBefore!.NextEpochCandidates.Length, Is.EqualTo(30));
 
         // simulate adding a new validator
         PrivateKey newValidator = new PrivateKeyGenerator().Generate();
@@ -60,7 +60,7 @@ internal class MineModuleTests
         Assert.That(snapshotAfter, Is.Not.Null);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(snapshotAfter.BlockNumber, Is.EqualTo(gapBlock.Number));
+            Assert.That(snapshotAfter!.BlockNumber, Is.EqualTo(gapBlock.Number));
             Assert.That(snapshotAfter.NextEpochCandidates.Length, Is.EqualTo(blockchain.MasterNodeCandidates.Count));
         }
         Assert.That(snapshotAfter.NextEpochCandidates.Contains(newValidator.Address), Is.True);
@@ -123,7 +123,7 @@ internal class MineModuleTests
         Assert.That(snapshot, Is.Not.Null);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(snapshot.BlockNumber, Is.EqualTo(0));
+            Assert.That(snapshot!.BlockNumber, Is.EqualTo(0));
             Assert.That(snapshot.NextEpochCandidates.Length, Is.EqualTo(30));
         }
 
@@ -142,7 +142,7 @@ internal class MineModuleTests
         Assert.That(snapshot, Is.Not.Null);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(snapshot.BlockNumber, Is.EqualTo(gapBlock.Number));
+            Assert.That(snapshot!.BlockNumber, Is.EqualTo(gapBlock.Number));
             Assert.That(snapshot.NextEpochCandidates.Length, Is.EqualTo(blockchain.MasterNodeCandidates.Count));
         }
 

@@ -5,6 +5,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using System.Text.Json;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
@@ -20,6 +21,33 @@ namespace Nethermind.Blockchain.Test;
 
 public class GethLikeBlockMuxTracerTests
 {
+    [Test]
+    public void Accepts_as_many_JavaScript_children_as_workers() =>
+        Assert.That(() => GethStyleTracer.ThrowIfJavaScriptChildrenExceed(MuxConfig(4), maxJavaScriptChildren: 4), Throws.Nothing);
+
+    [Test]
+    public void Rejects_more_JavaScript_children_than_workers() =>
+        Assert.That(() => GethStyleTracer.ThrowIfJavaScriptChildrenExceed(MuxConfig(5), maxJavaScriptChildren: 4),
+            Throws.TypeOf<InvalidDataException>().With.Message.EqualTo("muxTracer supports at most 4 JavaScript tracers."));
+
+    [Test]
+    public void Counts_JavaScript_children_inside_a_nested_mux()
+    {
+        JsonElement config = JsonSerializer.Deserialize<JsonElement>(
+            """{"bigramTracer":{},"unigramTracer":{},"trigramTracer":{},"opcountTracer":{},"muxTracer":{"evmdisTracer":{}}}""");
+
+        Assert.That(() => GethStyleTracer.ThrowIfJavaScriptChildrenExceed(config, maxJavaScriptChildren: 4),
+            Throws.TypeOf<InvalidDataException>().With.Message.EqualTo("muxTracer supports at most 4 JavaScript tracers."));
+    }
+
+    private static JsonElement MuxConfig(int javaScriptChildren)
+    {
+        string[] names = ["bigramTracer", "unigramTracer", "trigramTracer", "opcountTracer", "evmdisTracer"];
+        StringBuilder json = new("{\"callTracer\":{}");
+        for (int i = 0; i < javaScriptChildren; i++) json.Append(",\"").Append(names[i]).Append("\":{}");
+        return JsonSerializer.Deserialize<JsonElement>(json.Append('}').ToString());
+    }
+
     [Test]
     public void Mux_counts_nested_nodes_toward_the_total_limit()
     {

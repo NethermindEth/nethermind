@@ -5,8 +5,11 @@ using System.Buffers;
 using System.IO.Abstractions;
 using System.Security.Cryptography;
 using Autofac.Features.AttributeFilters;
+using Microsoft.Win32.SafeHandles;
 using Nethermind.Api;
 using Nethermind.Api.Steps;
+using Nethermind.Core.Extensions;
+using Nethermind.Db;
 using Nethermind.Init.Steps;
 using Nethermind.Logging;
 
@@ -70,8 +73,8 @@ public class InitDatabaseSnapshot(
         // creates its marker before its first file, so a start that saw its files also sees its marker while that extraction
         // remains unfinished.
         bool populated = SnapshotDatabase.Exists(dbPath);
-        if (SnapshotDatabase.HasUnfinishedExtraction(dbPath))
-            throw new IOException(SnapshotDatabase.UnfinishedExtraction(dbPath));
+        if (SnapshotExtractionMarker.Exists(dbPath))
+            throw new IOException(SnapshotExtractionMarker.Description(dbPath));
 
         if (populated)
         {
@@ -100,14 +103,25 @@ public class InitDatabaseSnapshot(
         {
             if (_logger.IsWarn)
                 _logger.Warn($"The snapshot checkpoint indicates a completed extraction, but the database at {dbPath:hide} is missing or empty. Reinitializing from the snapshot.");
-            checkpoint.Advance(File.Exists(snapshotPath) ? SnapshotStage.Downloaded : SnapshotStage.Started);
+            checkpoint.Advance(HasArchive(snapshotPath) ? SnapshotStage.Downloaded : SnapshotStage.Started);
         }
 
-        if (checkpoint.Read() >= SnapshotStage.Downloaded && !File.Exists(snapshotPath))
+        if (checkpoint.Read() >= SnapshotStage.Downloaded)
         {
-            if (_logger.IsWarn)
-                _logger.Warn($"The snapshot checkpoint indicates a completed download, but no archive exists at {snapshotPath:hide}. Restarting the download.");
-            checkpoint.Advance(SnapshotStage.Started);
+            // A linked archive can be shared with a node that empties it and downloads into it again, so no stage this node
+            // reached says what it holds now: the resume request confirms or completes it.
+            if (new FileInfo(snapshotPath).LinkTarget is not null)
+            {
+                if (_logger.IsInfo)
+                    _logger.Info($"The snapshot archive at {snapshotPath:hide} is a link. Checking it against the server again.");
+                checkpoint.Advance(SnapshotStage.Started);
+            }
+            else if (!HasArchive(snapshotPath))
+            {
+                if (_logger.IsWarn)
+                    _logger.Warn($"The snapshot checkpoint indicates a completed download, but no archive exists at {snapshotPath:hide}. Restarting the download.");
+                checkpoint.Advance(SnapshotStage.Started);
+            }
         }
 
         if (snapshotConfig.Streaming)
@@ -133,7 +147,7 @@ public class InitDatabaseSnapshot(
         {
             if (_logger.IsWarn)
                 _logger.Warn($"Deleting invalid snapshot file '{snapshotPath:hide}' and resetting checkpoint for re-download on next run.");
-            File.Delete(snapshotPath);
+            SnapshotDownloader.DeleteFile(snapshotPath, _logger);
             checkpoint.Advance(SnapshotStage.Started);
             return;
         }
@@ -146,7 +160,7 @@ public class InitDatabaseSnapshot(
             _logger.Info($"Deleting snapshot file {snapshotPath:hide}.");
         }
 
-        File.Delete(snapshotPath);
+        SnapshotDownloader.DeleteFile(snapshotPath, _logger);
         checkpoint.Advance(SnapshotStage.Completed);
     }
 
@@ -199,6 +213,10 @@ public class InitDatabaseSnapshot(
         }
     }
 
+    // An archive holds data. File.Exists is also true for a link that leads to no file, and an empty file is what the
+    // removal of an archive behind a link leaves.
+    private static bool HasArchive(string path) => SnapshotDownloader.GetFileSize(path) > 0;
+
     // No directory part, so not rooted either.
     private static bool IsPlainFileName(string name) => name is not ("" or "." or "..") && Path.GetFileName(name) == name;
 
@@ -229,7 +247,7 @@ public class InitDatabaseSnapshot(
         await CheckDiskSpaceBeforeDownloadAsync(downloader, url, destinationPath, cancellationToken).ConfigureAwait(false);
 
         TimeSpan retryDelay = TimeSpan.FromSeconds(InitialRetryDelaySeconds);
-        long lastSize = GetFileSize(destinationPath);
+        long lastSize = SnapshotDownloader.GetFileSize(destinationPath);
 
         while (true)
         {
@@ -246,7 +264,7 @@ public class InitDatabaseSnapshot(
             }
             catch (Exception e) when (e is IOException or HttpRequestException)
             {
-                long currentSize = GetFileSize(destinationPath);
+                long currentSize = SnapshotDownloader.GetFileSize(destinationPath);
                 if (currentSize > lastSize)
                     retryDelay = TimeSpan.FromSeconds(InitialRetryDelaySeconds);
                 lastSize = currentSize;
@@ -261,12 +279,6 @@ public class InitDatabaseSnapshot(
         checkpoint.Advance(SnapshotStage.Downloaded);
     }
 
-    private long GetFileSize(string path)
-    {
-        IFileInfo file = api.FileSystem.FileInfo.New(path);
-        return file.Exists ? file.Length : 0;
-    }
-
     private async Task<bool> VerifyChecksumAsync(
         string snapshotPath, ISnapshotConfig config, SnapshotCheckpoint checkpoint, CancellationToken cancellationToken)
     {
@@ -278,7 +290,7 @@ public class InitDatabaseSnapshot(
             if (_logger.IsInfo)
                 _logger.Info($"Verifying snapshot checksum {config.Checksum}.");
 
-            byte[] actual = await ComputeChecksumAsync(snapshotPath, cancellationToken).ConfigureAwait(false);
+            byte[] actual = await ComputeChecksumAsync(snapshotPath, checkpoint, cancellationToken).ConfigureAwait(false);
             if (!SnapshotChecksum.Verify(actual, config.Checksum, "Aborting snapshot initialization, but the node will continue running.", _logger))
                 return false;
         }
@@ -297,7 +309,14 @@ public class InitDatabaseSnapshot(
         if (checkpoint.Read() >= SnapshotStage.Extracted)
             return;
 
-        SnapshotDiskSpace.Check(drives, SnapshotDiskSpace.GetRequiredSpaceForExtraction(GetFileSize(snapshotPath)), "extract");
+        // Open until the extraction is over: a node that reaches the same archive through a link of its own empties it
+        // when it is done with it, unless the archive is open. One emptied before this is found here, ahead of the marker.
+        using SafeFileHandle archive = File.OpenHandle(snapshotPath);
+        long archiveSize = RandomAccess.GetLength(archive);
+        if (archiveSize == 0)
+            throw EmptyArchive(checkpoint);
+
+        SnapshotDiskSpace.Check(drives, SnapshotDiskSpace.GetRequiredSpaceForExtraction(archiveSize), "extract");
 
         // A stop requested by now leaves no marker behind for an extraction that would not run.
         cancellationToken.ThrowIfCancellationRequested();
@@ -311,7 +330,7 @@ public class InitDatabaseSnapshot(
         {
             // Nothing is deleted: the marker keeps every later start from taking the partial extraction for a database.
             if (_logger.IsError)
-                _logger.Error($"Snapshot extraction did not finish. {SnapshotDatabase.UnfinishedExtraction(dbPath)}");
+                _logger.Error($"Snapshot extraction did not finish. {SnapshotExtractionMarker.Description(dbPath)}");
             throw;
         }
 
@@ -324,7 +343,7 @@ public class InitDatabaseSnapshot(
     private async Task CheckDiskSpaceBeforeDownloadAsync(
         SnapshotDownloader downloader, string url, string destinationPath, CancellationToken cancellationToken)
     {
-        long existingSize = GetFileSize(destinationPath);
+        long existingSize = SnapshotDownloader.GetFileSize(destinationPath);
         long? totalSize;
         try
         {
@@ -344,16 +363,32 @@ public class InitDatabaseSnapshot(
             return;
         }
 
-        SnapshotDiskSpace.Check(drives, SnapshotDiskSpace.GetRequiredSpaceForDownload(totalSize.Value, existingSize), "download and extract");
+        // The download follows a linked archive file to wherever it points, which the drive of its directory does not tell.
+        IDriveInfo? archiveDrive = api.FileSystem.FileInfo.New(destinationPath).LinkTarget is null
+            ? api.FileSystem.GetDirectoryDrive(Path.GetDirectoryName(destinationPath)!)
+            : null;
+        SnapshotDiskSpace.CheckDownload(drives, archiveDrive, totalSize.Value, existingSize);
     }
 
-    private async Task<byte[]> ComputeChecksumAsync(string filePath, CancellationToken cancellationToken)
+    // What fills the file again can be a partial download by another node, so no stage reached with it holds any more.
+    private static IOException EmptyArchive(SnapshotCheckpoint checkpoint)
     {
-        long fileSize = new FileInfo(filePath).Length;
+        checkpoint.Advance(SnapshotStage.Started);
+        return new IOException("The snapshot archive is empty. Restart to download it again.");
+    }
+
+    private async Task<byte[]> ComputeChecksumAsync(string filePath, SnapshotCheckpoint checkpoint, CancellationToken cancellationToken)
+    {
+        await using FileStream fileStream = new(filePath, FileMode.Open, FileAccess.Read,
+            FileShare.Read, bufferSize: 1, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        long fileSize = fileStream.Length;
+        // Not a checksum mismatch, after which the node starts without the snapshot: an archive emptied since its download,
+        // as by a node that reaches it through a link of its own, is downloaded again.
+        if (fileSize == 0)
+            throw EmptyArchive(checkpoint);
+
         using IncrementalHash hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] buffer = ArrayPool<byte>.Shared.Rent(ChecksumBufferSize);
-        await using FileStream fileStream = new(filePath, FileMode.Open, FileAccess.Read,
-            FileShare.None, bufferSize: 1, FileOptions.Asynchronous | FileOptions.SequentialScan);
         long bytesHashed = 0;
         DateTime nextLog = DateTime.UtcNow.AddSeconds(ChecksumProgressIntervalSeconds);
 

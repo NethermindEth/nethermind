@@ -3,6 +3,7 @@
 
 using System;
 using System.Linq;
+using System.Threading.Tasks;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
@@ -19,6 +20,29 @@ namespace Nethermind.TxPool.Test;
 
 public class TxPoolSenderTests
 {
+    [Test]
+    public async Task SendTransaction_rejects_a_malformed_proof_claim()
+    {
+        TxPoolSender sender = BuildSender(out _);
+        Transaction tx = FrameTxTestFrames.FrameTx(FrameTxTestFrames.Secp256k1Proof(Address.Zero));
+
+        (_, AcceptTxResult? result) = await sender.SendTransaction(tx, TxHandlingOptions.None);
+
+        Assert.That(result?.ToString(), Does.Contain(FrameTxValidation.ProofFrameZeroKey));
+    }
+
+    [Test]
+    public async Task SendTransaction_rejects_fees_of_2_to_the_128()
+    {
+        TxPoolSender sender = BuildSender(out _);
+        Transaction tx = FrameTx(nonce: 0);
+        tx.MaxFee = UInt256.One << 128;
+
+        (_, AcceptTxResult? result) = await sender.SendTransaction(tx, TxHandlingOptions.None);
+
+        Assert.That(result?.ToString(), Does.Contain(FrameTxValidation.FeeTooHigh));
+    }
+
     [Test]
     public void SendTransaction_FrameTransaction_NotRejectedAsSignFailed()
     {
@@ -115,7 +139,7 @@ public class TxPoolSenderTests
         TxPoolSender sender = BuildSender(out INonceManager _, txPool, ecdsa: ecdsa,
             spec: new OverridableReleaseSpec(SpuriousDragon.Instance) { ValidateChainId = false });
         Transaction tx = Build.A.Transaction.WithNonce(0).Signed(new EthereumEcdsa(TestBlockchainIds.ChainId + 1), TestItem.PrivateKeyA).TestObject;
-        Address otherAddress = ecdsa.RecoverAddress(tx);
+        Address otherAddress = ecdsa.RecoverAddress(tx)!;
         tx.SenderAddress = given switch
         {
             GivenSender.Signer => TestItem.AddressA,
@@ -127,7 +151,7 @@ public class TxPoolSenderTests
 
         Address[] submitted = [.. txPool.ReceivedCalls()
             .Where(static call => call.GetMethodInfo().Name == nameof(ITxPool.SubmitTx))
-            .Select(static call => ((MempoolTransaction)call.GetArguments()[0]).SenderAddress)];
+            .Select(static call => ((MempoolTransaction)call.GetArguments()[0]!).SenderAddress)!];
         using (Assert.EnterMultipleScope())
         {
             Assert.That(otherAddress, Is.Not.EqualTo(TestItem.AddressA), "precondition: without its chain id the signature recovers another address");
@@ -157,8 +181,8 @@ public class TxPoolSenderTests
         }
     }
 
-    private static TxPoolSender BuildSender(out INonceManager nonceManager, ITxPool txPool = null, ITxSigner signer = null, IEthereumEcdsa ecdsa = null,
-        IReleaseSpec spec = null)
+    private static TxPoolSender BuildSender(out INonceManager nonceManager, ITxPool? txPool = null, ITxSigner? signer = null, IEthereumEcdsa? ecdsa = null,
+        IReleaseSpec? spec = null)
     {
         if (txPool is null)
         {
@@ -166,7 +190,7 @@ public class TxPoolSenderTests
             txPool.SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>()).Returns(AcceptTxResult.Accepted);
         }
 
-        TxSealer sealer = new(signer ?? Substitute.For<ITxSigner>(), Timestamper.Default);
+        TxSealer sealer = new(signer ?? Substitute.For<ITxSigner>());
 
         // NonceLocker is a ref struct, so INonceManager cannot be substituted; use the real one.
         IChainHeadInfoProvider chainHeadInfoProvider = Substitute.For<IChainHeadInfoProvider>();
@@ -176,10 +200,10 @@ public class TxPoolSenderTests
         IChainHeadSpecProvider specProvider = Substitute.For<IChainHeadSpecProvider>();
         specProvider.GetCurrentHeadSpec().Returns(spec ?? Prague.Instance);
 
-        return new TxPoolSender(txPool, sealer, nonceManager, ecdsa ?? Substitute.For<IEthereumEcdsa>(), specProvider);
+        return new TxPoolSender(txPool, sealer, nonceManager, ecdsa ?? Substitute.For<IEthereumEcdsa>(), specProvider, Timestamper.Default);
     }
 
-    private static Transaction FrameTx(ulong nonce, UInt256[] nonceKeys = null) => new()
+    private static Transaction FrameTx(ulong nonce, UInt256[]? nonceKeys = null) => new()
     {
         Type = TxType.FrameTx,
         SenderAddress = TestItem.AddressA,
@@ -192,7 +216,6 @@ public class TxPoolSenderTests
         [
             new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 100_000, UInt256.Zero, Array.Empty<byte>()),
         ],
-        FrameSignatures = [],
         NonceKeys = nonceKeys,
     };
 }

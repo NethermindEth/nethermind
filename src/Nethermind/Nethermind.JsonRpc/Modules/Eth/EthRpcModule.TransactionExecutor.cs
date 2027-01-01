@@ -78,18 +78,22 @@ namespace Nethermind.JsonRpc.Modules.Eth
                 if (AcceptsZeroBlobFeeCap)
                     call = BlobTransactionForRpc.WithZeroBlobFeeCapOmitted(call);
 
-                Result<Transaction> result = call.ToCallTransaction(spec, _rpcConfig.GasCap, validateFeeCapOrder: ValidatesFeeCapOrder, checksFork: ChecksFork);
+                Result<Transaction> result = FrameTransactionForRpc.ToCallTransactionAtStateNonce(call, spec, _rpcConfig.GasCap, ValidatesFeeCapOrder, ChecksFork);
+
                 if (result.IsError) return result;
 
                 Transaction tx = result.Data;
+                if ((tx.AccessList is not null && !spec.UseTxAccessLists) || (tx.AuthorizationList is not null && !spec.IsAuthorizationListEnabled))
+                    return TxErrorMessages.InvalidTxType(spec.Name);
+
                 tx.ChainId = _blockchainBridge.GetChainId();
                 return tx;
             }
 
-            private ResultWrapper<TResult> Execute(BlockHeader header, Transaction tx, Dictionary<Address, AccountOverride>? stateOverride, CancellationToken token) =>
+            private ResultWrapper<TResult> Execute(BlockHeader header, Transaction tx, FrameTransactionForRpc? frameRequest, Dictionary<Address, AccountOverride>? stateOverride, CancellationToken token) =>
                 // The block override is applied later, inside the bridge, after the read-only state scope is opened
                 // on this (base) header — so the overridden block number does not leak into state selection.
-                ExecuteTx(header, tx, stateOverride, token);
+                ExecuteTx(header, tx, frameRequest, stateOverride, token);
 
             public virtual ResultWrapper<TResult> Execute(
                 TransactionForRpc transactionCall,
@@ -113,12 +117,12 @@ namespace Nethermind.JsonRpc.Modules.Eth
                     return ResultWrapper<TResult>.Fail(blockOverrideError, ErrorCodes.InvalidParams);
                 IReleaseSpec spec = GetCallSpec(specProvider, header, _blockOverride);
                 if (StateOverrideValidation.GetError(stateOverride, spec) is { } overrideError)
-                    return ResultWrapper<TResult>.Fail(overrideError, ErrorCodes.InvalidInput);
+                    return ResultWrapper<TResult>.Fail(overrideError.Message, overrideError.Code);
 
                 Result<Transaction> prepareResult = Prepare(transactionCall, spec);
                 return !prepareResult.Success(out Transaction? data, out string? error)
                     ? ResultWrapper<TResult>.Fail(error, ErrorCodes.InvalidInput)
-                    : Execute(header, data, stateOverride, _cancellationToken);
+                    : Execute(header, data, transactionCall as FrameTransactionForRpc, stateOverride, _cancellationToken);
             }
 
             public ResultWrapper<TResult> ExecuteTx(TransactionForRpc transactionCall, BlockParameter? blockParameter, Dictionary<Address, AccountOverride>? stateOverride = null,
@@ -132,7 +136,7 @@ namespace Nethermind.JsonRpc.Modules.Eth
                 return Execute(transactionCall, blockParameter, stateOverride, searchResult);
             }
 
-            protected abstract ResultWrapper<TResult> ExecuteTx(BlockHeader header, Transaction tx, Dictionary<Address, AccountOverride>? stateOverride, CancellationToken token);
+            protected abstract ResultWrapper<TResult> ExecuteTx(BlockHeader header, Transaction tx, FrameTransactionForRpc? frameRequest, Dictionary<Address, AccountOverride>? stateOverride, CancellationToken token);
 
             protected ResultWrapper<TResult> CreateResultWrapper(bool inputError, string? errorMessage, TResult? bodyData, bool executionReverted, byte[]? executionRevertedReason)
             {
@@ -150,7 +154,7 @@ namespace Nethermind.JsonRpc.Modules.Eth
                         : ResultWrapper<TResult>.Fail(errorMessage ?? "", ErrorCodes.InvalidInput, bodyData);
                 }
 
-                return ResultWrapper<TResult>.Success(bodyData);
+                return ResultWrapper<TResult>.Success(bodyData!);
             }
         }
 
@@ -159,9 +163,9 @@ namespace Nethermind.JsonRpc.Modules.Eth
         {
             protected override bool ValidatesFeeCapOrder => false;
 
-            protected override ResultWrapper<HexBytes> ExecuteTx(BlockHeader header, Transaction tx, Dictionary<Address, AccountOverride>? stateOverride, CancellationToken token)
+            protected override ResultWrapper<HexBytes> ExecuteTx(BlockHeader header, Transaction tx, FrameTransactionForRpc? frameRequest, Dictionary<Address, AccountOverride>? stateOverride, CancellationToken token)
             {
-                CallOutput result = _blockchainBridge.Call(header, tx, stateOverride, BlobBaseFeeOverride, BlockOverrideForExecution, NoBaseFee, token);
+                CallOutput result = _blockchainBridge.Call(header, tx, stateOverride, BlobBaseFeeOverride, BlockOverrideForExecution, NoBaseFee, token, frameRequest);
 
                 if (!result.ExecutionReverted && result.Error is not null)
                 {
@@ -207,7 +211,7 @@ namespace Nethermind.JsonRpc.Modules.Eth
                 return base.Execute(transactionCall, blockParameter, stateOverride, searchResult);
             }
 
-            protected override ResultWrapper<UInt256?> ExecuteTx(BlockHeader header, Transaction tx, Dictionary<Address, AccountOverride> stateOverride, CancellationToken token)
+            protected override ResultWrapper<UInt256?> ExecuteTx(BlockHeader header, Transaction tx, FrameTransactionForRpc? frameRequest, Dictionary<Address, AccountOverride>? stateOverride, CancellationToken token)
             {
                 CallOutput result = _blockchainBridge.EstimateGas(header, tx, _errorMargin, stateOverride, BlobBaseFeeOverride, BlockOverrideForExecution, _rpcConfig.GasCap ?? 0, NoBaseFee, token);
 
@@ -303,14 +307,17 @@ namespace Nethermind.JsonRpc.Modules.Eth
                 return Keccak.Compute([(byte)TxType.EIP1559, .. payload]);
             }
 
-            protected override ResultWrapper<AccessListResultForRpc?> ExecuteTx(BlockHeader header, Transaction tx, Dictionary<Address, AccountOverride> stateOverride, CancellationToken token)
+            protected override ResultWrapper<AccessListResultForRpc?> ExecuteTx(BlockHeader header, Transaction tx, FrameTransactionForRpc? frameRequest, Dictionary<Address, AccountOverride>? stateOverride, CancellationToken token)
             {
-                CallOutput result = _blockchainBridge.CreateAccessList(header, tx, stateOverride, optimize, BlobBaseFeeOverride, NoBaseFee, token);
+                CallOutput result = _blockchainBridge.CreateAccessList(header, tx, stateOverride, optimize, BlobBaseFeeOverride, NoBaseFee, token, frameRequest);
 
                 AccessListResultForRpc rpcAccessListResult = new(
                     accessList: AccessListForRpc.FromAccessList(result.AccessList ?? tx.AccessList),
                     gasUsed: (UInt256)result.GasSpent,
                     result.Error);
+
+                if (result.InputError && tx.SupportsFrames && !FrameTxValidation.AreFeesBelow2To128(tx))
+                    return ResultWrapper<AccessListResultForRpc?>.Fail(result.Error!, ErrorCodes.InvalidInput);
 
                 if (result.InputError)
                 {

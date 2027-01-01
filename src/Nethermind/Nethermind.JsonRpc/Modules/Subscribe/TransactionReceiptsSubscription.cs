@@ -29,18 +29,16 @@ public class TransactionReceiptsSubscription : Subscription
     public TransactionReceiptsSubscription(
         IJsonRpcDuplexClient jsonRpcDuplexClient,
         IReceiptMonitor receiptCanonicalityMonitor,
-        IBlockTree blockTree,
         ISpecProvider specProvider,
         ILogManager logManager,
         TransactionHashesFilter? filter)
-        : this(jsonRpcDuplexClient, receiptCanonicalityMonitor, blockTree, specProvider, logManager, CreatePayloadCache(), filter)
+        : this(jsonRpcDuplexClient, receiptCanonicalityMonitor, specProvider, logManager, CreatePayloadCache(), filter)
     {
     }
 
     internal TransactionReceiptsSubscription(
         IJsonRpcDuplexClient jsonRpcDuplexClient,
         IReceiptMonitor receiptCanonicalityMonitor,
-        IBlockTree blockTree,
         ISpecProvider specProvider,
         ILogManager logManager,
         ReceiptsEventPayloadCache<HashSet<ValueHash256>> payloads,
@@ -49,7 +47,6 @@ public class TransactionReceiptsSubscription : Subscription
         : base(jsonRpcDuplexClient, MaxQueuedBlocks)
     {
         ArgumentNullException.ThrowIfNull(receiptCanonicalityMonitor);
-        ArgumentNullException.ThrowIfNull(blockTree);
         ArgumentNullException.ThrowIfNull(specProvider);
         ArgumentNullException.ThrowIfNull(logManager);
 

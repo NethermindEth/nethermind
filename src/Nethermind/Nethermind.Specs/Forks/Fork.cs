@@ -6,5 +6,5 @@ namespace Nethermind.Specs.Forks;
 public static class Fork
 {
     // Update this when a new fork is released on mainnet.
-    public static NamedReleaseSpec GetLatest() => BPO2.Instance;
+    public static NamedReleaseSpec GetLatest() => Amsterdam.Instance;
 }

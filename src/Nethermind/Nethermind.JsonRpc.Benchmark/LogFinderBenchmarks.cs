@@ -7,6 +7,7 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
+using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Facade.Eth;
 using Nethermind.Facade.Filters;
@@ -41,7 +42,7 @@ public class LogFinderBenchmarks
     [GlobalSetup]
     public void Setup()
     {
-        InMemoryReceiptStorage receiptStorage = new();
+        PersistentReceiptStorage receiptStorage = TestPersistentReceiptStorage.Create();
         _blockTree = Build.A.BlockTree()
             .WithTransactions(receiptStorage, Logs)
             .OfChainLength(ChainLength)

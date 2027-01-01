@@ -46,7 +46,7 @@ public class PrewarmerCodePrefetchTests
 
         // Parallel execution reads the pre-block state through parent readers that share the block's caches.
         PrewarmerScopeProvider parentReaders = new(provider, new PrewarmerState(caches, isPrewarmer: true), LimboLogs.Instance);
-        using (IWorldStateScopeProvider.IScope reader = parentReaderTakes ? parentReaders.BeginScope(parent) : null)
+        using (IWorldStateScopeProvider.IScope? reader = parentReaderTakes ? parentReaders.BeginScope(parent) : null)
         {
             Assert.That((reader ?? scope).CodeDb.GetCode(in CodeHash), Is.SequenceEqualTo(Code));
         }

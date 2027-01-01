@@ -22,9 +22,18 @@ namespace Nethermind.Consensus.Processing
         Task StopAsync(bool processRemainingBlocks = false);
 
         /// <summary>
-        /// Whether blocks have been taken from the queue recently, within <paramref name="maxProcessingInterval"/> seconds.
+        /// Whether the processor is running and, when <paramref name="maxProcessingInterval"/> is given, is paused or has
+        /// recorded progress within that many seconds.
         /// </summary>
         bool IsProcessingBlocks(ulong? maxProcessingInterval);
+
+        /// <summary>
+        /// When the first block failed - turned out invalid, ran out of time or threw - with none processed since, in
+        /// UTC; null while none has. Later failures do not move it, and a skipped block, such as one that is not
+        /// better than the head, changes nothing.
+        /// </summary>
+        /// <remarks>Defaulted to "none" so an implementation outside this repository keeps compiling.</remarks>
+        DateTime? FirstFailureSinceLastProcessedBlock => null;
 
         /// <summary>
         /// Puts the block directly in the processing queue
@@ -100,7 +109,7 @@ namespace Nethermind.Consensus.Processing
 
         public class InvalidBlockEventArgs : EventArgs
         {
-            public Block InvalidBlock { get; init; }
+            public required Block InvalidBlock { get; init; }
         }
     }
 }

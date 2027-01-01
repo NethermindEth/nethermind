@@ -52,14 +52,14 @@ namespace Nethermind.Facade.Test;
 
 public class BlockchainBridgeTests
 {
-    private IBlockchainBridge _blockchainBridge;
-    private IBlockTree _blockTree;
-    private IReceiptStorage _receiptStorage;
-    private ITransactionProcessor _transactionProcessor;
-    private ManualTimestamper _timestamper;
-    private ISpecProvider _specProvider;
-    private IStateReader _stateReader;
-    private IContainer _container;
+    private IBlockchainBridge _blockchainBridge = null!;
+    private IBlockTree _blockTree = null!;
+    private IReceiptStorage _receiptStorage = null!;
+    private ITransactionProcessor _transactionProcessor = null!;
+    private ManualTimestamper _timestamper = null!;
+    private ISpecProvider _specProvider = null!;
+    private IStateReader _stateReader = null!;
+    private IContainer _container = null!;
 
     private const ExecutionOptions CallOptions = ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps;
 
@@ -167,13 +167,13 @@ public class BlockchainBridgeTests
         Assert.That(_blockchainBridge.TryGetTransaction(transactions[index].Hash!, out TransactionLookupResult? result), Is.True);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(result!.Value.Transaction.Nonce, Is.EqualTo((ulong)index));
+            Assert.That(result!.Value.Transaction!.Nonce, Is.EqualTo((ulong)index));
             Assert.That(result.Value.Transaction.Hash, Is.EqualTo(TestItem.Keccaks[index]));
             Assert.That(result.Value.Transaction.SenderAddress, Is.EqualTo(TestItem.Addresses[index]));
         }
         Assert.That(result.Value.ExtraData, Is.EqualTo(new TransactionForRpcContext(
             chainId: _specProvider.ChainId,
-            blockHash: block.Hash,
+            blockHash: block.Hash!,
             blockNumber: block.Number,
             txIndex: receipts[index].Index,
             blockTimestamp: block.Timestamp,
@@ -253,7 +253,7 @@ public class BlockchainBridgeTests
     [Test]
     public void Pending_frame_transaction_lookup_reports_the_gas_it_has_once_included_in_the_next_block()
     {
-        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, [], FrameTxTestFrames.SelfVerify(100_000), new TxFrame(FrameMode.Default, FrameFlags.None, TestItem.AddressD, 100_000, 1, default));
+        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.SelfVerify(100_000), new TxFrame(FrameMode.Default, FrameFlags.None, TestItem.AddressD, 100_000, 1, default));
         tx.GasLimit = 200_000;
         tx.Hash = TestItem.KeccakA;
         OverridableReleaseSpec headSpec = new(Eip8141Prototype.Instance) { IsEip2780Enabled = false };
@@ -319,7 +319,7 @@ public class BlockchainBridgeTests
 
         public StoredChain()
         {
-            BlockStore = new BlockStore(new MemDb());
+            BlockStore = TestTieredBlockDataStore.BlockStoreOver(new MemDb());
             BlockTree = Substitute.For<IBlockTree>();
             BlockTree.FindHeader(Arg.Any<Hash256>(), Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>())
                 .Returns(call => !_fullBlocks && _header?.Hash == call.Arg<Hash256>() ? _header : null);
@@ -375,7 +375,7 @@ public class BlockchainBridgeTests
         }
 
         private PersistentReceiptStorage CreateReceiptStorage(TestMemColumnsDb<ReceiptsColumns> receiptsDb) =>
-            new(receiptsDb, _specProvider, new ReceiptsRecovery(new EthereumEcdsa(_specProvider.ChainId), _specProvider), BlockTree, BlockStore, new ReceiptConfig());
+            new(receiptsDb, TestTieredBlockDataStore.DatabaseOnly(receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)), _specProvider, new ReceiptsRecovery(new EthereumEcdsa(_specProvider.ChainId), _specProvider), BlockTree, BlockStore, new ReceiptConfig());
 
         public void Dispose() => _container.Dispose();
     }
@@ -944,7 +944,7 @@ public class BlockchainBridgeTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(callOutput.AccessList!.Any(e => e.Address == PrecompiledAddresses.ECRecover), Is.False);
-            Assert.That(callOutput.AccessList.Any(e => e.Address == TestItem.AddressC), Is.True);
+            Assert.That(callOutput.AccessList!.Any(e => e.Address == TestItem.AddressC), Is.True);
         }
     }
 
@@ -1013,6 +1013,45 @@ public class BlockchainBridgeTests
             Assert.That(outputReads, Is.Not.Empty.And.All.False);
             Assert.That(callOutput.Error, Is.Null);
             Assert.That(callOutput.OutputData, Is.Empty);
+        }
+    }
+
+    [Test]
+    public void CreateAccessList_accepts_convergence_on_the_last_run_only_if_the_list_stabilizes([Values(31, 33)] int growingRuns)
+    {
+        BlockHeader header = Build.A.BlockHeader.TestObject;
+        Transaction tx = Build.A.Transaction.WithSenderAddress(TestItem.AddressA).WithTo(TestItem.AddressB).TestObject;
+        List<StorageCell> cells = [];
+        int runs = 0;
+        _transactionProcessor.CallAndRestore(Arg.Any<Transaction>(), Arg.Any<ITxTracer>())
+            .Returns(callInfo =>
+            {
+                ITxTracer tracer = callInfo.ArgAt<ITxTracer>(1);
+                runs++;
+                if (runs <= growingRuns) cells.Add(new StorageCell(TestItem.AddressC, (UInt256)(uint)runs));
+                tracer.ReportAccess([TestItem.AddressC], cells);
+                tracer.MarkAsSuccess(TestItem.AddressB, new GasConsumed(21_000UL + (ulong)runs, 0), [], []);
+                return TransactionResult.Ok;
+            });
+
+        CallOutput output = _blockchainBridge.CreateAccessList(header, tx, null, false);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(runs, Is.EqualTo(32));
+            Assert.That(tx.AccessList, Is.Null);
+            if (growingRuns == 31)
+            {
+                Assert.That(output.InputError, Is.False);
+                Assert.That(output.Error, Is.Null);
+                Assert.That(output.AccessList?.Count, Is.EqualTo((1, 31)));
+                Assert.That(output.GasSpent, Is.EqualTo(21_032UL));
+            }
+            else
+            {
+                Assert.That(output.InputError, Is.True);
+                Assert.That(output.Error, Is.EqualTo("Access list did not converge within the iteration limit."));
+            }
         }
     }
 
@@ -1880,7 +1919,7 @@ public class BlockchainBridgeTests
         Assert.That(omittedGas.GasLimit, Is.EqualTo(expectedGasLimit));
     }
 
-    // Two empty unsigned frames reserve about 612,950 execution and 600,000 state gas: both fit a 1,000,000-gas
+    // Two empty unsigned frames reserve about 609,950 execution and 600,000 state gas: both fit a 1,000,000-gas
     // block although their summed gas limit (1,200,000) does not.
     [TestCase(300_000ul, false, TestName = "Simulate adapter admits a frame transaction whose reservations fit the block")]
     [TestCase(500_000ul, true, TestName = "Simulate adapter rejects a frame transaction whose execution reservation exceeds the block")]
@@ -1910,7 +1949,7 @@ public class BlockchainBridgeTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(reason.Error, Is.EqualTo(TransactionResult.ErrorType.BlockGasLimitExceeded));
-                Assert.That(reason.ErrorDescription, Does.EndWith("remaining: 1000000, required: 1012950"));
+                Assert.That(reason.ErrorDescription, Does.EndWith("remaining: 1000000, required: 1009950"));
             }
         }
         else

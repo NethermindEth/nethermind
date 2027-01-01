@@ -6,6 +6,7 @@ using System.Buffers;
 using System.IO;
 using Nethermind.Core.Extensions;
 using Nethermind.Logging;
+using Nethermind.Network.P2P;
 using Snappier;
 
 namespace Nethermind.Network.Rlpx;
@@ -47,6 +48,28 @@ internal static class SnappyDecoder
         }
 
         return true;
+    }
+
+    /// <summary>Gets whether a packet received after Snappy was enabled is a Disconnect its sender did not compress.</summary>
+    /// <remarks>
+    /// A peer that disconnects after sending its Hello but before reading ours cannot know yet whether Snappy was agreed,
+    /// so it sends the Disconnect uncompressed. Content that is a valid Snappy block is still treated as compressed.
+    /// </remarks>
+    public static bool IsUncompressedDisconnect(int packetType, ReadOnlySpan<byte> content)
+    {
+        if (packetType != P2PMessageCode.Disconnect)
+        {
+            return false;
+        }
+
+        try
+        {
+            return !SnappyBlockValidator.IsValid(content, Snappy.GetUncompressedLength(content));
+        }
+        catch (InvalidDataException)
+        {
+            return true;
+        }
     }
 
     /// <summary>Decompresses content that <see cref="TryGetUncompressedLength"/> accepted straight into <paramref name="output"/>.</summary>

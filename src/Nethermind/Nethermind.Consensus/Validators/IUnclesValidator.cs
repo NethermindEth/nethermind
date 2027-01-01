@@ -8,5 +8,12 @@ namespace Nethermind.Consensus.Validators
     public interface IUnclesValidator
     {
         bool Validate(BlockHeader header, BlockHeader[] uncles);
+
+        /// <summary>Returns the uncle header error when available.</summary>
+        bool Validate(BlockHeader header, BlockHeader[] uncles, out string? error)
+        {
+            error = null;
+            return Validate(header, uncles);
+        }
     }
 }

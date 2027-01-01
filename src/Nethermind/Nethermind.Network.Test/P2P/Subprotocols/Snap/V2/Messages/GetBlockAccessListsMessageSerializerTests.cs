@@ -76,5 +76,10 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Snap.V2.Messages
 
             Assert.That(() => serializer.Deserialize(serialized), Throws.TypeOf<RlpReaderException>());
         }
+
+        [TestCase("e401e1a00000000000000000000000000000000000000000000000000000000000000000c0", TestName = "Deserialize_returns_pooled_list_when_bytes_is_a_list")]
+        [TestCase("e401e1a000000000000000000000000000000000000000000000000000000000000000000a00", TestName = "Deserialize_returns_pooled_list_when_bytes_follow_the_message")]
+        public void Deserialize_returns_pooled_list_on_throw(string hex) =>
+            SerializerTester.TestReturnsPooledListOnThrow<GetBlockAccessListsMessage, ValueHash256>(new GetBlockAccessListsMessageSerializer(), hex);
     }
 }

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
@@ -9,6 +10,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.FlatFiles;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -310,7 +312,18 @@ namespace Nethermind.Init.Steps.Migrations
             Hash256 blockHash = block.Hash
                 ?? throw new InvalidDataException($"Cannot migrate receipts for block {block.Number} without a block hash.");
             TxReceipt?[] receipts = _migrationStore.GetForMigration(block.Number, blockHash);
-            if (receipts.Length == 0) return true;
+            if (receipts.Length == 0)
+            {
+                // Receipts in the flat file store are already in their final form, but the index policy still applies to them.
+                if (block.Transactions.Length > 0 && _migrationStore.HasBlock(block.Number, blockHash))
+                {
+                    Hash256[] hashes = block.Transactions.Select(static tx => tx.Hash!).ToArray();
+                    ApplyTransactionIndexPolicy(block, hashes, indexed: false);
+                    DeleteLegacyTransactionIndex(hashes);
+                }
+
+                return true;
+            }
 
             if (receipts.Length != block.Transactions.Length)
             {
@@ -348,18 +361,28 @@ namespace Nethermind.Init.Steps.Migrations
 
             _migrationStore.InsertForMigration(block, completeReceipts);
 
-            // It used to be that the tx index is stored in the default column so we are moving it into transactions column
-            {
-                using IWriteBatch writeBatch = _receiptsDb.StartWriteBatch().GetColumnBatch(ReceiptsColumns.Default);
-                for (int i = 0; i < transactionHashes.Length; i++)
-                {
-                    writeBatch[transactionHashes[i].Bytes] = null;
-                }
-            }
+            DeleteLegacyTransactionIndex(transactionHashes);
 
             // Receipts are now prefixed with block number.
             _receiptsBlockDb.Delete(blockHash);
 
+            ApplyTransactionIndexPolicy(block, transactionHashes, indexed: true);
+            return true;
+        }
+
+        // It used to be that the tx index is stored in the default column so we are moving it into transactions column
+        private void DeleteLegacyTransactionIndex(Hash256[] transactionHashes)
+        {
+            using IWriteBatch writeBatch = _receiptsDb.StartWriteBatch().GetColumnBatch(ReceiptsColumns.Default);
+            for (int i = 0; i < transactionHashes.Length; i++)
+            {
+                writeBatch[transactionHashes[i].Bytes] = null;
+            }
+        }
+
+        /// <param name="indexed">Whether the transactions were just indexed, as inserting the receipts does.</param>
+        private void ApplyTransactionIndexPolicy(Block block, Hash256[] transactionHashes, bool indexed)
+        {
             // Guarded: block.Number can transiently exceed head during reorgs.
             ulong? headNumber = _blockTree.Head?.Number;
             bool txIndexExpired = _receiptConfig.TxLookupLimit > 0ul
@@ -369,14 +392,12 @@ namespace Nethermind.Init.Steps.Migrations
             bool neverIndexTx = _receiptConfig.TxLookupLimit == ulong.MaxValue;
             if (neverIndexTx || txIndexExpired)
             {
-                using IWriteBatch writeBatch = _txIndexDb.StartWriteBatch();
-                foreach (Hash256 txHash in transactionHashes)
-                {
-                    writeBatch[txHash.Bytes] = null;
-                }
+                _migrationStore.DeleteTransactionIndexForMigration(transactionHashes);
             }
-
-            return true;
+            else if (!indexed)
+            {
+                _migrationStore.EnsureCanonical(block);
+            }
         }
 
         private static bool TryGetCompleteReceipts(
@@ -413,7 +434,7 @@ namespace Nethermind.Init.Steps.Migrations
 
             if (_migrationStore.MigratedBlockNumber == ulong.MaxValue) return;
             ulong blockNumber = _blockTree.Head?.Number ?? 0UL;
-            while (blockNumber > 0)
+            while ((blockNumber = SkipBlocksNotInDatabase(blockNumber)) > 0)
             {
                 ChainLevelInfo? level = _chainLevelInfoRepository.LoadLevel(blockNumber);
                 BlockInfo? firstBlockInfo = level?.BlockInfos.FirstOrDefault();
@@ -434,6 +455,22 @@ namespace Nethermind.Init.Steps.Migrations
 
                 blockNumber--;
             }
+        }
+
+        /// <summary>The highest block number up to <paramref name="blockNumber"/> that may have receipts in the database.</summary>
+        /// <remarks>Receipts in the flat file store are not migrated, and there can be millions of blocks of them in a row.</remarks>
+        private ulong SkipBlocksNotInDatabase(ulong blockNumber)
+        {
+            if (_receiptsBlockDb is not ISortedKeyValueStore sortedDb) return blockNumber;
+            // Old versions stored receipts under the bare block hash, which does not tell the number. Those keys are the last ones.
+            if (sortedDb.LastKey?.Length == Hash256.Size) return blockNumber;
+
+            Span<byte> from = stackalloc byte[TieredBlockDataStore.KeyLength];
+            Span<byte> to = stackalloc byte[TieredBlockDataStore.KeyLength];
+            KeyValueStoreExtensions.GetBlockNumPrefixedKey(0, default, from);
+            KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber + 1, default, to);
+            using ISortedView view = sortedDb.GetViewBetween(from, to);
+            return view.StartBefore(to) ? BinaryPrimitives.ReadUInt64BigEndian(view.CurrentKey) : 0;
         }
 
         private bool IsMigrationNeeded(ulong blockNumber, Hash256 blockHash, TxReceipt[] receipts)

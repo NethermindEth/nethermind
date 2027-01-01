@@ -49,7 +49,7 @@ public static class RpcGeneratedTypeInfoRegistry
     internal static bool TryGet<T>([NotNullWhen(true)] out JsonTypeInfo<T>? typeInfo) =>
         RpcGeneratedTypeInfoRegistry<T>.TryGet(out typeInfo);
 
-    internal static bool TryGet(Type type, out JsonTypeInfo? typeInfo)
+    internal static bool TryGet(Type type, [NotNullWhen(true)] out JsonTypeInfo? typeInfo)
     {
         Dictionary<RuntimeTypeHandle, Func<Type, JsonTypeInfo?>> registrations = Volatile.Read(ref _registrations);
         if (!registrations.TryGetValue(type.TypeHandle, out Func<Type, JsonTypeInfo?>? provider) ||

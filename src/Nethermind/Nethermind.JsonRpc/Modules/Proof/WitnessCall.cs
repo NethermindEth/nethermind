@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Threading;
+using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Stateless;
@@ -9,9 +10,11 @@ using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Evm;
+using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Facade;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Int256;
+using Nethermind.JsonRpc.Exceptions;
 
 namespace Nethermind.JsonRpc.Modules.Proof;
 
@@ -42,7 +45,7 @@ internal sealed class WitnessCall(
             return ResultWrapper<CallResultWithProof>.Fail(searchResult);
         }
 
-        BlockHeader sourceHeader = searchResult.Object;
+        BlockHeader sourceHeader = searchResult.Object!;
 
         // Genesis has no parent header to walk back from; the witness machinery requires that.
         if (sourceHeader.Number == 0)
@@ -55,7 +58,7 @@ internal sealed class WitnessCall(
 
         // Pass spec so that on pre-Berlin chains type-defaulted transactions are downgraded to Legacy
         // — matches eth_call / trace_call / debug_traceCall.
-        Result<Transaction> txResult = callRequest.ToCallTransaction(specProvider.GetSpec(sourceHeader), jsonRpcConfig.GasCap);
+        Result<Transaction> txResult = FrameTransactionForRpc.ToCallTransactionAtStateNonce(callRequest, specProvider.GetSpec(sourceHeader), jsonRpcConfig.GasCap);
         if (!txResult.Success(out Transaction? tx, out string? error))
         {
             return ResultWrapper<CallResultWithProof>.Fail(error, ErrorCodes.InvalidInput);
@@ -88,13 +91,19 @@ internal sealed class WitnessCall(
             }
         }
 
-        tx.Hash = tx.CalculateHash();
+        Transaction PrepareCall(IAccountStateProvider state)
+        {
+            if (FrameTransactionForRpc.ResolveCallNonce(tx, state, releaseSpec, callRequest as FrameTransactionForRpc) is { } feeError)
+                throw new RejectedCallException(new InvalidTransactionException(callHeader, feeError, TransactionResult.ErrorType.MalformedTransaction.WithDetail(feeError)));
+            tx.Hash = tx.CalculateHash();
+            return tx;
+        }
 
         // Bound the EVM run by the RPC timeout so a heavy call can't pin a thread past the deadline; the
         // EVM then throws OperationCanceledException, which JsonRpcService maps to a Timeout error. A
         // MissingTrieNodeException from a reorg/prune between header lookup and witness execution is
         // likewise mapped (to ResourceNotFound) by JsonRpcService, so no local catch is needed here.
-        SingleCallWitnessResult result = blockchainBridge.GenerateExecutionWitness(callHeader, tx, cancellationToken);
+        SingleCallWitnessResult result = blockchainBridge.GenerateExecutionWitness(callHeader, PrepareCall, cancellationToken);
         return CallResultWithProof.FromWitnessResult(result, tx.GasLimit);
     }
 }

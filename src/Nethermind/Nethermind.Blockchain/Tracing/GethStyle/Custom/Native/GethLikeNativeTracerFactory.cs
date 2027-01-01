@@ -29,7 +29,7 @@ public static class GethLikeNativeTracerFactory
 
     private static readonly Dictionary<string, SpecAwareNativeTracerFactory> _tracers = [];
 
-    public static bool IsNativeTracer(string tracerName) => !string.IsNullOrWhiteSpace(tracerName) && _tracers.ContainsKey(tracerName);
+    public static bool IsNativeTracer(string? tracerName) => !string.IsNullOrWhiteSpace(tracerName) && _tracers.ContainsKey(tracerName);
 
     private static void RegisterNativeTracers()
     {
@@ -37,6 +37,7 @@ public static class GethLikeNativeTracerFactory
         _tracers.Add(NativeKeccakPreimageTracer.KeccakPreimageTracer, static (options, _, transaction, _, _) => new NativeKeccakPreimageTracer(transaction, options));
         _tracers.Add(NativeNoopTracer.NoopTracer, static (options, _, transaction, _, _) => new NativeNoopTracer(transaction, options));
         _tracers.Add(NativePrestateTracer.PrestateTracer, static (options, block, transaction, worldState, releaseSpec) => new NativePrestateTracer(worldState, options, transaction.Hash, transaction.SenderAddress, transaction.To, block.Beneficiary, transaction, releaseSpec, transaction.AuthorizationList));
+        _tracers.Add(NativeFlatCallTracer.FlatCallTracer, static (options, block, transaction, _, releaseSpec) => new NativeFlatCallTracer(transaction, block, releaseSpec, options));
         _tracers.Add(NativeCallTracer.CallTracer, static (options, _, transaction, _, releaseSpec) => new NativeCallTracer(transaction, releaseSpec, options));
         _tracers.Add(NativeStateGasTracer.StateGasTracer, static (options, _, transaction, _, releaseSpec) => new NativeStateGasTracer(transaction, releaseSpec, options));
     }
@@ -91,7 +92,7 @@ public static class GethLikeNativeTracerFactory
 
     public static GethLikeNativeTxTracer CreateTracer(GethTraceOptions options, Block block, Transaction transaction, IWorldState worldState, IReleaseSpec releaseSpec)
     {
-        if (!_tracers.TryGetValue(options.Tracer, out SpecAwareNativeTracerFactory? tracerDelegate))
+        if (options.Tracer is null || !_tracers.TryGetValue(options.Tracer, out SpecAwareNativeTracerFactory? tracerDelegate))
             throw new ArgumentException($"Unknown tracer: {options.Tracer}");
 
         GethLikeNativeTxTracer tracer = tracerDelegate(options, block, transaction, worldState, releaseSpec);
@@ -113,6 +114,9 @@ public static class GethLikeNativeTracerFactory
     {
         switch (options.Tracer)
         {
+            case NativeFlatCallTracer.FlatCallTracer:
+                NativeFlatCallTracer.ParseConfig(options.TracerConfig);
+                break;
             case NativeCallTracer.CallTracer:
                 NativeCallTracerConfig.FromJson(options.TracerConfig, EthereumJsonSerializer.JsonOptions);
                 break;

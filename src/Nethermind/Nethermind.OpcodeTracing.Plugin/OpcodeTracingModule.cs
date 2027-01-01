@@ -7,6 +7,7 @@ using Nethermind.Core;
 using Nethermind.Core.Container;
 using Nethermind.Evm.Tracing;
 using Nethermind.OpcodeTracing.Plugin.Tracing;
+using Nethermind.Synchronization.ParallelSync;
 
 namespace Nethermind.OpcodeTracing.Plugin;
 
@@ -33,7 +34,12 @@ public class OpcodeTracingModule(IOpcodeTracingConfig config) : Module
 
         if (mode == TracingMode.RealTime)
         {
-            builder.AddSingleton<IMainProcessingModule, OpcodeRealTimeModule>();
+            builder
+                .AddSingleton<IMainProcessingModule, OpcodeRealTimeModule>()
+                // Attached here rather than injected into the recorder, because with fast sync the selector depends on
+                // the main block processor, which depends on the recorder.
+                .Intercept<ISyncModeSelector>(static (syncModeSelector, ctx) =>
+                    ctx.Resolve<OpcodeTraceRecorder>().TrackSyncMode(syncModeSelector));
         }
         else
         {

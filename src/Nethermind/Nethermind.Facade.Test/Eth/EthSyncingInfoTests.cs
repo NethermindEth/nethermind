@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Threading;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Serialization.Json;
 using Nethermind.Core.Test.Builders;
@@ -137,6 +138,34 @@ namespace Nethermind.Facade.Test.Eth
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(syncingResult.IsSyncing, Is.EqualTo(expectedSyncing));
+                Assert.That(syncingResult.HighestBlock, Is.EqualTo(expectedHighest));
+            }
+        }
+
+        /// <remarks>Old receipts are pending, so the node reads as syncing although it is at its head.</remarks>
+        [TestCase(null, 100UL, TestName = "AbandonedBranchAboveHead")]
+        [TestCase(150UL, 150UL, TestName = "AbandonedBranchAboveBeaconTarget")]
+        public void GetFullInfo_DoesNotReportAbandonedBranchAsHighestBlock(ulong? beaconTarget, ulong expectedHighest)
+        {
+            IBlockTree blockTree = Substitute.For<IBlockTree>();
+            BlockHeader abandoned = Build.A.BlockHeader.WithNumber(200UL).TestObject;
+            blockTree.FindBestSuggestedHeader().Returns(abandoned);
+            // Processed, and no longer the block of the main chain at its height.
+            blockTree.FindLevel(200UL).Returns(new ChainLevelInfo(false, new BlockInfo(abandoned.Hash!, 0) { WasProcessed = true }));
+            blockTree.Head.Returns(Build.A.Block.WithHeader(Build.A.BlockHeader.WithNumber(100UL).TestObject).TestObject);
+            blockTree.SyncPivot.Returns((50UL, Keccak.Zero));
+            IBeaconSyncStrategy beaconSyncStrategy = Substitute.For<IBeaconSyncStrategy>();
+            beaconSyncStrategy.GetTargetBlockHeight().Returns(beaconTarget);
+
+            EthSyncingInfo ethSyncingInfo = new(blockTree, Substitute.For<ISyncPointers>(), new SyncConfig { FastSync = true },
+                new StaticSelector(SyncMode.FastBlocks), Substitute.For<ISyncProgressResolver>(), beaconSyncStrategy, LimboLogs.Instance);
+
+            SyncingResult syncingResult = ethSyncingInfo.GetFullInfo();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(syncingResult.IsSyncing, Is.True);
+                Assert.That(syncingResult.CurrentBlock, Is.EqualTo(100UL));
                 Assert.That(syncingResult.HighestBlock, Is.EqualTo(expectedHighest));
             }
         }

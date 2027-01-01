@@ -4,6 +4,7 @@
 using System.Collections;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Text;
 using Nethermind.BeaconChain.Api.Common;
 using Nethermind.BeaconChain.Spec;
@@ -65,6 +66,10 @@ public class ValidatorEndpointsTests : BeaconApiFixture
             (Action<IValidatorApis>)(api => api.GetAggregateAttestation(FuluSlot, OtherRoot, 2, Arg.Any<CancellationToken>()).Returns(new ValueTask<Attestation>(Aggregate()))),
             $$$$"""{"version":"fulu","data":{"aggregation_bits":"0x0d","data":{"slot":"7","index":"0","beacon_block_root":"{{{{Root}}}}","source":{"epoch":"1","root":"{{{{Root}}}}"},"target":{"epoch":"2","root":"{{{{OtherRoot}}}}"}},"signature":"{{{{Signature}}}}","committee_bits":"0x0400000000000000"}}""")
             .SetName("Aggregate attestation, versioned by the fork of its slot");
+        yield return new TestCaseData(HttpMethod.Get, $"/eth/v1/validator/sync_committee_contribution?slot=7&subcommittee_index=1&beacon_block_root={Root}", null,
+            (Action<IValidatorApis>)(api => api.ProduceSyncCommitteeContribution(7, 1, Root, Arg.Any<CancellationToken>()).Returns(new ValueTask<SyncCommitteeContribution>(Contribution()))),
+            $$$$"""{"data":{"slot":"7","beacon_block_root":"{{{{Root}}}}","subcommittee_index":"1","aggregation_bits":"0x05000000000000000000000000000000","signature":"{{{{Signature}}}}"}}""")
+            .SetName("Sync committee contribution");
     }
 
     [TestCaseSource(nameof(ServedRoutes))]
@@ -82,16 +87,19 @@ public class ValidatorEndpointsTests : BeaconApiFixture
         const string data = """{"slot":"7","index":"0","beacon_block_root":"0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","source":{"epoch":"1","root":"0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"},"target":{"epoch":"2","root":"0xcececececececececececececececececececececececececececececececece"}}""";
         foreach (bool refused in new[] { false, true })
         {
-            yield return new TestCaseData("/eth/v2/beacon/pool/attestations", $$"""{"committee_index":"3","attester_index":"9","data":{{data}},"signature":"{{Signature}}"}""",
-                (Func<IValidatorApis, IReadOnlyList<SubmissionFailure>, Func<byte[][]>>)((api, failures) =>
-                {
-                    byte[][] submitted = [];
-                    api.SubmitAttestations(Arg.Do<IReadOnlyList<SingleAttestation>>(attestations => submitted = [.. attestations.Select(SingleAttestation.Encode)]), Arg.Any<CancellationToken>())
-                        .Returns(new ValueTask<IReadOnlyList<SubmissionFailure>>(failures));
-                    return () => submitted;
-                }),
-                SingleAttestation.Encode(new SingleAttestation { CommitteeIndex = 3, AttesterIndex = 9, Data = Data(), Signature = Signature }), "Some attestations were not published.", refused)
-                .SetName($"Pool attestations, {(refused ? "one refused" : "all published")}");
+            foreach (bool ssz in new[] { false, true })
+            {
+                yield return new TestCaseData("/eth/v2/beacon/pool/attestations", $$"""{"committee_index":"3","attester_index":"9","data":{{data}},"signature":"{{Signature}}"}""",
+                    (Func<IValidatorApis, IReadOnlyList<SubmissionFailure>, Func<byte[][]>>)((api, failures) =>
+                    {
+                        byte[][] submitted = [];
+                        api.SubmitAttestations(Arg.Do<IReadOnlyList<SingleAttestation>>(attestations => submitted = [.. attestations.Select(SingleAttestation.Encode)]), Arg.Any<CancellationToken>())
+                            .Returns(new ValueTask<IReadOnlyList<SubmissionFailure>>(failures));
+                        return () => submitted;
+                    }),
+                    SingleAttestation.Encode(new SingleAttestation { CommitteeIndex = 3, AttesterIndex = 9, Data = Data(), Signature = Signature }), "Some attestations were not published.", refused, ssz)
+                    .SetName($"Pool attestations as {(ssz ? "SSZ" : "JSON")}, {(refused ? "one refused" : "all published")}");
+            }
             yield return new TestCaseData("/eth/v2/validator/aggregate_and_proofs",
                 $$"""{"message":{"aggregator_index":"9","aggregate":{"aggregation_bits":"0x0d","data":{{data}},"signature":"{{Signature}}","committee_bits":"0x0400000000000000"},"selection_proof":"{{OtherSignature}}"},"signature":"{{Signature}}"}""",
                 (Func<IValidatorApis, IReadOnlyList<SubmissionFailure>, Func<byte[][]>>)((api, failures) =>
@@ -105,18 +113,45 @@ public class ValidatorEndpointsTests : BeaconApiFixture
                 {
                     Message = new AggregateAndProof { AggregatorIndex = 9, Aggregate = Aggregate(), SelectionProof = OtherSignature },
                     Signature = Signature,
-                }), "Some aggregates were not published.", refused)
+                }), "Some aggregates were not published.", refused, false)
                 .SetName($"Aggregate and proofs, {(refused ? "one refused" : "all published")}");
+            yield return new TestCaseData("/eth/v1/beacon/pool/sync_committees", $$"""{"slot":"7","beacon_block_root":"{{Root}}","validator_index":"9","signature":"{{Signature}}"}""",
+                (Func<IValidatorApis, IReadOnlyList<SubmissionFailure>, Func<byte[][]>>)((api, failures) =>
+                {
+                    byte[][] submitted = [];
+                    api.SubmitSyncCommitteeMessages(Arg.Do<IReadOnlyList<SyncCommitteeMessage>>(messages => submitted = [.. messages.Select(SyncCommitteeMessage.Encode)]), Arg.Any<CancellationToken>())
+                        .Returns(new ValueTask<IReadOnlyList<SubmissionFailure>>(failures));
+                    return () => submitted;
+                }),
+                SyncCommitteeMessage.Encode(new SyncCommitteeMessage { Slot = 7, BeaconBlockRoot = Root, ValidatorIndex = 9, Signature = Signature }), "Some sync committee messages were not published.", refused, false)
+                .SetName($"Pool sync committee messages, {(refused ? "one refused" : "all published")}");
+            yield return new TestCaseData("/eth/v1/validator/contribution_and_proofs",
+                $$$"""{"message":{"aggregator_index":"9","selection_proof":"{{{OtherSignature}}}","contribution":{"slot":"7","beacon_block_root":"{{{Root}}}","subcommittee_index":"1","aggregation_bits":"0x05000000000000000000000000000000","signature":"{{{Signature}}}"}},"signature":"{{{Signature}}}"}""",
+                (Func<IValidatorApis, IReadOnlyList<SubmissionFailure>, Func<byte[][]>>)((api, failures) =>
+                {
+                    byte[][] submitted = [];
+                    api.SubmitContributionAndProofs(Arg.Do<IReadOnlyList<SignedContributionAndProof>>(contributions => submitted = [.. contributions.Select(SignedContributionAndProof.Encode)]), Arg.Any<CancellationToken>())
+                        .Returns(new ValueTask<IReadOnlyList<SubmissionFailure>>(failures));
+                    return () => submitted;
+                }),
+                SignedContributionAndProof.Encode(new SignedContributionAndProof
+                {
+                    Message = new ContributionAndProof { AggregatorIndex = 9, Contribution = Contribution(), SelectionProof = OtherSignature },
+                    Signature = Signature,
+                }), "Some contributions were not published.", refused, false)
+                .SetName($"Contribution and proofs, {(refused ? "one refused" : "all published")}");
         }
     }
 
     [TestCaseSource(nameof(Submissions))]
     public async Task Submissions_are_decoded_and_the_refused_ones_reported_by_index(string path, string item, Func<IValidatorApis, IReadOnlyList<SubmissionFailure>, Func<byte[][]>> arrange,
-        byte[] expected, string message, bool refused)
+        byte[] expected, string message, bool refused, bool ssz)
     {
         Func<byte[][]> submitted = arrange(_api, refused ? [new SubmissionFailure(1, "The signature is invalid.")] : []);
 
-        using HttpResponseMessage response = await Send(HttpMethod.Post, path, $"[{item},{item}]", consensusVersion: "fulu");
+        using HttpResponseMessage response = ssz
+            ? await Send(HttpMethod.Post, path, BytesContent([.. expected, .. expected], ContentNegotiation.OctetStream), consensusVersion: "fulu")
+            : await Send(HttpMethod.Post, path, $"[{item},{item}]", consensusVersion: "fulu");
 
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That((response.StatusCode, await response.Content.ReadAsStringAsync()), Is.EqualTo(refused
@@ -129,15 +164,21 @@ public class ValidatorEndpointsTests : BeaconApiFixture
     public async Task Committee_subscriptions_are_decoded_and_passed_on()
     {
         IReadOnlyList<BeaconCommitteeSubscription> subscribed = [];
+        IReadOnlyList<SyncCommitteeSubscription> syncSubscribed = [];
         _api.SubscribeToBeaconCommittees(Arg.Do<IReadOnlyList<BeaconCommitteeSubscription>>(subscriptions => subscribed = subscriptions), Arg.Any<CancellationToken>()).Returns(ValueTask.CompletedTask);
+        _api.SubscribeToSyncCommittees(Arg.Do<IReadOnlyList<SyncCommitteeSubscription>>(subscriptions => syncSubscribed = subscriptions), Arg.Any<CancellationToken>()).Returns(ValueTask.CompletedTask);
 
         using HttpResponseMessage response = await Send(HttpMethod.Post, "/eth/v1/validator/beacon_committee_subscriptions",
             """[{"validator_index":"1","committee_index":"2","committees_at_slot":"3","slot":"4","is_aggregator":true},{"validator_index":"5","committee_index":"0","committees_at_slot":"1","slot":"6","is_aggregator":false}]""",
             consensusVersion: null);
+        using HttpResponseMessage syncResponse = await Send(HttpMethod.Post, "/eth/v1/validator/sync_committee_subscriptions",
+            """[{"validator_index":"1","sync_committee_indices":["0","130"],"until_epoch":"256"}]""", consensusVersion: null);
 
         using IDisposable scope = Assert.EnterMultipleScope();
-        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        Assert.That((response.StatusCode, syncResponse.StatusCode), Is.EqualTo((HttpStatusCode.OK, HttpStatusCode.OK)));
         Assert.That(subscribed, Is.EqualTo(new[] { new BeaconCommitteeSubscription(1, 2, 3, 4, IsAggregator: true), new BeaconCommitteeSubscription(5, 0, 1, 6, IsAggregator: false) }));
+        Assert.That(syncSubscribed.Select(static subscription => (subscription.ValidatorIndex, subscription.SyncCommitteeIndices, subscription.UntilEpoch)),
+            Is.EqualTo(new[] { (1UL, (IReadOnlyList<ulong>)[0UL, 130UL], 256UL) }));
     }
 
     [Test]
@@ -244,11 +285,29 @@ public class ValidatorEndpointsTests : BeaconApiFixture
     [TestCase("GET", "/eth/v2/validator/aggregate_attestation?attestation_data_root=0xcd&slot=1&committee_index=0", null, null, TestName = "An aggregate attestation with a short data root")]
     [TestCase("POST", "/eth/v2/validator/aggregate_and_proofs", "[]", null, TestName = "Aggregates without a consensus version")]
     [TestCase("POST", "/eth/v2/validator/aggregate_and_proofs", """[{"message":{"aggregator_index":"1"},"signature":"0x00"}]""", "fulu", TestName = "An aggregate missing its fields")]
+    [TestCase("POST", "/eth/v1/validator/sync_committee_subscriptions", """[{"validator_index":"1","sync_committee_indices":["x"],"until_epoch":"1"}]""", null, TestName = "A sync committee subscription with an index that is not a uint64")]
+    [TestCase("POST", "/eth/v1/beacon/pool/sync_committees", """[{"slot":"1"}]""", null, TestName = "A sync committee message missing its fields")]
+    [TestCase("GET", "/eth/v1/validator/sync_committee_contribution?slot=1&subcommittee_index=0", null, null, TestName = "A sync committee contribution without a block root")]
+    [TestCase("POST", "/eth/v1/validator/contribution_and_proofs", """[{"message":{"aggregator_index":"1","selection_proof":"0x00","contribution":{"slot":"1"}},"signature":"0x00"}]""", null, TestName = "A contribution missing its fields")]
     public async Task Malformed_requests_are_refused_before_the_api_is_called(string method, string path, string? body, string? consensusVersion)
     {
         using HttpResponseMessage response = await Send(new HttpMethod(method), path, body, consensusVersion);
 
         await AssertErrorAsync(response, HttpStatusCode.BadRequest);
+        Assert.That(_api.ReceivedCalls(), Is.Empty);
+    }
+
+    [TestCase("/eth/v2/beacon/pool/attestations", ContentNegotiation.OctetStream, 0, HttpStatusCode.OK, TestName = "An empty SSZ list of attestations")]
+    [TestCase("/eth/v2/beacon/pool/attestations", ContentNegotiation.OctetStream, 239, HttpStatusCode.BadRequest, TestName = "SSZ that is not a whole number of attestations")]
+    [TestCase("/eth/v2/beacon/pool/attestations", ContentNegotiation.OctetStream, 129 * 240, HttpStatusCode.BadRequest, TestName = "More SSZ attestations than a request may carry")]
+    [TestCase("/eth/v2/beacon/pool/attestations", "text/plain", 240, HttpStatusCode.UnsupportedMediaType, TestName = "Attestations neither as JSON nor as SSZ")]
+    [TestCase("/eth/v1/validator/duties/attester/5", ContentNegotiation.OctetStream, 8, HttpStatusCode.UnsupportedMediaType, TestName = "SSZ to a route whose body is JSON only")]
+    public async Task Request_bodies_with_nothing_to_submit_are_answered_without_calling_the_api(string path, string contentType, int length, HttpStatusCode expected)
+    {
+        using HttpResponseMessage response = await Send(HttpMethod.Post, path, BytesContent(new byte[length], contentType), consensusVersion: "fulu");
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(response.StatusCode, Is.EqualTo(expected));
         Assert.That(_api.ReceivedCalls(), Is.Empty);
     }
 
@@ -277,6 +336,16 @@ public class ValidatorEndpointsTests : BeaconApiFixture
         CommitteeBits = new BitArray(64) { [2] = true },
     };
 
+    /// <summary>A contribution of subcommittee 1, whose members 0 and 2 signed.</summary>
+    private static SyncCommitteeContribution Contribution() => new()
+    {
+        Slot = 7,
+        BeaconBlockRoot = Root,
+        SubcommitteeIndex = 1,
+        AggregationBits = new BitArray(SyncCommitteeContribution.SubcommitteeSize) { [0] = true, [2] = true },
+        Signature = Signature,
+    };
+
     private static string AttestationJson(ulong attesterIndex = 9) =>
         $$$"""{"committee_index":"3","attester_index":"{{{attesterIndex}}}","data":{"slot":"7","index":"0","beacon_block_root":"{{{Root}}}","source":{"epoch":"1","root":"{{{Root}}}"},"target":{"epoch":"2","root":"{{{OtherRoot}}}"}},"signature":"{{{Signature}}}"}""";
 
@@ -288,9 +357,14 @@ public class ValidatorEndpointsTests : BeaconApiFixture
         Target = new Checkpoint { Epoch = 2, Root = OtherRoot },
     };
 
-    private async Task<HttpResponseMessage> Send(HttpMethod method, string path, string? body, string? consensusVersion)
+    private static ByteArrayContent BytesContent(byte[] body, string contentType) => new(body) { Headers = { ContentType = new MediaTypeHeaderValue(contentType) } };
+
+    private Task<HttpResponseMessage> Send(HttpMethod method, string path, string? body, string? consensusVersion) =>
+        Send(method, path, body is null ? null : new StringContent(body, Encoding.UTF8, "application/json"), consensusVersion);
+
+    private async Task<HttpResponseMessage> Send(HttpMethod method, string path, HttpContent? content, string? consensusVersion)
     {
-        using HttpRequestMessage request = new(method, path) { Content = body is null ? null : new StringContent(body, Encoding.UTF8, "application/json") };
+        using HttpRequestMessage request = new(method, path) { Content = content };
         if (consensusVersion is not null) request.Headers.Add("Eth-Consensus-Version", consensusVersion);
         return await _host.Client.SendAsync(request);
     }

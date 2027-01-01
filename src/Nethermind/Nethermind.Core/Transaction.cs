@@ -9,6 +9,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Serialization;
+using System.Threading;
 using Microsoft.Extensions.ObjectPool;
 using Nethermind.Core.Buffers;
 using Nethermind.Core.Crypto;
@@ -189,6 +190,8 @@ namespace Nethermind.Core
                 {
                     ClearPreHash();
                     IntrinsicGasMemo = null;
+                    FrameSigHash = null;
+                    FullHash = null;
                     _hash = value;
                 }
             }
@@ -196,6 +199,10 @@ namespace Nethermind.Core
 
         private Memory<byte> _preHash;
         internal ref readonly Memory<byte> PreHash => ref _preHash;
+
+        /// <summary>Sets the hash while keeping the encoding the transaction root reads.</summary>
+        /// <remarks>For an EIP-8141 frame transaction, whose hash is not that of its encoding.</remarks>
+        internal void SetHashKeepingPreHashNoLock(Hash256 hash) => _hash = hash;
         private IMemoryOwner<byte>? _preHashMemoryOwner;
         public void SetPreHash(ReadOnlySpan<byte> transactionSequence)
         {
@@ -210,6 +217,8 @@ namespace Nethermind.Core
             // Used to delay hash generation, as may be filtered as having too low gas etc
             _hash = null;
             IntrinsicGasMemo = null;
+            FrameSigHash = null;
+            FullHash = null;
 
             int size = transactionSequence.Length;
             _preHashMemoryOwner = MemoryPool<byte>.Shared.Rent(size);
@@ -222,8 +231,21 @@ namespace Nethermind.Core
             // Used to delay hash generation, as may be filtered as having too low gas etc
             _hash = null;
             IntrinsicGasMemo = null;
+            FrameSigHash = null;
+            FullHash = null;
             _preHash = transactionSequence;
             _preHashMemoryOwner = preHashMemoryOwner;
+        }
+
+        /// <summary>Publishes a batched hash only if this transaction still borrows exactly the bytes hashed.</summary>
+        internal void TrySetBorrowedHash(byte[] source, in ValueHash256 hash)
+        {
+            lock (this)
+            {
+                if (_hash is not null || _preHashMemoryOwner is not null || _preHash.IsEmpty || !_preHash.Equals(source.AsMemory())) return;
+                _hash = new Hash256(hash);
+                _preHash = default;
+            }
         }
 
         public void ClearPreHash()
@@ -246,8 +268,6 @@ namespace Nethermind.Core
                 _preHash = default;
             }
         }
-
-        public UInt256 Timestamp { get; set; }
 
         public int DataLength => Data.Length;
 
@@ -274,14 +294,33 @@ namespace Nethermind.Core
         private sealed class FrameData
         {
             public TxFrame[]? Frames;
-            public TxFrameSignature[]? FrameSignatures;
             public UInt256[]? NonceKeys;
+            public Hash256? SigHash;
+            public Hash256? FullHash;
+            public FrameTxRootCache? RootCache;
             public (int ZeroBytes, int NonZeroBytes) FrameCalldataStats;
 
             public FrameData Copy() => (FrameData)MemberwiseClone();
         }
 
         private FrameData? _frameData;
+
+        internal FrameTxRootCache? FrameRootCache
+        {
+            get => _frameData?.RootCache;
+            set => EnsureFrameData().RootCache = value;
+        }
+
+        /// <summary>Copies the cached 40-byte SSZ root if it still matches this transaction and the destination is large enough.</summary>
+        public bool TryGetFrameRoot(Span<byte> root) =>
+            FrameRootCache is { } cache && cache.Matches(this) && cache.Root.TryCopyTo(root);
+
+        /// <summary>Copies the leading bytes of the cached 40-byte signature hash if it still matches this transaction and the destination is no longer than it.</summary>
+        public bool TryGetFrameWideSigHash(Span<byte> output) =>
+            FrameRootCache is { } cache && cache.Matches(this) && output.Length <= cache.WideSigHash.Length
+            && cache.WideSigHash[..output.Length].TryCopyTo(output);
+
+        private FrameData EnsureFrameData() => _frameData ?? Interlocked.CompareExchange(ref _frameData, new FrameData(), null) ?? _frameData!;
 
         /// <summary>
         /// List of frames of a frame transaction.
@@ -292,20 +331,30 @@ namespace Nethermind.Core
             get => _frameData?.Frames;
             set
             {
-                if (value is not null || _frameData is not null) (_frameData ??= new()).Frames = value;
+                if (value is not null || _frameData is not null) EnsureFrameData().Frames = value;
             }
         }
 
-        /// <summary>
-        /// List of protocol-validated signatures available to a frame transaction.
-        /// https://eips.ethereum.org/EIPS/eip-8141
-        /// </summary>
-        public TxFrameSignature[]? FrameSignatures
+        /// <summary>The EIP-8141 signature hash memoized when <see cref="Hash"/> was last computed from the transaction's fields.</summary>
+        /// <remarks>Whatever resets the hash drops it; a caller that changes a signed field but keeps the hash must drop it
+        /// too. Held by reference, so a concurrent reader never sees a torn value.</remarks>
+        public Hash256? FrameSigHash
         {
-            get => _frameData?.FrameSignatures;
-            set
+            get => _frameData?.SigHash;
+            internal set
             {
-                if (value is not null || _frameData is not null) (_frameData ??= new()).FrameSignatures = value;
+                if (value is not null || _frameData is not null) EnsureFrameData().SigHash = value;
+            }
+        }
+
+        /// <summary>The EIP-8141 payload hash, the first 32 bytes of the SSZ transaction root including proofs.</summary>
+        /// <remarks>Dropped with <see cref="FrameSigHash"/>. Read it through <c>FrameTxHash.GetFullHash</c>, which computes it when absent.</remarks>
+        public Hash256? FullHash
+        {
+            get => _frameData?.FullHash;
+            internal set
+            {
+                if (value is not null || _frameData is not null) EnsureFrameData().FullHash = value;
             }
         }
 
@@ -328,7 +377,7 @@ namespace Nethermind.Core
             get => _frameData?.NonceKeys;
             set
             {
-                if (value is not null || _frameData is not null) (_frameData ??= new()).NonceKeys = value;
+                if (value is not null || _frameData is not null) EnsureFrameData().NonceKeys = value;
             }
         }
 
@@ -339,7 +388,7 @@ namespace Nethermind.Core
             get => _frameData?.FrameCalldataStats ?? default;
             set
             {
-                if (value != default || _frameData is not null) (_frameData ??= new()).FrameCalldataStats = value;
+                if (value != default || _frameData is not null) EnsureFrameData().FrameCalldataStats = value;
             }
         }
 
@@ -393,7 +442,6 @@ namespace Nethermind.Core
             builder.AppendLine($"{indent}Signature: {Signature?.Bytes.ToHexString()}");
             builder.AppendLine($"{indent}V:         {Signature?.V}");
             builder.AppendLine($"{indent}ChainId:   {Signature?.ChainId}");
-            builder.AppendLine($"{indent}Timestamp: {Timestamp}");
 
             if (AccessList is not null)
             {
@@ -442,7 +490,6 @@ namespace Nethermind.Core
                 obj.Data = default;
                 obj.SenderAddress = default;
                 obj.Signature = default;
-                obj.Timestamp = default;
                 obj.AccessList = default;
                 obj.MaxFeePerBlobGas = default;
                 obj.MaxFee = default;
@@ -488,7 +535,6 @@ namespace Nethermind.Core
             tx.Data = Data;
             tx.SenderAddress = SenderAddress;
             tx.Signature = Signature;
-            tx.Timestamp = Timestamp;
             tx.AccessList = AccessList;
             tx.MaxFeePerBlobGas = MaxFeePerBlobGas;
             tx.MaxFee = MaxFee;
@@ -497,6 +543,11 @@ namespace Nethermind.Core
             tx._size = _size;
             tx.AuthorizationList = AuthorizationList;
             tx._frameData = _frameData?.Copy();
+            if (!copyHash)
+            {
+                tx.FrameSigHash = null;
+                tx.FullHash = null;
+            }
         }
 
         /// <summary>A copy of this transaction, of its runtime type and with its hash.</summary>
@@ -526,10 +577,7 @@ namespace Nethermind.Core
     /// <summary>
     /// System transaction that is to be executed by the node without including in the block.
     /// </summary>
-    public sealed class SystemTransaction : Transaction
-    {
-        private new const ulong GasLimit = 30_000_000UL;
-    }
+    public sealed class SystemTransaction : Transaction;
 
     /// <summary>
     /// System call like transaction that is to be executed by the node without including in the block.

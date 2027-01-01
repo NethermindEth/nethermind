@@ -357,7 +357,7 @@ public abstract class ContractDataStoreTests
         StoreContext context = BuildStoreWithLogger();
         // invoke the subscribed handler directly, so that the substitute does not keep the raised event arguments
         EventHandler<BlockEventArgs> onNewHead = (EventHandler<BlockEventArgs>)context.BlockTree.ReceivedCalls()
-            .Single(static c => c.GetMethodInfo().Name == $"add_{nameof(IBlockTree.NewHeadBlock)}").GetArguments()[0];
+            .Single(static c => c.GetMethodInfo().Name == $"add_{nameof(IBlockTree.NewHeadBlock)}").GetArguments()[0]!;
         Block currentHead = firstHead;
         context.BlockTree.Head.Returns(_ => currentHead);
         using ManualResetEventSlim firstRefreshStarted = new();
@@ -430,7 +430,8 @@ public abstract class ContractDataStoreTests
 
     private sealed record StoreContext(ContractDataStore<Address> Store, IDataContract<Address> DataContract, IBlockTree BlockTree, IReceiptFinder ReceiptFinder, TestLogger Logger);
 
-    protected virtual TestCase<T> BuildTestCase<T>(IComparer<T> keyComparer = null, IComparer<T> valueComparer = null)
+    protected virtual TestCase<T> BuildTestCase<T>(IComparer<T>? keyComparer = null, IComparer<T>? valueComparer = null)
+        where T : notnull
     {
         IDataContract<T> dataContract = Substitute.For<IDataContract<T>>();
         dataContract.IncrementalChanges.Returns(true);
@@ -452,12 +453,12 @@ public abstract class ContractDataStoreTests
 
     public class TestCase<T>
     {
-        public IContractDataStore<T> ContractDataStore { get; set; }
+        public IContractDataStore<T> ContractDataStore { get; set; } = null!;
 
-        public IBlockTree BlockTree { get; set; }
+        public IBlockTree BlockTree { get; set; } = null!;
 
-        public IReceiptFinder ReceiptFinder { get; set; }
+        public IReceiptFinder ReceiptFinder { get; set; } = null!;
 
-        public IDataContract<T> DataContract { get; set; }
+        public IDataContract<T> DataContract { get; set; } = null!;
     }
 }

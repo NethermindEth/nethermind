@@ -31,25 +31,25 @@ public partial class GossipRouterTests
     {
         GossipRouter router = CreateRouter();
         int received = 0;
-        router.AttesterSlashingReceived += (_, _) => received++;
+        router.Consumer().AttesterSlashingReceived += (_, _) => received++;
         IndexedAttestation first = CreateIndexedAttestation(1, 4);
         IndexedAttestation second = CreateIndexedAttestation(2, 3);
         first.AttestingIndices = indices1;
         second.AttestingIndices = indices2;
 
-        MessageValidity validity = router.HandleAttesterSlashing(Snappy.CompressToArray(AttesterSlashing.Encode(new AttesterSlashing { Attestation1 = first, Attestation2 = second })));
+        MessageValidity validity = router.Handle(GossipTopics.AttesterSlashing, gloasTopic: false, Snappy.CompressToArray(AttesterSlashing.Encode(new AttesterSlashing { Attestation1 = first, Attestation2 = second })));
 
         AssertVerdict(router, validity, received, reason, rejected);
     }
 
     // gloas is_valid_indexed_attestation (EIP-7688): at most MAX_VALIDATORS_PER_COMMITTEE * MAX_COMMITTEES_PER_SLOT attesting indices.
     [TestCase(0, null, TestName = "Gloas slashing at the attesting-index bound is consumed")]
-    [TestCase(1, GossipDropReason.InvalidField, TestName = "Gloas slashing one index over the attesting-index bound")]
+    [TestCase(1, GossipDropReason.InvalidSsz, TestName = "Gloas slashing one index over the attesting-index bound")]
     public void Gloas_attester_slashing_indices_are_bounded(int overBound, GossipDropReason? reason)
     {
         GossipRouter router = CreateRouter();
         int received = 0;
-        router.GloasAttesterSlashingReceived += (_, _) => received++;
+        router.Consumer().GloasAttesterSlashingReceived += (_, _) => received++;
         ulong[] indices = [.. Enumerable.Range(0, Presets.MaxValidatorsPerCommittee * Presets.MaxCommitteesPerSlot + overBound).Select(static i => (ulong)i)];
         AttesterSlashingGloas slashing = GossipMessageValidatorTests.GloasSlashing(indices, [0], secondSource: 2, secondTarget: 3);
 
@@ -75,9 +75,9 @@ public partial class GossipRouterTests
         };
         SlotClock clock = new(Sepolia, new ManualTimestamper(SepoliaSlotStart(VoteSlot).AddSeconds(6)));
         ColumnGossipRouter headers = new(Sepolia, clock, LimboLogs.Instance, forkChoice: snapshots);
-        GossipRouter router = new(Sepolia, clock, LimboLogs.Instance, store, headers: headers);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, clock, store, headers: headers);
         int received = 0;
-        router.GloasAggregateAndProofReceived += (_, _) => received++;
+        router.Consumer().GloasAggregateAndProofReceived += (_, _) => received++;
 
         SignedAggregateAndProofGloas aggregate = VoteFor(blockRoot, voteSlot, index);
         aggregate.Message!.Aggregate!.CommitteeBits!.SetAll(false);
@@ -87,7 +87,7 @@ public partial class GossipRouterTests
         GossipDropReason? reason = !held ? GossipDropReason.UnknownBlock : index == 1 && finalizedAncestor && committeeIndex == 0 ? GossipDropReason.InvalidField : null;
         if (earlyNextSlot && reason is null && committeeIndex == 0)
         {
-            Assert.That((validity, received), Is.EqualTo((MessageValidity.Ignored, 0)), "a valid early vote waits for its slot");
+            Assert.That((validity, received), Is.EqualTo((MessageValidity.Ignored, 1)), "a valid early vote is raised for the consumer to hold until its slot");
         }
         else
         {
@@ -105,6 +105,6 @@ public partial class GossipRouterTests
     private static (GossipRouter Router, BeaconChainStore Store) CreateSepoliaRouterWithStore()
     {
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), Sepolia);
-        return (new GossipRouter(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(SepoliaSlotStart(VoteSlot).AddSeconds(6))), LimboLogs.Instance, store), store);
+        return (BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(SepoliaSlotStart(VoteSlot).AddSeconds(6))), store), store);
     }
 }

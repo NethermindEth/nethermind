@@ -14,11 +14,11 @@ namespace Nethermind.Network.IP
         private readonly INetworkConfig _config = config;
         private readonly ILogger _logger = logManager.GetClassLogger<NetworkConfigLocalIPSource>();
 
-        public Task<(bool, IPAddress)> TryGetIP(CancellationToken cancellationToken = default)
+        public Task<(bool, IPAddress?)> TryGetIP(CancellationToken cancellationToken = default)
         {
             if (_config.LocalIp is not null)
             {
-                bool result = IPAddress.TryParse(_config.LocalIp, out IPAddress ipAddress);
+                bool result = IPAddress.TryParse(_config.LocalIp, out IPAddress? ipAddress);
 
                 if (result)
                 {
@@ -32,7 +32,7 @@ namespace Nethermind.Network.IP
                 return Task.FromResult((result, ipAddress));
             }
 
-            return Task.FromResult((false, (IPAddress)null));
+            return Task.FromResult((false, (IPAddress?)null));
         }
     }
 }

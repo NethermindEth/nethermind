@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.IO;
 using Nethermind.Libp2p.Core;
 
 namespace Nethermind.BeaconChain.P2P.ReqResp.Protocols;
@@ -11,7 +10,7 @@ namespace Nethermind.BeaconChain.P2P.ReqResp.Protocols;
 /// 1-3 are the base spec's codes. The p2p spec reserves codes >= 128 for client-defined extensions;
 /// <see cref="TooManyPeers"/> and <see cref="Banned"/> reuse Lighthouse's own values for those
 /// (sigp/lighthouse <c>rpc/methods.rs</c> <c>GoodbyeReason</c>) so a Lighthouse peer logs a reason it
-/// already recognises instead of an opaque number.
+/// already recognises instead of an opaque number. <see cref="RateLimiting"/> is Teku's (<c>GoodbyeMessage.REASON_RATE_LIMITING</c>).
 /// </remarks>
 public static class GoodbyeReason
 {
@@ -19,6 +18,7 @@ public static class GoodbyeReason
     public const ulong IrrelevantNetwork = 2;
     public const ulong Fault = 3;
     public const ulong TooManyPeers = 129;
+    public const ulong RateLimiting = 130;
     public const ulong Banned = 251;
 }
 
@@ -38,9 +38,8 @@ public sealed class GoodbyeProtocol : SingleChunkProtocol<Uint64Request, ulong>
     public override async Task<ulong> DialAsync(IChannel downChannel, ISessionContext context, Uint64Request request)
     {
         using RequestTiming.Exchange exchange = RequestTiming.Open(request);
-        Stream stream = new ChannelStreamAdapter(downChannel);
-        using CancellationTokenSource cts = StartTimeout(RespTimeout);
-        await WriteRequestAndEofAsync(downChannel, stream, Eth2PingProtocol.EncodeUint64(request.Value), cts.Token);
+        using ChannelStreamAdapter stream = new(downChannel);
+        await WriteRequestAndEofAsync(downChannel, stream, Eth2PingProtocol.EncodeUint64(request.Value), RespTimeout, InvocationCancellation(context));
         return request.Value;
     }
 }

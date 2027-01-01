@@ -23,6 +23,7 @@ using Nethermind.Db;
 using Nethermind.Db.LogIndex;
 using Nethermind.Era1;
 using Nethermind.EraE.Config;
+using Nethermind.History;
 using Nethermind.Init.Steps;
 using Nethermind.JsonRpc;
 using Nethermind.Logging;
@@ -78,13 +79,20 @@ public class NethermindModule(ChainSpec chainSpec, IConfigProvider configProvide
             .AddModule(new EraE.EraEModule())
             .AddSource(new ConfigRegistrationSource())
             .AddModule(new BlockProcessingModule(configProvider.GetConfig<IInitConfig>(), configProvider.GetConfig<IBlocksConfig>()))
-            .AddModule(new BlockTreeModule(configProvider.GetConfig<IReceiptConfig>(), configProvider.GetConfig<ILogIndexConfig>()))
+            .AddModule(new BlockTreeModule(configProvider.GetConfig<IReceiptConfig>(), configProvider.GetConfig<ILogIndexConfig>(), configProvider.GetConfig<IHistoryConfig>(), configProvider.GetConfig<IInitConfig>()))
             .AddModule(new KeyStoreModule())
             .AddSingleton<IMonitoringService, NoopMonitoringService>()
             .AddSingleton<ISpecProvider, ChainSpecBasedSpecProvider>()
 
             // Sequences deferred block-data flushing before state persistence (see IStatePersistenceBarrier).
-            .AddSingleton<IStatePersistenceBarrier, StatePersistenceBarrier>()
+            // The state refers to contract code only by its hash, so the code must be durable before it, in every layout.
+            .AddSingleton<IStatePersistenceBarrier>(ctx =>
+            {
+                StatePersistenceBarrier barrier = new(ctx.Resolve<ILogManager>());
+                IDb codeDb = ctx.ResolveKeyed<IDb>(DbNames.Code);
+                barrier.RegisterFlush(codeDb.SyncWal);
+                return barrier;
+            })
 
             .AddKeyedSingleton<IProtectedPrivateKey>(IProtectedPrivateKey.NodeKey, (ctx) => ctx.Resolve<INodeKeyManager>().LoadNodeKey())
             .AddSingleton<IEciesCipher, EciesCipher>()

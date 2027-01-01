@@ -464,6 +464,26 @@ internal partial class StateProvider(ILogManager logManager, LocalMetrics metric
         PushDelete(address);
     }
 
+    /// <inheritdoc cref="IWorldState.RemoveEmptyAccounts"/>
+    /// <param name="snapshot">A position from <see cref="TakeSnapshot(bool)"/>.</param>
+    /// <param name="onRemoved">Called for each removed account.</param>
+    public void RemoveEmptyAccounts(int snapshot, Action<Address> onRemoved)
+    {
+        int count = _changes.Count;
+        for (int i = snapshot + 1; i < count; i++)
+        {
+            Change change = _changes[i];
+            // Only the account's newest change holds its value at the end of the transaction.
+            if (change.ChangeType is ChangeType.Touch or ChangeType.Update or ChangeType.New
+                && change.RequiredAccount.IsEmpty
+                && _intraTxCache[change.Address] == i)
+            {
+                DeleteAccount(change.Address);
+                onRemoved(change.Address);
+            }
+        }
+    }
+
     public int TakeSnapshot() => TakeSnapshot(newTransactionStart: false);
 
     /// <summary>Creates a restartable snapshot.</summary>

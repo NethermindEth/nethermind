@@ -3,14 +3,17 @@
 
 using System;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Core;
+using Nethermind.Core.Messages;
+using Nethermind.Crypto;
 using Nethermind.Logging;
 
 namespace Nethermind.Consensus.Validators
 {
-    public class UnclesValidator(IBlockTree? blockTree, IHeaderValidator? headerValidator, ILogManager? logManager) : IUnclesValidator
+    public class UnclesValidator(IBlockTree? blockTree, IHeaderValidator? headerValidator, ISealValidator sealValidator, ILogManager? logManager) : IUnclesValidator
     {
         private const int RelationshipLevel = 6;
         private const int MaxAncestorLevelsToCheckForDuplicates = 5;
@@ -19,6 +22,8 @@ namespace Nethermind.Consensus.Validators
         private readonly IBlockTree _blockTree = blockTree ?? throw new ArgumentNullException(nameof(blockTree));
         private readonly IHeaderValidator _headerValidator = headerValidator ?? throw new ArgumentNullException(nameof(headerValidator));
         private readonly ILogger _logger = logManager?.GetClassLogger<UnclesValidator>() ?? throw new ArgumentNullException(nameof(logManager));
+        private readonly Guid _uncleSealHint = Guid.NewGuid();
+        private readonly Lock _uncleSealLock = new();
 
         [InlineArray(MaxAncestorsDepth)]
         private struct AncestorsBuffer
@@ -26,8 +31,12 @@ namespace Nethermind.Consensus.Validators
             private BlockHeader _element0;
         }
 
-        public bool Validate(BlockHeader header, BlockHeader[] uncles)
+        public bool Validate(BlockHeader header, BlockHeader[] uncles) =>
+            Validate(header, uncles, out _);
+
+        public bool Validate(BlockHeader header, BlockHeader[] uncles, out string? error)
         {
+            error = null;
             if (uncles.Length > 2)
             {
                 _logger.Info($"Invalid block ({header.ToString(BlockHeader.Format.Full)}) - too many uncles");
@@ -66,9 +75,17 @@ namespace Nethermind.Consensus.Validators
             {
                 BlockHeader uncle = uncles[i];
                 BlockHeader? uncleParent = _blockTree.FindParentHeader(uncle, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
-                if (!_headerValidator.Validate(uncle, uncleParent, true, out string? err))
+                // Parentless header validation can record the uncle itself as invalid.
+                if (uncleParent is null)
                 {
-                    _logger.Info($"Invalid block ({header.ToString(BlockHeader.Format.Full)}) - uncle's header invalid. Error: {err}");
+                    error = BlockErrorMessages.InvalidAncestor;
+                    _logger.Info($"Invalid block ({header.ToString(BlockHeader.Format.Full)}) - uncle's parent {uncle.ParentHash} is unknown");
+                    return false;
+                }
+
+                if (!_headerValidator.Validate(uncle, uncleParent, true, out error))
+                {
+                    _logger.Info($"Invalid block ({header.ToString(BlockHeader.Format.Full)}) - uncle's header invalid. Error: {error}");
                     return false;
                 }
 
@@ -81,7 +98,7 @@ namespace Nethermind.Consensus.Validators
                 for (int ancestorLevel = 0; ancestorLevel < ancestorsCount && ancestorLevel < MaxAncestorLevelsToCheckForDuplicates; ancestorLevel++)
                 {
                     BlockHeader includedByAncestorHeader = ancestors[ancestorLevel];
-                    Block? includedByAncestor = _blockTree.FindBlock(includedByAncestorHeader.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
+                    Block? includedByAncestor = _blockTree.FindBlock(includedByAncestorHeader.GetOrCalculateHash(), BlockTreeLookupOptions.TotalDifficultyNotNeeded);
                     if (includedByAncestor is null)
                     {
                         break;
@@ -96,9 +113,31 @@ namespace Nethermind.Consensus.Validators
                         }
                     }
                 }
+
+                if (!ValidateUncleSeal(uncle))
+                {
+                    _logger.Info($"Invalid block ({header.ToString(BlockHeader.Format.Full)}) - uncle's seal is invalid");
+                    return false;
+                }
             }
 
             return true;
+        }
+
+        private bool ValidateUncleSeal(BlockHeader uncle)
+        {
+            lock (_uncleSealLock)
+            {
+                sealValidator.HintValidationRange(_uncleSealHint, uncle.Number, uncle.Number);
+                try
+                {
+                    return sealValidator.ValidateSeal(uncle, force: true);
+                }
+                finally
+                {
+                    sealValidator.ReleaseValidationRange(_uncleSealHint);
+                }
+            }
         }
 
         private static bool IsKin(BlockHeader header, BlockHeader uncle, int relationshipLevel, ReadOnlySpan<BlockHeader> ancestors, int ancestorsCount)

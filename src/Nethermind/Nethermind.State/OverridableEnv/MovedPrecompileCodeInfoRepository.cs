@@ -39,7 +39,7 @@ public class MovedPrecompileCodeInfoRepository(ICodeInfoRepository codeInfoRepos
         {
             worldState.AddAccountRead(codeSource);
             worldState.RecordAccountAccess(codeSource);
-            if (vmSpec.IsEip7702Enabled && !codeInfo.IsPrecompile && !codeInfo.IsEmpty && ICodeInfoRepository.TryGetDelegatedAddress(codeInfo.CodeSpan, out delegationAddress))
+            if (vmSpec.IsEip7702Enabled && !codeInfo.IsPrecompile && !codeInfo.IsEmpty && ICodeInfoRepository.TryGetDelegatedAddress(codeInfo.CodeSpan, vmSpec, out delegationAddress))
             {
                 return followDelegation ? GetDelegatedCodeInfo(delegationAddress, vmSpec) : codeInfo;
             }
@@ -48,7 +48,10 @@ public class MovedPrecompileCodeInfoRepository(ICodeInfoRepository codeInfoRepos
             return codeInfo;
         }
 
-        return codeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation, vmSpec, out delegationAddress);
+        CodeInfo innerCodeInfo = codeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation: false, vmSpec, out delegationAddress);
+        return followDelegation && delegationAddress is not null
+            ? GetDelegatedCodeInfo(delegationAddress, vmSpec)
+            : innerCodeInfo;
     }
 
     public IPrecompile? GetPrecompile(Address codeSource, IReleaseSpec vmSpec) =>

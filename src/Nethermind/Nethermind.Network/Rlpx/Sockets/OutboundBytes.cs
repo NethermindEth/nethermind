@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Threading;
+
 namespace Nethermind.Network.Rlpx.Sockets;
 
 /// <summary>
@@ -19,9 +21,13 @@ internal sealed class OutboundBytes
     private long _pending;
     private volatile bool _writable = true;
     private bool _closed;
+    private long _writableTransitions;
 
     /// <summary>Gets whether the connection takes more packets: false from the high watermark until the low one, and once closed.</summary>
     public bool IsWritable => _writable;
+
+    /// <summary>Gets how many times the connection has drained to the low watermark after reaching the high one.</summary>
+    public long WritableTransitions => Volatile.Read(ref _writableTransitions);
 
     public long Pending => _pending;
 
@@ -36,6 +42,7 @@ internal sealed class OutboundBytes
         else if (!_writable && !_closed && _pending <= LowWaterMark)
         {
             _writable = true;
+            Volatile.Write(ref _writableTransitions, _writableTransitions + 1);
         }
     }
 

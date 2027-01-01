@@ -377,6 +377,11 @@ public class HostTests
                 Assert.That(progress.RootElement.GetProperty("rpcInitialized").GetBoolean(), Is.False);
                 Assert.That(progress.RootElement.GetProperty("latest").ValueKind, Is.EqualTo(JsonValueKind.Null));
             }
+            using HttpResponseMessage versionResponse = await rpc.PostAsync("", new StringContent(
+                """{"jsonrpc":"2.0","id":1,"method":"web3_clientVersion"}""", Encoding.UTF8, "application/json"), token);
+            using JsonDocument version = JsonDocument.Parse(await versionResponse.Content.ReadAsStringAsync(token));
+            Assert.That(version.RootElement.GetProperty("result").GetString(), Does.StartWith("nmlc/v"),
+                "The client id, which peers also receive, must not read as the full node's.");
             using HttpRequestMessage statusRequest = new(HttpMethod.Get, "status");
             statusRequest.Headers.Host = "unconfigured.example";
             using HttpResponseMessage statusResponse = await rpc.SendAsync(statusRequest, token);
@@ -486,7 +491,7 @@ public class HostTests
         byte[] invalid = invalidUtf8 ? [0xff] : Encoding.UTF8.GetBytes("\\ud800");
         byte[] payload = [.. Encoding.UTF8.GetBytes(parts[0]), .. invalid, .. Encoding.UTF8.GetBytes(parts[1])];
         using RpcBackend rpc = new(null!, () => throw new AssertionException("Parameters must be checked before fetching a head."), 1,
-            specProvider: MainnetSpecProvider.Instance);
+            specProvider: MainnetSpecProvider.Instance, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         ILogger logger = Substitute.For<ILogger>();
 
         (int status, JsonElement response) = await InvokeHttpAsync(payload, rpc.InvokeAsync, logger);

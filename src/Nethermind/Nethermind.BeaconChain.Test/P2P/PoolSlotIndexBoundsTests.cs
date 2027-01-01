@@ -14,7 +14,7 @@ public class PoolSlotIndexBoundsTests
     public void DataColumnSidecarPool_slot_index_does_not_grow_past_capacity()
     {
         const int capacity = 4;
-        DataColumnSidecarPool pool = new(capacity);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(capacity);
 
         for (ulong slot = 0; slot < capacity + 20; slot++)
         {

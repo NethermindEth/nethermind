@@ -25,7 +25,7 @@ internal class SyncInfoManager(
         if (quorumCert.ProposedBlockInfo.Round <= knownRound)
             return $"QC round {quorumCert.ProposedBlockInfo.Round} is not above the already known {knownRound}";
 
-        if (!qcManager.VerifyCertificate(quorumCert, out string error))
+        if (!qcManager.VerifyCertificate(quorumCert, out string? error))
             return $"QC is invalid: {error}";
 
         try
@@ -49,6 +49,10 @@ internal class SyncInfoManager(
         ulong? knownRound = xdcContext.HighestTC?.Round;
         if (timeoutCert.Round <= knownRound)
             return $"TC round {timeoutCert.Round} is not above the already known {knownRound}";
+
+        // It cannot advance the round, and verifying it could walk back over every epoch since its round.
+        if (timeoutCert.Round < xdcContext.CurrentRound)
+            return $"TC round {timeoutCert.Round} is below the current round {xdcContext.CurrentRound}";
 
         if (!timeoutManager.VerifyTimeoutCertificate(timeoutCert, out string? error))
             return $"TC is invalid: {error}";

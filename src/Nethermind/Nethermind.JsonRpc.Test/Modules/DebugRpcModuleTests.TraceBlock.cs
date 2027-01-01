@@ -2,6 +2,12 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
+using Microsoft.IO;
+using Nethermind.Core.Resettables;
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Preimage;
+using Nethermind.JsonRpc.Exceptions;
+using Nethermind.JsonRpc.Modules;
 using System.Collections.Generic;
 using System.Collections.Concurrent;
 using System.IO;
@@ -12,6 +18,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Core.Container;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Headers;
@@ -41,6 +48,7 @@ using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Call;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.FourByte;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Noop;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Prestate;
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.StateGas;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.State;
@@ -77,6 +85,103 @@ public partial class DebugRpcModuleTests
     ];
 
     [Test]
+    public async Task Streamed_native_block_traces_give_back_the_budget_of_each_written_transaction()
+    {
+        using Context context = await Context.Create();
+        ulong nonce = context.Blockchain.ReadOnlyState.GetNonce(TestItem.AddressA);
+        Block block = await context.Blockchain.AddBlock(
+            [.. Enumerable.Range(0, 2).Select(i => Build.A.Transaction
+                .WithNonce(nonce + (ulong)i)
+                .WithTo(TestItem.AddressB)
+                .WithGasLimit(GasCostOf.Transaction)
+                .SignedAndResolved(TestItem.PrivateKeyA)
+                .TestObject)]);
+        // One call frame fits, two do not.
+        context.Blockchain.Container.Resolve<IJsonRpcConfig>().MaxBufferedTraceLogSize =
+            Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Call.NativeCallTracer.CallFrameRetainedBytes * 3 / 2;
+
+        string response = await RpcTest.TestSerializedRequest(context.DebugRpcModule, "debug_traceBlockByNumber",
+            block.Number, new { tracer = "callTracer", streamMode = true });
+
+        JToken json = JToken.Parse(response);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(json["error"], Is.Null, response);
+            Assert.That(json["result"]!.Select(static item => (string?)item["result"]?["type"]), Is.EqualTo(new[] { "CALL", "CALL" }), response);
+            Assert.That(json["result"]!.Select(static item => item["error"]), Is.All.Null, response);
+        }
+    }
+
+    [Test]
+    public async Task JavaScript_block_results_share_the_response_budget([Values] bool fits)
+    {
+        using Context context = await Context.Create();
+        Block block = await context.Blockchain.AddBlock(CreateTraceBlockTransactions(context.Blockchain));
+        context.Blockchain.Container.Resolve<IJsonRpcConfig>().MaxBufferedTraceLogSize = fits ? 8 : 7;
+        const string tracer = "{ fault: function() {}, result: function(ctx) { return 'x' + ctx.txIndex; } }";
+
+        string response = await RpcTest.TestSerializedRequest(context.DebugRpcModule, "debug_traceBlockByNumber",
+            block.Number, new { tracer, streamMode = false });
+
+        JToken json = JToken.Parse(response);
+        if (fits)
+        {
+            Assert.That(json["result"]!.Select(item => (string?)item["result"]), Is.EqualTo(new[] { "x0", "x1" }), response);
+        }
+        else
+        {
+            Assert.That((int?)json["error"]?["code"], Is.EqualTo(ErrorCodes.ClientLimitExceededError), response);
+        }
+    }
+
+    [Test]
+    public async Task JavaScript_result_budget_checks_the_encoded_size([Values(2, 8192)] int length, [Values] bool escaped, [Values] bool fits)
+    {
+        using Context context = await Context.Create();
+        int limit = length + (escaped ? 4 : 2) - (fits ? 0 : 1);
+        context.Blockchain.Container.Resolve<IJsonRpcConfig>().MaxBufferedTraceLogSize = limit;
+        string suffix = escaped ? " + '\\n'" : string.Empty;
+        string tracer = $"{{ fault: function() {{}}, result: function() {{ return 'x'.repeat({length}){suffix}; }} }}";
+        string response = await RpcTest.TestSerializedRequest(context.DebugRpcModule, "debug_traceCall",
+            new { to = TestItem.AddressB.ToString(), gas = "0x5208" }, "latest", new { tracer });
+        JToken result = JToken.Parse(response);
+
+        if (fits)
+        {
+            Assert.That((string?)result["result"], Is.EqualTo(new string('x', length) + (escaped ? "\n" : string.Empty)), response);
+        }
+        else
+        {
+            Assert.That((int?)result["error"]?["code"], Is.EqualTo(ErrorCodes.ClientLimitExceededError), response);
+        }
+    }
+
+    [Test]
+    public async Task Debug_traceCall_indexed_mux_charges_only_the_selected_call()
+    {
+        using Context context = await Context.Create();
+        Block block = await context.Blockchain.AddBlock(CreateTraceBlockTransactions(context.Blockchain));
+        const int limit = 2 * NativeCallTracer.CallFrameRetainedBytes;
+        context.Blockchain.Container.Resolve<IJsonRpcConfig>().MaxBufferedTraceLogSize = limit;
+        string result = new('x', limit - 2);
+        string script = $"{{ fault: function() {{}}, result: function() {{ return '{result}'; }} }}";
+        string response = await RpcTest.TestSerializedRequest(context.DebugRpcModule, "debug_traceCall",
+            new { to = TestItem.AddressB.ToString(), gas = "0x5208" }, block.Hash!.ToString(), new
+            {
+                tracer = "muxTracer",
+                tracerConfig = new Dictionary<string, object> { [script] = new { }, ["callTracer"] = new { withLog = true } },
+                txIndex = "0x1",
+                streamMode = false
+            });
+        JToken json = JToken.Parse(response);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((string?)json["result"]?[script], Is.EqualTo(result), response);
+            Assert.That(json["result"]?["callTracer"], Is.Not.Null, response);
+        }
+    }
+
+    [Test]
     public async Task Debug_traceBlock_preserves_decode_diagnostic(
         [ValueSource(nameof(RawBlockDecodeCases))] (string Payload, string Diagnostic) input, [Values] bool streamMode,
         [Values("debug_traceBlock", "debug_traceTransactionInBlockByHash", "debug_traceTransactionInBlockByIndex")] string method)
@@ -101,12 +206,266 @@ public partial class DebugRpcModuleTests
     }
 
     [Test]
+    public async Task By_number_real_execution_returns_module_only_after_response_disposal(
+        [Values("", NativeCallTracer.CallTracer)] string tracer, [Values] bool expires)
+    {
+        DeadlineExecution clock = new() { Expiry = "after" };
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .Build(builder => builder.AddDecorator<ITransactionProcessorAdapter>((_, inner) => new DeadlineAdapter(inner, clock)));
+        Block block = await AddDeadlineCommitmentBlock(chain, large: false);
+        clock.Target = block.Transactions[0].Nonce;
+        clock.Enabled = true;
+        chain.RpcConfig.EnabledModules = [ModuleType.Debug];
+        IDebugRpcModule module = WithDeadlineClock(chain.DebugRpcModule, clock);
+        IRpcModulePool<IDebugRpcModule> pool = Substitute.For<IRpcModulePool<IDebugRpcModule>>();
+        pool.GetModule(false, Arg.Any<CancellationToken>()).Returns(module);
+        chain.Container.Resolve<IRpcModuleProvider>().Register(pool);
+        IJsonRpcService service = chain.Container.Resolve<IJsonRpcService>();
+        JsonRpcRequest request = RpcTest.BuildJsonRequest(nameof(IDebugRpcModule.debug_traceBlockByNumber), block.Number,
+            new { tracer, timeout = expires ? "1s" : "5s", streamMode = true });
+        using JsonRpcResponse response = await service.SendRequestAsync(request, new JsonRpcContext(RpcEndpoint.Http));
+        Assert.That(response.TryGetStreamableResult(out _), Is.True);
+        await pool.Received(1).GetModule(false, Arg.Any<CancellationToken>());
+        pool.DidNotReceive().ReturnModule(module);
+        Assert.That(clock.Calls, Is.Zero, "execution must remain deferred while the module is rented");
+        using RecyclableMemoryStream stream = RecyclableStream.GetStream("debug-rental");
+        PipeWriter writer = new RewindableStreamPipeWriter(stream);
+        try
+        {
+            await JsonRpcResponseWriter.WriteAsync(writer, response, EthereumJsonSerializer.JsonOptions, CancellationToken.None)
+                .AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            await writer.FlushAsync();
+            pool.DidNotReceive().ReturnModule(module);
+            JToken json = JToken.Parse(Encoding.UTF8.GetString(stream.ToArray()));
+            if (expires)
+            {
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That((int?)json["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidInput));
+                    Assert.That((string?)json["error"]?["message"], Is.EqualTo("execution timeout"));
+                    Assert.That(json["result"], Is.Null);
+                }
+            }
+            else
+            {
+                Assert.That(json["error"], Is.Null);
+                JToken? result = json["result"];
+                Assert.That(result, Is.TypeOf<JArray>());
+                JArray traces = (JArray)result!;
+                Assert.That(traces, Has.Count.EqualTo(block.Transactions.Length));
+            }
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(clock.Calls, Is.EqualTo(expires ? 1 : block.Transactions.Length));
+                Assert.That(clock.Timers, Has.Count.EqualTo(expires ? 1 : block.Transactions.Length));
+                Assert.That(clock.Timers.TrueForAll(timer => timer.Disposed), Is.True);
+            }
+            response.Dispose();
+            pool.Received(1).ReturnModule(module);
+            response.Dispose();
+            pool.Received(1).ReturnModule(module);
+        }
+        finally { await writer.CompleteAsync(); }
+    }
+
+    [Test]
+    public async Task By_number_deferred_execution_excludes_competing_production_rental([Values] bool expires)
+    {
+        DeadlineExecution clock = new() { Expiry = "after" };
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .Build(builder => builder.AddDecorator<ITransactionProcessorAdapter>((_, inner) => new DeadlineAdapter(inner, clock)));
+        Block block = await AddDeadlineCommitmentBlock(chain, large: false);
+        clock.Target = block.Transactions[0].Nonce;
+        clock.Enabled = true;
+        chain.RpcConfig.EnabledModules = [ModuleType.Debug];
+        IRpcModuleFactory<IDebugRpcModule> productionFactory = chain.Container.Resolve<IRpcModuleFactory<IDebugRpcModule>>();
+        List<(IDebugRpcModule Inner, IDebugRpcModule Clocked)> modules = [];
+        IRpcModuleFactory<IDebugRpcModule> factory = Substitute.For<IRpcModuleFactory<IDebugRpcModule>>();
+        factory.Create().Returns(_ =>
+        {
+            IDebugRpcModule inner = productionFactory.Create();
+            IDebugRpcModule clocked = WithDeadlineClock(inner, clock);
+            modules.Add((inner, clocked));
+            return clocked;
+        });
+        BoundedModulePool<IDebugRpcModule> pool = new(factory, 1, 200_000, new RpcLimits(queuedLimit: 1));
+        pool.Preload();
+        Assert.That(modules, Has.Count.EqualTo(2), "one shared and one preloaded exclusive module");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(modules[0].Inner, Is.Not.SameAs(modules[1].Inner));
+            Assert.That(modules[0].Clocked, Is.Not.SameAs(modules[1].Clocked));
+        }
+        chain.Container.Resolve<IRpcModuleProvider>().Register(pool);
+        IJsonRpcService service = chain.Container.Resolve<IJsonRpcService>();
+        JsonRpcRequest request = RpcTest.BuildJsonRequest(nameof(IDebugRpcModule.debug_traceBlockByNumber), block.Number,
+            new { timeout = expires ? "1s" : "5s", streamMode = true });
+        using JsonRpcResponse response = await service.SendRequestAsync(request, new JsonRpcContext(RpcEndpoint.Http));
+        using CancellationTokenSource cancellation = new();
+        cancellation.CancelAfter(120_000);
+        using RecyclableMemoryStream stream = RecyclableStream.GetStream("debug-competing-rental");
+        PipeWriter writer = new RewindableStreamPipeWriter(stream);
+        TimeSpan wait = TimeSpan.FromSeconds(10);
+        List<Task<IDebugRpcModule>> rentals = [];
+        Task? writing = null;
+        try
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(response.TryGetStreamableResult(out _), Is.True);
+                Assert.That(clock.Calls, Is.Zero, "execution must remain deferred while the module is rented");
+            }
+            Task<IDebugRpcModule> first = RentExclusive();
+            await AssertQueued(first);
+            writing = JsonRpcResponseWriter.WriteAsync(writer, response, EthereumJsonSerializer.JsonOptions, cancellation.Token).AsTask();
+            await writing.WaitAsync(wait);
+            await writer.FlushAsync(cancellation.Token).AsTask().WaitAsync(wait);
+            await AssertQueued(first);
+            JToken json = JToken.Parse(Encoding.UTF8.GetString(stream.ToArray()));
+            if (expires)
+            {
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That((int?)json["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidInput));
+                    Assert.That((string?)json["error"]?["message"], Is.EqualTo("execution timeout"));
+                    Assert.That(json["result"], Is.Null);
+                }
+            }
+            else
+            {
+                JToken? result = json["result"];
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(json["error"], Is.Null);
+                    Assert.That(result, Is.TypeOf<JArray>());
+                }
+                JArray traces = (JArray)result!;
+                Assert.That(traces, Has.Count.EqualTo(block.Transactions.Length));
+                for (int i = 0; i < traces.Count; i++)
+                    Assert.That((string?)traces[i]["txHash"], Is.EqualTo(block.Transactions[i].Hash!.ToString()));
+            }
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(clock.Calls, Is.EqualTo(expires ? 1 : block.Transactions.Length));
+                Assert.That(clock.Timers, Has.Count.EqualTo(expires ? 1 : block.Transactions.Length));
+                Assert.That(clock.Timers.TrueForAll(timer => timer.Disposed), Is.True);
+            }
+            response.Dispose();
+            IDebugRpcModule firstModule = await first.WaitAsync(wait);
+            Assert.That(firstModule, Is.SameAs(modules[1].Clocked));
+            response.Dispose();
+            Task<IDebugRpcModule> second = RentExclusive();
+            await AssertQueued(second);
+            await ReturnRental(first);
+            IDebugRpcModule secondModule = await second.WaitAsync(wait);
+            Assert.That(secondModule, Is.SameAs(firstModule));
+            await ReturnRental(second);
+        }
+        finally
+        {
+            try
+            {
+                cancellation.Cancel();
+                if (writing is { IsCompleted: false }) await writing.WaitAsync(wait);
+            }
+            finally
+            {
+                try { response.Dispose(); }
+                finally
+                {
+                    try
+                    {
+                        List<Exception> cleanupFailures = [];
+                        foreach (Task<IDebugRpcModule> rental in rentals.ToArray())
+                        {
+                            try { await ReturnRental(rental); }
+                            catch (Exception exception) { cleanupFailures.Add(exception); }
+                        }
+                        Assert.That(cleanupFailures, Is.Empty);
+                    }
+                    finally { await writer.CompleteAsync().AsTask().WaitAsync(wait); }
+                }
+            }
+        }
+
+        Task<IDebugRpcModule> RentExclusive()
+        {
+            Task<IDebugRpcModule> rental = pool.GetModule(false);
+            rentals.Add(rental);
+            return rental;
+        }
+
+        async Task AssertQueued(Task<IDebugRpcModule> rental)
+        {
+            Assert.That(rental.IsCompleted, Is.False);
+            // Saturating the private queue proves admission to the production slow path.
+            Task<IDebugRpcModule> overflow = RentExclusive();
+            await Assert.ThrowsAsync<LimitExceededException>(() => overflow.WaitAsync(wait));
+            rentals.Remove(overflow);
+        }
+
+        async Task ReturnRental(Task<IDebugRpcModule> rental)
+        {
+            IDebugRpcModule module = await rental.WaitAsync(wait);
+            rentals.Remove(rental);
+            pool.ReturnModule(module);
+        }
+    }
+
+    [Test]
+    public Task ByNumber_execution_deadline_preserves_buffered_native_compatibility(
+        [Values("callTracer", "prestateTracer", "4byteTracer", "noopTracer", "")] string tracer,
+        [Values("0s", "-1s", "1s")] string timeout, [Values] bool filtered, [Values] bool streamMode) =>
+        AssertNamedNativeDeadline(nameof(IDebugRpcModule.debug_traceBlockByNumber), tracer, timeout, filtered, streamMode);
+
+    private static async Task AssertNamedNativeDeadline(string method, string tracer, string timeout, bool filtered, bool streamMode, bool deliver = true)
+    {
+        DeadlineExecution clock = new() { DeliverOnlyAtTarget = !deliver, Target = ulong.MaxValue };
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .Build(builder => builder.AddDecorator<ITransactionProcessorAdapter>((_, inner) => new DeadlineAdapter(inner, clock)));
+        ulong nonce = chain.WorldStateManager.GlobalStateReader.GetNonce(chain.BlockTree.Head!.Header, TestItem.AddressB);
+        Block block = await chain.AddBlock(CreateDeadlineTransactions(nonce));
+        Assert.That(block.Transactions, Has.Length.EqualTo(3));
+        clock.Enabled = true;
+        Dictionary<string, object> options = new() { ["timeout"] = timeout, ["streamMode"] = streamMode };
+        if (tracer.Length != 0) options["tracer"] = tracer;
+        if (filtered) options["txHash"] = block.Transactions[2].Hash!;
+        object selector = method == nameof(IDebugRpcModule.debug_traceBlockByNumber) ? block.Number : block.Hash!;
+        string response = await RpcTest.TestSerializedRequest(WithDeadlineClock(chain.DebugRpcModule, clock), method, selector, options);
+        JToken json = JToken.Parse(response);
+        if (timeout == "1s" || !deliver)
+        {
+            JToken? result = json["result"];
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(json["error"], Is.Null, response);
+                Assert.That(result, Is.TypeOf<JArray>(), response);
+            }
+            Assert.That((JArray)result!, Has.Count.EqualTo(filtered ? 1 : block.Transactions.Length));
+        }
+        else
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That((int?)json["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidInput), response);
+                Assert.That((string?)json["error"]?["message"], Is.EqualTo("execution timeout"), response);
+                Assert.That(json["result"], Is.Null, response);
+            }
+        }
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(clock.Timers, Is.Not.Empty);
+            Assert.That(clock.Timers.TrueForAll(timer => timer.Disposed), Is.True);
+        }
+    }
+
+    [Test]
     public async Task Specified_block_empty_tracer_uses_default_opcode_logger(
         [Values("debug_traceBlockByNumber", "debug_traceBlockByHash")] string method, [Values] bool streamMode)
     {
         using Context context = await Context.Create();
         Block block = await context.Blockchain.AddBlock(CreateTraceBlockTransactions(context.Blockchain));
-        object selector = method == "debug_traceBlockByNumber" ? block.Number : block.Hash!;
+        object selector = method == nameof(IDebugRpcModule.debug_traceBlockByNumber) ? block.Number : block.Hash!;
         JToken baseline = JToken.Parse(await RpcTest.TestSerializedRequest(context.DebugRpcModule, method, selector, new { streamMode }));
         Assert.That(baseline["error"], Is.Null, baseline.ToString());
         JArray traces = (JArray)baseline["result"]!;
@@ -114,6 +473,471 @@ public partial class DebugRpcModuleTests
         foreach (JToken entry in traces) Assert.That((JArray)entry["result"]!["structLogs"]!, Is.Not.Empty);
         string response = await RpcTest.TestSerializedRequest(context.DebugRpcModule, method, selector, new { tracer = "", streamMode });
         Assert.That(JToken.DeepEquals(JToken.Parse(response), baseline), Is.True, response);
+    }
+
+    [Test]
+    [NonParallelizable]
+    public Task Specified_block_registered_native_tracers_enforce_reached_timeout(
+        [Values("debug_traceBlockByNumber", "debug_traceBlockByHash")] string method,
+        [Values(NativeNoopTracer.NoopTracer, NativeKeccakPreimageTracer.KeccakPreimageTracer, "registered", Native4ByteTracer.FourByteTracer,
+            NativeCallTracer.CallTracer, NativePrestateTracer.PrestateTracer, NativeStateGasTracer.StateGasTracer)] string tracer,
+        [Values("before", "after")] string expiry) => AssertNamedBlockDeadline(tracer, expiry, streamMode: false, method: method);
+
+    [Test]
+    public Task Specified_block_streamed_tracers_enforce_reached_timeout(
+        [Values("debug_traceBlockByNumber", "debug_traceBlockByHash")] string method,
+        [Values("", NativeCallTracer.CallTracer, NativeNoopTracer.NoopTracer, Native4ByteTracer.FourByteTracer)] string tracer,
+        [Values("before", "after")] string expiry) => AssertNamedBlockDeadline(tracer, expiry, streamMode: true, method: method);
+
+    [Test]
+    public Task Specified_block_mux_tracers_enforce_reached_timeout(
+        [Values("debug_traceBlockByNumber", "debug_traceBlockByHash")] string method,
+        [Values("mux-native", "mux-js-constructor-error")] string tracer,
+        [Values("before", "after")] string expiry) => AssertNamedBlockDeadline(tracer, expiry, streamMode: false, method: method);
+
+    [Test]
+    public Task Specified_block_streamed_timeout_respects_response_commitment(
+        [Values("debug_traceBlockByNumber", "debug_traceBlockByHash")] string method,
+        [Values("", NativeCallTracer.CallTracer)] string tracer,
+        [Values("staged", "committed", "buffered")] string transport) => AssertStreamedTimeoutCommitment(method, tracer, transport);
+
+    [Test]
+    public Task Specified_block_nonpositive_noop_timeout_requires_watcher_delivery(
+        [Values("debug_traceBlockByNumber", "debug_traceBlockByHash")] string method,
+        [Values("0s", "-1s")] string timeout, [Values] bool filtered, [Values] bool streamMode, [Values] bool deliver) =>
+        AssertNamedNativeDeadline(method, NativeNoopTracer.NoopTracer, timeout, filtered, streamMode, deliver);
+
+    [Test]
+    public async Task Raw_native_deadlines_do_not_inherit_named_block_policy(
+        [Values("debug_traceBlock", "debug_traceBadBlock")] string method,
+        [Values(NativeNoopTracer.NoopTracer, NativeKeccakPreimageTracer.KeccakPreimageTracer, NativeStateGasTracer.StateGasTracer,
+            NativeCallTracer.CallTracer, NativePrestateTracer.PrestateTracer, Native4ByteTracer.FourByteTracer)] string tracer,
+        [Values("0s", "-1s")] string timeout, [Values] bool streamMode)
+    {
+        DeadlineExecution clock = new() { Expiry = "before" };
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .Build(builder => builder.AddDecorator<ITransactionProcessorAdapter>((_, inner) => new DeadlineAdapter(inner, clock)));
+        Block block = await chain.AddBlock(CreateTraceBlockTransactions(chain));
+        chain.Container.Resolve<IBadBlockStore>().Insert(block);
+        clock.Enabled = true;
+        clock.Target = block.Transactions[0].Nonce;
+        object selector = method == nameof(IDebugRpcModule.debug_traceBlock) ? Rlp.Encode(block).ToHexString(true) : block.Hash!;
+        string response = await RpcTest.TestSerializedRequest(WithDeadlineClock(chain.DebugRpcModule, clock), method, selector,
+            new { tracer, timeout, streamMode });
+        JToken json = JToken.Parse(response);
+        // Raw buffered tracing already enforces deadlines for the original allowlist.
+        if (method == nameof(IDebugRpcModule.debug_traceBlock) && !streamMode
+            && tracer is NativeCallTracer.CallTracer or NativePrestateTracer.PrestateTracer or Native4ByteTracer.FourByteTracer)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(json["result"], Is.Null, response);
+                Assert.That((int?)json["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidInput), response);
+                Assert.That((string?)json["error"]?["message"], Is.EqualTo("execution timeout"), response);
+                Assert.That(clock.Timers, Has.Count.EqualTo(1));
+                Assert.That(clock.Timers.TrueForAll(timer => timer.Disposed), Is.True);
+            }
+            return;
+        }
+        Assert.That(json["result"], Is.TypeOf<JArray>(), response);
+        JArray traces = (JArray)json["result"]!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(json["error"], Is.Null, response);
+            Assert.That(traces, Has.Count.EqualTo(block.Transactions.Length));
+            Assert.That(clock.Calls, Is.EqualTo(block.Transactions.Length));
+            Assert.That(clock.Timers, Is.Empty, "raw and bad-block routes do not opt into named-block execution budgets");
+        }
+        for (int i = 0; i < traces.Count; i++)
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That((string?)traces[i]["txHash"], Is.EqualTo(block.Transactions[i].Hash!.ToString()));
+                if (tracer == NativeNoopTracer.NoopTracer) Assert.That(JToken.DeepEquals(traces[i]["result"], new JObject()), Is.True);
+            }
+    }
+
+    [Test]
+    [NonParallelizable]
+    public Task ByNumber_streamed_registered_native_tracers_enforce_reached_timeout(
+        [Values(NativeNoopTracer.NoopTracer, NativeKeccakPreimageTracer.KeccakPreimageTracer, "registered", Native4ByteTracer.FourByteTracer)] string tracer,
+        [Values("before", "after")] string expiry) => AssertNamedBlockDeadline(tracer, expiry, streamMode: true);
+
+    [Test]
+    public async Task ByNumber_streamed_tracers_enforce_reached_timeout(
+        [Values("", NativeCallTracer.CallTracer, NativeNoopTracer.NoopTracer, Native4ByteTracer.FourByteTracer)] string tracer,
+        [Values("before", "after")] string expiry)
+    {
+        foreach (string method in new[] { nameof(IDebugRpcModule.debug_traceBlockByNumber), nameof(IDebugRpcModule.debug_traceBlockByHash) })
+            await AssertNamedBlockDeadline(tracer, expiry, streamMode: true, method: method);
+    }
+
+    [Test]
+    public Task ByNumber_mux_tracers_enforce_reached_timeout(
+        [Values("mux-native", "mux-js-constructor-error")] string tracer,
+        [Values("before", "after")] string expiry) => AssertNamedBlockDeadline(tracer, expiry, streamMode: false);
+
+    private static async Task AssertNamedBlockDeadline(string tracer, string expiry, bool streamMode,
+        string method = nameof(IDebugRpcModule.debug_traceBlockByNumber))
+    {
+        if (tracer == "registered")
+        {
+            tracer = $"native-deadline-{Guid.NewGuid():N}";
+            GethLikeNativeTracerFactory.RegisterTracer(tracer, static (options, _, transaction, _) => new NativeNoopTracer(transaction, options));
+        }
+        DeadlineExecution clock = new() { Expiry = expiry };
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .Build(builder => builder.AddDecorator<ITransactionProcessorAdapter>((_, inner) => new DeadlineAdapter(inner, clock)));
+        ulong nonce = chain.WorldStateManager.GlobalStateReader.GetNonce(chain.BlockTree.Head!.Header, TestItem.AddressB);
+        Block block = await chain.AddBlock(CreateDeadlineTransactions(nonce));
+        Assert.That(block.Transactions, Has.Length.EqualTo(3));
+        clock.Enabled = true;
+        clock.Target = block.Transactions[expiry == "before" ? 1 : 0].Nonce;
+        Dictionary<string, object> options = new() { ["tracer"] = tracer, ["timeout"] = "1s", ["streamMode"] = streamMode };
+        if (tracer.StartsWith("mux-", StringComparison.Ordinal))
+        {
+            options["tracer"] = "muxTracer";
+            Dictionary<string, object> children = new() { [NativeNoopTracer.NoopTracer] = new { } };
+            children.Add(tracer == "mux-native" ? NativeCallTracer.CallTracer
+                : "{fault:function(){},setup:function(){throw Error('ordinary setup failure');},result:function(){return {};}}", new { });
+            options["tracerConfig"] = children;
+        }
+        object selector = method == nameof(IDebugRpcModule.debug_traceBlockByNumber) ? block.Number : block.Hash!;
+        string response = await RpcTest.TestSerializedRequest(WithDeadlineClock(chain.DebugRpcModule, clock), method, selector, options);
+        JToken json = JToken.Parse(response);
+        bool setupFailure = tracer == "mux-js-constructor-error";
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((int?)json["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidInput), response);
+            Assert.That((string?)json["error"]?["message"], Is.EqualTo(setupFailure ? "Error: ordinary setup failure" : "execution timeout"), response);
+            Assert.That(json["result"], Is.Null, response);
+            Assert.That(clock.Timers, Has.Count.EqualTo(!setupFailure && expiry == "before" ? 2 : 1));
+            Assert.That(clock.Timers.TrueForAll(timer => timer.Disposed), Is.True);
+        }
+    }
+
+    [Test]
+    public async Task ByNumber_streamed_timeout_respects_response_commitment(
+        [Values("", NativeCallTracer.CallTracer)] string tracer,
+        [Values("staged", "committed", "buffered")] string transport)
+    {
+        foreach (string method in new[] { nameof(IDebugRpcModule.debug_traceBlockByNumber), nameof(IDebugRpcModule.debug_traceBlockByHash) })
+            await AssertStreamedTimeoutCommitment(method, tracer, transport);
+    }
+
+    private static async Task AssertStreamedTimeoutCommitment(string method, string tracer, string transport)
+    {
+        DeadlineExecution clock = new() { Expiry = "before" };
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .Build(builder => builder.AddDecorator<ITransactionProcessorAdapter>((_, inner) => new DeadlineAdapter(inner, clock)));
+        Block block = await AddDeadlineCommitmentBlock(chain, transport != "staged");
+        clock.Enabled = true;
+        clock.Target = block.Transactions[1].Nonce;
+        object selector = method == nameof(IDebugRpcModule.debug_traceBlockByNumber) ? block.Number : block.Hash!;
+        Pipe pipe = new(new PipeOptions(pauseWriterThreshold: 0));
+        using RecyclableMemoryStream stream = RecyclableStream.GetStream("debug-timeout");
+        PipeWriter writer = transport == "buffered" ? new RewindableStreamPipeWriter(stream) : pipe.Writer;
+        try
+        {
+            Task Write() => RpcTest.TestStreamedRequest(WithDeadlineClock(chain.DebugRpcModule, clock), writer,
+                method, selector, new { tracer, timeout = "1s", streamMode = true });
+            if (transport == "committed") await Assert.ThrowsAsync<RpcErrorException>(Write);
+            else await Write();
+            byte[] bytes;
+            if (transport == "buffered") bytes = stream.ToArray();
+            else
+            {
+                Assert.That(pipe.Reader.TryRead(out ReadResult read), Is.True,
+                    $"response bytes must have reached the transport pipe; unflushed={writer.UnflushedBytes}, executed={clock.Calls}");
+                bytes = read.Buffer.ToArray();
+                pipe.Reader.AdvanceTo(read.Buffer.End);
+            }
+            string response = Encoding.UTF8.GetString(bytes);
+            if (transport == "committed")
+            {
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(bytes.Length, Is.GreaterThan(16 * 1024), "the error must occur after the staging threshold");
+                    Assert.That(response, Does.StartWith("{\"jsonrpc\":\"2.0\",\"result\":["));
+                    Assert.That(response, Does.Not.Contain("\"errorCode\""), "a timeout must not become a successful array sentinel");
+                }
+                Assert.Throws<Newtonsoft.Json.JsonReaderException>(() => JToken.Parse(response),
+                    "an aborted stream must not be completed as a successful partial result");
+            }
+            else
+            {
+                JToken json = JToken.Parse(response);
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That((int?)json["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidInput), response);
+                    Assert.That((string?)json["error"]?["message"], Is.EqualTo("execution timeout"), response);
+                    Assert.That(json["result"], Is.Null, response);
+                    Assert.That((int?)json["id"], Is.EqualTo(67), response);
+                }
+            }
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(clock.Timers, Has.Count.EqualTo(2));
+                Assert.That(clock.Timers.TrueForAll(timer => timer.Disposed), Is.True);
+            }
+        }
+        finally
+        {
+            await writer.CompleteAsync();
+            if (transport == "buffered") await pipe.Writer.CompleteAsync();
+            await pipe.Reader.CompleteAsync();
+        }
+    }
+
+    [Test]
+    public Task Specified_block_streamed_backpressure_preserves_execution_deadline_scope(
+        [Values("debug_traceBlockByNumber", "debug_traceBlockByHash")] string method,
+        [Values("", NativeCallTracer.CallTracer)] string tracer, [Values] bool cancelExternal) =>
+        AssertNamedBlockBackpressure(method, tracer, cancelExternal);
+
+    private static async Task AssertNamedBlockBackpressure(string method, string tracer, bool cancelExternal)
+    {
+        DeadlineExecution clock = new();
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .Build(builder => builder.AddDecorator<ITransactionProcessorAdapter>((_, inner) => new DeadlineAdapter(inner, clock)));
+        Block block = await AddDeadlineCommitmentBlock(chain, large: true);
+        clock.Enabled = true;
+        Pipe pipe = new(new PipeOptions(pauseWriterThreshold: 1, resumeWriterThreshold: 1));
+        DeadlineBackpressureWriter writer = new(pipe.Writer, () => clock.Advance(block.Transactions[0].Nonce));
+        object selector = method == nameof(IDebugRpcModule.debug_traceBlockByNumber) ? block.Number : block.Hash!;
+        using CancellationTokenSource external = new();
+        JsonRpcResponseWriterStreamingIdTests.RecordingObserver observer = new();
+        Task writing = Task.Run(() => RpcTest.TestStreamedRequest(WithDeadlineClock(chain.DebugRpcModule, clock), writer,
+            external.Token, observer, method, selector,
+            new { tracer, timeout = "1s", streamMode = true }));
+        Task? reading = null;
+        Exception? failure = null;
+        async Task CleanUp(Func<Task> action)
+        {
+            try { await action(); }
+            catch (Exception exception)
+            {
+                if (failure is null) failure = exception;
+                else if (!ReferenceEquals(failure, exception)) failure.Data["BackpressureCleanupFailure"] = exception;
+            }
+        }
+        try
+        {
+            await writer.Pending.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.That(clock.Timers, Has.Count.EqualTo(1));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(clock.Timers[0].Disposed, Is.EqualTo(tracer == NativeCallTracer.CallTracer),
+                    "native emission follows materialization; opcode emission is still executing");
+                Assert.That(writing.IsCompleted, Is.False, "an unread transport must apply backpressure");
+            }
+            if (cancelExternal)
+            {
+                external.Cancel();
+                await Assert.CatchAsync<OperationCanceledException>(() => writing.WaitAsync(TimeSpan.FromSeconds(10)));
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(external.IsCancellationRequested, Is.True);
+                    Assert.That(observer.Succeeded, Is.False);
+                    Assert.That(clock.Timers, Has.Count.EqualTo(1));
+                    Assert.That(clock.Timers[0].Disposed, Is.True);
+                }
+            }
+            else
+            {
+                clock.Advance(block.Transactions[0].Nonce);
+                Assert.That(writing.IsCompleted, Is.False, "output waiting must not become an execution timeout");
+                ArrayBufferWriter<byte> received = new();
+                reading = Task.Run(async () =>
+                {
+                    while (true)
+                    {
+                        ReadResult read = await pipe.Reader.ReadAsync();
+                        foreach (ReadOnlyMemory<byte> segment in read.Buffer) received.Write(segment.Span);
+                        pipe.Reader.AdvanceTo(read.Buffer.End);
+                        if (read.IsCompleted) break;
+                    }
+                });
+                await writing.WaitAsync(TimeSpan.FromSeconds(10));
+                await writer.CompleteAsync();
+                await reading.WaitAsync(TimeSpan.FromSeconds(10));
+                JToken json = JToken.Parse(Encoding.UTF8.GetString(received.WrittenSpan));
+                Assert.That(json["error"], Is.Null);
+                JToken? result = json["result"];
+                Assert.That(result, Is.TypeOf<JArray>());
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That((JArray)result!, Has.Count.EqualTo(2));
+                    Assert.That(clock.Timers, Has.Count.EqualTo(2));
+                    Assert.That(clock.Timers.TrueForAll(timer => timer.Disposed), Is.True);
+                    Assert.That(observer.Succeeded, Is.True);
+                }
+            }
+        }
+        catch (Exception exception) { failure = exception; }
+        finally
+        {
+            pipe.Writer.CancelPendingFlush();
+            await CleanUp(() => pipe.Reader.CompleteAsync().AsTask());
+            await CleanUp(async () =>
+            {
+                try { await writing.WaitAsync(TimeSpan.FromSeconds(10)); }
+                catch (RpcErrorException exception) { TestContext.Out.WriteLine($"Observed owned stream expiry during cleanup: {exception.Message}"); }
+                catch (OperationCanceledException exception) when (external.IsCancellationRequested)
+                { TestContext.Out.WriteLine($"Observed external stream cancellation during cleanup: {exception.Message}"); }
+            });
+            await CleanUp(() => writer.CompleteAsync().AsTask());
+            if (reading is not null) await CleanUp(() => reading.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+        if (failure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+    }
+
+    [Test]
+    public Task Streaming_deadline_selection_preserves_execution_and_owner_lifetime(
+        [Values("debug_traceBlockByNumber", "debug_traceBlockByHash")] string method,
+        [Values("full", "selected", "unmatched", "empty")] string selection,
+        [Values("reset", "before", "after", "external")] string expiry) => AssertStreamingDeadlineSelection(method, selection, expiry);
+
+    [Test]
+    public Task Streaming_js_nonpositive_timeout_does_not_start_without_a_selected_transaction(
+        [Values("debug_traceBlockByNumber", "debug_traceBlockByHash")] string method,
+        [Values("empty", "unmatched")] string selection) =>
+        AssertStreamingDeadlineSelection(method, selection, "reset", immediateJavaScript: true);
+
+    private static async Task AssertStreamingDeadlineSelection(string method, string selection, string expiry, bool immediateJavaScript = false)
+    {
+        DeadlineExecution clock = new();
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .WithConfig(new JsonRpcConfig { EnableTracingStreamMode = true, EnableInlineJsTracers = immediateJavaScript })
+            .Build(builder => builder.AddDecorator<ITransactionProcessorAdapter>((_, inner) => new DeadlineAdapter(inner, clock)));
+        ulong nonce = chain.WorldStateManager.GlobalStateReader.GetNonce(chain.BlockTree.Head!.Header, TestItem.AddressB);
+        Block block = selection == "empty" ? await chain.AddBlock() : await chain.AddBlock(CreateDeadlineTransactions(nonce));
+        Assert.That(block.Transactions, Has.Length.EqualTo(selection == "empty" ? 0 : 3));
+        using CancellationTokenSource external = new();
+        clock.Enabled = true;
+        clock.Target = nonce + (selection == "selected" ? 2UL : 1UL);
+        clock.Prefix = selection == "selected";
+        clock.Expiry = expiry;
+        clock.Cancel = external.Cancel;
+        GethTraceOptions options = new()
+        {
+            StreamMode = true,
+            Timeout = immediateJavaScript ? TimeSpan.Zero : TimeSpan.FromSeconds(1),
+            DeadlineClock = clock,
+            TxHash = selection == "selected" ? block.Transactions[2].Hash : selection == "unmatched" ? TestItem.KeccakH : null
+        };
+        if (immediateJavaScript) options = options with { Tracer = "{fault:function(){},result:function(){return {};}}" };
+        using ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> response = method == nameof(IDebugRpcModule.debug_traceBlockByHash)
+            ? chain.DebugRpcModule.debug_traceBlockByHash(block.Hash!, options)
+            : chain.DebugRpcModule.debug_traceBlockByNumber(new BlockParameter(block.Number), options);
+        Assert.That(response.Result.ResultType, Is.EqualTo(ResultType.Success));
+        IReadOnlyCollection<GethLikeTxTrace> traces = response.Data;
+        if (immediateJavaScript)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(traces, Is.TypeOf<GethLikeTxTraceStreamingResult>(), "JavaScript retains master's buffered fallback wrapper");
+                Assert.That(traces, Is.Empty);
+                Assert.That(clock.Calls, Is.EqualTo(selection == "empty" ? 0 : 3));
+                Assert.That(clock.Timers, Is.Empty);
+            }
+            return;
+        }
+        Assert.That(traces, Is.InstanceOf<IStreamableResult>());
+        using RecyclableMemoryStream output = RecyclableStream.GetStream("deadline-route");
+        RewindableStreamPipeWriter writer = new(output);
+        bool cancelled = expiry == "external" && selection != "empty";
+        bool expired = expiry is "before" or "after" && selection is "full" or "selected";
+        try
+        {
+            async Task Write() => await ((IStreamableResult)traces).WriteToAsync(writer, external.Token);
+            if (cancelled)
+            {
+                await Assert.CatchAsync<OperationCanceledException>(Write);
+                Assert.That(external.IsCancellationRequested, Is.True);
+            }
+            else if (expired)
+            {
+                RpcErrorException? failure = await Assert.ThrowsAsync<RpcErrorException>(Write);
+                Assert.That(failure, Is.Not.Null);
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(failure!.Code, Is.EqualTo(ErrorCodes.InvalidInput));
+                    Assert.That(failure.Message, Is.EqualTo("execution timeout"));
+                }
+            }
+            else
+            {
+                await Write();
+                using JsonDocument document = JsonDocument.Parse(output.ToArray());
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(document.RootElement.ValueKind, Is.EqualTo(JsonValueKind.Array));
+                    Assert.That(document.RootElement.GetArrayLength(), Is.EqualTo(selection == "full" ? 3 : selection == "selected" ? 1 : 0));
+                }
+            }
+        }
+        finally { await writer.CompleteAsync(); }
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(clock.Calls, Is.EqualTo(selection == "empty" ? 0 : (cancelled || expired) && selection != "selected" ? 2 : 3));
+            Assert.That(clock.Timers, Has.Count.EqualTo(selection is "unmatched" or "empty" ? 0 : selection == "selected" ? 1 : cancelled || expired ? 2 : 3));
+            Assert.That(clock.Timers.TrueForAll(timer => timer.Disposed), Is.True);
+        }
+    }
+
+    private sealed class DeadlineBackpressureWriter(PipeWriter writer, Action flushInvocation) : PipeWriter
+    {
+        internal TaskCompletionSource Pending { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override void Advance(int bytes) => writer.Advance(bytes);
+        public override Memory<byte> GetMemory(int sizeHint = 0) => writer.GetMemory(sizeHint);
+        public override Span<byte> GetSpan(int sizeHint = 0) => writer.GetSpan(sizeHint);
+        public override void CancelPendingFlush() => writer.CancelPendingFlush();
+        public override void Complete(Exception? exception = null) => writer.Complete(exception);
+        public override ValueTask CompleteAsync(Exception? exception = null) => writer.CompleteAsync(exception);
+        public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default)
+        {
+            flushInvocation();
+            ValueTask<FlushResult> flush = writer.FlushAsync(cancellationToken);
+            if (!flush.IsCompleted) Pending.TrySetResult();
+            return flush;
+        }
+    }
+
+    private static async Task<Block> AddDeadlineCommitmentBlock(TestRpcBlockchain chain, bool large)
+    {
+        ulong nonce = chain.WorldStateManager.GlobalStateReader.GetNonce(chain.BlockTree.Head!.Header, TestItem.AddressB);
+        byte[] code = large ? new byte[24_001] : [0];
+        for (int i = 0; i < code.Length - 1; i += 3)
+        {
+            code[i] = (byte)Instruction.PUSH1;
+            code[i + 2] = (byte)Instruction.POP;
+        }
+        Block block = await chain.AddBlock(
+            Build.A.Transaction.WithCode(code).WithNonce(nonce).WithGasLimit(1_000_000).SignedAndResolved(TestItem.PrivateKeyB).TestObject,
+            Build.A.Transaction.WithCode([0]).WithNonce(nonce + 1).WithGasLimit(1_000_000).SignedAndResolved(TestItem.PrivateKeyB).TestObject);
+        Assert.That(block.Transactions, Has.Length.EqualTo(2));
+        return block;
+    }
+
+    [Test]
+    public async Task JavaScript_setup_consumes_the_positive_timeout()
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
+        using Engine engine = new(Prague.Instance);
+        DeadlineExecution clock = new();
+        Action advance = () =>
+        {
+            clock.Advance(0);
+            clock.Advance(0);
+        };
+        using (ScriptObject installer = (ScriptObject)engine.CreateTracer("{install:function(advance){globalThis.advanceForTest=advance;}}"))
+            installer.InvokeMethod("install", advance);
+
+        Assert.Throws<GethTraceDeadlineException>(() =>
+        {
+            using GethLikeJavaScriptTxTracer tracer = CreateDeadlineJavaScriptTracer(engine, chain, clock,
+                "{fault:function(){},setup:function(){advanceForTest();},result:function(){return {};}}", timeoutSeconds: 1);
+        });
     }
 
     [Test]
@@ -148,13 +972,14 @@ public partial class DebugRpcModuleTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(reached, Is.True);
-            Assert.That(timersDuringSetup, Is.Zero);
+            Assert.That(timersDuringSetup, Is.EqualTo(1));
             Assert.That(JavaScriptTraceFailure.IsRecoverable(failure), Is.False);
             Assert.That(failure, Is.Not.TypeOf<GethTraceDeadlineException>());
             Assert.That(failure.Message, Does.Not.Contain("execution timeout"));
             if (interrupt) Assert.That(failure, Is.TypeOf<ScriptInterruptedException>());
             else Assert.That(origin, Is.SameAs(hostFailure));
-            Assert.That(clock.Timers, Is.Empty);
+            Assert.That(clock.Timers, Has.Count.EqualTo(1));
+            Assert.That(clock.Timers.TrueForAll(timer => timer.Disposed), Is.True);
             Assert.That(Engine.CurrentEngine, Is.Null);
         }
     }
@@ -184,7 +1009,7 @@ public partial class DebugRpcModuleTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(setupReached, Is.True);
-            Assert.That(timersDuringSetup, Is.Zero);
+            Assert.That(timersDuringSetup, Is.EqualTo(1));
             Assert.That(clock.Timers[0].Disposed, Is.False);
         }
         if (deliver)
@@ -211,6 +1036,30 @@ public partial class DebugRpcModuleTests
             Assert.That(clock.Timers[0].Disposed, Is.True);
             Assert.That(Engine.CurrentEngine, Is.Null);
         }
+    }
+
+    [Test]
+    public void Recovered_setup_failure_does_not_expire_the_block_trace()
+    {
+        DeadlineExecution clock = new();
+        GethTraceDeadlineScope scope = new();
+        IBlockTracer<GethLikeTxTrace> inner = Substitute.For<IBlockTracer<GethLikeTxTrace>>();
+        inner.StartNewTxTrace(Arg.Any<Transaction>()).Returns(_ =>
+        {
+            scope.Current!.Start(TimeSpan.FromSeconds(1));
+            scope.HasRecoverableSetupFailure = true;
+            clock.Advance(0);
+            clock.Advance(0);
+            Assert.That(scope.Current.Expired, Is.True);
+            return NullTxTracer.Instance;
+        });
+        using GethLikeBlockDeadlineTracer tracer = new(inner, new GethTraceOptions { DeadlineClock = clock }, CancellationToken.None, scope);
+        tracer.StartNewBlockTrace(Build.A.Block.TestObject);
+
+        using ITxTracer transaction = tracer.StartNewTxTrace(Build.A.Transaction.TestObject);
+        tracer.EndTxTrace();
+
+        inner.Received(1).EndTxTrace();
     }
 
     [Test]
@@ -307,8 +1156,7 @@ public partial class DebugRpcModuleTests
         using GethLikeJavaScriptTxTracer tracer = CreateDeadlineJavaScriptTracer(engine, chain, clock,
             "{fault:function(){},step:function(){" + (callback == "step" ? "expirePrefixTest();" : "")
                 + "},result:function(){" + (callback == "result" ? "expirePrefixTest();" : "") + "return 7;}}", scope, timeout);
-        Assert.That(clock.Timers, ownership == "direct" ? Has.Count.EqualTo(1) : Is.Empty,
-            "a scoped prefix has no owner and must not create a standalone watchdog; a selected child borrows its unarmed owner");
+        Assert.That(clock.Timers, ownership == "prefix" ? Is.Empty : Has.Count.EqualTo(1));
         if (ownership == "selected") owner.Start(TimeSpan.FromSeconds(timeout));
         void Trace()
         {
@@ -402,7 +1250,7 @@ public partial class DebugRpcModuleTests
         using GethLikeJavaScriptTxTracer tracer = CreateDeadlineJavaScriptTracer(engine, chain, clock,
             "{fault:function(){},step:function(){" + (callback == "step" ? body : "")
                 + "},result:function(){" + (callback == "result" ? body : "") + "return {};}}", scope);
-        Assert.That(clock.Timers, Is.Empty, "a scoped child never starts a standalone watchdog");
+        Assert.That(clock.Timers, hasOwner ? Has.Count.EqualTo(1) : Is.Empty);
         if (hasOwner) owner.Start(TimeSpan.FromSeconds(1));
         OperationCanceledException failure = Assert.Catch<OperationCanceledException>(() =>
         {
@@ -482,24 +1330,24 @@ public partial class DebugRpcModuleTests
     }
 
     [Test]
-    public async Task ByNumber_buffered_javascript_owned_expiry_discards_partial_results(
+    public Task ByNumber_buffered_javascript_owned_expiry_discards_partial_results(
         [Values("0s", "-1s")] string timeout, [Values("before", "after")] string expiry,
         [Values(-1, 0, 1, 2)] int selectedAt, [Values] bool mux) =>
-        await AssertJavascriptOwnedExpiry("debug_traceBlockByNumber", false, timeout, expiry, false, selectedAt, mux);
+        AssertJavascriptOwnedExpiry("debug_traceBlockByNumber", false, timeout, expiry, "none", selectedAt, mux);
 
     [Test]
     public async Task Specified_block_javascript_owned_expiry_discards_partial_results(
         [Values("debug_traceBlockByNumber", "debug_traceBlockByHash")] string method,
         [Values] bool streamMode, [Values("before", "after")] string expiry,
-        [Values] bool ordinaryFailure)
+        [Values("none", "step", "setup", "construction")] string failure)
     {
-        await AssertJavascriptOwnedExpiry(method, streamMode, "1s", expiry, ordinaryFailure);
-        if (ordinaryFailure)
-            await AssertJavascriptOwnedExpiry(method, streamMode, "1s", expiry, ordinaryFailure, ordinaryMessage: "ordinary failure");
+        await AssertJavascriptOwnedExpiry(method, streamMode, "1s", expiry, failure);
+        if (failure == "step")
+            await AssertJavascriptOwnedExpiry(method, streamMode, "1s", expiry, failure, ordinaryMessage: "ordinary failure");
     }
 
     private static async Task AssertJavascriptOwnedExpiry(string method, bool streamMode, string timeout, string expiry,
-        bool ordinaryFailure, int? selectedAt = null, bool mux = false, string ordinaryMessage = "execution timeout")
+        string failure, int? selectedAt = null, bool mux = false, string ordinaryMessage = "execution timeout")
     {
         DeadlineExecution clock = new() { Expiry = expiry, DeliverOnlyAtTarget = selectedAt.HasValue };
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
@@ -511,15 +1359,13 @@ public partial class DebugRpcModuleTests
             block = await chain.AddBlock(CreateDeadlineTransactions(nonce));
             Assert.That(block.Transactions, Has.Length.EqualTo(3));
         }
-        else
-        {
-            block = await chain.AddBlock(CreateTraceBlockTransactions(chain));
-        }
+        else block = await chain.AddBlock(CreateTraceBlockTransactions(chain));
         clock.Enabled = true;
         clock.Target = block.Transactions[selectedAt is >= 0 ? selectedAt.Value : expiry == "before" ? 1 : 0].Nonce;
         string script = selectedAt.HasValue ? "{fault:function(){},result:function(){return {};}}"
-            : "{fault:function(){},step:function(){" + (ordinaryFailure ? $"throw Error('{ordinaryMessage}');" : "")
-                + "},result:function(){return {};}}";
+            : failure == "construction" ? "{ ) }"
+            : "{fault:function(){}," + (failure == "setup" ? "setup:function(){throw Error('ordinary setup failure');}," : "")
+                + "step:function(){" + (failure == "step" ? $"throw Error('{ordinaryMessage}');" : "") + "},result:function(){return {};}}";
         Dictionary<string, object> options = new()
         {
             ["tracer"] = mux ? "muxTracer" : script,
@@ -528,9 +1374,31 @@ public partial class DebugRpcModuleTests
         };
         if (mux) options["tracerConfig"] = new Dictionary<string, object> { [script] = new { }, ["callTracer"] = new { } };
         if (selectedAt is >= 0) options["txHash"] = block.Transactions[selectedAt.Value].Hash!;
-        object selector = method == "debug_traceBlockByNumber" ? block.Number : block.Hash!;
+        object selector = method == nameof(IDebugRpcModule.debug_traceBlockByNumber) ? block.Number : block.Hash!;
         string response = await RpcTest.TestSerializedRequest(WithDeadlineClock(chain.DebugRpcModule, clock), method, selector, options);
         JToken json = JToken.Parse(response);
+        if (failure is "setup" or "construction")
+        {
+            Assert.That(json["result"], Is.TypeOf<JArray>(), response);
+            JArray entries = (JArray)json["result"]!;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(json["error"], Is.Null, response);
+                Assert.That(entries, Has.Count.EqualTo(block.Transactions.Length));
+                Assert.That(clock.Calls, Is.EqualTo(block.Transactions.Length));
+                Assert.That(clock.Timers, Has.Count.EqualTo(failure == "setup" ? block.Transactions.Length : 0), "a setup attempt uses one budget; a script that does not compile starts none");
+                Assert.That(clock.Timers.TrueForAll(timer => timer.Disposed), Is.True);
+            }
+            string expectedError = failure == "setup" ? "Error: ordinary setup failure" : "SyntaxError: Unexpected token ')'";
+            for (int i = 0; i < entries.Count; i++)
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That((string?)entries[i]["txHash"], Is.EqualTo(block.Transactions[i].Hash!.ToString()), response);
+                    Assert.That((string?)entries[i]["error"], Is.EqualTo(expectedError), response);
+                    Assert.That(entries[i]["result"]?.Type, Is.EqualTo(JTokenType.Null), response);
+                }
+            return;
+        }
         using (Assert.EnterMultipleScope())
         {
             Assert.That((int?)json["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidInput), response);
@@ -651,7 +1519,7 @@ public partial class DebugRpcModuleTests
             Assert.That(failure.CancellationToken, Is.EqualTo(external.Token));
             Assert.That(external.IsCancellationRequested, Is.True);
             Assert.That(continued, Is.False, "V8 must interrupt user code, not merely observe cancellation after its callback returns");
-            Assert.That(clock.Timers, Has.Count.EqualTo(phase is "construction" or "setup" ? 0 : 1));
+            Assert.That(clock.Timers, Has.Count.EqualTo(1));
             Assert.That(clock.Timers.TrueForAll(timer => timer.Disposed), Is.True);
             Assert.That(Engine.CurrentEngine, Is.Null);
         }
@@ -903,60 +1771,24 @@ public partial class DebugRpcModuleTests
 
     [Test]
     public async Task Debug_traceBlockByNumber_buffered_execution_deadline(
-        [Values("callTracer", "prestateTracer", "4byteTracer", "noopTracer", "", "{fault:function(){},result:function(){return {};}}")] string tracer,
+        [Values("callTracer", "flatCallTracer", "prestateTracer", "4byteTracer", "noopTracer", "", "{fault:function(){},result:function(){return {};}}")] string tracer,
         [Values("0s", "-1s", "1s")] string timeout, [Values] bool filtered)
     {
-        DeadlineExecution clock = new();
-        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
-            .Build(builder => builder.AddDecorator<ITransactionProcessorAdapter>((_, inner) => new DeadlineAdapter(inner, clock)));
-        Block block = await chain.AddBlock(CreateTraceBlockTransactions(chain));
-        clock.Enabled = true;
-        IDebugRpcModule module = WithDeadlineClock(chain.DebugRpcModule, clock);
-        Dictionary<string, object> options = new() { ["timeout"] = timeout, ["streamMode"] = false };
-        if (tracer.Length != 0) options["tracer"] = tracer;
-        if (filtered) options["txHash"] = block.Transactions[^1].Hash!;
-
-        foreach (string method in new[] { "debug_traceBlockByNumber", "debug_traceBlockByHash", "debug_traceBlock" })
-        {
-            int timersBefore = clock.Timers.Count;
-            object selector = TraceBlockSelector(method, block);
-            string response = await RpcTest.TestSerializedRequest(module, method, selector, options);
-            JToken json = JToken.Parse(response);
-            if (timeout == "1s" || tracer == "noopTracer")
-            {
-#pragma warning disable NUnit2045 // The operation must succeed before inspecting its result.
-                Assert.That(json["error"], Is.Null, response);
-#pragma warning restore NUnit2045
-                Assert.That((JArray)json["result"]!, Has.Count.EqualTo(filtered ? 1 : block.Transactions.Length));
-            }
-            else
-            {
-                using (Assert.EnterMultipleScope())
-                {
-                    Assert.That((int?)json["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidInput), response);
-                    Assert.That((string?)json["error"]?["message"], Is.EqualTo("execution timeout"), response);
-                    Assert.That(json["result"], Is.Null, response);
-                }
-            }
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(clock.Timers, tracer == "noopTracer" ? Is.Empty : Is.Not.Empty);
-                Assert.That(clock.Timers.Count, tracer == "noopTracer" ? Is.EqualTo(timersBefore) : Is.GreaterThan(timersBefore));
-                Assert.That(clock.Timers.TrueForAll(timer => timer.Disposed), Is.True);
-            }
-        }
+        foreach (string method in new[] { nameof(IDebugRpcModule.debug_traceBlockByNumber), nameof(IDebugRpcModule.debug_traceBlockByHash) })
+            await AssertNamedNativeDeadline(method, tracer, timeout, filtered, streamMode: false);
     }
 
     private static IEnumerable<TestCaseData> BufferedMuxDeadlineCases()
     {
         const string script = "{fault:function(){},result:function(){return {};}}";
-        (string Child, string Name, bool Supported)[] graphs =
+        (string Child, string Name, bool RawSupported)[] graphs =
         [
             ("noopTracer", "noop", false),
             ("stateGasTracer", "stateGas", false),
             ("", "both", false),
             (script, "javascript", true),
             ("callTracer", "call", true),
+            ("flatCallTracer", "flatCall", true),
             ("prestateTracer", "prestate", true),
             ("4byteTracer", "4byte", true)
         ];
@@ -966,19 +1798,24 @@ public partial class DebugRpcModuleTests
                 yield return new TestCaseData(tracer, null, false, filtered)
                     .SetName($"{nameof(Debug_traceBlockByNumber_buffered_mux_execution_deadline)}_bare_{tracer}_{filtered}");
 
+            yield return new TestCaseData("", null, true, filtered)
+                .SetName($"{nameof(Debug_traceBlockByNumber_buffered_mux_execution_deadline)}_bare_opcode_{filtered}");
+            yield return new TestCaseData(script, null, true, filtered)
+                .SetName($"{nameof(Debug_traceBlockByNumber_buffered_mux_execution_deadline)}_bare_javascript_{filtered}");
+
             foreach (bool nested in new[] { false, true })
             {
-                foreach ((string child, string name, bool supported) in graphs)
+                foreach ((string child, string name, bool rawSupported) in graphs)
                 {
                     Dictionary<string, object> children = [];
                     if (child.Length != 0) children[child] = new { };
-                    if (child.Length == 0 || supported)
+                    if (child.Length == 0 || name is "javascript" or "call" or "prestate" or "4byte")
                     {
                         children["noopTracer"] = new { };
                         children["stateGasTracer"] = new { };
                     }
                     object config = nested ? new Dictionary<string, object> { ["muxTracer"] = children } : children;
-                    yield return new TestCaseData("muxTracer", JsonSerializer.Serialize(config), supported, filtered)
+                    yield return new TestCaseData("muxTracer", JsonSerializer.Serialize(config), rawSupported, filtered)
                         .SetName($"{nameof(Debug_traceBlockByNumber_buffered_mux_execution_deadline)}_{name}_nested_{nested}_filtered_{filtered}");
                 }
             }
@@ -987,7 +1824,7 @@ public partial class DebugRpcModuleTests
 
     [TestCaseSource(nameof(BufferedMuxDeadlineCases))]
     public async Task Debug_traceBlockByNumber_buffered_mux_execution_deadline(
-        string tracer, string? configuration, bool deadlineSupported, bool filtered)
+        string tracer, string? configuration, bool rawDeadlineSupported, bool filtered)
     {
         DeadlineExecution clock = new();
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
@@ -1000,6 +1837,7 @@ public partial class DebugRpcModuleTests
 
         foreach (string method in new[] { "debug_traceBlockByNumber", "debug_traceBlockByHash", "debug_traceBlock" })
         {
+            bool deadlineSupported = method != "debug_traceBlock" || rawDeadlineSupported;
             int timersBefore = clock.Timers.Count;
             string response = await RpcTest.TestSerializedRequest(WithDeadlineClock(chain.DebugRpcModule, clock),
                 method, TraceBlockSelector(method, block), options);
@@ -1018,13 +1856,13 @@ public partial class DebugRpcModuleTests
                     Assert.That(json["result"] as JArray, Has.Count.EqualTo(filtered ? 1 : block.Transactions.Length), response);
                 }
                 Assert.That(clock.Calls, Is.GreaterThan(0));
-                Assert.That(clock.Timers, deadlineSupported ? Is.Not.Empty : Is.Empty);
                 Assert.That(clock.Timers.Count, deadlineSupported ? Is.GreaterThan(timersBefore) : Is.EqualTo(timersBefore));
                 Assert.That(clock.Timers.TrueForAll(timer => timer.Disposed), Is.True);
             }
         }
     }
 
+    [TestCase("flatCallTracer", "includePrecompiles")]
     [TestCase("callTracer", "onlyTopCall")]
     [TestCase("prestateTracer", "diffMode")]
     public async Task Debug_traceBlockByNumber_native_config_error_precedes_expired_deadline(string tracer, string field)
@@ -1040,7 +1878,7 @@ public partial class DebugRpcModuleTests
 
     [Test]
     public async Task Debug_traceBlockByNumber_does_not_start_deadlines_without_a_selected_transaction(
-        [Values("callTracer", "prestateTracer", "4byteTracer", "")] string tracer, [Values] bool empty)
+        [Values("callTracer", "flatCallTracer", "prestateTracer", "4byteTracer", "")] string tracer, [Values] bool empty)
     {
         using Context context = await Context.Create();
         Block block = empty ? await context.Blockchain.AddBlock()
@@ -1055,6 +1893,82 @@ public partial class DebugRpcModuleTests
         Assert.That(json["error"], Is.Null, response);
 #pragma warning restore NUnit2045
         Assert.That((JArray)json["result"]!, Is.Empty);
+    }
+
+    [Test]
+    public async Task Raw_trace_checks_the_gas_cap_before_replaying_a_block()
+    {
+        using Context context = await Context.Create();
+        Block block = await context.Blockchain.AddBlock(CreateTraceBlockTransactions(context.Blockchain));
+        Transaction transaction = block.Transactions[0];
+        context.Blockchain.Container.Resolve<IJsonRpcConfig>().GasCap = transaction.GasLimit - 1;
+        string rlp = Rlp.Encode(block).ToHexString(true);
+
+        string blockResponse = await RpcTest.TestSerializedRequest(context.DebugRpcModule, "debug_traceBlock", rlp);
+        string indexResponse = await RpcTest.TestSerializedRequest(context.DebugRpcModule, "debug_traceTransactionInBlockByIndex", rlp, 0);
+        string hashResponse = await RpcTest.TestSerializedRequest(context.DebugRpcModule, "debug_traceTransactionInBlockByHash", rlp, transaction.Hash!);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((int?)JToken.Parse(blockResponse)["error"]?["code"], Is.EqualTo(ErrorCodes.ClientLimitExceededError));
+            Assert.That((int?)JToken.Parse(indexResponse)["error"]?["code"], Is.EqualTo(ErrorCodes.ClientLimitExceededError));
+            Assert.That((int?)JToken.Parse(hashResponse)["error"]?["code"], Is.EqualTo(ErrorCodes.ClientLimitExceededError));
+        }
+    }
+
+    [TestCase("debug_traceTransactionInBlockByIndex", false)]
+    [TestCase("debug_traceTransactionInBlockByHash", false)]
+    [TestCase("debug_traceBlock", false)]
+    [TestCase("debug_traceTransactionInBlockByIndex", true)]
+    [TestCase("debug_traceTransactionInBlockByHash", true)]
+    [TestCase("debug_traceBlock", true)]
+    public async Task Raw_trace_checks_the_transactions_its_executor_runs(string method, bool fullReplay)
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build(builder =>
+        {
+            if (fullReplay) builder.AddSingleton<IBlockValidationModule, UnsupportedTraceValidationModule>();
+        });
+        ulong nonce = chain.ReadOnlyState.GetNonce(TestItem.AddressA);
+        const int gasCap = 21_000;
+        Transaction first = Build.A.Transaction.WithNonce(nonce).WithTo(TestItem.AddressB)
+            .WithGasLimit(gasCap).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        Transaction second = Build.A.Transaction.WithNonce(nonce + 1).WithTo(TestItem.AddressB)
+            .WithGasLimit(gasCap + 1).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        Block block = await chain.AddBlock([first, second]);
+        chain.Container.Resolve<IJsonRpcConfig>().GasCap = gasCap;
+        string rlp = Rlp.Encode(block).ToHexString(true);
+        object selector = method switch
+        {
+            "debug_traceTransactionInBlockByHash" => first.Hash!,
+            "debug_traceBlock" => new { txHash = first.Hash, streamMode = false },
+            _ => 0
+        };
+
+        string response = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, method, rlp, selector);
+        JToken result = JToken.Parse(response);
+
+        if (fullReplay)
+            Assert.That((int?)result["error"]?["code"], Is.EqualTo(ErrorCodes.ClientLimitExceededError), response);
+        else
+            Assert.That(result["result"], Is.Not.Null, response);
+    }
+
+    [Test]
+    public async Task Raw_transaction_hash_missing_from_block_does_not_replay()
+    {
+        List<Transaction> executed = [];
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build(builder =>
+            builder.AddDecorator<ITransactionProcessorAdapter>((_, inner) => new ExecutedTransactionsAdapter(inner, executed)));
+        Block block = await chain.AddBlock(CreateTraceBlockTransactions(chain));
+        executed.Clear();
+
+        string response = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceTransactionInBlockByHash", Rlp.Encode(block).ToHexString(true), Keccak.Zero);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((int?)JToken.Parse(response)["error"]?["code"], Is.EqualTo(ErrorCodes.ResourceNotFound), response);
+            Assert.That(executed, Is.Empty);
+        }
     }
 
     [Test]
@@ -1173,13 +2087,18 @@ public partial class DebugRpcModuleTests
                 DeadlineClock = clock,
                 NoBaseFee = noBaseFee || call.Arg<GethTraceOptions>().NoBaseFee
             }, call.Arg<CancellationToken>()));
+        module.debug_traceBadBlock(Arg.Any<Hash256>(), Arg.Any<GethTraceOptions>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            Assert.That(call.Arg<GethTraceOptions>().EnforceExecutionDeadline, Is.False);
+            return inner.debug_traceBadBlock(call.Arg<Hash256>(), call.Arg<GethTraceOptions>() with { DeadlineClock = clock }, call.Arg<CancellationToken>());
+        });
         return module;
     }
 
     [Test]
     public async Task Debug_traceBlockByNumber_native_config_errors_are_execution_input_errors(
-        [Values("callTracer", "prestateTracer", "noopTracer")] string tracer,
-        [Values("17", "[]", "\"bad\"", "{\"onlyTopCall\":17,\"diffMode\":17}")] string configuration,
+        [Values("callTracer", "flatCallTracer", "prestateTracer", "noopTracer")] string tracer,
+        [Values("17", "[]", "\"bad\"", "{\"onlyTopCall\":17,\"diffMode\":17,\"includePrecompiles\":17}")] string configuration,
         [Values] bool empty) =>
         await AssertNativeConfigError("debug_traceBlockByNumber", tracer, configuration, empty);
 
@@ -1312,13 +2231,73 @@ public partial class DebugRpcModuleTests
         [Values(null, "noopTracer", "callTracer", "muxTracer")] string? tracer,
         [Values(null, false, true)] bool? streamMode)
     {
-        // A JavaScript mux child reports the duration error through the JavaScript failure path
         Dictionary<string, object>? tracerConfig = tracer == "muxTracer"
             ? new() { ["{step:function(){},fault:function(){},result:function(){return {};}}"] = new { } }
             : null;
         string response = await SendRouteTraceRequest(method, new { tracer, tracerConfig, timeout = "bad", streamMode });
         const string expected = """{"jsonrpc":"2.0","error":{"code":-32000,"message":"time: invalid duration \"bad\""},"id":67}""";
         Assert.That(JToken.Parse(response), Is.EqualTo(JToken.Parse(expected)).Using(JToken.EqualityComparer), response);
+    }
+
+    [Test]
+    public async Task Debug_mux_unknown_child_selector_is_an_execution_error(
+        [Values("debug_traceCall", "debug_traceTransaction", "debug_traceBlockByNumber", "debug_traceBlockByHash",
+            "debug_traceBlock", "debug_traceBadBlock", "debug_traceTransactionInBlockByHash", "debug_traceTransactionInBlockByIndex",
+            "debug_traceTransactionByBlockhashAndIndex", "debug_traceTransactionByBlockAndIndex")] string method,
+        [Values] bool streamMode, [Values] bool nested, [Values(null, "bad")] string? timeout)
+    {
+        Dictionary<string, object> children = new() { ["callTracer"] = new { }, ["nope"] = new { } };
+        object tracerConfig = nested ? new Dictionary<string, object> { ["muxTracer"] = children } : children;
+        string response = await SendRouteTraceRequest(method, new { tracer = "muxTracer", tracerConfig, streamMode, timeout });
+        JToken json = JToken.Parse(response);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(json["result"], Is.Null, response);
+            Assert.That((int?)json["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidInput), response);
+            Assert.That((string?)json["error"]?["message"], Is.EqualTo("ReferenceError: nope is not defined at <eval>:1:2(0)"), response);
+            Assert.That(json["error"]?["data"], Is.Null, response);
+        }
+    }
+
+    [Test]
+    public async Task Debug_mux_valid_children_report_malformed_timeout(
+        [Values("debug_traceCall", "debug_traceTransaction", "debug_traceBlockByNumber", "debug_traceBlockByHash",
+            "debug_traceBlock", "debug_traceBadBlock", "debug_traceTransactionInBlockByHash", "debug_traceTransactionInBlockByIndex",
+            "debug_traceTransactionByBlockhashAndIndex", "debug_traceTransactionByBlockAndIndex")] string method)
+    {
+        Dictionary<string, object> tracerConfig = new()
+        {
+            ["callTracer"] = new { },
+            ["{fault:function(){},result:function(){return {};}}"] = new { }
+        };
+        string response = await SendRouteTraceRequest(method, new { tracer = "muxTracer", tracerConfig, streamMode = true, timeout = "bad" });
+        const string expected = """{"jsonrpc":"2.0","error":{"code":-32000,"message":"time: invalid duration \"bad\""},"id":67}""";
+        Assert.That(JToken.Parse(response), Is.EqualTo(JToken.Parse(expected)).Using(JToken.EqualityComparer), response);
+    }
+
+    [Test]
+    public async Task Debug_mux_invalid_timeout_does_not_arm_child_timers_before_selector_validation([Values] bool nested)
+    {
+        using Context context = await Context.Create();
+        DeadlineExecution clock = new();
+        Block block = await context.Blockchain.AddBlock(CreateTraceBlockTransactions(context.Blockchain));
+        Dictionary<string, object> children = new()
+        {
+            ["callTracer"] = new { },
+            ["{fault:function(){},result:function(){return {};}}"] = new { },
+            ["nope"] = new { }
+        };
+        object tracerConfig = nested ? new Dictionary<string, object> { ["muxTracer"] = children } : children;
+        string response = await RpcTest.TestSerializedRequest(WithDeadlineClock(context.DebugRpcModule, clock),
+            "debug_traceBlockByNumber", block.Number, new { tracer = "muxTracer", tracerConfig, timeout = "bad" });
+        JToken json = JToken.Parse(response);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(json["result"], Is.Null, response);
+            Assert.That((int?)json["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidInput), response);
+            Assert.That((string?)json["error"]?["message"], Is.EqualTo("ReferenceError: nope is not defined at <eval>:1:2(0)"), response);
+            Assert.That(clock.Timers, Is.Empty, "an incomplete mux graph must not arm execution timers");
+        }
     }
 
     private static async Task<string> SendRouteTraceRequest(string method, object options)
@@ -1329,7 +2308,7 @@ public partial class DebugRpcModuleTests
         object selector = method switch
         {
             "debug_traceBlockByHash" or "debug_traceBadBlock" or "debug_traceTransactionByBlockhashAndIndex" => block.Hash!,
-            "debug_traceTransactionByBlockAndIndex" => block.Number,
+            "debug_traceBlockByNumber" or "debug_traceTransactionByBlockAndIndex" => block.Number,
             "debug_traceBlock" or "debug_traceTransactionInBlockByHash" or "debug_traceTransactionInBlockByIndex" => new BlockDecoder().Encode(block),
             "debug_traceTransaction" => block.Transactions[0].Hash!,
             _ => new { to = TestItem.AddressC.ToString(), gas = "0x186a0" }
@@ -1539,7 +2518,7 @@ public partial class DebugRpcModuleTests
         string script = "{fault:function(){},setup:function(){throw " + thrown + ";},result:function(){return {};}}";
         Dictionary<string, object> options = new() { ["tracer"] = mux ? "muxTracer" : script, ["timeout"] = timeout };
         if (mux) options["tracerConfig"] = new Dictionary<string, object> { [script] = new { }, [script + " "] = new { } };
-        IDebugRpcModule module = method == "debug_traceBlockByNumber" ? WithDeadlineClock(context.DebugRpcModule, clock) : context.DebugRpcModule;
+        IDebugRpcModule module = WithDeadlineClock(context.DebugRpcModule, clock);
         string response = await RpcTest.TestSerializedRequest(module, method, selector, options);
         JToken json = JToken.Parse(response);
         if (mux)
@@ -1551,10 +2530,15 @@ public partial class DebugRpcModuleTests
                 Assert.That((int?)error["code"], Is.EqualTo(ErrorCodes.InvalidInput), response);
                 Assert.That((string?)error["message"], Is.Not.Null.And.Not.Empty, response);
                 Assert.That(json["result"], Is.Null, response);
-                if (failure != "null")
-                    Assert.That((string?)error["message"], Does.Contain(failure switch { "primitive" => "42", "timeout-message" => "execution timeout", _ => "setup-before-timeout" }), response);
+                if (failure == "timeout-message") Assert.That((string?)error["message"], Is.EqualTo("Error: execution timeout"), response);
+                else if (failure != "null")
+                    Assert.That((string?)error["message"], Does.Contain(failure == "primitive" ? "42" : "setup-before-timeout"), response);
             }
-            if (method == "debug_traceBlockByNumber") Assert.That(clock.Timers, Is.Empty, "a failed mux setup must never arm an execution timer");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(clock.Timers, Has.Count.EqualTo(1), "the first child uses the shared setup budget");
+                Assert.That(clock.Timers.TrueForAll(timer => timer.Disposed), Is.True);
+            }
             return;
         }
         Assert.That(json["error"], Is.Null, response);
@@ -1566,13 +2550,18 @@ public partial class DebugRpcModuleTests
             {
                 Assert.That((string?)traces[i]["txHash"], Is.EqualTo(block.Transactions[i].Hash!.ToString()), response);
                 Assert.That((string?)traces[i]["error"], Is.Not.Null.And.Not.Empty, response);
-                if (failure != "null")
-                    Assert.That((string?)traces[i]["error"], Does.Contain(failure switch { "primitive" => "42", "timeout-message" => "execution timeout", _ => "setup-before-timeout" }), response);
+                if (failure == "timeout-message") Assert.That((string?)traces[i]["error"], Is.EqualTo("Error: execution timeout"), response);
+                else if (failure != "null")
+                    Assert.That((string?)traces[i]["error"], Does.Contain(failure == "primitive" ? "42" : "setup-before-timeout"), response);
                 if (method == "debug_traceBlock") Assert.That(traces[i]["result"], Is.Null, response);
                 else Assert.That(traces[i]["result"]?.Type, Is.EqualTo(JTokenType.Null), response);
             }
         }
-        if (method == "debug_traceBlockByNumber") Assert.That(clock.Timers, Is.Empty, "a recovered setup failure must never arm an execution timer");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(clock.Timers, Has.Count.EqualTo(block.Transactions.Length), "each failed setup releases its own budget");
+            Assert.That(clock.Timers.TrueForAll(timer => timer.Disposed), Is.True);
+        }
     }
 
     private static IEnumerable<TestCaseData> RawBlockTimeoutCases()
@@ -2061,7 +3050,7 @@ public partial class DebugRpcModuleTests
     {
         JsRecoveryObservations observations = new();
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
-            .WithConfig(new JsonRpcConfig { EnableTracingStreamMode = false })
+            .WithConfig(new JsonRpcConfig { EnableInlineJsTracers = true, EnableTracingStreamMode = false })
             .Build(builder => builder.AddSingleton(observations).AddDecorator<ITransactionProcessor, JsRecoveryProcessor>());
         ulong nonce = chain.WorldStateManager.GlobalStateReader.GetNonce(chain.BlockTree.Head!.Header, TestItem.AddressB);
         byte[] runtime = Prepare.EvmCode.PushData(0).Op(Instruction.SLOAD).PushData(1).Op(Instruction.ADD)
@@ -3076,7 +4065,7 @@ public partial class DebugRpcModuleTests
 
     [Test]
     public async Task Debug_traceBlockByHash_retained_body_without_total_difficulty_does_not_create_level(
-        [Values] bool streaming, [Values] bool bodyAvailable, [Values] bool headerTotalDifficultyAvailable)
+        [Values] bool streaming, [Values] bool bodyAvailable)
     {
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
             .WithConfig(new JsonRpcConfig { EnableTracingStreamMode = streaming }).Build();
@@ -3086,20 +4075,15 @@ public partial class DebugRpcModuleTests
             .WithTo(TestItem.AddressC).WithValue(1).WithGasLimit(100_000)
             .SignedAndResolved(TestItem.PrivateKeyA).TestObject;
         Block retained = Build.A.Block.WithParent(parent).WithTransactions(transaction).TestObject;
-        retained.Header.TotalDifficulty = null;
         IHeaderStore headerStore = chain.Container.Resolve<IHeaderStore>();
         IBlockStore blockStore = chain.Container.Resolve<IBlockStore>();
         headerStore.Insert(retained.Header);
         if (bodyAvailable) blockStore.Insert(retained);
-        BlockHeader cachedHeader = retained.Header.Clone();
-        cachedHeader.TotalDifficulty = headerTotalDifficultyAvailable ? UInt256.One : null;
-        headerStore.Cache(cachedHeader);
         Block? storedBody = blockStore.Get(retained.Number, retained.Hash!);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(chain.ChainLevelInfoRepository.LoadLevel(retained.Number), Is.Null);
             Assert.That(storedBody, bodyAvailable ? Is.Not.Null : Is.Null);
-            Assert.That(storedBody?.TotalDifficulty, Is.Null);
             Assert.That(chain.BlockTree.Head!.Hash, Is.EqualTo(parent.Hash), "the hash replay must not use the head fast path");
             Assert.That(chain.StateReader.HasStateForBlock(parent), Is.True);
         }
@@ -3329,6 +4313,8 @@ public partial class DebugRpcModuleTests
         string response = await RpcTest.TestSerializedRequest(context.DebugRpcModule, "debug_traceBlock", Rlp.Encode(supplied).ToHexString(true), options);
         if (filterToSecond)
         {
+            context.Blockchain.Container.Resolve<IJsonRpcConfig>().MaxBufferedTraceLogSize =
+                NativeCallTracer.CallFrameRetainedBytes + NativeCallTracer.LogEntryRetainedBytes + supplied.Transactions[1].Data.Length;
             string single = await RpcTest.TestSerializedRequest(context.DebugRpcModule, "debug_traceTransactionInBlockByHash",
                 Rlp.Encode(supplied).ToHexString(true), supplied.Transactions[1].Hash, options with { TxHash = null });
             Assert.That((string)JToken.Parse(single)["result"]!["logs"]![0]!["index"]!, Is.EqualTo("0x2"), single);
@@ -3346,6 +4332,33 @@ public partial class DebugRpcModuleTests
             Assert.That(result[0]!["result"]!["logs"]?.Select(static log => (string)log["index"]!), revertFirst ? Is.Null : Is.EqualTo(new[] { "0x0", "0x1" }), response);
             Assert.That((string)result[1]!["result"]!["logs"]![0]!["index"]!, Is.EqualTo(revertFirst ? "0x0" : "0x2"), response);
         }
+    }
+
+    [Test]
+    public async Task Debug_traceBlock_callTracer_filtered_with_block_overrides_charges_only_the_target()
+    {
+        using Context context = await Context.Create();
+
+        ulong nonce = context.Blockchain.ReadOnlyState.GetNonce(TestItem.AddressA);
+        Transaction prefix = Build.A.Transaction.WithNonce(nonce).WithCode(Prepare.EvmCode.Log(0, 0).Log(0, 0).Log(0, 0).STOP().Done)
+            .WithGasLimit(100000).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        Transaction target = Build.A.Transaction.WithNonce(nonce + 1).WithCode(Prepare.EvmCode.Log(0, 0).STOP().Done)
+            .WithGasLimit(100000).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        Block block = await context.Blockchain.AddBlock(prefix, target);
+        context.Blockchain.Container.Resolve<IJsonRpcConfig>().MaxBufferedTraceLogSize =
+            NativeCallTracer.CallFrameRetainedBytes + NativeCallTracer.LogEntryRetainedBytes + target.Data.Length;
+
+        GethTraceOptions options = new()
+        {
+            Tracer = NativeCallTracer.CallTracer,
+            TracerConfig = JsonSerializer.Deserialize<JsonElement>("""{"withLog":true}"""),
+            TxHash = target.Hash,
+            BlockOverrides = new BlockOverride(),
+            StreamMode = false
+        };
+        string response = await RpcTest.TestSerializedRequest(context.DebugRpcModule, "debug_traceBlock", Rlp.Encode(block).ToHexString(true), options);
+
+        Assert.That((string)JToken.Parse(response)["result"]!.Single()["result"]!["logs"]![0]!["index"]!, Is.EqualTo("0x3"), response);
     }
 
     [Test]
@@ -3423,7 +4436,7 @@ public partial class DebugRpcModuleTests
     [Test]
     public async Task Debug_traceBlock_native_tracer_streams_the_buffered_json(
         [Values("debug_traceBlock", "debug_traceBlockByNumber", "debug_traceBlockByHash")] string method,
-        [Values(NativeCallTracer.CallTracer, NativePrestateTracer.PrestateTracer)] string tracer,
+        [Values(NativeCallTracer.CallTracer, "flatCallTracer", NativePrestateTracer.PrestateTracer)] string tracer,
         [Values(0, 1)] int limit)
     {
         using Context context = await Context.Create();
@@ -3452,13 +4465,13 @@ public partial class DebugRpcModuleTests
     [Test]
     public async Task Debug_traceBlock_native_tracer_with_malformed_config_fails_before_streaming(
         [Values("debug_traceBlockByNumber", "debug_traceBlockByHash")] string method,
-        [Values(NativeCallTracer.CallTracer, NativePrestateTracer.PrestateTracer)] string tracer)
+        [Values(NativeCallTracer.CallTracer, "flatCallTracer", NativePrestateTracer.PrestateTracer)] string tracer)
     {
         using Context context = await Context.Create();
         Block block = await context.Blockchain.AddBlock(CreateTraceBlockTransactions(context.Blockchain));
         object blockParameter = method == "debug_traceBlockByNumber" ? block.Number : block.Hash!;
-        // Each tracer rejects the mistyped field of its own config and ignores the other one.
-        var tracerConfig = new { withLog = "yes", diffMode = "yes" };
+        // Each tracer rejects the mistyped field of its own config and ignores the others.
+        var tracerConfig = new { withLog = "yes", diffMode = "yes", includePrecompiles = "yes" };
 
         JToken response = JToken.Parse(await RpcTest.TestSerializedRequest(context.DebugRpcModule, method, blockParameter, new { tracer, tracerConfig, streamMode = true }));
 

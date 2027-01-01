@@ -30,7 +30,7 @@ namespace Nethermind.Db.Test
                 InterfaceLogger logger = Substitute.For<InterfaceLogger>();
 
                 string testDump = File.ReadAllText("InputFiles/CompactionStatsExample_AllData.txt");
-                new DbMetricsUpdater<DbOptions>("Test", null, null, null, null, false, new(logger)).ProcessCompactionStats(testDump);
+                new DbMetricsUpdater<DbOptions>("Test", null!, null!, null, null!, false, new(logger)).ProcessCompactionStats(testDump);
 
                 // Level    Files   Size     Score Read(GB)  Rn(GB) Rnp1(GB) Write(GB) Wnew(GB) Moved(GB) W-Amp Rd(MB/s) Wr(MB/s) Comp(sec) CompMergeCPU(sec) Comp(cnt) Avg(sec) KeyIn KeyDrop Rblob(GB) Wblob(GB)
                 // ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -66,7 +66,7 @@ namespace Nethermind.Db.Test
             InterfaceLogger logger = Substitute.For<InterfaceLogger>();
 
             string testDump = File.ReadAllText("InputFiles/CompactionStatsExample_AllData.txt");
-            new DbMetricsUpdater<DbOptions>("Test", null, null, null, null, false, new(logger)).ProcessCompactionStats(testDump);
+            new DbMetricsUpdater<DbOptions>("Test", null!, null!, null, null!, false, new(logger)).ProcessCompactionStats(testDump);
 
             Assert.That(Metrics.DbStats.Count, Is.EqualTo(5));
         }
@@ -77,9 +77,13 @@ namespace Nethermind.Db.Test
             InterfaceLogger logger = Substitute.For<InterfaceLogger>();
 
             string testDump = File.ReadAllText(@"InputFiles/SampleStats.txt");
-            DbMetricsUpdater<DbOptions> updater = new("Test", null, null, null, null, false, new(logger));
+            DbMetricsUpdater<DbOptions> updater = new("Test", null!, null!, null, null!, false, new(logger));
             updater.ProcessStatisticsString(testDump);
 
+            // A background GC that finishes marking inside the measured window counts the unused part of this thread's
+            // allocation context as allocated (dotnet/runtime#134724, fixed for .NET 12 by dotnet/runtime#134855).
+            // A blocking collection leaves the context empty, and it stays empty while nothing allocates.
+            GC.Collect();
             long allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
             updater.ProcessStatisticsString(testDump);
             long allocatedBytes = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
@@ -101,7 +105,7 @@ namespace Nethermind.Db.Test
             InterfaceLogger logger = Substitute.For<InterfaceLogger>();
 
             string testDump = File.ReadAllText(@"InputFiles/CompactionStatsExample_MissingLevels.txt");
-            new DbMetricsUpdater<DbOptions>("Test", null, null, null, null, false, new(logger)).ProcessCompactionStats(testDump);
+            new DbMetricsUpdater<DbOptions>("Test", null!, null!, null, null!, false, new(logger)).ProcessCompactionStats(testDump);
 
             Assert.That(Metrics.DbStats.Count, Is.EqualTo(5));
             using (Assert.EnterMultipleScope())
@@ -121,7 +125,7 @@ namespace Nethermind.Db.Test
             logger.IsWarn.Returns(true);
 
             string testDump = File.ReadAllText(@"InputFiles/CompactionStatsExample_MissingIntervalCompaction.txt");
-            new DbMetricsUpdater<DbOptions>("Test", null, null, null, null, false, new(logger)).ProcessCompactionStats(testDump);
+            new DbMetricsUpdater<DbOptions>("Test", null!, null!, null, null!, false, new(logger)).ProcessCompactionStats(testDump);
 
             logger.Received().Warn(Arg.Is<string>(static s => s.StartsWith("Cannot find 'Interval compaction' stats for Test database")));
         }
@@ -133,7 +137,7 @@ namespace Nethermind.Db.Test
             logger.IsWarn.Returns(true);
 
             string testDump = string.Empty;
-            new DbMetricsUpdater<DbOptions>("Test", null, null, null, null, false, new(logger)).ProcessCompactionStats(testDump);
+            new DbMetricsUpdater<DbOptions>("Test", null!, null!, null, null!, false, new(logger)).ProcessCompactionStats(testDump);
 
             Assert.That(Metrics.DbStats.Count, Is.EqualTo(0));
 
@@ -146,8 +150,8 @@ namespace Nethermind.Db.Test
             InterfaceLogger logger = Substitute.For<InterfaceLogger>();
             logger.IsWarn.Returns(true);
 
-            string testDump = null;
-            new DbMetricsUpdater<DbOptions>("Test", null, null, null, null, false, new(logger)).ProcessCompactionStats(testDump);
+            string? testDump = null;
+            new DbMetricsUpdater<DbOptions>("Test", null!, null!, null, null!, false, new(logger)).ProcessCompactionStats(testDump);
 
             Assert.That(Metrics.DbStats.Count, Is.EqualTo(0));
 

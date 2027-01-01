@@ -14,6 +14,8 @@ using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Specs;
+using Nethermind.Core.Test;
 using Nethermind.Init.Steps.Migrations;
 using Nethermind.Logging;
 using Nethermind.Specs;
@@ -30,13 +32,13 @@ public class ReceiptFixMigrationTests
     [Test]
     public async Task Rejects_downloaded_receipts_that_do_not_match_the_header_root()
     {
-        InMemoryReceiptStorage canonicalReceipts = new();
+        PersistentReceiptStorage canonicalReceipts = TestPersistentReceiptStorage.Create();
         IBlockTree blockTree = Core.Test.Builders.Build.A.BlockTree().WithTransactions(canonicalReceipts).OfChainLength(6).TestObject;
         Block block = blockTree.FindBlock(1, BlockTreeLookupOptions.None)!;
         TxReceipt[] validReceipts = canonicalReceipts.Get(block);
         TxReceipt[] forgedReceipts = [.. validReceipts];
         forgedReceipts[0] = Core.Test.Builders.Build.A.Receipt.WithTransactionHash(validReceipts[0].TxHash!).WithGasUsedTotal(validReceipts[0].GasUsedTotal + 1).WithLogs().TestObject;
-        InMemoryReceiptStorage nodeReceipts = new();
+        PersistentReceiptStorage nodeReceipts = TestPersistentReceiptStorage.Create();
 
         ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
         syncPeer.GetReceipts(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<ReadOnlyMemory<int>>(), Arg.Any<CancellationToken>())
@@ -59,6 +61,7 @@ public class ReceiptFixMigrationTests
             syncPeerPool,
             new SyncConfig { FixReceipts = true, FixReceiptsStartingBlock = 1, FixReceiptsLastBlock = 1 },
             MainnetSpecProvider.Instance,
+            ReceiptsRootCalculator.Instance,
             LimboLogs.Instance);
 
         await migration.Run(CancellationToken.None);
@@ -74,14 +77,14 @@ public class ReceiptFixMigrationTests
     [Test]
     public async Task Accepts_downloaded_receipts_with_zero_blooms_like_the_receipts_sync_feed()
     {
-        InMemoryReceiptStorage canonicalReceipts = new();
+        PersistentReceiptStorage canonicalReceipts = TestPersistentReceiptStorage.Create();
         IBlockTree blockTree = Core.Test.Builders.Build.A.BlockTree()
             .WithTransactions(canonicalReceipts, static (_, _) => [Core.Test.Builders.Build.A.LogEntry.TestObject])
             .OfChainLength(6).TestObject;
         Block block = blockTree.FindBlock(1, BlockTreeLookupOptions.None)!;
         TxReceipt[] validReceipts = canonicalReceipts.Get(block);
         TxReceipt[] zeroBloomReceipts = Array.ConvertAll(validReceipts, static r => new TxReceipt(r) { Bloom = Bloom.Empty });
-        InMemoryReceiptStorage nodeReceipts = new();
+        PersistentReceiptStorage nodeReceipts = TestPersistentReceiptStorage.Create();
 
         ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
         syncPeer.GetReceipts(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<ReadOnlyMemory<int>>(), Arg.Any<CancellationToken>())
@@ -102,6 +105,7 @@ public class ReceiptFixMigrationTests
             syncPeerPool,
             new SyncConfig { FixReceipts = true, FixReceiptsStartingBlock = 1, FixReceiptsLastBlock = 1 },
             MainnetSpecProvider.Instance,
+            ReceiptsRootCalculator.Instance,
             LimboLogs.Instance);
 
         await migration.Run(CancellationToken.None);
@@ -114,16 +118,62 @@ public class ReceiptFixMigrationTests
         }
     }
 
+    // A chain can commit to receipts in a form the default root rule does not reproduce (XDC's typed sign
+    // transactions), so downloaded receipts must be checked with the registered calculator.
+    [Test]
+    public async Task Checks_downloaded_receipts_with_the_injected_calculator()
+    {
+        PersistentReceiptStorage canonicalReceipts = TestPersistentReceiptStorage.Create();
+        IBlockTree blockTree = Core.Test.Builders.Build.A.BlockTree()
+            .WithTransactions(canonicalReceipts, static (_, _) => [Core.Test.Builders.Build.A.LogEntry.TestObject])
+            .OfChainLength(6).TestObject;
+        Block block = blockTree.FindBlock(1, BlockTreeLookupOptions.None)!;
+        TxReceipt[] retyped = Array.ConvertAll(canonicalReceipts.Get(block), static r => new TxReceipt(r) { TxType = TxType.EIP1559 });
+        PersistentReceiptStorage nodeReceipts = TestPersistentReceiptStorage.Create();
+
+        ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
+        syncPeer.GetReceipts(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<ReadOnlyMemory<int>>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult<IOwnedReadOnlyList<TxReceipt[]?>>(new ArrayPoolList<TxReceipt[]?>(1) { retyped }));
+        PeerInfo peerInfo = new(syncPeer);
+        ISyncPeerPool syncPeerPool = Substitute.For<ISyncPeerPool>();
+        syncPeerPool.Allocate(Arg.Any<IPeerAllocationStrategy>(), Arg.Any<AllocationContexts>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                SyncPeerAllocation allocation = new(AllocationContexts.Receipts);
+                allocation.AllocatePeer(peerInfo);
+                return Task.FromResult(allocation);
+            });
+        IReceiptsRootCalculator calculator = Substitute.For<IReceiptsRootCalculator>();
+        calculator.GetReceiptsRoot(Arg.Any<TxReceipt[]>(), Arg.Any<IReceiptSpec>(), block.ReceiptsRoot).Returns(block.ReceiptsRoot!);
+
+        ReceiptFixMigration migration = new(
+            blockTree,
+            nodeReceipts,
+            syncPeerPool,
+            new SyncConfig { FixReceipts = true, FixReceiptsStartingBlock = 1, FixReceiptsLastBlock = 1 },
+            MainnetSpecProvider.Instance,
+            calculator,
+            LimboLogs.Instance);
+
+        await migration.Run(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            syncPeerPool.DidNotReceiveWithAnyArgs().ReportBreachOfProtocol(default!, default, default!);
+            Assert.That(nodeReceipts.Get(block), Has.Length.EqualTo(retyped.Length));
+        }
+    }
+
     public enum DownloadFailure { NoPeer, NoReceipts, PeerThrows }
 
     [Test]
     public async Task Failed_download_is_logged_at_error_level([Values] DownloadFailure failure)
     {
-        InMemoryReceiptStorage canonicalReceipts = new();
+        PersistentReceiptStorage canonicalReceipts = TestPersistentReceiptStorage.Create();
         IBlockTree blockTree = Core.Test.Builders.Build.A.BlockTree().WithTransactions(canonicalReceipts).OfChainLength(6).TestObject;
         Block block = blockTree.FindBlock(1, BlockTreeLookupOptions.None)!;
         TxReceipt[] validReceipts = canonicalReceipts.Get(block);
-        InMemoryReceiptStorage nodeReceipts = new();
+        PersistentReceiptStorage nodeReceipts = TestPersistentReceiptStorage.Create();
 
         // The first attempt fails as the case says and the retry succeeds.
         ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
@@ -154,6 +204,7 @@ public class ReceiptFixMigrationTests
             syncPeerPool,
             new SyncConfig { FixReceipts = true, FixReceiptsStartingBlock = 1, FixReceiptsLastBlock = 1 },
             MainnetSpecProvider.Instance,
+            ReceiptsRootCalculator.Instance,
             logs);
 
         await migration.Run(CancellationToken.None);

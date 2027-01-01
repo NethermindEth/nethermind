@@ -18,6 +18,8 @@ using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Specs;
+using Nethermind.Specs.Forks;
+using Nethermind.Specs.Test;
 using NUnit.Framework;
 
 namespace Nethermind.Evm.Test.Tracing;
@@ -26,6 +28,12 @@ namespace Nethermind.Evm.Test.Tracing;
 [Parallelizable(ParallelScope.Self)]
 public class GethLikeTxMemoryTracerTests : GethLikeTracerTestsBase
 {
+    /// <summary>Mainnet with EIP-8565 on at Bogota, so the draft VOUCH opcode can be traced.</summary>
+    private static readonly OverridableReleaseSpec BogotaWithVouch = new(Bogota.Instance) { IsEip8565Enabled = true };
+
+    protected override ISpecProvider SpecProvider { get; } = new OverridableSpecProvider(MainnetSpecProvider.Instance,
+        static spec => spec == Bogota.Instance ? BogotaWithVouch : spec);
+
     [Test]
     public void Serialized_trace_reflects_entry_mutations([Values(0, 1)] long limit)
     {
@@ -1042,14 +1050,24 @@ public class GethLikeTxMemoryTracerTests : GethLikeTracerTestsBase
     [TestCase("63800000005fa0", 50000, "LOG0", "out of gas")]
     [TestCase("64ffffffffff5fa0", 50000, "LOG0", "out of gas: gas uint64 overflow")]
     [TestCase("600168010000000000000000a0", 50000, "LOG0", "gas uint64 overflow")]
-    public void Static_context_write_step_error(string calleeCode, long calleeGas, string expectedOpcode, string expectedError)
+    public void Static_context_write_step_error(string calleeCode, long calleeGas, string expectedOpcode, string expectedError) =>
+        AssertStaticContextWriteStepError(calleeCode, calleeGas, expectedOpcode, expectedError, MainnetSpecProvider.CancunActivation);
+
+    /// <remarks>Like TSTORE, VOUCH halts in a static context while executing, after its fixed charge.</remarks>
+    [TestCase("60016000a5", 50000, "VOUCH", "write protection")]
+    [TestCase("60016000a5", 105, "VOUCH", "out of gas")]
+    public void Static_context_vouch_step_error(string calleeCode, long calleeGas, string expectedOpcode, string expectedError) =>
+        AssertStaticContextWriteStepError(calleeCode, calleeGas, expectedOpcode, expectedError, MainnetSpecProvider.BogotaActivation);
+
+    private void AssertStaticContextWriteStepError(string calleeCode, long calleeGas, string expectedOpcode, string expectedError,
+        ForkActivation activation)
     {
         TestState.CreateAccount(TestItem.AddressC, 1.Ether);
         TestState.InsertCode(TestItem.AddressC, Bytes.FromHexString(calleeCode), Spec);
         TestState.Commit(Spec);
         byte[] code = Prepare.EvmCode.StaticCall(TestItem.AddressC, calleeGas).Op(Instruction.STOP).Done;
 
-        AssertFailedStep(TraceStructLogs(code, MainnetSpecProvider.CancunActivation), expectedOpcode, expectedError, depth: 2);
+        AssertFailedStep(TraceStructLogs(code, activation), expectedOpcode, expectedError, depth: 2);
     }
 
     /// <remarks>

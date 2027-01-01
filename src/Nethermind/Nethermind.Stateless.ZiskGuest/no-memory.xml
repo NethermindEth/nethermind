@@ -1,0 +1,16 @@
+<!-- SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+     SPDX-License-Identifier: LGPL-3.0-only -->
+<!-- Decodes every input as where libziskos's tries have no memory for the witness state nodes, through the generated
+     SSZ code onto the managed tries, and prints the trie provider it ran on. -->
+<linker>
+  <assembly fullname="Nethermind.Stateless.Executor">
+    <type fullname="Nethermind.Stateless.Execution.IO.InputDecoder">
+      <method signature="System.Boolean get_AttachesStateList()" body="stub" value="false" />
+    </type>
+  </assembly>
+  <assembly fullname="Nethermind.Consensus">
+    <type fullname="Nethermind.Consensus.Stateless.StatelessBlockProcessingEnv">
+      <method signature="System.Boolean get_ReportScopeProvider()" body="stub" value="true" />
+    </type>
+  </assembly>
+</linker>

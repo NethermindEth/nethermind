@@ -1,8 +1,8 @@
 name: Sync PR Gate (Hoodi)
 
 on:
-  # pull_request_target runs master's copy of this file, sync-pr-gate-hoodi.yml and the gcp-runner action, so only reviewed
-  # code can use the GCP spawner identity. PR code runs only on the VM, which cannot impersonate it.
+  # pull_request_target runs master's copy of this file, sync-pr-gate-hoodi.yml and the gcp-broker-report action, so only
+  # reviewed code requests GCP runners and reads their records. PR code runs only on the VM, which cannot impersonate GCP identities.
   pull_request_target:
     branches: [master]
     types: [opened, synchronize, reopened, ready_for_review]
@@ -21,7 +21,7 @@ on:
       - 'global.json'
       - '.github/workflows/sync-pr-gate.yml'
       - '.github/workflows/sync-pr-gate-hoodi.yml'
-      - '.github/actions/gcp-runner/**'
+      - '.github/actions/gcp-broker-report/**'
 
 concurrency:
   group: sync-pr-${{ github.event.pull_request.number }}
@@ -70,5 +70,4 @@ jobs:
       mode: ${{ matrix.mode }}
       consensus: ${{ matrix.consensus }}
     secrets:
-      ADMIN_APP_PRIVATE_KEY: ${{ secrets.ADMIN_APP_PRIVATE_KEY }}
       APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
