@@ -1097,6 +1097,48 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             Assert.That(pending, Is.Empty);
         }
 
+        [Test]
+        public async Task Frame_hashing_yields_the_worker_after_its_time_slice([Values] bool reject)
+        {
+            (DeferredBackgroundTaskScheduler scheduler, CapturingSerializer<TransactionsMessage> serializer) = DeferBroadcasts();
+            using TransactionsMessage message = new(new ArrayPoolList<MempoolTransaction>(2)
+            {
+                FrameTxTestFrames.FrameTx(FrameTxTestFrames.SelfVerify()),
+                FrameTxTestFrames.FrameTx(FrameTxTestFrames.Execution())
+            });
+            HandleZeroMessage(message, Eth62MessageCode.Transactions);
+            IOwnedReadOnlyList<MempoolTransaction> pending = serializer.Decoded.Transactions;
+            Transaction first = pending[0].Transaction;
+            Transaction second = pending[1].Transaction;
+            _session.IsClosing.Returns(_ =>
+            {
+                Thread.Sleep(120);
+                return false;
+            });
+            scheduler.Reject = reject;
+
+            await scheduler.RunNext(CancellationToken.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(scheduler.SchedulingAttempts, Is.EqualTo(2));
+                Assert.That(first.FullHash, reject ? Is.Null : Is.Not.Null);
+                Assert.That(second.FullHash, Is.Null);
+                _transactionPool.DidNotReceive().SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
+            }
+
+            _session.IsClosing.Returns(false);
+            if (!reject)
+            {
+                scheduler.Reject = false;
+                await scheduler.RunNext(CancellationToken.None);
+                _transactionPool.Received(1).SubmitTx(Arg.Is<MempoolTransaction>(tx =>
+                    tx.Transaction == second && tx.Transaction.FullHash != null), Arg.Any<TxHandlingOptions>());
+            }
+
+            Assert.That(pending, Is.Empty);
+        }
+
         public enum FrameContinuation { Submit, Cancel, Reject }
 
         [Test]

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
@@ -428,6 +429,8 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             }
         }
 
+        private static readonly TimeSpan HashingSlice = TimeSpan.FromMilliseconds(50);
+
         private protected void ScheduleFrameTransactions(TransactionsMessage message, bool pooled,
             PooledTransactionRequests.Request? snapshot = null, Func<PooledTransactionRequests.ResponseContext>? createContext = null)
         {
@@ -445,10 +448,13 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                 try
                 {
                     ReadOnlySpan<MempoolTransaction> transactions = request.Transactions.AsSpan();
+                    long started = Stopwatch.GetTimestamp();
                     for (int i = request.StartIndex; ; i++)
                     {
                         if (Session.IsClosing) return ValueTask.CompletedTask;
-                        if (cancellationToken.IsCancellationRequested)
+                        bool sliceUsed = i > request.StartIndex && i < transactions.Length
+                            && Stopwatch.GetElapsedTime(started) >= HashingSlice;
+                        if (sliceUsed || cancellationToken.IsCancellationRequested)
                         {
                             rescheduled = i > request.StartIndex && BackgroundTaskScheduler.TryRescheduleBackgroundTask(
                                 request with { StartIndex = i }, HashAndHandle, request.WorkReservation,
