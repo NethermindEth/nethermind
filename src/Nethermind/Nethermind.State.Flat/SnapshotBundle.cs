@@ -227,7 +227,17 @@ public sealed class SnapshotBundle : IDisposable
 
                 // A remaining current clear started empty, so the starting slot value was zero.
                 int clearIndex = DetermineSelfDestructSnapshotIdx(address);
-                GetSnapshotSlot(key, clearIndex, out UInt256? previous);
+                UInt256? previous;
+                try
+                {
+                    GetSnapshotSlot(key, clearIndex, out previous);
+                }
+                catch (MissingTrieNodeException e) when (e.InnerException is StateUnavailableException)
+                {
+                    // This read only checks whether the old root is still valid. The write itself does not need it.
+                    return true;
+                }
+
                 if (slot.GetValueOrDefault() != previous.GetValueOrDefault()) return true;
             }
         }

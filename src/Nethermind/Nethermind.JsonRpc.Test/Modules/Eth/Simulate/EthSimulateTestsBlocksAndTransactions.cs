@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
@@ -1111,8 +1112,60 @@ public class EthSimulateTestsBlocksAndTransactions
         }
     }
 
-    private static IContainer CreateFlatSimulationContainer(IReleaseSpec spec) => new ContainerBuilder()
-        .AddModule(new TestNethermindModule(new FlatDbConfig { Enabled = true, HistoryEnabled = true, Layout = FlatLayout.Flat }))
+    [Test]
+    public async Task Historical_simulation_requires_unretained_storage_only_when_execution_reads_it([Values] bool overrideSlot)
+    {
+        await using IContainer container = CreateFlatSimulationContainer(Paris.Instance, windowed: true);
+        (Block historical, Block head) = SetUpFlatSimulationBlocks(container, postMerge: true);
+        Address address = TestItem.AddressA;
+        HistoryRowFormat rowFormat = container.Resolve<HistoryRowFormat>();
+        IColumnsDb<FlatHistoryColumns> columns = container.Resolve<IColumnsDb<FlatHistoryColumns>>();
+
+        // The account existed before the clear at head. An over-cap clear records the account and clear
+        // but omits per-slot pre-values, so the slot can't be read from the retained base.
+        byte[] key = new byte[HistoryKeyLayout.AccountKeyLength + sizeof(ulong)];
+        address.ToAccountPath.Bytes.CopyTo(key);
+        rowFormat.EncodeSuffixBlock(key.AsSpan(HistoryKeyLayout.AccountKeyLength), head.Number);
+        columns.GetColumnDb(FlatHistoryColumns.AccountHistory).Set(key,
+            AccountDecoder.Slim.Encode(new Account(1, UInt256.One, TestItem.KeccakA, Keccak.OfAnEmptyString)));
+        BinaryPrimitives.WriteUInt64BigEndian(key.AsSpan(HistoryKeyLayout.AccountKeyLength), head.Number);
+        columns.GetColumnDb(FlatHistoryColumns.StorageClears).PutSpan(key, "poisoned"u8);
+
+        // Apply the blind write in its own block so a code change cannot short-circuit the root comparison.
+        string firstBlock = overrideSlot
+            ? $"{{\"stateOverrides\":{{\"{address}\":{{\"stateDiff\":{{\"{Hash256.Zero}\":\"0x{42:x64}\"}}}}}},\"calls\":[]}}"
+            : "{\"calls\":[]}";
+        // PUSH1 0 SLOAD PUSH1 0 MSTORE PUSH1 32 PUSH1 0 RETURN
+        string secondBlock = $"{{\"stateOverrides\":{{\"{address}\":{{\"code\":\"0x60005460005260206000f3\"}}}},\"calls\":[{{\"to\":\"{address}\"}}]}}";
+        IEthRpcModule rpc = container.Resolve<IRpcModuleFactory<IEthRpcModule>>().Create();
+        string response = await RpcTest.TestSerializedRequest(rpc, "eth_simulateV1",
+            SimulatePayloadJson($"{firstBlock},{secondBlock}"), $"0x{historical.Number:x}");
+
+        if (!overrideSlot)
+        {
+            AssertError(response, ErrorCodes.InternalError, $"Historical state for block {historical.Number} is unavailable");
+            return;
+        }
+
+        Assert.That(ErrorCode(response), Is.Null, response);
+        using JsonDocument document = JsonDocument.Parse(response);
+        JsonElement result = document.RootElement.GetProperty("result");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result[0].GetProperty("stateRoot").GetString(), Is.EqualTo(Keccak.Zero.ToString()));
+            Assert.That(result[1].GetProperty("calls")[0].GetProperty("returnData").GetString(), Is.EqualTo($"0x{42:x64}"));
+        }
+    }
+
+    private static IContainer CreateFlatSimulationContainer(IReleaseSpec spec, bool windowed = false) => new ContainerBuilder()
+        .AddModule(new TestNethermindModule(new FlatDbConfig
+        {
+            Enabled = true,
+            HistoryEnabled = true,
+            Layout = FlatLayout.Flat,
+            HistoryRetention = windowed ? HistoryRetentionMode.Rolling : HistoryRetentionMode.None,
+            HistoryRetentionBlocks = windowed ? 100UL : 0UL,
+        }))
         .AddSingleton<ISpecProvider>(new TestSpecProvider(spec))
         .Build();
 
